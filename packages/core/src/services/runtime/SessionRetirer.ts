@@ -1,6 +1,8 @@
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import type { Metrics } from '../../ports/metrics';
+import { renderCaptureOptions } from './hostBridge';
+import type { RenderCaptureConfig } from './hostBridge';
 import { kernelActiveConnections } from './kernelActiveConnections';
 import type { ConnectionProbe } from './kernelActiveConnections';
 import { localKernelBasePath } from './sandboxExposure';
@@ -148,7 +150,7 @@ class SecondarySurfaceStopError extends Error {
 	override readonly name = 'SecondarySurfaceStopError';
 }
 
-export interface SessionRetirerDeps {
+export interface SessionRetirerDeps extends RenderCaptureConfig {
 	backgroundWork?: BackgroundWork;
 	metrics?: Metrics;
 	sessions: SessionService;
@@ -157,8 +159,6 @@ export interface SessionRetirerDeps {
 	bucket: Bucket;
 	persistWorkspace: 'source' | 'workspace';
 	automaticThumbnails?: boolean;
-	captureRenders?: boolean;
-	captureRenderBridgeLauncher?: string;
 	thumbnailDeadline?: () => number | undefined;
 	workdir?: string;
 	probe?: ConnectionProbe;

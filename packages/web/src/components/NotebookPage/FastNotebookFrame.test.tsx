@@ -86,7 +86,7 @@ describe('fast render handoff', () => {
 	});
 	it('falls back when transferring the connection port fails', () => {
 		const fallback = vi.fn();
-		render(
+		const view = render(
 			<FastNotebookFrame
 				notebookId="p:n"
 				moduleUrl="/preview.js"
@@ -100,7 +100,9 @@ describe('fast render handoff', () => {
 		});
 		fireEvent.load(iframe);
 		expect(fallback).toHaveBeenCalledOnce();
-		expect(channels[0].port1.close).toHaveBeenCalled();
+		view.unmount();
+		expect(channels[0].port1.close).toHaveBeenCalledOnce();
+		expect(channels[0].port2.close).toHaveBeenCalledOnce();
 	});
 	it('cancels deadlines and ignores acknowledgements after unmount', async () => {
 		const fallback = vi.fn();

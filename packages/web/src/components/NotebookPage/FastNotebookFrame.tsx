@@ -45,34 +45,8 @@ function FastFrameAttempt({
 		if (!loaded || !iframe.current?.contentWindow) return;
 		let active = true;
 		let channel: MessageChannel | undefined;
-		try {
-			channel = new MessageChannel();
-			port.current = channel.port1;
-			channel.port1.onmessage = (event: MessageEvent<RenderStatus>) => {
-				if (!active) return;
-				if (event.data?.type === 'mounted') setMounted(true);
-				if (event.data?.type === 'live')
-					setConnection((current) =>
-						event.data.type === 'live' &&
-						event.data.generation === current.generation &&
-						current.url
-							? { ...current, live: true }
-							: current,
-					);
-				if (event.data?.type === 'failed') fallback();
-			};
-			iframe.current.contentWindow.postMessage({ type: 'marimohub:fast-render' }, location.origin, [
-				channel.port2,
-			]);
-			channel.port1.postMessage({ type: 'mount', moduleUrl, notebookId } satisfies RenderCommand);
-		} catch {
-			active = false;
-			channel?.port1.close();
-			channel?.port2.close();
-			port.current = null;
-			fallback();
-		}
-		return () => {
+		const disconnect = () => {
+			if (!active) return;
 			active = false;
 			try {
 				channel?.port1.postMessage({ type: 'dispose' } satisfies RenderCommand);
@@ -80,8 +54,33 @@ function FastFrameAttempt({
 				/* The frame may already be gone. */
 			}
 			channel?.port1.close();
+			channel?.port2.close();
 			port.current = null;
 		};
+		try {
+			channel = new MessageChannel();
+			port.current = channel.port1;
+			channel.port1.onmessage = (event: MessageEvent<RenderStatus>) => {
+				if (!active) return;
+				const status = event.data;
+				if (status?.type === 'mounted') setMounted(true);
+				if (status?.type === 'live')
+					setConnection((current) =>
+						status.generation === current.generation && current.url
+							? { ...current, live: true }
+							: current,
+					);
+				if (status?.type === 'failed') fallback();
+			};
+			iframe.current.contentWindow.postMessage({ type: 'marimohub:fast-render' }, location.origin, [
+				channel.port2,
+			]);
+			channel.port1.postMessage({ type: 'mount', moduleUrl, notebookId } satisfies RenderCommand);
+		} catch {
+			disconnect();
+			fallback();
+		}
+		return disconnect;
 	}, [loaded, moduleUrl, notebookId]);
 	useEffect(() => {
 		if (!runtimeUrl && currentRuntime.current) {

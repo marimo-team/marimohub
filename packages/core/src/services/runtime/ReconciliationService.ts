@@ -23,6 +23,7 @@ import { SandboxDiagnosticLease } from './SandboxDiagnosticLease';
 import { isTerminal } from './sessionState';
 import { listAllKeys } from '../catalog/storage';
 import type { SessionService } from './SessionService';
+import type { RenderCaptureConfig } from './hostBridge';
 
 /**
  * Default age below which a recordless sandbox is left alone. A cold boot starts

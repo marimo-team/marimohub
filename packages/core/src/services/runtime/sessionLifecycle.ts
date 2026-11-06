@@ -1,5 +1,7 @@
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import type { Metrics } from '../../ports/metrics';
+import { renderCaptureOptions } from './hostBridge';
+import type { RenderCaptureConfig } from './hostBridge';
 import { NotFoundError } from '../../errors';
 import { logOperationalError } from '../../operationalLog';
 import { AppPoolStore } from './AppPoolStore';
@@ -28,7 +30,7 @@ const SESSION_SWEEP_CONCURRENCY = 8;
 /** Cadence for informational connection counts; reap decisions always probe immediately. */
 const CONNECTION_COUNT_REFRESH_MS = Millis.minutes(5);
 
-export interface SessionLifecycleConfig {
+export interface SessionLifecycleConfig extends RenderCaptureConfig {
 	backgroundWork?: BackgroundWork;
 	metrics?: Metrics;
 	/** Reap after a stale heartbeat and no connections. */
@@ -41,8 +43,6 @@ export interface SessionLifecycleConfig {
 	connectionAware: boolean;
 	persistWorkspace: 'source' | 'workspace';
 	automaticThumbnails?: boolean;
-	captureRenders?: boolean;
-	captureRenderBridgeLauncher?: string;
 	thumbnailDeadline?: () => number | undefined;
 	workdir?: string;
 }

@@ -13,6 +13,21 @@ import { shellQuote } from './shell';
 export { HOST_BRIDGE_CLIENT };
 export type { HostEvent, HostReply, HostRequest } from '@marimo-hub/host-protocol/bridge';
 
+export interface RenderCaptureConfig {
+	captureRenders?: boolean;
+	captureRenderBridgeLauncher?: string;
+}
+
+export function renderCaptureOptions(config: RenderCaptureConfig, sandboxId: string | undefined) {
+	return {
+		captureRenders: config.captureRenders,
+		bridge:
+			config.captureRenderBridgeLauncher && sandboxId
+				? { sandboxId, launcher: config.captureRenderBridgeLauncher }
+				: undefined,
+	};
+}
+
 export function hostBridgeCommand(
 	requestPath: string,
 	port = MARIMO_PORT,

@@ -111,6 +111,13 @@ export async function bearerPrincipalFailure(
 ): Promise<'unauthenticated' | 'expired' | 'suspended' | undefined> {
 	if (authMethodFor(principal.credential.kind) !== 'pat' || rejectsMcpOnlyCredential(principal))
 		return 'unauthenticated';
+	return principalAuthorizationFailure(deps, principal);
+}
+
+export async function principalAuthorizationFailure(
+	deps: Pick<ApiDeps, 'services'>,
+	principal: AuthenticatedPrincipal,
+): Promise<'expired' | 'suspended' | undefined> {
 	const deadlines = [principal.credential.expiresAt, principal.entitlementsExpiresAt].filter(
 		(value) => value !== undefined,
 	);

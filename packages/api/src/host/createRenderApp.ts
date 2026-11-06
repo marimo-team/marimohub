@@ -1,7 +1,7 @@
 import { HostNotebookId } from '@marimo-hub/core';
 import { createRenderHostApp, HostProblemError } from '@marimo-hub/host-protocol';
 import type { ApiDeps } from '../context';
-import { rejectsMcpOnlyCredential } from '../shared';
+import { principalAuthorizationFailure, rejectsMcpOnlyCredential } from '../shared';
 import { loadHostNotebook } from './catalog';
 import { hubErrorStatus } from './platform';
 
@@ -16,16 +16,9 @@ export function createRenderApp(deps: ApiDeps) {
 			const user = await deps.authenticator.authenticate(request);
 			if (!user || rejectsMcpOnlyCredential(user))
 				throw HostProblemError.unauthorized('Authentication required');
-			if (
-				[user.credential.expiresAt, user.entitlementsExpiresAt].some(
-					(value) =>
-						value !== undefined &&
-						(!Number.isFinite(Date.parse(value)) || Date.parse(value) <= Date.now()),
-				)
-			)
-				throw HostProblemError.unauthorized('Authorization has expired');
-			if (await deps.services.identities.isSuspended(user.id))
-				throw HostProblemError.forbidden('User account is suspended');
+			const failure = await principalAuthorizationFailure(deps, user);
+			if (failure === 'expired') throw HostProblemError.unauthorized('Authorization has expired');
+			if (failure === 'suspended') throw HostProblemError.forbidden('User account is suspended');
 			let parsed;
 			try {
 				parsed = HostNotebookId.parse(id);

@@ -25,7 +25,10 @@ import { createInitializedBucket, makeTestDeps } from '../testing';
 import type { HostDecision } from '@marimo-hub/host-protocol';
 import { HOST_PREFIX } from './createHostApp';
 
-vi.mock('@marimo-hub/core/host-bridge', () => ({ requestRuntimeHost: vi.fn() }));
+vi.mock(import('@marimo-hub/core/host-bridge'), async (importOriginal) => ({
+	...(await importOriginal()),
+	requestRuntimeHost: vi.fn(),
+}));
 const POLL_INTERVAL_MS = 10;
 const user: AuthenticatedPrincipal = {
 	id: UserId.parse('host-user'),
