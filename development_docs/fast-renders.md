@@ -167,3 +167,15 @@ browser authorization, no-compute reads, iframe identity, stale attachment
 acknowledgements, deadlines, and origin checks. A local parser smoke test checks
 matching versus mismatched Python source. The real marimo mount/attach test remains
 blocked by the upstream TODOs above.
+
+### Failure-path regression coverage
+
+The follow-up tests exercise notebook deletion and source changes during a read,
+publication failures before and after the CAS write, membership revocation between
+the availability probe and event fetch, malformed/foreign document records, and
+completed errors/skipped results. Shell tests cover denied/missing snapshots,
+module and network failures, invalid adapters, same-origin parent validation,
+failed port transfer, URL reuse, attachment cancellation, late mount completion,
+and cleanup that throws. These tests exposed and fixed deletion, stale attachment
+acknowledgement, transport fallback, and adapter cleanup bugs. They use a controlled
+adapter; the real upstream mount/attach browser test is still required.

@@ -3,25 +3,37 @@ import { NOTEBOOK_IFRAME_SANDBOX } from '@marimo-hub/notebook-bridge/host';
 import type { RenderCommand, RenderStatus } from '@/fast-render/contract';
 import { sameOriginUrl } from '@/fast-render/contract';
 
-export function FastNotebookFrame({
-	notebookId,
-	moduleUrl,
-	runtimeUrl,
-	title,
-	onFallback,
-}: {
+interface FastNotebookFrameProps {
 	notebookId: string;
 	moduleUrl: string;
 	runtimeUrl?: string;
 	title: string;
 	onFallback: () => void;
-}) {
+}
+
+export function FastNotebookFrame(props: FastNotebookFrameProps) {
+	return <FastFrameAttempt key={`${props.notebookId}:${props.moduleUrl}`} {...props} />;
+}
+
+function FastFrameAttempt({
+	notebookId,
+	moduleUrl,
+	runtimeUrl,
+	title,
+	onFallback,
+}: FastNotebookFrameProps) {
 	const iframe = useRef<HTMLIFrameElement>(null);
 	const port = useRef<MessagePort | null>(null);
-	const generation = useRef(0);
 	const [loaded, setLoaded] = useState(false);
 	const [mounted, setMounted] = useState(false);
-	const [liveUrl, setLiveUrl] = useState<string>();
+	const [connection, setConnection] = useState({
+		url: runtimeUrl,
+		generation: runtimeUrl ? 1 : 0,
+		live: false,
+	});
+	if (connection.url !== runtimeUrl) {
+		setConnection({ url: runtimeUrl, generation: connection.generation + 1, live: false });
+	}
 	const currentRuntime = useRef<string | undefined>(undefined);
 	const fallback = useEffectEvent(onFallback);
 	useEffect(() => {
@@ -31,30 +43,48 @@ export function FastNotebookFrame({
 	}, [mounted]);
 	useEffect(() => {
 		if (!loaded || !iframe.current?.contentWindow) return;
-		const channel = new MessageChannel();
 		let active = true;
-		port.current = channel.port1;
-		channel.port1.onmessage = (event: MessageEvent<RenderStatus>) => {
-			if (!active) return;
-			if (event.data.type === 'mounted') setMounted(true);
-			if (event.data.type === 'live' && event.data.generation === generation.current)
-				setLiveUrl(currentRuntime.current);
-			if (event.data.type === 'failed') fallback();
-		};
-		iframe.current.contentWindow.postMessage({ type: 'marimohub:fast-render' }, location.origin, [
-			channel.port2,
-		]);
-		channel.port1.postMessage({ type: 'mount', moduleUrl, notebookId } satisfies RenderCommand);
+		let channel: MessageChannel | undefined;
+		try {
+			channel = new MessageChannel();
+			port.current = channel.port1;
+			channel.port1.onmessage = (event: MessageEvent<RenderStatus>) => {
+				if (!active) return;
+				if (event.data?.type === 'mounted') setMounted(true);
+				if (event.data?.type === 'live')
+					setConnection((current) =>
+						event.data.type === 'live' &&
+						event.data.generation === current.generation &&
+						current.url
+							? { ...current, live: true }
+							: current,
+					);
+				if (event.data?.type === 'failed') fallback();
+			};
+			iframe.current.contentWindow.postMessage({ type: 'marimohub:fast-render' }, location.origin, [
+				channel.port2,
+			]);
+			channel.port1.postMessage({ type: 'mount', moduleUrl, notebookId } satisfies RenderCommand);
+		} catch {
+			active = false;
+			channel?.port1.close();
+			channel?.port2.close();
+			port.current = null;
+			fallback();
+		}
 		return () => {
 			active = false;
-			channel.port1.postMessage({ type: 'dispose' } satisfies RenderCommand);
-			channel.port1.close();
+			try {
+				channel?.port1.postMessage({ type: 'dispose' } satisfies RenderCommand);
+			} catch {
+				/* The frame may already be gone. */
+			}
+			channel?.port1.close();
 			port.current = null;
 		};
 	}, [loaded, moduleUrl, notebookId]);
 	useEffect(() => {
 		if (!runtimeUrl && currentRuntime.current) {
-			generation.current++;
 			fallback();
 			return;
 		}
@@ -62,18 +92,21 @@ export function FastNotebookFrame({
 		try {
 			const url = sameOriginUrl(runtimeUrl, location.href);
 			currentRuntime.current = runtimeUrl;
-			const next = ++generation.current;
-			port.current.postMessage({ type: 'attach', url, generation: next } satisfies RenderCommand);
+			port.current.postMessage({
+				type: 'attach',
+				url,
+				generation: connection.generation,
+			} satisfies RenderCommand);
 		} catch {
 			fallback();
 		}
-	}, [mounted, runtimeUrl]);
-	const live = runtimeUrl !== undefined && liveUrl === runtimeUrl;
+	}, [mounted, runtimeUrl, connection.generation]);
+	const live = connection.live;
 	useEffect(() => {
 		if (!mounted || !runtimeUrl || live) return;
 		const timer = setTimeout(() => fallback(), 15_000);
 		return () => clearTimeout(timer);
-	}, [mounted, runtimeUrl, live]);
+	}, [mounted, runtimeUrl, live, connection.generation]);
 	return (
 		<div className="flex size-full min-h-0 flex-col">
 			{!live && (

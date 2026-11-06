@@ -79,6 +79,54 @@ function reply(): HostReply {
 }
 
 describe('render snapshots', () => {
+	it.each([
+		'foreign-document',
+		'foreign-cell',
+		'duplicate-cell',
+		'duplicate-order',
+		'missing-ordered-cell',
+		'duplicate-document',
+		'failed-response',
+		'missing-proof',
+	])('rejects %s', (kind) => {
+		const input = reply();
+		const events = input.events!;
+		if (kind === 'foreign-document')
+			Object.assign(events[1].data.document!, { notebook_id: 'other' });
+		if (kind === 'foreign-cell') Object.assign(events[0].data.cell!, { notebook_id: 'other' });
+		if (kind === 'duplicate-cell') events.unshift(events[0]);
+		if (kind === 'duplicate-order') Object.assign(events[1].data.document!, { order: ['c', 'c'] });
+		if (kind === 'missing-ordered-cell')
+			Object.assign(events[1].data.document!, { order: ['missing'] });
+		if (kind === 'duplicate-document') events.unshift(events[1]);
+		if (kind === 'failed-response') input.status = 503;
+		if (kind === 'missing-proof') input.body = undefined;
+		expect(() => captureRenderSnapshot(input)).toThrow();
+	});
+	it.each([
+		{
+			kind: 'error',
+			error: {
+				kind: 'exception',
+				message: 'division by zero',
+				name: 'ZeroDivisionError',
+				source: 'marimo',
+				severity: 'error',
+				traceback: { mimetype: 'text/plain', data: 'trace' },
+				range: null,
+				related: [],
+			},
+		},
+		{ kind: 'skipped', reason: 'upstream-failed', message: 'Upstream failed', related: [] },
+		{ kind: 'interrupted' },
+	])('preserves a completed $kind outcome and stderr', (outcome) => {
+		const input = reply();
+		Object.assign(input.events![4].data.execution!, { outcome });
+		Object.assign(input.events![5].data.console!, { name: 'stderr' });
+		const result = captureRenderSnapshot(input);
+		expect(result.executions[0].outcome).toEqual(outcome);
+		expect(result.console[0].name).toBe('stderr');
+	});
 	it('retains code and completed outputs without live authority, metadata, or cursors', () => {
 		const input = reply();
 		const snapshot = captureRenderSnapshot(input);

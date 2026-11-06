@@ -44,6 +44,51 @@ async function setup() {
 }
 
 describe('version-bound renders', () => {
+	it.each(['new-version', 'deleted'] as const)(
+		'discards a snapshot if its notebook changes during the read: %s',
+		async (change) => {
+			const env = await setup();
+			await env.save();
+			const get = env.bucket.get.bind(env.bucket);
+			let raced = false;
+			vi.spyOn(env.bucket, 'get').mockImplementation(async (key, ...args) => {
+				const result = await get(key, ...args);
+				if (!raced && key.includes('/renders/')) {
+					raced = true;
+					if (change === 'deleted')
+						await env.notebooks.deleteNotebook(env.project.id, env.notebook.id, ACTOR);
+					else await env.save('changed code');
+				}
+				return result;
+			});
+			expect(await env.read()).toBeNull();
+		},
+	);
+	it('preserves a published artifact when its CAS acknowledgement is lost', async () => {
+		const env = await setup();
+		await env.notebooks.commitSession(env.project.id, env.notebook.id, { code: 'saved' }, ACTOR);
+		const put = env.bucket.put.bind(env.bucket);
+		vi.spyOn(env.bucket, 'put').mockImplementation(async (key, ...args) => {
+			const result = await put(key, ...args);
+			if (key.endsWith('/version.json') && args[1]?.onlyIfEtagMatches)
+				throw new Error('acknowledgement lost');
+			return result;
+		});
+		await expect(env.save()).resolves.toMatchObject({ newVersion: false });
+		expect((await env.read())?.render).toEqual(env.render);
+	});
+	it('keeps the prior snapshot when descriptor publication fails before the write', async () => {
+		const env = await setup();
+		await env.save();
+		const put = env.bucket.put.bind(env.bucket);
+		vi.spyOn(env.bucket, 'put').mockImplementation(async (key, ...args) => {
+			if (key.endsWith('/version.json') && args[1]?.onlyIfEtagMatches)
+				throw new Error('storage offline');
+			return put(key, ...args);
+		});
+		await env.save('saved', { ...env.render, captured_at: '2026-11-06T00:01:00.000Z' });
+		expect((await env.read())?.render).toEqual(env.render);
+	});
 	it('publishes a digest-verified artifact and never falls back to an older version', async () => {
 		const env = await setup();
 		expect(await env.read()).toBeNull();

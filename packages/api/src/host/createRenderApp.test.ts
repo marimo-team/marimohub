@@ -59,6 +59,8 @@ async function setup() {
 	const app = createApi(deps);
 	const base = `${RENDER_PREFIX}/notebooks/${encodeURIComponent(HostNotebookId.create(project.id, notebook.id))}`;
 	return {
+		project,
+		notebook,
 		deps,
 		app,
 		base,
@@ -70,6 +72,54 @@ async function setup() {
 }
 
 describe('browser render host', () => {
+	it('rechecks membership between the availability probe and snapshot fetch', async () => {
+		const { app, base, setUser, deps, project } = await setup();
+		const member: AuthenticatedPrincipal = {
+			id: UserId.parse('render-member'),
+			email: 'member@example.com',
+			credential: { kind: 'development' },
+		};
+		const owner = UserId.parse('render-user');
+		await deps.services.projects.addMember(project.id, { user_id: member.id }, 'viewer', owner);
+		setUser(member);
+		expect((await app.request(base)).status).toBe(200);
+		await deps.services.projects.removeMember(project.id, member.id, owner);
+		expect((await app.request(`${base}/events`)).status).toBe(404);
+	});
+	it('reports a cache miss after the source changes without touching compute', async () => {
+		const { app, base, deps, project, notebook, compute } = await setup();
+		expect((await app.request(base)).status).toBe(200);
+		await deps.services.notebooks.commitSession(
+			project.id,
+			notebook.id,
+			{ code: 'updated' },
+			UserId.parse('render-user'),
+		);
+		const response = await app.request(`${base}/events`);
+		expect(response.status).toBe(404);
+		expect(response.headers.get('cache-control')).toBe('no-store');
+		expect(compute).not.toHaveBeenCalled();
+	});
+	it.each(['disabled', 'non-proxy'])('does not expose browser renders when %s', async (mode) => {
+		const { base, deps, compute } = await setup();
+		const app = createApi({
+			...deps,
+			sandbox: {
+				...deps.sandbox,
+				captureRenders: mode !== 'disabled',
+				exposure: mode === 'non-proxy' ? undefined : deps.sandbox.exposure,
+			},
+		});
+		expect((await app.request(base)).status).toBe(404);
+		expect((await app.request(`${base}/events`)).status).toBe(404);
+		expect(compute).not.toHaveBeenCalled();
+	});
+	it('rejects malformed notebook IDs and unknown event filters', async () => {
+		const { app, base, compute } = await setup();
+		expect((await app.request(`${RENDER_PREFIX}/notebooks/invalid/events`)).status).toBe(404);
+		expect((await app.request(`${base}/events?types=private-credentials`)).status).toBe(400);
+		expect(compute).not.toHaveBeenCalled();
+	});
 	it('serves cookie-authenticated snapshots with no runtime creation', async () => {
 		const { app, base, compute } = await setup();
 		const metadata = await app.request(base);
@@ -90,16 +140,14 @@ describe('browser render host', () => {
 			expect(response.headers.get('content-type')).toContain('application/problem+json');
 		}
 	});
-	it('revalidates project visibility and feature enablement', async () => {
-		const { app, base, setUser, deps } = await setup();
+	it('revalidates project visibility', async () => {
+		const { app, base, setUser } = await setup();
 		setUser({
 			id: UserId.parse('stranger'),
 			email: 'stranger@example.com',
 			credential: { kind: 'development' },
 		});
 		expect((await app.request(`${base}/events`)).status).toBe(404);
-		deps.sandbox.captureRenders = false;
-		expect((await app.request(base)).status).toBe(404);
 	});
 	it('does not accept mutations', async () => {
 		const { app, base, compute } = await setup();

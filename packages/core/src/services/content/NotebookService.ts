@@ -1511,7 +1511,8 @@ export class NotebookService {
 		}
 		if (render.source_sha256 !== descriptor.source_sha256) return null;
 		const latest = await this.getNotebook(projectId, notebookId);
-		if (latest.source.current_version_id !== versionId) return null;
+		if (latest.meta.status === 'deleted' || latest.source.current_version_id !== versionId)
+			return null;
 		return { versionId, descriptor, render };
 	}
 

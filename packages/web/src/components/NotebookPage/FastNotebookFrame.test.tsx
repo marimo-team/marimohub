@@ -30,6 +30,97 @@ afterEach(() => {
 });
 
 describe('fast render handoff', () => {
+	it.each(['notebookId', 'moduleUrl'] as const)(
+		'starts a fresh shell when %s changes during attachment',
+		(field) => {
+			const fallback = vi.fn();
+			const props = {
+				notebookId: 'p:n',
+				moduleUrl: '/preview.js',
+				title: 'N',
+				runtimeUrl: '/proxy/one/',
+				onFallback: fallback,
+			};
+			const view = render(<FastNotebookFrame {...props} />);
+			const previous = screen.getByTitle('N');
+			fireEvent.load(previous);
+			status({ type: 'mounted' });
+			const oldPort = channels[0].port1;
+			view.rerender(
+				<FastNotebookFrame
+					{...props}
+					{...(field === 'notebookId'
+						? { notebookId: 'p:other' }
+						: { moduleUrl: '/new-preview.js' })}
+				/>,
+			);
+			expect(screen.getByTitle('N')).not.toBe(previous);
+			expect(oldPort.close).toHaveBeenCalled();
+			act(() => oldPort.onmessage?.({ data: { type: 'failed' } }));
+			expect(fallback).not.toHaveBeenCalled();
+			fireEvent.load(screen.getByTitle('N'));
+			expect(channels).toHaveLength(2);
+			expect(channels[1].port1.postMessage).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: 'mount',
+					[field]: field === 'notebookId' ? 'p:other' : '/new-preview.js',
+				}),
+			);
+		},
+	);
+	it('requires a fresh acknowledgement when a previously live URL is reused', async () => {
+		const fallback = vi.fn();
+		const props = { notebookId: 'p:n', moduleUrl: '/preview.js', title: 'N', onFallback: fallback };
+		const view = render(<FastNotebookFrame {...props} runtimeUrl="/proxy/one/" />);
+		const iframe = screen.getByTitle('N');
+		fireEvent.load(iframe);
+		status({ type: 'mounted' });
+		status({ type: 'live', generation: 1 });
+		view.rerender(<FastNotebookFrame {...props} runtimeUrl="/proxy/two/" />);
+		view.rerender(<FastNotebookFrame {...props} runtimeUrl="/proxy/one/" />);
+		expect(screen.getByTitle('N')).toBe(iframe);
+		expect(screen.getByRole('status')).toHaveTextContent('Connecting');
+		status({ type: 'live', generation: 1 });
+		await advance(15_000);
+		expect(fallback).toHaveBeenCalledOnce();
+	});
+	it('falls back when transferring the connection port fails', () => {
+		const fallback = vi.fn();
+		render(
+			<FastNotebookFrame
+				notebookId="p:n"
+				moduleUrl="/preview.js"
+				title="N"
+				onFallback={fallback}
+			/>,
+		);
+		const iframe = screen.getByTitle<HTMLIFrameElement>('N');
+		vi.spyOn(iframe.contentWindow!, 'postMessage').mockImplementation(() => {
+			throw new Error('transfer failed');
+		});
+		fireEvent.load(iframe);
+		expect(fallback).toHaveBeenCalledOnce();
+		expect(channels[0].port1.close).toHaveBeenCalled();
+	});
+	it('cancels deadlines and ignores acknowledgements after unmount', async () => {
+		const fallback = vi.fn();
+		const view = render(
+			<FastNotebookFrame
+				notebookId="p:n"
+				moduleUrl="/preview.js"
+				title="N"
+				runtimeUrl="/proxy/one/"
+				onFallback={fallback}
+			/>,
+		);
+		fireEvent.load(screen.getByTitle('N'));
+		status({ type: 'mounted' });
+		view.unmount();
+		status({ type: 'failed' });
+		status({ type: 'live', generation: 1 });
+		await advance(30_000);
+		expect(fallback).not.toHaveBeenCalled();
+	});
 	it('keeps the iframe through mount and attachment and cancels fallback deadlines', async () => {
 		const fallback = vi.fn();
 		const props = { notebookId: 'p:n', moduleUrl: '/preview.js', title: 'N', onFallback: fallback };
