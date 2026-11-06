@@ -1820,6 +1820,19 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 							'Time an app sandbox remains empty after its last visit assignment expires, including reconnect grace, subject to connection protection. Falls back to MARIMOHUB_SESSION_IDLE_TIMEOUT_SECONDS (1800 seconds by default). Credential and provider lifetime limits still apply.',
 					},
 					{
+						id: 'MARIMOHUB_FAST_RENDERS',
+						name: 'Fast notebook renders (preview)',
+						description:
+							'Capture saved host-protocol documents and outputs from existing editors. Proxy mode only; requires an unreleased marimo host implementation.',
+						default: 'false',
+					},
+					{
+						id: 'MARIMOHUB_FAST_RENDER_MODULE_URL',
+						name: 'Fast render preview adapter',
+						description:
+							'Same-origin absolute path to a trusted ESM adapter implementing the experimental hub fast-render contract. Requires MARIMOHUB_FAST_RENDERS. Leave unset until a compatible marimo preview build is installed.',
+					},
+					{
 						id: 'MARIMOHUB_AUTOMATIC_THUMBNAILS',
 						name: 'Automatic notebook thumbnails',
 						description:

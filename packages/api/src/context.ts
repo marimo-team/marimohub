@@ -189,6 +189,8 @@ export interface SandboxConfig {
 	 */
 	persistWorkspace: 'source' | 'workspace';
 	automaticThumbnails?: boolean;
+	captureRenders?: boolean;
+	fastRenderModuleUrl?: string;
 	thumbnailDeadline?: () => number | undefined;
 	/**
 	 * Session lifetime policy. Optional — absent (library/Workers wiring, tests)

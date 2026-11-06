@@ -1,4 +1,6 @@
 export { createHostApp } from './createHostApp';
+export { createRenderHostApp } from './createRenderHostApp';
+export type { RenderHostSnapshot } from './createRenderHostApp';
 export type { HostAppEnv } from './createHostApp';
 export type { HostEvent, HostReply, HostRequest } from './events';
 export { MemoryHostRetryStore } from './memoryRetryStore';

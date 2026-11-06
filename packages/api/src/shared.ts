@@ -606,6 +606,8 @@ export function sessionRetirer(deps: ApiDeps): SessionRetirer {
 		bucket: deps.bucket,
 		persistWorkspace: deps.sandbox.persistWorkspace,
 		automaticThumbnails: deps.sandbox.automaticThumbnails,
+		captureRenders: deps.sandbox.captureRenders,
+		captureRenderBridgeLauncher: deps.sandbox.notebookBridge?.launcher,
 		thumbnailDeadline: deps.sandbox.thumbnailDeadline,
 		workdir: deps.sandbox.workdir,
 	});
@@ -1429,6 +1431,11 @@ export const NotebookVersionResponseSchema = z
 		parent_id: z.string().nullable(),
 		html_snapshot: SnapshotDescriptorResponseSchema.optional(),
 		session_snapshot: SnapshotDescriptorResponseSchema.optional(),
+		render_snapshot: SnapshotDescriptorResponseSchema.extend({
+			digest: z.string().regex(/^[a-f0-9]{64}$/),
+			source_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+			marimo_version: z.string(),
+		}).optional(),
 		commit: z.string().optional(),
 		git_source: GitSourceRevisionResponseSchema.optional(),
 	})
@@ -1816,6 +1823,7 @@ export const CapabilitiesResponseSchema = z
 		 * session — the server enforces the same matrix regardless.
 		 */
 		viewer_mode: z.enum(VIEWER_MODES),
+		fast_render: z.object({ module_url: z.string() }).optional(),
 		/**
 		 * The session modes an effective viewer may start or attach to under this
 		 * deployment's viewer mode — the server's admission row, evaluated, so

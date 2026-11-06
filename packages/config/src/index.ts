@@ -874,6 +874,8 @@ export function createFromEnv(
 			appBaseUrl: env.MARIMOHUB_APP_BASE_URL,
 			persistWorkspace: parsePersistWorkspace(env),
 			automaticThumbnails: parseBool(env, 'MARIMOHUB_AUTOMATIC_THUMBNAILS', true),
+			captureRenders: exposure.mode === 'proxy' && parseBool(env, 'MARIMOHUB_FAST_RENDERS', false),
+			fastRenderModuleUrl: env.MARIMOHUB_FAST_RENDER_MODULE_URL,
 			sessionLifetime,
 			images: sandboxImages,
 			resources: computeResources,

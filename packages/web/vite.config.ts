@@ -81,6 +81,7 @@ export default defineConfig({
 	build: {
 		outDir: 'dist',
 		rolldownOptions: {
+			input: { main: 'index.html', fastRender: 'fast-render.html' },
 			output: {
 				codeSplitting: {
 					groups: [

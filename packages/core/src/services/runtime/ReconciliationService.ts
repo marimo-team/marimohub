@@ -99,7 +99,7 @@ export class ReconciliationService {
 		private jobRuns?: ActiveSandboxSource,
 		retirementOptions?: Pick<
 			SessionRetirerDeps,
-			'automaticThumbnails' | 'thumbnailDeadline' | 'backgroundWork' | 'metrics'
+			'captureRenders' | 'captureRenderBridgeLauncher' | 'automaticThumbnails' | 'thumbnailDeadline' | 'backgroundWork' | 'metrics'
 		>,
 	) {
 		this.diagnosticLeases = new SandboxDiagnosticLease(bucket);

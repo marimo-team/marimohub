@@ -41,6 +41,8 @@ export interface SessionLifecycleConfig {
 	connectionAware: boolean;
 	persistWorkspace: 'source' | 'workspace';
 	automaticThumbnails?: boolean;
+	captureRenders?: boolean;
+	captureRenderBridgeLauncher?: string;
 	thumbnailDeadline?: () => number | undefined;
 	workdir?: string;
 }
@@ -102,6 +104,8 @@ export class SessionLifecycleService {
 			backgroundWork: cfg.backgroundWork,
 			metrics: cfg.metrics,
 			automaticThumbnails: cfg.automaticThumbnails,
+			captureRenders: cfg.captureRenders,
+			captureRenderBridgeLauncher: cfg.captureRenderBridgeLauncher,
 			thumbnailDeadline: cfg.thumbnailDeadline,
 			workdir: cfg.workdir,
 			probe,

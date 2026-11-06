@@ -112,6 +112,9 @@ import { AppPoolStore } from '../runtime/AppPoolStore';
 import { JobRunService } from '../jobs/JobRunService';
 import { nextIsoTimestamp } from '../../utcDate';
 import { decodeUtf8PreservingBom } from '../../text';
+import { MAX_RENDER_BYTES, RenderSnapshotSchema } from '@marimo-hub/host-protocol/bridge';
+import type { RenderSnapshot } from '@marimo-hub/host-protocol/bridge';
+import { sha256Hex } from '../../internal/sha256';
 
 /**
  * Maximum number of immutable version folders to retain per notebook. Older
@@ -180,6 +183,7 @@ export interface CommitSessionInput {
 	deps?: string;
 	html?: string;
 	session?: string;
+	render?: RenderSnapshot;
 }
 
 export interface CapturePublicationAuthority {
@@ -1365,6 +1369,18 @@ export class NotebookService {
 			await telemetry.time('prune', () =>
 				this.pruneVersions(projectId, notebookId, MAX_VERSIONS, versionId),
 			);
+
+		if (input.render) {
+			try {
+				await this.attachRenderSnapshot(projectId, notebookId, versionId, input.code, input.render);
+			} catch (error) {
+				logOperationalError(
+					'render_snapshot_failed',
+					{ operation: 'notebook.capture_render', notebook_id: notebookId },
+					error,
+				);
+			}
+		}
 		return {
 			versionId,
 			newVersion: changed,
@@ -1413,6 +1429,90 @@ export class NotebookService {
 				context,
 			);
 		}
+	}
+
+	private async attachRenderSnapshot(
+		projectId: ProjectId,
+		notebookId: NotebookId,
+		versionId: VersionId,
+		code: string,
+		input: RenderSnapshot,
+	): Promise<void> {
+		const render = RenderSnapshotSchema.parse(input);
+		if (render.source_sha256 !== (await sha256Hex(code))) return;
+		const body = JSON.stringify(render);
+		const size = byteLength(body);
+		if (size > MAX_RENDER_BYTES) return;
+		const ver = paths.project(projectId).notebook(notebookId).version(versionId);
+		const meta = await this.bucket.get(ver.meta);
+		const source = await this.bucket.get(ver.code);
+		if (!meta || !source || decodeUtf8PreservingBom(await source.bytes()) !== code) return;
+		const digest = await sha256Hex(body);
+		const previous = (await readStored(VersionSchema, meta, ver.meta)).render_snapshot;
+		if (previous && previous.captured_at >= render.captured_at) return;
+		try {
+			await this.bucket.put(ver.render(digest), body, {
+				onlyIfNotExists: true,
+				httpMetadata: { contentType: 'application/json' },
+			});
+		} catch (error) {
+			if (!(error instanceof PreconditionFailedError)) throw error;
+		}
+		// TODO: reclaim unreferenced blobs after ambiguous publication failures, with descriptor fencing.
+		let replaced: string | undefined;
+		const { value } = await mutateObjectWithOutcome(
+			this.bucket,
+			ver.meta,
+			(raw) => parseStored(VersionSchema, raw, ver.meta),
+			(current) => {
+				replaced = current.render_snapshot?.digest;
+				return current.render_snapshot && current.render_snapshot.captured_at >= render.captured_at
+					? null
+					: {
+							...current,
+							render_snapshot: {
+								captured_at: render.captured_at,
+								size_bytes: size,
+								digest,
+								source_sha256: render.source_sha256,
+								marimo_version: render.marimo_version,
+							},
+						};
+			},
+		);
+		if (value.render_snapshot?.digest !== digest) await this.bucket.delete(ver.render(digest));
+		else if (replaced && replaced !== digest) await this.bucket.delete(ver.render(replaced));
+	}
+
+	async getRenderSnapshot(projectId: ProjectId, notebookId: NotebookId) {
+		const { source, meta } = await this.getNotebook(projectId, notebookId);
+		if (source.type !== 'local' || meta.preview || meta.status === 'deleted') return null;
+		const versionId = source.current_version_id;
+		const { version, code } = await this.getVersion(projectId, notebookId, versionId);
+		const descriptor = version.render_snapshot;
+		if (
+			!descriptor ||
+			descriptor.source_sha256 !== (await sha256Hex(code)) ||
+			descriptor.size_bytes > MAX_RENDER_BYTES
+		)
+			return null;
+		const object = await this.bucket.get(
+			paths.project(projectId).notebook(notebookId).version(versionId).render(descriptor.digest),
+		);
+		if (!object || object.size > MAX_RENDER_BYTES) return null;
+		const body = await object.text();
+		if (byteLength(body) !== descriptor.size_bytes || (await sha256Hex(body)) !== descriptor.digest)
+			return null;
+		let render: RenderSnapshot;
+		try {
+			render = RenderSnapshotSchema.parse(JSON.parse(body));
+		} catch {
+			return null;
+		}
+		if (render.source_sha256 !== descriptor.source_sha256) return null;
+		const latest = await this.getNotebook(projectId, notebookId);
+		if (latest.source.current_version_id !== versionId) return null;
+		return { versionId, descriptor, render };
 	}
 
 	async deleteNotebook(

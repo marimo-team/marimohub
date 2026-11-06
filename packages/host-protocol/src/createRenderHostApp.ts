@@ -1,0 +1,68 @@
+import { Hono } from 'hono';
+import {
+	errorResponse,
+	HostProblemError,
+	sse,
+	parseTypes,
+	acceptsEvent,
+	NOTEBOOK_KINDS,
+} from './protocol';
+import type { ErrorStatus } from './protocol';
+import { renderSnapshotEvents } from './renderSnapshot';
+import type { RenderSnapshot } from './renderSnapshot';
+
+export interface RenderHostSnapshot {
+	notebook: { id: string; project_id: string; name: string; updated_at: string };
+	versionId: string;
+	render: RenderSnapshot;
+}
+
+/** A finite, read-only host snapshot. Loading it must never provision compute. */
+export function createRenderHostApp(platform: {
+	load(request: Request, id: string): Promise<RenderHostSnapshot>;
+	errorStatus?: ErrorStatus;
+}) {
+	const app = new Hono();
+	app.onError((error) => errorResponse(error, platform.errorStatus));
+	app.use('*', async (c, next) => {
+		c.header('Cache-Control', 'no-store');
+		c.header('X-Content-Type-Options', 'nosniff');
+		await next();
+	});
+	app.get('/notebooks/:id', async (c) => {
+		const snapshot = await platform.load(c.req.raw, c.req.param('id'));
+		return c.json({
+			version_id: snapshot.versionId,
+			captured_at: snapshot.render.captured_at,
+			marimo_version: snapshot.render.marimo_version,
+			format: snapshot.render.format,
+		});
+	});
+	app.get('/notebooks/:id/events', async (c) => {
+		const types = parseTypes(c.req.query('types'), NOTEBOOK_KINDS);
+		const snapshot = await platform.load(c.req.raw, c.req.param('id'));
+		// This stream has no live cursor. A reconnect requests the complete saved snapshot.
+		const events = [
+			{
+				event: 'notebook',
+				data: { notebook: { ...snapshot.notebook, path: null, operations: [] } },
+			},
+			...renderSnapshotEvents(snapshot.render, snapshot.notebook.id),
+		];
+		return c.body(
+			events
+				.filter((event) => acceptsEvent(types, event.event))
+				.map(sse)
+				.join(''),
+			200,
+			{
+				'Content-Type': 'text/event-stream',
+				'X-Accel-Buffering': 'no',
+			},
+		);
+	});
+	app.all('*', () => {
+		throw HostProblemError.unsupportedOperation('Saved renders are read-only');
+	});
+	return app;
+}

@@ -3175,6 +3175,9 @@ export interface components {
 			};
 			/** @enum {string} */
 			viewer_mode: 'static' | 'applications' | 'ephemeral-sandbox';
+			fast_render?: {
+				module_url: string;
+			};
 			viewer_session_modes: ('edit' | 'app')[];
 			app_pool?: {
 				heartbeat_interval_seconds: number;
@@ -4339,6 +4342,11 @@ export interface components {
 			parent_id: string | null;
 			html_snapshot?: components['schemas']['SnapshotDescriptor'];
 			session_snapshot?: components['schemas']['SnapshotDescriptor'];
+			render_snapshot?: components['schemas']['SnapshotDescriptor'] & {
+				digest: string;
+				source_sha256: string;
+				marimo_version: string;
+			};
 			commit?: string;
 			git_source?: components['schemas']['GitSourceRevision'];
 		};

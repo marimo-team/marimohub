@@ -8,6 +8,9 @@ import {
 	reusableSessionArtifacts,
 	sameArtifactFingerprints,
 } from './sessionArtifactCache';
+import { captureRenderSnapshot } from '@marimo-hub/host-protocol/bridge';
+import { requestRuntimeHost } from './hostBridge';
+import type { NotebookBridgeTarget } from './notebookBridgePaths';
 import { mergeRuntimeContributions } from './runtimeContributions';
 import { AGENT_CONTEXT_DIR_ENV } from './sandboxEnvironment';
 import type { SessionEnv } from './sandboxEnvironment';
@@ -1980,6 +1983,8 @@ export class SandboxProvisioner {
 		opts?: {
 			includeWorkspace?: boolean;
 			persistEdits?: boolean;
+			captureRenders?: boolean;
+			bridge?: NotebookBridgeTarget;
 			sandboxId?: SandboxId;
 			assertOwnership?: () => Promise<void>;
 		},
@@ -2083,6 +2088,31 @@ export class SandboxProvisioner {
 		// The optional workspace projection cannot mask a critical publication result.
 		const { commit, workspace } = await allSettled({
 			async commit() {
+				let render;
+				if (opts?.captureRenders) {
+					try {
+						render = captureRenderSnapshot(
+							await requestRuntimeHost(
+								sandbox,
+								{
+									method: 'GET',
+									path: '/render-snapshot',
+									notebookPath:
+										sandbox.resolveProcessPath?.(`${mountPath}/${policy.entryNotebook}`) ??
+										`${mountPath}/${policy.entryNotebook}`,
+								},
+								undefined,
+								opts.bridge,
+							),
+						);
+					} catch (error) {
+						logOperationalError(
+							'render_capture_skipped',
+							{ operation: 'sandbox.capture_render', notebook_id: notebookId },
+							error,
+						);
+					}
+				}
 				const token =
 					opts?.publicationToken ?? (await notebooks.beginSessionCapture(projectId, notebookId));
 				await opts?.assertOwnership?.();
@@ -2121,7 +2151,7 @@ export class SandboxProvisioner {
 					notebooks.commitSession(
 						projectId,
 						notebookId,
-						artifacts,
+						{ ...artifacts, render },
 						actor,
 						token,
 						opts?.publicationAuthority,

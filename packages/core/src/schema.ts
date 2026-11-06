@@ -725,6 +725,11 @@ export const VersionSchema = z.object({
 	// so no migration of existing version.json objects is required.
 	html_snapshot: SnapshotDescriptorSchema.optional(),
 	session_snapshot: SnapshotDescriptorSchema.optional(),
+	render_snapshot: SnapshotDescriptorSchema.extend({
+		digest: z.string().regex(/^[a-f0-9]{64}$/),
+		source_sha256: z.string().regex(/^[a-f0-9]{64}$/),
+		marimo_version: z.string(),
+	}).optional(),
 	// The git commit a sync-cut version mirrors (git-synced sources only; the
 	// UI links it to the host). Forward-tolerant like the snapshots above.
 	commit: z.string().optional(),

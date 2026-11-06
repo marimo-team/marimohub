@@ -157,6 +157,8 @@ export interface SessionRetirerDeps {
 	bucket: Bucket;
 	persistWorkspace: 'source' | 'workspace';
 	automaticThumbnails?: boolean;
+	captureRenders?: boolean;
+	captureRenderBridgeLauncher?: string;
 	thumbnailDeadline?: () => number | undefined;
 	workdir?: string;
 	probe?: ConnectionProbe;
