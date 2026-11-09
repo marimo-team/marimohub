@@ -30,6 +30,27 @@ afterEach(() => {
 });
 
 describe('fast render handoff', () => {
+	it.each(['/marimohub/', '/team%20one/hub/'])(
+		'uses the deployment base %s for the shell',
+		(prefix) => {
+			const base = document.createElement('base');
+			base.href = prefix;
+			document.head.append(base);
+			try {
+				render(
+					<FastNotebookFrame
+						notebookId="p:n"
+						moduleUrl="/preview.js"
+						title="N"
+						onFallback={vi.fn()}
+					/>,
+				);
+				expect(screen.getByTitle('N')).toHaveAttribute('src', `${prefix}fast-render.html`);
+			} finally {
+				base.remove();
+			}
+		},
+	);
 	it.each(['notebookId', 'moduleUrl'] as const)(
 		'starts a fresh shell when %s changes during attachment',
 		(field) => {

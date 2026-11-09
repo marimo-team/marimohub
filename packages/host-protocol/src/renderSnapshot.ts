@@ -53,6 +53,8 @@ const outcome = z.discriminatedUnion('kind', [
 		}),
 	}),
 ]);
+const revision = z.object({ execution: id, update: z.number().int().nonnegative() });
+const variable = z.object({ execution_id: id, name: z.string(), revision });
 const execution = z.object({
 	id,
 	cell_id: id,
@@ -65,10 +67,7 @@ const execution = z.object({
 	run_id: z.null(),
 	caused_by: z.null(),
 	code: z.null(),
-	depends_on: z.record(
-		z.string(),
-		z.object({ execution: id, update: z.number().int().nonnegative() }).nullable(),
-	),
+	depends_on: z.record(z.string(), revision.nullable()),
 });
 const consoleItem = z.object({
 	id,
@@ -91,6 +90,49 @@ export const RenderSnapshotSchema = z.object({
 	displays: z.array(displayItem).max(20_000),
 });
 export type RenderSnapshot = z.infer<typeof RenderSnapshotSchema>;
+
+function currentExecutions(candidates: RenderSnapshot['executions'], variables: unknown[]) {
+	const bindings = new Map<string, Map<string, z.infer<typeof variable>>>();
+	for (const value of variables) {
+		const binding = variable.parse(value);
+		const named = bindings.get(binding.name) ?? new Map();
+		if (named.has(binding.revision.execution)) throw new Error('Ambiguous render variable');
+		named.set(binding.revision.execution, binding);
+		bindings.set(binding.name, named);
+	}
+	const retained = new Set(candidates.map((record) => record.id));
+	if (retained.size !== candidates.length) throw new Error('Duplicate render execution');
+	const dependents = new Map<string, Set<string>>();
+	const stale = new Set<string>();
+	for (const record of candidates) {
+		for (const [name, expected] of Object.entries(record.depends_on)) {
+			const named = bindings.get(name);
+			if (expected === null) {
+				if (named?.size) stale.add(record.id);
+				continue;
+			}
+			const binding = named?.get(expected.execution);
+			if (
+				!binding ||
+				binding.revision.update !== expected.update ||
+				!retained.has(binding.execution_id)
+			) {
+				stale.add(record.id);
+				continue;
+			}
+			// Carried-forward values keep an older revision, but freshness belongs to their current binder.
+			const readers = dependents.get(binding.execution_id) ?? new Set();
+			readers.add(record.id);
+			dependents.set(binding.execution_id, readers);
+		}
+	}
+	// Set iteration visits newly added dependents, including cycles, without recursive stack growth.
+	for (const id of stale) {
+		retained.delete(id);
+		for (const reader of dependents.get(id) ?? []) stale.add(reader);
+	}
+	return candidates.filter((record) => retained.has(record.id));
+}
 
 /** Projects a complete host read into saved results, without live runtime authority or cursors. */
 export function captureRenderSnapshot(reply: HostReply): RenderSnapshot {
@@ -118,7 +160,7 @@ export function captureRenderSnapshot(reply: HostReply): RenderSnapshot {
 		cells.some((c) => c.notebook_id !== doc.notebook_id)
 	)
 		throw new Error('Uncommitted render document');
-	const executions = records('execution').flatMap((value) => {
+	const candidates = records('execution').flatMap((value) => {
 		const raw = z.record(z.string(), z.unknown()).parse(value);
 		const owner = byId.get(String(raw.cell_id));
 		if (!owner || raw.status !== 'completed' || raw.code_fingerprint !== owner.code_fingerprint)
@@ -127,6 +169,7 @@ export function captureRenderSnapshot(reply: HostReply): RenderSnapshot {
 			execution.parse({ ...raw, runtime_id: null, run_id: null, caused_by: null, code: null }),
 		];
 	});
+	const executions = currentExecutions(candidates, records('variable'));
 	const executionIds = new Set(executions.map((e) => e.id));
 	const items = (kind: string) =>
 		records(kind).filter((value) =>

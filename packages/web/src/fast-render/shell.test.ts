@@ -12,7 +12,7 @@ function deferred<T>() {
 	return { promise, resolve, reject };
 }
 
-function world() {
+function world(baseUrl = 'https://hub.test/fast-render.html') {
 	const port = { postMessage: vi.fn(), close: vi.fn(), onmessage: null } as unknown as MessagePort;
 	const editor = {
 		attachRuntime: vi.fn<FastRenderEditor['attachRuntime']>().mockResolvedValue(),
@@ -25,7 +25,7 @@ function world() {
 	const dispose = connectRenderShell({
 		port,
 		element: document.createElement('div'),
-		baseUrl: 'https://hub.test/fast-render.html',
+		baseUrl,
 		loadModule,
 		fetch,
 	});
@@ -36,6 +36,18 @@ function world() {
 }
 
 describe('preview adapter failure and cancellation', () => {
+	it.each(['/', '/marimohub/', '/team%20one/hub/'])(
+		'uses the shell deployment prefix %s for snapshot requests',
+		async (prefix) => {
+			const env = world(`https://hub.test${prefix}fast-render.html?ignored=1#ignored`);
+			await env.mounted();
+			const url = `https://hub.test${prefix}api/render/v1`;
+			expect(env.fetch).toHaveBeenCalledWith(`${url}/notebooks/p%3An`, expect.any(Object));
+			expect(env.mount).toHaveBeenCalledWith(
+				expect.objectContaining({ host: { url, notebookId: 'p:n' } }),
+			);
+		},
+	);
 	it('closes cleanly when the parent port stops accepting messages', async () => {
 		const env = world();
 		vi.mocked(env.port.postMessage).mockImplementation(() => {

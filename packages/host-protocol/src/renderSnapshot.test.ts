@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { captureRenderSnapshot, renderSnapshotEvents } from './renderSnapshot';
 import type { HostReply } from './events';
+import type { RenderSnapshot } from './renderSnapshot';
 import { createRenderHostApp } from './createRenderHostApp';
 
 function reply(): HostReply {
@@ -77,6 +78,132 @@ function reply(): HostReply {
 		],
 	};
 }
+
+function dependencyReply() {
+	const input = reply();
+	const template = captureRenderSnapshot(input);
+	const executions: RenderSnapshot['executions'] = ['a', 'b', 'c'].map((id, index) => ({
+		...template.executions[0],
+		id: `e-${id}`,
+		cell_id: id,
+		depends_on: index
+			? { [index === 1 ? 'x' : 'y']: { execution: index === 1 ? 'e-a' : 'e-b', update: 0 } }
+			: {},
+	}));
+	const variables = ['x', 'y'].map((name, index) => ({
+		name,
+		execution_id: executions[index].id,
+		revision: { execution: executions[index].id, update: 0 },
+	}));
+	input.events = [
+		...executions.map((execution) => ({
+			event: 'cell',
+			data: { cell: { ...template.cells[0], id: execution.cell_id, notebook_id: 'n' } },
+		})),
+		{
+			event: 'document',
+			data: { document: { ...template.document, notebook_id: 'n', order: ['a', 'b', 'c'] } },
+		},
+		...executions.map((execution) => ({ event: 'execution', data: { execution } })),
+		...variables.map((variable) => ({ event: 'variable', data: { variable } })),
+		...executions.flatMap((execution) => [
+			{
+				event: 'console',
+				data: {
+					console: {
+						...template.console[0],
+						id: `console-${execution.id}`,
+						execution_id: execution.id,
+					},
+				},
+			},
+			{
+				event: 'display',
+				data: {
+					display: {
+						...template.displays[0],
+						id: `display-${execution.id}`,
+						execution_id: execution.id,
+					},
+				},
+			},
+		]),
+		{ event: 'ready', data: {} },
+	];
+	return { input, executions, variables };
+}
+
+describe('render dependency freshness', () => {
+	it.each(['duplicate-variable', 'invalid-revision', 'duplicate-execution'])(
+		'rejects %s freshness evidence',
+		(kind) => {
+			const { input, variables, executions } = dependencyReply();
+			if (kind === 'duplicate-variable')
+				input.events!.unshift({ event: 'variable', data: { variable: variables[0] } });
+			if (kind === 'invalid-revision') variables[0].revision.update = -1;
+			if (kind === 'duplicate-execution') executions[1].id = executions[0].id;
+			expect(() => captureRenderSnapshot(input)).toThrow();
+		},
+	);
+	it('keeps a current dependency chain without publishing variable records', () => {
+		const { input } = dependencyReply();
+		const snapshot = captureRenderSnapshot(input);
+		expect(snapshot.executions.map((e) => e.id)).toEqual(['e-a', 'e-b', 'e-c']);
+		expect(renderSnapshotEvents(snapshot, 'n').some((e) => e.event === 'variable')).toBe(false);
+	});
+	it.each([
+		'edited',
+		'running',
+		'missing-variable',
+		'updated-variable',
+		'replaced-variable',
+		'missing-binder',
+	])('excludes transitive results and their items after an upstream %s', (kind) => {
+		const { input, executions, variables } = dependencyReply();
+		if (kind === 'edited') executions[0].code_fingerprint = 'old';
+		if (kind === 'running') Object.assign(executions[0], { status: 'running' });
+		if (kind === 'missing-variable')
+			input.events = input.events!.filter((e) => e.data.variable !== variables[0]);
+		if (kind === 'updated-variable') variables[0].revision.update++;
+		if (kind === 'replaced-variable') variables[0].revision.execution = 'replacement';
+		if (kind === 'missing-binder') variables[0].execution_id = 'missing';
+		const snapshot = captureRenderSnapshot(input);
+		const retained = kind === 'edited' || kind === 'running' ? [] : ['e-a'];
+		expect(snapshot.executions.map((e) => e.id)).toEqual(retained);
+		expect(snapshot.console.map((item) => item.execution_id)).toEqual(retained);
+		expect(snapshot.displays.map((item) => item.execution_id)).toEqual(retained);
+	});
+	it('checks the current binder when a value keeps an older execution revision', () => {
+		const { input, executions, variables } = dependencyReply();
+		variables[0].revision.execution = 'older-execution';
+		executions[1].depends_on.x = { execution: 'older-execution', update: 0 };
+		expect(captureRenderSnapshot(input).executions).toHaveLength(3);
+		executions[0].code_fingerprint = 'old';
+		expect(captureRenderSnapshot(input).executions).toEqual([]);
+	});
+	it('invalidates an unbound dependency when that name becomes bound', () => {
+		const { input, executions, variables } = dependencyReply();
+		executions[0].depends_on = { missing: null };
+		expect(captureRenderSnapshot(input).executions).toHaveLength(3);
+		variables[1].name = 'missing';
+		expect(captureRenderSnapshot(input).executions).toEqual([]);
+	});
+	it('propagates stale inputs through cycles without recursion', () => {
+		const { input, executions } = dependencyReply();
+		executions[0].depends_on = { y: { execution: 'e-b', update: 0 } };
+		expect(captureRenderSnapshot(input).executions).toHaveLength(3);
+		executions[1].depends_on.missing = { execution: 'missing', update: 0 };
+		expect(captureRenderSnapshot(input).executions).toEqual([]);
+	});
+	it('propagates stale inputs regardless of snapshot event order', () => {
+		const { input, variables } = dependencyReply();
+		variables[0].revision.update++;
+		const ready = input.events!.pop()!;
+		input.events!.reverse();
+		input.events!.push(ready);
+		expect(captureRenderSnapshot(input).executions.map((record) => record.id)).toEqual(['e-a']);
+	});
+});
 
 describe('render snapshots', () => {
 	it.each([

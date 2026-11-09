@@ -20,6 +20,7 @@ does not enable capture.
    The snapshot keeps code, configuration, matching completed results, errors,
    skipped results, console, and displays. It excludes scratch executions, stale
    results, attachments, credentials, live runtimes, and runtime cursors.
+   Freshness checks include variable revisions and all upstream binding executions.
    Restored results have no runtime/run provenance or live Python namespace.
 4. `NotebookService` writes `versions/{vid}/renders/{sha256}.json`, then publishes
    its descriptor in `version.json` through CAS. Source hashes bind the snapshot

@@ -48,7 +48,7 @@ export function connectRenderShell({
 				if (mounting) return;
 				mounting = true;
 				const moduleUrl = sameOriginUrl(command.moduleUrl, baseUrl);
-				const hostUrl = new URL('/api/render/v1', baseUrl).href;
+				const hostUrl = new URL('./api/render/v1', baseUrl).href;
 				const [module, available] = await Promise.all([
 					loadModule(moduleUrl),
 					fetch(`${hostUrl}/notebooks/${encodeURIComponent(command.notebookId)}`, {

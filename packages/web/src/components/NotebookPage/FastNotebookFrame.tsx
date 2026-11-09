@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { NOTEBOOK_IFRAME_SANDBOX } from '@marimo-hub/notebook-bridge/host';
 import type { RenderCommand, RenderStatus } from '@/fast-render/contract';
 import { sameOriginUrl } from '@/fast-render/contract';
+import { withBasePath } from '@/lib/basePath';
 
 interface FastNotebookFrameProps {
 	notebookId: string;
@@ -115,7 +116,7 @@ function FastFrameAttempt({
 			)}
 			<iframe
 				ref={iframe}
-				src="/fast-render.html"
+				src={withBasePath('/fast-render.html')}
 				title={title}
 				onLoad={() => setLoaded(true)}
 				onError={() => onFallback()}
