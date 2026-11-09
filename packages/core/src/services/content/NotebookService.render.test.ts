@@ -44,6 +44,38 @@ async function setup() {
 }
 
 describe('version-bound renders', () => {
+	it('deduplicates unchanged captures without blob or descriptor writes', async () => {
+		const env = await setup();
+		const first = await env.save();
+		const previous = await env.read();
+		const put = vi.spyOn(env.bucket, 'put');
+		const remove = vi.spyOn(env.bucket, 'delete');
+		await env.save('saved', { ...env.render, captured_at: '2026-11-06T00:01:00.000Z' });
+		expect(
+			put.mock.calls.filter(([key]) => key.includes('/renders/') || key.endsWith('/version.json')),
+		).toEqual([]);
+		expect(remove).not.toHaveBeenCalled();
+		expect((await env.read())?.descriptor).toEqual(previous?.descriptor);
+		const key = paths
+			.project(env.project.id)
+			.notebook(env.notebook.id)
+			.version(first!.versionId)
+			.render(previous!.descriptor.digest);
+		expect(await (await env.bucket.get(key))!.text()).not.toContain('captured_at');
+	});
+	it('reuses a previous digest after an A to B to A change', async () => {
+		const env = await setup();
+		await env.save();
+		const first = await env.read();
+		await env.save('saved', {
+			...env.render,
+			captured_at: '2026-11-06T00:01:00.000Z',
+			marimo_version: 'preview-next',
+		});
+		await env.save('saved', { ...env.render, captured_at: '2026-11-06T00:02:00.000Z' });
+		expect((await env.read())?.descriptor.digest).toBe(first?.descriptor.digest);
+	});
+
 	it.each(['new-version', 'deleted'] as const)(
 		'discards a snapshot if its notebook changes during the read: %s',
 		async (change) => {
@@ -86,7 +118,11 @@ describe('version-bound renders', () => {
 				throw new Error('storage offline');
 			return put(key, ...args);
 		});
-		await env.save('saved', { ...env.render, captured_at: '2026-11-06T00:01:00.000Z' });
+		await env.save('saved', {
+			...env.render,
+			captured_at: '2026-11-06T00:01:00.000Z',
+			marimo_version: 'preview-next',
+		});
 		expect((await env.read())?.render).toEqual(env.render);
 	});
 	it('publishes a digest-verified artifact and never falls back to an older version', async () => {
@@ -97,11 +133,15 @@ describe('version-bound renders', () => {
 		await env.save('new source');
 		expect(await env.read()).toBeNull();
 	});
-	it('updates same-code outputs, rejects older captures, and removes superseded blobs', async () => {
+	it('updates same-code renders, rejects older captures, and retains reusable blobs', async () => {
 		const env = await setup();
 		const first = await env.save();
 		const previous = await env.read();
-		const newer = { ...env.render, captured_at: '2026-11-06T00:01:00.000Z' };
+		const newer = {
+			...env.render,
+			captured_at: '2026-11-06T00:01:00.000Z',
+			marimo_version: 'preview-next',
+		};
 		expect((await env.save('saved', newer))!.versionId).toBe(first!.versionId);
 		await env.save();
 		expect((await env.read())!.render.captured_at).toBe(newer.captured_at);
@@ -113,7 +153,7 @@ describe('version-bound renders', () => {
 					.version(first!.versionId)
 					.render(previous!.descriptor.digest),
 			),
-		).toBeNull();
+		).not.toBeNull();
 	});
 	it('does not fail a save when artifact storage fails', async () => {
 		const env = await setup();
@@ -165,7 +205,11 @@ describe('version-bound renders', () => {
 		});
 		const older = env.save();
 		await started;
-		const newer = { ...env.render, captured_at: '2026-11-06T00:01:00.000Z' };
+		const newer = {
+			...env.render,
+			captured_at: '2026-11-06T00:01:00.000Z',
+			marimo_version: 'preview-next',
+		};
 		await env.save('saved', newer);
 		release();
 		await older;

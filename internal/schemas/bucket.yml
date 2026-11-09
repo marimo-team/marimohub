@@ -1015,7 +1015,7 @@ paths:
         '204':
           description: Stored.
   /projects/{pid}/notebooks/{nid}/versions/{vid}/version.json:
-    summary: Immutable saved-version record beside the version folder.
+    summary: Saved-version record with CAS-published snapshot descriptors.
     parameters:
       - name: pid
         in: path
@@ -1032,7 +1032,8 @@ paths:
         required: true
         schema:
           type: string
-    x-mutability: immutable
+    x-mutability: cas
+    x-owner: NotebookService
     get:
       operationId: read_projects_notebooks_versions_version_json
       summary: Read Version
@@ -2782,6 +2783,54 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/EventIdempotencyMarker'
+      responses:
+        '204':
+          description: Stored.
+  /projects/{pid}/notebooks/{nid}/versions/{vid}/renders/{sha256}.json:
+    summary: Timestamp-free host render projection, retained until version pruning.
+    parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: nid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: vid
+        in: path
+        required: true
+        schema:
+          type: string
+    x-mutability: immutable
+    x-owner: NotebookService
+    get:
+      operationId: read_projects_notebooks_versions_renders_sha256_json
+      summary: Read RenderSnapshot
+      tags:
+        - notebook
+      responses:
+        '200':
+          description: The stored artifact.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+    put:
+      operationId: write_projects_notebooks_versions_renders_sha256_json
+      summary: Write RenderSnapshot
+      tags:
+        - notebook
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
       responses:
         '204':
           description: Stored.

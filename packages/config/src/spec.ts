@@ -1827,12 +1827,6 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						default: 'false',
 					},
 					{
-						id: 'MARIMOHUB_FAST_RENDER_MODULE_URL',
-						name: 'Fast render preview adapter',
-						description:
-							'Same-origin absolute path to a trusted ESM adapter implementing the experimental hub fast-render contract. Requires MARIMOHUB_FAST_RENDERS. Leave unset until a compatible marimo preview build is installed.',
-					},
-					{
 						id: 'MARIMOHUB_AUTOMATIC_THUMBNAILS',
 						name: 'Automatic notebook thumbnails',
 						description:

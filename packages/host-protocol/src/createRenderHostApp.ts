@@ -3,7 +3,7 @@ import {
 	errorResponse,
 	HostProblemError,
 	sse,
-	parseTypes,
+	parseKinds,
 	acceptsEvent,
 	NOTEBOOK_KINDS,
 } from './protocol';
@@ -17,8 +17,15 @@ export interface RenderHostSnapshot {
 	render: RenderSnapshot;
 }
 
+export interface RenderHostDescription {
+	versionId: string;
+	capturedAt: string;
+	marimoVersion: string;
+}
+
 /** A finite, read-only host snapshot. Loading it must never provision compute. */
 export function createRenderHostApp(platform: {
+	describe(request: Request, id: string): Promise<RenderHostDescription>;
 	load(request: Request, id: string): Promise<RenderHostSnapshot>;
 	errorStatus?: ErrorStatus;
 }) {
@@ -30,16 +37,16 @@ export function createRenderHostApp(platform: {
 		await next();
 	});
 	app.get('/notebooks/:id', async (c) => {
-		const snapshot = await platform.load(c.req.raw, c.req.param('id'));
+		const snapshot = await platform.describe(c.req.raw, c.req.param('id'));
 		return c.json({
 			version_id: snapshot.versionId,
-			captured_at: snapshot.render.captured_at,
-			marimo_version: snapshot.render.marimo_version,
-			format: snapshot.render.format,
+			captured_at: snapshot.capturedAt,
+			marimo_version: snapshot.marimoVersion,
+			format: 1,
 		});
 	});
 	app.get('/notebooks/:id/events', async (c) => {
-		const types = parseTypes(c.req.query('types'), NOTEBOOK_KINDS);
+		const types = parseKinds(c.req.query('kinds'), NOTEBOOK_KINDS);
 		const snapshot = await platform.load(c.req.raw, c.req.param('id'));
 		// This stream has no live cursor. A reconnect requests the complete saved snapshot.
 		const events = [

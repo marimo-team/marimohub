@@ -382,8 +382,9 @@ export const STORED_OBJECTS: BucketObject[] = [
 		name: 'Version',
 		key: notebook.version(VID).meta,
 		schema: VersionSchema,
-		summary: 'Immutable saved-version record beside the version folder.',
-		mutability: 'immutable',
+		summary: 'Saved-version record with CAS-published snapshot descriptors.',
+		mutability: 'cas',
+		owner: 'NotebookService',
 		tag: 'notebook',
 	},
 	{
@@ -765,6 +766,14 @@ export const STORED_OBJECTS: BucketObject[] = [
 ];
 
 const ARTIFACTS: BucketArtifact[] = [
+	{
+		name: 'RenderSnapshot',
+		key: notebook.version(VID).render('{sha256}'),
+		summary: 'Timestamp-free host render projection, retained until version pruning.',
+		mutability: 'immutable',
+		owner: 'NotebookService',
+		tag: 'notebook',
+	},
 	{
 		name: 'WorkspaceUploadPart',
 		key: `${notebook.base}/uploads/{upload_id}/parts/{part}`,

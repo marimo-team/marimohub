@@ -1,3 +1,4 @@
+import * as renderCapture from './captureRender';
 import { createServices } from '../index';
 import { bucketStorage } from '../../ports/metadata';
 import { NotebookService } from '../content/NotebookService';
@@ -98,6 +99,32 @@ async function coordinatorFixture() {
 }
 
 describe('capture preparation', () => {
+	it('captures renders from the live notebook while saving checkpoint files', async () => {
+		const f = await coordinatorFixture();
+		const captureRender = vi
+			.spyOn(renderCapture, 'captureRuntimeRender')
+			.mockResolvedValue(undefined);
+		const coordinator = new SessionCaptureCoordinator({
+			...f,
+			compute: fakeComputeFrom(f.instance),
+			persistWorkspace: 'source',
+			workdir: '/live',
+			captureRenders: true,
+			captureRenderBridgeLauncher: '/bridge.py',
+		});
+		const result = await coordinator.capture(f.session, f.instance);
+		expect(result.critical.status).toBe('durable');
+		expect(await f.notebooks.getNotebookContent(f.project.id, f.notebook.id)).toBe('# edited');
+		expect(captureRender).toHaveBeenCalledWith(
+			f.instance,
+			f.notebook.id,
+			'/live/notebook.py',
+			expect.objectContaining({
+				bridge: { sandboxId: f.session.sandbox_id, launcher: '/bridge.py' },
+			}),
+		);
+	});
+
 	it('reads the source once and skips the README before checking ownership', async () => {
 		const f = await coordinatorFixture();
 		const get = vi.spyOn(f.bucket, 'get');

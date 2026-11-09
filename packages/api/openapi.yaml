@@ -433,13 +433,6 @@ components:
             - static
             - applications
             - ephemeral-sandbox
-        fast_render:
-          type: object
-          properties:
-            module_url:
-              type: string
-          required:
-            - module_url
         viewer_session_modes:
           type: array
           items:

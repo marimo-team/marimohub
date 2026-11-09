@@ -720,9 +720,7 @@ export const VersionSchema = z.object({
 	author: UserIdSchema,
 	message: z.string(),
 	parent_id: VersionIdSchema.nullable(),
-	// Optional teardown snapshots living beside the code in this version folder.
-	// Forward-tolerant: a reader that predates these fields simply ignores them,
-	// so no migration of existing version.json objects is required.
+	// Snapshot descriptors are CAS-updated by NotebookService after source publication.
 	html_snapshot: SnapshotDescriptorSchema.optional(),
 	session_snapshot: SnapshotDescriptorSchema.optional(),
 	render_snapshot: SnapshotDescriptorSchema.extend({

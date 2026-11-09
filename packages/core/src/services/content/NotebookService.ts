@@ -112,9 +112,12 @@ import { AppPoolStore } from '../runtime/AppPoolStore';
 import { JobRunService } from '../jobs/JobRunService';
 import { nextIsoTimestamp } from '../../utcDate';
 import { decodeUtf8PreservingBom } from '../../text';
-import { MAX_RENDER_BYTES, RenderSnapshotSchema } from '@marimo-hub/host-protocol/bridge';
+import {
+	MAX_RENDER_BYTES,
+	RenderSnapshotSchema,
+	RenderArtifactSchema,
+} from '@marimo-hub/host-protocol/bridge';
 import type { RenderSnapshot } from '@marimo-hub/host-protocol/bridge';
-import { sha256Hex } from '../../internal/sha256';
 
 /**
  * Maximum number of immutable version folders to retain per notebook. Older
@@ -1440,7 +1443,7 @@ export class NotebookService {
 	): Promise<void> {
 		const render = RenderSnapshotSchema.parse(input);
 		if (render.source_sha256 !== (await sha256Hex(code))) return;
-		const body = JSON.stringify(render);
+		const body = JSON.stringify(RenderArtifactSchema.parse(render));
 		const size = byteLength(body);
 		if (size > MAX_RENDER_BYTES) return;
 		const ver = paths.project(projectId).notebook(notebookId).version(versionId);
@@ -1449,7 +1452,9 @@ export class NotebookService {
 		if (!meta || !source || decodeUtf8PreservingBom(await source.bytes()) !== code) return;
 		const digest = await sha256Hex(body);
 		const previous = (await readStored(VersionSchema, meta, ver.meta)).render_snapshot;
-		if (previous && previous.captured_at >= render.captured_at) return;
+		// Capture order assumes synchronized hub clocks; version IDs cannot order same-code captures.
+		if (previous && (previous.digest === digest || previous.captured_at >= render.captured_at))
+			return;
 		try {
 			await this.bucket.put(ver.render(digest), body, {
 				onlyIfNotExists: true,
@@ -1458,15 +1463,14 @@ export class NotebookService {
 		} catch (error) {
 			if (!(error instanceof PreconditionFailedError)) throw error;
 		}
-		// TODO: reclaim unreferenced blobs after ambiguous publication failures, with descriptor fencing.
-		let replaced: string | undefined;
-		const { value } = await mutateObjectWithOutcome(
+		await mutateObjectWithOutcome(
 			this.bucket,
 			ver.meta,
 			(raw) => parseStored(VersionSchema, raw, ver.meta),
 			(current) => {
-				replaced = current.render_snapshot?.digest;
-				return current.render_snapshot && current.render_snapshot.captured_at >= render.captured_at
+				return current.render_snapshot &&
+					(current.render_snapshot.digest === digest ||
+						current.render_snapshot.captured_at >= render.captured_at)
 					? null
 					: {
 							...current,
@@ -1480,8 +1484,20 @@ export class NotebookService {
 						};
 			},
 		);
-		if (value.render_snapshot?.digest !== digest) await this.bucket.delete(ver.render(digest));
-		else if (replaced && replaced !== digest) await this.bucket.delete(ver.render(replaced));
+		// Retain blobs until version pruning: a concurrent A→B→A publication can reuse any digest.
+	}
+
+	async describeRenderSnapshot(projectId: ProjectId, notebookId: NotebookId) {
+		const { source, meta } = await this.getNotebook(projectId, notebookId);
+		if (source.type !== 'local' || meta.preview || meta.status === 'deleted') return null;
+		const versionId = source.current_version_id;
+		const key = paths.project(projectId).notebook(notebookId).version(versionId).meta;
+		const object = await this.bucket.get(key);
+		if (!object) return null;
+		const descriptor = (await readStored(VersionSchema, object, key)).render_snapshot;
+		return descriptor && descriptor.size_bytes <= MAX_RENDER_BYTES
+			? { versionId, descriptor }
+			: null;
 	}
 
 	async getRenderSnapshot(projectId: ProjectId, notebookId: NotebookId) {
@@ -1505,7 +1521,10 @@ export class NotebookService {
 			return null;
 		let render: RenderSnapshot;
 		try {
-			render = RenderSnapshotSchema.parse(JSON.parse(body));
+			render = {
+				...RenderArtifactSchema.parse(JSON.parse(body)),
+				captured_at: descriptor.captured_at,
+			};
 		} catch {
 			return null;
 		}

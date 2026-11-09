@@ -1830,7 +1830,6 @@ export const CapabilitiesResponseSchema = z
 		 * session — the server enforces the same matrix regardless.
 		 */
 		viewer_mode: z.enum(VIEWER_MODES),
-		fast_render: z.object({ module_url: z.string() }).optional(),
 		/**
 		 * The session modes an effective viewer may start or attach to under this
 		 * deployment's viewer mode — the server's admission row, evaluated, so

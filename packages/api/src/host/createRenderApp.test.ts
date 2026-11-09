@@ -72,6 +72,18 @@ async function setup() {
 }
 
 describe('browser render host', () => {
+	it('describes a snapshot without reading its source or render blob', async () => {
+		const { app, base, deps } = await setup();
+		const get = vi.spyOn(deps.bucket, 'get');
+		expect((await app.request(base)).status).toBe(200);
+		expect(
+			get.mock.calls.some(([key]) => key.includes('/renders/') || key.endsWith('/notebook.py')),
+		).toBe(false);
+		get.mockClear();
+		expect((await app.request(`${base}/events`)).status).toBe(200);
+		expect(get.mock.calls.some(([key]) => key.includes('/renders/'))).toBe(true);
+	});
+
 	it('rechecks membership between the availability probe and snapshot fetch', async () => {
 		const { app, base, setUser, deps, project } = await setup();
 		const member: AuthenticatedPrincipal = {
@@ -117,7 +129,7 @@ describe('browser render host', () => {
 	it('rejects malformed notebook IDs and unknown event filters', async () => {
 		const { app, base, compute } = await setup();
 		expect((await app.request(`${RENDER_PREFIX}/notebooks/invalid/events`)).status).toBe(404);
-		expect((await app.request(`${base}/events?types=private-credentials`)).status).toBe(400);
+		expect((await app.request(`${base}/events?kinds=private-credentials`)).status).toBe(400);
 		expect(compute).not.toHaveBeenCalled();
 	});
 	it('serves cookie-authenticated snapshots with no runtime creation', async () => {

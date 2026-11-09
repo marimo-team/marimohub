@@ -1,6 +1,11 @@
 export { HostEventSchema, HostReplySchema } from './events';
 export type { HostEvent, HostReply, HostRequest } from './events';
-export { captureRenderSnapshot, MAX_RENDER_BYTES, RenderSnapshotSchema } from './renderSnapshot';
+export {
+	captureRenderSnapshot,
+	MAX_RENDER_BYTES,
+	RenderSnapshotSchema,
+	RenderArtifactSchema,
+} from './renderSnapshot';
 export type { RenderSnapshot } from './renderSnapshot';
 
 /**

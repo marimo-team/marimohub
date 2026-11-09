@@ -1,3 +1,5 @@
+import { renderCaptureOptions } from './hostBridge';
+import type { RenderCaptureConfig } from './hostBridge';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import type { Bucket } from '../../ports/bucket';
 import type { SandboxInstance, SandboxProvider } from '../../ports/sandbox';
@@ -17,7 +19,7 @@ import { ConflictError } from '../../errors';
 
 export class SessionCaptureCoordinator {
 	constructor(
-		private readonly deps: {
+		private readonly deps: RenderCaptureConfig & {
 			compute: SandboxProvider;
 			bucket: Bucket;
 			notebooks: NotebookService;
@@ -109,6 +111,8 @@ export class SessionCaptureCoordinator {
 				checkpoint.directory,
 				{
 					includeWorkspace: false,
+					...renderCaptureOptions(this.deps, session.sandbox_id),
+					renderNotebookPath: `${workdir}/${entry}`,
 					telemetry,
 					publicationToken,
 					// A background save must not keep the kernel frozen through bucket and catalog writes.

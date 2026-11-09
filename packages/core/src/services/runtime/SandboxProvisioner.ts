@@ -8,8 +8,8 @@ import {
 	reusableSessionArtifacts,
 	sameArtifactFingerprints,
 } from './sessionArtifactCache';
-import { captureRenderSnapshot } from '@marimo-hub/host-protocol/bridge';
-import { requestRuntimeHost } from './hostBridge';
+import { captureRuntimeRender } from './captureRender';
+import type { Metrics } from '../../ports/metrics';
 import type { NotebookBridgeTarget } from './notebookBridgePaths';
 import { mergeRuntimeContributions } from './runtimeContributions';
 import { AGENT_CONTEXT_DIR_ENV } from './sandboxEnvironment';
@@ -1982,6 +1982,7 @@ export class SandboxProvisioner {
 		workdir: string = DEFAULT_WORKDIR,
 		opts?: {
 			includeWorkspace?: boolean;
+			metrics?: Metrics;
 			persistEdits?: boolean;
 			captureRenders?: boolean;
 			bridge?: NotebookBridgeTarget;
@@ -2021,6 +2022,10 @@ export class SandboxProvisioner {
 			persistEdits?: boolean;
 			sandboxId?: SandboxId;
 			assertOwnership?: () => Promise<void>;
+			captureRenders?: boolean;
+			bridge?: NotebookBridgeTarget;
+			metrics?: Metrics;
+			renderNotebookPath?: string;
 			publicationToken?: LocalPublicationToken;
 			/** Runs once the artifact bytes are in memory, before publication. */
 			onArtifactsRead?: () => Promise<unknown>;
@@ -2088,37 +2093,23 @@ export class SandboxProvisioner {
 		// The optional workspace projection cannot mask a critical publication result.
 		const { commit, workspace } = await allSettled({
 			async commit() {
-				let render;
-				if (opts?.captureRenders) {
-					try {
-						render = captureRenderSnapshot(
-							await requestRuntimeHost(
-								sandbox,
-								{
-									method: 'GET',
-									path: '/render-snapshot',
-									notebookPath:
-										sandbox.resolveProcessPath?.(`${mountPath}/${policy.entryNotebook}`) ??
-										`${mountPath}/${policy.entryNotebook}`,
-								},
-								undefined,
-								opts.bridge,
-							),
-						);
-					} catch (error) {
-						logOperationalError(
-							'render_capture_skipped',
-							{ operation: 'sandbox.capture_render', notebook_id: notebookId },
-							error,
-						);
-					}
-				}
 				const token =
 					opts?.publicationToken ?? (await notebooks.beginSessionCapture(projectId, notebookId));
 				await opts?.assertOwnership?.();
-				let artifacts = await telemetry.time('artifact_read', () =>
-					readSessionArtifacts(sandbox, mountPath, listing, policy.entryNotebook, hints, true),
-				);
+				const [capturedArtifacts, render] = await Promise.all([
+					telemetry.time('artifact_read', () =>
+						readSessionArtifacts(sandbox, mountPath, listing, policy.entryNotebook, hints, true),
+					),
+					opts?.captureRenders
+						? captureRuntimeRender(
+								sandbox,
+								notebookId,
+								opts.renderNotebookPath ?? `${mountPath}/${policy.entryNotebook}`,
+								opts,
+							)
+						: undefined,
+				]);
+				let artifacts = capturedArtifacts;
 				let verified = fingerprints;
 				if (fingerprints && reusable && Object.keys(reusable).length > 0) {
 					verified = await probeSessionArtifacts(sandbox, mountPath, policy.entryNotebook);

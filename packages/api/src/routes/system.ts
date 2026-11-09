@@ -189,13 +189,6 @@ app.openapi(capabilitiesRoute, (c) => {
 			ai_query: Boolean(deps.dataBrowser?.query && deps.ai?.generateSql),
 		},
 		viewer_mode: deps.policy.viewerMode,
-		...(deps.sandbox.captureRenders &&
-		deps.sandbox.exposure?.mode === 'proxy' &&
-		deps.sandbox.fastRenderModuleUrl?.startsWith('/') &&
-		!deps.sandbox.fastRenderModuleUrl.startsWith('//') &&
-		!deps.sandbox.fastRenderModuleUrl.includes('\\')
-			? { fast_render: { module_url: deps.sandbox.fastRenderModuleUrl } }
-			: {}),
 		viewer_session_modes: [...viewerSessionModes(deps.policy.viewerMode)],
 		app_pool: {
 			heartbeat_interval_seconds:

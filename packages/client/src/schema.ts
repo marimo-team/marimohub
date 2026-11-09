@@ -3175,9 +3175,6 @@ export interface components {
 			};
 			/** @enum {string} */
 			viewer_mode: 'static' | 'applications' | 'ephemeral-sandbox';
-			fast_render?: {
-				module_url: string;
-			};
 			viewer_session_modes: ('edit' | 'app')[];
 			app_pool?: {
 				heartbeat_interval_seconds: number;

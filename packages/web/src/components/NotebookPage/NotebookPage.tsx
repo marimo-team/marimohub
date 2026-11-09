@@ -4,7 +4,7 @@ import { AnnouncementBanner } from '@/components/Shell/AnnouncementBanner';
 import { hasNotebookPreviews } from '@/api/previews';
 import { StartupProgress } from './StartupProgress';
 import { PageTitle } from '@/components/ui/PageTitle';
-import { useCallback, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { NOTEBOOK_IFRAME_SANDBOX } from '@marimo-hub/notebook-bridge/host';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { AlertTriangle, AppWindow, ArrowLeft, Bot, Code2, Eye, FileCode2 } from 'lucide-react';
@@ -56,7 +56,6 @@ const RenameNotebookDialog = lazyDialog(async () => {
 	const module = await import('@/components/Notebook/RenameNotebookDialog');
 	return { default: module.RenameNotebookDialog };
 });
-import { FastNotebookFrame } from './FastNotebookFrame';
 
 const SURFACE_TAB_ICONS = {
 	vscode: Code2,
@@ -285,38 +284,13 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		() => secondaryFrames.filter((frame) => frame.sessionId === session?.session_id),
 		[secondaryFrames, session?.session_id],
 	);
-	const [fastRenderFailed, setFastRenderFailed] = useState(false);
-	const failFastRender = useCallback(() => setFastRenderFailed(true), []);
-	const fastRenderModule = capabilities?.fast_render?.module_url;
-	const fastRender =
-		!!fastRenderModule &&
-		!fastRenderFailed &&
-		!isApp &&
-		!isViewer &&
-		!staticView &&
-		!showEditorChoice &&
-		editIntent !== 'temporary' &&
-		!session?.ephemeral &&
-		notebook?.source.type === 'local' &&
-		!ended &&
-		!editorStateFailed &&
-		!identityStateFailed;
 	const applicationTabs = useMemo<ApplicationTabItem[]>(
 		() => [
 			{
 				id: 'notebook',
 				label: 'Notebook',
 				icon: <FileCode2 />,
-				panel: fastRender ? (
-					<FastNotebookFrame
-						key={`${pid}:${nid}`}
-						notebookId={`${pid}:${nid}`}
-						moduleUrl={fastRenderModule}
-						runtimeUrl={iframeSrc}
-						title={title}
-						onFallback={failFastRender}
-					/>
-				) : (
+				panel: (
 					<NotebookFrame
 						key={frameKey}
 						src={iframeSrc}
@@ -353,20 +327,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 				};
 			}),
 		],
-		[
-			activeSecondaryFrames,
-			iframeSrc,
-			frameKey,
-			latestSrc,
-			sandboxUrl,
-			onQuery,
-			title,
-			fastRender,
-			fastRenderModule,
-			pid,
-			nid,
-			failFastRender,
-		],
+		[activeSecondaryFrames, iframeSrc, frameKey, latestSrc, sandboxUrl, onQuery, title],
 	);
 
 	const backToProject = () => {
@@ -464,7 +425,6 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		acknowledgeWorkingBranchSave,
 		appStale,
 		applicationTabs,
-		fastRender,
 		author,
 		backToProject,
 		canManageLinks: canManageProject(project.your_role),
@@ -552,7 +512,6 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 	const {
 		appStale,
 		applicationTabs,
-		fastRender,
 		author,
 		backToProject,
 		canManageLinks,
@@ -829,9 +788,8 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 				</div>
 			)}
 
-			{!fastRender &&
-				(isProvisioning ||
-					(!session && (resolvingMode || (!isApp && !isViewer && !editorDecisionReady)))) &&
+			{(isProvisioning ||
+				(!session && (resolvingMode || (!isApp && !isViewer && !editorDecisionReady)))) &&
 				!showEditorStateFailure &&
 				!showIdentityStateFailure &&
 				!showEditorChoice && (
@@ -854,7 +812,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 					</div>
 				)}
 
-			{(isRunning || fastRender) && (
+			{isRunning && (
 				<>
 					{session?.ephemeral && (
 						<div className="flex items-center gap-1.5 border-b bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">

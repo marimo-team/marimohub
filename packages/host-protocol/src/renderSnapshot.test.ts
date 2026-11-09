@@ -302,13 +302,14 @@ describe('render snapshots', () => {
 	});
 	it('serves a finite, filtered read-only stream with no resumable cursor', async () => {
 		const app = createRenderHostApp({
+			describe: async () => ({ versionId: 'v', capturedAt: 'now', marimoVersion: 'preview' }),
 			load: async (_, id) => ({
 				notebook: { id, project_id: 'p', name: 'Saved', updated_at: 'now' },
 				versionId: 'v',
 				render: captureRenderSnapshot(reply()),
 			}),
 		});
-		const res = await app.request('/notebooks/hub/events?types=cell,document', {
+		const res = await app.request('/notebooks/hub/events?kinds=cell,document', {
 			headers: { 'Last-Event-ID': 'old' },
 		});
 		expect(res.headers.get('cache-control')).toBe('no-store');

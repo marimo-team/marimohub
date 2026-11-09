@@ -1,6 +1,5 @@
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import type { Metrics } from '../../ports/metrics';
-import { renderCaptureOptions } from './hostBridge';
 import type { RenderCaptureConfig } from './hostBridge';
 import { NotFoundError } from '../../errors';
 import { logOperationalError } from '../../operationalLog';
@@ -93,6 +92,8 @@ export class SessionLifecycleService {
 			sessions,
 			persistWorkspace: cfg.persistWorkspace,
 			workdir: cfg.workdir,
+			captureRenders: cfg.captureRenders,
+			captureRenderBridgeLauncher: cfg.captureRenderBridgeLauncher,
 			metrics: cfg.metrics,
 		});
 		this.retirer = new SessionRetirer({

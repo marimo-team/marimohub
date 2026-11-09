@@ -3,10 +3,15 @@ import { setupTestEnv, ACTOR } from '../../testing/fixtures';
 import { makeFakeCompute, makeFsSandbox } from '../../testing/fakes';
 import { SandboxProvisioner } from './SandboxProvisioner';
 import { requestRuntimeHost } from './hostBridge';
+import { RENDER_CAPTURE_TIMEOUT_MS } from './captureRender';
+import type { Metrics } from '../../ports/metrics';
 import { sha256Hex } from '../../internal/sha256';
 
 vi.mock('./hostBridge', () => ({ requestRuntimeHost: vi.fn() }));
-afterEach(() => vi.mocked(requestRuntimeHost).mockReset());
+afterEach(() => {
+	vi.mocked(requestRuntimeHost).mockReset();
+	vi.useRealTimers();
+});
 
 async function setup() {
 	const env = await setupTestEnv();
@@ -25,7 +30,7 @@ async function setup() {
 		notebook,
 		instance,
 		start,
-		capture: (opts: { captureRenders?: boolean; persistEdits?: boolean }) =>
+		capture: (opts: { captureRenders?: boolean; persistEdits?: boolean; metrics?: Metrics }) =>
 			provisioner.captureSession(
 				instance,
 				env.notebooks,
@@ -70,8 +75,9 @@ describe('optional runtime render capture', () => {
 		expect(requestRuntimeHost).toHaveBeenCalledWith(
 			env.instance,
 			{ method: 'GET', path: '/render-snapshot', notebookPath: '/workspace/notebook.py' },
+			expect.any(AbortSignal),
 			undefined,
-			undefined,
+			{ timeoutMs: RENDER_CAPTURE_TIMEOUT_MS },
 		);
 		expect(env.start).not.toHaveBeenCalled();
 		expect(await env.notebooks.getRenderSnapshot(env.project.id, env.notebook.id)).not.toBeNull();
@@ -83,16 +89,41 @@ describe('optional runtime render capture', () => {
 		expect(await env.notebooks.getNotebookContent(env.project.id, env.notebook.id)).toBe('saved');
 		expect(await env.notebooks.getRenderSnapshot(env.project.id, env.notebook.id)).toBeNull();
 	});
-	it('reads the latest source after a slow capture, even when capture fails', async () => {
+	it('reads source while the host hangs and saves at the capture deadline', async () => {
 		const env = await setup();
-		vi.mocked(requestRuntimeHost).mockImplementation(async () => {
-			await env.instance.writeFiles([{ path: '/workspace/notebook.py', content: 'newer edit' }]);
-			throw new Error('capture failed');
+		vi.useFakeTimers();
+		const metrics = { increment: vi.fn(), gauge: vi.fn() };
+		let begin!: () => void;
+		const started = new Promise<void>((resolve) => {
+			begin = resolve;
 		});
-		await env.capture({ captureRenders: true });
-		expect(await env.notebooks.getNotebookContent(env.project.id, env.notebook.id)).toBe(
-			'newer edit',
-		);
+		vi.mocked(requestRuntimeHost).mockImplementation(() => {
+			begin();
+			return new Promise(() => {});
+		});
+		const read = vi.spyOn(env.instance, 'readFileBounded');
+		const capture = env.capture({ captureRenders: true, metrics });
+		await started;
+		await vi.advanceTimersByTimeAsync(0);
+		expect(read).toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(RENDER_CAPTURE_TIMEOUT_MS);
+		await expect(capture).resolves.toBe(true);
+		expect(vi.mocked(requestRuntimeHost).mock.calls[0][2]?.aborted).toBe(true);
+		expect(await env.notebooks.getNotebookContent(env.project.id, env.notebook.id)).toBe('saved');
+		expect(metrics.increment).toHaveBeenCalledWith('render.capture', 1, {
+			outcome: 'timeout',
+			stage: 'host',
+		});
+	});
+	it('counts unavailable hosts without blocking the source save', async () => {
+		const env = await setup();
+		const metrics = { increment: vi.fn(), gauge: vi.fn() };
+		vi.mocked(requestRuntimeHost).mockRejectedValue(new Error('incompatible marimo'));
+		await env.capture({ captureRenders: true, metrics });
+		expect(metrics.increment).toHaveBeenCalledWith('render.capture', 1, {
+			outcome: 'failed',
+			stage: 'host',
+		});
 	});
 	it.each([{ captureRenders: false }, { captureRenders: true, persistEdits: false }])(
 		'does not capture when disabled or ephemeral: %j',

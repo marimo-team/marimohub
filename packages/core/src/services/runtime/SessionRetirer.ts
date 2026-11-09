@@ -1,7 +1,6 @@
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import type { Metrics } from '../../ports/metrics';
-import { renderCaptureOptions } from './hostBridge';
 import type { RenderCaptureConfig } from './hostBridge';
 import { kernelActiveConnections } from './kernelActiveConnections';
 import type { ConnectionProbe } from './kernelActiveConnections';

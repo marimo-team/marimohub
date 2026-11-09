@@ -90,6 +90,7 @@ export const RenderSnapshotSchema = z.object({
 	displays: z.array(displayItem).max(20_000),
 });
 export type RenderSnapshot = z.infer<typeof RenderSnapshotSchema>;
+export const RenderArtifactSchema = RenderSnapshotSchema.omit({ captured_at: true });
 
 function currentExecutions(candidates: RenderSnapshot['executions'], variables: unknown[]) {
 	const bindings = new Map<string, Map<string, z.infer<typeof variable>>>();
