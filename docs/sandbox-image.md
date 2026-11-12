@@ -16,7 +16,7 @@ MARIMOHUB_COMPUTE_IMAGE=ghcr.io/orgname/marimo-sandbox:latest
 ```
 
 Every container-based backend reads this same variable. (`local` runs `uv` on the
-host and needs no image; `e2b` uses an E2B template instead — see
+host and needs no image; `e2b` uses an E2B template and `boxd` a boxd snapshot instead — see
 [Compute](./compute.md).)
 
 Every published variant includes the `marimo-pair` skill. The repository also publishes optional [session surface](./surfaces.md)
@@ -62,6 +62,7 @@ first offered image, then the compute adapter default. Each unavailable stored c
 
 CoreWeave filesystem snapshots restore their captured image. Apps with an offered override skip
 filesystem restore. For E2B, list template IDs in `MARIMOHUB_COMPUTE_E2B_TEMPLATE`.
+For boxd, list snapshot names in `MARIMOHUB_COMPUTE_BOXD_SNAPSHOT`.
 
 `GET /api/v1/capabilities` returns the offered list in `sandbox_images`.
 `GET /api/v1/version` reports the default.
