@@ -1,4 +1,4 @@
-import { deferTeardown, cancelJobRuns, retireLiveApps } from '../shared';
+import { deferTeardown, cancelJobRuns, retireLiveSessions } from '../shared';
 import { retireNotebookPreviews } from '../previews';
 import { notificationRouter } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, NotebookId, Project } from '@marimo-hub/core';
@@ -41,7 +41,7 @@ export async function deleteNotebookAndRetire(
 	await deferTeardown(
 		deps,
 		'notebook.retire_apps',
-		() => retireLiveApps(deps, project.id, (session) => session.notebook_id === notebookId),
+		() => retireLiveSessions(deps, project.id, (session) => session.notebook_id === notebookId),
 		{ project_id: project.id, notebook_id: notebookId },
 	);
 	await cancelJobRuns(deps, project.id, user.id, notebookId);

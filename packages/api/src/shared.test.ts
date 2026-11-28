@@ -467,7 +467,54 @@ describe('createApp defaultHook', () => {
 	});
 });
 
-describe('retireLiveApps lifecycle filter', () => {
+describe('retireLiveSessions lifecycle filter', () => {
+	it('destroys a running editor session without capture when its notebook is deleted', async () => {
+		const { request, deps } = createTestApi();
+		const project = await expectOk<{ id: string }>(
+			await request('POST', '/projects', { name: 'EditorProj', description: 'd' }),
+			201,
+		);
+		const create = async () =>
+			NotebookId.parse(
+				(
+					await expectOk<{ id: string }>(
+						await request('POST', `/projects/${project.id}/notebooks`, {
+							title: 'N',
+							description: '',
+							code: '',
+						}),
+						201,
+					)
+				).id,
+			);
+		const pid = ProjectId.parse(project.id);
+		const [deleted, kept] = [await create(), await create()];
+		const editor = async (nid: NotebookId) => {
+			const session = await deps.services.sessions.createSession({
+				project_id: pid,
+				notebook_id: nid,
+				user_id: ACTOR,
+				mode: 'edit',
+			});
+			await deps.services.sessions.setRunning(pid, session.session_id, 'https://kernel.example');
+			return session.session_id;
+		};
+		const [stopped, untouched] = [await editor(deleted), await editor(kept)];
+		const requestStop = vi.spyOn(deps.services.sessions, 'requestStop');
+
+		expect((await request('DELETE', `/projects/${project.id}/notebooks/${deleted}`)).status).toBe(
+			200,
+		);
+
+		expect((await deps.services.sessions.getSession(pid, stopped)).status).toBe('terminated');
+		expect((await deps.services.sessions.getSession(pid, untouched)).status).toBe('running');
+		expect(
+			(await deps.services.sessions.listActiveByProject(pid)).map((s) => s.session_id),
+		).toEqual([untouched]);
+		// no capture: a stop request would commit a save to the deleted notebook
+		expect(requestStop).not.toHaveBeenCalled();
+	});
+
 	it('retires an app session that is still starting when the project is deleted', async () => {
 		const { request, deps } = createTestApi();
 		const project = await expectOk<{ id: string }>(
