@@ -372,7 +372,7 @@ export function createMcpServer(
 		'delete_notebook',
 		{
 			description:
-				'Soft-delete a notebook from the catalog. Retires live apps and cancels job runs. No session is required.',
+				'Soft-delete a notebook from the catalog. Ends its live sessions (editor changes not saved are discarded) and cancels job runs. No session is required.',
 			annotations: { destructiveHint: true, idempotentHint: true },
 			inputSchema: z.object({
 				project: z.string().describe(PROJECT_REFERENCE_DESCRIPTION),

@@ -46,7 +46,7 @@ import {
 	ProjectIdParam,
 	ProjectMemberResponseSchema,
 	ProjectResponseSchema,
-	retireLiveApps,
+	retireLiveSessions,
 	cancelJobRuns,
 	SecurityLabelsBodySchema,
 	SESSION_ONLY_SECURITY,
@@ -596,7 +596,7 @@ app.openapi(deleteProject, async (c) => {
 		);
 	}
 	await retireNotebookPreviews(deps, pid);
-	await deferTeardown(deps, 'project.retire_apps', () => retireLiveApps(deps, pid), {
+	await deferTeardown(deps, 'project.retire_apps', () => retireLiveSessions(deps, pid), {
 		project_id: pid,
 	});
 	await cancelJobRuns(deps, pid, user.id);

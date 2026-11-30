@@ -612,27 +612,27 @@ export function sessionRetirer(deps: ApiDeps): SessionRetirer {
 }
 
 /**
- * Tear down the project's live app kernels after its content was deleted — they
+ * Tear down the project's live kernels after its content was deleted — apps
  * would otherwise keep serving it (in subdomain exposure the hub is not even in
- * their request path). `scope` narrows to one notebook. Edit sessions are left to
- * the heartbeat reaper: retiring one commits a save to deleted content.
+ * their request path), and an editor's session routes resolve through the
+ * deleted notebook, so it could no longer be listed or stopped while it still
+ * holds its sandbox and counts against its owner's session limit. `scope`
+ * narrows to one notebook. An edit session is destroyed without capture:
+ * capturing would commit a save to deleted content.
  * Best-effort, but every failure is logged: the lifecycle sweep reaps by
- * idle/expiry only — it has no deleted-content check, and an actively-viewed app
- * keeps extending its own deadline — so a stranded app can serve deleted content
- * indefinitely.
+ * idle/expiry only — it has no deleted-content check, and an actively-viewed
+ * session keeps extending its own deadline — so a stranded one can outlive its
+ * content indefinitely.
  */
-export async function retireLiveApps(
+export async function retireLiveSessions(
 	deps: ApiDeps,
 	pid: ProjectId,
 	scope?: (session: Session) => boolean,
 ): Promise<void> {
-	let apps: Session[];
+	let sessions: Session[];
 	try {
-		apps = (await deps.services.sessions.listActiveByProject(pid)).filter(
-			(s) =>
-				(s.status === 'running' || s.status === 'starting') &&
-				!sessionPersistsEdits(s) &&
-				(!scope || scope(s)),
+		sessions = (await deps.services.sessions.listActiveByProject(pid)).filter(
+			(s) => !scope || scope(s),
 		);
 	} catch (err) {
 		logEvent({
@@ -643,14 +643,29 @@ export async function retireLiveApps(
 		});
 		return;
 	}
-	// Per-app, so one failure cannot strand the apps behind it.
-	await mapWithConcurrency(apps, BUCKET_SCAN_CONCURRENCY, async (s) => {
+	// Isolate failures so one sandbox cannot strand the remaining sessions.
+	await mapWithConcurrency(sessions, BUCKET_SCAN_CONCURRENCY, async (s) => {
 		try {
+			if (sessionPersistsEdits(s) && s.stop && ['retained', 'uncertain'].includes(s.stop.outcome)) {
+				// A retained stop can still be terminating. Supersede its receipt by
+				// CAS so teardown can retry without capturing deleted content.
+				const requested = await deps.services.sessions.requestStop(pid, s.session_id, {
+					key: crypto.randomUUID(),
+					previousId: s.stop.id,
+					force: true,
+					trigger: 'reconcile',
+				});
+				await sessionRetirer(deps).stop(requested);
+				return;
+			}
 			const { session, transitioned } = await deps.services.sessions.beginTerminating(
 				pid,
 				s.session_id,
 			);
-			await sessionRetirer(deps).retire(session, { teardown: transitioned });
+			await sessionRetirer(deps).retire(session, {
+				teardown: transitioned,
+				...(sessionPersistsEdits(session) ? { captureBeforeDestroy: false } : {}),
+			});
 		} catch (err) {
 			logEvent({
 				level: 'error',
@@ -666,7 +681,7 @@ export async function retireLiveApps(
 /**
  * Cancel a project's (or one notebook's) active job runs after its content was
  * deleted and destroy their sandboxes — the job counterpart of
- * {@link retireLiveApps}: an unattended run would otherwise finish computing
+ * {@link retireLiveSessions}: an unattended run would otherwise finish computing
  * deleted content. Best-effort and logged; the reconciler reaps whatever slips.
  */
 export async function cancelJobRuns(

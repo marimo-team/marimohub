@@ -94,7 +94,7 @@ Use `project_tag_namespace` to filter [project namespaces](./organizing-projects
 | `update_notebook`      | Replace supplied metadata fields or the complete local source.                    |
 | `sync_notebook_source` | Sync a Git source and report which sessions need restarting.                      |
 | `search_workspace`     | [Search](./search.md) notebooks, code, outputs, and data catalogs, when enabled.  |
-| `delete_notebook`      | Soft-delete a notebook, retire live apps, and cancel job runs.                    |
+| `delete_notebook`      | Soft-delete a notebook, end its live sessions, and cancel job runs.               |
 | `start_session`        | Start or reuse an edit or app session.                                            |
 | `execute_code`         | Run Python in an edit session's live scratchpad.                                  |
 | `stop_session`         | Stop a session and destroy its sandbox, with a save attempt for persistent edits. |
