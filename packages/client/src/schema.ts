@@ -5199,6 +5199,10 @@ export interface components {
 					widget?: 'text' | 'password' | 'textarea' | 'select' | 'toggle' | 'number' | 'kv-pairs';
 					placeholder?: string;
 					file_accept?: string[];
+					/** @enum {string} */
+					code_language?: 'json' | 'toml';
+					/** @enum {string} */
+					code_schema?: 'opencode' | 'claude-settings';
 					group?: string;
 					order?: number;
 					advanced?: boolean;

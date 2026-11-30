@@ -10,6 +10,7 @@ import { devApiTarget, envPort, waitForDevApi } from './devProxy';
 
 // Opt in only files whose imports do not require browser globals.
 const nodeTests = [
+	'scripts/refresh-config-schemas.test.mjs',
 	'src/precompress.test.ts',
 	'src/rejectChunkCycles.test.ts',
 	'src/devProxy.test.ts',

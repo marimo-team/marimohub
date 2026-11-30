@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen } from '@testing-library/react';
 import { installMatchMedia, jsonError, jsonOk, renderWithClient, setupUser } from '@/test/render';
-import App from './App';
+import { createAppRouter } from './App';
+import { RouterProvider } from 'react-router-dom';
 
 const loadedChunks = vi.hoisted((): string[] => []);
 vi.mock('@/components/Workspace/WorkspaceLayout', async (importOriginal) => {
@@ -13,7 +14,15 @@ vi.mock('@/components/Project/Project', async (importOriginal) => {
 	return importOriginal();
 });
 
+const routers: ReturnType<typeof createAppRouter>[] = [];
+function renderApp() {
+	const router = createAppRouter();
+	routers.push(router);
+	return renderWithClient(<RouterProvider router={router} />, { toaster: false });
+}
+
 afterEach(() => {
+	for (const router of routers.splice(0)) router.dispose();
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 	window.history.replaceState({}, '', '/');
@@ -43,7 +52,7 @@ describe('App routes', () => {
 			}),
 		);
 		window.history.replaceState({}, '', '/projects/p1');
-		renderWithClient(<App />, { toaster: false });
+		renderApp();
 		await vi.waitFor(() => expect(loadedChunks).toEqual(['layout', 'project']));
 		await vi.waitFor(() => expect(pending.some((url) => url === '/api/v1/projects/p1')).toBe(true));
 	});
@@ -72,7 +81,7 @@ describe('App routes', () => {
 				throw new Error(`unexpected fetch: ${url}`);
 			}),
 		);
-		renderWithClient(<App />, { toaster: false });
+		renderApp();
 		expect(
 			await screen.findByRole('heading', { name: appOnly ? 'Apps' : 'Projects' }),
 		).toBeVisible();
@@ -114,7 +123,7 @@ describe('App routes', () => {
 		);
 		window.history.replaceState({}, '', path);
 
-		renderWithClient(<App />, { toaster: false });
+		renderApp();
 
 		expect(await screen.findByRole('heading', { name: 'Projects' })).toBeInTheDocument();
 		expect(window.location.pathname).toBe('/projects');
@@ -127,7 +136,7 @@ describe('App routes', () => {
 		const fetch = vi.fn(async () => jsonError('UNAUTHORIZED', 'Sign in required', 401));
 		vi.stubGlobal('fetch', fetch);
 		window.history.replaceState({}, '', '/admin/colors');
-		renderWithClient(<App />, { toaster: false });
+		renderApp();
 		expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeVisible();
 		expect(screen.queryByRole('heading', { name: 'Colors' })).not.toBeInTheDocument();
 		expect(screen.queryByRole('table')).not.toBeInTheDocument();
@@ -159,7 +168,7 @@ describe('App routes', () => {
 			}),
 		);
 		window.history.replaceState({}, '', '/admin/colors');
-		renderWithClient(<App />, { toaster: false });
+		renderApp();
 		expect(await screen.findByRole('heading', { name: 'Something went wrong' })).toBeVisible();
 		expect(screen.queryByRole('heading', { name: 'Colors' })).not.toBeInTheDocument();
 		expect(screen.queryByRole('table')).not.toBeInTheDocument();
@@ -192,7 +201,7 @@ describe('App routes', () => {
 		);
 		window.history.replaceState({}, '', '/admin');
 
-		renderWithClient(<App />, { toaster: false });
+		renderApp();
 
 		expect(await screen.findByRole('heading', { name: 'Users' })).toBeInTheDocument();
 		expect(window.location.pathname).toBe('/admin/users');
@@ -222,7 +231,7 @@ describe('App routes', () => {
 		);
 		window.history.replaceState({}, '', '/admin/users');
 
-		renderWithClient(<App />, { toaster: false });
+		renderApp();
 
 		expect(await screen.findByText('Something went wrong')).toBeInTheDocument();
 		expect(screen.getByText('Internal server error')).toBeInTheDocument();
@@ -263,7 +272,7 @@ describe('App routes', () => {
 		);
 		window.history.replaceState({}, '', '/admin/users');
 
-		renderWithClient(<App />, { toaster: false });
+		renderApp();
 
 		expect(await screen.findByRole('heading', { name: 'Users' })).toBeInTheDocument();
 		expect(screen.getByRole('navigation', { name: 'Admin' })).toBeInTheDocument();
@@ -309,7 +318,7 @@ describe('App routes', () => {
 		);
 		window.history.replaceState({}, '', '/admin/debug');
 
-		renderWithClient(<App />, { toaster: false });
+		renderApp();
 
 		expect(
 			await screen.findByRole('heading', { name: 'Sandbox startup time' }),
@@ -341,8 +350,11 @@ describe('App module load', () => {
 		);
 		window.history.replaceState({}, '', '/cli/login');
 		vi.resetModules();
-		const { default: FreshApp } = await import('./App');
-		renderWithClient(<FreshApp />, { toaster: false });
+		const { createAppRouter: createFreshRouter } = await import('./App');
+		const { RouterProvider: FreshRouterProvider } = await import('react-router-dom');
+		const router = createFreshRouter();
+		routers.push(router);
+		renderWithClient(<FreshRouterProvider router={router} />, { toaster: false });
 		expect(await screen.findByRole('heading', { name: 'Invalid CLI login request' })).toBeVisible();
 		expect(loadedChunks).toEqual([]);
 	});

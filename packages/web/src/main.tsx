@@ -5,7 +5,8 @@ import { lazy, StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClientProvider } from '@tanstack/react-query';
 import './index.css';
-import App from './App.tsx';
+import { createAppRouter } from './App.tsx';
+import { RouterProvider } from 'react-router-dom';
 import { preloadInitialRoute } from './lib/initialRoute';
 import type { InitialRoutes } from './lib/initialRoute';
 import { queryClient } from './api/queryClient';
@@ -52,11 +53,12 @@ async function bootstrap() {
 		console.warn('Could not fully initialize the deployment theme.', error);
 	}
 	const initialRoutes = await initialRoute;
+	const router = createAppRouter(initialRoutes);
 	createRoot(document.getElementById('root')!).render(
 		<StrictMode>
 			<QueryClientProvider client={queryClient}>
 				<BrandingContext value={branding}>
-					<App initialRoutes={initialRoutes} />
+					<RouterProvider router={router} />
 				</BrandingContext>
 				{import.meta.env.DEV && (
 					<Suspense fallback={null}>

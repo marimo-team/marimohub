@@ -93,6 +93,8 @@ const KindDescriptorSchema = z
 					.optional(),
 				placeholder: z.string().optional(),
 				file_accept: z.array(z.string()).optional(),
+				code_language: z.enum(['json', 'toml']).optional(),
+				code_schema: z.enum(['opencode', 'claude-settings']).optional(),
 				group: z.string().optional(),
 				order: z.number().optional(),
 				advanced: z.boolean().optional(),

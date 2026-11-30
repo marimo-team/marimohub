@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChevronRight, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { TextField as AriaTextField, FieldError, Label, TextArea } from 'react-aria-components';
+import type { ConfigurationEditorProps } from './ConfigurationEditor';
 import { TextFileImport } from './TextFileImport';
 import { Button, IconButton, TextField } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -22,6 +23,21 @@ import {
 	unionBranches,
 } from './model';
 import type { FieldHint, JsonSchemaNode, SecretSources, UiHints } from './model';
+
+const ConfigurationEditor = lazy(() =>
+	import('./ConfigurationEditor').catch(() => ({ default: ConfigurationEditorFallback })),
+);
+
+function ConfigurationEditorFallback({ label, value, onChange, error }: ConfigurationEditorProps) {
+	return (
+		<>
+			<p role="alert" className="text-xs text-muted-foreground">
+				The code editor could not load. You can still edit and save as plain text.
+			</p>
+			<TextAreaField label={label} value={value} onChange={onChange} error={error} />
+		</>
+	);
+}
 
 // Stable ids for editable rows (kv pairs, list items): keying by index would
 // remount inputs on removal and lose focus; keying by content remounts per
@@ -197,19 +213,26 @@ function SchemaFieldControl(props: SchemaFieldProps) {
 					/>
 				);
 			}
-			if (hint?.widget === 'textarea') {
+			if (hint?.code_language || hint?.widget === 'textarea') {
+				const text = typeof value === 'string' ? value : '';
+				const fieldProps = { label, value: text, onChange, error };
+				const textArea = <TextAreaField {...fieldProps} placeholder={placeholderFor(node, hint)} />;
 				return (
 					<FieldShell description={node.description}>
-						<TextAreaField
-							label={label}
-							placeholder={placeholderFor(node, hint)}
-							value={typeof value === 'string' ? value : ''}
-							onChange={onChange}
-							error={error}
-						/>
+						{hint.code_language ? (
+							<Suspense fallback={textArea}>
+								<ConfigurationEditor
+									{...fieldProps}
+									language={hint.code_language}
+									schema={hint.code_schema}
+								/>
+							</Suspense>
+						) : (
+							textArea
+						)}
 						{hint.file_accept && (
 							<TextFileImport
-								key={typeof value === 'string' ? value : ''}
+								key={text}
 								label={label}
 								accept={hint.file_accept}
 								maxBytes={node['x-max-utf8-bytes']}
