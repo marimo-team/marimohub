@@ -247,6 +247,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 						deps,
 						model,
 						context,
+						agentContext: await deps.integrations?.resolveAgentContext(pid),
 						messages,
 						turn,
 						session,

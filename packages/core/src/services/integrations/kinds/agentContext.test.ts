@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ValidationError } from '../../../errors';
 import { createProjectId, createSessionId, UserId } from '../../../ids';
 import { MemoryBucket } from '../../../testing/MemoryBucket';
@@ -21,6 +21,7 @@ function stores() {
 		codec: new AesGcmSecretCodec({ kek: TEST_KEK }),
 	};
 	return {
+		registry: options.registry,
 		org: new OrgIntegrationsStore(options),
 		project: new ProjectIntegrationsStore(options),
 		pid: createProjectId(),
@@ -244,4 +245,155 @@ it('leaves the previous version intact after an invalid update', async () => {
 		current_version: 1,
 		config: { instructions: 'valid' },
 	});
+});
+
+it('resolves chat context without rendering unrelated integrations or exposing agent settings', async () => {
+	const { org, project, pid, registry } = stores();
+	await project.create(
+		pid,
+		{ kind: 'startup_script', name: 'startup', config: { script: 'echo hello' } },
+		actor,
+	);
+	const render = vi.spyOn(registry.get('startup_script'), 'render').mockImplementation(() => {
+		throw new Error('Must not render');
+	});
+	await org.create(
+		{
+			kind: 'agent_context',
+			name: 'org',
+			config: {
+				instructions: 'Org guidance',
+				skills: [{ name: 'team', content: '---\ndescription: Team workflow\n---\nSkill body' }],
+				opencode_json: '{"model":"sandbox-only"}',
+			},
+		},
+		actor,
+	);
+	await project.create(
+		pid,
+		{ kind: 'agent_context', name: 'project', config: { instructions: 'Project guidance' } },
+		actor,
+	);
+	const result = await project.resolveAgentContext(pid);
+	expect(render).not.toHaveBeenCalled();
+	render.mockRestore();
+	expect(result).toEqual({
+		instructions: 'Org guidance\n\n## Project\n\nProject guidance',
+		skills: [
+			{
+				name: 'team',
+				description: 'Team workflow',
+				content: '---\ndescription: Team workflow\n---\nSkill body',
+			},
+		],
+	});
+});
+
+it('applies chat shadowing, disabled opt-outs, and duplicate skill validation', async () => {
+	const { org, project, pid } = stores();
+	await org.create(
+		{
+			kind: 'agent_context',
+			name: 'team',
+			config: { instructions: 'org', skills: [{ name: 'shared', content: 'org skill' }] },
+		},
+		actor,
+	);
+	const local = await project.create(
+		pid,
+		{ kind: 'agent_context', name: 'team', config: { instructions: 'project' } },
+		actor,
+	);
+	expect(await project.resolveAgentContext(pid)).toEqual({ instructions: 'project', skills: [] });
+	await project.update(pid, local.id, { enabled: false }, actor);
+	expect(await project.resolveAgentContext(pid)).toEqual({ instructions: '', skills: [] });
+	await org.create(
+		{
+			kind: 'agent_context',
+			name: 'another',
+			config: { skills: [{ name: 'duplicate', content: 'one' }] },
+		},
+		actor,
+	);
+	await project.create(
+		pid,
+		{
+			kind: 'agent_context',
+			name: 'other',
+			config: { skills: [{ name: 'duplicate', content: 'two' }] },
+		},
+		actor,
+	);
+	await expect(project.resolveAgentContext(pid)).rejects.toThrow(/Duplicate agent skill/);
+});
+
+it.each([
+	['missing frontmatter', '# Skill body', undefined],
+	['invalid YAML', '---\ndescription: [broken\n---\nBody', undefined],
+	['non-string description', '---\ndescription: [one, two]\n---\nBody', undefined],
+	['non-object metadata', '---\nplain text\n---\nBody', undefined],
+	['unterminated frontmatter', '---\ndescription: Hidden\nBody', undefined],
+	['CRLF frontmatter', '---\r\ndescription: Windows skill\r\n---\r\nBody', 'Windows skill'],
+	[
+		'multiline description',
+		'---\ndescription: >-\n  Analyze\n  datasets\n---\nBody',
+		'Analyze datasets',
+	],
+	['long description', `---\ndescription: ${'x'.repeat(2001)}\n---\nBody`, 'x'.repeat(2000)],
+])('keeps complete skills available with %s', async (_label, content, description) => {
+	const { org, project, pid } = stores();
+	await org.create(
+		{ kind: 'agent_context', name: 'team', config: { skills: [{ name: 'skill', content }] } },
+		actor,
+	);
+	expect(await project.resolveAgentContext(pid)).toEqual({
+		instructions: '',
+		skills: [{ name: 'skill', content, description }],
+	});
+});
+
+it('does not inherit disabled integrations or another project context', async () => {
+	const { org, project, pid } = stores();
+	const shared = await org.create(
+		{
+			kind: 'agent_context',
+			name: 'org',
+			config: {
+				instructions: 'Disabled org',
+				skills: [{ name: 'shared', content: 'Disabled skill' }],
+			},
+		},
+		actor,
+	);
+	await org.update(shared.id, { enabled: false }, actor);
+	const local = await project.create(
+		pid,
+		{ kind: 'agent_context', name: 'local', config: { instructions: 'Disabled project' } },
+		actor,
+	);
+	await project.update(pid, local.id, { enabled: false }, actor);
+	await project.create(
+		createProjectId(),
+		{
+			kind: 'agent_context',
+			name: 'other',
+			config: {
+				instructions: 'Another project',
+				skills: [{ name: 'private', content: 'Private skill' }],
+			},
+		},
+		actor,
+	);
+	expect(await project.resolveAgentContext(pid)).toEqual({ instructions: '', skills: [] });
+});
+
+it('honors same-name shadowing by another integration kind', async () => {
+	const { org, project, pid } = stores();
+	await org.create({ kind: 'agent_context', name: 'team', config: { instructions: 'Org' } }, actor);
+	await project.create(
+		pid,
+		{ kind: 'startup_script', name: 'team', config: { script: 'echo hello' } },
+		actor,
+	);
+	expect(await project.resolveAgentContext(pid)).toEqual({ instructions: '', skills: [] });
 });

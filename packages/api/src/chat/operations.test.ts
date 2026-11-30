@@ -1,3 +1,5 @@
+import { CHAT_LIMITS } from '@marimo-hub/core/chat';
+import { defaultRegistry, OrgIntegrationsStore, ProjectIntegrationsStore } from '@marimo-hub/core';
 import { describe, expect, it, vi } from 'vitest';
 import { MockLanguageModelV3 } from 'ai/test';
 import { ACTOR, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
@@ -5,7 +7,7 @@ import type { AuthenticatedPrincipal, ProjectId } from '@marimo-hub/core';
 import { NotFoundError } from '@marimo-hub/core/errors';
 import { withRequestMemo } from '../requestMemo';
 import { createInitializedBucket, createTestApi, expectOk } from '../testing';
-import { chatAi, textStream } from '../testing/chat';
+import { chatAi, chatModel, toolCallStream, textStream } from '../testing/chat';
 import { createConversation, executeTurn, getConversation } from './operations';
 
 const principal: AuthenticatedPrincipal = {
@@ -57,4 +59,211 @@ describe('executeTurn', () => {
 		});
 		expect(saved.conversation.last_error).toBeTruthy();
 	});
+});
+
+it('inherits org and project instructions and loads skills, refreshing on the next turn', async () => {
+	const model = chatModel(
+		toolCallStream('load_agent_skill', { name: 'analytics' }),
+		textStream('Done'),
+		textStream('Updated'),
+	);
+	const { integrations, org, input } = await contextFixture(model);
+	await org.create(
+		{
+			kind: 'agent_context',
+			name: 'org',
+			config: {
+				instructions: 'Use org conventions.',
+				skills: [
+					{
+						name: 'analytics',
+						content: '---\ndescription: Analyze datasets\n---\nUse the special analytics workflow.',
+					},
+				],
+			},
+		},
+		ACTOR,
+	);
+	const local = await integrations.create(
+		input.pid,
+		{
+			kind: 'agent_context',
+			name: 'project',
+			config: {
+				instructions: 'Use project conventions.',
+				skills: [{ name: 'project-skill', content: '# Project skill' }],
+			},
+		},
+		ACTOR,
+	);
+	await executeTurn({ ...input, content: 'Analyze data' });
+	const first = JSON.stringify(model.doStreamCalls[0].prompt);
+	expect(first).toContain('Use org conventions.');
+	expect(first).toContain('Use project conventions.');
+	expect(first).toContain('Analyze datasets');
+	expect(first).toContain('project-skill');
+	expect(first).not.toContain('Use the special analytics workflow.');
+	expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain(
+		'Use the special analytics workflow.',
+	);
+	await integrations.update(
+		input.pid,
+		local.id,
+		{ config: { instructions: 'Updated project conventions.' } },
+		ACTOR,
+	);
+	await executeTurn({ ...input, content: 'Continue' });
+	const updated = model.doStreamCalls[2].prompt.filter((message) => message.role === 'system');
+	expect(JSON.stringify(updated)).toContain('Updated project conventions.');
+	expect(JSON.stringify(updated)).not.toContain('Use project conventions.');
+});
+
+async function contextFixture(model = chatModel(textStream('Done'))) {
+	const bucket = await createInitializedBucket();
+	const options = { bucket, registry: defaultRegistry() };
+	const integrations = new ProjectIntegrationsStore(options);
+	const org = new OrgIntegrationsStore(options);
+	const api = createTestApi({ bucket, deps: { ...chatAi(model), integrations } });
+	const { id: pid } = await expectOk<{ id: ProjectId }>(
+		await api.request('POST', '/projects', { name: 'Context', description: '' }),
+		201,
+	);
+	const context = { deps: withRequestMemo(api.deps), principal, pid };
+	const { conversation } = await createConversation(context);
+	return {
+		integrations,
+		org,
+		model,
+		input: { ...context, cid: conversation.id, content: 'Help with this project' },
+	};
+}
+
+it('fails before contacting the model on skill collisions and permits retry after repair', async () => {
+	const { integrations, org, model, input } = await contextFixture();
+	const config = { skills: [{ name: 'shared', content: 'Skill body' }] };
+	await org.create({ kind: 'agent_context', name: 'org', config }, ACTOR);
+	const local = await integrations.create(
+		input.pid,
+		{ kind: 'agent_context', name: 'project', config },
+		ACTOR,
+	);
+	await expect(executeTurn(input)).rejects.toThrow('Duplicate agent skill');
+	expect(model.doStreamCalls).toHaveLength(0);
+	const failed = await getConversation(input);
+	expect(failed.conversation.pending).toBeUndefined();
+	expect(failed.conversation.last_error).toBeTruthy();
+	await integrations.update(input.pid, local.id, { enabled: false }, ACTOR);
+	const recovered = await executeTurn(input);
+	expect(model.doStreamCalls).toHaveLength(1);
+	expect(recovered.conversation.last_error).toBeUndefined();
+});
+
+it('does not disclose a context backend failure or call the model with partial context', async () => {
+	const { integrations, model, input } = await contextFixture();
+	const resolve = vi
+		.spyOn(integrations, 'resolveAgentContext')
+		.mockRejectedValueOnce(new Error('private backend diagnostic'));
+	await expect(executeTurn(input)).rejects.not.toThrow('private backend diagnostic');
+	expect(model.doStreamCalls).toHaveLength(0);
+	const failed = await getConversation(input);
+	expect(JSON.stringify(failed)).not.toContain('private backend diagnostic');
+	expect(failed.conversation.pending).toBeUndefined();
+	resolve.mockRestore();
+	await executeTurn(input);
+	expect(model.doStreamCalls).toHaveLength(1);
+});
+
+it('removes inherited instructions and the skill tool after an org integration is disabled', async () => {
+	const { org, model, input } = await contextFixture(
+		chatModel(textStream('Before'), textStream('After')),
+	);
+	const shared = await org.create(
+		{
+			kind: 'agent_context',
+			name: 'org',
+			config: {
+				instructions: 'Unique org instruction',
+				skills: [{ name: 'shared', content: 'Skill body' }],
+			},
+		},
+		ACTOR,
+	);
+	await executeTurn(input);
+	expect(model.doStreamCalls[0].tools?.some((tool) => tool.name === 'load_agent_skill')).toBe(true);
+	await org.update(shared.id, { enabled: false }, ACTOR);
+	await executeTurn(input);
+	expect(model.doStreamCalls[1].tools?.some((tool) => tool.name === 'load_agent_skill')).toBe(
+		false,
+	);
+	expect(JSON.stringify(model.doStreamCalls[1].prompt)).not.toContain('Unique org instruction');
+});
+
+it.each([{ name: 'missing' }, { name: '../private' }, {}, { name: 42 }])(
+	'rejects invalid skill requests %j without returning skill bodies',
+	async (args) => {
+		const model = chatModel(
+			toolCallStream('load_agent_skill', args),
+			textStream('Cannot load that skill'),
+		);
+		const { org, input } = await contextFixture(model);
+		await org.create(
+			{
+				kind: 'agent_context',
+				name: 'org',
+				config: { skills: [{ name: 'allowed', content: 'Unique private skill body' }] },
+			},
+			ACTOR,
+		);
+		const result = await executeTurn(input);
+		expect(model.doStreamCalls).toHaveLength(2);
+		expect(JSON.stringify(model.doStreamCalls[1].prompt)).not.toContain(
+			'Unique private skill body',
+		);
+		expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('error');
+		expect(result.conversation.pending).toBeUndefined();
+		expect(result.conversation.continuation).toBeUndefined();
+	},
+);
+
+it('pauses before sending oversized inherited context to the provider', async () => {
+	const { integrations, model, input } = await contextFixture();
+	for (let i = 0; i < 18; i++) {
+		await integrations.create(
+			input.pid,
+			{ kind: 'agent_context', name: `context-${i}`, config: { instructions: 'x'.repeat(32768) } },
+			ACTOR,
+		);
+	}
+	const result = await executeTurn(input);
+	expect(model.doStreamCalls).toHaveLength(0);
+	expect(result.conversation.continuation).toMatchObject({
+		status: 'paused',
+		reason: 'context_limit',
+	});
+	expect(result.conversation.pending).toBeUndefined();
+});
+
+it('counts skill loading against the tool budget and pauses without uncertain mutations', async () => {
+	const model = chatModel(
+		...Array.from({ length: CHAT_LIMITS.toolCallsPerTurn + 1 }, () =>
+			toolCallStream('load_agent_skill', { name: 'allowed' }),
+		),
+	);
+	const { org, input } = await contextFixture(model);
+	await org.create(
+		{
+			kind: 'agent_context',
+			name: 'org',
+			config: { skills: [{ name: 'allowed', content: 'Skill body' }] },
+		},
+		ACTOR,
+	);
+	const result = await executeTurn(input);
+	expect(model.doStreamCalls).toHaveLength(CHAT_LIMITS.toolCallsPerTurn + 1);
+	expect(result.conversation.continuation).toMatchObject({
+		status: 'paused',
+		reason: 'tool_limit',
+		unresolved_calls: [],
+	});
+	expect(result.conversation.pending).toBeUndefined();
 });

@@ -98,6 +98,13 @@ The assistant has the same tools as the [MCP server](./mcp.md), under the caller
 project permissions. Read-only tools run without consent, except
 [data discovery tools](./mcp.md#discover-data) that can start compute and send data to the model provider.
 
+Each turn inherits the current instructions and skills from active org and project
+[Agent context integrations](./surfaces.md#shared-instructions-and-skills).
+Chat receives skill names and descriptions, then loads complete skills with
+`load_agent_skill`. Skills without valid descriptions remain available by name.
+This context remains subject to deployment rules and tool permissions.
+Claude Code and OpenCode settings apply only to sandbox agents.
+
 Tools that change something show a consent card: allow once, always allow that kind of action
 in this project, or refuse. Consent cards show the code or source that the call submits.
 Irreversible actions (`update_notebook`, `sync_notebook_source`, `delete_notebook`,
