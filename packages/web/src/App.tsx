@@ -5,7 +5,7 @@ import { SEARCH_ROUTE, PROJECT_SEARCH_ROUTE } from '@/lib/workspaceSearch';
 import { useWorkspaceSearchShortcut } from '@/hooks/useWorkspaceSearchShortcut';
 import { Suspense } from 'react';
 import { lazyRoute } from '@/lib/lazyRoute';
-import { BrowserRouter, Routes, Route, Navigate, matchRoutes } from 'react-router-dom';
+import { Routes, Route, Navigate, matchRoutes } from 'react-router-dom';
 import { QueryErrorResetBoundary } from '@tanstack/react-query';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
@@ -292,15 +292,13 @@ function AppContent({ initialRoutes }: { initialRoutes: InitialRoutes }) {
 function App({ initialRoutes = {} }: { initialRoutes?: InitialRoutes }) {
 	return (
 		<AppErrorBoundary>
-			<BrowserRouter basename={appBasePath()}>
-				<ThemeProvider>
-					<AuthProvider>
-						<AuthGate>
-							<AppContent initialRoutes={initialRoutes} />
-						</AuthGate>
-					</AuthProvider>
-				</ThemeProvider>
-			</BrowserRouter>
+			<ThemeProvider>
+				<AuthProvider>
+					<AuthGate>
+						<AppContent initialRoutes={initialRoutes} />
+					</AuthGate>
+				</AuthProvider>
+			</ThemeProvider>
 		</AppErrorBoundary>
 	);
 }

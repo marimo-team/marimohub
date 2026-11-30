@@ -761,7 +761,9 @@ describe('ProjectIntegrationsPanel — create flow', () => {
 		await user.type(screen.getByLabelText('Host'), 'db.internal');
 		await user.click(screen.getByRole('button', { name: /add integration/i }));
 
-		expect(await screen.findByText(/lowercase letters, digits, and hyphens/i)).toBeInTheDocument();
+		expect(
+			await screen.findByText('Lowercase letters, digits, and hyphens; starting with a letter.'),
+		).toBeInTheDocument();
 		expect(calls.find((c) => c.method === 'POST')).toBeUndefined();
 	});
 
@@ -1215,4 +1217,124 @@ describe('ProjectIntegrationsPanel — copy from another project', () => {
 			screen.queryByRole('button', { name: /Copy from another project/ }),
 		).not.toBeInTheDocument();
 	});
+});
+
+describe('configuration submission guardrails', () => {
+	const kind = (value: string): IntegrationKind => ({
+		...customEnvKind,
+		kind: 'agent_context',
+		title: 'Agent context',
+		json_schema: {
+			type: 'object',
+			properties: { settings: { type: 'string', default: value } },
+		},
+		ui_hints: { settings: { code_language: 'json', code_schema: 'claude-settings' } },
+	});
+
+	it.each(['{', '[]', '{"x":1,}'])(
+		'blocks saving and testing malformed configuration: %s',
+		async (value) => {
+			const user = setupUser();
+			const { calls } = setup({}, { kinds: [kind(value)], entries: [] });
+			await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+			await user.click(await screen.findByTestId('kind-card'));
+			await user.type(screen.getByLabelText('Name'), 'agent');
+			await user.click(screen.getByRole('button', { name: 'Test connection' }));
+			await user.click(screen.getByRole('button', { name: 'Add integration' }));
+			expect(calls.filter((call) => call.method === 'POST')).toEqual([]);
+			expect(screen.getByRole('button', { name: 'Add integration' })).toBeInTheDocument();
+		},
+	);
+
+	it('preserves unknown settings in test and save requests', async () => {
+		const user = setupUser();
+		const value = '{"future_setting":{"enabled":true}}';
+		const { calls } = setup({}, { kinds: [kind(value)], entries: [] });
+		await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+		await user.click(await screen.findByTestId('kind-card'));
+		await user.type(screen.getByLabelText('Name'), 'agent');
+		await user.click(screen.getByRole('button', { name: 'Test connection' }));
+		await waitFor(() => expect(calls.some((call) => call.url.endsWith('/test'))).toBe(true));
+		await user.click(screen.getByRole('button', { name: 'Add integration' }));
+		await waitFor(() => expect(calls.filter((call) => call.method === 'POST')).toHaveLength(2));
+		for (const call of calls.filter((call) => call.method === 'POST'))
+			expect(call.body).toMatchObject({ config: { settings: value } });
+	});
+
+	it('keeps the configuration available after a failed update', async () => {
+		const user = setupUser();
+		const value = '{"future_setting":true}';
+		const integration = entry({ kind: 'agent_context' });
+		setup(
+			{},
+			{
+				kinds: [kind(value)],
+				entries: [integration],
+				patchError: true,
+				details: { i_1: { ...integration, config: { settings: value } } },
+			},
+		);
+		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		await user.click(await screen.findByRole('button', { name: 'Save changes' }));
+		expect(await screen.findByText('boom')).toBeInTheDocument();
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled());
+		const field = await screen.findByRole('textbox', { name: 'Settings' });
+		expect(field.textContent || (field as HTMLTextAreaElement).value).toBe(value);
+	});
+});
+
+describe('integration editing UX', () => {
+	it('links the error summary to the name field', async () => {
+		const user = setupUser();
+		setup({}, { kinds: [postgresKind], entries: [] });
+		await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+		await user.click(await screen.findByTestId('kind-card'));
+		await user.click(screen.getByRole('button', { name: 'Add integration' }));
+		await user.click(screen.getByRole('button', { name: /^Name: Lowercase/ }));
+		expect(screen.getByRole('textbox', { name: 'Name' })).toHaveFocus();
+	});
+
+	it('keeps inline edits when leaving is cancelled', async () => {
+		const user = setupUser();
+		setup({}, { kinds: [postgresKind], entries: [] });
+		await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+		await user.click(await screen.findByTestId('kind-card'));
+		await user.type(screen.getByRole('textbox', { name: 'Name' }), 'draft');
+		await user.click(screen.getByRole('button', { name: 'Back' }));
+		await user.click(screen.getByRole('button', { name: 'Cancel' }));
+		expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('draft');
+		await user.click(screen.getByRole('button', { name: 'Back' }));
+		await user.click(screen.getByRole('button', { name: 'Discard changes' }));
+		expect(await screen.findByTestId('kind-card')).toBeInTheDocument();
+	});
+
+	it('protects modal edits on Escape and Close', async () => {
+		const user = setupUser();
+		setup({ modalEditor: true }, { kinds: [postgresKind], entries: [] });
+		await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+		await user.click(await screen.findByTestId('kind-card'));
+		await user.type(screen.getByRole('textbox', { name: 'Name' }), 'draft');
+		await user.keyboard('{Escape}');
+		await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+		const editor = screen.getByRole('dialog', { name: 'Add Postgres' });
+		expect(within(editor).getByRole('textbox', { name: 'Name' })).toHaveValue('draft');
+		await user.click(within(editor).getByRole('button', { name: 'Close' }));
+		await user.click(screen.getByRole('button', { name: 'Discard changes' }));
+		await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+	});
+});
+
+it('keeps remaining errors in the summary as fields are corrected', async () => {
+	const user = setupUser();
+	setup({}, { kinds: [postgresKind], entries: [] });
+	await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+	await user.click(await screen.findByTestId('kind-card'));
+	await user.click(screen.getByRole('button', { name: 'Add integration' }));
+	expect(screen.getByRole('button', { name: 'host: Required' })).toBeInTheDocument();
+	await user.type(screen.getByRole('textbox', { name: 'Name' }), 'valid');
+	expect(screen.queryByRole('button', { name: /^Name: Lowercase/ })).not.toBeInTheDocument();
+	await user.click(screen.getByRole('button', { name: 'host: Required' }));
+	expect(screen.getByRole('textbox', { name: 'Host' })).toHaveFocus();
+	await user.type(screen.getByRole('textbox', { name: 'Host' }), 'db.example');
+	expect(screen.queryByText('Fix these fields before continuing:')).not.toBeInTheDocument();
 });

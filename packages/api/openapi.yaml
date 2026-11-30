@@ -5091,6 +5091,16 @@ components:
                 type: array
                 items:
                   type: string
+              code_language:
+                type: string
+                enum:
+                  - json
+                  - toml
+              code_schema:
+                type: string
+                enum:
+                  - opencode
+                  - claude-settings
               group:
                 type: string
               order:

@@ -330,6 +330,15 @@ export function validateValue(
 			if (typeof value === 'string') {
 				if (value === '') {
 					if (required && node.default === undefined && !node.enum) at(path, 'Required');
+				} else if (
+					node['x-max-utf8-bytes'] !== undefined &&
+					new TextEncoder().encode(value).length > node['x-max-utf8-bytes']
+				) {
+					at(path, `Must be at most ${node['x-max-utf8-bytes']} UTF-8 bytes`);
+				} else if (node.minLength !== undefined && value.length < node.minLength) {
+					at(path, `Must be at least ${node.minLength} characters`);
+				} else if (node.maxLength !== undefined && value.length > node.maxLength) {
+					at(path, `Must be at most ${node.maxLength} characters`);
 				} else if (node.pattern && !new RegExp(node.pattern).test(value)) {
 					at(path, 'Invalid format');
 				}

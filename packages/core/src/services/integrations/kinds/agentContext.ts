@@ -70,8 +70,20 @@ export const agentContext = defineIntegration({
 		instructions: { order: 1, widget: 'textarea' },
 		skills: { order: 2 },
 		'skills.*.content': { widget: 'textarea' },
-		opencode_json: { order: 3, widget: 'textarea' },
-		claude_settings_json: { order: 4, widget: 'textarea' },
+		opencode_json: {
+			order: 3,
+			widget: 'textarea',
+			code_language: 'json',
+			code_schema: 'opencode',
+			file_accept: ['.json'],
+		},
+		claude_settings_json: {
+			order: 4,
+			widget: 'textarea',
+			code_language: 'json',
+			code_schema: 'claude-settings',
+			file_accept: ['.json'],
+		},
 	},
 	validate: validateAgentSkills,
 	render({ config }) {

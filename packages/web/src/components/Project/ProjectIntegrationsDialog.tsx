@@ -1,4 +1,11 @@
-import { useMemo, useState } from 'react';
+import {
+	IntegrationEditorGuard,
+	useIntegrationGuard,
+	useIntegrationDirty,
+} from './IntegrationEditorGuard';
+import { FormErrorSummary } from '@/components/form/schema-form/FormErrorSummary';
+import { validateCodeFields } from '@/components/form/schema-form/codeValidation';
+import { useMemo, useRef, useState } from 'react';
 import {
 	AMBIENT_ENV_CONFLICT_HELP,
 	INTEGRATION_TEST_HELP,
@@ -160,11 +167,13 @@ export function ProjectIntegrationsPanel({
 	modalEditor?: boolean;
 }) {
 	return (
-		<IntegrationsContent
-			scope={{ pid: project.id }}
-			canManage={canManageProject(project.your_role)}
-			modalEditor={modalEditor}
-		/>
+		<IntegrationEditorGuard>
+			<IntegrationsContent
+				scope={{ pid: project.id }}
+				canManage={canManageProject(project.your_role)}
+				modalEditor={modalEditor}
+			/>
+		</IntegrationEditorGuard>
 	);
 }
 
@@ -176,12 +185,27 @@ export interface OrgIntegrationsDialogProps {
 // No client-side gating: only super admins can open this, and the server
 // rejects everyone else anyway.
 export function OrgIntegrationsDialog({ isOpen, onClose }: OrgIntegrationsDialogProps) {
-	return <IntegrationsDialog isOpen={isOpen} onClose={onClose} />;
+	return (
+		<IntegrationEditorGuard>
+			<IntegrationsDialog isOpen={isOpen} onClose={onClose} />
+		</IntegrationEditorGuard>
+	);
 }
 
 function IntegrationsDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
+	const guard = useIntegrationGuard();
 	return (
-		<DialogModal isOpen={isOpen} onClose={onClose} title="Org integrations" width="xl">
+		<DialogModal
+			isOpen={isOpen}
+			onClose={() =>
+				guard.requestLeave(() => {
+					guard.reset();
+					onClose();
+				})
+			}
+			title="Org integrations"
+			width="xl"
+		>
 			<IntegrationsContent key={String(isOpen)} scope="org" canManage enabled={isOpen} />
 		</DialogModal>
 	);
@@ -199,11 +223,15 @@ function IntegrationsContent({
 	modalEditor?: boolean;
 }) {
 	const [view, setView] = useState<View>({ mode: 'list' });
+	const guard = useIntegrationGuard();
 	const kindsQuery = useIntegrationKindsQuery(enabled);
 	const entriesQuery = useIntegrationsQuery(scope, enabled);
 	const kinds = kindsQuery.data;
 	const entries = entriesQuery.data;
-	const closeEditor = () => setView({ mode: 'list' });
+	const closeEditor = () => {
+		guard.reset();
+		setView({ mode: 'list' });
+	};
 	const title =
 		view.mode === 'catalog'
 			? 'Add integration'
@@ -224,11 +252,14 @@ function IntegrationsContent({
 					type="button"
 					className="flex w-fit items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 					onClick={() =>
-						setView(
-							view.mode === 'create' || view.mode === 'copy'
-								? { mode: 'catalog' }
-								: { mode: 'list' },
-						)
+						guard.requestLeave(() => {
+							guard.reset();
+							setView(
+								view.mode === 'create' || view.mode === 'copy'
+									? { mode: 'catalog' }
+									: { mode: 'list' },
+							);
+						})
 					}
 				>
 					<ArrowLeft className="size-3.5" aria-hidden />
@@ -310,7 +341,12 @@ function IntegrationsContent({
 				/>
 			)}
 			{modalEditor && view.mode !== 'list' && (
-				<DialogModal isOpen onClose={closeEditor} title={title} width="xl">
+				<DialogModal
+					isOpen
+					onClose={() => guard.requestLeave(closeEditor)}
+					title={title}
+					width="xl"
+				>
 					{editor}
 				</DialogModal>
 			)}
@@ -685,6 +721,7 @@ function CopyView({
 	const [sourceEntry, setSourceEntry] = useState<IntegrationEntry>();
 	const [name, setName] = useState('');
 	const [nameError, setNameError] = useState<string>();
+	useIntegrationDirty(sourcePid !== undefined || name !== '');
 	const projectsQuery = useProjectPickerQuery(true);
 	const sourceProject = useProjectRoleQuery(sourcePid);
 	const canManageSource = canManageProject(sourceProject.data?.your_role ?? null);
@@ -902,7 +939,10 @@ function EditorForm({
 	const hints = kind.ui_hints as UiHints;
 	const [name, setName] = useState(initialName);
 	const [config, setConfig] = useState(initialConfig);
-	const [errors, setErrors] = useState<Record<string, string>>({});
+	const [validationMode, setValidationMode] = useState<'save' | 'test' | null>(null);
+	const form = useRef<HTMLFormElement>(null);
+	const [baseline] = useState(() => JSON.stringify({ name: initialName, config: initialConfig }));
+	useIntegrationDirty(JSON.stringify({ name, config }) !== baseline);
 	const createIntegration = useCreateIntegration(scope);
 	const updateIntegration = useUpdateIntegration(scope);
 	const testIntegration = useTestIntegration(scope);
@@ -922,14 +962,28 @@ function EditorForm({
 	);
 	const isPending = createIntegration.isPending || updateIntegration.isPending;
 
-	const submit = async () => {
-		const nextErrors = validateValue(schema, config, '', true, kind.secret_sources);
-		if (!NAME_RE.test(name.trim())) {
+	const validateDraft = (requireName: boolean) => {
+		const nextErrors = {
+			...validateValue(schema, config, '', true, kind.secret_sources),
+			...validateCodeFields(schema, config, hints),
+		};
+		if (requireName && !NAME_RE.test(name.trim())) {
 			nextErrors.__name = 'Lowercase letters, digits, and hyphens; starting with a letter.';
 		}
-		setErrors(nextErrors);
-		if (Object.keys(nextErrors).length > 0) return;
-		const body = pruneForSubmit(schema, config) as Record<string, unknown>;
+		return nextErrors;
+	};
+	const errors = validationMode ? validateDraft(validationMode === 'save') : {};
+
+	const prepareConfig = ({ requireName = false } = {}) => {
+		setValidationMode(requireName ? 'save' : 'test');
+		return Object.keys(validateDraft(requireName)).length > 0
+			? undefined
+			: (pruneForSubmit(schema, config) as Record<string, unknown>);
+	};
+
+	const submit = async () => {
+		const body = prepareConfig({ requireName: true });
+		if (!body) return;
 		try {
 			if (entryId !== undefined) {
 				await updateIntegration.mutateAsync({
@@ -950,11 +1004,13 @@ function EditorForm({
 	};
 
 	const handleTest = async () => {
+		const body = prepareConfig();
+		if (!body) return;
 		try {
 			const result = await testIntegration.mutateAsync({
 				source: 'draft',
 				kind: kind.kind,
-				config: pruneForSubmit(schema, config) as Record<string, unknown>,
+				config: body,
 				...(entryId ? { id: entryId } : {}),
 			});
 			if (result.ok) {
@@ -973,19 +1029,23 @@ function EditorForm({
 
 	return (
 		<form
+			ref={form}
 			className="flex flex-col gap-4"
 			onSubmit={(e) => {
 				e.preventDefault();
 				void submit();
 			}}
 		>
-			<TextField
-				label="Name"
-				placeholder="prod"
-				value={name}
-				onChange={setName}
-				error={errors.__name}
-			/>
+			<FormErrorSummary errors={errors} form={form} />
+			<div data-schema-field="__name">
+				<TextField
+					label="Name"
+					placeholder="prod"
+					value={name}
+					onChange={setName}
+					error={errors.__name}
+				/>
+			</div>
 			{kind.kind === 'iceberg_rest' && (
 				<SqlReadinessChecklist
 					checks={readinessQuery.data}

@@ -31,6 +31,8 @@ export type FieldWidget =
  */
 export interface FieldHint {
 	widget?: FieldWidget;
+	code_language?: 'json' | 'toml';
+	code_schema?: 'opencode' | 'claude-settings';
 	/** File extensions accepted by the textarea's optional import control. */
 	file_accept?: string[];
 	placeholder?: string;
