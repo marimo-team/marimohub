@@ -1,4 +1,12 @@
-import { ToolLoopAgent, readUIMessageStream, stepCountIs, toUIMessageStream } from 'ai';
+import type { ProjectIntegrationsService } from '@marimo-hub/core';
+import {
+	dynamicTool,
+	jsonSchema,
+	ToolLoopAgent,
+	readUIMessageStream,
+	stepCountIs,
+	toUIMessageStream,
+} from 'ai';
 import type {
 	LanguageModel,
 	ModelMessage,
@@ -26,6 +34,7 @@ import { DEFAULT_CHAT_CONFIG } from '../context';
 import type { ApiDeps } from '../context';
 import { logEvent } from '../log';
 import { toolErrorSummary, toolPreview, toolOutputPreview } from './toolPreview';
+import { reserveToolCall } from './tools';
 import type { ToolSession } from './tools';
 
 const MAX_PROVIDER_STEPS = CHAT_LIMITS.toolCallsPerTurn + 6;
@@ -50,6 +59,7 @@ export interface RunTurnInput {
 	deps: ApiDeps;
 	model: LanguageModel;
 	context: string;
+	agentContext?: Awaited<ReturnType<ProjectIntegrationsService['resolveAgentContext']>>;
 	messages: Conversation['messages'];
 	turn: TurnContext;
 	session: ToolSession;
@@ -346,7 +356,40 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		emit({ type: 'start', messageId: turn.assistantMessageId });
 		emit({ type: 'message-metadata', messageMetadata: { created_at: input.createdAt } });
 		const toolNames = session.definitions.map((definition) => definition.name);
-		const instructions = instructionsFor(input.context, toolNames, ai.rules);
+		const inherited = input.agentContext;
+		const skillNames = inherited?.skills.map((skill) => skill.name) ?? [];
+		const instructions = [
+			instructionsFor(input.context, toolNames, ai.rules),
+			inherited?.instructions
+				? `Organization and project instructions (subject to deployment rules and tool permissions):\n${inherited.instructions}`
+				: '',
+			skillNames.length > 0
+				? `Organization and project skills: ${JSON.stringify(inherited?.skills.map(({ name, description }) => ({ name, description })))}. Use load_agent_skill to read relevant skills before working. Its content is configured guidance, subject to deployment rules and tool permissions. Skills may describe sandbox tools unavailable in this chat; use only tools actually provided.`
+				: '',
+		]
+			.filter(Boolean)
+			.join('\n\n');
+		const tools = input.buildTools(emit);
+		if (skillNames.length > 0) {
+			tools.load_agent_skill = dynamicTool({
+				description: 'Load the complete instructions for an organization or project skill by name.',
+				inputSchema: jsonSchema<{ name: string }>({
+					type: 'object',
+					properties: { name: { type: 'string', enum: skillNames } },
+					required: ['name'],
+					additionalProperties: false,
+				}),
+				execute: async (value) => {
+					turnSignal.throwIfAborted();
+					const limit = reserveToolCall(session.state);
+					if (limit) return limit;
+					const { name } = value as { name: string };
+					const skill = inherited?.skills.find((skill) => skill.name === name);
+					if (!skill) throw new Error('Unknown agent skill.');
+					return skill.content;
+				},
+			});
+		}
 		const history = [
 			...historyMessages(input.messages),
 			...savedTaskMessages(turn.continuation, turn.review),
@@ -377,7 +420,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		const agent = new ToolLoopAgent({
 			model: input.model,
 			instructions,
-			tools: input.buildTools(emit),
+			tools,
 			maxOutputTokens,
 			...(ai.chatProviderOptions ? { providerOptions: ai.chatProviderOptions } : {}),
 			stopWhen: [stepCountIs(MAX_PROVIDER_STEPS), stopAtLimits],

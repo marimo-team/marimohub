@@ -1,3 +1,5 @@
+import { resolveAgentContext } from './agentContext';
+import type { AgentContextSource } from './agentContext';
 import { changedConfigPaths } from './reconciliation';
 import { BoundedLruMap } from '../../cache';
 import {
@@ -2634,10 +2636,7 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		throw new NotFoundError(`Integration ${id} not found`);
 	}
 
-	async resolveForSession(
-		projectId: ProjectId,
-		context: SessionRenderContext,
-	): Promise<SessionRender | undefined> {
+	private async activeIntegrations(projectId: ProjectId) {
 		const scope = projectScope(projectId);
 		const [project, org] = await Promise.all([
 			this.store.listHeads(scope),
@@ -2647,12 +2646,35 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		// instance still suppresses the org one (that is the opt-out), and it keeps
 		// the active set free of cross-scope name collisions.
 		const projectNames = new Set(project.map((h) => h.name));
-		const active = [
+		return [
 			...org
 				.filter((h) => h.enabled && !projectNames.has(h.name))
 				.map((head) => ({ scope: ORG_SCOPE, head })),
 			...project.filter((h) => h.enabled).map((head) => ({ scope, head })),
 		].sort((a, b) => a.head.name.localeCompare(b.head.name));
+	}
+
+	async resolveAgentContext(projectId: ProjectId) {
+		const active = await this.activeIntegrations(projectId);
+		const sources = await mapWithConcurrency(
+			active.filter(({ head }) => head.kind === 'agent_context'),
+			BUCKET_SCAN_CONCURRENCY,
+			async ({ scope, head }): Promise<AgentContextSource> => ({
+				name: head.name,
+				kind: head.kind,
+				scope: scope.projectId ? 'project' : 'org',
+				config: (await this.store.get(scope, head.id)).config,
+			}),
+		);
+		const { instructions, skills } = resolveAgentContext(sources);
+		return { instructions, skills };
+	}
+
+	async resolveForSession(
+		projectId: ProjectId,
+		context: SessionRenderContext,
+	): Promise<SessionRender | undefined> {
+		const active = await this.activeIntegrations(projectId);
 		if (active.length === 0) return undefined;
 
 		const resolutionOperation = {};

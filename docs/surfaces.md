@@ -115,11 +115,12 @@ provider uses its own credential.
 ## Shared instructions and skills
 
 Create an **Agent context** integration (`agent_context`) at org scope for all
-projects, or at project scope for one project. Changes apply to new sessions.
+projects, or at project scope for one project. Changes apply to new sandbox sessions
+and the next [project chat](./ai.md#project-chat) turn.
 
 | Field                  | Limit                                        | Content                                              |
 | ---------------------- | -------------------------------------------- | ---------------------------------------------------- |
-| `instructions`         | 32 KiB                                       | Markdown for Claude Code and OpenCode                |
+| `instructions`         | 32 KiB                                       | Markdown for project chat, Claude Code, and OpenCode |
 | `skills`               | 16 entries per integration, 64 KiB per entry | Names and complete `SKILL.md` files with frontmatter |
 | `opencode_json`        | 16 KiB                                       | OpenCode configuration as a JSON object string       |
 | `claude_settings_json` | 16 KiB                                       | Claude Code settings as a JSON object string         |
@@ -128,11 +129,13 @@ All fields are optional. Limits count UTF-8 bytes. Skill names must match
 `[a-z0-9-]{1,64}`. Duplicate names across active integrations and the reserved
 `marimo-pair` name are rejected.
 
-Org instructions come first; project instructions follow under `## Project`.
-Org JSON values take precedence, replacing entire MCP server entries and plugin
-lists with the same key. Within each scope, later integration names take
-precedence in alphabetical order. A project integration with the same name
-replaces the whole org integration; disabling it opts out of that org integration.
+Org instructions come first, followed by project instructions under `## Project`.
+Skills combine across active integrations. A same-name project integration replaces
+the entire org integration. Disabling it opts out of that org integration.
+
+For agent JSON settings, org values take precedence over project values.
+MCP server entries and plugin lists replace same-key values as a whole.
+Within each scope, later integration names take precedence alphabetically.
 
 | Content               | Destination                                                                             |
 | --------------------- | --------------------------------------------------------------------------------------- |

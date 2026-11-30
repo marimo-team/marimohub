@@ -61,8 +61,14 @@ export interface IntegrationListOptions {
 	signal?: AbortSignal;
 }
 
+export interface ResolvedAgentContext {
+	instructions: string;
+	skills: { name: string; content: string; description?: string }[];
+}
+
 /** Application service for project integrations and inherited organization integrations. */
 export interface ProjectIntegrationsService {
+	resolveAgentContext(projectId: ProjectId): Promise<ResolvedAgentContext>;
 	planReconciliation(
 		projectId: ProjectId,
 		input: ReconcileIntegrationInput,

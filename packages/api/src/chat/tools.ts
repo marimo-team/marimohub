@@ -21,8 +21,6 @@ import { workingBranchConsentInput } from '../mcp/workingBranches';
 import type { GatedTool } from './permissions/policies';
 import { boundedOutput, MODEL_OUTPUT_ITEMS, redactSecrets } from './toolPreview';
 
-const TOOL_LIMIT_MESSAGE = 'The tool call budget for this turn is exhausted. Stop and summarize.';
-
 export interface ToolDefinition extends GatedTool {
 	description: string;
 	inputSchema: Record<string, unknown>;
@@ -34,6 +32,19 @@ export interface ToolDefinition extends GatedTool {
 export interface ToolSessionState {
 	calls: number;
 	toolLimit: boolean;
+}
+
+export function reserveToolCall(state: ToolSessionState) {
+	if (state.calls >= CHAT_LIMITS.toolCallsPerTurn) {
+		state.toolLimit = true;
+		return {
+			code: 'TOOL_LIMIT',
+			message: 'The tool call budget for this turn is exhausted. Stop and summarize.',
+		};
+	}
+	// Reserve before awaiting so parallel calls cannot exceed the budget.
+	state.calls++;
+	return null;
 }
 
 export interface BuildToolsInput {
@@ -191,13 +202,8 @@ export async function openToolSession(
 					rawInput: unknown,
 				): Promise<Record<string, unknown>> => {
 					signal.throwIfAborted();
-					if (state.calls >= CHAT_LIMITS.toolCallsPerTurn) {
-						state.toolLimit = true;
-						return { code: 'TOOL_LIMIT', message: TOOL_LIMIT_MESSAGE };
-					}
-					// Reserve the slot before the first await so parallel calls cannot all
-					// pass the check; a refused call hands it back.
-					state.calls++;
+					const limit = reserveToolCall(state);
+					if (limit) return limit;
 					const parsed = z.record(z.string(), z.unknown()).safeParse(rawInput ?? {});
 					if (!parsed.success) {
 						state.calls--;
