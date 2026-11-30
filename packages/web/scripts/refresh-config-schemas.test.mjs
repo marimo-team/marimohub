@@ -49,6 +49,26 @@ it('preserves dependency names, tuple items, and conditional validation', () => 
 	});
 });
 
+it('replaces model catalog references without changing other references or literal data', () => {
+	const reference = 'https://models.dev/model-schema.json#/$defs/Model';
+	const schema = {
+		properties: {
+			model: { $ref: reference, pattern: '^provider/', deprecated: true },
+			other: { $ref: '#/$defs/Other' },
+			literal: { const: { $ref: reference } },
+		},
+	};
+	const before = structuredClone(schema);
+	expect(compactSchema(schema)).toEqual({
+		properties: {
+			model: { type: 'string', pattern: '^provider/', deprecated: true },
+			other: { $ref: '#/$defs/Other' },
+			literal: { const: { $ref: reference } },
+		},
+	});
+	expect(schema).toEqual(before);
+});
+
 it.each(['http', 'json', 'id', 'reference', 'success'])(
 	'handles %s during refresh',
 	async (scenario) => {
@@ -57,6 +77,7 @@ it.each(['http', 'json', 'id', 'reference', 'success'])(
 		await writeFile(join(path, 'opencode.json'), 'original');
 		try {
 			const fetchSchema = async (url) => {
+				expect(url).not.toContain('models.dev');
 				if (url.includes('schemastore') && scenario === 'http')
 					return new Response('Unavailable', { status: 503 });
 				if (url.includes('schemastore') && scenario === 'json') return new Response('not JSON');
@@ -70,7 +91,7 @@ it.each(['http', 'json', 'id', 'reference', 'success'])(
 			};
 			if (scenario === 'success') {
 				await refreshSchemas({ fetchSchema, directory });
-				expect(await readdir(path)).toHaveLength(3);
+				expect(await readdir(path)).toHaveLength(2);
 				expect(JSON.parse(await readFile(join(path, 'opencode.json'), 'utf8'))).toEqual({
 					$id: 'https://opencode.ai/config.json',
 					type: 'object',

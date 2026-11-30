@@ -1,13 +1,14 @@
 import Ajv from 'ajv';
 import Ajv2020 from 'ajv/dist/2020';
-import { configurationSchemas, models } from './configurationSchemas';
+import { configurationSchemas } from './configurationSchemas';
 import type { ConfigurationSchema } from './configurationSchemas';
 
 const options = { strict: false, allErrors: true, validateFormats: false };
 const validators = {
-	opencode: new Ajv2020(options)
-		.addSchema(models)
-		.compile({ ...configurationSchemas.opencode, additionalProperties: false }),
+	opencode: new Ajv2020(options).compile({
+		...configurationSchemas.opencode,
+		additionalProperties: false,
+	}),
 	'claude-settings': new Ajv(options).compile({
 		...configurationSchemas['claude-settings'],
 		additionalProperties: false,

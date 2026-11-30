@@ -5,7 +5,6 @@ import Ajv2020 from 'ajv/dist/2020.js';
 
 const sources = {
 	'opencode.json': 'https://opencode.ai/config.json',
-	'models.json': 'https://models.dev/model-schema.json',
 	'claude-settings.json': 'https://json.schemastore.org/claude-code-settings.json',
 };
 const annotations = new Set([
@@ -46,6 +45,9 @@ export function compactSchema(schema) {
 	return Object.fromEntries(
 		Object.entries(schema).flatMap(([key, value]) => {
 			if (annotations.has(key)) return [];
+			// Model catalogs go stale quickly; keep model IDs as free-form strings.
+			if (key === '$ref' && value === 'https://models.dev/model-schema.json#/$defs/Model')
+				return [['type', 'string']];
 			let compacted = value;
 			// Only descend through schema keywords: property names and enum/const data are literal.
 			if (schemaMaps.has(key))
@@ -86,7 +88,7 @@ export async function refreshSchemas({
 
 	// Compile every schema before replacing snapshots; missing references must stop the refresh.
 	const options = { strict: false, allErrors: true, validateFormats: false };
-	new Ajv2020(options).addSchema(schemas['models.json']).compile(schemas['opencode.json']);
+	new Ajv2020(options).compile(schemas['opencode.json']);
 	new Ajv(options).compile(schemas['claude-settings.json']);
 
 	for (const [name, schema] of Object.entries(schemas))

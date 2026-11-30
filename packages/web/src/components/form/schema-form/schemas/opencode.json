@@ -669,8 +669,7 @@
 						"type": "string"
 					},
 					"model": {
-						"type": "string",
-						"$ref": "https://models.dev/model-schema.json#/$defs/Model"
+						"type": "string"
 					},
 					"variant": {
 						"type": "string"
@@ -761,7 +760,6 @@
 		},
 		"small_model": {
 			"type": "string",
-			"$ref": "https://models.dev/model-schema.json#/$defs/Model",
 			"deprecated": true
 		},
 		"subagent_depth": {
@@ -993,8 +991,7 @@
 			"type": "object",
 			"properties": {
 				"model": {
-					"type": "string",
-					"$ref": "https://models.dev/model-schema.json#/$defs/Model"
+					"type": "string"
 				},
 				"variant": {
 					"type": "string"

@@ -5,7 +5,7 @@ import { CompletionContext } from '@codemirror/autocomplete';
 import type { CompletionSource } from '@codemirror/autocomplete';
 import { json } from '@codemirror/lang-json';
 import { schemaCompletion } from './schemaCompletion';
-import { configurationExamples, models } from './configurationSchemas';
+import { configurationExamples } from './configurationSchemas';
 import type { ConfigurationSchema } from './configurationSchemas';
 import { schemaWarnings } from './schemaWarnings';
 
@@ -45,16 +45,26 @@ describe('schema completion', () => {
 	});
 });
 
-it('resolves external model references from bundled data without fetching', async () => {
+it.each([
+	['opencode', '{"small_model": |}'],
+	['opencode', '{"small_model": "custom/|"}'],
+	['opencode', '{"command": {"review": {"template": "Review", "model": |}}}'],
+	['claude-settings', '{"model": |}'],
+] as const)('omits model catalog suggestions without fetching: %s %s', async (schema, text) => {
 	const fetch = vi.spyOn(globalThis, 'fetch');
 	try {
-		expect(await complete('opencode', '{"small_model": |}')).toContain(
-			JSON.stringify(models.$defs.Model.enum[0]),
-		);
+		expect(await complete(schema, text)).toEqual([]);
 		expect(fetch).not.toHaveBeenCalled();
 	} finally {
 		fetch.mockRestore();
 	}
+});
+
+it('accepts custom model IDs while preserving type and format warnings', () => {
+	expect(schemaWarnings('opencode', { small_model: 'custom/new-model' })).toEqual([]);
+	expect(schemaWarnings('opencode', { small_model: 42 })).not.toEqual([]);
+	expect(schemaWarnings('opencode', { model: 'custom/new-model' })).toEqual([]);
+	expect(schemaWarnings('opencode', { model: 'missing-provider' })).not.toEqual([]);
 });
 
 it('ignores a pasted remote schema URL', async () => {

@@ -3,11 +3,11 @@ import { snippetCompletion } from '@codemirror/autocomplete';
 import type { CompletionSource } from '@codemirror/autocomplete';
 import { getLanguageService, TextDocument } from 'vscode-json-languageservice';
 import type { JSONSchema } from 'vscode-json-languageservice';
-import { configurationSchemas, models } from './configurationSchemas';
+import { configurationSchemas } from './configurationSchemas';
 import type { ConfigurationSchema } from './configurationSchemas';
 
 const localSchemas = new Map<string, object>(
-	[...Object.values(configurationSchemas), models].map((schema) => [schema.$id, schema]),
+	Object.values(configurationSchemas).map((schema) => [schema.$id, schema]),
 );
 
 export function schemaCompletion(schema: ConfigurationSchema) {

@@ -1,9 +1,7 @@
 import opencode from './schemas/opencode.json';
 import claude from './schemas/claude-settings.json';
-import models from './schemas/models.json';
 
 export const configurationSchemas = { opencode, 'claude-settings': claude };
-export { models };
 export type ConfigurationSchema = keyof typeof configurationSchemas;
 
 export const configurationExamples: Record<
