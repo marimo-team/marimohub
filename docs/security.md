@@ -134,10 +134,10 @@ setting changes this rule. With an HTTP kernel URL, marimo sets its usual sessio
 cookie. Browsers do not store `Secure` cookies over HTTP.
 
 The Hub sets `MARIMO_SERVER_SESSION_COOKIE_PARTITIONED` in the marimo launch
-command. The marimo image must support this variable.
-[marimo PR #11785](https://github.com/marimo-team/marimo/pull/11785) adds the
-support, and no marimo release includes it yet. Marimo versions without the
-support ignore the variable. After you update the image, restart existing sessions.
+command. This requires marimo 0.26.0 or later, which includes
+[CHIPS support](https://github.com/marimo-team/marimo/pull/11785).
+The bundled sandbox images use marimo 0.26.0. Older marimo versions ignore the
+variable. After you update the image, restart existing sessions.
 
 With an HTTPS kernel URL, marimo sets `HttpOnly; SameSite=None; Secure; Partitioned`.
 To authenticate in a separate kernel tab, open the URL with its access token. TLS proxies must preserve

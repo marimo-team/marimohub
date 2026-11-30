@@ -236,7 +236,7 @@ export function prepareMarimoCommand(command: string, bindHost: string): string 
 		MARIMO_VERSION_COMMAND,
 		MARIMO_VERSION_COMMAND.replace('uv run ', 'uv run --with marimo '),
 	);
-	const uvRunPrefix = /(^|&&\s*)uv run (?=[^&]*\bmarimo\b)/;
+	const uvRunPrefix = /(^|(?:&&|;)\s*)uv run (?=[^&]*\bmarimo\b)/;
 	const match = uvRunPrefix.exec(cmd);
 	if (!match) return cmd;
 	// Localize edits to the launch segment (`uv run … marimo …`), which runs from
