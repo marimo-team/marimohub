@@ -629,10 +629,10 @@ export async function retireLiveSessions(
 	pid: ProjectId,
 	scope?: (session: Session) => boolean,
 ): Promise<void> {
-	let apps: Session[];
+	let sessions: Session[];
 	try {
-		apps = (await deps.services.sessions.listActiveByProject(pid)).filter(
-			(s) => (s.status === 'running' || s.status === 'starting') && (!scope || scope(s)),
+		sessions = (await deps.services.sessions.listActiveByProject(pid)).filter(
+			(s) => !scope || scope(s),
 		);
 	} catch (err) {
 		logEvent({
@@ -643,9 +643,21 @@ export async function retireLiveSessions(
 		});
 		return;
 	}
-	// Per-app, so one failure cannot strand the apps behind it.
-	await mapWithConcurrency(apps, BUCKET_SCAN_CONCURRENCY, async (s) => {
+	// Isolate failures so one sandbox cannot strand the remaining sessions.
+	await mapWithConcurrency(sessions, BUCKET_SCAN_CONCURRENCY, async (s) => {
 		try {
+			if (sessionPersistsEdits(s) && s.stop && ['retained', 'uncertain'].includes(s.stop.outcome)) {
+				// A retained stop can still be terminating. Supersede its receipt by
+				// CAS so teardown can retry without capturing deleted content.
+				const requested = await deps.services.sessions.requestStop(pid, s.session_id, {
+					key: crypto.randomUUID(),
+					previousId: s.stop.id,
+					force: true,
+					trigger: 'reconcile',
+				});
+				await sessionRetirer(deps).stop(requested);
+				return;
+			}
 			const { session, transitioned } = await deps.services.sessions.beginTerminating(
 				pid,
 				s.session_id,

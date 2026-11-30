@@ -2,13 +2,21 @@ import {
 	NotebookId,
 	ProjectId,
 	createProjectId,
+	createSandboxId,
 	createPreviewId,
 	createServices,
 	ForbiddenError,
 	NotFoundError,
 	paths,
 } from '@marimo-hub/core';
-import { ACTOR, MemoryBucket, makeProject, uid } from '@marimo-hub/core/testing';
+import {
+	ACTOR,
+	MemoryBucket,
+	makeProject,
+	uid,
+	makeFakeSandbox,
+	fakeComputeFrom,
+} from '@marimo-hub/core/testing';
 import { createTestApi, expectOk } from './testing';
 import { createRoute, z } from '@hono/zod-openapi';
 import { describe, it, expect, expectTypeOf, vi } from 'vitest';
@@ -30,6 +38,7 @@ import {
 	NotebookIdParam,
 	ProjectIdParam,
 	resolvePublicBaseUrl,
+	sessionRetirer,
 	SessionIdParam,
 } from './shared';
 
@@ -514,6 +523,78 @@ describe('retireLiveSessions lifecycle filter', () => {
 		// no capture: a stop request would commit a save to the deleted notebook
 		expect(requestStop).not.toHaveBeenCalled();
 	});
+
+	it.each([
+		['notebook', 'retained'],
+		['notebook', 'uncertain'],
+		['project', 'retained'],
+		['project', 'uncertain'],
+	] as const)(
+		'discards a %s editor with a %s stop and retries destruction',
+		async (scope, outcome) => {
+			const { instance } = makeFakeSandbox();
+			const destroy = vi
+				.spyOn(instance, 'destroy')
+				.mockRejectedValueOnce(new Error('provider unavailable'));
+			const { request, deps } = createTestApi({ compute: fakeComputeFrom(instance) });
+			await deps.services.catalog.initialize(ACTOR);
+			const project = await deps.services.projects.createProject(
+				{ name: 'P', description: '' },
+				ACTOR,
+			);
+			const notebook = await deps.services.notebooks.createNotebook(
+				project.id,
+				{
+					title: 'N',
+					description: '',
+					code: '',
+				},
+				ACTOR,
+			);
+			const { sessions, notebooks } = deps.services;
+			const editor = await sessions.createSession({
+				project_id: project.id,
+				notebook_id: notebook.id,
+				user_id: ACTOR,
+				mode: 'edit',
+				sandbox_id: createSandboxId(),
+			});
+			await sessions.setRunning(project.id, editor.session_id, 'https://kernel.example');
+			const requested = await sessions.requestStop(project.id, editor.session_id);
+			const lease = crypto.randomUUID();
+			const claimed = await sessions.claimStop(requested, lease);
+			expect(claimed).not.toBeNull();
+			await sessions.updateStop(claimed!, lease, {
+				outcome,
+				runtime_state: 'unknown',
+				failure: { code: 'CAPTURE_UNAVAILABLE', retryable: true },
+			});
+			const capture = vi.spyOn(notebooks, 'commitSession');
+			expect(await sessions.countActiveForUser(ACTOR)).toBe(1);
+			const url =
+				scope === 'project'
+					? `/projects/${project.id}`
+					: `/projects/${project.id}/notebooks/${notebook.id}`;
+			expect((await request('DELETE', url)).status).toBe(200);
+			const retry = await sessions.getSession(project.id, editor.session_id);
+			expect(destroy).toHaveBeenCalledTimes(1);
+			expect(retry.stop).toMatchObject({
+				force: true,
+				previous_id: requested.stop!.id,
+				outcome: 'stopping',
+			});
+			expect(retry.stop!.id).not.toBe(requested.stop!.id);
+			await sessionRetirer(deps).stop(retry);
+			expect(destroy).toHaveBeenCalledTimes(2);
+			expect(capture).not.toHaveBeenCalled();
+			expect(await sessions.getSession(project.id, editor.session_id)).toMatchObject({
+				status: 'terminated',
+				sandbox_reclaimed_at: expect.any(String),
+				stop: { outcome: 'stopped', finalized_at: expect.any(String) },
+			});
+			expect(await sessions.countActiveForUser(ACTOR)).toBe(0);
+		},
+	);
 
 	it('retires an app session that is still starting when the project is deleted', async () => {
 		const { request, deps } = createTestApi();
