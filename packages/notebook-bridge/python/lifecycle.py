@@ -10,6 +10,7 @@ from pathlib import Path
 import signal
 import stat
 import threading
+import time
 
 from lifecycle_socket import socket_path
 
@@ -62,6 +63,8 @@ def write_file(target, chunks):
 
 class CaptureGate:
     def __init__(self):
+        self.capture_generation = 0
+        self.retired_generation = 0
         self.closed = False
         self.notifications_closed = False
         self.active = set()
@@ -101,7 +104,12 @@ class CaptureGate:
             raise CaptureUnsupported("CAPTURE_RUNTIME_UNSUPPORTED")
         return list(sessions.values())
 
-    async def drain(self):
+    def check_generation(self, generation):
+        if generation is not None and (generation != self.capture_generation or generation <= self.retired_generation):
+            raise CaptureUnsupported('CAPTURE_EXPIRED')
+
+    async def drain(self, generation=None):
+        self.check_generation(generation)
         self.closed = True
         self.resumed.clear()
         async def wait_idle():
@@ -109,6 +117,7 @@ class CaptureGate:
                 self.activity_changed.clear()
                 await self.activity_changed.wait()
         await asyncio.wait_for(wait_idle(), 15)
+        self.check_generation(generation)
         with self.lock:
             self.notifications_closed = True
         for session in self.sessions():
@@ -120,6 +129,7 @@ class CaptureGate:
                     if not callable(getattr(runner, "drain", None)):
                         raise CaptureUnsupported("CAPTURE_RUNTIME_UNSUPPORTED")
                     await runner.drain()
+                    self.check_generation(generation)
             if not listener_found:
                 raise CaptureUnsupported("CAPTURE_RUNTIME_UNSUPPORTED")
         if self.autosave_failed:
@@ -194,17 +204,27 @@ class CaptureGate:
             if action == 'status':
                 response = {'ok': True, 'state': 'paused' if self.closed else 'running'}
             elif action == "drain":
-                await self.drain()
+                generation = request['generation']
+                if generation <= self.retired_generation or generation < self.capture_generation:
+                    raise CaptureUnsupported('CAPTURE_EXPIRED')
+                self.capture_generation = generation
+                await self.drain(generation)
                 response = {"ok": True}
             elif action == "resume":
-                self.resume()
+                generation = request.get('generation', self.capture_generation)
+                self.retired_generation = max(self.retired_generation, generation)
+                if generation >= self.capture_generation:
+                    self.resume()
                 response = {"ok": True}
             elif action == "checkpoint":
+                self.check_generation(request['generation'])
                 response = self.checkpoint(request)
                 with (Path(request["checkpoint"]) / "ready.json").open("x") as ready:
                     json.dump(response, ready)
                     ready.flush()
                     os.fsync(ready.fileno())
+                if time.monotonic() >= request['deadline']:
+                    raise CaptureUnsupported('CAPTURE_EXPIRED')
                 pause = True
             else:
                 raise CaptureUnsupported("UNKNOWN_CAPTURE_OPERATION")
