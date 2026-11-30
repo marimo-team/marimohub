@@ -84,6 +84,22 @@ const serverCmdOnQuotedOption = (option: '--port' | '--bind-addr', value: string
 const CONTRACT_LAUNCH_LOCAL_PORT = 43119;
 
 describe('prepareMarimoCommand (pure)', () => {
+	it.each([true, false])('supplies marimo inside the CHIPS=%s wrapper', (cookiePartitioned) => {
+		for (const mode of ['edit', 'app'] as const) {
+			const { start } = buildMarimoLaunch({
+				notebookFile: 'notebook.py',
+				port: 2718,
+				host: '127.0.0.1',
+				mode,
+				tokenPasswordFile: '/tmp/token',
+				cookiePartitioned,
+			});
+			const prepared = prepareMarimoCommand(start, '127.0.0.1');
+			expect(prepared).toBe(start.replace('uv run ', 'uv run --with marimo '));
+			expect(prepareMarimoCommand(prepared, '127.0.0.1')).toBe(prepared);
+		}
+	});
+
 	it.each(['127.0.0.1', '0.0.0.0'])(
 		'supplies marimo for both the version lookup and runtime launch on %s',
 		(bindHost) => {
