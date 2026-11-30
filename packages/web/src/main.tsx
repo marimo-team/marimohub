@@ -5,7 +5,7 @@ import { lazy, StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClientProvider } from '@tanstack/react-query';
 import './index.css';
-import { createAppRouter } from './App.tsx';
+import { createAppRouter } from './appRouter';
 import { RouterProvider } from 'react-router-dom';
 import { preloadInitialRoute } from './lib/initialRoute';
 import type { InitialRoutes } from './lib/initialRoute';

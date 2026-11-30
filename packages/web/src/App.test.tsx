@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { screen } from '@testing-library/react';
 import { installMatchMedia, jsonError, jsonOk, renderWithClient, setupUser } from '@/test/render';
-import { createAppRouter } from './App';
+import { createAppRouter } from './appRouter';
 import { RouterProvider } from 'react-router-dom';
 
 const loadedChunks = vi.hoisted((): string[] => []);
@@ -350,7 +350,7 @@ describe('App module load', () => {
 		);
 		window.history.replaceState({}, '', '/cli/login');
 		vi.resetModules();
-		const { createAppRouter: createFreshRouter } = await import('./App');
+		const { createAppRouter: createFreshRouter } = await import('./appRouter');
 		const { RouterProvider: FreshRouterProvider } = await import('react-router-dom');
 		const router = createFreshRouter();
 		routers.push(router);

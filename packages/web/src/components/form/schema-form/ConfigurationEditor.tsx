@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { basicSetup } from 'codemirror';
-import { EditorView } from '@codemirror/view';
+import { basicSetup, EditorView } from 'codemirror';
 import { json, jsonParseLinter } from '@codemirror/lang-json';
 import { linter, lintGutter } from '@codemirror/lint';
 import { StreamLanguage } from '@codemirror/language';

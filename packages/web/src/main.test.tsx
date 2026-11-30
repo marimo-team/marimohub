@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DEFAULT_THEME_CONFIG } from '@marimo-hub/core/theme';
 import type { InitialRoutes } from './lib/initialRoute';
+import type { createAppRouter } from './appRouter';
 
 const theme = vi.hoisted(() => ({
 	getInitialTheme: vi.fn(() => 'dark'),
@@ -14,6 +15,7 @@ const appProps = vi.hoisted(() => vi.fn());
 const preloadInitialRoute = vi.hoisted(() => vi.fn());
 const fetch = vi.hoisted(() => vi.fn<(input: RequestInfo | URL) => Promise<Response>>());
 const pendingFetches: ((response: Response) => void)[] = [];
+const routers: ReturnType<typeof createAppRouter>[] = [];
 
 vi.mock('@/lib/theme', () => theme);
 vi.mock('@/lib/initialRoute', () => ({ preloadInitialRoute }));
@@ -22,6 +24,16 @@ vi.mock('@tanstack/react-query-devtools', () => ({ ReactQueryDevtools: () => nul
 
 beforeEach(() => {
 	vi.resetModules();
+	vi.doMock('./appRouter', async (importOriginal) => {
+		const actual = await importOriginal<{ createAppRouter: typeof createAppRouter }>();
+		return {
+			createAppRouter: (initialRoutes: InitialRoutes) => {
+				const router = actual.createAppRouter(initialRoutes);
+				routers.push(router);
+				return router;
+			},
+		};
+	});
 	vi.doMock('./App.tsx', async () => {
 		const { useBranding } = await import('./context/BrandingContext');
 		function App(props: { initialRoutes: InitialRoutes }) {
@@ -46,6 +58,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	for (const router of routers.splice(0)) router.dispose();
 	// Bootstrap prefetches into the module's client; stop it before the next test resets modules.
 	const { queryClient } = await import('./api/queryClient');
 	await queryClient.cancelQueries();

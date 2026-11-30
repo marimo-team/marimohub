@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { UNSAFE_DataRouterContext, useBlocker } from 'react-router-dom';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -39,14 +39,18 @@ export function IntegrationEditorGuard({ children }: { children: ReactNode }) {
 	const [dirty, setDirty] = useState(false);
 	const [leave, setLeave] = useState<(() => void) | null>(null);
 	const dataRouter = useContext(UNSAFE_DataRouterContext);
-	const reset = () => {
+	const reset = useCallback(() => {
 		setDirty(false);
 		setLeave(null);
-	};
-	const requestLeave = (action: () => void) => {
-		if (dirty) setLeave(() => action);
-		else action();
-	};
+	}, []);
+	const requestLeave = useCallback(
+		(action: () => void) => {
+			if (dirty) setLeave(() => action);
+			else action();
+		},
+		[dirty],
+	);
+	const guard = useMemo(() => ({ setDirty, reset, requestLeave }), [reset, requestLeave]);
 	useEffect(() => {
 		if (!dirty) return;
 		const beforeUnload = (event: BeforeUnloadEvent) => {
@@ -56,7 +60,7 @@ export function IntegrationEditorGuard({ children }: { children: ReactNode }) {
 		return () => window.removeEventListener('beforeunload', beforeUnload);
 	}, [dirty]);
 	return (
-		<GuardContext value={{ setDirty, reset, requestLeave }}>
+		<GuardContext value={guard}>
 			{children}
 			{dirty && dataRouter && <RouteGuard onDiscard={reset} />}
 			{leave && (
