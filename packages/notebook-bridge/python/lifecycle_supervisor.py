@@ -1,4 +1,5 @@
 import ctypes
+from contextlib import contextmanager, nullcontext
 import fcntl
 import json
 import os
@@ -21,13 +22,26 @@ class LifecycleError(Exception):
     pass
 
 
-def exchange(path, request, timeout=20):
+def exchange(path, request, timeout=20, on_wait=None):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(timeout)
         with socket_path(path) as address:
             connection.connect(address)
         connection.sendall(json.dumps(request).encode() + b"\n")
-        response = connection.makefile("rb").readline(1024 * 1024)
+        deadline = time.monotonic() + timeout
+        response = bytearray()
+        while b'\n' not in response and len(response) < 1024 * 1024:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('CAPTURE_UNAVAILABLE')
+            if not select.select([connection], [], [], min(0.1, remaining))[0]:
+                if on_wait:
+                    on_wait()
+                continue
+            chunk = connection.recv(min(65536, 1024 * 1024 - len(response)))
+            if not chunk:
+                break
+            response.extend(chunk)
     result = json.loads(response)
     if not result.get("ok"):
         raise LifecycleError(result.get("code", "CAPTURE_UNAVAILABLE"))
@@ -51,23 +65,26 @@ class ProcessTree:
         return result
 
     def identity(self, pid):
-        item = self.table().get(pid)
-        return item[1] if item else None
+        try:
+            return (Path('/proc') / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()[19]
+        except (FileNotFoundError, ProcessLookupError):
+            return None
 
-    def signal(self, pid, identity, sig):
+    def signal(self, pid, identity, sig, guard=nullcontext):
         try:
             descriptor = os.pidfd_open(pid)
         except ProcessLookupError:
             return
         try:
             if self.identity(pid) == identity:
-                signal.pidfd_send_signal(descriptor, sig)
+                with guard():
+                    signal.pidfd_send_signal(descriptor, sig)
         except ProcessLookupError:
             pass
         finally:
             os.close(descriptor)
 
-    def freeze(self, frozen, excluded=(), before_signal=lambda: None, deadline=None):
+    def freeze(self, frozen, excluded=(), before_signal=lambda: None, deadline=None, guard=nullcontext):
         deadline = deadline if deadline is not None else time.monotonic() + 20
         visited = {self.root}
         while True:
@@ -82,9 +99,10 @@ class ProcessTree:
                 if time.monotonic() >= deadline or len(visited) > 1024:
                     raise LifecycleError('CAPTURE_DRAIN_TIMEOUT')
                 if pid not in excluded:
-                    frozen[pid] = identity
+                    with guard():
+                        frozen[pid] = identity
                     before_signal()
-                    self.signal(pid, identity, signal.SIGSTOP)
+                    self.signal(pid, identity, signal.SIGSTOP, guard=guard)
                     process_deadline = min(deadline, time.monotonic() + 2)
                     while True:
                         current = self.table().get(pid)
@@ -111,6 +129,8 @@ class Supervisor:
         self.tree = tree or ProcessTree(os.getpid())
         self.clock = clock
         self.lock = threading.RLock()
+        self.operation_lock = threading.Lock()
+        self.recovery_lock = threading.Lock()
         self.attempt = None
         self.frozen = {}
         self.journal_failed = False
@@ -128,7 +148,11 @@ class Supervisor:
             self.tree.stop(self.frozen)
 
     def native(self, action, **fields):
-        return exchange(self.directory / "native.sock", {"action": action, **fields})
+        processes = dict(self.frozen)
+        # A checkpoint can self-stop after the first SIGCONT but before servicing
+        # resume. Keep waking it until the native gate acknowledges cancellation.
+        wake = (lambda: self.tree.resume(processes)) if action == 'resume' else None
+        return exchange(self.directory / "native.sock", {"action": action, **fields}, on_wait=wake)
 
     def checkpoint(self, checkpoint, request):
         ready = checkpoint / "ready.json"
@@ -136,7 +160,7 @@ class Supervisor:
             connection.settimeout(20)
             with socket_path(self.directory / "native.sock") as address:
                 connection.connect(address)
-            connection.sendall(json.dumps({"action": "checkpoint", "checkpoint": str(checkpoint), "entry": request["entry"], "workdir": request["workdir"]}).encode() + b"\n")
+            connection.sendall(json.dumps({"action": "checkpoint", "checkpoint": str(checkpoint), "entry": request["entry"], "workdir": request["workdir"], "generation": request["generation"] + 1, "deadline": request["deadline"]}).encode() + b"\n")
             deadline = self.clock() + 20
             while self.clock() < deadline:
                 worker = self.tree.table().get(self.worker)
@@ -164,97 +188,167 @@ class Supervisor:
             os.close(directory)
 
     def save_attempt(self, state=None):
-        self.write_record(self.journal, {"generation": self.generation, "worker": self.worker, **(self.attempt or {}), "processes": self.frozen, **({"state": state} if state else {})})
+        with self.lock:
+            value = {"generation": self.generation, "worker": self.worker, **(self.attempt or {}), "processes": dict(self.frozen), **({"state": state} if state else {})}
+        self.write_record(self.journal, value)
 
-    def abort(self):
-        self.recover_stop()
-        if self.attempt and self.attempt["state"] == "stopped":
-            raise LifecycleError("CAPTURE_ALREADY_STOPPED")
-        self.tree.resume(self.frozen)
+    @contextmanager
+    def preparing(self, attempt):
+        with self.lock:
+            if self.attempt is not attempt or attempt['state'] != 'preparing':
+                raise LifecycleError('CAPTURE_EXPIRED')
+            if self.clock() >= attempt['deadline']:
+                raise LifecycleError('CAPTURE_DRAIN_TIMEOUT')
+            yield
+
+    def abort(self, expected=None):
+        with self.lock:
+            attempt = self.attempt
+            if not attempt or expected is not None and attempt is not expected:
+                return
+            if attempt['state'] in ('committing', 'stopped'):
+                raise LifecycleError("CAPTURE_ALREADY_STOPPED")
+            if not self.recovery_lock.acquire(blocking=False):
+                raise LifecycleError('CAPTURE_BUSY')
+            attempt['state'] = 'resuming'
+            processes = dict(self.frozen)
+            generation = self.generation
         try:
-            self.native("resume")
-        except BaseException:
-            if self.attempt:
-                self.attempt['state'] = 'resuming'
-            raise
-        try:
-            if self.attempt and self.attempt.get("checkpoint"):
-                shutil.rmtree(self.attempt["checkpoint"], ignore_errors=True)
-            self.save_attempt("aborted")
-            self.journal_failed = False
-        except BaseException:
-            self.journal_failed = True
-            raise
+            self.tree.resume(processes)
+            self.native("resume", generation=generation)
+            # The old operation owns its journal writes until it exits. Recovery must
+            # not wait for that I/O, or let a new attempt race its eventual completion.
+            if not self.operation_lock.acquire(blocking=False):
+                return
+            try:
+                with self.lock:
+                    if self.attempt is not attempt:
+                        return
+                try:
+                    if attempt.get("checkpoint"):
+                        shutil.rmtree(attempt["checkpoint"], ignore_errors=True)
+                    self.save_attempt("aborted")
+                    self.journal_failed = False
+                except BaseException:
+                    self.journal_failed = True
+                    raise
+                finally:
+                    with self.lock:
+                        self.attempt = None
+                        self.frozen = {}
+            finally:
+                self.operation_lock.release()
+
         finally:
-            self.attempt = None
-            self.frozen = {}
+            self.recovery_lock.release()
 
     def expire(self):
         with self.lock:
-            if self.attempt and (self.attempt['state'] == 'resuming' or self.attempt["state"] == "paused" and self.clock() >= self.attempt["deadline"]):
-                self.abort()
+            attempt = self.attempt
+            expired = attempt and (self.attempt['state'] == 'resuming' or self.attempt["state"] in ('preparing', 'paused') and self.clock() >= self.attempt["deadline"])
+        if expired:
+            self.abort(attempt)
 
-    def handle(self, request):
+    def prepare(self, request):
+        token = request['token']
         with self.lock:
-            self.expire()
-            action = request.get("action")
-            if action == 'status':
-                return {"ok": True, "generation": self.generation, **(self.attempt or {'state': 'running'})}
-            token = request.get("token")
+            if self.attempt:
+                if self.attempt['token'] == token:
+                    return {"ok": True, **self.attempt}
+                raise LifecycleError("CAPTURE_BUSY")
+            if request.get('generation') != self.generation:
+                raise LifecycleError('CAPTURE_EXPIRED')
+            if self.recovery_lock.locked() or not self.operation_lock.acquire(blocking=False):
+                raise LifecycleError('CAPTURE_BUSY')
+            self.generation += 1
+            checkpoint = self.directory / "captures" / token
+            attempt = {"token": token, "state": "preparing", "deadline": self.clock() + 60, "checkpoint": str(checkpoint)}
+            self.attempt = attempt
+        try:
             try:
-                uuid.UUID(token)
-            except (ValueError, TypeError, AttributeError):
-                raise LifecycleError("INVALID_CAPTURE_TOKEN")
-            if action == "prepare":
                 if self.journal_failed:
                     self.save_attempt('aborted')
                     self.journal_failed = False
-                if self.attempt:
-                    if self.attempt["token"] == token:
-                        return {"ok": True, **self.attempt}
-                    raise LifecycleError("CAPTURE_BUSY")
-                if request.get('generation') != self.generation:
-                    raise LifecycleError('CAPTURE_EXPIRED')
-                self.generation += 1
-                checkpoint = self.directory / "captures" / token
                 checkpoint.mkdir(mode=0o700, parents=True, exist_ok=False)
-                self.attempt = {"token": token, "state": "preparing", "deadline": self.clock() + 60, "checkpoint": str(checkpoint)}
                 worker_identity = self.tree.identity(self.worker)
-                if worker_identity is not None:
-                    self.frozen[self.worker] = worker_identity
-                try:
-                    self.save_attempt()
-                    self.native("drain")
-                    self.tree.freeze(self.frozen, excluded=(self.worker,), before_signal=self.save_attempt, deadline=self.attempt['deadline'])
-                    reply = self.checkpoint(checkpoint, request)
-                    before = set(self.frozen)
-                    self.tree.freeze(self.frozen, before_signal=self.save_attempt, deadline=self.attempt['deadline'])
+                with self.preparing(attempt):
+                    if worker_identity is not None:
+                        self.frozen[self.worker] = worker_identity
+                self.save_attempt()
+                with self.preparing(attempt):
+                    pass
+                self.native("drain", generation=request['generation'] + 1)
+                guard = lambda: self.preparing(attempt)
+                self.tree.freeze(self.frozen, excluded=(self.worker,), before_signal=self.save_attempt, deadline=attempt['deadline'], guard=guard)
+                with guard():
+                    pass
+                reply = self.checkpoint(checkpoint, {**request, 'deadline': attempt['deadline']})
+                before = set(self.frozen)
+                self.tree.freeze(self.frozen, before_signal=self.save_attempt, deadline=attempt['deadline'], guard=guard)
+                with guard():
                     if set(self.frozen) - before - {self.worker}:
                         raise LifecycleError("CAPTURE_WRITERS_CHANGED")
-                    if self.clock() >= self.attempt["deadline"]:
-                        raise LifecycleError("CAPTURE_DRAIN_TIMEOUT")
-                    self.attempt.update(state="paused", capabilities=reply.get("capabilities"))
-                    self.save_attempt()
-                    return {"ok": True, **self.attempt}
-                except BaseException:
-                    self.abort()
-                    raise
+                    attempt['capabilities'] = reply.get('capabilities')
+                self.save_attempt('paused')
+                with guard():
+                    attempt['state'] = 'paused'
+                    return {"ok": True, **attempt}
+            finally:
+                self.operation_lock.release()
+        except BaseException:
+            self.abort(attempt)
+            raise
+
+    def commit_stop(self, token):
+        with self.lock:
+            if not self.attempt or self.attempt['token'] != token:
+                raise LifecycleError('CAPTURE_EXPIRED')
+            if self.attempt['state'] not in ('paused', 'committing', 'stopped'):
+                raise LifecycleError('CAPTURE_NOT_PREPARED')
+            if self.recovery_lock.locked() or not self.operation_lock.acquire(blocking=False):
+                raise LifecycleError('CAPTURE_BUSY')
+            self.attempt['state'] = 'committing'
+        try:
+            try:
+                # An uncertain receipt write must be resolved before any resume.
+                self.write_receipt({"token": token, "state": "stopped", "processes": self.frozen})
+            except BaseException:
+                if self.receipt.exists():
+                    self.recover_stop()
+                else:
+                    with self.lock:
+                        self.attempt['state'] = 'paused'
+                raise
+            with self.lock:
+                self.attempt['state'] = 'stopped'
+            self.tree.stop(self.frozen)
+            return {"ok": True, "state": "stopped", "token": token}
+        finally:
+            self.operation_lock.release()
+
+    def handle(self, request):
+        self.expire()
+        action = request.get("action")
+        if action == 'status':
+            with self.lock:
+                return {"ok": True, "generation": self.generation, **(self.attempt or {'state': 'running'})}
+        token = request.get("token")
+        try:
+            uuid.UUID(token)
+        except (ValueError, TypeError, AttributeError):
+            raise LifecycleError("INVALID_CAPTURE_TOKEN")
+        if action == 'prepare':
+            return self.prepare(request)
+        if action == 'commit-stop':
+            return self.commit_stop(token)
+        with self.lock:
             if not self.attempt or self.attempt["token"] != token:
                 raise LifecycleError("CAPTURE_EXPIRED")
-            if action == "abort":
-                if self.attempt["state"] == "stopped":
-                    raise LifecycleError("CAPTURE_ALREADY_STOPPED")
-                self.abort()
-                return {"ok": True, "state": "running"}
-            if action == "commit-stop":
-                if self.attempt["state"] not in ("paused", "stopped"):
-                    raise LifecycleError("CAPTURE_NOT_PREPARED")
-                # A stop receipt disables watchdog resumption before killing writers.
-                self.write_receipt({"token": token, "state": "stopped", "processes": self.frozen})
-                self.attempt["state"] = "stopped"
-                self.tree.stop(self.frozen)
-                return {"ok": True, "state": "stopped", "token": token}
-            raise LifecycleError("UNKNOWN_CAPTURE_OPERATION")
+            attempt = self.attempt
+        if action == "abort":
+            self.abort(attempt)
+            return {"ok": True, "state": "running"}
+        raise LifecycleError("UNKNOWN_CAPTURE_OPERATION")
 
 
 def recover_dead_supervisor(directory):
@@ -273,9 +367,10 @@ def recover_dead_supervisor(directory):
         journal = directory / 'attempt.json'
         if journal.exists():
             saved = json.loads(journal.read_text())
-            if saved['state'] in ('preparing', 'paused'):
-                tree.resume({int(pid): identity for pid, identity in saved['processes'].items()})
-                exchange(directory / 'native.sock', {'action': 'resume'})
+            if saved['state'] in ('preparing', 'paused', 'resuming'):
+                processes = {int(pid): identity for pid, identity in saved['processes'].items()}
+                tree.resume(processes)
+                exchange(directory / 'native.sock', {'action': 'resume', 'generation': saved['generation']}, on_wait=lambda: tree.resume(processes))
                 checkpoint = directory / 'captures' / saved['token']
                 shutil.rmtree(checkpoint, ignore_errors=True)
         (directory / 'capability.json').write_text(json.dumps({'supported': False, 'protocol': 1}))
