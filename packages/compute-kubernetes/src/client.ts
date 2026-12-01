@@ -30,6 +30,7 @@ import {
 	MANAGED_BY_LABEL,
 	MANAGED_BY_VALUE,
 	NOTEBOOK_ID_LABEL,
+	COMPUTE_PROFILE_ANNOTATION,
 	NOTEBOOK_TITLE_ANNOTATION,
 	PROJECT_ID_LABEL,
 	portName,
@@ -114,6 +115,7 @@ export function podManifest(o: EnsureSandboxOptions): V1Pod {
 	const annotations: Record<string, string> = {
 		...template?.metadata?.annotations,
 		[SANDBOX_ID_ANNOTATION]: String(o.sandboxId),
+		...(o.computeProfile ? { [COMPUTE_PROFILE_ANNOTATION]: o.computeProfile } : {}),
 	};
 	validateIngressAnnotations(annotations);
 	if (o.notebook) {

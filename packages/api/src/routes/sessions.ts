@@ -2444,6 +2444,7 @@ async function startNotebookSessionOnce(
 			restoreFilesystemSnapshotId: restoreFilesystemSnapshot?.snapshot_id,
 			image,
 			resources: requestedComputeProfile.resources,
+			computeProfile: requestedComputeProfile.name,
 			userHome,
 			sessionIdleTimeoutMs: isPreview
 				? (previewIdleTimeout(sandbox.sessionLifetime?.idleTimeoutMsByMode[mode]) as Millis)

@@ -422,6 +422,7 @@ export class WarmPoolService {
 			sandbox = this.compute.create(member.sandbox_id, {
 				image: profile.image,
 				resources: profile.resources,
+				computeProfile: profile.name,
 				reuse: false,
 			});
 			const instance = sandbox;

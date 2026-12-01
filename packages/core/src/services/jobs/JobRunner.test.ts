@@ -916,6 +916,7 @@ describe('JobRunner unhappy paths', () => {
 			},
 		}).execute(await enqueue());
 		expect(lockedCompute.lastCreateOptions?.resources).toEqual({ cpu: 1 });
+		expect(lockedCompute.lastCreateOptions?.computeProfile).toBe('small');
 
 		const open = makeJobSandbox({ html: '<html/>' });
 		const openCompute = fakeComputeFrom(open.instance);
@@ -930,6 +931,7 @@ describe('JobRunner unhappy paths', () => {
 			},
 		}).execute(await enqueue());
 		expect(openCompute.lastCreateOptions?.resources).toEqual({ cpu: 4 });
+		expect(openCompute.lastCreateOptions?.computeProfile).toBe('large');
 		// The applied image and profile are recorded on the run, as on a session.
 		expect(openRun).toMatchObject({
 			image: 'ghcr.io/org/default:1',
@@ -952,6 +954,7 @@ describe('JobRunner unhappy paths', () => {
 			},
 		}).execute(await enqueue());
 		expect(fallbackCompute.lastCreateOptions?.resources).toEqual({ cpu: 1 });
+		expect(fallbackCompute.lastCreateOptions?.computeProfile).toBe('small');
 		const line = logSpy.mock.calls.find((c) =>
 			String(c[0]).includes('stored_config_fallback'),
 		)?.[0] as string;

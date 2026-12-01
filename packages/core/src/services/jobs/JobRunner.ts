@@ -614,6 +614,7 @@ export class JobRunner {
 			startupTimeoutMs: sandbox.startupTimeoutMs,
 			image: context.image,
 			resources: context.computeProfile.resources,
+			computeProfile: context.computeProfile.name,
 			sessionEnv: executionEnv,
 			entryNotebook,
 			launchStrategy: launchStrategy.strategy,

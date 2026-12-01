@@ -2860,6 +2860,7 @@ describe('Session routes', () => {
 			memoryBytes: 512 * 1024 ** 2,
 			gpu: 'T4',
 		});
+		expect(compute.lastCreateOptions?.computeProfile).toBe('small');
 		expect(data.compute_profile).toBe('small');
 		expect(data.compute_resources).toEqual({
 			cpu: 0.5,

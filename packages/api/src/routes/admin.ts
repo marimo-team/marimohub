@@ -729,6 +729,7 @@ app.openapi(testSandboxStartup, async (c) => {
 				reuse: false,
 				...(image ? { image } : {}),
 				resources: profile.resources,
+				...(profile.name ? { computeProfile: profile.name } : {}),
 			});
 			handle = { status: 'ok', duration_ms: elapsed(handleStarted) };
 		} catch (error) {

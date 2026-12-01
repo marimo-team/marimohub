@@ -8,6 +8,7 @@ import type {
 import { parseDocument } from 'yaml';
 import { z } from 'zod';
 import {
+	COMPUTE_PROFILE_ANNOTATION,
 	KERNEL_CONTAINER_NAME,
 	MANAGED_BY_LABEL,
 	NOTEBOOK_ID_LABEL,
@@ -262,11 +263,13 @@ export function validatePodTemplate(value: unknown): KubernetesPodTemplate {
 		);
 	}
 	if (
-		[SANDBOX_ID_ANNOTATION, NOTEBOOK_TITLE_ANNOTATION].some(
+		[SANDBOX_ID_ANNOTATION, NOTEBOOK_TITLE_ANNOTATION, COMPUTE_PROFILE_ANNOTATION].some(
 			(key) => key in (template.metadata?.annotations ?? {}),
 		)
 	) {
-		throw new Error('Pod template annotations must not set sandbox or notebook identity');
+		throw new Error(
+			'Pod template annotations must not set sandbox, notebook, or compute profile identity',
+		);
 	}
 	const spec = template.spec;
 	const kernel = spec?.containers?.[0];

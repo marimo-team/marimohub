@@ -49,6 +49,11 @@ title annotation if it makes the total annotation size exceed 256 KiB.
 Existing Pods retain their original metadata, including Pods claimed from a warm pool.
 Warm-pool Pods and scheduled job Pods do not receive notebook identity metadata.
 
+Every Pod, including warm-pool and scheduled job Pods, has a `marimohub.io/compute-profile`
+annotation that names the compute profile its resources came from. The annotation is absent
+when no named profile applies. To group kernel resource metrics by profile, add the
+annotation to kube-state-metrics' `--metric-annotations-allowlist`.
+
 Titles can contain sensitive names. Anyone with Pod read access can read these
 titles. If kube-state-metrics exports the annotation, anyone with access to those
 metrics can also read the titles.
@@ -157,8 +162,8 @@ Container security fields take precedence over Pod security fields.
 **Managed fields.** Templates must omit:
 
 - Metadata other than `labels` and `annotations`, including the Pod name and
-  namespace. Reserved management and notebook identity labels and annotations
-  are also prohibited.
+  namespace. Reserved management, notebook identity, and compute profile labels
+  and annotations are also prohibited.
 - Container `image`, `command`, `args`, `ports`, and `resources`. MarimoHub
   supplies these from runtime configuration and compute profiles.
 - Extra containers, `initContainers`, `ephemeralContainers`, Pod-level
