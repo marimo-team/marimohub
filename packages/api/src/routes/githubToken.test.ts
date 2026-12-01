@@ -1,19 +1,13 @@
+import { makeTestGitHubAccount } from '../testing/githubAccount';
 import { mockRuntimeCapture } from '../testing/runtimeCapture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-	ConflictError,
-	createServices,
-	ForbiddenError,
-	mintGithubSessionToken,
-	paths,
-} from '@marimo-hub/core';
+import { createServices, mintGitHubTokenCredential, paths } from '@marimo-hub/core';
 import type {
-	GithubSessionTokenClaims,
+	GitHubTokenCredentialClaims,
 	NotebookId,
 	ProjectId,
 	Session,
 	SessionId,
-	SourceControlAccountService,
 } from '@marimo-hub/core';
 import { ACTOR, fakeComputeFrom, makeFakeSandbox, uid } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
@@ -25,24 +19,7 @@ beforeEach(mockRuntimeCapture);
 const KEY = 'test-session-secret';
 const STRANGER = uid('user_stranger');
 
-function fakeAccounts(connected = true) {
-	const reference = { connectionId: 'c1', generation: 'g1', accountId: '123' };
-	return {
-		status: vi.fn(async () =>
-			connected ? { login: 'alice', account_id: '123', connected: true } : null,
-		),
-		reference: vi.fn(async () => {
-			if (!connected) throw new ForbiddenError('Connect your GitHub account before publishing');
-			return reference;
-		}),
-		accessGrant: vi.fn(async () => ({
-			token: 'user-github-token',
-			expiresAt: Date.UTC(2030, 0, 1),
-		})),
-	};
-}
-
-describe('GitHub session tokens', () => {
+describe('GitHub token endpoint', () => {
 	let bucket: MemoryBucket;
 	let pid: ProjectId;
 	let nid: NotebookId;
@@ -66,15 +43,21 @@ describe('GitHub session tokens', () => {
 
 	const start = async (
 		options: {
-			accounts?: ReturnType<typeof fakeAccounts>;
+			connected?: boolean;
+			editIntent?: 'temporary';
 			sharing?: 'shared' | 'exclusive';
 			enabled?: boolean;
 			mode?: 'edit' | 'app';
 			userId?: ReturnType<typeof uid>;
 		} = {},
 	) => {
-		const accounts = options.accounts ?? fakeAccounts();
+		const { accounts, provider } = makeTestGitHubAccount(bucket);
 		const userId = options.userId ?? ACTOR;
+		const connect = async () => {
+			const state = new URL(await accounts.begin(userId, 'browser')).searchParams.get('state')!;
+			await accounts.complete(userId, 'browser', state, 'code');
+		};
+		if (options.connected ?? true) await connect();
 		const { instance, calls } = makeFakeSandbox();
 		const api = createTestApi({
 			bucket,
@@ -90,43 +73,46 @@ describe('GitHub session tokens', () => {
 				},
 				policy: { editorSandboxSharing: options.sharing ?? 'exclusive' },
 				githubPublishActor: 'user',
-				githubAccounts: accounts as unknown as SourceControlAccountService,
-				...((options.enabled ?? true) ? { githubSessionTokens: { keyMaterial: KEY } } : {}),
+				githubAccounts: accounts,
+				...((options.enabled ?? true) ? { githubTokenEndpoint: { keyMaterial: KEY } } : {}),
 			} as Partial<ApiDeps>,
 		});
 		const session = await expectOk<Session>(
-			await api.request('POST', sessionsPath(), options.mode ? { mode: options.mode } : undefined),
+			await api.request('POST', sessionsPath(), {
+				mode: options.mode,
+				edit_intent: options.editIntent,
+			}),
 		);
 		const env = calls.setEnvVars.find((vars) => vars.MARIMOHUB_GITHUB_TOKEN_URL);
-		const fetchToken = (authorization = env?.MARIMOHUB_GITHUB_TOKEN_AUTH ?? '') =>
+		const fetchToken = (authorization = env?.MARIMOHUB_GITHUB_TOKEN_CREDENTIAL ?? '') =>
 			api.app.request('/api/github/v1/token', { headers: { Authorization: authorization } });
-		const signToken = (overrides: Partial<GithubSessionTokenClaims> = {}) =>
-			mintGithubSessionToken(KEY, {
+		const signToken = (overrides: Partial<GitHubTokenCredentialClaims> = {}) =>
+			mintGitHubTokenCredential(KEY, {
 				projectId: pid,
 				sessionId: session.session_id,
 				userId,
 				subject: { email: `${userId}@example.com`, credential: { kind: 'development' } },
 				...overrides,
 			});
-		return { ...api, accounts, calls, env, session, fetchToken, signToken };
+		return { ...api, accounts, provider, connect, calls, env, session, fetchToken, signToken };
 	};
 
 	it('injects the endpoint and a session credential, never the GitHub token itself', async () => {
-		const { env, calls, accounts } = await start();
+		const { env, calls, provider } = await start();
 		expect(new URL(env!.MARIMOHUB_GITHUB_TOKEN_URL).href).toBe(
 			'https://hub.example.com/api/github/v1/token',
 		);
-		expect(env!.MARIMOHUB_GITHUB_TOKEN_AUTH).toBeTruthy();
+		expect(env!.MARIMOHUB_GITHUB_TOKEN_CREDENTIAL).toBeTruthy();
 		const names = calls.setEnvVars.flatMap(Object.keys);
 		expect(names).not.toContain('GH_TOKEN');
 		expect(names).not.toContain('GITHUB_TOKEN');
-		expect(JSON.stringify(calls.setEnvVars)).not.toContain('user-github-token');
-		expect(accounts.accessGrant).not.toHaveBeenCalled();
+		expect(JSON.stringify(calls.setEnvVars)).not.toContain('secret-access');
+		expect(provider.refresh).not.toHaveBeenCalled();
 	});
 
 	it.each([
 		{ name: 'disabled', options: { enabled: false } },
-		{ name: 'not connected', options: { accounts: fakeAccounts(false) } },
+		{ name: 'temporary editor', options: { editIntent: 'temporary' as const } },
 		{ name: 'shared editor sandbox', options: { sharing: 'shared' as const } },
 		{ name: 'app session', options: { mode: 'app' as const } },
 	])('starts without GitHub variables when $name', async ({ options }) => {
@@ -136,27 +122,27 @@ describe('GitHub session tokens', () => {
 	});
 
 	it("serves the owner's token with no-store", async () => {
-		const { fetchToken, accounts } = await start();
+		const { fetchToken, provider } = await start();
 		const res = await fetchToken();
 		expect(res.status).toBe(200);
 		expect(res.headers.get('Cache-Control')).toBe('no-store');
 		expect(await res.json()).toEqual({
-			token: 'user-github-token',
-			expires_at: '2030-01-01T00:00:00.000Z',
+			token: 'secret-access',
+			expires_at: expect.any(String),
 		});
-		expect(accounts.accessGrant).toHaveBeenCalledWith(ACTOR, expect.anything());
+		expect(provider.identity).toHaveBeenLastCalledWith('secret-access');
 	});
 
 	it('accepts a Bearer-prefixed credential', async () => {
 		const { fetchToken, env } = await start();
-		expect((await fetchToken(`Bearer ${env!.MARIMOHUB_GITHUB_TOKEN_AUTH}`)).status).toBe(200);
+		expect((await fetchToken(`Bearer ${env!.MARIMOHUB_GITHUB_TOKEN_CREDENTIAL}`)).status).toBe(200);
 	});
 
 	it('rejects a missing, forged, or foreign-key credential', async () => {
 		const { fetchToken, session } = await start();
 		await expectError(await fetchToken(''), 401, 'UNAUTHORIZED');
 		await expectError(await fetchToken('a.b.c'), 401, 'UNAUTHORIZED');
-		const foreign = await mintGithubSessionToken('other-key', {
+		const foreign = await mintGitHubTokenCredential('other-key', {
 			projectId: pid,
 			sessionId: session.session_id,
 			userId: ACTOR,
@@ -166,9 +152,10 @@ describe('GitHub session tokens', () => {
 	});
 
 	it('rejects a credential bound to a different user', async () => {
-		const { fetchToken, signToken, accounts } = await start();
+		const { fetchToken, signToken, provider } = await start();
+		vi.mocked(provider.identity).mockClear();
 		await expectError(await fetchToken(await signToken({ userId: STRANGER })), 403, 'FORBIDDEN');
-		expect(accounts.accessGrant).not.toHaveBeenCalled();
+		expect(provider.identity).not.toHaveBeenCalled();
 	});
 
 	it('rejects a reclaimed sandbox', async () => {
@@ -204,23 +191,40 @@ describe('GitHub session tokens', () => {
 		await expectError(await fetchToken(), 403, 'FORBIDDEN');
 	});
 
-	it('asks the user to connect GitHub when the account is gone', async () => {
-		const { fetchToken, accounts } = await start();
-		accounts.reference.mockRejectedValueOnce(new ForbiddenError('Reconnect your GitHub account'));
-		const res = await fetchToken();
-		expect(res.status).toBe(403);
-		expect(JSON.stringify(await res.json())).toContain('Connect or reconnect your GitHub account');
+	it('lets the owner connect and disconnect without restarting the session', async () => {
+		const beforeStart = Date.now();
+		const { fetchToken, connect, accounts, deps, session } = await start({ connected: false });
+		const stored = await deps.services.sessions.getSession(pid, session.session_id as SessionId);
+		const deadline = Date.parse(stored.authorization_expires_at!);
+		expect(deadline).toBeGreaterThanOrEqual(beforeStart + 7 * 86400_000 - 1000);
+		expect(deadline).toBeLessThanOrEqual(Date.now() + 7 * 86400_000);
+		await expectError(await fetchToken(), 403, 'FORBIDDEN');
+		await connect();
+		expect((await fetchToken()).status).toBe(200);
+		await accounts.disconnect(ACTOR);
+		await expectError(await fetchToken(), 403, 'FORBIDDEN');
 	});
 
-	it('returns a retryable 503 while the GitHub token is refreshing', async () => {
-		const { fetchToken, accounts } = await start();
-		accounts.accessGrant.mockRejectedValueOnce(
-			new ConflictError('GitHub credentials are refreshing; retry shortly'),
-		);
-		const res = await fetchToken();
-		expect(res.status).toBe(503);
-		expect(res.headers.get('Retry-After')).toBeTruthy();
-		expect(JSON.stringify(await res.json())).not.toContain('ghu_');
+	it('distinguishes an active refresh from an unconfirmed or interrupted refresh', async () => {
+		const { fetchToken, provider } = await start();
+		const due = Date.now() + 3600_000;
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(due);
+		vi.mocked(provider.refresh).mockRejectedValue(new Error('private provider detail'));
+		const reconnect = async () => {
+			const res = await fetchToken();
+			expect(res.status).toBe(403);
+			expect(res.headers.has('Retry-After')).toBe(false);
+			expect(JSON.stringify(await res.json())).toContain(
+				'Connect or reconnect your GitHub account',
+			);
+		};
+		await reconnect();
+		const active = await fetchToken();
+		expect(active.status).toBe(503);
+		expect(active.headers.get('Retry-After')).toBeTruthy();
+		clock.mockReturnValue(due + 60_000);
+		await reconnect();
+		expect(provider.refresh).toHaveBeenCalledOnce();
 	});
 
 	it('returns 404 when disabled', async () => {

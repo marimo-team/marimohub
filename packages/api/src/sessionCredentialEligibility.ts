@@ -6,32 +6,28 @@ import type {
 	Session,
 	SessionId,
 	UserId,
-	WifCredentialsSubject,
+	SessionCredentialSubject,
 } from '@marimo-hub/core';
 import type { ApiDeps } from './context';
 import { assertSessionPreviewActive, authorizationService } from './shared';
 
 const LIVE_STATUSES: ReadonlySet<Session['status']> = new Set(['starting', 'running']);
 
-export interface SessionCredentialClaims {
+interface SessionCredentialClaims {
 	projectId: ProjectId;
 	sessionId: SessionId;
 	userId: UserId;
-	subject: WifCredentialsSubject;
+	subject: SessionCredentialSubject;
 }
 
-/**
- * Re-checks, per fetch, that a session-scoped credential token still speaks for a live session
- * its owner may use. `null` means deny; a missing session or project throws `NotFoundError`.
- */
-export async function eligibleCredentialSession(
+export async function authorizeSessionCredential(
 	deps: ApiDeps,
 	claims: SessionCredentialClaims,
 	options: {
-		session?: (session: Session) => boolean;
-		project?: (project: Project) => boolean;
+		sessionAllowed?: (session: Session) => boolean;
+		projectAllowed?: (project: Project) => boolean;
 	} = {},
-): Promise<{ session: Session; project: Project } | null> {
+): Promise<boolean> {
 	const { projectId, sessionId, userId } = claims;
 	const session = await deps.services.sessions.getSession(projectId, sessionId);
 	if (
@@ -39,15 +35,15 @@ export async function eligibleCredentialSession(
 		!LIVE_STATUSES.has(session.status) ||
 		isPastAuthorizationDeadline(session, Date.now()) ||
 		session.sandbox_reclaimed_at ||
-		(options.session && !options.session(session))
+		(options.sessionAllowed && !options.sessionAllowed(session))
 	) {
-		return null;
+		return false;
 	}
-	if (await deps.services.identities.isSuspended(userId)) return null;
+	if (await deps.services.identities.isSuspended(userId)) return false;
 	const project = await deps.services.projects.getProject(projectId, {
 		consistency: 'validated',
 	});
-	if (options.project && !options.project(project)) return null;
+	if (options.projectAllowed && !options.projectAllowed(project)) return false;
 	await assertSessionPreviewActive(deps, projectId, session);
 	const notebookLabels = await deps.services.notebooks.getSecurityLabels(
 		projectId,
@@ -62,5 +58,5 @@ export async function eligibleCredentialSession(
 		session,
 		notebookLabels,
 	});
-	return decision.allowed ? { session, project } : null;
+	return decision.allowed;
 }

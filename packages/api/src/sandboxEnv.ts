@@ -2,8 +2,8 @@ import {
 	AWS_CONTAINER_CREDENTIAL_ENV,
 	containerCredentialsEnv,
 	exchangeFederatedStorageCredentials,
-	githubSessionTokenEnv,
-	mintGithubSessionToken,
+	githubTokenEnv,
+	mintGitHubTokenCredential,
 	mintWifCredentialsToken,
 	mergeSessionEnv,
 	projectSessionEnv,
@@ -12,7 +12,7 @@ import {
 	UnavailableError,
 	ValidationError,
 	WEB_IDENTITY_AWS_CREDENTIAL_ENV,
-	wifCredentialsSubject,
+	sessionCredentialSubject,
 } from '@marimo-hub/core';
 import type {
 	AuthenticatedPrincipal,
@@ -141,7 +141,7 @@ export async function resolveFederatedVars(
 					sessionId,
 					projectId: options.project.id,
 					userId: endpoint.principal.id,
-					subject: wifCredentialsSubject(endpoint.principal),
+					subject: sessionCredentialSubject(endpoint.principal),
 				},
 				{ expiresAt: endpoint.expiresAt },
 			);
@@ -184,38 +184,19 @@ export async function resolveFederatedVars(
 	}
 }
 
-export interface GithubSessionVarsOptions {
-	endpoint?: { url: string; expiresAt: string };
-	projectId: ProjectId;
-	sessionId: string;
-	principal: AuthenticatedPrincipal;
-	onError?: (err: unknown) => void;
-}
-
-/** Best-effort: a user without a connected account, or a lookup failure, starts without them. */
-export async function resolveGithubSessionVars(
-	deps: Pick<ApiDeps, 'githubSessionTokens' | 'githubAccounts'>,
-	options: GithubSessionVarsOptions,
+export async function resolveGitHubTokenVars(
+	endpoint: { keyMaterial: string; url: string; expiresAt: string } | undefined,
+	projectId: ProjectId,
+	sessionId: string,
+	principal: AuthenticatedPrincipal,
 ): Promise<Record<string, string> | undefined> {
-	const keyMaterial = deps.githubSessionTokens?.keyMaterial;
-	if (!keyMaterial || !deps.githubAccounts || !options.endpoint) return;
-	try {
-		if (!(await deps.githubAccounts.status(options.principal.id))) return;
-		const token = await mintGithubSessionToken(
-			keyMaterial,
-			{
-				sessionId: options.sessionId,
-				projectId: options.projectId,
-				userId: options.principal.id,
-				subject: wifCredentialsSubject(options.principal),
-			},
-			{ expiresAt: options.endpoint.expiresAt },
-		);
-		return githubSessionTokenEnv(options.endpoint.url, token);
-	} catch (err) {
-		options.onError?.(err);
-		return;
-	}
+	if (!endpoint) return;
+	const credential = await mintGitHubTokenCredential(
+		endpoint.keyMaterial,
+		{ sessionId, projectId, userId: principal.id, subject: sessionCredentialSubject(principal) },
+		{ expiresAt: endpoint.expiresAt },
+	);
+	return githubTokenEnv(endpoint.url, credential);
 }
 
 export interface IntegrationRenderOptions {

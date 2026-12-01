@@ -103,10 +103,9 @@ import {
 	SECONDARY_SURFACE_IDS,
 	SurfaceForbiddenError,
 	workspaceSourcePolicy,
-	validateGithubSessionTokenUrl,
+	validateGitHubTokenUrl,
 	validateWifCredentialsUrl,
-	githubSessionTokenDeadline,
-	wifCredentialsDeadline,
+	sessionCredentialDeadline,
 } from '@marimo-hub/core';
 import { previewAppPoolPolicy, previewIdleTimeout, PREVIEW_MAX_SESSIONS } from '../previewPolicy';
 import { checkComputeProfile } from '../computeProfile';
@@ -123,11 +122,11 @@ import {
 	composeSessionEnv,
 	federatedCredentialsFor,
 	resolveFederatedVars,
-	resolveGithubSessionVars,
+	resolveGitHubTokenVars,
 	resolveIntegrationRender,
 } from '../sandboxEnv';
 import { federationFor } from '../federation';
-import { GITHUB_SESSION_TOKEN_PATH } from './githubSessionToken';
+import { GITHUB_TOKEN_PATH, sessionMayHoldGitHubToken } from './githubToken';
 import { WIF_CREDENTIALS_PATH } from './wifCredentials';
 import {
 	deferTeardown,
@@ -2178,23 +2177,26 @@ async function startNotebookSessionOnce(
 				url: joinUrlPath(appBaseUrl, WIF_CREDENTIALS_PATH),
 				principal: user,
 				// A bounded launch credential (e.g. an expiring PAT) must not keep refreshing storage access.
-				expiresAt: earliestDeadline(wifCredentialsDeadline(), user.credential.expiresAt)!,
+				expiresAt: earliestDeadline(sessionCredentialDeadline(), user.credential.expiresAt)!,
 			}
 		: undefined;
 	if (credentialsEndpoint) validateWifCredentialsUrl(credentialsEndpoint.url);
 	const githubTokenEndpoint =
-		deps.githubSessionTokens &&
+		deps.githubTokenEndpoint &&
 		deps.githubAccounts &&
-		mode === 'edit' &&
-		sharing === 'exclusive' &&
-		!ephemeral &&
-		!restrictedViewerCredentials
+		sessionMayHoldGitHubToken({
+			mode,
+			editor_sandbox_sharing: sharing,
+			ephemeral,
+			restricted_viewer_credentials: restrictedViewerCredentials,
+		})
 			? {
-					url: joinUrlPath(appBaseUrl, GITHUB_SESSION_TOKEN_PATH),
-					expiresAt: earliestDeadline(githubSessionTokenDeadline(), user.credential.expiresAt)!,
+					keyMaterial: deps.githubTokenEndpoint.keyMaterial,
+					url: joinUrlPath(appBaseUrl, GITHUB_TOKEN_PATH),
+					expiresAt: earliestDeadline(sessionCredentialDeadline(), user.credential.expiresAt)!,
 				}
 			: undefined;
-	if (githubTokenEndpoint) validateGithubSessionTokenUrl(githubTokenEndpoint.url);
+	if (githubTokenEndpoint) validateGitHubTokenUrl(githubTokenEndpoint.url);
 
 	let sandboxId = admission?.member.sandbox_id ?? createSandboxId();
 	const sessionId = admission?.member.session_id ?? createSessionId();
@@ -2307,20 +2309,6 @@ async function startNotebookSessionOnce(
 				},
 			});
 
-		const resolveGithubVars = () =>
-			resolveGithubSessionVars(deps, {
-				endpoint: githubTokenEndpoint,
-				projectId: pid,
-				sessionId,
-				principal: user,
-				onError: (err) => {
-					observer.tag('github_token_inject_failed', true);
-					for (const [key, value] of Object.entries(errorMetadata(err))) {
-						observer.tag(`github_token_${key}`, value);
-					}
-				},
-			});
-
 		const resolveMarimoConfigEnv = async () => {
 			const contributors: MarimoConfigContributor[] = [
 				marimoNotebookDefaults,
@@ -2403,7 +2391,7 @@ async function startNotebookSessionOnce(
 		const startEnvResolution = () => {
 			const sessionEnv = all({
 				wifVars: resolveWifVars,
-				githubVars: resolveGithubVars,
+				githubVars: () => resolveGitHubTokenVars(githubTokenEndpoint, pid, sessionId, user),
 				marimoEnv: resolveMarimoConfigEnv,
 				integrationEnv: resolveIntegrationEnv,
 			}).then((layers) =>

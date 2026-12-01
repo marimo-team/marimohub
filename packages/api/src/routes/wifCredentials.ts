@@ -11,7 +11,7 @@ import {
 import type { HonoEnv } from '../context';
 import { federationFor } from '../federation';
 import { errorMetadata, logEvent } from '../log';
-import { eligibleCredentialSession } from '../sessionCredentialEligibility';
+import { authorizeSessionCredential } from '../sessionCredentialEligibility';
 import { fail } from '../shared';
 import { wifCredentialCacheFor } from '../wifCredentialCache';
 
@@ -49,10 +49,10 @@ export function createWifCredentials(): Hono<HonoEnv> {
 
 		let phase: 'eligibility' | 'exchange' = 'eligibility';
 		try {
-			const eligible = await eligibleCredentialSession(
+			const eligible = await authorizeSessionCredential(
 				deps,
 				{ projectId, sessionId, userId, subject: claims.subject },
-				{ project: (project) => !!federationFor(project, wif) },
+				{ projectAllowed: (project) => !!federationFor(project, wif) },
 			);
 			if (!eligible) return denied();
 

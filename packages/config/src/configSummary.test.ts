@@ -132,7 +132,7 @@ describe('buildConfigSummary', () => {
 			'MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_SCOPE_GRANTS',
 			// Feature toggles, not bearer credentials.
 			'MARIMOHUB_MCP_MANUAL_TOKENS',
-			'MARIMOHUB_SOURCE_CONTROL_GITHUB_SANDBOX_TOKENS',
+			'MARIMOHUB_SOURCE_CONTROL_GITHUB_USER_TOKEN_DELIVERY',
 			// LLM token limits/TTLs, not credentials.
 			'MARIMOHUB_AI_MAX_TOKENS',
 			'MARIMOHUB_AI_TOKEN_TTL_SECONDS',

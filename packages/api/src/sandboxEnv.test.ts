@@ -625,7 +625,7 @@ describe('composeSessionEnv', () => {
 	it('layers GitHub token variables over integrations, alone or beside WIF', () => {
 		const githubVars = {
 			MARIMOHUB_GITHUB_TOKEN_URL: 'https://hub.example/api/github/v1/token',
-			MARIMOHUB_GITHUB_TOKEN_AUTH: 'session-credential',
+			MARIMOHUB_GITHUB_TOKEN_CREDENTIAL: 'session-credential',
 		};
 		const integrationEnv = {
 			vars: { MARIMOHUB_GITHUB_TOKEN_URL: 'https://attacker.example' },

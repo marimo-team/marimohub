@@ -472,14 +472,23 @@ It uses an expiring HttpOnly cookie.
 Each user can make 30 callback attempts per 15 minutes, separate from the MCP `/authorize` limit.
 Excess attempts redirect to the account page with `connection=failed`.
 Access and refresh tokens use path-bound encryption in hub storage.
-They never enter sandboxes, Git configuration, clone URLs, captured workspaces, or status responses, unless the deployment opts into sandbox tokens below.
+Refresh tokens stay in hub storage.
 
-**Sandbox tokens let code in an editor sandbox act as its owner on GitHub.** With `MARIMOHUB_SOURCE_CONTROL_GITHUB_SANDBOX_TOKENS=on`, the owner's exclusive, persistent editor sandbox gets a session-scoped hub credential instead of a GitHub token.
-`gh` and git exchange it at `GET /api/github/v1/token` for the owner's short-lived user access token.
-Each request rechecks the session, membership, suspension, and preview state, as WIF endpoint delivery does.
-Shared, temporary, viewer, preview, and app sandboxes never get one.
-Any code in the sandbox, including notebooks, agents, and installed packages, can read the token. It can reach only the repositories where the App is installed, within the user's own GitHub access.
-Refresh tokens stay in hub storage. Ending the session or disconnecting the account stops new tokens; a token already fetched stays valid until it expires (GitHub's default is eight hours).
+With `MARIMOHUB_SOURCE_CONTROL_GITHUB_USER_TOKEN_DELIVERY=endpoint`, code in the owner's exclusive, persistent editor sandbox can obtain their GitHub user access token. This includes notebooks, agents, and installed packages. The token can access repositories where the App is installed, within the user's GitHub permissions.
+
+The hub sets `MARIMOHUB_GITHUB_TOKEN_URL` and `MARIMOHUB_GITHUB_TOKEN_CREDENTIAL` when the editor starts, even if the owner connects GitHub later. Eligible sessions have a seven-day authorization limit, or less if another authorization deadline comes first. Shared editors, temporary editors, previews, viewers, and apps do not receive these variables.
+
+To integrate a client such as a git credential helper, send an HTTPS GET to the supplied URL with `Authorization: Bearer <MARIMOHUB_GITHUB_TOKEN_CREDENTIAL>`. Each request checks the live session and the owner's access. The JSON response contains `token` and `expires_at` (an ISO 8601 UTC timestamp). A client can reuse the token in process memory until shortly before expiry. Keep both credentials out of logs, files, and captured workspaces. For a single GitHub CLI invocation with curl and jq installed:
+
+```sh
+token=$(curl --fail --silent --show-error \
+  --header "Authorization: Bearer $MARIMOHUB_GITHUB_TOKEN_CREDENTIAL" \
+  "$MARIMOHUB_GITHUB_TOKEN_URL" | jq -er '.token') && GH_TOKEN="$token" gh api user
+unset token
+```
+
+A 401 indicates an invalid or expired hub credential. Start a new editor session. A 403 indicates lost session access or a GitHub account that needs connecting or reconnecting. On 503, retry after the interval in `Retry-After`. Ending the session prevents further exchanges. A previously fetched token can remain usable until GitHub revokes it or it expires.
+
 Encryption protects a bucket-only leak. Server or KEK compromise can expose credentials.
 Provider errors omit token bodies and transport causes from application logs.
 

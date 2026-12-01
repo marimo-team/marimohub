@@ -1,38 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import {
-	SourceControlAccountService,
-	AesGcmSecretCodec,
-	OAUTH_RATE_LIMITS,
-} from '@marimo-hub/core';
+import { OAUTH_RATE_LIMITS } from '@marimo-hub/core';
 import { ACTOR, uid } from '@marimo-hub/core/testing';
-import type { SourceControlAccountProvider } from '@marimo-hub/core/ports/source-control-account';
+import { makeTestGitHubAccount } from '../testing/githubAccount';
 import { createInitializedBucket, createTestApi, expectOk } from '../testing';
 
 async function setup(mode: 'app' | 'user' = 'user') {
 	const bucket = await createInitializedBucket();
-	const provider: SourceControlAccountProvider = {
-		provider: 'github',
-		origin: 'https://github.com',
-		clientId: 'test',
-		authorizationUrl: ({ state }) => `https://github.com/login/oauth/authorize?state=${state}`,
-		exchange: vi.fn(async () => ({
-			accessToken: 'secret-access',
-			refreshToken: 'secret-refresh',
-			expiresAt: Date.now() + 3600000,
-			refreshExpiresAt: Date.now() + 86400000,
-		})),
-		refresh: vi.fn(),
-		identity: vi.fn(async () => ({ id: '123', login: 'alice' })),
-		revoke: vi.fn(async () => {}),
-	};
-	const accounts = new SourceControlAccountService(
-		bucket,
-		new AesGcmSecretCodec({
-			kek: '0123456789abcdef1032547698badcfeffeeddccbbaa99887766554433221100',
-		}),
-		provider,
-		'https://hub.example/api/v1/me/github/callback',
-	);
+	const { accounts, provider } = makeTestGitHubAccount(bucket);
 	const api = createTestApi({
 		bucket,
 		deps: { githubPublishActor: mode, githubAccounts: accounts },

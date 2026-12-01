@@ -35,7 +35,7 @@ import migrationsApp from './routes/migrations';
 import policyAnalyzerApp from './routes/policyAnalyzer';
 import { createAiProxy } from './routes/ai';
 import { createWifCredentials, WIF_CREDENTIALS_PREFIX } from './routes/wifCredentials';
-import { createGithubSessionToken, GITHUB_SESSION_TOKEN_PREFIX } from './routes/githubSessionToken';
+import { createGitHubTokenRoute, GITHUB_TOKEN_PREFIX } from './routes/githubToken';
 import eventsApp from './routes/events';
 import gitSyncApp from './routes/gitSync';
 import notebooksApp from './routes/notebooks';
@@ -516,7 +516,7 @@ export function createApi(rawDeps: ApiDeps) {
 	// + CSRF guards and authenticates by the token alone (404s when AI is unconfigured).
 	app.route(AI_PROXY_PREFIX, createAiProxy());
 	app.route(WIF_CREDENTIALS_PREFIX, createWifCredentials());
-	app.route(GITHUB_SESSION_TOKEN_PREFIX, createGithubSessionToken());
+	app.route(GITHUB_TOKEN_PREFIX, createGitHubTokenRoute());
 
 	// External git push-sync (e.g. a CI workflow). Authenticates with a
 	// notebook-scoped bearer token, not the browser cookie, so it lives outside the
