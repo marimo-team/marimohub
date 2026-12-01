@@ -203,6 +203,7 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 			'sandbox_id',
 			'kernel_auth_token',
 			'reconnect_reference',
+			'reclaim_probe_failed_since',
 			'sandbox_origin_url',
 			'used_fallback',
 			'expires_at',

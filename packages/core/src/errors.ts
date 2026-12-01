@@ -158,7 +158,9 @@ export class EditSessionOwnedError extends DomainError {
 export class EditSessionRetiringError extends DomainError {
 	readonly code = 'EDIT_SESSION_RETIRING';
 	readonly status = 409;
-	constructor(message = 'The previous editor session is still shutting down. Retry shortly.') {
+	constructor(
+		message = 'The previous editor session is still shutting down. If editing stays blocked, ask an administrator to check the session in Admin → Runtime.',
+	) {
 		super(message);
 		this.name = 'EditSessionRetiringError';
 	}
