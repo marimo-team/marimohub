@@ -53,6 +53,8 @@ export interface ConfigGroup {
 	backends: ConfigBackend[];
 }
 
+const OIDC_SESSION_TTL_RANGE = '300 to 2592000 seconds (30 days)';
+
 const AUTH_ALLOWED_EMAIL_DOMAINS: ConfigVar = {
 	id: 'MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS',
 	name: 'Allowed email domains',
@@ -1495,7 +1497,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 					{
 						id: 'MARIMOHUB_AUTH_SESSION_TTL_SECONDS',
 						name: 'Auth session lifetime',
-						description: 'Signed browser-session lifetime, from 300 to 86400 seconds.',
+						description: `Signed browser-session lifetime, from ${OIDC_SESSION_TTL_RANGE}.`,
 						default: '28800',
 						optIn: true,
 					},
@@ -1570,8 +1572,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 					{
 						id: 'MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS',
 						name: 'Group authorization lifetime',
-						description:
-							'Maximum group-session age, from 300 to 3600 seconds. This value limits the deprovisioning delay.',
+						description: `Maximum group-session age, from ${OIDC_SESSION_TTL_RANGE}. This value limits the deprovisioning delay.`,
 						default: '3600',
 						optIn: true,
 					},
@@ -1602,8 +1603,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 					{
 						id: 'MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_SESSION_TTL_SECONDS',
 						name: 'Login-policy session lifetime',
-						description:
-							'Maximum age of a session created through the login policy, from 300 to 3600 seconds. This value limits the deprovisioning delay after a policy or attribute change.',
+						description: `Maximum age of a session created through the login policy, from ${OIDC_SESSION_TTL_RANGE}. This value limits the deprovisioning delay after a policy or attribute change.`,
 						default: '3600',
 						optIn: true,
 					},

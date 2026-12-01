@@ -82,5 +82,5 @@ Key facts:
   values either.
 - Login-policy configuration is mutually exclusive with the
   `MARIMOHUB_AUTH_OIDC_*GROUPS*` variables.
-- A login decision expires with the session, after at most one hour. A module
+- A login decision expires with the session, after one hour by default. A module
   change requires a server restart and a new login.

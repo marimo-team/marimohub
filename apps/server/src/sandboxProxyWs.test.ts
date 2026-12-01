@@ -430,7 +430,7 @@ describe('attachSandboxProxyUpgrade', () => {
 			}
 		});
 
-		it('closes an established kernel WebSocket at the authorization deadline', async () => {
+		it('keeps a 30-day WebSocket open until the authorization deadline', async () => {
 			const upgrader = createServer();
 			let upstreamSocket: Duplex | undefined;
 			upgrader.on('upgrade', (_req, socket) => {
@@ -445,8 +445,10 @@ describe('attachSandboxProxyUpgrade', () => {
 			const upgraderOrigin = `http://127.0.0.1:${(upgrader.address() as AddressInfo).port}`;
 
 			try {
+				vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+				const deadline = Date.now() + 30 * 86_400_000;
 				const { deps, token } = await runningProxySession(upgraderOrigin, {
-					authorizationExpiresAt: new Date(Date.now() + 1500).toISOString(),
+					authorizationExpiresAt: new Date(deadline).toISOString(),
 				});
 				const server = fakeUpgradeServer();
 				attachSandboxProxyUpgrade(server, deps);
@@ -460,8 +462,12 @@ describe('attachSandboxProxyUpgrade', () => {
 
 				await vi.waitFor(() => expect(out.text()).toMatch(/^HTTP\/1\.1 101/));
 				expect(socket.destroyed).toBe(false);
-				await vi.waitFor(() => expect(socket.destroyed).toBe(true), { timeout: 4000 });
+				await vi.advanceTimersByTimeAsync(deadline - Date.now() - 1);
+				expect(socket.destroyed).toBe(false);
+				await vi.advanceTimersByTimeAsync(1);
+				expect(socket.destroyed).toBe(true);
 			} finally {
+				vi.useRealTimers();
 				upstreamSocket?.destroy();
 				await new Promise<void>((resolve) => upgrader.close(() => resolve()));
 			}

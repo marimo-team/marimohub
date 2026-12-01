@@ -89,9 +89,16 @@ export interface OidcConfig extends OidcAdmissionConfig {
 	sessionSecret: string;
 	/** Where to send the user after a successful login (default `/`). */
 	postLoginRedirect?: string;
-	/** Session cookie lifetime in seconds (default 8h). */
+	/** Session cookie lifetime in seconds (default 1h with derived authorization, otherwise 8h). */
 	sessionTtlSeconds?: number;
 }
+
+export const OIDC_SESSION_TTL_SECONDS = {
+	min: 300,
+	max: 30 * 24 * 60 * 60,
+	default: 8 * 60 * 60,
+	derivedDefault: 60 * 60,
+} as const;
 
 const SESSION_COOKIE = 'mh_session';
 const TXN_COOKIE = 'mh_oidc_txn';
@@ -185,16 +192,13 @@ export function createOidcAuth(config: OidcConfig): { authenticator: Authenticat
 	// Sessions carrying provider-derived authorization (group- or policy-mapped
 	// entitlements) default to the short lifetime that bounds deprovisioning delay.
 	const derivedAuthorization = Boolean(config.groups || config.loginPolicy);
-	const sessionTtl = config.sessionTtlSeconds ?? (derivedAuthorization ? 60 * 60 : 8 * 60 * 60);
+	const { min, max, default: ordinaryDefault, derivedDefault } = OIDC_SESSION_TTL_SECONDS;
+	const sessionTtl =
+		config.sessionTtlSeconds ?? (derivedAuthorization ? derivedDefault : ordinaryDefault);
 	const admissionPolicy = createAdmissionPolicy(config);
 	const scopeValues = new Set(scopes.split(/\s+/).filter(Boolean));
-	if (!Number.isInteger(sessionTtl) || sessionTtl < 300 || sessionTtl > 86_400) {
-		throw new Error('OIDC session TTL must be an integer between 300 and 86400 seconds');
-	}
-	if (derivedAuthorization && sessionTtl > 3600) {
-		throw new Error(
-			'OIDC sessions containing group- or policy-derived access must not exceed 3600 seconds',
-		);
+	if (!Number.isInteger(sessionTtl) || sessionTtl < min || sessionTtl > max) {
+		throw new Error(`OIDC session TTL must be an integer between ${min} and ${max} seconds`);
 	}
 	if (config.groups && config.loginPolicy) {
 		throw new Error('OIDC groups and a login policy are mutually exclusive');
