@@ -46,12 +46,12 @@ At creation, editor and app Pods receive the `marimohub.io/project-id` and
 Titles preserve spaces, punctuation, and Unicode. Renames and warm-pool claims leave
 Pod metadata unchanged. Warm-pool and scheduled job Pods omit notebook identity.
 
-Pods with a named profile record it in `marimohub.io/compute-profile`, including
+Pods with a named profile record it in `hub.marimo.io/compute-profile`, including
 warm-pool and job Pods. The hub adds the profile first, then the title, skipping
 each annotation that would exceed the 256 KiB total.
 
 To group resource usage by profile, set kube-state-metrics'
-`--metric-annotations-allowlist='pods=[marimohub.io/compute-profile]'`. Join
+`--metric-annotations-allowlist='pods=[hub.marimo.io/compute-profile]'`. Join
 `kube_pod_annotations` to container metrics by cluster, namespace, and Pod.
 Use distinct editing and app profile names to report them separately. Pod readers
 can see notebook titles. Allowlisting `marimohub.io/notebook-title` also exposes

@@ -434,7 +434,7 @@ describe('validatePodTemplate', () => {
 		);
 	});
 
-	it.each([SANDBOX_ID_ANNOTATION, 'marimohub.io/notebook-title', 'marimohub.io/compute-profile'])(
+	it.each([SANDBOX_ID_ANNOTATION, 'marimohub.io/notebook-title', 'hub.marimo.io/compute-profile'])(
 		'rejects the sandbox identity annotation %s',
 		(annotation) => {
 			expect(() =>
