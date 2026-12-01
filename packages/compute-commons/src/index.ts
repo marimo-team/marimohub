@@ -1,5 +1,6 @@
 export {
 	ANNOTATION_NAME,
+	remainingAnnotationBytes,
 	validateAnnotationKey,
 	validateIngressAnnotations,
 	parseIngressAnnotations,

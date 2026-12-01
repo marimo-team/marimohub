@@ -241,6 +241,7 @@ export type BootOptions = Pick<
 	| 'userId'
 	| 'image'
 	| 'resources'
+	| 'computeProfile'
 	| 'userHome'
 	| 'sessionIdleTimeoutMs'
 	| 'restoreFilesystemSnapshotId'
@@ -320,6 +321,8 @@ export interface ProvisionOptions {
 	image?: string;
 	/** Backend-neutral resources resolved from the deployment's default compute profile. */
 	resources?: ComputeResources;
+	/** Name of the compute profile `resources` came from. */
+	computeProfile?: string;
 	/** Personal directory selected for an owner-isolated editor sandbox. */
 	userHome?: SandboxUserHome;
 	/**
@@ -926,6 +929,7 @@ export class SandboxProvisioner {
 					: {}),
 				image: options.image,
 				resources: options.resources,
+				computeProfile: options.computeProfile,
 				userHome: options.userHome,
 				sessionIdleTimeoutMs: options.sessionIdleTimeoutMs,
 				owner: {

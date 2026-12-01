@@ -384,6 +384,8 @@ export interface CreateSandboxOptions {
 	image?: string;
 	/** Resources resolved by the control plane for this sandbox. */
 	resources?: ComputeResources;
+	/** Name of the compute profile `resources` came from; adapters may record it for diagnostics. */
+	computeProfile?: string;
 	/** Optional personal directory for an owner-isolated editor sandbox. */
 	userHome?: SandboxUserHome;
 	/**

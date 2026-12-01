@@ -3,7 +3,11 @@ import { NotebookId, ProjectId, SandboxId } from '@marimo-hub/core/ids';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createK8sClient, podManifest } from './client';
 import { validatePodTemplate } from './podTemplate';
-import { NOTEBOOK_TITLE_ANNOTATION, SANDBOX_ID_ANNOTATION } from './shared';
+import {
+	COMPUTE_PROFILE_ANNOTATION,
+	NOTEBOOK_TITLE_ANNOTATION,
+	SANDBOX_ID_ANNOTATION,
+} from './shared';
 import type { EnsureSandboxOptions } from './shared';
 
 const options: EnsureSandboxOptions = {
@@ -128,5 +132,37 @@ describe('merged Pod annotation size', () => {
 		expect(loadFromCluster).not.toHaveBeenCalled();
 		expect(loadFromDefault).not.toHaveBeenCalled();
 		expect(makeApiClient).not.toHaveBeenCalled();
+	});
+});
+
+describe('compute profile annotation', () => {
+	it('records the compute profile on the Pod', () => {
+		expect(podManifest({ ...options, computeProfile: 'app-large' }).metadata?.annotations).toEqual({
+			[SANDBOX_ID_ANNOTATION]: String(options.sandboxId),
+			[COMPUTE_PROFILE_ANNOTATION]: 'app-large',
+		});
+	});
+
+	it.each([0, 1])('prefers the profile if it fits (overflow: %i bytes)', (overflow) => {
+		const computeProfile = 'app-large';
+		const podTemplate = templateAtMergedLimit(
+			'é',
+			overflow - Buffer.byteLength(COMPUTE_PROFILE_ANNOTATION + computeProfile),
+		);
+		const annotations = podManifest({ ...options, podTemplate, computeProfile, notebook }).metadata
+			?.annotations;
+		expect(annotations).toEqual({
+			...podTemplate.metadata.annotations,
+			[SANDBOX_ID_ANNOTATION]: options.sandboxId,
+			...(overflow === 0
+				? { [COMPUTE_PROFILE_ANNOTATION]: computeProfile }
+				: { [NOTEBOOK_TITLE_ANNOTATION]: notebook.title }),
+		});
+	});
+
+	it('omits the annotation without a compute profile', () => {
+		expect(podManifest(options).metadata?.annotations).not.toHaveProperty(
+			COMPUTE_PROFILE_ANNOTATION,
+		);
 	});
 });

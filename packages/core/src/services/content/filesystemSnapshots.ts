@@ -16,7 +16,14 @@ import type { NotebookService } from './NotebookService';
 
 type CreateOrRestoreSandboxOptions = Pick<
 	CreateSandboxOptions,
-	'image' | 'resources' | 'userHome' | 'sessionIdleTimeoutMs' | 'owner' | 'notebook' | 'onProgress'
+	| 'image'
+	| 'resources'
+	| 'computeProfile'
+	| 'userHome'
+	| 'sessionIdleTimeoutMs'
+	| 'owner'
+	| 'notebook'
+	| 'onProgress'
 >;
 
 /**
@@ -73,6 +80,7 @@ export function createOrRestoreSandbox(
 		...(options.onProgress ? { onProgress: options.onProgress } : {}),
 		reuse: false,
 		...(options.resources ? { resources: options.resources } : {}),
+		...(options.computeProfile ? { computeProfile: options.computeProfile } : {}),
 		...(options.userHome ? { userHome: options.userHome } : {}),
 		...(options.sessionIdleTimeoutMs !== undefined
 			? { sessionIdleTimeoutMs: options.sessionIdleTimeoutMs }

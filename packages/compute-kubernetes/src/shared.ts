@@ -4,7 +4,11 @@
  * the two can depend on it without forming an import cycle.
  */
 import { ANNOTATION_NAME, validateAnnotationKey } from '@marimo-hub/compute-commons';
-export { validateIngressAnnotations, parseIngressAnnotations } from '@marimo-hub/compute-commons';
+export {
+	remainingAnnotationBytes,
+	validateIngressAnnotations,
+	parseIngressAnnotations,
+} from '@marimo-hub/compute-commons';
 import type { Millis } from '@marimo-hub/core/duration';
 import type { SandboxExposureMode } from '@marimo-hub/core/ports/sandbox-exposure';
 import type { SandboxId } from '@marimo-hub/core/ids';
@@ -18,6 +22,7 @@ export const MANAGED_BY_VALUE = 'marimohub';
 export const SANDBOX_ID_ANNOTATION = 'marimohub.io/sandbox-id';
 export const SANDBOX_NAME_LABEL = 'marimohub.io/sandbox-name';
 export const NOTEBOOK_TITLE_ANNOTATION = 'marimohub.io/notebook-title';
+export const COMPUTE_PROFILE_ANNOTATION = 'hub.marimo.io/compute-profile';
 export const NOTEBOOK_ID_LABEL = 'marimohub.io/notebook-id';
 export const PROJECT_ID_LABEL = 'marimohub.io/project-id';
 export const KERNEL_CONTAINER_NAME = 'marimo';
@@ -190,6 +195,8 @@ export interface K8sExecResult {
 /** Everything `ensure()` needs to materialise a session's Pod/Service and optional Ingress. */
 export interface EnsureSandboxOptions {
 	notebook?: SandboxNotebook;
+	/** Compute profile name, recorded on the Pod so resource usage can be grouped by profile. */
+	computeProfile?: string;
 	podTemplate?: KubernetesPodTemplate;
 	/** Deterministic resource name (`mh-<sanitized id>`); also the Pod name for exec. */
 	name: string;

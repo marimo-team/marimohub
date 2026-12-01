@@ -360,6 +360,16 @@ describe('warm sandbox pools', () => {
 		expect((await w.members()).some((item) => item.sandbox_id === member.sandbox_id)).toBe(true);
 	});
 
+	it('creates warm sandboxes with their profile name', async () => {
+		const w = setup({ profiles: [{ key: 'app', name: 'app-large', resources: { cpu: 1 } }] });
+		const create = vi.spyOn(w.compute, 'create');
+		await w.service.sweep();
+		expect(create).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ computeProfile: 'app-large' }),
+		);
+	});
+
 	it('claims the resources requested when two profiles share a name', async () => {
 		const w = setup({
 			profiles: [

@@ -434,12 +434,12 @@ describe('validatePodTemplate', () => {
 		);
 	});
 
-	it.each([SANDBOX_ID_ANNOTATION, 'marimohub.io/notebook-title'])(
+	it.each([SANDBOX_ID_ANNOTATION, 'marimohub.io/notebook-title', 'hub.marimo.io/compute-profile'])(
 		'rejects the sandbox identity annotation %s',
 		(annotation) => {
 			expect(() =>
 				validatePodTemplate({ metadata: { annotations: { [annotation]: 'override' } } }),
-			).toThrow(/sandbox or notebook identity/);
+			).toThrow(/sandbox, notebook, or compute profile identity/);
 		},
 	);
 

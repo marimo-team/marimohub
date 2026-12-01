@@ -338,6 +338,7 @@ describe('Admin routes', () => {
 				reuse: false,
 				image: 'registry.example/sandbox:py313',
 				resources: { cpu: 8, memoryBytes: 34_359_738_368, gpu: 'A100' },
+				computeProfile: 'gpu',
 			});
 			expect(instance.exec).toHaveBeenNthCalledWith(1, 'echo "Hello"', { timeout: 120_000 });
 			expect(instance.exec).toHaveBeenNthCalledWith(2, 'echo "Hello"', { timeout: 30_000 });
@@ -527,6 +528,7 @@ describe('Admin routes', () => {
 				reuse: false,
 				image: 'registry.example/sandbox:default',
 				resources: { cpu: 1, memoryBytes: 2_147_483_648 },
+				computeProfile: 'small',
 			});
 			expect(report).toMatchObject({
 				image: 'registry.example/sandbox:default',

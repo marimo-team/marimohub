@@ -30,12 +30,14 @@ import {
 	MANAGED_BY_LABEL,
 	MANAGED_BY_VALUE,
 	NOTEBOOK_ID_LABEL,
+	COMPUTE_PROFILE_ANNOTATION,
 	NOTEBOOK_TITLE_ANNOTATION,
 	PROJECT_ID_LABEL,
 	portName,
 	resolveIngressTlsMode,
 	SANDBOX_ID_ANNOTATION,
 	SANDBOX_NAME_LABEL,
+	remainingAnnotationBytes,
 	validateIngressAnnotations,
 } from './shared';
 import { validatePodTemplate } from './podTemplate';
@@ -115,20 +117,16 @@ export function podManifest(o: EnsureSandboxOptions): V1Pod {
 		...template?.metadata?.annotations,
 		[SANDBOX_ID_ANNOTATION]: String(o.sandboxId),
 	};
-	validateIngressAnnotations(annotations);
-	if (o.notebook) {
-		// Optional diagnostics must not make an otherwise valid Pod exceed Kubernetes' byte limit.
-		const size = Object.entries(annotations).reduce(
-			(total, [key, value]) => total + Buffer.byteLength(key) + Buffer.byteLength(value),
-			0,
-		);
-		if (
-			size + Buffer.byteLength(NOTEBOOK_TITLE_ANNOTATION) + Buffer.byteLength(o.notebook.title) <=
-			256 * 1024
-		) {
-			annotations[NOTEBOOK_TITLE_ANNOTATION] = o.notebook.title;
+	let remaining = remainingAnnotationBytes(Object.entries(annotations));
+	const addIfFits = (key: string, value: string) => {
+		const bytes = Buffer.byteLength(key) + Buffer.byteLength(value);
+		if (bytes <= remaining) {
+			annotations[key] = value;
+			remaining -= bytes;
 		}
-	}
+	};
+	if (o.computeProfile) addIfFits(COMPUTE_PROFILE_ANNOTATION, o.computeProfile);
+	if (o.notebook) addIfFits(NOTEBOOK_TITLE_ANNOTATION, o.notebook.title);
 	return {
 		...(template?.apiVersion ? { apiVersion: template.apiVersion } : {}),
 		...(template?.kind ? { kind: template.kind } : {}),

@@ -58,7 +58,6 @@ import type {
 	ResourceSecurityPolicy,
 	NotebookDetail,
 	NotebookMeta,
-	ComputeResources,
 	DeploymentAction,
 	Project,
 	ProjectAction,
@@ -1458,17 +1457,6 @@ export const SurfaceResponseSchema = z
 		last_error: z.string().optional(),
 	})
 	.openapi('Surface');
-
-export function toComputeResourcesResponse(
-	resources: ComputeResources | undefined,
-): z.infer<typeof ComputeResourcesResponseSchema> | undefined {
-	if (!resources) return undefined;
-	return {
-		cpu: resources.cpu,
-		memory_bytes: resources.memoryBytes,
-		gpu: resources.gpu,
-	};
-}
 
 export const SessionResponseSchema = z
 	.object({

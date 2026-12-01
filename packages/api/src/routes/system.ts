@@ -10,6 +10,7 @@ import {
 	MAX_VERSIONS,
 	Millis,
 	PROJECT_ALERT_KINDS,
+	toComputeResourceRecord,
 	viewerSessionModes,
 } from '@marimo-hub/core';
 import {
@@ -21,7 +22,6 @@ import {
 	jsonContent,
 	MeResponseSchema,
 	ok,
-	toComputeResourcesResponse,
 	subjectDefaultRole,
 } from '../shared';
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../pagination';
@@ -215,12 +215,12 @@ app.openapi(capabilitiesRoute, (c) => {
 		),
 		compute_profiles: (deps.sandbox.computeProfiles ?? []).map((profile) => ({
 			name: profile.name,
-			...toComputeResourcesResponse(profile.resources),
+			...toComputeResourceRecord(profile.resources),
 		})),
 		compute_profile_override: deps.sandbox.computeProfileOverride ?? 'none',
 		app_compute_profiles: deps.sandbox.appComputeProfiles?.map((profile) => ({
 			name: profile.name,
-			...toComputeResourcesResponse(profile.resources),
+			...toComputeResourceRecord(profile.resources),
 		})),
 		surfaces: surfaceCapabilities(deps),
 	});

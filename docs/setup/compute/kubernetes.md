@@ -41,21 +41,21 @@ Ingresses. Kubernetes label syntax applies, including empty values such as `team
 The hub's management and selector labels take precedence.
 Pods ignore notebook identity labels supplied through this setting.
 
-Pods provisioned for an editor or app session include the `marimohub.io/project-id` and
+At creation, editor and app Pods receive the `marimohub.io/project-id` and
 `marimohub.io/notebook-id` labels and the `marimohub.io/notebook-title` annotation.
-The hub captures the title at Pod creation. A notebook rename does not change an
-existing Pod. Titles retain spaces, punctuation, and Unicode. The hub omits the
-title annotation if it makes the total annotation size exceed 256 KiB.
-Existing Pods retain their original metadata, including Pods claimed from a warm pool.
-Warm-pool Pods and scheduled job Pods do not receive notebook identity metadata.
+Titles preserve spaces, punctuation, and Unicode. Renames and warm-pool claims leave
+Pod metadata unchanged. Warm-pool and scheduled job Pods omit notebook identity.
 
-Titles can contain sensitive names. Anyone with Pod read access can read these
-titles. If kube-state-metrics exports the annotation, anyone with access to those
-metrics can also read the titles.
+Pods with a named profile record it in `hub.marimo.io/compute-profile`, including
+warm-pool and job Pods. The hub adds the profile first, then the title, skipping
+each annotation that would exceed the 256 KiB total.
 
-To display titles alongside resource metrics, allowlist this annotation in
-kube-state-metrics. Then join `kube_pod_annotations` to container metrics by
-cluster, namespace, and Pod.
+To group resource usage by profile, set kube-state-metrics'
+`--metric-annotations-allowlist='pods=[hub.marimo.io/compute-profile]'`. Join
+`kube_pod_annotations` to container metrics by cluster, namespace, and Pod.
+Use distinct editing and app profile names to report them separately. Pod readers
+can see notebook titles. Allowlisting `marimohub.io/notebook-title` also exposes
+titles to metrics readers.
 
 `MARIMOHUB_COMPUTE_KUBERNETES_RUN_AS_USER` sets the Pod UID and matching
 `fsGroup`, with `runAsNonRoot: true` except for UID `0`.
@@ -157,8 +157,8 @@ Container security fields take precedence over Pod security fields.
 **Managed fields.** Templates must omit:
 
 - Metadata other than `labels` and `annotations`, including the Pod name and
-  namespace. Reserved management and notebook identity labels and annotations
-  are also prohibited.
+  namespace. Reserved management and notebook identity labels and annotations, and the
+  compute-profile annotation, are also prohibited.
 - Container `image`, `command`, `args`, `ports`, and `resources`. MarimoHub
   supplies these from runtime configuration and compute profiles.
 - Extra containers, `initContainers`, `ephemeralContainers`, Pod-level
