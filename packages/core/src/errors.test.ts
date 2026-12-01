@@ -31,7 +31,7 @@ const CASES = [
 		Err: EditSessionRetiringError,
 		status: 409,
 		name: 'EditSessionRetiringError',
-		def: 'The previous editor session is still shutting down. Retry shortly.',
+		def: 'The previous editor session is still shutting down. If editing stays blocked, ask an administrator to check the session in Admin → Runtime.',
 	},
 	{ Err: ConflictError, status: 409, name: 'ConflictError', def: 'Conflict' },
 	{
