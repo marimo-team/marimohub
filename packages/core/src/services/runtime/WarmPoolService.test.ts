@@ -1051,10 +1051,12 @@ describe('warm pool recovery races', () => {
 				finish = resolve;
 			});
 			const create = w.compute.create.bind(w.compute);
+			const exec = vi.fn(async () => execResult(true, '', ''));
 			const spy = vi.spyOn(w.compute, 'create').mockImplementation((id, options) => {
 				const instance = create(id, options);
 				return {
 					...instance,
+					exec,
 					ready: async () => {
 						await gate;
 						await instance.ready!();
@@ -1070,6 +1072,7 @@ describe('warm pool recovery races', () => {
 			await sweep;
 			finish();
 			await vi.advanceTimersByTimeAsync(0);
+			expect(exec).not.toHaveBeenCalled();
 			expect(w.live.size).toBe(1);
 			expect((await w.members())[0].state).toBe('retiring');
 			spy.mockRestore();
@@ -1582,6 +1585,79 @@ describe('warm pool failure boundaries', () => {
 		expect(await claimWarm(w.service, w.request())).toBeUndefined();
 		expect(exec).toHaveBeenCalledWith('true', { timeout: 2_000 });
 		expect((await w.members())[0].state).toBe('retiring');
+	});
+
+	it('gives the creation probe the creation budget, not the 2s claim budget', async () => {
+		// A pod on a node that just joined can take seconds to open its first exec stream.
+		vi.useFakeTimers();
+		try {
+			const w = setup({ creationTimeoutMs: 10_000 });
+			const create = w.compute.create.bind(w.compute);
+			const exec = vi.fn(
+				() =>
+					new Promise<ReturnType<typeof execResult>>((resolve) =>
+						setTimeout(() => resolve(execResult(true, '', '')), 3_000),
+					),
+			);
+			vi.spyOn(w.compute, 'create').mockImplementation((id, options) => ({
+				...create(id, options),
+				exec,
+			}));
+			const sweep = w.service.sweep();
+			await vi.advanceTimersByTimeAsync(3_000);
+			await sweep;
+			expect(exec).toHaveBeenCalledWith('true', { timeout: 10_000 });
+			expect((await w.members())[0].state).toBe('ready');
+			expect(w.destroyed).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('reclaims a sandbox when its first exec outlasts the remaining creation budget', async () => {
+		vi.useFakeTimers();
+		try {
+			const w = setup({ creationTimeoutMs: 10_000 });
+			const create = w.compute.create.bind(w.compute);
+			const probe = Promise.withResolvers<ReturnType<typeof execResult>>();
+			const exec = vi.fn(() => probe.promise);
+			const writeFiles = vi.fn(async () => {});
+			w.compute.create = (id, options) => {
+				const instance = create(id, options);
+				return {
+					...instance,
+					ready: async () => {
+						await new Promise<void>((resolve) => setTimeout(resolve, 8_000));
+						await instance.ready!();
+					},
+					exec,
+					writeFiles,
+				};
+			};
+			const service = new WarmPoolService(
+				w.service.store,
+				w.compute,
+				w.sessions,
+				w.config,
+				undefined,
+				Date.now,
+				undefined,
+				{ launcher: 'bridge.py', files: [{ name: 'bridge.py', content: 'launcher' }] },
+			);
+			const sweep = service.sweep();
+			await vi.advanceTimersByTimeAsync(8_000);
+			expect(exec).toHaveBeenCalledExactlyOnceWith('true', { timeout: 2_000 });
+			await vi.advanceTimersByTimeAsync(2_000);
+			await sweep;
+			probe.resolve(execResult(true, '', ''));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(writeFiles).not.toHaveBeenCalled();
+			expect(exec).toHaveBeenCalledOnce();
+			expect(w.destroyed).toContain(w.created[0]);
+			expect(await w.members()).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('rejects a booted sandbox whose command probe fails', async () => {
