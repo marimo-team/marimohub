@@ -429,9 +429,10 @@ export class WarmPoolService {
 				try {
 					await instance.ready?.();
 					// The first exec to a pod on a newly joined node can take seconds to open its stream.
-					// The creation deadline below still bounds the probe.
-					await this.probeCommand(instance, this.config.creationTimeoutMs);
-					if (this.notebookBridge) {
+					const remainingMs = member.operation_until - this.now();
+					if (abandoned || remainingMs <= 0) return;
+					await this.probeCommand(instance, remainingMs);
+					if (this.notebookBridge && !abandoned && !this.isExpired(member)) {
 						const { directory, launcher } = notebookBridgePaths(
 							member.sandbox_id,
 							this.notebookBridge.launcher,
@@ -449,6 +450,7 @@ export class WarmPoolService {
 									timeoutError: () => new Error('Bridge preparation timed out'),
 								},
 							);
+							if (abandoned || this.isExpired(member)) return;
 							const processLauncher = instance.resolveProcessPath?.(launcher) ?? launcher;
 							const result = await instance.exec(
 								`python ${shellQuote(processLauncher)} --install-only`,
