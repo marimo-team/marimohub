@@ -955,11 +955,19 @@ export class SessionService {
 			previousId?: string;
 			force?: boolean;
 			trigger?: SessionStopAttempt['trigger'];
+			unreachableEditorGraceMs?: number;
 		} = {},
 	): Promise<Session> {
 		const attemptId = crypto.randomUUID();
 		return this.mutate(projectId, id, (current) => {
 			const previous = current.stop;
+			if (request.unreachableEditorGraceMs !== undefined) {
+				if (current.status !== 'expired' || current.sandbox_reclaimed_at || previous) return null;
+				// Claim the stop in the same CAS as the grace check so an active probe can reset it.
+				const since = current.reclaim_probe_failed_since;
+				if (!since) return { ...current, reclaim_probe_failed_since: new Date().toISOString() };
+				if (Date.now() - Date.parse(since) < request.unreachableEditorGraceMs) return null;
+			}
 			const security =
 				request.trigger === 'security' &&
 				request.force === true &&
@@ -2164,6 +2172,17 @@ export class SessionService {
 	async listActiveAppsForProject(projectId: ProjectId): Promise<Session[]> {
 		const sessions = await this.scanProject(projectId, (session) => session);
 		return sessions.filter((session) => countsTowardCap(session, 'project')).sort(byCapOrder);
+	}
+
+	async clearReclaimProbeFailure(session: Session): Promise<void> {
+		await this.mutate(session.project_id, session.session_id, (current) =>
+			current.status === 'expired' &&
+			current.sandbox_id === session.sandbox_id &&
+			!current.stop &&
+			current.reclaim_probe_failed_since
+				? { ...current, reclaim_probe_failed_since: undefined }
+				: null,
+		);
 	}
 
 	/**

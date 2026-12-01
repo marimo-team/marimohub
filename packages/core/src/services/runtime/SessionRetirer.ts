@@ -2,7 +2,7 @@ import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import type { Metrics } from '../../ports/metrics';
 import { kernelActiveConnections } from './kernelActiveConnections';
-import type { ConnectionProbe } from './kernelActiveConnections';
+import type { ConnectionProbe, ProbeFailure } from './kernelActiveConnections';
 import { localKernelBasePath } from './sandboxExposure';
 import { sessionResourceNotebookId } from '../../sessionOrigin';
 import { captureThumbnail, THUMBNAIL_MAINTENANCE_BUDGET_MS } from './captureThumbnail';
@@ -27,6 +27,7 @@ import type { SessionService, TakeoverDrainStage } from './SessionService';
 import { stopSurfaceProcessCommand, surfaceCancelFile, surfacePidFile } from './surfaces/state';
 import type { SurfaceId } from './surfaces/types';
 
+const UNREACHABLE_EDITOR_GRACE_MS = Millis.minutes(5);
 export const RECLAIM_PROVISION_GRACE_MS = Millis.minutes(15);
 /** Leaves an in-flight stop time to finish its own capture and destroy. */
 export const RECLAIM_TEARDOWN_GRACE_MS = Millis.minutes(15);
@@ -134,12 +135,6 @@ type ThumbnailPolicy = 'skip' | 'bounded' | 'full';
 
 /** A deadline of 0 means "capture no thumbnail". */
 const SKIP_THUMBNAIL = 0;
-
-function thumbnailDeadline(policy: ThumbnailPolicy = 'full', at = Infinity): number {
-	if (policy === 'skip') return SKIP_THUMBNAIL;
-	if (policy === 'bounded') return Math.min(at, Date.now() + THUMBNAIL_MAINTENANCE_BUDGET_MS);
-	return at;
-}
 
 const DEFAULT_WORKDIR = '/workspace';
 const TAKEOVER_DRAIN_LEASE_RENEW_INTERVAL_MS = Millis.minutes(1);
@@ -392,7 +387,10 @@ export class SessionRetirer {
 							session.notebook_id,
 							session.sandbox_id,
 							await this.workspaceDir(session),
-							thumbnailDeadline('bounded', options.thumbnailDeadlineAt),
+							Math.min(
+								options.thumbnailDeadlineAt ?? Infinity,
+								Date.now() + THUMBNAIL_MAINTENANCE_BUDGET_MS,
+							),
 						).catch(() => {});
 					}
 					const result = await new SessionCaptureCoordinator(this.deps).capture(session, sandbox, {
@@ -551,13 +549,7 @@ export class SessionRetirer {
 				throw new SessionPersistenceRequiredError();
 			return;
 		}
-		const sandboxDestroyed = (
-			await this.teardownSandbox(
-				session,
-				opts.captureBeforeDestroy ?? true,
-				thumbnailDeadline(opts.thumbnail, opts.thumbnailDeadlineAt),
-			)
-		).destroyed;
+		const sandboxDestroyed = await this.destroySandbox(session);
 		if (opts.markTerminated !== false) {
 			await this.deps.sessions
 				.markTerminated(session.project_id, session.session_id)
@@ -766,8 +758,7 @@ export class SessionRetirer {
 		}
 		if (blocked) return this.skipReclaim(session, blocked);
 		if (session.sandbox_reclaimed_at) {
-			await this.finishReclaim(session);
-			return { reclaimed: true, saved: false };
+			return this.finishReclaim(session);
 		}
 		const capture = reclaimCaptures(session, now, options);
 		const probe = reclaimProbes(session, now, options);
@@ -783,8 +774,7 @@ export class SessionRetirer {
 				);
 			} catch (error) {
 				if (error instanceof NotFoundError) {
-					await this.finishReclaim(session);
-					return { reclaimed: true, saved: false };
+					return this.finishReclaim(session);
 				}
 				logOperationalError(
 					'session_capture_unavailable',
@@ -795,39 +785,76 @@ export class SessionRetirer {
 			}
 			if (!existing) return this.skipReclaim(session, 'attachment_unsupported');
 		}
+		let active: number | null | undefined;
+		let probeFailure: ProbeFailure | undefined;
 		if (probe && existing) {
-			let active: number | null;
 			try {
 				active = await (this.deps.probe ?? kernelActiveConnections)(
 					existing,
 					localKernelBasePath(session),
+					(failure) => {
+						probeFailure = failure;
+					},
 				);
 			} catch (error) {
 				if (!(error instanceof NotFoundError)) throw error;
-				if (!(await this.destroySandbox(session, existing))) {
-					return this.skipReclaim(session, 'destroy_failed');
-				}
-				await this.finishReclaim(session);
-				return { reclaimed: true, saved: false };
+				return this.destroyForReclaim(session, existing);
 			}
-			if (active === null) return this.skipReclaim(session, 'kernel_unreachable');
-			if (active !== 0) return this.skipReclaim(session, 'kernel_active');
+			if (active !== null && active > 0) {
+				await this.deps.sessions.clearReclaimProbeFailure(session);
+				return this.skipReclaim(session, 'kernel_active');
+			}
 		}
-		const { destroyed, saved } =
+		const requested =
 			capture && existing
-				? await this.teardownSandbox(
-						session,
-						true,
-						thumbnailDeadline(thumbnail, thumbnailDeadlineAt),
-						existing,
-					)
-				: { destroyed: await this.destroySandbox(session, existing), saved: false };
-		if (!destroyed) return this.skipReclaim(session, 'destroy_failed');
-		await this.finishReclaim(session);
-		return { reclaimed: true, saved };
+				? await this.deps.sessions.requestStop(session.project_id, session.session_id, {
+						trigger: 'reconcile',
+						unreachableEditorGraceMs: active === null ? UNREACHABLE_EDITOR_GRACE_MS : undefined,
+					})
+				: undefined;
+		if (active === null) {
+			if (!requested?.stop)
+				return this.skipReclaim(session, 'kernel_unreachable', { probe_failure: probeFailure });
+			logEvent({
+				level: 'warn',
+				event: 'session_reclaim_probe_grace_elapsed',
+				session_id: session.session_id,
+				sandbox_id: session.sandbox_id,
+				probe_failure: probeFailure,
+				failed_since: requested.reclaim_probe_failed_since,
+			});
+		}
+		if (!requested) return this.destroyForReclaim(session, existing);
+		const result = await this.stop(requested, {
+			existing,
+			thumbnail: thumbnailDeadlineAt === SKIP_THUMBNAIL ? 'skip' : (thumbnail ?? 'bounded'),
+			thumbnailDeadlineAt,
+		});
+		if (result.stop?.outcome === 'stopped')
+			return { reclaimed: true, saved: !!result.stop.captured_at };
+		if (active !== null) return this.skipReclaim(session, 'destroy_failed');
+		return this.skipReclaim(
+			session,
+			result.stop?.outcome === 'retained' || result.stop?.outcome === 'uncertain'
+				? 'persistence_required'
+				: 'stop_pending',
+		);
 	}
 
-	private skipReclaim(session: Session, reason: ReclaimBlockedReason): ReclaimOutcome {
+	private async destroyForReclaim(
+		session: Session,
+		existing?: ReturnType<SandboxProvider['create']>,
+	): Promise<ReclaimOutcome> {
+		if (!(await this.destroySandbox(session, existing)))
+			return this.skipReclaim(session, 'destroy_failed');
+		return this.finishReclaim(session);
+	}
+
+	private skipReclaim(
+		session: Session,
+		reason: ReclaimBlockedReason,
+		fields?: Record<string, unknown>,
+	): ReclaimOutcome {
 		logEvent({
 			level: ['not_terminal', 'teardown_grace', 'provision_grace', 'kernel_active'].includes(reason)
 				? 'info'
@@ -839,6 +866,7 @@ export class SessionRetirer {
 			sandbox_id: session.sandbox_id,
 			status: session.status,
 			reason,
+			...fields,
 		});
 		return { reclaimed: false, reason };
 	}
@@ -853,7 +881,7 @@ export class SessionRetirer {
 		);
 	}
 
-	private async finishReclaim(session: Session): Promise<void> {
+	private async finishReclaim(session: Session): Promise<ReclaimOutcome> {
 		if (session.status === 'terminating' || session.terminating_at) {
 			await this.deps.sessions
 				.markTerminated(session.project_id, session.session_id)
@@ -866,33 +894,7 @@ export class SessionRetirer {
 		}
 		await this.deps.sessions.releaseAppFor(session);
 		await this.deps.sessions.releaseEditorFor(session);
-	}
-
-	/**
-	 * Best-effort persistence followed by a destruction attempt. `destroyed`
-	 * fences editor-claim release until the provider confirms destruction.
-	 */
-	private async teardownSandbox(
-		session: Session,
-		captureBeforeDestroy = true,
-		thumbnailDeadlineAt?: number,
-		existing?: ReturnType<SandboxProvider['create']>,
-	): Promise<{ destroyed: boolean; saved: boolean }> {
-		if (!session.sandbox_id) return { destroyed: true, saved: false };
-		if (captureBeforeDestroy && sessionPersistsEdits(session)) {
-			const requested = await this.deps.sessions.requestStop(
-				session.project_id,
-				session.session_id,
-				{ trigger: 'reconcile' },
-			);
-			const result = await this.stop(requested, {
-				existing,
-				thumbnail: thumbnailDeadlineAt === SKIP_THUMBNAIL ? 'skip' : 'bounded',
-				thumbnailDeadlineAt,
-			});
-			return { destroyed: result.stop?.outcome === 'stopped', saved: !!result.stop?.captured_at };
-		}
-		return { destroyed: await this.destroySandbox(session, existing), saved: false };
+		return { reclaimed: true, saved: false };
 	}
 
 	private async destroySandbox(

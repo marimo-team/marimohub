@@ -1094,6 +1094,7 @@ export const SessionSchema = z.looseObject({
 	 * last kernel probe — approximate by design.
 	 */
 	active_connections: z.number().int().nonnegative().optional(),
+	reclaim_probe_failed_since: utcTimestamp().optional(),
 	connections_checked_at: utcTimestamp().optional(),
 	runtime: RuntimeSchema.optional(),
 	sandbox_id: SandboxIdSchema.optional(),

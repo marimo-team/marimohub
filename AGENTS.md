@@ -135,6 +135,8 @@ adapter task caches. Service-backed integration tests can use the focused
 
 ## Workflow
 
+- Use a Conventional Commit title for each PR. Omit headings and test plans from the PR description unless explicitly requested.
+
 - **Documentation targets the latest code**, including unreleased features. Describe
   current behavior and configuration. Do not add historical upgrade walkthroughs,
   old-version workarounds, or compatibility matrices to the guides.
