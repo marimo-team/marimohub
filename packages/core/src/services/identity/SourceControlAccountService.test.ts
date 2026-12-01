@@ -67,6 +67,10 @@ describe('SourceControlAccountService', () => {
 		const { service, link, bucket } = fixture();
 		const ref = await link();
 		expect(await service.accessToken(uid, ref)).toBe('access-secret');
+		expect(await service.accessGrant(uid, ref)).toEqual({
+			token: 'access-secret',
+			expiresAt: expect.any(Number),
+		});
 		expect(await service.status(UserId.parse('user-bob'))).toBeNull();
 		await expect(service.accessToken(UserId.parse('user-bob'), ref)).rejects.toThrow('Connect');
 		for (const item of (await bucket.list()).objects) {

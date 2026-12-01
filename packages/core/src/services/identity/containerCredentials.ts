@@ -39,7 +39,7 @@ export function validateWifCredentialsUrl(value: string): void {
  * Project membership is re-read on every fetch; group-derived access is
  * already bounded by the session's authorization deadline.
  */
-const WifCredentialsSubjectSchema = z.object({
+export const WifCredentialsSubjectSchema = z.object({
 	email: z.string(),
 	groups: z.array(z.string()).max(MAX_AUTH_GROUPS).optional(),
 	entitlements: z.array(z.enum(AUTH_ENTITLEMENTS)).optional(),

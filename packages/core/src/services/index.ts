@@ -439,6 +439,15 @@ export type {
 	WifCredentialsTokenClaims,
 } from './identity/containerCredentials';
 export {
+	GITHUB_SESSION_TOKEN_ENV,
+	githubSessionTokenDeadline,
+	githubSessionTokenEnv,
+	mintGithubSessionToken,
+	validateGithubSessionTokenUrl,
+	verifyGithubSessionToken,
+} from './identity/githubSessionToken';
+export type { GithubSessionTokenClaims } from './identity/githubSessionToken';
+export {
 	exchangeFederatedStorageCredentials,
 	exchangeFederatedStorageEnv,
 	projectSubject,

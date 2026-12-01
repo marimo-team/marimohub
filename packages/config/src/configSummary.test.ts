@@ -130,8 +130,9 @@ describe('buildConfigSummary', () => {
 			'MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE',
 			'MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_JWKS_URL',
 			'MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_SCOPE_GRANTS',
-			// Feature toggle, not a bearer credential.
+			// Feature toggles, not bearer credentials.
 			'MARIMOHUB_MCP_MANUAL_TOKENS',
+			'MARIMOHUB_SOURCE_CONTROL_GITHUB_SANDBOX_TOKENS',
 			// LLM token limits/TTLs, not credentials.
 			'MARIMOHUB_AI_MAX_TOKENS',
 			'MARIMOHUB_AI_TOKEN_TTL_SECONDS',

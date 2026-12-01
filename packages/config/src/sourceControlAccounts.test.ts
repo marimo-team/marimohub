@@ -55,4 +55,32 @@ describe('personal source-control configuration', () => {
 			makeSourceControlAccounts(configured, new MemoryBucket()).githubAccounts?.redirectUri,
 		).toBe('https://hub.example/api/v1/me/github/callback');
 	});
+	describe('sandbox GitHub tokens', () => {
+		const sandboxTokens = {
+			...configured,
+			MARIMOHUB_SOURCE_CONTROL_GITHUB_SANDBOX_TOKENS: 'on',
+			MARIMOHUB_AUTH_SESSION_SECRET: 'session-secret',
+		};
+		it('is off by default', () => {
+			expect(
+				makeSourceControlAccounts(configured, new MemoryBucket(), 'exclusive').githubSessionTokens,
+			).toBeUndefined();
+		});
+		it('signs with the hub session secret when on', () => {
+			expect(
+				makeSourceControlAccounts(sandboxTokens, new MemoryBucket(), 'exclusive')
+					.githubSessionTokens,
+			).toEqual({ keyMaterial: 'session-secret' });
+		});
+		it.each([
+			[{ MARIMOHUB_SOURCE_CONTROL_GITHUB_PUBLISH_ACTOR: 'app' }, 'exclusive', 'personal GitHub'],
+			[{}, 'shared', 'exclusive editor sandboxes'],
+			[{ MARIMOHUB_AUTH_SESSION_SECRET: '' }, 'exclusive', 'MARIMOHUB_AUTH_SESSION_SECRET'],
+			[{ MARIMOHUB_SOURCE_CONTROL_GITHUB_SANDBOX_TOKENS: 'yes' }, 'exclusive', 'on, off'],
+		] as const)('rejects %j with %s sandboxes', (overrides, sharing, message) => {
+			expect(() =>
+				makeSourceControlAccounts({ ...sandboxTokens, ...overrides }, new MemoryBucket(), sharing),
+			).toThrow(message);
+		});
+	});
 });

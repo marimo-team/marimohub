@@ -480,6 +480,8 @@ export interface ApiDeps {
 	sourceControl?: SourceControlRegistry;
 	githubPublishActor?: 'app' | 'user';
 	githubAccounts?: SourceControlAccountService;
+	/** Serves the session owner's GitHub token to `gh`/git in an exclusive editor sandbox. */
+	githubSessionTokens?: { keyMaterial: string };
 	authenticator: Authenticator;
 	/** Outbound notification channel. `createApi` supplies a no-op when absent. */
 	notifier?: Notifier;

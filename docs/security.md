@@ -472,7 +472,14 @@ It uses an expiring HttpOnly cookie.
 Each user can make 30 callback attempts per 15 minutes, separate from the MCP `/authorize` limit.
 Excess attempts redirect to the account page with `connection=failed`.
 Access and refresh tokens use path-bound encryption in hub storage.
-They never enter sandboxes, Git configuration, clone URLs, captured workspaces, or status responses.
+They never enter sandboxes, Git configuration, clone URLs, captured workspaces, or status responses, unless the deployment opts into sandbox tokens below.
+
+**Sandbox tokens let code in an editor sandbox act as its owner on GitHub.** With `MARIMOHUB_SOURCE_CONTROL_GITHUB_SANDBOX_TOKENS=on`, the owner's exclusive, persistent editor sandbox gets a session-scoped hub credential instead of a GitHub token.
+`gh` and git exchange it at `GET /api/github/v1/token` for the owner's short-lived user access token.
+Each request rechecks the session, membership, suspension, and preview state, as WIF endpoint delivery does.
+Shared, temporary, viewer, preview, and app sandboxes never get one.
+Any code in the sandbox, including notebooks, agents, and installed packages, can read the token. It can reach only the repositories where the App is installed, within the user's own GitHub access.
+Refresh tokens stay in hub storage. Ending the session or disconnecting the account stops new tokens; a token already fetched stays valid until it expires (GitHub's default is eight hours).
 Encryption protects a bucket-only leak. Server or KEK compromise can expose credentials.
 Provider errors omit token bodies and transport causes from application logs.
 

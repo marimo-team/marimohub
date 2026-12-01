@@ -747,7 +747,7 @@ export function createFromEnv(
 		if (appProfileNotice) console.warn(appProfileNotice);
 		warnedUnsupportedProfileBackends.add(computeBackendValue);
 	}
-	const sourceControlAccounts = makeSourceControlAccounts(env, bucket);
+	const sourceControlAccounts = makeSourceControlAccounts(env, bucket, editorSandboxSharing);
 	const sourceControlConfig = makeSourceControl(env, sourceControlAccounts.githubAccounts, bucket);
 	const workspaceLimits = parseWorkspaceLimits(env);
 	const services = createServices(

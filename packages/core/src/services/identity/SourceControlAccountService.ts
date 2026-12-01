@@ -295,6 +295,13 @@ export class SourceControlAccountService {
 	}
 
 	async accessToken(uid: UserId, reference: SourceControlAccountReference): Promise<string> {
+		return (await this.accessGrant(uid, reference)).token;
+	}
+
+	async accessGrant(
+		uid: UserId,
+		reference: SourceControlAccountReference,
+	): Promise<{ token: string; expiresAt: number }> {
 		await this.assertCurrent(uid, reference);
 		const {
 			account: storedAccount,
@@ -364,7 +371,7 @@ export class SourceControlAccountService {
 		if (identity.id !== reference.accountId)
 			throw new ForbiddenError('GitHub account identity changed; reconnect');
 		await this.assertCurrent(uid, reference);
-		return tokens.accessToken;
+		return { token: tokens.accessToken, expiresAt: tokens.expiresAt };
 	}
 
 	async disconnect(uid: UserId): Promise<{ remote_revocation_confirmed: boolean }> {

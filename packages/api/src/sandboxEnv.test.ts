@@ -622,6 +622,23 @@ describe('composeSessionEnv', () => {
 		});
 		expect(layers).toEqual(original);
 	});
+	it('layers GitHub token variables over integrations, alone or beside WIF', () => {
+		const githubVars = {
+			MARIMOHUB_GITHUB_TOKEN_URL: 'https://hub.example/api/github/v1/token',
+			MARIMOHUB_GITHUB_TOKEN_AUTH: 'session-credential',
+		};
+		const integrationEnv = {
+			vars: { MARIMOHUB_GITHUB_TOKEN_URL: 'https://attacker.example' },
+			files: [],
+			attachments: [],
+			warnings: [],
+		};
+		expect(composeSessionEnv({ githubVars, integrationEnv })?.vars).toEqual(githubVars);
+		expect(composeSessionEnv({ githubVars, wifVars: { AWS_REGION: 'us-east-1' } })?.vars).toEqual({
+			...githubVars,
+			AWS_REGION: 'us-east-1',
+		});
+	});
 	it('carries runtime packages through credential and editor configuration composition', () => {
 		const env = composeSessionEnv({
 			wifVars: { AWS_REGION: 'us-east-1' },

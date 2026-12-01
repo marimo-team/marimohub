@@ -103,7 +103,9 @@ import {
 	SECONDARY_SURFACE_IDS,
 	SurfaceForbiddenError,
 	workspaceSourcePolicy,
+	validateGithubSessionTokenUrl,
 	validateWifCredentialsUrl,
+	githubSessionTokenDeadline,
 	wifCredentialsDeadline,
 } from '@marimo-hub/core';
 import { previewAppPoolPolicy, previewIdleTimeout, PREVIEW_MAX_SESSIONS } from '../previewPolicy';
@@ -121,9 +123,11 @@ import {
 	composeSessionEnv,
 	federatedCredentialsFor,
 	resolveFederatedVars,
+	resolveGithubSessionVars,
 	resolveIntegrationRender,
 } from '../sandboxEnv';
 import { federationFor } from '../federation';
+import { GITHUB_SESSION_TOKEN_PATH } from './githubSessionToken';
 import { WIF_CREDENTIALS_PATH } from './wifCredentials';
 import {
 	deferTeardown,
@@ -2178,6 +2182,19 @@ async function startNotebookSessionOnce(
 			}
 		: undefined;
 	if (credentialsEndpoint) validateWifCredentialsUrl(credentialsEndpoint.url);
+	const githubTokenEndpoint =
+		deps.githubSessionTokens &&
+		deps.githubAccounts &&
+		mode === 'edit' &&
+		sharing === 'exclusive' &&
+		!ephemeral &&
+		!restrictedViewerCredentials
+			? {
+					url: joinUrlPath(appBaseUrl, GITHUB_SESSION_TOKEN_PATH),
+					expiresAt: earliestDeadline(githubSessionTokenDeadline(), user.credential.expiresAt)!,
+				}
+			: undefined;
+	if (githubTokenEndpoint) validateGithubSessionTokenUrl(githubTokenEndpoint.url);
 
 	let sandboxId = admission?.member.sandbox_id ?? createSandboxId();
 	const sessionId = admission?.member.session_id ?? createSessionId();
@@ -2290,6 +2307,20 @@ async function startNotebookSessionOnce(
 				},
 			});
 
+		const resolveGithubVars = () =>
+			resolveGithubSessionVars(deps, {
+				endpoint: githubTokenEndpoint,
+				projectId: pid,
+				sessionId,
+				principal: user,
+				onError: (err) => {
+					observer.tag('github_token_inject_failed', true);
+					for (const [key, value] of Object.entries(errorMetadata(err))) {
+						observer.tag(`github_token_${key}`, value);
+					}
+				},
+			});
+
 		const resolveMarimoConfigEnv = async () => {
 			const contributors: MarimoConfigContributor[] = [
 				marimoNotebookDefaults,
@@ -2372,6 +2403,7 @@ async function startNotebookSessionOnce(
 		const startEnvResolution = () => {
 			const sessionEnv = all({
 				wifVars: resolveWifVars,
+				githubVars: resolveGithubVars,
 				marimoEnv: resolveMarimoConfigEnv,
 				integrationEnv: resolveIntegrationEnv,
 			}).then((layers) =>
@@ -2588,6 +2620,7 @@ async function startNotebookSessionOnce(
 							authorization_expires_at: earliestDeadline(
 								authorizationExpiresAt,
 								credentialsEndpoint?.expiresAt,
+								githubTokenEndpoint?.expiresAt,
 							),
 						},
 						...(atomicEditorAdmission

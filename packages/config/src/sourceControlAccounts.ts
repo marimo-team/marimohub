@@ -1,18 +1,31 @@
 import { SourceControlAccountService } from '@marimo-hub/core';
 import type { Bucket } from '@marimo-hub/core/ports/bucket';
 import { GitHubAccountProvider } from '@marimo-hub/source-control-github';
-import { parseEnumOr } from './env';
+import type { EditorSandboxSharing } from '@marimo-hub/core';
+import { parseEnumOr, parseOnOff } from './env';
 import type { Env } from './env';
 import { ConfigError } from './errors';
 import { makeManagedSecretCodec } from './secrets';
 
-export function makeSourceControlAccounts(env: Env, bucket: Bucket) {
+const SANDBOX_TOKENS = 'MARIMOHUB_SOURCE_CONTROL_GITHUB_SANDBOX_TOKENS';
+const SANDBOX_TOKENS_DOCS = 'docs/syncing.md';
+
+export function makeSourceControlAccounts(
+	env: Env,
+	bucket: Bucket,
+	editorSandboxSharing: EditorSandboxSharing = 'shared',
+): {
+	githubPublishActor: 'app' | 'user';
+	githubAccounts?: SourceControlAccountService;
+	githubSessionTokens?: { keyMaterial: string };
+} {
 	const actor = parseEnumOr(
 		env,
 		'MARIMOHUB_SOURCE_CONTROL_GITHUB_PUBLISH_ACTOR',
 		['app', 'user'] as const,
 		'app',
 	);
+	const githubSessionTokens = makeGithubSessionTokens(env, actor, editorSandboxSharing);
 	const clientId = env.MARIMOHUB_SOURCE_CONTROL_GITHUB_CLIENT_ID?.trim();
 	const clientSecret = env.MARIMOHUB_SOURCE_CONTROL_GITHUB_CLIENT_SECRET?.trim();
 	if (!clientId && !clientSecret && actor === 'app') return { githubPublishActor: actor };
@@ -61,6 +74,7 @@ export function makeSourceControlAccounts(env: Env, bucket: Bucket) {
 		});
 	return {
 		githubPublishActor: actor,
+		...(githubSessionTokens ? { githubSessionTokens } : {}),
 		githubAccounts: new SourceControlAccountService(
 			bucket,
 			codec,
@@ -68,4 +82,33 @@ export function makeSourceControlAccounts(env: Env, bucket: Bucket) {
 			new URL('/api/v1/me/github/callback', base).href,
 		),
 	};
+}
+
+function makeGithubSessionTokens(
+	env: Env,
+	actor: 'app' | 'user',
+	editorSandboxSharing: EditorSandboxSharing,
+): { keyMaterial: string } | undefined {
+	if (!parseOnOff(env, SANDBOX_TOKENS, { fallback: false, docs: SANDBOX_TOKENS_DOCS })) return;
+	if (actor !== 'user')
+		throw new ConfigError(`${SANDBOX_TOKENS}=on requires personal GitHub authorization`, {
+			variable: 'MARIMOHUB_SOURCE_CONTROL_GITHUB_PUBLISH_ACTOR',
+			remediation: 'Set MARIMOHUB_SOURCE_CONTROL_GITHUB_PUBLISH_ACTOR=user.',
+			docs: SANDBOX_TOKENS_DOCS,
+		});
+	// A shared editor sandbox would hand one user's GitHub token to every co-editor.
+	if (editorSandboxSharing !== 'exclusive')
+		throw new ConfigError(`${SANDBOX_TOKENS}=on requires exclusive editor sandboxes`, {
+			variable: 'MARIMOHUB_EDITOR_SANDBOX_SHARING',
+			remediation: 'Set MARIMOHUB_EDITOR_SANDBOX_SHARING=exclusive.',
+			docs: SANDBOX_TOKENS_DOCS,
+		});
+	const keyMaterial = env.MARIMOHUB_AUTH_SESSION_SECRET;
+	if (!keyMaterial)
+		throw new ConfigError(`${SANDBOX_TOKENS}=on requires MARIMOHUB_AUTH_SESSION_SECRET`, {
+			variable: 'MARIMOHUB_AUTH_SESSION_SECRET',
+			remediation: 'Set MARIMOHUB_AUTH_SESSION_SECRET; sandbox GitHub tokens are signed with it.',
+			docs: SANDBOX_TOKENS_DOCS,
+		});
+	return { keyMaterial };
 }

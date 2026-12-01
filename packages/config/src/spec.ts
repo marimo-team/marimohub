@@ -2174,6 +2174,14 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						secret: true,
 					},
 					{
+						id: 'MARIMOHUB_SOURCE_CONTROL_GITHUB_SANDBOX_TOKENS',
+						name: 'GitHub tokens in editor sandboxes',
+						description:
+							"`on` lets `gh` and git in the owner's own editor sandbox fetch that user's short-lived GitHub token from the hub, so code in the sandbox can act as the user on the App's repositories. Requires `user` publishing, exclusive editor sandboxes, and `MARIMOHUB_AUTH_SESSION_SECRET`. See [Security](security.md#personal-github-publishing).",
+						default: 'off',
+						example: 'on',
+					},
+					{
 						id: 'MARIMOHUB_SOURCE_CONTROL_GITHUB_SERVER_URL',
 						name: 'GitHub server URL',
 						description:
