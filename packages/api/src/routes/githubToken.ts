@@ -71,7 +71,10 @@ export function createGitHubTokenRoute(): Hono<HonoEnv> {
 
 			phase = 'token';
 			const { token, expiresAt } = await accounts.accessTokenWithExpiry(userId);
-			return c.json({ token, expires_at: new Date(expiresAt).toISOString() });
+			return c.json({
+				success: true,
+				data: { token, expires_at: new Date(expiresAt).toISOString() },
+			});
 		} catch (err) {
 			if (err instanceof NotFoundError) return denied();
 			if (phase === 'token' && err instanceof ForbiddenError) {

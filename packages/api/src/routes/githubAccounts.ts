@@ -38,7 +38,13 @@ app.openapi(
 		path: '/me/github',
 		operationId: 'auth.github.status',
 		responses: {
-			200: response(z.object({ enabled: z.boolean(), account: accountSchema.nullable() })),
+			200: response(
+				z.object({
+					enabled: z.boolean(),
+					user_token_delivery: z.enum(['off', 'endpoint']),
+					account: accountSchema.nullable(),
+				}),
+			),
 			...errorResponses(401, 403),
 		},
 	}),
@@ -48,7 +54,11 @@ app.openapi(
 		const account = (await deps.githubAccounts?.status(c.get('user').id)) ?? null;
 		return c.json({
 			success: true as const,
-			data: { enabled: deps.githubPublishActor === 'user', account },
+			data: {
+				enabled: deps.githubPublishActor === 'user',
+				user_token_delivery: deps.githubTokenEndpoint ? ('endpoint' as const) : ('off' as const),
+				account,
+			},
 		});
 	},
 );

@@ -40,6 +40,7 @@ describe('GitHub account routes', () => {
 		const status = await expectOk(await f.request('GET', '/me/github'));
 		expect(status).toEqual({
 			enabled: true,
+			user_token_delivery: 'off',
 			account: { login: 'alice', account_id: '123', connected: true },
 		});
 		expect(JSON.stringify(status)).not.toContain('secret');
@@ -113,6 +114,7 @@ it('does not link or disconnect another hub user through a shared browser cookie
 	);
 	expect(await expectOk(await other.request('GET', '/me/github'))).toEqual({
 		enabled: true,
+		user_token_delivery: 'off',
 		account: null,
 	});
 	await expectOk(await other.request('DELETE', '/me/github'));

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SourceControlRateLimitError } from '@marimo-hub/core/ports/source-control-account';
 import { GitHubAccountProvider } from './githubAccount';
 const tokens = {
 	access_token: 'access-secret',
@@ -43,7 +44,9 @@ describe('GitHub App user authorization', () => {
 			async () => new Response(null, { status, headers: new Headers(Object.entries(headers)) }),
 			() => 1_000_000,
 		);
-		await expect(provider.identity('access')).rejects.toMatchObject({
+		const request = provider.refresh('refresh-secret');
+		await expect(request).rejects.toBeInstanceOf(SourceControlRateLimitError);
+		await expect(request).rejects.toMatchObject({
 			code: 'SERVICE_UNAVAILABLE',
 			...(delay === undefined ? {} : { retryAfterSeconds: delay }),
 		});

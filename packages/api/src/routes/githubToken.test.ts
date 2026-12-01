@@ -1,3 +1,4 @@
+import { SourceControlRateLimitError } from '@marimo-hub/core/ports/source-control-account';
 import { makeTestGitHubAccount } from '../testing/githubAccount';
 import { mockRuntimeCapture } from '../testing/runtimeCapture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -132,8 +133,8 @@ describe('GitHub token endpoint', () => {
 		expect(res.status).toBe(200);
 		expect(res.headers.get('Cache-Control')).toBe('no-store');
 		expect(await res.json()).toEqual({
-			token: 'secret-access',
-			expires_at: expect.any(String),
+			success: true,
+			data: { token: 'secret-access', expires_at: expect.any(String) },
 		});
 		expect(provider.identity).toHaveBeenLastCalledWith('secret-access');
 	});
@@ -198,7 +199,13 @@ describe('GitHub token endpoint', () => {
 
 	it('lets the owner connect and disconnect without restarting the session', async () => {
 		const beforeStart = Date.now();
-		const { fetchToken, connect, accounts, deps, session } = await start({ connected: false });
+		const { fetchToken, connect, accounts, deps, session, request } = await start({
+			connected: false,
+		});
+		expect(await expectOk(await request('GET', '/me/github'))).toMatchObject({
+			user_token_delivery: 'endpoint',
+			account: null,
+		});
 		const stored = await deps.services.sessions.getSession(pid, session.session_id as SessionId);
 		const deadline = Date.parse(stored.authorization_expires_at!);
 		expect(deadline).toBeGreaterThanOrEqual(beforeStart + 7 * 86400_000 - 1000);
@@ -220,11 +227,36 @@ describe('GitHub token endpoint', () => {
 		await expectError(res, 503, 'SERVICE_UNAVAILABLE');
 	});
 
+	it('can refresh after a confirmed rate limit without reconnecting', async () => {
+		const { fetchToken, provider } = await start();
+		const due = Date.now() + 3600_000;
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(due);
+		vi.mocked(provider.refresh)
+			.mockRejectedValueOnce(new SourceControlRateLimitError(30))
+			.mockResolvedValueOnce({
+				accessToken: 'rotated',
+				refreshToken: 'rotated-refresh',
+				expiresAt: due + 3600_000,
+				refreshExpiresAt: due + 86400_000,
+			});
+		const limited = await fetchToken();
+		expect(limited.headers.get('Retry-After')).toBe('30');
+		await expectError(limited, 503, 'SERVICE_UNAVAILABLE');
+		clock.mockReturnValue(due + 30_000);
+		expect(await expectOk(await fetchToken())).toMatchObject({ token: 'rotated' });
+		expect(vi.mocked(provider.refresh).mock.calls).toEqual([
+			['secret-refresh'],
+			['secret-refresh'],
+		]);
+	});
+
 	it('distinguishes an active refresh from an unconfirmed or interrupted refresh', async () => {
 		const { fetchToken, provider } = await start();
 		const due = Date.now() + 3600_000;
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(due);
-		vi.mocked(provider.refresh).mockRejectedValue(new Error('private provider detail'));
+		vi.mocked(provider.refresh).mockRejectedValue(
+			new UnavailableError('upstream outcome unknown', { retryAfterSeconds: 30 }),
+		);
 		const reconnect = async () => {
 			const res = await fetchToken();
 			expect(res.status).toBe(403);

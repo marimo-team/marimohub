@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Bucket, BucketObject } from '../../ports/bucket';
 import type { ManagedSecretCodec, SecretEnvelope } from '../../ports/secrets';
+import { SourceControlRateLimitError } from '../../ports/sourceControlAccount';
 import { UserId } from '../../ids';
 import type {
 	SourceControlAccountProvider,
@@ -346,7 +347,13 @@ export class SourceControlAccountService {
 				delete account.refreshUntil;
 				persistenceStarted = true;
 				await this.bucket.put(key, JSON.stringify(account), { onlyIfEtagMatches: claimed.etag });
-			} catch {
+			} catch (error) {
+				if (!issued && error instanceof SourceControlRateLimitError) {
+					await this.bucket.put(key, JSON.stringify(storedAccount), {
+						onlyIfEtagMatches: claimed.etag,
+					});
+					throw error;
+				}
 				let retained = false,
 					disconnected = false;
 				try {

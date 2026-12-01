@@ -1,5 +1,6 @@
 import { ForbiddenError, UnavailableError } from '@marimo-hub/core/errors';
 import { readResponseBytes } from '@marimo-hub/core/response-body';
+import { SourceControlRateLimitError } from '@marimo-hub/core/ports/source-control-account';
 import type {
 	SourceControlAccountProvider,
 	SourceControlUserTokens,
@@ -60,6 +61,8 @@ export class GitHubAccountProvider implements SourceControlAccountProvider {
 				reset && /^\d+$/.test(reset) && Number.isSafeInteger(Number(reset))
 					? Math.max(0, Number(reset) - Math.floor(this.now() / 1000))
 					: undefined;
+			if (response.status === 429 || response.status === 403)
+				throw new SourceControlRateLimitError(delay ?? resetDelay);
 			throw new UnavailableError('GitHub authorization is unavailable', {
 				retryAfterSeconds: delay ?? resetDelay,
 			});

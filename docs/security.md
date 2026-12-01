@@ -501,12 +501,12 @@ Use the endpoint with the GitHub CLI from Bash (requires curl and jq).
 (
   set -eo pipefail
   token=$(curl -fsS -H "Authorization: Bearer $MARIMOHUB_GITHUB_TOKEN_CREDENTIAL" \
-    "$MARIMOHUB_GITHUB_TOKEN_URL" | jq -er '.token')
+    "$MARIMOHUB_GITHUB_TOKEN_URL" | jq -er '.data.token')
   GH_TOKEN="$token" gh api --hostname github.com user
 )
 ```
 
-Each GET checks session access. Clients can reuse `token` in memory until just before `expires_at` (UTC).
+Each GET checks session access. Clients can reuse `data.token` in memory until just before `data.expires_at` (UTC).
 Ending the session blocks new requests. GitHub can still accept a previously issued token until expiry or revocation.
 
 | Response | Action                                                                                             |
