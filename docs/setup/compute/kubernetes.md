@@ -41,21 +41,26 @@ Ingresses. Kubernetes label syntax applies, including empty values such as `team
 The hub's management and selector labels take precedence.
 Pods ignore notebook identity labels supplied through this setting.
 
-At creation, editor and app Pods receive the `marimohub.io/project-id` and
-`marimohub.io/notebook-id` labels and the `marimohub.io/notebook-title` annotation.
-Titles preserve spaces, punctuation, and Unicode. Renames and warm-pool claims leave
-Pod metadata unchanged. Warm-pool and scheduled job Pods omit notebook identity.
+Sandbox Pods carry the `sandbox-id` annotation and `sandbox-name` label under
+both `hub.marimo.io/` and `marimohub.io/`. Editor and app Pods use both prefixes
+for the `project-id` and `notebook-id` labels and the `notebook-title` annotation.
+Warm-pool and job Pods omit notebook identity. Titles preserve spaces, punctuation,
+and Unicode. Renames and warm-pool claims leave Pod metadata unchanged.
 
-Pods with a named profile record it in `hub.marimo.io/compute-profile`, including
-warm-pool and job Pods. The hub adds the profile first, then the title, skipping
-each annotation that would exceed the 256 KiB total.
+Pods with a named profile carry `hub.marimo.io/compute-profile`, including warm-pool
+and job Pods. Within the 256 KiB annotation limit, the profile takes priority,
+then the legacy title, then the new title.
 
 To group resource usage by profile, set kube-state-metrics'
 `--metric-annotations-allowlist='pods=[hub.marimo.io/compute-profile]'`. Join
 `kube_pod_annotations` to container metrics by cluster, namespace, and Pod.
 Use distinct editing and app profile names to report them separately. Pod readers
-can see notebook titles. Allowlisting `marimohub.io/notebook-title` also exposes
-titles to metrics readers.
+can see notebook titles. Apply the same metrics access policy to both title keys.
+
+Services select `marimohub.io/sandbox-name`. Keep this label until selectors
+switch and the rollback window closes. Drain or relabel old-only Pods.
+When all writers emit the new keys and all live Pods carry them, switch policies,
+queries, and metrics allowlists. Historical metrics retain their original labels.
 
 `MARIMOHUB_COMPUTE_KUBERNETES_RUN_AS_USER` sets the Pod UID and matching
 `fsGroup`, with `runAsNonRoot: true` except for UID `0`.
@@ -63,15 +68,14 @@ If unset, the hub uses the template security context or leaves it unset.
 The UID must have write access to the image work directory. `fsGroup` affects
 mounted volumes only.
 
-Each sandbox ensure reads the Pod first. Only a `404` response triggers creation.
-Other read errors fail the ensure. If another writer creates the Pod between the read
-and the create, the hub accepts the `409` conflict as a reconnect.
+The hub reads the Pod before creation. On `404`, it creates the Pod. On a create
+conflict, it reads the Pod again. Other read errors stop the operation.
 
-The hub reuses existing Pods without a create request or specification changes. The ensure fails if the Pod:
+The hub reuses a Pod under these conditions.
 
-- is terminating
-- lacks the `app.kubernetes.io/managed-by=marimohub` label
-- has a different `marimohub.io/sandbox-id` annotation
+- The Pod has no deletion timestamp.
+- Its `app.kubernetes.io/managed-by` label is `marimohub`.
+- At least one sandbox ID annotation is present. Every ID present matches the requested sandbox.
 
 Services and Ingresses reconcile their routes on every ensure.
 

@@ -425,8 +425,11 @@ describe('validatePodTemplate', () => {
 
 	it.each([
 		MANAGED_BY_LABEL,
+		'marimohub.io/sandbox-name',
 		SANDBOX_NAME_LABEL,
+		'hub.marimo.io/project-id',
 		'marimohub.io/project-id',
+		'hub.marimo.io/notebook-id',
 		'marimohub.io/notebook-id',
 	])('rejects reserved label %s', (label) => {
 		expect(() => validatePodTemplate({ metadata: { labels: { [label]: 'override' } } })).toThrow(
@@ -434,14 +437,17 @@ describe('validatePodTemplate', () => {
 		);
 	});
 
-	it.each([SANDBOX_ID_ANNOTATION, 'marimohub.io/notebook-title', 'hub.marimo.io/compute-profile'])(
-		'rejects the sandbox identity annotation %s',
-		(annotation) => {
-			expect(() =>
-				validatePodTemplate({ metadata: { annotations: { [annotation]: 'override' } } }),
-			).toThrow(/sandbox, notebook, or compute profile identity/);
-		},
-	);
+	it.each([
+		'marimohub.io/sandbox-id',
+		SANDBOX_ID_ANNOTATION,
+		'hub.marimo.io/notebook-title',
+		'marimohub.io/notebook-title',
+		'hub.marimo.io/compute-profile',
+	])('rejects the sandbox identity annotation %s', (annotation) => {
+		expect(() =>
+			validatePodTemplate({ metadata: { annotations: { [annotation]: 'override' } } }),
+		).toThrow(/sandbox, notebook, or compute profile identity/);
+	});
 
 	it.each([
 		[
@@ -526,10 +532,12 @@ describe('podManifest with templates', () => {
 			labels: {
 				team: 'fabric',
 				[MANAGED_BY_LABEL]: 'marimohub',
+				'marimohub.io/sandbox-name': options.name,
 				[SANDBOX_NAME_LABEL]: options.name,
 			},
 			annotations: {
 				'example.com/purpose': 'notebook',
+				'marimohub.io/sandbox-id': options.sandboxId,
 				[SANDBOX_ID_ANNOTATION]: options.sandboxId,
 			},
 		});

@@ -18,6 +18,7 @@ import type {
 	V1Container,
 	V1Ingress,
 	V1IngressTLS,
+	V1ObjectMeta,
 	V1Pod,
 	V1Service,
 	V1Status,
@@ -29,17 +30,11 @@ import {
 	KERNEL_CONTAINER_NAME,
 	MANAGED_BY_LABEL,
 	MANAGED_BY_VALUE,
-	NOTEBOOK_ID_LABEL,
-	COMPUTE_PROFILE_ANNOTATION,
-	NOTEBOOK_TITLE_ANNOTATION,
-	PROJECT_ID_LABEL,
 	portName,
 	resolveIngressTlsMode,
-	SANDBOX_ID_ANNOTATION,
-	SANDBOX_NAME_LABEL,
-	remainingAnnotationBytes,
 	validateIngressAnnotations,
 } from './shared';
+import { managedMetadata, podMetadata, podSandboxId, sandboxSelector } from './podMetadata';
 import { validatePodTemplate } from './podTemplate';
 import type {
 	EnsureSandboxOptions,
@@ -106,47 +101,21 @@ function buildResources(r: EnsureSandboxOptions['resources']): V1Container['reso
 	return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function ownsPod(pod: V1Pod, id: SandboxId): boolean {
+	return (
+		pod.metadata?.labels?.[MANAGED_BY_LABEL] === MANAGED_BY_VALUE &&
+		podSandboxId(pod.metadata) === id
+	);
+}
+
 export function podManifest(o: EnsureSandboxOptions): V1Pod {
 	const template = o.podTemplate === undefined ? undefined : validatePodTemplate(o.podTemplate);
 	const spec = template?.spec;
 	const kernel = spec?.containers?.find((c) => c.name === KERNEL_CONTAINER_NAME);
-	const extraLabels = { ...o.extraLabels };
-	delete extraLabels[PROJECT_ID_LABEL];
-	delete extraLabels[NOTEBOOK_ID_LABEL];
-	const annotations: Record<string, string> = {
-		...template?.metadata?.annotations,
-		[SANDBOX_ID_ANNOTATION]: String(o.sandboxId),
-	};
-	let remaining = remainingAnnotationBytes(Object.entries(annotations));
-	const addIfFits = (key: string, value: string) => {
-		const bytes = Buffer.byteLength(key) + Buffer.byteLength(value);
-		if (bytes <= remaining) {
-			annotations[key] = value;
-			remaining -= bytes;
-		}
-	};
-	if (o.computeProfile) addIfFits(COMPUTE_PROFILE_ANNOTATION, o.computeProfile);
-	if (o.notebook) addIfFits(NOTEBOOK_TITLE_ANNOTATION, o.notebook.title);
 	return {
 		...(template?.apiVersion ? { apiVersion: template.apiVersion } : {}),
 		...(template?.kind ? { kind: template.kind } : {}),
-		metadata: {
-			name: o.name,
-			namespace: o.namespace,
-			labels: {
-				...template?.metadata?.labels,
-				...extraLabels,
-				...(o.notebook
-					? {
-							[PROJECT_ID_LABEL]: o.notebook.projectId,
-							[NOTEBOOK_ID_LABEL]: o.notebook.notebookId,
-						}
-					: {}),
-				[MANAGED_BY_LABEL]: MANAGED_BY_VALUE,
-				[SANDBOX_NAME_LABEL]: o.name,
-			},
-			annotations,
-		},
+		metadata: podMetadata(o, template?.metadata),
 		spec: {
 			...spec,
 			restartPolicy: 'Never',
@@ -186,13 +155,9 @@ export function podManifest(o: EnsureSandboxOptions): V1Pod {
 
 function serviceManifest(o: EnsureSandboxOptions): V1Service {
 	return {
-		metadata: {
-			name: o.name,
-			namespace: o.namespace,
-			labels: { ...o.extraLabels, [MANAGED_BY_LABEL]: MANAGED_BY_VALUE },
-		},
+		metadata: managedMetadata(o),
 		spec: {
-			selector: { [SANDBOX_NAME_LABEL]: o.name },
+			selector: sandboxSelector(o.name),
 			// A Service with more than one port requires a unique name on each.
 			ports: o.ports.map((p, i) => ({
 				name: portName(i, p.port),
@@ -216,9 +181,7 @@ function ingressTls(o: EnsureSandboxOptions): V1IngressTLS[] | undefined {
 function ingressManifest(o: EnsureSandboxOptions): V1Ingress {
 	return {
 		metadata: {
-			name: o.name,
-			namespace: o.namespace,
-			labels: { ...o.extraLabels, [MANAGED_BY_LABEL]: MANAGED_BY_VALUE },
+			...managedMetadata(o),
 			annotations: validateIngressAnnotations(o.ingressAnnotations),
 		},
 		spec: {
@@ -347,13 +310,25 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 		return { uid, resourceVersion };
 	}
 
-	async function reconcileIngress(net: K8s.NetworkingV1Api, desired: V1Ingress): Promise<void> {
-		try {
-			await net.createNamespacedIngress({ namespace, body: desired });
-			return;
-		} catch (err) {
-			if (!hasCode(err, 409)) throw err;
+	function mergeRouteMetadata(
+		desired: V1ObjectMeta,
+		existing: V1ObjectMeta | undefined,
+		desiredLabels: V1ObjectMeta['labels'],
+		resource: string,
+	): void {
+		if (existing?.labels?.[MANAGED_BY_LABEL] !== MANAGED_BY_VALUE) {
+			throw new Error(`Refusing to replace unmanaged ${resource}`);
 		}
+		if (!existing.resourceVersion) throw new Error(`${resource} has no resourceVersion`);
+		desired.resourceVersion = existing.resourceVersion;
+		desired.labels = { ...existing.labels, ...desiredLabels };
+		desired.finalizers = existing.finalizers;
+		desired.ownerReferences = existing.ownerReferences;
+	}
+
+	async function reconcileIngress(net: K8s.NetworkingV1Api, desired: V1Ingress): Promise<void> {
+		if (await createTolerant(() => net.createNamespacedIngress({ namespace, body: desired })))
+			return;
 
 		const metadata = desired.metadata;
 		const name = metadata?.name;
@@ -361,15 +336,7 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 		const desiredLabels = metadata.labels;
 		for (let attempt = 0; attempt < 3; attempt++) {
 			const existing = await net.readNamespacedIngress({ name, namespace });
-			if (existing.metadata?.labels?.[MANAGED_BY_LABEL] !== MANAGED_BY_VALUE) {
-				throw new Error(`Refusing to replace unmanaged Ingress "${name}"`);
-			}
-			const resourceVersion = existing.metadata.resourceVersion;
-			if (!resourceVersion) throw new Error(`Ingress "${name}" has no resourceVersion`);
-			metadata.resourceVersion = resourceVersion;
-			metadata.labels = { ...existing.metadata.labels, ...desiredLabels };
-			metadata.finalizers = existing.metadata.finalizers;
-			metadata.ownerReferences = existing.metadata.ownerReferences;
+			mergeRouteMetadata(metadata, existing.metadata, desiredLabels, `Ingress "${name}"`);
 			try {
 				await net.replaceNamespacedIngress({ name, namespace, body: desired });
 				return;
@@ -380,12 +347,8 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 	}
 
 	async function reconcileService(core: K8s.CoreV1Api, desired: V1Service): Promise<void> {
-		try {
-			await core.createNamespacedService({ namespace, body: desired });
+		if (await createTolerant(() => core.createNamespacedService({ namespace, body: desired })))
 			return;
-		} catch (err) {
-			if (!hasCode(err, 409)) throw err;
-		}
 
 		const metadata = desired.metadata;
 		const name = metadata?.name;
@@ -393,15 +356,7 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 		const desiredLabels = metadata.labels;
 		for (let attempt = 0; attempt < 3; attempt++) {
 			const existing = await core.readNamespacedService({ name, namespace });
-			if (existing.metadata?.labels?.[MANAGED_BY_LABEL] !== MANAGED_BY_VALUE) {
-				throw new Error(`Refusing to replace unmanaged Service "${name}"`);
-			}
-			const resourceVersion = existing.metadata.resourceVersion;
-			if (!resourceVersion) throw new Error(`Service "${name}" has no resourceVersion`);
-			metadata.resourceVersion = resourceVersion;
-			metadata.labels = { ...existing.metadata.labels, ...desiredLabels };
-			metadata.finalizers = existing.metadata.finalizers;
-			metadata.ownerReferences = existing.metadata.ownerReferences;
+			mergeRouteMetadata(metadata, existing.metadata, desiredLabels, `Service "${name}"`);
 			// clusterIP is immutable; retain IP-family settings to avoid implicit stack changes.
 			if (desired.spec) {
 				desired.spec.clusterIP = existing.spec?.clusterIP;
@@ -443,15 +398,15 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 			const { core } = await apis();
 			// Avoid Pod admission on reconnects; tolerate a concurrent create after the read.
 			const ensurePod = async (): Promise<boolean> => {
-				const existing = await readOptional(() =>
+				let existing = await readOptional(() =>
 					core.readNamespacedPod({ name: o.name, namespace }),
 				);
-				if (!existing)
-					return createTolerant(() => core.createNamespacedPod({ namespace, body: pod }));
-				if (
-					existing.metadata?.labels?.[MANAGED_BY_LABEL] !== MANAGED_BY_VALUE ||
-					existing.metadata?.annotations?.[SANDBOX_ID_ANNOTATION] !== String(o.sandboxId)
-				) {
+				if (!existing) {
+					if (await createTolerant(() => core.createNamespacedPod({ namespace, body: pod })))
+						return true;
+					existing = await core.readNamespacedPod({ name: o.name, namespace });
+				}
+				if (!ownsPod(existing, o.sandboxId)) {
 					throw new NotFoundError(
 						`Kubernetes Pod ${o.name} does not belong to sandbox ${o.sandboxId}`,
 					);
@@ -475,7 +430,7 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 						?.lastTransitionTime;
 				return {
 					managedBy: pod.metadata?.labels?.[MANAGED_BY_LABEL],
-					sandboxId: pod.metadata?.annotations?.[SANDBOX_ID_ANNOTATION],
+					sandboxId: podSandboxId(pod.metadata),
 					phase: pod.status?.phase,
 					uid: pod.metadata?.uid,
 					createdAt: pod.metadata?.creationTimestamp,
@@ -628,11 +583,7 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 		async delete(name: string, options: { ingress: boolean; sandboxId: SandboxId }): Promise<void> {
 			const { core, net } = await apis();
 			const pod = await readOptional(() => core.readNamespacedPod({ name, namespace }));
-			if (
-				pod &&
-				(pod.metadata?.labels?.[MANAGED_BY_LABEL] !== MANAGED_BY_VALUE ||
-					pod.metadata?.annotations?.[SANDBOX_ID_ANNOTATION] !== options.sandboxId)
-			) {
+			if (pod && !ownsPod(pod, options.sandboxId)) {
 				throw new Error(`Refusing to delete Pod "${name}" owned by another sandbox`);
 			}
 			const uid = pod?.metadata?.uid;
@@ -647,12 +598,16 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 			const servicePreconditions = routePreconditions(service, `Service "${name}"`);
 			const ingressPreconditions = routePreconditions(ingress, `Ingress "${name}"`);
 			const confirmed = await readOptional(() => core.readNamespacedPod({ name, namespace }));
-			if (confirmed?.metadata?.uid !== uid) {
+			if (
+				confirmed?.metadata?.uid !== uid ||
+				(confirmed && !ownsPod(confirmed, options.sandboxId))
+			) {
 				throw new Error(`Pod "${name}" changed during cleanup`);
 			}
-			if (pod) {
+			if (confirmed) {
+				const preconditions = { uid, resourceVersion: confirmed.metadata?.resourceVersion };
 				await deleteTolerant(() =>
-					core.deleteNamespacedPod({ name, namespace, body: { preconditions: { uid } } }),
+					core.deleteNamespacedPod({ name, namespace, body: { preconditions } }),
 				);
 			}
 			await Promise.all([
@@ -685,7 +640,7 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 			});
 			const infos: K8sSandboxInfo[] = [];
 			for (const pod of pods.items) {
-				const sandboxId = pod.metadata?.annotations?.[SANDBOX_ID_ANNOTATION];
+				const sandboxId = podSandboxId(pod.metadata);
 				if (!SandboxId.is(sandboxId)) continue;
 				infos.push({
 					sandboxId,

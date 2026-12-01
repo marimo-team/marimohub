@@ -71,6 +71,7 @@ const SANDBOX_ID = 'sb-aaaaaaaaaaaaaaaa' as SandboxId;
 const OWNED_POD = {
 	metadata: {
 		uid: 'pod-uid',
+		resourceVersion: '2',
 		labels: { [MANAGED_BY_LABEL]: MANAGED_BY_VALUE },
 		annotations: { [SANDBOX_ID_ANNOTATION]: SANDBOX_ID },
 	},
@@ -119,13 +120,97 @@ beforeEach(() => {
 });
 
 describe('createK8sClient', () => {
+	const sandbox = {
+		name: 'mh-sb',
+		namespace: 'kernels',
+		sandboxId: SANDBOX_ID,
+		image: 'kernel',
+		ports: [{ port: 2718, host: '' }],
+	};
+
+	it.each([
+		{ 'marimohub.io/sandbox-id': SANDBOX_ID },
+		{ 'hub.marimo.io/sandbox-id': SANDBOX_ID },
+		{ 'marimohub.io/sandbox-id': SANDBOX_ID, 'hub.marimo.io/sandbox-id': SANDBOX_ID },
+	])('recognizes Pod identity %j across its lifecycle', async (annotations) => {
+		const pod = { ...OWNED_POD, metadata: { ...OWNED_POD.metadata, annotations } };
+		k8sMock.core.readNamespacedPod.mockResolvedValue(pod);
+		k8sMock.core.listNamespacedPod.mockResolvedValue({ items: [pod] });
+		const client = createK8sClient({ namespace: 'kernels' });
+		await expect(client.ensure(sandbox)).resolves.toEqual({ createdPod: false });
+		expect(await client.getPhase('mh-sb')).toMatchObject({ sandboxId: SANDBOX_ID });
+		expect(await client.list()).toMatchObject([{ sandboxId: SANDBOX_ID }]);
+		await client.delete('mh-sb', { ingress: false, sandboxId: SANDBOX_ID });
+		expect(k8sMock.core.deleteNamespacedPod).toHaveBeenCalledOnce();
+	});
+
+	it.each([false, true])(
+		'keeps a reconciled Service attached to its Pod (dual labels: %s)',
+		async (dual) => {
+			const labels = {
+				...OWNED_POD.metadata.labels,
+				'marimohub.io/sandbox-name': sandbox.name,
+				...(dual ? { 'hub.marimo.io/sandbox-name': sandbox.name } : {}),
+			};
+			k8sMock.core.readNamespacedPod.mockResolvedValue({
+				metadata: {
+					...OWNED_POD.metadata,
+					labels,
+					annotations: { 'marimohub.io/sandbox-id': SANDBOX_ID },
+				},
+			});
+			k8sMock.core.createNamespacedService.mockRejectedValueOnce({ code: 409 });
+			k8sMock.core.readNamespacedService.mockResolvedValue({
+				...OWNED_SERVICE,
+				spec: { selector: { 'hub.marimo.io/sandbox-name': sandbox.name } },
+			});
+			await createK8sClient({ namespace: sandbox.namespace }).ensure(sandbox);
+			const selector = k8sMock.core.replaceNamespacedService.mock.calls[0][0].body.spec.selector;
+			expect(selector).toEqual({ 'marimohub.io/sandbox-name': sandbox.name });
+			expect(labels).toMatchObject(selector);
+		},
+	);
+
+	it.each([
+		[SANDBOX_ID, 'sb-bbbbbbbbbbbbbbbb'],
+		['sb-bbbbbbbbbbbbbbbb', SANDBOX_ID],
+		[SANDBOX_ID, ''],
+		['', SANDBOX_ID],
+	])(
+		'rejects conflicting identities after a concurrent Pod create (%j, %j)',
+		async (current, legacy) => {
+			podAbsent();
+			k8sMock.core.createNamespacedPod.mockRejectedValueOnce({ code: 409 });
+			const pod = {
+				metadata: {
+					...OWNED_POD.metadata,
+					annotations: {
+						[SANDBOX_ID_ANNOTATION]: current,
+						'marimohub.io/sandbox-id': legacy,
+					},
+				},
+			};
+			k8sMock.core.readNamespacedPod.mockResolvedValue(pod);
+			k8sMock.core.listNamespacedPod.mockResolvedValue({ items: [pod] });
+			const client = createK8sClient({ namespace: 'kernels' });
+			await expect(client.ensure(sandbox)).rejects.toThrow(/does not belong/);
+			expect(await client.list()).toEqual([]);
+			await expect(
+				client.delete('mh-sb', { ingress: false, sandboxId: SANDBOX_ID }),
+			).rejects.toThrow(/Refusing to delete/);
+			expect(k8sMock.core.deleteNamespacedPod).not.toHaveBeenCalled();
+		},
+	);
+
 	it.each([true, false])(
 		'creates pod identity annotations only when supplied (%s)',
 		async (supplied) => {
 			podAbsent();
 			const title = `Example notebook — Δ measurements / ${'x'.repeat(70)}`;
 			const extraLabels = {
+				'hub.marimo.io/project-id': 'spoofed-project',
 				'marimohub.io/project-id': 'spoofed-project',
+				'hub.marimo.io/notebook-id': 'spoofed-notebook',
 				'marimohub.io/notebook-id': 'spoofed-notebook',
 				team: 'analytics',
 			};
@@ -149,20 +234,29 @@ describe('createK8sClient', () => {
 			});
 			const metadata = k8sMock.core.createNamespacedPod.mock.calls[0][0].body.metadata;
 			expect(metadata.annotations).toEqual({
+				'marimohub.io/sandbox-id': SANDBOX_ID,
 				[SANDBOX_ID_ANNOTATION]: SANDBOX_ID,
-				...(supplied ? { 'marimohub.io/notebook-title': title } : {}),
+				...(supplied
+					? { 'marimohub.io/notebook-title': title, 'hub.marimo.io/notebook-title': title }
+					: {}),
 			});
 			expect(metadata.labels).toEqual({
 				team: 'analytics',
 				[MANAGED_BY_LABEL]: MANAGED_BY_VALUE,
+				'hub.marimo.io/sandbox-name': 'mh-sb',
 				'marimohub.io/sandbox-name': 'mh-sb',
 				...(supplied
 					? {
+							'hub.marimo.io/project-id': 'proj-aaaaaaaaaaaaaaaa',
 							'marimohub.io/project-id': 'proj-aaaaaaaaaaaaaaaa',
+							'hub.marimo.io/notebook-id': 'nb-aaaaaaaaaaaaaaaa',
 							'marimohub.io/notebook-id': 'nb-aaaaaaaaaaaaaaaa',
 						}
 					: {}),
 			});
+			const selector = k8sMock.core.createNamespacedService.mock.calls[0][0].body.spec.selector;
+			expect(selector).toEqual({ 'marimohub.io/sandbox-name': 'mh-sb' });
+			expect(metadata.labels).toMatchObject(selector);
 			expect(extraLabels['marimohub.io/project-id']).toBe('spoofed-project');
 			expect(extraLabels['marimohub.io/notebook-id']).toBe('spoofed-notebook');
 		},
@@ -846,6 +940,7 @@ describe('createK8sClient', () => {
 		expect(k8sMock.core.createNamespacedPod.mock.calls[0]?.[0].body.metadata.labels).toEqual({
 			team: 'data',
 			[MANAGED_BY_LABEL]: MANAGED_BY_VALUE,
+			'hub.marimo.io/sandbox-name': 'mh-sb',
 			'marimohub.io/sandbox-name': 'mh-sb',
 		});
 		for (const call of [
@@ -1272,7 +1367,7 @@ describe('createK8sClient', () => {
 		expect(k8sMock.core.deleteNamespacedPod).toHaveBeenCalledWith({
 			name: 'mh-sb',
 			namespace: 'kernels',
-			body: { preconditions: { uid: 'pod-uid' } },
+			body: { preconditions: { uid: 'pod-uid', resourceVersion: '2' } },
 		});
 	});
 
@@ -1291,7 +1386,7 @@ describe('createK8sClient', () => {
 		expect(k8sMock.core.deleteNamespacedPod).toHaveBeenCalledWith({
 			name: 'mh-sb',
 			namespace: 'kernels',
-			body: { preconditions: { uid: 'pod-uid' } },
+			body: { preconditions: { uid: 'pod-uid', resourceVersion: '2' } },
 		});
 	});
 
@@ -1313,6 +1408,23 @@ describe('createK8sClient', () => {
 		expect(k8sMock.core.deleteNamespacedPod).not.toHaveBeenCalled();
 		expect(k8sMock.core.deleteNamespacedService).not.toHaveBeenCalled();
 		expect(k8sMock.net.deleteNamespacedIngress).not.toHaveBeenCalled();
+	});
+
+	it('refuses deletion when the legacy ID changes on the same Pod during cleanup', async () => {
+		k8sMock.core.readNamespacedPod.mockResolvedValueOnce(OWNED_POD).mockResolvedValueOnce({
+			metadata: {
+				...OWNED_POD.metadata,
+				annotations: {
+					...OWNED_POD.metadata.annotations,
+					'marimohub.io/sandbox-id': 'sb-bbbbbbbbbbbbbbbb',
+				},
+			},
+		});
+		await expect(
+			createK8sClient({}).delete('mh-sb', { ingress: false, sandboxId: SANDBOX_ID }),
+		).rejects.toThrow(/changed during cleanup/);
+		expect(k8sMock.core.deleteNamespacedPod).not.toHaveBeenCalled();
+		expect(k8sMock.core.deleteNamespacedService).not.toHaveBeenCalled();
 	});
 
 	it('cleans up routes for a missing Pod without deleting a replacement', async () => {
@@ -1446,7 +1558,7 @@ describe('createK8sClient', () => {
 		expect(k8sMock.core.deleteNamespacedPod).toHaveBeenCalledExactlyOnceWith({
 			name: 'mh-sb',
 			namespace: 'kernels',
-			body: { preconditions: { uid: 'pod-uid' } },
+			body: { preconditions: { uid: 'pod-uid', resourceVersion: '2' } },
 		});
 		expect(k8sMock.core.deleteNamespacedService).not.toHaveBeenCalled();
 		expect(k8sMock.net.deleteNamespacedIngress).not.toHaveBeenCalled();

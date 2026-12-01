@@ -149,6 +149,18 @@ describe('KubernetesSecretResolver values and metadata', () => {
 	});
 
 	it.each([
+		['legacy label only', { metadata: { labels: { 'marimohub.io/integration-secret': 'true' } } }],
+		[
+			'legacy opt-in with current opt-out',
+			{
+				metadata: {
+					labels: {
+						'marimohub.io/integration-secret': 'true',
+						[INTEGRATION_SECRET_LABEL]: 'false',
+					},
+				},
+			},
+		],
 		['missing label', { metadata: {} }],
 		['wrong label', { metadata: { labels: { [INTEGRATION_SECRET_LABEL]: 'false' } } }],
 		['missing metadata', {}],
@@ -159,6 +171,19 @@ describe('KubernetesSecretResolver values and metadata', () => {
 				projectContext(),
 			),
 		).rejects.toMatchObject({ reason: 'forbidden' });
+	});
+
+	it('accepts a Secret labeled for both versions', async () => {
+		const snapshot = secret();
+		snapshot.metadata = {
+			labels: {
+				'marimohub.io/integration-secret': 'true',
+				'hub.marimo.io/integration-secret': 'true',
+			},
+		};
+		await expect(
+			resolver(async () => snapshot).resolve(ref('connections/provider#token'), projectContext()),
+		).resolves.toBe('resolved');
 	});
 
 	it('does not require annotations on an opted-in Secret', async () => {

@@ -15,16 +15,16 @@ import type { SandboxId } from '@marimo-hub/core/ids';
 import type { SandboxNotebook } from '@marimo-hub/core/ports/sandbox';
 import type { KubernetesPodTemplate } from './podTemplate';
 
-/** Label marking resources THIS deployment owns (selection + discovery/cleanup). */
-export const MANAGED_BY_LABEL = 'app.kubernetes.io/managed-by';
-export const MANAGED_BY_VALUE = 'marimohub';
-/** Annotation that carries the verbatim `SandboxId` for `listActive()` mapping. */
-export const SANDBOX_ID_ANNOTATION = 'marimohub.io/sandbox-id';
-export const SANDBOX_NAME_LABEL = 'marimohub.io/sandbox-name';
-export const NOTEBOOK_TITLE_ANNOTATION = 'marimohub.io/notebook-title';
-export const COMPUTE_PROFILE_ANNOTATION = 'hub.marimo.io/compute-profile';
-export const NOTEBOOK_ID_LABEL = 'marimohub.io/notebook-id';
-export const PROJECT_ID_LABEL = 'marimohub.io/project-id';
+export {
+	MANAGED_BY_VALUE,
+	MANAGED_BY_LABEL,
+	SANDBOX_NAME_LABEL,
+	PROJECT_ID_LABEL,
+	NOTEBOOK_ID_LABEL,
+	SANDBOX_ID_ANNOTATION,
+	NOTEBOOK_TITLE_ANNOTATION,
+	COMPUTE_PROFILE_ANNOTATION,
+} from './podMetadata';
 export const KERNEL_CONTAINER_NAME = 'marimo';
 
 /** `imagePullPolicy` for the kernel container. See `defaultImagePullPolicy`. */

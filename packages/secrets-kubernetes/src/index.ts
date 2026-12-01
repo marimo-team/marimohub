@@ -21,7 +21,7 @@ export {
 } from './policy';
 export type { KubernetesSecretPolicy } from './policy';
 
-export const INTEGRATION_SECRET_LABEL = 'marimohub.io/integration-secret';
+export const INTEGRATION_SECRET_LABEL = 'hub.marimo.io/integration-secret';
 
 export interface KubernetesSecretSnapshot {
 	metadata?: {
