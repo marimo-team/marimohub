@@ -1584,6 +1584,33 @@ describe('warm pool failure boundaries', () => {
 		expect((await w.members())[0].state).toBe('retiring');
 	});
 
+	it('gives the creation probe the creation budget, not the 2s claim budget', async () => {
+		// A pod on a node that just joined can take seconds to open its first exec stream.
+		vi.useFakeTimers();
+		try {
+			const w = setup({ creationTimeoutMs: 10_000 });
+			const create = w.compute.create.bind(w.compute);
+			const exec = vi.fn(
+				() =>
+					new Promise<ReturnType<typeof execResult>>((resolve) =>
+						setTimeout(() => resolve(execResult(true, '', '')), 3_000),
+					),
+			);
+			vi.spyOn(w.compute, 'create').mockImplementation((id, options) => ({
+				...create(id, options),
+				exec,
+			}));
+			const sweep = w.service.sweep();
+			await vi.advanceTimersByTimeAsync(3_000);
+			await sweep;
+			expect(exec).toHaveBeenCalledWith('true', { timeout: 10_000 });
+			expect((await w.members())[0].state).toBe('ready');
+			expect(w.destroyed).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('rejects a booted sandbox whose command probe fails', async () => {
 		const w = setup();
 		const create = w.compute.create.bind(w.compute);
