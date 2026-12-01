@@ -1,7 +1,12 @@
 import { makeTestGitHubAccount } from '../testing/githubAccount';
 import { mockRuntimeCapture } from '../testing/runtimeCapture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createServices, mintGitHubTokenCredential, paths } from '@marimo-hub/core';
+import {
+	createServices,
+	mintGitHubTokenCredential,
+	paths,
+	UnavailableError,
+} from '@marimo-hub/core';
 import type {
 	GitHubTokenCredentialClaims,
 	NotebookId,
@@ -203,6 +208,16 @@ describe('GitHub token endpoint', () => {
 		expect((await fetchToken()).status).toBe(200);
 		await accounts.disconnect(ACTOR);
 		await expectError(await fetchToken(), 403, 'FORBIDDEN');
+	});
+
+	it('returns the upstream retry interval when GitHub identity lookup is rate limited', async () => {
+		const { fetchToken, provider } = await start();
+		vi.mocked(provider.identity).mockRejectedValueOnce(
+			new UnavailableError('rate limited', { retryAfterSeconds: 60 }),
+		);
+		const res = await fetchToken();
+		expect(res.headers.get('Retry-After')).toBe('60');
+		await expectError(res, 503, 'SERVICE_UNAVAILABLE');
 	});
 
 	it('distinguishes an active refresh from an unconfirmed or interrupted refresh', async () => {

@@ -1,8 +1,10 @@
 import { ForbiddenError, UnavailableError } from '@marimo-hub/core/errors';
+import { readResponseBytes } from '@marimo-hub/core/response-body';
 import type {
 	SourceControlAccountProvider,
 	SourceControlUserTokens,
 } from '@marimo-hub/core/ports/source-control-account';
+import { retryAfterSeconds } from '@marimo-hub/source-control-git/http';
 import { z } from 'zod';
 
 const tokenResponse = z.object({
@@ -40,37 +42,34 @@ export class GitHubAccountProvider implements SourceControlAccountProvider {
 		return url.href;
 	}
 	private async request(url: string, init: RequestInit): Promise<unknown> {
+		const signal = AbortSignal.timeout(15_000);
+		let response: Response;
 		try {
-			const response = await this.fetcher(url, {
-				...init,
-				redirect: 'error',
-				signal: AbortSignal.timeout(15_000),
-			});
-			if (response.status === 401 || response.status === 403)
+			response = await this.fetcher(url, { ...init, redirect: 'error', signal });
+		} catch {
+			throw new UnavailableError('GitHub authorization is unavailable');
+		}
+		if (!response.ok) {
+			void response.body?.cancel().catch(() => {});
+			const delay = retryAfterSeconds(response.headers.get('retry-after'), this.now());
+			const exhausted = response.headers.get('x-ratelimit-remaining') === '0';
+			if (response.status === 401 || (response.status === 403 && delay === undefined && !exhausted))
 				throw new ForbiddenError('GitHub authorization was rejected; reconnect your account');
-			if (!response.ok) throw new UnavailableError('GitHub authorization is unavailable');
-			if (response.status === 204) return null;
-			const reader = response.body?.getReader();
-			if (!reader) throw new UnavailableError('GitHub returned an invalid authorization response');
-			const chunks: Uint8Array[] = [];
-			let bytes = 0;
-			try {
-				for (;;) {
-					const result = await reader.read();
-					if (result.done) break;
-					bytes += result.value.length;
-					if (bytes > 65536) throw new Error('response limit');
-					chunks.push(result.value);
-				}
-			} finally {
-				await reader.cancel();
-			}
-			return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-		} catch (error) {
-			if (error instanceof ForbiddenError) throw error;
-			throw new UnavailableError(
-				'GitHub authorization is unavailable; reconnect if the problem persists',
-			);
+			const reset = exhausted ? response.headers.get('x-ratelimit-reset') : null;
+			const resetDelay =
+				reset && /^\d+$/.test(reset) && Number.isSafeInteger(Number(reset))
+					? Math.max(0, Number(reset) - Math.floor(this.now() / 1000))
+					: undefined;
+			throw new UnavailableError('GitHub authorization is unavailable', {
+				retryAfterSeconds: delay ?? resetDelay,
+			});
+		}
+		if (response.status === 204) return null;
+		try {
+			const bytes = await readResponseBytes(response, 65_536, signal);
+			return JSON.parse(new TextDecoder().decode(bytes));
+		} catch {
+			throw new UnavailableError('GitHub authorization is unavailable');
 		}
 	}
 	private async token(parameters: Record<string, string>): Promise<SourceControlUserTokens> {

@@ -234,9 +234,15 @@ export class NotInitializedError extends DomainError {
 export class UnavailableError extends DomainError {
 	readonly code = 'SERVICE_UNAVAILABLE';
 	readonly status = 503;
-	constructor(message = 'Service unavailable', options?: ErrorOptions) {
+	declare readonly retryAfterSeconds?: number;
+	constructor(
+		message = 'Service unavailable',
+		options?: ErrorOptions & { retryAfterSeconds?: number },
+	) {
 		super(message, options);
 		this.name = 'UnavailableError';
+		if (options?.retryAfterSeconds !== undefined)
+			this.retryAfterSeconds = options.retryAfterSeconds;
 	}
 }
 

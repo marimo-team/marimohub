@@ -2177,7 +2177,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_SOURCE_CONTROL_GITHUB_USER_TOKEN_DELIVERY',
 						name: 'GitHub tokens in editor sandboxes',
 						description:
-							"`endpoint` lets code in an exclusive, persistent editor sandbox fetch its owner's GitHub user access token. Requires `user` publishing, exclusive editor sandboxes, and `MARIMOHUB_AUTH_SESSION_SECRET`. See [Security](security.md#personal-github-publishing).",
+							'Set to `endpoint` for [GitHub tokens in editors](security.md#github-tokens-in-editors). Requires `user` publishing, exclusive editor sandboxes, an HTTPS hub URL, and `MARIMOHUB_AUTH_SESSION_SECRET`.',
 						default: 'off',
 						example: 'endpoint',
 					},

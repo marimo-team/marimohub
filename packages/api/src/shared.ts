@@ -921,9 +921,9 @@ export function fail(
 	code: ErrorCode,
 	message: string,
 	status: number,
-	options: { details?: ErrorDetail[] } = {},
+	options: { details?: ErrorDetail[]; retryAfterSeconds?: number } = {},
 ): Response & TypedResponse<z.infer<typeof ErrorResponseSchema>, ContentfulStatusCode, 'json'> {
-	const retryAfter = RETRY_AFTER_SECONDS[status];
+	const retryAfter = options.retryAfterSeconds ?? RETRY_AFTER_SECONDS[status];
 	if (retryAfter !== undefined) c.header('Retry-After', String(retryAfter));
 	const requestId = (c.var as { requestId?: string }).requestId;
 	return c.json(

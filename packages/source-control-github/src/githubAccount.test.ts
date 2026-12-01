@@ -31,6 +31,24 @@ describe('GitHub App user authorization', () => {
 		},
 	);
 
+	it.each([
+		[403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1060' }, 60],
+		[403, { 'retry-after': '30' }, 30],
+		[429, { 'retry-after': '120' }, 120],
+		[403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': 'invalid' }, undefined],
+	] as const)('classifies HTTP %s with %j as temporary', async (status, headers, delay) => {
+		const provider = new GitHubAccountProvider(
+			'app',
+			'secret',
+			async () => new Response(null, { status, headers: new Headers(Object.entries(headers)) }),
+			() => 1_000_000,
+		);
+		await expect(provider.identity('access')).rejects.toMatchObject({
+			code: 'SERVICE_UNAVAILABLE',
+			...(delay === undefined ? {} : { retryAfterSeconds: delay }),
+		});
+	});
+
 	it('cancels an oversized streamed authorization response', async () => {
 		const cancel = vi.fn();
 		const body = new ReadableStream<Uint8Array>({

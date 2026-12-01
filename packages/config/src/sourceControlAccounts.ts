@@ -8,7 +8,7 @@ import { ConfigError } from './errors';
 import { makeManagedSecretCodec } from './secrets';
 
 const USER_TOKEN_DELIVERY = 'MARIMOHUB_SOURCE_CONTROL_GITHUB_USER_TOKEN_DELIVERY';
-const USER_TOKEN_DELIVERY_DOCS = 'docs/security.md';
+const USER_TOKEN_DELIVERY_DOCS = 'docs/security.md#github-tokens-in-editors';
 
 export function makeSourceControlAccounts(
 	env: Env,
@@ -53,6 +53,11 @@ export function makeSourceControlAccounts(
 	} catch {
 		throw new ConfigError('MARIMOHUB_APP_BASE_URL must be an HTTPS origin');
 	}
+	if (githubTokenEndpoint && base.protocol !== 'https:')
+		throw new ConfigError('GitHub token delivery requires an HTTPS origin', {
+			variable: 'MARIMOHUB_APP_BASE_URL',
+			docs: USER_TOKEN_DELIVERY_DOCS,
+		});
 	if (
 		(base.protocol !== 'https:' &&
 			!(
@@ -104,7 +109,6 @@ function makeGitHubTokenEndpoint(
 				docs: USER_TOKEN_DELIVERY_DOCS,
 			},
 		);
-	// A shared editor sandbox would hand one user's GitHub token to every co-editor.
 	if (editorSandboxSharing !== 'exclusive')
 		throw new ConfigError(`${USER_TOKEN_DELIVERY}=endpoint requires exclusive editor sandboxes`, {
 			variable: 'MARIMOHUB_EDITOR_SANDBOX_SHARING',
@@ -112,7 +116,7 @@ function makeGitHubTokenEndpoint(
 			docs: USER_TOKEN_DELIVERY_DOCS,
 		});
 	const keyMaterial = env.MARIMOHUB_AUTH_SESSION_SECRET;
-	if (!keyMaterial)
+	if (!keyMaterial?.trim())
 		throw new ConfigError(
 			`${USER_TOKEN_DELIVERY}=endpoint requires MARIMOHUB_AUTH_SESSION_SECRET`,
 			{

@@ -90,7 +90,9 @@ export function createGitHubTokenRoute(): Hono<HonoEnv> {
 				session_id: sessionId,
 				...errorMetadata(err),
 			});
-			return fail(c, 'SERVICE_UNAVAILABLE', 'Could not obtain a GitHub token; retry shortly', 503);
+			return fail(c, 'SERVICE_UNAVAILABLE', 'Could not obtain a GitHub token. Retry later.', 503, {
+				retryAfterSeconds: err instanceof UnavailableError ? err.retryAfterSeconds : undefined,
+			});
 		}
 	});
 
