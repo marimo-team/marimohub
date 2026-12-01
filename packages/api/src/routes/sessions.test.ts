@@ -3091,46 +3091,59 @@ describe('Session routes', () => {
 		},
 	);
 
-	it('reports the compute provenance restored from a filesystem snapshot', async () => {
-		const services = createServices(bucket);
-		await services.notebooks.updateNotebook(pid, nid, { compute_profile: 'large' }, ACTOR);
-		await services.notebooks.setFsSnapshot(pid, nid, {
-			snapshot_id: 'snap-old',
-			captured_at: '2026-07-01T00:00:00.000Z',
-			compute_profile: 'small',
-			compute_resources: { cpu: 1, memory_bytes: 2 * 1024 ** 3 },
-		});
-		const compute = makeFakeSnapshotCompute();
-		const request = createTestApi({
-			bucket,
-			userId: ACTOR,
-			compute,
-			deps: {
-				sandbox: sandboxConfig({
-					computeProfiles: [
-						{ name: 'small', resources: { cpu: 2, memoryBytes: 4 * 1024 ** 3 } },
-						{ name: 'large', resources: { cpu: 8 } },
-					],
-					computeProfileOverride: 'editors',
-				}),
-			},
-		}).request;
+	it.each([true, false])(
+		'restores captured compute provenance when available (recorded: %s)',
+		async (recorded) => {
+			const services = createServices(bucket);
+			await services.notebooks.updateNotebook(pid, nid, { compute_profile: 'large' }, ACTOR);
+			await services.notebooks.setFsSnapshot(pid, nid, {
+				snapshot_id: 'snap-old',
+				captured_at: '2026-07-01T00:00:00.000Z',
+				...(recorded
+					? { compute_profile: 'small', compute_resources: { cpu: 1, memory_bytes: 2 * 1024 ** 3 } }
+					: {}),
+			});
+			const compute = makeFakeSnapshotCompute();
+			const request = createTestApi({
+				bucket,
+				userId: ACTOR,
+				compute,
+				deps: {
+					sandbox: sandboxConfig({
+						computeProfiles: [
+							{ name: 'small', resources: { cpu: 2, memoryBytes: 4 * 1024 ** 3 } },
+							{ name: 'large', resources: { cpu: 8 } },
+						],
+						computeProfileOverride: 'editors',
+					}),
+				},
+			}).request;
 
-		const data = await expectOk<ApiSession>(await request('POST', sessionsPath()));
-		expect(compute.createFromSnapshot).toHaveBeenCalledExactlyOnceWith(
-			expect.any(String),
-			'snap-old',
-			expect.objectContaining({
-				notebook: { projectId: pid, notebookId: nid, title: 'NB' },
-			}),
-		);
-		expect(data.compute_profile).toBe('small');
-		expect(data.compute_resources).toEqual({
-			cpu: 1,
-			memory_bytes: 2 * 1024 ** 3,
-		});
-		expect(data.compute_from_snapshot).toBe(true);
-	});
+			const data = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+			expect(compute.createFromSnapshot).toHaveBeenCalledExactlyOnceWith(
+				expect.any(String),
+				'snap-old',
+				expect.objectContaining({
+					notebook: { projectId: pid, notebookId: nid, title: 'NB' },
+				}),
+			);
+			const options = compute.createFromSnapshot.mock.calls[0][2];
+			expect(options?.computeProfile).toBe(recorded ? 'small' : undefined);
+			expect(options?.resources).toEqual(
+				recorded ? { cpu: 1, memoryBytes: 2 * 1024 ** 3 } : undefined,
+			);
+			expect(data.compute_profile).toBe(recorded ? 'small' : undefined);
+			expect(data.compute_resources).toEqual(
+				recorded
+					? {
+							cpu: 1,
+							memory_bytes: 2 * 1024 ** 3,
+						}
+					: undefined,
+			);
+			expect(data.compute_from_snapshot).toBe(true);
+		},
+	);
 
 	it('falls back when a stored compute profile is no longer configured', async () => {
 		await createServices(bucket).notebooks.updateNotebook(

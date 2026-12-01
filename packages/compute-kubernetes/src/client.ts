@@ -115,21 +115,22 @@ export function podManifest(o: EnsureSandboxOptions): V1Pod {
 	const annotations: Record<string, string> = {
 		...template?.metadata?.annotations,
 		[SANDBOX_ID_ANNOTATION]: String(o.sandboxId),
-		...(o.computeProfile ? { [COMPUTE_PROFILE_ANNOTATION]: o.computeProfile } : {}),
 	};
 	validateIngressAnnotations(annotations);
-	if (o.notebook) {
-		// Optional diagnostics must not make an otherwise valid Pod exceed Kubernetes' byte limit.
-		const size = Object.entries(annotations).reduce(
+	if (o.computeProfile || o.notebook) {
+		let size = Object.entries(annotations).reduce(
 			(total, [key, value]) => total + Buffer.byteLength(key) + Buffer.byteLength(value),
 			0,
 		);
-		if (
-			size + Buffer.byteLength(NOTEBOOK_TITLE_ANNOTATION) + Buffer.byteLength(o.notebook.title) <=
-			256 * 1024
-		) {
-			annotations[NOTEBOOK_TITLE_ANNOTATION] = o.notebook.title;
-		}
+		const addIfFits = (key: string, value: string) => {
+			const bytes = Buffer.byteLength(key) + Buffer.byteLength(value);
+			if (size + bytes <= 256 * 1024) {
+				annotations[key] = value;
+				size += bytes;
+			}
+		};
+		if (o.computeProfile) addIfFits(COMPUTE_PROFILE_ANNOTATION, o.computeProfile);
+		if (o.notebook) addIfFits(NOTEBOOK_TITLE_ANNOTATION, o.notebook.title);
 	}
 	return {
 		...(template?.apiVersion ? { apiVersion: template.apiVersion } : {}),

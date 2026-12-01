@@ -2410,15 +2410,17 @@ async function startNotebookSessionOnce(
 		const restoreFilesystemSnapshot = await (reusableCandidate || replacementTarget
 			? readRestoreSnapshot()
 			: restoreSnapshotRead);
+		const capturedResources = restoreFilesystemSnapshot?.compute_resources;
 		const appliedComputeProfile = restoreFilesystemSnapshot
 			? {
 					name: restoreFilesystemSnapshot.compute_profile,
-					resources: restoreFilesystemSnapshot.compute_resources,
+					resources: capturedResources && {
+						cpu: capturedResources.cpu,
+						memoryBytes: capturedResources.memory_bytes,
+						gpu: capturedResources.gpu,
+					},
 				}
-			: {
-					name: requestedComputeProfile.name,
-					resources: toComputeResourcesResponse(requestedComputeProfile.resources),
-				};
+			: requestedComputeProfile;
 		observer.tag('compute_profile', appliedComputeProfile.name);
 		const provisionOptions = (): Parameters<SandboxProvisioner['provision']>[0] => ({
 			onSandboxDestroyed: recordSandboxCleanup,
@@ -2443,8 +2445,8 @@ async function startNotebookSessionOnce(
 			marimoWatch: mode === 'edit' && SECONDARY_SURFACE_IDS.some((id) => sandbox.surfaces?.[id]),
 			restoreFilesystemSnapshotId: restoreFilesystemSnapshot?.snapshot_id,
 			image,
-			resources: requestedComputeProfile.resources,
-			computeProfile: requestedComputeProfile.name,
+			resources: appliedComputeProfile.resources,
+			computeProfile: appliedComputeProfile.name,
 			userHome,
 			sessionIdleTimeoutMs: isPreview
 				? (previewIdleTimeout(sandbox.sessionLifetime?.idleTimeoutMsByMode[mode]) as Millis)
@@ -2578,7 +2580,9 @@ async function startNotebookSessionOnce(
 							sandbox_id: sandboxId,
 							kernel_auth_token: kernelAuthToken,
 							compute_profile: appliedComputeProfile.name,
-							compute_resources: appliedComputeProfile.resources,
+							compute_resources: restoreFilesystemSnapshot
+								? capturedResources
+								: toComputeResourcesResponse(appliedComputeProfile.resources),
 							compute_from_snapshot: restoreFilesystemSnapshot !== undefined,
 							ephemeral,
 							restricted_viewer_credentials: restrictedViewerCredentials,

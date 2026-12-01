@@ -49,10 +49,15 @@ title annotation if it makes the total annotation size exceed 256 KiB.
 Existing Pods retain their original metadata, including Pods claimed from a warm pool.
 Warm-pool Pods and scheduled job Pods do not receive notebook identity metadata.
 
-Every Pod, including warm-pool and scheduled job Pods, has a `marimohub.io/compute-profile`
-annotation that names the compute profile its resources came from. The annotation is absent
-when no named profile applies. To group kernel resource metrics by profile, add the
-annotation to kube-state-metrics' `--metric-annotations-allowlist`.
+New Pods created with a named compute profile, including warm-pool and scheduled job Pods,
+record its name in the `marimohub.io/compute-profile` annotation. The hub adds the profile
+before the notebook title and skips each optional annotation if it exceeds the remaining
+256 KiB annotation budget.
+
+To group resource metrics by profile, configure kube-state-metrics with
+`--metric-annotations-allowlist='pods=[marimohub.io/compute-profile]'` and join
+`kube_pod_annotations` to container metrics by cluster, namespace, and Pod. Use distinct
+names for editing and app profiles if dashboards should report them separately.
 
 Titles can contain sensitive names. Anyone with Pod read access can read these
 titles. If kube-state-metrics exports the annotation, anyone with access to those
@@ -162,8 +167,8 @@ Container security fields take precedence over Pod security fields.
 **Managed fields.** Templates must omit:
 
 - Metadata other than `labels` and `annotations`, including the Pod name and
-  namespace. Reserved management, notebook identity, and compute profile labels
-  and annotations are also prohibited.
+  namespace. Reserved management and notebook identity labels and annotations, and the
+  compute-profile annotation, are also prohibited.
 - Container `image`, `command`, `args`, `ports`, and `resources`. MarimoHub
   supplies these from runtime configuration and compute profiles.
 - Extra containers, `initContainers`, `ephemeralContainers`, Pod-level
