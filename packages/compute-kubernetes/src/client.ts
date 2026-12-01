@@ -37,6 +37,7 @@ import {
 	resolveIngressTlsMode,
 	SANDBOX_ID_ANNOTATION,
 	SANDBOX_NAME_LABEL,
+	remainingAnnotationBytes,
 	validateIngressAnnotations,
 } from './shared';
 import { validatePodTemplate } from './podTemplate';
@@ -116,22 +117,16 @@ export function podManifest(o: EnsureSandboxOptions): V1Pod {
 		...template?.metadata?.annotations,
 		[SANDBOX_ID_ANNOTATION]: String(o.sandboxId),
 	};
-	validateIngressAnnotations(annotations);
-	if (o.computeProfile || o.notebook) {
-		let size = Object.entries(annotations).reduce(
-			(total, [key, value]) => total + Buffer.byteLength(key) + Buffer.byteLength(value),
-			0,
-		);
-		const addIfFits = (key: string, value: string) => {
-			const bytes = Buffer.byteLength(key) + Buffer.byteLength(value);
-			if (size + bytes <= 256 * 1024) {
-				annotations[key] = value;
-				size += bytes;
-			}
-		};
-		if (o.computeProfile) addIfFits(COMPUTE_PROFILE_ANNOTATION, o.computeProfile);
-		if (o.notebook) addIfFits(NOTEBOOK_TITLE_ANNOTATION, o.notebook.title);
-	}
+	let remaining = remainingAnnotationBytes(Object.entries(annotations));
+	const addIfFits = (key: string, value: string) => {
+		const bytes = Buffer.byteLength(key) + Buffer.byteLength(value);
+		if (bytes <= remaining) {
+			annotations[key] = value;
+			remaining -= bytes;
+		}
+	};
+	if (o.computeProfile) addIfFits(COMPUTE_PROFILE_ANNOTATION, o.computeProfile);
+	if (o.notebook) addIfFits(NOTEBOOK_TITLE_ANNOTATION, o.notebook.title);
 	return {
 		...(template?.apiVersion ? { apiVersion: template.apiVersion } : {}),
 		...(template?.kind ? { kind: template.kind } : {}),

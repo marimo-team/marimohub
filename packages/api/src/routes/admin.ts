@@ -14,6 +14,7 @@ import {
 	isSuperAdmin,
 	ResourceExhaustedError,
 	SandboxDiagnosticLease,
+	toComputeResourceRecord,
 	UserId,
 } from '@marimo-hub/core';
 import type {
@@ -36,7 +37,6 @@ import {
 	jsonContent,
 	SESSION_ONLY_SECURITY,
 	sessionRetirer,
-	toComputeResourcesResponse,
 } from '../shared';
 import { appendAudit, errorMetadataChain, logEvent } from '../log';
 import { pageSchema } from '../pagination';
@@ -839,7 +839,7 @@ app.openapi(testSandboxStartup, async (c) => {
 		sandbox_id: sandboxId,
 		image: image ?? null,
 		compute_profile: profile.name ?? null,
-		compute_resources: toComputeResourcesResponse(profile.resources) ?? {},
+		compute_resources: toComputeResourceRecord(profile.resources) ?? {},
 		started_at: startedAt,
 		finished_at: new Date().toISOString(),
 		total_ms: elapsed(started),

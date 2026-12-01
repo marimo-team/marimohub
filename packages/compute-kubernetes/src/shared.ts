@@ -4,7 +4,11 @@
  * the two can depend on it without forming an import cycle.
  */
 import { ANNOTATION_NAME, validateAnnotationKey } from '@marimo-hub/compute-commons';
-export { validateIngressAnnotations, parseIngressAnnotations } from '@marimo-hub/compute-commons';
+export {
+	remainingAnnotationBytes,
+	validateIngressAnnotations,
+	parseIngressAnnotations,
+} from '@marimo-hub/compute-commons';
 import type { Millis } from '@marimo-hub/core/duration';
 import type { SandboxExposureMode } from '@marimo-hub/core/ports/sandbox-exposure';
 import type { SandboxId } from '@marimo-hub/core/ids';

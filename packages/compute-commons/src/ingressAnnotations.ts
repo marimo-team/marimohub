@@ -19,12 +19,7 @@ export function validateAnnotationKey(key: string): void {
 	}
 }
 
-export function validateIngressAnnotations(value: unknown): Record<string, string> | undefined {
-	if (value === undefined) return undefined;
-	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-		throw new Error('expected an object with string values');
-	}
-	const entries = Object.entries(value);
+export function remainingAnnotationBytes(entries: [string, unknown][]): number {
 	const encoder = new TextEncoder();
 	let size = 0;
 	for (const [key, annotationValue] of entries) {
@@ -35,6 +30,16 @@ export function validateIngressAnnotations(value: unknown): Record<string, strin
 	if (size > MAX_ANNOTATIONS_SIZE_BYTES) {
 		throw new Error('annotations exceed the Kubernetes 256 KiB limit');
 	}
+	return MAX_ANNOTATIONS_SIZE_BYTES - size;
+}
+
+export function validateIngressAnnotations(value: unknown): Record<string, string> | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+		throw new Error('expected an object with string values');
+	}
+	const entries = Object.entries(value);
+	remainingAnnotationBytes(entries);
 	return entries.length === 0 ? undefined : Object.fromEntries(entries);
 }
 

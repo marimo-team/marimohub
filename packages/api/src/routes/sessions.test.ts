@@ -3091,17 +3091,23 @@ describe('Session routes', () => {
 		},
 	);
 
-	it.each([true, false])(
-		'restores captured compute provenance when available (recorded: %s)',
-		async (recorded) => {
+	it.each([
+		{
+			profile: 'small',
+			record: { cpu: 1, memory_bytes: 2 * 1024 ** 3 },
+			resources: { cpu: 1, memoryBytes: 2 * 1024 ** 3 },
+		},
+		{ profile: undefined, record: undefined, resources: undefined },
+	])(
+		'restores a snapshot with captured profile $profile',
+		async ({ profile, record, resources }) => {
 			const services = createServices(bucket);
 			await services.notebooks.updateNotebook(pid, nid, { compute_profile: 'large' }, ACTOR);
 			await services.notebooks.setFsSnapshot(pid, nid, {
 				snapshot_id: 'snap-old',
 				captured_at: '2026-07-01T00:00:00.000Z',
-				...(recorded
-					? { compute_profile: 'small', compute_resources: { cpu: 1, memory_bytes: 2 * 1024 ** 3 } }
-					: {}),
+				compute_profile: profile,
+				compute_resources: record,
 			});
 			const compute = makeFakeSnapshotCompute();
 			const request = createTestApi({
@@ -3128,19 +3134,10 @@ describe('Session routes', () => {
 				}),
 			);
 			const options = compute.createFromSnapshot.mock.calls[0][2];
-			expect(options?.computeProfile).toBe(recorded ? 'small' : undefined);
-			expect(options?.resources).toEqual(
-				recorded ? { cpu: 1, memoryBytes: 2 * 1024 ** 3 } : undefined,
-			);
-			expect(data.compute_profile).toBe(recorded ? 'small' : undefined);
-			expect(data.compute_resources).toEqual(
-				recorded
-					? {
-							cpu: 1,
-							memory_bytes: 2 * 1024 ** 3,
-						}
-					: undefined,
-			);
+			expect(options?.computeProfile).toBe(profile);
+			expect(options?.resources).toEqual(resources);
+			expect(data.compute_profile).toBe(profile);
+			expect(data.compute_resources).toEqual(record);
 			expect(data.compute_from_snapshot).toBe(true);
 		},
 	);
