@@ -1,5 +1,6 @@
-import { renderCaptureOptions } from './hostBridge';
-import type { RenderCaptureConfig } from './hostBridge';
+import { captureEditorPage } from './editorPage';
+import { currentPublication } from '../content/localPublication';
+import type { EditorPageCaptureConfig } from './editorPage';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import type { Bucket } from '../../ports/bucket';
 import type { SandboxInstance, SandboxProvider } from '../../ports/sandbox';
@@ -19,7 +20,7 @@ import { ConflictError } from '../../errors';
 
 export class SessionCaptureCoordinator {
 	constructor(
-		private readonly deps: RenderCaptureConfig & {
+		private readonly deps: EditorPageCaptureConfig & {
 			compute: SandboxProvider;
 			bucket: Bucket;
 			notebooks: NotebookService;
@@ -99,6 +100,27 @@ export class SessionCaptureCoordinator {
 			runtime = new RuntimeCaptureClient(sandbox, session.sandbox_id, telemetry);
 			const workdir = this.deps.workdir ?? '/workspace';
 			const entry = workspaceSourcePolicy(source).entryNotebook;
+			// The checkpoint freezes the marimo server, which must answer this capture. An
+			// unchanged source keeps the page its version already has.
+			const { captureEditorPages, editorPageBridgeLauncher: launcher, metrics } = this.deps;
+			let editorPage: string | undefined;
+			if (
+				captureEditorPages &&
+				entry.endsWith('.py') &&
+				(session.save_dirty || !currentPublication(source)?.page_snapshot)
+			) {
+				const bridge = launcher ? { sandboxId: session.sandbox_id, launcher } : undefined;
+				try {
+					editorPage = await telemetry.time('editor_page', () =>
+						captureEditorPage(sandbox, session.notebook_id, `${workdir}/${entry}`, {
+							metrics,
+							bridge,
+						}),
+					);
+				} catch {
+					// The page is optional. Its capture must never fail the save.
+				}
+			}
 			checkpoint = await telemetry.time('prepare', () => runtime!.prepare(workdir, entry));
 			const result = await new SandboxProvisioner(compute).captureSessionResult(
 				sandbox,
@@ -111,8 +133,7 @@ export class SessionCaptureCoordinator {
 				checkpoint.directory,
 				{
 					includeWorkspace: false,
-					...renderCaptureOptions(this.deps, session.sandbox_id),
-					renderNotebookPath: `${workdir}/${entry}`,
+					editorPage,
 					telemetry,
 					publicationToken,
 					// A background save must not keep the kernel frozen through bucket and catalog writes.

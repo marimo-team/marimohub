@@ -1,112 +1,137 @@
-# Fast notebook renders: capture and read API
+# Fast notebook renders
 
-This branch captures saved code and outputs through the marimo host protocol.
-It supplies an authenticated read API, with no frontend changes. Capture is off
-by default. The deferred shell prototype lives on `ms/fast-renders-shell` and must
-not ship until real marimo mounting and attachment drive its adapter contract.
+With `MARIMOHUB_FAST_RENDERS=true`, an editor shows a notebook's saved code and
+outputs at once. The sandbox starts in the background, and the same page
+connects to it when it is ready. The page does not reload.
 
-## Capture and storage
+## Requirements
 
-Capture covers persistent local Python editors on the Node server, in proxy mode.
-It excludes remote sources, temporary editors, preview sessions, and apps.
-The Cloudflare example does not enable capture.
+| Requirement                            | Reason                                                        |
+| -------------------------------------- | ------------------------------------------------------------- |
+| `MARIMOHUB_SANDBOX_EXPOSURE=proxy`     | The hub answers the editor URL before a sandbox exists.       |
+| `MARIMOHUB_COMPUTE_ASSET_URL`          | The page loads marimo's frontend before a sandbox exists.     |
+| marimo 0.26.0 or later in each image   | It renders a page-embedded notebook, then follows the server. |
+| A local Python notebook, edit sessions | Apps, previews, and Git-synced notebooks start normally.      |
 
-Periodic saves and retirement read the existing editor through its private loopback
-host bridge. Capture never starts a runtime or executes cells. It runs alongside
-source-file reads, with a three-second deadline. A timeout or incompatible host
-skips the render while the source save continues. A render from a different file
-revision fails the source-hash check at publication.
+Startup fails with a configuration error if one of the first two is missing. A
+notebook gets its first page when an editor session saves it. Without a page,
+the editor starts in the normal way.
 
-The sandbox's marimo parser compares the saved file with ordered host cells and
-cell/app configuration. The file must remain unchanged throughout capture.
-The stream stops at `ready`, with an 8 MiB limit. The projection retains code,
-configuration, current completed results, errors, skipped results, console, and
-displays. Freshness includes variable revisions and all upstream binding executions.
-It excludes scratch/stale results, attachments, credentials, runtime cursors, and
-live runtime/run provenance.
+## How it works
 
-`NotebookService` writes `versions/{vid}/renders/{sha256}.json`, then publishes its
-descriptor in `version.json` through CAS. The blob excludes `captured_at`, which
-lives only in the descriptor. An unchanged digest causes no blob write, descriptor
-CAS, or deletion. Capture still performs a sandbox read each interval because
-outputs can change without a source save.
+```text
+save   sandbox ──GET /──▶ marimo server      the page marimo serves
+       sandbox ── parse notebook.py          its cells, as marimo reads them
+       hub ── source.json: page_snapshot     stored beside session.json
 
-Changed snapshots use capture-start timestamps for newer-wins ordering within a
-version. This assumes synchronized hub replica clocks. Version IDs cannot order
-captures of unchanged source. Blobs remain until version pruning: immediate deletion
-can race a publisher that reuses an earlier digest after an A→B→A change.
+open   browser ──POST …/sessions──▶ hub      event: editor-page { url }
+       browser ──GET url──▶ hub              saved page + saved session
+       page ──GET url/health──▶ hub          held until the sandbox runs
+       page ──▶ kernel                       live document replaces the saved one
+```
 
-### Relationship to native session snapshots
+### Capture
 
-`session_snapshot` remains marimo's native session file for restore and export.
-`render_snapshot` is a separate, verified host-protocol projection for immediate
-browser reads. The native file does not supply the host document, dependency
-revisions, or source proof needed to derive that projection safely.
+`captureEditorPage` runs a small Python client with the marimo server's
+interpreter. The client fetches the editor page from the live server and parses
+the notebook file. `buildEditorPage` then makes a template: it fills the page's
+empty `notebook` value, and it puts slots where the saved session and the
+session's proxy route belong.
 
-The intended end state retains both formats for these distinct consumers. The hub
-copies a native session file only when marimo already produced one. It does not
-start a second execution to create it. A future upstream export that supplies the
-same source proof and revision records can replace the extra host capture.
+The page comes from the server, so its configuration, paths, asset links, and
+injected scripts are those of a normal editor page. marimo redacts secrets
+before they reach it.
 
-## Read API
+The capture runs before the save freezes the sandbox, because a frozen server
+cannot answer. It runs only when the source changed or the version has no page,
+and it has a five-second limit.
 
-`/api/render/v1/notebooks/{project-id}:{notebook-id}` describes the current version's
-render descriptor. It reads neither notebook source nor render bytes. This is an
-availability hint: the subsequent artifact read can still miss or fail verification.
+`NotebookService.commitSession` publishes the page as a capture sidecar,
+`versions/{vid}/captures/{capture-id}/page.json`, with a `page_snapshot`
+descriptor in `source.json`. It shares the publication fence, deduplication, and
+garbage collection of the HTML and session sidecars. A page whose source hash
+does not match the saved code is dropped.
 
-`/events` loads the artifact, checks its size, digest, and source hash, then rechecks
-the notebook's current version and deletion status. Missing or corrupt artifacts
-produce a cache miss. The finite host stream ends at `ready`. Reconnects receive
-another full snapshot with a synthetic `saved:` cursor, never a runtime cursor.
+### Open
 
-Both routes check current authentication, credential deadlines, suspension, and
-notebook permissions. Responses use `no-store` and host problem errors. Reads never
-touch compute. `/api/host/v1` remains PAT-only.
+After admission, `startNotebookSession` sends an `editor-page` event with the
+session's proxy URL, if the launched version has a page. The web app mounts the
+editor frame at that URL and keeps it mounted when the session runs. Nothing is
+added above the frame, so its size does not change.
 
-## Configuration and validation
+While the session is `starting`, the proxy authorizes each request as usual.
+Then it answers by path:
 
-1. Build the sandbox with the intended unreleased marimo revision.
-2. Enable proxy exposure and `MARIMOHUB_FAST_RENDERS=true`.
-3. Open and save a local Python notebook. Allow a periodic capture or stop its persistent editor.
-4. Inspect the authenticated metadata and events endpoints.
+| Request                         | Answer                                                  |
+| ------------------------------- | ------------------------------------------------------- |
+| `GET` editor URL                | The page, with the current version's `session.json`.    |
+| `GET` editor URL, no saved page | `503` with a document that reloads every two seconds.   |
+| `GET` editor URL without `/`    | A redirect to the URL with it.                          |
+| All other requests              | Held until the session leaves `starting`, at most 20 s. |
 
-A local marimo server at `9a2f5edf5f8f8186bb1f3bd8d910ba9d42c1a4dc` (reports `0.25.1`)
-returned a complete snapshot and source hash in 961 ms, without a runtime request.
-Parser tests accepted matching source and rejected mismatches. There is no
-older-version compatibility layer.
+A held request then follows the normal path, or gets `503` at the limit. One
+poll loop per session and hub replica serves all held requests. marimo's
+frontend retries its health request 25 times, which covers about eight minutes
+of startup.
 
-`render.capture` counts successful, failed, and timed-out captures. Failures include
-a `host` or `projection` stage, without code, outputs, or credentials. These counters
-and `render_capture_skipped` logs expose incompatible private marimo APIs.
+### Attach
 
-Regression tests cover dependency freshness, malformed snapshots, source/version
-races, unchanged-output deduplication, repeated digests, bounded capture, storage
-failure, authorization revocation, descriptor-only probes, and no-compute reads.
+The frontend connects when its health request succeeds, and the server's
+document replaces the embedded one. The hub already restores `session.json` into
+the sandbox, so outputs stay visible. Two things make a saved page valid for a
+new sandbox:
 
-## TODOs before frontend rollout
+- **Skew protection.** A saved page carries the token of the server that
+  rendered it, so editors start with `--no-skew-protection`.
+- **marimo version.** The hub appends a script that compares the page's release
+  with the new server's `/api/version`. If they differ, the page reloads once
+  and the server renders a current page.
 
-- **Hub render retention:** bound accumulated blobs for long-lived source versions
-  with publication-fenced cleanup. Immediate deletion can remove a reused digest.
+## Limits and failures
 
-- **Marimo host mount:** public ESM entrypoint/styles, document readiness independent
-  of `kernel-ready`, and a read-only view with errors, console, separate displays,
-  cell configuration, and provenance. The
-  [marimo-edge prototype](https://github.com/marimo-team/marimo-edge/tree/316a93dd1a04db0232e865296b0209a5965975a9)
-  is a starting point, not a complete implementation.
-- **Marimo native attachment and bootstrap:** authenticated HTTP/WebSocket bootstrap
-  plus in-place transport switching, cell-ID reconciliation, and stale-state reset.
-  A proxy URL alone is insufficient. Derive the adapter from a working prototype
-  before assigning a public contract version.
-- **Marimo resources:** persistence for virtual files, widget models, and resource
-  URLs. Cached widgets must never send actions to an old or nonexistent runtime.
-- **Marimo configuration freshness:** publish app-config changes immediately.
-  Capture currently rejects host mirrors that lag the saved configuration.
-- **Hub preflight:** check the pinned frontend/sandbox revision and required host
-  APIs before rollout. Pair preflight failures with the `render.capture` counters
-  so post-start incompatibilities remain visible.
-- **Hub browser proof:** saved code/outputs before a delayed sandbox, then editing
-  and execution in the same editor. Cover failure/retry, navigation, URL refresh,
-  session replacement, and revoked access with real marimo.
-- **Hub integration:** normal navigation/query bridge, themes, keyboard interactions,
-  and latency/fallback telemetry. The shell follows proxy mode's same-origin trust
-  model. Its iframe sandbox is not an isolation boundary.
+No failure fails a save or a session start. The editor falls back to the normal
+startup path, or to a page without outputs.
+
+| Condition                                            | Result                                                          |
+| ---------------------------------------------------- | --------------------------------------------------------------- |
+| Capture fails, times out, or is skipped              | The save continues. The version has no page.                    |
+| The source changed between capture and checkpoint    | The page is dropped. The next save captures again.              |
+| The page cannot be read or served                    | The frame reloads until the live editor answers.                |
+| The session is missing, damaged, or over 16 MiB      | The page shows code only.                                       |
+| Startup fails, or the session or notebook is deleted | The page's requests get `410` or `404`.                         |
+| Storage fails while a request is held                | The request stays held until its limit.                         |
+| The hub page reloads during startup                  | The normal startup view. Only the start request gets the event. |
+| Deployment configuration changed since the capture   | The page shows the old configuration until the next save.       |
+| Outputs need kernel state (widgets, UI elements)     | They work after their cell runs again, as in any restore.       |
+
+## Operations
+
+| Signal                                      | Meaning                                                            |
+| ------------------------------------------- | ------------------------------------------------------------------ |
+| `editor_page.capture{outcome,stage,reason}` | Captures: `success`, `skipped`, `failed`, or `timeout`.            |
+| `editor_page.served{outcome}`               | Editor URL requests for starting sessions: `hit`, `miss`, `error`. |
+| `editor_page_capture_skipped` log           | A capture failed. The save continued.                              |
+| `editor_page_unavailable` log               | Storage failed while the proxy read a page.                        |
+
+`skipped` is normal: `reason` names a file that is not a marimo notebook. A
+`failed` capture has a `stage`: `sandbox` (the command did not run) or `template`
+(no server answered, or the page had an unexpected form).
+
+Repeated `template` failures after a marimo upgrade mean that marimo changed how
+its page embeds the mount configuration. Update `buildEditorPage` in
+`packages/core/src/services/runtime/editorPage.ts`. `editorPage.integration.test.ts`
+runs the capture against a real marimo server and fails in CI when this happens.
+
+## Test locally
+
+Saves need Linux sandboxes, so use the Docker compute backend:
+
+```sh
+docker build --build-context notebook_bridge=packages/notebook-bridge \
+  --target base -t marimo-sandbox:local images/marimo-sandbox
+```
+
+Run the hub with `MARIMOHUB_COMPUTE_BACKEND=docker`,
+`MARIMOHUB_COMPUTE_IMAGE=marimo-sandbox:local`, proxy exposure, an asset URL, and
+`MARIMOHUB_FAST_RENDERS=true`. Open a notebook, run its cells, and wait for a
+periodic save. Then stop the session and open the notebook again.

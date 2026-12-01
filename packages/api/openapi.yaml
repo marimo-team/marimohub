@@ -3186,23 +3186,6 @@ components:
           $ref: '#/components/schemas/SnapshotDescriptor'
         session_snapshot:
           $ref: '#/components/schemas/SnapshotDescriptor'
-        render_snapshot:
-          allOf:
-            - $ref: '#/components/schemas/SnapshotDescriptor'
-            - type: object
-              properties:
-                digest:
-                  type: string
-                  pattern: ^[a-f0-9]{64}$
-                source_sha256:
-                  type: string
-                  pattern: ^[a-f0-9]{64}$
-                marimo_version:
-                  type: string
-              required:
-                - digest
-                - source_sha256
-                - marimo_version
         commit:
           type: string
         git_source:

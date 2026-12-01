@@ -16,7 +16,6 @@ const TRANSFERRED: Record<string, string> = {
 	'source.json': 'NotebookService.copyForMove',
 	'versions/{vid}/version.json': 'NotebookService.copyForMove',
 	'versions/{vid}/workspace-manifest.json': 'NotebookService.copyForMove',
-	'versions/{vid}/renders/{sha256}.json': 'NotebookService.copyForMove',
 	'versions/{vid}/git/{relative_path}': 'NotebookService.copyForMove',
 	'thumbnail.json': 'ThumbnailService.copyForMove',
 	'thumbnails/{image_id}.png': 'ThumbnailService.copyForMove',
@@ -52,7 +51,7 @@ function notebookTemplates(): string[] {
 		.map((key) => key.slice(NOTEBOOK_BASE.length));
 }
 
-const concrete = (template: string) => template.replaceAll(/\{([a-z_][a-z0-9_]*)\}/g, '$1');
+const concrete = (template: string) => template.replaceAll(/\{([a-z_]+)\}/g, '$1');
 
 describe('notebook move coverage', () => {
 	it('classifies every notebook-scoped bucket record as transferred or dropped', () => {

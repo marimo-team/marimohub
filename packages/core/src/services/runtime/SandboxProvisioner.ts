@@ -8,9 +8,6 @@ import {
 	reusableSessionArtifacts,
 	sameArtifactFingerprints,
 } from './sessionArtifactCache';
-import { captureRuntimeRender } from './captureRender';
-import type { Metrics } from '../../ports/metrics';
-import type { NotebookBridgeTarget } from './notebookBridgePaths';
 import { mergeRuntimeContributions } from './runtimeContributions';
 import { AGENT_CONTEXT_DIR_ENV } from './sandboxEnvironment';
 import type { SessionEnv } from './sandboxEnvironment';
@@ -295,6 +292,8 @@ export interface ProvisionOptions {
 	 * Config: MARIMOHUB_COMPUTE_ASSET_URL. Omit to use the image's bundled assets.
 	 */
 	assetUrl?: string;
+	/** Launch the editor so a saved editor page can attach to it. Config: MARIMOHUB_FAST_RENDERS. */
+	savedEditorPage?: boolean;
 	notebookBridge?: NotebookBridgeRuntime;
 	runtimeCapture?: boolean;
 	bridgeParentOrigin?: string;
@@ -1793,6 +1792,7 @@ export class SandboxProvisioner {
 					mode: options.launchMode,
 					jobRunner: options.jobRunner,
 					assetUrl: options.assetUrl,
+					savedEditorPage: options.savedEditorPage,
 					baseUrl: options.baseUrl,
 					cookiePartitioned: options.cookiePartitioned && publicUrl?.protocol === 'https:',
 					allowedOrigin: publicUrl?.origin,
@@ -1982,10 +1982,7 @@ export class SandboxProvisioner {
 		workdir: string = DEFAULT_WORKDIR,
 		opts?: {
 			includeWorkspace?: boolean;
-			metrics?: Metrics;
 			persistEdits?: boolean;
-			captureRenders?: boolean;
-			bridge?: NotebookBridgeTarget;
 			sandboxId?: SandboxId;
 			assertOwnership?: () => Promise<void>;
 		},
@@ -2022,11 +2019,9 @@ export class SandboxProvisioner {
 			persistEdits?: boolean;
 			sandboxId?: SandboxId;
 			assertOwnership?: () => Promise<void>;
-			captureRenders?: boolean;
-			bridge?: NotebookBridgeTarget;
-			metrics?: Metrics;
-			renderNotebookPath?: string;
 			publicationToken?: LocalPublicationToken;
+			/** A serialized editor page captured from the live server before the checkpoint. */
+			editorPage?: string;
 			/** Runs once the artifact bytes are in memory, before publication. */
 			onArtifactsRead?: () => Promise<unknown>;
 			publicationAuthority?: CapturePublicationAuthority;
@@ -2096,20 +2091,9 @@ export class SandboxProvisioner {
 				const token =
 					opts?.publicationToken ?? (await notebooks.beginSessionCapture(projectId, notebookId));
 				await opts?.assertOwnership?.();
-				const [capturedArtifacts, render] = await Promise.all([
-					telemetry.time('artifact_read', () =>
-						readSessionArtifacts(sandbox, mountPath, listing, policy.entryNotebook, hints, true),
-					),
-					opts?.captureRenders
-						? captureRuntimeRender(
-								sandbox,
-								notebookId,
-								opts.renderNotebookPath ?? `${mountPath}/${policy.entryNotebook}`,
-								opts,
-							)
-						: undefined,
-				]);
-				let artifacts = capturedArtifacts;
+				let artifacts = await telemetry.time('artifact_read', () =>
+					readSessionArtifacts(sandbox, mountPath, listing, policy.entryNotebook, hints, true),
+				);
 				let verified = fingerprints;
 				if (fingerprints && reusable && Object.keys(reusable).length > 0) {
 					verified = await probeSessionArtifacts(sandbox, mountPath, policy.entryNotebook);
@@ -2142,7 +2126,7 @@ export class SandboxProvisioner {
 					notebooks.commitSession(
 						projectId,
 						notebookId,
-						{ ...artifacts, render },
+						{ ...artifacts, page: opts?.editorPage },
 						actor,
 						token,
 						opts?.publicationAuthority,

@@ -63,8 +63,10 @@ export interface NotebookSession {
 	isProvisioning: boolean;
 	/** Running with a usable preview URL. */
 	isRunning: boolean;
-	/** The sandbox iframe URL once running, else undefined. */
+	/** The sandbox iframe URL once running, or while the saved notebook shows during startup. */
 	sandboxUrl: string | undefined;
+	/** The frame shows the saved notebook and connects by itself once the sandbox runs. */
+	showsSavedNotebook: boolean;
 	/**
 	 * The session ended underneath the page (stopped, taken over, expired, or
 	 * failed). Carries the last-seen terminal status —
@@ -126,6 +128,7 @@ export function useNotebookSession(
 	// leaving `startSession.isPending` stuck. Track this request independently.
 	const [starting, setStarting] = useState(false);
 	const [startup, setStartup] = useState<StartupProgressView>();
+	const [savedNotebookUrl, setSavedNotebookUrl] = useState<string>();
 	// Keep the loading panel visible while teardown or replacement precedes admission.
 	const [restarting, setRestarting] = useState(false);
 	const sessionRef = useRef<Session | null>(null);
@@ -203,6 +206,7 @@ export function useNotebookSession(
 			setEndedByUserId(null);
 			setStarting(true);
 			setStartup(undefined);
+			setSavedNotebookUrl(undefined);
 			void prefetchMarimoAssets(marimoAssetUrl);
 			// Separate attempts need separate visits so late cleanup cannot release the winner.
 			void mutation
@@ -217,6 +221,10 @@ export function useNotebookSession(
 										? previous.receivedAt
 										: Date.now(),
 							}));
+					},
+					onEditorPage: (url) => {
+						if (mountedRef.current && generation.isCurrent(gen) && !controller.signal.aborted)
+							setSavedNotebookUrl(url);
 					},
 					timeoutMs: sessionStartupDeadlineMs(startupTimeoutSeconds ?? DEFAULT_STARTUP_TIMEOUT_S),
 					signal: controller.signal,
@@ -632,6 +640,8 @@ export function useNotebookSession(
 	const isRunning =
 		(session?.status === 'running' || (!!session?.stop && session.stop.outcome !== 'stopped')) &&
 		!!session?.sandbox_url;
+	// Only this client's own start request announces the page, so it never outlives that request.
+	const showsSavedNotebook = !isRunning && starting && !error && !!savedNotebookUrl;
 	const reportRetentionReady = useContext(RetainedEditorContext);
 	useEffect(
 		() => reportRetentionReady?.(isRunning ? session?.session_id : undefined),
@@ -646,7 +656,12 @@ export function useNotebookSession(
 		error,
 		isProvisioning,
 		isRunning,
-		sandboxUrl: isRunning ? session?.sandbox_url : undefined,
+		sandboxUrl: isRunning
+			? session?.sandbox_url
+			: showsSavedNotebook
+				? savedNotebookUrl
+				: undefined,
+		showsSavedNotebook,
 		ended,
 		endedByUserId,
 		start,

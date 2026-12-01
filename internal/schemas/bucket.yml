@@ -1015,7 +1015,7 @@ paths:
         '204':
           description: Stored.
   /projects/{pid}/notebooks/{nid}/versions/{vid}/version.json:
-    summary: Saved-version record with CAS-published snapshot descriptors.
+    summary: Immutable saved-version record beside the version folder.
     parameters:
       - name: pid
         in: path
@@ -1032,8 +1032,7 @@ paths:
         required: true
         schema:
           type: string
-    x-mutability: cas
-    x-owner: NotebookService
+    x-mutability: immutable
     get:
       operationId: read_projects_notebooks_versions_version_json
       summary: Read Version
@@ -2786,54 +2785,6 @@ paths:
       responses:
         '204':
           description: Stored.
-  /projects/{pid}/notebooks/{nid}/versions/{vid}/renders/{sha256}.json:
-    summary: Timestamp-free host render projection, retained until version pruning.
-    parameters:
-      - name: pid
-        in: path
-        required: true
-        schema:
-          type: string
-      - name: nid
-        in: path
-        required: true
-        schema:
-          type: string
-      - name: vid
-        in: path
-        required: true
-        schema:
-          type: string
-    x-mutability: immutable
-    x-owner: NotebookService
-    get:
-      operationId: read_projects_notebooks_versions_renders_sha256_json
-      summary: Read RenderSnapshot
-      tags:
-        - notebook
-      responses:
-        '200':
-          description: The stored artifact.
-          content:
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-    put:
-      operationId: write_projects_notebooks_versions_renders_sha256_json
-      summary: Write RenderSnapshot
-      tags:
-        - notebook
-      requestBody:
-        required: true
-        content:
-          application/octet-stream:
-            schema:
-              type: string
-              format: binary
-      responses:
-        '204':
-          description: Stored.
   /projects/{pid}/notebooks/{nid}/uploads/{upload_id}/parts/{part}:
     summary: Immutable upload part, retained until completion, cancellation, or expiry.
     parameters:
@@ -3609,6 +3560,27 @@ components:
                               - captured_at
                               - size_bytes
                           session_snapshot:
+                            type: object
+                            properties:
+                              captured_at:
+                                type: string
+                                format: date-time
+                                pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z))$
+                              size_bytes:
+                                type: integer
+                                minimum: 0
+                                maximum: 9007199254740991
+                              capture_id:
+                                type: string
+                                format: uuid
+                                pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                              sha256:
+                                type: string
+                                pattern: ^[a-f0-9]{64}$
+                            required:
+                              - captured_at
+                              - size_bytes
+                          page_snapshot:
                             type: object
                             properties:
                               captured_at:
@@ -6143,6 +6115,27 @@ components:
                         required:
                           - captured_at
                           - size_bytes
+                      page_snapshot:
+                        type: object
+                        properties:
+                          captured_at:
+                            type: string
+                            format: date-time
+                            pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z))$
+                          size_bytes:
+                            type: integer
+                            minimum: 0
+                            maximum: 9007199254740991
+                          capture_id:
+                            type: string
+                            format: uuid
+                            pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                          sha256:
+                            type: string
+                            pattern: ^[a-f0-9]{64}$
+                        required:
+                          - captured_at
+                          - size_bytes
                     required:
                       - version_id
               required:
@@ -6291,31 +6284,6 @@ components:
           required:
             - captured_at
             - size_bytes
-        render_snapshot:
-          type: object
-          properties:
-            captured_at:
-              type: string
-              format: date-time
-              pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z))$
-            size_bytes:
-              type: integer
-              minimum: 0
-              maximum: 9007199254740991
-            digest:
-              type: string
-              pattern: ^[a-f0-9]{64}$
-            source_sha256:
-              type: string
-              pattern: ^[a-f0-9]{64}$
-            marimo_version:
-              type: string
-          required:
-            - captured_at
-            - size_bytes
-            - digest
-            - source_sha256
-            - marimo_version
         commit:
           type: string
         git_source:

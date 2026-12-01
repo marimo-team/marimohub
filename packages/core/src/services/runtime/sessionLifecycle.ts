@@ -1,6 +1,6 @@
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import type { Metrics } from '../../ports/metrics';
-import type { RenderCaptureConfig } from './hostBridge';
+import type { EditorPageCaptureConfig } from './editorPage';
 import { NotFoundError } from '../../errors';
 import { logOperationalError } from '../../operationalLog';
 import { AppPoolStore } from './AppPoolStore';
@@ -29,7 +29,7 @@ const SESSION_SWEEP_CONCURRENCY = 8;
 /** Cadence for informational connection counts; reap decisions always probe immediately. */
 const CONNECTION_COUNT_REFRESH_MS = Millis.minutes(5);
 
-export interface SessionLifecycleConfig extends RenderCaptureConfig {
+export interface SessionLifecycleConfig extends EditorPageCaptureConfig {
 	backgroundWork?: BackgroundWork;
 	metrics?: Metrics;
 	/** Reap after a stale heartbeat and no connections. */
@@ -92,8 +92,8 @@ export class SessionLifecycleService {
 			sessions,
 			persistWorkspace: cfg.persistWorkspace,
 			workdir: cfg.workdir,
-			captureRenders: cfg.captureRenders,
-			captureRenderBridgeLauncher: cfg.captureRenderBridgeLauncher,
+			captureEditorPages: cfg.captureEditorPages,
+			editorPageBridgeLauncher: cfg.editorPageBridgeLauncher,
 			metrics: cfg.metrics,
 		});
 		this.retirer = new SessionRetirer({
@@ -105,8 +105,8 @@ export class SessionLifecycleService {
 			backgroundWork: cfg.backgroundWork,
 			metrics: cfg.metrics,
 			automaticThumbnails: cfg.automaticThumbnails,
-			captureRenders: cfg.captureRenders,
-			captureRenderBridgeLauncher: cfg.captureRenderBridgeLauncher,
+			captureEditorPages: cfg.captureEditorPages,
+			editorPageBridgeLauncher: cfg.editorPageBridgeLauncher,
 			thumbnailDeadline: cfg.thumbnailDeadline,
 			workdir: cfg.workdir,
 			probe,

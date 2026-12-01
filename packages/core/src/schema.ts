@@ -617,6 +617,8 @@ export const LocalPublicationVersionSchema = z.object({
 	version_id: VersionIdSchema,
 	html_snapshot: PublicationArtifactSchema.optional(),
 	session_snapshot: PublicationArtifactSchema.optional(),
+	// The marimo editor page for this source, served while a sandbox starts.
+	page_snapshot: PublicationArtifactSchema.optional(),
 });
 
 export const LocalPublicationSchema = z.object({
@@ -720,14 +722,11 @@ export const VersionSchema = z.object({
 	author: UserIdSchema,
 	message: z.string(),
 	parent_id: VersionIdSchema.nullable(),
-	// Snapshot descriptors are CAS-updated by NotebookService after source publication.
+	// Optional teardown snapshots living beside the code in this version folder.
+	// Forward-tolerant: a reader that predates these fields simply ignores them,
+	// so no migration of existing version.json objects is required.
 	html_snapshot: SnapshotDescriptorSchema.optional(),
 	session_snapshot: SnapshotDescriptorSchema.optional(),
-	render_snapshot: SnapshotDescriptorSchema.extend({
-		digest: z.string().regex(/^[a-f0-9]{64}$/),
-		source_sha256: z.string().regex(/^[a-f0-9]{64}$/),
-		marimo_version: z.string(),
-	}).optional(),
 	// The git commit a sync-cut version mirrors (git-synced sources only; the
 	// UI links it to the host). Forward-tolerant like the snapshots above.
 	commit: z.string().optional(),

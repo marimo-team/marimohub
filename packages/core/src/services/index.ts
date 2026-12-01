@@ -370,6 +370,9 @@ export type {
 	SessionScopedAction,
 } from './authorization/actions';
 export { signProxyToken, verifyProxyToken } from './runtime/proxyToken';
+export { renderEditorPage } from './runtime/editorPage';
+export { currentPublication } from './content/localPublication';
+export type { EditorPage } from './runtime/editorPage';
 export { createKernelAuthToken, KERNEL_AUTH_TOKEN_FILE } from './runtime/kernelAuth';
 export {
 	buildSandboxContext,

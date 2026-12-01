@@ -1821,9 +1821,9 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 					},
 					{
 						id: 'MARIMOHUB_FAST_RENDERS',
-						name: 'Fast notebook renders (preview)',
+						name: 'Fast notebook renders',
 						description:
-							'Capture saved host-protocol documents and outputs from existing editors. Proxy mode only; requires an unreleased marimo host implementation.',
+							"Show a notebook's saved code and outputs while its editor sandbox starts. The page connects when the sandbox is ready. Requires MARIMOHUB_SANDBOX_EXPOSURE=proxy, MARIMOHUB_COMPUTE_ASSET_URL, and marimo 0.26.0 or later in every sandbox image.",
 						default: 'false',
 					},
 					{

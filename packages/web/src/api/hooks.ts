@@ -2294,6 +2294,8 @@ interface StartSessionOptions {
 	visitId?: string;
 	signal?: AbortSignal;
 	onProgress?: (progress: SandboxStartupSnapshot) => void;
+	/** The editor URL, when the hub can show the saved notebook before the sandbox runs. */
+	onEditorPage?: (url: string) => void;
 	timeoutMs?: number;
 }
 
@@ -2307,6 +2309,7 @@ function startSessionRequest(
 		visitId,
 		signal,
 		onProgress,
+		onEditorPage,
 		timeoutMs = SESSION_LIFECYCLE_TIMEOUT_MS,
 	}: StartSessionOptions & {
 		computeProfile?: 'default';
@@ -2330,6 +2333,7 @@ function startSessionRequest(
 			timeout: timeoutMs,
 		}),
 		onProgress,
+		onEditorPage,
 	);
 }
 

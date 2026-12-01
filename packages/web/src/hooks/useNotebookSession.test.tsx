@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, waitFor } from '@testing-library/react';
 import type { Session } from '@/types';
 import { deferred } from '@/test/deferred';
+import { eventStreamResponse } from '@/test/eventStream';
 import { createTestQueryClient, jsonError, jsonOk, renderHookWithClient } from '@/test/render';
 import { userKeys } from '@/api/queryKeys';
 import {
@@ -88,6 +89,166 @@ afterEach(() => {
 });
 
 describe('useNotebookSession', () => {
+	describe('saved notebook during startup', () => {
+		const URL = 'https://hub.example/proxy/token/';
+
+		function streamedStart() {
+			const stream = eventStreamResponse();
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async () => stream.response),
+			);
+			const hook = renderHookWithClient(() => useNotebookSession(PID, NID), { toaster: false });
+			return {
+				...hook,
+				send: async (event: string, data: unknown) => {
+					stream.send(event, data);
+					await settleHook();
+				},
+				close: async () => {
+					stream.close();
+					await settleHook();
+				},
+			};
+		}
+
+		it('shows the saved notebook at the editor URL and keeps that URL once running', async () => {
+			const { result, send } = streamedStart();
+			await settleHook();
+			expect(result.current).toMatchObject({ showsSavedNotebook: false, sandboxUrl: undefined });
+
+			await send('editor-page', { url: URL });
+			expect(result.current).toMatchObject({
+				isProvisioning: true,
+				isRunning: false,
+				showsSavedNotebook: true,
+				sandboxUrl: URL,
+			});
+
+			await send('result', { success: true, data: makeSession({ sandbox_url: URL }) });
+			await waitFor(() => expect(result.current.isRunning).toBe(true));
+			expect(result.current).toMatchObject({ showsSavedNotebook: false, sandboxUrl: URL });
+		});
+
+		it('hides the saved notebook when startup fails', async () => {
+			const { result, send } = streamedStart();
+			await send('editor-page', { url: URL });
+			expect(result.current.showsSavedNotebook).toBe(true);
+
+			await send('error', {
+				success: false,
+				error: { code: 'SERVICE_UNAVAILABLE', message: 'No capacity', status: 503 },
+			});
+			await waitFor(() => expect(result.current.error).not.toBeNull());
+			expect(result.current).toMatchObject({ showsSavedNotebook: false, sandboxUrl: undefined });
+		});
+
+		it('hides the saved notebook when the user stops during startup', async () => {
+			const { result, send } = streamedStart();
+			await send('editor-page', { url: URL });
+			expect(result.current.showsSavedNotebook).toBe(true);
+			await act(async () => {
+				await result.current.stop();
+			});
+			expect(result.current).toMatchObject({
+				isProvisioning: false,
+				showsSavedNotebook: false,
+				sandboxUrl: undefined,
+			});
+			// The abandoned start can still report; it must not bring the frame back.
+			await send('editor-page', { url: 'https://hub.example/proxy/late/' });
+			await send('result', { success: true, data: makeSession({ sandbox_url: URL }) });
+			expect(result.current).toMatchObject({ showsSavedNotebook: false, isRunning: false });
+		});
+
+		it('ignores an announcement after unmount', async () => {
+			const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const { unmount, send } = streamedStart();
+			await settleHook();
+			unmount();
+			await send('editor-page', { url: URL });
+			expect(errors).not.toHaveBeenCalled();
+		});
+
+		it('follows the session URL when it differs from the announced one', async () => {
+			const { result, send } = streamedStart();
+			await send('editor-page', { url: URL });
+			const other = 'https://hub.example/proxy/other/';
+			await send('result', { success: true, data: makeSession({ sandbox_url: other }) });
+			await waitFor(() => expect(result.current.isRunning).toBe(true));
+			expect(result.current).toMatchObject({ showsSavedNotebook: false, sandboxUrl: other });
+		});
+
+		it('hides the saved notebook when the session runs without a URL for this user', async () => {
+			const { result, send } = streamedStart();
+			await send('editor-page', { url: URL });
+			await send('result', {
+				success: true,
+				data: makeSession({ sandbox_url: undefined, can: { attach: false, stop: false } }),
+			});
+			await waitFor(() => expect(result.current.error).not.toBeNull());
+			expect(result.current).toMatchObject({
+				showsSavedNotebook: false,
+				isRunning: false,
+				sandboxUrl: undefined,
+			});
+		});
+
+		it('ignores malformed or unsafe announcements', async () => {
+			const { result, send } = streamedStart();
+			for (const data of [{ url: 'javascript:alert(1)' }, { url: '/proxy/token/' }, {}, null])
+				await send('editor-page', data);
+			expect(result.current).toMatchObject({
+				isProvisioning: true,
+				showsSavedNotebook: false,
+				sandboxUrl: undefined,
+			});
+		});
+
+		it('hides the saved notebook when the stream ends without a result', async () => {
+			const { result, send, close } = streamedStart();
+			await send('editor-page', { url: URL });
+			expect(result.current.showsSavedNotebook).toBe(true);
+			await close();
+			await waitFor(() => expect(result.current.error).not.toBeNull());
+			expect(result.current).toMatchObject({ showsSavedNotebook: false, sandboxUrl: undefined });
+		});
+
+		it('does not show a saved notebook for a session it only observes', async () => {
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async () => jsonOk(makeSession({ status: 'starting', sandbox_url: undefined }))),
+			);
+			const { result } = renderHookWithClient(() => useNotebookSession(PID, NID), {
+				toaster: false,
+			});
+			await settleHook();
+			await waitFor(() => expect(result.current.isProvisioning).toBe(true));
+			expect(result.current).toMatchObject({ showsSavedNotebook: false, sandboxUrl: undefined });
+		});
+
+		it('drops the previous page when a new start begins', async () => {
+			const { result, send } = streamedStart();
+			await send('editor-page', { url: URL });
+			await send('error', {
+				success: false,
+				error: { code: 'INTERNAL_ERROR', message: 'Startup failed', status: 500 },
+			});
+			await waitFor(() => expect(result.current.error).not.toBeNull());
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(() => new Promise<Response>(() => {})),
+			);
+			act(() => result.current.start());
+			await settleHook();
+			expect(result.current).toMatchObject({
+				isProvisioning: true,
+				showsSavedNotebook: false,
+				sandboxUrl: undefined,
+			});
+		});
+	});
+
 	it('cancels a scheduled app admission retry on unmount', async () => {
 		vi.useFakeTimers();
 		const fetch = vi.fn(

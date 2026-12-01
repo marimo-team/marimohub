@@ -1,7 +1,7 @@
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import type { Metrics } from '../../ports/metrics';
-import type { RenderCaptureConfig } from './hostBridge';
+import type { EditorPageCaptureConfig } from './editorPage';
 import { kernelActiveConnections } from './kernelActiveConnections';
 import type { ConnectionProbe } from './kernelActiveConnections';
 import { localKernelBasePath } from './sandboxExposure';
@@ -149,7 +149,7 @@ class SecondarySurfaceStopError extends Error {
 	override readonly name = 'SecondarySurfaceStopError';
 }
 
-export interface SessionRetirerDeps extends RenderCaptureConfig {
+export interface SessionRetirerDeps extends EditorPageCaptureConfig {
 	backgroundWork?: BackgroundWork;
 	metrics?: Metrics;
 	sessions: SessionService;

@@ -328,9 +328,8 @@ Version rollback and pruning remove the manifest with the rest of the version.
 | `projects/{pid}/notebooks/{nid}/versions/{vid}/git/`                      | any      | Immutable credential-free `.git` payload for a pull-mode source version. Restored into the sandbox workdir at provision and pruned with the enclosing version. With a `root_path`, `.git` is restored to the Git root (the configured workdir) and the workspace to `<workdir>/<root_path>`.                                                                                                                                                                                                                                                       |
 | `projects/{pid}/notebooks/{nid}/versions/{vid}/workspace-manifest.json`   | JSON     | Immutable workspace paths, byte sizes, and SHA-256 digests written by SyncedNotebookService for working-branch notebook versions only. Other versions omit it.                                                                                                                                                                                                                                                                                                                                                                                     |
 | `projects/{pid}/notebooks/{nid}/versions/{vid}/workspace.zip`             | ZIP      | Optional duplicate of the final synced sandbox tree used only as a startup fast path. Pull-mode Git metadata is stored under `.git/`. Canonical reads and fallback restores continue to use `workspace/` and `git/`.                                                                                                                                                                                                                                                                                                                               |
-| `projects/{pid}/notebooks/{nid}/versions/{vid}/notebook.html`             | HTML     | **Optional.** Rendered HTML copied from `__marimo__/notebook.html` during periodic saves or retirement. Can be replaced for unchanged source.                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `projects/{pid}/notebooks/{nid}/versions/{vid}/session.json`              | JSON     | **Optional.** Native marimo session state copied from `__marimo__/session/{notebook}.py.json` during periodic saves or retirement. Can be replaced for unchanged source.                                                                                                                                                                                                                                                                                                                                                                           |
-| `projects/{pid}/notebooks/{nid}/versions/{vid}/renders/{sha256}.json`     | JSON     | Optional immutable host render projection. Written on periodic saves and retirement. Timestamp-free content, retained until version pruning.                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `projects/{pid}/notebooks/{nid}/versions/{vid}/notebook.html`             | HTML     | **Optional.** Rendered HTML snapshot, copied from `__marimo__/notebook.html` on session teardown. Immutable once written.                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `projects/{pid}/notebooks/{nid}/versions/{vid}/session.json`              | JSON     | **Optional.** marimo session state (cell outputs), copied from `__marimo__/session/{notebook}.py.json` on teardown. Immutable.                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 ---
 
@@ -573,41 +572,23 @@ See the [sync guide](../docs/syncing.md) for the API and token lifecycle.
 	"message": "Add regional breakdown by Q",
 	"parent_id": "ver_01ARZ3NDEKTSV4RRFFQ69G5FA0",
 	"html_snapshot": { "captured_at": "2025-03-05T14:40:00Z", "size_bytes": 524288 },
-	"session_snapshot": { "captured_at": "2025-03-05T14:40:00Z", "size_bytes": 81920 },
-	"render_snapshot": {
-		"captured_at": "2025-03-05T14:40:00Z",
-		"size_bytes": 65536,
-		"digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		"source_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-		"marimo_version": "0.25.1"
-	}
+	"session_snapshot": { "captured_at": "2025-03-05T14:40:00Z", "size_bytes": 81920 }
 }
 ```
 
-Version source content is immutable once written. A local save writes a new version, updates
+Versions are immutable once written. A local save writes a new version, updates
 `source.current_version_id`, and updates the notebook-level workspace. A Git
 sync writes the complete workspace inside the new version. It then advances the
 source pointer with CAS.
 
-**Optional snapshot descriptors.** `html_snapshot` and `session_snapshot` describe
-`notebook.html` and marimo's native `session.json`. They carry `captured_at` and
-`size_bytes`, never a storage path. Source saves copy these files when marimo has
-produced them, including periodic saves and teardown. Absent artifacts have no descriptor.
+**Optional snapshot descriptors.** `html_snapshot` and `session_snapshot` record the _presence and metadata_ of a rendered HTML snapshot (`notebook.html`) and a marimo session state file (`session.json`) sitting alongside the code in the version folder. They carry `captured_at` and `size_bytes` — **never a storage path** (clients address notebooks by ID, §13). Each field is **absent** when that artifact wasn't captured; both are written only on session teardown (§8) and only if marimo actually produced the source file, so most versions have neither. Adding these optional fields is forward-tolerant — a reader that doesn't know them ignores them — so it requires no breaking migration of existing `version.json` objects.
 
-`render_snapshot` describes `versions/{vid}/renders/{sha256}.json`. In addition to
-`captured_at` and `size_bytes`, it carries the artifact `digest`, `source_sha256`,
-and `marimo_version`. `NotebookService` alone publishes descriptors through CAS,
-after writing the immutable blob. This occurs on periodic saves and retirement
-when proxy-mode render capture is enabled. Newer same-source captures can replace
-the descriptor without creating a source version. Version source content remains immutable.
-
-The render blob contains the verified host document and current saved outputs.
-It excludes the capture timestamp, runtime authority, and credentials. Timestamp-only
-changes cause no blob or descriptor writes. Capture-start timestamps order changes
-within a version and assume synchronized hub clocks. Superseded and unpublished
-blobs remain until version pruning, because a concurrent publisher can reuse their
-digests. The native session file remains the restore/export format. It lacks the
-host revision evidence required to derive a verified render snapshot.
+**Editor page sidecar.** A local version can also carry
+`versions/{vid}/captures/{capture-id}/page.json`, the page that the hub serves
+while an editor sandbox starts ([fast renders](./fast-renders.md)).
+`NotebookService` publishes it in `source.json` as `page_snapshot`, like the HTML
+and session capture sidecars. The descriptor never appears in `version.json` or
+the API.
 
 ### Per-user session index
 

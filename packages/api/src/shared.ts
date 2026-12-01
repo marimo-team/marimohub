@@ -111,13 +111,6 @@ export async function bearerPrincipalFailure(
 ): Promise<'unauthenticated' | 'expired' | 'suspended' | undefined> {
 	if (authMethodFor(principal.credential.kind) !== 'pat' || rejectsMcpOnlyCredential(principal))
 		return 'unauthenticated';
-	return principalAuthorizationFailure(deps, principal);
-}
-
-export async function principalAuthorizationFailure(
-	deps: Pick<ApiDeps, 'services'>,
-	principal: AuthenticatedPrincipal,
-): Promise<'expired' | 'suspended' | undefined> {
 	const deadlines = [principal.credential.expiresAt, principal.entitlementsExpiresAt].filter(
 		(value) => value !== undefined,
 	);
@@ -613,8 +606,8 @@ export function sessionRetirer(deps: ApiDeps): SessionRetirer {
 		bucket: deps.bucket,
 		persistWorkspace: deps.sandbox.persistWorkspace,
 		automaticThumbnails: deps.sandbox.automaticThumbnails,
-		captureRenders: deps.sandbox.captureRenders,
-		captureRenderBridgeLauncher: deps.sandbox.notebookBridge?.launcher,
+		captureEditorPages: deps.sandbox.fastRenders,
+		editorPageBridgeLauncher: deps.sandbox.notebookBridge?.launcher,
 		thumbnailDeadline: deps.sandbox.thumbnailDeadline,
 		workdir: deps.sandbox.workdir,
 	});
@@ -1438,11 +1431,6 @@ export const NotebookVersionResponseSchema = z
 		parent_id: z.string().nullable(),
 		html_snapshot: SnapshotDescriptorResponseSchema.optional(),
 		session_snapshot: SnapshotDescriptorResponseSchema.optional(),
-		render_snapshot: SnapshotDescriptorResponseSchema.extend({
-			digest: z.string().regex(/^[a-f0-9]{64}$/),
-			source_sha256: z.string().regex(/^[a-f0-9]{64}$/),
-			marimo_version: z.string(),
-		}).optional(),
 		commit: z.string().optional(),
 		git_source: GitSourceRevisionResponseSchema.optional(),
 	})

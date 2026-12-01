@@ -99,8 +99,8 @@ export class ReconciliationService {
 		private jobRuns?: ActiveSandboxSource,
 		retirementOptions?: Pick<
 			SessionRetirerDeps,
-			| 'captureRenders'
-			| 'captureRenderBridgeLauncher'
+			| 'captureEditorPages'
+			| 'editorPageBridgeLauncher'
 			| 'automaticThumbnails'
 			| 'thumbnailDeadline'
 			| 'backgroundWork'

@@ -62,7 +62,6 @@ import usersApp from './routes/users';
 import { createOidcDiscovery } from './oidcDiscovery';
 import { createMcpApp } from './mcp/createMcpApp';
 import { createHostApp } from './host/createHostApp';
-import { createRenderApp, RENDER_PREFIX } from './host/createRenderApp';
 import { refreshIdentity } from './identity';
 import { sandboxProxyMiddleware } from './sandboxProxy';
 import {
@@ -510,7 +509,6 @@ export function createApi(rawDeps: ApiDeps) {
 	// run-scoped token, so it also mounts outside the cookie-auth and CSRF guards.
 	app.route(RUN_FOLLOW_PATH, createRunFollowApp(deps));
 	app.route('/api/job-execution/v1', createJobExecutionApp(deps));
-	app.route(RENDER_PREFIX, createRenderApp(deps));
 
 	// Managed-AI proxy. Notebook kernels call it server-to-server with a minted
 	// session token (no app cookie), so it mounts OUTSIDE the `/api/v1/*` cookie-auth

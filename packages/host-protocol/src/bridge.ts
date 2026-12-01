@@ -1,12 +1,5 @@
 export { HostEventSchema, HostReplySchema } from './events';
 export type { HostEvent, HostReply, HostRequest } from './events';
-export {
-	captureRenderSnapshot,
-	MAX_RENDER_BYTES,
-	RenderSnapshotSchema,
-	RenderArtifactSchema,
-} from './renderSnapshot';
-export type { RenderSnapshot } from './renderSnapshot';
 
 /**
  * Runs inside the sandbox with the marimo server's Python: it finds the server's private host
@@ -109,45 +102,6 @@ def events(response, snapshot=False):
         raise RuntimeError("Incomplete host snapshot") from None
     return result
 
-def render_snapshot(request, target, notebook):
-    import hashlib
-    from marimo._convert.converters import MarimoConvert
-    from marimo._ast.app_config import _AppConfig
-    from marimo._version import __version__
-    if target.suffix != ".py":
-        raise RuntimeError("Only Python render snapshots are supported")
-    with target.open("rb") as file:
-        source = file.read(8 * 1024 * 1024 + 1)
-    if len(source) > 8 * 1024 * 1024:
-        raise RuntimeError("Source exceeds limit")
-    converted = MarimoConvert.from_py(source.decode("utf-8-sig"))
-    if not converted.ir.valid:
-        raise RuntimeError("Invalid notebook source")
-    with request("/notebooks/" + quote(notebook["id"], safe="") + "/events") as response:
-        snapshot = events(response, snapshot=True)
-    with target.open("rb") as file:
-        if file.read(len(source) + 1) != source:
-            raise RuntimeError("Source changed during capture")
-    documents = [e["data"]["document"] for e in snapshot if e["event"] == "document"]
-    if len(documents) != 1:
-        raise RuntimeError("Missing document")
-    doc = documents[0]
-    cells = {e["data"]["cell"]["id"]: e["data"]["cell"] for e in snapshot if e["event"] == "cell"}
-    ordered = [cells[cid] for cid in doc["order"]]
-    expected = converted.to_notebook_v1()["cells"]
-    if len(expected) != len(ordered) or doc["etag"] != doc["saved_etag"]:
-        raise RuntimeError("Unsaved document")
-    for saved, live, ir in zip(expected, ordered, converted.ir.cells):
-        config = {**saved["config"], "expand_output": ir.options.get("expand_output", False)}
-        if (saved["code"] != live["code"] or saved["name"] != live["name"]
-                or config != live["config"]):
-            raise RuntimeError("Source does not match document")
-    # TODO(marimo): host app_config currently lags until the next cell transaction.
-    if _AppConfig.from_untrusted_dict(converted.ir.app.options).asdict_difference() != doc["app_config"]:
-        raise RuntimeError("App config does not match document")
-    return {"status": 200, "notebook": notebook, "events": snapshot,
-            "body": {"source_sha256": hashlib.sha256(source).hexdigest(), "marimo_version": __version__}}
-
 def run(cfg):
     record = discover(cfg)
     opener = build_opener(ProxyHandler({}), NoRedirect())
@@ -172,8 +126,6 @@ def run(cfg):
         raise RuntimeError("Notebook absent or ambiguous in runtime host")
     notebook = matches[0]
     req = cfg["request"]
-    if req["path"] == "/render-snapshot" and req["method"] == "GET":
-        return render_snapshot(request, target, notebook)
     if req["path"] == "/catalog":
         return {"status": 200, "notebook": notebook, "events": [
             e for e in catalog if e["event"] == "runtime" and e["data"]["runtime"]["notebook_id"] == notebook["id"]]}

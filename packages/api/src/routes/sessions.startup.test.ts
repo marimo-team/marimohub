@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { createServices, UnavailableError } from '@marimo-hub/core';
+import { createServices, ProxyExposure, UnavailableError } from '@marimo-hub/core';
 import { backgroundWorkFrom } from '@marimo-hub/core/ports/background-work';
 import type { BackgroundWork } from '@marimo-hub/core/ports/background-work';
 import type { SessionId } from '@marimo-hub/core';
@@ -8,6 +8,7 @@ import {
 	fakeComputeFrom,
 	makeFakeSandbox,
 	RecordingBucket,
+	serializedEditorPage,
 	uid,
 } from '@marimo-hub/core/testing';
 import { createInitializedBucket, createTestApi, expectOk, expectError } from '../testing';
@@ -402,4 +403,141 @@ it('carries the retry hint for a retriable in-stream failure', async () => {
 		status: 503,
 		retry_after_ms: 2000,
 	});
+});
+
+async function fastRenderFixture(options: {
+	page: boolean;
+	fastRenders?: boolean;
+	body?: Record<string, unknown>;
+	exclusiveEditors?: boolean;
+}) {
+	const env = await fixture();
+	const sandbox = {
+		...env.deps.sandbox,
+		appBaseUrl: 'https://hub.example.com',
+		exposure: new ProxyExposure('fast-render-test-secret-of-32-bytes!!'),
+		fastRenders: options.fastRenders ?? true,
+	};
+	const api = createTestApi({
+		bucket: env.inner,
+		compute: env.compute,
+		deps: {
+			bucket: env.bucket,
+			services: env.deps.services,
+			sandbox,
+			...(options.exclusiveEditors
+				? { policy: { editorSandboxSharing: 'exclusive' as const } }
+				: {}),
+		},
+	});
+	const code = 'import marimo as mo';
+	if (options.page)
+		await api.deps.services.notebooks.commitSession(
+			env.project.id,
+			env.notebook.id,
+			{
+				code,
+				page: await serializedEditorPage(code, '<html><body>saved notebook</body></html>'),
+			},
+			ACTOR,
+		);
+	const ready = Promise.withResolvers<void>();
+	env.instance.ready = () => ready.promise;
+	const response = await api.request('POST', env.path, options.body ?? { mode: 'edit' }, headers);
+	const reader = response.body!.getReader();
+	let body = '';
+	const readUntil = async (marker: string) => {
+		while (!body.includes(marker)) {
+			const next = await reader.read();
+			if (next.done) break;
+			body += new TextDecoder().decode(next.value);
+		}
+		return body;
+	};
+	/** The editor URL from the startup stream, read before the session runs. */
+	const announcedUrl = async () => {
+		const events = await readUntil('event: editor-page');
+		expect(events).not.toContain('event: result');
+		const data = events.split('event: editor-page\ndata: ')[1].split('\n\n')[0];
+		return (JSON.parse(data) as { url: string }).url;
+	};
+	const editorUrl = (url: string) => api.app.request(new URL(url).pathname);
+	return { ...env, api, ready, readUntil, announcedUrl, editorUrl, calls: env.calls };
+}
+
+it('announces the editor URL and serves the saved page while the sandbox starts', async () => {
+	const env = await fastRenderFixture({ page: true });
+	try {
+		const url = await env.announcedUrl();
+		expect(url).toMatch(/^https:\/\/hub\.example\.com\/proxy\/[^/]+\/$/);
+		const page = await env.editorUrl(url);
+		expect(page.status).toBe(200);
+		expect(await page.text()).toContain('saved notebook');
+		env.ready.resolve();
+		const result = resultFrom(await env.readUntil('event: result'));
+		// The frame keeps this URL when the session runs, so it never reloads.
+		expect(result.sandbox_url).toBe(url);
+		expect(env.calls.startProcess.at(-1)?.cmd).toContain('--no-skew-protection');
+	} finally {
+		env.ready.resolve();
+	}
+});
+
+it.each([
+	['the version has no saved page', { page: false }],
+	['fast renders are disabled', { page: true, fastRenders: false }],
+])('starts normally when %s', async (_name, options) => {
+	const env = await fastRenderFixture(options);
+	env.ready.resolve();
+	const body = await env.readUntil('event: result');
+	expect(body).not.toContain('event: editor-page');
+	expect(resultFrom(body).status).toBe('running');
+});
+
+it('does not announce an editor page for an app session', async () => {
+	const env = await fastRenderFixture({ page: true, body: { mode: 'app' } });
+	env.ready.resolve();
+	const body = await env.readUntil('event: result');
+	expect(body).not.toContain('event: editor-page');
+	expect(resultFrom(body).status).toBe('running');
+});
+
+it('announces the editor page to a temporary editor too', async () => {
+	const env = await fastRenderFixture({
+		page: true,
+		body: { mode: 'edit', edit_intent: 'temporary' },
+		exclusiveEditors: true,
+	});
+	try {
+		expect((await env.editorUrl(await env.announcedUrl())).status).toBe(200);
+	} finally {
+		env.ready.resolve();
+	}
+	expect(resultFrom(await env.readUntil('event: result')).ephemeral).toBe(true);
+});
+
+it('stops serving the saved page when the announced start fails', async () => {
+	const env = await fastRenderFixture({ page: true });
+	const url = await env.announcedUrl();
+	expect((await env.editorUrl(url)).status).toBe(200);
+	env.ready.reject(new UnavailableError('no capacity: private-node-7'));
+	expect(await env.readUntil('event: error')).toContain('event: error');
+	const page = await env.editorUrl(url);
+	expect(page.status).toBe(410);
+	expect(await page.text()).not.toContain('saved notebook');
+});
+
+it('announces the URL only to the caller that starts the session', async () => {
+	const env = await fastRenderFixture({ page: true });
+	try {
+		await env.announcedUrl();
+		const sessions = await expectOk<{ items: { status: string; sandbox_url?: string }[] }>(
+			await env.api.request('GET', `/projects/${env.project.id}/sessions`),
+		);
+		// A starting session still has no connection URL in the regular API.
+		expect(sessions.items).toMatchObject([{ status: 'starting' }]);
+		expect(sessions.items[0].sandbox_url).toBeUndefined();
+	} finally {
+		env.ready.resolve();
+	}
 });

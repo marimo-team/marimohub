@@ -33,8 +33,7 @@ export interface VersionPaths {
 	html: string;
 	/** Optional marimo session-state snapshot captured on teardown (`session.json`). */
 	session: string;
-	capture: (id: string) => { html: string; session: string };
-	render: (digest: string) => string;
+	capture: (id: string) => { html: string; session: string; page: string };
 }
 
 export interface NotebookPaths {
@@ -195,8 +194,8 @@ function versionPaths(base: string, vid: VersionId): VersionPaths {
 		capture: (id) => ({
 			html: `${prefix}/captures/${id}/notebook.html`,
 			session: `${prefix}/captures/${id}/session.json`,
+			page: `${prefix}/captures/${id}/page.json`,
 		}),
-		render: (digest: string) => `${prefix}/renders/${digest}.json`,
 	};
 }
 
