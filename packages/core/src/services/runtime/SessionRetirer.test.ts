@@ -783,20 +783,27 @@ describe('SessionRetirer', () => {
 		expect(calls.destroy).toBe(1);
 	});
 
-	it('retains after a capture failure without publishing a saved-artifact snapshot', async () => {
-		const session = await expiredEditor();
-		const { instance, calls } = makeFakeSandbox();
-		const provider = { ...snapshotProvider(instance), connectExisting: () => instance };
-		const capture = vi.spyOn(provider, 'captureSnapshot');
-		vi.spyOn(notebooks, 'commitSession').mockRejectedValueOnce(new Error('commit unavailable'));
-		expect(await retirer(provider).reclaim(session)).toMatchObject({ reclaimed: false });
-		expect(notebooks.commitSession).toHaveBeenCalledOnce();
-		expect(capture).not.toHaveBeenCalled();
-		expect(calls.destroy).toBe(0);
-		expect((await sessions.getEditorClaim(projectId, notebookId))?.session_id).toBe(
-			session.session_id,
-		);
-	});
+	it.each([false, true])(
+		'retains after a capture failure (unreachable editor: %s)',
+		async (requireIdle) => {
+			const session = await expiredEditor({
+				reclaim_probe_failed_since: new Date(Date.now() - 300_000).toISOString(),
+			});
+			const { instance, calls } = makeFakeSandbox();
+			const provider = { ...snapshotProvider(instance), connectExisting: () => instance };
+			const capture = vi.spyOn(provider, 'captureSnapshot');
+			vi.spyOn(notebooks, 'commitSession').mockRejectedValueOnce(new Error('commit unavailable'));
+			expect(await retirer(provider).reclaim(session, { requireIdle })).toMatchObject({
+				reclaimed: false,
+			});
+			expect(notebooks.commitSession).toHaveBeenCalledOnce();
+			expect(capture).not.toHaveBeenCalled();
+			expect(calls.destroy).toBe(0);
+			expect((await sessions.getEditorClaim(projectId, notebookId))?.session_id).toBe(
+				session.session_id,
+			);
+		},
+	);
 
 	it('can destroy immediately without capturing after an authorization deadline', async () => {
 		const { instance, calls } = makeFakeSandbox();

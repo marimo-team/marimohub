@@ -13,6 +13,7 @@ import {
 	ConflictError,
 	NotFoundError,
 	SessionRetirer,
+	SessionLifecycleService,
 	SandboxProvisioner,
 	createNotebookId,
 	createProjectId,
@@ -4688,6 +4689,75 @@ describe('Session routes', () => {
 		);
 		return holder;
 	};
+
+	it('saves an expired editor and admits its successor after persistent probe failures', async () => {
+		const skipped = captureLogEvents('session_reclaim_skipped');
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			const start = Date.now();
+			const holder = await seedEditorHolder({
+				status: 'expired',
+				started_at: new Date(start - Millis.minutes(20)).toISOString(),
+				authorization_expires_at: new Date(start + Millis.hours(2)).toISOString(),
+				sandbox_origin_url: 'http://sandbox',
+				sandbox_url: 'https://hub.test/proxy/holder/',
+			});
+			const code = 'print("unsaved editor changes")';
+			const { instance, calls } = makeFakeSandbox({ files: { '/workspace/notebook.py': code } });
+			const compute = fakeComputeFrom(instance);
+			const api = createTestApi({ bucket, compute });
+			const { notebooks, sessions } = api.deps.services;
+			let connected = false;
+			const exec = instance.exec.bind(instance);
+			vi.spyOn(instance, 'exec').mockImplementation((cmd, options) => {
+				if (!cmd.includes('/proxy/holder/api/status/connections')) return exec(cmd, options);
+				return Promise.resolve(
+					connected
+						? { success: true, stdout: '1', stderr: '' }
+						: {
+								success: false,
+								stdout: '',
+								stderr: 'urllib.error.HTTPError: HTTP Error 403: Forbidden',
+								error: { code: 'COMMAND_FAILED' },
+							},
+				);
+			});
+			const sweep = (minute: number) => {
+				vi.setSystemTime(start + Millis.minutes(minute));
+				return new SessionLifecycleService(sessions, notebooks, compute, bucket, {
+					idleTimeoutMsByMode: { edit: 60000, app: 60000 },
+					snapshotIntervalMs: 0,
+					extensionMs: 60000,
+					connectionAware: true,
+					persistWorkspace: 'source',
+				}).sweep();
+			};
+			expect((await sweep(0)).reclaimed).toBe(0);
+			expect(skipped.events()).toContainEqual(
+				expect.objectContaining({
+					reason: 'kernel_unreachable',
+					probe_failure: { reason: 'http_error', http_status: 403 },
+				}),
+			);
+			connected = true;
+			expect((await sweep(5)).reclaimed).toBe(0);
+			connected = false;
+			expect((await sweep(6)).reclaimed).toBe(0);
+			expect((await sweep(10)).reclaimed).toBe(0);
+			await expectError(await api.request('POST', sessionsPath()), 409, 'EDIT_SESSION_RETIRING');
+			expect(calls.destroy).toBe(0);
+			expect((await sweep(11)).reclaimed).toBe(1);
+			expect(calls.destroy).toBe(1);
+			const source = await notebooks.getNotebookSource(pid, nid);
+			const version = await notebooks.getVersion(pid, nid, source.current_version_id!);
+			expect(version.code).toBe(code);
+			const replacement = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+			expect(replacement.session_id).not.toBe(holder.session_id);
+		} finally {
+			skipped.restore();
+			vi.useRealTimers();
+		}
+	});
 
 	it('waits for a deferred stop and restores the snapshot published during the wait', async () => {
 		const log = captureLogEvents('session_provision');

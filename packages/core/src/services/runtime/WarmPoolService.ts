@@ -429,8 +429,11 @@ export class WarmPoolService {
 			const boot = (async () => {
 				try {
 					await instance.ready?.();
-					await this.probeCommand(instance);
-					if (this.notebookBridge) {
+					// The first exec to a pod on a newly joined node can take seconds to open its stream.
+					const remainingMs = member.operation_until - this.now();
+					if (abandoned || remainingMs <= 0) return;
+					await this.probeCommand(instance, remainingMs);
+					if (this.notebookBridge && !abandoned && !this.isExpired(member)) {
 						const { directory, launcher } = notebookBridgePaths(
 							member.sandbox_id,
 							this.notebookBridge.launcher,
@@ -448,6 +451,7 @@ export class WarmPoolService {
 									timeoutError: () => new Error('Bridge preparation timed out'),
 								},
 							);
+							if (abandoned || this.isExpired(member)) return;
 							const processLauncher = instance.resolveProcessPath?.(launcher) ?? launcher;
 							const result = await instance.exec(
 								`python ${shellQuote(processLauncher)} --install-only`,
@@ -580,16 +584,19 @@ export class WarmPoolService {
 		}
 	}
 
-	private async probeCommand(sandbox: SandboxInstance): Promise<void> {
+	private async probeCommand(
+		sandbox: SandboxInstance,
+		timeoutMs = PROBE_TIMEOUT_MS,
+	): Promise<void> {
 		await withDeadline(
 			async () => {
-				const result = await sandbox.exec('true', { timeout: PROBE_TIMEOUT_MS }).catch((error) => {
+				const result = await sandbox.exec('true', { timeout: timeoutMs }).catch((error) => {
 					throw new WarmPoolReadinessError('command_transport_failed', error);
 				});
 				if (!result.success) throw new WarmPoolReadinessError('command_failed');
 			},
 			{
-				timeoutMs: PROBE_TIMEOUT_MS,
+				timeoutMs,
 				timeoutError: () => new WarmPoolReadinessError('command_timeout'),
 			},
 		);

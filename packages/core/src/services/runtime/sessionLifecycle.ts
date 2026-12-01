@@ -245,6 +245,9 @@ export class SessionLifecycleService {
 					}
 				}
 				const hasEditors = (active ?? 0) > 0;
+				if (s.status === 'expired' && hasEditors) {
+					await this.sessions.clearReclaimProbeFailure(s);
+				}
 
 				if (isTerminal(s.status)) {
 					// Editors can still be connected to an `expired` record's kernel —

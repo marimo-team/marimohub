@@ -221,17 +221,14 @@ Safe capture does not protect against provider kills or loss of unsaved browser 
 
 ### Session cleanup
 
-Pending cleanup blocks a new persistent editor until the compute provider confirms
-reclamation. Maintenance reconciles interrupted stops. A failed capture keeps the editor
-claim. Stale heartbeats alone cannot release it.
-Automatic idle and lifetime stops back off after failures; see
-[session stop and recovery](./operations.md#session-stop-and-recovery).
-Authorization expiry can require teardown even when the save fails.
+A persistent editor holds its claim until the provider confirms sandbox removal.
+If connection probes fail for five minutes after session expiry, maintenance tries to
+save the edits and stop the sandbox. A probe that finds connected editors resets the timer.
+A failed save keeps the claim. Authorization expiry can still require teardown.
 
-The lifecycle sweep releases the editor claim and capacity only after it confirms the
-sandbox is gone: through the connection probe when `MARIMOHUB_SESSION_CONNECTION_AWARE`
-is on, or through the runtime status or resume call for a stop with an unknown runtime
-state. A confirmed absence also finishes retained stops as `stopped`. See
+Maintenance retries interrupted stops and backs off after failed idle or lifetime stops.
+When a connection probe or runtime check confirms sandbox removal, maintenance releases capacity and marks retained stops as `stopped`.
+See [session stop and recovery](./operations.md#session-stop-and-recovery) and
 [sandbox absence](https://github.com/marimo-team/marimohub/blob/main/development_docs/safe-session-stops.md#sandbox-absence).
 
 ## Changing the sharing mode
