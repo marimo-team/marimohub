@@ -339,7 +339,7 @@ jobs:
         run: docker logs marimohub-ci
 
   dependency-review:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !github.event.repository.fork && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ vars.CI_RUNNER_SMALL || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
