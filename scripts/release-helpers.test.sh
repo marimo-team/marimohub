@@ -450,6 +450,11 @@ buildx imagetools inspect example/image:latest --raw"
 		fail 'manifest sources were not inspected before create, or tags or sources differ'
 
 	: >"$MOCK_DOCKER_LOG"
+	INDEX_REVISION=abc123 publish_manifest <<<'example/image:nightly' >/dev/null
+	grep -Fq 'create --tag example/image:nightly --annotation index:org.opencontainers.image.revision=abc123' \
+		"$MOCK_DOCKER_LOG" || fail 'nightly manifest is missing its revision annotation'
+
+	: >"$MOCK_DOCKER_LOG"
 	if publish_manifest </dev/null >/dev/null 2>&1; then
 		fail 'empty destination tags were accepted'
 	fi
