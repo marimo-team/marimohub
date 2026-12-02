@@ -160,8 +160,10 @@ minimumReleaseAgeExclude:
   - protobufjs@7.6.5
   - proxy-addr@2.0.8
   - source-map-js@1.2.2
-  - react-router@7.18.2
-  - react-router-dom@7.18.2
+  - cross-spawn@7.1.0
+  - ws@8.23.1
+  - react-router@7.18.7
+  - react-router-dom@7.18.7
   # Renovate security update: shell-quote@1.11.0
   - shell-quote@1.9.0 || 1.11.0
   - tar
