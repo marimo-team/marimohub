@@ -211,9 +211,9 @@ of project IDs. Organization integrations require `"*"`.
 The chart creates a Role and RoleBinding in each namespace. Each Role grants
 `get` only for the named Secrets. The chart does not create these Secrets.
 
-Label each Secret with `marimohub.io/integration-secret: "true"`. The
-[integration secret guide](../../docs/integration-secrets.md#kubernetes-secrets)
-explains locators, access rules, caching, and rotation.
+Before upgrading, label the live Secrets and their manifests for both hub versions.
+Keep both opt-in labels through the rollback window. See the
+[integration Secret manifest](../../docs/integration-secrets.md#kubernetes-secrets).
 
 ## Pre-pull sandbox images
 
@@ -235,6 +235,7 @@ sandboxImagePrepuller:
 
 Use the same immutable image references as your compute configuration.
 For private images, set `sandboxImagePrepuller.imagePullSecrets` with secrets in the release namespace.
+The annotation rename rolls an enabled DaemonSet once. Update revision readers to use `hub.marimo.io/image-revision`.
 For mutable tags, set `pullPolicy: Always` and change `revision` when the image changes.
 
 ## Kernel compression and hub capacity

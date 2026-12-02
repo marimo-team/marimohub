@@ -37,7 +37,10 @@ describe('pod templates over the Kubernetes SDK HTTP transport', () => {
 		server = createServer((request, response) => {
 			if (request.method === 'GET') {
 				reads.push(request.url!);
-				const found = existingPod !== undefined && request.url!.includes('/pods/');
+				const found =
+					existingPod !== undefined &&
+					request.url!.includes('/pods/') &&
+					(podStatus !== 409 || requests.some((r) => r.path.endsWith('/pods')));
 				const status = request.url!.includes('/pods/')
 					? (podReadStatus ?? (found ? 200 : 404))
 					: 404;
@@ -191,7 +194,7 @@ describe('pod templates over the Kubernetes SDK HTTP transport', () => {
 	});
 
 	it('treats a create that loses the race to another writer as a reconnect', async () => {
-		const { client, requests } = await cluster(409);
+		const { client, requests } = await cluster(409, ownedPod());
 		await expect(
 			client.ensure({ ...options, podTemplate: { spec: { serviceAccountName: 'new-account' } } }),
 		).resolves.toEqual({ createdPod: false });

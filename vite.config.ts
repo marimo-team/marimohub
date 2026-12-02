@@ -436,8 +436,11 @@ export default defineConfig({
 			'apps/e2e/**',
 			// These suites run with Playwright via test:browser.
 			'packages/notebook-bridge/browser/**',
-			// This dependency-free example uses node:test (test:external-adapter).
+			// These suites use node:test and have separate package.json commands.
+			'actions/preview/preview.test.mjs',
 			'examples/external-adapter/oidc-login-policy.test.mjs',
+			'scripts/kubernetes-metadata.test.mjs',
+			'scripts/prepare-release.test.mjs',
 		],
 		// Bound both Vitest file workers and the WASM runtimes spawned by concurrent tests.
 		maxWorkers: 2,

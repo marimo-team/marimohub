@@ -96,6 +96,8 @@ adapter task caches. Service-backed integration tests can use the focused
 
 ## Conventions
 
+- Use `hub.marimo.io/` for new Kubernetes label and annotation keys.
+
 - **Formatting** (from `.oxfmtrc.json`): tabs for indentation, single quotes,
   semicolons, `printWidth: 100`, `trailingComma: all`. Run `pnpm check` (or
   `vp fmt`) before finishing; CI fails on unformatted files.

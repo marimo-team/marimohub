@@ -10,6 +10,9 @@ import {
 } from './shared';
 import type { EnsureSandboxOptions } from './shared';
 
+const legacyTitle = 'marimohub.io/notebook-title';
+const legacySandboxId = 'marimohub.io/sandbox-id';
+
 const options: EnsureSandboxOptions = {
 	name: 'mh-annotations',
 	namespace: 'kernels',
@@ -24,10 +27,15 @@ const notebook = {
 	title: '',
 };
 
+const sandboxAnnotations = {
+	[SANDBOX_ID_ANNOTATION]: options.sandboxId,
+	[legacySandboxId]: options.sandboxId,
+};
+
 function templateAtMergedLimit(character: string, extraBytes = 0) {
 	const fixed = {
 		'example.com/owner': 'data',
-		[SANDBOX_ID_ANNOTATION]: String(options.sandboxId),
+		...sandboxAnnotations,
 	};
 	const paddingKey = 'example.com/padding';
 	const remainingBytes =
@@ -53,18 +61,28 @@ function templateAtMergedLimit(character: string, extraBytes = 0) {
 describe('merged Pod annotation size', () => {
 	afterEach(() => vi.restoreAllMocks());
 
+	it.each([0, 1])('adds the second title only if it fits (overflow: %i bytes)', (overflow) => {
+		const title = '📚';
+		const bytes = Buffer.byteLength(legacyTitle + title + NOTEBOOK_TITLE_ANNOTATION + title);
+		const podTemplate = templateAtMergedLimit('é', overflow - bytes);
+		const annotations = podManifest({ ...options, podTemplate, notebook: { ...notebook, title } })
+			.metadata?.annotations;
+		expect(annotations?.[legacyTitle]).toBe(title);
+		expect(annotations?.[NOTEBOOK_TITLE_ANNOTATION]).toBe(overflow === 0 ? title : undefined);
+	});
+
 	it.each(['', 'a', 'é', '😀'])('retains title %j exactly at the merged byte limit', (title) => {
 		const podTemplate = templateAtMergedLimit(
 			'a',
-			-Buffer.byteLength(NOTEBOOK_TITLE_ANNOTATION) - Buffer.byteLength(title),
+			-Buffer.byteLength(legacyTitle) - Buffer.byteLength(title),
 		);
 		expect(
 			podManifest({ ...options, podTemplate, notebook: { ...notebook, title } }).metadata
 				?.annotations,
 		).toEqual({
 			...podTemplate.metadata.annotations,
-			[SANDBOX_ID_ANNOTATION]: options.sandboxId,
-			[NOTEBOOK_TITLE_ANNOTATION]: title,
+			...sandboxAnnotations,
+			[legacyTitle]: title,
 		});
 	});
 
@@ -73,7 +91,7 @@ describe('merged Pod annotation size', () => {
 		(title) => {
 			const podTemplate = templateAtMergedLimit(
 				'a',
-				1 - Buffer.byteLength(NOTEBOOK_TITLE_ANNOTATION) - Buffer.byteLength(title),
+				1 - Buffer.byteLength(legacyTitle) - Buffer.byteLength(title),
 			);
 			const metadata = podManifest({
 				...options,
@@ -82,7 +100,7 @@ describe('merged Pod annotation size', () => {
 			}).metadata;
 			expect(metadata?.annotations).toEqual({
 				...podTemplate.metadata.annotations,
-				[SANDBOX_ID_ANNOTATION]: options.sandboxId,
+				...sandboxAnnotations,
 			});
 			expect(metadata?.labels).toMatchObject({
 				'marimohub.io/project-id': notebook.projectId,
@@ -95,14 +113,14 @@ describe('merged Pod annotation size', () => {
 		expect(
 			podManifest({ ...options, notebook: { ...notebook, title: '😀'.repeat(70_000) } }).metadata
 				?.annotations,
-		).toEqual({ [SANDBOX_ID_ANNOTATION]: options.sandboxId });
+		).toEqual(sandboxAnnotations);
 	});
 
 	it.each(['a', 'é', '😀'])('accepts exactly 256 KiB including identity with %s values', (char) => {
 		const podTemplate = templateAtMergedLimit(char);
 		expect(podManifest({ ...options, podTemplate }).metadata?.annotations).toEqual({
 			...podTemplate.metadata.annotations,
-			[SANDBOX_ID_ANNOTATION]: options.sandboxId,
+			...sandboxAnnotations,
 		});
 	});
 
@@ -138,7 +156,7 @@ describe('merged Pod annotation size', () => {
 describe('compute profile annotation', () => {
 	it('records the compute profile on the Pod', () => {
 		expect(podManifest({ ...options, computeProfile: 'app-large' }).metadata?.annotations).toEqual({
-			[SANDBOX_ID_ANNOTATION]: String(options.sandboxId),
+			...sandboxAnnotations,
 			[COMPUTE_PROFILE_ANNOTATION]: 'app-large',
 		});
 	});
@@ -153,10 +171,10 @@ describe('compute profile annotation', () => {
 			?.annotations;
 		expect(annotations).toEqual({
 			...podTemplate.metadata.annotations,
-			[SANDBOX_ID_ANNOTATION]: options.sandboxId,
+			...sandboxAnnotations,
 			...(overflow === 0
 				? { [COMPUTE_PROFILE_ANNOTATION]: computeProfile }
-				: { [NOTEBOOK_TITLE_ANNOTATION]: notebook.title }),
+				: { [legacyTitle]: notebook.title }),
 		});
 	});
 
