@@ -27239,6 +27239,8 @@ export interface operations {
 						success: true;
 						data: {
 							enabled: boolean;
+							/** @enum {string} */
+							user_token_delivery: 'off' | 'endpoint';
 							account: {
 								login: string;
 								account_id: string;

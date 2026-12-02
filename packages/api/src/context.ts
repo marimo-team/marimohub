@@ -480,6 +480,7 @@ export interface ApiDeps {
 	sourceControl?: SourceControlRegistry;
 	githubPublishActor?: 'app' | 'user';
 	githubAccounts?: SourceControlAccountService;
+	githubTokenEndpoint?: { keyMaterial: string };
 	authenticator: Authenticator;
 	/** Outbound notification channel. `createApi` supplies a no-op when absent. */
 	notifier?: Notifier;

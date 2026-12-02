@@ -1,26 +1,22 @@
 import { Hono } from 'hono';
 import {
 	exchangeFederatedStorageCredentials,
-	isPastAuthorizationDeadline,
 	NotFoundError,
 	ProjectId,
 	SessionId,
-	sessionResourceNotebookId,
 	toContainerCredentialsResponse,
 	UserId,
 	verifyWifCredentialsToken,
 } from '@marimo-hub/core';
-import type { AuthenticatedPrincipal, Session } from '@marimo-hub/core';
 import type { HonoEnv } from '../context';
 import { federationFor } from '../federation';
 import { errorMetadata, logEvent } from '../log';
-import { assertSessionPreviewActive, authorizationService, fail } from '../shared';
+import { authorizeSessionCredential } from '../sessionCredentialEligibility';
+import { fail } from '../shared';
 import { wifCredentialCacheFor } from '../wifCredentialCache';
 
 export const WIF_CREDENTIALS_PREFIX = '/api/wif/v1';
 export const WIF_CREDENTIALS_PATH = `${WIF_CREDENTIALS_PREFIX}/credentials`;
-
-const LIVE_STATUSES: ReadonlySet<Session['status']> = new Set(['starting', 'running']);
 
 export function createWifCredentials(): Hono<HonoEnv> {
 	const app = new Hono<HonoEnv>();
@@ -53,35 +49,12 @@ export function createWifCredentials(): Hono<HonoEnv> {
 
 		let phase: 'eligibility' | 'exchange' = 'eligibility';
 		try {
-			const session = await deps.services.sessions.getSession(projectId, sessionId);
-			if (
-				session.user_id !== userId ||
-				!LIVE_STATUSES.has(session.status) ||
-				isPastAuthorizationDeadline(session, Date.now()) ||
-				session.sandbox_reclaimed_at
-			) {
-				return denied();
-			}
-			if (await deps.services.identities.isSuspended(userId)) return denied();
-			const project = await deps.services.projects.getProject(projectId, {
-				consistency: 'validated',
-			});
-			if (!federationFor(project, wif)) return denied();
-			await assertSessionPreviewActive(deps, projectId, session);
-			const notebookLabels = await deps.services.notebooks.getSecurityLabels(
-				projectId,
-				sessionResourceNotebookId(session),
-				{ consistency: 'validated' },
+			const eligible = await authorizeSessionCredential(
+				deps,
+				{ projectId, sessionId, userId, subject: claims.subject },
+				{ projectAllowed: (project) => !!federationFor(project, wif) },
 			);
-			// Same check the sandbox proxy applies, so a removed member or lost role stops minting.
-			const subject: AuthenticatedPrincipal = { id: userId, ...claims.subject };
-			const decision = await authorizationService(deps).authorize(subject, 'session.proxy', {
-				kind: 'session',
-				project,
-				session,
-				notebookLabels,
-			});
-			if (!decision.allowed) return denied();
+			if (!eligible) return denied();
 
 			phase = 'exchange';
 			const creds = await cache.get(sessionId, () =>

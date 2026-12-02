@@ -2170,8 +2170,16 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_SOURCE_CONTROL_GITHUB_CLIENT_SECRET',
 						name: 'GitHub OAuth client secret',
 						description:
-							'Server-only OAuth client secret from the same App. User tokens remain encrypted in hub storage, outside sandboxes. See [Security](security.md#personal-github-publishing).',
+							'Server-only OAuth client secret from the same App. The hub encrypts stored user tokens. See [Security](security.md#personal-github-publishing).',
 						secret: true,
+					},
+					{
+						id: 'MARIMOHUB_SOURCE_CONTROL_GITHUB_USER_TOKEN_DELIVERY',
+						name: 'GitHub tokens in editor sandboxes',
+						description:
+							'Set to `endpoint` for [GitHub tokens in editors](security.md#github-tokens-in-editors). Requires `user` publishing, exclusive editor sandboxes, an HTTPS hub URL, and `MARIMOHUB_AUTH_SESSION_SECRET`.',
+						default: 'off',
+						example: 'endpoint',
 					},
 					{
 						id: 'MARIMOHUB_SOURCE_CONTROL_GITHUB_SERVER_URL',

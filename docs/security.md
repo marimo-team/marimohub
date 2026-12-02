@@ -471,7 +471,6 @@ It uses an expiring HttpOnly cookie.
 Each user can make 30 callback attempts per 15 minutes, separate from the MCP `/authorize` limit.
 Excess attempts redirect to the account page with `connection=failed`.
 Access and refresh tokens use path-bound encryption in hub storage.
-They never enter sandboxes, Git configuration, clone URLs, captured workspaces, or status responses.
 Encryption protects a bucket-only leak. Server or KEK compromise can expose credentials.
 Provider errors omit token bodies and transport causes from application logs.
 
@@ -485,3 +484,32 @@ Disconnect blocks new credential use before remote revocation. It cannot recall 
 If revocation is uncertain, revoke the App authorization in GitHub account settings.
 App mode does not revoke personal credentials. Its shared installation authority is independent of each user's GitHub permissions.
 Limit installation repositories and hub repository policies. See [Operations](operations.md#personal-github-credentials) before configuration changes or backup restore.
+
+### GitHub tokens in editors
+
+With `MARIMOHUB_SOURCE_CONTROL_GITHUB_USER_TOKEN_DELIVERY=endpoint`, any code in an exclusive, persistent editor can request the owner's GitHub token.
+GitHub limits access to repositories and permissions shared by the owner and the installed App. Hub repository policies apply only to hub operations.
+Refresh tokens stay in the hub.
+
+The hub sets the endpoint URL and credential at launch. The owner can connect GitHub later.
+The session lasts at most seven days, subject to earlier authorization deadlines.
+
+Use the endpoint with the GitHub CLI from Bash (requires curl and jq).
+
+```bash
+(
+  set -eo pipefail
+  token=$(curl -fsS -H "Authorization: Bearer $MARIMOHUB_GITHUB_TOKEN_CREDENTIAL" \
+    "$MARIMOHUB_GITHUB_TOKEN_URL" | jq -er '.data.token')
+  GH_TOKEN="$token" gh api --hostname github.com user
+)
+```
+
+Each GET checks session access. Clients can reuse `data.token` in memory until just before `data.expires_at` (UTC).
+Ending the session blocks new requests. GitHub can still accept a previously issued token until expiry or revocation.
+
+| Response | Action                                                                                             |
+| -------- | -------------------------------------------------------------------------------------------------- |
+| 401      | Start a new editor session to get a fresh hub credential.                                          |
+| 403      | Check session access. If the message asks you to reconnect GitHub, open your hub account settings. |
+| 503      | Wait for the interval in `Retry-After`, then retry.                                                |

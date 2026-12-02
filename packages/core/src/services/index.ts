@@ -438,6 +438,15 @@ export type {
 	WifCredentialsSubject,
 	WifCredentialsTokenClaims,
 } from './identity/containerCredentials';
+export { sessionCredentialSubject, sessionCredentialDeadline } from './identity/sessionCredential';
+export type { SessionCredentialSubject } from './identity/sessionCredential';
+export {
+	githubTokenEnv,
+	mintGitHubTokenCredential,
+	validateGitHubTokenUrl,
+	verifyGitHubTokenCredential,
+} from './identity/githubTokenCredential';
+export type { GitHubTokenCredentialClaims } from './identity/githubTokenCredential';
 export {
 	exchangeFederatedStorageCredentials,
 	exchangeFederatedStorageEnv,

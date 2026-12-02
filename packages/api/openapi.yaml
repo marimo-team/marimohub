@@ -30710,6 +30710,11 @@ paths:
                     properties:
                       enabled:
                         type: boolean
+                      user_token_delivery:
+                        type: string
+                        enum:
+                          - off
+                          - endpoint
                       account:
                         type:
                           - object
@@ -30727,6 +30732,7 @@ paths:
                           - connected
                     required:
                       - enabled
+                      - user_token_delivery
                       - account
                 required:
                   - success

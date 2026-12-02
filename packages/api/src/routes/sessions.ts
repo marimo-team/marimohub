@@ -104,8 +104,9 @@ import {
 	SECONDARY_SURFACE_IDS,
 	SurfaceForbiddenError,
 	workspaceSourcePolicy,
+	validateGitHubTokenUrl,
 	validateWifCredentialsUrl,
-	wifCredentialsDeadline,
+	sessionCredentialDeadline,
 } from '@marimo-hub/core';
 import { previewAppPoolPolicy, previewIdleTimeout, PREVIEW_MAX_SESSIONS } from '../previewPolicy';
 import { checkComputeProfile } from '../computeProfile';
@@ -122,9 +123,11 @@ import {
 	composeSessionEnv,
 	federatedCredentialsFor,
 	resolveFederatedVars,
+	resolveGitHubTokenVars,
 	resolveIntegrationRender,
 } from '../sandboxEnv';
 import { federationFor } from '../federation';
+import { GITHUB_TOKEN_PATH, sessionMayHoldGitHubToken } from './githubToken';
 import { WIF_CREDENTIALS_PATH } from './wifCredentials';
 import {
 	deferTeardown,
@@ -2174,10 +2177,26 @@ async function startNotebookSessionOnce(
 				url: joinUrlPath(appBaseUrl, WIF_CREDENTIALS_PATH),
 				principal: user,
 				// A bounded launch credential (e.g. an expiring PAT) must not keep refreshing storage access.
-				expiresAt: earliestDeadline(wifCredentialsDeadline(), user.credential.expiresAt)!,
+				expiresAt: earliestDeadline(sessionCredentialDeadline(), user.credential.expiresAt)!,
 			}
 		: undefined;
 	if (credentialsEndpoint) validateWifCredentialsUrl(credentialsEndpoint.url);
+	const githubTokenEndpoint =
+		deps.githubTokenEndpoint &&
+		deps.githubAccounts &&
+		sessionMayHoldGitHubToken({
+			mode,
+			editor_sandbox_sharing: sharing,
+			ephemeral,
+			restricted_viewer_credentials: restrictedViewerCredentials,
+		})
+			? {
+					keyMaterial: deps.githubTokenEndpoint.keyMaterial,
+					url: joinUrlPath(appBaseUrl, GITHUB_TOKEN_PATH),
+					expiresAt: earliestDeadline(sessionCredentialDeadline(), user.credential.expiresAt)!,
+				}
+			: undefined;
+	if (githubTokenEndpoint) validateGitHubTokenUrl(githubTokenEndpoint.url);
 
 	let sandboxId = admission?.member.sandbox_id ?? createSandboxId();
 	const sessionId = admission?.member.session_id ?? createSessionId();
@@ -2372,6 +2391,7 @@ async function startNotebookSessionOnce(
 		const startEnvResolution = () => {
 			const sessionEnv = all({
 				wifVars: resolveWifVars,
+				githubVars: () => resolveGitHubTokenVars(githubTokenEndpoint, pid, sessionId, user),
 				marimoEnv: resolveMarimoConfigEnv,
 				integrationEnv: resolveIntegrationEnv,
 			}).then((layers) =>
@@ -2595,6 +2615,7 @@ async function startNotebookSessionOnce(
 							authorization_expires_at: earliestDeadline(
 								authorizationExpiresAt,
 								credentialsEndpoint?.expiresAt,
+								githubTokenEndpoint?.expiresAt,
 							),
 						},
 						...(atomicEditorAdmission

@@ -36,10 +36,20 @@ export function GitHubAccountPage() {
 							This connection needs to be replaced. Disconnect it, then connect again.
 						</p>
 					) : null}
+					{data.user_token_delivery === 'endpoint' ? (
+						<p>
+							When you connect GitHub, code in your exclusive, persistent editors can request your
+							GitHub user access token. This includes editors already running with token delivery
+							enabled. Refresh tokens stay on the server.
+						</p>
+					) : data.user_token_delivery === 'off' ? (
+						<p className="text-sm text-muted-foreground">
+							Editor token delivery is off. GitHub credentials stay on the server.
+						</p>
+					) : null}
 					<p className="text-sm text-muted-foreground">
-						GitHub credentials stay on the server. Verification establishes commit provenance, not
-						human review. Local Git commits have separate attribution and are not signed by this
-						connection.
+						Verification establishes commit provenance, not human review. Local Git commits have
+						separate attribution and are not signed by this connection.
 					</p>
 					<p className="text-sm text-muted-foreground">
 						Same-origin proxy notebooks can invoke hub actions as you. Only use trusted notebooks in

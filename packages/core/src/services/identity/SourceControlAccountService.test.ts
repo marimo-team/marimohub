@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { SourceControlAccountService } from './SourceControlAccountService';
 import { AesGcmSecretCodec } from '../secrets/AesGcmSecretCodec';
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
+import { SourceControlRateLimitError } from '../../ports/sourceControlAccount';
+import { PreconditionFailedError } from '../../errors';
 import { UserId } from '../../ids';
 import type {
 	SourceControlAccountProvider,
@@ -67,6 +69,10 @@ describe('SourceControlAccountService', () => {
 		const { service, link, bucket } = fixture();
 		const ref = await link();
 		expect(await service.accessToken(uid, ref)).toBe('access-secret');
+		expect(await service.accessTokenWithExpiry(uid, ref)).toEqual({
+			token: 'access-secret',
+			expiresAt: expect.any(Number),
+		});
 		expect(await service.status(UserId.parse('user-bob'))).toBeNull();
 		await expect(service.accessToken(UserId.parse('user-bob'), ref)).rejects.toThrow('Connect');
 		for (const item of (await bucket.list()).objects) {
@@ -105,6 +111,20 @@ describe('SourceControlAccountService', () => {
 		const next = await f.link();
 		expect(next.connectionId).not.toBe(ref.connectionId);
 		await expect(f.service.accessToken(uid, ref)).rejects.toThrow('no longer connected');
+	});
+	it('keeps a concurrent disconnect when releasing a rate-limited refresh', async () => {
+		const f = fixture();
+		const ref = await f.link();
+		f.advance(3600_000);
+		vi.mocked(f.provider.refresh).mockImplementationOnce(async () => {
+			await f.service.disconnect(uid);
+			throw new SourceControlRateLimitError(30);
+		});
+		await expect(f.service.accessToken(uid, ref)).rejects.toBeInstanceOf(PreconditionFailedError);
+		const stored = await f.bucket.get(
+			`_system/source-control-accounts/${uid}/${ref.connectionId}.json`,
+		);
+		expect(await stored!.json()).not.toHaveProperty('tokens');
 	});
 	it('never retries an uncertain rotating refresh', async () => {
 		const f = fixture();
