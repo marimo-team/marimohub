@@ -97,10 +97,11 @@ describe('createFromEnvAsync OIDC login-policy wiring', () => {
 		await createFromEnvAsync({
 			...env,
 			MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_TIMEOUT_SECONDS: '10',
-			MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_SESSION_TTL_SECONDS: '900',
+			MARIMOHUB_AUTH_SESSION_TTL_SECONDS: '86400',
+			MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_SESSION_TTL_SECONDS: '2592000',
 		});
 
 		expect(captured.config?.loginPolicy?.timeoutSeconds).toBe(10);
-		expect(captured.config?.sessionTtlSeconds).toBe(900);
+		expect(captured.config?.sessionTtlSeconds).toBe(86400);
 	});
 });

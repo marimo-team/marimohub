@@ -75,8 +75,16 @@ is rejected at startup.
 
 An empty value does not require `GROUPS_CLAIM`. A non-empty value requires the claim and creates a group-derived session entitlement.
 
-Group sessions last at most one hour by default. This limit bounds the delay
-after an IdP removes a user from a group. Kernels inherit the session JWT expiry
+Group sessions default to one hour. For a 12-hour session, set both limits:
+
+```bash
+MARIMOHUB_AUTH_SESSION_TTL_SECONDS=43200
+MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS=43200
+```
+
+The shorter limit applies. Both accept up to 2592000 seconds (30 days). A user
+removed from an IdP group can retain access until the issued session expires.
+The new limits apply on the next sign-in. Kernels inherit the session JWT expiry
 as a fixed authorization deadline. Active editors cannot extend it. Session
 reuse keeps the earliest caller credential deadline. At expiry, the lifecycle
 destroys the kernel and the proxy closes WebSockets. This teardown skips the
@@ -155,7 +163,7 @@ External tokens also log `oidc_access_token_rejected` with reason
 `membership_groups_exceeded`.
 
 Group changes at the IdP take effect when the authenticated groups refresh.
-Existing browser sessions can retain groups until the credential expires, within one hour.
+Existing browser sessions can retain groups until the credential expires.
 External OIDC access tokens use the same selection rules and retain groups until token expiry.
 Personal access tokens, service accounts, background work, and non-OIDC backends have no group source. Their `/me` response contains `groups: []`.
 
@@ -177,7 +185,7 @@ trusted login-policy module instead:
 MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_BACKEND=library
 MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_LIBRARY=/etc/marimohub/oidc-login-policy.mjs
 # MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_TIMEOUT_SECONDS=5        # 1–30; a timeout denies login
-# MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_SESSION_TTL_SECONDS=3600 # 300–3600
+# MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_SESSION_TTL_SECONDS=3600 # 300–2592000
 ```
 
 The built-in adapter still completes all OIDC protocol work: discovery, PKCE,
@@ -219,8 +227,8 @@ The optional field keeps login-policy API version `1`, but older hosts reject
 `groups` as `unknown_result_field`. Deploy a host version that supports groups
 on every replica before a module returns them.
 
-Policy sessions last at most one hour, like group sessions, which bounds the
-delay after an attribute or policy change. A module change requires a server
+Policy sessions default to one hour. Their lifetime is the shorter of the general
+browser-session TTL and the login-policy TTL. Both accept up to 30 days. A module change requires a server
 restart and takes effect on the next login.
 
 The module controls login eligibility and deployment roles. It cannot see

@@ -303,7 +303,8 @@ it.each([
 		const deps = createFromEnv({
 			...env,
 			MARIMOHUB_AUTH_OIDC_ALLOWED_GROUPS: undefined,
-			MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS: '3600',
+			MARIMOHUB_AUTH_SESSION_TTL_SECONDS: '2592000',
+			MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS: '2592000',
 			...selection,
 		});
 		const app = createApi(deps);

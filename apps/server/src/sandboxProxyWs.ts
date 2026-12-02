@@ -6,6 +6,7 @@
  * shared with the HTTP path (`authorizeProxyRequest`); the relay is transparent
  * socket piping. Workers proxy WS natively, so this has no counterpart there.
  */
+import { MAX_TIMER_DELAY_MS } from '@marimo-hub/core/async';
 import http from 'node:http';
 import https from 'node:https';
 import type { Duplex } from 'node:stream';
@@ -88,11 +89,8 @@ export function attachSandboxProxyUpgrade(
 					rejectUpgrade(clientSocket, decision.status, decision.code);
 					return;
 				}
-				const remainingAuthorizationMs =
-					decision.authorizationDeadline === undefined
-						? undefined
-						: decision.authorizationDeadline - Date.now();
-				if (remainingAuthorizationMs !== undefined && remainingAuthorizationMs <= 0) {
+				const deadline = decision.authorizationDeadline;
+				if (deadline !== undefined && deadline <= Date.now()) {
 					rejectUpgrade(clientSocket, 410, 'GONE');
 					return;
 				}
@@ -147,15 +145,24 @@ export function attachSandboxProxyUpgrade(
 				};
 				clientSocket.on('close', handleClientClose);
 				if (clientSocket.destroyed) handleClientClose();
-				if (remainingAuthorizationMs !== undefined) {
-					authorizationTimer = setTimeout(() => {
+				if (deadline !== undefined && !clientClosed) {
+					const enforceDeadline = () => {
+						const remaining = deadline - Date.now();
+						if (remaining > 0) {
+							authorizationTimer = setTimeout(
+								enforceDeadline,
+								Math.min(remaining, MAX_TIMER_DELAY_MS),
+							);
+							authorizationTimer.unref();
+							return;
+						}
 						authorizationExpired = true;
 						authorizationTimer = undefined;
 						proxyReq.destroy();
 						kernelSocket?.destroy();
 						clientSocket.destroy();
-					}, remainingAuthorizationMs);
-					authorizationTimer.unref();
+					};
+					enforceDeadline();
 				}
 
 				// Kernel answered without upgrading (e.g. 4xx) — relay the status, close.

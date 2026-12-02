@@ -186,8 +186,7 @@ API key. Project configuration and bring-your-own-key providers can override it.
   results deny login. The host accepts only allow/deny decisions, built-in
   entitlements, and optional selected groups. It keeps raw claims out of storage,
   logs, and client errors; selected groups enter the signed cookie. Review module
-  code to prevent it from logging or storing claims. Policy sessions expire
-  within one hour. Entitlements never bypass project-role checks.
+  code to prevent it from logging or storing claims. Policy sessions expire after the configured lifetime (one hour by default). Entitlements never bypass project-role checks.
 - The OIDC issuer, callback, authorization endpoint, and logout endpoint must
   use HTTPS and cannot contain credentials. Stored user IDs are issuer-local
   `sub` values, so an issuer change requires an identity migration.

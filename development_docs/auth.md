@@ -151,7 +151,7 @@ domain allowlist is active. If the claim is present, its value must be boolean
 
 **Cookies**: `mh_session` is an issuer-, audience-, and type-bound HS256 JWT.
 It is HttpOnly, Secure, and SameSite=Lax. Its default lifetime is 8 hours, or
-at most 1 hour with a group policy or login-policy module. The short-lived `mh_oidc_txn` stores the PKCE
+1 hour with a group policy or login-policy module. The short-lived `mh_oidc_txn` stores the PKCE
 verifier, state, and nonce. Rotating `MARIMOHUB_AUTH_SESSION_SECRET` invalidates
 all sessions.
 
@@ -165,8 +165,8 @@ before the change.
 
 `AuthUser.groups` holds optional operator-selected IDs: at most 32 normalized
 values and 1,280 UTF-8 JSON bytes. The host validates them on every request and
-rejects overflow at login. Groups share `entitlementsExpiresAt` and its one-hour
-limit. Neither groups nor mapped entitlements transfer to personal access tokens,
+rejects overflow at login. Groups share `entitlementsExpiresAt` and its configured
+lifetime. Neither groups nor mapped entitlements transfer to personal access tokens,
 service accounts, or background work. Groups are absent from the identity
 directory but visible in the signed cookie and `/me`. They never supply security
 labels or `SubjectSecurityContext` compartments. See the
@@ -241,7 +241,7 @@ stable operator events are `oidc_login_policy_denied`,
 reason/problem code, never claim values or module exception messages.
 
 Allowed logins always sign an `entitlements` claim, even when empty, to enforce
-the one-hour policy deadline. Entitlements and groups apply only to browser
+the configured policy deadline. Entitlements and groups apply only to browser
 sessions and share this deadline. The optional `groups` field keeps API version
 1, but older hosts reject it. Deploy support on every replica before use.
 

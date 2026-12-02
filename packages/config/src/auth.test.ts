@@ -368,58 +368,30 @@ describe('makeAuth oidc required vars', () => {
 		).toThrow(/OIDC redirect URI must be an HTTPS URL/);
 	});
 
-	it('bounds both ordinary and group-derived session lifetimes', () => {
-		expect(() => makeAuth({ ...oidcEnv, MARIMOHUB_AUTH_SESSION_TTL_SECONDS: '299' })).toThrow(
-			/AUTH_SESSION_TTL_SECONDS/,
-		);
-		expect(() =>
-			makeAuth({
+	describe.each([
+		['MARIMOHUB_AUTH_SESSION_TTL_SECONDS', oidcEnv],
+		[
+			'MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS',
+			{
 				...oidcEnv,
 				MARIMOHUB_AUTH_OIDC_GROUPS_CLAIM: '/groups',
 				MARIMOHUB_AUTH_OIDC_ALLOWED_GROUPS: 'hub-users',
-				MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS: '3601',
-			}),
-		).toThrow(/GROUP_SESSION_TTL_SECONDS/);
+				MARIMOHUB_AUTH_SESSION_TTL_SECONDS: '2592000',
+			},
+		],
+	] as const)('%s', (key, env) => {
+		it.each(['300.5', 'abc', 'NaN', '299', '2592001'])('rejects %s', (value) => {
+			const error = getConfigError(() => makeAuth({ ...env, [key]: value }));
+			expect(error.opts.variable).toBe(key);
+			expect(error.message).toMatch(/expected an integer from 300 to 2592000/);
+		});
+
+		it.each(['300', '2592000'])('accepts the inclusive boundary %s', (value) => {
+			expect(() => makeAuth({ ...env, [key]: value })).not.toThrow();
+		});
 	});
 
-	it.each(['300.5', 'abc', 'NaN', '299', '86401'])('rejects invalid session TTL %s', (ttl) => {
-		expect(() => makeAuth({ ...oidcEnv, MARIMOHUB_AUTH_SESSION_TTL_SECONDS: ttl })).toThrow(
-			/expected an integer from 300 to 86400/,
-		);
-	});
-
-	it.each(['299', '3601', '1.5', 'forever'])('rejects invalid group session TTL %s', (ttl) => {
-		expect(() =>
-			makeAuth({
-				...oidcEnv,
-				MARIMOHUB_AUTH_OIDC_GROUPS_CLAIM: '/groups',
-				MARIMOHUB_AUTH_OIDC_ALLOWED_GROUPS: 'hub-users',
-				MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS: ttl,
-			}),
-		).toThrow(/expected an integer from 300 to 3600/);
-	});
-
-	it('accepts inclusive TTL boundaries and ignores group TTL without a group policy', () => {
-		expect(() => makeAuth({ ...oidcEnv, MARIMOHUB_AUTH_SESSION_TTL_SECONDS: '300' })).not.toThrow();
-		expect(() =>
-			makeAuth({ ...oidcEnv, MARIMOHUB_AUTH_SESSION_TTL_SECONDS: '86400' }),
-		).not.toThrow();
-		expect(() =>
-			makeAuth({
-				...oidcEnv,
-				MARIMOHUB_AUTH_OIDC_GROUPS_CLAIM: '/groups',
-				MARIMOHUB_AUTH_OIDC_ALLOWED_GROUPS: 'hub-users',
-				MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS: '300',
-			}),
-		).not.toThrow();
-		expect(() =>
-			makeAuth({
-				...oidcEnv,
-				MARIMOHUB_AUTH_OIDC_GROUPS_CLAIM: '/groups',
-				MARIMOHUB_AUTH_OIDC_ALLOWED_GROUPS: 'hub-users',
-				MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS: '3600',
-			}),
-		).not.toThrow();
+	it('ignores the group TTL without a group policy', () => {
 		expect(() =>
 			makeAuth({ ...oidcEnv, MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS: 'not-used' }),
 		).not.toThrow();
@@ -777,7 +749,7 @@ describe('makeAuth oidc login policy', () => {
 		}
 	});
 
-	it.each(['299', '3601'])('rejects login-policy session lifetime %s', (value) => {
+	it.each(['299', '2592001'])('rejects login-policy session lifetime %s', (value) => {
 		expect(() =>
 			makeAuth(
 				{ ...loginPolicyEnv, MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_SESSION_TTL_SECONDS: value },
@@ -787,10 +759,8 @@ describe('makeAuth oidc login policy', () => {
 	});
 
 	it('bounds a login-policy session even when the general lifetime is longer', () => {
-		// The general 8h default would exceed the adapter's 1h cap for
-		// policy-derived sessions; composition must clamp instead of throwing.
 		expect(() =>
-			makeAuth({ ...loginPolicyEnv, MARIMOHUB_AUTH_SESSION_TTL_SECONDS: '86400' }, libraries),
+			makeAuth({ ...loginPolicyEnv, MARIMOHUB_AUTH_SESSION_TTL_SECONDS: '2592000' }, libraries),
 		).not.toThrow();
 	});
 
@@ -1036,7 +1006,7 @@ describe.each([
 		const env = { ...oidcEnv, MARIMOHUB_AUTH_OIDC_GROUPS_CLAIM: '/groups', [key]: 'team-a' };
 		expect(() => makeAuth(env)).not.toThrow();
 		expect(() =>
-			makeAuth({ ...env, MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS: '3601' }),
+			makeAuth({ ...env, MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS: '2592001' }),
 		).toThrow();
 	});
 	it('requires a claim pointer', () => {
@@ -1114,7 +1084,7 @@ describe('wildcard membership configuration', () => {
 			makeAuth({
 				...env,
 				MARIMOHUB_AUTH_OIDC_GROUPS_CLAIM: '/groups',
-				MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS: '3601',
+				MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS: '2592001',
 			}),
 		).toThrow(/GROUP_SESSION_TTL_SECONDS/);
 	});
