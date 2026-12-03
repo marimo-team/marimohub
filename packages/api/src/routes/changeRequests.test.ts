@@ -1,6 +1,8 @@
+import { sha256Hex } from '@marimo-hub/core/sha256';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	createProposalId,
+	createVersionId,
 	createSandboxId,
 	markSourceControlPublishFailure,
 	MAX_VERSIONS,
@@ -14,7 +16,13 @@ import type {
 	SourceControlRegistry,
 	VersionId,
 } from '@marimo-hub/core';
-import { ACTOR, fakeComputeFrom, makeFsSandbox, uid } from '@marimo-hub/core/testing';
+import {
+	ACTOR,
+	fakeComputeFrom,
+	makeFsSandbox,
+	makeGitWorkingTreeSandbox,
+	uid,
+} from '@marimo-hub/core/testing';
 import {
 	createInitializedBucket,
 	createTestApi,
@@ -35,16 +43,24 @@ describe('change request routes', () => {
 		ReturnType<typeof setup.deps.services.sessions.createSession>
 	>['session_id'];
 	let sourceVersionId: VersionId;
+	let sandboxCalls: ReturnType<typeof makeGitWorkingTreeSandbox>['calls'];
+	let workspaceFiles: Map<string, Uint8Array>;
 	let openChangeRequest: ReturnType<typeof vi.fn<SourceControlPublisher['openChangeRequest']>>;
 	let updateChangeRequest: ReturnType<
 		typeof vi.fn<NonNullable<SourceControlPublisher['updateChangeRequest']>>
 	>;
-	const route = () =>
-		`/projects/${projectId}/notebooks/${notebookId}/sessions/${sessionId}/change-requests`;
+	const sessionPath = () => `/projects/${projectId}/notebooks/${notebookId}/sessions/${sessionId}`;
+	const route = () => `${sessionPath()}/change-requests`;
+	const reviewPath = (id: string) => `${sessionPath()}/publish-requests/${id}`;
 
 	beforeEach(async () => {
 		const bucket = await createInitializedBucket();
-		const { instance } = makeFsSandbox({ files: { 'dashboard.py': 'print("after")' } });
+		workspaceFiles = new Map([['dashboard.py', encode('print("after")')]]);
+		const { instance, calls } = makeGitWorkingTreeSandbox({
+			files: workspaceFiles,
+			gitAvailable: false,
+		});
+		sandboxCalls = calls;
 		let nextPullRequestNumber = 17;
 		openChangeRequest = vi.fn<SourceControlPublisher['openChangeRequest']>(async (input) => {
 			const number = nextPullRequestNumber++;
@@ -104,9 +120,383 @@ describe('change request routes', () => {
 			user_id: ACTOR,
 			sandbox_id: createSandboxId(),
 			source_version_id: sourceVersionId,
+			publish_request_key_hash: await sha256Hex('mhub_review_test'),
 		});
 		sessionId = session.session_id;
 		await setup.deps.services.sessions.setRunning(projectId, sessionId, 'https://sandbox.example');
+	});
+
+	function reviewApi(userId = ACTOR) {
+		return createTestApi({
+			userId,
+			bucket: setup.bucket,
+			compute: setup.deps.compute,
+			deps: {
+				githubPublishActor: 'user',
+				sourceControl: {
+					...setup.deps.sourceControl!,
+					publicationActor: async (_provider, userId) => ({
+						kind: 'user',
+						verification: 'required',
+						userId,
+						accountId: '123',
+						connectionId: 'conn',
+						generation: '1',
+					}),
+				},
+			},
+		});
+	}
+
+	function submitDraft(
+		api: typeof setup,
+		key = 'mhub_review_test',
+		body = JSON.stringify({ title: 'Agent title', body: 'Agent description' }),
+	) {
+		return api.app.request(`/api/publish-requests/v1/projects/${projectId}/sessions/${sessionId}`, {
+			method: 'POST',
+			headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+			body,
+		});
+	}
+
+	function confirmDraft(api: typeof setup, id: string, edits = { title: 'PR', body: '' }) {
+		return api.request('POST', `${reviewPath(id)}/confirm`, edits);
+	}
+
+	it('hands off the sandbox draft to an authorized reviewer and publishes once with their edits', async () => {
+		const api = reviewApi();
+		await expectError(await submitDraft(api, 'mhub_review_wrong'), 401);
+		const { id, review_url } = await expectOk(await submitDraft(api), 201);
+		expect(new URL(review_url).pathname).toBe(`${sessionPath()}/publish/${id}`);
+		const path = reviewPath(id);
+		const review = await expectOk(await api.request('GET', path));
+		expect(review).toMatchObject({
+			title: 'Agent title',
+			body: 'Agent description',
+			files: [{ path: 'dashboard.py', before: 'print("before")', after: 'print("after")' }],
+		});
+		expect(openChangeRequest).not.toHaveBeenCalled();
+		const edits = { title: 'Reviewed title', body: 'Reviewed body' };
+		const confirm = () => confirmDraft(api, id, edits);
+		const published = await expectOk(await confirm());
+		expect(await expectOk(await confirm())).toEqual(published);
+		expect(
+			await expectOk(await confirmDraft(api, id, { ...edits, title: 'Different PR' })),
+		).toEqual(published);
+		expect(await expectOk(await api.request('GET', path))).toEqual({
+			state: 'published',
+			...published,
+		});
+		const current = await expectOk(await api.request('GET', sessionPath()));
+		expect(current.pending_publish_request_id).toBeUndefined();
+		expect(openChangeRequest).toHaveBeenCalledTimes(1);
+		expect(openChangeRequest.mock.calls[0][0]).toMatchObject(edits);
+		await api.deps.services.sessions.markTerminated(projectId, sessionId);
+		expect(await expectOk(await setup.request('GET', path))).toEqual({
+			state: 'published',
+			...published,
+		});
+		expect(await expectOk(await confirmDraft(setup, id))).toEqual(published);
+		expect(openChangeRequest).toHaveBeenCalledTimes(1);
+		await expectOk(await api.request('DELETE', path));
+		await expectError(await api.request('GET', path), 404);
+	});
+
+	it.each([
+		['malformed JSON', '{'],
+		['blank title', JSON.stringify({ title: '  ', body: 'ok' })],
+		['oversize title', JSON.stringify({ title: 'x'.repeat(257), body: '' })],
+		['oversize description', JSON.stringify({ title: 'ok', body: 'x'.repeat(65537) })],
+	])('preserves the pending review after %s', async (_label, body) => {
+		const api = reviewApi();
+		const { id } = await expectOk(await submitDraft(api), 201);
+		await expectError(await submitDraft(api, 'mhub_review_test', body), 400);
+		expect(
+			(await api.deps.services.sessions.getSession(projectId, sessionId)).publish_draft?.id,
+		).toBe(id);
+		expect(openChangeRequest).not.toHaveBeenCalled();
+	});
+
+	it('stores large descriptions outside the session and removes a dismissed draft’s text', async () => {
+		const api = reviewApi();
+		const body = '長'.repeat(65536);
+		const { id } = await expectOk(
+			await submitDraft(api, undefined, JSON.stringify({ title: 'Large draft', body })),
+			201,
+		);
+		const sessionKey = paths.session(projectId, sessionId);
+		const stored = await setup.bucket.get(sessionKey);
+		expect(stored!.size).toBeLessThan(4096);
+		expect(await stored!.text()).not.toContain(body);
+		expect(await expectOk(await api.request('GET', reviewPath(id)))).toMatchObject({ body });
+		const prefix = paths.project(projectId).notebook(notebookId).publishRequestPrefix(id);
+		expect((await setup.bucket.list({ prefix })).objects).toHaveLength(1);
+		await expectOk(await api.request('DELETE', reviewPath(id)));
+		expect((await setup.bucket.list({ prefix })).objects).toHaveLength(0);
+	});
+
+	it('hashes changes in the sandbox and omits oversized diff bodies', async () => {
+		const api = reviewApi();
+		workspaceFiles.set('dashboard.py', new Uint8Array(300_000).fill(65));
+		const { id } = await expectOk(await submitDraft(api), 201);
+		const isRead = (command: string) => command.includes('allow_missing =');
+		expect(sandboxCalls.exec.some(isRead)).toBe(false);
+		expect(sandboxCalls.exec.some((cmd) => cmd.includes('hashlib.sha256'))).toBe(true);
+		expect(await expectOk(await api.request('GET', reviewPath(id)))).toMatchObject({
+			files: [{ after: null, sha256: expect.any(String) }],
+		});
+		expect(sandboxCalls.exec.some(isRead)).toBe(false);
+	});
+
+	it('allows a second manager to view and publish after GitHub rejects the first reviewer', async () => {
+		const api = reviewApi();
+		const manager = uid('second-manager');
+		await api.deps.services.projects.addMember(projectId, { user_id: manager }, 'manager', ACTOR);
+		const other = reviewApi(manager);
+		const { id } = await expectOk(await submitDraft(api), 201);
+		openChangeRequest.mockRejectedValueOnce(
+			markSourceControlPublishFailure(new UnavailableError('GitHub denied the push'), {
+				provider: 'github',
+				stage: 'push',
+				status: 403,
+			}),
+		);
+		await expectError(await confirmDraft(api, id), 503);
+		const reads = vi.spyOn(other.deps.services.proposals, 'getReusableProposal');
+		expect(await expectOk(await other.request('GET', reviewPath(id)))).toMatchObject({
+			state: 'pending',
+		});
+		expect(reads).not.toHaveBeenCalled();
+		await expectOk(await confirmDraft(other, id));
+		expect(openChangeRequest.mock.calls[1][0].headBranch).toBe(
+			openChangeRequest.mock.calls[0][0].headBranch,
+		);
+	});
+
+	it('shares verified commits across reviewers only for the same publish request', async () => {
+		const first = reviewApi();
+		const { id } = await expectOk(await submitDraft(first), 201);
+		const head = 'a'.repeat(40);
+		const prepared = 'b'.repeat(40);
+		for (const [actor, commit] of [
+			[ACTOR, head],
+			[uid('bob'), prepared],
+		] as const) {
+			if (actor !== ACTOR)
+				await first.deps.services.projects.addMember(
+					projectId,
+					{ user_id: actor },
+					'manager',
+					ACTOR,
+				);
+			openChangeRequest.mockImplementationOnce(async ({ verifiedCommits }) => {
+				await verifiedCommits!.add(commit);
+				throw new UnavailableError('PR response lost');
+			});
+			await expectError(await confirmDraft(reviewApi(actor), id), 503);
+		}
+		const third = uid('carol');
+		await first.deps.services.projects.addMember(projectId, { user_id: third }, 'manager', ACTOR);
+		const reviewer = reviewApi(third);
+		const publish = openChangeRequest.getMockImplementation()!;
+		openChangeRequest.mockImplementationOnce(async (input) => {
+			expect(await input.verifiedCommits!.has(head)).toBe(true);
+			expect(await input.verifiedCommits!.has(prepared)).toBe(true);
+			return { ...(await publish(input)), headCommit: head };
+		});
+		await expectOk(await confirmDraft(reviewer, id));
+		const { id: next } = await expectOk(await submitDraft(first), 201);
+		openChangeRequest.mockImplementationOnce(async (input) => {
+			expect(await input.verifiedCommits!.has(head)).toBe(false);
+			return publish(input);
+		});
+		await expectOk(await confirmDraft(first, next));
+	});
+
+	it('fences an abandoned attempt after another reviewer takes over', async () => {
+		const api = reviewApi();
+		const { id } = await expectOk(await submitDraft(api), 201);
+		const sessions = api.deps.services.sessions;
+		const text = { title: 'Review', body: '' };
+		const a = await sessions.claimPublishRequest(projectId, sessionId, id, ACTOR, text);
+		vi.spyOn(Date, 'now').mockReturnValue(a.attempt!.until + 1);
+		const next = await sessions.claimPublishRequest(projectId, sessionId, id, uid('manager'), text);
+		await expect(
+			sessions.updatePublishAttempt(projectId, sessionId, a.attempt!.id, 'check'),
+		).rejects.toThrow();
+		await sessions.updatePublishAttempt(projectId, sessionId, a.attempt!.id, 'release');
+		expect((await sessions.getSession(projectId, sessionId)).publish_draft?.attempt).toEqual(
+			next.attempt,
+		);
+	});
+
+	it('ignores late dismissal of a replaced draft and rejects confirmation after dismissal', async () => {
+		const api = reviewApi();
+		const { id: first } = await expectOk(await submitDraft(api), 201);
+		const { id: second } = await expectOk(await submitDraft(api), 201);
+		await expectOk(await api.request('DELETE', reviewPath(first)));
+		await expectOk(await api.request('GET', reviewPath(second)));
+		await expectError(await confirmDraft(api, first), 404);
+		await expectOk(await api.request('DELETE', reviewPath(second)));
+		await expectError(await confirmDraft(api, second), 404);
+		expect(openChangeRequest).not.toHaveBeenCalled();
+	});
+
+	it('rejects replacement and dismissal during dispatch and preserves the published receipt', async () => {
+		const api = reviewApi();
+		const { id } = await expectOk(await submitDraft(api), 201);
+		const open = openChangeRequest.getMockImplementation()!;
+		openChangeRequest.mockImplementationOnce(async (input) => {
+			await expectError(await submitDraft(api), 409);
+			await expectError(await api.request('DELETE', reviewPath(id)), 409);
+			return open(input);
+		});
+		const published = await expectOk(await confirmDraft(api, id));
+		expect(await expectOk(await api.request('GET', reviewPath(id)))).toEqual({
+			state: 'published',
+			...published,
+		});
+		await expectOk(await submitDraft(api), 201);
+	});
+
+	it('rejects a submission captured before a confirmation started or advanced the working baseline', async () => {
+		const api = reviewApi();
+		const { id } = await expectOk(await submitDraft(api), 201);
+		const sessions = api.deps.services.sessions;
+		const before = await sessions.getSession(projectId, sessionId);
+		const replacement = {
+			id: crypto.randomUUID(),
+			digest: before.publish_draft!.digest,
+			title: 'Next',
+			body: 'Next draft',
+		};
+		const claimed = await sessions.claimPublishRequest(
+			projectId,
+			sessionId,
+			id,
+			ACTOR,
+			{ title: 'PR', body: '' },
+			true,
+		);
+		await expect(sessions.replacePublishRequest(before, replacement)).rejects.toThrow('running');
+		await sessions.acknowledgeWorkingBranchSave(
+			projectId,
+			sessionId,
+			notebookId,
+			sourceVersionId,
+			createVersionId(),
+		);
+		await sessions.updatePublishAttempt(projectId, sessionId, claimed.attempt!.id, {
+			pull_request_url: 'https://github.com/owner/repo/pull/1',
+		});
+		await expect(sessions.replacePublishRequest(before, replacement)).rejects.toThrow(
+			'working branch changed',
+		);
+		const prefix = paths
+			.project(projectId)
+			.notebook(notebookId)
+			.publishRequestPrefix(replacement.id);
+		expect((await setup.bucket.list({ prefix })).objects).toHaveLength(0);
+		expect((await sessions.getSession(projectId, sessionId)).publish_draft?.id).toBe(id);
+	});
+
+	it('renews the current attempt before a slow step', async () => {
+		const api = reviewApi();
+		const { id } = await expectOk(await submitDraft(api), 201);
+		const sessions = api.deps.services.sessions;
+		const text = { title: 'PR', body: '' };
+		const draft = await sessions.claimPublishRequest(projectId, sessionId, id, ACTOR, text);
+		const attempt = draft.attempt!;
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(attempt.until - 61_000);
+		await sessions.updatePublishAttempt(projectId, sessionId, attempt.id, 'check');
+		clock.mockReturnValue(attempt.until + 1);
+		await expect(
+			sessions.claimPublishRequest(projectId, sessionId, id, uid('bob'), text),
+		).rejects.toThrow('running');
+		await sessions.updatePublishAttempt(projectId, sessionId, attempt.id, 'check');
+	});
+
+	it('requires a fresh review when the workspace changes after opening the diff', async () => {
+		const api = reviewApi();
+		const { id } = await expectOk(await submitDraft(api), 201);
+		const path = reviewPath(id);
+		await expectOk(await api.request('GET', path));
+		workspaceFiles.set('dashboard.py', encode('print("later")'));
+		await expectError(await api.request('GET', path), 409);
+		await expectError(await confirmDraft(api, id), 409);
+		expect(openChangeRequest).not.toHaveBeenCalled();
+		const { id: replacement } = await expectOk(await submitDraft(api), 201);
+		const refreshed = await expectOk(await api.request('GET', reviewPath(replacement)));
+		expect(replacement).not.toBe(id);
+		expect(refreshed.files).toMatchObject([{ after: 'print("later")' }]);
+	});
+
+	it('rejects a proposal request for an unchanged notebook', async () => {
+		workspaceFiles.set('dashboard.py', encode('print("before")'));
+		const api = reviewApi();
+		await expectError(await submitDraft(api), 409);
+		expect(
+			(await api.deps.services.sessions.getSession(projectId, sessionId)).publish_draft,
+		).toBeUndefined();
+		expect(openChangeRequest).not.toHaveBeenCalled();
+	});
+
+	it('requires publish permission to dismiss a draft in a shared editor', async () => {
+		const api = reviewApi();
+		const { id } = await expectOk(await submitDraft(api), 201);
+		const editor = uid('editor');
+		await api.deps.services.projects.addMember(projectId, { user_id: editor }, 'editor', ACTOR);
+		const other = createTestApi({
+			bucket: setup.bucket,
+			userId: editor,
+			compute: setup.deps.compute,
+		});
+		const path = reviewPath(id);
+		await expectError(await other.request('DELETE', path), 403);
+		await expectError(await confirmDraft(other, id), 403);
+		await expectOk(await api.request('GET', path));
+	});
+
+	it('rejects sandbox submission when personal publication is unavailable', async () => {
+		await expectError(await submitDraft(setup), 409);
+		expect(
+			(await setup.deps.services.sessions.getSession(projectId, sessionId)).publish_draft,
+		).toBeUndefined();
+	});
+
+	it('rejects sandbox submission and editor confirmation after the session ends', async () => {
+		const api = reviewApi();
+		const { id } = await expectOk(await submitDraft(api), 201);
+		await expectOk(await api.request('GET', reviewPath(id)));
+		await api.deps.services.sessions.markTerminated(projectId, sessionId);
+		await expectError(await submitDraft(api), 409);
+		await expectError(await api.request('GET', reviewPath(id)), 409);
+		await expectError(await confirmDraft(api, id), 409);
+		expect(openChangeRequest).not.toHaveBeenCalled();
+	});
+
+	it('keeps a confirmed review available to the winner of concurrent reviewer claims', async () => {
+		const api = reviewApi();
+		const { id } = await expectOk(await submitDraft(api), 201);
+		const path = reviewPath(id);
+		await expectOk(await api.request('GET', path));
+		const sessions = api.deps.services.sessions;
+		const edits = { title: 'Same edits', body: '' };
+		const actors = [ACTOR, uid('second-reviewer')];
+		const claims = await Promise.allSettled(
+			actors.map((actor) => sessions.claimPublishRequest(projectId, sessionId, id, actor, edits)),
+		);
+		expect(claims.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+		const winner = actors[claims.findIndex((result) => result.status === 'fulfilled')];
+		await expect(sessions.dismissPublishRequest(projectId, sessionId, id)).rejects.toThrow(
+			'running',
+		);
+		const stored = (await sessions.getSession(projectId, sessionId)).publish_draft!;
+		expect(stored.reviewer).toBe(winner);
+		await sessions.updatePublishAttempt(projectId, sessionId, stored.attempt!.id, 'release');
+		await sessions.dismissPublishRequest(projectId, sessionId, id);
+		expect(openChangeRequest).not.toHaveBeenCalled();
 	});
 
 	afterEach(() => {

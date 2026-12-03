@@ -12,6 +12,8 @@ import {
 } from '../shared';
 import {
 	auditWorkingBranch,
+	auditBranchSave,
+	openBranchPullRequest,
 	authorizeWorkingNotebook,
 	OpenWorkingBranchPrBody,
 	readWorkingBranchSave,
@@ -21,7 +23,6 @@ import {
 	WorkingBranchSaveResponse,
 	WorkingBranchStatusResponse,
 	WorkingBranchChangeRequestResponse,
-	toWorkingBranchChangeRequest,
 	toWorkingBranchStatus,
 } from '../workingBranches';
 
@@ -137,15 +138,7 @@ app.openapi(save, async (c) => {
 		idempotencyKey: c.req.valid('header')['idempotency-key'],
 		...c.req.valid('json'),
 	});
-	await auditWorkingBranch(
-		deps,
-		user,
-		{ requestId: c.get('requestId'), method: c.req.method, path: c.req.path },
-		'notebook.working_branch.save',
-		pid,
-		nid,
-		{ save_id: receipt.id, state: receipt.state, commit: receipt.commit },
-	);
+	await auditBranchSave(c, receipt);
 	return c.json({ success: true, data: WorkingBranchSaveResponse.parse(receipt) }, 200);
 });
 app.openapi(status, async (c) => {
@@ -201,27 +194,7 @@ app.openapi(openPr, async (c) => {
 	const data = await idempotentCreate(
 		c,
 		'POST /projects/{pid}/notebooks/{nid}/working-branch/change-request',
-		async () => {
-			const opened = await deps.services.workingBranches.openChangeRequest(
-				pid,
-				nid,
-				user.id,
-				c.req.valid('json'),
-				async () => {
-					await authorizeWorkingNotebook(deps, user, pid, nid);
-				},
-			);
-			await auditWorkingBranch(
-				deps,
-				user,
-				{ requestId: c.get('requestId'), method: c.req.method, path: c.req.path },
-				'notebook.working_branch.open_pr',
-				pid,
-				nid,
-				{ change_request: opened.number },
-			);
-			return toWorkingBranchChangeRequest(opened);
-		},
+		() => openBranchPullRequest(c, pid, nid, c.req.valid('json')),
 	);
 	return c.json({ success: true, data }, 201);
 });

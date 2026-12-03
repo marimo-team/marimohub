@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { unzipSync } from 'fflate';
-import { createPreviewId, NotebookId, UserId } from '@marimo-hub/core';
+import { createPreviewId, NotebookId, UserId, UnavailableError } from '@marimo-hub/core';
 import { ACTOR, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
 import { createTestApi, expectError, expectOk } from '../testing';
 import { workingBranchFixture } from '../testing/workingBranches';
@@ -19,6 +19,121 @@ async function setup() {
 }
 
 describe('working branch routes', { timeout: 30000 }, () => {
+	it('saves only reviewed branch changes and reuses the PR on retry', async () => {
+		const env = await workingBranchFixture();
+		const api = createTestApi({
+			bucket: env.bucket,
+			compute: env.deps.compute,
+			deps: {
+				sandbox: env.deps.sandbox,
+				githubPublishActor: 'user',
+				sourceControl: {
+					...env.sourceControl,
+					publicationActor: async (_provider, userId) => ({
+						kind: 'user',
+						verification: 'required',
+						userId,
+						accountId: '1',
+						generation: '1',
+						connectionId: '1',
+					}),
+				},
+			},
+		});
+		const base = `/projects/${env.project.id}/notebooks`;
+		const { notebook } = await expectOk(
+			await env.request('POST', `${base}/git`, env.createBody, { 'Idempotency-Key': 'create' }),
+			201,
+		);
+		const key = 'mhub_review_test';
+		const sid = await env.session(notebook.id, key);
+		const sessionPath = `${base}/${notebook.id}/sessions/${sid}`;
+		env.edit('review me');
+		const submit = () =>
+			api.app.request(`/api/publish-requests/v1/projects/${env.project.id}/sessions/${sid}`, {
+				method: 'POST',
+				headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+				body: JSON.stringify({ title: 'PR', body: 'changes' }),
+			});
+		const { id } = await expectOk(await submit(), 201);
+		const review = await expectOk(
+			await api.request('GET', `${sessionPath}/publish-requests/${id}`),
+		);
+		expect(review.files).toMatchObject([{ before: 'base', after: 'review me' }]);
+		env.edit('later edits');
+		await expectError(await api.request('GET', `${sessionPath}/publish-requests/${id}`), 409);
+		const confirm = (requestId: string, reviewer = api) =>
+			reviewer.request('POST', `${sessionPath}/publish-requests/${requestId}/confirm`, {
+				title: 'Reviewed PR',
+				body: 'Reviewed description',
+			});
+		await expectError(await confirm(id), 409);
+		await expectError(await confirm(id), 409);
+		expect(env.writer.prepareCommit).not.toHaveBeenCalled();
+		expect(env.writer.advanceBranch).not.toHaveBeenCalled();
+		const branchPath = `${base}/${notebook.id}/working-branch`;
+		const { last_save } = await expectOk(await api.request('GET', branchPath));
+		expect(last_save.state).toBe('conflict');
+		const recovery = await api.request('GET', `${branchPath}/saves/${last_save.id}/recovery`);
+		expect(recovery.status).toBe(200);
+		const files = unzipSync(new Uint8Array(await recovery.arrayBuffer()));
+		expect(new TextDecoder().decode(files['files/app.py'])).toBe('later edits');
+		const { id: nextId } = await expectOk(await submit(), 201);
+		vi.mocked(env.reader.fetchWorkspace)
+			.mockRejectedValueOnce(new UnavailableError('Failed to import the remote commit'))
+			.mockRejectedValueOnce(new UnavailableError('Import failed again during takeover'));
+		await expectError(await confirm(nextId), 503);
+		expect(env.writer.openBranchChangeRequest).not.toHaveBeenCalled();
+		expect(
+			await expectOk(await api.request('GET', `${sessionPath}/publish-requests/${nextId}`)),
+		).toMatchObject({
+			state: 'confirmed',
+			title: 'Reviewed PR',
+			body: 'Reviewed description',
+		});
+		vi.mocked(env.writer.openBranchChangeRequest).mockImplementationOnce(async () => {
+			await expectError(await submit(), 409);
+			throw new UnavailableError('Provider unavailable');
+		});
+		const manager = UserId.parse('second-manager');
+		await api.deps.services.projects.addMember(
+			env.project.id,
+			{ user_id: manager },
+			'manager',
+			ACTOR,
+		);
+		const second = createTestApi({
+			bucket: env.bucket,
+			compute: env.deps.compute,
+			userId: manager,
+			deps: {
+				sandbox: env.deps.sandbox,
+				githubPublishActor: 'user',
+				sourceControl: api.deps.sourceControl,
+			},
+		});
+		const resume = vi.spyOn(second.deps.services.workingBranches, 'resume');
+		const newSave = vi.spyOn(second.deps.services.workingBranches, 'save');
+		await expectError(await confirm(nextId, second), 503);
+		expect(env.writer.openBranchChangeRequest).not.toHaveBeenCalled();
+		await expectError(await confirm(nextId, second), 503);
+		env.edit('unrelated edits after the save');
+		expect(
+			await expectOk(await second.request('GET', `${sessionPath}/publish-requests/${nextId}`)),
+		).toMatchObject({ files: [{ before: 'base', after: 'later edits' }] });
+		const published = await expectOk(await confirm(nextId));
+		expect(published.pull_request_url).toBe('https://github.com/owner/repo/pull/42');
+		expect(await expectOk(await confirm(nextId))).toEqual(published);
+		expect(resume).toHaveBeenCalledTimes(2);
+		expect(resume.mock.calls[1][2]).toBe(resume.mock.calls[0][2]);
+		expect(newSave).not.toHaveBeenCalled();
+		expect(env.writer.advanceBranch).toHaveBeenCalledTimes(1);
+		expect(env.writer.openBranchChangeRequest).toHaveBeenCalledTimes(2);
+		expect(env.writer.openBranchChangeRequest).toHaveBeenCalledWith(
+			expect.objectContaining({ title: 'Reviewed PR', body: 'Reviewed description' }),
+		);
+	});
+
 	it('requires the feature and key, and permits editors to create a branch', async () => {
 		const env = await workingBranchFixture();
 		const path = `/projects/${env.project.id}/notebooks/git`;

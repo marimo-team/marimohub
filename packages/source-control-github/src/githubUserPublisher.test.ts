@@ -8,9 +8,18 @@ const parent = 'a'.repeat(40),
 	commit = 'c'.repeat(40),
 	foreign = 'd'.repeat(40);
 const branch = 'marimohub/test/proposal';
-function fixture(options: { valid?: boolean; existing?: string; mode?: string } = {}) {
+function fixture(
+	options: {
+		valid?: boolean;
+		existing?: string;
+		mode?: string;
+		signedCommit?: string;
+		refs?: Map<string, string>;
+	} = {},
+) {
 	let preparation: SignedPreparation | undefined;
-	const refs = new Map<string, string>();
+	const signedCommit = options.signedCommit ?? commit;
+	const refs = options.refs ?? new Map<string, string>();
 	if (options.existing) refs.set(branch, options.existing);
 	const writes: string[] = [];
 	let signed = false;
@@ -30,7 +39,7 @@ function fixture(options: { valid?: boolean; existing?: string; mode?: string } 
 			if (String(body.query).includes('SignedCommit')) {
 				signed = true;
 				const value = {
-					oid: commit,
+					oid: signedCommit,
 					message: 'Title\n\nBody',
 					tree: { oid: tree },
 					parents: { nodes: [{ oid: parent }] },
@@ -39,7 +48,7 @@ function fixture(options: { valid?: boolean; existing?: string; mode?: string } 
 				};
 				if (body.input) throw new Error('unexpected');
 				if (String(body.query).includes('mutation'))
-					refs.set(body.variables.input.branch.branchName, commit);
+					refs.set(body.variables.input.branch.branchName, signedCommit);
 				return Response.json({
 					data: String(body.query).includes('mutation')
 						? { createCommitOnBranch: { commit: value } }
@@ -188,6 +197,52 @@ describe('personal GitHub publisher', () => {
 			);
 		},
 	);
+
+	it('can retry after recording the verified commit fails before branch creation', async () => {
+		const f = fixture();
+		const add = vi
+			.fn(async (_sha: string) => {})
+			.mockRejectedValueOnce(new Error('Storage unavailable'));
+		const input = { ...f.input, verifiedCommits: { add, has: async () => false } };
+		await expect(f.publisher.openChangeRequest(input)).rejects.toThrow('Storage unavailable');
+		expect(f.refs.has(branch)).toBe(false);
+		expect(await f.publisher.openChangeRequest(input)).toMatchObject({ headCommit: commit });
+		expect(add.mock.calls).toEqual([[commit], [commit]]);
+	});
+
+	it('opens the first verified branch head after two reviewers lose their PR requests', async () => {
+		const refs = new Map<string, string>();
+		const commits = new Set<string>();
+		const verifiedCommits = {
+			add: async (sha: string) => {
+				commits.add(sha);
+			},
+			has: async (sha: string) => commits.has(sha),
+		};
+		for (const signedCommit of [commit, 'e'.repeat(40)]) {
+			const f = fixture({ refs, signedCommit });
+			const fetch = f.fetcher.getMockImplementation()!;
+			f.fetcher.mockImplementation(async (url, init) => {
+				if (new URL(url).pathname.endsWith('/pulls')) throw new Error('PR unavailable');
+				return fetch(url, init);
+			});
+			await expect(
+				f.publisher.openChangeRequest({ ...f.input, verifiedCommits }),
+			).rejects.toThrow();
+			expect(refs.get(branch)).toBe(commit);
+			expect(commits.has(signedCommit)).toBe(true);
+		}
+		const third = fixture({ refs, signedCommit: 'f'.repeat(40) });
+		const input = { ...third.input, verifiedCommits };
+		expect(await third.publisher.openChangeRequest(input)).toMatchObject({
+			headCommit: commit,
+			verification: { commit },
+		});
+		refs.set(branch, foreign);
+		await expect(third.publisher.openChangeRequest(input)).rejects.toThrow(
+			'does not match the verified captured commit',
+		);
+	});
 
 	it('stops target publication when authorization is revoked after signing', async () => {
 		const f = fixture();

@@ -860,6 +860,26 @@ Service accounts cannot connect an account, so they cannot publish.
 Pull sync, previews, and background jobs retain the App identity.
 You can combine either mode with [local Git identity](#local-git-identity).
 
+### Draft a pull request from the terminal
+
+With personal GitHub publishing enabled, you or your agent can draft a PR from a persistent GitHub editor in the reference sandbox image.
+
+```sh
+marimohub publish --title "Update the revenue dashboard" --body-file /tmp/pr.md
+```
+
+Keep the description file outside the repository, or use `--body-file -` to read from stdin.
+
+1. Open the printed link or select **Review pull request** in the editor.
+2. Review the branch and changed files. Edit the title and description as needed.
+3. Select **Publish as @username** to publish with your connected GitHub account.
+
+If the workspace changes before you publish, rerun the command. A new request replaces the previous one once any active confirmation finishes.
+Working notebooks save to their branch first. An existing PR keeps its title and description.
+The review page keeps the editor session active. If publishing fails, retry from the same link. Another authorized reviewer can use it to finish opening the PR. If the server stops during confirmation, the attempt expires after five minutes.
+
+After publication, the link shows the PR URL until maintenance removes the session record and its stored draft text. The PR remains on GitHub.
+
 ### Configuration and account connection
 
 1. Configure a [GitHub App](configuration.md#github-app) with Contents and Pull requests read/write permissions.

@@ -82,6 +82,7 @@ export const WorkingBranchSaveSchema = z.object({
 	session_id: SessionIdSchema,
 	author: UserIdSchema,
 	fingerprint: z.string(),
+	review_digest: z.string().optional(),
 	message: z.string(),
 	co_author: z.object({ name: z.string(), email: z.string() }).optional(),
 	created_at: utcTimestamp(),

@@ -906,9 +906,12 @@ describe('JobRunService', () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		const now = Date.now();
 		const jobPaths = paths.project(pid).notebook(nid).job(job.id);
+		const retained: string[] = [];
 		for (let i = 0; i < 505; i++) {
 			const at = now - 10_000 - i;
-			await finalizedRun(at);
+			const expired = i === 0 || i === 504;
+			const run = await finalizedRun(at, expired ? at : now);
+			if (!expired) retained.push(jobPaths.runIndex(run.run_id));
 		}
 		const missing = runIdAt(now - 11_000);
 		const corrupt = runIdAt(now - 12_000);
@@ -916,10 +919,10 @@ describe('JobRunService', () => {
 		await env.bucket.put(jobPaths.runIndex(corrupt), '');
 		await env.bucket.put(jobPaths.run(corrupt).record, 'invalid');
 
-		expect(await runs.pruneJob(job, 1000, now)).toBe(505);
+		expect(await runs.pruneJob(job, 1000, now)).toBe(2);
 		expect(
 			(await env.bucket.list({ prefix: jobPaths.runIndexPrefix })).objects.map((o) => o.key),
-		).toEqual([jobPaths.runIndex(missing), jobPaths.runIndex(corrupt)]);
+		).toEqual([...retained, jobPaths.runIndex(missing), jobPaths.runIndex(corrupt)]);
 	});
 
 	it('uses a strict cutoff and retains older runs that finished recently', async () => {

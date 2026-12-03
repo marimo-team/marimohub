@@ -8,6 +8,7 @@ import type { SandboxExposureMode } from '../../ports/sandboxExposure';
 import type { Session } from '../../schema';
 import { sessionResourcePath } from '../../sessionOrigin';
 import { joinUrlPath } from '../../url';
+import { PUBLISH_REQUEST_FILE_ENV, SANDBOX_CONTEXT_FILE_ENV } from './sandboxEnvironment';
 import { shellQuote } from './shell';
 import type { PersistenceMode } from './sessionPersistence';
 
@@ -62,6 +63,24 @@ export function buildSandboxContext(input: SandboxContextInput): SandboxContext 
 export function sandboxContextPath(sandboxId: SandboxId): string {
 	// A restored filesystem can contain the previous session's context.
 	return `/tmp/marimohub-context/${sandboxId}.json`;
+}
+
+export function sandboxContextEnv(
+	sandbox: SandboxInstance,
+	contextPath: string,
+	keyPath?: string,
+): Record<string, string> {
+	const resolve = (path: string) => sandbox.resolveProcessPath?.(path) ?? path;
+	return {
+		[SANDBOX_CONTEXT_FILE_ENV]: resolve(contextPath),
+		...(keyPath && {
+			[PUBLISH_REQUEST_FILE_ENV]: resolve(keyPath),
+		}),
+	};
+}
+
+export function publishRequestFilePath(sandboxId: SandboxId): string {
+	return `/tmp/marimohub-publish/${sandboxId}.json`;
 }
 
 export function sandboxContextFile(

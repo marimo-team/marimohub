@@ -1519,6 +1519,7 @@ export const SessionResponseSchema = z
 			.describe(
 				'Version used to provision the session. Working-branch saves preserve this launch provenance.',
 			),
+		pending_publish_request_id: z.uuid().optional(),
 		working_branch_version_id: z
 			.string()
 			.optional()

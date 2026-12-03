@@ -71,6 +71,7 @@ export interface NotebookPaths {
 	code: string;
 	deps: string;
 	version: (vid: VersionId) => VersionPaths;
+	publishRequestPrefix: (requestId: string) => string;
 	proposal: (proposalId: ProposalId) => ProposalPaths;
 	/** Prefix of the notebook's job definitions: `projects/{pid}/notebooks/{nid}/jobs/`. */
 	jobsPrefix: string;
@@ -253,6 +254,7 @@ function notebookPaths(projectBase: string, nid: NotebookId): NotebookPaths {
 		jobIndexPrefix: `${base}/job-index/`,
 		jobIndex: (createdAt: string, jobId: JobId) => `${base}/job-index/${createdAt}_${jobId}.json`,
 		job: (jobId: JobId) => jobPaths(base, jobId),
+		publishRequestPrefix: (id: string) => `${base}/publish-requests/${id}/`,
 		proposal: (proposalId: ProposalId) => {
 			const proposalBase = `${base}/proposals/${proposalId}`;
 			return {

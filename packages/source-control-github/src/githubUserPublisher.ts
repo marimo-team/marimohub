@@ -59,15 +59,24 @@ export class GitHubUserPublisher implements SourceControlPublisher {
 	}
 	async openChangeRequest(input: OpenChangeRequestInput): Promise<OpenChangeRequestResult> {
 		const { writer, commit, user, verification } = await this.prepare(input);
+		// The ref write can succeed even if GitHub's response is lost.
+		await input.verifiedCommits?.add(commit);
 		const ref = await writer.createRef(input.headBranch, commit);
-		if (ref.headCommit !== commit)
+		if (ref.headCommit !== commit && !(await input.verifiedCommits?.has(ref.headCommit)))
 			throw new ConflictError('The proposal branch does not match the verified captured commit');
 		const result = await new GitHubWorkingBranches(this.client, user).openBranchChangeRequest(
 			input,
 		);
-		if (result.headCommit !== commit)
+		if (result.headCommit !== ref.headCommit)
 			throw new ConflictError('The proposal branch changed while opening its pull request');
-		return { ...result, verification };
+		return {
+			...result,
+			verification: {
+				...verification,
+				commit: result.headCommit,
+				url: new URL(result.headCommit, verification.url).href,
+			},
+		};
 	}
 	async updateChangeRequest(input: UpdateChangeRequestInput): Promise<OpenChangeRequestResult> {
 		const { owner, repo } = validateUpdateInput(input, this.client.origin);

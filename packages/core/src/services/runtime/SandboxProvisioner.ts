@@ -11,6 +11,7 @@ import {
 	sameArtifactFingerprints,
 } from './sessionArtifactCache';
 import { mergeRuntimeContributions } from './runtimeContributions';
+import { sandboxContextEnv, publishRequestFilePath } from './sandboxContext';
 import { AGENT_CONTEXT_DIR_ENV } from './sandboxEnvironment';
 import type { SessionEnv } from './sandboxEnvironment';
 import { prepareMarimoPresentation } from '../marimoConfig';
@@ -349,6 +350,7 @@ export interface ProvisionOptions {
 	kernelAuthToken?: string;
 	/** Known content joins pre-launch file writes; otherwise published after exposure resolves. */
 	contextFile?: { path: string; content?: string };
+	publishRequest?: { url: string; key: string };
 	/** Workspace-relative notebook file marimo should open. Defaults to `notebook.py`. */
 	entryNotebook?: string;
 	/**
@@ -1695,8 +1697,18 @@ export class SandboxProvisioner {
 					vars[AGENT_CONTEXT_DIR_ENV] = '';
 				}
 				if (options.contextFile) {
-					vars.MARIMOHUB_CONTEXT_FILE =
-						sandbox.resolveProcessPath?.(options.contextFile.path) ?? options.contextFile.path;
+					const keyPath = publishRequestFilePath(options.sandboxId);
+					if (options.publishRequest) {
+						files.push({ path: keyPath, content: JSON.stringify(options.publishRequest) });
+					}
+					Object.assign(
+						vars,
+						sandboxContextEnv(
+							sandbox,
+							options.contextFile.path,
+							options.publishRequest ? keyPath : undefined,
+						),
+					);
 				}
 				const defaults = { MARIMO_SERVER_TRANSPORT: 'sse', ...sessionEnv?.defaults };
 				const writeFiles = async () => {

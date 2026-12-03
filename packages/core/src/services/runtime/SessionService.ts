@@ -29,6 +29,7 @@ import {
 	TakeoverInProgressError,
 } from '../../errors';
 import {
+	putIfAbsent,
 	acquireSingletonClaim,
 	mutateObject,
 	mutateObjectWithOutcome,
@@ -48,6 +49,7 @@ import {
 	EditorClaimSchema,
 	parseStored,
 	readStored,
+	PullRequestTextSchema,
 	SessionSchema,
 	SessionStartupSchema,
 	SessionStartupCompletionSchema,
@@ -73,7 +75,8 @@ import {
 	sessionModePolicy,
 	sessionPersistsEdits,
 } from './sessionState';
-import { listAllObjects } from '../catalog/storage';
+import { sha256Hex } from '../../internal/sha256';
+import { deleteByPrefix, listAllObjects } from '../catalog/storage';
 import { AppPoolStore } from './AppPoolStore';
 import { pullSourceRootPath, sandboxWorkspaceLayout } from './workspaceLayout';
 
@@ -157,6 +160,7 @@ export interface CreateSessionInput {
 	runtime?: { python_version?: string; marimo_version?: string };
 	sandbox_id?: SandboxId;
 	kernel_auth_token?: string;
+	publish_request_key_hash?: string;
 	sandbox_url?: string;
 	compute_profile?: string;
 	compute_resources?: Session['compute_resources'];
@@ -287,6 +291,27 @@ function countsTowardCap(session: Session, scope: CapScope): boolean {
 class SessionIndexMismatchError extends Error {
 	override readonly name = 'SessionIndexMismatchError';
 }
+
+export function assertActivePublishSession(session: Session) {
+	if (
+		session.status !== 'running' ||
+		session.ended_reason ||
+		!session.sandbox_id ||
+		!sessionPersistsEdits(session) ||
+		[session.expires_at, session.authorization_expires_at].some(
+			(at) => at && Date.parse(at) <= Date.now(),
+		)
+	)
+		throw new ConflictError('A running persistent edit session is required');
+}
+
+function assertPublishAttemptIdle(session: Session) {
+	const attempt = session.publish_draft?.attempt;
+	if (attempt && attempt.until > Date.now())
+		throw new ConflictError('A publication attempt is running');
+}
+
+const PUBLISH_ATTEMPT_LEASE_MS = 5 * 60_000;
 
 export class SessionService {
 	private readonly heartbeats = new SingleFlight<string, Session>();
@@ -544,6 +569,7 @@ export class SessionService {
 			runtime: input.runtime,
 			sandbox_id: input.sandbox_id,
 			kernel_auth_token: input.kernel_auth_token,
+			publish_request_key_hash: input.publish_request_key_hash,
 			sandbox_url: input.sandbox_url,
 			compute_profile: input.compute_profile,
 			compute_resources: input.compute_resources,
@@ -900,6 +926,168 @@ export class SessionService {
 				await owner.recordDurableCapture(session, at, versionId);
 			},
 		);
+	}
+
+	private publishRequestPrefix(session: Session, id: string) {
+		return paths.project(session.project_id).notebook(session.notebook_id).publishRequestPrefix(id);
+	}
+
+	verifiedPublishCommits(session: Session, requestId: string) {
+		const prefix = this.publishRequestPrefix(session, requestId);
+		const key = (sha: string) => `${prefix}verified-commits/${encodeURIComponent(sha)}`;
+		return {
+			add: async (sha: string) => {
+				await putIfAbsent(this.bucket, key(sha), sha);
+			},
+			has: async (sha: string) => !!(await this.bucket.head(key(sha))),
+		};
+	}
+
+	async publishRequestText(session: Session, draft: NonNullable<Session['publish_draft']>) {
+		const key = this.publishRequestPrefix(session, draft.id) + draft.text_hash;
+		const object = await this.bucket.get(key);
+		if (!object) throw new NotFoundError('Publish request text has expired');
+		return readStored(PullRequestTextSchema, object, key);
+	}
+
+	private async preparePublishText(
+		session: Session,
+		id: string,
+		text: { title: string; body: string },
+	) {
+		const value = JSON.stringify({ title: text.title, body: text.body });
+		const hash = await sha256Hex(value);
+		const key = this.publishRequestPrefix(session, id) + hash;
+		return { hash, write: () => putIfAbsent(this.bucket, key, value) };
+	}
+
+	async replacePublishRequest(
+		session: Session,
+		draft: { id: string; digest: string; title: string; body: string },
+	) {
+		assertPublishAttemptIdle(session);
+		const text = await this.preparePublishText(session, draft.id, draft);
+		await text.write();
+		let previous: string | undefined;
+		try {
+			await this.mutate(session.project_id, session.session_id, (current) => {
+				assertActivePublishSession(current);
+				assertPublishAttemptIdle(current);
+				if (current.working_branch_version_id !== session.working_branch_version_id)
+					throw new ConflictError('The working branch changed during submission. Submit again.');
+				if (current.sandbox_id !== session.sandbox_id)
+					throw new ConflictError('The runtime changed');
+				previous = current.publish_draft?.id;
+				return {
+					...current,
+					publish_draft: { id: draft.id, digest: draft.digest, text_hash: text.hash },
+				};
+			});
+		} catch (error) {
+			// A rejected CAS leaves this server-generated request ID unreferenced.
+			if (
+				error instanceof ConflictError &&
+				(await this.getSession(session.project_id, session.session_id)).publish_draft?.id !==
+					draft.id
+			)
+				await deleteByPrefix(this.bucket, this.publishRequestPrefix(session, draft.id));
+			throw error;
+		}
+		if (previous && previous !== draft.id)
+			await deleteByPrefix(this.bucket, this.publishRequestPrefix(session, previous));
+	}
+
+	async claimPublishRequest(
+		pid: ProjectId,
+		sid: SessionId,
+		id: string,
+		actor: UserId,
+		text: { title: string; body: string },
+		workingBranch = false,
+	) {
+		const initial = await this.getSession(pid, sid);
+		const payload = await this.preparePublishText(initial, id, text);
+		const check = (current: Session) => {
+			const draft = current.publish_draft;
+			if (draft?.id !== id)
+				throw new ConflictError('This publish request was dismissed or replaced');
+			if (draft.pull_request_url) return draft;
+			assertActivePublishSession(current);
+			assertPublishAttemptIdle(current);
+			if (draft.reviewer === actor && draft.text_hash !== payload.hash)
+				throw new ConflictError(
+					'This publish request was already confirmed with different PR text.',
+				);
+			return draft;
+		};
+		const existing = check(initial);
+		if (existing.pull_request_url) return existing;
+		await payload.write();
+		const attempt = { id: crypto.randomUUID(), until: Date.now() + PUBLISH_ATTEMPT_LEASE_MS };
+		const session = await this.mutate(pid, sid, (current) => {
+			const draft = check(current);
+
+			if (draft.pull_request_url) return null;
+			return {
+				...current,
+				publish_draft: {
+					...draft,
+					text_hash: payload.hash,
+					reviewer: actor,
+					...(workingBranch && { save_reviewer: draft.save_reviewer ?? draft.reviewer ?? actor }),
+					attempt,
+				},
+			};
+		});
+		return session.publish_draft!;
+	}
+
+	async updatePublishAttempt(
+		pid: ProjectId,
+		sid: SessionId,
+		attemptId: string,
+		update:
+			| 'check'
+			| 'release'
+			| { saved_commit?: string; save_reviewer: UserId }
+			| { pull_request_url: string },
+	) {
+		const renewUntil = Date.now() + PUBLISH_ATTEMPT_LEASE_MS;
+		await this.mutate(pid, sid, (current) => {
+			const draft = current.publish_draft;
+			if (!draft?.attempt || draft.attempt.id !== attemptId) {
+				if (update === 'release' || (typeof update === 'object' && 'pull_request_url' in update))
+					return null;
+				throw new ConflictError('This publish request was replaced or dismissed');
+			}
+			if (update === 'check') {
+				assertActivePublishSession(current);
+				if (draft.attempt.until >= renewUntil) return null;
+				return {
+					...current,
+					publish_draft: {
+						...draft,
+						attempt: { ...draft.attempt, until: renewUntil },
+					},
+				};
+			}
+			if (typeof update === 'object' && 'pull_request_url' in update)
+				return { ...current, publish_draft: { ...draft, ...update, attempt: undefined } };
+			if (update === 'release')
+				return { ...current, publish_draft: { ...draft, attempt: undefined } };
+			return { ...current, publish_draft: { ...draft, ...update } };
+		});
+	}
+
+	async dismissPublishRequest(pid: ProjectId, sid: SessionId, id: string) {
+		let dismissed = false;
+		const session = await this.mutate(pid, sid, (current) => {
+			dismissed = current.publish_draft?.id === id;
+			if (!dismissed) return null;
+			assertPublishAttemptIdle(current);
+			return { ...current, publish_draft: undefined };
+		});
+		if (dismissed) await deleteByPrefix(this.bucket, this.publishRequestPrefix(session, id));
 	}
 
 	async recordCaptureAttempt(session: Session): Promise<void> {
@@ -2963,14 +3151,22 @@ export class SessionService {
 		const now = Date.now();
 		const records: Session[] = [];
 
-		// Bounded-parallel scan; the actual removal is already a single batch delete.
-		const candidates = await this.scanSessions((session, obj) => {
+		const candidates = await this.scanSessions(async (session, obj) => {
 			records.push(session);
-			return isTerminal(session.status) &&
-				(!session.sandbox_id || !!session.sandbox_reclaimed_at) &&
-				now - new Date(session.last_heartbeat).getTime() > retentionMs
-				? obj.key
-				: undefined;
+			if (
+				!isTerminal(session.status) ||
+				hasUnreclaimedSandbox(session) ||
+				now - Date.parse(session.last_heartbeat) <= retentionMs
+			)
+				return;
+			if (session.publish_draft) {
+				// Keep the request ID discoverable until all its payloads have been removed.
+				await deleteByPrefix(
+					this.bucket,
+					this.publishRequestPrefix(session, session.publish_draft.id),
+				);
+			}
+			return obj.key;
 		});
 		const toDelete = candidates.filter((k): k is string => k !== undefined);
 

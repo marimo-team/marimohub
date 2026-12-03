@@ -60,6 +60,7 @@ import {
 	expectError,
 	expectOk,
 	expectPage,
+	stubSourceControl,
 	makeTestWif,
 } from '../testing';
 import { captureLogEvents } from '../testing/logs';
@@ -1524,6 +1525,19 @@ describe('Session routes', () => {
 			};
 		}
 
+		it('omits sandbox publish credentials when personal GitHub publishing is disabled', async () => {
+			const synced = await createSyncedNotebook(INLINE_CODE);
+			const { sb, post } = await startSessionApi(synced);
+			const { session_id } = await expectOk<ApiSession>(await post());
+			expect(
+				(await createServices(bucket).sessions.getSession(pid, session_id))
+					.publish_request_key_hash,
+			).toBeUndefined();
+			expect(
+				sb.calls.writeFile.some((file) => file.path.startsWith('/tmp/marimohub-publish/')),
+			).toBe(false);
+		});
+
 		it('installs PEP 723 pins for a git-synced entry notebook that declares them', async () => {
 			const synced = await createSyncedNotebook(INLINE_CODE);
 			const { sb, post } = await startSessionApi(synced);
@@ -1585,6 +1599,11 @@ describe('Session routes', () => {
 				userId: ACTOR,
 				compute: fakeComputeFrom(sb.instance, { capabilities: { multiPort: true } }),
 				deps: {
+					githubPublishActor: 'user',
+					sourceControl: {
+						...stubSourceControl({ publisher: { provider: 'github', openChangeRequest: vi.fn() } }),
+						publicationActor: vi.fn(),
+					},
 					sandbox: sandboxConfig({
 						surfaces: {
 							vscode: {
@@ -1607,6 +1626,17 @@ describe('Session routes', () => {
 			await vi.waitFor(() => {
 				const surface = sb.calls.startProcess.find(({ cmd }) => cmd.includes('code-server'));
 				expect(surface?.options?.cwd).toBe('/workspace/python');
+				const env = surface!.options!.env!;
+				expect(sb.calls.setEnvVars).toContainEqual(
+					expect.objectContaining({
+						MARIMOHUB_CONTEXT_FILE: env.MARIMOHUB_CONTEXT_FILE,
+						MARIMOHUB_PUBLISH_REQUEST_FILE: env.MARIMOHUB_PUBLISH_REQUEST_FILE,
+					}),
+				);
+				expect(sb.calls.writeFile).toContainEqual({
+					path: env.MARIMOHUB_PUBLISH_REQUEST_FILE,
+					content: expect.stringContaining('"key":"mhub_review_'),
+				});
 			});
 		});
 

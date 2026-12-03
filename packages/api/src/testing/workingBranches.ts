@@ -1,3 +1,4 @@
+import { sha256Hex } from '@marimo-hub/core/sha256';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, onTestFinished, vi } from 'vitest';
@@ -114,7 +115,7 @@ export async function workingBranchFixture() {
 		{ name: 'P', description: '' },
 		ACTOR,
 	);
-	async function session(nid: NotebookId) {
+	async function session(nid: NotebookId, publishRequestKey?: string) {
 		const detail = await api.deps.services.notebooks.getNotebook(project.id, nid);
 		const created = await api.deps.services.sessions.createSession({
 			project_id: project.id,
@@ -122,6 +123,7 @@ export async function workingBranchFixture() {
 			user_id: ACTOR,
 			sandbox_id: createSandboxId(),
 			source_version_id: detail.source.current_version_id!,
+			publish_request_key_hash: publishRequestKey && (await sha256Hex(publishRequestKey)),
 		});
 		await api.deps.services.sessions.setRunning(
 			project.id,

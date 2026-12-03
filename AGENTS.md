@@ -174,7 +174,7 @@ These CAS-managed records also have one writer each:
 - `ProjectService` owns the retention cursor at `_system/project-purge-cursor.json`.
 - `NotebookService` owns the retention cursor at `_system/notebook-purge-cursor.json`.
 - `NotebookService` owns each local notebook `source.json` publication head, immutable version payloads, and capture sidecars. Every accepted capture, including unchanged content, advances that head with ETag CAS. Editor handover and artifact GC use the same publication fence.
-- `SessionService` owns session stop attempts, bounded receipts, save-dirty generations, durable-capture acknowledgements, and the startup progress and startup-completion receipt fields in each session record.
+- `SessionService` owns session stop attempts, bounded receipts, save-dirty generations, durable-capture acknowledgements, the pending terminal publish request and its renewable confirmation lease, and the startup progress and startup-completion receipt fields in each session record. It keeps immutable PR text and verified commit SHAs under the notebook’s `publish-requests/{id}/` prefix and removes them on replacement, dismissal, or terminal session reaping.
 - `NotebookService` owns the notebook artifact rotation cursor at
   `_system/notebook-gc-cursor.json`, written by CAS in `sweepNotebookArtifacts`.
 - `MaintenanceService` owns the snapshot-expiry cursor at `_system/snapshot-expiry-cursor.json`,

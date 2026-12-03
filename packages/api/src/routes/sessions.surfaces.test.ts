@@ -433,6 +433,8 @@ describe('Session surface routes', () => {
 			`'OPENCODE_CONFIG=/tmp/.marimohub/surfaces/${session.session_id}/opencode/config/opencode/opencode.json'`,
 		);
 		expect(calls.startProcess.at(-1)?.options?.env).toEqual({
+			MARIMOHUB_CONTEXT_FILE: calls.setEnvVars.find((env) => env.MARIMOHUB_CONTEXT_FILE)
+				?.MARIMOHUB_CONTEXT_FILE,
 			MARIMOHUB_KERNEL_URL: 'http://127.0.0.1:2718/',
 			MARIMOHUB_KERNEL_TOKEN_FILE: '',
 		});
