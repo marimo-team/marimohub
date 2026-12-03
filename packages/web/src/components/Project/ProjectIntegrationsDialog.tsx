@@ -335,6 +335,7 @@ function IntegrationsContent({
 				<EditorView scope={scope} kind={view.kind} onDone={closeEditor} />
 			) : view.mode === 'edit' ? (
 				<EditorView
+					key={view.entry.id}
 					scope={scope}
 					kind={kinds.find((k) => k.kind === view.entry.kind)}
 					entry={view.entry}
@@ -908,12 +909,18 @@ function EditorView({
 }) {
 	const editing = entry !== undefined;
 	const detailQuery = useIntegrationDetailQuery(scope, entry?.id);
-	const detail = detailQuery.data?.detail;
+	const [opened, setOpened] = useState<typeof detailQuery.data>();
+	if (opened && blocksIntegrationEditor(detailQuery)) {
+		setOpened(undefined);
+	} else if (!opened && detailQuery.isFetchedAfterMount && detailQuery.isSuccess) {
+		setOpened(detailQuery.data);
+	}
+	const detail = opened?.detail;
 	if (!kind) {
 		// A stored custom kind may be unavailable after a deployment change.
 		return <p className="text-muted-foreground">This integration's kind is not available.</p>;
 	}
-	if (editing && blocksIntegrationEditor(detailQuery)) {
+	if (editing && detailQuery.isError && !opened) {
 		return <p className="text-destructive">Could not load this integration. Go back and retry.</p>;
 	}
 	if (editing && detail === undefined) return <Skeleton className="h-40" />;
@@ -928,7 +935,7 @@ function EditorView({
 				(buildDefaults(kind.json_schema as JsonSchemaNode) as Record<string, unknown>)
 			}
 			entryId={detail?.id}
-			initialEtag={detailQuery.data?.etag}
+			etag={opened?.etag}
 			onDone={onDone}
 		/>
 	);
@@ -940,7 +947,7 @@ function EditorForm({
 	initialName,
 	initialConfig,
 	entryId,
-	initialEtag,
+	etag,
 	onDone,
 }: {
 	scope: IntegrationsScope;
@@ -948,13 +955,12 @@ function EditorForm({
 	initialName: string;
 	initialConfig: Record<string, unknown>;
 	entryId?: string;
-	initialEtag?: string;
+	etag?: string;
 	onDone: () => void;
 }) {
 	const editing = entryId !== undefined;
 	const schema = kind.json_schema as JsonSchemaNode;
 	const hints = kind.ui_hints as UiHints;
-	const [etag] = useState(initialEtag);
 	const [name, setName] = useState(initialName);
 	const [config, setConfig] = useState(initialConfig);
 	const [validationMode, setValidationMode] = useState<'save' | 'test' | null>(null);

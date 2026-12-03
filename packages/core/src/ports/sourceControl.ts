@@ -138,6 +138,8 @@ export interface WorkingBranchInspection {
 		url: string;
 		state: 'open' | 'closed' | 'merged';
 		headBranch: string;
+		/** The PR's observed head when the provider reads the PR separately from the branch. */
+		headCommit?: string;
 		baseBranch: string;
 	};
 }

@@ -8,6 +8,7 @@ import { Toaster } from 'sonner';
 import { OrgIntegrationsDialog, ProjectIntegrationsPanel } from './ProjectIntegrationsDialog';
 import type { IntegrationDetail, IntegrationEntry, IntegrationKind, ProjectDetail } from '@/types';
 import { projectKeys } from '@/api/queryKeys';
+import { deferred } from '@/test/deferred';
 import { createTestQueryClient, setupUser } from '@/test/render';
 
 const PID = 'p_1';
@@ -858,6 +859,38 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 		});
 	});
 
+	it.each(['updated', 'unavailable'] as const)(
+		'waits for an %s detail when reopening a cached integration',
+		async (outcome) => {
+			const { user, calls } = await openEditor();
+			expect(await screen.findByLabelText('Host')).toHaveValue('db.internal');
+			await user.click(screen.getByRole('button', { name: 'Back' }));
+			const response = deferred<Response>();
+			vi.mocked(fetch).mockReturnValueOnce(response.promise);
+			await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+			expect(screen.queryByLabelText('Host')).not.toBeInTheDocument();
+			await act(async () =>
+				response.resolve(
+					outcome === 'updated'
+						? ok({ ...detail, config: { ...detail.config, host: 'updated.internal' } }, 200, {
+								etag: '"2"',
+							})
+						: serverError(),
+				),
+			);
+			if (outcome === 'unavailable') {
+				expect(await screen.findByText(/Could not load this integration/)).toBeInTheDocument();
+				expect(screen.queryByLabelText('Host')).not.toBeInTheDocument();
+				return;
+			}
+			expect(await screen.findByLabelText('Host')).toHaveValue('updated.internal');
+			await user.click(screen.getByRole('button', { name: 'Save changes' }));
+			await waitFor(() =>
+				expect(calls.find((call) => call.method === 'PATCH')?.headers['if-match']).toBe('"2"'),
+			);
+		},
+	);
+
 	it('saves against the version opened even after a background detail refresh', async () => {
 		const { user, calls, client, details } = await openEditor();
 		const host = await screen.findByLabelText('Host');
@@ -900,12 +933,24 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 	);
 
 	it('closes the draft when a detail refresh finds the integration gone', async () => {
-		const { user, client } = await openEditor();
+		const { user, client, details } = await openEditor();
 		await user.type(await screen.findByLabelText('Host'), '-draft');
-		vi.mocked(fetch).mockResolvedValueOnce(notFound());
-		await act(() => client.refetchQueries({ queryKey: projectKeys.integration(PID, 'i_1') }));
-		expect(await screen.findByText(/Could not load this integration/)).toBeInTheDocument();
-		expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument();
+		const refresh = () =>
+			act(() => client.refetchQueries({ queryKey: projectKeys.integration(PID, 'i_1') }));
+		for (const response of [notFound(), serverError()]) {
+			vi.mocked(fetch).mockResolvedValueOnce(response);
+			await refresh();
+			expect(await screen.findByText(/Could not load this integration/)).toBeInTheDocument();
+			expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument();
+		}
+
+		details.i_1 = {
+			...detail,
+			current_version: 2,
+			config: { ...detail.config, host: 'restored.internal' },
+		};
+		await refresh();
+		expect(await screen.findByLabelText('Host')).toHaveValue('restored.internal');
 	});
 
 	it('omits absent vended S3 settings from R2 readiness, connection tests, and saves', async () => {

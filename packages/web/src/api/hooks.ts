@@ -828,6 +828,7 @@ export function useIntegrationDetailQuery(scope: IntegrationsScope, integrationI
 				? integrationKeys.orgDetail(integrationId ?? '')
 				: projectKeys.integration(scope.pid, integrationId ?? ''),
 		enabled: Boolean(integrationId),
+		refetchOnMount: 'always',
 		queryFn: async () => {
 			const iid = integrationId ?? '';
 			const result = await apiDataWithResponse(

@@ -1181,6 +1181,13 @@ export class WorkingBranchService {
 					throw new ConflictError(
 						'Working branch publication ended; create a new working notebook',
 					);
+				const expected = input.expectedHeadCommit;
+				const pullHead = inspection.changeRequest?.headCommit;
+				if (
+					expected &&
+					(inspection.headCommit !== expected || (pullHead !== undefined && pullHead !== expected))
+				)
+					throw new ConflictError('The branch changed while opening its pull request');
 			};
 			const remote = await writer.inspectBranch({
 				repository: source.repo,
@@ -1189,14 +1196,8 @@ export class WorkingBranchService {
 			});
 			const existing = storedChangeRequest(remote);
 			await recordInspection(remote, existing);
-			if (
-				input.expectedHeadCommit &&
-				((!remote.changeRequest && publicationActor?.kind !== 'user') ||
-					remote.headCommit !== input.expectedHeadCommit)
-			)
-				throw new ConflictError(
-					'Publishing identity or branch head changed. Review again before publishing.',
-				);
+			if (input.expectedHeadCommit && !remote.changeRequest && publicationActor?.kind !== 'user')
+				throw new ConflictError('Publishing identity changed. Review again before publishing.');
 			if (remote.headCommit !== source.commit)
 				throw new ConflictError('Working branch moved; synchronize before opening its PR');
 			if (existing) return existing;
@@ -1225,8 +1226,6 @@ export class WorkingBranchService {
 			const opened = storedChangeRequest(inspected);
 			if (!opened) throw new UnavailableError('Could not verify the opened PR');
 			await recordInspection(inspected, opened);
-			if (input.expectedHeadCommit && inspected.headCommit !== input.expectedHeadCommit)
-				throw new ConflictError('The branch changed while opening its pull request');
 			return opened;
 		});
 	}

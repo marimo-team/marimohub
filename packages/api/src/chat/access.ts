@@ -2,7 +2,7 @@ import { withAbortSignal } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, Project, ProjectId } from '@marimo-hub/core';
 import { ForbiddenError, NotFoundError } from '@marimo-hub/core/errors';
 import type { ApiDeps, ResolvedApiDeps } from '../context';
-import { loadVisibleProject, principalDeadline } from '../shared';
+import { delegatedPrincipalFailure, loadVisibleProject, principalDeadline } from '../shared';
 
 export interface ConversationOperationContext {
 	deps: ResolvedApiDeps;
@@ -34,20 +34,17 @@ export function chatPrincipalDeadline(principal: AuthenticatedPrincipal): number
 	return deadline;
 }
 
-/** Re-check the principal mid-turn: a long response must not outlive a suspension. */
 export async function assertChatPrincipalCurrent(
 	deps: Pick<ApiDeps, 'services'>,
 	principal: AuthenticatedPrincipal,
 	signal?: AbortSignal,
 ): Promise<void> {
 	signal?.throwIfAborted();
-	chatPrincipalDeadline(principal);
-	const suspended = await withAbortSignal(
-		deps.services.identities.isSuspended(principal.id),
-		signal,
-	);
+	const failure = await withAbortSignal(delegatedPrincipalFailure(deps, principal), signal);
 	signal?.throwIfAborted();
-	if (suspended) throw new ForbiddenError('User account is suspended');
+	if (failure === 'expired') throw new ForbiddenError('Chat authorization has expired');
+	if (failure === 'revoked') throw new ForbiddenError('Personal access token has been revoked');
+	if (failure === 'suspended') throw new ForbiddenError('User account is suspended');
 }
 
 export async function loadAuthorizedChatProject({

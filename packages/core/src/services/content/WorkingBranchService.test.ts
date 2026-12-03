@@ -134,8 +134,8 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		expect(writer.openBranchChangeRequest).not.toHaveBeenCalled();
 	});
 
-	it.each(['moved', 'closed'] as const)(
-		'rejects a reviewed PR that %s during creation',
+	it.each(['branch moved', 'PR head moved', 'PR closed'] as const)(
+		'rejects a reviewed PR after creation and on retry when the %s',
 		async (change) => {
 			registry.publicationActor = personalActor;
 			vi.mocked(writer.openBranchChangeRequest).mockImplementationOnce(
@@ -147,12 +147,13 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 						url: 'https://github.com/owner/repo/pull/1',
 					};
 					vi.mocked(writer.inspectBranch).mockResolvedValue({
-						headCommit: change === 'moved' ? 'later' : 'base',
+						headCommit: change === 'branch moved' ? 'later' : 'base',
 						containsCommit: true,
 						changeRequest: {
 							...result,
+							headCommit: change === 'PR head moved' ? 'later' : 'base',
 							baseBranch,
-							state: change === 'closed' ? 'closed' : 'open',
+							state: change === 'PR closed' ? 'closed' : 'open',
 						},
 					});
 					return result;

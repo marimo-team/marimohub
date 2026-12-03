@@ -17,7 +17,7 @@ const principal: AuthenticatedPrincipal = {
 	},
 };
 
-function connectWithChat(deps: ReturnType<typeof makeTestDeps>, who = principal) {
+function connectWithChat(deps: ReturnType<typeof makeTestDeps>, who: AuthenticatedPrincipal) {
 	return connectMcpClient(deps, who, mcpRequest, (server) =>
 		registerConversationTools(server, deps, who, mcpRequest),
 	);
@@ -58,7 +58,10 @@ describe('project_conversations MCP tool', () => {
 			await api.request('POST', '/projects', { name: 'Sales', description: 'd' }),
 			201,
 		);
-		const client = await connectWithChat(api.deps);
+		const issued = await api.deps.services.tokens.create({ name: 'chat' }, ACTOR);
+		const caller = await api.deps.services.tokens.verify(issued.token);
+		if (!caller) throw new Error('Expected active PAT');
+		const client = await connectWithChat(api.deps, caller);
 		const call = async (action: Record<string, unknown>) => {
 			const reply = await client.callTool({
 				name: 'project_conversations',

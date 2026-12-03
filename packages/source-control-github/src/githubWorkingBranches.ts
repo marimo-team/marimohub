@@ -219,14 +219,9 @@ export class GitHubWorkingBranches implements WorkingBranchWriter {
 			if (pull.number !== input.changeRequestNumber || pull.headBranch !== input.branch) {
 				throw new ConflictError('The pull request no longer tracks this working branch');
 			}
-			const { headCommit: _headCommit, ...metadata } = pull;
-			changeRequest = metadata;
+			changeRequest = pull;
 		} else {
-			const pull = await this.findPull(ctx, input.branch);
-			if (pull) {
-				const { headCommit: _headCommit, ...metadata } = pull;
-				changeRequest = metadata;
-			}
+			changeRequest = await this.findPull(ctx, input.branch);
 		}
 		return { headCommit, containsCommit, ...(changeRequest ? { changeRequest } : {}) };
 	}

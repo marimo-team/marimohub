@@ -112,6 +112,21 @@ export function principalDeadline(principal: AuthenticatedPrincipal): number {
 	);
 }
 
+export async function delegatedPrincipalFailure(
+	deps: Pick<ApiDeps, 'services'>,
+	principal: AuthenticatedPrincipal,
+): Promise<'revoked' | 'suspended' | 'expired' | undefined> {
+	const { credential, id } = principal;
+	if (!(principalDeadline(principal) > Date.now())) return 'expired';
+	if (
+		credential.kind === 'personal-access-token' &&
+		!(await deps.services.tokens.isActiveFor(id, credential.id))
+	)
+		return 'revoked';
+	if (await deps.services.identities.isSuspended(id)) return 'suspended';
+	return undefined;
+}
+
 /** Why a principal cannot use a bearer-token-only surface, or `undefined` when it can. */
 export async function bearerPrincipalFailure(
 	deps: Pick<ApiDeps, 'services'>,

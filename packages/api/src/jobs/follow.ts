@@ -26,7 +26,12 @@ import type {
 } from '@marimo-hub/core/jobs';
 import { sseResponse } from '@marimo-hub/host-protocol';
 import type { ApiDeps, HonoEnv } from '../context';
-import { fail, principalDeadline, resolvePublicBaseUrlFor } from '../shared';
+import {
+	delegatedPrincipalFailure,
+	fail,
+	principalDeadline,
+	resolvePublicBaseUrlFor,
+} from '../shared';
 import { loadReadableRun, requireJobs } from './operations';
 
 export const RUN_FOLLOW_PATH = '/api/run-follow/v1';
@@ -81,13 +86,7 @@ export async function runFollowView(
 
 /** The follower's live access to the run: the access that reading the run's output needs. */
 async function authorizeFollower(deps: ApiDeps, claims: RunFollowTokenClaims): Promise<JobRun> {
-	const { id, credential } = claims.principal;
-	if (
-		!(principalDeadline(claims.principal) > Date.now()) ||
-		(credential.kind === 'personal-access-token' &&
-			!(await deps.services.tokens.isActiveFor(id, credential.id))) ||
-		(await deps.services.identities.isSuspended(id))
-	) {
+	if (await delegatedPrincipalFailure(deps, claims.principal)) {
 		throw new NotFoundError('Run not found');
 	}
 	const { run } = await loadReadableRun(
