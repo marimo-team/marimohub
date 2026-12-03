@@ -26,6 +26,7 @@ import {
 	ProjectId,
 	sleep,
 	SubdomainExposure,
+	PUBLISH_REQUEST_API_PATH,
 	UnavailableError,
 } from '@marimo-hub/core';
 import type { ApiDeps, HonoEnv, ResolvedApiDeps } from './context';
@@ -42,6 +43,7 @@ import notebooksApp from './routes/notebooks';
 import previewsApp from './routes/previews';
 import thumbnailsApp from './routes/thumbnails';
 import changeRequestsApp from './routes/changeRequests';
+import publishRequestsApp, { createSandboxPublishRequestsApp } from './routes/publishRequests';
 import workingBranchesApp from './routes/workingBranches';
 import projectsApp from './routes/projects';
 import projectAlertsApp from './routes/projectAlerts';
@@ -505,6 +507,7 @@ export function createApi(rawDeps: ApiDeps) {
 	app.route('/', createOidcDiscovery(deps));
 	app.route('/', createMcpApp(deps));
 	app.route('/api/host/v1', createHostApp(deps));
+	app.route(PUBLISH_REQUEST_API_PATH, createSandboxPublishRequestsApp(deps));
 	app.route(APP_JOBS_PATH, createAppJobsApp(deps));
 	// The follow view of a live run calls this from an opaque-origin frame with a
 	// run-scoped token, so it also mounts outside the cookie-auth and CSRF guards.
@@ -644,6 +647,7 @@ export function createApi(rawDeps: ApiDeps) {
 	app.route(API_PREFIX, previewsApp);
 	app.route(API_PREFIX, appsApp);
 	app.route(API_PREFIX, changeRequestsApp);
+	app.route(API_PREFIX, publishRequestsApp);
 	app.route(API_PREFIX, workingBranchesApp);
 	app.route(API_PREFIX, sessionsApp);
 	app.route(API_PREFIX, jobsApp);

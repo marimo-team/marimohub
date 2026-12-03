@@ -6,7 +6,7 @@ import { StartupProgress } from './StartupProgress';
 import { PageTitle } from '@/components/ui/PageTitle';
 import { useMemo, useState } from 'react';
 import { NOTEBOOK_IFRAME_SANDBOX } from '@marimo-hub/notebook-bridge/host';
-import { useParams, useNavigate, useLocation } from 'react-router-dom';
+import { Link, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { AlertTriangle, AppWindow, ArrowLeft, Bot, Code2, Eye, FileCode2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/Button';
@@ -581,6 +581,13 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		userQuery,
 		users,
 	} = model;
+	const workingBranch = notebook?.source.type === 'git' && !!notebook.source.working_branch;
+	const canWriteWorkingBranch =
+		!isApp &&
+		canEditProject(model.linkRole ?? null) &&
+		!!sourceProvider &&
+		!!capabilities?.source_control?.working_branch_providers?.includes(sourceProvider);
+	const canReviewPublishRequest = workingBranch ? canWriteWorkingBranch : canOpenChangeRequest;
 	const supportSession = session
 		? { id: session.session_id, project_id: session.project_id, notebook_id: nid! }
 		: undefined;
@@ -622,8 +629,16 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 					)}
 				</div>
 				<div className="ml-auto flex flex-wrap items-center justify-end gap-2 max-md:gap-1">
+					{session?.pending_publish_request_id && canReviewPublishRequest && (
+						<Link
+							className="text-sm underline"
+							to={`/projects/${pid}/notebooks/${nid}/sessions/${session.session_id}/publish/${session.pending_publish_request_id}`}
+						>
+							Review pull request
+						</Link>
+					)}
 					<HelpMenu linkRole={model.linkRole} session={supportSession} />
-					{notebook?.source.type === 'git' && notebook.source.working_branch ? (
+					{workingBranch ? (
 						<WorkingBranchActions
 							onSaved={model.acknowledgeWorkingBranchSave}
 							canManage={canManageLinks}
@@ -635,13 +650,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 									? session.session_id
 									: undefined
 							}
-							canWrite={
-								!isApp &&
-								canEditProject(model.linkRole ?? null) &&
-								!!capabilities?.source_control?.working_branch_providers?.includes(
-									sourceProvider ?? '',
-								)
-							}
+							canWrite={canWriteWorkingBranch}
 						/>
 					) : (
 						<ChangeRequestActions

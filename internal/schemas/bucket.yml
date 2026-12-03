@@ -6349,6 +6349,8 @@ components:
             - commit
         target_proposal_id:
           type: string
+        branch_proposal_id:
+          type: string
         changes:
           minItems: 1
           maxItems: 1000
@@ -6941,6 +6943,8 @@ components:
         author:
           type: string
         fingerprint:
+          type: string
+        review_digest:
           type: string
         message:
           type: string
@@ -8205,6 +8209,47 @@ components:
         kernel_auth_token:
           type: string
           pattern: ^mhub_kernel_[A-Za-z0-9_-]{43}$
+        publish_request_key_hash:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        publish_draft:
+          type: object
+          properties:
+            text_hash:
+              type: string
+              pattern: ^[0-9a-f]{64}$
+            attempt:
+              type: object
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                  pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                until:
+                  type: number
+              required:
+                - id
+                - until
+            saved_commit:
+              type: string
+            save_reviewer:
+              type: string
+            id:
+              type: string
+              format: uuid
+              pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+            reviewer:
+              type: string
+            pull_request_url:
+              type: string
+              format: uri
+            digest:
+              type: string
+              pattern: ^[0-9a-f]{64}$
+          required:
+            - text_hash
+            - id
+            - digest
         sandbox_url:
           type: string
         compute_profile:

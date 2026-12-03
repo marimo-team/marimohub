@@ -4,9 +4,9 @@ import { useSandboxPreconnect } from './useSandboxPreconnect';
 import { leaveAppVisit } from '@/api/sessionVisits';
 import { MAX_TIMER_DELAY_MS } from '@marimo-hub/core/async';
 import { APP_HEARTBEAT_INTERVAL_MS } from '@marimo-hub/core/constants';
-import { heartbeatRetryDelay } from '@/api/sessionRetryPolicy';
+import { useSessionHeartbeat } from './useSessionHeartbeat';
 import { useAsyncLoop } from './useAsyncLoop';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { RetainedEditorContext } from '@/context/RetainedEditorContext';
 import { apiClient, apiData, ApiRequestError } from '@/api/client';
@@ -21,11 +21,7 @@ import { isNotFoundError } from '@/api/request';
 import { useGeneration } from '@/hooks/useGeneration';
 import type { Session, User } from '@/types';
 import type { SandboxStartupSnapshot } from '@marimo-hub/core/ports/sandbox';
-import {
-	EDITOR_HEARTBEAT_INTERVAL_MS,
-	sessionStartPollDelayMs,
-	sessionStartupDeadlineMs,
-} from '@/lib/sessions';
+import { sessionStartPollDelayMs, sessionStartupDeadlineMs } from '@/lib/sessions';
 
 const DEFAULT_APP_HEARTBEAT_INTERVAL_SECONDS = APP_HEARTBEAT_INTERVAL_MS / 1000;
 
@@ -547,49 +543,15 @@ export function useNotebookSession(
 		(!!session?.stop && session.stop.outcome !== 'stopped') ||
 		(mode === 'app' && session?.status === 'starting');
 
-	const sendHeartbeat = async (signal: AbortSignal): Promise<number | null> => {
-		const current = sessionRef.current;
-		if (!current || !heartbeatActive) return null;
-		const gen = generation.current();
-		try {
-			const next = await apiData(
-				apiClient.POST('/api/v1/projects/{pid}/notebooks/{nid}/sessions/{sid}/heartbeat', {
-					signal,
-					timeout: 10_000,
-					...(mode === 'app' && current.app_assignment ? { body: current.app_assignment } : {}),
-					params: { path: { pid: projectId, nid: notebookId, sid: current.session_id } },
-				}),
-			);
-			if (!signal.aborted && generation.isCurrent(gen)) updateRunningSession(next);
-		} catch (error) {
-			if (signal.aborted || !generation.isCurrent(gen)) return null;
-			if (isNotFoundError(error)) concludeSession('gone');
-			else if (error instanceof ApiRequestError && error.status === 403) concludeAccessLost();
-			else if (error instanceof ApiRequestError && error.code === 'APP_ASSIGNMENT_EXPIRED')
-				concludeSession('expired');
-			else return error instanceof ApiRequestError ? (error.retryAfterMs ?? 0) : 0;
-		}
-		return null;
-	};
-	const heartbeatSessionId = heartbeatActive ? session?.session_id : undefined;
-	const heartbeatKey = useMemo(
-		() => (heartbeatSessionId ? { heartbeatSessionId, mode, appHeartbeatIntervalSeconds } : null),
-		[heartbeatSessionId, mode, appHeartbeatIntervalSeconds],
-	);
-	useAsyncLoop({
-		key: heartbeatKey,
-		initial: { failures: 0, retryAfter: 0 },
-		delay: ({ failures, retryAfter }) => {
-			const interval =
-				mode === 'app'
-					? appHeartbeatIntervalSeconds * 1000 * (0.8 + Math.random() * 0.2)
-					: EDITOR_HEARTBEAT_INTERVAL_MS;
-			return heartbeatRetryDelay(failures, interval, retryAfter, Math.random());
-		},
-		step: async ({ failures }, signal) => {
-			const failureDelay = await sendHeartbeat(signal);
-			return { failures: failureDelay === null ? 0 : failures + 1, retryAfter: failureDelay ?? 0 };
-		},
+	useSessionHeartbeat({
+		pid: projectId,
+		nid: notebookId,
+		sid: heartbeatActive ? session?.session_id : undefined,
+		appIntervalSeconds: mode === 'app' ? appHeartbeatIntervalSeconds : undefined,
+		assignment: mode === 'app' ? session?.app_assignment : undefined,
+		generation,
+		onSession: updateRunningSession,
+		onEnded: (reason) => (reason === 'forbidden' ? concludeAccessLost() : concludeSession(reason)),
 		onError: onLoopError,
 	});
 

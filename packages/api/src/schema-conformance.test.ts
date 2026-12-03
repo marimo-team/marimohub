@@ -202,6 +202,8 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 			'runtime',
 			'sandbox_id',
 			'kernel_auth_token',
+			'publish_request_key_hash',
+			'publish_draft',
 			'reconnect_reference',
 			'reclaim_probe_failed_since',
 			'sandbox_origin_url',
@@ -216,6 +218,7 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 		];
 		// These fields are resolved per request, never stored on the session.
 		const responseOnlyFields = [
+			'pending_publish_request_id',
 			'app_assignment',
 			'app_pool',
 			'can',

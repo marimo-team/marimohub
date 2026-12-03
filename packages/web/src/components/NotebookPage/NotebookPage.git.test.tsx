@@ -14,6 +14,26 @@ describe('NotebookPage git-synced editor', () => {
 	const gitEditSession = (overrides: Partial<Session> = {}) =>
 		runningSession({ source_version_id: 'ver-2', ...overrides });
 
+	it.each([
+		['editor', false, false],
+		['manager', false, true],
+		['editor', true, true],
+	] as const)(
+		'shows the review link for %s on a working branch=%s: %s',
+		async (role, workingBranch, visible) => {
+			makeFetch({
+				role,
+				sourceType: 'git',
+				workingBranch,
+				sourceControlProviders: ['github'],
+				session: gitEditSession({ pending_publish_request_id: 'draft' }),
+			});
+			const { container } = renderPage();
+			await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull());
+			expect(!!screen.queryByRole('link', { name: 'Review pull request' })).toBe(visible);
+		},
+	);
+
 	it('shows the updated-on-GitHub banner when the session trails the head', async () => {
 		makeFetch({
 			role: 'editor',

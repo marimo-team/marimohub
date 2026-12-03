@@ -54,6 +54,7 @@ interface FetchOptions {
 	headVersion?: string;
 	/** The notebook's source type; `git` models a GitHub-synced notebook. */
 	sourceType?: 'local' | 'git';
+	workingBranch?: boolean;
 	entryNotebook?: string;
 	notebookPromise?: Promise<void>;
 	/** When set, POST .../sessions fails with this error code at this status. */
@@ -269,7 +270,15 @@ export function makeFetch(opts: FetchOptions) {
 								type: 'git',
 								provider: 'github',
 								repo: 'org/repo',
-								branch: 'main',
+								branch: opts.workingBranch ? 'feature' : 'main',
+								working_branch: opts.workingBranch
+									? {
+											id: 'a'.repeat(64),
+											base_branch: 'main',
+											fork_commit: 'deadbeef',
+											created_by: 'me',
+										}
+									: undefined,
 								root_path: '',
 								entry_notebook: opts.entryNotebook ?? 'app.py',
 								commit: 'deadbeefcafe0123',
@@ -293,6 +302,7 @@ export function makeFetch(opts: FetchOptions) {
 					: {
 							source_control: {
 								change_request_providers: opts.sourceControlProviders ?? [],
+								working_branch_providers: opts.sourceControlProviders ?? [],
 								preview_providers: opts.previewProviders ?? [],
 							},
 						}),

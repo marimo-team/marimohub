@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+import argparse
+import io
+import json
+import os
+import sys
+from http.client import HTTPException
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import UUID
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="marimohub")
+    publish = parser.add_subparsers(dest="command", required=True).add_parser(
+        "publish", help="Prepare a pull request for review in the Hub editor"
+    )
+    publish.add_argument("--title", required=True)
+    description = publish.add_mutually_exclusive_group()
+    description.add_argument("--body", default="")
+    description.add_argument("--body-file", help="Read the PR description from this file or - for stdin")
+    args = parser.parse_args()
+    credential_path = os.getenv("MARIMOHUB_PUBLISH_REQUEST_FILE")
+    if not credential_path:
+        parser.exit(1, "Publication requires a persistent Git-backed Hub editor with personal GitHub publishing enabled.\n")
+    try:
+        credential = json.loads(Path(credential_path).read_text(encoding="utf-8"))
+        endpoint = credential["url"]
+        key = credential["key"]
+        if not isinstance(key, str) or not key or not isinstance(endpoint, str):
+            raise ValueError("Invalid publish request configuration")
+        parsed = urlsplit(endpoint)
+        if parsed.scheme not in ("https", "http") or not parsed.hostname:
+            raise ValueError("Invalid Hub URL")
+    except (OSError, KeyError, ValueError, TypeError):
+        parser.exit(1, "Could not read the Hub publish configuration for this session.\n")
+
+    try:
+        title = os.fsencode(args.title).decode("utf-8")
+        if args.body_file == "-":
+            body = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8").read(65537)
+        elif args.body_file:
+            with open(args.body_file, encoding="utf-8") as stream:
+                body = stream.read(65537)
+        else:
+            body = os.fsencode(args.body).decode("utf-8")
+    except UnicodeError:
+        parser.error("PR title and description must be valid UTF-8")
+    except OSError as error:
+        parser.exit(1, f"Could not read the PR description: {error}\n")
+    if not title.strip() or len(title.encode("utf-16-le")) > 512:
+        parser.error("Title must contain 1 to 256 characters")
+    if len(body.encode("utf-16-le")) > 131072:
+        parser.error("Description exceeds 65536 characters")
+    request = Request(endpoint, data=json.dumps({"title": title, "body": body}).encode(),
+                      headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=120) as response:
+            reply = json.load(response)
+            request_id = reply["data"]["id"]
+            review_url = reply["data"]["review_url"]
+            if not isinstance(review_url, str):
+                raise ValueError("Expected an editor URL")
+            editor = urlsplit(review_url)
+            if (
+                reply["success"] is not True
+                or not isinstance(request_id, str)
+                or str(UUID(request_id)) != request_id
+                or (editor.scheme, editor.netloc) != (parsed.scheme, parsed.netloc)
+                or not editor.path.endswith("/" + request_id)
+            ):
+                raise ValueError("Invalid publication receipt")
+    except HTTPError as error:
+        try:
+            message = json.load(error)["error"]["message"]
+        except (ValueError, KeyError, TypeError, OSError, HTTPException):
+            message = f"Hub returned HTTP {error.code}"
+        parser.exit(1, f"{message}\n")
+    except (ValueError, TypeError, KeyError):
+        parser.exit(1, "Hub returned an invalid review response.\n")
+    except (OSError, HTTPException) as error:
+        parser.exit(1, f"Could not submit the review request: {error}\n")
+    print(f"Review in the Hub editor: {review_url}")
+
+
+if __name__ == "__main__":
+    main()

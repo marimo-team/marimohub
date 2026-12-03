@@ -122,6 +122,50 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		expect(writer.openBranchChangeRequest).not.toHaveBeenCalled();
 	});
 
+	it('recovers a lost PR response using the next reviewer’s account without opening a second PR', async () => {
+		registry.publicationActor = async (_provider, userId) => ({
+			kind: 'user',
+			verification: 'required',
+			userId,
+			connectionId: userId,
+			generation: '1',
+			accountId: userId,
+		});
+		const getPublisher = vi.spyOn(registry, 'getPublisher');
+		const store = new WorkingBranchStore(env.bucket);
+		const record = await store.read(pid, nid);
+		const pr = {
+			number: 4,
+			url: 'https://github.com/owner/repo/pull/4',
+			state: 'open' as const,
+			headBranch: record.source.branch,
+			baseBranch: record.base_branch,
+		};
+		vi.mocked(writer.openBranchChangeRequest).mockImplementationOnce(async () => {
+			vi.mocked(writer.inspectBranch).mockResolvedValue({
+				headCommit: 'base',
+				containsCommit: true,
+				changeRequest: pr,
+			});
+			throw new Error('PR response lost');
+		});
+		const input = { expectedHeadCommit: 'base' };
+		await expect(service.openChangeRequest(pid, nid, ACTOR, input)).rejects.toThrow(
+			'PR response lost',
+		);
+		const other = uid('other-reviewer');
+		expect(await service.openChangeRequest(pid, nid, other, input)).toMatchObject({
+			number: 4,
+			url: pr.url,
+		});
+		expect(getPublisher).toHaveBeenLastCalledWith(
+			'github',
+			pid,
+			expect.objectContaining({ userId: other }),
+		);
+		expect((await store.read(pid, nid)).change_request_actor).toMatchObject({ userId: ACTOR });
+		expect(writer.openBranchChangeRequest).toHaveBeenCalledTimes(1);
+	});
 	it('pins the PR actor only at dispatch so a failed attempt does not block other managers', async () => {
 		registry.publicationActor = vi.fn(async (_provider, userId) => ({
 			kind: 'user' as const,

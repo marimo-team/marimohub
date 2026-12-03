@@ -1,6 +1,7 @@
 import {
 	ConflictError,
 	ForbiddenError,
+	PullRequestTextSchema,
 	NotFoundError,
 	sessionOwner,
 	WorkingBranchSaveSchema,
@@ -16,8 +17,9 @@ import type {
 	WorkingBranchRecord,
 	WorkingBranchService,
 } from '@marimo-hub/core';
+import type { Context } from 'hono';
 import { z } from '@hono/zod-openapi';
-import type { ApiDeps } from './context';
+import type { ApiDeps, HonoEnv } from './context';
 import {
 	assertProjectRole,
 	assertSessionAccess,
@@ -32,13 +34,14 @@ export const SaveWorkingBranchBody = z.object({
 	message: z.string().trim().min(1).max(65_536).optional(),
 });
 export const OpenWorkingBranchPrBody = z.object({
-	title: z.string().trim().min(1).max(256).optional(),
-	body: z.string().max(65_536).optional(),
+	title: PullRequestTextSchema.shape.title.optional(),
+	body: PullRequestTextSchema.shape.body.optional(),
 	draft: z.boolean().default(true),
 });
 export const WorkingBranchSaveResponse = WorkingBranchSaveSchema.omit({
 	schema_version: true,
 	fingerprint: true,
+	review_digest: true,
 	co_author: true,
 	publication_actor: true,
 	signed_preparation: true,
@@ -210,6 +213,8 @@ export async function saveWorkingBranch(
 		notebookId: NotebookId;
 		sessionId: SessionId;
 		idempotencyKey: string;
+		expectedChangesDigest?: string;
+		checkAttempt?: () => Promise<void>;
 		message?: string;
 	},
 ) {
@@ -217,6 +222,10 @@ export async function saveWorkingBranch(
 	return deps.services.workingBranches.save({
 		...options,
 		...input,
+		authorize: async () => {
+			await input.checkAttempt?.();
+			await options.authorize();
+		},
 		actor: principal.id,
 		coAuthor: {
 			name: principal.name?.trim() || principal.email.split('@')[0],
@@ -280,4 +289,50 @@ export async function auditWorkingBranch(
 			...fields,
 		}),
 	);
+}
+
+export function auditBranchSave(
+	c: Context<HonoEnv>,
+	receipt: z.infer<typeof WorkingBranchSaveSchema>,
+) {
+	return auditWorkingBranch(
+		c.get('deps'),
+		c.get('user'),
+		{ requestId: c.get('requestId'), method: c.req.method, path: c.req.path },
+		'notebook.working_branch.save',
+		receipt.project_id,
+		receipt.notebook_id,
+		{ save_id: receipt.id, state: receipt.state, commit: receipt.commit },
+	);
+}
+
+export async function openBranchPullRequest(
+	c: Context<HonoEnv>,
+	pid: ProjectId,
+	nid: NotebookId,
+	input: z.infer<typeof OpenWorkingBranchPrBody> & { expectedHeadCommit?: string },
+	checkAttempt?: () => Promise<void>,
+) {
+	const deps = c.get('deps');
+	const user = c.get('user');
+	const opened = await deps.services.workingBranches.openChangeRequest(
+		pid,
+		nid,
+		user.id,
+		input,
+		async () => {
+			await checkAttempt?.();
+			await authorizeWorkingNotebook(deps, user, pid, nid);
+		},
+	);
+	await auditWorkingBranch(
+		deps,
+		user,
+		{ requestId: c.get('requestId'), method: c.req.method, path: c.req.path },
+		'notebook.working_branch.open_pr',
+		pid,
+		nid,
+		{ change_request: opened.number },
+	);
+	return toWorkingBranchChangeRequest(opened);
 }

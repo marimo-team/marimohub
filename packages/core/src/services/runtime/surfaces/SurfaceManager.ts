@@ -3,6 +3,7 @@ import { sessionSandbox } from '../sessionSandbox';
 import { MARIMO_PORT } from '../../../constants';
 import { KERNEL_AUTH_TOKEN_FILE } from '../kernelAuth';
 import { SURFACE_KERNEL_TOKEN_FILE_ENV, SURFACE_KERNEL_URL_ENV } from '../sandboxEnvironment';
+import { publishRequestFilePath, sandboxContextEnv, sandboxContextPath } from '../sandboxContext';
 import { localKernelBasePath } from '../sandboxExposure';
 import type { AuthUser } from '../../../ports/auth';
 import type { SandboxProcess, SandboxProvider } from '../../../ports/sandbox';
@@ -284,6 +285,13 @@ export class SurfaceManager {
 					cwd: context.workspaceDir,
 					env: {
 						...launch.env,
+						...sandboxContextEnv(
+							instance,
+							sandboxContextPath(session.sandbox_id!),
+							session.publish_request_key_hash
+								? publishRequestFilePath(session.sandbox_id!)
+								: undefined,
+						),
 						[SURFACE_KERNEL_URL_ENV]: instance.resolveProcessUrl?.(kernelUrl) ?? kernelUrl,
 						[SURFACE_KERNEL_TOKEN_FILE_ENV]: session.kernel_auth_token
 							? (instance.resolveProcessPath?.(KERNEL_AUTH_TOKEN_FILE) ?? KERNEL_AUTH_TOKEN_FILE)

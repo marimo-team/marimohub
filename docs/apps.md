@@ -235,6 +235,9 @@ The JSON file contains:
 | `persistence_mode` | `source`: notebook and dependencies only. `workspace`: also saves workspace files. `none`: session edits do not persist.           |
 | `session_mode`     | `edit` or `app`.                                                                                                                   |
 
+Persistent GitHub editors with personal publishing enabled set `MARIMOHUB_PUBLISH_REQUEST_FILE` to a JSON file containing `url` and `key`. POST `{ "title": "...", "body": "..." }` to that URL using the key as a bearer token.
+Open `data.review_url` from the response to review and publish with your connected GitHub account.
+
 For local editors whose edits persist, `persistence_mode` is `source` or `workspace`, as configured by the deployment's `MARIMOHUB_PERSIST_WORKSPACE` setting.
 Apps, temporary editors, viewer sandboxes, previews, and Git-synced notebooks report `none`.
 A tool can use this value to warn before it creates files that will not persist.

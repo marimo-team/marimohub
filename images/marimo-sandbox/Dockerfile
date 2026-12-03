@@ -76,6 +76,7 @@ RUN cd /tmp \
 RUN python3 -m compileall -j 0 -q /usr/local/lib/python3.13 || true
 
 COPY --from=notebook_bridge src/runtime.generated.ts /tmp/notebook-bridge.ts
+COPY --chmod=755 marimohub /usr/local/bin/marimohub
 COPY install-bridge.py /tmp/install-bridge.py
 RUN python3 /tmp/install-bridge.py /tmp/notebook-bridge.ts \
  && rm /tmp/install-bridge.py /tmp/notebook-bridge.ts \

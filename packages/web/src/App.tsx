@@ -102,7 +102,13 @@ const OAuthConsentPage = lazyRoute(async () => {
 });
 
 // Pages rendered outside StandardLayout; every other path renders inside WorkspaceLayout.
+const PublishReviewPage = lazyRoute(() => import('@/components/NotebookPage/PublishReviewPage'));
+
 const fullScreenRoutes = [
+	{
+		path: '/projects/:pid/notebooks/:nid/sessions/:sid/publish/:publishRequestId',
+		element: <PublishReviewPage />,
+	},
 	{ path: '/app/*', element: <AppLinkPage /> },
 	{ path: '/cli/login', element: <CliLoginPage /> },
 	{ path: '/cli/device', element: <CliDeviceLoginPage /> },

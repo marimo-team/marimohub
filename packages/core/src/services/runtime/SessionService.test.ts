@@ -1931,6 +1931,57 @@ describe('SessionService', () => {
 			restoreClock();
 		});
 
+		it('reaps all draft text and commit markers before deleting the session, retrying partial cleanup', async () => {
+			const created = await sessions.createSession({
+				project_id: projectId,
+				notebook_id: notebookId,
+				user_id: ACTOR,
+				sandbox_id: createSandboxId(),
+			});
+			const sid = created.session_id;
+			const session = await sessions.setRunning(projectId, sid, 'https://sandbox.example');
+			const id = crypto.randomUUID();
+			await sessions.replacePublishRequest(session, {
+				id,
+				digest: 'a'.repeat(64),
+				title: 'Original',
+				body: 'Original text',
+			});
+			const claimed = await sessions.claimPublishRequest(projectId, sid, id, ACTOR, {
+				title: 'Edited',
+				body: 'Edited text',
+			});
+			await sessions.verifiedPublishCommits(session, id).add('a'.repeat(40));
+			await sessions.updatePublishAttempt(projectId, sid, claimed.attempt!.id, {
+				pull_request_url: 'https://github.com/o/r/pull/1',
+			});
+			const notebook = paths.project(projectId).notebook(notebookId);
+			const prefix = notebook.publishRequestPrefix(id);
+			const sibling = `${notebook.publishRequestPrefix(crypto.randomUUID())}other`;
+			await bucket.put(sibling, 'keep');
+			await sessions.markTerminated(projectId, sid);
+			await sessions.markSandboxReclaimed(projectId, sid, new Date().toISOString());
+			expect(await sessions.reapTerminated()).toBe(0);
+			const { objects } = await bucket.list({ prefix });
+			expect(objects).toHaveLength(3);
+			advanceTime(25 * 60 * 60 * 1000);
+			try {
+				const remove = bucket.delete.bind(bucket);
+				vi.spyOn(bucket, 'delete').mockImplementationOnce(async () => {
+					await remove(objects[0].key);
+					throw new Error('Partial deletion');
+				});
+				await expect(sessions.reapTerminated()).rejects.toThrow('Partial deletion');
+				expect((await sessions.getSession(projectId, sid)).publish_draft?.id).toBe(id);
+				expect(await sessions.reapTerminated()).toBe(1);
+				expect((await bucket.list({ prefix })).objects).toHaveLength(0);
+				expect(await sessions.listSessions()).toHaveLength(0);
+				expect(await bucket.head(sibling)).toBeTruthy();
+			} finally {
+				restoreClock();
+			}
+		});
+
 		it('keeps terminal records inside the retention window', async () => {
 			const session = await sessions.createSession({
 				notebook_id: notebookId,

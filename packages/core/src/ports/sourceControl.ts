@@ -29,7 +29,13 @@ export interface SourceControlCommitIdentity {
 	email: string;
 }
 
+export interface VerifiedCommitStore {
+	add(commit: string): Promise<void>;
+	has(commit: string): Promise<boolean>;
+}
+
 export interface OpenChangeRequestInput {
+	verifiedCommits?: VerifiedCommitStore;
 	preparation?: PreparationCheckpoint;
 	/** Provider-specific repository coordinate from the synced source revision. */
 	repository: string;

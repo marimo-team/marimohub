@@ -1,3 +1,5 @@
+import { supportsSandboxPublishRequest } from './publishRequestSupport';
+import { sha256Hex } from '@marimo-hub/core/sha256';
 import { notebookCssCacheFor, notebookCssUrl } from '../notebookCss';
 import { DEFAULT_THEME_CONFIG } from '@marimo-hub/core/theme';
 import { resolveSessionLinks } from '@marimo-hub/core/session-links';
@@ -31,6 +33,8 @@ import type {
 } from '@marimo-hub/core';
 import { SANDBOX_STARTUP_PHASES, STARTUP_DETAIL_MAX_LENGTH } from '@marimo-hub/core/constants';
 import {
+	PUBLISH_REQUEST_API_PATH,
+	PUBLISH_REQUEST_KEY_PREFIX,
 	EditorClaimLostError,
 	admissionCaps,
 	assertAdmissionRank,
@@ -677,6 +681,10 @@ export function toSessionResponse(
 		// records predating the field omit it).
 		mode: sessionMode(s),
 		source_version_id: appReadOnly || s.origin ? undefined : s.source_version_id,
+		pending_publish_request_id:
+			can.attach && !appReadOnly && !s.publish_draft?.pull_request_url
+				? s.publish_draft?.id
+				: undefined,
 		working_branch_version_id: appReadOnly || s.origin ? undefined : s.working_branch_version_id,
 		active_connections: appReadOnly ? undefined : s.active_connections,
 		connections_checked_at: appReadOnly ? undefined : s.connections_checked_at,
@@ -2205,6 +2213,10 @@ async function startNotebookSessionOnce(
 	let bootedSandbox: ReturnType<SandboxProvisioner['boot']> | undefined;
 	let workspacePrefetch: ReturnType<SandboxProvisioner['prefetchWorkspace']> | undefined;
 	let publicationReady = mode !== 'edit' || ephemeral || notebook.source.type !== 'local';
+	const publishRequestKey =
+		mode === 'edit' && !ephemeral && !origin && supportsSandboxPublishRequest(deps, notebook.source)
+			? `${PUBLISH_REQUEST_KEY_PREFIX}${crypto.randomUUID()}`
+			: undefined;
 	const kernelAuthToken = sandbox.auth === 'on' ? createKernelAuthToken() : undefined;
 
 	const progressStore = durableStartup(
@@ -2395,7 +2407,10 @@ async function startNotebookSessionOnce(
 				marimoEnv: resolveMarimoConfigEnv,
 				integrationEnv: resolveIntegrationEnv,
 			}).then((layers) =>
-				composeSessionEnv({ ...layers, endpointDelivery: credentialsEndpoint !== undefined }),
+				composeSessionEnv({
+					...layers,
+					endpointDelivery: credentialsEndpoint !== undefined,
+				}),
 			);
 			const gitIdentity =
 				mode === 'edit' && sandbox.gitIdentity === 'user'
@@ -2603,6 +2618,7 @@ async function startNotebookSessionOnce(
 							user_id: user.id,
 							sandbox_id: sandboxId,
 							kernel_auth_token: kernelAuthToken,
+							publish_request_key_hash: publishRequestKey && (await sha256Hex(publishRequestKey)),
 							compute_profile: appliedComputeProfile.name,
 							compute_resources: appliedComputeProfile.record,
 							compute_from_snapshot: restoreFilesystemSnapshot !== undefined,
@@ -2816,6 +2832,15 @@ async function startNotebookSessionOnce(
 										baseUrl,
 										publicUrl,
 										cookiePartitioned,
+										publishRequest: publishRequestKey
+											? {
+													key: publishRequestKey,
+													url: joinUrlPath(
+														appBaseUrl,
+														`${PUBLISH_REQUEST_API_PATH}/projects/${pid}/sessions/${sessionId}`,
+													),
+												}
+											: undefined,
 										contextFile: preparedContextFile ?? { path: sandboxContextPath(sandboxId) },
 									});
 								},

@@ -771,6 +771,7 @@ export const NotebookProposalSchema = z.object({
 	capture_strategy: z.enum(['entry-notebook', 'git-working-tree']).default('entry-notebook'),
 	source: GitSourceRevisionSchema.extend({ provider: z.string().min(1) }),
 	target_proposal_id: ProposalIdSchema.optional(),
+	branch_proposal_id: ProposalIdSchema.optional(),
 	changes: z.array(ProposalChangeSchema).min(1).max(1_000),
 });
 
@@ -1012,6 +1013,21 @@ export const SessionStartupCompletionSchema = z.object({
 	startup: SessionStartupSchema.optional(),
 });
 
+export const PullRequestTextSchema = z.object({
+	title: z.string().trim().min(1).max(256),
+	body: z.string().max(65_536),
+});
+export const SessionPublishDraftSchema = z.object({
+	text_hash: z.string().regex(/^[0-9a-f]{64}$/),
+	attempt: z.object({ id: z.uuid(), until: z.number() }).optional(),
+	saved_commit: z.string().optional(),
+	save_reviewer: UserIdSchema.optional(),
+	id: z.uuid(),
+	reviewer: UserIdSchema.optional(),
+	pull_request_url: z.url().optional(),
+	digest: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
 export const SessionSchema = z.looseObject({
 	startup_completion: SessionStartupCompletionSchema.optional(),
 	startup: SessionStartupSchema.optional(),
@@ -1102,6 +1118,11 @@ export const SessionSchema = z.looseObject({
 	reconnect_reference: SandboxReconnectReferenceSchema.optional(),
 	/** Plaintext, session-scoped credential for marimo. Never expose it as a response field. */
 	kernel_auth_token: z.string().regex(KERNEL_AUTH_TOKEN_PATTERN).optional(),
+	publish_request_key_hash: z
+		.string()
+		.regex(/^[0-9a-f]{64}$/)
+		.optional(),
+	publish_draft: SessionPublishDraftSchema.optional(),
 	sandbox_url: z.string().optional(),
 	compute_profile: z.string().optional(),
 	compute_resources: ComputeResourceRecordSchema.optional(),

@@ -848,9 +848,19 @@ describe('SandboxProvisioner', () => {
 			hostname: 'localhost',
 			bucket: bucketConfig,
 			contextFile: { path: contextFile },
+			publishRequest: { url: 'https://hub/submit', key: 'mhub_review_test' },
 			sessionEnv: { vars: { MARIMOHUB_CONTEXT_FILE: '/wrong.json' } },
 		});
-		expect(calls.setEnvVars).toEqual([{ MARIMOHUB_CONTEXT_FILE: `/sandbox-root${contextFile}` }]);
+		expect(calls.setEnvVars).toEqual([
+			{
+				MARIMOHUB_CONTEXT_FILE: `/sandbox-root${contextFile}`,
+				MARIMOHUB_PUBLISH_REQUEST_FILE: `/sandbox-root/tmp/marimohub-publish/${sandboxId}.json`,
+			},
+		]);
+		expect(calls.writeFiles.flat()).toContainEqual({
+			path: `/tmp/marimohub-publish/${sandboxId}.json`,
+			content: JSON.stringify({ url: 'https://hub/submit', key: 'mhub_review_test' }),
+		});
 		expect(calls.sequence.indexOf('setEnvVars')).toBeLessThan(
 			calls.sequence.indexOf('startProcess'),
 		);

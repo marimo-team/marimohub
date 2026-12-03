@@ -38,7 +38,7 @@ import { sandboxWorkspaceLayout } from '../runtime/workspaceLayout';
 import { putIfAbsent, putIfMatch, withCasRetry } from '../catalog/cas';
 import { listAllObjects } from '../catalog/storage';
 import { WORKSPACE_LIMITS } from '../../integrations/remoteWorkspace';
-import { captureWorkingBranchChanges } from './proposalCapture';
+import { captureWorkingBranchChanges, computeChangesDigest } from './proposalCapture';
 import { decodeProposalContent, proposalRepositoryPath, proposalSha256 } from './proposalUtils';
 import {
 	WorkingBranchSaveSchema,
@@ -111,6 +111,7 @@ export interface SaveWorkingBranchInput {
 	actor: UserId;
 	idempotencyKey: string;
 	message?: string;
+	expectedChangesDigest?: string;
 	coAuthor?: SourceControlCommitIdentity;
 	workdir: string;
 	getSandbox: (session: Session) => SandboxInstance;
@@ -428,21 +429,90 @@ export class WorkingBranchService {
 			return receipt;
 		});
 	}
+	private saveId(pid: ProjectId, nid: NotebookId, actor: UserId, key: string) {
+		return sha256Hex(JSON.stringify([pid, nid, actor, 'save', this.key(key)]));
+	}
+
+	private async isUncapturedClaim(receipt: WorkingBranchSave): Promise<boolean> {
+		return (
+			receipt.state === 'claimed' &&
+			!(await this.deps.bucket.head(
+				workingBranchPaths(receipt.project_id, receipt.notebook_id).capture(receipt.id),
+			))
+		);
+	}
+
+	private async getReviewSave(session: Session, actor: UserId, publishRequestId: string) {
+		const { project_id: pid, notebook_id: nid } = session;
+		const id = await this.saveId(pid, nid, actor, publishRequestId);
+		let receipt: WorkingBranchSave;
+		try {
+			receipt = await this.getSave(pid, nid, id);
+		} catch (error) {
+			if (error instanceof NotFoundError) return;
+			throw error;
+		}
+		if (
+			receipt.review_digest !== session.publish_draft?.digest ||
+			receipt.session_id !== session.session_id
+		)
+			throw new ConflictError(receipt.error ?? 'Submit a new publication request');
+		return receipt;
+	}
+
+	async resolveReviewSave(
+		session: Session,
+		requestId: string,
+		saveAuthor: UserId,
+		reviewer: UserId,
+	) {
+		if (saveAuthor === reviewer) return { kind: 'save' } as const;
+		const prior = await this.getReviewSave(session, saveAuthor, requestId);
+		if (
+			!prior ||
+			prior.state === 'expired' ||
+			prior.state === 'conflict' ||
+			(await this.isUncapturedClaim(prior))
+		)
+			return { kind: 'save' } as const;
+		if (prior.state === 'complete' || prior.state === 'no_changes')
+			return { kind: 'saved', receipt: prior } as const;
+		if (this.canResume(prior, reviewer)) return { kind: 'resume', id: prior.id } as const;
+		throw new ConflictError('The original save needs completion or recovery first.');
+	}
+
+	async getCapturedSaveForReview(session: Session, actor: UserId, publishRequestId: string) {
+		const receipt = await this.getReviewSave(session, actor, publishRequestId);
+		if (
+			!receipt ||
+			receipt.state === 'claimed' ||
+			receipt.state === 'conflict' ||
+			receipt.state === 'expired'
+		)
+			return;
+		const payload = await this.payload(receipt, '');
+		return {
+			versionId: receipt.base_version_id,
+			changes: receipt.changes.map((change, index) => {
+				const file = payload[index];
+				return { change, content: file.operation === 'delete' ? undefined : file.content };
+			}),
+		};
+	}
+
 	async save(input: SaveWorkingBranchInput): Promise<WorkingBranchSave> {
-		const id = await sha256Hex(
-			JSON.stringify([
-				input.projectId,
-				input.notebookId,
-				input.actor,
-				'save',
-				this.key(input.idempotencyKey),
-			]),
+		const id = await this.saveId(
+			input.projectId,
+			input.notebookId,
+			input.actor,
+			input.idempotencyKey,
 		);
 		const fingerprint = await sha256Hex(
 			JSON.stringify([
 				input.sessionId,
 				input.message ?? 'Save notebook changes',
 				input.coAuthor ? [input.coAuthor.name, input.coAuthor.email] : null,
+				...(input.expectedChangesDigest ? [input.expectedChangesDigest] : []),
 			]),
 		);
 		return this.runSave({ ...input, id, fingerprint });
@@ -489,6 +559,7 @@ export class WorkingBranchService {
 						actor,
 					),
 					fingerprint,
+					review_digest: input.expectedChangesDigest,
 					message: input.message ?? 'Save notebook changes',
 					co_author: input.coAuthor,
 					created_at: new Date().toISOString(),
@@ -511,10 +582,7 @@ export class WorkingBranchService {
 			}
 			if (record.active_save && record.active_save !== id) {
 				const pending = await this.getSave(pid, nid, record.active_save);
-				if (
-					pending.state !== 'claimed' ||
-					(await this.deps.bucket.head(workingBranchPaths(pid, nid).capture(pending.id)))
-				)
+				if (!(await this.isUncapturedClaim(pending)))
 					throw new ConflictError('Another save needs completion or recovery first');
 				await this.putSave(
 					{ ...pending, state: 'conflict', error: 'Capture did not complete; start a new save.' },
@@ -612,7 +680,26 @@ export class WorkingBranchService {
 		}
 		if (!captured) throw new UnavailableError('Save capture is unavailable');
 		const manifest = z.array(ProposalChangeSchema).parse(await captured.json());
-		return this.putSave({ ...receipt, state: 'captured', changes: manifest }, check);
+		const capturedReceipt = { ...receipt, changes: manifest };
+		if (receipt.review_digest) {
+			if (receipt.publication_actor?.kind !== 'user') {
+				return finish({
+					...capturedReceipt,
+					state: 'conflict',
+					error: 'Personal GitHub publishing is required',
+				});
+			}
+			if (
+				(await computeChangesDigest(receipt.base_version_id, manifest)) !== receipt.review_digest
+			) {
+				return finish({
+					...capturedReceipt,
+					state: 'conflict',
+					error: 'Workspace changed. Review the current changes before publishing.',
+				});
+			}
+		}
+		return this.putSave({ ...capturedReceipt, state: 'captured' }, check);
 	}
 
 	private async validateRemoteSave(
@@ -1050,7 +1137,7 @@ export class WorkingBranchService {
 		pid: ProjectId,
 		nid: NotebookId,
 		actor: UserId,
-		input: { title?: string; body?: string; draft?: boolean },
+		input: { title?: string; body?: string; draft?: boolean; expectedHeadCommit?: string },
 		authorize?: (notebook?: NotebookMeta) => Promise<void>,
 	) {
 		await this.source(pid, nid);
@@ -1058,15 +1145,21 @@ export class WorkingBranchService {
 			const { source, record } = await this.source(pid, nid);
 			if (record.active_save)
 				throw new ConflictError('Complete the pending save before opening a PR');
+			const pinned = record.change_request_actor;
+			const takeover = !record.change_request && pinned?.kind === 'user' && pinned.userId !== actor;
+			if (takeover && !input.expectedHeadCommit)
+				throw new ForbiddenError('Only the original author can finish opening this pull request');
 			const publicationActor =
-				record.change_request_actor ??
+				(takeover ? undefined : pinned) ??
 				(await this.deps.sourceControl?.publicationActor?.(record.provider, actor));
 			if (
 				!record.change_request &&
 				publicationActor?.kind === 'user' &&
 				publicationActor.userId !== actor
 			)
-				throw new ForbiddenError('Only the original author can finish opening this pull request');
+				throw new ForbiddenError(
+					'A personal GitHub connection is required for the current reviewer',
+				);
 			const { writer } = this.provider(
 				record.provider,
 				source.repo,
@@ -1088,6 +1181,14 @@ export class WorkingBranchService {
 			}));
 			if (ended)
 				throw new ConflictError('Working branch publication ended; create a new working notebook');
+			if (
+				input.expectedHeadCommit &&
+				((!remote.changeRequest && publicationActor?.kind !== 'user') ||
+					remote.headCommit !== input.expectedHeadCommit)
+			)
+				throw new ConflictError(
+					'Publishing identity or branch head changed. Review again before publishing.',
+				);
 			if (remote.headCommit !== source.commit)
 				throw new ConflictError('Working branch moved; synchronize before opening its PR');
 			const existing = storedChangeRequest(remote);
@@ -1097,7 +1198,7 @@ export class WorkingBranchService {
 			await check();
 			await authorize?.();
 			// Pin only once a PR may exist, so earlier failures leave other managers free to retry.
-			if (!record.change_request_actor && publicationActor)
+			if ((!pinned || takeover) && publicationActor)
 				await update((current) => ({ ...current, change_request_actor: publicationActor }));
 			const result = await writer.openBranchChangeRequest({
 				repository: source.repo,
