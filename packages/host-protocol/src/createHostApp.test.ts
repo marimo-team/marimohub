@@ -382,7 +382,12 @@ describe('generic host app', () => {
 		expect(await unauthorized.json()).toMatchObject({
 			type: 'urn:marimo:problem:unauthorized',
 		});
-		expect((await request('HEAD', '/events')).status).toBe(405);
+		for (const path of ['/events', '/notebooks/p1%2Fn1/events']) {
+			const response = await request('HEAD', path);
+			expect(response.status).toBe(405);
+			expect(response.headers.get('Allow')).toBe('GET');
+		}
+		expect((await request('HEAD', '/unknown/events')).status).toBe(404);
 		expect((await request('GET', '/nope')).status).toBe(404);
 		const wrongMethod = await request('GET', '/notebooks');
 		expect(wrongMethod.status).toBe(405);
@@ -566,7 +571,13 @@ describe('generic host app', () => {
 			'cell',
 			'ready',
 		]);
-		expect(events[1].data.attachment).toMatchObject({ notebook_id: 'p1/n1', name: 'Tests' });
+		expect(events[1].data.attachment).toMatchObject({
+			notebook_id: 'p1/n1',
+			name: 'Tests',
+			identity: null,
+			kind: 'client',
+			created_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+		});
 		expect(events[2].data.runtime).toEqual({ id: 'rt-1:kernel', notebook_id: 'p1/n1' });
 		expect(events[3].data).toEqual({
 			cell: { id: 'c1', notebook_id: 'p1/n1' },

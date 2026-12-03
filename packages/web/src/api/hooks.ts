@@ -828,6 +828,7 @@ export function useIntegrationDetailQuery(scope: IntegrationsScope, integrationI
 				? integrationKeys.orgDetail(integrationId ?? '')
 				: projectKeys.integration(scope.pid, integrationId ?? ''),
 		enabled: Boolean(integrationId),
+		refetchOnMount: 'always',
 		queryFn: async () => {
 			const iid = integrationId ?? '';
 			const result = await apiDataWithResponse(
@@ -891,8 +892,7 @@ export function useUpdateIntegration(scope: IntegrationsScope) {
 			),
 		onSuccess: (_data, variables) => invalidate(...integrationsInvalidations(scope, variables.id)),
 		onError: (err, variables) => {
-			// A 412 means the cached ETag is stale. Refetch so the "reload and try
-			// again" guidance in the toast is a re-render away, not a re-open.
+			// Reopening the editor after a conflict must load the current version.
 			if (isApiErrorCode(err, 'PRECONDITION_FAILED')) {
 				invalidate(...integrationsInvalidations(scope, variables.id));
 			}

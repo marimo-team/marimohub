@@ -52,6 +52,27 @@ const ROUTE_METHODS: [RegExp, string[]][] = [
 	[/^\/notebooks\/[^/]+\/runtime$/, ['DELETE']],
 ];
 
+function unmatchedRoute(c: Context<HostAppEnv>) {
+	// Hono includes the mount prefix in the wildcard match.
+	const base = routePath(c).replace(/\/\*$/, '');
+	const path = c.req.path.startsWith(base) ? c.req.path.slice(base.length) : c.req.path;
+	const methods = [
+		...new Set(
+			ROUTE_METHODS.filter(([pattern]) => pattern.test(path)).flatMap(([, methods]) => methods),
+		),
+	];
+	if (methods.length === 0) return HostProblemError.notFound('Route not found').toResponse();
+	if (methods.includes(c.req.method))
+		return HostProblemError.unsupportedOperation(
+			'This operation is not implemented by this host',
+		).toResponse();
+	const response = HostProblemError.methodNotAllowed(
+		'Method not allowed for this route',
+	).toResponse();
+	response.headers.set('Allow', methods.join(', '));
+	return response;
+}
+
 const NotebookName = z.string().trim().min(1).max(255);
 const UpdateNotebook = z
 	.strictObject({ name: NotebookName.optional(), path: z.string().optional() })
@@ -76,7 +97,7 @@ function attachmentHeaders(c: Context) {
 				.min(1)
 				.max(128)
 				.regex(/^[!-~]+$/)
-				.optional(),
+				.nullable(),
 			kind: z
 				.string()
 				.regex(/^[a-z0-9-]+$/)
@@ -84,7 +105,7 @@ function attachmentHeaders(c: Context) {
 			name: z.string().max(256).nullable(),
 		})
 		.parse({
-			identity: c.req.header('Marimo-Attachment-Identity'),
+			identity: c.req.header('Marimo-Attachment-Identity') ?? null,
 			kind: c.req.header('Marimo-Attachment-Kind'),
 			name: c.req.header('Marimo-Attachment-Name') || null,
 		});
@@ -196,8 +217,7 @@ export function createHostApp<
 		const principal = await platform.authenticate(c.req.raw);
 		principals.set(c.req.raw, principal);
 		await platform.onAuthenticated?.(principal, contextOf(c));
-		if (c.req.method === 'HEAD' && c.req.path.endsWith('/events'))
-			return HostProblemError.methodNotAllowed('Use GET to open an event stream').toResponse();
+		if (c.req.method === 'HEAD') return unmatchedRoute(c);
 		await next();
 	});
 
@@ -518,11 +538,13 @@ export function createHostApp<
 			if (first.status === 401) response.headers.set('WWW-Authenticate', challenge);
 			return response;
 		}
+		const createdAt = new Date().toISOString();
 		const attachment = {
 			id: crypto.randomUUID(),
 			notebook_id: record.id,
 			...metadata,
-			since: new Date().toISOString(),
+			created_at: createdAt,
+			since: createdAt,
 		};
 		const attachmentEvent: HostEvent = { event: 'attachment', data: { attachment } };
 		return eventStream(
@@ -624,25 +646,6 @@ export function createHostApp<
 		);
 	});
 
-	app.all('*', (c) => {
-		// Hono includes the mount prefix in the wildcard match.
-		const base = routePath(c).replace(/\/\*$/, '');
-		const path = c.req.path.startsWith(base) ? c.req.path.slice(base.length) : c.req.path;
-		const methods = [
-			...new Set(
-				ROUTE_METHODS.filter(([pattern]) => pattern.test(path)).flatMap(([, methods]) => methods),
-			),
-		];
-		if (methods.length === 0) return HostProblemError.notFound('Route not found').toResponse();
-		if (methods.includes(c.req.method))
-			return HostProblemError.unsupportedOperation(
-				'This operation is not implemented by this host',
-			).toResponse();
-		const response = HostProblemError.methodNotAllowed(
-			'Method not allowed for this route',
-		).toResponse();
-		response.headers.set('Allow', methods.join(', '));
-		return response;
-	});
+	app.all('*', unmatchedRoute);
 	return app;
 }

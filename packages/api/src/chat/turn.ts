@@ -386,6 +386,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 					const { name } = value as { name: string };
 					const skill = inherited?.skills.find((skill) => skill.name === name);
 					if (!skill) throw new Error('Unknown agent skill.');
+					await session.authorizeCall(turnSignal);
 					return skill.content;
 				},
 			});

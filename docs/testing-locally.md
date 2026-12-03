@@ -193,9 +193,8 @@ MARIMO_HOST_INTEGRATION_PYTHON="/path/to/python-with-host-protocol-marimo" \
   pnpm --filter @marimo-hub/core test src/services/jobs/liveRunner.integration.test.ts
 ```
 
-To also test the fallback to `marimo export html`, set
-`MARIMO_LEGACY_INTEGRATION_PYTHON` to the interpreter from the previous section.
-The suite takes about four minutes. The normal test suite skips it.
+For the export fallback, point `MARIMO_LEGACY_INTEGRATION_PYTHON` at an interpreter
+with a pre-host-protocol marimo release. The default test run skips this suite.
 
 ## Thumbnail and app security tests
 

@@ -258,8 +258,6 @@ function assertDistinctPortRouting(config: KubernetesConfig): void {
 	}
 }
 
-let PROC_SEQ = 0;
-
 class KubernetesSandboxInstance implements SandboxInstance {
 	readonly supportsBucketMount = false;
 	private readonly name: string;
@@ -682,24 +680,26 @@ class KubernetesSandboxInstance implements SandboxInstance {
 	async startProcess(cmd: string, options?: StartProcessOptions): Promise<SandboxProcess> {
 		await this.ensure();
 		// Separate launches from different hub replicas must not share completion markers.
-		const logFile = `/tmp/mh-proc-${++PROC_SEQ}-${crypto.randomUUID()}.log`;
-		const cwd = options?.cwd ? `cd ${shellQuote(options.cwd)}; ` : '';
+		const logFile = `/tmp/mh-proc-${crypto.randomUUID()}.log`;
+		const cwd = options?.cwd ? `cd ${shellQuote(options.cwd)} || exit 1; ` : '';
 		const processCommand = await this.environment.command(cmd, removeUndefined(options?.env ?? {}));
 		// Only the command uses a login shell: profile output stays in local logs,
 		// while the supervisor reports its PID over the non-login exec transport.
 		const launch = `${cwd}${detachedLaunch(processCommand, logFile)}`;
 		const started = await this.execInPod(launch);
 		const pid = started.stdout.trim();
+		if (started.exitCode !== 0 || !/^[1-9][0-9]*$/.test(pid)) {
+			throw new Error(`Failed to start process on pod ${this.name}: no valid process ID returned`);
+		}
 
 		const execIn = (c: string) => this.execInPod(c);
 		const execLogin = (c: string) => this.execInPod(c, { login: true });
 		const readLog = async () => (await execIn(processLogCommand(logFile))).stdout;
 		const name = this.name;
 		return {
-			id: options?.processId ?? `k8s-proc-${pid || PROC_SEQ}`,
+			id: options?.processId ?? `k8s-proc-${pid}`,
 			command: cmd,
 			async kill(signal?: string): Promise<void> {
-				if (!pid) return;
 				const sig = signal ? `-${signal}` : '-TERM';
 				try {
 					await execIn(`kill ${sig} ${pid} 2>/dev/null || true`);
@@ -731,7 +731,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 					// The chunk elapsed with the port closed. A dead kernel never opens
 					// it, so check liveness before spending another chunk — and word the
 					// error so the provisioner classifies it as a crash, not a timeout.
-					if (pid && (await execIn(`kill -0 ${pid} 2>/dev/null`)).exitCode !== 0) {
+					if ((await execIn(`kill -0 ${pid} 2>/dev/null`)).exitCode !== 0) {
 						throw new Error(
 							`process exited before port ${port} opened.\n${await readLog()}`.trim(),
 						);

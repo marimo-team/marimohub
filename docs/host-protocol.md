@@ -164,9 +164,12 @@ If the original session is available, retry a cancelled save with the same key t
 
 ## Streams
 
-Both streams accept `kinds`. Unknown kinds return `400`. Notebook streams also accept `run_id`.
-The hub forwards both filters to the runtime. Execution results use `output` events.
-A filter that includes `output` also includes `output.removed` events.
+Both streams accept `kinds`. Unknown kinds return `400`. The `output` filter includes
+execution outputs and `output.removed` events.
+
+Notebook streams also forward `run_id`. For filtered streams, the hub serves `notebook`
+and `attachment` itself and requests `runtime` upstream to track state. Clients receive
+the kinds they requested.
 
 - Heartbeat comments arrive every 15 seconds.
 - Reconnection with `Last-Event-ID` sends `reset` and a fresh snapshot. The hub keeps no

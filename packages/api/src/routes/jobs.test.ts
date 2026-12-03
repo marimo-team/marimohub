@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServices, paths, SandboxId } from '@marimo-hub/core';
-import type { JobRun, ProjectId, SandboxProvider, UserId } from '@marimo-hub/core';
+import type {
+	AuthorizationAction,
+	JobRun,
+	ProjectId,
+	SandboxProvider,
+	UserId,
+} from '@marimo-hub/core';
 import { ACTOR, uid } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import { DEFAULT_JOBS_CONFIG } from '../context';
@@ -220,34 +226,54 @@ describe('Job routes', () => {
 		expect(await expectOk(await request('GET', `${base()}/${job.id}`))).toEqual(job);
 	});
 
-	it.each([
+	const executionGrants = [
 		{ actions: ['project.read'], allowed: false },
 		{ actions: ['app.read'], allowed: false },
 		{ actions: ['project.read', 'job.trigger'], allowed: true },
 		{ actions: ['app.read', 'job.trigger'], allowed: true },
 		{ actions: ['notebook.write'], allowed: true },
-	] as const)('requires an execution grant for $actions', async ({ actions, allowed }) => {
-		const job = await createJob({ name: 'consumer', consumer_execution: true });
-		const scoped = (grants: typeof actions | readonly ['project.read']) =>
-			createTestApi({
-				bucket,
-				subject: {
-					credential: {
-						kind: 'personal-access-token',
-						id: 'scoped',
-						grant: { actions: [...grants], projects: [pid] },
-					},
+	] as const;
+	const scoped = (actions: readonly AuthorizationAction[]) =>
+		createTestApi({
+			bucket,
+			subject: {
+				credential: {
+					kind: 'personal-access-token',
+					id: 'scoped',
+					grant: { actions: [...actions], projects: [pid] },
 				},
-			}).request;
-		const url = `${base()}/${job.id}/runs`;
-		const headers = { 'Idempotency-Key': 'scoped-run' };
-		const response = await scoped(actions)('POST', url, {}, headers);
-		if (allowed) {
-			await expectOk(response, 201);
-			await expectError(await scoped(['project.read'])('POST', url, {}, headers), 403);
-		} else await expectError(response, 403);
-		expect(await expectPage(await request('GET', url))).toHaveLength(allowed ? 1 : 0);
-	});
+			},
+		}).request;
+
+	it.each(executionGrants)(
+		'requires an execution grant for $actions',
+		async ({ actions, allowed }) => {
+			const job = await createJob({ name: 'consumer', consumer_execution: true });
+			const url = `${base()}/${job.id}/runs`;
+			const headers = { 'Idempotency-Key': 'scoped-run' };
+			const response = await scoped(actions)('POST', url, {}, headers);
+			if (allowed) {
+				await expectOk(response, 201);
+				await expectError(await scoped(['project.read'])('POST', url, {}, headers), 403);
+			} else await expectError(response, 403);
+			expect(await expectPage(await request('GET', url))).toHaveLength(allowed ? 1 : 0);
+		},
+	);
+
+	it.each(executionGrants)(
+		'checks $actions before stopping the credential owner’s run',
+		async ({ actions, allowed }) => {
+			const job = await createJob();
+			const url = `${base()}/${job.id}/runs`;
+			const run = await expectOk<any>(await request('POST', url), 201);
+			const response = await scoped(actions)('POST', `${url}/${run.run_id}/cancel`);
+			if (allowed) await expectOk(response);
+			else await expectError(response, 403);
+			expect(await expectOk(await request('GET', `${url}/${run.run_id}`))).toMatchObject({
+				status: allowed ? 'cancelled' : 'queued',
+			});
+		},
+	);
 
 	it('does not let a job.trigger grant bypass source visibility or project scope', async () => {
 		const job = await createJob({ name: 'consumer', consumer_execution: true });

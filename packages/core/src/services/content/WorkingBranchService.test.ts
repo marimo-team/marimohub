@@ -37,6 +37,18 @@ import {
 } from './workingBranchTestkit';
 import type { WorkingBranchHarness } from './workingBranchTestkit';
 
+const personalActor: NonNullable<SourceControlRegistry['publicationActor']> = async (
+	_provider,
+	userId,
+) => ({
+	kind: 'user',
+	verification: 'required',
+	userId,
+	connectionId: userId,
+	generation: '1',
+	accountId: userId,
+});
+
 function deferred<T>() {
 	let resolve!: (value: T) => void;
 	const promise = new Promise<T>((resolvePromise) => {
@@ -122,15 +134,41 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		expect(writer.openBranchChangeRequest).not.toHaveBeenCalled();
 	});
 
+	it.each(['branch moved', 'PR head moved', 'PR closed'] as const)(
+		'rejects a reviewed PR after creation and on retry when the %s',
+		async (change) => {
+			registry.publicationActor = personalActor;
+			vi.mocked(writer.openBranchChangeRequest).mockImplementationOnce(
+				async ({ headBranch, baseBranch }) => {
+					const result = {
+						headBranch,
+						headCommit: 'base',
+						number: 1,
+						url: 'https://github.com/owner/repo/pull/1',
+					};
+					vi.mocked(writer.inspectBranch).mockResolvedValue({
+						headCommit: change === 'branch moved' ? 'later' : 'base',
+						containsCommit: true,
+						changeRequest: {
+							...result,
+							headCommit: change === 'PR head moved' ? 'later' : 'base',
+							baseBranch,
+							state: change === 'PR closed' ? 'closed' : 'open',
+						},
+					});
+					return result;
+				},
+			);
+			const publish = () =>
+				service.openChangeRequest(pid, nid, ACTOR, { expectedHeadCommit: 'base' });
+			await expect(publish()).rejects.toBeInstanceOf(ConflictError);
+			await expect(publish()).rejects.toBeInstanceOf(ConflictError);
+			expect(writer.openBranchChangeRequest).toHaveBeenCalledTimes(1);
+		},
+	);
+
 	it('recovers a lost PR response using the next reviewer’s account without opening a second PR', async () => {
-		registry.publicationActor = async (_provider, userId) => ({
-			kind: 'user',
-			verification: 'required',
-			userId,
-			connectionId: userId,
-			generation: '1',
-			accountId: userId,
-		});
+		registry.publicationActor = personalActor;
 		const getPublisher = vi.spyOn(registry, 'getPublisher');
 		const store = new WorkingBranchStore(env.bucket);
 		const record = await store.read(pid, nid);

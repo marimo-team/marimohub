@@ -1166,32 +1166,40 @@ export class WorkingBranchService {
 				pid,
 				record.change_request ? undefined : publicationActor,
 			);
+			const recordInspection = async (
+				inspection: WorkingBranchInspection,
+				pull: WorkingBranchChangeRequest | undefined,
+			) => {
+				const updated = await update((current) => ({
+					...current,
+					change_request: pull ?? current.change_request,
+					remote_commit: inspection.headCommit,
+					ended_reason: current.ended_reason ?? branchEndedReason(inspection, current.base_branch),
+					checked_at: new Date().toISOString(),
+				}));
+				if (updated.ended_reason)
+					throw new ConflictError(
+						'Working branch publication ended; create a new working notebook',
+					);
+				const expected = input.expectedHeadCommit;
+				const pullHead = inspection.changeRequest?.headCommit;
+				if (
+					expected &&
+					(inspection.headCommit !== expected || (pullHead !== undefined && pullHead !== expected))
+				)
+					throw new ConflictError('The branch changed while opening its pull request');
+			};
 			const remote = await writer.inspectBranch({
 				repository: source.repo,
 				branch: source.branch,
 				changeRequestNumber: record.change_request?.number,
 			});
-			const ended = record.ended_reason ?? branchEndedReason(remote, record.base_branch);
-			await update((current) => ({
-				...current,
-				ended_reason: current.ended_reason ?? ended,
-				change_request: storedChangeRequest(remote) ?? current.change_request,
-				remote_commit: remote.headCommit,
-				checked_at: new Date().toISOString(),
-			}));
-			if (ended)
-				throw new ConflictError('Working branch publication ended; create a new working notebook');
-			if (
-				input.expectedHeadCommit &&
-				((!remote.changeRequest && publicationActor?.kind !== 'user') ||
-					remote.headCommit !== input.expectedHeadCommit)
-			)
-				throw new ConflictError(
-					'Publishing identity or branch head changed. Review again before publishing.',
-				);
+			const existing = storedChangeRequest(remote);
+			await recordInspection(remote, existing);
+			if (input.expectedHeadCommit && !remote.changeRequest && publicationActor?.kind !== 'user')
+				throw new ConflictError('Publishing identity changed. Review again before publishing.');
 			if (remote.headCommit !== source.commit)
 				throw new ConflictError('Working branch moved; synchronize before opening its PR');
-			const existing = storedChangeRequest(remote);
 			if (existing) return existing;
 			if (record.change_request) throw new ConflictError('The recorded PR could not be verified');
 			const { meta } = await this.deps.notebooks.getNotebook(pid, nid);
@@ -1201,6 +1209,7 @@ export class WorkingBranchService {
 			if ((!pinned || takeover) && publicationActor)
 				await update((current) => ({ ...current, change_request_actor: publicationActor }));
 			const result = await writer.openBranchChangeRequest({
+				expectedHeadCommit: input.expectedHeadCommit,
 				repository: source.repo,
 				headBranch: source.branch,
 				baseBranch: record.base_branch,
@@ -1216,13 +1225,7 @@ export class WorkingBranchService {
 			});
 			const opened = storedChangeRequest(inspected);
 			if (!opened) throw new UnavailableError('Could not verify the opened PR');
-			await update((current) => ({
-				...current,
-				change_request: opened,
-				remote_commit: inspected.headCommit,
-				ended_reason: current.ended_reason ?? branchEndedReason(inspected, current.base_branch),
-				checked_at: new Date().toISOString(),
-			}));
+			await recordInspection(inspected, opened);
 			return opened;
 		});
 	}

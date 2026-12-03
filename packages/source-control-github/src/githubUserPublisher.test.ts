@@ -268,6 +268,19 @@ describe('personal GitHub publisher', () => {
 		expect(f.writes.some((write) => write.startsWith('/repos/owner/repo/pulls:'))).toBe(false);
 	});
 
+	it('stops before opening a PR when the verified ref moves during PR lookup', async () => {
+		const f = fixture();
+		const fetch = f.fetcher.getMockImplementation()!;
+		f.fetcher.mockImplementation(async (url, init) => {
+			if (new URL(url).pathname.endsWith('/pulls') && init?.method !== 'POST') {
+				f.refs.set(branch, foreign);
+			}
+			return fetch(url, init);
+		});
+		await expect(f.publisher.openChangeRequest(f.input)).rejects.toThrow('branch changed');
+		expect(f.writes.some((write) => write.startsWith('/repos/owner/repo/pulls:'))).toBe(false);
+	});
+
 	it('opens a PR only after the exact personal commit is verified', async () => {
 		const f = fixture();
 		expect(await f.publisher.openChangeRequest(f.input)).toMatchObject({ headCommit: commit });

@@ -961,6 +961,26 @@ export class SessionService {
 		return { hash, write: () => putIfAbsent(this.bucket, key, value) };
 	}
 
+	private async mutatePublishDraft(
+		session: Session,
+		id: string,
+		apply: (session: Session) => Session | null,
+	) {
+		const { project_id: pid, session_id: sid } = session;
+		try {
+			return await this.mutate(pid, sid, apply);
+		} catch (error) {
+			// Dismissal or replacement can finish its cleanup before a delayed text write lands.
+			if (
+				error instanceof NotFoundError ||
+				(error instanceof ConflictError &&
+					(await this.getSession(pid, sid)).publish_draft?.id !== id)
+			)
+				await deleteByPrefix(this.bucket, this.publishRequestPrefix(session, id));
+			throw error;
+		}
+	}
+
 	async replacePublishRequest(
 		session: Session,
 		draft: { id: string; digest: string; title: string; body: string },
@@ -969,30 +989,18 @@ export class SessionService {
 		const text = await this.preparePublishText(session, draft.id, draft);
 		await text.write();
 		let previous: string | undefined;
-		try {
-			await this.mutate(session.project_id, session.session_id, (current) => {
-				assertActivePublishSession(current);
-				assertPublishAttemptIdle(current);
-				if (current.working_branch_version_id !== session.working_branch_version_id)
-					throw new ConflictError('The working branch changed during submission. Submit again.');
-				if (current.sandbox_id !== session.sandbox_id)
-					throw new ConflictError('The runtime changed');
-				previous = current.publish_draft?.id;
-				return {
-					...current,
-					publish_draft: { id: draft.id, digest: draft.digest, text_hash: text.hash },
-				};
-			});
-		} catch (error) {
-			// A rejected CAS leaves this server-generated request ID unreferenced.
-			if (
-				error instanceof ConflictError &&
-				(await this.getSession(session.project_id, session.session_id)).publish_draft?.id !==
-					draft.id
-			)
-				await deleteByPrefix(this.bucket, this.publishRequestPrefix(session, draft.id));
-			throw error;
-		}
+		await this.mutatePublishDraft(session, draft.id, (current) => {
+			assertActivePublishSession(current);
+			assertPublishAttemptIdle(current);
+			if (current.working_branch_version_id !== session.working_branch_version_id)
+				throw new ConflictError('The working branch changed during submission. Submit again.');
+			if (current.sandbox_id !== session.sandbox_id) throw new ConflictError('The runtime changed');
+			previous = current.publish_draft?.id;
+			return {
+				...current,
+				publish_draft: { id: draft.id, digest: draft.digest, text_hash: text.hash },
+			};
+		});
 		if (previous && previous !== draft.id)
 			await deleteByPrefix(this.bucket, this.publishRequestPrefix(session, previous));
 	}
@@ -1024,7 +1032,7 @@ export class SessionService {
 		if (existing.pull_request_url) return existing;
 		await payload.write();
 		const attempt = { id: crypto.randomUUID(), until: Date.now() + PUBLISH_ATTEMPT_LEASE_MS };
-		const session = await this.mutate(pid, sid, (current) => {
+		const session = await this.mutatePublishDraft(initial, id, (current) => {
 			const draft = check(current);
 
 			if (draft.pull_request_url) return null;

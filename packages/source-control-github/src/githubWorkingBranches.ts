@@ -219,14 +219,9 @@ export class GitHubWorkingBranches implements WorkingBranchWriter {
 			if (pull.number !== input.changeRequestNumber || pull.headBranch !== input.branch) {
 				throw new ConflictError('The pull request no longer tracks this working branch');
 			}
-			const { headCommit: _headCommit, ...metadata } = pull;
-			changeRequest = metadata;
+			changeRequest = pull;
 		} else {
-			const pull = await this.findPull(ctx, input.branch);
-			if (pull) {
-				const { headCommit: _headCommit, ...metadata } = pull;
-				changeRequest = metadata;
-			}
+			changeRequest = await this.findPull(ctx, input.branch);
 		}
 		return { headCommit, containsCommit, ...(changeRequest ? { changeRequest } : {}) };
 	}
@@ -247,17 +242,26 @@ export class GitHubWorkingBranches implements WorkingBranchWriter {
 		}
 		const ctx = await this.context(input.repository);
 		const findExisting = () => this.findPull(ctx, input.headBranch, input.baseBranch);
-		const result = (pull: Pull): OpenChangeRequestResult => ({
-			number: pull.number,
-			url: pull.url,
-			headBranch: pull.headBranch,
-			headCommit: pull.headCommit,
-		});
+		const assertReviewedHead = (head: string) => {
+			if (input.expectedHeadCommit !== undefined && head !== input.expectedHeadCommit)
+				throw new ConflictError('The branch changed while opening its pull request');
+		};
+		const result = (pull: Pull): OpenChangeRequestResult => {
+			assertReviewedHead(pull.headCommit);
+			return {
+				number: pull.number,
+				url: pull.url,
+				headBranch: pull.headBranch,
+				headCommit: pull.headCommit,
+			};
+		};
 		const existing = await findExisting();
 		if (existing) return result(existing);
-		if (!(await ctx.repository.getRef(input.headBranch))) {
+		const head = await ctx.repository.getRef(input.headBranch);
+		if (!head) {
 			throw new ConflictError('The working branch was deleted');
 		}
+		assertReviewedHead(head);
 		const response = await this.client.request(
 			`${ctx.base}/pulls`,
 			this.user ? await this.user.token() : ctx.token,

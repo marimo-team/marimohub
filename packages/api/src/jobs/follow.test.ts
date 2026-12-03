@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServices, SandboxId } from '@marimo-hub/core';
 import type {
+	AuthCredential,
 	ExecResult,
 	JobRun,
 	NotebookId,
@@ -37,10 +38,11 @@ describe('following a live run', () => {
 	/** With a faked clock, the relay's own sleeps move it forward; the 15 s ping does not. */
 	let sleepsAdvanceClock: boolean;
 
-	const api = (userId: UserId = ACTOR, liveRuns = true) =>
+	const api = (userId: UserId = ACTOR, liveRuns = true, credential?: AuthCredential) =>
 		createTestApi({
 			bucket,
 			userId,
+			subject: credential && { credential },
 			compute,
 			deps: {
 				jobs: {
@@ -277,6 +279,23 @@ describe('following a live run', () => {
 		expect(cursors).toEqual([]);
 	});
 
+	it('bounds a view by the authenticating credential and rejects it after PAT revocation', async () => {
+		const run = await liveRun();
+		const issued = await services.tokens.create({ name: 'follow' }, ACTOR);
+		const expiresAt = new Date(Date.now() + 30_000).toISOString();
+		const who = api(ACTOR, true, {
+			kind: 'personal-access-token',
+			id: issued.record.id,
+			expiresAt,
+		});
+		const { token, expires_at } = await view(run, who);
+		expect(expires_at).toBe(expiresAt);
+
+		await services.tokens.revoke(ACTOR, issued.record.id);
+		expect((await stream(who.app, token)).status).toBe(404);
+		expect(cursors).toEqual([]);
+	});
+
 	it('stops serving a follower who lost access or was suspended', async () => {
 		const run = await liveRun();
 		const editor = api(EDITOR);
@@ -393,6 +412,28 @@ describe('following a live run', () => {
 			expect(Date.now()).toBeGreaterThanOrEqual(Date.parse(expires_at));
 			expect((await stream(who.app, token)).status).toBe(401);
 		});
+
+		it.each(['expired', 'revoked'] as const)(
+			'discards a delayed batch when access is %s',
+			async (reason) => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				const run = await liveRun(true, { deadlineMs: 60_000 });
+				const editor = api(EDITOR);
+				const { token, expires_at } = await view(run, editor);
+				exec = async () => {
+					if (reason === 'expired') {
+						vi.setSystemTime(Date.parse(expires_at));
+					} else {
+						await services.projects.removeMember(pid, EDITOR, ACTOR);
+						vi.setSystemTime(Date.now() + 11_000);
+					}
+					return { success: true, stdout: events({ event: 'output', data: 'late' }), stderr: '' };
+				};
+
+				expect(await body(await stream(editor.app, token))).toBe('');
+				expect(cursors).toHaveLength(1);
+			},
+		);
 
 		it('ends quietly when the sandbox is gone because the run finished', async () => {
 			const log = vi.spyOn(console, 'error').mockImplementation(() => {});

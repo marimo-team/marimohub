@@ -236,6 +236,20 @@ describe('change request routes', () => {
 		expect((await setup.bucket.list({ prefix })).objects).toHaveLength(0);
 	});
 
+	it('removes PR text from a confirmation that races with dismissal', async () => {
+		const api = reviewApi();
+		const { id } = await expectOk(await submitDraft(api), 201);
+		const prefix = paths.project(projectId).notebook(notebookId).publishRequestPrefix(id);
+		const put = setup.bucket.put.bind(setup.bucket);
+		vi.spyOn(setup.bucket, 'put').mockImplementation(async (key, value, options) => {
+			if (key.startsWith(prefix)) await expectOk(await api.request('DELETE', reviewPath(id)));
+			return put(key, value, options);
+		});
+		await expectError(await confirmDraft(api, id), 409);
+		expect((await setup.bucket.list({ prefix })).objects).toHaveLength(0);
+		expect(openChangeRequest).not.toHaveBeenCalled();
+	});
+
 	it('hashes changes in the sandbox and omits oversized diff bodies', async () => {
 		const api = reviewApi();
 		workspaceFiles.set('dashboard.py', new Uint8Array(300_000).fill(65));

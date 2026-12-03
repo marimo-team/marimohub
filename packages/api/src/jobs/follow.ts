@@ -26,7 +26,12 @@ import type {
 } from '@marimo-hub/core/jobs';
 import { sseResponse } from '@marimo-hub/host-protocol';
 import type { ApiDeps, HonoEnv } from '../context';
-import { fail, resolvePublicBaseUrlFor } from '../shared';
+import {
+	delegatedPrincipalFailure,
+	fail,
+	principalDeadline,
+	resolvePublicBaseUrlFor,
+} from '../shared';
 import { loadReadableRun, requireJobs } from './operations';
 
 export const RUN_FOLLOW_PATH = '/api/run-follow/v1';
@@ -57,11 +62,10 @@ export async function runFollowView(
 	if (!sandbox) return null;
 	const expiresAt = Math.min(
 		Date.now() + RUN_FOLLOW_TOKEN_TTL_MS,
-		Date.parse(run.deadline_at ?? '') || Number.POSITIVE_INFINITY,
-		Date.parse(user.entitlementsExpiresAt ?? '') || Number.POSITIVE_INFINITY,
+		principalDeadline(user),
+		run.deadline_at === undefined ? Infinity : Date.parse(run.deadline_at),
 	);
-	// A run past its deadline is about to be timed out; a view of it would expire on arrival.
-	if (expiresAt <= Date.now()) return null;
+	if (!(expiresAt > Date.now())) return null;
 	const token = await signRunFollowToken(
 		{
 			principal: user,
@@ -82,7 +86,7 @@ export async function runFollowView(
 
 /** The follower's live access to the run: the access that reading the run's output needs. */
 async function authorizeFollower(deps: ApiDeps, claims: RunFollowTokenClaims): Promise<JobRun> {
-	if (await deps.services.identities.isSuspended(claims.principal.id)) {
+	if (await delegatedPrincipalFailure(deps, claims.principal)) {
 		throw new NotFoundError('Run not found');
 	}
 	const { run } = await loadReadableRun(
@@ -142,15 +146,19 @@ function followStream(
 		let cursor = request.headers.get('Last-Event-ID') || undefined;
 		let checkedAt = Date.now();
 		let goneSince: number | undefined;
-		while (sandbox && !signal.aborted && Date.now() < claims.expiresAt) {
-			if (Date.now() - checkedAt >= RECHECK_MS) {
-				const current = await authorizeFollower(deps, claims);
-				if (!isLiveRun(current)) return;
-				run = current;
-				sandbox = connectRunSandbox(deps.compute, run);
-				checkedAt = Date.now();
-				continue;
-			}
+		const canRelay = async () => {
+			const now = Date.now();
+			if (signal.aborted || now >= claims.expiresAt) return false;
+			if (now - checkedAt < RECHECK_MS) return true;
+			const current = await authorizeFollower(deps, claims);
+			if (!isLiveRun(current)) return false;
+			run = current;
+			sandbox = connectRunSandbox(deps.compute, run);
+			checkedAt = Date.now();
+			return sandbox !== undefined && checkedAt < claims.expiresAt;
+		};
+		while (await canRelay()) {
+			if (!sandbox) return;
 			let batch: RunFollowBatch;
 			try {
 				batch = await readRunEvents(sandbox, run, cursor, signal);
@@ -169,6 +177,8 @@ function followStream(
 			}
 			goneSince = undefined;
 			for (const event of batch.events) {
+				// A sandbox read or a backpressured write can outlast the authorization window.
+				if (!(await canRelay())) return;
 				const text = frame(event);
 				if (text !== undefined) await write(text);
 				if (event.id) cursor = event.id;

@@ -296,11 +296,8 @@ export async function requestJobRunStop(
 	run: JobRun,
 	graceSeconds?: number,
 ) {
-	if (
-		run.triggered_by !== target.user.id &&
-		!(await getJobCapabilities(deps, target, target.job, run)).editor
-	)
-		throw new ForbiddenError('Run belongs to another user');
+	if (!(await getJobCapabilities(deps, target, target.job, run)).canStop)
+		throw new ForbiddenError('Caller cannot stop this run');
 	return deps.services.jobRuns.requestStop(run, target.user.id, graceSeconds);
 }
 

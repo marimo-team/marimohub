@@ -4,8 +4,8 @@
 It supports published apps with proxy exposure and browser SSO or development authentication.
 Preview apps and direct subdomain exposure are not supported.
 
-Enable consumer execution on each job that the app calls.
-Create `Jobs` inside each visitor's marimo session:
+Enable consumer execution on jobs that visitors can trigger. Create one `Jobs` client
+per visitor session:
 
 ```python
 from marimohub.jobs import Jobs
@@ -21,21 +21,21 @@ run = jobs.get_run(job_id, run["run_id"])
 
 `Jobs()` reads the current [marimo request](https://docs.marimo.io/api/app/).
 `Jobs.from_request(request)` accepts an explicit request.
-Keep the client inside the visitor session. Poll with `get_run` in a separate cell or callback.
+Poll with `get_run` in a separate cell or callback.
 
-| Method                     | Scope                                      | Visibility                                                           | Return shape           |
-| -------------------------- | ------------------------------------------ | -------------------------------------------------------------------- | ---------------------- |
-| `trigger(job_id, ...)`     | App notebook                               | Creates a run as the visitor                                         | Run object             |
-| `get_run(job_id, run_id)`  | App notebook                               | Visitor's own run, even for editors                                  | Run object             |
-| `list_active_runs(job_id)` | App notebook, one job                      | Visitor's own active runs, even for editors                          | List of run objects    |
-| `list_project_runs(...)`   | App project, across notebooks and versions | Authorized own runs and shared summaries, or full fields for editors | `{items, next_cursor}` |
+| Method                      | Returns                                                           |
+| --------------------------- | ----------------------------------------------------------------- |
+| `trigger(job_id, ...)`      | The new run.                                                      |
+| `get_run(job_id, run_id)`   | The visitor’s run.                                                |
+| `stop(job_id, run_id, ...)` | The run after a [stop request](../docs/jobs.md#cooperative-stop). |
+| `list_active_runs(job_id)`  | The visitor’s active runs for that job.                           |
+| `list_project_runs(...)`    | A project history page with `items` and `next_cursor`.            |
 
-Project-list items cannot necessarily be fetched through `get_run`.
-A run from another notebook returns 404. Another user's run in the app notebook returns 403.
-Use the fields returned by `list_project_runs` to display shared runs.
+Only `list_project_runs` spans notebooks. To display shared runs, use the fields
+on that page. Even for editors, `get_run` returns 403 for another visitor’s run
+and 404 for a run from another notebook.
 
-Visitors are limited to 3 queued or running runs per job; see
-[Queue admission and capacity](../docs/jobs.md#queue-admission-and-capacity).
+For per-visitor limits, see [Queue admission and capacity](../docs/jobs.md#queue-admission-and-capacity).
 
 ## Project runs
 

@@ -22,6 +22,7 @@ describe('job capabilities', () => {
 					expect(access).toEqual({
 						editor: false,
 						canTrigger: execution && triggerAllowed,
+						canStop: false,
 						history: history === 'shared' ? 'summary' : 'none',
 						canReadHtml: false,
 						canReadLogs: false,
@@ -43,6 +44,7 @@ describe('job capabilities', () => {
 		).toEqual({
 			editor: false,
 			canTrigger: false,
+			canStop: true,
 			history: 'full',
 			canReadHtml: true,
 			canReadLogs: false,
@@ -61,6 +63,7 @@ describe('job capabilities', () => {
 		).toEqual({
 			editor: true,
 			canTrigger: true,
+			canStop: true,
 			history: 'full',
 			canReadHtml: true,
 			canReadLogs: true,

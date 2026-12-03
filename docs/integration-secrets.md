@@ -152,8 +152,7 @@ A locator uses `namespace/secret-name#data-key`. The namespace and Secret name
 must match one policy rule. For example, use
 `connections/provider-a#access-key-id` with `backend: k8s`.
 
-Before upgrading the hub, apply both opt-in labels to each referenced Secret
-and its source manifest.
+Set the integration opt-in label on each referenced Secret and its source manifest.
 
 ```yaml
 apiVersion: v1
@@ -163,16 +162,14 @@ metadata:
   namespace: connections
   labels:
     hub.marimo.io/integration-secret: 'true'
-    marimohub.io/integration-secret: 'true'
 type: Opaque
 stringData:
   access-key-id: example
   secret-access-key: example
 ```
 
-The hub requires the `hub.marimo.io/` label. Older replicas require the
-`marimohub.io/` label. After the rollback window closes, remove the legacy label
-from manifests and live Secrets. The deployment policy controls project access.
+During mixed-version rollouts, retain `marimohub.io/integration-secret: 'true'`
+alongside the required label for replicas that still read it.
 
 In Kubernetes, the resolver uses the pod ServiceAccount. Outside Kubernetes, it
 uses the default kubeconfig. It needs only `get` access to allowed Secrets.

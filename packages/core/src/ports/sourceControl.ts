@@ -138,6 +138,8 @@ export interface WorkingBranchInspection {
 		url: string;
 		state: 'open' | 'closed' | 'merged';
 		headBranch: string;
+		/** The PR's observed head when the provider reads the PR separately from the branch. */
+		headCommit?: string;
 		baseBranch: string;
 	};
 }
@@ -170,6 +172,7 @@ export interface WorkingBranchWriter {
 	}): Promise<{ commit: string }>;
 	openBranchChangeRequest(input: {
 		repository: string;
+		expectedHeadCommit?: string;
 		headBranch: string;
 		baseBranch: string;
 		title: string;

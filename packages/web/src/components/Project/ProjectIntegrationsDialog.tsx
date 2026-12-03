@@ -60,6 +60,7 @@ import {
 	useTestIntegration,
 	useUpdateIntegration,
 } from '@/api/hooks';
+import { ApiRequestError } from '@/api/client';
 import type { IntegrationsScope } from '@/api/hooks';
 import { BRAND_ICONS } from './brandIcons';
 import { SqlReadinessChecklist } from './SqlReadinessChecklist';
@@ -211,6 +212,19 @@ function IntegrationsDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () 
 	);
 }
 
+function blocksIntegrationEditor(query: {
+	isError: boolean;
+	isRefetchError: boolean;
+	error: unknown;
+}) {
+	if (!query.isRefetchError) return query.isError;
+	const { error } = query;
+	return !(
+		error instanceof TypeError ||
+		(error instanceof ApiRequestError && (error.status === undefined || error.status >= 500))
+	);
+}
+
 function IntegrationsContent({
 	scope,
 	canManage,
@@ -269,9 +283,12 @@ function IntegrationsContent({
 			</div>
 		);
 
+	const loadFailed =
+		view.mode === 'list'
+			? kindsQuery.isError || entriesQuery.isError
+			: blocksIntegrationEditor(kindsQuery) || blocksIntegrationEditor(entriesQuery);
 	if (
-		kindsQuery.isError ||
-		entriesQuery.isError ||
+		loadFailed ||
 		kinds === undefined ||
 		entries === undefined ||
 		kinds === null ||
@@ -280,7 +297,7 @@ function IntegrationsContent({
 		return (
 			<div className="flex flex-col gap-4 text-sm">
 				{header}
-				{kindsQuery.isError || entriesQuery.isError ? (
+				{loadFailed ? (
 					<div role="alert" className="space-y-3">
 						<p className="text-destructive">Could not load integrations.</p>
 						<Button
@@ -318,6 +335,7 @@ function IntegrationsContent({
 				<EditorView scope={scope} kind={view.kind} onDone={closeEditor} />
 			) : view.mode === 'edit' ? (
 				<EditorView
+					key={view.entry.id}
 					scope={scope}
 					kind={kinds.find((k) => k.kind === view.entry.kind)}
 					entry={view.entry}
@@ -891,12 +909,18 @@ function EditorView({
 }) {
 	const editing = entry !== undefined;
 	const detailQuery = useIntegrationDetailQuery(scope, entry?.id);
-	const detail = detailQuery.data?.detail;
+	const [opened, setOpened] = useState<typeof detailQuery.data>();
+	if (opened && blocksIntegrationEditor(detailQuery)) {
+		setOpened(undefined);
+	} else if (!opened && detailQuery.isFetchedAfterMount && detailQuery.isSuccess) {
+		setOpened(detailQuery.data);
+	}
+	const detail = opened?.detail;
 	if (!kind) {
 		// A stored custom kind may be unavailable after a deployment change.
 		return <p className="text-muted-foreground">This integration's kind is not available.</p>;
 	}
-	if (editing && detailQuery.isError) {
+	if (editing && detailQuery.isError && !opened) {
 		return <p className="text-destructive">Could not load this integration. Go back and retry.</p>;
 	}
 	if (editing && detail === undefined) return <Skeleton className="h-40" />;
@@ -911,7 +935,7 @@ function EditorView({
 				(buildDefaults(kind.json_schema as JsonSchemaNode) as Record<string, unknown>)
 			}
 			entryId={detail?.id}
-			etag={detailQuery.data?.etag}
+			etag={opened?.etag}
 			onDone={onDone}
 		/>
 	);

@@ -156,8 +156,8 @@ it('round-trips native transcripts into a fresh sandbox and filters credentials 
 	expect(readFileSync(targetIndex, 'utf8')).toBe(`${otherRow}\n`);
 });
 
-it.each(['shorter', 'equal', 'longer', 'divergent'] as const)(
-	'merges a %s Codex snapshot after its workdir changes and restores sibling chats',
+it.each(['shorter', 'equal', 'longer', 'divergent', 'interrupted'] as const)(
+	'merges Codex snapshot (%s) after its workdir changes and restores sibling chats',
 	async (kind) => {
 		const root = temporaryDirectory();
 		const home = join(root, 'home');
@@ -174,9 +174,15 @@ it.each(['shorter', 'equal', 'longer', 'divergent'] as const)(
 		const newer = { message: 'later snapshot turn' };
 		const jsonl = (rows: object[]) => `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`;
 		const saved = jsonl([...common, turn]);
-		const snapshotTurns = { shorter: [], equal: [turn], longer: [turn, newer], divergent: [newer] };
+		const snapshotTurns = {
+			shorter: [],
+			equal: [turn],
+			longer: [turn, newer],
+			divergent: [newer],
+			interrupted: [turn, newer],
+		};
 		const snapshot = jsonl([...common, ...snapshotTurns[kind]]);
-		writeFileSync(path, snapshot);
+		writeFileSync(path, kind === 'interrupted' ? `${snapshot}{"partial":` : snapshot);
 		const payload = join(root, 'entries.json');
 		const key = `codex/${name}`;
 		writeFileSync(payload, JSON.stringify({ [key]: saved, [`claude/${id}.jsonl`]: 'hello\n' }));
@@ -196,7 +202,7 @@ it.each(['shorter', 'equal', 'longer', 'divergent'] as const)(
 				{ type: 'session_meta', payload: { cwd, id } },
 				{ type: 'turn_context', payload: { cwd } },
 				turn,
-				...(kind === 'longer' ? [newer] : []),
+				...(kind === 'longer' || kind === 'interrupted' ? [newer] : []),
 			]);
 	},
 );

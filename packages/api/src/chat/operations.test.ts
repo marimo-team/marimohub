@@ -225,6 +225,66 @@ it.each([{ name: 'missing' }, { name: '../private' }, {}, { name: 42 }])(
 	},
 );
 
+it('withholds skill contents when access is suspended during the model call', async () => {
+	let suspended = false;
+	const model = new MockLanguageModelV3({
+		modelId: 'configured-model',
+		doStream: async () => {
+			if (suspended) return textStream('Finished');
+			suspended = true;
+			return toolCallStream('load_agent_skill', { name: 'internal' });
+		},
+	});
+	const { org, input } = await contextFixture(model);
+	vi.spyOn(input.deps.services.identities, 'isSuspended').mockImplementation(async () => suspended);
+	await org.create(
+		{
+			kind: 'agent_context',
+			name: 'context',
+			config: { skills: [{ name: 'internal', content: 'Private working instructions' }] },
+		},
+		ACTOR,
+	);
+
+	await expect(executeTurn(input)).rejects.toThrow('suspended');
+	expect(JSON.stringify(model.doStreamCalls)).not.toContain('Private working instructions');
+});
+
+it.each([
+	{ tool: 'load_agent_skill', args: { name: 'internal' }, result: 'Private working instructions' },
+	{ tool: 'list_catalog', args: {}, result: '"projects"' },
+])('withholds $tool results after the turn’s PAT is revoked', async ({ tool, args, result }) => {
+	let revoke: (() => Promise<void>) | undefined;
+	const model = new MockLanguageModelV3({
+		modelId: 'configured-model',
+		doStream: async () => {
+			if (!revoke) return textStream('Finished');
+			await revoke();
+			revoke = undefined;
+			return toolCallStream(tool, args);
+		},
+	});
+	const { org, input } = await contextFixture(model);
+	await org.create(
+		{
+			kind: 'agent_context',
+			name: 'context',
+			config: { skills: [{ name: 'internal', content: 'Private working instructions' }] },
+		},
+		ACTOR,
+	);
+	const tokens = input.deps.services.tokens;
+	const issued = await tokens.create({ name: 'chat' }, ACTOR);
+	const caller = await tokens.verify(issued.token);
+	if (!caller) throw new Error('Expected active PAT');
+	revoke = () => tokens.revoke(ACTOR, issued.record.id);
+
+	await expect(executeTurn({ ...input, principal: caller })).rejects.toThrow('revoked');
+	const reply = model.doStreamCalls[1].prompt.filter((message) => message.role === 'tool');
+	expect(JSON.stringify(reply)).toContain('revoked');
+	expect(JSON.stringify(reply)).not.toContain(result);
+});
+
 it('pauses before sending oversized inherited context to the provider', async () => {
 	const { integrations, model, input } = await contextFixture();
 	for (let i = 0; i < 18; i++) {
