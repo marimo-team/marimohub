@@ -13,8 +13,7 @@ import { DEFAULT_CHAT_CONFIG } from '../context';
 import { createMcpServer } from '../mcp/server';
 import type { StartRequestContext } from '../mcp/server';
 import { withRequestMemo } from '../requestMemo';
-import { loadVisibleProject } from '../shared';
-import { assertChatPrincipalCurrent } from './access';
+import { loadAuthorizedChatProject } from './access';
 import { checkPermission } from './permissions/gate';
 import { oversizedDetail } from './permissions/policies';
 import { workingBranchConsentInput } from '../mcp/workingBranches';
@@ -62,6 +61,7 @@ export interface ToolSession {
 	definitions: readonly ToolDefinition[];
 	readOnlyToolNames: ReadonlySet<string>;
 	state: ToolSessionState;
+	authorizeCall(signal: AbortSignal): Promise<ResolvedApiDeps>;
 	buildTools(input: BuildToolsInput): ToolSet;
 	close(): Promise<void>;
 }
@@ -180,6 +180,11 @@ export async function openToolSession(
 				scopeFieldsOf(tool.inputSchema as Record<string, unknown>),
 			]),
 		);
+		const authorizeCall = async (signal: AbortSignal) => {
+			const callDeps = withRequestMemo(deps);
+			await loadAuthorizedChatProject({ deps: callDeps, principal, pid: project.id, signal });
+			return callDeps;
+		};
 		const state: ToolSessionState = { calls: 0, toolLimit: false };
 		const timeoutMs =
 			(deps.ai?.chat?.taskTimeoutSeconds ?? DEFAULT_CHAT_CONFIG.taskTimeoutSeconds) * 1000;
@@ -187,6 +192,7 @@ export async function openToolSession(
 			definitions,
 			readOnlyToolNames: new Set(definitions.filter((d) => d.readOnly).map((d) => d.name)),
 			state,
+			authorizeCall,
 			close,
 			buildTools({ turn, conversationId, canPrompt, signal, emit, onNotebookCreated }) {
 				// Mutating tools run one at a time; read-only tools may overlap.
@@ -264,11 +270,7 @@ export async function openToolSession(
 						await complete(JSON.stringify(output), 'known');
 						return output;
 					}
-					signal.throwIfAborted();
-					// A turn outlives its request; each call must observe revocation.
-					const callDeps = withRequestMemo(deps);
-					await assertChatPrincipalCurrent(callDeps, principal, signal);
-					await loadVisibleProject(callDeps.services.projects, project.id, principal, callDeps);
+					const callDeps = await authorizeCall(signal);
 					let connection: Awaited<ReturnType<typeof connect>>;
 					try {
 						connection = await connect(callDeps);

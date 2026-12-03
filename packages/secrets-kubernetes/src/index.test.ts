@@ -337,6 +337,24 @@ describe('KubernetesSecretResolver caching', () => {
 		expect(fetch).toHaveBeenCalledTimes(2);
 	});
 
+	it('keeps the rotated snapshot when an expired read completes late', async () => {
+		let now = 0;
+		const first = Promise.withResolvers<KubernetesSecretSnapshot>();
+		const fetch = vi
+			.fn<KubernetesSecretFetcher>()
+			.mockReturnValueOnce(first.promise)
+			.mockResolvedValueOnce(secret({ token: encoded('rotated') }));
+		const r = resolver(fetch, 50, () => now);
+		const resolve = () => r.resolve(ref('connections/provider#token'), projectContext());
+		const earlier = resolve();
+		now = 50;
+		await expect(resolve()).resolves.toBe('rotated');
+		first.resolve(secret({ token: encoded('previous') }));
+		await expect(earlier).resolves.toBe('previous');
+		await expect(resolve()).resolves.toBe('rotated');
+		expect(fetch).toHaveBeenCalledTimes(2);
+	});
+
 	it('rechecks the opt-in label when a cached snapshot is reused', async () => {
 		const snapshot = secret();
 		const fetch = vi.fn(async () => snapshot);

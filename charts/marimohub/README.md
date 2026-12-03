@@ -235,7 +235,7 @@ sandboxImagePrepuller:
 
 Use the same immutable image references as your compute configuration.
 For private images, set `sandboxImagePrepuller.imagePullSecrets` with secrets in the release namespace.
-The annotation rename rolls an enabled DaemonSet once. Update revision readers to use `hub.marimo.io/image-revision`.
+The DaemonSet pod template records the revision in `hub.marimo.io/image-revision`.
 For mutable tags, set `pullPolicy: Always` and change `revision` when the image changes.
 
 ## Kernel compression and hub capacity

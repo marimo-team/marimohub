@@ -225,6 +225,31 @@ it.each([{ name: 'missing' }, { name: '../private' }, {}, { name: 42 }])(
 	},
 );
 
+it('withholds skill contents when access is suspended during the model call', async () => {
+	let suspended = false;
+	const model = new MockLanguageModelV3({
+		modelId: 'configured-model',
+		doStream: async () => {
+			if (suspended) return textStream('Finished');
+			suspended = true;
+			return toolCallStream('load_agent_skill', { name: 'internal' });
+		},
+	});
+	const { org, input } = await contextFixture(model);
+	vi.spyOn(input.deps.services.identities, 'isSuspended').mockImplementation(async () => suspended);
+	await org.create(
+		{
+			kind: 'agent_context',
+			name: 'context',
+			config: { skills: [{ name: 'internal', content: 'Private working instructions' }] },
+		},
+		ACTOR,
+	);
+
+	await expect(executeTurn(input)).rejects.toThrow('suspended');
+	expect(JSON.stringify(model.doStreamCalls)).not.toContain('Private working instructions');
+});
+
 it('pauses before sending oversized inherited context to the provider', async () => {
 	const { integrations, model, input } = await contextFixture();
 	for (let i = 0; i < 18; i++) {

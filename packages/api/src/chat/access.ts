@@ -2,7 +2,7 @@ import { withAbortSignal } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, Project, ProjectId } from '@marimo-hub/core';
 import { ForbiddenError, NotFoundError } from '@marimo-hub/core/errors';
 import type { ApiDeps, ResolvedApiDeps } from '../context';
-import { loadVisibleProject } from '../shared';
+import { loadVisibleProject, principalDeadline } from '../shared';
 
 export interface ConversationOperationContext {
 	deps: ResolvedApiDeps;
@@ -29,12 +29,8 @@ export function assertConversationPrincipal(principal: AuthenticatedPrincipal): 
 
 /** When the caller's session or entitlements lapse; throws once they already have. */
 export function chatPrincipalDeadline(principal: AuthenticatedPrincipal): number {
-	const candidates = [principal.credential.expiresAt, principal.entitlementsExpiresAt].map(
-		(value) => (value === undefined ? Infinity : Date.parse(value)),
-	);
-	const deadline = Math.min(...candidates);
-	if (Number.isNaN(deadline) || deadline <= Date.now())
-		throw new ForbiddenError('Chat authorization has expired');
+	const deadline = principalDeadline(principal);
+	if (!(deadline > Date.now())) throw new ForbiddenError('Chat authorization has expired');
 	return deadline;
 }
 
@@ -54,17 +50,21 @@ export async function assertChatPrincipalCurrent(
 	if (suspended) throw new ForbiddenError('User account is suspended');
 }
 
-export async function authorizeConversation({
+export async function loadAuthorizedChatProject({
 	deps,
 	principal,
 	pid,
 	signal,
 }: ConversationOperationContext): Promise<Project> {
-	signal?.throwIfAborted();
-	requireChat(deps);
-	assertConversationPrincipal(principal);
 	await assertChatPrincipalCurrent(deps, principal, signal);
 	const project = await loadVisibleProject(deps.services.projects, pid, principal, deps);
 	signal?.throwIfAborted();
 	return project;
+}
+
+export async function authorizeConversation(input: ConversationOperationContext): Promise<Project> {
+	input.signal?.throwIfAborted();
+	requireChat(input.deps);
+	assertConversationPrincipal(input.principal);
+	return loadAuthorizedChatProject(input);
 }

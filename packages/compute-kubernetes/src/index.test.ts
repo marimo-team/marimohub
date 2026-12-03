@@ -956,6 +956,19 @@ describe('KubernetesCompute', () => {
 			expect(proc.id).toBe('kernel-process');
 		});
 
+		it.each([
+			{ stdout: '', exitCode: 0 },
+			{ stdout: 'unexpected output', exitCode: 0 },
+			{ stdout: '4242', exitCode: 1 },
+		])('rejects an unsuccessful launch receipt %j', async (result) => {
+			const world = makeWorld({
+				execImpl: (cmd) => (cmd[2].includes('setsid') ? { ...result, stderr: '' } : undefined),
+			});
+			await expect(
+				makeCompute(world).create(SANDBOX_ID).startProcess('run kernel'),
+			).rejects.toThrow(/no valid process ID/);
+		});
+
 		it('honors a sub-second timeout in the chunk it hands to the pod', async () => {
 			const world = makeWorld({
 				execImpl: (cmd) => {

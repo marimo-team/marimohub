@@ -100,6 +100,15 @@ describe('probeKernelLiveness', () => {
 		},
 	);
 
+	it.each([200, 502])('releases the response stream after HTTP %i', async (status) => {
+		const cancel = vi.fn();
+		const fetchImpl = async () => new Response(new ReadableStream({ cancel }), { status });
+		expect(await probeKernelLiveness(URL, { fetchImpl, attempts: 1 })).toBe(
+			status === 200 ? 'alive' : 'dead',
+		);
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
 	it('GETs the bare url with manual redirect (no /health, no body)', async () => {
 		const fetchImpl = sequenceFetch(200);
 		await probeKernelLiveness(URL, { fetchImpl });

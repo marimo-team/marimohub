@@ -4,13 +4,8 @@ description: Run notebooks headlessly on a cron schedule or on demand, with a du
 
 # Notebook jobs
 
-A **job** runs a notebook to completion without a browser — on a cron schedule,
-or on demand from the UI, API, or CLI — and keeps a durable **run history** with
-the rendered outputs. marimo's deterministic DAG execution makes a notebook a
-good batch unit: a run executes `marimo export html` against saved notebook
-source and stores the result beside the run record. Editing, apps, and
-version history are untouched: a run never writes anything back to the
-notebook.
+A **job** runs saved notebook source on a schedule or on demand from the UI, API,
+or CLI. Each run stores its status and rendered output separately from the notebook.
 
 ## Enabling jobs
 
@@ -185,15 +180,16 @@ A live run differs from other runs:
 Limits of the live view:
 
 - It is read-only. Table search, pagination, and other kernel calls do not work.
-- It shows no code or console output. Editors read console output on the
+- The live HTML includes notebook source. Console output is available to editors on the
   **Logs** tab after the run ends.
 - Outputs over 4 MiB, and outputs that reference kernel-served files, appear
   only in the stored output.
-- Each open view runs one short command per second in the sandbox. An API
+- Each open view runs one sandbox command per event batch. An API
   replica serves at most eight views of a run.
 
-Anyone who can open the run's output can follow it. The hub rechecks access
-every 10 seconds.
+Following requires access to the run’s output. The view expires at the earliest of one hour,
+the run deadline, or the caller’s credential or entitlement expiry. Before sending more
+events, the hub rechecks access, including PAT revocation, if 10 seconds have elapsed.
 
 ## Run states
 
@@ -201,7 +197,7 @@ every 10 seconds.
 | -------------- | -------------------------------------------------------------------------------------- |
 | `queued`       | Waiting for the scheduler to dispatch it (or for a retry's backoff to elapse).         |
 | `provisioning` | A sandbox is being created and loaded.                                                 |
-| `running`      | `marimo export html` is executing.                                                     |
+| `running`      | The notebook is executing.                                                             |
 | `succeeded`    | Every cell ran; the rendered output is available.                                      |
 | `failed`       | A cell raised, the export could not run, or the sandbox could not be prepared.         |
 | `timed_out`    | The run exceeded its timeout and was reclaimed.                                        |
@@ -309,9 +305,9 @@ See [MCP jobs](./mcp.md#run-and-schedule-jobs) for inputs and examples.
 
 ## API
 
-All routes are under `/api/v1/projects/{pid}/notebooks/{nid}/jobs` and use the
-standard envelope. Job creation and manual run triggers accept an
-`Idempotency-Key`.
+The paths below are relative to `/api/v1/projects/{pid}/notebooks/{nid}/jobs`.
+HTML and logs return raw content on success. Other responses use the standard envelope.
+Job creation and manual triggers accept an `Idempotency-Key`.
 
 | Method   | Path                       | Notes                                                    |
 | -------- | -------------------------- | -------------------------------------------------------- |
@@ -368,7 +364,9 @@ Retries inherit the original initial metadata and parameters, without computed r
 
 ## Cooperative stop
 
-Triggerers with current source access can stop their own runs. Editors can stop any run. Shared history grants no stop rights.
+Editors can stop any run. With current source access, users can stop their own runs
+even after consumer execution is disabled. Scoped credentials need `job.trigger` or
+`notebook.write` to stop a run.
 Call `jobs.stop(job_id, run_id, grace_seconds=30)`, or send `grace_seconds` to the REST cancel operation.
 Grace accepts integers from 1 through 300, capped by the execution deadline.
 Without grace, cancellation is immediate. Queued and provisioning runs always cancel immediately.

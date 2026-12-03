@@ -115,6 +115,9 @@ def read_transcript(stream):
     data = stream.read(limit - total + 1)
     if len(data) > limit - total:
         raise ValueError("history exceeds capture limit")
+    return complete_jsonl(data)
+
+def complete_jsonl(data):
     # A writer can be between writes to its last JSONL record.
     end = data.rfind(b"\n") + 1
     if end < len(data):
@@ -288,7 +291,8 @@ else:
                     raw = existing.read(limit + 1)
                     if len(raw) > limit:
                         raise ValueError("history exceeds capture limit")
-                    snapshot = relocate_rollout(raw.decode()) if raw else ""
+                    complete = complete_jsonl(raw)
+                    snapshot = relocate_rollout(complete) if complete else ""
                     if snapshot.startswith(content):
                         if snapshot.encode() == raw:
                             return

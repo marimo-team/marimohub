@@ -103,6 +103,15 @@ export function rejectsMcpOnlyCredential(principal: AuthenticatedPrincipal): boo
 	return principal.credential.mcpResource !== undefined;
 }
 
+/** Missing deadlines are unbounded. A malformed deadline fails the freshness check. */
+export function principalDeadline(principal: AuthenticatedPrincipal): number {
+	return Math.min(
+		...[principal.credential.expiresAt, principal.entitlementsExpiresAt]
+			.filter((value) => value !== undefined)
+			.map(Date.parse),
+	);
+}
+
 /** Why a principal cannot use a bearer-token-only surface, or `undefined` when it can. */
 export async function bearerPrincipalFailure(
 	deps: Pick<ApiDeps, 'services'>,
@@ -110,15 +119,7 @@ export async function bearerPrincipalFailure(
 ): Promise<'unauthenticated' | 'expired' | 'suspended' | undefined> {
 	if (authMethodFor(principal.credential.kind) !== 'pat' || rejectsMcpOnlyCredential(principal))
 		return 'unauthenticated';
-	const deadlines = [principal.credential.expiresAt, principal.entitlementsExpiresAt].filter(
-		(value) => value !== undefined,
-	);
-	if (
-		deadlines.some(
-			(value) => !Number.isFinite(Date.parse(value)) || Date.parse(value) <= Date.now(),
-		)
-	)
-		return 'expired';
+	if (!(principalDeadline(principal) > Date.now())) return 'expired';
 	if (await deps.services.identities.isSuspended(principal.id)) return 'suspended';
 	return undefined;
 }

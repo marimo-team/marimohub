@@ -2,11 +2,12 @@ import type { ReactNode } from 'react';
 import { icebergRest } from '../../../../core/src/services/integrations/kinds/icebergRest';
 import { IntegrationRegistry } from '../../../../core/src/services/integrations/registry';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { OrgIntegrationsDialog, ProjectIntegrationsPanel } from './ProjectIntegrationsDialog';
 import type { IntegrationDetail, IntegrationEntry, IntegrationKind, ProjectDetail } from '@/types';
+import { projectKeys } from '@/api/queryKeys';
 import { createTestQueryClient, setupUser } from '@/test/render';
 
 const PID = 'p_1';
@@ -338,7 +339,9 @@ function makeFetch({
 			const iid = url.split(`/projects/${PID}/integrations/`)[1];
 			const detail = details[iid];
 			if (method === 'GET') {
-				return detail ? ok(detail, 200, { ETag: '"detail-version"' }) : notFound();
+				return detail
+					? ok(detail, 200, { ETag: JSON.stringify(String(detail.current_version)) })
+					: notFound();
 			}
 			if (method === 'PATCH') {
 				if (patchError) return serverError();
@@ -395,7 +398,7 @@ function setup(
 		</QueryClientProvider>
 	);
 	render(<ProjectIntegrationsPanel project={project()} {...overrides} />, { wrapper });
-	return { calls };
+	return { calls, client };
 }
 
 beforeEach(() => {
@@ -827,13 +830,16 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 		},
 	};
 
-	it('preserves an untouched secret when editing a non-secret field', async () => {
+	async function openEditor(options: Partial<Pick<FetchOpts, 'kinds' | 'patchError'>> = {}) {
 		const user = setupUser();
-		const { calls } = setup(
-			{},
-			{ kinds: [secretKind], entries: [entry()], details: { i_1: detail } },
-		);
+		const details = { i_1: detail };
+		const result = setup({}, { kinds: [secretKind], entries: [entry()], details, ...options });
 		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		return { ...result, user, details };
+	}
+
+	it('preserves an untouched secret when editing a non-secret field', async () => {
+		const { user, calls } = await openEditor();
 		const host = await screen.findByLabelText('Host');
 		expect(screen.getByText(/\(set\)/)).toBeInTheDocument();
 		await user.clear(host);
@@ -850,6 +856,56 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 				},
 			});
 		});
+	});
+
+	it('saves against the version opened even after a background detail refresh', async () => {
+		const { user, calls, client, details } = await openEditor();
+		const host = await screen.findByLabelText('Host');
+		await user.clear(host);
+		await user.type(host, 'my-draft.internal');
+		details.i_1 = {
+			...detail,
+			current_version: 2,
+			config: { ...detail.config, host: 'theirs.internal' },
+		};
+		await act(() => client.refetchQueries({ queryKey: projectKeys.integration(PID, 'i_1') }));
+		expect(client.getQueryData(projectKeys.integration(PID, 'i_1'))).toMatchObject({ etag: '"2"' });
+		await user.type(host, '-more');
+		expect(host).toHaveValue('my-draft.internal-more');
+		await user.click(screen.getByRole('button', { name: 'Save changes' }));
+		await waitFor(() =>
+			expect(calls.find((call) => call.method === 'PATCH')?.headers['if-match']).toBe('"1"'),
+		);
+	});
+
+	it.each(['list', 'detail'] as const)(
+		'keeps a dirty draft through a failed %s refresh',
+		async (scope) => {
+			const { user, client } = await openEditor();
+			await user.type(await screen.findByLabelText('Host'), '-draft');
+			const queryKey =
+				scope === 'list' ? projectKeys.integrations(PID) : projectKeys.integration(PID, 'i_1');
+			await vi.mocked(fetch).withImplementation(
+				async () => serverError(),
+				async () => {
+					await act(() => client.refetchQueries({ queryKey, exact: true }));
+				},
+			);
+			expect(client.getQueryState(queryKey)?.status).toBe('error');
+			await user.tab();
+			expect(screen.getByLabelText('Host')).toHaveValue('db.internal-draft');
+			await act(() => client.refetchQueries({ queryKey, exact: true }));
+			expect(await screen.findByLabelText('Host')).toHaveValue('db.internal-draft');
+		},
+	);
+
+	it('closes the draft when a detail refresh finds the integration gone', async () => {
+		const { user, client } = await openEditor();
+		await user.type(await screen.findByLabelText('Host'), '-draft');
+		vi.mocked(fetch).mockResolvedValueOnce(notFound());
+		await act(() => client.refetchQueries({ queryKey: projectKeys.integration(PID, 'i_1') }));
+		expect(await screen.findByText(/Could not load this integration/)).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument();
 	});
 
 	it('omits absent vended S3 settings from R2 readiness, connection tests, and saves', async () => {
@@ -928,12 +984,7 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 	});
 
 	it('does not PATCH after Replace is selected but the required secret is left blank', async () => {
-		const user = setupUser();
-		const { calls } = setup(
-			{},
-			{ kinds: [secretKind], entries: [entry()], details: { i_1: detail } },
-		);
-		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		const { user, calls } = await openEditor();
 		await user.click(await screen.findByRole('button', { name: 'Replace' }));
 		await user.click(screen.getByRole('button', { name: 'Save changes' }));
 
@@ -942,31 +993,17 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 	});
 
 	it('carries the detail ETag into PATCH as If-Match', async () => {
-		const user = setupUser();
-		const { calls } = setup(
-			{},
-			{ kinds: [secretKind], entries: [entry()], details: { i_1: detail } },
-		);
-		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		const { user, calls } = await openEditor();
 		await user.click(await screen.findByRole('button', { name: 'Save changes' }));
 
 		await waitFor(() => {
 			const patch = calls.find((call) => call.method === 'PATCH');
-			expect(patch?.headers['if-match']).toBe('"detail-version"');
+			expect(patch?.headers['if-match']).toBe('"1"');
 		});
 	});
 
 	it('tests unsaved edits while identifying the stored integration for keep-markers', async () => {
-		const user = setupUser();
-		const { calls } = setup(
-			{},
-			{
-				kinds: [{ ...secretKind, supports_test: true }],
-				entries: [entry()],
-				details: { i_1: detail },
-			},
-		);
-		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		const { user, calls } = await openEditor({ kinds: [{ ...secretKind, supports_test: true }] });
 		const host = await screen.findByLabelText('Host');
 		await user.clear(host);
 		await user.type(host, 'edited.internal');
@@ -987,17 +1024,7 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 	});
 
 	it('keeps the editor and its values open when PATCH fails', async () => {
-		const user = setupUser();
-		setup(
-			{},
-			{
-				kinds: [secretKind],
-				entries: [entry()],
-				details: { i_1: detail },
-				patchError: true,
-			},
-		);
-		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		const { user } = await openEditor({ patchError: true });
 		const host = await screen.findByLabelText('Host');
 		await user.clear(host);
 		await user.type(host, 'retry.internal');

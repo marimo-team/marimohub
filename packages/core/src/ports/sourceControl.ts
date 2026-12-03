@@ -170,6 +170,7 @@ export interface WorkingBranchWriter {
 	}): Promise<{ commit: string }>;
 	openBranchChangeRequest(input: {
 		repository: string;
+		expectedHeadCommit?: string;
 		headBranch: string;
 		baseBranch: string;
 		title: string;

@@ -75,16 +75,16 @@ template.
 
 ## Personal agent history
 
-Only persistent exclusive editors save and restore personal chats.
-Open Claude Code, Codex CLI, or OpenCode from the notebook directory.
-Use the agent’s resume picker to reopen your chats for that notebook.
+In a persistent exclusive editor, open Claude Code, Codex CLI, or OpenCode from the notebook
+directory and use its resume picker. Workspaces mounted at `/` lack the private staging
+directory required for chat history.
 
-Hub saves chats from the agents’ default locations and the OpenCode surface, even on source-only deployments.
-It stores up to 16 MiB and 1,024 entries per user and notebook, outside the workspace and notebook versions.
+Hub saves chats from the agents’ default locations and the OpenCode surface on notebook saves,
+OpenCode surface stops, and normal editor stops. Each user can store up to 16 MiB and 1,024
+entries per notebook, outside its workspace and versions. This includes source-only deployments.
 
-Hub saves history on notebook saves, OpenCode surface stops, and normal editor stops.
-If a chat save fails, Hub keeps the previous history and continues saving the notebook.
-If one chat fails to restore, Hub keeps its saved copy for the next session. Other chats can still open and save.
+A failed chat save preserves the previous history and lets the notebook save continue.
+If one chat fails to restore, Hub retains it for the next session and restores the others.
 A force stop or sandbox loss can discard turns since the last save.
 
 ## Browse and edit workspace files

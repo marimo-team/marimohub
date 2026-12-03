@@ -64,11 +64,10 @@ export class GitHubUserPublisher implements SourceControlPublisher {
 		const ref = await writer.createRef(input.headBranch, commit);
 		if (ref.headCommit !== commit && !(await input.verifiedCommits?.has(ref.headCommit)))
 			throw new ConflictError('The proposal branch does not match the verified captured commit');
-		const result = await new GitHubWorkingBranches(this.client, user).openBranchChangeRequest(
-			input,
-		);
-		if (result.headCommit !== ref.headCommit)
-			throw new ConflictError('The proposal branch changed while opening its pull request');
+		const result = await new GitHubWorkingBranches(this.client, user).openBranchChangeRequest({
+			...input,
+			expectedHeadCommit: ref.headCommit,
+		});
 		return {
 			...result,
 			verification: {
