@@ -7,7 +7,7 @@ import { localKernelBasePath } from './sandboxExposure';
 import { sessionResourceNotebookId } from '../../sessionOrigin';
 import { captureThumbnail, THUMBNAIL_MAINTENANCE_BUDGET_MS } from './captureThumbnail';
 import type { Bucket } from '../../ports/bucket';
-import type { SandboxProvider } from '../../ports/sandbox';
+import type { SandboxInstance, SandboxProvider } from '../../ports/sandbox';
 import { reconnectSessionSandbox, sessionSandbox } from './sessionSandbox';
 import { readStored, VersionSchema } from '../../schema';
 import type { GitSource, Session } from '../../schema';
@@ -282,6 +282,7 @@ export class SessionRetirer {
 			missingRuntimeConfirmed = true;
 			await update({ outcome: 'stopping', runtime_state: 'stopped' });
 			await fencePublication();
+			await this.finishAgentHistory(session!);
 			await sessions.markSandboxReclaimed(
 				session!.project_id,
 				session!.session_id,
@@ -472,6 +473,8 @@ export class SessionRetirer {
 					}
 				}
 				await update({ outcome: 'stopping' });
+				await this.finishAgentHistory(session, session.stop!.force ? undefined : sandbox);
+
 				try {
 					await this.telemetry.time('destroy', () => sandbox.destroy());
 				} catch (error) {
@@ -926,6 +929,28 @@ export class SessionRetirer {
 		}
 	}
 
+	private async finishAgentHistory(session: Session, sandbox?: SandboxInstance) {
+		if (session.editor_sandbox_sharing !== 'exclusive') return;
+		const history = this.deps.notebooks.agentHistory;
+		if (sandbox) {
+			try {
+				await history.save(session, sandbox, 'stop');
+				return;
+			} catch (error) {
+				logOperationalError('agent_history_stop_failed', { session_id: session.session_id }, error);
+			}
+		}
+		await history
+			.release(session)
+			.catch((error: unknown) =>
+				logOperationalError(
+					'agent_history_release_failed',
+					{ session_id: session.session_id },
+					error,
+				),
+			);
+	}
+
 	private async captureSavedArtifacts(
 		sandbox: ReturnType<SandboxProvider['create']>,
 		session: Session,
@@ -956,6 +981,7 @@ export class SessionRetirer {
 				compute_profile: session.compute_profile,
 				compute_resources: session.compute_resources,
 				owner_user_id: session.user_id,
+				...(session.editor_sandbox_sharing === 'exclusive' ? { private_editor: true } : {}),
 			},
 			this.deps.backgroundWork,
 			this.deps.metrics,

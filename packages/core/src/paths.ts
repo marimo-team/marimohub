@@ -37,6 +37,7 @@ export interface VersionPaths {
 }
 
 export interface NotebookPaths {
+	agentHistory: (userId: UserId) => string;
 	thumbnail: string;
 	thumbnailImages: string;
 	thumbnailAttempt: (sandboxId: string) => string;
@@ -226,6 +227,7 @@ function notebookPaths(projectBase: string, nid: NotebookId): NotebookPaths {
 	const workspace = `${base}/workspace`;
 	return {
 		base,
+		agentHistory: (userId) => `${base}/agent-history/${encodeURIComponent(userId)}.json`,
 		thumbnail: `${base}/thumbnail.json`,
 		thumbnailImages: `${base}/thumbnails/`,
 		thumbnailAttempt: (sandboxId: string) =>

@@ -247,6 +247,7 @@ export async function callRuntime(
 				sessions: deps.services.sessions,
 				persistWorkspace: deps.sandbox.persistWorkspace,
 				workdir: deps.sandbox.workdir,
+				backgroundWork: deps.backgroundWork,
 				metrics: deps.metrics,
 			}).capture(dirty, sandbox, { includeWorkspace: false });
 			if (captured.critical.status === 'not_required')

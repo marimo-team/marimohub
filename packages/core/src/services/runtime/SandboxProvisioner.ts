@@ -1,6 +1,8 @@
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import type { LocalPublicationToken } from '../content/localPublication';
 import { EmailAddressSchema } from '../../schema';
+import type { Session, FsSnapshot } from '../../schema';
+import type { NotebookAgentHistory } from './NotebookAgentHistory';
 import type { CriticalCaptureResult, SessionCaptureResult } from './sessionCapture';
 import {
 	SessionArtifactCache,
@@ -263,6 +265,11 @@ export interface WorkspacePrefetch {
 }
 
 export interface ProvisionOptions {
+	personalAgentHistory?: {
+		store: Pick<NotebookAgentHistory, 'restoreAndClaim'>;
+		snapshot?: FsSnapshot;
+		session: Session;
+	};
 	onProgress?: (progress: SandboxStartupProgress) => void;
 	workspaceLimits?: WorkspaceLimits;
 	existingSandbox?: SandboxInstance;
@@ -899,7 +906,7 @@ export class SandboxProvisioner {
 		try {
 			sandbox = this.createSandbox(options);
 			const createMs = Date.now() - createStart;
-			const { load, startup, sw, mountPath } = await this.prepareInto(sandbox, options);
+			const { load, startup, sw, layout } = await this.prepareInto(sandbox, options);
 			const counters = loadCounters(load);
 			Object.assign(counters, sandbox.drainCounters?.() ?? {});
 			Object.assign(sw.timings, sandbox.drainTimings?.() ?? {});
@@ -908,7 +915,7 @@ export class SandboxProvisioner {
 			return {
 				sandbox,
 				launch: startup.plan,
-				workdir: mountPath,
+				workdir: layout.workdir,
 				usedFallback: load.usedFallback,
 				timings: sw.timings,
 				counters,
@@ -959,12 +966,15 @@ export class SandboxProvisioner {
 		sandbox: SandboxInstance,
 		options: ProvisionOptions,
 	): Promise<ProvisionResult> {
-		const { load, startup, sw, mountPath, exposedUrl } = await this.prepareInto(
+		const { load, startup, sw, layout, exposedUrl } = await this.prepareInto(
 			sandbox,
 			options,
 			true,
 		);
-		await this.launchKernel(sandbox, mountPath, sw, startup);
+		const history = options.personalAgentHistory;
+		if (history)
+			await history.store.restoreAndClaim(history.session, sandbox, layout, history.snapshot);
+		await this.launchKernel(sandbox, layout.workdir, sw, startup);
 		const expose = await this.exposeKernel(sandbox, options, sw);
 		if (exposedUrl && new URL(expose).origin !== new URL(exposedUrl).origin) {
 			throw provisionFailure(
@@ -989,7 +999,7 @@ export class SandboxProvisioner {
 		load: WorkspaceLoadResult;
 		startup: MarimoStartup;
 		sw: Stopwatch;
-		mountPath: string;
+		layout: SandboxWorkspaceLayout;
 		exposedUrl?: string;
 	}> {
 		const launchStrategy = Promise.resolve(options.launchStrategy ?? DEFAULT_LAUNCH_STRATEGY);
@@ -1240,7 +1250,7 @@ export class SandboxProvisioner {
 			load: prepared.load.value,
 			startup: prepared.setup.value,
 			sw,
-			mountPath,
+			layout,
 			exposedUrl: prepared.exposure.value,
 		};
 	}

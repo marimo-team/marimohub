@@ -91,6 +91,7 @@ export class SessionLifecycleService {
 			sessions,
 			persistWorkspace: cfg.persistWorkspace,
 			workdir: cfg.workdir,
+			backgroundWork: cfg.backgroundWork,
 			metrics: cfg.metrics,
 		});
 		this.retirer = new SessionRetirer({

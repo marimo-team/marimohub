@@ -2534,6 +2534,12 @@ export class SessionService {
 		);
 	}
 
+	async assertStartingEditorClaim(session: Session): Promise<void> {
+		const claim = await this.getEditorClaim(session.project_id, session.notebook_id);
+		if (!claim || this.editorClaimHolder(claim, session.user_id) !== session.session_id)
+			throw new ConflictError('The starting session no longer holds the editor claim');
+	}
+
 	async assertCaptureOwnership(
 		session: Session,
 		stopLease?: { attemptId: string; leaseId: string },

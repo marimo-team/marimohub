@@ -1,3 +1,4 @@
+import { NotebookAgentHistory } from '../runtime/NotebookAgentHistory';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import {
 	readLocalPublication,
@@ -228,6 +229,7 @@ export class NotebookService {
 
 	readonly synced: SyncedNotebookService;
 	readonly thumbnails: ThumbnailService;
+	readonly agentHistory: NotebookAgentHistory;
 	readonly workspace: NotebookWorkspaceService;
 	readonly imports: NotebookImportService;
 
@@ -259,7 +261,7 @@ export class NotebookService {
 		await copyMovePrefix(this.bucket, `${from.base}/`, `${to.base}/`, {
 			include: (key) =>
 				!metaFiles.includes(key) &&
-				!/^(jobs\/|job-index\/|proposals\/|thumbnail.json$|thumbnails\/|thumbnail-attempts\/|deep-links\/|uploads\/|workspace_mutation_claim.json$|integration_sync_token.json$|fs_snapshot.json$)/.test(
+				!/^(agent-history\/|jobs\/|job-index\/|proposals\/|thumbnail.json$|thumbnails\/|thumbnail-attempts\/|deep-links\/|uploads\/|workspace_mutation_claim.json$|integration_sync_token.json$|fs_snapshot.json$)/.test(
 					key,
 				),
 		});
@@ -300,6 +302,7 @@ export class NotebookService {
 			{ cache: 'source', service: 'NotebookService' },
 		);
 		this.thumbnails = new ThumbnailService(bucket, this);
+		this.agentHistory = new NotebookAgentHistory(bucket, sessions);
 		this.imports = new NotebookImportService(bucket, this);
 		this.synced = new SyncedNotebookService(bucket, catalog, metrics, {
 			repositoryHosts,
