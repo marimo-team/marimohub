@@ -75,11 +75,10 @@ function PublishReview({
 	});
 	const publish = useMutation({
 		onError: () => review.refetch(),
-		onSuccess: (url) =>
-			queryClient.setQueryData<PublishRequest>(queryKey, {
-				state: 'published',
-				pull_request_url: url,
-			}),
+		onSuccess: (url) => {
+			const receipt: PublishRequest = { state: 'published', pull_request_url: url };
+			queryClient.setQueryData(queryKey, receipt);
+		},
 		mutationFn: async () => {
 			if (!draft || !login)
 				throw new Error('Review the changes and connect your GitHub account first.');
