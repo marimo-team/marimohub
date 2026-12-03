@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { operations } from '@marimo-hub/client';
 import { gitHubRepository } from '@marimo-hub/core/git-repo';
 import { apiClient, apiData } from '@/api/client';
@@ -54,8 +54,10 @@ function PublishReview({
 	const account = useGitHubAccount();
 	const login = account.data?.account?.connected && account.data.account.login;
 	const params = { path: { pid, nid, sid, publish_request_id: publishRequestId } };
+	const queryClient = useQueryClient();
+	const queryKey = ['publish-request', pid, nid, sid, publishRequestId];
 	const review = useQuery({
-		queryKey: ['publish-request', pid, nid, sid, publishRequestId],
+		queryKey,
 		queryFn: ({ signal }) =>
 			apiData(apiClient.GET(publishRequestPath, { params, signal, timeout: reviewTimeout })),
 		retry: false,
@@ -69,9 +71,15 @@ function PublishReview({
 	const body = confirmed ? draft.body : (editedBody ?? draft?.body ?? '');
 	const dismiss = useMutation({
 		mutationFn: () => apiData(apiClient.DELETE(publishRequestPath, { params })),
+		onSuccess: () => queryClient.removeQueries({ queryKey, exact: true }),
 	});
 	const publish = useMutation({
 		onError: () => review.refetch(),
+		onSuccess: (url) =>
+			queryClient.setQueryData<PublishRequest>(queryKey, {
+				state: 'published',
+				pull_request_url: url,
+			}),
 		mutationFn: async () => {
 			if (!draft || !login)
 				throw new Error('Review the changes and connect your GitHub account first.');
