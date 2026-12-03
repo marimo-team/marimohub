@@ -842,6 +842,7 @@ export const FsSnapshotSchema = z.object({
 	compute_profile: z.string().optional(),
 	compute_resources: ComputeResourceRecordSchema.optional(),
 	owner_user_id: UserIdSchema.optional(),
+	private_editor: z.literal(true).optional(),
 });
 
 export type FsSnapshot = z.infer<typeof FsSnapshotSchema>;

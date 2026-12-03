@@ -38,6 +38,7 @@ import {
 	previewCleanupCursorKey,
 } from '../services/content/PreviewStore';
 import { PreviewRecordSchema, previewKey } from '../services/content/notebookPreviews';
+import { AgentHistoryRecordSchema } from '../services/runtime/NotebookAgentHistory';
 import { WarmPoolRecordSchema } from '../services/runtime/WarmPoolStore';
 import { AppPoolSchema } from '../services/runtime/AppPoolRouter';
 import { ThumbnailRecordSchema } from '../services/content/ThumbnailService';
@@ -462,6 +463,15 @@ export const STORED_OBJECTS: BucketObject[] = [
 		schema: ProposalPayloadMarkerSchema,
 		summary: 'Immutable retention marker for ephemeral proposal change content.',
 		mutability: 'immutable',
+		tag: 'notebook',
+	},
+	{
+		name: 'AgentHistory',
+		key: template(notebook.agentHistory(UID)),
+		schema: AgentHistoryRecordSchema,
+		summary: 'Native agent conversations private to one notebook and user.',
+		mutability: 'cas',
+		owner: 'NotebookAgentHistory',
 		tag: 'notebook',
 	},
 	{

@@ -112,6 +112,7 @@ export async function resolveRestoreSnapshot(
 	if (!asFilesystemSnapshots(provider)) return undefined;
 	const snapshot = await notebooks.getFsSnapshot(projectId, notebookId);
 	if (!snapshot) return undefined;
+	if (snapshot.private_editor && owner?.sharing !== 'exclusive') return undefined;
 	if (owner?.sharing === 'exclusive' && snapshot.owner_user_id !== owner.userId) return undefined;
 	return snapshot;
 }
@@ -128,7 +129,10 @@ export async function captureFilesystemSnapshot(
 	sandbox: SandboxInstance,
 	projectId: ProjectId,
 	notebookId: NotebookId,
-	compute?: Pick<FsSnapshot, 'compute_profile' | 'compute_resources' | 'owner_user_id'>,
+	compute?: Pick<
+		FsSnapshot,
+		'compute_profile' | 'compute_resources' | 'owner_user_id' | 'private_editor'
+	>,
 	backgroundWork?: BackgroundWork,
 	metrics?: Metrics,
 ): Promise<void> {

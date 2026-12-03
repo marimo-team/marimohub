@@ -1446,6 +1446,52 @@ paths:
       responses:
         '204':
           description: Stored.
+  /projects/{pid}/notebooks/{nid}/agent-history/{uid}.json:
+    summary: Native agent conversations private to one notebook and user.
+    parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: nid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: uid
+        in: path
+        required: true
+        schema:
+          type: string
+    x-mutability: cas
+    x-owner: NotebookAgentHistory
+    get:
+      operationId: read_projects_notebooks_agent_history_json
+      summary: Read AgentHistory
+      tags:
+        - notebook
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentHistory'
+    put:
+      operationId: write_projects_notebooks_agent_history_json
+      summary: Write AgentHistory
+      tags:
+        - notebook
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentHistory'
+      responses:
+        '204':
+          description: Stored.
   /projects/{pid}/notebooks/{nid}/fs_snapshot.json:
     summary: Pointer to the notebook’s current provider-native filesystem snapshot.
     parameters:
@@ -3410,6 +3456,9 @@ components:
                 additionalProperties: {}
               owner_user_id:
                 type: string
+              private_editor:
+                type: boolean
+                const: true
             required:
               - snapshot_id
               - captured_at
@@ -7191,6 +7240,46 @@ components:
         - notebook_id
         - expires_at
         - change_indexes
+    AgentHistory:
+      type: object
+      properties:
+        captured_at:
+          description: Time of the last durable history capture.
+          type: string
+          format: date-time
+          pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+        snapshot_id:
+          description: Filesystem snapshot used to start the editor that owns this record.
+          type: string
+        session:
+          description: Editor session allowed to save, or null after its final capture.
+          anyOf:
+            - type: string
+            - type: 'null'
+        checkpoint:
+          description: Revision that fences saves already in progress.
+          type: string
+        workdir:
+          type: string
+          description: Notebook directory in the current editor sandbox.
+        entries:
+          type: object
+          propertyNames:
+            type: string
+            minLength: 1
+            maxLength: 512
+          additionalProperties:
+            type: string
+        deferred:
+          description: Entries that could not be restored. Keep their stored contents
+            until the next restore.
+          type: array
+          items:
+            type: string
+      required:
+        - session
+        - workdir
+        - entries
     FsSnapshot:
       type: object
       properties:
@@ -7218,6 +7307,9 @@ components:
           additionalProperties: {}
         owner_user_id:
           type: string
+        private_editor:
+          type: boolean
+          const: true
       required:
         - snapshot_id
         - captured_at

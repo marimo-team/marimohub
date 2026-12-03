@@ -486,6 +486,7 @@ export class NotebookMoveService {
 						move.updated_at,
 						move.id,
 					);
+					await this.owners.notebooks.agentHistory.copyForMove(source, destination, nid);
 					await this.owners.notebooks.thumbnails.copyForMove(source, destination, nid);
 					await uploads.copyForMove(`${paths.project(destination).notebook(nid).base}/uploads/`);
 					await this.owners.jobs.copyForMove(source, destination, nid);

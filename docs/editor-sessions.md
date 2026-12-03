@@ -73,6 +73,20 @@ temporary editor sandboxes then expose the authenticated user's directory at
 workspace lifecycle. Apps and viewer sandboxes are never created from that
 template.
 
+## Personal agent history
+
+Only persistent exclusive editors save and restore personal chats.
+Open Claude Code, Codex CLI, or OpenCode from the notebook directory.
+Use the agent’s resume picker to reopen your chats for that notebook.
+
+Hub saves chats from the agents’ default locations and the OpenCode surface, even on source-only deployments.
+It stores up to 16 MiB and 1,024 entries per user and notebook, outside the workspace and notebook versions.
+
+Hub saves history on notebook saves, OpenCode surface stops, and normal editor stops.
+If a chat save fails, Hub keeps the previous history and continues saving the notebook.
+If one chat fails to restore, Hub keeps its saved copy for the next session. Other chats can still open and save.
+A force stop or sandbox loss can discard turns since the last save.
+
 ## Browse and edit workspace files
 
 **Browse files** on a notebook page opens the workspace mirror that the
@@ -189,10 +203,8 @@ An unused `requested` reservation expires after five minutes. A `draining` or
 second persistent writer after the old sandbox is destroyed. If replacement
 provisioning fails, the requester can start it again from the `ready` state.
 
-Provider filesystem snapshots are owner-scoped in exclusive mode. A new owner
-does not restore the previous owner's snapshot. Exclusive mode also ignores
-legacy snapshots that do not identify an owner. Shared mode can restore the
-latest snapshot regardless of who created it.
+Exclusive editors restore provider filesystem snapshots only for the same owner.
+Hub keeps one filesystem snapshot per notebook. When it belongs to a private editor, apps and shared editors start from the base image and reinstall dependencies.
 
 ### Save failures and stopping
 

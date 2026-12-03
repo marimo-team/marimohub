@@ -115,7 +115,7 @@ import { SessionRetirer } from './SessionRetirer';
 import { SessionCaptureCoordinator } from './SessionCaptureCoordinator';
 import { RuntimeCaptureClient, RuntimeCaptureError } from './runtimeCapture';
 
-async function stopFixture() {
+async function stopFixture(sharing?: 'shared' | 'exclusive') {
 	const env = await setupTestEnv();
 	const project = await env.projects.createProject({ name: 'Stops', description: '' }, ACTOR);
 	const notebook = await env.notebooks.createNotebook(
@@ -128,8 +128,9 @@ async function stopFixture() {
 		notebook_id: notebook.id,
 		user_id: ACTOR,
 		sandbox_id: createSandboxId(),
+		editor_sandbox_sharing: sharing,
 	});
-	await env.sessions.claimEditor(project.id, notebook.id, session.session_id, 'shared');
+	await env.sessions.claimEditor(project.id, notebook.id, session.session_id, sharing ?? 'shared');
 	const { instance, calls } = makeFakeSandbox();
 	const retirer = new SessionRetirer({
 		...env,
@@ -144,6 +145,32 @@ async function stopFixture() {
 }
 
 describe('safe retirement', () => {
+	it('publishes notebook edits and stops even if the final chat export fails', async () => {
+		const f = await preparedStopFixture('exclusive');
+		const key = paths.project(f.project.id).notebook(f.notebook.id).agentHistory(ACTOR);
+		const saved = {
+			session: f.session.session_id,
+			workdir: '/workspace',
+			entries: { 'opencode/ses_one': 'original' },
+		};
+		await f.bucket.put(key, JSON.stringify(saved));
+		const exec = f.instance.exec.bind(f.instance);
+		vi.spyOn(f.instance, 'exec').mockImplementation((cmd, options) =>
+			cmd.includes('marimohub-agent-history')
+				? Promise.resolve(execResult(false, '', 'export failed'))
+				: exec(cmd, options),
+		);
+		const stopped = await f.retirer.stop(f.requested);
+		expect(stopped.stop?.outcome).toBe('stopped');
+		expect(await f.sessions.ownsEditorClaim(stopped)).toBe(false);
+		expect(await f.notebooks.getNotebookContent(f.project.id, f.notebook.id)).toBe('# durable');
+
+		expect(await (await f.bucket.get(key))?.json()).toEqual({
+			...saved,
+			session: null,
+		});
+	});
+
 	it('keeps the editor and its capacity after failed persistence; force requires a separate acknowledged request', async () => {
 		const env = await stopFixture();
 		vi.spyOn(SessionCaptureCoordinator.prototype, 'capture').mockResolvedValue({
@@ -347,8 +374,8 @@ it('security expiry preempts a wedged ordinary stop lease and fences its delayed
 	expect(env.calls.destroy).toBe(1);
 });
 
-async function preparedStopFixture() {
-	const env = await stopFixture();
+async function preparedStopFixture(sharing?: 'exclusive') {
+	const env = await stopFixture(sharing);
 	await env.instance.writeFiles([{ path: '/checkpoint/notebook.py', content: '# durable' }]);
 	const checkpoint = { token: crypto.randomUUID(), directory: '/checkpoint' };
 	const prepare = vi.spyOn(RuntimeCaptureClient.prototype, 'prepare').mockResolvedValue(checkpoint);

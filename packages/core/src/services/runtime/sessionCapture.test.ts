@@ -8,7 +8,14 @@ import { createSandboxId, createVersionId } from '../../ids';
 import { SessionCaptureCoordinator } from './SessionCaptureCoordinator';
 import { RuntimeCaptureClient, RuntimeMissingError } from './runtimeCapture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ACTOR, fakeComputeFrom, makeFsSandbox, setupTestEnv } from '../../testing';
+import type { BackgroundWork } from '../../ports/backgroundWork';
+import {
+	ACTOR,
+	fakeComputeFrom,
+	makeFsSandbox,
+	setupTestEnv,
+	queuedBackgroundWork,
+} from '../../testing';
 import { paths } from '../../paths';
 import { MAX_ARTIFACT_BYTES } from '../../constants';
 import { execResult, readFileFailure } from '../../ports/sandbox';
@@ -59,15 +66,24 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-async function coordinatorFixture() {
+async function coordinatorFixture(
+	sharing?: 'exclusive' | 'shared',
+	backgroundWork?: BackgroundWork,
+) {
 	const env = await fixture();
 	const session = await env.sessions.createSession({
 		project_id: env.project.id,
 		notebook_id: env.notebook.id,
 		user_id: ACTOR,
 		sandbox_id: createSandboxId(),
+		editor_sandbox_sharing: sharing,
 	});
-	await env.sessions.claimEditor(env.project.id, env.notebook.id, session.session_id, 'shared');
+	await env.sessions.claimEditor(
+		env.project.id,
+		env.notebook.id,
+		session.session_id,
+		sharing ?? 'shared',
+	);
 	const prepare = vi.spyOn(RuntimeCaptureClient.prototype, 'prepare').mockResolvedValue({
 		token: 'checkpoint',
 		directory: '/workspace',
@@ -80,6 +96,7 @@ async function coordinatorFixture() {
 		compute: fakeComputeFrom(env.instance),
 		persistWorkspace: 'workspace',
 		metrics,
+		backgroundWork,
 	});
 	return {
 		...env,
@@ -98,6 +115,21 @@ async function coordinatorFixture() {
 }
 
 describe('capture preparation', () => {
+	it('publishes notebook edits before the deferred chat checkpoint runs and keeps them on failure', async () => {
+		const queue = queuedBackgroundWork();
+		const f = await coordinatorFixture('exclusive', queue.work);
+		const save = vi
+			.spyOn(f.notebooks.agentHistory, 'save')
+			.mockRejectedValue(new Error('history storage unavailable'));
+		const result = await f.coordinator.capture(f.session, f.instance);
+		expect(result.critical.status).toBe('durable');
+		expect(await f.notebooks.getNotebookContent(f.project.id, f.notebook.id)).toBe('# edited');
+		expect(save).not.toHaveBeenCalled();
+		expect(queue.labels).toEqual(['agent_history.checkpoint']);
+		await queue.runAll();
+		expect(save).toHaveBeenCalledOnce();
+	});
+
 	it('reads the source once and skips the README before checking ownership', async () => {
 		const f = await coordinatorFixture();
 		const get = vi.spyOn(f.bucket, 'get');
