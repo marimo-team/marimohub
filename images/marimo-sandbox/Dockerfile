@@ -100,6 +100,11 @@ RUN python /tmp/bake_duckdb.py \
  && . /etc/profile.d/duckdb-extensions.sh \
  && rm /tmp/bake_duckdb.py
 
+COPY --chown=appuser:appuser marimo-pair /home/appuser/.agents/skills/marimo-pair
+RUN mkdir -p "$HOME/.claude/skills" \
+ && ln -s ../../.agents/skills/marimo-pair "$HOME/.claude/skills/marimo-pair" \
+ && marimo pair --help >/dev/null
+
 WORKDIR /workspace
 
 CMD ["sh", "-lc", "umask 077; python3 -c \"import secrets; print('mhub_kernel_' + secrets.token_urlsafe(32))\" > /tmp/.marimohub-kernel-token; exec uv run --no-sync marimo --quiet edit notebook.py --convert --headless --token --token-password-file /tmp/.marimohub-kernel-token --host 0.0.0.0 --port 2718"]
@@ -154,14 +159,11 @@ RUN case "${TARGETARCH:-amd64}" in \
  && rm -rf /var/lib/apt/lists/*
 
 USER appuser
-COPY --chown=appuser:appuser marimo-pair /home/appuser/.agents/skills/marimo-pair
-RUN marimo pair --help >/dev/null
 
 FROM vscode AS tools
 
 USER root
 COPY --from=opencode /usr/local/bin/opencode /usr/local/bin/opencode
-COPY --from=opencode --chown=appuser:appuser /home/appuser/.agents/skills /home/appuser/.agents/skills
 RUN apt-get update \
  && apt-get install -y --no-install-recommends jq ripgrep \
  && rm -rf /var/lib/apt/lists/*
