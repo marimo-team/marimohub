@@ -1,4 +1,4 @@
-import { publicationArtifactKey } from '../content/localPublication';
+import { currentPublication, publicationArtifactKeys } from '../content/localPublication';
 import { assertNoPendingNotebookMoves } from '../content/notebookMoveRecord';
 import type { z } from 'zod';
 import type { Bucket, BucketObjectBody } from '../../ports/bucket';
@@ -369,30 +369,10 @@ async function planProject({
 					if (notebookSource.publication) {
 						const current = nb.version(notebookSource.current_version_id);
 						requiredKeys.push(current.code, current.deps);
-						const capture = notebookSource.publication.versions.find(
-							(item) => item.version_id === notebookSource.current_version_id,
-						);
+						const capture = currentPublication(notebookSource);
 						if (!capture) issue(nb.source, 'error', 'Current notebook version is not published.');
-						if (capture?.session_snapshot)
-							requiredKeys.push(
-								publicationArtifactKey(
-									projectId,
-									notebookId,
-									capture.version_id,
-									'session',
-									capture.session_snapshot,
-								),
-							);
-						if (capture?.html_snapshot)
-							requiredKeys.push(
-								publicationArtifactKey(
-									projectId,
-									notebookId,
-									capture.version_id,
-									'html',
-									capture.html_snapshot,
-								),
-							);
+						if (capture)
+							requiredKeys.push(...publicationArtifactKeys(projectId, notebookId, capture));
 					} else requiredKeys.push(nb.workspaceFile(policy.entryNotebook));
 				} else if (notebookSource.current_version_id) {
 					requiredKeys.push(

@@ -52,6 +52,26 @@ it('parses split UTF-8 and CRLF frames, ignores comments, and returns the normal
 	expect(onProgress).toHaveBeenCalledWith(progress);
 });
 
+it('reports the editor page URL before the result and ignores malformed announcements', async () => {
+	const onEditorPage = vi.fn();
+	const event = (data: string) => `event: editor-page\ndata: ${data}\n\n`;
+	const body =
+		event('not json') +
+		event('{"url":"not a url"}') +
+		event('{"url":"javascript:alert(1)"}') +
+		event('{"url":"data:text/html,<script>alert(1)</script>"}') +
+		event('{"url":"/proxy/token/"}') +
+		event('{}') +
+		event('null') +
+		event('{"url":"https://hub.example.com/proxy/token/"}') +
+		resultEvent +
+		event('{"url":"https://hub.example.com/proxy/late/"}');
+	expect(
+		await readSessionStart(Promise.resolve({ response: response(body) }), vi.fn(), onEditorPage),
+	).toEqual(session);
+	expect(onEditorPage.mock.calls).toEqual([['https://hub.example.com/proxy/token/']]);
+});
+
 it('accepts a JSON response from a server without streaming', async () => {
 	const res = Response.json({ success: true, data: session });
 	expect(await readSessionStart(Promise.resolve({ response: res }), vi.fn())).toEqual(session);

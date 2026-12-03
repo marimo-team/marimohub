@@ -583,6 +583,13 @@ source pointer with CAS.
 
 **Optional snapshot descriptors.** `html_snapshot` and `session_snapshot` record the _presence and metadata_ of a rendered HTML snapshot (`notebook.html`) and a marimo session state file (`session.json`) sitting alongside the code in the version folder. They carry `captured_at` and `size_bytes` — **never a storage path** (clients address notebooks by ID, §13). Each field is **absent** when that artifact wasn't captured; both are written only on session teardown (§8) and only if marimo actually produced the source file, so most versions have neither. Adding these optional fields is forward-tolerant — a reader that doesn't know them ignores them — so it requires no breaking migration of existing `version.json` objects.
 
+**Editor page sidecar.** A local version can also carry
+`versions/{vid}/captures/{capture-id}/page.json`, the page that the hub serves
+while an editor sandbox starts ([fast renders](./fast-renders.md)).
+`NotebookService` publishes it in `source.json` as `page_snapshot`, like the HTML
+and session capture sidecars. The descriptor never appears in `version.json` or
+the API.
+
 ### Per-user session index
 
 `SessionService` owns `_system/session-index/users/{encoded-user-id}.json`.

@@ -51,6 +51,7 @@ import {
 	createKernelAuthToken,
 	createSandboxId,
 	createSessionId,
+	currentPublication,
 	deferOrAwait,
 	DomainError,
 	marimoAiContributor,
@@ -1637,6 +1638,8 @@ async function completeNotebookSessionStart(
 
 export async function startNotebookSession(input: {
 	onProgress?: (progress: SandboxStartupSnapshot) => void;
+	/** The session's editor URL, once the hub can serve a saved page there before the sandbox runs. */
+	onEditorPage?: (url: string) => void;
 	onAuthorized?: () => void;
 	deps: ResolvedApiDeps;
 	user: AuthenticatedPrincipal;
@@ -1934,6 +1937,10 @@ async function startNotebookSessionOnce(
 					)
 				: undefined,
 	});
+	let savedEditorPage =
+		!sourceVersionId &&
+		notebook.source.type === 'local' &&
+		!!currentPublication(notebook.source)?.page_snapshot;
 	const logStoredConfigFallback = (config: 'base_image' | 'compute_profile') =>
 		logEvent({
 			level: 'warn',
@@ -2459,6 +2466,7 @@ async function startNotebookSessionOnce(
 			workspaceLimits: notebooks.workspace.limits,
 			workdir: sandbox.workdir,
 			assetUrl: sandbox.assetUrl,
+			savedEditorPage: sandbox.fastRenders,
 			notebookBridge: sandbox.notebookBridge,
 			runtimeCapture: mode === 'edit' && !ephemeral && notebook.source.type === 'local',
 			bridgeParentOrigin: new URL(appBaseUrl).origin,
@@ -2712,10 +2720,9 @@ async function startNotebookSessionOnce(
 										entryNotebook: workspacePolicy.entryNotebook,
 										workspacePrefix: notebookPaths.workspacePrefix,
 										localVersion: notebookPaths.version(fenced.current_version_id),
-										localCapture: fenced.publication?.versions.find(
-											(version) => version.version_id === fenced.current_version_id,
-										),
+										localCapture: currentPublication(fenced),
 									});
+									savedEditorPage = !!currentPublication(fenced)?.page_snapshot;
 									if (envResolution)
 										envResolution.launchStrategy = resolveLaunchStrategyForSession({
 											entryNotebookKey: launchSource.entryNotebookKey,
@@ -2730,6 +2737,24 @@ async function startNotebookSessionOnce(
 							await sessions.releaseEditorFor(session!).catch(() => {});
 							throw result.reason;
 						}
+					}
+					// The proxy answers this URL for the admitted, still-starting session.
+					if (
+						input.onEditorPage &&
+						savedEditorPage &&
+						sandbox.fastRenders &&
+						sandboxExposure.mode === 'proxy' &&
+						mode === 'edit' &&
+						!origin
+					) {
+						const { publicUrl } = await sandboxExposure.prepare({
+							sessionId: session!.session_id,
+							projectId: pid,
+							notebookId: nid,
+							sandboxId,
+							appBaseUrl,
+						});
+						if (publicUrl) input.onEditorPage(publicUrl);
 					}
 				},
 				compensate: async () => {

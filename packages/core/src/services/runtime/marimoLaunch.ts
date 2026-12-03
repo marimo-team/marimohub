@@ -50,6 +50,12 @@ export interface MarimoLaunchParams extends RuntimeContributions {
 	cookiePartitioned?: boolean;
 	allowedOrigin?: string;
 	watch?: boolean;
+	/**
+	 * Edit mode: accept requests from an editor page this server did not render.
+	 * The hub serves a saved page while the sandbox starts, so the page cannot
+	 * carry this server's skew-protection token.
+	 */
+	savedEditorPage?: boolean;
 }
 
 export interface MarimoLaunchPlan {
@@ -110,7 +116,7 @@ const LAUNCH_MODES: Record<MarimoLaunchMode, ModeLaunch> = {
 		// marimo notebooks, so it's safe to always pass for .py. Its fallback can
 		// rewrite the file as Python, so never pass it for md/qmd notebooks.
 		flags: (p) =>
-			`${p.notebookFile.endsWith('.py') ? '--convert ' : ''}${p.watch ? '--watch ' : ''}${commonFlags(p)}`,
+			`${p.notebookFile.endsWith('.py') ? '--convert ' : ''}${p.watch ? '--watch ' : ''}${p.savedEditorPage ? '--no-skew-protection ' : ''}${commonFlags(p)}`,
 	},
 	app: {
 		subcommand: 'run',

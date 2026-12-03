@@ -5,7 +5,9 @@ import {
 	prepareLocalPublication,
 	publishLocalSource,
 	publishedVersion,
+	currentPublication,
 	publicationArtifactKey,
+	publicationArtifactKeys,
 } from './localPublication';
 import type { LocalPublicationToken } from './localPublication';
 import {
@@ -112,6 +114,12 @@ import { AppPoolStore } from '../runtime/AppPoolStore';
 import { JobRunService } from '../jobs/JobRunService';
 import { nextIsoTimestamp } from '../../utcDate';
 import { decodeUtf8PreservingBom } from '../../text';
+import {
+	EditorPageSchema,
+	MAX_EDITOR_PAGE_BYTES,
+	MAX_EDITOR_PAGE_SESSION_BYTES,
+} from '../runtime/editorPage';
+import type { EditorPage } from '../runtime/editorPage';
 
 /**
  * Maximum number of immutable version folders to retain per notebook. Older
@@ -180,6 +188,8 @@ export interface CommitSessionInput {
 	deps?: string;
 	html?: string;
 	session?: string;
+	/** Serialized `EditorPage` captured for exactly this `code`. */
+	page?: string;
 }
 
 export interface CapturePublicationAuthority {
@@ -1261,15 +1271,19 @@ export class NotebookService {
 		for (const [field, content] of [
 			['html', input.html],
 			['session', input.session],
+			['page', await this.verifiedEditorPage(input.page, code)],
 		] as const) {
 			if (content === undefined) continue;
 			try {
-				const descriptorField = field === 'html' ? 'html_snapshot' : 'session_snapshot';
+				const descriptorField = `${field}_snapshot` as const;
 				const hash = await sha256Hex(content);
 				const size = byteLength(content);
 				const old = previous?.[descriptorField];
 				if (old) {
-					const key = publicationArtifactKey(projectId, notebookId, versionId, field, old);
+					const key =
+						field === 'page'
+							? ver.capture(old.capture_id ?? '').page
+							: publicationArtifactKey(projectId, notebookId, versionId, field, old);
 					const head = await this.bucket.head(key);
 					const same =
 						head?.size === size &&
@@ -1293,11 +1307,11 @@ export class NotebookService {
 					sha256: hash,
 				};
 			} catch (error) {
-				if (field !== 'html') throw error;
-				capturedHtml = false;
+				if (field === 'session') throw error;
+				if (field === 'html') capturedHtml = false;
 				logOperationalError(
-					'notebook.html_capture_failed',
-					{ operation: 'notebook.capture_html', notebook_id: notebookId },
+					`notebook.${field}_capture_failed`,
+					{ operation: `notebook.capture_${field}`, notebook_id: notebookId },
 					error,
 				);
 			}
@@ -1372,6 +1386,62 @@ export class NotebookService {
 			capturedHtml,
 			capturedSession: input.session !== undefined,
 		};
+	}
+
+	/** A page describes one source revision; one captured across an edit must not be published. */
+	private async verifiedEditorPage(
+		page: string | undefined,
+		code: string,
+	): Promise<string | undefined> {
+		if (page === undefined || byteLength(page) > MAX_EDITOR_PAGE_BYTES) return;
+		try {
+			const { source_sha256 } = EditorPageSchema.parse(JSON.parse(page));
+			if (source_sha256 === (await sha256Hex(code))) return page;
+		} catch {
+			// An unreadable page is treated like no page.
+		}
+	}
+
+	/**
+	 * The current version's editor page and saved session, for a session that is still
+	 * starting. Null when the version has no page. Reads no compute.
+	 */
+	async getEditorPage(
+		projectId: ProjectId,
+		notebookId: NotebookId,
+	): Promise<{ page: EditorPage; session: unknown } | null> {
+		const { source, meta } = await this.getNotebook(projectId, notebookId);
+		if (source.type !== 'local' || meta.preview || meta.status === 'deleted') return null;
+		const versionId = source.current_version_id;
+		const published = currentPublication(source);
+		const descriptor = published?.page_snapshot;
+		if (!descriptor?.capture_id || descriptor.size_bytes > MAX_EDITOR_PAGE_BYTES) return null;
+		const version = paths.project(projectId).notebook(notebookId).version(versionId);
+		const sessionDescriptor = published?.session_snapshot;
+		const [pageObject, sessionObject] = await Promise.all([
+			this.bucket.get(version.capture(descriptor.capture_id).page),
+			sessionDescriptor && sessionDescriptor.size_bytes <= MAX_EDITOR_PAGE_SESSION_BYTES
+				? this.bucket.get(
+						publicationArtifactKey(projectId, notebookId, versionId, 'session', sessionDescriptor),
+					)
+				: undefined,
+		]);
+		if (!pageObject || pageObject.size > MAX_EDITOR_PAGE_BYTES) return null;
+		let page: EditorPage;
+		try {
+			page = EditorPageSchema.parse(await pageObject.json());
+		} catch {
+			return null;
+		}
+		let session: unknown;
+		try {
+			// A descriptor can understate a replaced object; the stored size is the bound.
+			if (sessionObject && sessionObject.size <= MAX_EDITOR_PAGE_SESSION_BYTES)
+				session = await sessionObject.json();
+		} catch {
+			// A page without outputs still shows the code.
+		}
+		return { page, session };
 	}
 
 	private async artifactMatches(key: string, hash: string): Promise<boolean> {
@@ -1694,26 +1764,8 @@ export class NotebookService {
 					for (const item of retained) {
 						const version = nb.version(item.version_id);
 						for (const key of [version.code, version.deps, version.meta]) references.add(key);
-						if (item.html_snapshot)
-							references.add(
-								publicationArtifactKey(
-									projectId,
-									notebookId,
-									item.version_id,
-									'html',
-									item.html_snapshot,
-								),
-							);
-						if (item.session_snapshot)
-							references.add(
-								publicationArtifactKey(
-									projectId,
-									notebookId,
-									item.version_id,
-									'session',
-									item.session_snapshot,
-								),
-							);
+						for (const key of publicationArtifactKeys(projectId, notebookId, item))
+							references.add(key);
 					}
 					const garbage = candidates.filter((key) => !references.has(key));
 					if (garbage.length === 0 && removed.size === 0) return;

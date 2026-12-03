@@ -653,7 +653,7 @@ export async function captureWorkspace(
 export function sessionArtifactPaths(
 	mountPath: string,
 	entryNotebook = DEFAULT_LOCAL_ENTRY_NOTEBOOK,
-): Record<keyof CommitSessionInput, string> {
+): Record<keyof Omit<CommitSessionInput, 'page'>, string> {
 	const separator = entryNotebook.lastIndexOf('/');
 	const directory = entryNotebook.slice(0, separator + 1);
 	const filename = entryNotebook.slice(separator + 1);
@@ -713,7 +713,7 @@ export async function readSessionArtifacts(
 		if (totalBytes > MAX_ARTIFACT_BYTES) throw new Error('Bounded read batch exceeds byte limit');
 		return decoded;
 	});
-	const read = async (field: keyof CommitSessionInput) => {
+	const read = async (field: keyof Omit<CommitSessionInput, 'page'>) => {
 		if (hints && Object.hasOwn(hints.reusable, field)) return hints.reusable[field];
 		const result = decodedBatch
 			? decodedBatch[fields.indexOf(field)]

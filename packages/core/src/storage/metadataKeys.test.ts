@@ -31,6 +31,7 @@ describe('metadata placement manifest', () => {
 		'projects/p/notebooks/n/workspace/meta.json',
 		'projects/p/notebooks/n/versions/v/session.json',
 		'projects/p/notebooks/n/versions/v/captures/c/session.json',
+		'projects/p/notebooks/n/versions/v/captures/c/page.json',
 		'_system/working-branches/notebooks/p/n/saves/s/capture.json',
 		'projects/p/notebooks/n/proposals/p/changes/0',
 		'projects/p/object-uploads/u/parts/1',

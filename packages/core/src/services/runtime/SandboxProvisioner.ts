@@ -293,6 +293,8 @@ export interface ProvisionOptions {
 	 * Config: MARIMOHUB_COMPUTE_ASSET_URL. Omit to use the image's bundled assets.
 	 */
 	assetUrl?: string;
+	/** Launch the editor so a saved editor page can attach to it. Config: MARIMOHUB_FAST_RENDERS. */
+	savedEditorPage?: boolean;
 	notebookBridge?: NotebookBridgeRuntime;
 	runtimeCapture?: boolean;
 	bridgeParentOrigin?: string;
@@ -1794,6 +1796,7 @@ export class SandboxProvisioner {
 					mode: options.launchMode,
 					jobRunner: options.jobRunner,
 					assetUrl: options.assetUrl,
+					savedEditorPage: options.savedEditorPage,
 					baseUrl: options.baseUrl,
 					cookiePartitioned: options.cookiePartitioned && publicUrl?.protocol === 'https:',
 					allowedOrigin: publicUrl?.origin,
@@ -2021,6 +2024,8 @@ export class SandboxProvisioner {
 			sandboxId?: SandboxId;
 			assertOwnership?: () => Promise<void>;
 			publicationToken?: LocalPublicationToken;
+			/** A serialized editor page captured from the live server before the checkpoint. */
+			editorPage?: string;
 			/** Runs once the artifact bytes are in memory, before publication. */
 			onArtifactsRead?: () => Promise<unknown>;
 			publicationAuthority?: CapturePublicationAuthority;
@@ -2125,7 +2130,7 @@ export class SandboxProvisioner {
 					notebooks.commitSession(
 						projectId,
 						notebookId,
-						artifacts,
+						{ ...artifacts, page: opts?.editorPage },
 						actor,
 						token,
 						opts?.publicationAuthority,

@@ -1,3 +1,4 @@
+import { serializedEditorPage } from '../testing/editorPage';
 import { describe, expect, it, vi } from 'vitest';
 import { createServices } from '../services';
 import {
@@ -69,6 +70,20 @@ describe('offline metadata validation', () => {
 		await bucket.delete(code.key);
 		await expect(auditMetadataReferences(bucket)).rejects.toThrow('Missing referenced object');
 		expect((await bucket.head(sourceKey))!.etag).toBe(source!.etag);
+	});
+	it('requires the editor page that a published version references', async () => {
+		const { bucket, services, project, notebook } = await fixture();
+		const code = 'print(2)';
+		await services.notebooks.commitSession(
+			project.id,
+			notebook.id,
+			{ code, page: await serializedEditorPage(code) },
+			SYSTEM_ACTOR,
+		);
+		await auditMetadataReferences(bucket);
+		const page = (await bucket.list()).objects.find((object) => object.key.endsWith('/page.json'))!;
+		await bucket.delete(page.key);
+		await expect(auditMetadataReferences(bucket)).rejects.toThrow('Missing referenced object');
 	});
 	it('blocks live and unreclaimed sessions', async () => {
 		const { bucket, services, project, notebook } = await fixture();

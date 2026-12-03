@@ -18,10 +18,12 @@ import {
 	SessionCaptureCoordinator,
 	SessionId,
 	reconnectSessionSandbox,
+	renderEditorPage,
 	sessionPersistsEdits,
+	sleep as defaultSleep,
 	verifyProxyToken,
 } from '@marimo-hub/core';
-import type { AuthenticatedPrincipal, ProjectId } from '@marimo-hub/core';
+import type { AuthenticatedPrincipal, NotebookId, ProjectId } from '@marimo-hub/core';
 import type { ApiDeps, HonoEnv } from './context';
 import { errorMetadataChain, logEvent } from './log';
 import { SANDBOX_PROXY_PREFIXES } from './proxyRoutes';
@@ -30,6 +32,7 @@ import {
 	authorizationService,
 	fail,
 	rejectsMcpOnlyCredential,
+	resolvePublicBaseUrlFor,
 } from './shared';
 
 /** Outcome of routing a `/proxy/<token>/…` request. */
@@ -58,6 +61,14 @@ export type ProxyDecision =
 			authorizationDeadline?: number;
 	  };
 
+/** An authorized request for an editor whose sandbox is still starting. */
+type Starting = {
+	kind: 'starting';
+	sessionId: SessionId;
+	projectId: ProjectId;
+	notebookId: NotebookId;
+};
+
 type Rejection = Extract<ProxyDecision, { kind: 'reject' }>;
 type Admission = Omit<Extract<ProxyDecision, { kind: 'forward' }>, 'targetUrl'> & {
 	originUrl: string;
@@ -71,9 +82,10 @@ type Session = Awaited<ReturnType<ApiDeps['services']['sessions']['getSession']>
 
 const ADMISSION_TTL_MS = 5_000;
 
+// Thrown so that neither a rejection nor a starting session enters the admission cache.
 class AdmissionRejectedError extends Error {
-	constructor(readonly decision: Rejection) {
-		super(decision.message);
+	constructor(readonly decision: Rejection | Starting) {
+		super(decision.kind);
 		this.name = 'AdmissionRejectedError';
 	}
 }
@@ -123,8 +135,20 @@ function trimTrailingSlash(s: string): string {
 export async function authorizeProxyRequest(
 	request: Request,
 	rawDeps: ApiDeps,
+	issueJobCredential?: boolean,
+): Promise<ProxyDecision>;
+export async function authorizeProxyRequest(
+	request: Request,
+	rawDeps: ApiDeps,
+	issueJobCredential: boolean,
+	admitStarting: true,
+): Promise<ProxyDecision | Starting>;
+export async function authorizeProxyRequest(
+	request: Request,
+	rawDeps: ApiDeps,
 	issueJobCredential = true,
-): Promise<ProxyDecision> {
+	admitStarting = false,
+): Promise<ProxyDecision | Starting> {
 	const url = new URL(request.url);
 	const kernelMatch = PROXY_PREFIX.exec(url.pathname);
 	const surfaceMatch = SURFACE_PROXY_PREFIX.exec(url.pathname);
@@ -212,7 +236,7 @@ export async function authorizeProxyRequest(
 				surfaceId,
 				freshSessionRead,
 			);
-			if (result.kind === 'reject') throw new AdmissionRejectedError(result);
+			if (result.kind !== 'forward') throw new AdmissionRejectedError(result);
 			const principalDeadlines = [user.entitlementsExpiresAt, user.credential.expiresAt]
 				.filter((expiry): expiry is string => expiry !== undefined)
 				.map((expiry) => Date.parse(expiry))
@@ -227,8 +251,11 @@ export async function authorizeProxyRequest(
 		});
 		admission = loaded.admission;
 	} catch (error) {
-		if (error instanceof AdmissionRejectedError) return error.decision;
-		throw error;
+		if (!(error instanceof AdmissionRejectedError)) throw error;
+		// Callers with different policies share one load, so each applies its own policy here.
+		return error.decision.kind === 'starting' && !admitStarting
+			? rejectProxy(410, 'GONE', 'Session is no longer running')
+			: error.decision;
 	}
 	if (
 		admission.authorizationDeadline !== undefined &&
@@ -280,7 +307,7 @@ async function loadAdmission(
 	sessionId: SessionId,
 	surfaceId: string | undefined,
 	sessionRead: Promise<Session>,
-): Promise<Admission | Rejection> {
+): Promise<Admission | Rejection | Starting> {
 	let session;
 	try {
 		session = await sessionRead;
@@ -288,7 +315,15 @@ async function loadAdmission(
 		return rejectProxy(404, 'NOT_FOUND', 'Session not found');
 	}
 
-	if (session.status !== 'running') {
+	// Decided by deployment and session alone, never by the caller: concurrent callers share
+	// this result.
+	const starting =
+		deps.sandbox.fastRenders === true &&
+		!surfaceId &&
+		session.status === 'starting' &&
+		sessionMode(session) === 'edit' &&
+		!session.origin;
+	if (session.status !== 'running' && !starting) {
 		return rejectProxy(410, 'GONE', 'Session is no longer running');
 	}
 	const authorizationDeadline = session.authorization_expires_at
@@ -304,7 +339,7 @@ async function loadAdmission(
 			? surfaceState.origin_url
 			: undefined
 		: session.sandbox_origin_url;
-	if (!originUrl) {
+	if (!originUrl && !starting) {
 		// Running but no origin recorded — the session was provisioned under a
 		// different exposure mode. Not reachable via the proxy.
 		return rejectProxy(
@@ -367,6 +402,14 @@ async function loadAdmission(
 				: 'Not authorized to attach this session',
 		);
 	}
+
+	if (starting || !originUrl)
+		return {
+			kind: 'starting',
+			sessionId,
+			projectId: session.project_id,
+			notebookId: sessionResourceNotebookId(session),
+		};
 
 	let assignmentGenerations: string[] | undefined;
 	if (sessionMode(session) === 'app') {
@@ -708,10 +751,129 @@ export async function observeRuntimeSave(
 	schedule();
 }
 
+/** Shorter than common proxy idle timeouts. marimo retries its health request 25 times. */
+const STARTING_HOLD_MS = 20_000;
+const STARTING_POLL_MS = 500;
+
+const startingWatches = deploymentState(() => new Map<SessionId, Promise<boolean>>());
+
+/** One poll loop per session and replica, shared by every request the page holds open. */
+function leftStarting(deps: ApiDeps, starting: Starting): Promise<boolean> {
+	const watches = startingWatches(deps);
+	let watch = watches.get(starting.sessionId);
+	if (!watch) {
+		const sleep = deps.sleep ?? defaultSleep;
+		watch = (async () => {
+			const deadline = Date.now() + STARTING_HOLD_MS;
+			while (Date.now() < deadline) {
+				await sleep(STARTING_POLL_MS);
+				try {
+					const session = await deps.services.sessions.getSession(
+						starting.projectId,
+						starting.sessionId,
+					);
+					if (session.status !== 'starting') return true;
+				} catch (error) {
+					// A deleted session has left `starting`. A storage fault says nothing about it.
+					if (error instanceof NotFoundError) return true;
+				}
+			}
+			return false;
+		})()
+			.catch(() => false)
+			.finally(() => watches.delete(starting.sessionId));
+		watches.set(starting.sessionId, watch);
+	}
+	return watch;
+}
+
+const STARTING_DOCUMENT =
+	'<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="2">' +
+	'<meta name="color-scheme" content="light dark"><title>Starting notebook</title></head>' +
+	'<body style="font:14px system-ui;margin:2rem;opacity:.7">Starting notebook…</body></html>';
+
+/** The path below the session's proxy prefix: `''` for the bare prefix, `'/'` for the editor. */
+function pathBelowPrefix(request: Request): string {
+	return new URL(request.url).pathname.replace(PROXY_PREFIX, '');
+}
+
+/**
+ * Answer the editor URL of a starting session with its saved page, and hold every other
+ * request until the sandbox runs, so the page's own requests reach the kernel as soon as it
+ * accepts them. Returns undefined when the session left `starting`, so the caller authorizes
+ * the request again.
+ */
+async function answerStartingSession(
+	deps: ApiDeps,
+	request: Request,
+	starting: Starting,
+): Promise<Response | undefined> {
+	const url = new URL(request.url);
+	const below = pathBelowPrefix(request);
+	if (request.method === 'GET' && below === '') {
+		// The page resolves its requests against its own URL, as marimo's redirect ensures.
+		// A relative target stays correct behind a deployment prefix the hub never sees.
+		return new Response(null, {
+			status: 308,
+			headers: { location: `${url.pathname.split('/').at(-1)}/${url.search}` },
+		});
+	}
+	if (request.method === 'GET' && below === '/') {
+		let html: string | undefined;
+		let outcome = 'miss';
+		try {
+			const saved = await deps.services.notebooks.getEditorPage(
+				starting.projectId,
+				starting.notebookId,
+			);
+			// marimo's own route for this session: the deployment prefix, then the proxy prefix.
+			const prefix = new URL(resolvePublicBaseUrlFor(request, deps.sandbox.appBaseUrl)).pathname;
+			const route = `${trimTrailingSlash(prefix)}${PROXY_PREFIX.exec(url.pathname)![0]}`;
+			html = saved ? renderEditorPage(saved.page, saved.session, route) : undefined;
+			if (html) outcome = 'hit';
+		} catch (error) {
+			// The saved page is an optimization: without it the frame waits for the live editor.
+			outcome = 'error';
+			logEvent({
+				level: 'warn',
+				event: 'editor_page_unavailable',
+				session_id: starting.sessionId,
+				error: errorMetadataChain(error),
+			});
+		}
+		deps.metrics?.increment('editor_page.served', 1, { outcome });
+		// A frame keeps whatever its navigation returned and never retries it. Without a saved
+		// page, answer at once with a document that asks again until the live editor exists.
+		return new Response(html ?? STARTING_DOCUMENT, {
+			status: html ? 200 : 503,
+			headers: {
+				'content-type': 'text/html; charset=utf-8',
+				'cache-control': 'private, no-store',
+				// The headers marimo sets on its own editor page.
+				'referrer-policy': 'strict-origin-when-cross-origin',
+				'x-content-type-options': 'nosniff',
+				...(html ? {} : { 'retry-after': '2' }),
+			},
+		});
+	}
+	if (await leftStarting(deps, starting)) return undefined;
+	return Response.json(
+		{ success: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Session is starting' } },
+		{ status: 503, headers: { 'retry-after': '1', 'cache-control': 'no-store' } },
+	);
+}
+
 export function sandboxProxyMiddleware(deps: ApiDeps): MiddlewareHandler<HonoEnv> {
 	return async (c, next) => {
 		if (deps.sandbox.exposure?.mode !== 'proxy') return next();
-		const decision = await authorizeProxyRequest(c.req.raw, deps);
+		let decision = deps.sandbox.fastRenders
+			? await authorizeProxyRequest(c.req.raw, deps, true, true)
+			: await authorizeProxyRequest(c.req.raw, deps);
+		if (decision.kind === 'starting') {
+			const response = await answerStartingSession(deps, c.req.raw, decision);
+			if (response) return response;
+			decision = await authorizeProxyRequest(c.req.raw, deps);
+		}
 		if (decision.kind === 'pass') return next();
 		if (decision.kind === 'reject') {
 			return fail(c, decision.code, decision.message, decision.status);

@@ -189,6 +189,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		isProvisioning,
 		isRunning,
 		sandboxUrl,
+		showsSavedNotebook,
 		ended,
 		endedByUserId,
 		start,
@@ -458,6 +459,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		isApp,
 		isProvisioning,
 		isRunning,
+		showsSavedNotebook,
 		isViewer,
 		nid,
 		notebook,
@@ -544,6 +546,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		isApp,
 		isProvisioning,
 		isRunning,
+		showsSavedNotebook,
 		isViewer,
 		nid,
 		notebook,
@@ -790,6 +793,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 
 			{(isProvisioning ||
 				(!session && (resolvingMode || (!isApp && !isViewer && !editorDecisionReady)))) &&
+				!showsSavedNotebook &&
 				!showEditorStateFailure &&
 				!showIdentityStateFailure &&
 				!showEditorChoice && (
@@ -812,7 +816,8 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 					</div>
 				)}
 
-			{isRunning && (
+			{/* One subtree for both states keeps the frame mounted when the sandbox becomes ready. */}
+			{(isRunning || showsSavedNotebook) && (
 				<>
 					{session?.ephemeral && (
 						<div className="flex items-center gap-1.5 border-b bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">

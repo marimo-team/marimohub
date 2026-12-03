@@ -1,3 +1,5 @@
+import * as editorPage from './editorPage';
+import { serializedEditorPage } from '../../testing/editorPage';
 import { createServices } from '../index';
 import { bucketStorage } from '../../ports/metadata';
 import { NotebookService } from '../content/NotebookService';
@@ -98,6 +100,107 @@ async function coordinatorFixture() {
 }
 
 describe('capture preparation', () => {
+	async function pageFixture() {
+		const f = await coordinatorFixture();
+		const page = await serializedEditorPage('# edited');
+		const capture = vi.spyOn(editorPage, 'captureEditorPage').mockResolvedValue(page);
+		const coordinator = new SessionCaptureCoordinator({
+			...f,
+			compute: fakeComputeFrom(f.instance),
+			persistWorkspace: 'source',
+			workdir: '/live',
+			captureEditorPages: true,
+			editorPageBridgeLauncher: '/bridge.py',
+		});
+		return { ...f, capture, coordinator };
+	}
+
+	it('captures the editor page from the live server before the checkpoint freezes it', async () => {
+		const f = await pageFixture();
+		const result = await f.coordinator.capture(f.session, f.instance);
+		expect(result.critical.status).toBe('durable');
+		expect(f.capture).toHaveBeenCalledWith(
+			f.instance,
+			f.notebook.id,
+			'/live/notebook.py',
+			expect.objectContaining({
+				bridge: { sandboxId: f.session.sandbox_id, launcher: '/bridge.py' },
+			}),
+		);
+		expect(f.capture.mock.invocationCallOrder[0]).toBeLessThan(
+			f.prepare.mock.invocationCallOrder[0],
+		);
+		expect((await f.notebooks.getEditorPage(f.project.id, f.notebook.id))?.page.html).toBe(
+			'<html></html>',
+		);
+	});
+
+	it('keeps the published page while the source is unchanged', async () => {
+		const f = await pageFixture();
+		await f.coordinator.capture(f.session, f.instance);
+		await f.coordinator.capture(await f.storedSession(), f.instance);
+		expect(f.capture).toHaveBeenCalledOnce();
+	});
+
+	it('captures the page again after the runtime saved the notebook', async () => {
+		const f = await pageFixture();
+		await f.coordinator.capture(f.session, f.instance);
+		const dirty = { id: crypto.randomUUID(), acknowledged_at: new Date().toISOString() };
+		await f.coordinator.capture({ ...(await f.storedSession()), save_dirty: dirty }, f.instance);
+		expect(f.capture).toHaveBeenCalledTimes(2);
+	});
+
+	it('saves the source when the page capture yields nothing', async () => {
+		const f = await pageFixture();
+		f.capture.mockResolvedValue(undefined);
+		const result = await f.coordinator.capture(f.session, f.instance);
+		expect(result.critical.status).toBe('durable');
+		expect(await f.notebooks.getNotebookContent(f.project.id, f.notebook.id)).toBe('# edited');
+		expect(await f.notebooks.getEditorPage(f.project.id, f.notebook.id)).toBeNull();
+	});
+
+	it('saves the source when the page capture rejects', async () => {
+		const f = await pageFixture();
+		f.capture.mockRejectedValue(new Error('metrics backend down'));
+		const result = await f.coordinator.capture(f.session, f.instance);
+		expect(result.critical.status).toBe('durable');
+		expect(await f.notebooks.getNotebookContent(f.project.id, f.notebook.id)).toBe('# edited');
+	});
+
+	it('drops a page captured before a concurrent edit reached the checkpoint', async () => {
+		const f = await pageFixture();
+		f.capture.mockResolvedValue(await serializedEditorPage('# an older revision'));
+		const result = await f.coordinator.capture(f.session, f.instance);
+		expect(result.critical.status).toBe('durable');
+		expect(await f.notebooks.getEditorPage(f.project.id, f.notebook.id)).toBeNull();
+		// The version still lacks a page, so the next save tries again.
+		await f.coordinator.capture(await f.storedSession(), f.instance);
+		expect(f.capture).toHaveBeenCalledTimes(2);
+	});
+
+	it('publishes no page when the checkpoint cannot start', async () => {
+		const f = await pageFixture();
+		f.prepare.mockRejectedValue(new Error('runtime unavailable'));
+		const result = await f.coordinator.capture(f.session, f.instance);
+		expect(result.critical.status).toBe('failed');
+		expect(await f.notebooks.getEditorPage(f.project.id, f.notebook.id)).toBeNull();
+	});
+
+	it('does not run the page capture for a notebook that is not Python', async () => {
+		const f = await pageFixture();
+		const stored = JSON.parse(await (await f.bucket.get(f.nb.source))!.text()) as object;
+		await f.bucket.put(f.nb.source, JSON.stringify({ ...stored, entry_notebook: 'notes.md' }));
+		await f.coordinator.capture(f.session, f.instance);
+		expect(f.capture).not.toHaveBeenCalled();
+	});
+
+	it('does not capture pages unless enabled', async () => {
+		const f = await coordinatorFixture();
+		const capture = vi.spyOn(editorPage, 'captureEditorPage');
+		await f.coordinator.capture(f.session, f.instance);
+		expect(capture).not.toHaveBeenCalled();
+	});
+
 	it('reads the source once and skips the README before checking ownership', async () => {
 		const f = await coordinatorFixture();
 		const get = vi.spyOn(f.bucket, 'get');

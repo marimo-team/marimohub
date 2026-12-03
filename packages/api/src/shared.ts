@@ -605,6 +605,8 @@ export function sessionRetirer(deps: ApiDeps): SessionRetirer {
 		bucket: deps.bucket,
 		persistWorkspace: deps.sandbox.persistWorkspace,
 		automaticThumbnails: deps.sandbox.automaticThumbnails,
+		captureEditorPages: deps.sandbox.fastRenders,
+		editorPageBridgeLauncher: deps.sandbox.notebookBridge?.launcher,
 		thumbnailDeadline: deps.sandbox.thumbnailDeadline,
 		workdir: deps.sandbox.workdir,
 	});
