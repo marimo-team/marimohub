@@ -1,3 +1,5 @@
+import { deferOrAwait } from '../../ports/backgroundWork';
+import type { BackgroundWork } from '../../ports/backgroundWork';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import type { Bucket } from '../../ports/bucket';
 import type { SandboxInstance, SandboxProvider } from '../../ports/sandbox';
@@ -25,6 +27,7 @@ export class SessionCaptureCoordinator {
 			persistWorkspace: 'source' | 'workspace';
 			workdir?: string;
 			metrics?: Metrics;
+			backgroundWork?: BackgroundWork;
 		},
 	) {}
 
@@ -220,6 +223,19 @@ export class SessionCaptureCoordinator {
 			if (runtime && checkpoint && !retain) {
 				const state = await resume();
 				if (outcome) outcome.runtimeState = state;
+			}
+			if (
+				!options.retainRuntime &&
+				session.editor_sandbox_sharing === 'exclusive' &&
+				outcome?.runtimeState !== 'missing'
+			) {
+				await deferOrAwait(
+					this.deps.backgroundWork,
+					'agent_history.checkpoint',
+					() => notebooks.agentHistory.save(session, sandbox, 'checkpoint'),
+					this.deps.metrics,
+					{ session_id: session.session_id },
+				);
 			}
 			telemetry.complete({
 				status: outcome?.critical.status ?? 'not_required',

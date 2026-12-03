@@ -147,7 +147,7 @@ describe('Notebook header', () => {
 		expect(screen.queryByText(/Project editors can view/)).toBeNull();
 		expect(screen.queryByRole('button', { name: /Stop/ })).toBeNull();
 		await user.click(session);
-		expect(screen.getByText('Project editors can view and edit this session.')).toBeVisible();
+		expect(screen.getByText(/Personal agent history requires an exclusive editor/)).toBeVisible();
 		await user.click(screen.getByRole('button', { name: 'Stop shared session…' }));
 		const confirmation = await screen.findByRole('dialog', { name: 'Stop Shared Sandbox' });
 		expect(fetch.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);

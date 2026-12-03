@@ -40,12 +40,15 @@ async function setup(
 	);
 	const { instance, calls } = makeFakeSandbox({ failWaitForPort });
 	const compute = fakeComputeFrom(instance);
+	const agentHistory = { save: vi.fn(async () => {}) };
 	const manager = new SurfaceManager(
 		compute,
 		sessions,
 		new SurfaceRegistry([marimoSurface, vscode, opencode]),
+		undefined,
+		agentHistory,
 	);
-	return { calls, instance, compute, manager, session, sessions };
+	return { calls, instance, compute, manager, session, sessions, agentHistory };
 }
 
 function options() {
@@ -128,6 +131,21 @@ describe('SurfaceManager', () => {
 			path: expect.stringContaining('/config/opencode/AGENTS.md'),
 			content: 'instructions',
 		});
+	});
+
+	it('keeps OpenCode stopped even when its chat save fails', async () => {
+		const { manager, sessions, session, agentHistory, instance } = await setup();
+		await manager.ensure(session, 'opencode', { ...options(), open: undefined });
+		agentHistory.save.mockRejectedValueOnce(new Error('storage unavailable'));
+		await manager.stop(session, 'opencode');
+		const current = () => sessions.getSession(session.project_id, session.session_id);
+		expect(agentHistory.save).toHaveBeenCalledOnce();
+		expect(agentHistory.save).toHaveBeenLastCalledWith(
+			expect.objectContaining({ session_id: session.session_id }),
+			instance,
+			'checkpoint',
+		);
+		expect((await current()).surfaces?.opencode?.status).toBe('stopped');
 	});
 
 	it('does not write prefetched files after a surface start is cancelled', async () => {

@@ -81,6 +81,7 @@ describe('paths', () => {
 		const nb = paths.project(pid).notebook(nid);
 		expect(nb).toMatchInlineSnapshot(`
 			{
+			  "agentHistory": [Function],
 			  "base": "projects/proj_01HXY11111ABCDEFGHJKMN/notebooks/nb_01HXYZ22222PQRSTUVWXYZ",
 			  "code": "projects/proj_01HXY11111ABCDEFGHJKMN/notebooks/nb_01HXYZ22222PQRSTUVWXYZ/workspace/notebook.py",
 			  "deepLinkIndex": [Function],

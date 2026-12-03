@@ -192,10 +192,17 @@ describe('filesystemSnapshots', () => {
 			);
 			await env.notebooks.setFsSnapshot(project.id, nb.id, {
 				snapshot_id: 'snap_owner',
+				private_editor: true,
 				captured_at: '2020-01-01T00:00:00.000Z',
 				owner_user_id: ACTOR,
 			});
 			const provider = snapshotProvider(makeFakeSandbox().instance);
+			expect(
+				await resolveRestoreSnapshot(provider, env.notebooks, project.id, nb.id, {
+					sharing: 'shared',
+					userId: ACTOR,
+				}),
+			).toBeUndefined();
 			expect(
 				await resolveRestoreSnapshot(provider, env.notebooks, project.id, nb.id, {
 					sharing: 'exclusive',

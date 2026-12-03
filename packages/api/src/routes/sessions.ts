@@ -2809,6 +2809,11 @@ async function startNotebookSessionOnce(
 											: sandboxContextFile(sandboxId, contextFor(publicUrl));
 									return provisioner.provision({
 										...provisionOptions(),
+										personalAgentHistory: session && {
+											store: notebooks.agentHistory,
+											session,
+											snapshot: restoreFilesystemSnapshot,
+										},
 										existingSandbox: warmClaim?.sandbox,
 										bootedSandbox,
 										workspacePrefetch,

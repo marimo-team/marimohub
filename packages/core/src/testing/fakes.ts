@@ -123,6 +123,16 @@ export function makeFakeSandbox(opts: FakeSandboxOptions = {}): {
 			if (opts.failExec !== undefined && cmd === opts.failExec) {
 				throw new Error('sandbox unreachable');
 			}
+			if (!opts.execResult && cmd.startsWith("python3 -I -c '# marimohub-agent-history"))
+				return execResult(
+					true,
+					cmd.includes("' 'checkpoint' ")
+						? '{"changed":{},"fingerprints":{}}'
+						: cmd.includes("' 'capture' ")
+							? '{}'
+							: '[]',
+					'',
+				);
 			return opts.execResult ?? { success: true, stdout: '', stderr: '' };
 		},
 		execStream: async () => new ReadableStream(),

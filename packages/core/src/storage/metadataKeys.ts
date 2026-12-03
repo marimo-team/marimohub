@@ -38,6 +38,7 @@ const notebookRecords = [
 ];
 
 const notebookArtifacts = [
+	/^agent-history\/[^/]+\.json$/,
 	/^README\.md$/,
 	/^workspace\/.+$/,
 	/^thumbnails\/[^/]+\.png$/,

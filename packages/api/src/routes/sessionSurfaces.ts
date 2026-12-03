@@ -176,6 +176,8 @@ async function createSurfaceManager(context: SurfaceFactoryContext): Promise<Sur
 		deps.services.sessions,
 		new SurfaceRegistry(specs),
 		deps.metrics,
+		deps.services.notebooks.agentHistory,
+		deps.backgroundWork,
 	);
 }
 
@@ -188,6 +190,8 @@ export function surfaceStopManager(deps: ApiDeps): SurfaceManager {
 			...SECONDARY_SURFACE_IDS.map((id) => SURFACE_FACTORIES[id].stopSpec()),
 		]),
 		deps.metrics,
+		deps.services.notebooks.agentHistory,
+		deps.backgroundWork,
 	);
 }
 

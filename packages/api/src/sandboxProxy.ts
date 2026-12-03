@@ -657,6 +657,7 @@ export async function observeRuntimeSave(
 		sessions,
 		persistWorkspace: deps.sandbox.persistWorkspace,
 		workdir: deps.sandbox.workdir,
+		backgroundWork: deps.backgroundWork,
 		metrics: deps.metrics,
 	});
 	const captureNext = async (): Promise<boolean> => {

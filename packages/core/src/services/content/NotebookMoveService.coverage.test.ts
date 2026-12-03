@@ -11,6 +11,7 @@ import { createServices } from '../index';
  * owner, so a new notebook-scoped record must be classified here before a move may copy it.
  */
 const TRANSFERRED: Record<string, string> = {
+	'agent-history/{uid}.json': 'NotebookAgentHistory.copyForMove',
 	'meta.json': 'NotebookService.copyForMove',
 	'preview-runtime.json': 'NotebookService.copyForMove',
 	'source.json': 'NotebookService.copyForMove',

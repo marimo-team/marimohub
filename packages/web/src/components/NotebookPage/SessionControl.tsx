@@ -111,7 +111,8 @@ export function SessionControl({
 					)}
 					{sharing === 'Shared' && (
 						<p className="text-xs text-muted-foreground">
-							Project editors can view and edit this session.
+							Project editors can view and edit this session. Personal agent history requires an
+							exclusive editor.
 						</p>
 					)}
 					{sharing === 'Temporary' && (

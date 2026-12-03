@@ -1977,6 +1977,48 @@ describe('Session routes', () => {
 		expect(temporary.editor_sandbox_sharing).toBe('exclusive');
 	});
 
+	it('starts the exclusive editor with a fresh history claim after a corrupt record', async () => {
+		const key = paths.project(pid).notebook(nid).agentHistory(ACTOR);
+		await bucket.put(key, '{invalid');
+		const request = exclusiveApi(ACTOR);
+		const session = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+		expect(session.status).toBe('running');
+		expect(await (await bucket.get(key))!.json()).toMatchObject({
+			session: session.session_id,
+			entries: {},
+		});
+	});
+
+	it('restores prior chats for the exclusive editor and leaves a temporary editor’s history alone', async () => {
+		const notebook = paths.project(pid).notebook(nid);
+		const oldSession = createSessionId();
+		const start = async (user: typeof ACTOR, intent?: 'temporary') => {
+			const sandbox = makeFakeSandbox();
+			const request = exclusiveApi(user, fakeComputeFrom(sandbox.instance));
+			const entries = { 'opencode/ses_previous': `chat for ${user}` };
+			const key = notebook.agentHistory(user);
+			await bucket.put(
+				key,
+				JSON.stringify({ session: oldSession, workdir: '/workspace', entries }),
+			);
+			const session = await expectOk<ApiSession>(
+				await request('POST', sessionsPath(), { edit_intent: intent }),
+			);
+			const stored = await (await bucket.get(key))!.json();
+			const staged = sandbox.calls.writeFile.some(
+				(file) => file.content === JSON.stringify(entries),
+			);
+			return { stored, staged, session };
+		};
+
+		const owner = await start(ACTOR);
+		expect(owner.stored).toMatchObject({ session: owner.session.session_id });
+		expect(owner.staged).toBe(true);
+		const temporary = await start(STRANGER, 'temporary');
+		expect(temporary.stored).toMatchObject({ session: oldSession });
+		expect(temporary.staged).toBe(false);
+	});
+
 	it('provisions persistent and temporary exclusive editors with their own homes', async () => {
 		const resolve = vi.fn((user: { email: string }) => ({
 			key: user.email,
