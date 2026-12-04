@@ -668,7 +668,7 @@ Uses Bedrock Converse for Claude chat and SQL generation, and the OpenAI-compati
 | `MARIMOHUB_AI_AWS_REGION` | AWS region for Bedrock. Falls back to AWS_REGION or AWS_DEFAULT_REGION. | Yes | — | `eu-west-1` |
 | `MARIMOHUB_AI_MODEL` | Default model id surfaced to marimo. | Yes | — | `eu.anthropic.claude-opus-4-7` |
 | `MARIMOHUB_AI_ALLOWED_MODELS` | Comma-separated allowlist of model ids; off-list requests fall back to the default model. Unset allows any model on OpenAI-compatible upstreams, or restricts Bedrock to MARIMOHUB_AI_MODEL. | — | — | `gpt-4o-mini,gpt-4o` |
-| `MARIMOHUB_AI_MAX_TOKENS` | Optional `[ai] max_tokens` written into the injected notebook config. | — | — | `4096` |
+| `MARIMOHUB_AI_MAX_TOKENS` | Output token budget for project chat, SQL generation, and the notebook assistant. Project chat defaults to 8,192 tokens per model call and caps the budget at 65,536. | — | — | `4096` |
 | `MARIMOHUB_AI_RULES` | Optional `[ai] rules` (custom assistant instructions). | — | — | `Prefer polars over pandas.` |
 | `MARIMOHUB_AI_TOKEN_TTL_SECONDS` | Per-session token lifetime in seconds. | — | `3600` | — |
 | `MARIMOHUB_AI_CHAT` | Project chat in the hub UI, MCP, and API: a private per-user assistant that uses the hub tools with per-call consent for changes. `off` keeps the notebook assistant proxy only. | — | `on` | — |
@@ -688,7 +688,7 @@ Fronts any OpenAI-compatible upstream (OpenAI, OpenRouter, LiteLLM, or Anthropic
 | `MARIMOHUB_AI_UPSTREAM_PROJECT` | Optional `OpenAI-Project` header forwarded upstream — e.g. W&B Inference uses `entity/project` for usage attribution. Omit for providers that ignore it. | — | — | `my-team/my-project` |
 | `MARIMOHUB_AI_MODEL` | Default model id surfaced to marimo. | Yes | — | `gpt-4o-mini` |
 | `MARIMOHUB_AI_ALLOWED_MODELS` | Comma-separated allowlist of model ids; off-list requests fall back to the default model. Unset allows any model on OpenAI-compatible upstreams, or restricts Bedrock to MARIMOHUB_AI_MODEL. | — | — | `gpt-4o-mini,gpt-4o` |
-| `MARIMOHUB_AI_MAX_TOKENS` | Optional `[ai] max_tokens` written into the injected notebook config. | — | — | `4096` |
+| `MARIMOHUB_AI_MAX_TOKENS` | Output token budget for project chat, SQL generation, and the notebook assistant. Project chat defaults to 8,192 tokens per model call and caps the budget at 65,536. | — | — | `4096` |
 | `MARIMOHUB_AI_RULES` | Optional `[ai] rules` (custom assistant instructions). | — | — | `Prefer polars over pandas.` |
 | `MARIMOHUB_AI_TOKEN_TTL_SECONDS` | Per-session token lifetime in seconds. | — | `3600` | — |
 | `MARIMOHUB_AI_CHAT` | Project chat in the hub UI, MCP, and API: a private per-user assistant that uses the hub tools with per-call consent for changes. `off` keeps the notebook assistant proxy only. | — | `on` | — |

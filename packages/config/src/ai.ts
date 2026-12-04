@@ -185,12 +185,16 @@ export function makeAi(env: Env): Pick<ApiDeps, 'ai'> {
 	});
 	const upstreamProject =
 		backend === 'openai-compatible' ? env.MARIMOHUB_AI_UPSTREAM_PROJECT : undefined;
+	const directOpenAI = URL.parse(upstreamBaseUrl)?.origin === 'https://api.openai.com';
 	const provider = createOpenAICompatible({
 		name: 'marimohub-managed-ai',
 		baseURL: upstreamBaseUrl,
 		apiKey: upstreamApiKey,
 		headers: upstreamProject ? { 'OpenAI-Project': upstreamProject } : undefined,
 		fetch: upstreamFetch,
+		transformRequestBody: directOpenAI
+			? ({ max_tokens, ...body }) => ({ max_completion_tokens: max_tokens, ...body })
+			: undefined,
 	});
 	// Both Bedrock APIs share one refreshable credential provider.
 	const bedrockProvider =
