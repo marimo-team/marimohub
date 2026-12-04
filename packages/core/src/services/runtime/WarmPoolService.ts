@@ -137,7 +137,8 @@ export class WarmPoolService {
 				...(claimed ? { sandbox_id: claimed.sandbox_id } : {}),
 				elapsed_ms: this.now() - started,
 			});
-			if (claimed) await this.retire(claimed).catch((cause) => this.report('retire_failed', cause));
+			if (claimed)
+				await this.retire(claimed).catch((cause: unknown) => this.report('retire_failed', cause));
 		} finally {
 			this.metrics.histogram?.('warm_pool.claim_ms', this.now() - started);
 		}
@@ -156,7 +157,9 @@ export class WarmPoolService {
 				sandbox_id: claim.member.sandbox_id,
 				elapsed_ms: this.now() - started,
 			});
-			await this.retire(claim.member).catch((cause) => this.report('retire_failed', cause));
+			await this.retire(claim.member).catch((cause: unknown) =>
+				this.report('retire_failed', cause),
+			);
 			this.metrics.increment('warm_pool.miss');
 			throw error;
 		}
@@ -230,7 +233,7 @@ export class WarmPoolService {
 						const destination = member.destination!;
 						const session = await this.sessions
 							.getSession(destination.project_id, destination.session_id)
-							.catch((error) => {
+							.catch((error: unknown) => {
 								if (error instanceof NotFoundError) return;
 								throw error;
 							});
@@ -469,7 +472,7 @@ export class WarmPoolService {
 				} finally {
 					// A provider create may finish after our local deadline; reclaim its late result.
 					if (abandoned)
-						await this.reclaimCreation(profile, member, instance).catch((error) =>
+						await this.reclaimCreation(profile, member, instance).catch((error: unknown) =>
 							this.report('cleanup_failed', error),
 						);
 				}
@@ -492,7 +495,7 @@ export class WarmPoolService {
 			});
 			if (!published) {
 				this.metrics.increment('warm_pool.creation_discarded');
-				await this.reclaimCreation(profile, member, sandbox).catch((error) =>
+				await this.reclaimCreation(profile, member, sandbox).catch((error: unknown) =>
 					this.report('cleanup_failed', error),
 				);
 				return;
@@ -513,9 +516,9 @@ export class WarmPoolService {
 						pool.failures = Math.min(pool.failures + 1, 10);
 						pool.retry_at = this.now() + Math.min(300_000, 5_000 * 2 ** (pool.failures - 1));
 					})
-					.catch((cause) => this.report('backoff_failed', cause));
+					.catch((cause: unknown) => this.report('backoff_failed', cause));
 			}
-			await this.reclaimCreation(profile, member, sandbox).catch((cause) =>
+			await this.reclaimCreation(profile, member, sandbox).catch((cause: unknown) =>
 				this.report('cleanup_failed', cause),
 			);
 		}
@@ -590,9 +593,11 @@ export class WarmPoolService {
 	): Promise<void> {
 		await withDeadline(
 			async () => {
-				const result = await sandbox.exec('true', { timeout: timeoutMs }).catch((error) => {
-					throw new WarmPoolReadinessError('command_transport_failed', error);
-				});
+				const result = await sandbox
+					.exec('true', { timeout: timeoutMs })
+					.catch((error: unknown) => {
+						throw new WarmPoolReadinessError('command_transport_failed', error);
+					});
 				if (!result.success) throw new WarmPoolReadinessError('command_failed');
 			},
 			{

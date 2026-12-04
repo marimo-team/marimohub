@@ -2854,7 +2854,7 @@ async function startNotebookSessionOnce(
 							if (results.provision.status === 'rejected') throw results.provision.reason;
 							return results.provision.value;
 						};
-						const provision = await runProvision().catch(async (error) => {
+						const provision = await runProvision().catch(async (error: unknown) => {
 							if (!warmClaim || !(error instanceof WarmPoolClaimExpiredError)) throw error;
 							await replaceWarmSandbox('claim_expired');
 							return runProvision();
@@ -2950,7 +2950,7 @@ async function startNotebookSessionOnce(
 							},
 							knownSession,
 						)
-						.catch(async (error) => {
+						.catch(async (error: unknown) => {
 							// The conditional failure loses to any committed receipt, including one
 							// whose acknowledgement was lost. A storage outage leaves the record
 							// for stale-session retirement once metadata is available again.

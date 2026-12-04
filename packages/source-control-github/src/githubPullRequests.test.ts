@@ -83,7 +83,7 @@ describe('GitHubPullRequests.updateMetadata', () => {
 
 		const error = await githubPullRequests
 			.updateMetadata(updateInput, 'updated-head')
-			.catch((failure) => failure);
+			.catch((failure: unknown) => failure);
 
 		expect(error).toBeInstanceOf(Error);
 		expect(sourceControlPublishFailure(error)).toEqual({

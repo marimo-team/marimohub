@@ -383,7 +383,7 @@ export async function readVerifiedChange(
 		digest.path,
 		true,
 		digest.size_bytes,
-	).catch((error) => {
+	).catch((error: unknown) => {
 		if (error instanceof ValidationError)
 			throw new ConflictError('Working tree changed during capture; retry the save');
 		throw error;

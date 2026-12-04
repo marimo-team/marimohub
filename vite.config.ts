@@ -28,6 +28,7 @@ export default defineConfig({
 			'react',
 			'react-hooks',
 			'react-perf',
+			'promise',
 			'typescript',
 			'unicorn',
 			'oxc',
@@ -83,6 +84,10 @@ export default defineConfig({
 			'typescript/no-floating-promises': 'error',
 			'typescript/no-misused-promises': 'error',
 			'typescript/await-thenable': 'error',
+			// Node callback adapters must report the result of asynchronous work.
+			'promise/no-callback-in-promise': 'off',
+			'promise/no-return-wrap': 'error',
+			'promise/no-return-in-finally': 'error',
 			'typescript/return-await': ['error', 'in-try-catch'],
 
 			'typescript/consistent-type-imports': 'error',
@@ -293,6 +298,10 @@ export default defineConfig({
 			'jsx-a11y/no-autofocus': 'off',
 		},
 		overrides: [
+			{
+				files: ['**/*.{ts,tsx,mts,cts}'],
+				rules: { 'typescript/use-unknown-in-catch-callback-variable': 'error' },
+			},
 			{
 				// Tests and test helpers may use `any`, log freely, and stringify/spread
 				// mock objects (URLs, fake records) where these type-aware rules would

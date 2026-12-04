@@ -167,12 +167,12 @@ export class ResumableUploads {
 			if (record.backend) {
 				await this.bucket
 					.multipart!.abort(record.backend.key, record.backend.id)
-					.catch((cleanupError) => {
+					.catch((cleanupError: unknown) => {
 						logOperationalError('upload_abort_failed', { upload_id: record.id }, cleanupError);
 					});
 			}
 			// A failed start never exposes its ID, even if storage committed the record.
-			await this.release(record.id).catch((cleanupError) => {
+			await this.release(record.id).catch((cleanupError: unknown) => {
 				logOperationalError(
 					'upload_admission_release_failed',
 					{ upload_id: record.id },

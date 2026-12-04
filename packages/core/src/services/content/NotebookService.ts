@@ -1354,7 +1354,7 @@ export class NotebookService {
 						},
 					),
 				)
-				.catch((error) =>
+				.catch((error: unknown) =>
 					logOperationalError(
 						'notebook.capture_metadata_failed',
 						{ operation: 'notebook.capture_metadata', notebook_id: notebookId },
@@ -1472,7 +1472,7 @@ export class NotebookService {
 		// Deleted notebook IDs never recur, so their claims cannot self-heal on admission.
 		await this.bucket.delete(paths.appClaim(projectId, notebookId)).catch(() => {});
 		await this.bucket.delete(paths.editorClaim(projectId, notebookId)).catch(() => {});
-		await this.deepLinks.releaseNotebook(projectId, notebookId).catch((error) => {
+		await this.deepLinks.releaseNotebook(projectId, notebookId).catch((error: unknown) => {
 			logOperationalError('deep_links.cleanup_failed', { operation: 'releaseNotebook' }, error);
 		});
 		return snapshot ? { notebook: updated, mutationId: snapshot.snapshot_id } : null;
@@ -1861,14 +1861,14 @@ export class NotebookService {
 		this.metrics.increment('notebook_gc.visited', batch.length);
 		await mapWithConcurrency(batch, BUCKET_SCAN_CONCURRENCY, async ({ projectId, notebookId }) => {
 			await this.pruneVersions(projectId, notebookId, MAX_VERSIONS);
-			await this.workspace.sweepUploads(projectId, notebookId).catch((error) => {
+			await this.workspace.sweepUploads(projectId, notebookId).catch((error: unknown) => {
 				logOperationalError(
 					'workspace_uploads.cleanup_failed',
 					{ operation: 'prune', project_id: projectId, notebook_id: notebookId },
 					error,
 				);
 			});
-			await this.thumbnails.prune(projectId, notebookId).catch((error) => {
+			await this.thumbnails.prune(projectId, notebookId).catch((error: unknown) => {
 				logOperationalError(
 					'thumbnails.cleanup_failed',
 					{ operation: 'prune', project_id: projectId, notebook_id: notebookId },
@@ -1909,14 +1909,14 @@ export class NotebookService {
 		await mapWithConcurrency(projects, BUCKET_SCAN_CONCURRENCY, async (project) => {
 			await new ResumableUploads(this.bucket, paths.project(project.id).objectUploadsPrefix)
 				.sweep()
-				.catch((error) =>
+				.catch((error: unknown) =>
 					logOperationalError(
 						'object_uploads.cleanup_failed',
 						{ operation: 'prune', project_id: project.id },
 						error,
 					),
 				);
-			await this.imports.sweep(project.id).catch((error) => {
+			await this.imports.sweep(project.id).catch((error: unknown) => {
 				logOperationalError(
 					'notebook_imports.cleanup_failed',
 					{ operation: 'prune', project_id: project.id },

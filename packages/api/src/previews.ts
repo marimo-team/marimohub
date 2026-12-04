@@ -89,13 +89,13 @@ export async function sweepPreviews(deps: ApiDeps): Promise<void> {
 			if (record.state === 'active') {
 				const project = await deps.services.projects
 					.getProject(record.project_id)
-					.catch((error) => {
+					.catch((error: unknown) => {
 						if (error instanceof NotFoundError) return null;
 						throw error;
 					});
 				const parent = await deps.services.notebooks
 					.getNotebookMeta(record.project_id, record.notebook_id)
-					.catch((error) => {
+					.catch((error: unknown) => {
 						if (error instanceof NotFoundError) return null;
 						throw error;
 					});

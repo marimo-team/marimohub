@@ -271,7 +271,7 @@ export class WorkspaceAdapter implements FileSystemAdapter {
 					file,
 					{ path, create_only: create },
 					{ signal, restart, onProgress: (progress) => this.onProgress?.(path, progress) },
-				).catch((error) => {
+				).catch((error: unknown) => {
 					if (error instanceof ApiRequestError && error.status === 409)
 						this.onUploadConflict?.(path, () => this.put(path, file, undefined, create, true));
 					throw error;

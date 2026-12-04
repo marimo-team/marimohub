@@ -1013,7 +1013,7 @@ export class ProjectService {
 					(await this.catalog.getCurrentSnapshot()).projects.find((p) => p.id === id)?.notebooks ??
 					[];
 				await mapWithConcurrency(notebooks, BUCKET_SCAN_CONCURRENCY, (nb) =>
-					ThumbnailService.retire(this.bucket, id, nb.id).catch((error) => {
+					ThumbnailService.retire(this.bucket, id, nb.id).catch((error: unknown) => {
 						logOperationalError(
 							'thumbnails.cleanup_failed',
 							{ operation: 'retire', project_id: id, notebook_id: nb.id },
@@ -1043,7 +1043,7 @@ export class ProjectService {
 		await this.retireAppPoolsForDeletion(id);
 		await new WorkingBranchStore(this.bucket).retireProject(id);
 		await retireThumbnails();
-		await this.deepLinks.releaseProject(id).catch((error) => {
+		await this.deepLinks.releaseProject(id).catch((error: unknown) => {
 			logOperationalError('deep_links.cleanup_failed', { operation: 'releaseProject' }, error);
 		});
 		return snapshot ? { project: updated, mutationId: snapshot.snapshot_id } : null;
