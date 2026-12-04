@@ -8,8 +8,16 @@ import type { AuthenticatedPrincipal, ProjectId } from '@marimo-hub/core';
 import { NotFoundError } from '@marimo-hub/core/errors';
 import { withRequestMemo } from '../requestMemo';
 import { createInitializedBucket, createTestApi, expectOk } from '../testing';
-import { chatAi, chatModel, finish, toolCallStream, textStream } from '../testing/chat';
-import { createConversation, executeTurn, getConversation } from './operations';
+import {
+	chatAi,
+	chatModel,
+	finish,
+	hangingStream,
+	toolCallStream,
+	textStream,
+} from '../testing/chat';
+import { startChatTrace } from './tracing';
+import { createConversation, executeTurn, getConversation, stopConversation } from './operations';
 
 const principal: AuthenticatedPrincipal = {
 	id: ACTOR,
@@ -417,4 +425,152 @@ it('counts skill loading against the tool budget and pauses without uncertain mu
 		unresolved_calls: [],
 	});
 	expect(result.conversation.pending).toBeUndefined();
+});
+
+const collectorUrl = 'https://collector.example/v1/traces';
+
+function traceIntegration(name = 'collector', url = collectorUrl) {
+	return { name, kind: 'otlp_traces', config: { destination: { type: 'otlp', url } } };
+}
+
+function traceQueue(
+	initial: Awaited<ReturnType<typeof contextFixture>>['input']['deps'],
+	endpoints = [collectorUrl],
+) {
+	const tasks: (() => Promise<unknown>)[] = [];
+	const send = vi.fn<NonNullable<typeof initial.exportChatTrace>>().mockResolvedValue(undefined);
+	const deps = {
+		...initial,
+		policy: { ...initial.policy, chatTraceEndpoints: endpoints },
+		exportChatTrace: send,
+		backgroundWork: {
+			defer: vi.fn(),
+			tryDefer: (_label: string, task: () => Promise<unknown>) => {
+				tasks.push(task);
+				return true;
+			},
+		},
+	};
+	return { deps, tasks, send };
+}
+
+it('exports metadata for each model and dispatched tool, then drops a queued export after an override', async () => {
+	const model = chatModel(
+		toolCallStream('list_catalog', {}),
+		textStream('Private reply'),
+		textStream('Another reply'),
+	);
+	const { org, integrations, input } = await contextFixture(model);
+	const settings = traceIntegration();
+	await org.create(settings, ACTOR);
+	const { deps, tasks, send } = traceQueue(input.deps);
+	await executeTurn({ ...input, deps });
+	await tasks[0]();
+	expect(send).toHaveBeenCalledOnce();
+	const [destination, batch] = send.mock.calls[0];
+	expect(destination.url).toBe(collectorUrl);
+	expect(batch.root.attributes).toMatchObject({
+		'gen_ai.conversation.id': input.cid,
+		'marimohub.turn.outcome': 'complete',
+	});
+	expect(batch.children.map((span) => span.operation).sort()).toEqual([
+		'chat',
+		'chat',
+		'execute_tool',
+	]);
+	expect(batch.children.filter((span) => span.operation === 'chat')).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				attributes: expect.objectContaining({
+					'gen_ai.usage.input_tokens': 1,
+					'gen_ai.usage.output_tokens': 1,
+				}),
+			}),
+		]),
+	);
+	expect(JSON.stringify(batch)).not.toContain(input.content);
+	expect(JSON.stringify(batch)).not.toContain('Private reply');
+	await executeTurn({ ...input, deps });
+	const override = await integrations.create(input.pid, settings, ACTOR);
+	await integrations.update(input.pid, override.id, { enabled: false }, ACTOR);
+	await tasks[1]();
+	expect(send).toHaveBeenCalledOnce();
+});
+
+it('isolates saturated exports and releases destination capacity after failures', async () => {
+	const { org, input } = await contextFixture();
+	await org.create(traceIntegration('slow'), ACTOR);
+	const { deps, tasks, send } = traceQueue(input.deps);
+	send.mockRejectedValue(new Error('collector timeout'));
+	for (let i = 0; i < 9; i++)
+		(await startChatTrace(deps, input.pid, input.cid))?.finish('complete');
+	expect(tasks).toHaveLength(8);
+	await org.create(traceIntegration('another'), ACTOR);
+	await executeTurn({ ...input, deps });
+	expect(tasks).toHaveLength(9);
+	await Promise.all(tasks.map((task) => task()));
+	expect(send).toHaveBeenCalledTimes(9);
+	(await startChatTrace(deps, input.pid, input.cid))?.finish('complete');
+	expect(tasks).toHaveLength(11);
+});
+
+it('records stopped and resumed turns under one conversation without capturing partial text', async () => {
+	const model = chatModel(hangingStream(), textStream('Resumed.'));
+	const { org, input } = await contextFixture(model);
+	await org.create(traceIntegration(), ACTOR);
+	const { deps, tasks, send } = traceQueue(input.deps);
+	const running = executeTurn({ ...input, deps });
+	const stopped = expect(running).rejects.toThrow();
+	await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(1));
+	await stopConversation({ ...input, deps });
+	await stopped;
+	await executeTurn({ ...input, deps, resume: true });
+	await Promise.all(tasks.map((task) => task()));
+	expect(send.mock.calls.map(([, batch]) => batch.root.attributes)).toEqual([
+		expect.objectContaining({
+			'gen_ai.conversation.id': input.cid,
+			'marimohub.turn.outcome': 'stopped',
+		}),
+		expect.objectContaining({
+			'gen_ai.conversation.id': input.cid,
+			'marimohub.turn.outcome': 'complete',
+		}),
+	]);
+	expect(JSON.stringify(send.mock.calls)).not.toContain('Working');
+});
+
+it('finishes chat when trace discovery fails and skips discovery entirely without allowed endpoints', async () => {
+	const { integrations, input } = await contextFixture(
+		chatModel(textStream('First'), textStream('Second')),
+	);
+	const discovery = vi
+		.spyOn(integrations, 'listChatTraceDestinations')
+		.mockRejectedValue(new Error('store offline'));
+	const disabled = traceQueue(input.deps, []);
+	await executeTurn({ ...input, deps: disabled.deps });
+	expect(discovery).not.toHaveBeenCalled();
+	const enabled = traceQueue(input.deps);
+	const { conversation } = await executeTurn({ ...input, deps: enabled.deps });
+	expect(conversation.messages.at(-1)?.parts).toContainEqual(
+		expect.objectContaining({ text: 'Second' }),
+	);
+	expect(discovery).toHaveBeenCalledOnce();
+	expect(enabled.tasks).toHaveLength(0);
+});
+
+it('exports to the allowed destination even when another destination cannot open', async () => {
+	const { org, input } = await contextFixture();
+	const allowed = 'https://allowed.example/v1/traces';
+	for (const [name, url] of [
+		['first', 'https://unavailable.example/v1/traces'],
+		['second', allowed],
+	]) {
+		await org.create(traceIntegration(name, url), ACTOR);
+	}
+	const { deps, tasks, send } = traceQueue(input.deps, [allowed]);
+	await executeTurn({ ...input, deps });
+	expect(tasks).toHaveLength(2);
+	await Promise.all(tasks.map((run) => run()));
+	expect(send).toHaveBeenCalledOnce();
+	expect(send.mock.calls[0][0].url).toBe(allowed);
 });

@@ -1,3 +1,4 @@
+import type { traceDestination } from './kinds/chatTraces';
 import type { z } from 'zod';
 import type { mcpServerConfig } from './kinds/mcpServer';
 import type { IntegrationId, ProjectId, SessionId, UserId } from '../../ids';
@@ -77,8 +78,17 @@ export interface ChatMcpServer {
 	open(allowedEndpoints: readonly string[]): Promise<z.infer<typeof mcpServerConfig>>;
 }
 
+export type ChatTraceDestination = ReturnType<typeof traceDestination>;
+
+export interface ChatTraceRecipient {
+	id: IntegrationId;
+	revision: string;
+	open(allowedEndpoints: readonly string[]): Promise<ChatTraceDestination>;
+}
+
 /** Application service for project integrations and inherited organization integrations. */
 export interface ProjectIntegrationsService {
+	listChatTraceDestinations?(projectId: ProjectId): Promise<ChatTraceRecipient[]>;
 	listChatServers?(projectId: ProjectId): Promise<ChatMcpServer[]>;
 	resolveAgentContext(projectId: ProjectId): Promise<ResolvedAgentContext>;
 	planReconciliation(

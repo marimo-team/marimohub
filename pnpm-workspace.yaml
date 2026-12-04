@@ -52,6 +52,7 @@ catalog:
   '@opentelemetry/exporter-metrics-otlp-http': ^0.220.0
   '@opentelemetry/exporter-prometheus': ^0.220.0
   '@opentelemetry/exporter-trace-otlp-http': ^0.220.0
+  '@opentelemetry/otlp-transformer': ^0.220.0
   '@opentelemetry/resources': ^2.9.0
   '@opentelemetry/sdk-logs': ^0.220.0
   '@opentelemetry/sdk-metrics': ^2.9.0
@@ -102,6 +103,7 @@ catalog:
   pg: ^8.23.0
   pg-cursor: ^2.22.0
   postject: 1.0.0-alpha.6
+  protobufjs: 7.6.5
   react-aria-components: ^1.20.0
   react-doctor: 0.9.12
   react-image-crop: ^11.1.2

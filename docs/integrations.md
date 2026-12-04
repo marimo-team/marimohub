@@ -1339,6 +1339,22 @@ See [Changes and removal](#changes-and-removal) for restart and cleanup behavior
 
 <!--@include: ./partials/integrations/html_head.md-->
 
+## OpenTelemetry traces
+
+The Node server exports one trace per project chat turn, grouped by conversation ID.
+
+1. Add the exact HTTPS traces URL to `MARIMOHUB_CHAT_TRACE_ENDPOINTS` and restart the server. For Weave Cloud, use `https://trace.wandb.ai/agents/otel/v1/traces`. For self-hosted Weave, use its Agents traces URL.
+2. Add **OpenTelemetry traces** in organization or project integrations. Select **weave** and enter your W&B entity, project, and API key. For an OTLP/HTTP protobuf collector, select **otlp** and enter its URL, headers, and resource attributes.
+3. Send a chat message. In Weave, open **Agents → marimohub.project-chat**.
+
+Traces contain timing, models, token counts, tool names, call IDs, and outcomes. They exclude messages, instructions, and tool inputs and outputs. [GenAI conventions v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0)
+
+Each active destination receives a copy. A project integration overrides a same-name organization destination, even when the override is disabled.
+
+If traces are missing, check the endpoint allowlist, credentials, routing fields, and server logs for `chat_trace_export_unavailable`. A full queue can drop traces. `OTEL_SDK_DISABLED=true` disables export.
+
+<!--@include: ./partials/integrations/otlp_traces.md-->
+
 ## MCP server
 
 Add the exact HTTPS URL of the Streamable HTTP endpoint to `MARIMOHUB_CHAT_MCP_ENDPOINTS`.

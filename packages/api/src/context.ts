@@ -1,3 +1,4 @@
+import type { ChatTraceBatch } from './chat/tracing';
 import { DEFAULT_MAX_QUEUED_RUNS_PER_JOB } from '@marimo-hub/core';
 import type { PromiseMemo } from '@marimo-hub/core/cache';
 import type { SearchService, SearchIndexer } from '@marimo-hub/core/search';
@@ -24,6 +25,7 @@ import type {
 	EditorSandboxSharing,
 	FederationTarget,
 	ProjectIntegrationsService,
+	ChatTraceDestination,
 	KernelProbe,
 	Millis,
 	Metrics,
@@ -336,6 +338,7 @@ export interface PolicyConfig {
 	 * clients — are not blocked). CSRF defense-in-depth for the cookie session.
 	 */
 	allowedOrigins?: string[];
+	chatTraceEndpoints?: string[];
 	chatMcpEndpoints?: string[];
 	/**
 	 * Max concurrent non-terminal sessions a single user may hold. A cost-DoS
@@ -455,6 +458,7 @@ export interface LoopHealthReport {
  * context (`c.get('deps')`) instead of instantiating adapters from `c.env`.
  */
 export interface ApiDeps {
+	exportChatTrace?(destination: ChatTraceDestination, batch: ChatTraceBatch): Promise<void>;
 	storageLifecycle?: { ready(): Promise<void>; close(): Promise<void> };
 	/** Resolves after host registration, without waiting for migration work. */
 	requestMigrationTick?: () => Promise<void>;

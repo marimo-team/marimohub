@@ -1,13 +1,10 @@
 import { z } from 'zod';
-import { serviceUrlField } from './common';
+import { httpsEndpointField } from './common';
 import { defineIntegration } from '../sdk';
 import { zSecret } from '../secretFields';
 
 export const mcpServerConfig = z.strictObject({
-	url: serviceUrlField()
-		.max(2048)
-		.regex(/^https:\/\//, 'Use an HTTPS endpoint')
-		.describe('Streamable HTTP endpoint'),
+	url: httpsEndpointField().describe('Streamable HTTP endpoint'),
 	allowed_tools: z
 		.array(z.strictObject({ name: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/) }))
 		.max(64)

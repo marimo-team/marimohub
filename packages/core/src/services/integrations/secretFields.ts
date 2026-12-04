@@ -321,11 +321,11 @@ export function validateStoredConfig(options: {
  * verdict) and must not pay for (or depend on) secret resolution. Returns
  * undefined when the config no longer matches the schema.
  */
-export function parseStoredWithPlaceholders(options: {
-	schema: z.ZodType;
+export function parseStoredWithPlaceholders<T>(options: {
+	schema: z.ZodType<T>;
 	paths: SecretPath[];
 	stored: Record<string, unknown>;
-}): unknown {
+}): T | undefined {
 	const parsed = options.schema.safeParse(placeholderSubstituted(options.stored, options.paths));
 	return parsed.success ? parsed.data : undefined;
 }
