@@ -3,7 +3,7 @@ import { vitestTaskCache } from '@marimo-hub/vite-config';
 import { defineConfig } from 'vite-plus';
 
 const typeSafeSources =
-	'packages/{core,auth-*,compute-cloudflare,compute-commons,compute-container,compute-coreweave,compute-fargate,compute-kubernetes,compute-local,compute-modal,credentials-*,database-browser-*,embeddings-http,host-protocol,iac,metadata-*,notify-*,object-browser-*,search-*,secrets-*,source-control-*,storage-*}/src';
+	'packages/{core,auth-*,compute-*,credentials-*,database-browser-*,embeddings-http,host-protocol,iac,metadata-*,notify-*,object-browser-*,search-*,secrets-*,source-control-*,storage-*}/src';
 
 // Root Vite+ workspace config. Per-package configs live in each package and
 // inherit/override these defaults. See https://viteplus.dev/guide/
