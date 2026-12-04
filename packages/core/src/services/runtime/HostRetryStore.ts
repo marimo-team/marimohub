@@ -35,6 +35,7 @@ const RecordFields = z.object({
 	dispatched: z.boolean(),
 	expires: z.number().nonnegative().optional(),
 	reply: ReplySchema.optional(),
+	cleanup_id: z.uuid().optional(),
 });
 // A record is either held by an owner or carries an expiry. A union, rather than a refinement,
 // keeps that invariant in the generated JSON Schema.
@@ -47,7 +48,14 @@ export const HostRetryRecordSchema = z.union([
 		claimed_at: z.number().nonnegative().default(0),
 	}),
 ]);
-export const HostRetryCleanupSchema = z.object({ after: z.string().optional() });
+export const HostRetryCleanupSchema = z.object({
+	after: z.string().optional(),
+	indexed: z.boolean().optional(),
+});
+export const HostRetryExpirySchema = z.object({
+	digest: z.string().regex(/^[a-f0-9]{64}$/),
+	source_etag: z.string().optional(),
+});
 type Record = z.infer<typeof HostRetryRecordSchema>;
 export type { HostRetryClaim, HostRetryReply };
 
@@ -63,9 +71,10 @@ function fromStored(record: Record): HostRetryRecord {
 	};
 }
 
-function toStored(record: HostRetryRecord): string {
+function toStored(record: HostRetryRecord, cleanupId?: string): string {
 	return JSON.stringify({
 		schema_version: 1,
+		cleanup_id: cleanupId,
 		fingerprint: record.fingerprint,
 		owner: record.owner,
 		claimed_at: record.claimedAt,
@@ -101,9 +110,13 @@ export class HostRetryStore implements HostRetryStorePort {
 			if (decision.kind === 'conflict')
 				throw new ConflictError('Idempotency-Key was used for a different request');
 			if (decision.kind !== 'claim') return decision;
+			const cleanupId =
+				object && decision.record.expires && decision.record.sessionId
+					? await this.enqueue(objectKey, decision.record.expires, object.etag)
+					: undefined;
 			await writer.put(
 				objectKey,
-				toStored(decision.record),
+				toStored(decision.record, cleanupId),
 				object ? { onlyIfEtagMatches: object.etag } : { onlyIfNotExists: true },
 			);
 			return {
@@ -129,55 +142,99 @@ export class HostRetryStore implements HostRetryStorePort {
 	}
 
 	async compactExpired(): Promise<number> {
+		await this.indexExistingReceipts();
+		const page = await this.bucket.list({ prefix: paths.hostRetryExpiryPrefix, limit: 100 });
 		let compacted = 0;
-		const cursorObject = await this.bucket.get(paths.hostRetryCleanup);
-		const cursor = cursorObject
-			? await readStored(HostRetryCleanupSchema, cursorObject, paths.hostRetryCleanup)
-			: {};
-		const page = await this.bucket.list({
-			prefix: paths.hostRetriesPrefix,
-			limit: 100,
-			startAfter: cursor.after,
-		});
-		for (const { key, uploaded } of page.objects) {
-			const age = Date.now() - uploaded.getTime();
-			if (age < HOST_RETRY_WINDOW_MS) continue;
-			const object = await this.bucket.get(key);
-			if (!object) continue;
-			let record: Record;
+		for (const { key } of page.objects) {
+			const name = key.slice(paths.hostRetryExpiryPrefix.length);
+			if (Number(name.split('_', 1)[0]) > Date.now()) break;
 			try {
-				record = await readStored(HostRetryRecordSchema, object, key);
+				if (await this.compactReceipt(key)) compacted++;
 			} catch (error) {
+				if (error instanceof PreconditionFailedError) continue;
 				if (!(error instanceof StoredObjectError)) throw error;
 				logOperationalError(
 					'stored_object_skipped',
 					{ operation: 'hostRetries.compactExpired', object: key },
 					error,
 				);
-				continue;
 			}
-			if (!record.expires || !hostRetryExpired(fromStored(record), Date.now())) continue;
+			await this.bucket.delete(key);
+		}
+		return compacted;
+	}
+
+	private async compactReceipt(key: string): Promise<boolean> {
+		const marker = await this.bucket.get(key);
+		if (!marker) return false;
+		const { digest, source_etag } = await readStored(HostRetryExpirySchema, marker, key);
+		const headKey = paths.hostRetry(digest);
+		const object = await this.bucket.get(headKey);
+		if (!object) return false;
+		const head = await readStored(HostRetryRecordSchema, object, headKey);
+		const condition = { onlyIfEtagMatches: object.etag };
+		if (!head.expires || !hostRetryExpired(fromStored(head), Date.now())) {
+			if (source_etag === object.etag) {
+				// Fence a writer paused between enqueue and publication before removing its marker.
+				await this.bucket.put(headKey, toStored(fromStored(head), crypto.randomUUID()), condition);
+			}
+			return false;
+		}
+		await this.bucket.put(
+			headKey,
+			toStored({
+				fingerprint: head.fingerprint,
+				claimedAt: head.claimed_at,
+				dispatched: false,
+				expires: 0,
+			}),
+			condition,
+		);
+		return true;
+	}
+
+	private async enqueue(key: string, expires: number, sourceEtag?: string): Promise<string> {
+		const id = crypto.randomUUID();
+		const digest = key.slice(paths.hostRetriesPrefix.length, -'.json'.length);
+		await this.bucket.put(
+			paths.hostRetryExpiry(String(expires).padStart(16, '0'), id),
+			JSON.stringify({ digest, source_etag: sourceEtag }),
+			{ onlyIfNotExists: true },
+		);
+		return id;
+	}
+
+	private async indexExistingReceipts(): Promise<void> {
+		const cursorObject = await this.bucket.get(paths.hostRetryCleanup);
+		const cursor = cursorObject
+			? await readStored(HostRetryCleanupSchema, cursorObject, paths.hostRetryCleanup)
+			: {};
+		if (cursor.indexed) return;
+		const page = await this.bucket.list({
+			prefix: paths.hostRetriesPrefix,
+			limit: 100,
+			startAfter: cursor.indexed === false ? cursor.after : undefined,
+		});
+		for (const { key } of page.objects) {
+			const object = await this.bucket.get(key);
+			if (!object) continue;
 			try {
-				// Retain the head because an unconditional delete could erase a newly reused key.
-				await this.bucket.put(
-					key,
-					toStored({
-						fingerprint: record.fingerprint,
-						claimedAt: record.claimed_at,
-						dispatched: false,
-						expires: 0,
-					}),
-					{ onlyIfEtagMatches: object.etag },
-				);
-				compacted++;
+				const record = await readStored(HostRetryRecordSchema, object, key);
+				if (record.expires && !record.cleanup_id) await this.enqueue(key, record.expires);
 			} catch (error) {
-				if (!(error instanceof PreconditionFailedError)) throw error;
+				if (!(error instanceof StoredObjectError)) throw error;
+				logOperationalError(
+					'stored_object_skipped',
+					{ operation: 'hostRetries.indexExistingReceipts', object: key },
+					error,
+				);
 			}
 		}
 		try {
 			await this.bucket.put(
 				paths.hostRetryCleanup,
 				JSON.stringify({
+					indexed: !page.truncated,
 					after: page.truncated ? page.objects.at(-1)?.key : undefined,
 				}),
 				cursorObject ? { onlyIfEtagMatches: cursorObject.etag } : { onlyIfNotExists: true },
@@ -185,7 +242,6 @@ export class HostRetryStore implements HostRetryStorePort {
 		} catch (error) {
 			if (!(error instanceof PreconditionFailedError)) throw error;
 		}
-		return compacted;
 	}
 
 	private async update(
@@ -197,7 +253,12 @@ export class HostRetryStore implements HostRetryStorePort {
 			const record = object ? await readStored(HostRetryRecordSchema, object, claim.key) : null;
 			if (!object || !record || record.owner !== claim.owner)
 				throw new UnavailableError('Host retry claim is no longer owned by this request');
-			await writer.put(claim.key, toStored(change(fromStored(record))), {
+			const next = change(fromStored(record));
+			const cleanupId =
+				!next.owner && next.expires
+					? await this.enqueue(claim.key, next.expires, object.etag)
+					: record.cleanup_id;
+			await writer.put(claim.key, toStored(next, cleanupId), {
 				onlyIfEtagMatches: object.etag,
 			});
 		});
