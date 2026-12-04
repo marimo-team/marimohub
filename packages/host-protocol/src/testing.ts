@@ -300,6 +300,41 @@ export function hostRetryStoreContract(
 			expect(await store.acquire('user', 'key', 'run', true)).toEqual({ kind: 'reply', reply });
 		});
 
+		it('keeps the accepted run receipt when the runtime returns a refresh error', async () => {
+			vi.useFakeTimers();
+			const store = makeStore();
+			const accepted = { status: 202, body: { id: 'run' } };
+			await settleRun(store, accepted);
+			const refresh = await claim(store, 'run', true);
+			await store.dispatch(refresh, 'original');
+			await store.finish(refresh, { status: 503, body: {} });
+			vi.advanceTimersByTime(HOST_RETRY_REFRESH_MS);
+			expect(await store.acquire('user', 'key', 'run', true)).toEqual({
+				kind: 'reply',
+				reply: accepted,
+			});
+		});
+
+		it.each([true, false])(
+			'expires an undispatched refresh with a stored receipt: %s',
+			async (hasReply) => {
+				vi.useFakeTimers();
+				const store = makeStore();
+				await settleRun(store, hasReply ? reply : undefined);
+				vi.advanceTimersByTime(HOST_RETRY_REFRESH_MS - 1);
+				const abandoned = await claim(store, 'run', true);
+				expect((await store.acquire('user', 'key', 'run', true)).kind).toBe('pending');
+				vi.advanceTimersByTime(1);
+				expect(await store.acquire('user', 'key', 'run', true)).toEqual(
+					hasReply ? { kind: 'reply', reply } : { kind: 'unresolved' },
+				);
+				await expect(store.dispatch(abandoned, 'original')).rejects.toThrow('deadline has passed');
+				vi.advanceTimersByTime(HOST_RETRY_WINDOW_MS - HOST_RETRY_REFRESH_MS);
+				expect((await claim(store, 'new-run')).sessionId).toBeUndefined();
+				await expect(store.dispatch(abandoned, 'original')).rejects.toThrow('no longer owned');
+			},
+		);
+
 		it('measures a late reply from its claim, not from when it finished', async () => {
 			vi.useFakeTimers();
 			const store = makeStore();

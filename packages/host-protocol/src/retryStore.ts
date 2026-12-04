@@ -84,7 +84,7 @@ export function decideHostRetryAcquire(
 			fingerprint,
 			owner,
 			claimedAt: now,
-			dispatched: !!retained?.sessionId,
+			dispatched: false,
 			sessionId: retained?.sessionId,
 			reply: retained?.reply,
 			expires: retained ? retryExpiry(retained) : undefined,
@@ -112,8 +112,7 @@ export function settleHostRetryClaim(
 ): HostRetryRecord {
 	// An unacknowledged mutation cannot be safely re-executed after a crash or lost reply.
 	if (!reply && record.dispatched && !record.sessionId) return record;
-	const receipt = reply ?? record.reply;
-	const kept = receipt && receipt.status < 400 ? receipt : undefined;
+	const kept = reply && reply.status < 400 ? reply : record.reply;
 	// A slow runtime reply must not extend the original retry window.
 	const anchor = record.sessionId ? record.claimedAt : now;
 	return {
@@ -124,9 +123,23 @@ export function settleHostRetryClaim(
 	};
 }
 
+export function runtimeRetryExpired(record: HostRetryRecord, now: number): boolean {
+	return !!record.sessionId && now >= redispatchDeadline(record);
+}
+
+export function hostRetryExpired(record: HostRetryRecord, now: number): boolean {
+	return (
+		(record.expires ?? 0) <= now &&
+		(!record.owner || (!!record.sessionId && !record.dispatched && record.expires !== undefined))
+	);
+}
+
 function leaseState(record: HostRetryRecord, now: number): 'held' | 'rebind' | 'free' {
-	if (!record.dispatched && !record.sessionId)
-		return record.claimedAt + HOST_CLAIM_LEASE_MS <= now ? 'free' : 'held';
+	if (!record.dispatched) {
+		return runtimeRetryExpired(record, now) || now >= record.claimedAt + HOST_CLAIM_LEASE_MS
+			? 'free'
+			: 'held';
+	}
 	if (!record.sessionId) return 'held';
 	return record.claimedAt + HOST_BOUND_CLAIM_LEASE_MS <= now && now < redispatchDeadline(record)
 		? 'rebind'

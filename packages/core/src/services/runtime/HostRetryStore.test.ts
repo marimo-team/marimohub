@@ -167,6 +167,21 @@ describe('shared host retry receipts', () => {
 		expect((await bucket.list({ prefix: paths.hostRetriesPrefix })).objects).toHaveLength(1);
 	});
 
+	it('compacts an expired runtime refresh abandoned before dispatch', async () => {
+		vi.useFakeTimers();
+		const bucket = new MemoryBucket();
+		const store = new HostRetryStore(bucket);
+		const first = await claim(store);
+		await store.dispatch(first, 'original');
+		await store.finish(first, reply);
+		const refresh = await store.acquire('user', 'key', 'create', true);
+		if (refresh.kind !== 'claimed') throw new Error('Expected refresh claim');
+		vi.advanceTimersByTime(HOST_RETRY_TOMBSTONE_GRACE_MS);
+		expect(await store.compactExpired()).toBe(1);
+		expect(await (await bucket.get(first.key))!.json()).toMatchObject({ expires: 0 });
+		await expect(store.finish(refresh.claim, reply)).rejects.toThrow('no longer owned');
+	});
+
 	it('deletes tombstones after the grace without touching unresolved claims', async () => {
 		vi.useFakeTimers();
 		const bucket = new MemoryBucket();
