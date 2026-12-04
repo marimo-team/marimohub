@@ -9,6 +9,9 @@ catalogs:
     '@ai-sdk/amazon-bedrock':
       specifier: ^5.0.120
       version: 5.0.120
+    '@ai-sdk/openai':
+      specifier: ^4.0.98
+      version: 4.0.98
     '@ai-sdk/openai-compatible':
       specifier: ^3.0.74
       version: 3.0.74
@@ -1165,6 +1168,9 @@ importers:
       '@ai-sdk/amazon-bedrock':
         specifier: 'catalog:'
         version: 5.0.120(zod@4.6.6)
+      '@ai-sdk/openai':
+        specifier: 'catalog:'
+        version: 4.0.98(zod@4.6.6)
       '@ai-sdk/openai-compatible':
         specifier: 'catalog:'
         version: 3.0.74(zod@4.6.6)

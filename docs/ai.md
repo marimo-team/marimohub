@@ -36,7 +36,7 @@ The full set of variables:
 | `MARIMOHUB_AI_MODEL`             | yes      | Default model id surfaced to marimo, e.g. `gpt-4o-mini`.                                                                                                                             |
 | `MARIMOHUB_AI_ALLOWED_MODELS`    | no       | Comma-separated allowlist; off-list requests fall back to the default model. Unset allows any model on OpenAI-compatible upstreams; on Bedrock it restricts to `MARIMOHUB_AI_MODEL`. |
 | `MARIMOHUB_AI_UPSTREAM_PROJECT`  | no       | Optional `OpenAI-Project` header forwarded upstream (e.g. W&B Inference `entity/project` attribution).                                                                               |
-| `MARIMOHUB_AI_MAX_TOKENS`        | no       | `[ai] max_tokens` written into the notebook config.                                                                                                                                  |
+| `MARIMOHUB_AI_MAX_TOKENS`        | no       | Output token budget for project chat, SQL generation, and the notebook assistant.                                                                                                    |
 | `MARIMOHUB_AI_RULES`             | no       | `[ai] rules` — custom assistant instructions.                                                                                                                                        |
 | `MARIMOHUB_AI_TOKEN_TTL_SECONDS` | no       | AI session-token lifetime in seconds (default: `3600`). Shorter lifetimes reduce the revocation window.                                                                              |
 
@@ -131,9 +131,12 @@ so the model can resume. Open a tool call to see the notebooks and jobs it touch
 | `MARIMOHUB_AI_CHAT_TASK_TIMEOUT_SECONDS`       | `300`   | Wall-clock budget for one reply, including tool calls (30–900).     |
 | `MARIMOHUB_AI_CHAT_PERMISSION_TIMEOUT_SECONDS` | `300`   | How long a consent card waits before the call is skipped (30–900).  |
 
-Chat needs a provider with tool calling. On Bedrock, Claude uses Converse; everything
-else uses native tool calling. The Workers example wires no chat model, so it hides the
-Chat page.
+Project chat requires tool calling. Bedrock Claude uses Converse. The Workers example
+has no chat model and hides the Chat page.
+
+Each model call defaults to 8,192 output tokens. Set `MARIMOHUB_AI_MAX_TOKENS` to
+change the budget (maximum 65,536). For direct OpenAI requests, the AI SDK selects the token-limit
+field for the model. Other OpenAI-compatible endpoints receive `max_tokens`.
 
 ## Proxy contract
 

@@ -87,7 +87,8 @@ const AI_ALLOWED_MODELS: ConfigVar = {
 const AI_MAX_TOKENS: ConfigVar = {
 	id: 'MARIMOHUB_AI_MAX_TOKENS',
 	name: 'Max tokens',
-	description: 'Optional `[ai] max_tokens` written into the injected notebook config.',
+	description:
+		'Output token budget for project chat, SQL generation, and the notebook assistant. Project chat defaults to 8,192 tokens per model call and caps the budget at 65,536.',
 	example: '4096',
 };
 

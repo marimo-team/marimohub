@@ -7,6 +7,7 @@ blockExoticSubdeps: true
 
 catalog:
   '@ai-sdk/amazon-bedrock': ^5.0.120
+  '@ai-sdk/openai': ^4.0.98
   '@ai-sdk/openai-compatible': ^3.0.74
   '@ai-sdk/provider': ^4.0.31
   '@ai-sdk/react': ^4.0.151

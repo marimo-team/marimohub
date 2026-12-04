@@ -27,6 +27,7 @@
 	},
 	"dependencies": {
 		"@ai-sdk/amazon-bedrock": "catalog:",
+		"@ai-sdk/openai": "catalog:",
 		"@ai-sdk/openai-compatible": "catalog:",
 		"@aws-sdk/credential-provider-node": "catalog:",
 		"@marimo-hub/api": "workspace:*",

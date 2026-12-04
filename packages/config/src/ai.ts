@@ -10,6 +10,7 @@ import { DEFAULT_CHAT_CONFIG } from '@marimo-hub/api';
 import { Seconds, isAnthropicBedrockModel } from '@marimo-hub/core';
 import { awsDefaultCredentialProvider, createAwsSigV4Fetch } from '@marimo-hub/credentials-aws';
 import { createAmazonBedrock } from '@ai-sdk/amazon-bedrock';
+import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { generateText } from 'ai';
 import { converseChatCompletion } from './openaiToConverse';
@@ -185,13 +186,16 @@ export function makeAi(env: Env): Pick<ApiDeps, 'ai'> {
 	});
 	const upstreamProject =
 		backend === 'openai-compatible' ? env.MARIMOHUB_AI_UPSTREAM_PROJECT : undefined;
-	const provider = createOpenAICompatible({
-		name: 'marimohub-managed-ai',
+	const providerOptions = {
 		baseURL: upstreamBaseUrl,
 		apiKey: upstreamApiKey,
 		headers: upstreamProject ? { 'OpenAI-Project': upstreamProject } : undefined,
 		fetch: upstreamFetch,
-	});
+	};
+	const chatModel =
+		URL.parse(upstreamBaseUrl)?.origin === 'https://api.openai.com'
+			? createOpenAI(providerOptions).chat
+			: createOpenAICompatible({ ...providerOptions, name: 'marimohub-managed-ai' }).chatModel;
 	// Both Bedrock APIs share one refreshable credential provider.
 	const bedrockProvider =
 		awsRegion !== undefined
@@ -205,7 +209,7 @@ export function makeAi(env: Env): Pick<ApiDeps, 'ai'> {
 	const languageModel =
 		bedrockProvider !== undefined && isAnthropicBedrockModel(model)
 			? bedrockProvider(model)
-			: provider.chatModel(model);
+			: chatModel(model);
 	const maxTokens = parseIntEnv(env, 'MARIMOHUB_AI_MAX_TOKENS');
 	if (maxTokens !== undefined && (!Number.isSafeInteger(maxTokens) || maxTokens < 1)) {
 		throw new ConfigError(
