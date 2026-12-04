@@ -20,8 +20,8 @@ export const PreviewSourceSchema = z.discriminatedUnion('type', [
 			.min(1)
 			.regex(
 				// Git refs cannot contain ASCII controls or ref-expression operators.
-				// eslint-disable-next-line no-control-regex
-				/^(?!@(?:$|\{))(?![-/])(?!.*(?:\.\.|\/\/|@\{|[\u0000-\u0020\u007f~^:?*[\\]))(?!.*(?:^|\/)\.)(?!.*\.lock(?:\/|$))[^/]+(?:\/[^/]+)*(?<![/.])$/,
+				// oxlint-disable-next-line no-control-regex, unicorn/no-hex-escape -- the pattern is published verbatim in OpenAPI
+				/^(?!@(?:$|\{))(?![-/])(?!.*(?:\.\.|\/\/|@\{|[\x00-\x20\x7f~^:?*[\\]))(?!.*(?:^|\/)\.)(?!.*\.lock(?:\/|$))[^/]+(?:\/[^/]+)*(?<![/.])$/,
 			),
 	}),
 	z.strictObject({ type: z.literal('commit'), commit: CommitShaSchema }),
