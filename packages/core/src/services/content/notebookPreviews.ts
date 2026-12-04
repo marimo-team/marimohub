@@ -21,7 +21,7 @@ export const PreviewSourceSchema = z.discriminatedUnion('type', [
 			.regex(
 				// Git refs cannot contain ASCII controls or ref-expression operators.
 				// eslint-disable-next-line no-control-regex
-				/^(?!@(?:$|\{))(?![-/])(?!.*(?:\.\.|\/\/|@\{|[\x00-\x20\x7f~^:?*[\\]))(?!.*(?:^|\/)\.)(?!.*\.lock(?:\/|$))[^/]+(?:\/[^/]+)*(?<![/.])$/,
+				/^(?!@(?:$|\{))(?![-/])(?!.*(?:\.\.|\/\/|@\{|[\u0000-\u0020\u007f~^:?*[\\]))(?!.*(?:^|\/)\.)(?!.*\.lock(?:\/|$))[^/]+(?:\/[^/]+)*(?<![/.])$/,
 			),
 	}),
 	z.strictObject({ type: z.literal('commit'), commit: CommitShaSchema }),

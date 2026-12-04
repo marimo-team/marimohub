@@ -6,7 +6,7 @@ import { SAMPLE_CONFIGS } from '../../core/src/services/integrations/kinds/sampl
 export async function generate() {
 	const source = new URL('../../../internal/schemas/integrations.yml', import.meta.url);
 	const document = await readFile(source, 'utf8');
-	const kinds = [...document.matchAll(/^  \/kinds\/([a-z0-9_]+)\/config:/gm)]
+	const kinds = [...document.matchAll(/^ {2}\/kinds\/([a-z0-9_]+)\/config:/gm)]
 		.map((match) => match[1])
 		.sort();
 	if (JSON.stringify(kinds) !== JSON.stringify(Object.keys(SAMPLE_CONFIGS).sort()))

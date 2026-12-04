@@ -62,7 +62,7 @@ export function ChangeBaseImageDialog({
 			width="lg"
 		>
 			<p className="text-xs text-muted-foreground">
-				The image "{notebook.title}" runs on. Takes effect the next time a session starts.
+				The image &quot;{notebook.title}&quot; runs on. Takes effect the next time a session starts.
 			</p>
 			<form.AppField name="baseImage">
 				{(f) => <f.RadioGroupField label="Base image" options={baseImageOptions(images)} />}

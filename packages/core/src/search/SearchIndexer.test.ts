@@ -153,7 +153,7 @@ it.each([false, true])(
 		const orphan = crypto.randomUUID();
 		await f.bucket.put(scope.page(orphan), '{}');
 		await f.bucket.put(scope.page(crypto.randomUUID()), '{}');
-		vi.setSystemTime(Date.now() + 2 * 24 * 3600_000);
+		vi.setSystemTime(Date.now() + 2 * 24 * 3_600_000);
 		vi.spyOn(indexer, 'step').mockResolvedValue(true);
 		if (conflict) {
 			const list = f.bucket.list.bind(f.bucket);
@@ -355,7 +355,7 @@ it.each([0, 1])(
 		const projectId = f.entries[position].id;
 		const pages = searchPaths.scope({ projectId, source: f.source.id }).pages;
 		const expired = (await f.bucket.list({ prefix: pages })).objects.map((object) => object.key);
-		vi.setSystemTime(Date.now() + 2 * 24 * 3600_000);
+		vi.setSystemTime(Date.now() + 2 * 24 * 3_600_000);
 		const page = vi.spyOn(f.source, 'page');
 		vi.spyOn(f.bucket, 'delete').mockRejectedValueOnce(new Error('delete failed'));
 		await expect(f.indexer().tick(signal())).rejects.toThrow('delete failed');
@@ -387,7 +387,7 @@ it.each(['list', 'delete'] as const)(
 		const scope = searchPaths.scope({ projectId: f.entries[0].id, source: f.source.id });
 		if (stage === 'delete') {
 			for (let i = 0; i < 20; i++) await f.bucket.put(scope.page(crypto.randomUUID()), '{}');
-			vi.setSystemTime(Date.now() + 2 * 24 * 3600_000);
+			vi.setSystemTime(Date.now() + 2 * 24 * 3_600_000);
 		}
 		const controller = new AbortController();
 		const list = f.bucket.list.bind(f.bucket);

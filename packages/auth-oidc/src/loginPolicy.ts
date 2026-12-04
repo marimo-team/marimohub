@@ -212,7 +212,7 @@ function cloneJsonValue(value: unknown): unknown {
 		return Object.freeze(value.map((item) => cloneJsonValue(item) ?? null));
 	}
 	if (typeof value === 'object' && value !== null) {
-		const clone: Record<string, unknown> = Object.create(null);
+		const clone: Record<string, unknown> = { __proto__: null };
 		for (const [key, entry] of Object.entries(value)) {
 			const cloned = cloneJsonValue(entry);
 			if (cloned !== undefined) clone[key] = cloned;

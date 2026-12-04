@@ -208,8 +208,8 @@ describe('GitHub token endpoint', () => {
 		});
 		const stored = await deps.services.sessions.getSession(pid, session.session_id as SessionId);
 		const deadline = Date.parse(stored.authorization_expires_at!);
-		expect(deadline).toBeGreaterThanOrEqual(beforeStart + 7 * 86400_000 - 1000);
-		expect(deadline).toBeLessThanOrEqual(Date.now() + 7 * 86400_000);
+		expect(deadline).toBeGreaterThanOrEqual(beforeStart + 7 * 86_400_000 - 1000);
+		expect(deadline).toBeLessThanOrEqual(Date.now() + 7 * 86_400_000);
 		await expectError(await fetchToken(), 403, 'FORBIDDEN');
 		await connect();
 		expect((await fetchToken()).status).toBe(200);
@@ -229,15 +229,15 @@ describe('GitHub token endpoint', () => {
 
 	it('can refresh after a confirmed rate limit without reconnecting', async () => {
 		const { fetchToken, provider } = await start();
-		const due = Date.now() + 3600_000;
+		const due = Date.now() + 3_600_000;
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(due);
 		vi.mocked(provider.refresh)
 			.mockRejectedValueOnce(new SourceControlRateLimitError(30))
 			.mockResolvedValueOnce({
 				accessToken: 'rotated',
 				refreshToken: 'rotated-refresh',
-				expiresAt: due + 3600_000,
-				refreshExpiresAt: due + 86400_000,
+				expiresAt: due + 3_600_000,
+				refreshExpiresAt: due + 86_400_000,
 			});
 		const limited = await fetchToken();
 		expect(limited.headers.get('Retry-After')).toBe('30');
@@ -252,7 +252,7 @@ describe('GitHub token endpoint', () => {
 
 	it('distinguishes an active refresh from an unconfirmed or interrupted refresh', async () => {
 		const { fetchToken, provider } = await start();
-		const due = Date.now() + 3600_000;
+		const due = Date.now() + 3_600_000;
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(due);
 		vi.mocked(provider.refresh).mockRejectedValue(
 			new UnavailableError('upstream outcome unknown', { retryAfterSeconds: 30 }),

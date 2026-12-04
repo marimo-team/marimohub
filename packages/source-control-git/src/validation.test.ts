@@ -36,7 +36,7 @@ describe('commit validation', () => {
 });
 
 describe('publication titles', () => {
-	it.each(['\n', '\r', '\t', '\0', '\x1f', '\x7f', '\u2028', '\u2029'])(
+	it.each(['\n', '\r', '\t', '\0', '\u001f', '\u007f', '\u2028', '\u2029'])(
 		'rejects title control characters and line separators: %j',
 		(separator) => {
 			expect(() => validatePublication({ ...input, title: `Update${separator}notebook` })).toThrow(

@@ -108,7 +108,7 @@ const OWNER_TAG = 'marimohub.owner';
 const SANDBOX_ID_TAG = 'marimohub.sandbox-id';
 
 function isPositiveUint32(value: number | undefined): boolean {
-	return value !== undefined && Number.isInteger(value) && value > 0 && value <= 0xffff_ffff;
+	return value !== undefined && Number.isInteger(value) && value > 0 && value <= 0xff_ff_ff_ff;
 }
 
 export function modalProfileResources(resources: ComputeResources | undefined): {

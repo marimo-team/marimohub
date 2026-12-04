@@ -20,8 +20,8 @@ function fixture() {
 	const tokens = (overrides: Partial<SourceControlUserTokens> = {}) => ({
 		accessToken: 'access-secret',
 		refreshToken: 'refresh-secret',
-		expiresAt: time + 3600_000,
-		refreshExpiresAt: time + 86400_000,
+		expiresAt: time + 3_600_000,
+		refreshExpiresAt: time + 86_400_000,
 		...overrides,
 	});
 	const provider: SourceControlAccountProvider = {
@@ -103,7 +103,7 @@ describe('SourceControlAccountService', () => {
 	it('retains account identity through refresh and fences disconnect/relink', async () => {
 		const f = fixture();
 		const ref = await f.link();
-		f.advance(3600_000);
+		f.advance(3_600_000);
 		expect(await f.service.accessToken(uid, ref)).toBe('access-secret');
 		expect(f.provider.refresh).toHaveBeenCalledOnce();
 		expect(await f.service.reference(uid)).toEqual(ref);
@@ -115,7 +115,7 @@ describe('SourceControlAccountService', () => {
 	it('keeps a concurrent disconnect when releasing a rate-limited refresh', async () => {
 		const f = fixture();
 		const ref = await f.link();
-		f.advance(3600_000);
+		f.advance(3_600_000);
 		vi.mocked(f.provider.refresh).mockImplementationOnce(async () => {
 			await f.service.disconnect(uid);
 			throw new SourceControlRateLimitError(30);
@@ -129,7 +129,7 @@ describe('SourceControlAccountService', () => {
 	it('never retries an uncertain rotating refresh', async () => {
 		const f = fixture();
 		const ref = await f.link();
-		f.advance(3600_000);
+		f.advance(3_600_000);
 		vi.mocked(f.provider.refresh).mockRejectedValue(new Error('provider response with secrets'));
 		await expect(f.service.accessToken(uid, ref)).rejects.toThrow('could not be confirmed');
 		await expect(f.service.accessToken(uid, ref)).rejects.toThrow('refreshing');
@@ -183,7 +183,7 @@ it('consumes concurrent callbacks once', async () => {
 it('does not resurrect a connection when disconnect races a rotating refresh', async () => {
 	const f = fixture();
 	const ref = await f.link();
-	f.advance(3600_000);
+	f.advance(3_600_000);
 	const gate = Promise.withResolvers<void>();
 	const refresh = f.provider.refresh;
 	f.provider.refresh = vi.fn(async (token) => {
@@ -278,7 +278,7 @@ describe('credential failure recovery', () => {
 	it('allows only one replica to rotate a token and lets the loser retry the stored pair', async () => {
 		const f = fixture();
 		const ref = await f.link();
-		f.advance(3600_000);
+		f.advance(3_600_000);
 		const gate = Promise.withResolvers<void>();
 		vi.mocked(f.provider.refresh).mockImplementation(async () => {
 			await gate.promise;
@@ -303,7 +303,7 @@ describe('credential failure recovery', () => {
 		async (failure) => {
 			const f = fixture();
 			const ref = await f.link();
-			f.advance(3600_000);
+			f.advance(3_600_000);
 			vi.mocked(f.provider.refresh).mockResolvedValue(
 				f.tokens({ accessToken: 'rotated-access', refreshToken: 'rotated-refresh' }),
 			);
@@ -335,7 +335,7 @@ describe('credential failure recovery', () => {
 	it('rejects expired refresh credentials without contacting the provider', async () => {
 		const f = fixture();
 		const ref = await f.link();
-		f.advance(86400_000);
+		f.advance(86_400_000);
 		vi.mocked(f.provider.identity).mockClear();
 		await expect(f.service.accessToken(uid, ref)).rejects.toThrow('Reconnect');
 		expect(f.provider.refresh).not.toHaveBeenCalled();

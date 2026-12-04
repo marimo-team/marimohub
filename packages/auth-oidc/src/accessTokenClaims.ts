@@ -7,8 +7,8 @@ import { validSubject } from './claims';
 
 const TOKEN_TYPES = new Set(['jwt', 'at+jwt', 'application/at+jwt']);
 const MAX_SCOPE_LENGTH = 8192;
-const SCOPE_TOKEN = /^[\x21\x23-\x5b\x5d-\x7e]+$/;
-const SCOPE_LIST = /^[\x21\x23-\x5b\x5d-\x7e]+(?: [\x21\x23-\x5b\x5d-\x7e]+)*$/;
+const SCOPE_TOKEN = /^[\u0021\u0023-\u005b\u005d-\u007e]+$/;
+const SCOPE_LIST = /^[\u0021\u0023-\u005b\u005d-\u007e]+(?: [\u0021\u0023-\u005b\u005d-\u007e]+)*$/;
 
 export interface AccessTokenPolicy {
 	audience: string;

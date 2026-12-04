@@ -480,7 +480,7 @@ export class SearchIndexer {
 		signal.throwIfAborted();
 		const expired = pages.objects.filter(
 			(page) =>
-				Date.now() - page.uploaded.getTime() > 24 * 3600_000 &&
+				Date.now() - page.uploaded.getTime() > 24 * 3_600_000 &&
 				!state.pages.some((id) => page.key === paths.page(id)),
 		);
 		if (expired.length === 0) return;

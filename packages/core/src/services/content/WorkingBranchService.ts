@@ -1266,7 +1266,7 @@ export class WorkingBranchService {
 				const object = await this.deps.bucket.get(item.key);
 				if (!object) continue;
 				let receipt = await readStored(WorkingBranchSaveSchema, object, item.key);
-				if (Date.parse(receipt.expires_at) + 3600_000 > now) continue;
+				if (Date.parse(receipt.expires_at) + 3_600_000 > now) continue;
 				if (SAVE_STAGES[receipt.state].expirable) {
 					try {
 						receipt = await this.store.withLease(

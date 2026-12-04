@@ -117,11 +117,11 @@ export class MetadataTransfer {
 			await checkSchema(client);
 			await this.lockDeployment(client);
 			const existing = (
-				await client.query('SELECT * FROM hub_metadata.transfers WHERE namespace=$1 AND id=$2', [
+				await client.query('SELECT 1 FROM hub_metadata.transfers WHERE namespace=$1 AND id=$2', [
 					this.options.namespace,
 					this.options.id,
 				])
-			).rows[0];
+			).rowCount;
 			if (existing) {
 				if (fresh)
 					throw new MetadataTransferError('Fresh initialization requires an empty deployment');
@@ -242,7 +242,7 @@ export class MetadataTransfer {
 						"SELECT 1 FROM hub_metadata.deployments WHERE namespace=$1 AND backend_epoch=$2 AND state='importing' AND artifact_store_id=$3 FOR UPDATE",
 						[this.options.namespace, row.target_epoch, marker.marker.artifact_store_id],
 					)
-				).rows[0];
+				).rowCount;
 				if (!deployment) throw new MetadataTransferError('Importing deployment mismatch');
 				const page = await this.bucket.list({
 					startAfter: row.cursor?.after,

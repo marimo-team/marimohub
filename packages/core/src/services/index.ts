@@ -313,7 +313,6 @@ export type {
 	PreparedSandbox,
 	ProvisionOptions,
 	ProvisionResult,
-	SessionEnv,
 	WorkspaceLoadContext,
 	WorkspaceLoadStrategies,
 	WorkspaceLoadStrategy,

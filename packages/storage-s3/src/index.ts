@@ -212,7 +212,11 @@ export class S3Storage implements Bucket {
 				const pending = body ? body.transformToByteArray() : Promise.resolve(new Uint8Array(0));
 				// Checksum wrappers can outlive an aborted socket without forwarding its error.
 				const abortBody = () => {
-					if (body && 'destroy' in body) body.destroy(abortSignal.reason);
+					const reason: unknown = abortSignal.reason;
+					if (body && 'destroy' in body)
+						body.destroy(
+							reason instanceof Error ? reason : new Error('S3 read aborted', { cause: reason }),
+						);
 				};
 				abortSignal.addEventListener('abort', abortBody, { once: true });
 				if (abortSignal.aborted) abortBody();
