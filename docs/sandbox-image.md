@@ -237,12 +237,11 @@ docker build --build-arg MARIMO_VERSION="$MARIMO_VERSION" \
 docker push ghcr.io/orgname/marimo-sandbox:py3.13-marimo${MARIMO_VERSION}
 ```
 
-The repository checks PyPI nightly at 08:37 UTC and opens a PR for each newer stable marimo release.
+Renovate groups the marimo pins in one upgrade PR. Its nightly update window is midnight to 5 a.m.
+New York time.
 For a manual upgrade, run `node scripts/marimo-version.mjs --set X.Y.Z` from the repository root.
 The maintained Dockerfile supplies the repository pin. The updater also writes the defaults in the
 standalone example Dockerfile and the inline dependencies for the app-source test.
-The workflow opens PRs with the built-in `GITHUB_TOKEN`. A maintainer with write access selects
-**Approve workflows to run** on the upgrade PR to start its CI checks.
 
 To upgrade a custom image, set its `MARIMO_VERSION` build argument and rebuild. To change the pre-installed
 libraries, edit `warm/pyproject.toml`; add system libraries with extra
