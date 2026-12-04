@@ -4,7 +4,7 @@ import type { TokenGrant } from '@marimo-hub/core';
 import { ACTOR, uid } from '@marimo-hub/core/testing';
 import { createApi } from '../createApi';
 import { createTestApi, expectError, expectOk } from '../testing';
-import { postMcp, readMcpResult } from '../testing/mcp';
+import { mcpTokenBindings, postMcp, readMcpResult } from '../testing/mcp';
 import { createOAuthProvider } from './oauthProvider';
 
 const publicBaseUrl = 'https://hub.example.com/hub';
@@ -93,34 +93,43 @@ describe('manual MCP tokens', () => {
 		);
 	});
 
-	it('restricts manual tokens to MCP', async () => {
-		const { app, request, deps } = setup(true);
-		const created = await expectOk<Created>(await request('POST', '/me/tokens/mcp', body), 201);
-		const rest = (api: ReturnType<typeof createApi>) =>
-			api.request('/api/v1/projects', { headers: { Authorization: `Bearer ${created.token}` } });
-		await expectError(await rest(app), 401, 'UNAUTHORIZED');
-		await expectError(
-			await request('POST', '/me/tokens/mcp', body, { Authorization: `Bearer ${created.token}` }),
-			401,
-			'UNAUTHORIZED',
-		);
-		expect((await mcpRequest(app, created.token)).status).toBe(200);
+	it('keeps existing manual tokens off REST when manual tokens are disabled', async () => {
+		const { request, deps } = setup(true);
+		const { token } = await expectOk<Created>(await request('POST', '/me/tokens/mcp', body), 201);
 		const disabled = createApi({ ...deps, mcp: { publicBaseUrl, manualTokens: false } });
-		expect((await mcpRequest(disabled, created.token)).status).toBe(401);
-		await expectError(await rest(disabled), 401, 'UNAUTHORIZED');
-	});
-
-	it('rejects manual tokens on the authenticated deep health check', async () => {
-		const { app, request } = setup(true);
-		const created = await expectOk<Created>(await request('POST', '/me/tokens/mcp', body), 201);
 		await expectError(
-			await app.request('/api/health?deep=true', {
-				headers: { Authorization: `Bearer ${created.token}` },
+			await disabled.request('/api/v1/projects', {
+				headers: { Authorization: `Bearer ${token}` },
 			}),
 			401,
 			'UNAUTHORIZED',
 		);
 	});
+
+	it.each(mcpTokenBindings(resource))(
+		'enforces the MCP audience for %s tokens',
+		async (_kind, binding) => {
+			const { app, deps, request } = setup(true);
+			await expectOk(await request('GET', '/me'));
+			const { token } = await deps.services.tokens.create(
+				{ name: 'client', grant, ...binding },
+				ACTOR,
+			);
+			const headers = { Authorization: `Bearer ${token}` };
+			expect((await mcpResult(await mcpRequest(app, token))).tools).toBeDefined();
+			for (const path of ['/api/v1/projects', '/api/health?deep=true']) {
+				await expectError(await app.request(path, { headers }), 401, 'UNAUTHORIZED');
+			}
+			await expectError(
+				await request('POST', '/me/tokens/mcp', body, headers),
+				401,
+				'UNAUTHORIZED',
+			);
+			const host = await app.request('/api/host/v1/events', { headers });
+			expect(host.status).toBe(401);
+			expect(await host.json()).toMatchObject({ type: 'urn:marimo:problem:unauthorized' });
+		},
+	);
 
 	it.each([
 		{ ...body, mcp_resource: 'https://other.example/mcp' },
@@ -141,6 +150,9 @@ describe('manual MCP tokens', () => {
 		] as const) {
 			const created = await expectOk<Created>(await request('POST', path, input), 201);
 			expect((await mcpRequest(app, created.token)).status).toBe(401);
+			await expectOk(
+				await request('GET', '/projects', undefined, { Authorization: `Bearer ${created.token}` }),
+			);
 		}
 	});
 

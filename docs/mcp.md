@@ -72,7 +72,6 @@ Authorization: Bearer mhub_pat_…
 ```
 
 Creation requires a browser session. The token appears once and is bound to the deployment's exact MCP URL.
-It works only on MCP: the REST API rejects it with `401`. Ordinary API tokens cannot access MCP.
 Manage and revoke tokens in **API tokens**.
 
 Setting `MARIMOHUB_MCP_MANUAL_TOKENS=off` blocks creation and MCP access without revoking tokens or changing OAuth.
@@ -506,8 +505,11 @@ PKCE S256. Redirect URIs must use HTTPS, loopback HTTP, or a private-use
 application scheme. Marimohub supports `cursor:` and reverse-domain,
 single-slash application schemes. Authorization codes expire after ten minutes
 and can be used once. Authorization requests, token exchanges, and issued tokens
-must target the configured MCP URL. Each token also stores the registered client
-ID. [Manual MCP tokens](#header-only-clients) use a separate resource binding. Other PATs cannot access `/mcp`.
+must target the configured MCP URL. Each OAuth token stores the registered client ID.
+
+Hub-issued OAuth and [manual MCP tokens](#header-only-clients) authenticate only at that MCP URL.
+The REST API, host API, deep health check, and sandbox proxy reject both with `401`.
+Ordinary API tokens cannot access `/mcp`.
 
 The `mcp:tools` OAuth scope permits MCP access. The consent grant restricts Hub
 actions and projects for each tool call.

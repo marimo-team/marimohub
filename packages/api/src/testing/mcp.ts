@@ -19,6 +19,13 @@ export const mcpRequest: StartRequestContext = {
 	appBaseUrl: 'https://hub.example.com',
 };
 
+export function mcpTokenBindings(resource: string) {
+	return [
+		['manual', { mcpResource: resource }],
+		['OAuth', { oauth: { clientId: 'client', resource, scopes: ['mcp:tools'] } }],
+	] as const;
+}
+
 /** Connect an in-memory client; `configure` adds tools the app would register around the server. */
 export async function connectMcpClient(
 	deps: ResolvedApiDeps,
