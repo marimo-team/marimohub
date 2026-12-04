@@ -135,8 +135,8 @@ Project chat requires tool calling. Bedrock Claude uses Converse. The Workers ex
 has no chat model and hides the Chat page.
 
 Each model call defaults to 8,192 output tokens. Set `MARIMOHUB_AI_MAX_TOKENS` to
-change the budget (maximum 65,536). Chat sends the budget as `max_completion_tokens`
-to `https://api.openai.com` and as `max_tokens` to other OpenAI-compatible endpoints.
+change the budget (maximum 65,536). For direct OpenAI requests, the AI SDK selects the token-limit
+field for the model. Other OpenAI-compatible endpoints receive `max_tokens`.
 
 ## Proxy contract
 
