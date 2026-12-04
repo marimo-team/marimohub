@@ -17,7 +17,6 @@ import type {
 } from '@marimo-hub/host-protocol/retry-store';
 import { z } from 'zod';
 import type { Bucket } from '../../ports/bucket';
-import { Millis } from '../../duration';
 import { ConflictError, PreconditionFailedError, UnavailableError } from '../../errors';
 import { sha256Hex } from '../../internal/sha256';
 import { paths } from '../../paths';
@@ -26,8 +25,6 @@ import { readStored, StoredObjectError } from '../../schema';
 import { withCasRetry } from '../catalog/cas';
 
 export { HOST_CLAIM_LEASE_MS, HOST_RETRY_REFRESH_MS, HOST_RETRY_WINDOW_MS };
-/** Matches `IdempotencyService`'s retention; far beyond any lease or retry window. */
-export const HOST_RETRY_TOMBSTONE_GRACE_MS = Millis.days(1);
 const ReplySchema = z.object({ status: z.number().int().min(100).max(599), body: z.unknown() });
 const RecordFields = z.object({
 	schema_version: z.literal(1),
@@ -159,25 +156,14 @@ export class HostRetryStore implements HostRetryStorePort {
 				);
 				continue;
 			}
-			if (!hostRetryExpired(fromStored(record), Date.now())) continue;
-			if (!record.owner && age >= HOST_RETRY_TOMBSTONE_GRACE_MS) {
-				// The port has no conditional delete. A request reusing this key between the read and
-				// the delete loses its claim and fails its owner check; only one that also dispatches
-				// in that window can repeat, after a day without use. IdempotencyService accepts the
-				// same race.
-				await this.bucket.delete(key);
-				compacted++;
-				continue;
-			}
-			if (!record.expires) continue;
+			if (!record.expires || !hostRetryExpired(fromStored(record), Date.now())) continue;
 			try {
-				// Retain the CAS head through the grace so a delayed writer cannot resurrect a removed claim.
+				// Retain the head because an unconditional delete could erase a newly reused key.
 				await this.bucket.put(
 					key,
-					JSON.stringify({
-						schema_version: 1,
+					toStored({
 						fingerprint: record.fingerprint,
-						claimed_at: record.claimed_at,
+						claimedAt: record.claimed_at,
 						dispatched: false,
 						expires: 0,
 					}),
