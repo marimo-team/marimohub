@@ -64,7 +64,7 @@ export function serveStaticWithCache(options: ServeStaticOptions): MiddlewareHan
 	};
 }
 
-export function serveSpaFallback(staticRoot: string, appBaseUrl?: string): MiddlewareHandler {
+export function serveSpaFallback(staticRoot: string, appBaseUrl?: string): MiddlewareHandler<Env> {
 	const handler = serveStaticWithCache({ path: `${staticRoot}/index.html`, precompressed: false });
 	const baseHref = appBaseUrl?.trim() ? baseHrefFromUrl(appBaseUrl) : '/';
 	return async (context, next) => {

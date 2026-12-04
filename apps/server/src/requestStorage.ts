@@ -41,12 +41,13 @@ export class RequestStorage {
 				}
 				if (typeof value !== 'function') return value;
 				if (!methods.has(property))
-					methods.set(property, (...args: unknown[]): unknown => {
+					methods.set(property, (...args: unknown[]) => {
 						const request = this.current.getStore();
 						const operation = `${prefix}${String(property)}` as Operation;
 						if (request && !request.closed && operations.includes(operation))
 							request.counts[operation]++;
-						return value.apply(target, args);
+						const result: unknown = value.apply(target, args);
+						return result;
 					});
 				return methods.get(property);
 			},
