@@ -13,8 +13,8 @@ export interface LabelProjectedEntry {
 /**
  * Security-label filter over already-visible list entries. Labels only remove
  * entries — super admins get no automatic bypass. Indeterminate projections
- * are resolved from the authoritative record via `resolveLabels` BEFORE one
- * batch constraint decision, so a page never costs one adapter call per
+ * are resolved from the authoritative record via `resolveLabels` before
+ * batch constraint decisions, so a page never costs one adapter call per
  * entry; an unreadable authoritative record fails closed (the entry is
  * dropped).
  */

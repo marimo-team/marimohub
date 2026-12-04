@@ -353,7 +353,7 @@ export class NotebookService {
 			subject?: AuthSubject;
 			policy?: AuthorizationPolicy;
 			resourceSecurity?: ResourceSecurityPolicy;
-			action?: 'project.read' | 'app.read';
+			action?: 'project.read' | 'app.read' | 'project.events.read';
 		},
 		/** A caller listing several projects can share one snapshot read. */
 		shared?: Snapshot,
@@ -372,7 +372,7 @@ export class NotebookService {
 		if (filter?.subject === undefined) return matching.map(toPublicNotebookEntry);
 		// Security-label override filter, mirroring the project list: the caller
 		// already satisfied the PROJECT labels to see this list at all, so only
-		// notebook overrides are decided here — one batch decision per page, with
+		// notebook overrides are decided here — one batch per action, with
 		// indeterminate (legacy or mutation-in-flight) projections resolved from
 		// the authoritative notebook record, failing closed when unreadable.
 		const authz = new AuthorizationService(filter.policy, filter.resourceSecurity);

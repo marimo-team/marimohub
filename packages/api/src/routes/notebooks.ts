@@ -54,6 +54,7 @@ import {
 	NotebookMetaResponseSchema,
 	ImportIdParam,
 	ImportNotebookBody,
+	notebookListAccess,
 	ProjectIdParam,
 	resolvePublicBaseUrl,
 	RuntimeResponseSchema,
@@ -1307,9 +1308,7 @@ app.openapi(listNotebooks, async (c) => {
 		status: query.status,
 		tag: query.tag,
 		q: query.q,
-		subject: user,
-		policy: deps.policy,
-		resourceSecurity: deps.resourceSecurity,
+		...notebookListAccess(deps, user),
 	});
 	const data = paginate(all, query, {
 		key: (n) => n.created_at,
