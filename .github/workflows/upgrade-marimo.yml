@@ -5,8 +5,7 @@ on:
     - cron: '37 8 * * *'
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: nightly-marimo-upgrade
@@ -15,6 +14,9 @@ concurrency:
 jobs:
   upgrade:
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      pull-requests: write
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -45,9 +47,8 @@ jobs:
         if: steps.release.outputs.version != ''
         env:
           VERSION: ${{ steps.release.outputs.version }}
-          GH_TOKEN: ${{ secrets.MARIMO_UPGRADE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          : "${GH_TOKEN:?Configure MARIMO_UPGRADE_TOKEN with contents and pull request write access}"
           branch="automation/marimo-$VERSION"
           existing=$(gh pr list --base main --head "$branch" --state all --json number --jq '.[0].number // empty')
           if [[ -n "$existing" ]]; then
@@ -60,9 +61,8 @@ jobs:
           if [[ -z "$remote_ref" ]]; then
             node scripts/marimo-version.mjs --set "$VERSION"
             node scripts/marimo-version.mjs --check
-            read -r login id < <(gh api user --jq '[.login, .id] | @tsv')
-            git config user.name "$login"
-            git config user.email "$id+$login@users.noreply.github.com"
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git commit -am "chore(deps): upgrade marimo to $VERSION"
             git push origin "HEAD:refs/heads/$branch"
           fi
