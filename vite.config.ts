@@ -584,7 +584,7 @@ export default defineConfig({
 		tasks: {
 			'test:root:vitest': {
 				command:
-					'vp test scripts/sea/launcher.test.ts scripts/sea/payload.test.ts scripts/iac-release.test.ts --silent=passed-only --hideSkippedTests',
+					'vp test scripts/audit-production.test.ts scripts/sea/launcher.test.ts scripts/sea/payload.test.ts scripts/iac-release.test.ts --silent=passed-only --hideSkippedTests',
 				cache: {
 					...vitestTaskCache,
 					// Launcher fixtures must live outside world-writable temp directories.
