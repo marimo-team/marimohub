@@ -2296,6 +2296,8 @@ describe('retained stop recovery', () => {
 		['keep', 'running'],
 		['keep', 'expired'],
 		['retry', 'expired'],
+		['leave', 'expired'],
+		['leavePending', 'expired'],
 		['force', 'expired'],
 	] as const)('recovers the claimed stop after reload with %s (%s)', async (choice, status) => {
 		const { currentStopDecision, decideStop } = await import('@/api/sessionStop');
@@ -2315,27 +2317,51 @@ describe('retained stop recovery', () => {
 			},
 		});
 		const deletes: URL[] = [];
+		const read = deferred<Response>();
+		const stopped = deferred<Response>();
+		let readSignal: AbortSignal | null | undefined;
 		vi.stubGlobal(
 			'fetch',
 			vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
 				if (init?.method === 'POST') return jsonError('EDIT_SESSION_RETIRING', 'Pending stop', 409);
 				if (init?.method === 'DELETE') {
 					deletes.push(new URL(String(url), 'http://localhost'));
-					return jsonOk({});
+					return stopped.promise;
 				}
 				if (String(url).endsWith('/editor-session'))
 					return jsonOk({ recoverable_session_id: retained.session_id });
-				return jsonOk(retained);
+				readSignal = init?.signal;
+				return read.promise;
 			}),
 		);
-		const { result } = renderHookWithClient(() => useNotebookSession(PID, NID), {
+		const { result, unmount } = renderHookWithClient(() => useNotebookSession(PID, NID), {
 			toaster: false,
 		});
+		await waitFor(() => expect(readSignal).toBeDefined());
+		expect(result.current.isRecoveringStop).toBe(true);
+		if (choice === 'leavePending') unmount();
+		await act(async () => read.resolve(jsonOk(retained)));
+		if (choice === 'leavePending') {
+			expect(readSignal?.aborted).toBe(true);
+			expect(currentStopDecision()).toBeUndefined();
+			expect(deletes).toHaveLength(0);
+			return;
+		}
 		await waitFor(() => expect(currentStopDecision()?.session.session_id).toBe('sess-1'));
 		expect(deletes).toHaveLength(0);
+		if (choice === 'leave') {
+			unmount();
+			await waitFor(() => expect(currentStopDecision()).toBeUndefined());
+			expect(deletes).toHaveLength(0);
+			return;
+		}
 		act(() => decideStop(choice));
 		if (choice !== 'keep') {
+			await waitFor(() => expect(deletes).toHaveLength(1));
+			expect(result.current.isRecoveringStop).toBe(true);
+			await act(async () => stopped.resolve(jsonOk({})));
 			await waitFor(() => expect(result.current.ended).toBe('terminated'));
+			expect(result.current.isRecoveringStop).toBe(false);
 			expect(deletes).toHaveLength(1);
 			expect(deletes[0].searchParams.get('force')).toBe(String(choice === 'force'));
 			expect(deletes[0].searchParams.get('previous_attempt_id')).toBe(retained.stop!.id);

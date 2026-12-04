@@ -24,13 +24,28 @@ export const currentStopDecision = () => queue[0];
 const notify = () => {
 	for (const listener of listeners) listener();
 };
-export function decideStop(decision: StopDecision) {
+export function decideStop(decision: StopDecision, request = queue[0]) {
+	if (!request || queue[0] !== request) return;
 	queue.shift()?.resolve(decision);
 	notify();
 }
-function ask(session: Session): Promise<StopDecision> {
-	return new Promise((resolve) => {
-		queue.push({ session, resolve });
+function ask(session: Session, signal?: AbortSignal): Promise<StopDecision> {
+	return new Promise((resolve, reject) => {
+		signal?.throwIfAborted();
+		const abort = () => {
+			queue.splice(queue.indexOf(request), 1);
+			reject(new DOMException('Stop decision cancelled', 'AbortError'));
+			notify();
+		};
+		const request: DecisionRequest = {
+			session,
+			resolve: (choice) => {
+				signal?.removeEventListener('abort', abort);
+				resolve(choice);
+			},
+		};
+		signal?.addEventListener('abort', abort, { once: true });
+		queue.push(request);
 		notify();
 	});
 }
@@ -45,7 +60,7 @@ export function subscribeSessionStopped(listener: (session: StoppedSession) => v
 	};
 }
 
-export type StopTarget = string | { recoverSessionId: string };
+export type StopTarget = string | { recoverSessionId: string; signal: AbortSignal };
 
 export async function stopSessionSafely(
 	projectId: string,
@@ -59,7 +74,7 @@ export async function stopSessionSafely(
 		{ pid: projectId, nid: notebookId, sid: sessionId },
 		typeof target === 'string',
 		decision,
-		signal,
+		typeof target === 'string' ? signal : target.signal,
 	);
 	for (const listener of stoppedListeners) listener({ projectId, notebookId, sessionId });
 }
@@ -67,12 +82,13 @@ export async function stopSessionSafely(
 async function stopSessionRequest(
 	path: { pid: string; nid: string; sid: string },
 	requestInitialStop: boolean,
-	decision: (session: Session) => Promise<StopDecision>,
+	decision: (session: Session, signal?: AbortSignal) => Promise<StopDecision>,
 	signal?: AbortSignal,
 ): Promise<void> {
 	let previousId: string | undefined;
 	let force = false;
 	for (;;) {
+		signal?.throwIfAborted();
 		let error: unknown;
 		if (requestInitialStop || previousId) {
 			const key = crypto.randomUUID();
@@ -135,7 +151,9 @@ async function stopSessionRequest(
 			throw new Error(
 				'The stop is still in progress. The session status will update when it finishes.',
 			);
-		const action = await decision(retained);
+		signal?.throwIfAborted();
+		const action = await decision(retained, signal);
+		signal?.throwIfAborted();
 		if (action === 'keep') throw new SessionKeptRunningError(retained);
 		previousId = retained.stop!.id;
 		force = action === 'force';

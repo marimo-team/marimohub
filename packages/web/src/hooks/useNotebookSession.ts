@@ -57,6 +57,7 @@ export interface NotebookSession {
 	error: SessionError | null;
 	/** Provisioning: the start request is in flight, or the kernel is booting. */
 	isProvisioning: boolean;
+	isRecoveringStop: boolean;
 	/** Running with a usable preview URL. */
 	isRunning: boolean;
 	/** The sandbox iframe URL once running, else undefined. */
@@ -119,7 +120,7 @@ export function useNotebookSession(
 	const [defaultRetryAttempted, setDefaultRetryAttempted] = useState(false);
 	// StrictMode can orphan the mutation observer during its mount/remount cycle,
 	// leaving `startSession.isPending` stuck. Track this request independently.
-	const [starting, setStarting] = useState(false);
+	const [admissionPhase, setAdmissionPhase] = useState<'starting' | 'recovering' | null>(null);
 	const [startup, setStartup] = useState<StartupProgressView>();
 	// Keep the loading panel visible while teardown or replacement precedes admission.
 	const [restarting, setRestarting] = useState(false);
@@ -215,7 +216,7 @@ export function useNotebookSession(
 			setError(null);
 			setEnded(null);
 			setEndedByUserId(null);
-			setStarting(true);
+			setAdmissionPhase('starting');
 			setStartup(undefined);
 			void prefetchMarimoAssets(marimoAssetUrl);
 			// Separate attempts need separate visits so late cleanup cannot release the winner.
@@ -241,7 +242,7 @@ export function useNotebookSession(
 							leaveAppVisit(projectId, notebookId, data);
 							return;
 						}
-						setStarting(false);
+						setAdmissionPhase(null);
 						if (data.status === 'running' && !data.sandbox_url) {
 							concludeAccessLost(data.can?.attach ?? false);
 							return;
@@ -251,12 +252,13 @@ export function useNotebookSession(
 					async (err: unknown) => {
 						if (!mountedRef.current || controller.signal.aborted || !generation.isCurrent(gen))
 							return;
-						setStarting(false);
+
 						if (
 							mode === 'edit' &&
 							err instanceof ApiRequestError &&
 							['CONFLICT', 'EDIT_SESSION_RETIRING'].includes(err.code)
 						) {
+							setAdmissionPhase('recovering');
 							const state = await getEditorSessionState(
 								projectId,
 								notebookId,
@@ -264,24 +266,25 @@ export function useNotebookSession(
 							).catch(() => null);
 							if (!mountedRef.current || !generation.isCurrent(gen)) return;
 							if (state?.recoverable_session_id) {
-								stopSession.mutate(
-									{ recoverSessionId: state.recoverable_session_id },
-									{
-										onSuccess: () => {
-											if (generation.isCurrent(gen)) {
-												commitSession(null);
-												setEnded('terminated');
-											}
-										},
-										onError: (error) => {
-											if (!generation.isCurrent(gen)) return;
-											handleStopError(error);
-										},
-									},
-								);
+								try {
+									await stopSession.mutateAsync({
+										recoverSessionId: state.recoverable_session_id,
+										signal: controller.signal,
+									});
+									if (controller.signal.aborted || !generation.isCurrent(gen)) return;
+									commitSession(null);
+									setEnded('terminated');
+								} catch (error) {
+									if (controller.signal.aborted || !generation.isCurrent(gen)) return;
+									handleStopError(error);
+								} finally {
+									if (!controller.signal.aborted && generation.isCurrent(gen))
+										setAdmissionPhase(null);
+								}
 								return;
 							}
 						}
+						setAdmissionPhase(null);
 						setError(toSessionError(err));
 					},
 				);
@@ -316,7 +319,7 @@ export function useNotebookSession(
 	const stop = useCallback(async (): Promise<boolean> => {
 		const s = sessionRef.current;
 		const gen = invalidateSession();
-		setStarting(false);
+		setAdmissionPhase(null);
 		setRestarting(false);
 		if (restarting) {
 			commitSession(null);
@@ -597,7 +600,7 @@ export function useNotebookSession(
 		[commitSession],
 	);
 
-	const isProvisioning = restarting || starting || session?.status === 'starting';
+	const isProvisioning = restarting || admissionPhase !== null || session?.status === 'starting';
 	useEffect(() => {
 		if (isProvisioning) void prefetchMarimoAssets(marimoAssetUrl);
 	}, [isProvisioning, marimoAssetUrl]);
@@ -612,7 +615,8 @@ export function useNotebookSession(
 
 	return {
 		acknowledgeWorkingBranchSave,
-		startup: starting ? startup : undefined,
+		startup: admissionPhase === 'starting' ? startup : undefined,
+		isRecoveringStop: admissionPhase === 'recovering',
 		session,
 		diagnosticSession,
 		error,
