@@ -309,9 +309,16 @@ describe('chat tool session', () => {
 			{
 				canPrompt = false,
 				identity = false,
+				wif,
 				signal,
 				sessionId,
-			}: { canPrompt?: boolean; identity?: boolean; signal?: AbortSignal; sessionId?: string } = {},
+			}: {
+				canPrompt?: boolean;
+				identity?: boolean;
+				wif?: ApiDeps['wif'];
+				signal?: AbortSignal;
+				sessionId?: string;
+			} = {},
 		) {
 			const options = { bucket: await createInitializedBucket(), registry: defaultRegistry() };
 			const org = new OrgIntegrationsStore(options);
@@ -326,6 +333,7 @@ describe('chat tool session', () => {
 			const remote = mockRemote(list, call, sessionId);
 			const env = await session(
 				{
+					wif,
 					integrations: new ProjectIntegrationsStore(options),
 					policy: { chatMcpEndpoints: [url] },
 				},
@@ -392,6 +400,35 @@ describe('chat tool session', () => {
 			expect(env.warnings).toHaveLength(1);
 			expect(env.built[name]).toBeUndefined();
 		});
+
+		it.each(['cancelled', 'disabled'])(
+			'withholds the signed user identity when the call is %s during signing',
+			async (change) => {
+				const abort = new AbortController();
+				const signing = Promise.withResolvers<string>();
+				const mint = vi.fn(() => signing.promise);
+				const env = await publisher(() => ({ tools: [draft] }), vi.fn(), {
+					identity: true,
+					wif: makeTestWif({ mint }),
+					signal: abort.signal,
+				});
+				await env.grant();
+				const result = env.call(name, {});
+				await vi.waitFor(() => expect(mint).toHaveBeenCalledOnce());
+				if (change === 'cancelled') abort.abort();
+				else {
+					await env.setEnabled(false);
+					signing.resolve('signed-identity');
+				}
+				try {
+					await expect(result).rejects.toThrow();
+				} finally {
+					signing.resolve('signed-identity');
+				}
+				for (const [, init] of env.remote.mock.calls)
+					expect(new Headers(init?.headers).has('x-marimohub-user-assertion')).toBe(false);
+			},
+		);
 
 		it('respects a denial even with a remembered grant for reads', async () => {
 			const dispatch = vi.fn();

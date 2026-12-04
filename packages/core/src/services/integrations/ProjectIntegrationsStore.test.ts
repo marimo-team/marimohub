@@ -2159,43 +2159,48 @@ describe('ProjectIntegrationsStore', () => {
 		await expect(recipient.open([url])).rejects.toThrow('changed');
 	});
 
-	it('drops an inherited trace destination disabled while its credential is being resolved', async () => {
-		const options = { bucket, registry: defaultRegistry(), codec };
-		const project = new ProjectIntegrationsStore(options);
-		const org = new OrgIntegrationsStore(options);
-		const record = await org.create(
-			{
-				kind: 'otlp_traces',
-				name: 'weave',
-				config: {
-					destination: {
-						type: 'weave',
-						entity: 'team',
-						project: 'chat',
-						api_key: 'private-key',
-					},
-				},
-			},
-			ACTOR,
-		);
-		const [recipient] = await project.listChatTraceDestinations(pid);
-		const started = Promise.withResolvers<void>();
-		const credential = Promise.withResolvers<string>();
-		const decrypt = vi.spyOn(codec, 'decrypt').mockImplementationOnce(() => {
-			started.resolve();
-			return credential.promise;
-		});
-		try {
-			const opening = recipient.open(['https://trace.wandb.ai/agents/otel/v1/traces']);
-			await started.promise;
-			await org.update(record.id, { enabled: false }, ACTOR);
-			credential.resolve('private-key');
-			await expect(opening).rejects.toThrow('changed');
-		} finally {
-			credential.resolve('private-key');
-			decrypt.mockRestore();
-		}
-	});
+	it.each(['otlp_traces', 'mcp_server'] as const)(
+		'drops an inherited %s integration disabled while its credential is being resolved',
+		async (kind) => {
+			const options = { bucket, registry: defaultRegistry(), codec };
+			const project = new ProjectIntegrationsStore(options);
+			const org = new OrgIntegrationsStore(options);
+			const url = 'https://receiver.example/endpoint';
+			const config =
+				kind === 'otlp_traces'
+					? {
+							destination: {
+								type: 'weave',
+								entity: 'team',
+								project: 'chat',
+								api_key: 'private-key',
+								url,
+							},
+						}
+					: { url, bearer_token: 'private-key', allowed_tools: [{ name: 'list_items' }] };
+			const record = await org.create({ kind, name: 'receiver', config }, ACTOR);
+			const [recipient] =
+				kind === 'otlp_traces'
+					? await project.listChatTraceDestinations(pid)
+					: await project.listChatServers(pid);
+			const started = Promise.withResolvers<void>();
+			const credential = Promise.withResolvers<string>();
+			const decrypt = vi.spyOn(codec, 'decrypt').mockImplementationOnce(() => {
+				started.resolve();
+				return credential.promise;
+			});
+			try {
+				const opening = recipient.open([url]);
+				await started.promise;
+				await org.update(record.id, { enabled: false }, ACTOR);
+				credential.resolve('private-key');
+				await expect(opening).rejects.toThrow('changed');
+			} finally {
+				credential.resolve('private-key');
+				decrypt.mockRestore();
+			}
+		},
+	);
 
 	it('listKinds describes every built-in kind serializably in kind order', () => {
 		const store = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });

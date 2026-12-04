@@ -131,24 +131,32 @@ async function remoteDefinition(
 			);
 			if (!current.allowed_tools?.some(({ name }) => name === tool.name))
 				throw new Error('Tool unavailable');
-			const assertion =
-				current.send_user_identity && deps.wif
-					? await deps.wif.issuer.mint({
-							iss: deps.wif.issuerUrl,
-							sub: `user:${principal.id}`,
-							aud: current.url,
-							ttlSeconds: Seconds.of(60),
-							extraClaims: { project_id: pid, user_id: principal.id },
-						})
-					: undefined;
+			const reauthorize = () =>
+				withAbortSignal(
+					Promise.all([server.assertCurrent(), authorizeCall(callSignal)]),
+					callSignal,
+				);
+			let assertion: string | undefined;
+			if (current.send_user_identity) {
+				if (!deps.wif) throw new Error('Identity unavailable');
+				assertion = await withAbortSignal(
+					deps.wif.issuer.mint({
+						iss: deps.wif.issuerUrl,
+						sub: `user:${principal.id}`,
+						aud: current.url,
+						ttlSeconds: Seconds.of(60),
+						extraClaims: { project_id: pid, user_id: principal.id },
+					}),
+					callSignal,
+				);
+				// The identity goes to the server during connection setup, before tools/call.
+				await reauthorize();
+			}
 			const connection = await connect(deps, current, callSignal, assertion);
 			try {
 				const [latest] = await allowedTools(connection.client, [tool.name], callSignal);
 				if (!latest || canonicalJson(latest) !== catalogEntry) throw new Error('Tool changed');
-				await Promise.all([
-					withAbortSignal(server.assertCurrent(), callSignal),
-					authorizeCall(callSignal),
-				]);
+				await reauthorize();
 			} catch (error) {
 				await connection.disconnect();
 				throw error;

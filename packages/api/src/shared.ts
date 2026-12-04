@@ -116,6 +116,7 @@ export function principalDeadline(principal: AuthenticatedPrincipal): number {
 export async function delegatedPrincipalFailure(
 	deps: Pick<ApiDeps, 'services'>,
 	principal: AuthenticatedPrincipal,
+	options?: { freshSuspension?: boolean },
 ): Promise<'revoked' | 'suspended' | 'expired' | undefined> {
 	const { credential, id } = principal;
 	if (!(principalDeadline(principal) > Date.now())) return 'expired';
@@ -124,7 +125,10 @@ export async function delegatedPrincipalFailure(
 		!(await deps.services.tokens.isActiveFor(id, credential.id))
 	)
 		return 'revoked';
-	if (await deps.services.identities.isSuspended(id)) return 'suspended';
+	const suspended = options?.freshSuspension
+		? (await deps.services.identities.get(id))?.suspended_at !== undefined
+		: await deps.services.identities.isSuspended(id);
+	if (suspended) return 'suspended';
 	return undefined;
 }
 

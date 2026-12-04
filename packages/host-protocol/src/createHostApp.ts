@@ -1,5 +1,4 @@
 import { Hono } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
 import { requestId } from 'hono/request-id';
 import { routePath } from 'hono/route';
 import { z } from 'zod';
@@ -53,6 +52,33 @@ const ROUTE_METHODS: [RegExp, string[]][] = [
 	]),
 	[/^\/notebooks\/[^/]+\/runtime$/, ['DELETE']],
 ];
+
+async function bufferHostRequest(request: Request): Promise<Request> {
+	if (!request.body) return request;
+	const tooLarge = () =>
+		HostProblemError.payloadTooLarge('Request body exceeds the host API limit');
+	if (
+		!request.headers.has('transfer-encoding') &&
+		Number(request.headers.get('content-length')) > MAX_BODY_BYTES
+	)
+		throw tooLarge();
+
+	let size = 0;
+	const bounded = request.body.pipeThrough(
+		new TransformStream<Uint8Array, Uint8Array>({
+			transform(chunk, controller) {
+				size += chunk.byteLength;
+				if (size > MAX_BODY_BYTES) throw tooLarge();
+				controller.enqueue(chunk);
+			},
+		}),
+		{ signal: request.signal },
+	);
+	return new Request(request, {
+		method: request.method,
+		body: await new Response(bounded).arrayBuffer(),
+	});
+}
 
 function unmatchedRoute(c: Context) {
 	// Hono includes the mount prefix in the wildcard match.
@@ -204,23 +230,17 @@ export function createHostApp<
 		return response;
 	});
 	app.use('*', requestId());
-	const limitBody = bodyLimit({
-		maxSize: MAX_BODY_BYTES,
-		onError: () =>
-			HostProblemError.payloadTooLarge('Request body exceeds the host API limit').toResponse(),
-	});
 	app.use('*', async (c: Context<HostAppEnv<P>, '*'>, next) => {
 		c.header('Cache-Control', 'no-store');
 		const request = c.req.raw;
 		const principal = await platform.authenticate(request);
-		return limitBody(c, async () => {
-			// A replacement request means the limiter waited for the upload; credentials may have changed.
-			c.set(
-				'hostPrincipal',
-				c.req.raw === request ? principal : await platform.authenticate(c.req.raw),
-			);
-			await next();
-		});
+		c.req.raw = await bufferHostRequest(request);
+		// Uploads can outlive the credential that authorized the first byte.
+		c.set(
+			'hostPrincipal',
+			c.req.raw === request ? principal : await platform.authenticate(c.req.raw),
+		);
+		await next();
 	});
 	app.use('*', async (c: Context<HostAppEnv<P>, '*'>, next) => {
 		await platform.onAuthenticated?.(c.get('hostPrincipal'), contextOf(c));

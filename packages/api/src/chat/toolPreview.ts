@@ -90,7 +90,7 @@ function pythonErrorType(value: unknown): string | undefined {
 }
 
 const SECRET_ASSIGNMENT =
-	/\b(password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|authorization)\b\s*[=:]\s*["']?(?!\[Redacted\])[^\s"',;&]+["']?/gi;
+	/\b(password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|authorization)\b\s*[=:]\s*(?:"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|(?!\[Redacted\])[^\s"',;&]+)/gi;
 
 const QUOTED_FIELD =
 	/(["'])([\w-]+)\1(\s*:\s*)("(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|[^\s"'{}[\],]+)/g;
@@ -101,7 +101,7 @@ export function redactSecretText(value: string): string {
 		.replaceAll(QUOTED_FIELD, (field, quote: string, key: string, separator: string) =>
 			isPrivateKey(key) ? `${quote}${key}${quote}${separator}${quote}[Redacted]${quote}` : field,
 		)
-		.replaceAll(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/g, '$1 [Redacted]')
+		.replaceAll(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [Redacted]')
 		.replaceAll(SECRET_ASSIGNMENT, '$1=[Redacted]')
 		.replaceAll(/([a-z][a-z0-9+.-]*:\/\/)[^\s"'/@]+@/gi, '$1[Redacted]@');
 }
