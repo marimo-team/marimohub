@@ -189,11 +189,14 @@ five-second cache between refreshes. If a connection fails, the catalog omits it
 but keeps project and notebook records. Catalog requests never start a sandbox. To skip runtime
 discovery, use `kinds=host,project,notebook`.
 
-The hub tracks one client attachment per downstream connection. Client attachments and catalog
-change correlation are process-local. For complete attachment presence, route all host streams to
-one dedicated API instance. Per-client affinity is not sufficient. Shared mutation receipts do not
-make presence information deployment-wide. On Cloudflare Workers, host streams cannot be pinned to
-one isolate, so attachment presence in the catalog is partial.
+Each open notebook stream creates an attachment. Its `created_at` records when the stream opened.
+Its `identity` is the optional `Marimo-Attachment-Identity` header value, or `null` if omitted.
+Notebook and catalog streams emit attachment records only when `kinds` is omitted or includes
+`attachment`. Catalog streams include attachments only for notebooks the caller can see.
+
+Attachments and catalog change correlation are local to each API process. Route all host streams to
+one API instance for complete presence across clients. On Cloudflare Workers, streams can reach
+different isolates, so the catalog shows only the attachments on its isolate.
 
 ## Limits
 
