@@ -49,6 +49,15 @@ def _(mo, params):
     return (set_query, append_query, delete_query, clear_query)
 @app.cell
 def _(mo):
+    counter = mo.ui.button(label="Count", value=0, on_click=lambda value: value + 1)
+    counter
+    return (counter,)
+@app.cell
+def _(mo, counter):
+    mo.md(f"Count is {counter.value}")
+    return
+@app.cell
+def _(mo):
     mo.vstack([mo.nav_menu({"/app/match?id=xyz": "Match app"}), mo.Html('<a href="app/html?id=abc">HTML app</a>')])
     return
 if __name__ == "__main__":
@@ -114,8 +123,16 @@ for (const version of versions) {
 					expect(child.exitCode, logs).toBeNull();
 					expect((await fetch(url)).ok).toBe(true);
 				}).toPass({ timeout: 120_000 });
+				const compact = mode === 'edit' && version === marimoVersion();
+				const source = new URL(url);
+				source.searchParams.set('id', '123');
+				if (compact) {
+					source.searchParams.set('show-chrome', 'false');
+					source.searchParams.set('view-as', 'present');
+					for (let i = 0; i < 257; i++) source.searchParams.append('tag', String(i));
+				}
 				await page.goto(
-					`${host.hostOrigin}/?navigation=1&child=${encodeURIComponent(`${url}?id=123`)}`,
+					`${host.hostOrigin}/?navigation=1&child=${encodeURIComponent(source.href)}`,
 				);
 				await expect
 					.poll(() => page.evaluate(() => window.bridge?.status), { timeout: 30_000 })
@@ -125,8 +142,67 @@ for (const version of versions) {
 					timeout: 30_000,
 				});
 				const loads = await page.evaluate(() => window.loads);
+				if (compact) {
+					await expect.poll(() => page.evaluate(() => window.editorView)).toBe('present');
+					expect(await page.evaluate(() => window.bridge.setView('edit'))).toBe(true);
+					await expect.poll(() => page.evaluate(() => window.editorView)).toBe('edit');
+					await frame.getByRole('button', { name: 'Count', exact: true }).press('Control+Period');
+					await expect.poll(() => page.evaluate(() => window.editorView)).toBe('present');
+					expect(await page.evaluate(() => window.updates)).toBe(0);
+					await frame.getByRole('button', { name: 'Clear query', exact: true }).click();
+					await expect(page).toHaveURL(`${host.hostOrigin}/`);
+				}
 				await frame.getByRole('button', { name: 'Set query', exact: true }).click();
 				await expect(page).toHaveURL(`${host.hostOrigin}/?id=456`);
+				if (compact) {
+					await expect.poll(() => page.evaluate(() => window.editorView)).toBe('present');
+					await expect(frame.locator('#preview-button')).toHaveCount(0);
+					// A notebook component can consume the shortcut before marimo handles it.
+					await frame.locator('html').evaluate(() => {
+						document.addEventListener(
+							'keydown',
+							(event) => {
+								event.preventDefault();
+								event.stopImmediatePropagation();
+							},
+							{ capture: true, once: true },
+						);
+					});
+					expect(await page.evaluate(() => window.bridge.setView('edit'))).toBe(false);
+					expect(await page.evaluate(() => window.editorView)).toBe('present');
+					expect(await page.evaluate(() => window.bridge.setView('present'))).toBe(true);
+					await frame.getByRole('button', { name: 'Count', exact: true }).click();
+					await expect(frame.getByText('Count is 1', { exact: true })).toBeVisible();
+					await exec(
+						'uv',
+						[
+							'run',
+							'--no-project',
+							'--with',
+							`marimo==${version}`,
+							'marimo',
+							'pair',
+							'execute',
+							'--url',
+							url,
+							'--code',
+							[
+								'import marimo._code_mode as cm',
+								'async with cm.get_context() as ctx:',
+								`    cell = ctx.create_cell('mo.md("Live preview update")')`,
+								'    ctx.run_cell(cell)',
+							].join('\n'),
+						],
+						{ cwd: root },
+					);
+					await expect(frame.getByText('Live preview update', { exact: true })).toBeVisible();
+					for (const view of ['edit', 'present'] as const) {
+						expect(await page.evaluate((v) => window.bridge.setView(v), view)).toBe(true);
+						await expect.poll(() => page.evaluate(() => window.editorView)).toBe(view);
+						await expect(frame.getByText('Count is 1', { exact: true })).toBeVisible();
+						expect(await page.evaluate(() => window.loads)).toBe(loads);
+					}
+				}
 				await frame.getByRole('button', { name: 'Append query', exact: true }).click();
 				await expect(page).toHaveURL(`${host.hostOrigin}/?id=456&tag=one`);
 				await frame.getByRole('button', { name: 'Delete query', exact: true }).click();

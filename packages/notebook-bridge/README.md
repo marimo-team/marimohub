@@ -1,9 +1,8 @@
 # Notebook bridge
 
-`@marimo-hub/notebook-bridge` mirrors notebook paths and query parameters and routes
-app links through Hub. Location updates preserve the mounted iframe and kernel connection.
-Same-tab app navigation opens the target through the Hub router.
-The bridge works across origins without proxy exposure.
+The bridge connects Hub to an embedded notebook across origins. It mirrors paths
+and query parameters, routes app links through Hub, and switches the live editor
+between Edit and Preview.
 
 ## Query mirroring API
 
@@ -38,14 +37,11 @@ host.dispose();
 notebook.dispose();
 ```
 
-Both clients expose package-owned interfaces. They do not expose birpc instances.
-Repeated notebook initialization returns the existing document observer.
-Disposal is idempotent. It closes ports, cancels timers, removes listeners, and
-rejects pending requests. History and `attachShadow` restoration preserve wrappers from other scripts.
-
-The notebook observer wraps `pushState` and `replaceState` and listens for
-`popstate`. It preserves native arguments, return values, and exceptions. Early
-changes remain available until negotiation completes.
+Calling `startNotebookBridge` again in the same document returns the existing observer.
+It tracks `pushState`, `replaceState`, and `popstate`, including changes made before
+negotiation completes. Call `dispose()` to close the port, cancel timers, reject
+pending requests, and remove listeners. History calls retain their native behavior,
+and disposal preserves wrappers installed by other scripts. Disposal is idempotent.
 
 ## Protocol v1
 
@@ -86,6 +82,15 @@ through the iframe `data-notebook-bridge-status` attribute.
 The transport checks JSON envelopes, connection IDs, registered method names,
 argument schemas, and response schemas before dispatch. It accepts only registered
 methods. Navigation requests can target only validated Hub app slugs.
+
+## Editor view
+
+A host opts into `editor-view.v1` with `onView`. The compact chat editor opens with
+`show-chrome=false` and adds `view-as=present` for Preview. The notebook reports
+`edit`, `present`, or `undefined` (unavailable) independently of query mirroring.
+`await host.setView(view)` returns true once the requested view is visible in the
+current frame. If the peer lacks the capability, `onUnsupportedView` lets the host
+restore the full editor.
 
 ## Cross-app navigation
 

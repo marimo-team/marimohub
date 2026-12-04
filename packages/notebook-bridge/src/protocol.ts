@@ -2,7 +2,10 @@ import { z } from 'zod';
 import { MAX_PATH_LENGTH, validNotebookPath } from './path';
 
 export const NAMESPACE = 'marimohub.notebook-bridge';
-export const VERSION = { major: 1, minor: 2 } as const;
+export const VERSION = { major: 1, minor: 3 } as const;
+export const VIEW_CAPABILITY = 'editor-view.v1';
+export const EditorView = z.enum(['edit', 'present']);
+export type EditorView = z.infer<typeof EditorView>;
 export const PATH_CAPABILITY = 'location-path.v1';
 export const NAVIGATION_CAPABILITY = 'app-navigation.v1';
 export const QUERY_CAPABILITY = 'query-params.v1';
@@ -58,11 +61,13 @@ export type QuerySnapshot = z.infer<typeof QuerySnapshot>;
 export const QueryResult = z.object({ applied: z.boolean() });
 export type QueryResult = z.infer<typeof QueryResult>;
 export interface HostApi {
+	reportView(view: EditorView | null): QueryResult;
 	replaceQuery(snapshot: QuerySnapshot): QueryResult;
 	navigateApp(destination: AppNavigation): QueryResult;
 }
 export interface NotebookApi {
 	connected(): { ready: true };
+	setView(view: EditorView): Promise<QueryResult>;
 }
 export const ConnectedResult = z.object({ ready: z.literal(true) });
 

@@ -92,6 +92,11 @@ if the notebook session remains active.
 With managed AI enabled, users can start conversations on the project's **Chat** page.
 Only the person who starts a conversation can read or change it. Service accounts cannot use chat.
 
+The notebook pane opens in **Preview** the first time. It shows the assistant’s edits
+as soon as the cells run, even before the notebook saves. Switch to **Edit** to change
+the code in the same session. The pane remembers your last view in this browser. If
+switching fails, choose **Show full editor** to restore marimo’s controls.
+
 Chat offers the hub's [MCP tools](./mcp.md) under your project permissions.
 Most hub reads run without consent. [Data previews](./mcp.md#discover-data)
 ask first because they can start compute and send data to the model provider.
