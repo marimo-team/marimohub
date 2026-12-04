@@ -1,3 +1,4 @@
+import type { StopTarget } from './sessionStop';
 import { stopSessionSafely } from './sessionStop';
 import { retrySessionAdmission } from './sessionRetry';
 import { readSessionStart } from './sessionStartupStream';
@@ -2422,8 +2423,8 @@ export function useStopSession(
 ) {
 	const invalidate = useInvalidate();
 	return useApiMutation(
-		async (sessionId: string) => {
-			await stopSessionSafely(projectId, notebookId, sessionId).finally(() =>
+		async (target: StopTarget) => {
+			await stopSessionSafely(projectId, notebookId, target).finally(() =>
 				invalidate(sessionKeys.listByProject(projectId), sessionKeys.editor(projectId, notebookId)),
 			);
 		},
@@ -2432,15 +2433,19 @@ export function useStopSession(
 	);
 }
 
+export function getEditorSessionState(projectId: string, notebookId: string, signal?: AbortSignal) {
+	return apiData(
+		apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/editor-session', {
+			params: { path: { pid: projectId, nid: notebookId } },
+			signal,
+		}),
+	);
+}
+
 export function editorSessionQueryOptions(projectId: string, notebookId: string) {
 	return queryOptions({
 		queryKey: sessionKeys.editor(projectId, notebookId),
-		queryFn: () =>
-			apiData(
-				apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/editor-session', {
-					params: { path: { pid: projectId, nid: notebookId } },
-				}),
-			),
+		queryFn: ({ signal }) => getEditorSessionState(projectId, notebookId, signal),
 	});
 }
 

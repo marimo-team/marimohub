@@ -4885,6 +4885,8 @@ export interface components {
 				};
 			} | null;
 			can_take_over: boolean;
+			/** @description The caller's claimed editor with an unfinished stop they can recover. */
+			recoverable_session_id?: string;
 			transfer?: {
 				/** @enum {string} */
 				status: 'requested' | 'draining' | 'ready';

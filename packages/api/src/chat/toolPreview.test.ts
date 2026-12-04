@@ -93,6 +93,12 @@ describe('toolPreview', () => {
 		expect(toolErrorSummary(text)).not.toContain('hunter2');
 	});
 
+	it('masks quoted Python credentials including escapes and spaces', () => {
+		expect(redactSecrets(String.raw`{'token': 'one\' two', 'info': 'kept'}`)).toBe(
+			"{'token': '[Redacted]', 'info': 'kept'}",
+		);
+	});
+
 	it('summarizes errors briefly and safely', () => {
 		expect(toolErrorSummary({ code: 'FORBIDDEN', message: 'No https://secret.example/x' })).toBe(
 			'FORBIDDEN: No [URL omitted]',

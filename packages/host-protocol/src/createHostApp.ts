@@ -37,7 +37,9 @@ import type { HostMutationReply, HostRetryAttempt } from './retries';
 import { RuntimeCatalogRefreshes } from './runtimeCatalogRefreshes';
 import { CatalogStream, eventStream } from './streams';
 
-export type HostAppEnv = { Variables: { requestId: string } };
+export type HostAppEnv<P extends HostPrincipal = HostPrincipal> = {
+	Variables: { requestId: string; hostPrincipal: P };
+};
 
 const ROUTE_METHODS: [RegExp, string[]][] = [
 	[/^\/events$/, ['GET']],
@@ -52,7 +54,7 @@ const ROUTE_METHODS: [RegExp, string[]][] = [
 	[/^\/notebooks\/[^/]+\/runtime$/, ['DELETE']],
 ];
 
-function unmatchedRoute(c: Context<HostAppEnv>) {
+function unmatchedRoute(c: Context) {
 	// Hono includes the mount prefix in the wildcard match.
 	const base = routePath(c).replace(/\/\*$/, '');
 	const path = c.req.path.startsWith(base) ? c.req.path.slice(base.length) : c.req.path;
@@ -159,8 +161,8 @@ export function createHostApp<
 	N extends HostNotebookContext,
 	R extends HostRuntimeHandle,
 	S extends HostCatalogSnapshot,
->(platform: HostPlatform<P, N, R, S>, options: HostAppOptions = {}): Hono<HostAppEnv> {
-	const app = new Hono<HostAppEnv>();
+>(platform: HostPlatform<P, N, R, S>, options: HostAppOptions = {}): Hono<HostAppEnv<P>> {
+	const app = new Hono<HostAppEnv<P>>();
 	const challenge = `Bearer realm="${options.realm ?? 'marimo-host'}"`;
 	const pollIntervalMs =
 		options.pollIntervalMs !== undefined && options.pollIntervalMs >= 1
@@ -188,9 +190,7 @@ export function createHostApp<
 			expires: Date.now() + CHANGE_CORRELATION_MS,
 		});
 	}
-	const principals = new WeakMap<Request, P>();
-	const principalOf = (c: Context<HostAppEnv>): P => principals.get(c.req.raw)!;
-	const contextOf = (c: Context<HostAppEnv>): HostRequestContext => ({
+	const contextOf = (c: Context<HostAppEnv<P>>): HostRequestContext => ({
 		request: c.req.raw,
 		requestId: c.get('requestId'),
 		signal: c.req.raw.signal,
@@ -204,25 +204,32 @@ export function createHostApp<
 		return response;
 	});
 	app.use('*', requestId());
-	app.use(
-		'*',
-		bodyLimit({
-			maxSize: MAX_BODY_BYTES,
-			onError: () =>
-				HostProblemError.payloadTooLarge('Request body exceeds the host API limit').toResponse(),
-		}),
-	);
-	app.use('*', async (c: Context<HostAppEnv, '*'>, next) => {
+	const limitBody = bodyLimit({
+		maxSize: MAX_BODY_BYTES,
+		onError: () =>
+			HostProblemError.payloadTooLarge('Request body exceeds the host API limit').toResponse(),
+	});
+	app.use('*', async (c: Context<HostAppEnv<P>, '*'>, next) => {
 		c.header('Cache-Control', 'no-store');
-		const principal = await platform.authenticate(c.req.raw);
-		principals.set(c.req.raw, principal);
-		await platform.onAuthenticated?.(principal, contextOf(c));
+		const request = c.req.raw;
+		const principal = await platform.authenticate(request);
+		return limitBody(c, async () => {
+			// A replacement request means the limiter waited for the upload; credentials may have changed.
+			c.set(
+				'hostPrincipal',
+				c.req.raw === request ? principal : await platform.authenticate(c.req.raw),
+			);
+			await next();
+		});
+	});
+	app.use('*', async (c: Context<HostAppEnv<P>, '*'>, next) => {
+		await platform.onAuthenticated?.(c.get('hostPrincipal'), contextOf(c));
 		if (c.req.method === 'HEAD') return unmatchedRoute(c);
 		await next();
 	});
 
 	async function mutation(
-		c: Context<HostAppEnv>,
+		c: Context<HostAppEnv<P>>,
 		work: (key: string, attempt: HostRetryAttempt) => Promise<HostMutationReply>,
 		refreshRun = false,
 	) {
@@ -237,7 +244,7 @@ export function createHostApp<
 				await c.req.text(),
 			]),
 		);
-		const principal = principalOf(c);
+		const principal = c.get('hostPrincipal');
 		const result = await (retries ??= new HostRetries(platform.retries, toResponse)).execute(
 			principal.id,
 			key,
@@ -348,7 +355,7 @@ export function createHostApp<
 
 	app.get('/events', async (c) => {
 		const types = parseKinds(c.req.query('kinds'), CATALOG_KINDS);
-		const requester = principalOf(c);
+		const requester = c.get('hostPrincipal');
 		const host = types?.size === 1 && types.has('host') ? platform.staticHost : undefined;
 		async function initialCatalog() {
 			await platform.initializeResources?.(requester);
@@ -430,26 +437,28 @@ export function createHostApp<
 		);
 	});
 
-	app.use('*', async (c: Context<HostAppEnv, '*'>, next) => {
-		await platform.initializeResources?.(principalOf(c));
+	app.use('*', async (c: Context<HostAppEnv<P>, '*'>, next) => {
+		await platform.initializeResources?.(c.get('hostPrincipal'));
 		await next();
 	});
 
 	app.post('/notebooks', async (c) => {
+		const principal = c.get('hostPrincipal');
 		const input = CreateNotebook.parse(await c.req.json());
-		const create = await platform.createNotebook(principalOf(c), input, contextOf(c));
+		const create = await platform.createNotebook(principal, input, contextOf(c));
 		return mutation(c, async (key, attempt) => {
 			const record = await create.commit(attempt);
-			rememberChange(record.id, key, principalOf(c));
+			rememberChange(record.id, key, principal);
 			return { status: 201, body: record };
 		});
 	});
 
 	app.patch('/notebooks/:id', async (c) => {
+		const principal = c.get('hostPrincipal');
 		const input = UpdateNotebook.parse(await c.req.json());
-		const notebook = await platform.resolveNotebook(principalOf(c), c.req.param('id'));
+		const notebook = await platform.resolveNotebook(principal, c.req.param('id'));
 		const update = await platform.updateNotebook(
-			principalOf(c),
+			principal,
 			notebook,
 			input,
 			c.req.header('If-Match'),
@@ -457,12 +466,12 @@ export function createHostApp<
 		);
 		return mutation(c, async (key, attempt) => {
 			const record = await update.commit(attempt);
-			rememberChange(record.id, key, principalOf(c));
+			rememberChange(record.id, key, principal);
 			return { status: 200, body: record };
 		});
 	});
 
-	async function authorizedNotebook(c: Context<HostAppEnv>, operation: string, principal: P) {
+	async function authorizedNotebook(c: Context<HostAppEnv<P>>, operation: string, principal: P) {
 		const notebook = await platform.resolveNotebook(principal, c.req.param('id')!);
 		if (!notebook.record.operations.includes(operation))
 			throw HostProblemError.forbidden('This credential cannot perform the notebook operation');
@@ -471,7 +480,7 @@ export function createHostApp<
 
 	for (const route of RUNTIME_ROUTES) {
 		app.on(route.method, `/notebooks/:id${route.path}`, async (c) => {
-			const principal = principalOf(c);
+			const principal = c.get('hostPrincipal');
 			const notebook = await authorizedNotebook(c, route.operation, principal);
 			const body: unknown =
 				route.method === 'DELETE' || route.operation === 'runtime.interrupt'
@@ -545,7 +554,7 @@ export function createHostApp<
 		const types = parseKinds(c.req.query('kinds'), NOTEBOOK_KINDS);
 		const runId = c.req.query('run_id');
 		if (runId === '') throw HostProblemError.invalidRequest('run_id must not be empty');
-		const principal = principalOf(c);
+		const principal = c.get('hostPrincipal');
 		const notebook = await authorizedNotebook(c, 'runtime.start', principal);
 		const record = notebook.record;
 		const metadata = attachmentHeaders(c);

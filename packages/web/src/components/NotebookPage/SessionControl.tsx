@@ -17,6 +17,7 @@ interface SessionControlProps {
 	allowOverride: boolean;
 	hint?: string;
 	isProvisioning: boolean;
+	isRecoveringStop?: boolean;
 	error?: string;
 	onStop: () => void;
 	onRestart?: () => void;
@@ -30,6 +31,7 @@ export function SessionControl({
 	allowOverride,
 	hint,
 	isProvisioning,
+	isRecoveringStop,
 	error,
 	onStop,
 	onRestart,
@@ -38,16 +40,18 @@ export function SessionControl({
 	const presentation = sessionStatusPresentation(
 		error ? 'failed' : (session?.status ?? (isProvisioning ? 'starting' : 'terminated')),
 	);
-	const status = retained
-		? {
-				...presentation,
-				label:
-					session.stop?.runtime_state === 'running'
-						? 'Running · save failed'
-						: 'Retained · check status',
-				pulse: false,
-			}
-		: presentation;
+	const status = isRecoveringStop
+		? { ...sessionStatusPresentation('terminating'), label: 'Recovering' }
+		: retained
+			? {
+					...presentation,
+					label:
+						session.stop?.runtime_state === 'running'
+							? 'Running · save failed'
+							: 'Retained · check status',
+					pulse: false,
+				}
+			: presentation;
 	const sharing = session?.ephemeral
 		? 'Temporary'
 		: session?.mode === 'edit' && session.editor_sandbox_sharing === 'shared'

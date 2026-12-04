@@ -11,9 +11,10 @@ URL: https://hub.example.com/api/host/v1
 Authorization: Bearer <hub-token>
 ```
 
-Use a personal access token, a service-account token, or a configured external access token.
-Hub authorization rules apply: permissions, notebook security labels, token grants, and account
-suspension. Browser cookies do not authorize requests.
+Every request requires a bearer token (personal, service-account, or configured external access
+token). The hub returns `401` for missing or invalid credentials before reading the request body.
+After buffering a streamed body, the hub checks the credentials again. Hub permissions,
+notebook security labels, token grants, and account suspension still apply.
 
 The upstream transport is loopback-only. This endpoint adds authenticated remote connections.
 It has no local discovery record and does not claim full v1 conformance.
@@ -196,8 +197,8 @@ one isolate, so attachment presence in the catalog is partial.
 
 ## Limits
 
-Request bodies have a 2 MiB limit. Runtime event batches have an 8 MiB limit. Oversized or
-incomplete snapshots return errors, not partial data.
+Authenticated requests with bodies over 2 MiB receive `413`. Runtime event batches are limited
+to 8 MiB. The hub rejects oversized or incomplete snapshots.
 
 ## Examples
 

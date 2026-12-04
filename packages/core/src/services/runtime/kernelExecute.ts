@@ -1,4 +1,4 @@
-import { utf8HeadBytes } from '../../text';
+import { utf8HeadBytes, utf8Tail } from '../../text';
 import { z } from 'zod';
 import { withAbortSignal } from '../../async';
 import type { Session } from '../../schema';
@@ -31,6 +31,7 @@ export interface KernelExecuteResult {
 	success: boolean;
 	stdout: string;
 	stderr: string;
+	stderrTail?: string;
 	output?: KernelOutput;
 	truncated: boolean;
 	timedOut: boolean;
@@ -202,6 +203,7 @@ export async function executeInKernel(
 		code: string;
 		maxStdoutBytes?: number;
 		maxStderrBytes?: number;
+		maxFailureStderrTailBytes?: number;
 		maxOutputBytes?: number;
 	},
 	options: KernelRequestOptions & { timeoutMs?: number } = {},
@@ -217,6 +219,7 @@ export async function executeInKernel(
 	}, options.timeoutMs ?? 60_000);
 	let stdout = '';
 	let stderr = '';
+	let stderrTail: string | undefined;
 	let output: KernelOutput | undefined;
 	let truncated = false;
 	let completed = false;
@@ -255,6 +258,12 @@ export async function executeInKernel(
 				truncated ||= appended[1];
 			} else if (message.event === 'stderr' && typeof value.data === 'string') {
 				const appended = appendCapped(stderr, value.data, input.maxStderrBytes ?? 256 * 1024);
+				if (input.maxFailureStderrTailBytes && (appended[1] || stderrTail !== undefined)) {
+					stderrTail = utf8Tail(
+						(stderrTail ?? stderr) + value.data,
+						input.maxFailureStderrTailBytes,
+					);
+				}
 				stderr = appended[0];
 				truncated ||= appended[1];
 			} else if (message.event === 'done') {
@@ -281,5 +290,14 @@ export async function executeInKernel(
 		clearTimeout(timer);
 		options.signal?.removeEventListener('abort', onAbort);
 	}
-	return { completed, success, stdout, stderr, ...(output ? { output } : {}), truncated, timedOut };
+	return {
+		completed,
+		success,
+		stdout,
+		stderr,
+		...((!success || timedOut) && stderrTail !== undefined ? { stderrTail } : {}),
+		...(output ? { output } : {}),
+		truncated,
+		timedOut,
+	};
 }
