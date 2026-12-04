@@ -8,7 +8,12 @@ import { createAppSessionFixture } from './testing/appSession';
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NotebookId, ProjectId, UserId } from '@marimo-hub/core';
-import type { Authenticator, Event, SubjectSecurityContext } from '@marimo-hub/core';
+import type {
+	Authenticator,
+	Event,
+	ResourceSecurityPolicy,
+	SubjectSecurityContext,
+} from '@marimo-hub/core';
 import {
 	localResourceSecurity,
 	makeFakeCompute,
@@ -870,9 +875,14 @@ describe('authorization characterization: notebook overrides on mutations and se
 		return apiFor(bucket, EDITOR, { resourceSecurity: perUserSecurity() });
 	}
 
-	async function auditManager(api: TestApi, bucket: MemoryBucket, pid: string) {
+	async function auditManager(
+		api: TestApi,
+		bucket: MemoryBucket,
+		pid: string,
+		resourceSecurity: ResourceSecurityPolicy = perUserSecurity(),
+	) {
 		await addMember(api, pid, { user_id: STRANGER, role: 'manager' });
-		return apiFor(bucket, STRANGER, { resourceSecurity: perUserSecurity() });
+		return apiFor(bucket, STRANGER, { resourceSecurity });
 	}
 
 	async function projectEvents(api: TestApi, pid: string) {
@@ -900,6 +910,12 @@ describe('authorization characterization: notebook overrides on mutations and se
 
 		await expectOk(await god.request('DELETE', `${path}/security-labels`));
 		await expectOk(await manager.request('GET', path));
+		await god.deps.services.events.append({
+			event: 'notebook.security_labels.rollback',
+			actor: OWNER,
+			project_id: pid,
+			notebook_id: nid,
+		});
 		const cleared = await projectEvents(god, pid);
 		expect(cleared.some((e) => e.event === 'job.run.trigger' && e.notebook_id === nid)).toBe(true);
 		const changes = cleared.filter((e) => e.event === 'notebook.security_labels');
@@ -907,11 +923,40 @@ describe('authorization characterization: notebook overrides on mutations and se
 			{ notebook_id: nid, actor: OWNER, previous_labels: null, next_labels: OVERRIDE },
 			{ notebook_id: nid, actor: OWNER, previous_labels: OVERRIDE, next_labels: null },
 		]);
-		expect(await projectEvents(manager, pid)).toEqual(cleared.filter((e) => !changes.includes(e)));
+		const managerEvents = await projectEvents(manager, pid);
+		expect(managerEvents).toEqual(cleared.filter((e) => !changes.includes(e)));
+		expect(managerEvents.filter((e) => e.event.startsWith('notebook.security_labels'))).toEqual([]);
 
 		await expectOk(await god.request('DELETE', path));
 		expect((await projectEvents(manager, pid)).some((e) => e.notebook_id === nid)).toBe(false);
 	});
+
+	it.each(['project.read', 'project.events.read'] as const)(
+		'hides current and historical notebook labels when the adapter denies %s',
+		async (deniedAction) => {
+			const bucket = new MemoryBucket();
+			const { god, pid, nid } = await seedOverriddenNotebook(bucket);
+			const security = localResourceSecurity(ORDER, ctxWith(['element-x']));
+			const evaluate = security.constraints.evaluate.bind(security.constraints);
+			vi.spyOn(security.constraints, 'evaluate').mockImplementation(
+				(context, action, resource, signal) =>
+					action === deniedAction && resource.labels
+						? Promise.resolve({ satisfied: false, reason: 'constraint' })
+						: evaluate(context, action, resource, signal),
+			);
+			const manager = await auditManager(god, bucket, pid, security);
+			const path = `/projects/${pid}/notebooks/${nid}`;
+			expect((await manager.request('GET', path)).status).toBe(
+				deniedAction === 'project.read' ? 404 : 200,
+			);
+			const current = await projectEvents(manager, pid);
+			expect(current.some((e) => e.notebook_id === nid)).toBe(false);
+			await expectOk(await god.request('DELETE', `${path}/security-labels`));
+			const history = await projectEvents(manager, pid);
+			expect(history.some((e) => e.notebook_id === nid)).toBe(true);
+			expect(history.filter((e) => e.event.startsWith('notebook.security_labels'))).toEqual([]);
+		},
+	);
 
 	it('checks both historical project labels after declassification', async () => {
 		const bucket = new MemoryBucket();
@@ -924,8 +969,13 @@ describe('authorization characterization: notebook overrides on mutations and se
 		const path = `/projects/${pid}/security-labels`;
 		await expectOk(await god.request('PUT', path, OVERRIDE));
 		await expectOk(await god.request('DELETE', path));
+		await god.deps.services.events.append({
+			event: 'project.security_labels.rollback',
+			actor: OWNER,
+			project_id: pid,
+		});
 		const events = await projectEvents(manager, pid);
-		expect(events.some((event) => event.event === 'project.security_labels')).toBe(false);
+		expect(events.filter((e) => e.event.startsWith('project.security_labels'))).toEqual([]);
 		expect(events.some((event) => event.event === 'project.create')).toBe(true);
 	});
 

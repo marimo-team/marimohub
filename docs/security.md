@@ -252,7 +252,8 @@ Project listings and directory membership checks use the authoritative project r
 Notebook writes require project `editor` or higher. Editing or deleting a project
 and reading its audit log (`GET /projects/{pid}/events`) require `manager` or higher.
 The log shows notebook events only while the reader can see the notebook.
-Readers must satisfy both the old and new labels to see a label change. See
+Read and audit clearance must cover the current notebook labels and, for label changes,
+both the old and new labels. The project feed omits label changes with incomplete label history. See
 [Auth → Authorization](/auth#authorization-roles).
 
 Kernel access follows the same gates. App users and editors or higher roles can use

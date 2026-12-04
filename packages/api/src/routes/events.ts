@@ -160,8 +160,7 @@ async function filterLabelTransitions(
 	const hidden = new Set<Event>();
 	const checks: { event: Event; labels: ResourceSecurityLabels }[] = [];
 	for (const event of events) {
-		if (event.event !== 'notebook.security_labels' && event.event !== 'project.security_labels')
-			continue;
+		if (!/^(notebook|project)\.security_labels(?:\.|$)/.test(event.event)) continue;
 		for (const value of [event.previous_labels, event.next_labels]) {
 			if (value === null) continue;
 			const labels = ResourceSecurityLabelsSchema.safeParse(value);
@@ -172,6 +171,7 @@ async function filterLabelTransitions(
 	const allowed = await authz.projectLabelConstraints(
 		user,
 		checks.map((check) => check.labels),
+		'project.events.read',
 	);
 	checks.forEach(({ event }, index) => {
 		if (!allowed[index]) hidden.add(event);
@@ -202,7 +202,10 @@ app.openapi(listEvents, async (c) => {
 	if (projectEvents.some(notebookScoped)) {
 		const read = await authz.authorize(user, 'project.read', { kind: 'project', project });
 		const visible = read.allowed
-			? await deps.services.notebooks.listNotebooks(pid, notebookListAccess(deps, user))
+			? await deps.services.notebooks.listNotebooks(pid, {
+					...notebookListAccess(deps, user),
+					action: 'project.events.read',
+				})
 			: [];
 		const notebookIds = new Set<string>(visible.map((notebook) => notebook.id));
 		projectEvents = projectEvents.filter(
