@@ -6,7 +6,7 @@ export type { HostEvent, HostReply, HostRequest } from './events';
  * Reads `{ port, base_url, server_args, request }` from stdin and writes a `HostReply` to stdout.
  */
 export const HOST_BRIDGE_CLIENT = String.raw`
-import json, os, signal, stat, sys
+import json, os, signal, stat, sys, time
 from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError
@@ -105,13 +105,15 @@ def events(response, snapshot=False):
 def run(cfg):
     record = discover(cfg)
     opener = build_opener(ProxyHandler({}), NoRedirect())
-    def request(path, method="GET", body=None, headers=None):
+    def request(path, method="GET", body=None, headers=None, redispatch_before=None):
         headers = {**(headers or {}), "Authorization": "Bearer " + record["token"]}
         headers["Accept"] = "text/event-stream" if method == "GET" else "application/json"
         if body is not None:
             headers["Content-Type"] = "application/json"
         req = Request(record["url"] + path, method=method, headers=headers,
                       data=None if body is None else json.dumps(body).encode())
+        if redispatch_before is not None and time.time_ns() // 1_000_000 >= redispatch_before:
+            raise TimeoutError("The runtime retry deadline has passed")
         return opener.open(req, timeout=15)
     kinds = "project,notebook,runtime" if cfg["request"]["path"] == "/catalog" else "project,notebook"
     with request("/events?kinds=" + kinds) as response:
@@ -131,7 +133,7 @@ def run(cfg):
             e for e in catalog if e["event"] == "runtime" and e["data"]["runtime"]["notebook_id"] == notebook["id"]]}
     path = "/notebooks/" + quote(notebook["id"], safe="") + req["path"]
     try:
-        with request(path, req["method"], req.get("body"), req.get("headers")) as response:
+        with request(path, req["method"], req.get("body"), req.get("headers"), req.get("redispatchBefore")) as response:
             if req["method"] == "GET":
                 return {"status": response.status, "notebook": notebook, "events": events(response,
                     snapshot=not req.get("headers", {}).get("Last-Event-ID"))}

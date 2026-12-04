@@ -1,5 +1,6 @@
 import {
 	decideHostRetryAcquire,
+	hostRetryClaim,
 	HOST_CLAIM_LEASE_MS,
 	HOST_RETRY_REFRESH_MS,
 	HOST_RETRY_WINDOW_MS,
@@ -108,7 +109,7 @@ export class HostRetryStore implements HostRetryStorePort {
 			);
 			return {
 				kind: 'claimed',
-				claim: { key: objectKey, owner, sessionId: decision.record.sessionId },
+				claim: hostRetryClaim(objectKey, decision.record, owner),
 			};
 		});
 	}

@@ -20,6 +20,8 @@ export interface HostRequest {
 	method: 'GET' | 'POST' | 'PUT' | 'DELETE';
 	path: string;
 	notebookPath: string;
+	/** Unix milliseconds. Check after discovery, immediately before sending a retried mutation. */
+	redispatchBefore?: number;
 	body?: unknown;
 	headers?: Record<string, string>;
 }

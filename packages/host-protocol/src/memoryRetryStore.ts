@@ -1,5 +1,5 @@
 import { HostProblemError } from './protocol';
-import { decideHostRetryAcquire, settleHostRetryClaim } from './retryStore';
+import { decideHostRetryAcquire, hostRetryClaim, settleHostRetryClaim } from './retryStore';
 import type {
 	HostRetryAcquisition,
 	HostRetryClaim,
@@ -28,7 +28,7 @@ export class MemoryHostRetryStore implements HostRetryStore {
 			throw HostProblemError.conflict('Idempotency-Key was used for a different request');
 		if (decision.kind !== 'claim') return decision;
 		this.records.set(id, decision.record);
-		return { kind: 'claimed', claim: { key: id, owner, sessionId: decision.record.sessionId } };
+		return { kind: 'claimed', claim: hostRetryClaim(id, decision.record, owner) };
 	}
 
 	async dispatch(claim: HostRetryClaim, sessionId?: string): Promise<void> {

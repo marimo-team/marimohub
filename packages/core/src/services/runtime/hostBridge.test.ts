@@ -234,6 +234,21 @@ cfg["request"] = {"method": "POST", "path": "/edits", "notebookPath": "/workspac
 assert run(cfg)["status"] == 200
 assert seen[0][0] == "/prefix/api/marimo/v1/events?kinds=project,notebook"
 assert seen[-1] == ("/prefix/api/marimo/v1/notebooks/right/edits", "Bearer private-token", "retry", {"changes": []})
+from unittest.mock import patch
+cfg["request"]["redispatchBefore"] = 240_000
+def delayed_catalog(*args, **kwargs):
+    catalog = events_before_delay(*args, **kwargs)
+    clock.return_value = 301_000_000_000
+    return catalog
+events_before_delay = events
+with patch("time.time_ns", return_value=239_000_000_000) as clock, patch.dict(globals(), events=delayed_catalog):
+    try:
+        run(cfg)
+        raise AssertionError("Sent a retry after catalog discovery crossed its deadline")
+    except TimeoutError as error:
+        assert "retry deadline" in str(error)
+assert sum(len(request) == 4 for request in seen) == 1
+del cfg["request"]["redispatchBefore"]
 assert all(request[1] == "Bearer private-token" for request in seen)
 assert "private-token" not in json.dumps(result)
 assert os.environ["XDG_STATE_HOME"] == str(root)

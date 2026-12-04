@@ -18,6 +18,7 @@ export interface HostMutationResult extends HostMutationReply {
 }
 export interface HostRetryAttempt {
 	readonly sessionId?: string;
+	readonly redispatchBefore?: number;
 	bindSession(sessionId: string): Promise<void>;
 	dispatch(): Promise<void>;
 }
@@ -82,6 +83,8 @@ export class HostRetries {
 			signal?.throwIfAborted();
 			const entry = await this.storage(() => this.store.acquire(scope, key, fingerprint, refresh));
 			if (entry.kind === 'reply') return { ...entry.reply, replayed: true };
+			if (entry.kind === 'unresolved')
+				throw HostProblemError.unavailable('The runtime retry deadline has passed');
 			if (entry.kind === 'pending') {
 				await sleep(100, signal);
 				continue;
@@ -94,7 +97,12 @@ export class HostRetries {
 					get sessionId() {
 						return claim.sessionId;
 					},
-					bindSession: (sessionId) => this.storage(() => this.store.dispatch(claim, sessionId)),
+					redispatchBefore: claim.redispatchBefore,
+					bindSession: async (sessionId) => {
+						await this.storage(() => this.store.dispatch(claim, sessionId));
+						if (claim.redispatchBefore !== undefined && Date.now() >= claim.redispatchBefore)
+							throw HostProblemError.unavailable('The runtime retry deadline has passed');
+					},
 					dispatch: () => this.storage(() => this.store.dispatch(claim)),
 				});
 			} catch (error) {
