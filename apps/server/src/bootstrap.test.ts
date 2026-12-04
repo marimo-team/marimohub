@@ -61,7 +61,7 @@ function fakeServer(closeImmediately = true) {
 	});
 	const closeIdleConnections = vi.fn();
 	const on = vi.fn();
-	const server = { close, closeIdleConnections, on } as unknown as ServerType;
+	const server = { close, closeIdleConnections, on, listening: true } as unknown as ServerType;
 	return { server, close, closeIdleConnections, finishClose: () => finishClose?.() };
 }
 
@@ -163,6 +163,31 @@ describe('bootstrap', () => {
 		await expect(bootstrap(BASE_ENV, harness.overrides)).rejects.toThrow('storage unavailable');
 		expect(harness.serveFn).not.toHaveBeenCalled();
 		expect(deps.storageLifecycle.close).toHaveBeenCalledOnce();
+	});
+
+	it('releases workers and storage when the port is in use', async () => {
+		vi.useRealTimers();
+		const occupied = createServer().listen(0, '127.0.0.1');
+		await once(occupied, 'listening');
+		try {
+			const stop = vi.fn();
+			vi.mocked(startMigrations).mockReturnValueOnce(stop);
+			const close = vi.fn(async () => {});
+			deps.storageLifecycle = { ready: async () => {}, close };
+			const { overrides } = makeHarness(deps);
+			await expect(
+				bootstrap(
+					{ ...BASE_ENV, PORT: String((occupied.address() as AddressInfo).port) },
+					{ ...overrides, serveFn: undefined, hostname: '127.0.0.1' },
+				),
+			).rejects.toMatchObject({ code: 'EADDRINUSE' });
+			expect(stop).toHaveBeenCalledOnce();
+			expect(close).toHaveBeenCalledOnce();
+		} finally {
+			await new Promise<void>((resolve) => {
+				occupied.close(() => resolve());
+			});
+		}
 	});
 
 	it('closes ready storage when dependency preparation fails', async () => {
