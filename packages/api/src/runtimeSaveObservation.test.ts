@@ -234,7 +234,7 @@ it('retries failures with bounded exponential backoff', async () => {
 	await env.save();
 	const work = env.background.runAll();
 	await vi.advanceTimersByTimeAsync(0);
-	expect(env.capture).toHaveBeenCalledTimes(1);
+	expect(env.capture).toHaveBeenCalledOnce();
 	await vi.advanceTimersByTimeAsync(100);
 	expect(env.capture).toHaveBeenCalledTimes(2);
 	await vi.advanceTimersByTimeAsync(200);

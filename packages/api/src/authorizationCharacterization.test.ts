@@ -1101,7 +1101,7 @@ describe('request-scoped subject contexts', () => {
 		const resolve = vi.spyOn(f.resourceSecurity.subjectContext!, 'resolve');
 		const path = `/projects/${f.project.id}/notebooks/${f.notebook.id}/sessions/${f.session.session_id}`;
 		await expectOk(await f.client.request('GET', path));
-		expect(resolve).toHaveBeenCalledTimes(1);
+		expect(resolve).toHaveBeenCalledOnce();
 		await expectOk(await f.client.request('GET', path));
 		expect(resolve).toHaveBeenCalledTimes(2);
 		resolve.mockResolvedValue(null);

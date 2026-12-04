@@ -384,7 +384,7 @@ describe('support reports', () => {
 		const append = vi.spyOn(api.deps.services.events, 'append');
 		const result = await expectOk(await api.request('POST', '/support/requests', REPORT));
 		expect(result.delivery).toBe('partial');
-		expect(deliver).toHaveBeenCalledTimes(1);
+		expect(deliver).toHaveBeenCalledOnce();
 		expect(append).toHaveBeenCalledWith({
 			event: 'support.request',
 			actor: ACTOR,

@@ -124,7 +124,7 @@ describe('detached process logging', () => {
 			const command = `python3 -c ${shellQuote('import os; os.write(2, b"x" * 1048576)')}`;
 			const pid = await launch(command, log, sink);
 			await exited(pid);
-			expect((await readFile(`${log}.stderr`)).length).toBe(1048576);
+			expect(await readFile(`${log}.stderr`)).toHaveLength(1048576);
 		} finally {
 			await reader.close();
 		}

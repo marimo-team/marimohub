@@ -17,12 +17,12 @@ it('coalesces concurrent refreshes and limits each session to one refresh per fi
 	const first = cache.refresh('session', work, signal);
 	const second = cache.refresh('session', work, signal);
 	await Promise.resolve();
-	expect(work).toHaveBeenCalledTimes(1);
+	expect(work).toHaveBeenCalledOnce();
 	finish();
 	await Promise.all([first, second]);
 	now.mockReturnValue(4_999);
 	await cache.refresh('session', work, signal);
-	expect(work).toHaveBeenCalledTimes(1);
+	expect(work).toHaveBeenCalledOnce();
 	now.mockReturnValue(5_000);
 	work.mockResolvedValue();
 	await cache.refresh('session', work, signal);
@@ -49,7 +49,7 @@ it('lets a subscriber disconnect without canceling the shared refresh', async ()
 	expect(refreshSignal.aborted).toBe(false);
 	finish();
 	await second;
-	expect(work).toHaveBeenCalledTimes(1);
+	expect(work).toHaveBeenCalledOnce();
 });
 
 it('does not cache a failed authorization check from another subscriber', async () => {
@@ -61,5 +61,5 @@ it('does not cache a failed authorization check from another subscriber', async 
 	await expect(cache.refresh('session', denied, signal)).rejects.toThrow('Forbidden');
 	const allowed = vi.fn(async () => {});
 	await cache.refresh('session', allowed, signal);
-	expect(allowed).toHaveBeenCalledTimes(1);
+	expect(allowed).toHaveBeenCalledOnce();
 });

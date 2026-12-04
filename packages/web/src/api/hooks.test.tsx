@@ -156,7 +156,7 @@ describe('useUsersQuery', () => {
 
 		await waitFor(() => expect(result.current.first.data).toBeDefined());
 		expect(result.current.second.data).toBe(result.current.first.data);
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 
 	it('batches large user directories and merges identities across every response', async () => {
@@ -240,7 +240,7 @@ describe('useUserSearchQuery', () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 
 		rerender({ q: ' ab ' });
-		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
 		expect(urlsOf(fetchMock)[0]).toBe('/api/v1/users/search?q=ab');
 	});
 
@@ -307,7 +307,7 @@ describe('useNotebookQuery', () => {
 		await waitFor(() => expect(result.current.data).toBeDefined());
 		// Long enough for several 5ms ticks to have fired if polling were armed.
 		await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 });
 
@@ -420,7 +420,7 @@ describe('useJobRunsQuery', () => {
 			await act(async () => {
 				await vi.advanceTimersByTimeAsync(55_000);
 			});
-			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(fetchMock).toHaveBeenCalledOnce();
 			await act(async () => {
 				await vi.advanceTimersByTimeAsync(5_000);
 			});
@@ -615,7 +615,7 @@ describe('app session replacement', () => {
 		await act(async () => {
 			await result.current.mutateAsync('sess-1');
 		});
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 		const request = requestOf(fetchMock);
 		expect(request.method).toBe('POST');
 		expect(await request.clone().json()).toEqual({ mode: 'app', replace_app_session_id: 'sess-1' });
@@ -629,7 +629,7 @@ describe('app session replacement', () => {
 		await act(async () => {
 			await expect(result.current.mutateAsync('sess-1')).rejects.toThrow('teardown failed');
 		});
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 });
 
@@ -959,7 +959,7 @@ describe('deployment-scoped queries', () => {
 		const { result } = renderHookWithClient(() => useHook(), { toaster: false });
 
 		await waitFor(() => expect(result.current.isError).toBe(true));
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 });
 
@@ -991,7 +991,7 @@ describe('useEditorSessionQuery', () => {
 				await vi.advanceTimersByTimeAsync(30_000);
 			});
 
-			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(fetchMock).toHaveBeenCalledOnce();
 			unmount();
 		} finally {
 			vi.useRealTimers();
@@ -1183,7 +1183,7 @@ describe('refreshBrowseQueries budget', () => {
 			await refreshBrowseQueries(client);
 		}
 		const urls = urlsOf(fetchMock);
-		expect(urls.filter((url) => url.includes('fresh=true')).length).toBe(30);
+		expect(urls.filter((url) => url.includes('fresh=true'))).toHaveLength(30);
 		expect(urls.some((url) => url.endsWith('/browse'))).toBe(true);
 	});
 });
@@ -1583,13 +1583,13 @@ describe('project roster cache', () => {
 			toaster: false,
 		});
 		await waitFor(() => expect(first.result.current.every((query) => query.isSuccess)).toBe(true));
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 		first.unmount();
 		const second = renderHookWithClient(() => useProjectRoster(), {
 			toaster: false,
 			client: first.client,
 		});
 		expect(second.result.current.isSuccess).toBe(true);
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 });

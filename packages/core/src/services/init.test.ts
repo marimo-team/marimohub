@@ -63,7 +63,7 @@ describe('ensureInitialized', () => {
 
 		await ensureInitialized(bucket, ACTOR, { createDefaultProject: false });
 
-		expect(headSpy).toHaveBeenCalledTimes(1);
+		expect(headSpy).toHaveBeenCalledOnce();
 		expect(getSpy).not.toHaveBeenCalled();
 	});
 
@@ -189,7 +189,7 @@ describe('ensureInitialized', () => {
 
 		advanceTime(30_000);
 		await ensureInitialized(bucket, ACTOR);
-		expect(head).toHaveBeenCalledTimes(1);
+		expect(head).toHaveBeenCalledOnce();
 		expect(get).not.toHaveBeenCalled();
 		expect(await services.projects.listProjects()).toHaveLength(2);
 
@@ -254,7 +254,7 @@ describe('ensureInitialized', () => {
 		releaseSlow();
 		await callers[1];
 
-		expect(denied).toHaveBeenCalledTimes(1);
+		expect(denied).toHaveBeenCalledOnce();
 		expect(await createServices(bucket).projects.listProjects()).toHaveLength(1);
 	});
 
@@ -292,7 +292,7 @@ describe('ensureInitialized', () => {
 		await ensureInitialized(bucket, ACTOR, { createDefaultProject: authorize });
 		const services = createServices(bucket);
 		expect(await services.projects.listProjects()).toEqual([]);
-		expect(authorize).toHaveBeenCalledTimes(1);
+		expect(authorize).toHaveBeenCalledOnce();
 
 		authorize.mockResolvedValue(true);
 		await ensureInitialized(bucket, ACTOR, { createDefaultProject: authorize });

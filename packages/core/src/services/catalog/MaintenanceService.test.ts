@@ -123,7 +123,7 @@ describe('MaintenanceService', () => {
 			expect(
 				await new MaintenanceService(bucket, metrics).expireSnapshots({ pageSize: 2, keepLast: 0 }),
 			).toBe(2);
-			expect(list).toHaveBeenCalledTimes(1);
+			expect(list).toHaveBeenCalledOnce();
 			expect(await (await bucket.get(cursorKey))!.text()).toBe(winner);
 			expect(metrics.gauge).not.toHaveBeenCalled();
 		});
@@ -274,7 +274,7 @@ describe('MaintenanceService', () => {
 					maxPages: 1,
 					keepLast: 3,
 				});
-				expect(list).toHaveBeenCalledTimes(1);
+				expect(list).toHaveBeenCalledOnce();
 				expect(list.mock.calls[0][0]).toMatchObject({ limit: 3, prefix: paths.snapshotsPrefix });
 				if (page > 0)
 					expect(list.mock.calls[0][0]?.startAfter).toBe(paths.snapshot(ids[page * 3 - 1]));

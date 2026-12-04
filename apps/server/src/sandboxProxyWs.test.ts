@@ -479,7 +479,7 @@ describe('attachSandboxProxyUpgrade', () => {
 	});
 });
 
-describe('attachSandboxProxyUpgrade', () => {
+describe('upgrade Host header validation', () => {
 	function proxyDeps() {
 		return makeTestDeps(new MemoryBucket(), {
 			sandbox: {

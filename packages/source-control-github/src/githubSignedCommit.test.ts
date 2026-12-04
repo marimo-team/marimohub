@@ -223,7 +223,7 @@ describe('signed GitHub preparation', () => {
 		expect(f.state().cleaned).toBeUndefined();
 		f.setHead('d'.repeat(40));
 		expect(await prepareSignedGitHubCommit(f.input)).toBe(commit);
-		expect(f.writer.compareAndSwapRef).toHaveBeenCalledTimes(1);
+		expect(f.writer.compareAndSwapRef).toHaveBeenCalledOnce();
 		f.setHead(commit);
 		expect(await prepareSignedGitHubCommit(f.input)).toBe(commit);
 		expect(f.state().cleaned).toBe(true);

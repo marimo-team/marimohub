@@ -1567,7 +1567,7 @@ describe('CoreWeaveCompute', () => {
 				).rejects.toBe(error);
 				await vi.runAllTimersAsync();
 				await rejected;
-				expect(writeImpl).toHaveBeenCalledTimes(1);
+				expect(writeImpl).toHaveBeenCalledOnce();
 				expect(Date.now() - started).toBe(0);
 			} finally {
 				vi.useRealTimers();

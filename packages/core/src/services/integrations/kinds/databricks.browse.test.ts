@@ -235,7 +235,7 @@ describe('Databricks failure boundaries', () => {
 			await expect(browse.listNamespaces(oauth, probe, { limit: 1 })).rejects.toThrow(
 				'Databricks authentication failed.',
 			);
-			expect(fetch).toHaveBeenCalledTimes(1);
+			expect(fetch).toHaveBeenCalledOnce();
 			expect(new URL(fetch.mock.calls[0][0]).pathname).toBe('/oidc/v1/token');
 		},
 	);
@@ -247,7 +247,7 @@ describe('Databricks failure boundaries', () => {
 			await expect(browse.listNamespaces(oauth, probe, { limit: 1 })).rejects.toThrow(
 				'invalid metadata',
 			);
-			expect(fetch).toHaveBeenCalledTimes(1);
+			expect(fetch).toHaveBeenCalledOnce();
 		},
 	);
 

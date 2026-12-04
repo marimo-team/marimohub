@@ -733,7 +733,7 @@ describe('Notebook previews', () => {
 		expect(updated.current?.notebook_id).not.toBe(moving.current?.notebook_id);
 		const unchanged = await prepareDue(pinned);
 		expect(unchanged.current).toEqual(pinned.current);
-		expect(reader.resolveCommit).toHaveBeenCalledTimes(1);
+		expect(reader.resolveCommit).toHaveBeenCalledOnce();
 		head = SHA;
 		expect((await prepareDue(updated)).current?.commit).toBe(SHA);
 		expect(
@@ -2220,7 +2220,7 @@ describe('asynchronous preview preparation', () => {
 		expect(failed.next_attempt_at).toBeGreaterThan(Date.now());
 		expect(failed.preparation_failures).toBe(1);
 		await api.deps.services.previews.preparePending(api.deps.sourceControl!);
-		expect(reader.fetchWorkspace).toHaveBeenCalledTimes(1);
+		expect(reader.fetchWorkspace).toHaveBeenCalledOnce();
 		archive.resolve([{ path: 'notebook.py', bytes: new TextEncoder().encode('late') }]);
 		await vi.advanceTimersByTimeAsync(0);
 		expect((await api.deps.services.previews.get(pid, nid, pending.id)).current).toBeUndefined();
@@ -2421,7 +2421,7 @@ describe('preview worker recovery', () => {
 		vi.setSystemTime(Date.now() + 3_600_000);
 		await service.preparePending(api.deps.sourceControl!);
 		expect(writes).not.toHaveBeenCalled();
-		expect(errors).toHaveBeenCalledTimes(1);
+		expect(errors).toHaveBeenCalledOnce();
 		expect(JSON.parse(errors.mock.calls[0][0])).toMatchObject({
 			event: 'preview_preparation_exhausted',
 			preview_id: pending.id,
@@ -2458,7 +2458,7 @@ describe('preview worker recovery', () => {
 			await service.prepare(preview, api.deps.sourceControl);
 			expect(writes).not.toHaveBeenCalled();
 			expect(reader.fetchWorkspace).toHaveBeenCalledTimes(5);
-			expect(errors).toHaveBeenCalledTimes(1);
+			expect(errors).toHaveBeenCalledOnce();
 			await vi.advanceTimersByTimeAsync(901_000);
 			await sweepPreviews(api.deps);
 			vi.mocked(reader.fetchWorkspace).mockResolvedValue([

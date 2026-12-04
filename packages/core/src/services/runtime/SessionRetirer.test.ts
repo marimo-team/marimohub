@@ -1311,7 +1311,7 @@ describe('SessionRetirer', () => {
 			true,
 		);
 
-		expect(capture).toHaveBeenCalledTimes(1);
+		expect(capture).toHaveBeenCalledOnce();
 		expect(calls.destroy).toBe(1);
 		expect((await sessions.getSession(projectId, session.session_id)).status).toBe('terminated');
 	});
@@ -1376,7 +1376,7 @@ describe('SessionRetirer', () => {
 			service.completeTakeoverDrain(session, 'destroy-marker-retry', 'lease-second'),
 		).resolves.toBe(true);
 
-		expect(capture).toHaveBeenCalledTimes(1);
+		expect(capture).toHaveBeenCalledOnce();
 		expect(calls.destroy).toBe(2);
 	});
 
@@ -1414,7 +1414,7 @@ describe('SessionRetirer', () => {
 		releaseCapture();
 		await expect(first).resolves.toBe(true);
 
-		expect(capture).toHaveBeenCalledTimes(1);
+		expect(capture).toHaveBeenCalledOnce();
 		expect(calls.destroy).toBe(1);
 	});
 
@@ -1457,7 +1457,7 @@ describe('SessionRetirer', () => {
 		await expect(first).resolves.toBe(true);
 
 		expect(renew).toHaveBeenCalled();
-		expect(capture).toHaveBeenCalledTimes(1);
+		expect(capture).toHaveBeenCalledOnce();
 		expect(calls.destroy).toBe(1);
 		expect((await sessions.getEditorClaim(projectId, notebookId))?.transfer?.phase).toBe('ready');
 	});
@@ -1498,7 +1498,7 @@ describe('SessionRetirer', () => {
 		releaseDestroy();
 		await expect(first).resolves.toBe(true);
 
-		expect(notebooks.commitSession).toHaveBeenCalledTimes(1);
+		expect(notebooks.commitSession).toHaveBeenCalledOnce();
 		expect(calls.destroy).toBe(1);
 	});
 

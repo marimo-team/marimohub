@@ -62,7 +62,7 @@ describe('toolPreview', () => {
 			Array.from({ length: 10 }, (_, i) => [`t${i}`, 'x'.repeat(400)]),
 		);
 		const capped = toolPreview(many);
-		expect(capped.length).toBe(2000);
+		expect(capped).toHaveLength(2000);
 		expect(capped.endsWith('…')).toBe(true);
 		expect(toolPreview('y'.repeat(5000))).toMatch(/…"$/);
 	});
@@ -108,7 +108,7 @@ describe('toolPreview', () => {
 			many: Array.from({ length: 120 }, (_, i) => i),
 		});
 		expect(String(output.long)).toContain('[Remaining content omitted]');
-		expect((output.many as unknown[]).length).toBe(100);
+		expect(output.many).toHaveLength(100);
 		expect(output.truncated_paths).toEqual(['$.long', '$.many']);
 		const wide = boundedOutput({
 			rows: Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`k${i}`, i])),

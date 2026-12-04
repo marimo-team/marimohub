@@ -87,7 +87,7 @@ describe('frozen v1 wire peers', () => {
 		});
 		send({ t: 'q', i: 'barrier', m: 'replaceQuery', a: [{ revision: 2, entries: [] }] });
 		await barrier;
-		expect(handler).toHaveBeenCalledTimes(1);
+		expect(handler).toHaveBeenCalledOnce();
 	});
 	it('accepts a frozen host and validates its query response', async () => {
 		const ports = new MessageChannel();

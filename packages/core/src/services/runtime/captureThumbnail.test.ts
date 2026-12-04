@@ -34,7 +34,7 @@ describe('shutdown capture', () => {
 			await captureThumbnail(sandbox, notebooks, pid, nid, 'sandbox');
 			expect((await notebooks.thumbnails.metadata(pid, nid)).source).toBeNull();
 			await captureThumbnail(sandbox, notebooks, pid, nid, 'sandbox');
-			expect(sandbox.exec).toHaveBeenCalledTimes(1);
+			expect(sandbox.exec).toHaveBeenCalledOnce();
 		},
 	);
 	it('makes one attempt for concurrent shutdown calls and skips unchanged HTML thereafter', async () => {
@@ -49,9 +49,9 @@ describe('shutdown capture', () => {
 			captureThumbnail(sandbox, notebooks, pid, nid, 'same'),
 			captureThumbnail(sandbox, notebooks, pid, nid, 'same'),
 		]);
-		expect(exec).toHaveBeenCalledTimes(1);
+		expect(exec).toHaveBeenCalledOnce();
 		await captureThumbnail(sandbox, notebooks, pid, nid, 'next');
-		expect(exec).toHaveBeenCalledTimes(1);
+		expect(exec).toHaveBeenCalledOnce();
 	});
 	it('skips custom thumbnails and missing HTML without executing anything', async () => {
 		const { notebooks, pid, nid } = await setup();

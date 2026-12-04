@@ -22,11 +22,11 @@ describe('working branch mutations', () => {
 			await act(async () => {
 				await vi.advanceTimersByTimeAsync(1);
 			});
-			expect(fetch).toHaveBeenCalledTimes(1);
+			expect(fetch).toHaveBeenCalledOnce();
 			await act(async () => {
 				await vi.advanceTimersByTimeAsync(120_000);
 			});
-			expect(fetch).toHaveBeenCalledTimes(1);
+			expect(fetch).toHaveBeenCalledOnce();
 			await act(async () => {
 				await client.invalidateQueries({ queryKey: workingBranchKey('proj-1', 'nb-1') });
 			});

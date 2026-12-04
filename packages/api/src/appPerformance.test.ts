@@ -220,7 +220,7 @@ describe('app pool failure recovery', () => {
 			expect((await first).status).toBe(failFirst ? 'rejected' : 'fulfilled');
 			await vi.advanceTimersByTimeAsync(999);
 			expect(secondSettled).toBe(false);
-			expect(writes).toHaveBeenCalledTimes(1);
+			expect(writes).toHaveBeenCalledOnce();
 			await vi.advanceTimersByTimeAsync(1);
 			expect(await second).toBe(initialExpiry + (failFirst ? 10 : 20));
 			expect(writes).toHaveBeenCalledTimes(2);

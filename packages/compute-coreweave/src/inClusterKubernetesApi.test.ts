@@ -50,7 +50,7 @@ describe('inClusterKubernetesApi', () => {
 		const { api, response, outgoing } = transport();
 		vi.mocked(readFile).mockResolvedValueOnce('cluster-ca').mockResolvedValueOnce('first-token');
 		const first = api.request('GET', '/first');
-		await vi.waitFor(() => expect(outgoing.end).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(outgoing.end).toHaveBeenCalledOnce());
 		response.emit('end');
 		await first;
 		vi.mocked(readFile).mockResolvedValueOnce('rotated-token');

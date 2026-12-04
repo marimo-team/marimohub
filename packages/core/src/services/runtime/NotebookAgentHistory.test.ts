@@ -426,7 +426,7 @@ it('discards an in-flight checkpoint when a new editor takes ownership', async (
 		return execResult(true, '{"claude/thread":"superseded"}', '');
 	});
 	await f.capture('stop');
-	expect(exec).toHaveBeenCalledTimes(1);
+	expect(exec).toHaveBeenCalledOnce();
 	expect(await f.read()).toMatchObject({
 		session: f.replacement.session_id,
 		entries: f.record.entries,

@@ -190,7 +190,7 @@ describe('integration search source', () => {
 		expect(
 			await f.source.validate(f.project, [found, namespace('later')], principal, 'return', signal),
 		).toEqual({ documents: [found], partial: true });
-		expect(f.integrations.browseNamespaces).toHaveBeenCalledTimes(1);
+		expect(f.integrations.browseNamespaces).toHaveBeenCalledOnce();
 	});
 	it('bounds namespace probes and preserves previously verified tables', async () => {
 		const f = setup();
@@ -224,7 +224,7 @@ describe('integration search source', () => {
 			documents: docs,
 			partial: false,
 		});
-		expect(f.integrations.browseTableSchema).toHaveBeenCalledTimes(1);
+		expect(f.integrations.browseTableSchema).toHaveBeenCalledOnce();
 		f.integrations.browseTableSchema.mockRejectedValueOnce(new Error('access revoked'));
 		expect(await f.source.validate(f.project, docs, principal, 'return', signal)).toEqual({
 			documents: [],
@@ -289,7 +289,7 @@ describe('integration search source', () => {
 			new Set(['datasource', 'namespace', 'table', 'column']),
 		);
 		expect(docs.find((d) => d.kind === 'column')?.text).toBe('revenue: DOUBLE');
-		expect(f.integrations.browseTableSchema).toHaveBeenCalledTimes(1);
+		expect(f.integrations.browseTableSchema).toHaveBeenCalledOnce();
 	});
 	it('uses the caller’s upstream identity when checking returned schemas', async () => {
 		const f = setup();

@@ -126,7 +126,7 @@ describe('logEvent', () => {
 	it('writes one JSON line with the event fields', () => {
 		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 		logEvent({ level: 'info', event: 'session.start', sid: 'sess-1' });
-		expect(log).toHaveBeenCalledTimes(1);
+		expect(log).toHaveBeenCalledOnce();
 		expect(JSON.parse(log.mock.calls[0][0] as string)).toMatchObject({
 			event: 'session.start',
 			sid: 'sess-1',
@@ -147,7 +147,7 @@ describe('logEvent', () => {
 	it('writes via console.warn on the warn channel', () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		logEvent({ level: 'warn', event: 'slow' }, { channel: 'warn' });
-		expect(warn).toHaveBeenCalledTimes(1);
+		expect(warn).toHaveBeenCalledOnce();
 	});
 
 	it('still emits a line naming the event when fields are not serializable', () => {
@@ -155,7 +155,7 @@ describe('logEvent', () => {
 		const circular: Record<string, unknown> = { event: 'sandbox_setup_slow' };
 		circular.self = circular;
 		logEvent(circular);
-		expect(log).toHaveBeenCalledTimes(1);
+		expect(log).toHaveBeenCalledOnce();
 		expect(JSON.parse(log.mock.calls[0][0] as string)).toMatchObject({
 			level: 'error',
 			event: 'log_event_serialization_failed',
@@ -166,7 +166,7 @@ describe('logEvent', () => {
 	it('falls back when a toJSON field makes the record serialize to a non-object', () => {
 		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 		logEvent({ event: 'wide', toJSON: () => {} });
-		expect(log).toHaveBeenCalledTimes(1);
+		expect(log).toHaveBeenCalledOnce();
 		expect(JSON.parse(log.mock.calls[0][0] as string)).toMatchObject({
 			event: 'log_event_serialization_failed',
 			attempted_event: 'wide',

@@ -121,7 +121,7 @@ it('counts streaming and multipart calls, including failures, without counting a
 			multipart_abort: 1,
 		});
 		await bucket.put('outside-request', 'value');
-		expect(log).toHaveBeenCalledTimes(1);
+		expect(log).toHaveBeenCalledOnce();
 		expect(storage.wrap(new MemoryBucket()).multipart).toBeUndefined();
 	} finally {
 		log.mockRestore();

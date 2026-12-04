@@ -1303,7 +1303,7 @@ describe('captureWorkspace', () => {
 
 		await capture();
 
-		expect(instance.readFileBounded).toHaveBeenCalledTimes(1);
+		expect(instance.readFileBounded).toHaveBeenCalledOnce();
 		expect(await stored('source.txt')).toBe('source');
 		expect(await bucket.get(nb.workspaceFile('cache/unreadable.bin'))).toBeNull();
 		expect(await bucket.get(nb.workspaceFile('cache/CACHEDIR.TAG'))).toBeNull();

@@ -409,7 +409,7 @@ describe('AdminRuntimePage', () => {
 			await vi.advanceTimersByTimeAsync(1);
 		});
 		expect(result.current.data).toBeDefined();
-		expect(fetcher).toHaveBeenCalledTimes(1);
+		expect(fetcher).toHaveBeenCalledOnce();
 		await act(async () => {
 			await vi.advanceTimersByTimeAsync(30_000);
 		});

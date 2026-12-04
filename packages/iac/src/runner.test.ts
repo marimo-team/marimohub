@@ -26,7 +26,7 @@ it('returns drift status without applying and emits JSON without diagnostics', a
 	expect(await runIntegrations([spec], env, ['--check', '--json'])).toBe(2);
 	expect(JSON.parse(env.out.mock.calls[0][0])).toEqual({ items: [planned] });
 	expect(env.err).not.toHaveBeenCalled();
-	expect(fetch).toHaveBeenCalledTimes(1);
+	expect(fetch).toHaveBeenCalledOnce();
 });
 it('returns zero for valid plan and no-drift check', async () => {
 	vi.stubGlobal(

@@ -165,7 +165,7 @@ describe('bootstrapKernel', () => {
 			});
 		const pending = bootstrapKernel(instance, { timeoutMs: 5_000 });
 		await vi.advanceTimersByTimeAsync(499);
-		expect(exec).toHaveBeenCalledTimes(1);
+		expect(exec).toHaveBeenCalledOnce();
 		await vi.advanceTimersByTimeAsync(1);
 		expect(await pending).toEqual({ status: 'ready' });
 		expect(exec).toHaveBeenCalledTimes(2);
@@ -218,7 +218,7 @@ describe('bootstrapKernel', () => {
 		expect(await bootstrapKernel(instance, { timeoutMs: 5_000, inspectOnly: true })).toEqual({
 			status: 'initializing',
 		});
-		expect(exec).toHaveBeenCalledTimes(1);
+		expect(exec).toHaveBeenCalledOnce();
 		expect(exec).toHaveBeenCalledWith(expect.any(String), { timeout: 6_000 });
 	});
 	it('does no work without remaining time', async () => {
@@ -315,7 +315,7 @@ describe('bootstrapKernel', () => {
 		controller.abort(reason);
 		await rejected;
 		expect(vi.getTimerCount()).toBe(0);
-		expect(exec).toHaveBeenCalledTimes(1);
+		expect(exec).toHaveBeenCalledOnce();
 	});
 	it('only embeds the token file path and never installs runtime dependencies', () => {
 		const command = kernelBootstrapCommand(1000, true);

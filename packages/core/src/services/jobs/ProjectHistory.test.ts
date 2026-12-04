@@ -63,7 +63,7 @@ describe('project run history', () => {
 		const page = await listing('app', 'calibration', 2);
 		expect(page.items).toEqual([]);
 		expect(page.nextRunId).toBe(missing.run_id);
-		expect(list).toHaveBeenCalledTimes(1);
+		expect(list).toHaveBeenCalledOnce();
 		expect(list).toHaveBeenCalledWith({
 			prefix: paths.project(job.project_id).runIndexPrefix,
 			limit: 2,
@@ -155,7 +155,7 @@ describe('project run history', () => {
 		const list = vi.spyOn(env.bucket, 'list');
 		const first = await migration().runBatch({});
 		expect(first.done).toBe(false);
-		expect(list).toHaveBeenCalledTimes(1);
+		expect(list).toHaveBeenCalledOnce();
 		expect(list.mock.calls[0]?.[0]?.limit).toBe(500);
 		list.mockRestore();
 		if (first.done) throw new Error('Expected continuation');

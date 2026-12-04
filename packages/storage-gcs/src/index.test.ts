@@ -733,7 +733,7 @@ describe('GCS streaming upload', () => {
 				const headers = new Headers(init?.headers);
 				ranges.push(headers.get('content-range')!);
 				if (ranges.length === 1) {
-					expect((init!.body as Uint8Array).length).toBe(8 * 1024 * 1024);
+					expect(init?.body).toHaveLength(8 * 1024 * 1024);
 					return new Response(null, { status: 308, headers: { Range: 'bytes=0-8388607' } });
 				}
 				expect(ended).toBe(true);

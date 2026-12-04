@@ -71,7 +71,7 @@ it('bounds history traversal, keeps partial indexes untrusted, and resumes after
 	const cold = createServices(bucket);
 	expect(await cold.migrations.tick()).toBe(false);
 	expect(cold.migrations.isComplete(SESSION_INDEX_MIGRATION)).toBe(true);
-	expect(list).toHaveBeenCalledTimes(1);
+	expect(list).toHaveBeenCalledOnce();
 	expect((await index.read(ACTOR))?.entries).toHaveLength(105);
 	expect(await cold.sessions.countActiveForUser(ACTOR)).toBe(105);
 });

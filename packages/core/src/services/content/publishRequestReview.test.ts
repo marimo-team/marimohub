@@ -59,7 +59,7 @@ describe('publish request diff previews', () => {
 			{ before: 'old', after: '' },
 			{ before: '', after: 'new' },
 		]);
-		expect(readAfter).toHaveBeenCalledTimes(1);
+		expect(readAfter).toHaveBeenCalledOnce();
 		await bucket.delete('deleted');
 		await expect(readPublishReviewFiles(input)).rejects.toThrow('baseline has expired');
 	});

@@ -76,7 +76,7 @@ describe('project access background migration', () => {
 		await finish(createServices(bucket));
 		expect(metadataCalls(get.mock.calls)).toHaveLength(5);
 		expect(put.mock.calls.filter(([key]) => key === paths.catalog)).toHaveLength(2);
-		expect((await services.projects.listProjects({ subject })).length).toBe(30);
+		expect(await services.projects.listProjects({ subject })).toHaveLength(30);
 	});
 
 	it.each(['missing', 'corrupt', 'unavailable'])(
@@ -193,7 +193,7 @@ describe('project access background migration', () => {
 		);
 		await services.projects.addMember(fresh.id, { user_id: subject.id }, 'viewer', ACTOR);
 		await finish(createServices(bucket));
-		expect((await services.projects.listProjects({ subject })).length).toBe(26);
+		expect(await services.projects.listProjects({ subject })).toHaveLength(26);
 	});
 
 	it('ignores purged metadata for deleted entries but still migrates soft-deleted entries', async () => {

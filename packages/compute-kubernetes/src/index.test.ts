@@ -472,7 +472,7 @@ describe('KubernetesCompute', () => {
 				{ status: 'rejected', reason: new Error('API unavailable') },
 				{ status: 'rejected', reason: new Error('API unavailable') },
 			]);
-			expect(ensure).toHaveBeenCalledTimes(1);
+			expect(ensure).toHaveBeenCalledOnce();
 			expect(world.execCalls).toHaveLength(0);
 			await inst.exec('b');
 			expect(ensure).toHaveBeenCalledTimes(2);
@@ -486,7 +486,7 @@ describe('KubernetesCompute', () => {
 			const inst = makeCompute(world).create(SANDBOX_ID);
 			const results = await Promise.allSettled([inst.ready!(), inst.exec('a')]);
 			expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected']);
-			expect(phase).toHaveBeenCalledTimes(1);
+			expect(phase).toHaveBeenCalledOnce();
 			expect(world.execCalls).toHaveLength(0);
 			await inst.exec('b');
 			expect(world.ensured).toHaveLength(2);

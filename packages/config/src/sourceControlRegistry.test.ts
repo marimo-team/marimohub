@@ -100,7 +100,7 @@ describe('ConfiguredSourceControlRegistry', () => {
 		for (const operation of invoke('team/repo')) await operation();
 		for (const operation of invoke('denied/repo'))
 			await expect(operation()).rejects.toThrow('Denied');
-		for (const operation of operations) expect(operation).toHaveBeenCalledTimes(1);
+		for (const operation of operations) expect(operation).toHaveBeenCalledOnce();
 		expect(authorize.mock.calls).toEqual([
 			...Array.from({ length: 5 }, () => ['team/repo', projectId]),
 			...Array.from({ length: 5 }, () => ['denied/repo', projectId]),

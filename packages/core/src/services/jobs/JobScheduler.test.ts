@@ -540,8 +540,8 @@ describe('JobScheduler', () => {
 
 		expect((await s.tick()).dispatched).toBe(0);
 
-		expect(projectReads).toHaveBeenCalledTimes(1);
-		expect(notebookReads).toHaveBeenCalledTimes(1);
+		expect(projectReads).toHaveBeenCalledOnce();
+		expect(notebookReads).toHaveBeenCalledOnce();
 		expect(jobReads).toHaveBeenCalledTimes(jobs.length);
 		await env.notebooks.deleteNotebook(pid, nid, ACTOR);
 		expect((await s.tick()).dispatched).toBe(0);
@@ -878,7 +878,7 @@ describe('JobScheduler', () => {
 		expect((await s.tick()).dispatched).toBe(1);
 		await settle(s);
 		expect(await env.jobRuns.listRuns(pid, nid, job.id)).toHaveLength(2);
-		expect(deliver).toHaveBeenCalledTimes(1);
+		expect(deliver).toHaveBeenCalledOnce();
 		const [projectId, kind, notification] = deliver.mock.calls[0] as unknown as [
 			string,
 			string,
@@ -972,7 +972,7 @@ describe('JobScheduler', () => {
 
 		await s.tick();
 		await settle(s);
-		expect(deliver).toHaveBeenCalledTimes(1);
+		expect(deliver).toHaveBeenCalledOnce();
 		expect(await env.bucket.head(paths.jobRunMarker(pid, run.run_id))).not.toBeNull();
 
 		await s.tick();
@@ -995,7 +995,7 @@ describe('JobScheduler', () => {
 
 		await s.tick();
 		await settle(s);
-		expect(deliver).toHaveBeenCalledTimes(1);
+		expect(deliver).toHaveBeenCalledOnce();
 		expect(await env.bucket.head(paths.jobRunMarker(pid, run.run_id))).toBeNull();
 		expect(await env.bucket.head(paths.project(pid).runIndex(run.run_id))).not.toBeNull();
 	});

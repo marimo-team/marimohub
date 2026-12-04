@@ -109,7 +109,7 @@ it('keeps an open review alive for longer than the editor idle deadline', async 
 			}),
 		);
 		renderReview();
-		await waitFor(() => expect(heartbeat).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(heartbeat).toHaveBeenCalledOnce());
 		for (let i = 0; i < 3; i++) await act(() => vi.advanceTimersByTimeAsync(120000));
 		expect(heartbeat.mock.calls.length).toBeGreaterThanOrEqual(4);
 	} finally {
@@ -137,7 +137,7 @@ it.each([403, 404])('stops heartbeats when the session responds with %i', async 
 		await screen.findByText('Session unavailable');
 		window.dispatchEvent(new Event('focus'));
 		await act(() => vi.advanceTimersByTimeAsync(360000));
-		expect(heartbeat).toHaveBeenCalledTimes(1);
+		expect(heartbeat).toHaveBeenCalledOnce();
 		expect(screen.getByRole('button', { name: 'Publish as @alice' })).toBeDisabled();
 	} finally {
 		vi.useRealTimers();

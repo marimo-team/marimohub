@@ -176,7 +176,7 @@ describe('NotebookService', () => {
 			expect(
 				await notebooks.getSecurityLabels(projectId, notebook.id, { consistency: 'validated' }),
 			).toEqual(labels);
-			expect(get).toHaveBeenCalledTimes(1);
+			expect(get).toHaveBeenCalledOnce();
 			await notebooks.deleteNotebook(projectId, notebook.id, ACTOR);
 			await expect(
 				notebooks.getSecurityLabels(projectId, notebook.id, { consistency: 'validated' }),
@@ -2387,7 +2387,7 @@ describe('NotebookService', () => {
 				service.commitSession(projectId, created.id, { code: 'v1' }, ACTOR),
 			).resolves.toMatchObject({ newVersion: false });
 
-			expect(update).toHaveBeenCalledTimes(1);
+			expect(update).toHaveBeenCalledOnce();
 			expect(update.mock.calls[0][0]).toBe('notebook.delete');
 			expect((await catalogEntry(created.id)).status).toBe('deleted');
 			expect(await bucket.get(paths.project(projectId).notebook(created.id).meta)).toBeNull();
@@ -3429,7 +3429,7 @@ describe('NotebookService', () => {
 			});
 			expect(await (await bucket.get(key))!.json()).toEqual(winner);
 			await notebooks.sweepDeletedNotebooks();
-			expect(uploads).toHaveBeenCalledTimes(1);
+			expect(uploads).toHaveBeenCalledOnce();
 		});
 
 		it('continues after cleanup failures and retries the failed notebook on the next rotation', async () => {

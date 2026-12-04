@@ -550,7 +550,7 @@ describe('ModalCompute', () => {
 		await sandbox.ready!();
 		await sandbox.ready!();
 
-		expect(world.client.sandboxes.create).toHaveBeenCalledTimes(1);
+		expect(world.client.sandboxes.create).toHaveBeenCalledOnce();
 		expect(world.created[0].sandbox.execCalls).toEqual([]);
 	});
 
@@ -567,7 +567,7 @@ describe('ModalCompute', () => {
 			const sandbox = makeCompute(world).create(SANDBOX_ID, { reuse: false });
 			const results = Promise.allSettled([sandbox.ready!(), sandbox.ready!()]);
 			await started.promise;
-			expect(world.client.sandboxes.create).toHaveBeenCalledTimes(1);
+			expect(world.client.sandboxes.create).toHaveBeenCalledOnce();
 			const backing = new FakeSandbox();
 			const error = new InvalidError('creation failed');
 			if (failure) created.reject(error);
@@ -577,7 +577,7 @@ describe('ModalCompute', () => {
 				? { status: 'rejected', reason: error }
 				: { status: 'fulfilled', value: undefined };
 			expect(await results).toEqual([expected, expected]);
-			expect(world.client.sandboxes.create).toHaveBeenCalledTimes(1);
+			expect(world.client.sandboxes.create).toHaveBeenCalledOnce();
 			expect(backing.execCalls).toEqual([]);
 		},
 	);
@@ -591,7 +591,7 @@ describe('ModalCompute', () => {
 		await sandbox.ready!();
 		await sandbox.ready!();
 
-		expect(world.client.sandboxes.fromName).toHaveBeenCalledTimes(1);
+		expect(world.client.sandboxes.fromName).toHaveBeenCalledOnce();
 		expect(world.client.sandboxes.create).not.toHaveBeenCalled();
 		expect(existing.execCalls).toEqual([]);
 	});

@@ -166,7 +166,7 @@ describe('LazyMap', () => {
 		pending.resolve('loaded');
 
 		expect(await Promise.all([first, second])).toEqual(['loaded', 'loaded']);
-		expect(load).toHaveBeenCalledTimes(1);
+		expect(load).toHaveBeenCalledOnce();
 	});
 
 	it('shares a rejected load and retries on the next request', async () => {
@@ -215,7 +215,7 @@ describe('LazyMap', () => {
 
 		expect(await map.get('a')).toBeUndefined();
 		expect(await map.get('a')).toBeUndefined();
-		expect(load).toHaveBeenCalledTimes(1);
+		expect(load).toHaveBeenCalledOnce();
 	});
 
 	it('evicts the least recently used value at its size bound', () => {
@@ -351,7 +351,7 @@ describe('SingleFlight', () => {
 		const load = vi.fn(() => first.promise);
 		const a = flight.run('k', load);
 		const b = flight.run('k', load);
-		expect(load).toHaveBeenCalledTimes(1);
+		expect(load).toHaveBeenCalledOnce();
 		expect(flight.has('k')).toBe(true);
 		expect(flight.size).toBe(1);
 		first.resolve(1);
@@ -423,7 +423,7 @@ describe('StaleWhileRevalidateCache', () => {
 		const load = vi.fn(async (key: string) => `${key}!`);
 		await expect(cache.get('k', load)).resolves.toBe('k!');
 		await expect(cache.get('k', load)).resolves.toBe('k!');
-		expect(load).toHaveBeenCalledTimes(1);
+		expect(load).toHaveBeenCalledOnce();
 	});
 
 	it('caches a fresh value without reloading it', async () => {
@@ -435,7 +435,7 @@ describe('StaleWhileRevalidateCache', () => {
 		expect(await cache.get('a')).toBe('value');
 		now = 9;
 		expect(await cache.get('a')).toBe('value');
-		expect(load).toHaveBeenCalledTimes(1);
+		expect(load).toHaveBeenCalledOnce();
 		expect(ttl).toHaveBeenCalledWith('value', 'a');
 	});
 
@@ -564,7 +564,7 @@ describe('StaleWhileRevalidateCache', () => {
 		await cache.get('a');
 		now = 11;
 		await Promise.all([cache.get('a'), cache.get('a')]);
-		await vi.waitFor(() => expect(onBackgroundError).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(onBackgroundError).toHaveBeenCalledOnce());
 		expect(await cache.get('a')).toBe('old');
 		expect(load).toHaveBeenCalledTimes(2);
 
@@ -672,12 +672,12 @@ describe('StaleWhileRevalidateCache per-call loaders', () => {
 		const a = cache.get('k', perCall);
 		const b = cache.get('k', perCall);
 		await Promise.resolve();
-		expect(perCall).toHaveBeenCalledTimes(1);
+		expect(perCall).toHaveBeenCalledOnce();
 		first.resolve('one');
 		await expect(a).resolves.toBe('one');
 		await expect(b).resolves.toBe('one');
 		await expect(cache.get('k', perCall)).resolves.toBe('one');
-		expect(perCall).toHaveBeenCalledTimes(1);
+		expect(perCall).toHaveBeenCalledOnce();
 		now += 100;
 		await expect(cache.get('k', async () => 'two')).resolves.toBe('two');
 		expect(configured).not.toHaveBeenCalled();

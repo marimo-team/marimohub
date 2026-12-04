@@ -41,7 +41,7 @@ it('loads only for code fields and preserves edits when the chunk fails', async 
 		target: { value: '{"draft":true}' },
 	});
 	await act(async () => loader.reject(new Error('Chunk unavailable')));
-	expect(loader.load).toHaveBeenCalledTimes(1);
+	expect(loader.load).toHaveBeenCalledOnce();
 	expect(await screen.findByText(/code editor could not load/)).toBeInTheDocument();
 	expect(screen.getByRole('textbox', { name: 'Settings' })).toHaveValue('{"draft":true}');
 	fireEvent.change(screen.getByRole('textbox', { name: 'Settings' }), { target: { value: '{}' } });

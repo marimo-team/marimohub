@@ -23,9 +23,9 @@ it('loads only on first open and stays mounted for close animations', async () =
 	expect(screen.getByText('Closed')).toBeVisible();
 	expect(unmounted).not.toHaveBeenCalled();
 	rerender(<Dialog isOpen onClose={() => {}} />);
-	expect(load).toHaveBeenCalledTimes(1);
+	expect(load).toHaveBeenCalledOnce();
 	unmount();
-	expect(unmounted).toHaveBeenCalledTimes(1);
+	expect(unmounted).toHaveBeenCalledOnce();
 });
 
 it('closes a failed dialog without replacing the shell and retries on reopen', async () => {

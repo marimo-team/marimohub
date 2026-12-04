@@ -190,7 +190,7 @@ describe('change request routes', () => {
 		});
 		const current = await expectOk(await api.request('GET', sessionPath()));
 		expect(current.pending_publish_request_id).toBeUndefined();
-		expect(openChangeRequest).toHaveBeenCalledTimes(1);
+		expect(openChangeRequest).toHaveBeenCalledOnce();
 		expect(openChangeRequest.mock.calls[0][0]).toMatchObject(edits);
 		await api.deps.services.sessions.markTerminated(projectId, sessionId);
 		expect(await expectOk(await setup.request('GET', path))).toEqual({
@@ -198,7 +198,7 @@ describe('change request routes', () => {
 			...published,
 		});
 		expect(await expectOk(await confirmDraft(setup, id))).toEqual(published);
-		expect(openChangeRequest).toHaveBeenCalledTimes(1);
+		expect(openChangeRequest).toHaveBeenCalledOnce();
 		await expectOk(await api.request('DELETE', path));
 		await expectError(await api.request('GET', path), 404);
 	});

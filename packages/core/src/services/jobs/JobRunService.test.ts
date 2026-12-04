@@ -326,7 +326,7 @@ describe('JobRunService', () => {
 		const first = await runs.scanRunsPage(pid, nid, job.id, 1, undefined);
 		expect(first.items).toEqual([]);
 		expect(first.nextRunId).toBe(newer.run_id);
-		expect(list).toHaveBeenCalledTimes(1);
+		expect(list).toHaveBeenCalledOnce();
 		const last = await runs.scanRunsPage(pid, nid, job.id, 1, first.nextRunId!);
 		expect(last.items.map((r) => r.run_id)).toEqual([older.run_id]);
 		expect(last.nextRunId).toBeNull();

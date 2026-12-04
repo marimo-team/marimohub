@@ -73,7 +73,7 @@ describe('ObjectUploadButton', () => {
 	it('uploads the whole batch and refreshes once', async () => {
 		uploader.mockResolvedValue(new Response());
 		const { onComplete } = setup([first, second]);
-		await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
 		expect(uploader.mock.calls.map((call) => call[2].path)).toEqual([
 			'folder/first.csv',
 			'folder/second.csv',
@@ -89,7 +89,7 @@ describe('ObjectUploadButton', () => {
 		expect(await screen.findByRole('alert')).toHaveTextContent('first.csv: Write denied.');
 		expect(screen.getByRole('alert')).not.toHaveTextContent('resume');
 		expect(uploader).toHaveBeenCalledTimes(2);
-		expect(onComplete).toHaveBeenCalledTimes(1);
+		expect(onComplete).toHaveBeenCalledOnce();
 	});
 
 	it('offers resume only for interrupted transfers and does not refresh a failed batch', async () => {
@@ -108,7 +108,7 @@ describe('ObjectUploadButton', () => {
 		await setupUser().click(screen.getByRole('button', { name: 'Cancel upload' }));
 		expect(await screen.findByRole('alert')).toHaveTextContent('Upload cancelled.');
 		expect(signal?.aborted).toBe(true);
-		expect(uploader).toHaveBeenCalledTimes(1);
+		expect(uploader).toHaveBeenCalledOnce();
 		expect(onComplete).not.toHaveBeenCalled();
 		expect(screen.getByRole('button', { name: 'Upload' })).toBeEnabled();
 	});
@@ -131,8 +131,8 @@ describe('ObjectUploadButton', () => {
 		const { onComplete } = setup([first, second]);
 		await setupUser().click(screen.getByRole('button', { name: 'Cancel upload' }));
 		expect(await screen.findByRole('alert')).toHaveTextContent('Upload cancelled.');
-		expect(uploader).toHaveBeenCalledTimes(1);
-		expect(onComplete).toHaveBeenCalledTimes(1);
+		expect(uploader).toHaveBeenCalledOnce();
+		expect(onComplete).toHaveBeenCalledOnce();
 	});
 
 	it('refreshes when the publication response is lost', async () => {
@@ -143,7 +143,7 @@ describe('ObjectUploadButton', () => {
 		});
 		const { onComplete } = setup([first]);
 		expect(await screen.findByRole('alert')).toHaveTextContent('Connection lost.');
-		expect(onComplete).toHaveBeenCalledTimes(1);
+		expect(onComplete).toHaveBeenCalledOnce();
 	});
 
 	it('restarts a conflicted upload only after explicit confirmation', async () => {
@@ -157,7 +157,7 @@ describe('ObjectUploadButton', () => {
 			.mockReturnValueOnce(false)
 			.mockReturnValueOnce(true);
 		await setupUser().click(restart);
-		expect(uploader).toHaveBeenCalledTimes(1);
+		expect(uploader).toHaveBeenCalledOnce();
 		uploader.mockResolvedValueOnce(new Response());
 		await setupUser().click(restart);
 		await waitFor(() => expect(uploader).toHaveBeenCalledTimes(2));
@@ -172,7 +172,7 @@ describe('ObjectUploadButton', () => {
 		const signal = uploader.mock.calls[0]?.[3]?.signal;
 		unmount();
 		await waitFor(() => expect(signal?.aborted).toBe(true));
-		expect(uploader).toHaveBeenCalledTimes(1);
+		expect(uploader).toHaveBeenCalledOnce();
 		expect(onComplete).not.toHaveBeenCalled();
 	});
 
@@ -194,7 +194,7 @@ describe('ObjectUploadButton', () => {
 			rerender(<ObjectUploadButton {...destination} onComplete={onComplete} />);
 			expect(screen.queryByRole('button', { name: 'Restart first.csv' })).not.toBeInTheDocument();
 			expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-			expect(uploader).toHaveBeenCalledTimes(1);
+			expect(uploader).toHaveBeenCalledOnce();
 		},
 	);
 
@@ -214,7 +214,7 @@ describe('ObjectUploadButton', () => {
 		await waitFor(() => expect(signal?.aborted).toBe(true));
 		expect(screen.getByRole('button', { name: 'Upload' })).toBeEnabled();
 		expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-		expect(uploader).toHaveBeenCalledTimes(1);
+		expect(uploader).toHaveBeenCalledOnce();
 		expect(onComplete).not.toHaveBeenCalled();
 	});
 
@@ -242,7 +242,7 @@ describe('ObjectUploadButton', () => {
 					onComplete={nextComplete}
 				/>,
 			);
-			await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
+			await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
 			expect(client.getQueryState(previousListing)).toBeUndefined();
 			expect(signal?.aborted).toBe(true);
 			expect(nextComplete).not.toHaveBeenCalled();

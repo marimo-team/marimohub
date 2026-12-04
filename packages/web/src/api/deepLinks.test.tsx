@@ -34,7 +34,7 @@ describe.each([false, true])('project-read authority (boot=%s)', (boot) => {
 		}
 		expect(client.getQueryData(appKey)).toEqual(app);
 		expect(client.getQueryState(projectKeys.detail(target.project_id))).toBeUndefined();
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 });
 
@@ -62,7 +62,7 @@ it('does not overwrite app permissions with a late response after unmount', asyn
 	const { client, unmount } = renderHookWithClient(() => useDeepLinkQuery('sales'), {
 		toaster: false,
 	});
-	await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+	await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
 	unmount();
 	client.setQueryData(appKey, { ...summary, can: { run: false } });
 	await act(async () => {
@@ -80,6 +80,6 @@ describe('failed deep-link resolutions', () => {
 		});
 		await waitFor(() => expect(result.current.isError).toBe(true));
 		expect(client.getQueryData(appKey)).toBeUndefined();
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 });

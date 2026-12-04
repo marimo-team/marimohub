@@ -267,7 +267,7 @@ describe('BigQuery failure boundaries', () => {
 			await expect(browser.listNamespaces(source, { limit: 1 })).rejects.toThrow(
 				'BigQuery authentication failed. Check the service-account credentials.',
 			);
-			expect(fetch).toHaveBeenCalledTimes(1);
+			expect(fetch).toHaveBeenCalledOnce();
 		},
 	);
 
@@ -288,7 +288,7 @@ describe('BigQuery failure boundaries', () => {
 		await expect(browser.listNamespaces(source, { limit: 1 })).rejects.toThrow(
 			'BigQuery authentication failed. Check the service-account credentials.',
 		);
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 
 	it('reports revoked row access even when metadata access succeeds', async () => {
@@ -463,7 +463,7 @@ describe('BigQuery token reuse and deadlines', () => {
 		);
 		const aborted = browser.listNamespaces(source, { limit: 1, signal: controller.signal });
 		const assertion = expect(aborted).rejects.toThrow('canceled');
-		await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
 		const shared = browser.listNamespaces(source, { limit: 1 });
 		// Both credential hashes must finish so the second caller joins the pending fetch.
 		await vi.waitFor(() => expect(cacheGet).toHaveBeenCalledTimes(2));

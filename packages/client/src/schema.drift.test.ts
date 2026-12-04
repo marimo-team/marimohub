@@ -35,6 +35,6 @@ describe('client schema drift', () => {
 			while (committed[index] === expected[index]) index++;
 			expect(committed.slice(index, index + 120)).toBe(expected.slice(index, index + 120));
 		}
-		expect(committed.length).toBe(expected.length);
+		expect(committed).toHaveLength(expected.length);
 	});
 });

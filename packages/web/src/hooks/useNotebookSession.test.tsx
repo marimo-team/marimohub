@@ -273,7 +273,7 @@ describe('useNotebookSession', () => {
 		const { unmount } = renderHookWithClient(() => useNotebookSession(PID, NID, { mode: 'app' }), {
 			toaster: false,
 		});
-		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
 		unmount();
 		await act(async () =>
 			pending.resolve(
@@ -366,12 +366,12 @@ describe('useNotebookSession', () => {
 
 		rerender({ enabled: true });
 		await waitFor(() => expect(result.current.session).not.toBeNull());
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 
 		rerender({ enabled: false });
 		rerender({ enabled: true });
 		await act(async () => {});
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 
 	it('reports a provisioning session as not running until it has a preview URL', async () => {

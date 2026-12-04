@@ -284,7 +284,7 @@ describe('AuthorizationService: label constraints', () => {
 			{ kind: 'project', project: unlabeled },
 		]);
 		expect(decisions.map((d) => d.allowed)).toEqual([true, true, true]);
-		expect(resolve).toHaveBeenCalledTimes(1);
+		expect(resolve).toHaveBeenCalledOnce();
 	});
 
 	it('constrains session and session-start resources on labeled projects too', async () => {
@@ -417,7 +417,7 @@ describe('AuthorizationService: adapter trust boundary', () => {
 		expect(decisions.map((d) => d.allowed)).toEqual([true, true, true, true]);
 		expect(evaluate).not.toHaveBeenCalled();
 		// One call for four resources (1 + 0 + 2 + 1 label sets), input order kept.
-		expect(evaluateMany).toHaveBeenCalledTimes(1);
+		expect(evaluateMany).toHaveBeenCalledOnce();
 		expect(evaluateMany.mock.calls[0][2]).toHaveLength(4);
 	});
 
@@ -624,7 +624,7 @@ describe('request subject context memo', () => {
 		]);
 		expect(decisions.every((decision) => decision.allowed)).toBe(true);
 		await authz.authorize(user, 'project.read', resource);
-		expect(resolve).toHaveBeenCalledTimes(1);
+		expect(resolve).toHaveBeenCalledOnce();
 		await authz.authorize({ ...user }, 'project.read', resource);
 		expect(resolve).toHaveBeenCalledTimes(2);
 	});
@@ -662,7 +662,7 @@ describe('request subject context memo', () => {
 			const decisions = Promise.all(
 				Array.from({ length: 3 }, () => authz.authorize(user, 'project.read', resource)),
 			);
-			await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce());
 			if (failure === 'rejected') pending.reject(new Error('provider unavailable'));
 			else
 				pending.resolve(
@@ -673,7 +673,7 @@ describe('request subject context memo', () => {
 							}),
 				);
 			expect((await decisions).every((decision) => !decision.allowed)).toBe(true);
-			expect(resolve).toHaveBeenCalledTimes(1);
+			expect(resolve).toHaveBeenCalledOnce();
 			expect((await authz.authorize(user, 'project.read', resource)).allowed).toBe(true);
 			expect(resolve).toHaveBeenCalledTimes(2);
 		},

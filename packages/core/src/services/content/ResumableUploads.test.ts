@@ -91,7 +91,7 @@ describe('resumable workspace uploads', () => {
 		const bytes = await (await bucket.get(
 			paths.project(pid).notebook(nid).workspaceFile('data.bin'),
 		))!.bytes();
-		expect(bytes.length).toBe(UPLOAD_PART_BYTES + 3);
+		expect(bytes).toHaveLength(UPLOAD_PART_BYTES + 3);
 		expect([...bytes.slice(-4)]).toEqual([9, 4, 5, 6]);
 		await service.write(pid, nid, 'data.bin', new Uint8Array([1]), actor);
 		expect(await service.completeUpload(pid, nid, upload.id, actor)).toEqual(item);
@@ -218,7 +218,7 @@ describe('resumable workspace uploads', () => {
 		await expect(uploads.complete(upload.id, actor, async () => publish)).rejects.toThrow(
 			'interrupted',
 		);
-		expect(publish).toHaveBeenCalledTimes(1);
+		expect(publish).toHaveBeenCalledOnce();
 	});
 });
 
@@ -271,7 +271,7 @@ describe('upload failure recovery', () => {
 			await expect(uploads.complete(upload.id, actor, async () => publish)).resolves.toEqual({
 				size: 100,
 			});
-			expect(publish).toHaveBeenCalledTimes(1);
+			expect(publish).toHaveBeenCalledOnce();
 		},
 	);
 
@@ -313,7 +313,7 @@ describe('upload failure recovery', () => {
 		gate.resolve();
 		const results = await Promise.allSettled(completions);
 		expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
-		expect(publish).toHaveBeenCalledTimes(1);
+		expect(publish).toHaveBeenCalledOnce();
 	});
 
 	it('does not publish when cancellation wins during preparation', async () => {
@@ -482,7 +482,7 @@ describe('upload receipt invariants', () => {
 			size: 0,
 		});
 		expect((await uploads.get(upload.id, actor)).status).toBe('complete');
-		expect(publish).toHaveBeenCalledTimes(1);
+		expect(publish).toHaveBeenCalledOnce();
 		vi.setSystemTime(upload.expires_at + 7 * UPLOAD_RETENTION_MS);
 		await expect(uploads.get(upload.id, actor)).rejects.toThrow('expired');
 	});

@@ -194,7 +194,7 @@ describe('folder import review', () => {
 		expect(screen.queryByRole('combobox', { name: 'Compute profile' })).not.toBeInTheDocument();
 		await user.click(screen.getByRole('button', { name: 'Import 1 notebook' }));
 		await screen.findByText('1 of 1 imported');
-		expect(notebookImports.prepare).toHaveBeenCalledTimes(1);
+		expect(notebookImports.prepare).toHaveBeenCalledOnce();
 		const bytes = vi.mocked(notebookImports.prepare).mock.calls[0][1];
 		const packed = unzipSync(bytes);
 		expect(packed['b/revenue.py']).toBeDefined();
@@ -218,7 +218,7 @@ describe('folder import review', () => {
 		await screen.findByText('2 of 2 imported');
 		expect(notebookImports.publish).toHaveBeenCalledTimes(2);
 		expect(notebookImports.get).toHaveBeenCalledExactlyOnceWith('proj-one', 'imp-one');
-		expect(notebookImports.prepare).toHaveBeenCalledTimes(1);
+		expect(notebookImports.prepare).toHaveBeenCalledOnce();
 	});
 
 	it('publishes an entry that is absent from the import outcome', async () => {
@@ -246,7 +246,7 @@ describe('folder import review', () => {
 		renderDialog(onClose);
 		await choose();
 		await user.click(screen.getByRole('button', { name: 'Import 2 notebooks' }));
-		await waitFor(() => expect(notebookImports.publish).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(notebookImports.publish).toHaveBeenCalledOnce());
 		await user.keyboard('{Escape}');
 		await user.click(dismissButton());
 		expect(onClose).not.toHaveBeenCalled();
@@ -256,7 +256,7 @@ describe('folder import review', () => {
 		await user.click(screen.getByRole('button', { name: 'Stop import' }));
 		await act(async () => finish({ id: 'first', title: 'First' } as never));
 		await screen.findByText('1 of 2 imported');
-		expect(notebookImports.publish).toHaveBeenCalledTimes(1);
+		expect(notebookImports.publish).toHaveBeenCalledOnce();
 		expect(screen.getByText('Queued')).toBeInTheDocument();
 		await user.click(footerCloseButton());
 		const confirmation = await screen.findByRole('dialog', { name: 'Leave unfinished import?' });
@@ -277,10 +277,10 @@ describe('folder import review', () => {
 		const view = renderDialog();
 		await choose();
 		await user.click(screen.getByRole('button', { name: 'Import 2 notebooks' }));
-		await waitFor(() => expect(notebookImports.publish).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(notebookImports.publish).toHaveBeenCalledOnce());
 		view.unmount();
 		await act(async () => finish({ id: 'first', title: 'First' } as never));
-		expect(notebookImports.publish).toHaveBeenCalledTimes(1);
+		expect(notebookImports.publish).toHaveBeenCalledOnce();
 	});
 	it.each(['upload failure', 'manifest mismatch'])(
 		'returns to review after %s and preserves edits',
@@ -337,7 +337,7 @@ describe('folder import review', () => {
 				}),
 		);
 		await user.click(screen.getByRole('button', { name: 'Check outcomes and retry' }));
-		await waitFor(() => expect(notebookImports.get).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(notebookImports.get).toHaveBeenCalledOnce());
 		await user.click(screen.getByRole('button', { name: 'Stop import' }));
 		expect(screen.getByRole('button', { name: 'Stopping…' })).toBeDisabled();
 		await act(async () => finish(outcomes()));
@@ -404,7 +404,7 @@ describe('folder import review', () => {
 		expect(vi.mocked(notebookImports.publish).mock.calls[2]).toEqual(
 			vi.mocked(notebookImports.publish).mock.calls[0],
 		);
-		expect(notebookImports.prepare).toHaveBeenCalledTimes(1);
+		expect(notebookImports.prepare).toHaveBeenCalledOnce();
 	});
 
 	it('shows the generated file allowance and blocks an over-capacity upload', async () => {
