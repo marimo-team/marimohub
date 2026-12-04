@@ -179,6 +179,8 @@ export interface HostCatalog extends HostCatalogSnapshot {
 	sessions: Map<ProjectId, Session[]>;
 }
 
+export const HUB_HOST = { operations: OPERATIONS };
+
 export async function catalogEvents(
 	rawDeps: ApiDeps,
 	principal: AuthenticatedPrincipal,
@@ -186,7 +188,7 @@ export async function catalogEvents(
 ): Promise<HostCatalog> {
 	// SSE can refresh the catalog repeatedly after the caller's access changes.
 	const deps = withRequestMemo(rawDeps);
-	const events: HostEvent[] = [{ event: 'host', data: { host: { operations: OPERATIONS } } }];
+	const events: HostEvent[] = [{ event: 'host', data: { host: HUB_HOST } }];
 	const sessionsByProject = new Map<ProjectId, Session[]>();
 	const projects = await deps.services.projects.listProjects({
 		subject: principal,

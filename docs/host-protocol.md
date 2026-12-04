@@ -176,9 +176,9 @@ the kinds they requested.
   downstream replay log.
 - Notebook streams recheck the bearer token and notebook access when the catalog changes, and at
   least every 30 seconds. A revoked token or permission ends the stream.
-- The hub recomputes the catalog when the catalog pointer changes, and otherwise every five
-  seconds. Permission and session changes can take that long to appear. Catalog polling can omit
-  intermediate states.
+- `kinds=host` returns static host operations and rechecks the bearer token without reading the catalog.
+- Other catalog streams refresh when the catalog pointer changes or every five seconds. Permission
+  and session changes can take that long to appear. Polling can omit intermediate states.
 - Runtime events keep their upstream order within each batch.
 
 If the compute adapter supports `connectExisting`, catalog discovery uses it. Other adapters

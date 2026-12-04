@@ -112,6 +112,9 @@ export interface HostPlatform<
 	/** Decisions with IDs under this prefix are answered by `ensureRuntime`, not the runtime. */
 	decisionPrefix?: string;
 
+	/** When supplied, host-only subscriptions can use this record for their entire lifetime. */
+	staticHost?: { operations: readonly string[] };
+	initializeResources?(principal: P): Promise<void>;
 	catalog(principal: P, signal: AbortSignal): Promise<S>;
 	/** A cheap change token; the catalog is recomputed when it moves or on a fixed cadence. */
 	catalogVersion(principal: P): Promise<string | null>;
