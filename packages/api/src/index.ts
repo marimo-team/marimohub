@@ -23,6 +23,8 @@ export {
 	CREDENTIAL_HEADERS,
 	isCredentialHeader,
 	forwardHttp,
+	isRuntimeSaveRequest,
+	observeRuntimeSave,
 	sandboxProxyMiddleware,
 	UNSAFE_RESPONSE_HEADERS,
 } from './sandboxProxy';

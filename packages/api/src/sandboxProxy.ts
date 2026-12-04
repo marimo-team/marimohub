@@ -592,6 +592,7 @@ export function isRuntimeSaveRequest(request: Request, targetUrl: string): boole
 	);
 }
 
+/** Records save intent before scheduling asynchronous artifact capture. */
 export async function observeRuntimeSave(
 	deps: ApiDeps,
 	request: Request,
