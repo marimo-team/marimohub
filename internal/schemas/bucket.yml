@@ -2723,7 +2723,7 @@ paths:
         '204':
           description: Stored.
   /_system/host-retry-cleanup.json:
-    summary: Shared progress for bounded host receipt compaction.
+    summary: Backfill cursor and completion record for the host retry expiry index.
     parameters: []
     x-mutability: cas
     x-owner: HostRetryStore
@@ -2753,9 +2753,50 @@ paths:
       responses:
         '204':
           description: Stored.
+  /_system/host-retry-expiry/{expires}_{id}.json:
+    summary: Expiry-ordered work item for host receipt compaction.
+    parameters:
+      - name: expires
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    x-mutability: immutable
+    x-owner: HostRetryStore
+    get:
+      operationId: read_system_host_retry_expiry_json
+      summary: Read HostRetryExpiry
+      tags:
+        - ops
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostRetryExpiry'
+    put:
+      operationId: write_system_host_retry_expiry_json
+      summary: Write HostRetryExpiry
+      tags:
+        - ops
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HostRetryExpiry'
+      responses:
+        '204':
+          description: Stored.
   /_system/host-retries/{digest}.json:
-    summary: Shared host mutation claim, runtime binding, and retry receipt.
-      Compacted receipts are deleted after 24 h.
+    summary: Shared host mutation claim, runtime binding, and retry receipt. Expired
+      receipts retain a compact CAS head.
     parameters:
       - name: digest
         in: path
@@ -9564,6 +9605,18 @@ components:
       properties:
         after:
           type: string
+        indexed:
+          type: boolean
+    HostRetryExpiry:
+      type: object
+      properties:
+        digest:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        source_etag:
+          type: string
+      required:
+        - digest
     HostRetryRecord:
       anyOf:
         - type: object
@@ -9600,6 +9653,10 @@ components:
               required:
                 - status
                 - body
+            cleanup_id:
+              type: string
+              format: uuid
+              pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
           required:
             - schema_version
             - fingerprint
@@ -9641,6 +9698,10 @@ components:
               required:
                 - status
                 - body
+            cleanup_id:
+              type: string
+              format: uuid
+              pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
           required:
             - schema_version
             - fingerprint

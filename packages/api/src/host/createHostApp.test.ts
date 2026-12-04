@@ -333,6 +333,37 @@ describe('hub host protocol', () => {
 		);
 	});
 
+	it('rejects a token revoked while the notebook creation body is being buffered', async () => {
+		const { app, deps, project, setUser } = await setup();
+		const create = vi.spyOn(deps.services.notebooks, 'createNotebook');
+		const body = new ReadableStream<Uint8Array>(
+			{
+				pull(controller) {
+					setUser(null);
+					controller.enqueue(
+						new TextEncoder().encode(JSON.stringify({ project_id: project.id, name: 'Revoked' })),
+					);
+					controller.close();
+				},
+			},
+			{ highWaterMark: 0 },
+		);
+		const init = {
+			method: 'POST',
+			headers: {
+				Authorization: 'Bearer test',
+				'Transfer-Encoding': 'chunked',
+				'Content-Type': 'application/json',
+				'Idempotency-Key': 'revoked-upload',
+			},
+			body,
+			duplex: 'half',
+		};
+		const response = await app.request(`${HOST_PREFIX}/notebooks`, init);
+		expect(response.status).toBe(401);
+		expect(create).not.toHaveBeenCalled();
+	});
+
 	it('requires bearer credential provenance and returns protocol problems', async () => {
 		const { app, request, setUser } = await setup();
 		const missing = await app.request(`${HOST_PREFIX}/events`);
@@ -961,7 +992,9 @@ describe('hub host protocol', () => {
 		const response = await run();
 		expect(response.status).toBe(202);
 		expect(await response.json()).toMatchObject({ id: 'accepted-run', status: 'completed' });
-		expect(bridge.mock.calls[0][1]).toEqual(bridge.mock.calls[1][1]);
+		const { redispatchBefore, ...retried } = bridge.mock.calls[1][1];
+		expect(redispatchBefore).toEqual(expect.any(Number));
+		expect(bridge.mock.calls[0][1]).toEqual(retried);
 		expect(connect.mock.calls.every(([sandboxId]) => sandboxId === session.sandbox_id)).toBe(true);
 		expect(create).not.toHaveBeenCalled();
 	});

@@ -933,6 +933,38 @@ paths:
       responses:
         '204':
           description: Accepted.
+  /kinds/mcp_server/config:
+    summary: MCP server
+    description: Use selected tools from a remote MCP server in project chat.
+    x-kind-schema-version: 1
+    x-category: other
+    x-brand-color: '#475569'
+    x-secret-paths:
+      - bearer_token
+    x-supports-test: false
+    x-requirements: []
+    get:
+      operationId: read_mcp_server_config
+      summary: Stored mcp_server config
+      responses:
+        '200':
+          description: A stored config every reader and migration must accept.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/mcp_server_stored'
+    put:
+      operationId: write_mcp_server_config
+      summary: Input mcp_server config
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/mcp_server'
+      responses:
+        '204':
+          description: Accepted.
   /kinds/mongodb/config:
     summary: MongoDB
     description: MongoDB or Atlas cluster reachable from PyMongo.
@@ -5019,6 +5051,84 @@ components:
         - version
         - deno
         - typst
+      additionalProperties: false
+    mcp_server:
+      type: object
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          allOf:
+            - pattern: ^https?:\/\/[^@\s/?#]+(?:\/[^\s?#]*)?$
+            - pattern: ^https:\/\/
+          format: uri
+          x-marimohub-refinement: A valid http(s) base URL with an authority, no userinfo,
+            query, fragment, or port 0
+          description: Streamable HTTP endpoint
+        allowed_tools:
+          description: Exact tool names available in project chat. An empty list exposes
+            no tools.
+          maxItems: 64
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+                pattern: ^[A-Za-z0-9._-]{1,128}$
+            required:
+              - name
+            additionalProperties: false
+        bearer_token:
+          description: Shared server credential
+          type: string
+          minLength: 1
+          x-marimohub-secret: true
+          writeOnly: true
+        send_user_identity:
+          description: Send a signed user and project assertion with approved tool calls
+          type: boolean
+      required:
+        - url
+      additionalProperties: false
+    mcp_server_stored:
+      type: object
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          allOf:
+            - pattern: ^https?:\/\/[^@\s/?#]+(?:\/[^\s?#]*)?$
+            - pattern: ^https:\/\/
+          format: uri
+          x-marimohub-refinement: A valid http(s) base URL with an authority, no userinfo,
+            query, fragment, or port 0
+          description: Streamable HTTP endpoint
+        allowed_tools:
+          description: Exact tool names available in project chat. An empty list exposes
+            no tools.
+          maxItems: 64
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+                pattern: ^[A-Za-z0-9._-]{1,128}$
+            required:
+              - name
+            additionalProperties: false
+        bearer_token:
+          oneOf:
+            - $ref: '#/components/schemas/ManagedStoredSecret'
+            - $ref: '#/components/schemas/ReferenceStoredSecret'
+          x-marimohub-secret: true
+          description: Shared server credential
+        send_user_identity:
+          description: Send a signed user and project assertion with approved tool calls
+          type: boolean
+      required:
+        - url
       additionalProperties: false
     mongodb:
       type: object

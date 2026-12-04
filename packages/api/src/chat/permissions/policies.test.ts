@@ -11,6 +11,35 @@ describe('consent policies', () => {
 		).toBe(undefined);
 	});
 
+	it('keeps nested external arguments visible while masking credentials at every depth', () => {
+		const tool = {
+			name: 'mcp__publish__draft',
+			external: {
+				server: 'publish',
+				key: 'revision',
+				tool: 'draft',
+				endpoint: 'https://publish.example/mcp',
+			},
+		};
+		const args = Array.from({ length: 16 }).reduce<Record<string, unknown>>(
+			(child) => ({ nested: child }),
+			{ message: 'Keep this visible', api_key: 'private' },
+		);
+		const card = permissionRequest(tool, args)!;
+		const display = card.details.find(({ label }) => label === 'Arguments')!.value;
+		expect(display).toContain('Keep this visible');
+		expect(display).toContain('[Redacted]');
+		expect(display).not.toContain('private');
+		const expanded = { items: Array.from({ length: 570 }, () => ({ api_key: '' })) };
+		expect(JSON.stringify(expanded, null, 2).length).toBeLessThan(
+			CHAT_LIMITS.consentDetailCharacters,
+		);
+		expect(oversizedDetail(tool, expanded)).toEqual({
+			label: 'Arguments',
+			limit: CHAT_LIMITS.consentDetailCharacters,
+		});
+	});
+
 	it('shows the code a user is asked to approve, in full up to the cap', () => {
 		const code = 'x'.repeat(CHAT_LIMITS.consentDetailCharacters);
 		const tool = { name: 'execute_code' };

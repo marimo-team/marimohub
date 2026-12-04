@@ -20,12 +20,14 @@ const session: Session = {
 function renderControl({
 	status,
 	isProvisioning = false,
+	isRecoveringStop = false,
 	error,
 	onStop = () => {},
 	onRestart,
 }: {
 	status?: Session['status'];
 	isProvisioning?: boolean;
+	isRecoveringStop?: boolean;
 	error?: string;
 	onStop?: () => void;
 	onRestart?: () => void;
@@ -36,6 +38,7 @@ function renderControl({
 			profiles={[]}
 			allowOverride={false}
 			isProvisioning={isProvisioning}
+			isRecoveringStop={isRecoveringStop}
 			error={error}
 			onStop={onStop}
 			onRestart={onRestart}
@@ -60,6 +63,11 @@ describe('SessionControl status feedback', () => {
 			expect(trigger.querySelector('.animate-pulse') !== null).toBe(pulsing);
 		},
 	);
+
+	it('shows recovery while the previous editor is stopping', () => {
+		renderControl({ isProvisioning: true, isRecoveringStop: true });
+		expect(screen.getByRole('button', { name: 'Session Recovering — details' })).toBeVisible();
+	});
 
 	it('keeps session controls available for an unrecognized server status', () => {
 		renderControl({ status: 'restarting' as Session['status'] });

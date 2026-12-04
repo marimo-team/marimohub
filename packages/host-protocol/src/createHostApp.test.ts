@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
+import { parseEvents, streamEventSchema } from './testFixtures';
 import { createHostApp } from './createHostApp';
 import type { HostEvent, HostReply } from './events';
 import { MemoryHostRetryStore } from './memoryRetryStore';
@@ -10,7 +11,13 @@ import type {
 	HostPlatform,
 	HostRuntimeHandle,
 } from './platform';
-import { HostProblemError, OPERATIONS, RUNTIME_OPERATIONS, RUNTIME_ROUTES } from './protocol';
+import {
+	HostProblemError,
+	MAX_BODY_BYTES,
+	OPERATIONS,
+	RUNTIME_OPERATIONS,
+	RUNTIME_ROUTES,
+} from './protocol';
 
 interface Principal {
 	id: string;
@@ -33,7 +40,10 @@ const DECISION_PREFIX = 'fake:';
 function fakePlatform() {
 	const projects = new Map([['p1', { id: 'p1', name: 'Project' }]]);
 	const notebooks = new Map([
-		['p1/n1', { id: 'p1/n1', project_id: 'p1', name: 'Notebook', modified_at: '2026-01-01' }],
+		[
+			'p1/n1',
+			{ id: 'p1/n1', project_id: 'p1', name: 'Notebook', modified_at: '2026-01-01T00:00:00Z' },
+		],
 	]);
 	const writers = new Set(['alice']);
 	const running = new Map<string, Runtime>();
@@ -46,7 +56,7 @@ function fakePlatform() {
 		notebook: { id: 'local', operations: [] },
 	});
 	type Platform = HostPlatform<Principal, Notebook, Runtime, Snapshot>;
-	const ready: HostEvent = { event: 'ready', data: {} };
+	const ready: HostEvent = { event: 'ready', id: '1', data: {} };
 	const callRuntime = vi.fn<Platform['callRuntime']>(async (_principal, _runtime, request) =>
 		request.method === 'GET' ? reply(200, undefined, [ready]) : reply(200, {}),
 	);
@@ -232,32 +242,23 @@ function streamText(response: Response) {
 async function readUntilReady(response: Response): Promise<HostEvent[]> {
 	expect(response.status).toBe(200);
 	expect(response.headers.get('content-type')).toContain('text/event-stream');
-	const reader = response.body!.getReader();
-	const decoder = new TextDecoder();
-	let text = '';
-	while (!text.includes('event: ready\n')) {
-		const chunk = await reader.read();
-		if (chunk.done) break;
-		text += decoder.decode(chunk.value, { stream: true });
+	const stream = streamText(response);
+	try {
+		await stream.until('event: ready\n');
+		return parseEvents(stream.text);
+	} finally {
+		await stream.cancel();
 	}
-	await reader.cancel();
-	return text
-		.split('\n\n')
-		.filter((block) => block.startsWith('event:') || block.startsWith('id:'))
-		.map((block) => {
-			const fields = Object.fromEntries(
-				block.split('\n').map((line) => {
-					const [name, ...rest] = line.split(': ');
-					return [name, rest.join(': ')];
-				}),
-			);
-			return {
-				event: fields.event,
-				id: fields.id,
-				data: JSON.parse(fields.data ?? '{}') as Record<string, unknown>,
-			};
-		});
 }
+
+function snapshotAttachment(events: HostEvent[], schema: ReturnType<typeof streamEventSchema>) {
+	for (const event of events) schema.parse(event);
+	expect(events.at(-1)?.event).toBe('ready');
+	return events.find((event) => event.event === 'attachment')?.data.attachment;
+}
+
+const notebookEvent = streamEventSchema('NotebookStreamEvent');
+const catalogEvent = streamEventSchema('CatalogStreamEvent');
 
 describe('generic host app', () => {
 	it('executes scratch code, interrupts without a body, and replays the acknowledgement', async () => {
@@ -374,6 +375,37 @@ describe('generic host app', () => {
 		expect(ensureRuntime).not.toHaveBeenCalled();
 	});
 
+	it.each([null, 'Bearer invalid'])(
+		'rejects %s credentials before reading the body',
+		async (authorization) => {
+			const { app } = fakePlatform();
+			const pull = vi.fn(() => {
+				throw new Error('Unauthenticated request body was read');
+			});
+			const headers = new Headers({ 'Transfer-Encoding': 'chunked' });
+			if (authorization) headers.set('Authorization', authorization);
+			const init = {
+				method: 'POST',
+				headers,
+				body: new ReadableStream<Uint8Array>({ pull }, { highWaterMark: 0 }),
+				duplex: 'half',
+			};
+			const response = await app.request(`${PREFIX}/notebooks`, init);
+			expect(pull).not.toHaveBeenCalled();
+			expect(response.status).toBe(401);
+			expect(response.headers.get('WWW-Authenticate')).toBe('Bearer realm="fake"');
+		},
+	);
+
+	it('enforces the body limit on authenticated chunked requests', async () => {
+		const { request } = fakePlatform();
+		const response = await request('POST', '/notebooks', {
+			body: 'a'.repeat(MAX_BODY_BYTES + 1),
+			headers: { 'Transfer-Encoding': 'chunked' },
+		});
+		expect(response.status).toBe(413);
+	});
+
 	it('answers the route table independently of the mount prefix', async () => {
 		const { request } = fakePlatform();
 		const unauthorized = await request('GET', '/events', { as: null });
@@ -418,7 +450,11 @@ describe('generic host app', () => {
 		const { request, writers } = fakePlatform();
 		const body = { project_id: 'p1', name: 'Fresh' };
 		expect((await request('POST', '/notebooks', { body })).status).toBe(400);
-		const created = await request('POST', '/notebooks', { body, key: 'k1' });
+		const created = await request('POST', '/notebooks', {
+			body,
+			key: 'k1',
+			headers: { 'Transfer-Encoding': 'chunked' },
+		});
 		expect(created.status).toBe(201);
 		const record = (await created.json()) as HostNotebookRecord;
 		expect(record).toMatchObject({ id: 'p1/n2', name: 'Fresh', path: null });
@@ -672,6 +708,28 @@ describe('generic host app', () => {
 			await stream.cancel();
 		}
 	});
+
+	it.each([null, 'editor-1'])(
+		'decodes notebook and catalog snapshots through ready with attachment identity %s',
+		async (identity) => {
+			const { request } = fakePlatform();
+			const notebook = streamText(
+				await request('GET', '/notebooks/p1%2Fn1/events', {
+					headers: identity === null ? {} : { 'Marimo-Attachment-Identity': identity },
+				}),
+			);
+			try {
+				await notebook.until('event: ready\n');
+				const notebookEvents = parseEvents(notebook.text);
+				const catalogEvents = await readUntilReady(await request('GET', '/events'));
+				const attachment = snapshotAttachment(notebookEvents, notebookEvent);
+				expect(attachment).toMatchObject({ identity, notebook_id: 'p1/n1' });
+				expect(snapshotAttachment(catalogEvents, catalogEvent)).toEqual(attachment);
+			} finally {
+				await notebook.cancel();
+			}
+		},
+	);
 
 	it('removes the attachment when the notebook stream fails before its first poll', async () => {
 		const { request, platform } = fakePlatform();

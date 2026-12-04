@@ -1,11 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { parseEvents, readFixture } from './testFixtures';
 import { z } from 'zod';
 import { describe, expect, it } from 'vitest';
 import { mapRuntimeEvent, mapRuntimeProblem, NOTEBOOK_KINDS, RUNTIME_ROUTES } from './protocol';
 
-const source = new URL('../../../internal/host-protocol/vendor/', import.meta.url);
 function fixture(path: string) {
-	return JSON.parse(readFileSync(new URL(path, source), 'utf8'));
+	return JSON.parse(readFixture(path));
 }
 
 describe('pinned upstream contract', () => {
@@ -45,16 +44,9 @@ describe('pinned upstream contract', () => {
 	});
 
 	it('accepts every stable notebook snapshot kind and preserves output payloads', () => {
-		const text = readFileSync(new URL('fixtures/notebook-events.sse', source), 'utf8');
-		for (const frame of text.trim().split('\n\n')) {
-			const lines = frame.split('\n');
-			const event = lines.find((line) => line.startsWith('event: '))?.slice(7);
-			if (!event) continue;
+		for (const { event, data } of parseEvents(readFixture('fixtures/notebook-events.sse'))) {
 			if (event === 'ready') continue;
 			expect(NOTEBOOK_KINDS).toContain(event);
-			const data = z
-				.record(z.string(), z.unknown())
-				.parse(JSON.parse(lines.find((line) => line.startsWith('data: '))!.slice(6)));
 			const mapped = mapRuntimeEvent({ event, data }, 'hub:notebook', 'session');
 			if (event === 'output') expect(mapped.data).toEqual(data);
 		}

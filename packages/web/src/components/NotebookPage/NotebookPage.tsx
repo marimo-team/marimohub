@@ -192,6 +192,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		startup,
 		error,
 		isProvisioning,
+		isRecoveringStop,
 		isRunning,
 		sandboxUrl,
 		ended,
@@ -472,6 +473,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		onQuery,
 		isApp,
 		isProvisioning,
+		isRecoveringStop,
 		isRunning,
 		isViewer,
 		nid,
@@ -558,6 +560,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		onQuery,
 		isApp,
 		isProvisioning,
+		isRecoveringStop,
 		isRunning,
 		isViewer,
 		nid,
@@ -685,6 +688,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 							storedName={storedComputeProfile}
 							allowOverride={computeOverrideApplies}
 							isProvisioning={isProvisioning}
+							isRecoveringStop={isRecoveringStop}
 							error={error?.message}
 							hint={
 								isViewer && !isApp
@@ -828,9 +832,15 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 										'animate-spin',
 									)}
 								/>
-								<p>
-									{resolvingMode ? 'Loading...' : isApp ? 'Starting app...' : 'Starting sandbox...'}
-								</p>
+								<output>
+									{isRecoveringStop
+										? 'Recovering editor session…'
+										: resolvingMode
+											? 'Loading...'
+											: isApp
+												? 'Starting app...'
+												: 'Starting sandbox...'}
+								</output>
 							</>
 						)}
 					</div>

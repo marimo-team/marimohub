@@ -249,11 +249,11 @@ Each change sends the [`project.default_access_changed` alert](./project-alerts.
 See [default access](./auth.md#default-access-for-non-members) for rollout and rollback steps.
 See [membership rules](./auth.md#members-users-email-invites-and-idp-groups) for multiple grants and group credentials.
 Project listings and directory membership checks use the authoritative project record.
-Notebook writes require `editor` or higher against
-the target project and are enforced server-side on every route. Project
-edit/delete always requires `manager` or higher, as does reading a project's audit log
-(`GET /projects/{pid}/events`) — events record member management and deletion
-activity. See
+Notebook writes require project `editor` or higher. Editing or deleting a project
+and reading its audit log (`GET /projects/{pid}/events`) require `manager` or higher.
+The log shows notebook events only while the reader can see the notebook.
+Read and audit clearance must cover the current notebook labels and, for label changes,
+both the old and new labels. The project feed omits label changes with incomplete label history. See
 [Auth → Authorization](/auth#authorization-roles).
 
 Kernel access follows the same gates. App users and editors or higher roles can use

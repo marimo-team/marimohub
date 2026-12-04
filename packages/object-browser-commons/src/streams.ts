@@ -1,18 +1,20 @@
 import { Readable } from 'node:stream';
 import { ObjectBrowseError } from '@marimo-hub/core/ports/object-browser';
 
-export function toWebStream(body: unknown): ReadableStream<Uint8Array> {
-	if (body instanceof ReadableStream) return body;
+export function toWebStream<T>(body: ReadableStream<T>): ReadableStream<T>;
+export function toWebStream(body: unknown): ReadableStream<unknown>;
+export function toWebStream(body: unknown): ReadableStream<unknown> {
+	if (body instanceof ReadableStream) return body as ReadableStream<unknown>;
 	if (
 		body &&
 		typeof (body as { transformToWebStream?: unknown }).transformToWebStream === 'function'
 	) {
-		return (body as { transformToWebStream(): ReadableStream<Uint8Array> }).transformToWebStream();
+		return (body as { transformToWebStream(): ReadableStream<unknown> }).transformToWebStream();
 	}
 	if (body instanceof Readable) {
-		return Readable.toWeb(body) as ReadableStream<Uint8Array>;
+		return Readable.toWeb(body) as ReadableStream<unknown>;
 	}
-	const iterable = body as AsyncIterable<Uint8Array> | undefined;
+	const iterable = body as AsyncIterable<unknown, unknown> | undefined;
 	if (!iterable?.[Symbol.asyncIterator]) {
 		throw new ObjectBrowseError('unavailable', 'The object store returned an invalid body.');
 	}
@@ -23,7 +25,7 @@ export function toWebStream(body: unknown): ReadableStream<Uint8Array> {
 		finished = true;
 		await iterator.return?.(reason);
 	};
-	return new ReadableStream<Uint8Array>({
+	return new ReadableStream<unknown>({
 		async pull(controller) {
 			try {
 				const next = await iterator.next();
@@ -44,6 +46,10 @@ export function toWebStream(body: unknown): ReadableStream<Uint8Array> {
 			await closeIterator(reason);
 		},
 	});
+}
+
+function invalidChunk(): ObjectBrowseError {
+	return new ObjectBrowseError('unavailable', 'The object store returned a non-byte chunk.');
 }
 
 export function guardObjectStream(
@@ -94,7 +100,7 @@ export function guardObjectStream(
 			},
 			async pull(value) {
 				if (stopped) return;
-				let next: ReadableStreamReadResult<Uint8Array>;
+				let next: ReadableStreamReadResult<unknown>;
 				try {
 					next = await reader.read();
 				} catch (error) {
@@ -118,6 +124,12 @@ export function guardObjectStream(
 						finish();
 					}
 				} else {
+					if (!(next.value instanceof Uint8Array)) {
+						const error = invalidChunk();
+						value.error(error);
+						await cancelUpstream(error);
+						return;
+					}
 					value.enqueue(next.value);
 				}
 			},
@@ -147,6 +159,7 @@ export async function readBoundedBody(body: unknown, maxBytes: number): Promise<
 				completed = true;
 				break;
 			}
+			if (!(next.value instanceof Uint8Array)) throw invalidChunk();
 			total += next.value.byteLength;
 			if (total > maxBytes) {
 				throw new ObjectBrowseError('unsupported', 'The object exceeded the read limit.');

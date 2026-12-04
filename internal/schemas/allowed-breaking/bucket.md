@@ -31,3 +31,11 @@ PUT /_system/sessions/{pid}/{sid}.json the `startup/phase` request property's mi
 PUT /_system/sessions/{pid}/{sid}.json the `startup_completion/startup/observed/items/` request property's minLength was increased from `0` to `1`
 PUT /_system/sessions/{pid}/{sid}.json the `startup_completion/startup/phase` request property's minLength was increased from `0` to `1`
 ```
+
+MO-8947 adds an optional `cleanup_id` to both existing host retry record variants.
+oasdiff reports both variants as replaced. Existing claims and receipts still parse,
+and the backfill indexes receipts that lack the field. Remove after merge.
+
+```text
+PUT /_system/host-retries/{digest}.json removed `subschema #1, subschema #2` from the request body `anyOf` list
+```

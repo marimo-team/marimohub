@@ -3,7 +3,7 @@ import { vitestTaskCache } from '@marimo-hub/vite-config';
 import { defineConfig } from 'vite-plus';
 
 const typeSafeSources =
-	'packages/{core,auth-*,credentials-*,database-browser-*,embeddings-http,iac,metadata-*,notify-*,search-*,secrets-*,source-control-*,storage-*}/src';
+	'packages/{api,auth-*,client,compute-*,config,core,credentials-*,database-browser-*,embeddings-http,host-protocol,iac,metadata-*,notebook-bridge,notify-*,object-browser-*,search-*,secrets-*,source-control-*,storage-*,vite-config}/src';
 
 // Root Vite+ workspace config. Per-package configs live in each package and
 // inherit/override these defaults. See https://viteplus.dev/guide/
@@ -375,7 +375,7 @@ export default defineConfig({
 				},
 			},
 			{
-				files: [`${typeSafeSources}/**/*.ts`],
+				files: [`${typeSafeSources}/**/*.ts`, 'apps/server/src/**/*.ts'],
 				rules: {
 					'typescript/no-unsafe-argument': 'error',
 					'typescript/no-unsafe-assignment': 'error',
@@ -387,7 +387,10 @@ export default defineConfig({
 			{
 				files: [
 					`${typeSafeSources}/**/*.test.ts`,
+					'apps/server/src/**/*.test.ts',
 					`${typeSafeSources}/testing/**`,
+					`${typeSafeSources}/testing.ts`,
+					`${typeSafeSources}/testWorld.ts`,
 					`${typeSafeSources}/**/*Testkit.ts`,
 				],
 				rules: {

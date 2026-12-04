@@ -53,9 +53,9 @@ export async function sweepAppPools(
 		return pending;
 	};
 	const sweepSessions = new Proxy(sessions, {
-		get(target, property) {
+		get(target, property): unknown {
 			if (property === 'listActiveByProject') return readSessions;
-			const value = Reflect.get(target, property);
+			const value: unknown = Reflect.get(target, property);
 			return typeof value === 'function' ? value.bind(target) : value;
 		},
 	});

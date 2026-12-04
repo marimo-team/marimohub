@@ -38,7 +38,7 @@ function isPrivateKey(key: string): boolean {
 	);
 }
 const PAYLOAD_FIELD =
-	/^(?:code|source|source_code|notebook_code|python_code|sql|content|stdout|stderr|query|prompt|reasoning|data|rows|records|values)$/i;
+	/^(?:code|source|source_code|notebook_code|python_code|sql|content|stdout|stderr|stderrTail|query|prompt|reasoning|data|rows|records|values)$/i;
 const MAX_PREVIEW = CHAT_LIMITS.previewCharacters;
 const PYTHON_ERROR_TYPES = new Set([
 	'AssertionError',
@@ -92,9 +92,15 @@ function pythonErrorType(value: unknown): string | undefined {
 const SECRET_ASSIGNMENT =
 	/\b(password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|authorization)\b\s*[=:]\s*["']?(?!\[Redacted\])[^\s"',;&]+["']?/gi;
 
+const QUOTED_FIELD =
+	/(["'])([\w-]+)\1(\s*:\s*)("(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|[^\s"'{}[\],]+)/g;
+
 /** Mask inline credentials in free text; links survive so the model can still use them. */
 export function redactSecretText(value: string): string {
 	return value
+		.replaceAll(QUOTED_FIELD, (field, quote: string, key: string, separator: string) =>
+			isPrivateKey(key) ? `${quote}${key}${quote}${separator}${quote}[Redacted]${quote}` : field,
+		)
 		.replaceAll(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/g, '$1 [Redacted]')
 		.replaceAll(SECRET_ASSIGNMENT, '$1=[Redacted]')
 		.replaceAll(/([a-z][a-z0-9+.-]*:\/\/)[^\s"'/@]+@/gi, '$1[Redacted]@');
@@ -114,16 +120,10 @@ function redactTableRows(columns: unknown[], rows: unknown[]): unknown[] {
 	);
 }
 
-/**
- * Redact credential-like keys, credential-named table columns, and inline
- * secrets everywhere in a tool result, keeping payloads such as code or output
- * intact. Saved observations use this: the model needs the data back on
- * resume, but the record must not keep secrets.
- */
-export function redactSecrets(value: unknown, depth = 0): unknown {
-	if (depth > 12) return value;
+/** Consent cards and saved observations keep the bounded payload with credentials masked. */
+export function redactSecrets(value: unknown): unknown {
 	if (typeof value === 'string') return redactSecretText(value);
-	if (Array.isArray(value)) return value.map((item) => redactSecrets(item, depth + 1));
+	if (Array.isArray(value)) return value.map(redactSecrets);
 	if (value !== null && typeof value === 'object') {
 		const record = value as Record<string, unknown>;
 		const table =
@@ -133,7 +133,7 @@ export function redactSecrets(value: unknown, depth = 0): unknown {
 		return Object.fromEntries(
 			Object.entries(table).map(([key, child]) => [
 				key,
-				isPrivateKey(key) ? '[Redacted]' : redactSecrets(child, depth + 1),
+				isPrivateKey(key) ? '[Redacted]' : redactSecrets(child),
 			]),
 		);
 	}

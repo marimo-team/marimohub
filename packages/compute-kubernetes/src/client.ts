@@ -217,7 +217,7 @@ function exitCodeFromStatus(status: V1Status | undefined): number {
 function collector(accept: (bytes: number) => boolean): { stream: Writable; text: () => string } {
 	const chunks: Buffer[] = [];
 	const stream = new Writable({
-		write(chunk, _enc, cb) {
+		write(chunk: Buffer, _enc, cb) {
 			if (accept(chunk.length)) chunks.push(Buffer.from(chunk));
 			cb();
 		},

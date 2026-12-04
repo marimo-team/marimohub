@@ -89,17 +89,24 @@ if the notebook session remains active.
 
 ## Project chat
 
-With managed AI configured, each project has a **Chat** page. Only the person who
-starts a conversation can read or change it. Chat requires a user account.
+With managed AI enabled, users can start conversations on the project's **Chat** page.
+Only the person who starts a conversation can read or change it. Service accounts cannot use chat.
 
 The notebook pane opens in **Preview** the first time. It shows the assistant’s edits
 as soon as the cells run, even before the notebook saves. Switch to **Edit** to change
 the code in the same session. The pane remembers your last view in this browser. If
 switching fails, choose **Show full editor** to restore marimo’s controls.
 
-The assistant has the same tools as the [MCP server](./mcp.md), under the caller's
-project permissions. Read-only tools run without consent, except
-[data discovery tools](./mcp.md#discover-data) that can start compute and send data to the model provider.
+Chat offers the hub's [MCP tools](./mcp.md) under your project permissions.
+Most hub reads run without consent. [Data previews](./mcp.md#discover-data)
+ask first because they can start compute and send data to the model provider.
+
+For [external MCP tools](./integrations.md#mcp-server), the consent card shows the
+server, destination, tool, and arguments, with credentials masked. **Always allow**
+covers all allowed reads on that server in this project, or one write tool the server
+explicitly marks as non-destructive. Other writes ask every time. Editing the
+integration requires fresh consent. Hub and external tools share 24 calls per turn.
+If discovery fails, chat names the unavailable server and continues.
 
 Each turn inherits the current instructions and skills from active org and project
 [Agent context integrations](./surfaces.md#shared-instructions-and-skills).

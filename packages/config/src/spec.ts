@@ -1855,6 +1855,13 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						default: '60',
 					},
 					{
+						id: 'MARIMOHUB_CHAT_MCP_ENDPOINTS',
+						name: 'Project chat MCP endpoints',
+						description:
+							'Comma-separated list of exact HTTPS endpoint URLs permitted for external MCP server integrations. Empty disables external connections.',
+						example: 'https://wandb.example.com/mcp,https://publish.example.com/mcp',
+					},
+					{
 						id: 'MARIMOHUB_ALLOWED_ORIGINS',
 						name: 'Allowed origins',
 						description:

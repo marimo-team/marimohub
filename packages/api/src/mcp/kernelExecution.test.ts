@@ -27,6 +27,26 @@ async function setup(proxy: (request: Request) => Promise<Response>, expiresAt?:
 }
 
 describe('MCP execution kernel discovery', () => {
+	it('retains the final traceback when stderr exceeds the capture limit', async () => {
+		const warning = 'w'.repeat(256 * 1024);
+		const trace = 'ValueError: invalid input';
+		const { run } = await setup(async (request) => {
+			if (request.method === 'GET') return Response.json({ kernel: {} });
+			const events = [warning, 'more warnings', trace].map(
+				(data) => `event: stderr\ndata: ${JSON.stringify({ data })}\n\n`,
+			);
+			return new Response(`${events.join('')}event: done\ndata: {"success":false}\n\n`, {
+				headers: { 'content-type': 'text/event-stream' },
+			});
+		});
+		const reply = await run();
+		expect(reply.structuredContent).toMatchObject({
+			stderr: warning,
+			truncated: true,
+			stderrTail: `${warning}more warnings${trace}`.slice(-16 * 1024),
+		});
+	});
+
 	it('reports a timeout as an error after a successful done event without stream closure', async () => {
 		const cancel = vi.fn();
 		const proxy = vi.fn(async (request: Request) => {

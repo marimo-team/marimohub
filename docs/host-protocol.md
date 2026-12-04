@@ -11,9 +11,10 @@ URL: https://hub.example.com/api/host/v1
 Authorization: Bearer <hub-token>
 ```
 
-Use a personal access token, a service-account token, or a configured external access token.
-Hub authorization rules apply: permissions, notebook security labels, token grants, and account
-suspension. Browser cookies do not authorize requests.
+Every request requires a bearer token (personal, service-account, or configured external access
+token). The hub returns `401` for missing or invalid credentials before reading the request body.
+After buffering a streamed body, the hub checks the credentials again. Hub permissions,
+notebook security labels, token grants, and account suspension still apply.
 
 The upstream transport is loopback-only. This endpoint adds authenticated remote connections.
 It has no local discovery record and does not claim full v1 conformance.
@@ -155,8 +156,7 @@ authenticated user across all routes.
 Before you recover a claim that never expires, inspect the notebook. A new key can duplicate the
 mutation.
 
-Maintenance compacts expired receipts in pages of 100 records and deletes them 24 hours later.
-It keeps unresolved claims. Maintenance instances share cleanup progress.
+After a receipt expires, maintenance discards its response and retains one record per key.
 
 Request cancellation stops the wait. It cannot terminate a dispatched sandbox command or undo an
 accepted mutation. Use `runtime.cancel` to stop one run, or `runtime.interrupt` to interrupt all work.
@@ -188,16 +188,19 @@ five-second cache between refreshes. If a connection fails, the catalog omits it
 but keeps project and notebook records. Catalog requests never start a sandbox. To skip runtime
 discovery, use `kinds=host,project,notebook`.
 
-The hub tracks one client attachment per downstream connection. Client attachments and catalog
-change correlation are process-local. For complete attachment presence, route all host streams to
-one dedicated API instance. Per-client affinity is not sufficient. Shared mutation receipts do not
-make presence information deployment-wide. On Cloudflare Workers, host streams cannot be pinned to
-one isolate, so attachment presence in the catalog is partial.
+Each open notebook stream creates an attachment. Its `created_at` records when the stream opened.
+Its `identity` is the optional `Marimo-Attachment-Identity` header value, or `null` if omitted.
+Notebook and catalog streams emit attachment records only when `kinds` is omitted or includes
+`attachment`. Catalog streams include attachments only for notebooks the caller can see.
+
+Attachments and catalog change correlation are local to each API process. Route all host streams to
+one API instance for complete presence across clients. On Cloudflare Workers, streams can reach
+different isolates, so the catalog shows only the attachments on its isolate.
 
 ## Limits
 
-Request bodies have a 2 MiB limit. Runtime event batches have an 8 MiB limit. Oversized or
-incomplete snapshots return errors, not partial data.
+Authenticated requests with bodies over 2 MiB receive `413`. Runtime event batches are limited
+to 8 MiB. The hub rejects oversized or incomplete snapshots.
 
 ## Examples
 

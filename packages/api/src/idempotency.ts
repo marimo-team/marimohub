@@ -1,6 +1,7 @@
 import { sha256Hex } from '@marimo-hub/core/sha256';
 import { ValidationError } from '@marimo-hub/core';
 import type { Context } from 'hono';
+import { canonicalJson } from './canonicalJson';
 import type { ApiDeps, HonoEnv } from './context';
 
 export async function idempotentCreate<T>(
@@ -31,17 +32,8 @@ function hasJsonContentType(request: Request): boolean {
 	);
 }
 
-function canonicalJson(body: string): string {
-	return JSON.stringify(JSON.parse(body), (_key, value: unknown) => {
-		if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
-		return Object.fromEntries(
-			Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-		);
-	});
-}
-
 function requestFingerprint(body: string, request: Request): Promise<string> {
-	return sha256Hex(body && hasJsonContentType(request) ? canonicalJson(body) : body);
+	return sha256Hex(body && hasJsonContentType(request) ? canonicalJson(JSON.parse(body)) : body);
 }
 
 // Authorize before replay lookup. Concurrent first requests can both execute.

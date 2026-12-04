@@ -1339,6 +1339,33 @@ See [Changes and removal](#changes-and-removal) for restart and cleanup behavior
 
 <!--@include: ./partials/integrations/html_head.md-->
 
+## MCP server
+
+Add the exact HTTPS URL of the Streamable HTTP endpoint to `MARIMOHUB_CHAT_MCP_ENDPOINTS`.
+Create an **MCP server** integration at organization or project scope. If the server requires a bearer token, set `bearer_token`.
+
+An integration named `wandb` maps the server's `list_artifacts` tool to `mcp__wandb__list_artifacts`.
+
+```json
+{
+	"url": "https://wandb.example.com/mcp",
+	"allowed_tools": [{ "name": "list_artifacts" }]
+}
+```
+
+Chat discovers up to 16 active servers per turn and accepts up to 64 tool names per server.
+An empty list exposes no tools. Chat admits up to 128 tools in total, including hub tools
+and the skill loader when present. Chat reports how many tools it omitted from each server.
+See [project chat](./ai.md#project-chat) for consent rules.
+
+Enable **Send user identity** to include a 60-second RS256 token in
+`X-MarimoHub-User-Assertion` on approved calls. Discovery uses only the shared credential.
+On the server, verify the signature against the hub's `/.well-known/jwks.json`.
+Check the configured WIF issuer, token lifetime, and exact endpoint URL as audience.
+Use `user_id` and `project_id` to authorize the call.
+
+<!--@include: ./partials/integrations/mcp_server.md-->
+
 ## Agent context
 
 Share instructions, skills, and agent configuration across a deployment or project.

@@ -742,8 +742,8 @@ export class AuthorizationService {
 
 	/**
 	 * Batch constraint decisions over resolved label states for the list path:
-	 * one subject-context resolution and one adapter batch for the whole page's
-	 * worth of entries. Callers resolve indeterminate (legacy/pending) snapshot
+	 * one subject-context resolution per page and one adapter batch per action.
+	 * Callers resolve indeterminate (legacy/pending) snapshot
 	 * label states from the authoritative record BEFORE calling.
 	 */
 	async projectLabelConstraints(
@@ -765,6 +765,20 @@ export class AuthorizationService {
 		if (context === null) {
 			return labelStates.map((labels) => labels === null);
 		}
+		const check = (requested: ProjectAction) =>
+			this.evaluateLabelBatch(security, context, requested, labelStates);
+		if (action !== 'project.events.read') return check(action);
+
+		const [visible, auditable] = await Promise.all([check('project.read'), check(action)]);
+		return visible.map((allowed, index) => allowed && auditable[index]);
+	}
+
+	private async evaluateLabelBatch(
+		security: ResourceSecurityPolicy,
+		context: SubjectSecurityContext,
+		action: ProjectAction,
+		labelStates: readonly (ResourceSecurityLabels | null)[],
+	): Promise<boolean[]> {
 		try {
 			const decisions = await this.withSecurityDeadline(security, (signal) =>
 				Promise.resolve(

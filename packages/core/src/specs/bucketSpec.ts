@@ -11,7 +11,11 @@ import {
 import { MigrationStateSchema } from '../services/catalog/MigrationService';
 import { MetadataBackendMarkerSchema } from '../storage/backendMarker';
 import { METADATA_BACKEND_KEY } from '../storage/metadataKeys';
-import { HostRetryCleanupSchema, HostRetryRecordSchema } from '../services/runtime/HostRetryStore';
+import {
+	HostRetryCleanupSchema,
+	HostRetryExpirySchema,
+	HostRetryRecordSchema,
+} from '../services/runtime/HostRetryStore';
 import {
 	SearchHeadSchema,
 	SearchCheckpointSchema,
@@ -748,8 +752,17 @@ export const STORED_OBJECTS: BucketObject[] = [
 		name: 'HostRetryCleanup',
 		key: paths.hostRetryCleanup,
 		schema: HostRetryCleanupSchema,
-		summary: 'Shared progress for bounded host receipt compaction.',
+		summary: 'Backfill cursor and completion record for the host retry expiry index.',
 		mutability: 'cas',
+		owner: 'HostRetryStore',
+		tag: 'ops',
+	},
+	{
+		name: 'HostRetryExpiry',
+		key: paths.hostRetryExpiry('{expires}', '{id}'),
+		schema: HostRetryExpirySchema,
+		summary: 'Expiry-ordered work item for host receipt compaction.',
+		mutability: 'immutable',
 		owner: 'HostRetryStore',
 		tag: 'ops',
 	},
@@ -758,7 +771,7 @@ export const STORED_OBJECTS: BucketObject[] = [
 		key: paths.hostRetry('{digest}'),
 		schema: HostRetryRecordSchema,
 		summary:
-			'Shared host mutation claim, runtime binding, and retry receipt. Compacted receipts are deleted after 24 h.',
+			'Shared host mutation claim, runtime binding, and retry receipt. Expired receipts retain a compact CAS head.',
 		mutability: 'cas',
 		owner: 'HostRetryStore',
 		tag: 'ops',
