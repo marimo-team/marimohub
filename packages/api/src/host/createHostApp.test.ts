@@ -992,7 +992,9 @@ describe('hub host protocol', () => {
 		const response = await run();
 		expect(response.status).toBe(202);
 		expect(await response.json()).toMatchObject({ id: 'accepted-run', status: 'completed' });
-		expect(bridge.mock.calls[0][1]).toEqual(bridge.mock.calls[1][1]);
+		const { redispatchBefore, ...retried } = bridge.mock.calls[1][1];
+		expect(redispatchBefore).toEqual(expect.any(Number));
+		expect(bridge.mock.calls[0][1]).toEqual(retried);
 		expect(connect.mock.calls.every(([sandboxId]) => sandboxId === session.sandbox_id)).toBe(true);
 		expect(create).not.toHaveBeenCalled();
 	});
