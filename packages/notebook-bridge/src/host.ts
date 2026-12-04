@@ -60,6 +60,7 @@ export function createHostBridge(
 	let navigating = false;
 	let lastApplied = -Infinity;
 	let lastQuery: string | undefined;
+	let lastViewReport = -Infinity;
 	const updateStatus = (next: BridgeStatus) => {
 		status = next;
 		options.onStatus?.(next);
@@ -91,6 +92,7 @@ export function createHostBridge(
 		navigating = false;
 		lastApplied = -Infinity;
 		lastQuery = undefined;
+		lastViewReport = -Infinity;
 		updateStatus('connecting');
 		handshake.start();
 	};
@@ -153,6 +155,19 @@ export function createHostBridge(
 					return { applied: false };
 				}
 			},
+			reportView(view) {
+				if (
+					!views ||
+					channel !== current ||
+					status !== 'connected' ||
+					navigating ||
+					Date.now() - lastViewReport < UPDATE_INTERVAL_MS
+				)
+					return { applied: false };
+				lastViewReport = Date.now();
+				options.onView?.(view ?? undefined);
+				return { applied: true };
+			},
 			replaceQuery(snapshot) {
 				if (
 					channel !== current ||
@@ -163,7 +178,6 @@ export function createHostBridge(
 				)
 					return { applied: false };
 				revision = snapshot.revision;
-				if (views) options.onView?.(snapshot.view);
 				const entries = [...notebookQueryParams(snapshot.entries, excludedKeys)];
 				const path = paths ? snapshot.path : undefined;
 				const query = JSON.stringify([new URLSearchParams(entries).toString(), path]);

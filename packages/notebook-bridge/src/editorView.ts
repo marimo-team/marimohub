@@ -24,6 +24,12 @@ export function editorView(win: Window): EditorView | undefined {
 	return tray && !tray.hasAttribute('hidden') ? 'edit' : 'present';
 }
 
+function matchesToggleShortcut(binding: string): boolean {
+	const keys = binding.toLowerCase().split(binding.includes('+') ? '+' : '-');
+	const isControl = (key: string) => ['ctrl', 'control', 'mod', 'command', 'cmd'].includes(key);
+	return keys.some(isControl) && keys.every((key) => key === '.' || isControl(key));
+}
+
 export async function setEditorView(win: Window, view: EditorView): Promise<boolean> {
 	const current = editorView(win);
 	if (!current) return false;
@@ -33,10 +39,7 @@ export async function setEditorView(win: Window, view: EditorView): Promise<bool
 	const config = mount(win);
 	const bindings =
 		config?.configOverrides?.keymap?.overrides ?? config?.config?.keymap?.overrides ?? {};
-	if (
-		bindings['global.hideCode'] ||
-		Object.values(bindings).some((key) => /^(ctrl|mod|cmd|meta)[+-]\.$/i.test(key))
-	)
+	if (bindings['global.hideCode'] || Object.values(bindings).some(matchesToggleShortcut))
 		return false;
 	const handled = !win.document.dispatchEvent(
 		new KeyboardEvent('keydown', {

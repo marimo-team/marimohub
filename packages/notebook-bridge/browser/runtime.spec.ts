@@ -129,6 +129,7 @@ for (const version of versions) {
 				if (compact) {
 					source.searchParams.set('show-chrome', 'false');
 					source.searchParams.set('view-as', 'present');
+					for (let i = 0; i < 257; i++) source.searchParams.append('tag', String(i));
 				}
 				await page.goto(
 					`${host.hostOrigin}/?navigation=1&child=${encodeURIComponent(source.href)}`,
@@ -141,6 +142,16 @@ for (const version of versions) {
 					timeout: 30_000,
 				});
 				const loads = await page.evaluate(() => window.loads);
+				if (compact) {
+					await expect.poll(() => page.evaluate(() => window.editorView)).toBe('present');
+					expect(await page.evaluate(() => window.bridge.setView('edit'))).toBe(true);
+					await expect.poll(() => page.evaluate(() => window.editorView)).toBe('edit');
+					await frame.getByRole('button', { name: 'Count', exact: true }).press('Control+Period');
+					await expect.poll(() => page.evaluate(() => window.editorView)).toBe('present');
+					expect(await page.evaluate(() => window.updates)).toBe(0);
+					await frame.getByRole('button', { name: 'Clear query', exact: true }).click();
+					await expect(page).toHaveURL(`${host.hostOrigin}/`);
+				}
 				await frame.getByRole('button', { name: 'Set query', exact: true }).click();
 				await expect(page).toHaveURL(`${host.hostOrigin}/?id=456`);
 				if (compact) {

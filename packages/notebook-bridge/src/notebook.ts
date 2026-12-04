@@ -14,7 +14,14 @@ import {
 	exactOrigin,
 	randomIdentifier,
 } from './protocol';
-import type { BridgeHandle, BridgeStatus, HostApi, NotebookApi, StatusOptions } from './protocol';
+import type {
+	BridgeHandle,
+	BridgeStatus,
+	EditorView,
+	HostApi,
+	NotebookApi,
+	StatusOptions,
+} from './protocol';
 import { observeAppLinks } from './navigation';
 import { notebookQueryParams } from './query';
 import { parseSandboxBasePath, relativeNotebookPath } from './path';
@@ -45,6 +52,7 @@ export function startNotebookBridge(options: NotebookBridgeOptions): BridgeHandl
 	let views = false;
 	let viewObserver: MutationObserver | undefined;
 	let lastSent: string | undefined;
+	let lastView: EditorView | null = null;
 	let inFlight = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let readyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -94,31 +102,39 @@ export function startNotebookBridge(options: NotebookBridgeOptions): BridgeHandl
 			flush();
 		}, UPDATE_INTERVAL_MS);
 	};
-	const flush = () => {
-		const current = channel;
-		if (status !== 'connected' || !current || navigating || inFlight) return;
+	const sendQuery = (current: NonNullable<typeof channel>) => {
 		const params = notebookQueryParams(win.location.search, excludedKeys);
 		// Once paths are negotiated, absent means "unchanged" to the host, so an unrepresentable
 		// location must clear the saved path instead of leaving a stale one to be shared or restored.
 		const path = basePath
 			? (relativeNotebookPath(win.location.pathname, basePath) ?? '')
 			: undefined;
-		const view = views ? editorView(win) : undefined;
-		const search = JSON.stringify([params.toString(), path, view]);
+		const search = JSON.stringify([params.toString(), path]);
 		if (search === lastSent) return;
 		const parsed = QuerySnapshot.safeParse({
 			revision: ++revision,
-			view,
 			entries: [...params],
 			...(path !== undefined ? { path } : {}),
 		});
 		if (!parsed.success) return;
+		return current.rpc.replaceQuery(parsed.data).then((result) => {
+			if (channel === current && result.applied) lastSent = search;
+		});
+	};
+	const flush = () => {
+		const current = channel;
+		if (status !== 'connected' || !current || navigating || inFlight) return;
+		const query = sendQuery(current);
+		const view = views ? (editorView(win) ?? null) : null;
+		const report =
+			view !== lastView
+				? current.rpc.reportView(view).then((result) => {
+						if (channel === current && result.applied) lastView = view;
+					})
+				: undefined;
+		if (!query && !report) return;
 		inFlight = true;
-		void current.rpc
-			.replaceQuery(parsed.data)
-			.then((result) => {
-				if (channel === current && result.applied) lastSent = search;
-			})
+		void Promise.all([query, report])
 			.catch(() => connectionFailed(current))
 			.finally(() => {
 				if (channel === current) {
@@ -172,6 +188,7 @@ export function startNotebookBridge(options: NotebookBridgeOptions): BridgeHandl
 				? parseSandboxBasePath(parsed.data.sandboxBasePath, win.location.origin)
 				: undefined;
 		lastSent = undefined;
+		lastView = null;
 		inFlight = false;
 		updateStatus('connecting');
 		channel = createChannelRpc<HostApi, NotebookApi>(

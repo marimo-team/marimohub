@@ -624,6 +624,7 @@ it.each([
 	const remote = await negotiate();
 	await expect(bridge.setView('edit')).resolves.toBe(false);
 	expect(remote.requests).toHaveLength(0);
+	await expect(remote.call('reportView', 'edit')).resolves.toEqual({ applied: false });
 });
 
 it('rejects the wrong acknowledgement and ignores a late reply after a frame reload', async () => {

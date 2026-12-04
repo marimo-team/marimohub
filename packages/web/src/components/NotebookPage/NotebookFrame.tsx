@@ -34,7 +34,7 @@ export function NotebookFrame({ src, retrySrc, ...props }: NotebookFrameProps) {
 		<FrameAttempt
 			key={`${src}:${attempt}:${props.chatEditorUser ?? ''}`}
 			{...props}
-			initialSrc={retrySrc ?? src}
+			retryUrl={retrySrc ?? src}
 			onRetry={() => setAttempt((current) => current + 1)}
 		/>
 	);
@@ -46,12 +46,14 @@ function FrameAttempt({
 	onRetry,
 	sandboxUrl,
 	onQuery,
-	initialSrc,
-}: Omit<NotebookFrameProps, 'src' | 'retrySrc'> & { initialSrc: string; onRetry: () => void }) {
-	const [originalSrc] = useState(initialSrc);
-	const [compactSrc, setCompactSrc] = useState(() => chatNotebookUrl(initialSrc, chatEditorUser));
-	const launchSrc = compactSrc ?? originalSrc;
-	const compact = compactSrc !== null;
+	retryUrl,
+}: Omit<NotebookFrameProps, 'src' | 'retrySrc'> & { retryUrl: string; onRetry: () => void }) {
+	const [{ src: launchSrc, compact }, setLaunch] = useState(() => {
+		const url = chatNotebookUrl(retryUrl, chatEditorUser);
+		return { src: url ?? retryUrl, compact: url !== null };
+	});
+	const showFullEditor = () => setLaunch({ src: retryUrl, compact: false });
+	const onUnsupportedView = useEffectEvent(showFullEditor);
 	const [view, setView] = useState<EditorView>();
 	const [switchStatus, setSwitchStatus] = useState<'idle' | 'pending' | 'failed'>('idle');
 	const switchId = useRef(0);
@@ -95,8 +97,15 @@ function FrameAttempt({
 					navigateApp(destination);
 					return true;
 				},
-				onView: compact ? setView : undefined,
-				onUnsupportedView: compact ? () => setCompactSrc(null) : undefined,
+				onView:
+					compact && chatEditorUser
+						? (next) => {
+								if (!active) return;
+								setView(next);
+								if (next) rememberChatNotebookView(chatEditorUser, next);
+							}
+						: undefined,
+				onUnsupportedView: compact ? onUnsupportedView : undefined,
 				onQuery: (snapshot) => active && receiveQuery(snapshot),
 				onStatus: (status) => {
 					if (!active) return;
@@ -117,7 +126,7 @@ function FrameAttempt({
 			bridgeRef.current = null;
 			bridge?.dispose();
 		};
-	}, [sandboxUrl, launchSrc, appBaseUrl, compact]);
+	}, [sandboxUrl, launchSrc, appBaseUrl, compact, chatEditorUser]);
 	const [loaded, setLoaded] = useState(false);
 	const [showRecovery, setShowRecovery] = useState(false);
 	const [pathHelpDismissed, setPathHelpDismissed] = useState(false);
@@ -148,7 +157,7 @@ function FrameAttempt({
 						</Button>
 					))}
 					{(switchStatus === 'failed' || bridgeStatus === 'unavailable' || (!view && loaded)) && (
-						<Button size="sm" variant="ghost" onPress={() => setCompactSrc(null)}>
+						<Button size="sm" variant="ghost" onPress={showFullEditor}>
 							Show full editor
 						</Button>
 					)}
@@ -179,7 +188,7 @@ function FrameAttempt({
 					<Button size="sm" onPress={onRetry}>
 						Retry
 					</Button>
-					<LinkButton to={initialSrc} target="_blank" rel="noopener noreferrer" size="sm">
+					<LinkButton to={retryUrl} target="_blank" rel="noopener noreferrer" size="sm">
 						<ExternalLink className="size-3.5" />
 						Open in new window
 					</LinkButton>

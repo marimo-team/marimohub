@@ -30,6 +30,7 @@ vi.mock(import('@marimo-hub/notebook-bridge/host'), async (importOriginal) => ({
 }));
 afterEach(() => {
 	connections.length = 0;
+	localStorage.clear();
 	vi.unstubAllGlobals();
 });
 
@@ -264,6 +265,55 @@ it('switches the compact chat view in place and remembers it for the next notebo
 	localStorage.removeItem('marimohub.chat.notebook-view.alice');
 });
 
+it('remembers a view selected inside marimo across disconnects and notebook launches', () => {
+	const first = openChatEditor();
+	const { onView } = connections.at(-1)!.options;
+	act(() => {
+		onView?.('present');
+		onView?.('edit');
+		onView?.(undefined);
+	});
+	first.unmount();
+	openChatEditor('https://sandbox.example/second');
+	expect(screen.getByTitle('Report')).toHaveAttribute(
+		'src',
+		'https://sandbox.example/second?show-chrome=false',
+	);
+});
+
+it.each(['button', 'unsupported bridge'])(
+	'reopens the latest notebook location via %s',
+	(fallback) => {
+		const notebook = (retrySrc: string) => (
+			<MemoryRouter>
+				<NotebookFrame
+					chatEditorUser="alice"
+					title="Report"
+					src={chatSrc}
+					retrySrc={retrySrc}
+					sandboxUrl={chatSrc}
+				/>
+			</MemoryRouter>
+		);
+		const { rerender } = render(notebook(chatSrc));
+		const iframe = screen.getByTitle('Report');
+		const initial = iframe.getAttribute('src');
+		const { options } = connections.at(-1)!;
+		const latest = 'https://sandbox.example/reports/?provider=one&id=43#total';
+		rerender(notebook(latest));
+		expect(iframe).toHaveAttribute('src', initial);
+		if (fallback === 'button') {
+			fireEvent.load(iframe);
+			fireEvent.click(screen.getByRole('button', { name: 'Show full editor' }));
+		} else {
+			act(() => options.onUnsupportedView?.());
+		}
+		expect(iframe).toHaveAttribute('src', latest);
+		rerender(notebook(chatSrc));
+		expect(iframe).toHaveAttribute('src', latest);
+	},
+);
+
 it('keeps the selected view and lets the user recover after a refused switch', async () => {
 	openChatEditor();
 	const iframe = screen.getByTitle('Report');
@@ -274,7 +324,7 @@ it('keeps the selected view and lets the user recover after a refused switch', a
 		fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
 	});
 	expect(screen.getByRole('button', { name: 'Preview' })).toHaveAttribute('aria-pressed', 'true');
-	expect(localStorage.getItem('marimohub.chat.notebook-view.edge-test')).toBeNull();
+	expect(localStorage.getItem('marimohub.chat.notebook-view.edge-test')).toBe('present');
 	expect(screen.getByTitle('Report')).toBe(iframe);
 	fireEvent.click(screen.getByRole('button', { name: 'Show full editor' }));
 	expect(iframe).toHaveAttribute('src', chatSrc);
@@ -313,7 +363,7 @@ it('ignores repeated clicks and an acknowledgement from before a reconnect', asy
 	await act(async () => {
 		response.resolve(true);
 	});
-	expect(localStorage.getItem('marimohub.chat.notebook-view.edge-test')).toBeNull();
+	expect(localStorage.getItem('marimohub.chat.notebook-view.edge-test')).toBe('present');
 	expect(screen.getByRole('button', { name: 'Preview' })).toHaveAttribute('aria-pressed', 'true');
 });
 

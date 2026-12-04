@@ -33,7 +33,6 @@ export const Connect = z.object({
 export const Probe = z.object({ namespace: z.literal(NAMESPACE), kind: z.literal('probe') });
 export const QuerySnapshot = z
 	.object({
-		view: EditorView.optional(),
 		revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
 		path: z.string().max(MAX_PATH_LENGTH).refine(validNotebookPath).optional(),
 		entries: z
@@ -62,6 +61,7 @@ export type QuerySnapshot = z.infer<typeof QuerySnapshot>;
 export const QueryResult = z.object({ applied: z.boolean() });
 export type QueryResult = z.infer<typeof QueryResult>;
 export interface HostApi {
+	reportView(view: EditorView | null): QueryResult;
 	replaceQuery(snapshot: QuerySnapshot): QueryResult;
 	navigateApp(destination: AppNavigation): QueryResult;
 }

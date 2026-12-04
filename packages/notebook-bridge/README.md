@@ -85,9 +85,9 @@ methods. Navigation requests can target only validated Hub app slugs.
 
 ## Editor view
 
-A host opts into `editor-view.v1` with `onView`. The compact chat editor uses
-`show-chrome=false` and uses `view-as=present` when opening in Preview. After negotiation,
-`onView` reports `edit`, `present`, or `undefined` while the view is unavailable.
+A host opts into `editor-view.v1` with `onView`. The compact chat editor opens with
+`show-chrome=false` and adds `view-as=present` for Preview. The notebook reports
+`edit`, `present`, or `undefined` (unavailable) independently of query mirroring.
 `await host.setView(view)` returns true once the requested view is visible in the
 current frame. If the peer lacks the capability, `onUnsupportedView` lets the host
 restore the full editor.
