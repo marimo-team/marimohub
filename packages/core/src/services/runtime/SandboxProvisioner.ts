@@ -1,3 +1,4 @@
+import { asRecord } from '../../internal/validation';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import type { LocalPublicationToken } from '../content/localPublication';
 import { EmailAddressSchema } from '../../schema';
@@ -6,6 +7,7 @@ import type { NotebookAgentHistory } from './NotebookAgentHistory';
 import type { CriticalCaptureResult, SessionCaptureResult } from './sessionCapture';
 import {
 	SessionArtifactCache,
+	SESSION_ARTIFACT_FIELDS,
 	probeSessionArtifacts,
 	reusableSessionArtifacts,
 	sameArtifactFingerprints,
@@ -2131,7 +2133,8 @@ export class SandboxProvisioner {
 					}
 				}
 				await opts?.onArtifactsRead?.();
-				for (const [artifact, content] of Object.entries(artifacts)) {
+				for (const artifact of SESSION_ARTIFACT_FIELDS) {
+					const content = artifacts[artifact];
 					if (content !== undefined) telemetry.bytes('artifact_bytes', content, artifact);
 				}
 				if (artifacts.code === undefined) {
@@ -2193,7 +2196,8 @@ export class SandboxProvisioner {
 				);
 			},
 		});
-		const exceedsLimit = commit.status === 'rejected' && commit.reason?.reason === 'size_limit';
+		const exceedsLimit =
+			commit.status === 'rejected' && asRecord(commit.reason)?.reason === 'size_limit';
 		return {
 			critical:
 				commit.status === 'fulfilled'

@@ -13,9 +13,9 @@ export interface CachedSessionArtifacts {
 	artifacts: CommitSessionInput;
 }
 
-const FIELDS = ['code', 'deps', 'html', 'session'] as const;
+export const SESSION_ARTIFACT_FIELDS = ['code', 'deps', 'html', 'session'] as const;
 const FingerprintsSchema = z.record(
-	z.enum(FIELDS),
+	z.enum(SESSION_ARTIFACT_FIELDS),
 	z
 		.object({
 			size: z.number().int().min(0).max(MAX_ARTIFACT_BYTES),
@@ -57,7 +57,10 @@ export async function probeSessionArtifacts(
 	if (!sandbox.readFileBounded) return;
 	const paths = sessionArtifactPaths(mountPath, entryNotebook);
 	const processPaths = Object.fromEntries(
-		FIELDS.map((field) => [field, sandbox.resolveProcessPath?.(paths[field]) ?? paths[field]]),
+		SESSION_ARTIFACT_FIELDS.map((field) => [
+			field,
+			sandbox.resolveProcessPath?.(paths[field]) ?? paths[field],
+		]),
 	);
 	try {
 		const result = await sandbox.exec(
@@ -77,7 +80,7 @@ export function reusableSessionArtifacts(
 	previous?: CachedSessionArtifacts,
 ): CommitSessionInput {
 	const reusable: CommitSessionInput = {};
-	for (const field of FIELDS) {
+	for (const field of SESSION_ARTIFACT_FIELDS) {
 		const next = fingerprints[field];
 		const old = previous?.fingerprints[field];
 		if (field !== 'code' && next === null) reusable[field] = undefined;
@@ -91,14 +94,14 @@ export function sameArtifactFingerprints(
 	a: ArtifactFingerprints,
 	b: ArtifactFingerprints,
 ): boolean {
-	return FIELDS.every(
+	return SESSION_ARTIFACT_FIELDS.every(
 		(field) => a[field]?.size === b[field]?.size && a[field]?.sha256 === b[field]?.sha256,
 	);
 }
 
 function artifactBytes(value: CachedSessionArtifacts): number {
-	return Object.values(value.artifacts).reduce(
-		(sum, content) => sum + (content?.length ?? 0) * 2,
+	return SESSION_ARTIFACT_FIELDS.reduce(
+		(sum, field) => sum + (value.artifacts[field]?.length ?? 0) * 2,
 		1024,
 	);
 }
@@ -118,7 +121,7 @@ export class SessionArtifactCache {
 	}
 
 	async remember(key: string, value: CachedSessionArtifacts): Promise<void> {
-		for (const field of FIELDS) {
+		for (const field of SESSION_ARTIFACT_FIELDS) {
 			const fingerprint = value.fingerprints[field];
 			const content = value.artifacts[field];
 			if (

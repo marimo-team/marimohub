@@ -299,6 +299,30 @@ export default defineConfig({
 		},
 		overrides: [
 			{
+				files: ['packages/core/src/**/*.ts'],
+				rules: {
+					'typescript/no-unsafe-argument': 'error',
+					'typescript/no-unsafe-assignment': 'error',
+					'typescript/no-unsafe-call': 'error',
+					'typescript/no-unsafe-member-access': 'error',
+					'typescript/no-unsafe-return': 'error',
+				},
+			},
+			{
+				files: [
+					'packages/core/src/**/*.test.ts',
+					'packages/core/src/testing/**',
+					'packages/core/src/**/*Testkit.ts',
+				],
+				rules: {
+					'typescript/no-unsafe-argument': 'off',
+					'typescript/no-unsafe-assignment': 'off',
+					'typescript/no-unsafe-call': 'off',
+					'typescript/no-unsafe-member-access': 'off',
+					'typescript/no-unsafe-return': 'off',
+				},
+			},
+			{
 				files: ['**/*.{ts,tsx,mts,cts}'],
 				rules: { 'typescript/use-unknown-in-catch-callback-variable': 'error' },
 			},

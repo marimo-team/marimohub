@@ -347,7 +347,7 @@ export class DuckDBWasmDataPreview {
 			}
 			void this.disposeSlot(slot, 'idle');
 		}, delay);
-		unrefTimer(slot.idleTimer);
+		if (typeof slot.idleTimer.unref === 'function') slot.idleTimer.unref();
 	}
 
 	private clearIdle(slot: RuntimeSlot): void {
@@ -422,15 +422,4 @@ function sameCapabilities(left: RuntimeCapabilities, right: RuntimeCapabilities)
 		left.features.length === right.features.length &&
 		left.features.every((feature) => right.features.includes(feature))
 	);
-}
-
-function unrefTimer(timer: unknown): void {
-	if (
-		typeof timer === 'object' &&
-		timer !== null &&
-		'unref' in timer &&
-		typeof timer.unref === 'function'
-	) {
-		timer.unref();
-	}
 }

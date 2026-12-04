@@ -32,6 +32,17 @@ export async function disposeNotifier(notifier: Notifier): Promise<void> {
 	else await notifier.close?.();
 }
 
+function notificationFailure(failures: PromiseRejectedResult[], message: string): Error {
+	if (failures.length === 1) {
+		const reason: unknown = failures[0].reason;
+		return reason instanceof Error ? reason : new Error(message, { cause: reason });
+	}
+	return new AggregateError(
+		failures.map((failure): unknown => failure.reason),
+		message,
+	);
+}
+
 export function reduceNotificationDeliveryResults(
 	results: readonly PromiseSettledResult<NotificationDeliveryOutcome>[],
 	failureMessage: string,
@@ -43,16 +54,7 @@ export function reduceNotificationDeliveryResults(
 	if (outcomes.some((outcome) => outcome === 'delivered' || outcome === 'partial')) {
 		return failures.length > 0 || outcomes.includes('partial') ? 'partial' : 'delivered';
 	}
-	if (failures.length > 0) {
-		if (failures.length === 1) {
-			const reason = failures[0].reason;
-			throw reason === undefined ? new Error(failureMessage) : reason;
-		}
-		throw new AggregateError(
-			failures.map((result) => result.reason),
-			failureMessage,
-		);
-	}
+	if (failures.length > 0) throw notificationFailure(failures, failureMessage);
 	return 'skipped';
 }
 
@@ -63,15 +65,8 @@ export function fanOutNotifier(targets: NamedNotifier[], metrics: Metrics = noop
 			targets.map(({ notifier }) => disposeNotifier(notifier)),
 		);
 		const failures = results.filter((result) => result.status === 'rejected');
-		if (failures.length === 1) {
-			throw failures[0].reason ?? new Error('Notification adapter disposal failed');
-		}
-		if (failures.length > 1) {
-			throw new AggregateError(
-				failures.map((failure) => failure.reason),
-				'Notification adapter disposal failed',
-			);
-		}
+		if (failures.length > 0)
+			throw notificationFailure(failures, 'Notification adapter disposal failed');
 	};
 	return {
 		async deliver(notification) {

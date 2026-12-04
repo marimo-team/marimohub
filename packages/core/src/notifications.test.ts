@@ -680,6 +680,13 @@ describe('fanOutNotifier', () => {
 		).rejects.toBe(failure);
 	});
 
+	it('retains a non-Error rejection as the cause of a delivery failure', () => {
+		const reason = { code: 'offline' };
+		expect(() =>
+			reduceNotificationDeliveryResults([{ status: 'rejected', reason }], 'Delivery failed'),
+		).toThrow(expect.objectContaining({ message: 'Delivery failed', cause: reason }));
+	});
+
 	it('uses the failure message when one adapter rejects without a reason', () => {
 		expect(() =>
 			reduceNotificationDeliveryResults(
