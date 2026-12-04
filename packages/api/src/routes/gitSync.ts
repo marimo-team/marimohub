@@ -1,3 +1,5 @@
+import type { Context } from 'hono';
+import type { HonoEnv } from '../context';
 import {
 	BadRequestError,
 	DomainError,
@@ -19,7 +21,7 @@ function header(c: { req: { header(name: string): string | undefined } }, name: 
 	return value;
 }
 
-app.use('/projects/:pid/notebooks/:nid', async (c, next) => {
+app.use('/projects/:pid/notebooks/:nid', async (c: Context<HonoEnv, string>, next) => {
 	const authorization = c.req.header('authorization');
 	if (!authorization) {
 		c.header('WWW-Authenticate', 'Bearer');

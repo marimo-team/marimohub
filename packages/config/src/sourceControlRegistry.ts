@@ -42,7 +42,7 @@ export class ConfiguredSourceControlRegistry implements SourceControlRegistry {
 		registrations: readonly SourceControlRegistration[],
 		options: { workingBranchesEnabled?: boolean } = {},
 	) {
-		const hosts: Record<string, GitProvider> = Object.create(null);
+		const hosts = Object.create(null) as Record<string, GitProvider>;
 		for (const registration of registrations) {
 			const { reader, publisher } = registration;
 			if (reader) {

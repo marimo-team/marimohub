@@ -16,7 +16,7 @@ export function createJobExecutionApp(deps: ApiDeps) {
 			case 'get_run':
 				return c.json({ success: true, data: toPublicJobRun(run) });
 			case 'patch_metadata': {
-				const patch = await c.req.json().catch(() => null);
+				const patch = await c.req.json<unknown>().catch(() => null);
 				const updated = await deps.services.jobRuns.patchMetadata(run, patch);
 				return c.json({ success: true, data: toPublicJobRun(updated) });
 			}

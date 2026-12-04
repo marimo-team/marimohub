@@ -292,9 +292,9 @@ function validateFirstSandbox(provider: SandboxProvider, specifier: string): San
 		return instance;
 	};
 	return new Proxy(provider, {
-		get(target, property) {
+		get(target, property): unknown {
 			if (property === 'create') return checkedCreate;
-			const value = Reflect.get(target, property, target);
+			const value: unknown = Reflect.get(target, property, target);
 			return typeof value === 'function' ? value.bind(target) : value;
 		},
 	});

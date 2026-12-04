@@ -42,7 +42,8 @@ export function wirePeer(port: MessagePort, connectionId: string, timeoutMs = 1_
 		if (closed) throw new Error('Wire peer is disposed');
 		port.postMessage(JSON.stringify({ namespace: NAMESPACE, connectionId, packet }));
 	};
-	port.onmessage = (event) => {
+	port.onmessage = (event: MessageEvent<unknown>) => {
+		if (typeof event.data !== 'string') return;
 		const { packet } = JSON.parse(event.data) as {
 			packet: WireRequest | { t: 's'; i: string; r: unknown };
 		};

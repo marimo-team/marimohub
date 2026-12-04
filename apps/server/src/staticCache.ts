@@ -2,7 +2,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import type { ServeStaticOptions } from '@hono/node-server/serve-static';
 import { appendVary } from '@marimo-hub/api';
 import { baseHrefFromUrl } from '@marimo-hub/core/url';
-import type { MiddlewareHandler } from 'hono';
+import type { Env, MiddlewareHandler } from 'hono';
 import { injectShellPrefetch } from './shellPrefetch';
 
 export const REVALIDATE_STATIC_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
@@ -42,7 +42,7 @@ export function cacheControlForStaticPath(filePath: string): string {
 		: REVALIDATE_STATIC_CACHE_CONTROL;
 }
 
-export function serveStaticWithCache(options: ServeStaticOptions): MiddlewareHandler {
+export function serveStaticWithCache(options: ServeStaticOptions): MiddlewareHandler<Env> {
 	const handler = serveStatic({ precompressed: true, ...options });
 	return async (context, next) => {
 		const response = await handler(context, next);
@@ -64,7 +64,7 @@ export function serveStaticWithCache(options: ServeStaticOptions): MiddlewareHan
 	};
 }
 
-export function serveSpaFallback(staticRoot: string, appBaseUrl?: string): MiddlewareHandler {
+export function serveSpaFallback(staticRoot: string, appBaseUrl?: string): MiddlewareHandler<Env> {
 	const handler = serveStaticWithCache({ path: `${staticRoot}/index.html`, precompressed: false });
 	const baseHref = appBaseUrl?.trim() ? baseHrefFromUrl(appBaseUrl) : '/';
 	return async (context, next) => {
