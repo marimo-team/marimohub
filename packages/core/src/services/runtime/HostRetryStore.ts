@@ -1,8 +1,11 @@
 import {
 	decideHostRetryAcquire,
+	hostRetryClaim,
+	hostRetryExpired,
 	HOST_CLAIM_LEASE_MS,
 	HOST_RETRY_REFRESH_MS,
 	HOST_RETRY_WINDOW_MS,
+	runtimeRetryExpired,
 	settleHostRetryClaim,
 } from '@marimo-hub/host-protocol/retry-store';
 import type {
@@ -108,7 +111,7 @@ export class HostRetryStore implements HostRetryStorePort {
 			);
 			return {
 				kind: 'claimed',
-				claim: { key: objectKey, owner, sessionId: decision.record.sessionId },
+				claim: hostRetryClaim(objectKey, decision.record, owner),
 			};
 		});
 	}
@@ -117,6 +120,8 @@ export class HostRetryStore implements HostRetryStorePort {
 		await this.update(claim, (record) => {
 			if (record.sessionId && sessionId !== record.sessionId)
 				throw new ConflictError('The request is bound to another runtime');
+			if (runtimeRetryExpired(record, Date.now()))
+				throw new UnavailableError('The runtime retry deadline has passed');
 			return { ...record, dispatched: true, sessionId };
 		});
 		claim.sessionId = sessionId;
@@ -154,8 +159,8 @@ export class HostRetryStore implements HostRetryStorePort {
 				);
 				continue;
 			}
-			if (record.owner || (record.expires ?? 0) > Date.now()) continue;
-			if (age >= HOST_RETRY_TOMBSTONE_GRACE_MS) {
+			if (!hostRetryExpired(fromStored(record), Date.now())) continue;
+			if (!record.owner && age >= HOST_RETRY_TOMBSTONE_GRACE_MS) {
 				// The port has no conditional delete. A request reusing this key between the read and
 				// the delete loses its claim and fails its owner check; only one that also dispatches
 				// in that window can repeat, after a day without use. IdempotencyService accepts the

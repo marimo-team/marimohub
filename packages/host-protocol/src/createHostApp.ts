@@ -512,6 +512,7 @@ export function createHostApp<
 						runtime,
 						{
 							method: route.method,
+							redispatchBefore: attempt.redispatchBefore,
 							path,
 							body: start ? { ...start, decisions: decisions.runtime } : body,
 							headers: {

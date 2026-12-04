@@ -1,5 +1,11 @@
 import { HostProblemError } from './protocol';
-import { decideHostRetryAcquire, settleHostRetryClaim } from './retryStore';
+import {
+	decideHostRetryAcquire,
+	hostRetryClaim,
+	hostRetryExpired,
+	runtimeRetryExpired,
+	settleHostRetryClaim,
+} from './retryStore';
 import type {
 	HostRetryAcquisition,
 	HostRetryClaim,
@@ -28,13 +34,15 @@ export class MemoryHostRetryStore implements HostRetryStore {
 			throw HostProblemError.conflict('Idempotency-Key was used for a different request');
 		if (decision.kind !== 'claim') return decision;
 		this.records.set(id, decision.record);
-		return { kind: 'claimed', claim: { key: id, owner, sessionId: decision.record.sessionId } };
+		return { kind: 'claimed', claim: hostRetryClaim(id, decision.record, owner) };
 	}
 
 	async dispatch(claim: HostRetryClaim, sessionId?: string): Promise<void> {
 		const record = this.owned(claim);
 		if (record.sessionId && sessionId !== record.sessionId)
 			throw HostProblemError.conflict('The request is bound to another runtime');
+		if (runtimeRetryExpired(record, Date.now()))
+			throw HostProblemError.unavailable('The runtime retry deadline has passed');
 		this.records.set(claim.key, { ...record, dispatched: true, sessionId });
 		claim.sessionId = sessionId;
 	}
@@ -50,10 +58,9 @@ export class MemoryHostRetryStore implements HostRetryStore {
 		return record;
 	}
 
-	/** Settled records past their window hold nothing a retry could use. */
 	private sweep(now: number) {
 		for (const [id, record] of this.records) {
-			if (!record.owner && (record.expires ?? 0) <= now) this.records.delete(id);
+			if (hostRetryExpired(record, now)) this.records.delete(id);
 		}
 	}
 }
