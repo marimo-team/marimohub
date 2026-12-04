@@ -43,9 +43,8 @@ describe('MCP execution kernel discovery', () => {
 		expect(reply.structuredContent).toMatchObject({
 			stderr: warning,
 			truncated: true,
-			stderrTail: expect.stringMatching(/more warningsValueError: invalid input$/),
+			stderrTail: `${warning}more warnings${trace}`.slice(-16 * 1024),
 		});
-		expect(reply.structuredContent?.stderrTail).toHaveLength(16 * 1024);
 	});
 
 	it('reports a timeout as an error after a successful done event without stream closure', async () => {
