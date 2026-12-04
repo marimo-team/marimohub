@@ -77,7 +77,7 @@ describe('AuditLogPage', () => {
 		expect(screen.getByText('token-one')).toBeInTheDocument();
 
 		await user.click(screen.getByRole('button', { name: 'Copy event JSON' }));
-		await waitFor(() => expect(clipboard).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(clipboard).toHaveBeenCalledOnce());
 		expect(JSON.parse(clipboard.mock.calls[0][0])).toMatchObject({
 			id: 'event-1',
 			metadata: { token_id: 'token-one' },

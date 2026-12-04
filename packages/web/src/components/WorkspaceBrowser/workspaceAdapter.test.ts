@@ -319,7 +319,7 @@ it('offers an explicit restart after a resumable conflict without retrying autom
 	await expect(adapter.createFile('/data', { content: 'ab' })).rejects.toMatchObject({
 		code: 'exists',
 	});
-	expect(resumableUpload).toHaveBeenCalledTimes(1);
+	expect(resumableUpload).toHaveBeenCalledOnce();
 	expect(conflict).toHaveBeenCalledWith('/data', expect.any(Function));
 	vi.mocked(resumableUpload).mockResolvedValueOnce(
 		jsonOk({ path: '/data', name: 'data', kind: 'file' }),

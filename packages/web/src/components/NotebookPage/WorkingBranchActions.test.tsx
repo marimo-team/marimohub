@@ -35,7 +35,7 @@ describe('WorkingBranchActions', () => {
 		render(<WorkingBranchActions {...props} />);
 		expect(screen.getByRole('button', { name: 'Save to branch' })).toBeDisabled();
 		await setupUser().click(screen.getByRole('button', { name: 'Retry status' }));
-		expect(refetch).toHaveBeenCalledTimes(1);
+		expect(refetch).toHaveBeenCalledOnce();
 		expect(mutate).not.toHaveBeenCalled();
 	});
 	it('saves from the active session', async () => {

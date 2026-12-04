@@ -40,7 +40,7 @@ describe('CloudflareAccessAuthenticator', () => {
 
 	it('builds the team JWKS URL at construction time', () => {
 		makeAuth();
-		expect(createRemoteJWKSet).toHaveBeenCalledTimes(1);
+		expect(createRemoteJWKSet).toHaveBeenCalledOnce();
 		const url = createRemoteJWKSet.mock.calls[0][0] as URL;
 		expect(url.toString()).toBe('https://myteam.cloudflareaccess.com/cdn-cgi/access/certs');
 	});

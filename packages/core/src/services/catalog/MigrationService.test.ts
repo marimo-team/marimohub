@@ -24,7 +24,7 @@ describe('background migrations', () => {
 		expect(get).toHaveBeenCalledExactlyOnceWith(key);
 		get.mockClear();
 		for (const service of [first, second]) expect(await service.tick()).toBe(true);
-		expect(runBatch).toHaveBeenCalledTimes(1);
+		expect(runBatch).toHaveBeenCalledOnce();
 		expect(get).not.toHaveBeenCalled();
 		expect(put).not.toHaveBeenCalled();
 	});
@@ -36,7 +36,7 @@ describe('background migrations', () => {
 			.mockResolvedValueOnce({ done: false, cursor: 'page-2' })
 			.mockResolvedValueOnce({ done: true });
 		expect(await new MigrationService(bucket, [definition(runBatch)]).tick()).toBe(false);
-		expect(runBatch).toHaveBeenCalledTimes(1);
+		expect(runBatch).toHaveBeenCalledOnce();
 		expect(await new MigrationService(bucket, [definition(runBatch)]).tick()).toBe(true);
 		expect(runBatch.mock.calls.map(([context]) => context.cursor)).toEqual([undefined, 'page-2']);
 	});
@@ -54,8 +54,8 @@ describe('background migrations', () => {
 		expect(await service.tick()).toBe(true);
 		const restarted = new MigrationService(bucket, [{ id: 'test-v2', runBatch: next }]);
 		expect(await restarted.tick()).toBe(true);
-		expect(first).toHaveBeenCalledTimes(1);
-		expect(next).toHaveBeenCalledTimes(1);
+		expect(first).toHaveBeenCalledOnce();
+		expect(next).toHaveBeenCalledOnce();
 		expect(await bucket.get(key)).not.toBeNull();
 	});
 
@@ -67,7 +67,7 @@ describe('background migrations', () => {
 		expect(service.tick()).toBe(first);
 		batch.resolve({ done: true });
 		expect(await first).toBe(true);
-		expect(runBatch).toHaveBeenCalledTimes(1);
+		expect(runBatch).toHaveBeenCalledOnce();
 	});
 
 	it('allows only one replica to acquire a batch', async () => {
@@ -83,7 +83,7 @@ describe('background migrations', () => {
 		expect(await new MigrationService(bucket, [definition(runBatch)]).tick()).toBe(false);
 		batch.resolve({ done: true });
 		expect(await first).toBe(true);
-		expect(runBatch).toHaveBeenCalledTimes(1);
+		expect(runBatch).toHaveBeenCalledOnce();
 	});
 
 	it('handles a create-if-absent race without treating contention as failure', async () => {
@@ -94,7 +94,7 @@ describe('background migrations', () => {
 			new MigrationService(bucket, [definition(runBatch)]).tick(),
 		]);
 		expect(results.sort((a, b) => Number(a) - Number(b))).toEqual([false, true]);
-		expect(runBatch).toHaveBeenCalledTimes(1);
+		expect(runBatch).toHaveBeenCalledOnce();
 	});
 
 	it.each([false, true])(
@@ -375,7 +375,7 @@ it('blocks later migrations until a failed predecessor completes, including acro
 	expect(second).not.toHaveBeenCalled();
 	expect(await restarted.tick()).toBe(true);
 	expect(first).toHaveBeenCalledTimes(2);
-	expect(second).toHaveBeenCalledTimes(1);
+	expect(second).toHaveBeenCalledOnce();
 });
 
 it('preserves successor completion when an expired worker fails late', async () => {
@@ -415,7 +415,7 @@ it('coalesces read-only readiness refreshes, throttles pending checks, and stops
 	await first;
 	expect(service.isComplete(id)).toBe(false);
 	expect(service.refreshCompleted()).toBeUndefined();
-	expect(get).toHaveBeenCalledTimes(1);
+	expect(get).toHaveBeenCalledOnce();
 	await new MigrationService(bucket, [definition()]).tick();
 	now += 5_000;
 	await service.refreshCompleted();

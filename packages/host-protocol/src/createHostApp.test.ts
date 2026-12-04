@@ -287,7 +287,7 @@ describe('generic host app', () => {
 			(await request('POST', '/notebooks/p1%2Fn1/runtime/interrupt', { key: 'interrupt' })).status,
 		).toBe(202);
 		expect(callRuntime).toHaveBeenCalledTimes(calls);
-		expect(ensureRuntime).toHaveBeenCalledTimes(1);
+		expect(ensureRuntime).toHaveBeenCalledOnce();
 	});
 
 	it.each([
@@ -464,21 +464,21 @@ describe('generic host app', () => {
 		const replay = await run();
 		expect(replay.status).toBe(403);
 		expect(await replay.json()).toMatchObject({ type: 'urn:marimo:problem:forbidden' });
-		expect(callRuntime.mock.calls.length).toBe(calls);
+		expect(callRuntime.mock.calls).toHaveLength(calls);
 	});
 
 	it('reports host failures but not requests the client abandoned', async () => {
 		const { request, platform, onError } = fakePlatform();
 		const catalog = vi.spyOn(platform, 'catalog').mockRejectedValue(new Error('storage down'));
 		expect((await request('GET', '/events')).status).toBe(500);
-		expect(onError).toHaveBeenCalledTimes(1);
+		expect(onError).toHaveBeenCalledOnce();
 		const controller = new AbortController();
 		catalog.mockImplementation(async () => {
 			controller.abort();
 			throw new Error('cancelled read');
 		});
 		expect((await request('GET', '/events', { signal: controller.signal })).status).toBe(500);
-		expect(onError).toHaveBeenCalledTimes(1);
+		expect(onError).toHaveBeenCalledOnce();
 	});
 
 	it('forwards runtime operations with mapped identifiers and scoped retry keys', async () => {
@@ -637,7 +637,7 @@ describe('generic host app', () => {
 			await request('GET', '/events?kinds=runtime', { as: 'bob' }),
 		);
 		expect(hidden.map((event) => event.event)).toEqual(['ready']);
-		expect(callRuntime.mock.calls.length).toBe(probes);
+		expect(callRuntime.mock.calls).toHaveLength(probes);
 	});
 
 	it('discovers runtimes when the catalog is recomputed, not on every tick', async () => {
@@ -647,7 +647,7 @@ describe('generic host app', () => {
 		try {
 			await stream.until('event: ready\n');
 			await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS * 5));
-			expect(runtimes).toHaveBeenCalledTimes(1);
+			expect(runtimes).toHaveBeenCalledOnce();
 			// A catalog move recomputes the snapshot and its runtime discovery.
 			await request('PATCH', '/notebooks/p1%2Fn1', { body: { name: 'Moved' }, key: 'rename' });
 			await vi.waitFor(() => expect(runtimes).toHaveBeenCalledTimes(2), { timeout: 2_000 });
@@ -664,7 +664,7 @@ describe('generic host app', () => {
 			const resolved = resolveNotebook.mock.calls.length;
 			const polls = callRuntime.mock.calls.length;
 			await vi.waitFor(() => expect(callRuntime.mock.calls.length).toBeGreaterThan(polls + 2));
-			expect(resolveNotebook.mock.calls.length).toBe(resolved);
+			expect(resolveNotebook.mock.calls).toHaveLength(resolved);
 			await request('PATCH', '/notebooks/p1%2Fn1', { body: { name: 'Renamed' }, key: 'rename' });
 			await stream.until('"name":"Renamed"');
 			expect(resolveNotebook.mock.calls.length).toBeGreaterThan(resolved);

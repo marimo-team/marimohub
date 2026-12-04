@@ -64,7 +64,7 @@ describe('app pool snapshot reads', () => {
 		const firstRequest = store.reader();
 		const get = vi.spyOn(bucket, 'get');
 		await Promise.all(Array.from({ length: 20 }, () => firstRequest(pid, nid)));
-		expect(get).toHaveBeenCalledTimes(1);
+		expect(get).toHaveBeenCalledOnce();
 		const version = createVersionId();
 		await store.mutate(pid, nid, (pool) => {
 			pool.latest_version_id = version;
@@ -73,7 +73,7 @@ describe('app pool snapshot reads', () => {
 		get.mockClear();
 		expect(await firstRequest(pid, nid)).toBeNull();
 		expect((await store.reader()(pid, nid))?.latest_version_id).toBe(version);
-		expect(get).toHaveBeenCalledTimes(1);
+		expect(get).toHaveBeenCalledOnce();
 	});
 });
 
@@ -118,7 +118,7 @@ describe('app pool storage failures', () => {
 				return { pool, value: 'reserved' };
 			});
 			await expect(store.mutate(pid, nid, update)).rejects.toBe(failure);
-			expect(get).toHaveBeenCalledTimes(1);
+			expect(get).toHaveBeenCalledOnce();
 			expect(update).toHaveBeenCalledTimes(stage === 'read' ? 0 : 1);
 			expect(put).toHaveBeenCalledTimes(stage === 'write' ? 1 : 0);
 			get.mockRestore();

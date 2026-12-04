@@ -72,7 +72,7 @@ describe('SessionService', () => {
 		expect(await sessions.heartbeat(projectId, created.value.session_id, known)).toEqual(
 			known.value,
 		);
-		expect(get).toHaveBeenCalledTimes(1);
+		expect(get).toHaveBeenCalledOnce();
 		expect(put).not.toHaveBeenCalled();
 	});
 
@@ -665,7 +665,7 @@ describe('SessionService', () => {
 
 			advanceTime(61 * 1000);
 			await sessions.heartbeat(projectId, created.session_id);
-			expect(putSpy).toHaveBeenCalledTimes(1);
+			expect(putSpy).toHaveBeenCalledOnce();
 			restoreClock();
 
 			putSpy.mockRestore();

@@ -31,7 +31,7 @@ describe('CoreWeave preconnection', () => {
 		expect(await provider.preconnect!(id, { ...options, reconnectReference: 'invalid' })).toBe(
 			false,
 		);
-		expect(preconnect).toHaveBeenCalledTimes(1);
+		expect(preconnect).toHaveBeenCalledOnce();
 		expect(world.fromIdCalls).toEqual([]);
 		expect(world.listCalls).toEqual([]);
 		expect(world.created).toEqual([]);

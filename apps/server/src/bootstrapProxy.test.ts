@@ -277,14 +277,14 @@ describe('Node proxy compression', () => {
 		expect(response.status).toBe(200);
 		expect(response.headers['content-encoding']).toBeUndefined();
 		expect(response.headers['content-length']).toBe(String(Buffer.byteLength(JAVASCRIPT)));
-		expect(response.body.length).toBe(0);
+		expect(response.body).toHaveLength(0);
 	});
 
 	it('preserves an empty 204 response', async () => {
 		const response = await rawRequest(proxyUrl('/empty'), 'gzip');
 		expect(response.status).toBe(204);
 		expect(response.headers['content-encoding']).toBeUndefined();
-		expect(response.body.length).toBe(0);
+		expect(response.body).toHaveLength(0);
 	});
 
 	it('preserves a 304 without a body or content encoding', async () => {
@@ -292,7 +292,7 @@ describe('Node proxy compression', () => {
 		expect(response.status).toBe(304);
 		expect(response.headers['content-encoding']).toBeUndefined();
 		expect(response.headers.etag).toBe('"asset"');
-		expect(response.body.length).toBe(0);
+		expect(response.body).toHaveLength(0);
 	});
 
 	it('closes the client response when the upstream fails mid-body while gzipping', async () => {

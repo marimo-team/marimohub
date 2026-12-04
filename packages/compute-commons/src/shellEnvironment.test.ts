@@ -45,7 +45,7 @@ describe('ShellEnvironment', () => {
 		const commands = await Promise.all(
 			['one', 'two'].map((cmd) => env.command(cmd, { TOKEN: 'first' })),
 		);
-		expect(write).toHaveBeenCalledTimes(1);
+		expect(write).toHaveBeenCalledOnce();
 		expect(commands[0].split(' ||')[0]).toBe(commands[1].split(' ||')[0]);
 		const updated = await env.command('three', { TOKEN: 'second' });
 		expect(write).toHaveBeenCalledTimes(2);

@@ -950,7 +950,7 @@ describe('SyncedNotebookService', () => {
 			expect(protectedVersionId).toBe(winnerVersionId);
 			// The losing push's version is left behind as a harmless orphan.
 			const versionsAfter = await env.notebooks.listVersions(pid, meta.id);
-			expect(versionsAfter.length).toBe(versionsBefore.length + 1);
+			expect(versionsAfter).toHaveLength(versionsBefore.length + 1);
 		});
 
 		it('rejects an in-flight push when the source settings change before its CAS', async () => {

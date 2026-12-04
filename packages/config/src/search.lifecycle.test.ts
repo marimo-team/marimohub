@@ -166,7 +166,7 @@ describe('search lifecycle across deployments', () => {
 			'replacement',
 		]);
 		await f.step();
-		expect(f.page).toHaveBeenCalledTimes(1);
+		expect(f.page).toHaveBeenCalledOnce();
 	});
 	it('fences an old worker paused at final publication when a newer build takes over', async () => {
 		const f = await setup();
@@ -199,7 +199,7 @@ describe('search lifecycle across deployments', () => {
 		const f = await setup();
 		const source = { ...f.source, configuration: 'schema-discovery-enabled' };
 		await f.step(source);
-		expect(f.page).toHaveBeenCalledTimes(1);
+		expect(f.page).toHaveBeenCalledOnce();
 		expect((await f.index.head(f.scope, signal())).build?.configuration).toContain(
 			'schema-discovery-enabled',
 		);

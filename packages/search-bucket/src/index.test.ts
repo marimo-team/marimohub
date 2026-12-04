@@ -208,7 +208,7 @@ describe('bucket search index', () => {
 		expect(
 			(await index.candidates(scope, { query: 'metric777' }, signal())).documents.map((d) => d.id),
 		).toEqual(['doc-777']);
-		expect(get).toHaveBeenCalledTimes(1);
+		expect(get).toHaveBeenCalledOnce();
 		expect(list).not.toHaveBeenCalled();
 	});
 	it('invalidates cached generations after publication and deletion', async () => {
@@ -235,7 +235,7 @@ describe('bucket search index', () => {
 		await index.read(scopes[2], signal());
 		const get = vi.spyOn(bucket, 'get');
 		await index.read(scopes[0], signal());
-		expect(get).toHaveBeenCalledTimes(1);
+		expect(get).toHaveBeenCalledOnce();
 		get.mockClear();
 		await index.read(scopes[1], signal());
 		expect(get).toHaveBeenCalledTimes(2);
@@ -359,7 +359,7 @@ describe('bucket search index', () => {
 		expect((await index.read(other, signal())).snapshot?.documents).toHaveLength(2);
 		const get = vi.spyOn(bucket, 'get');
 		await index.read(scope, signal());
-		expect(get).toHaveBeenCalledTimes(1);
+		expect(get).toHaveBeenCalledOnce();
 		get.mockClear();
 		await index.read(other, signal());
 		expect(get).toHaveBeenCalledTimes(2);

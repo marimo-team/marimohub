@@ -542,7 +542,7 @@ describe('Admin routes', () => {
 			const { request } = superAdminApi({ compute, sandbox: sandboxConfig });
 
 			const report = await expectOk<any>(await request('POST', '/admin/debug/sandbox-startup'));
-			expect(create).toHaveBeenCalledTimes(1);
+			expect(create).toHaveBeenCalledOnce();
 			expect(report).toMatchObject({
 				image: 'registry.example/sandbox:default',
 				compute_profile: 'small',
@@ -596,8 +596,8 @@ describe('Admin routes', () => {
 			const { request } = superAdminApi({ compute, sandbox: sandboxConfig });
 
 			const report = await expectOk<any>(await request('POST', '/admin/debug/sandbox-startup', {}));
-			expect(instance.exec).toHaveBeenCalledTimes(1);
-			expect(instance.destroy).toHaveBeenCalledTimes(1);
+			expect(instance.exec).toHaveBeenCalledOnce();
+			expect(instance.destroy).toHaveBeenCalledOnce();
 			expect(report).toMatchObject({
 				ok: false,
 				readiness: {
@@ -646,7 +646,7 @@ describe('Admin routes', () => {
 
 			const report = await expectOk<any>(await request('POST', '/admin/debug/sandbox-startup', {}));
 
-			expect(instance.drainCounters).toHaveBeenCalledTimes(1);
+			expect(instance.drainCounters).toHaveBeenCalledOnce();
 			expect(report.counters).toEqual({ execs: 2, retries: 1 });
 		});
 
@@ -693,12 +693,12 @@ describe('Admin routes', () => {
 			const secondReplica = superAdminApi({ compute, sandbox: longStartupConfig });
 
 			const first = firstReplica.request('POST', '/admin/debug/sandbox-startup', {});
-			await vi.waitFor(() => expect(instance.exec).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(instance.exec).toHaveBeenCalledOnce());
 			const held = await (await bucket.get(paths.sandboxDiagnosticLease(ACTOR)))!.json<{
 				sandbox_id: string;
 				expires_at: string;
 			}>();
-			expect(create).toHaveBeenCalledTimes(1);
+			expect(create).toHaveBeenCalledOnce();
 			expect(held.sandbox_id).toMatch(/^sb-/);
 			expect(Date.parse(held.expires_at) - Date.now()).toBeGreaterThan(20 * 60_000);
 			await expectError(

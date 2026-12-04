@@ -152,7 +152,7 @@ it('learns completion once after restart and runs only the appended migration', 
 	expect(restarted.isComplete('records-v2')).toBe(true);
 	expect(restarted.isComplete('unknown')).toBe(false);
 	expect(migrate).not.toHaveBeenCalled();
-	expect(next).toHaveBeenCalledTimes(1);
+	expect(next).toHaveBeenCalledOnce();
 	get.mockClear();
 	expect(await restarted.tick()).toBe(true);
 	expect(get).not.toHaveBeenCalled();

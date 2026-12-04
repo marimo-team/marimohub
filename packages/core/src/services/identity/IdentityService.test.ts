@@ -58,16 +58,16 @@ describe('IdentityService', () => {
 			await identities.upsert(user);
 			await identities.upsert(user);
 
-			expect(put).toHaveBeenCalledTimes(1);
+			expect(put).toHaveBeenCalledOnce();
 		});
 
 		it('shares concurrent unchanged writes and skips an unchanged stored profile after restart', async () => {
 			const user = { id: uid('burst'), email: 'ada@x.io', name: 'Ada' };
 			const put = vi.spyOn(bucket, 'put');
 			await Promise.all(Array.from({ length: 20 }, () => identities.upsert(user)));
-			expect(put).toHaveBeenCalledTimes(1);
+			expect(put).toHaveBeenCalledOnce();
 			await new IdentityService(bucket).upsert(user);
-			expect(put).toHaveBeenCalledTimes(1);
+			expect(put).toHaveBeenCalledOnce();
 		});
 
 		it('does not publish an unchanged profile read after suspension wins', async () => {
@@ -230,7 +230,7 @@ describe('IdentityService', () => {
 			expect(await checking.isSuspended(uid('target'))).toBe(false);
 
 			expect(list).not.toHaveBeenCalled();
-			expect(get).toHaveBeenCalledTimes(1);
+			expect(get).toHaveBeenCalledOnce();
 			expect(get).toHaveBeenCalledWith(paths.identity(uid('target')));
 		});
 
@@ -242,7 +242,7 @@ describe('IdentityService', () => {
 			await expect(
 				Promise.all(Array.from({ length: 20 }, () => checking.isSuspended(uid('target')))),
 			).resolves.toEqual(Array.from({ length: 20 }, () => false));
-			expect(get).toHaveBeenCalledTimes(1);
+			expect(get).toHaveBeenCalledOnce();
 		});
 
 		it('fails closed on a cold read error, then retries successfully', async () => {
@@ -288,9 +288,9 @@ describe('IdentityService', () => {
 			expect(put).not.toHaveBeenCalled();
 
 			await identities.setSuspension(uid('target'), false);
-			expect(put).toHaveBeenCalledTimes(1);
+			expect(put).toHaveBeenCalledOnce();
 			await identities.setSuspension(uid('target'), false);
-			expect(put).toHaveBeenCalledTimes(1);
+			expect(put).toHaveBeenCalledOnce();
 		});
 
 		it('returns false for users absent from the directory', async () => {
@@ -447,7 +447,7 @@ describe('IdentityService', () => {
 
 				vi.advanceTimersByTime(IdentityService.ACTIVE_SUSPENSION_FRESH_MS + 1);
 				await expect(checking.isSuspended(uid('target'))).resolves.toBe(false);
-				await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(1));
+				await vi.waitFor(() => expect(log).toHaveBeenCalledOnce());
 
 				const event = JSON.parse(log.mock.calls[0][0] as string) as Record<string, unknown>;
 				expect(event).toMatchObject({
@@ -456,7 +456,7 @@ describe('IdentityService', () => {
 					error: { name: 'UnavailableError' },
 				});
 				await expect(checking.isSuspended(uid('target'))).resolves.toBe(false);
-				expect(get).toHaveBeenCalledTimes(1);
+				expect(get).toHaveBeenCalledOnce();
 			} finally {
 				log.mockRestore();
 				vi.useRealTimers();
@@ -494,7 +494,7 @@ describe('IdentityService', () => {
 
 				vi.advanceTimersByTime(IdentityService.SUSPENDED_FRESH_MS + 1);
 				await expect(checking.isSuspended(uid('target'))).resolves.toBe(true);
-				await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(1));
+				await vi.waitFor(() => expect(log).toHaveBeenCalledOnce());
 				await expect(checking.isSuspended(uid('target'))).resolves.toBe(true);
 			} finally {
 				log.mockRestore();
@@ -520,7 +520,7 @@ describe('IdentityService', () => {
 			const list = vi.spyOn(bucket, 'list');
 			await identities.list();
 			await identities.list();
-			expect(list).toHaveBeenCalledTimes(1);
+			expect(list).toHaveBeenCalledOnce();
 		});
 
 		it('skips corrupt directory records instead of failing the scan', async () => {
@@ -581,7 +581,7 @@ describe('IdentityService', () => {
 				const list = vi.spyOn(bucket, 'list');
 				await identities.search('ada');
 				await identities.search('grace');
-				expect(list).toHaveBeenCalledTimes(1);
+				expect(list).toHaveBeenCalledOnce();
 
 				vi.advanceTimersByTime(31_000);
 				await identities.search('ada');
@@ -605,13 +605,13 @@ describe('IdentityService', () => {
 			expect((await identities.search('newbie')).map((u) => u.id)).toEqual([uid('usr_new')]);
 			expect((await identities.getByEmail('newbie@x.io'))?.id).toBe(uid('usr_new'));
 			// Served from the spliced cache, not a rescan.
-			expect(list).toHaveBeenCalledTimes(1);
+			expect(list).toHaveBeenCalledOnce();
 		});
 
 		it('single-flights concurrent cold refreshes', async () => {
 			const list = vi.spyOn(bucket, 'list');
 			await Promise.all([identities.search('ada'), identities.search('grace')]);
-			expect(list).toHaveBeenCalledTimes(1);
+			expect(list).toHaveBeenCalledOnce();
 		});
 
 		it('serves stale entries while a post-TTL refresh runs in the background', async () => {
@@ -638,7 +638,7 @@ describe('IdentityService', () => {
 				vi.spyOn(bucket, 'list').mockRejectedValue(new Error('directory unavailable'));
 
 				await Promise.all(Array.from({ length: 20 }, () => identities.search('ada')));
-				await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(1));
+				await vi.waitFor(() => expect(log).toHaveBeenCalledOnce());
 				expect(log.mock.calls[0]?.[0]).toContain('identity_directory_refresh_failed');
 			} finally {
 				log.mockRestore();

@@ -31,7 +31,7 @@ describe('MetadataCache fallback keys', () => {
 		await bucket.put('fallback', 'preview');
 		expect(await read()).toBe('preview');
 		expect(await read()).toBe('preview');
-		expect(parse).toHaveBeenCalledTimes(1);
+		expect(parse).toHaveBeenCalledOnce();
 		await bucket.put('primary', 'notebook');
 		expect(await read()).toBe('notebook');
 		await bucket.delete('primary');
@@ -50,7 +50,7 @@ describe('MetadataCache fallback keys', () => {
 		if (warm) await read();
 		const failure = vi.spyOn(bucket, 'get').mockRejectedValueOnce(new Error('unavailable'));
 		await expect(read()).rejects.toThrow('unavailable');
-		expect(failure).toHaveBeenCalledTimes(1);
+		expect(failure).toHaveBeenCalledOnce();
 		expect(failure).toHaveBeenCalledWith('primary');
 		expect(await read()).toBe('preview');
 	});
@@ -103,7 +103,7 @@ it('uses one GET on validated hits and changes, and evicts missing records', asy
 	expect(await read()).toBe('first');
 	expect(await read()).toBe('first');
 	expect(get).toHaveBeenLastCalledWith('meta', { ifNoneMatch: first.etag });
-	expect(parse).toHaveBeenCalledTimes(1);
+	expect(parse).toHaveBeenCalledOnce();
 	await bucket.put('meta', 'second');
 	expect(await read()).toBe('second');
 	expect(get).toHaveBeenCalledTimes(3);

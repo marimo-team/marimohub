@@ -123,7 +123,7 @@ it('shares subject context across catalog sessions and refreshes it for the next
 	);
 	expect(runtimes).toHaveLength(3);
 	expect(runtimes.every((runtime) => runtime.authorized)).toBe(true);
-	expect(resolve).toHaveBeenCalledTimes(1);
+	expect(resolve).toHaveBeenCalledOnce();
 	resolve.mockResolvedValue(null);
 	const revoked = await platform.runtimes(
 		principal,

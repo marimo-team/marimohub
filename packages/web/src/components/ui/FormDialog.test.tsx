@@ -41,21 +41,21 @@ describe('FormDialog', () => {
 		const user = setupUser();
 		const { onSubmit } = setup();
 		await user.click(screen.getByRole('button', { name: 'Create' }));
-		expect(onSubmit).toHaveBeenCalledTimes(1);
+		expect(onSubmit).toHaveBeenCalledOnce();
 	});
 
 	it('submits on Enter from within a field (native form submit)', async () => {
 		const user = setupUser();
 		const { onSubmit } = setup();
 		await user.type(screen.getByLabelText('Project Name'), 'Hello{Enter}');
-		expect(onSubmit).toHaveBeenCalledTimes(1);
+		expect(onSubmit).toHaveBeenCalledOnce();
 	});
 
 	it('fires onClose when Cancel is pressed', async () => {
 		const user = setupUser();
 		const { onClose } = setup();
 		await user.click(screen.getByRole('button', { name: 'Cancel' }));
-		expect(onClose).toHaveBeenCalledTimes(1);
+		expect(onClose).toHaveBeenCalledOnce();
 	});
 
 	it('shows the pending label and disables submit while pending', () => {
@@ -77,7 +77,7 @@ describe('FormDialog', () => {
 		const user = setupUser();
 		const { onClose } = setup();
 		await user.keyboard('{Escape}');
-		expect(onClose).toHaveBeenCalledTimes(1);
+		expect(onClose).toHaveBeenCalledOnce();
 	});
 
 	it('disables submit when submitDisabled is set', () => {

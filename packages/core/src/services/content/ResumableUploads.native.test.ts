@@ -101,13 +101,13 @@ describe('destination workspace uploads', () => {
 		const result = await resumed.completeUpload(pid, nid, upload.id, actor);
 		expect(chunks).not.toHaveBeenCalled();
 		expect(multipart.putPart).toHaveBeenCalledTimes(2);
-		expect(multipart.complete).toHaveBeenCalledTimes(1);
+		expect(multipart.complete).toHaveBeenCalledOnce();
 		expect(result.size).toBe(UPLOAD_PART_BYTES + 1);
 		expect((await (await bucket.get(destination))!.bytes()).slice(-2)).toEqual(
 			new Uint8Array([3, 9]),
 		);
 		await service.completeUpload(pid, nid, upload.id, actor);
-		expect(multipart.complete).toHaveBeenCalledTimes(1);
+		expect(multipart.complete).toHaveBeenCalledOnce();
 		expect((await uploads.get(upload.id, actor)).backend).toBeUndefined();
 	});
 
@@ -125,7 +125,7 @@ describe('destination workspace uploads', () => {
 		});
 		await send(upload.id);
 		await send(upload.id);
-		expect(multipart.putPart).toHaveBeenCalledTimes(1);
+		expect(multipart.putPart).toHaveBeenCalledOnce();
 		expect((await uploads.get(upload.id, actor)).parts).toMatchObject([
 			{ number: 1, etag: expect.any(String) },
 		]);
@@ -156,7 +156,7 @@ describe('destination workspace uploads', () => {
 		await expect(send(upload.id)).rejects.toThrow('receipt unavailable');
 		await send(upload.id);
 		await service.completeUpload(pid, nid, upload.id, actor);
-		expect(multipart.complete).toHaveBeenCalledTimes(1);
+		expect(multipart.complete).toHaveBeenCalledOnce();
 	});
 
 	it.each(['cancel', 'expire'] as const)(
@@ -171,7 +171,7 @@ describe('destination workspace uploads', () => {
 				vi.setSystemTime(upload.expires_at);
 				await service.sweepUploads(pid, nid);
 			}
-			expect(multipart.abort).toHaveBeenCalledTimes(1);
+			expect(multipart.abort).toHaveBeenCalledOnce();
 			await service.sweepUploads(pid, nid);
 			expect(multipart.abort).toHaveBeenCalledTimes(2);
 			await expect(send(upload.id)).rejects.toThrow('expired');
@@ -219,7 +219,7 @@ describe('destination workspace uploads', () => {
 		});
 		await expect(start()).rejects.toThrow('record unavailable');
 		expect(sessions.size).toBe(0);
-		expect(multipart.abort).toHaveBeenCalledTimes(1);
+		expect(multipart.abort).toHaveBeenCalledOnce();
 		expect(await (await bucket.get(`${prefix}index.json`))!.json()).toEqual({ uploads: [] });
 		await expect(start()).resolves.toMatchObject({ size: 1 });
 	});
@@ -244,7 +244,7 @@ describe('destination workspace uploads', () => {
 		).rejects.toThrow('editor active');
 		expect(multipart.complete).not.toHaveBeenCalled();
 		await service.completeUpload(pid, nid, upload.id, actor);
-		expect(multipart.putPart).toHaveBeenCalledTimes(1);
+		expect(multipart.putPart).toHaveBeenCalledOnce();
 	});
 
 	it('rechecks create-only and lowered limits before committing', async () => {
@@ -286,7 +286,7 @@ describe('destination workspace uploads', () => {
 		);
 		await service.write(pid, nid, 'data', new Uint8Array([9]), actor);
 		await expect(service.completeUpload(pid, nid, upload.id, actor)).rejects.toThrow('interrupted');
-		expect(multipart.complete).toHaveBeenCalledTimes(1);
+		expect(multipart.complete).toHaveBeenCalledOnce();
 		expect((await service.read(pid, nid, 'data')).bytes).toEqual(new Uint8Array([9]));
 	});
 
@@ -298,7 +298,7 @@ describe('destination workspace uploads', () => {
 		expect(await bucket.head(`${prefix}${upload.id}/parts/1`)).not.toBeNull();
 		multipart.isolatedSessions = true;
 		await makeWorkspaceService(bucket).service.completeUpload(pid, nid, upload.id, actor);
-		expect(multipart.create).toHaveBeenCalledTimes(1);
+		expect(multipart.create).toHaveBeenCalledOnce();
 		expect((await service.read(pid, nid, 'data')).bytes).toEqual(new Uint8Array([1]));
 	});
 
@@ -380,7 +380,7 @@ describe('native upload deletion', () => {
 			await bucket.put(`${prefix}00000000-0000-4000-8000-000000000000.json`, corrupt);
 			const upload = await start();
 			await uploads.cancelAll();
-			expect(multipart.abort).toHaveBeenCalledTimes(1);
+			expect(multipart.abort).toHaveBeenCalledOnce();
 			expect(sessions.size).toBe(0);
 			expect(await (await bucket.get(`${prefix}${upload.id}.json`))!.json()).toMatchObject({
 				status: 'cancelled',

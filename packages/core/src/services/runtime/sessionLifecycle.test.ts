@@ -634,7 +634,7 @@ describe('SessionLifecycleService', () => {
 			const result = await makeService().sweep(now);
 
 			expect(result.reclaimed).toBe(1);
-			expect(notebooks.commitSession).toHaveBeenCalledTimes(1);
+			expect(notebooks.commitSession).toHaveBeenCalledOnce();
 			expect(sandboxCalls.destroy).toBe(1);
 			expect((await getStored(s)).sandbox_reclaimed_at).toBeDefined();
 		});
@@ -891,7 +891,7 @@ describe('SessionLifecycleService', () => {
 
 			expect(result.snapshotted).toBe(1);
 			expect(render).not.toHaveBeenCalled();
-			expect(notebooks.commitSession).toHaveBeenCalledTimes(1);
+			expect(notebooks.commitSession).toHaveBeenCalledOnce();
 			// Source-only: the workspace mirror is refreshed at teardown, not per snapshot.
 			expect(captureSpy).toHaveBeenCalledWith(s, expect.anything(), { includeWorkspace: false });
 			expect((await getStored(s)).last_snapshot_at).toBe(iso(0));
@@ -993,7 +993,7 @@ describe('SessionLifecycleService', () => {
 			const result = await makeService().sweep(now);
 
 			expect(result.snapshotted).toBe(1);
-			expect(notebooks.commitSession).toHaveBeenCalledTimes(1);
+			expect(notebooks.commitSession).toHaveBeenCalledOnce();
 			expect((await getStored(unavailable)).last_snapshot_at).toBe(
 				iso(-SNAPSHOT_INTERVAL_MS - 1000),
 			);

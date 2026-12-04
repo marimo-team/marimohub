@@ -891,7 +891,7 @@ describe('policy analyzer group isolation', () => {
 			login: { groups: [], outcome: 'invalid' },
 			authorization: null,
 		});
-		expect(analyze).toHaveBeenCalledTimes(1);
+		expect(analyze).toHaveBeenCalledOnce();
 	});
 });
 

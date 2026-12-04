@@ -516,7 +516,7 @@ describe('personal GitHub publisher credential', () => {
 			});
 		await Promise.all(Array.from({ length: 25 }, (_, index) => create(index)));
 		expect(fetcher).toHaveBeenCalledTimes(25);
-		expect(accessToken).toHaveBeenCalledTimes(1);
+		expect(accessToken).toHaveBeenCalledOnce();
 
 		vi.setSystemTime(Date.now() + 31_000);
 		fail = true;

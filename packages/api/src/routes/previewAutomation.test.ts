@@ -307,11 +307,11 @@ describe('PR preview automation', () => {
 		expect(reader.fetchWorkspace).not.toHaveBeenCalled();
 		await expectOk(await api.request('POST', `${base}/${first.id}/prepare`), 202);
 		await prepare(first.id);
-		expect(reader.fetchWorkspace).toHaveBeenCalledTimes(1);
+		expect(reader.fetchWorkspace).toHaveBeenCalledOnce();
 		head = NEXT;
 		await reconcile(2, NEXT, { eager: false });
 		await prepare(first.id);
-		expect(reader.fetchWorkspace).toHaveBeenCalledTimes(1);
+		expect(reader.fetchWorkspace).toHaveBeenCalledOnce();
 		expect((await record(first.id)).preparation).toBe('deferred');
 		expect((await record(first.id)).current?.commit).toBe(SHA);
 		await expectOk(await api.request('POST', `${base}/${first.id}/prepare`), 202);
@@ -658,7 +658,7 @@ describe('PR preview automation', () => {
 		await expectOk(await api.request('POST', `${base}/${first.id}/prepare`), 202);
 		expect((await record(first.id)).next_attempt_at).toBe(failed.next_attempt_at);
 		await api.deps.services.previews.preparePending(api.deps.sourceControl!);
-		expect(reader.fetchWorkspace).toHaveBeenCalledTimes(1);
+		expect(reader.fetchWorkspace).toHaveBeenCalledOnce();
 		vi.spyOn(Date, 'now').mockReturnValue(failed.next_attempt_at! + 1);
 		await expectOk(await api.request('POST', `${base}/${first.id}/prepare`), 202);
 		expect((await record(first.id)).next_attempt_at).toBe(0);
@@ -822,9 +822,9 @@ describe('PR preview automation', () => {
 			await preparing;
 		}
 		expect((await record(first.id)).current?.commit).toBe(SHA);
-		expect(reader.fetchWorkspace).toHaveBeenCalledTimes(1);
+		expect(reader.fetchWorkspace).toHaveBeenCalledOnce();
 		await prepare(first.id);
-		expect(reader.fetchWorkspace).toHaveBeenCalledTimes(1);
+		expect(reader.fetchWorkspace).toHaveBeenCalledOnce();
 	});
 
 	it('reads project membership once per list and rechecks once per materialization batch', async () => {
@@ -833,7 +833,7 @@ describe('PR preview automation', () => {
 		await reconcile(3, THIRD, { mode: 'commits' });
 		const project = vi.spyOn(api.deps.services.previews.store, 'project');
 		expect(await api.deps.services.previews.list(pid, nid)).toHaveLength(3);
-		expect(project).toHaveBeenCalledTimes(1);
+		expect(project).toHaveBeenCalledOnce();
 		project.mockClear();
 		expect(await api.deps.services.previews.projectRecords(pid, nid)).toHaveLength(3);
 		expect(project).toHaveBeenCalledTimes(2);
@@ -908,7 +908,7 @@ describe('PR preview automation', () => {
 			preparation: 'deferred',
 			current: { commit: SHA },
 		});
-		expect(reader.fetchWorkspace).toHaveBeenCalledTimes(1);
+		expect(reader.fetchWorkspace).toHaveBeenCalledOnce();
 	});
 	it('persists a closure observed during the final membership check before cleanup', async () => {
 		const first = (await reconcile(1)).items[0];

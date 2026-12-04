@@ -427,7 +427,7 @@ describe('project group member routes', () => {
 		deliver.mockRejectedValueOnce(new Error('webhook unavailable'));
 		await expectOk(await request('DELETE', `/projects/${pid}/group-members${groupQuery}`));
 		await drain();
-		expect(deliver).toHaveBeenCalledTimes(1);
+		expect(deliver).toHaveBeenCalledOnce();
 		await expectError(await caller().request('GET', `/projects/${pid}`), 404);
 	});
 });

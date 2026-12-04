@@ -2412,7 +2412,7 @@ describe('Session routes', () => {
 		try {
 			const state = await expectOk<EditorState>(await request('GET', editorSessionPath()));
 			expect(state.holder?.activity).toMatchObject({ state: 'active', active_connections: 2 });
-			expect(activity.instance.exec).toHaveBeenCalledTimes(1);
+			expect(activity.instance.exec).toHaveBeenCalledOnce();
 			const stored = await createServices(bucket).sessions.getSession(pid, persistent.session_id);
 			expect(stored.active_connections).toBe(2);
 			expect(Date.parse(stored.connections_checked_at!)).toBeGreaterThanOrEqual(now);
@@ -2448,7 +2448,7 @@ describe('Session routes', () => {
 			409,
 			'EDIT_SESSION_CHANGED',
 		);
-		expect(activity.instance.exec).toHaveBeenCalledTimes(1);
+		expect(activity.instance.exec).toHaveBeenCalledOnce();
 		expect(activity.calls.destroy).toBe(0);
 		expect((await services.sessions.getSession(pid, persistent.session_id)).status).toBe('running');
 		expect((await services.sessions.getEditorClaim(pid, nid))?.transfer).toBeUndefined();
@@ -4303,7 +4303,7 @@ describe('Session routes', () => {
 			// A 429 carries a backoff hint so the client doesn't have to guess.
 			expect(capRes.headers.get('Retry-After')).toBe('5');
 
-			expect(create).toHaveBeenCalledTimes(1);
+			expect(create).toHaveBeenCalledOnce();
 			expect(await createServices(bucket).sessions.listSessions(nid)).toHaveLength(1);
 			expect(
 				await createServices(bucket).sessions.listSessions(otherNb.id as NotebookId),
@@ -5438,7 +5438,7 @@ describe('Session routes', () => {
 
 			// The old sandbox was torn down and a fresh kernel was started.
 			expect(calls.destroy).toBeGreaterThanOrEqual(1);
-			expect(calls.startProcess.length).toBe(startProcesses + 1);
+			expect(calls.startProcess).toHaveLength(startProcesses + 1);
 
 			// The old session is terminated; the fresh one is running.
 			const all = await createServices(bucket).sessions.listSessions(nid);
@@ -5494,7 +5494,7 @@ describe('Session routes', () => {
 			const second = await expectOk<ApiSession>(await app('POST', sessionsPath()));
 
 			expect(second.session_id).toBe(first.session_id);
-			expect(calls.startProcess.length).toBe(startProcesses); // no reprovision
+			expect(calls.startProcess).toHaveLength(startProcesses); // no reprovision
 			expect(calls.destroy).toBe(0);
 		});
 
@@ -5515,7 +5515,7 @@ describe('Session routes', () => {
 			expect(probe).toHaveBeenCalled();
 			expect(second.session_id).toBe(first.session_id);
 			expect(second.reused).toBe(true);
-			expect(calls.startProcess.length).toBe(startProcesses);
+			expect(calls.startProcess).toHaveLength(startProcesses);
 			expect(calls.destroy).toBe(0);
 		});
 

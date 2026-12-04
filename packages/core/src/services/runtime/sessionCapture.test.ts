@@ -792,7 +792,7 @@ describe('capture instrumentation and publication fences', () => {
 		expect(f.metrics.histogram).toHaveBeenCalledWith('sessions.capture.artifact_bytes', 8, {
 			artifact: 'code',
 		});
-		expect(get).toHaveBeenCalledTimes(1);
+		expect(get).toHaveBeenCalledOnce();
 	});
 
 	it('does not let a throwing metrics exporter change publication or resume', async () => {

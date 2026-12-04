@@ -100,7 +100,7 @@ it('stops polling while hidden, after completion, and after unmount', async () =
 	await act(async () => {
 		await vi.advanceTimersByTimeAsync(10_000);
 	});
-	expect(fetcher).toHaveBeenCalledTimes(1);
+	expect(fetcher).toHaveBeenCalledOnce();
 	focusManager.setFocused(true);
 	await act(async () => {
 		await vi.advanceTimersByTimeAsync(1);

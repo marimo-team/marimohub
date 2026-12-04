@@ -329,8 +329,8 @@ describe('useNotebookChangeRequestPublisher', () => {
 		vi.setSystemTime(new Date('2026-08-18T00:00:00Z'));
 		const fetch = vi
 			.fn()
-			.mockImplementation(() =>
-				Promise.resolve(jsonError('SERVICE_UNAVAILABLE', 'Provider unavailable', 503)),
+			.mockImplementation(async () =>
+				jsonError('SERVICE_UNAVAILABLE', 'Provider unavailable', 503),
 			);
 		vi.stubGlobal('fetch', fetch);
 		const { result } = renderHookWithClient(
@@ -372,8 +372,8 @@ describe('useNotebookChangeRequestPublisher', () => {
 		const fetch = vi
 			.fn()
 			.mockImplementationOnce(() => firstResponse)
-			.mockImplementation(() =>
-				Promise.resolve(jsonError('SERVICE_UNAVAILABLE', 'Provider unavailable', 503)),
+			.mockImplementation(async () =>
+				jsonError('SERVICE_UNAVAILABLE', 'Provider unavailable', 503),
 			);
 		vi.stubGlobal('fetch', fetch);
 		const { result, rerender } = renderHookWithClient(
@@ -413,8 +413,8 @@ describe('useNotebookChangeRequestPublisher', () => {
 		vi.setSystemTime(new Date('2026-08-18T00:00:00Z'));
 		const fetch = vi
 			.fn()
-			.mockImplementation(() =>
-				Promise.resolve(jsonError('SERVICE_UNAVAILABLE', 'Provider unavailable', 503)),
+			.mockImplementation(async () =>
+				jsonError('SERVICE_UNAVAILABLE', 'Provider unavailable', 503),
 			);
 		vi.stubGlobal('fetch', fetch);
 		const { result, rerender } = renderHookWithClient(

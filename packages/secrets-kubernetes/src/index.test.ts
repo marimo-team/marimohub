@@ -118,7 +118,7 @@ describe('KubernetesSecretResolver policy', () => {
 		await expect(
 			r.resolve(ref('connections/provider#token'), projectContext(PROJECT_B)),
 		).rejects.toMatchObject({ reason: 'forbidden' });
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 
 	it('requires wildcard authorization for organization integrations', async () => {
@@ -255,7 +255,7 @@ describe('KubernetesSecretResolver caching', () => {
 		const context = projectContext();
 		await expect(r.resolve(ref('connections/provider#access'), context)).resolves.toBe('access-1');
 		await expect(r.resolve(ref('connections/provider#secret'), context)).resolves.toBe('secret-1');
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 		await expect(r.resolve(ref('connections/provider#access'), projectContext())).resolves.toBe(
 			'access-2',
 		);
@@ -271,7 +271,7 @@ describe('KubernetesSecretResolver caching', () => {
 				r.resolve(ref('connections/provider#secret'), context),
 			]),
 		).resolves.toEqual(['a', 'b']);
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 
 	it.each([
@@ -297,7 +297,7 @@ describe('KubernetesSecretResolver caching', () => {
 		expect(String(error)).not.toContain('provider');
 		expect(String(error)).not.toContain(badValue ?? 'bad');
 		await expect(r.resolve(ref('connections/provider#good'), context)).resolves.toBe('good-1');
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 
 	it('keeps a valid TTL snapshot after a key-level failure', async () => {
@@ -313,7 +313,7 @@ describe('KubernetesSecretResolver caching', () => {
 		await expect(r.resolve(ref('connections/provider#good'), projectContext())).resolves.toBe(
 			'good-1',
 		);
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 
 	it('reads afresh across operations when the TTL is zero', async () => {
@@ -331,7 +331,7 @@ describe('KubernetesSecretResolver caching', () => {
 		await r.resolve(ref('connections/provider#token'), projectContext());
 		now = 149;
 		await r.resolve(ref('connections/provider#token'), projectContext());
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 		now = 150;
 		await r.resolve(ref('connections/provider#token'), projectContext());
 		expect(fetch).toHaveBeenCalledTimes(2);
@@ -364,7 +364,7 @@ describe('KubernetesSecretResolver caching', () => {
 		await expect(
 			r.resolve(ref('connections/provider#token'), projectContext()),
 		).rejects.toMatchObject({ reason: 'forbidden' });
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 
 	it('does not cache API failures', async () => {

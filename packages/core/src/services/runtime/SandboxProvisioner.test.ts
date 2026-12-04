@@ -1357,7 +1357,7 @@ describe('SandboxProvisioner', () => {
 				expect(calls.exec).toHaveLength(0);
 				expect(calls.startProcess).toHaveLength(0);
 				expect(calls.destroy).toBe(1);
-				expect(get).toHaveBeenCalledTimes(1);
+				expect(get).toHaveBeenCalledOnce();
 			},
 		);
 	});
@@ -3572,7 +3572,7 @@ describe('SandboxProvisioner', () => {
 			});
 
 			expect(list).not.toHaveBeenCalled();
-			expect(get).toHaveBeenCalledTimes(1);
+			expect(get).toHaveBeenCalledOnce();
 			expect(get).toHaveBeenCalledWith(version.workspaceArchive);
 			expect(calls.writeFiles).toHaveLength(1);
 			expect(calls.writeFiles[0]).toHaveLength(2);
@@ -4759,7 +4759,7 @@ describe('SandboxProvisioner', () => {
 					mode,
 				);
 
-				expect(listFiles).toHaveBeenCalledTimes(1);
+				expect(listFiles).toHaveBeenCalledOnce();
 				expect(await env.notebooks.getNotebookContent(project.id, created.id)).toBe('print(2)');
 				expect(await env.bucket.get(nb.workspaceFile('stale.csv'))).toBeNull();
 				expect(await env.bucket.get(nb.workspaceFile('data.csv'))).toEqual(

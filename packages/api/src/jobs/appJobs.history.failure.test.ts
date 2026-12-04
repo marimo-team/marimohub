@@ -81,7 +81,7 @@ describe('app history failure boundaries', () => {
 		);
 		expect(first.items).toEqual([]);
 		expect(first.next_cursor).not.toBeNull();
-		expect(scan).toHaveBeenCalledTimes(1);
+		expect(scan).toHaveBeenCalledOnce();
 		const last = await expectOk<RunPage>(
 			await f.call('list_project_runs', {
 				status: 'succeeded',

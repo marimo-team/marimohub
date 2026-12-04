@@ -20,7 +20,7 @@ describe('route chunk recovery', () => {
 		const reload = vi.fn();
 		await expect(loadRoute(load, reload)).rejects.toBe(error);
 		await expect(loadRoute(load, reload)).rejects.toBe(error);
-		expect(reload).toHaveBeenCalledTimes(1);
+		expect(reload).toHaveBeenCalledOnce();
 	});
 
 	it('does not reload for application errors', async () => {
@@ -36,7 +36,7 @@ describe('route chunk recovery', () => {
 		await expect(loadRoute(() => Promise.reject(error), reload)).rejects.toBe(error);
 		await expect(loadRoute(() => Promise.resolve('ready'), reload)).resolves.toBe('ready');
 		await expect(loadRoute(() => Promise.reject(error), reload)).rejects.toBe(error);
-		expect(reload).toHaveBeenCalledTimes(1);
+		expect(reload).toHaveBeenCalledOnce();
 	});
 
 	it('avoids a reload loop when storage is unavailable', async () => {
@@ -58,7 +58,7 @@ describe('route chunk preload', () => {
 		Route.preload();
 		render(createElement(Suspense, { fallback: null }, createElement(Route)));
 		expect(await screen.findByText('Route ready')).toBeVisible();
-		expect(load).toHaveBeenCalledTimes(1);
+		expect(load).toHaveBeenCalledOnce();
 	});
 
 	it('retries the import on render after a failed preload', async () => {
@@ -68,7 +68,7 @@ describe('route chunk preload', () => {
 			.mockResolvedValue({ default: () => createElement('p', null, 'Route ready') });
 		const Route = lazyRoute(load);
 		Route.preload();
-		await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
 		await Promise.resolve();
 		render(createElement(Suspense, { fallback: null }, createElement(Route)));
 		expect(await screen.findByText('Route ready')).toBeVisible();
@@ -81,7 +81,7 @@ describe('route chunk preload', () => {
 			.fn()
 			.mockRejectedValue(new TypeError('Failed to fetch dynamically imported module'));
 		lazyRoute(load).preload();
-		await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
 		await Promise.resolve();
 		expect(sessionStorage.getItem('marimohub:chunk-reload')).toBeNull();
 	});

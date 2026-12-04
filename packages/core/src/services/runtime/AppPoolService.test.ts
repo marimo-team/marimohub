@@ -355,7 +355,7 @@ describe('app pool admission and lifecycle', () => {
 		await pool.heartbeat(pid, nid, UserId.parse('alice'), first.member.session_id, visit(first));
 		const put = vi.spyOn(bucket, 'put');
 		await pool.leave(pid, nid, UserId.parse('alice'), first.member.session_id, visit(first));
-		expect(put).toHaveBeenCalledTimes(1);
+		expect(put).toHaveBeenCalledOnce();
 		now += policy.reconnectGraceMs;
 		expect(await pool.canAccess(pid, nid, UserId.parse('alice'), first.member.session_id)).toBe(
 			false,
@@ -1159,7 +1159,7 @@ describe('app pool admission and lifecycle', () => {
 		expect(cleanup.retire).not.toHaveBeenCalled();
 		expect((await pool.inspect(pid, nid))[0].state).toBe('retiring');
 		await pool.reconcile(pid, nid, cleanup);
-		expect(cleanup.retire).toHaveBeenCalledTimes(1);
+		expect(cleanup.retire).toHaveBeenCalledOnce();
 		expect(await pool.inspect(pid, nid)).toEqual([]);
 	});
 
@@ -1174,7 +1174,7 @@ describe('app pool admission and lifecycle', () => {
 			return 0;
 		});
 		await pool.reconcile(pid, nid, outer);
-		expect(inner.retire).toHaveBeenCalledTimes(1);
+		expect(inner.retire).toHaveBeenCalledOnce();
 		expect(outer.retire).not.toHaveBeenCalled();
 		expect(await pool.inspect(pid, nid)).toEqual([]);
 	});
@@ -1254,7 +1254,7 @@ describe('app pool admission and lifecycle', () => {
 			expect(cleanup.retire).not.toHaveBeenCalled();
 			now++;
 			await pool.reconcile(pid, nid, cleanup);
-			expect(cleanup.retire).toHaveBeenCalledTimes(1);
+			expect(cleanup.retire).toHaveBeenCalledOnce();
 		},
 	);
 

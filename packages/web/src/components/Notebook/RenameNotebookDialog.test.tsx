@@ -53,7 +53,7 @@ describe('RenameNotebookDialog', () => {
 		await user.type(field, 'New Name');
 		await user.click(screen.getByRole('button', { name: 'Save' }));
 
-		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		expect(fetchImpl).toHaveBeenCalledOnce();
 		const [url, init] = fetchImpl.mock.calls[0];
 		expect(String(url)).toBe('/api/v1/projects/proj-x/notebooks/nb-1');
 		expect(init).toMatchObject({ method: 'PATCH' });

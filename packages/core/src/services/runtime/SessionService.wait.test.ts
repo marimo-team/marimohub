@@ -29,7 +29,7 @@ describe('session startup waiting', () => {
 		const get = vi.spyOn(bucket, 'get');
 		const waits = Array.from({ length: 20 }, () => service.waitForStartup(session, 20_000));
 		await vi.advanceTimersByTimeAsync(0);
-		expect(get).toHaveBeenCalledTimes(1);
+		expect(get).toHaveBeenCalledOnce();
 		await service.setRunning(session.project_id, session.session_id, 'https://sandbox.test');
 		expect((await Promise.all(waits)).every((value) => value.status === 'running')).toBe(true);
 		expect(vi.getTimerCount()).toBe(0);

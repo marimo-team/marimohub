@@ -56,7 +56,7 @@ describe('remote DuckDB database broker', () => {
 				code: 'target_denied',
 			});
 		}
-		expect(transport).toHaveBeenCalledTimes(1);
+		expect(transport).toHaveBeenCalledOnce();
 	});
 
 	it('captures a strong ETag, injects If-Match, and replaces worker authorization', async () => {
@@ -194,7 +194,7 @@ describe('remote DuckDB database broker', () => {
 		await expect(session.fetch({ url: URL, method: 'HEAD' })).rejects.toMatchObject({
 			code: 'redirect_denied',
 		});
-		expect(transport).toHaveBeenCalledTimes(1);
+		expect(transport).toHaveBeenCalledOnce();
 	});
 
 	it('rejects non-HTTPS and non-normalized database capabilities', () => {

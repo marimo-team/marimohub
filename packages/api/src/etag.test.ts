@@ -98,7 +98,7 @@ describe('JSON ETag scope', () => {
 			);
 			using clone = vi.spyOn(Response.prototype, 'clone');
 			const response = await app.request('/');
-			expect(clone).toHaveBeenCalledTimes(1);
+			expect(clone).toHaveBeenCalledOnce();
 			expect(response.headers.get('ETag')).toBe(
 				`W/"${createHash('sha1').update(bytes).digest('hex')}"`,
 			);
@@ -394,7 +394,7 @@ describe('serialized API JSON', () => {
 			return c.json({ toJSON }, 201, { 'X-Route': 'route' });
 		});
 		const response = await app.request('/api/v1/example', { method: 'POST' });
-		expect(toJSON).toHaveBeenCalledTimes(1);
+		expect(toJSON).toHaveBeenCalledOnce();
 		expect(response.status).toBe(201);
 		expect(response.headers.get('Content-Type')).toBe('application/json');
 		expect(response.headers.get('X-Prepared')).toBe('prepared');

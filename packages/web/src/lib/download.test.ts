@@ -35,7 +35,7 @@ describe('triggerDownload', () => {
 		triggerDownload('analysis.py', blob);
 
 		expect(createObjectURL).toHaveBeenCalledWith(blob);
-		expect(click).toHaveBeenCalledTimes(1);
+		expect(click).toHaveBeenCalledOnce();
 		expect(revokeObjectURL).toHaveBeenCalledWith('blob:fake');
 		// The anchor is cleaned up after the click.
 		expect(document.querySelector('a[download]')).toBeNull();

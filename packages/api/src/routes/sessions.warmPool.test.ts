@@ -445,7 +445,7 @@ describe('session warm sandbox assignment', () => {
 			const response = await expectOk<Session>(await w.api.request('POST', w.path, { mode }));
 			const session = await w.services.sessions.getSession(w.project.id, response.session_id);
 			expect(session.sandbox_id).toBe(member.sandbox_id);
-			expect(w.create).toHaveBeenCalledTimes(1);
+			expect(w.create).toHaveBeenCalledOnce();
 			expect(w.fake.calls.startProcess).toHaveLength(1);
 			if (mode === 'app') {
 				const record = await (await w.bucket.get(
@@ -822,7 +822,7 @@ describe('session warm sandbox assignment', () => {
 	it('uses ordinary creation on a pool miss', async () => {
 		const w = await setup();
 		await expectOk(await w.api.request('POST', w.path, { mode: 'edit' }));
-		expect(w.create).toHaveBeenCalledTimes(1);
+		expect(w.create).toHaveBeenCalledOnce();
 		expect((await w.warmPool.store.read()).pools).toEqual([]);
 	});
 

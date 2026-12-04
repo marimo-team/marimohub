@@ -896,7 +896,7 @@ describe('resumable search indexing', () => {
 		vi.spyOn(f.index, 'publish').mockRejectedValueOnce(new Error('offline'));
 		await expect(indexer.step(f.project.id, source, signal())).rejects.toThrow('offline');
 		await indexer.step(f.project.id, source, signal());
-		expect(page).toHaveBeenCalledTimes(1);
+		expect(page).toHaveBeenCalledOnce();
 		expect((await f.index.read(scope)).snapshot).not.toBeNull();
 	});
 	it('fences late publication after deletion with a retained tombstone', async () => {
@@ -923,9 +923,9 @@ describe('resumable search indexing', () => {
 			0,
 		);
 		await indexer.step(f.project.id, f.source, signal());
-		expect(embed).toHaveBeenCalledTimes(1);
+		expect(embed).toHaveBeenCalledOnce();
 		await indexer.step(f.project.id, f.source, signal());
-		expect(embed).toHaveBeenCalledTimes(1);
+		expect(embed).toHaveBeenCalledOnce();
 		await f.bucket.put(
 			paths
 				.project(f.project.id)
