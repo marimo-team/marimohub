@@ -38,7 +38,7 @@ export default defineConfig({
 			openApiArtifact,
 			// VitePress 1's bundled types predate the Vite 8 dependency override.
 			// Emits llms.txt, llms-full.txt, and a raw-markdown twin next to every page.
-			// oxlint-disable-next-line anti-slop/no-chained-type-assertions
+			// oxlint-disable-next-line quality/no-chained-type-assertions
 			llmstxt({
 				domain: SITE,
 				// Keep the home page twin (it has real content below the hero), but drop

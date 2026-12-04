@@ -45,7 +45,9 @@ it('closes a failed dialog without replacing the shell and retries on reopen', a
 		return (
 			<>
 				<p>Workspace intact</p>
-				<button onClick={() => setOpen(true)}>Open dialog</button>
+				<button type="button" onClick={() => setOpen(true)}>
+					Open dialog
+				</button>
 				<output>{isOpen ? 'opening' : 'closed'}</output>
 				<Dialog isOpen={isOpen} onClose={() => setOpen(false)} />
 			</>

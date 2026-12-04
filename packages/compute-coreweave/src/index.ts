@@ -1027,7 +1027,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 				await stdin.close({ timeoutMs: options?.timeout ?? 10_000 });
 			})();
 			const [, { stdout, stderr, result }] = await Promise.all([
-				sending.catch((error) => {
+				sending.catch((error: unknown) => {
 					// A missing receiver can exit before the SDK accepts stdin.
 					if (process.poll() !== 127) throw error;
 				}),
@@ -1770,7 +1770,7 @@ export class CoreWeaveCompute implements SandboxProvider {
 			// The real SDK client exposes the CoreWeaveClient surface at runtime; one
 			// controlled cast at the construction boundary avoids overload-variance
 			// friction between the SDK's broad signatures and our narrow seam.
-			// oxlint-disable-next-line anti-slop/no-chained-type-assertions
+			// oxlint-disable-next-line quality/no-chained-type-assertions
 			const sdk = createSandboxClient({
 				apiKey,
 				baseUrl,

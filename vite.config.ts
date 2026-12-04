@@ -1,3 +1,4 @@
+import cloudflare from '@cloudflare/oxlint-config';
 import { vitestTaskCache } from '@marimo-hub/vite-config';
 import { defineConfig } from 'vite-plus';
 
@@ -20,11 +21,14 @@ export default defineConfig({
 		singleQuote: true,
 	},
 	lint: {
-		jsPlugins: [{ name: 'anti-slop', specifier: './tools/oxlint/anti-slop/index.ts' }],
+		jsPlugins: cloudflare.jsPlugins?.filter(
+			(plugin) => typeof plugin === 'object' && plugin.name === 'quality',
+		),
 		plugins: [
 			'react',
 			'react-hooks',
 			'react-perf',
+			'promise',
 			'typescript',
 			'unicorn',
 			'oxc',
@@ -47,18 +51,17 @@ export default defineConfig({
 			'dist',
 			'node_modules',
 			'vendor',
-			'tools/oxlint/anti-slop',
 			'**/ts-reset.d.ts',
 			'packages/client/src/schema.ts',
 			'packages/iac/src/generated.ts',
 		],
 		rules: {
-			// The broader anti-slop rules reject legitimate boundary parsing, dynamic JSON,
-			// optional-property construction, and vendor-owned names in this codebase.
-			'anti-slop/no-chained-type-assertions': 'error',
-			'anti-slop/no-object-parameters': 'error',
-			'anti-slop/no-unknown-type-aliases': 'error',
-			'anti-slop/no-widen-then-assert': 'error',
+			// Boundary parsers and dynamic JSON rely on patterns flagged by the broader preset.
+			'quality/no-chained-type-assertions': 'error',
+			'quality/no-object-parameters': 'error',
+			'quality/no-reduce-accumulator-copy': 'error',
+			'quality/no-unknown-type-aliases': 'error',
+			'quality/no-widen-then-assert': 'error',
 			'eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
 			'react/react-in-jsx-scope': 'off',
 
@@ -66,6 +69,12 @@ export default defineConfig({
 			'eslint/eqeqeq': ['error', 'always', { null: 'ignore' }],
 			'eslint/prefer-const': 'error',
 			'eslint/prefer-template': 'error',
+			'eslint/prefer-object-has-own': 'error',
+			'oxc/no-accumulating-spread': 'error',
+			'react/button-has-type': 'error',
+			'unicorn/no-unnecessary-slice-end': 'error',
+			'unicorn/prefer-array-flat-map': 'error',
+			'unicorn/prefer-import-meta-properties': 'error',
 			'eslint/no-console': ['error', { allow: ['warn', 'error'] }],
 
 			'typescript/no-explicit-any': 'error',
@@ -75,6 +84,10 @@ export default defineConfig({
 			'typescript/no-floating-promises': 'error',
 			'typescript/no-misused-promises': 'error',
 			'typescript/await-thenable': 'error',
+			// Node callback adapters must report the result of asynchronous work.
+			'promise/no-callback-in-promise': 'off',
+			'promise/no-return-wrap': 'error',
+			'promise/no-return-in-finally': 'error',
 			'typescript/return-await': ['error', 'in-try-catch'],
 
 			'typescript/consistent-type-imports': 'error',
@@ -286,6 +299,10 @@ export default defineConfig({
 		},
 		overrides: [
 			{
+				files: ['**/*.{ts,tsx,mts,cts}'],
+				rules: { 'typescript/use-unknown-in-catch-callback-variable': 'error' },
+			},
+			{
 				// Tests and test helpers may use `any`, log freely, and stringify/spread
 				// mock objects (URLs, fake records) where these type-aware rules would
 				// otherwise false-positive.
@@ -297,8 +314,8 @@ export default defineConfig({
 					'**/testWorld.ts',
 				],
 				rules: {
-					'anti-slop/no-chained-type-assertions': 'off',
-					'anti-slop/no-object-parameters': 'off',
+					'quality/no-chained-type-assertions': 'off',
+					'quality/no-object-parameters': 'off',
 					'typescript/no-explicit-any': 'off',
 					'eslint/no-console': 'off',
 					'typescript/no-base-to-string': 'off',
@@ -463,7 +480,7 @@ export default defineConfig({
 		tasks: {
 			'test:root:vitest': {
 				command:
-					'vp test tools/oxlint/anti-slop/index.test.ts scripts/sea/launcher.test.ts scripts/sea/payload.test.ts scripts/iac-release.test.ts --silent=passed-only --hideSkippedTests',
+					'vp test scripts/sea/launcher.test.ts scripts/sea/payload.test.ts scripts/iac-release.test.ts --silent=passed-only --hideSkippedTests',
 				cache: {
 					...vitestTaskCache,
 					// Launcher fixtures must live outside world-writable temp directories.

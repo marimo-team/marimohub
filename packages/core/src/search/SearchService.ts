@@ -120,7 +120,7 @@ export class SearchService {
 				timeoutMs: phaseTimeout,
 				timeoutError: () => new DOMException('Search timed out', 'TimeoutError'),
 				signal,
-			}).catch((error) => {
+			}).catch((error: unknown) => {
 				signal?.throwIfAborted();
 				if (!(error instanceof Error) || error.name !== 'TimeoutError') throw error;
 				coverage({ source: 'search', status: 'timeout' });

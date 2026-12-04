@@ -10,7 +10,11 @@ import { PageTitle } from './PageTitle';
 
 function ModeToggle() {
 	const { toggleTheme } = useTheme();
-	return <button onClick={toggleTheme}>Toggle</button>;
+	return (
+		<button type="button" onClick={toggleTheme}>
+			Toggle
+		</button>
+	);
 }
 
 function BrandFixture({ config }: { config: Partial<ThemeConfig> }) {

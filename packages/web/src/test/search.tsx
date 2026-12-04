@@ -33,7 +33,9 @@ function Location() {
 				{location.pathname}
 				{location.search}
 			</output>
-			<button onClick={() => void navigate(-1)}>Back</button>
+			<button type="button" onClick={() => void navigate(-1)}>
+				Back
+			</button>
 		</>
 	);
 }

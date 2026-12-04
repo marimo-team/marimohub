@@ -89,12 +89,21 @@ function LocationProbe() {
 				{location.pathname}
 				{location.search}
 			</output>
-			<button onClick={() => void navigate('/projects/finance/chat')}>Switch project</button>
-			<button onClick={() => void navigate('/projects/sales/chat?conversation=conversation-2')}>
+			<button type="button" onClick={() => void navigate('/projects/finance/chat')}>
+				Switch project
+			</button>
+			<button
+				type="button"
+				onClick={() => void navigate('/projects/sales/chat?conversation=conversation-2')}
+			>
 				Switch conversation
 			</button>
-			<button onClick={() => void navigate('/projects/sales/jobs')}>Leave chat</button>
-			<button onClick={() => void navigate('/projects/sales/chat')}>Return to chat</button>
+			<button type="button" onClick={() => void navigate('/projects/sales/jobs')}>
+				Leave chat
+			</button>
+			<button type="button" onClick={() => void navigate('/projects/sales/chat')}>
+				Return to chat
+			</button>
 		</>
 	);
 }

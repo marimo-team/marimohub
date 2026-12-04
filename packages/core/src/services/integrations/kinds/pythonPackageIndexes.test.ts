@@ -529,7 +529,7 @@ describe('Python package index configuration', () => {
 		);
 		const error = await s.project
 			.resolveForSession(s.projectId, context)
-			.catch((err: Error) => err);
+			.catch((err: unknown) => err);
 		expect(error).toBeInstanceOf(Error);
 		expect((error as Error).message).toContain('same environment variable');
 		expect((error as Error).message).not.toMatch(/fresh-token|conflicting-token/);

@@ -32,7 +32,9 @@ function Location() {
 				{location.search}
 				{location.hash}
 			</output>
-			<button onClick={() => void navigate(-1)}>Back</button>
+			<button type="button" onClick={() => void navigate(-1)}>
+				Back
+			</button>
 		</>
 	);
 }

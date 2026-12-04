@@ -11,7 +11,6 @@ import {
 	rmSync,
 } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { precompressFile } from './precompress.mjs';
 
 // Mirrors MARIMO_VERSION_PATTERN in packages/core/src/url.ts; marimoAssets.test.ts checks parity.
@@ -67,7 +66,7 @@ export function stageMarimoAssets({ sourceRoot, version, staticRoot }) {
 	}
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
 	const args = process.argv.slice(2);
 	const python = args[0];
 	const staticRoot = args[1];

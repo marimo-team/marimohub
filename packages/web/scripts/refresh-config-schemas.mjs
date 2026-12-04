@@ -1,5 +1,4 @@
 import { writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import Ajv from 'ajv';
 import Ajv2020 from 'ajv/dist/2020.js';
 
@@ -95,6 +94,6 @@ export async function refreshSchemas({
 		await writeFile(new URL(name, directory), `${JSON.stringify(schema, null, '\t')}\n`);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === import.meta.filename) {
 	await refreshSchemas();
 }

@@ -220,7 +220,7 @@ function deferSurfaceCompletion(
 	context: SurfaceStartContext,
 ): void {
 	if (!completion) return;
-	const task = completion.catch((error) => logSurfaceStartFailure(context, error));
+	const task = completion.catch((error: unknown) => logSurfaceStartFailure(context, error));
 	void deferOrAwait(deps.backgroundWork, 'surface.start', () => task, deps.metrics, {
 		project_id: context.projectId,
 		notebook_id: context.notebookId,

@@ -2873,7 +2873,7 @@ describe('SandboxProvisioner', () => {
 					// port" attribution keeps this from reading as a timeout.
 					startupTimeoutMs: Millis.of(0),
 				})
-				.catch((err: Error) => err);
+				.catch((err: unknown) => err);
 			expect((failure as Error).message).not.toContain('startup timeout');
 			expect((failure as Error).message).toContain('boom');
 		});
@@ -2893,7 +2893,7 @@ describe('SandboxProvisioner', () => {
 					hostname: 'localhost',
 					bucket: bucketConfig,
 				})
-				.catch((err: Error) => err);
+				.catch((err: unknown) => err);
 			expect(failure).toBeInstanceOf(Error);
 			expect((failure as Error).message).toContain('starting the marimo kernel');
 			expect((failure as Error).message).toContain('ModuleNotFoundError');
@@ -2918,7 +2918,7 @@ describe('SandboxProvisioner', () => {
 					bucket: bucketConfig,
 					kernelAuthToken: TEST_KERNEL_AUTH_TOKEN,
 				})
-				.catch((error: Error) => error);
+				.catch((error: unknown) => error);
 
 			expect(failure).toBeInstanceOf(Error);
 			expect((failure as Error).message).toContain('access_token=[REDACTED]&mode=edit');
@@ -3019,7 +3019,7 @@ describe('SandboxProvisioner', () => {
 					kernelAuthToken: TEST_KERNEL_AUTH_TOKEN,
 					sessionEnv: { files: [{ path: '/creds', content: 'credential' }] },
 				})
-				.catch((error: Error) => error);
+				.catch((error: unknown) => error);
 			expect(failure).toBeInstanceOf(Error);
 			expect((failure as Error).message).toContain('injecting session credentials');
 			expect((failure as Error).message).not.toContain(TEST_KERNEL_AUTH_TOKEN);

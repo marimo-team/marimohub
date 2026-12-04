@@ -222,7 +222,7 @@ export class WorkingBranchStore {
 		} finally {
 			await this.update(pid, nid, (record) =>
 				record.lease?.owner === owner ? { ...record, lease: undefined } : record,
-			).catch((error) => {
+			).catch((error: unknown) => {
 				logOperationalError(
 					'working_branch.lease_release_failed',
 					{ project_id: pid, notebook_id: nid },

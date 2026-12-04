@@ -33,8 +33,8 @@
 		"prepare": "vp config"
 	},
 	"devDependencies": {
+		"@cloudflare/oxlint-config": "catalog:",
 		"@marimo-hub/vite-config": "workspace:*",
-		"@oxlint/plugins": "catalog:",
 		"@vitest/coverage-v8": "catalog:",
 		"oxlint": "catalog:",
 		"postject": "catalog:",

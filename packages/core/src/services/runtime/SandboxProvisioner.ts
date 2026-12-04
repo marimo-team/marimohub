@@ -2163,13 +2163,15 @@ export class SandboxProvisioner {
 					} satisfies CriticalCaptureResult;
 				}
 				if (cacheKey && verified)
-					await cache.remember(cacheKey, { fingerprints: verified, artifacts }).catch((error) => {
-						logOperationalError(
-							'session_capture_cache_failed',
-							{ operation: 'sandbox.capture_cache', notebook_id: notebookId },
-							error,
-						);
-					});
+					await cache
+						.remember(cacheKey, { fingerprints: verified, artifacts })
+						.catch((error: unknown) => {
+							logOperationalError(
+								'session_capture_cache_failed',
+								{ operation: 'sandbox.capture_cache', notebook_id: notebookId },
+								error,
+							);
+						});
 				return {
 					status: 'durable',
 					publication: result,
