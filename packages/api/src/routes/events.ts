@@ -3,12 +3,19 @@ import {
 	MAX_EVENT_RANGE_DAYS,
 	Millis,
 	parseUtcDate,
+	ResourceSecurityLabelsSchema,
 	UTC_DATE_PATTERN,
 	ValidationError,
 } from '@marimo-hub/core';
-import type { Event } from '@marimo-hub/core';
+import type {
+	AuthenticatedPrincipal,
+	AuthorizationService,
+	Event,
+	ResourceSecurityLabels,
+} from '@marimo-hub/core';
 import {
 	assertProjectRole,
+	authorizationService,
 	assertSuperAdmin,
 	AuditEventResponseSchema,
 	AuditLogEntryResponseSchema,
@@ -16,6 +23,7 @@ import {
 	createApp,
 	errorResponses,
 	jsonContent,
+	notebookListAccess,
 	ProjectIdParam,
 } from '../shared';
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, pageSchema, PaginationQuery } from '../pagination';
@@ -144,19 +152,66 @@ app.openapi(listGlobalEvents, async (c) => {
 	);
 });
 
+async function filterLabelTransitions(
+	events: Event[],
+	authz: AuthorizationService,
+	user: AuthenticatedPrincipal,
+) {
+	const hidden = new Set<Event>();
+	const checks: { event: Event; labels: ResourceSecurityLabels }[] = [];
+	for (const event of events) {
+		if (event.event !== 'notebook.security_labels' && event.event !== 'project.security_labels')
+			continue;
+		for (const value of [event.previous_labels, event.next_labels]) {
+			if (value === null) continue;
+			const labels = ResourceSecurityLabelsSchema.safeParse(value);
+			if (labels.success) checks.push({ event, labels: labels.data });
+			else hidden.add(event);
+		}
+	}
+	const allowed = await authz.projectLabelConstraints(
+		user,
+		checks.map((check) => check.labels),
+	);
+	checks.forEach(({ event }, index) => {
+		if (!allowed[index]) hidden.add(event);
+	});
+	return events.filter((event) => !hidden.has(event));
+}
+
 app.openapi(listEvents, async (c) => {
 	const deps = c.get('deps');
 	const user = c.get('user');
 	const { pid } = c.req.valid('param');
 	const { date } = c.req.valid('query');
 
-	// Unlike other reads (open by v1 policy), the audit trail is manager-only.
-	// assertProjectRole also 404s a soft-deleted project (its own lifecycle guard).
-	await assertProjectRole(deps.services.projects, pid, user, 'project.events.read', deps);
+	const project = await assertProjectRole(
+		deps.services.projects,
+		pid,
+		user,
+		'project.events.read',
+		deps,
+	);
 
 	const day = date ?? new Date().toISOString().slice(0, 10);
 	const events = await deps.services.events.getEvents(day);
-	const data = events.filter((e) => e.project_id === pid);
+	let projectEvents = events.filter((event) => event.project_id === pid);
+	const authz = authorizationService(deps);
+	const notebookScoped = (event: Event) =>
+		event.notebook_id !== undefined || event.event.startsWith('notebook.');
+	if (projectEvents.some(notebookScoped)) {
+		const read = await authz.authorize(user, 'project.read', { kind: 'project', project });
+		const visible = read.allowed
+			? await deps.services.notebooks.listNotebooks(pid, notebookListAccess(deps, user))
+			: [];
+		const notebookIds = new Set<string>(visible.map((notebook) => notebook.id));
+		projectEvents = projectEvents.filter(
+			(event) =>
+				!notebookScoped(event) ||
+				(typeof event.notebook_id === 'string' && notebookIds.has(event.notebook_id)),
+		);
+	}
+	const data = await filterLabelTransitions(projectEvents, authz, user);
 	return c.json({ success: true, data }, 200);
 });
 

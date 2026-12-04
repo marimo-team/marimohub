@@ -22,6 +22,7 @@ import {
 	loadAuthorizedNotebookMeta,
 	loadVisibleProject,
 	NotebookIdParam,
+	notebookListAccess,
 	ProjectIdParam,
 } from '../shared';
 
@@ -57,11 +58,7 @@ app.openapi(
 		const user = c.get('user');
 		const { pid } = c.req.valid('param');
 		await assertProjectVisible(projects, pid, user, deps);
-		const visible = await notebooks.listNotebooks(pid, {
-			subject: user,
-			policy: deps.policy,
-			resourceSecurity: deps.resourceSecurity,
-		});
+		const visible = await notebooks.listNotebooks(pid, notebookListAccess(deps, user));
 		const data: Record<string, z.infer<typeof ThumbnailMetadataSchema>> = {};
 		for (let offset = 0; offset < visible.length; offset += 32) {
 			Object.assign(

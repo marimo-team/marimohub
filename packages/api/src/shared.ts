@@ -266,6 +266,13 @@ export async function assertTokenGrantProjectsVisible(
 	}
 }
 
+export function notebookListAccess(
+	{ policy, resourceSecurity }: Pick<ApiDeps, 'policy' | 'resourceSecurity'>,
+	subject: AuthenticatedPrincipal,
+) {
+	return { subject, policy, resourceSecurity };
+}
+
 export async function loadAuthorizedNotebook(
 	deps: Pick<ApiDeps, 'services' | 'policy' | 'resourceSecurity' | 'readMemo'>,
 	project: Project,
