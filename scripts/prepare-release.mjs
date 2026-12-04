@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { isStableVersion } from './release-version.mjs';
 
 export function nextVersion(current, requested) {
@@ -23,7 +22,7 @@ export function nextVersion(current, requested) {
 	return next;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === import.meta.filename) {
 	const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
 	const version = nextVersion(pkg.version, process.argv[2]);
 	const path = 'apps/cli/Cargo.toml';

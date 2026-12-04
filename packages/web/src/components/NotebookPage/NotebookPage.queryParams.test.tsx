@@ -11,14 +11,24 @@ function NavigationControls() {
 	const { toggleTheme } = useTheme();
 	return (
 		<>
-			<button onClick={() => void navigate('?id=456')}>Change query</button>
-			<button onClick={() => void navigate('?')}>Clear query</button>
-			<button onClick={() => void navigate('?id=123&session_id=evil&theme=dark')}>
+			<button type="button" onClick={() => void navigate('?id=456')}>
+				Change query
+			</button>
+			<button type="button" onClick={() => void navigate('?')}>
+				Clear query
+			</button>
+			<button type="button" onClick={() => void navigate('?id=123&session_id=evil&theme=dark')}>
 				Reserved query
 			</button>
-			<button onClick={() => void navigate(-1)}>Back</button>
-			<button onClick={() => void navigate(1)}>Forward</button>
-			<button onClick={toggleTheme}>Toggle test theme</button>
+			<button type="button" onClick={() => void navigate(-1)}>
+				Back
+			</button>
+			<button type="button" onClick={() => void navigate(1)}>
+				Forward
+			</button>
+			<button type="button" onClick={toggleTheme}>
+				Toggle test theme
+			</button>
 		</>
 	);
 }

@@ -1770,7 +1770,7 @@ export class CoreWeaveCompute implements SandboxProvider {
 			// The real SDK client exposes the CoreWeaveClient surface at runtime; one
 			// controlled cast at the construction boundary avoids overload-variance
 			// friction between the SDK's broad signatures and our narrow seam.
-			// oxlint-disable-next-line anti-slop/no-chained-type-assertions
+			// oxlint-disable-next-line quality/no-chained-type-assertions
 			const sdk = createSandboxClient({
 				apiKey,
 				baseUrl,

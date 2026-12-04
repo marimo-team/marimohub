@@ -212,7 +212,11 @@ describe('AppLinkPage', () => {
 	it('reloads only the notebook frame when a slug query changes', async () => {
 		function Controls() {
 			const navigate = useNavigate();
-			return <button onClick={() => void navigate('?id=456')}>Change query</button>;
+			return (
+				<button type="button" onClick={() => void navigate('?id=456')}>
+					Change query
+				</button>
+			);
 		}
 		const { existing, fetch } = linkFetch();
 		renderLink('/app/sales?id=123', '/', undefined, <Controls />);
