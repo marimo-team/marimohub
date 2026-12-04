@@ -142,8 +142,8 @@ export function spawnContainerRunner(bin: string): ContainerRunner {
 					if (output === 'stdout') stdout += chunk.toString();
 					else stderr += chunk.toString();
 				};
-				child.stdout?.on('data', (d) => append(d, 'stdout'));
-				child.stderr?.on('data', (d) => append(d, 'stderr'));
+				child.stdout?.on('data', (chunk: Buffer) => append(chunk, 'stdout'));
+				child.stderr?.on('data', (chunk: Buffer) => append(chunk, 'stderr'));
 				child.on('error', (err) => {
 					clearTimeout(timer);
 					resolve({ stdout, stderr: stderr + String(err), exitCode: 127 });

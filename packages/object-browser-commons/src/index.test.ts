@@ -10,6 +10,7 @@ import {
 	guardObjectStream,
 	matchesObjectSearchFilters,
 	previewObject,
+	readBoundedBody,
 	toWebStream,
 } from './index';
 
@@ -29,6 +30,18 @@ describe('provider-neutral object-browser utilities', () => {
 		});
 		expect(() => decodeCursor('!', ['token'])).toThrow(/cursor/);
 		expect(() => decodeCursor(encodeCursor({ secret: 'value' }), ['token'])).toThrow(/cursor/);
+	});
+
+	it('rejects non-byte chunks from both streamed and buffered reads', async () => {
+		const stream = () =>
+			new ReadableStream<string>({
+				start(controller) {
+					controller.enqueue('invalid');
+				},
+			});
+		await expect(readBoundedBody(stream(), 100)).rejects.toThrow('non-byte chunk');
+		const guarded = guardObjectStream(stream(), undefined, (error) => new Error(String(error)));
+		await expect(guarded.body.getReader().read()).rejects.toThrow('non-byte chunk');
 	});
 
 	it('closes async iterators after a body read fails', async () => {

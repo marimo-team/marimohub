@@ -209,7 +209,7 @@ export function createHostApp<
 		onError: () =>
 			HostProblemError.payloadTooLarge('Request body exceeds the host API limit').toResponse(),
 	});
-	app.use('*', async (c, next) => {
+	app.use('*', async (c: Context<HostAppEnv<P>, '*'>, next) => {
 		c.header('Cache-Control', 'no-store');
 		const request = c.req.raw;
 		const principal = await platform.authenticate(request);
@@ -222,7 +222,7 @@ export function createHostApp<
 			await next();
 		});
 	});
-	app.use('*', async (c, next) => {
+	app.use('*', async (c: Context<HostAppEnv<P>, '*'>, next) => {
 		await platform.onAuthenticated?.(c.get('hostPrincipal'), contextOf(c));
 		if (c.req.method === 'HEAD') return unmatchedRoute(c);
 		await next();
@@ -437,7 +437,7 @@ export function createHostApp<
 		);
 	});
 
-	app.use('*', async (c, next) => {
+	app.use('*', async (c: Context<HostAppEnv<P>, '*'>, next) => {
 		await platform.initializeResources?.(c.get('hostPrincipal'));
 		await next();
 	});
