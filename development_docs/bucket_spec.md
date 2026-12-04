@@ -919,10 +919,9 @@ authorization. Denial uses CAS to mark the pending record as denied before
 deletion. It then redirects with `error=access_denied`.
 
 Manual MCP tokens store an explicit v2 grant and `mcp_resource`, with no `oauth`
-binding, and expire within 90 days. They authenticate only on `/mcp`; the REST
-API rejects them with `401`. MCP requests with a manual token require
-`MARIMOHUB_MCP_MANUAL_TOKENS=on` and an exact resource match. OAuth-issued MCP
-tokens do not require this flag. Ordinary API PATs cannot access MCP.
+binding, and expire within 90 days. Both manual and Hub-issued OAuth tokens
+authenticate only at their exact MCP URL. Manual tokens also require
+`MARIMOHUB_MCP_MANUAL_TOKENS=on`.
 
 OAuth PATs expire within 90 days. The consent page defaults to 7 days. The
 authorization server does not issue refresh tokens.

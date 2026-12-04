@@ -15,7 +15,13 @@ import {
 	SubdomainExposure,
 	UnavailableError,
 } from '@marimo-hub/core';
-import type { Authenticator, SessionId, TokenGrant, UserId } from '@marimo-hub/core';
+import type {
+	AuthCredential,
+	Authenticator,
+	SessionId,
+	TokenGrant,
+	UserId,
+} from '@marimo-hub/core';
 import {
 	ACTOR,
 	localResourceSecurity,
@@ -28,6 +34,7 @@ import {
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import { createApi } from './createApi';
 import { createInitializedBucket, makeTestDeps } from './testing';
+import { mcpTokenBindings } from './testing/mcp';
 import { authorizeProxyRequest, forwardHttp, sandboxProxyMiddleware } from './sandboxProxy';
 
 const SECRET = 'a-test-signing-secret-at-least-32-bytes-long!!';
@@ -47,12 +54,15 @@ function authAs(userId: UserId | null): Authenticator {
 	};
 }
 
-function authWithGrant(grant: TokenGrant): Authenticator {
+function authWithGrant(
+	grant: TokenGrant,
+	binding: Pick<AuthCredential, 'oauth' | 'mcpResource'> = {},
+): Authenticator {
 	return {
 		authenticate: async () => ({
 			id: ACTOR,
 			email: `${ACTOR}@example.com`,
-			credential: { kind: 'personal-access-token', grant },
+			credential: { kind: 'personal-access-token', grant, ...binding },
 		}),
 	};
 }
@@ -446,24 +456,17 @@ describe('authorizeProxyRequest', () => {
 		},
 	);
 
-	it('rejects manual MCP tokens even when their grant covers the project', async () => {
-		const { d } = recordedDeps();
-		d.authenticator = {
-			authenticate: async () => ({
-				id: ACTOR,
-				email: `${ACTOR}@example.com`,
-				credential: {
-					kind: 'personal-access-token',
-					grant: { actions: '*', projects: '*' },
-					mcpResource: 'https://hub.example.com/mcp',
-				},
-			}),
-		};
-		expect(await authorizeProxyRequest(proxyRequest(), d)).toMatchObject({
-			kind: 'reject',
-			status: 401,
-		});
-	});
+	it.each(mcpTokenBindings('https://hub.example.com/mcp'))(
+		'rejects %s MCP tokens even when their grant covers the project',
+		async (_kind, binding) => {
+			const { d } = recordedDeps();
+			d.authenticator = authWithGrant({ actions: '*', projects: '*' }, binding);
+			expect(await authorizeProxyRequest(proxyRequest(), d)).toMatchObject({
+				kind: 'reject',
+				status: 401,
+			});
+		},
+	);
 
 	it.each(['email', 'credential', 'groups', 'entitlements', 'entitlementsExpiresAt'] as const)(
 		'partitions admissions when the principal %s changes',

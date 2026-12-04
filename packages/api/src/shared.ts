@@ -98,9 +98,10 @@ export function resolvePublicBaseUrlFor(request: Request, configured?: string): 
 	return new URL(`${protocol}://${host}`).origin;
 }
 
-/** Manual MCP tokens are bound to the MCP resource; every other bearer-authenticated surface rejects them. */
 export function rejectsMcpOnlyCredential(principal: AuthenticatedPrincipal): boolean {
-	return principal.credential.mcpResource !== undefined;
+	const { kind, mcpResource, oauth } = principal.credential;
+	// Hub-issued OAuth PATs are MCP-bound. External OIDC tokens have their own audience policy.
+	return mcpResource !== undefined || (kind === 'personal-access-token' && oauth !== undefined);
 }
 
 /** Missing deadlines are unbounded. A malformed deadline fails the freshness check. */
