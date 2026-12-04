@@ -8,7 +8,7 @@ import searchApp from './routes/search';
 import conversationsApp from './routes/conversations';
 import { WORKSPACE_LIMITS } from '@marimo-hub/core/remote-workspace';
 import { MAX_FOLDER_IMPORT_ARCHIVE_BYTES } from '@marimo-hub/core/workspace-ignore';
-import type { MiddlewareHandler } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { conditionalJsonEtag } from './etag';
 import { HTTPException } from 'hono/http-exception';
@@ -113,6 +113,7 @@ const OPENAPI_DOC = {
 
 /** The versioned API mount. Health and auth routes live outside it, unversioned. */
 const API_PREFIX = '/api/v1';
+type ApiContext = Context<HonoEnv, `${typeof API_PREFIX}/*`>;
 
 function isDeepLinkPath(path: string): boolean {
 	return (
@@ -384,7 +385,7 @@ export function createApi(rawDeps: ApiDeps) {
 				413,
 			),
 	});
-	app.use(`${API_PREFIX}/*`, (c, next) => {
+	app.use(`${API_PREFIX}/*`, (c: ApiContext, next) => {
 		if (c.req.method === 'PUT' && /\/uploads\/[^/]+\/parts\/[^/]+$/.test(c.req.path))
 			return uploadPartBodyLimit(c, next);
 		if (c.req.method === 'POST' && /\/projects\/[^/]+\/notebook-imports$/.test(c.req.path))
@@ -540,7 +541,7 @@ export function createApi(rawDeps: ApiDeps) {
 	// (non-browser callers — the generated client, server-to-server, the CLI) are
 	// allowed, so this never breaks programmatic use. Safe methods
 	// (GET/HEAD/OPTIONS) are exempt.
-	app.use(`${API_PREFIX}/*`, async (c, next) => {
+	app.use(`${API_PREFIX}/*`, async (c: ApiContext, next) => {
 		const method = c.req.method;
 		if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return next();
 
@@ -578,7 +579,7 @@ export function createApi(rawDeps: ApiDeps) {
 	});
 
 	// AuthN: reject unauthenticated /api/v1/* requests.
-	app.use(`${API_PREFIX}/*`, async (c, next) => {
+	app.use(`${API_PREFIX}/*`, async (c: ApiContext, next) => {
 		const user = await deps.authenticator.authenticate(c.req.raw);
 		if (!user) {
 			return fail(c, 'UNAUTHORIZED', 'Authentication required', 401);
@@ -611,7 +612,7 @@ export function createApi(rawDeps: ApiDeps) {
 	});
 
 	const conditionalGet = conditionalJsonEtag();
-	app.use(`${API_PREFIX}/*`, (c, next) =>
+	app.use(`${API_PREFIX}/*`, (c: ApiContext, next) =>
 		c.req.path.endsWith('/browse/objects/content') ||
 		isDeepLinkPath(c.req.path) ||
 		// The chat reconnect stream is served as SSE; hashing it would buffer the body.

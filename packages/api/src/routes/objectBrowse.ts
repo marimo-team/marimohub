@@ -92,7 +92,7 @@ export function streamObjectBody(
 	};
 	const abort = () => {
 		if (finished) return;
-		const reason =
+		const reason: unknown =
 			signal?.reason ?? new DOMException('The object download was aborted.', 'AbortError');
 		try {
 			streamController?.error(reason);

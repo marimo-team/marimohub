@@ -28,15 +28,20 @@ export class RequestStorage {
 		const methods = new Map<PropertyKey, unknown>();
 		return new Proxy(bucket, {
 			get: (target, property) => {
-				const value = Reflect.get(target, property, target);
-				if (property === 'multipart' && value && !prefix) {
+				const value: unknown = Reflect.get(target, property, target);
+				if (
+					property === 'multipart' &&
+					!prefix &&
+					value !== null &&
+					(typeof value === 'object' || typeof value === 'function')
+				) {
 					if (!methods.has(property))
 						methods.set(property, this.wrapOperations(value, 'multipart_'));
 					return methods.get(property);
 				}
 				if (typeof value !== 'function') return value;
 				if (!methods.has(property))
-					methods.set(property, (...args: unknown[]) => {
+					methods.set(property, (...args: unknown[]): unknown => {
 						const request = this.current.getStore();
 						const operation = `${prefix}${String(property)}` as Operation;
 						if (request && !request.closed && operations.includes(operation))
