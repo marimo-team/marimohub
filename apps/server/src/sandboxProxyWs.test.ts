@@ -476,6 +476,24 @@ describe('attachSandboxProxyUpgrade', () => {
 		socket.destroy();
 	});
 
+	it('closes the socket when an async upgrade handoff rejects', async () => {
+		const server = fakeUpgradeServer();
+		const handoff = Promise.withResolvers<void>();
+		const onUnmatched = vi.fn(() => handoff.promise);
+		const proxy = attachSandboxProxyUpgrade(server, proxyDeps(), onUnmatched);
+		const socket = new PassThrough();
+		const out = collect(socket);
+		server.listeners[0](fakeIncomingMessage('/custom'), socket, Buffer.alloc(0));
+
+		await vi.waitFor(() => expect(onUnmatched).toHaveBeenCalledOnce());
+		expect(proxy.size).toBe(1);
+		handoff.reject(new Error('Authentication failed'));
+
+		await vi.waitFor(() => expect(proxy.size).toBe(0));
+		expect(socket.destroyed).toBe(true);
+		expect(out.text()).toMatch(/^HTTP\/1\.1 500/);
+	});
+
 	it('rejects an upgrade with an unparseable Host header instead of throwing synchronously', async () => {
 		const server = fakeUpgradeServer();
 		attachSandboxProxyUpgrade(server, proxyDeps());

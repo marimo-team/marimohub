@@ -12,6 +12,9 @@ import { logEvent } from './log';
 
 type UpgradeServer = { on(event: 'upgrade', listener: UpgradeListener): unknown };
 export type UpgradeListener = (req: http.IncomingMessage, socket: Duplex, head: Buffer) => void;
+export type UnmatchedUpgradeHandler = (
+	...args: Parameters<UpgradeListener>
+) => void | Promise<void>;
 
 function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
 	socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\n\r\n`);
@@ -40,7 +43,7 @@ export interface SandboxProxyHandle {
 export function attachSandboxProxyUpgrade(
 	server: UpgradeServer,
 	deps: ApiDeps,
-	onUnmatched?: UpgradeListener,
+	onUnmatched?: UnmatchedUpgradeHandler,
 ): SandboxProxyHandle {
 	const sockets = new Set<Duplex>();
 	const handle: SandboxProxyHandle = {
@@ -73,11 +76,11 @@ export function attachSandboxProxyUpgrade(
 			return;
 		}
 		authorizeProxyRequest(request, deps)
-			.then((decision) => {
+			.then(async (decision) => {
 				if (decision.kind === 'pass') {
+					await onUnmatched?.(req, clientSocket, head);
 					clientSocket.off('close', untrack);
 					untrack();
-					onUnmatched?.(req, clientSocket, head);
 					clientSocket.off('error', onError);
 					return;
 				}
@@ -214,7 +217,7 @@ export function attachSandboxProxyUpgrade(
 					event: 'sandbox_proxy_ws_error',
 					error: err instanceof Error ? err.message : String(err),
 				});
-				rejectUpgrade(clientSocket, 500, 'Internal Server Error');
+				if (!clientSocket.destroyed) rejectUpgrade(clientSocket, 500, 'Internal Server Error');
 			});
 	});
 	return handle;

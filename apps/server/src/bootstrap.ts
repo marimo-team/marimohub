@@ -32,7 +32,7 @@ import { onceAsync, settleAllWithin, settleEach } from './promise';
 import { serveSpaFallback, serveStaticWithCache } from './staticCache';
 import { RequestStorage } from './requestStorage';
 import { SHELL_PREFETCH_CSP } from './shellPrefetch';
-import type { UpgradeListener } from './sandboxProxyWs';
+import type { UnmatchedUpgradeHandler } from './sandboxProxyWs';
 import { attachSandboxProxyUpgrade } from './sandboxProxyWs';
 
 const CLEANUP_TIMEOUT_MS = 10_000;
@@ -46,7 +46,7 @@ export interface BootstrapOverrides {
 	hostname?: string;
 	serveFn?: typeof serve;
 	/** Owns unmatched sockets and must close any it declines. */
-	onUnmatchedUpgrade?: UpgradeListener;
+	onUnmatchedUpgrade?: UnmatchedUpgradeHandler;
 	startOtelFn?: typeof startOtel;
 	exit?: (code: number) => void;
 	registerSignal?: (signal: Signal, handler: () => void) => void | (() => void);
@@ -272,7 +272,10 @@ export async function bootstrap(
 	const proxySockets = attachSandboxProxyUpgrade(
 		server,
 		deps,
-		overrides.onUnmatchedUpgrade ?? ((_req, socket) => socket.destroy()),
+		overrides.onUnmatchedUpgrade ??
+			((_req, socket) => {
+				socket.destroy();
+			}),
 	);
 
 	const unregisterSignals: (() => void)[] = [];
