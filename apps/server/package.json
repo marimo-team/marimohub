@@ -4,6 +4,9 @@
 	"private": true,
 	"license": "Apache-2.0",
 	"type": "module",
+	"exports": {
+		"./lifecycle": "./src/serverLifecycle.ts"
+	},
 	"scripts": {
 		"start": "node dist/index.mjs",
 		"project-access:rebuild": "tsx src/project-access-rebuild.ts",
