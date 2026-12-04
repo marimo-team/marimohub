@@ -45,53 +45,61 @@ export function subscribeSessionStopped(listener: (session: StoppedSession) => v
 	};
 }
 
+export type StopTarget = string | { recoverSessionId: string };
+
 export async function stopSessionSafely(
 	projectId: string,
 	notebookId: string,
-	sessionId: string,
+	target: StopTarget,
 	decision = ask,
 	signal?: AbortSignal,
 ): Promise<void> {
-	await stopSessionRequest(projectId, notebookId, sessionId, decision, signal);
+	const sessionId = typeof target === 'string' ? target : target.recoverSessionId;
+	await stopSessionRequest(
+		{ pid: projectId, nid: notebookId, sid: sessionId },
+		typeof target === 'string',
+		decision,
+		signal,
+	);
 	for (const listener of stoppedListeners) listener({ projectId, notebookId, sessionId });
 }
 
 async function stopSessionRequest(
-	projectId: string,
-	notebookId: string,
-	sessionId: string,
-	decision = ask,
+	path: { pid: string; nid: string; sid: string },
+	requestInitialStop: boolean,
+	decision: (session: Session) => Promise<StopDecision>,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const path = { pid: projectId, nid: notebookId, sid: sessionId };
 	let previousId: string | undefined;
 	let force = false;
 	for (;;) {
-		const key = crypto.randomUUID();
 		let error: unknown;
-		try {
-			const result = await apiClient.DELETE(
-				'/api/v1/projects/{pid}/notebooks/{nid}/sessions/{sid}',
-				{
-					params: {
-						path,
-						query: {
-							wait: 'true',
-							force: force ? 'true' : 'false',
-							previous_attempt_id: previousId,
+		if (requestInitialStop || previousId) {
+			const key = crypto.randomUUID();
+			try {
+				const result = await apiClient.DELETE(
+					'/api/v1/projects/{pid}/notebooks/{nid}/sessions/{sid}',
+					{
+						params: {
+							path,
+							query: {
+								wait: 'true',
+								force: force ? 'true' : 'false',
+								previous_attempt_id: previousId,
+							},
+							header: { 'idempotency-key': key },
 						},
-						header: { 'idempotency-key': key },
+						timeout: 120_000,
+						signal,
 					},
-					timeout: 120_000,
-					signal,
-				},
-			);
-			await apiData(Promise.resolve(result));
-			if (result.response.status === 200) return;
-		} catch (cause) {
-			signal?.throwIfAborted();
-			if (isNotFoundError(cause)) return;
-			error = cause;
+				);
+				await apiData(Promise.resolve(result));
+				if (result.response.status === 200) return;
+			} catch (cause) {
+				signal?.throwIfAborted();
+				if (isNotFoundError(cause)) return;
+				error = cause;
+			}
 		}
 		// A lost HTTP reply is reconciled against the durable attempt before another mutation.
 		let retained: Session | undefined;

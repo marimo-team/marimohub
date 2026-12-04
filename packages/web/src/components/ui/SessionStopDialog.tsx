@@ -7,7 +7,7 @@ import type { Session } from '@/types';
 function StopChoice({ session }: { session: Session }) {
 	const [confirmForce, setConfirmForce] = useState(false);
 	const stop = session.stop!;
-	const running = stop.runtime_state === 'running';
+	const running = session.status !== 'expired' && stop.runtime_state === 'running';
 	const guidance =
 		stop.failure?.code === 'CAPTURE_UNSUPPORTED'
 			? 'This runtime does not support a safe stop. Keep it running or explicitly force stop.'
@@ -29,9 +29,11 @@ function StopChoice({ session }: { session: Session }) {
 				<p className="text-sm text-muted-foreground">
 					{confirmForce
 						? 'Changes that have not reached durable storage may be permanently lost. Force stop shuts down the session without another save.'
-						: running
-							? 'Your session is still running. Retry saving, or keep editing and try again later.'
-							: 'The save or runtime state is uncertain. The sandbox has been retained. Retry to check again before stopping.'}
+						: session.status === 'expired'
+							? 'This editor expired before its changes could be saved. Retry saving, or leave the sandbox retained to decide later.'
+							: running
+								? 'Your session is still running. Retry saving, or keep editing and try again later.'
+								: 'The save or runtime state is uncertain. The sandbox has been retained. Retry to check again before stopping.'}
 				</p>
 				{session.last_durable_capture && (
 					<p className="text-sm">

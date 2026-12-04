@@ -8,19 +8,18 @@ import { APP_HEARTBEAT_INTERVAL_MS } from '@marimo-hub/core/constants';
 import { useSessionHeartbeat } from './useSessionHeartbeat';
 import { useAsyncLoop } from './useAsyncLoop';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import { RetainedEditorContext } from '@/context/RetainedEditorContext';
 import { apiClient, apiData, ApiRequestError } from '@/api/client';
 import {
+	getEditorSessionState,
 	useRestartApp,
 	useStartSession,
 	useStartSessionWithDefault,
 	useStopSession,
 } from '@/api/hooks';
-import { userKeys } from '@/api/queryKeys';
 import { isNotFoundError } from '@/api/request';
 import { useGeneration } from '@/hooks/useGeneration';
-import type { Session, User } from '@/types';
+import type { Session } from '@/types';
 import type { SandboxStartupSnapshot } from '@marimo-hub/core/ports/sandbox';
 import { sessionStartPollDelayMs, sessionStartupDeadlineMs } from '@/lib/sessions';
 
@@ -110,7 +109,6 @@ export function useNotebookSession(
 	// Stop/restart failures render inline (session panel), never as a toast.
 	const stopSession = useStopSession(projectId, notebookId, { suppressErrorToast: true });
 	const restartApp = useRestartApp(projectId, notebookId, { suppressErrorToast: true });
-	const queryClient = useQueryClient();
 
 	const [session, setSession] = useState<Session | null>(null);
 	useSandboxPreconnect(session?.sandbox_url);
@@ -189,6 +187,25 @@ export function useNotebookSession(
 		[mode, commitSession, invalidateSession],
 	);
 
+	const handleStopError = useCallback(
+		(error: unknown) => {
+			if (!(error instanceof SessionKeptRunningError)) {
+				setError(toSessionError(error));
+			} else if (error.session.status === 'expired') {
+				commitSession(null);
+				setError({
+					kind: 'request',
+					message:
+						'Your expired editor still holds unsaved changes. Select Retry to review your save options.',
+				});
+			} else {
+				commitSession(error.session);
+				setError(null);
+			}
+		},
+		[commitSession],
+	);
+
 	const startWithMutation = useCallback(
 		(mutation: typeof startSession) => {
 			setDiagnosticSession(null);
@@ -240,35 +257,28 @@ export function useNotebookSession(
 							err instanceof ApiRequestError &&
 							['CONFLICT', 'EDIT_SESSION_RETIRING'].includes(err.code)
 						) {
-							const page = await apiData(
-								apiClient.GET('/api/v1/projects/{pid}/sessions', {
-									params: { path: { pid: projectId } },
-								}),
+							const state = await getEditorSessionState(
+								projectId,
+								notebookId,
+								controller.signal,
 							).catch(() => null);
 							if (!mountedRef.current || !generation.isCurrent(gen)) return;
-							// `can.stop` also covers managers; never resume a stop of someone else's session.
-							const userId = queryClient.getQueryData<User | null>(userKeys.me())?.id;
-							const retained = page?.items.find(
-								(item) =>
-									item.notebook_id === notebookId &&
-									item.stop &&
-									item.stop.outcome !== 'stopped' &&
-									item.can.stop &&
-									!!userId &&
-									item.user_id === userId,
-							);
-							if (retained) {
-								commitSession(retained);
-								stopSession.mutate(retained.session_id, {
-									onSuccess: () => {
-										if (generation.isCurrent(gen)) commitSession(null);
+							if (state?.recoverable_session_id) {
+								stopSession.mutate(
+									{ recoverSessionId: state.recoverable_session_id },
+									{
+										onSuccess: () => {
+											if (generation.isCurrent(gen)) {
+												commitSession(null);
+												setEnded('terminated');
+											}
+										},
+										onError: (error) => {
+											if (!generation.isCurrent(gen)) return;
+											handleStopError(error);
+										},
 									},
-									onError: (error) => {
-										if (!generation.isCurrent(gen)) return;
-										if (error instanceof SessionKeptRunningError) commitSession(error.session);
-										else setError(toSessionError(error));
-									},
-								});
+								);
 								return;
 							}
 						}
@@ -278,11 +288,11 @@ export function useNotebookSession(
 		},
 		[
 			concludeAccessLost,
+			handleStopError,
 			commitSession,
 			generation,
 			invalidateSession,
 			stopSession,
-			queryClient,
 			projectId,
 			notebookId,
 			mode,
@@ -324,15 +334,10 @@ export function useNotebookSession(
 				commitSession(null);
 				return true;
 			}
-			if (err instanceof SessionKeptRunningError) {
-				commitSession(err.session);
-				setError(null);
-				return false;
-			}
-			setError(toSessionError(err));
+			handleStopError(err);
 			return false;
 		}
-	}, [stopSession, commitSession, generation, invalidateSession, restarting]);
+	}, [stopSession, handleStopError, commitSession, generation, invalidateSession, restarting]);
 
 	const restart = useCallback(() => {
 		const s = sessionRef.current;
@@ -359,18 +364,22 @@ export function useNotebookSession(
 						start();
 						return;
 					}
-					if (err instanceof SessionKeptRunningError) {
-						commitSession(err.session);
-						setError(null);
-						return;
-					}
-					setError(toSessionError(err));
+					handleStopError(err);
 				},
 			});
 		} else {
 			start();
 		}
-	}, [stopSession, restartApp, mode, start, commitSession, generation, invalidateSession]);
+	}, [
+		stopSession,
+		restartApp,
+		mode,
+		start,
+		handleStopError,
+		commitSession,
+		generation,
+		invalidateSession,
+	]);
 
 	// Start once, on the first enabled render (guarded so strict-mode's
 	// double-invoke doesn't provision two sandboxes).
