@@ -1,3 +1,4 @@
+import { CHAT_NOTEBOOK_FRAME } from '@/lib/chatNotebookView';
 import { ReportProblemAction } from '@/components/Support/ReportProblemDialog';
 import { HelpMenu } from '@/components/Header/HelpMenu';
 import { AnnouncementBanner } from '@/components/Shell/AnnouncementBanner';
@@ -156,6 +157,10 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	const userQuery = useUserQuery();
 	const me = userQuery.data;
 	const currentUserId = me?.id;
+	const chatEditorUser =
+		!isApp && !isViewer && window.parent !== window && window.name === CHAT_NOTEBOOK_FRAME
+			? currentUserId
+			: undefined;
 	const capabilitiesResolved = capabilities !== undefined || capabilitiesError;
 	const configuredEditorSharing = capabilities?.editor_sandbox_sharing ?? 'shared';
 	const needsEditorState =
@@ -292,6 +297,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 				icon: <FileCode2 />,
 				panel: (
 					<NotebookFrame
+						chatEditorUser={chatEditorUser}
 						key={frameKey}
 						src={iframeSrc}
 						retrySrc={latestSrc}
@@ -327,7 +333,16 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 				};
 			}),
 		],
-		[activeSecondaryFrames, iframeSrc, frameKey, latestSrc, sandboxUrl, onQuery, title],
+		[
+			chatEditorUser,
+			activeSecondaryFrames,
+			iframeSrc,
+			frameKey,
+			latestSrc,
+			sandboxUrl,
+			onQuery,
+			title,
+		],
 	);
 
 	const backToProject = () => {

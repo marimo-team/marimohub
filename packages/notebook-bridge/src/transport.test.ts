@@ -92,7 +92,7 @@ describe('frozen v1 wire peers', () => {
 	it('accepts a frozen host and validates its query response', async () => {
 		const ports = new MessageChannel();
 		const connected = vi.fn(() => ({ ready: true as const }));
-		const notebook = createChannelRpc<HostApi, NotebookApi>(
+		const notebook = createChannelRpc<HostApi, Pick<NotebookApi, 'connected'>>(
 			ports.port1,
 			'frozen-host',
 			'notebook',

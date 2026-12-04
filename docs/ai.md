@@ -89,10 +89,13 @@ if the notebook session remains active.
 
 ## Project chat
 
-With managed AI configured, every project gets a **Chat** page: a private, per-user
-assistant that works through the hub's own tools. Conversations belong to the person
-who started them; nobody else can read or change them, and service accounts cannot
-use chat.
+With managed AI configured, each project has a **Chat** page. Only the person who
+starts a conversation can read or change it. Chat requires a user account.
+
+The notebook pane opens in **Preview** the first time. It shows the assistant’s edits
+as soon as the cells run, even before the notebook saves. Switch to **Edit** to change
+the code in the same session. The pane remembers your last view in this browser. If
+switching fails, choose **Show full editor** to restore marimo’s controls.
 
 The assistant has the same tools as the [MCP server](./mcp.md), under the caller's
 project permissions. Read-only tools run without consent, except

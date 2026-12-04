@@ -1,14 +1,11 @@
+import { CHAT_NOTEBOOK_FRAME } from '@/lib/chatNotebookView';
 import { useState } from 'react';
 import { ExternalLink, Notebook } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { SidePane } from './SidePane';
 import { withBasePath } from '@/lib/basePath';
 
-/**
- * The notebook shown beside a conversation. It embeds the hub's own notebook
- * page, so the session lifecycle, heartbeats, and editor claims behave exactly
- * as they do on the full page; the chat only decides which notebook is open.
- */
+// Embed the notebook page so it owns the editor claim and session heartbeat.
 export function NotebookPane({
 	pid,
 	workingNotebook,
@@ -132,6 +129,7 @@ export function NotebookPane({
 			{notebookPath && !choosing ? (
 				<iframe
 					key={workingNotebook}
+					name={CHAT_NOTEBOOK_FRAME}
 					title={`Notebook ${current?.title ?? workingNotebook}`}
 					src={withBasePath(notebookPath)}
 					className="min-h-0 flex-1 border-0 bg-background"

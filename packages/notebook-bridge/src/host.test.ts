@@ -18,12 +18,16 @@ function fixture({
 	peerNavigation = navigation,
 	paths = false,
 	peerPaths = paths,
+	views = false,
+	peerViews = views,
 	sandboxUrl = 'https://notebook.example/hub/proxy/token/?provider=secret',
 }: {
 	navigation?: boolean;
 	peerNavigation?: boolean;
 	paths?: boolean;
 	peerPaths?: boolean;
+	views?: boolean;
+	peerViews?: boolean;
 	sandboxUrl?: string;
 } = {}) {
 	const parent = new EventTarget();
@@ -40,6 +44,7 @@ function fixture({
 		...(paths ? { sandboxUrl } : {}),
 		excludedKeys: ['provider'],
 		onQuery,
+		...(views ? { onView: vi.fn() } : {}),
 		onStatus,
 		...(navigation ? { appBaseUrl: 'https://hub.example/prefix/app/', onNavigateApp } : {}),
 	});
@@ -59,6 +64,7 @@ function fixture({
 					'optional.future',
 					...(peerNavigation ? ['app-navigation.v1'] : []),
 					...(peerPaths ? ['location-path.v1'] : []),
+					...(peerViews ? ['editor-view.v1'] : []),
 				],
 				future: true,
 				...overrides,
@@ -608,4 +614,31 @@ it('rejects malformed path types without poisoning revision tracking', async () 
 		remote.call('replaceQuery', { revision: 1, entries: [], path: '' }),
 	).resolves.toEqual({ applied: true });
 	expect(onQuery).toHaveBeenCalledExactlyOnceWith({ revision: 1, entries: [], path: '' });
+});
+
+it.each([
+	{ views: true, peerViews: false },
+	{ views: false, peerViews: true },
+])('requires both peers to opt into editor switching (%o)', async (options) => {
+	const { bridge, negotiate } = fixture(options);
+	const remote = await negotiate();
+	await expect(bridge.setView('edit')).resolves.toBe(false);
+	expect(remote.requests).toHaveLength(0);
+});
+
+it('rejects the wrong acknowledgement and ignores a late reply after a frame reload', async () => {
+	const { bridge, negotiate, frame } = fixture({ views: true });
+	const remote = await negotiate();
+	const malformed = bridge.setView('edit');
+	remote.reply(await remote.nextRequest(), { ready: true });
+	await expect(malformed).resolves.toBe(false);
+	const pending = bridge.setView('edit');
+	const request = await remote.nextRequest();
+	frame.dispatchEvent(new Event('load'));
+	remote.reply(request, { applied: true });
+	await expect(pending).resolves.toBe(false);
+	const replacement = await negotiate('replacement');
+	const retry = bridge.setView('edit');
+	replacement.reply(await replacement.nextRequest(), { applied: true });
+	await expect(retry).resolves.toBe(true);
 });

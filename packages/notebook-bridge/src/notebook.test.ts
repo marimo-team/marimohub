@@ -363,3 +363,9 @@ describe('path snapshots', () => {
 		expect((await current.nextRequest()).a).toEqual([{ revision: 2, entries: [['early', '1']] }]);
 	});
 });
+
+it('declines setView on a notebook without negotiated editor controls', async () => {
+	const { negotiate } = fixture();
+	const peer = await negotiate();
+	await expect(peer.call('setView', 'edit')).resolves.toEqual({ applied: false });
+});

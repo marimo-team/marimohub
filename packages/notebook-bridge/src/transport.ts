@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
 	AppNavigation,
 	ConnectedResult,
+	EditorView,
 	NAMESPACE,
 	QueryResult,
 	QuerySnapshot,
@@ -15,7 +16,7 @@ const Packet = z.discriminatedUnion('t', [
 	z.object({
 		t: z.literal('q'),
 		i: z.string().min(1).max(128),
-		m: z.enum(['replaceQuery', 'navigateApp', 'connected']),
+		m: z.enum(['replaceQuery', 'navigateApp', 'connected', 'setView']),
 		a: z.array(z.unknown()).max(1),
 	}),
 	z.object({ t: z.literal('s'), i: z.string().min(1).max(128), r: z.unknown() }),
@@ -32,7 +33,7 @@ export function createChannelRpc<
 	Local extends Partial<HostApi & NotebookApi>,
 >(port: MessagePort, connectionId: string, role: 'host' | 'notebook', handlers: Local) {
 	let listener: ((event: MessageEvent) => void) | undefined;
-	const expectedResponse = role === 'host' ? ConnectedResult : QueryResult;
+	const expectedResponse = role === 'host' ? z.union([ConnectedResult, QueryResult]) : QueryResult;
 	const rpc = createBirpc<Remote, Local>(handlers, {
 		timeout: REQUEST_TIMEOUT_MS,
 		post: (packet: unknown) =>
@@ -57,6 +58,8 @@ export function createChannelRpc<
 						const snapshot = schema.safeParse(packet.a[0]);
 						if (!snapshot.success) return;
 						packet.a = [snapshot.data];
+					} else if (packet.m === 'setView') {
+						if (packet.a.length !== 1 || !EditorView.safeParse(packet.a[0]).success) return;
 					} else if (packet.m !== 'connected' || packet.a.length > 0) return;
 				} else {
 					const result = expectedResponse.safeParse(packet.r);

@@ -7,6 +7,7 @@ import {
 	Ready,
 	UPDATE_INTERVAL_MS,
 	VERSION,
+	VIEW_CAPABILITY,
 	compatible,
 	exactOrigin,
 	randomIdentifier,
@@ -16,6 +17,7 @@ import type {
 	BridgeHandle,
 	BridgeStatus,
 	HostApi,
+	EditorView,
 	NotebookApi,
 	QuerySnapshot,
 	StatusOptions,
@@ -36,10 +38,14 @@ export interface HostBridgeOptions extends StatusOptions {
 	appBaseUrl?: string;
 	sandboxUrl?: string;
 	onNavigateApp?: (destination: AppNavigation) => boolean;
+	onUnsupportedView?: () => void;
+	onView?: (view: EditorView | undefined) => void;
 	onQuery(snapshot: QuerySnapshot): boolean;
 }
 
-export function createHostBridge(options: HostBridgeOptions): BridgeHandle {
+export function createHostBridge(
+	options: HostBridgeOptions,
+): BridgeHandle & { setView(view: EditorView): Promise<boolean> } {
 	const { iframe } = options;
 	const origin = exactOrigin(options.origin);
 	const win = iframe.ownerDocument.defaultView!;
@@ -50,6 +56,7 @@ export function createHostBridge(options: HostBridgeOptions): BridgeHandle {
 	let channel: ReturnType<typeof createChannelRpc<NotebookApi, HostApi>> | undefined;
 	let documentId: string | undefined;
 	let revision = -1;
+	let views = false;
 	let navigating = false;
 	let lastApplied = -Infinity;
 	let lastQuery: string | undefined;
@@ -62,6 +69,8 @@ export function createHostBridge(options: HostBridgeOptions): BridgeHandle {
 		channel?.dispose();
 		channel = undefined;
 		documentId = undefined;
+		views = false;
+		options.onView?.(undefined);
 	};
 	const unavailable = () => {
 		stop();
@@ -103,6 +112,7 @@ export function createHostBridge(options: HostBridgeOptions): BridgeHandle {
 			options.onNavigateApp &&
 			parsed.data.capabilities.includes(NAVIGATION_CAPABILITY),
 		);
+		views = Boolean(options.onView && parsed.data.capabilities.includes(VIEW_CAPABILITY));
 		const paths = Boolean(basePath && parsed.data.capabilities.includes(PATH_CAPABILITY));
 		const connect = Connect.safeParse({
 			namespace: NAMESPACE,
@@ -112,6 +122,7 @@ export function createHostBridge(options: HostBridgeOptions): BridgeHandle {
 				QUERY_CAPABILITY,
 				...(navigation ? [NAVIGATION_CAPABILITY] : []),
 				...(paths ? [PATH_CAPABILITY] : []),
+				...(views ? [VIEW_CAPABILITY] : []),
 			],
 			...(paths ? { sandboxBasePath: basePath } : {}),
 			...(navigation ? { appBaseUrl: options.appBaseUrl } : {}),
@@ -152,6 +163,7 @@ export function createHostBridge(options: HostBridgeOptions): BridgeHandle {
 				)
 					return { applied: false };
 				revision = snapshot.revision;
+				if (views) options.onView?.(snapshot.view);
 				const entries = [...notebookQueryParams(snapshot.entries, excludedKeys)];
 				const path = paths ? snapshot.path : undefined;
 				const query = JSON.stringify([new URLSearchParams(entries).toString(), path]);
@@ -176,10 +188,15 @@ export function createHostBridge(options: HostBridgeOptions): BridgeHandle {
 		}
 		void current.rpc
 			.connected()
-			.then(() => {
+			.then((result) => {
 				if (channel !== current || status !== 'connecting') return;
+				if (!result.ready) {
+					unavailable();
+					return;
+				}
 				handshake.stop();
 				updateStatus('connected');
+				if (options.onView && !views) options.onUnsupportedView?.();
 			})
 			.catch(() => {
 				if (channel === current && status !== 'disposed') {
@@ -191,6 +208,16 @@ export function createHostBridge(options: HostBridgeOptions): BridgeHandle {
 	iframe.addEventListener('load', restart);
 	restart();
 	return {
+		async setView(view) {
+			const current = channel;
+			if (!views || status !== 'connected' || !current) return false;
+			try {
+				const result = await current.rpc.setView(view);
+				return current === channel && 'applied' in result && result.applied;
+			} catch {
+				return false;
+			}
+		},
 		get status() {
 			return status;
 		},

@@ -13,7 +13,7 @@ vi.mock(import('@marimo-hub/notebook-bridge/host'), async (importOriginal) => ({
 	createHostBridge: (options: HostBridgeOptions) => {
 		const dispose = vi.fn();
 		connections.push({ options, dispose });
-		return { status: 'connected', dispose };
+		return { status: 'connected', dispose, setView: vi.fn() };
 	},
 }));
 afterEach(() => {

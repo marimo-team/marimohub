@@ -1,3 +1,4 @@
+import { chatNotebookUrl, rememberChatNotebookView } from '@/lib/chatNotebookView';
 import { useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { useHref, useLocation, useNavigate } from 'react-router-dom';
 import { appNavigationHref } from '@marimo-hub/notebook-bridge/navigation';
@@ -6,6 +7,7 @@ import { notebookPath } from '@marimo-hub/notebook-bridge/path';
 import type {
 	AppNavigation,
 	BridgeStatus,
+	EditorView,
 	QuerySnapshot,
 } from '@marimo-hub/notebook-bridge/protocol';
 import { ExternalLink, X } from 'lucide-react';
@@ -17,6 +19,7 @@ import { notebookHomeSearch, trustedSandboxKeys } from '@/lib/notebookUrls';
 const RECOVERY_DELAY_MS = 15_000;
 
 interface NotebookFrameProps {
+	chatEditorUser?: string;
 	src?: string;
 	title: string;
 	sandboxUrl?: string;
@@ -24,35 +27,45 @@ interface NotebookFrameProps {
 	onQuery?: (snapshot: QuerySnapshot) => boolean;
 }
 
-export function NotebookFrame({ src, title, sandboxUrl, retrySrc, onQuery }: NotebookFrameProps) {
+export function NotebookFrame({ src, retrySrc, ...props }: NotebookFrameProps) {
 	const [attempt, setAttempt] = useState(0);
 	if (!src) return null;
 	return (
 		<FrameAttempt
-			key={`${src}:${attempt}`}
+			key={`${src}:${attempt}:${props.chatEditorUser ?? ''}`}
+			{...props}
 			initialSrc={retrySrc ?? src}
-			title={title}
-			sandboxUrl={sandboxUrl}
-			onQuery={onQuery}
 			onRetry={() => setAttempt((current) => current + 1)}
 		/>
 	);
 }
 
 function FrameAttempt({
+	chatEditorUser,
 	title,
 	onRetry,
 	sandboxUrl,
 	onQuery,
 	initialSrc,
-}: {
-	title: string;
-	onRetry: () => void;
-	sandboxUrl?: string;
-	onQuery?: (snapshot: QuerySnapshot) => boolean;
-	initialSrc: string;
-}) {
-	const [launchSrc] = useState(initialSrc);
+}: Omit<NotebookFrameProps, 'src' | 'retrySrc'> & { initialSrc: string; onRetry: () => void }) {
+	const [originalSrc] = useState(initialSrc);
+	const [compactSrc, setCompactSrc] = useState(() => chatNotebookUrl(initialSrc, chatEditorUser));
+	const launchSrc = compactSrc ?? originalSrc;
+	const compact = compactSrc !== null;
+	const [view, setView] = useState<EditorView>();
+	const [switchStatus, setSwitchStatus] = useState<'idle' | 'pending' | 'failed'>('idle');
+	const switchId = useRef(0);
+	const bridgeRef = useRef<ReturnType<typeof createHostBridge>>(null);
+	const switchView = async (next: EditorView) => {
+		const bridge = bridgeRef.current;
+		if (!bridge || !chatEditorUser) return;
+		const id = ++switchId.current;
+		setSwitchStatus('pending');
+		const applied = await bridge.setView(next);
+		if (bridge !== bridgeRef.current || id !== switchId.current) return;
+		setSwitchStatus(applied ? 'idle' : 'failed');
+		if (applied) rememberChatNotebookView(chatEditorUser, next);
+	};
 	const navigate = useNavigate();
 	const location = useLocation();
 	const [bridgeStatus, setBridgeStatus] = useState<BridgeStatus>();
@@ -82,20 +95,29 @@ function FrameAttempt({
 					navigateApp(destination);
 					return true;
 				},
+				onView: compact ? setView : undefined,
+				onUnsupportedView: compact ? () => setCompactSrc(null) : undefined,
 				onQuery: (snapshot) => active && receiveQuery(snapshot),
 				onStatus: (status) => {
+					if (!active) return;
+					if (status !== 'connected') {
+						switchId.current++;
+						setSwitchStatus('idle');
+					}
 					iframe.dataset.notebookBridgeStatus = status;
 					setBridgeStatus(status);
 				},
 			});
+			bridgeRef.current = bridge;
 		} catch {
 			return;
 		}
 		return () => {
 			active = false;
+			bridgeRef.current = null;
 			bridge?.dispose();
 		};
-	}, [sandboxUrl, launchSrc, appBaseUrl]);
+	}, [sandboxUrl, launchSrc, appBaseUrl, compact]);
 	const [loaded, setLoaded] = useState(false);
 	const [showRecovery, setShowRecovery] = useState(false);
 	const [pathHelpDismissed, setPathHelpDismissed] = useState(false);
@@ -111,6 +133,27 @@ function FrameAttempt({
 
 	return (
 		<div className="flex size-full min-h-0 flex-col">
+			{compact && (
+				<fieldset aria-label="Notebook view" className="flex items-center gap-1 border-b px-2 py-1">
+					{(['present', 'edit'] as const).map((mode) => (
+						<Button
+							key={mode}
+							size="sm"
+							variant={view === mode ? 'default' : 'ghost'}
+							aria-pressed={view === mode}
+							isDisabled={!view || switchStatus === 'pending'}
+							onPress={() => void switchView(mode)}
+						>
+							{mode === 'present' ? 'Preview' : 'Edit'}
+						</Button>
+					))}
+					{(switchStatus === 'failed' || bridgeStatus === 'unavailable' || (!view && loaded)) && (
+						<Button size="sm" variant="ghost" onPress={() => setCompactSrc(null)}>
+							Show full editor
+						</Button>
+					)}
+				</fieldset>
+			)}
 			{(showRecovery && !loaded) || pathUnavailable ? (
 				<output className="flex flex-wrap items-center gap-3 border-b bg-muted/50 px-4 py-2 text-sm">
 					<span className="min-w-0 flex-1">

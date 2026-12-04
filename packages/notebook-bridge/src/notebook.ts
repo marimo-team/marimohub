@@ -9,6 +9,7 @@ import {
 	QuerySnapshot,
 	UPDATE_INTERVAL_MS,
 	VERSION,
+	VIEW_CAPABILITY,
 	compatible,
 	exactOrigin,
 	randomIdentifier,
@@ -18,6 +19,7 @@ import { observeAppLinks } from './navigation';
 import { notebookQueryParams } from './query';
 import { parseSandboxBasePath, relativeNotebookPath } from './path';
 import { createChannelRpc } from './transport';
+import { editorView, setEditorView, supportsEditorView } from './editorView';
 import { createHandshakeRetry } from './handshake';
 
 export interface NotebookBridgeOptions extends StatusOptions {
@@ -40,13 +42,31 @@ export function startNotebookBridge(options: NotebookBridgeOptions): BridgeHandl
 	let navigating = false;
 	let connectionId: string | undefined;
 	let revision = 0;
+	let views = false;
+	let viewObserver: MutationObserver | undefined;
 	let lastSent: string | undefined;
 	let inFlight = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let readyTimer: ReturnType<typeof setTimeout> | undefined;
 	const updateStatus = (next: BridgeStatus) => {
 		status = next;
+		if (next !== 'connected') viewObserver?.disconnect();
 		options.onStatus?.(next);
+	};
+	const disconnect = () => {
+		clearTimeout(timer);
+		timer = undefined;
+		clearTimeout(readyTimer);
+		stopLinks?.();
+		stopLinks = undefined;
+		navigating = false;
+		channel?.dispose();
+		channel = undefined;
+	};
+	const connectionFailed = (current: typeof channel) => {
+		if (channel !== current || status === 'disposed') return;
+		disconnect();
+		updateStatus('unavailable');
 	};
 	const ready = () => {
 		if (status === 'disposed' || win.parent === win) return;
@@ -55,7 +75,12 @@ export function startNotebookBridge(options: NotebookBridgeOptions): BridgeHandl
 				namespace: NAMESPACE,
 				kind: 'ready',
 				version: VERSION,
-				capabilities: [QUERY_CAPABILITY, NAVIGATION_CAPABILITY, PATH_CAPABILITY],
+				capabilities: [
+					QUERY_CAPABILITY,
+					NAVIGATION_CAPABILITY,
+					PATH_CAPABILITY,
+					...(supportsEditorView(win) ? [VIEW_CAPABILITY] : []),
+				],
 				documentId,
 			},
 			parentOrigin,
@@ -78,10 +103,12 @@ export function startNotebookBridge(options: NotebookBridgeOptions): BridgeHandl
 		const path = basePath
 			? (relativeNotebookPath(win.location.pathname, basePath) ?? '')
 			: undefined;
-		const search = JSON.stringify([params.toString(), path]);
+		const view = views ? editorView(win) : undefined;
+		const search = JSON.stringify([params.toString(), path, view]);
 		if (search === lastSent) return;
 		const parsed = QuerySnapshot.safeParse({
 			revision: ++revision,
+			view,
 			entries: [...params],
 			...(path !== undefined ? { path } : {}),
 		});
@@ -92,15 +119,7 @@ export function startNotebookBridge(options: NotebookBridgeOptions): BridgeHandl
 			.then((result) => {
 				if (channel === current && result.applied) lastSent = search;
 			})
-			.catch(() => {
-				if (channel === current && status !== 'disposed') {
-					stopLinks?.();
-					stopLinks = undefined;
-					current.dispose();
-					channel = undefined;
-					updateStatus('unavailable');
-				}
-			})
+			.catch(() => connectionFailed(current))
 			.finally(() => {
 				if (channel === current) {
 					inFlight = false;
@@ -143,15 +162,10 @@ export function startNotebookBridge(options: NotebookBridgeOptions): BridgeHandl
 				/* An invalid optional capability must not break query mirroring. */
 			}
 		}
-		stopLinks?.();
-		stopLinks = undefined;
-		navigating = false;
+		disconnect();
 		connectionId = parsed.data.connectionId;
-		channel?.dispose();
-		clearTimeout(timer);
-		timer = undefined;
-		clearTimeout(readyTimer);
 		handshake.stop();
+		views = parsed.data.capabilities.includes(VIEW_CAPABILITY) && supportsEditorView(win);
 		excludedKeys = parsed.data.excludedKeys;
 		basePath =
 			parsed.data.capabilities.includes(PATH_CAPABILITY) && parsed.data.sandboxBasePath
@@ -165,9 +179,21 @@ export function startNotebookBridge(options: NotebookBridgeOptions): BridgeHandl
 			parsed.data.connectionId,
 			'notebook',
 			{
+				async setView(view) {
+					return { applied: views && status === 'connected' && (await setEditorView(win, view)) };
+				},
 				connected() {
 					clearTimeout(readyTimer);
 					updateStatus('connected');
+					if (views) {
+						viewObserver ??= new MutationObserver(schedule);
+						viewObserver.observe(win.document, {
+							subtree: true,
+							childList: true,
+							attributes: true,
+							attributeFilter: ['hidden', 'data-connection-state'],
+						});
+					}
 					if (appBaseUrl && !stopLinks) {
 						stopLinks = observeAppLinks(
 							win,
@@ -185,16 +211,7 @@ export function startNotebookBridge(options: NotebookBridgeOptions): BridgeHandl
 											schedule();
 										}
 									})
-									.catch(() => {
-										if (channel === current && status !== 'disposed') {
-											navigating = false;
-											stopLinks?.();
-											stopLinks = undefined;
-											current.dispose();
-											channel = undefined;
-											updateStatus('unavailable');
-										}
-									});
+									.catch(() => connectionFailed(current));
 							},
 							basePath !== undefined,
 						);
@@ -204,13 +221,8 @@ export function startNotebookBridge(options: NotebookBridgeOptions): BridgeHandl
 				},
 			},
 		);
-		readyTimer = setTimeout(() => {
-			stopLinks?.();
-			stopLinks = undefined;
-			channel?.dispose();
-			channel = undefined;
-			updateStatus('unavailable');
-		}, HANDSHAKE_TIMEOUT_MS);
+		const current = channel;
+		readyTimer = setTimeout(() => connectionFailed(current), HANDSHAKE_TIMEOUT_MS);
 	};
 	const originalPush = win.history.pushState;
 	const originalReplace = win.history.replaceState;
@@ -232,13 +244,8 @@ export function startNotebookBridge(options: NotebookBridgeOptions): BridgeHandl
 		},
 		dispose() {
 			if (status === 'disposed') return;
-			clearTimeout(timer);
-			clearTimeout(readyTimer);
 			handshake.stop();
-			stopLinks?.();
-			stopLinks = undefined;
-			channel?.dispose();
-			channel = undefined;
+			disconnect();
 			win.removeEventListener('message', onMessage);
 			win.removeEventListener('popstate', schedule);
 			if (win.history.pushState === push) win.history.pushState = originalPush;
