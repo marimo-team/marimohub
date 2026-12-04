@@ -10,7 +10,13 @@ import type {
 	HostPlatform,
 	HostRuntimeHandle,
 } from './platform';
-import { HostProblemError, OPERATIONS, RUNTIME_OPERATIONS, RUNTIME_ROUTES } from './protocol';
+import {
+	HostProblemError,
+	MAX_BODY_BYTES,
+	OPERATIONS,
+	RUNTIME_OPERATIONS,
+	RUNTIME_ROUTES,
+} from './protocol';
 
 interface Principal {
 	id: string;
@@ -374,6 +380,37 @@ describe('generic host app', () => {
 		expect(ensureRuntime).not.toHaveBeenCalled();
 	});
 
+	it.each([null, 'Bearer invalid'])(
+		'rejects %s credentials before reading the body',
+		async (authorization) => {
+			const { app } = fakePlatform();
+			const pull = vi.fn(() => {
+				throw new Error('Unauthenticated request body was read');
+			});
+			const headers = new Headers({ 'Transfer-Encoding': 'chunked' });
+			if (authorization) headers.set('Authorization', authorization);
+			const init = {
+				method: 'POST',
+				headers,
+				body: new ReadableStream<Uint8Array>({ pull }, { highWaterMark: 0 }),
+				duplex: 'half',
+			};
+			const response = await app.request(`${PREFIX}/notebooks`, init);
+			expect(pull).not.toHaveBeenCalled();
+			expect(response.status).toBe(401);
+			expect(response.headers.get('WWW-Authenticate')).toBe('Bearer realm="fake"');
+		},
+	);
+
+	it('enforces the body limit on authenticated chunked requests', async () => {
+		const { request } = fakePlatform();
+		const response = await request('POST', '/notebooks', {
+			body: 'a'.repeat(MAX_BODY_BYTES + 1),
+			headers: { 'Transfer-Encoding': 'chunked' },
+		});
+		expect(response.status).toBe(413);
+	});
+
 	it('answers the route table independently of the mount prefix', async () => {
 		const { request } = fakePlatform();
 		const unauthorized = await request('GET', '/events', { as: null });
@@ -418,7 +455,11 @@ describe('generic host app', () => {
 		const { request, writers } = fakePlatform();
 		const body = { project_id: 'p1', name: 'Fresh' };
 		expect((await request('POST', '/notebooks', { body })).status).toBe(400);
-		const created = await request('POST', '/notebooks', { body, key: 'k1' });
+		const created = await request('POST', '/notebooks', {
+			body,
+			key: 'k1',
+			headers: { 'Transfer-Encoding': 'chunked' },
+		});
 		expect(created.status).toBe(201);
 		const record = (await created.json()) as HostNotebookRecord;
 		expect(record).toMatchObject({ id: 'p1/n2', name: 'Fresh', path: null });
