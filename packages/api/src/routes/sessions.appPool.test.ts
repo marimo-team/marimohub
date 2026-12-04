@@ -913,7 +913,7 @@ describe('app pool HTTP integration', () => {
 			expect(joined.session_id).toBe(running.session_id);
 			expect(joined.reused).toBe(true);
 			expect((await sessions.getSession(pid, running.session_id)).user_id).toBe(uid('alice'));
-			expect(sessions.createSessionWithEtag).toHaveBeenCalledTimes(1);
+			expect(sessions.createSessionWithEtag).toHaveBeenCalledOnce();
 			expect(fake.calls.startProcess).toHaveLength(1);
 		},
 	);
@@ -1013,7 +1013,7 @@ describe('app pool HTTP integration', () => {
 		try {
 			await sweepAppPools(client.deps);
 			await sweepAppPools(client.deps);
-			expect(destroy).toHaveBeenCalledTimes(1);
+			expect(destroy).toHaveBeenCalledOnce();
 			expect(
 				(await client.deps.services.sessions.getSession(pid, selected.session_id)).status,
 			).toBe('terminating');
@@ -1022,7 +1022,7 @@ describe('app pool HTTP integration', () => {
 		}
 		await expectOk(await stopping, 202);
 		await sweepAppPools(client.deps);
-		expect(destroy).toHaveBeenCalledTimes(1);
+		expect(destroy).toHaveBeenCalledOnce();
 		expect(
 			await new AppPoolService(bucket, client.deps.services.sessions, policy).inspect(pid, nid),
 		).toEqual([]);
@@ -1067,7 +1067,7 @@ describe('app pool HTTP integration', () => {
 			.spyOn(fake.instance, 'destroy')
 			.mockRejectedValueOnce(new Error('provider unavailable'));
 		await sweepAppPools(client.deps);
-		expect(destroy).toHaveBeenCalledTimes(1);
+		expect(destroy).toHaveBeenCalledOnce();
 		expect(
 			(await sessions.getSession(pid, selected.session_id)).sandbox_reclaimed_at,
 		).toBeUndefined();

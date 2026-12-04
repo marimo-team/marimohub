@@ -77,7 +77,7 @@ it('recovers a prepared runtime through a fresh authenticated replica without cr
 	const other = env.replica();
 	const recovered = await expectOk<Session>(await other.request('POST', env.path));
 	expect(recovered).toMatchObject({ session_id: original.session_id, status: 'running' });
-	expect(env.create).toHaveBeenCalledTimes(1);
+	expect(env.create).toHaveBeenCalledOnce();
 	expect(env.calls.destroy).toBe(0);
 	expect(
 		await other.deps.services.sessions.getEditorClaim(env.project.id, env.notebook.id),
@@ -107,7 +107,7 @@ it('recovers a receipt whose successful write lost its acknowledgement', async (
 	const recovered = await expectOk<Session>(await env.replica().request('POST', env.path));
 	expect(recovered.session_id).toBe(original.session_id);
 	expect(recovered.status).toBe('running');
-	expect(env.create).toHaveBeenCalledTimes(1);
+	expect(env.create).toHaveBeenCalledOnce();
 	expect(env.calls.destroy).toBe(0);
 });
 
@@ -133,7 +133,7 @@ it('a stale original saga cannot destroy or fail a runtime completed by racing r
 		(await env.api.deps.services.sessions.getSession(env.project.id, sessions[0].session_id))
 			.status,
 	).toBe('running');
-	expect(env.create).toHaveBeenCalledTimes(1);
+	expect(env.create).toHaveBeenCalledOnce();
 	expect(env.calls.destroy).toBe(0);
 });
 
@@ -149,7 +149,7 @@ it.each(['dead', 'unresponsive'] as const)(
 		expect(
 			(await env.api.deps.services.sessions.getSession(env.project.id, original.session_id)).status,
 		).toBe('starting');
-		expect(env.create).toHaveBeenCalledTimes(1);
+		expect(env.create).toHaveBeenCalledOnce();
 		expect(env.calls.destroy).toBe(0);
 	},
 );
@@ -169,7 +169,7 @@ it('does not publish a prepared runtime when stop wins during its readiness prob
 	expect(
 		(await env.api.deps.services.sessions.getSession(env.project.id, original.session_id)).status,
 	).toBe('terminating');
-	expect(env.create).toHaveBeenCalledTimes(1);
+	expect(env.create).toHaveBeenCalledOnce();
 });
 
 it('does not publish stale receipt details after sandbox replacement during the readiness probe', async () => {
@@ -203,7 +203,7 @@ it.each(['project', 'notebook'] as const)('rejects recovery after %s deletion', 
 		await env.api.deps.services.projects.deleteProject(env.project.id, ACTOR);
 	else await env.api.deps.services.notebooks.deleteNotebook(env.project.id, env.notebook.id, ACTOR);
 	await expectError(await env.replica().request('POST', env.path), 404);
-	expect(env.create).toHaveBeenCalledTimes(1);
+	expect(env.create).toHaveBeenCalledOnce();
 });
 
 it("does not promote another owner's shared starting editor", async () => {
@@ -215,7 +215,7 @@ it("does not promote another owner's shared starting editor", async () => {
 	});
 	const response = await expectOk<Session>(await other.request('POST', env.path));
 	expect(response).toMatchObject({ session_id: original.session_id, status: 'starting' });
-	expect(env.create).toHaveBeenCalledTimes(1);
+	expect(env.create).toHaveBeenCalledOnce();
 });
 
 it.each(['app', 'temporary'] as const)(
@@ -283,7 +283,7 @@ it.each(['project', 'notebook', 'suspension', 'claim'] as const)(
 			sandbox_reclaimed_at: expect.any(String),
 		});
 		expect(env.calls.destroy).toBe(1);
-		expect(env.create).toHaveBeenCalledTimes(1);
+		expect(env.create).toHaveBeenCalledOnce();
 	},
 );
 
@@ -368,7 +368,7 @@ it.each(['missing', 'transport'] as const)(
 		expect(
 			(await env.api.deps.services.sessions.getSession(env.project.id, original.session_id)).status,
 		).toBe(failure === 'missing' ? 'failed' : 'starting');
-		expect(env.create).toHaveBeenCalledTimes(1);
+		expect(env.create).toHaveBeenCalledOnce();
 		expect(env.calls.destroy).toBe(0);
 	},
 );
@@ -445,7 +445,7 @@ it('reclaims a lost receipt after storage recovers and the starting heartbeat ex
 	);
 	expect((await reconciler.reconcile()).reclaimed).toBe(1);
 	expect(env.calls.destroy).toBe(1);
-	expect(env.create).toHaveBeenCalledTimes(1);
+	expect(env.create).toHaveBeenCalledOnce();
 });
 
 it.each(['expires_at', 'sandbox_deadline_at'] as const)(
@@ -556,7 +556,7 @@ it.each([false, true])(
 				(await env.api.deps.services.sessions.getSession(env.project.id, original.session_id))
 					.status,
 			).toBe('running');
-			expect(env.create).toHaveBeenCalledTimes(1);
+			expect(env.create).toHaveBeenCalledOnce();
 		} finally {
 			gate.resolve();
 		}
@@ -635,7 +635,7 @@ it('probes once during recovery and still probes ordinary reuse', async () => {
 	const replica = env.replica({ deps: { kernelProbe } });
 	const recovered = await expectOk<Session>(await replica.request('POST', env.path));
 	expect(recovered.session_id).toBe(original.session_id);
-	expect(kernelProbe).toHaveBeenCalledTimes(1);
+	expect(kernelProbe).toHaveBeenCalledOnce();
 	await expectOk(await replica.request('POST', env.path));
 	expect(kernelProbe).toHaveBeenCalledTimes(2);
 });

@@ -220,7 +220,7 @@ describe('working branch MCP and chat', { timeout: 30000 }, () => {
 		expect(replay.isError).toBe(true);
 		expect(replay.structuredContent).not.toHaveProperty('notebook');
 		expect(JSON.stringify(replay)).not.toContain('finance');
-		expect(env.writer.createBranch).toHaveBeenCalledTimes(1);
+		expect(env.writer.createBranch).toHaveBeenCalledOnce();
 	});
 	it('always asks for branch creation but permits remembered save and PR consent', () => {
 		expect(permissionRequest({ name: 'create_branch_notebook' }, {})!.can_remember).toBe(false);

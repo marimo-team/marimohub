@@ -110,7 +110,7 @@ describe('warm sandbox pools', () => {
 		const connect = vi.spyOn(w.compute, 'connectExisting');
 		w.advance(5000);
 		await w.service.sweep();
-		expect(get).toHaveBeenCalledTimes(1);
+		expect(get).toHaveBeenCalledOnce();
 		expect(put).not.toHaveBeenCalled();
 		expect(connect).not.toHaveBeenCalled();
 	});
@@ -201,8 +201,8 @@ describe('warm sandbox pools', () => {
 		});
 		const claim = await claimWarm(w.service, w.request());
 		expect(claim?.sandbox).toBe(sandbox);
-		expect(sandbox.drainTimings).toHaveBeenCalledTimes(1);
-		expect(sandbox.drainCounters).toHaveBeenCalledTimes(1);
+		expect(sandbox.drainTimings).toHaveBeenCalledOnce();
+		expect(sandbox.drainCounters).toHaveBeenCalledOnce();
 		expect(claim!.sandbox.drainTimings!()).toEqual({ get_ms: 0 });
 		expect(claim!.sandbox.drainCounters!()).toEqual({ execs: 0 });
 	});
@@ -217,7 +217,7 @@ describe('warm sandbox pools', () => {
 		});
 		sandbox.drainCounters = vi.fn(() => ({}));
 		expect((await claimWarm(w.service, w.request()))?.sandbox).toBe(sandbox);
-		expect(sandbox.drainCounters).toHaveBeenCalledTimes(1);
+		expect(sandbox.drainCounters).toHaveBeenCalledOnce();
 		expect((await w.members())[0].state).toBe('claimed');
 		expect(log.mock.calls.flat().join('')).toContain('warm_pool_diagnostics_failed');
 		expect(log.mock.calls.flat().join('')).not.toContain('secret-provider-request');
@@ -1363,7 +1363,7 @@ describe('warm pool failure boundaries', () => {
 			w.advance(300_001);
 			const sweep = w.service.sweep();
 			await vi.advanceTimersByTimeAsync(0);
-			expect(sandbox.ready).toHaveBeenCalledTimes(1);
+			expect(sandbox.ready).toHaveBeenCalledOnce();
 			const claim = (await claimWarm(w.replica(), w.request()))!;
 			await vi.advanceTimersByTimeAsync(5_000);
 			await sweep;

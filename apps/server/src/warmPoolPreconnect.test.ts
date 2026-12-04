@@ -165,7 +165,7 @@ describe('API warm pool preconnection', () => {
 			const loops = new BackgroundLoops();
 			const handle = startWarmPoolPreconnect(deps, loops)!;
 			await vi.advanceTimersByTimeAsync(20_000);
-			expect(connect).toHaveBeenCalledTimes(1);
+			expect(connect).toHaveBeenCalledOnce();
 			expect(loops.health().loops.warm_pool_preconnect.status).toBe('ok');
 			expect((await store.read()).pools[0].members[0].state).toBe('ready');
 			await store.mutate((record) => {
@@ -224,7 +224,7 @@ describe('API warm pool preconnection', () => {
 		expect(connect).toHaveBeenCalledTimes(2);
 		cleanup.resolve();
 		await draining;
-		expect(drained).toHaveBeenCalledTimes(1);
+		expect(drained).toHaveBeenCalledOnce();
 		await vi.advanceTimersByTimeAsync(30_000);
 		expect(connect).toHaveBeenCalledTimes(2);
 		expect((await store.read()).pools[0].members.every((item) => item.state === 'ready')).toBe(

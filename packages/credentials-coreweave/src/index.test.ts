@@ -114,7 +114,7 @@ describe('CoreWeaveWifBroker', () => {
 		const fetchFn = stubFetch(() => jsonResponse({ message: 'internal' }, status));
 		const broker = new CoreWeaveWifBroker({ exchangeUrl: EXCHANGE_URL });
 		await exchangeError(broker, 'jwt');
-		expect(fetchFn).toHaveBeenCalledTimes(1);
+		expect(fetchFn).toHaveBeenCalledOnce();
 	});
 
 	it.each([429, 503])('retries a %d then exhausts to an error', async (status) => {

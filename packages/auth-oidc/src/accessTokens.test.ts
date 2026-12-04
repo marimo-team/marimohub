@@ -102,7 +102,7 @@ describe('external OIDC access tokens', () => {
 	it('uses an explicit JWKS URL without discovery', async () => {
 		const auth = createOidcAccessTokenAuthenticator({ ...config, jwksUrl });
 		expect(await auth.authenticate(request(await sign()))).not.toBeNull();
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 		expect(String(fetchMock.mock.calls[0][0])).toBe(jwksUrl);
 	});
 
@@ -256,7 +256,7 @@ describe('external OIDC access tokens', () => {
 		expect(
 			await createOidcAccessTokenAuthenticator(config).authenticate(request(await sign())),
 		).toBeNull();
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 
 	it.each(['required', 'trusted-issuer'] as const)(
@@ -436,7 +436,7 @@ describe('external token verification failures', () => {
 		const token = await sign();
 		const requests = Array.from({ length: 5 }, () => auth.authenticate(request(token)));
 		await started.promise;
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 		discovery.resolve(Response.json({ issuer, jwks_uri: jwksUrl }));
 		const users = await Promise.all(requests);
 		expect(users.every((user) => user?.id === 'user-one')).toBe(true);
@@ -508,7 +508,7 @@ describe('external token verification failures', () => {
 			const auth = createOidcAccessTokenAuthenticator(config);
 			const token = await sign();
 			expect(await auth.authenticate(request(token))).toBeNull();
-			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(fetchMock).toHaveBeenCalledOnce();
 			expect(await auth.authenticate(request(token))).not.toBeNull();
 			expect(fetchMock).toHaveBeenCalledTimes(3);
 		},

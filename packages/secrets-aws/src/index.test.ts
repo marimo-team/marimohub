@@ -100,7 +100,7 @@ describe('AwsSecretsManagerResolver', () => {
 
 		await r.resolve(ref('k'));
 		await r.resolve(ref('k'));
-		expect(fetch).toHaveBeenCalledTimes(1); // served from cache
+		expect(fetch).toHaveBeenCalledOnce(); // served from cache
 
 		clock += 200; // past TTL
 		await r.resolve(ref('k'));
@@ -114,7 +114,7 @@ describe('AwsSecretsManagerResolver', () => {
 		expect(await r.resolve(ref('bundle#A'))).toBe('1');
 		expect(await r.resolve(ref('bundle#B'))).toBe('2');
 		expect(await r.resolve(ref('bundle'))).toBe(JSON.stringify({ A: '1', B: '2' }));
-		expect(fetch).toHaveBeenCalledTimes(1); // one GetSecretValue for all three
+		expect(fetch).toHaveBeenCalledOnce(); // one GetSecretValue for all three
 	});
 
 	it('does not cache when TTL is 0 (default)', async () => {
@@ -176,7 +176,7 @@ describe('AwsSecretsManagerResolver', () => {
 			reason: 'unavailable',
 			message: 'AWS Secrets Manager resolution failed: ThrottlingException',
 		});
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 		pending.reject(Object.assign(new Error(SECRET), { name: 'ThrottlingException' }));
 		await Promise.all([first, second]);
 
@@ -198,7 +198,7 @@ describe('AwsSecretsManagerResolver', () => {
 
 		await missing;
 		await expect(valid).resolves.toBe(SECRET);
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 
 	it('does not memoize a failed fetch (a later attempt can still succeed)', async () => {
@@ -223,7 +223,7 @@ describe('AwsSecretsManagerResolver', () => {
 		expect(await r.resolve(ref('k'))).toBe('v1');
 		current = 'v2'; // rotate underneath, still within TTL
 		expect(await r.resolve(ref('k'))).toBe('v1');
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 
 	it('rejects a locator with a trailing # (empty json key)', async () => {
@@ -318,7 +318,7 @@ describe('project policies', () => {
 		await expect(r.resolve(ref('prod/other'), context)).rejects.toMatchObject({
 			reason: 'forbidden',
 		});
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 	it('checks access before joining an in-flight fetch', async () => {
 		const pending = Promise.withResolvers<GetSecretValueResult>();
@@ -334,7 +334,7 @@ describe('project policies', () => {
 
 		pending.resolve({ SecretString: JSON.stringify({ token: SECRET }) });
 		await expect(allowed).resolves.toBe(SECRET);
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 
 	it('supports explicitly shared org secrets without fetching during authorization', async () => {

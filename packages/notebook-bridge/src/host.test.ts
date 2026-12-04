@@ -92,7 +92,7 @@ describe('host lifecycle and frozen v1 peer', () => {
 		ready({}, 'https://evil.example');
 		ready({}, 'https://notebook.example', {});
 		ready({ documentId: 1 });
-		expect(peer.postMessage).toHaveBeenCalledTimes(1);
+		expect(peer.postMessage).toHaveBeenCalledOnce();
 		expect(bridge.status).toBe('connecting');
 	});
 	it.each([{ version: { major: 2, minor: 0 } }, { capabilities: ['future.v2'] }])(
@@ -101,7 +101,7 @@ describe('host lifecycle and frozen v1 peer', () => {
 			const { ready, peer, bridge } = fixture();
 			ready(overrides);
 			expect(bridge.status).toBe('unavailable');
-			expect(peer.postMessage).toHaveBeenCalledTimes(1);
+			expect(peer.postMessage).toHaveBeenCalledOnce();
 		},
 	);
 	it('bounds retries and restarts only on a new iframe load', () => {
@@ -177,10 +177,10 @@ describe('host lifecycle and frozen v1 peer', () => {
 			],
 		});
 		await expect(update(1)).resolves.toEqual({ applied: false });
-		expect(onQuery).toHaveBeenCalledTimes(1);
+		expect(onQuery).toHaveBeenCalledOnce();
 		bridge.dispose();
 		send({ t: 'q', i: 'late', m: 'replaceQuery', a: [{ revision: 100, entries: [] }] });
-		expect(onQuery).toHaveBeenCalledTimes(1);
+		expect(onQuery).toHaveBeenCalledOnce();
 	});
 	it('enforces the rate boundary and suppresses equal filtered snapshots, including clear', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });

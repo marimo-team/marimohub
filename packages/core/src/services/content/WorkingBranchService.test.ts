@@ -163,7 +163,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 				service.openChangeRequest(pid, nid, ACTOR, { expectedHeadCommit: 'base' });
 			await expect(publish()).rejects.toBeInstanceOf(ConflictError);
 			await expect(publish()).rejects.toBeInstanceOf(ConflictError);
-			expect(writer.openBranchChangeRequest).toHaveBeenCalledTimes(1);
+			expect(writer.openBranchChangeRequest).toHaveBeenCalledOnce();
 		},
 	);
 
@@ -202,7 +202,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 			expect.objectContaining({ userId: other }),
 		);
 		expect((await store.read(pid, nid)).change_request_actor).toMatchObject({ userId: ACTOR });
-		expect(writer.openBranchChangeRequest).toHaveBeenCalledTimes(1);
+		expect(writer.openBranchChangeRequest).toHaveBeenCalledOnce();
 	});
 	it('pins the PR actor only at dispatch so a failed attempt does not block other managers', async () => {
 		registry.publicationActor = vi.fn(async (_provider, userId) => ({
@@ -368,8 +368,8 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		expect((await new WorkingBranchStore(env.bucket).read(pid, nid)).active_save).toBeUndefined();
 		expect((await env.notebooks.getNotebook(pid, nid)).source).toEqual(advanced);
 		expect(await save('advanced')).toEqual(result);
-		expect(writer.prepareCommit).toHaveBeenCalledTimes(1);
-		expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+		expect(writer.prepareCommit).toHaveBeenCalledOnce();
+		expect(writer.advanceBranch).toHaveBeenCalledOnce();
 		const recovered = unzipSync(await service.recovery(pid, nid, result.id));
 		expect(new TextDecoder().decode(recovered['files/dashboard.py'])).toBe('saved remotely');
 	});
@@ -470,7 +470,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 	it('replays creation without another branch or catalog entry', async () => {
 		const replay = await service.create(pid, ACTOR, 'create', createInput);
 		expect(replay.meta.id).toBe(nid);
-		expect(writer.createBranch).toHaveBeenCalledTimes(1);
+		expect(writer.createBranch).toHaveBeenCalledOnce();
 		await expect(
 			service.create(pid, ACTOR, 'create', { ...createInput, title: 'Different' }),
 		).rejects.toThrow('different notebook settings');
@@ -565,7 +565,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		const saved = await save('already-saved');
 		const getSave = vi.spyOn(service, 'getSave');
 		await service.resume(pid, nid, saved.id, ACTOR, { workdir, getSandbox: () => sandbox() });
-		expect(getSave).toHaveBeenCalledTimes(1);
+		expect(getSave).toHaveBeenCalledOnce();
 		expect(getSave).toHaveBeenCalledWith(pid, nid, saved.id);
 		await expect(
 			service.resume(pid, nid, 'a'.repeat(64), ACTOR, { workdir, getSandbox: () => sandbox() }),
@@ -593,7 +593,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		changed[0] = 1;
 		write('asset.bin', changed);
 		await expect(save('oversized-change')).rejects.toThrow('content limit');
-		expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+		expect(writer.advanceBranch).toHaveBeenCalledOnce();
 	});
 	it('rejects a 1001-file result, retains recovery, and admits a corrected save at the limit', async () => {
 		const session = await env.sessions.getSession(pid, sid);
@@ -725,8 +725,8 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		write('dashboard.py', 'unsaved later');
 		const done = await save('one');
 		expect(done.state).toBe('complete');
-		expect(writer.prepareCommit).toHaveBeenCalledTimes(1);
-		expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+		expect(writer.prepareCommit).toHaveBeenCalledOnce();
+		expect(writer.advanceBranch).toHaveBeenCalledOnce();
 		expect(new TextDecoder().decode(snapshots.get(done.commit!)!.get('dashboard.py'))).toBe(
 			'saved',
 		);
@@ -741,7 +741,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		h.head = 'external';
 		expect((await save('one')).state).toBe('ref_dispatched');
 		await expect(save('two')).rejects.toThrow('Another save');
-		expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+		expect(writer.advanceBranch).toHaveBeenCalledOnce();
 	});
 	it('finishes a dispatch as a conflict once the branch moved past the bound', async () => {
 		write('dashboard.py', 'saved');
@@ -758,7 +758,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		vi.mocked(Date.now).mockRestore();
 		expect((await new WorkingBranchStore(env.bucket).read(pid, nid)).active_save).toBeUndefined();
 		expect(await service.recovery(pid, nid, ended.id)).toBeInstanceOf(Uint8Array);
-		expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+		expect(writer.advanceBranch).toHaveBeenCalledOnce();
 		expect((await save('two')).state).toBe('conflict');
 	});
 	it('finishes a repeatedly rejected retry as a conflict only past the bound', async () => {
@@ -802,7 +802,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		const done = await save('retry-cas');
 		expect(done.state).toBe('complete');
 		expect(done.commit).toBe(pending.commit);
-		expect(writer.prepareCommit).toHaveBeenCalledTimes(1);
+		expect(writer.prepareCommit).toHaveBeenCalledOnce();
 		expect(vi.mocked(writer.advanceBranch).mock.calls[1]).toEqual(
 			vi.mocked(writer.advanceBranch).mock.calls[0],
 		);
@@ -850,7 +850,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 			const finished = await save('ended-retry');
 			expect(finished.state).toBe('conflict');
 			expect(finished.error).toContain('publication ended');
-			expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+			expect(writer.advanceBranch).toHaveBeenCalledOnce();
 		},
 	);
 	it('rechecks authorization before retrying a conditional update', async () => {
@@ -866,7 +866,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 				},
 			}),
 		).rejects.toThrow('revoked');
-		expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+		expect(writer.advanceBranch).toHaveBeenCalledOnce();
 	});
 	it('completes hub sync after a failure using the original saved content', async () => {
 		write('dashboard.py', 'saved');
@@ -877,7 +877,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		expect(pending.state).toBe('remote_committed');
 		write('dashboard.py', 'later');
 		expect((await save('one')).state).toBe('complete');
-		expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+		expect(writer.advanceBranch).toHaveBeenCalledOnce();
 	});
 	it('ends a save whose commit the hub deterministically cannot import', async () => {
 		write('dashboard.py', 'saved');
@@ -928,7 +928,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		const done = await service.resume(pid, nid, pending.id, other, { workdir, getSandbox });
 		expect(done.state).toBe('complete');
 		expect(getSandbox).not.toHaveBeenCalled();
-		expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+		expect(writer.advanceBranch).toHaveBeenCalledOnce();
 	});
 	it('retains a conflicted capture for export and never overwrites the branch', async () => {
 		write('dashboard.py', 'recover me');
@@ -1067,11 +1067,11 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 	it('caches and coalesces status reads, invalidates after saves, and refreshes after expiry', async () => {
 		vi.mocked(writer.inspectBranch).mockClear();
 		await Promise.all(Array.from({ length: 5 }, () => service.status(pid, nid)));
-		expect(writer.inspectBranch).toHaveBeenCalledTimes(1);
+		expect(writer.inspectBranch).toHaveBeenCalledOnce();
 		const put = vi.spyOn(env.bucket, 'put');
 		await new WorkingBranchService({ ...env, sourceControl: registry }).status(pid, nid);
 		expect(put).not.toHaveBeenCalled();
-		expect(writer.inspectBranch).toHaveBeenCalledTimes(1);
+		expect(writer.inspectBranch).toHaveBeenCalledOnce();
 		const now = Date.now();
 		vi.spyOn(Date, 'now').mockReturnValue(now + 60_001);
 		await service.status(pid, nid);
@@ -1085,7 +1085,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		await expect(service.create(pid, ACTOR, 'other-creation', createInput)).rejects.toThrow(
 			'cannot be adopted',
 		);
-		expect(writer.createBranch).toHaveBeenCalledTimes(1);
+		expect(writer.createBranch).toHaveBeenCalledOnce();
 	});
 	it('rejects a changed request under the same save key', async () => {
 		await save('one', 'Original');
@@ -1326,8 +1326,8 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 				).state,
 			).toBe('complete');
 			expect(list.mock.calls.filter(([options]) => options?.prefix === prefix)).toHaveLength(0);
-			expect(writer.prepareCommit).toHaveBeenCalledTimes(1);
-			expect(writer.inspectBranch).toHaveBeenCalledTimes(1);
+			expect(writer.prepareCommit).toHaveBeenCalledOnce();
+			expect(writer.inspectBranch).toHaveBeenCalledOnce();
 		});
 		it.each([false, true])(
 			'keeps status usable when the first receipt write fails (persisted: %s)',
@@ -1378,7 +1378,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 					expect(status.active_save).toBeUndefined();
 					expect((await save('admission')).state).toBe('complete');
 				}
-				expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+				expect(writer.advanceBranch).toHaveBeenCalledOnce();
 			},
 		);
 
@@ -1424,7 +1424,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 			expect(h.head).toBe('external-descendant');
 			write('dashboard.py', 'next edits');
 			expect((await save('after-external')).state).toBe('conflict');
-			expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+			expect(writer.advanceBranch).toHaveBeenCalledOnce();
 		});
 
 		it.each(['merged', 'retargeted'] as const)(
@@ -1462,7 +1462,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 				const result = await save('prepared');
 				expect(result.state).toBe('complete');
 				expect(writer.prepareCommit).toHaveBeenCalledTimes(persisted ? 1 : 2);
-				expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+				expect(writer.advanceBranch).toHaveBeenCalledOnce();
 				expect(new TextDecoder().decode(snapshots.get(result.commit!)!.get('dashboard.py'))).toBe(
 					'captured',
 				);
@@ -1477,7 +1477,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 				await expect(save('dispatch')).rejects.toThrow('receipt storage unavailable');
 				const result = await save('dispatch');
 				expect(result.state).toBe('complete');
-				expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+				expect(writer.advanceBranch).toHaveBeenCalledOnce();
 				expect(await service.recovery(pid, nid, result.id)).toBeInstanceOf(Uint8Array);
 			},
 		);
@@ -1490,8 +1490,8 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 				await expect(save('remote')).rejects.toThrow('receipt storage unavailable');
 				write('dashboard.py', 'later edits');
 				expect((await save('remote')).state).toBe('complete');
-				expect(writer.prepareCommit).toHaveBeenCalledTimes(1);
-				expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+				expect(writer.prepareCommit).toHaveBeenCalledOnce();
+				expect(writer.advanceBranch).toHaveBeenCalledOnce();
 				expect(new TextDecoder().decode(tree.get('dashboard.py'))).toBe('later edits');
 			},
 		);
@@ -1529,7 +1529,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 			const result = await save('ack');
 			expect(result.state).toBe('complete');
 			expect(result.version_id).toBe(before.source.current_version_id);
-			expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+			expect(writer.advanceBranch).toHaveBeenCalledOnce();
 			write('dashboard.py', 'next save');
 			expect((await save('next')).base_commit).toBe(result.commit);
 		});
@@ -1552,7 +1552,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 				await expect(save('payload')).rejects.toThrow(
 					failure === 'missing' ? 'unavailable' : 'integrity',
 				);
-				expect(writer.prepareCommit).toHaveBeenCalledTimes(1);
+				expect(writer.prepareCommit).toHaveBeenCalledOnce();
 				expect(writer.advanceBranch).not.toHaveBeenCalled();
 			},
 		);
@@ -1575,7 +1575,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 				release.resolve();
 			}
 			expect((await first).state).toBe('complete');
-			expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+			expect(writer.advanceBranch).toHaveBeenCalledOnce();
 		});
 
 		it('fences a stale worker after an expired lease is taken over', async () => {
@@ -1601,7 +1601,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 				expect(await stale).toBeInstanceOf(ConflictError);
 				expect((await service.getSave(pid, nid, winner.id)).commit).toBe(winner.commit);
 				expect(h.head).toBe(winner.commit);
-				expect(writer.advanceBranch).toHaveBeenCalledTimes(1);
+				expect(writer.advanceBranch).toHaveBeenCalledOnce();
 			} finally {
 				release.resolve();
 			}
@@ -1628,7 +1628,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 				service.resume(pid, nid, record.active_save!, uid('other-user'), { workdir, getSandbox }),
 			).rejects.toThrow('Only the save author');
 			expect(getSandbox).not.toHaveBeenCalled();
-			expect(writer.prepareCommit).toHaveBeenCalledTimes(1);
+			expect(writer.prepareCommit).toHaveBeenCalledOnce();
 			expect(writer.advanceBranch).not.toHaveBeenCalled();
 		});
 	});

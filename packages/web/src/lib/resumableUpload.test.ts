@@ -36,7 +36,7 @@ describe('resumableUpload', () => {
 		await expect(
 			resumableUpload('/uploads', file(), { path: 'data.bin' }, { onProgress: progress }),
 		).rejects.toThrow('connection lost');
-		expect(sessionStorage.length).toBe(1);
+		expect(sessionStorage).toHaveLength(1);
 		expect(progress).toHaveBeenLastCalledWith(null);
 		fetcher
 			.mockReset()
@@ -49,7 +49,7 @@ describe('resumableUpload', () => {
 			`/uploads/${id}/parts/2`,
 			`/uploads/${id}/complete`,
 		]);
-		expect(sessionStorage.length).toBe(0);
+		expect(sessionStorage).toHaveLength(0);
 	});
 
 	it('does not reuse parts for different contents with the same path and size', async () => {
@@ -128,7 +128,7 @@ describe('resumableUpload failures', () => {
 			`/uploads/${id}/parts/2`,
 			`/uploads/${id}/complete`,
 		]);
-		expect(sessionStorage.length).toBe(0);
+		expect(sessionStorage).toHaveLength(0);
 	});
 
 	it.each([403, 409, 503])(
@@ -144,8 +144,8 @@ describe('resumableUpload failures', () => {
 			await expect(resumableUpload('/uploads', file(), { path: 'data.bin' })).rejects.toThrow(
 				'Resume denied',
 			);
-			expect(fetcher).toHaveBeenCalledTimes(1);
-			expect(sessionStorage.length).toBe(1);
+			expect(fetcher).toHaveBeenCalledOnce();
+			expect(sessionStorage).toHaveLength(1);
 		},
 	);
 
@@ -173,7 +173,7 @@ describe('resumableUpload failures', () => {
 			`/uploads/${id}`,
 			`/uploads/${id}/complete`,
 		]);
-		expect(sessionStorage.length).toBe(0);
+		expect(sessionStorage).toHaveLength(0);
 	});
 
 	it('retains its receipt when the completion body fails after successful headers', async () => {
@@ -193,7 +193,7 @@ describe('resumableUpload failures', () => {
 		await expect(resumableUpload('/uploads', file(), { path: 'data.bin' })).rejects.toThrow(
 			'Response body lost',
 		);
-		expect(sessionStorage.length).toBe(1);
+		expect(sessionStorage).toHaveLength(1);
 		fetcher
 			.mockReset()
 			.mockResolvedValueOnce(status([1, 2]))
@@ -204,7 +204,7 @@ describe('resumableUpload failures', () => {
 			`/uploads/${id}`,
 			`/uploads/${id}/complete`,
 		]);
-		expect(sessionStorage.length).toBe(0);
+		expect(sessionStorage).toHaveLength(0);
 	});
 
 	it.each([200, 404, 409])(
@@ -220,7 +220,7 @@ describe('resumableUpload failures', () => {
 			await resumableUpload('/uploads', file(), { path: 'data.bin' }, { restart: true });
 			expect(fetcher.mock.calls[0]).toMatchObject([`/uploads/${id}`, { method: 'DELETE' }]);
 			expect(fetcher.mock.calls[1]).toMatchObject(['/uploads', { method: 'POST' }]);
-			expect(sessionStorage.length).toBe(0);
+			expect(sessionStorage).toHaveLength(0);
 		},
 	);
 
@@ -237,8 +237,8 @@ describe('resumableUpload failures', () => {
 			await expect(
 				resumableUpload('/uploads', file(), { path: 'data.bin' }, { restart: true }),
 			).rejects.toThrow('Cancellation failed');
-			expect(fetcher).toHaveBeenCalledTimes(1);
-			expect(sessionStorage.length).toBe(1);
+			expect(fetcher).toHaveBeenCalledOnce();
+			expect(sessionStorage).toHaveLength(1);
 		},
 	);
 
@@ -261,7 +261,7 @@ describe('resumableUpload failures', () => {
 			),
 		).rejects.toMatchObject({ name: 'AbortError' });
 		expect(fetcher).toHaveBeenCalledTimes(2);
-		expect(sessionStorage.length).toBe(1);
+		expect(sessionStorage).toHaveLength(1);
 		expect(progress).toHaveBeenLastCalledWith(null);
 	});
 
@@ -282,7 +282,7 @@ describe('resumableUpload failures', () => {
 				? { message: 'Server returned invalid upload limits' }
 				: { name: 'ZodError' },
 		);
-		expect(fetcher).toHaveBeenCalledTimes(1);
+		expect(fetcher).toHaveBeenCalledOnce();
 	});
 
 	it('publishes an empty file without a part request', async () => {

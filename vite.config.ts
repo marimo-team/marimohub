@@ -339,6 +339,42 @@ export default defineConfig({
 		},
 		overrides: [
 			{
+				files: ['**/*.test.{ts,tsx}', 'packages/web/scripts/**/*.test.mjs'],
+				plugins: ['vitest'],
+				rules: {
+					'vitest/consistent-vitest-vi': 'error',
+					'vitest/no-alias-methods': 'error',
+					'vitest/no-commented-out-tests': 'error',
+					'vitest/no-duplicate-hooks': 'error',
+					'vitest/no-identical-title': 'error',
+					'vitest/no-import-node-test': 'error',
+					'vitest/no-interpolation-in-snapshots': 'error',
+					'vitest/no-mocks-import': 'error',
+					'vitest/no-test-prefixes': 'error',
+					'vitest/no-unneeded-async-expect-function': 'error',
+					'vitest/prefer-called-once': 'error',
+					'vitest/prefer-mock-promise-shorthand': 'error',
+					'vitest/prefer-to-contain': 'error',
+					'vitest/prefer-to-have-length': 'error',
+					'vitest/require-awaited-expect-poll': 'error',
+					'vitest/require-local-test-context-for-concurrent-snapshots': 'error',
+					'vitest/valid-describe-callback': 'error',
+					'vitest/valid-expect-in-promise': 'error',
+					'vitest/valid-title': ['error', { ignoreTypeOfDescribeName: true }],
+					// Live suites are environment-gated and contract helpers share assertions.
+					'vitest/expect-expect': 'off',
+					'vitest/no-conditional-expect': 'off',
+					'vitest/no-conditional-tests': 'off',
+					'vitest/no-disabled-tests': 'off',
+					'vitest/no-standalone-expect': 'off',
+					'vitest/prefer-snapshot-hint': 'off',
+					'vitest/require-mock-type-parameters': 'off',
+					'vitest/require-to-throw-message': 'off',
+					// Race tests attach rejection assertions before advancing timers and await them later.
+					'vitest/valid-expect': 'off',
+				},
+			},
+			{
 				files: [`${typeSafeSources}/**/*.ts`],
 				rules: {
 					'typescript/no-unsafe-argument': 'error',

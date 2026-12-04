@@ -247,8 +247,8 @@ describe('installed SDK preconnect extension', () => {
 			expect(settled).not.toHaveBeenCalled();
 			await vi.advanceTimersByTimeAsync(1);
 			await expired;
-			expect(settled).toHaveBeenCalledTimes(1);
-			expect(close).toHaveBeenCalledTimes(1);
+			expect(settled).toHaveBeenCalledOnce();
+			expect(close).toHaveBeenCalledOnce();
 			expect(idle()).toBe(true);
 		},
 	);
@@ -262,10 +262,10 @@ describe('installed SDK preconnect extension', () => {
 		const preparation = client.preconnect('sandbox', { signal: controller.signal });
 		const cancelled = expect(preparation).rejects.toBe(reason);
 		await vi.advanceTimersByTimeAsync(0);
-		expect(connect).toHaveBeenCalledTimes(1);
+		expect(connect).toHaveBeenCalledOnce();
 		controller.abort(reason);
 		await cancelled;
-		expect(close).toHaveBeenCalledTimes(1);
+		expect(close).toHaveBeenCalledOnce();
 		expect(dataPlane.pool.entries.size).toBe(0);
 		expect(dataPlane.stateFor('sandbox').credentials.size).toBe(0);
 		expect(vi.getTimerCount()).toBe(0);
@@ -283,12 +283,12 @@ describe('installed SDK preconnect extension', () => {
 		await vi.advanceTimersByTimeAsync(0);
 		const request = foreground('sandbox');
 		await vi.advanceTimersByTimeAsync(0);
-		expect(issue).toHaveBeenCalledTimes(1);
+		expect(issue).toHaveBeenCalledOnce();
 		controller.abort(reason);
 		await cancelled;
 		issuance.resolve(credential('sandbox', 1));
 		await (await request).release();
-		expect(issue).toHaveBeenCalledTimes(1);
+		expect(issue).toHaveBeenCalledOnce();
 		expect(idle()).toBe(true);
 	});
 
@@ -323,14 +323,14 @@ describe('installed SDK preconnect extension', () => {
 		const request = foreground('sandbox');
 		issuance.resolve(credential('sandbox', 1));
 		await vi.advanceTimersByTimeAsync(0);
-		expect(connect).toHaveBeenCalledTimes(1);
+		expect(connect).toHaveBeenCalledOnce();
 		controller.abort();
 		await cancelled;
 		handshake.resolve();
 		await (await request).release();
 		expect(close).not.toHaveBeenCalled();
 		await (await foreground('sandbox')).release();
-		expect(connect).toHaveBeenCalledTimes(1);
+		expect(connect).toHaveBeenCalledOnce();
 	});
 
 	it('does not restore credentials after a sandbox is discarded during preparation', async () => {
@@ -345,7 +345,7 @@ describe('installed SDK preconnect extension', () => {
 		expect(await preparation).toBe(false);
 		expect(dataPlane.stateFor('sandbox').credentials.size).toBe(0);
 		expect(dataPlane.pool.entries.size).toBe(0);
-		expect(close).toHaveBeenCalledTimes(1);
+		expect(close).toHaveBeenCalledOnce();
 	});
 
 	it('preserves foreground cooldowns on successful and failed preparation', async () => {

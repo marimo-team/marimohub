@@ -145,7 +145,7 @@ describe('bounded table discovery failures', () => {
 		resolve({ items: ['orders'], next_cursor: null });
 		await vi.advanceTimersByTimeAsync(0);
 		expect(result.items).toEqual([]);
-		expect(list).toHaveBeenCalledTimes(1);
+		expect(list).toHaveBeenCalledOnce();
 	});
 
 	it('rejects cancellation rather than returning a successful partial search', async () => {

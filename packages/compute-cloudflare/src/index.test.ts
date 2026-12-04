@@ -205,7 +205,7 @@ describe('CloudflareSandboxProvider', () => {
 			expect(opts).toEqual({ encoding: 'base64' });
 			// The payload is base64 TEXT that decodes back to the original bytes.
 			expect(typeof armored).toBe('string');
-			expect(atob(armored as string).length).toBe(big.length);
+			expect(atob(armored as string)).toHaveLength(big.length);
 		});
 
 		it('destroy is idempotent (each call delegates to the SDK)', async () => {
@@ -238,7 +238,7 @@ describe('CloudflareSandboxProvider', () => {
 				]);
 				expect(fetchSpy).not.toHaveBeenCalled();
 				expect(await instance.exposePort(8080, options)).toEqual(results[0]);
-				expect(fakeSandbox.tunnels.get).toHaveBeenCalledTimes(1);
+				expect(fakeSandbox.tunnels.get).toHaveBeenCalledOnce();
 				expect(fetchSpy).toHaveBeenCalledWith(
 					'https://reserved.trycloudflare.com',
 					expect.objectContaining({ method: 'GET' }),
@@ -323,7 +323,7 @@ describe('CloudflareSandboxProvider', () => {
 			now.mockReturnValueOnce(0).mockReturnValue(1_000_000);
 			try {
 				const result = await instance.exposePort(8080, { hostname: 'ignored' });
-				expect(fetchSpy).toHaveBeenCalledTimes(1);
+				expect(fetchSpy).toHaveBeenCalledOnce();
 				expect(result).toEqual({ url: 'https://never.trycloudflare.com' });
 			} finally {
 				now.mockRestore();

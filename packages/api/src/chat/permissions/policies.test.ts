@@ -159,7 +159,7 @@ describe('consent policies', () => {
 		expect(request.scope.key.length).toBeLessThanOrEqual(200);
 		expect(request.scope.label.length).toBeLessThanOrEqual(120);
 		expect(request.details[0].label.length).toBeLessThanOrEqual(40);
-		expect(request.details[0].value.length).toBe(2000);
+		expect(request.details[0].value).toHaveLength(2000);
 		expect(request.details[0].value.endsWith('[truncated]')).toBe(true);
 	});
 });

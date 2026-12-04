@@ -153,7 +153,7 @@ describe('preview priority hints', () => {
 				preparation: 'pending',
 			});
 			expect(put.mock.calls.filter(([key]) => key === paths.previewWork).length).toBeGreaterThan(1);
-			expect(log).toHaveBeenCalledTimes(1);
+			expect(log).toHaveBeenCalledOnce();
 			expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
 				event: 'preview_prioritize_failed',
 				project_id: pid,

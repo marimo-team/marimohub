@@ -13,7 +13,7 @@ describe('logEvent', () => {
 
 		logEvent({ event: 'session.start', sid: 'sess-1' });
 
-		expect(spy).toHaveBeenCalledTimes(1);
+		expect(spy).toHaveBeenCalledOnce();
 		const line = JSON.parse(spy.mock.calls[0][0] as string) as Record<string, any>;
 		expect(line).toMatchObject({ event: 'session.start', sid: 'sess-1' });
 		expect(typeof line.ts).toBe('string');

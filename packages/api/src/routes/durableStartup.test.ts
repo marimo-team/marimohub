@@ -26,7 +26,7 @@ it('coalesces reports before admission and while a host task is queued', async (
 	expect(tasks).toHaveLength(1);
 	expect(persist).not.toHaveBeenCalled();
 	await run();
-	expect(persist).toHaveBeenCalledTimes(1);
+	expect(persist).toHaveBeenCalledOnce();
 	expect(persist.mock.lastCall?.[0].phase).toBe('starting');
 });
 
@@ -81,7 +81,7 @@ it.each(['resolve', 'reject'] as const)(
 			await writing;
 		}
 		expect(reporter.finish()).toEqual(final);
-		expect(persist).toHaveBeenCalledTimes(1);
+		expect(persist).toHaveBeenCalledOnce();
 	},
 );
 

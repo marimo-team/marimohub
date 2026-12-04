@@ -931,7 +931,7 @@ describe('Session routes (app mode)', () => {
 		const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
 		await expectOk(await owner('DELETE', sessionsPath(`/${app.session_id}`)), 202);
 		const after = await services.notebooks.listVersions(pid, nid);
-		expect(after.length).toBe(before.length);
+		expect(after).toHaveLength(before.length);
 	});
 
 	it('projects a legacy record without mode as edit', async () => {

@@ -134,7 +134,7 @@ describe('SyncedNotebookDialog', () => {
 		await user.type(screen.getByLabelText('Notebook file'), 'dashboard.py');
 		await user.click(screen.getByRole('button', { name: 'Create' }));
 
-		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		expect(fetchImpl).toHaveBeenCalledOnce();
 		const [url, init] = fetchImpl.mock.calls[0];
 		expect(String(url)).toBe('/api/v1/projects/proj-x/notebooks/git');
 		expect(init).toMatchObject({ method: 'POST' });

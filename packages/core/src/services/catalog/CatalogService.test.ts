@@ -916,7 +916,7 @@ describe('CatalogService', () => {
 
 			expect(casCalls(increment)).toEqual([]);
 			// Nothing was written (the failed put left no orphan).
-			expect((await bucket.list({ prefix: paths.snapshotsPrefix })).objects.length).toBe(before);
+			expect((await bucket.list({ prefix: paths.snapshotsPrefix })).objects).toHaveLength(before);
 		});
 
 		it('does not retry and writes nothing when mutateFn throws', async () => {
@@ -932,7 +932,7 @@ describe('CatalogService', () => {
 			).rejects.toBe(boom);
 
 			expect(casCalls(increment)).toEqual([]);
-			expect((await bucket.list({ prefix: paths.snapshotsPrefix })).objects.length).toBe(before);
+			expect((await bucket.list({ prefix: paths.snapshotsPrefix })).objects).toHaveLength(before);
 		});
 
 		it('throws NotInitializedError without retrying when the snapshot pointer dangles', async () => {
@@ -1619,7 +1619,7 @@ describe('CatalogService', () => {
 				pending.push(second);
 				await vi.advanceTimersByTimeAsync(0);
 				expect(secondCommitted).toBe(true);
-				expect(backoffMs).toHaveBeenCalledTimes(1);
+				expect(backoffMs).toHaveBeenCalledOnce();
 				expect(
 					(await service.getCurrentSnapshot()).projects.map((project) => project.name),
 				).toEqual(['Second']);

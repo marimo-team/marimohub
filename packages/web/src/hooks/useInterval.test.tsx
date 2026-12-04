@@ -28,12 +28,12 @@ describe('useInterval', () => {
 			initialProps: { cb: first },
 		});
 		vi.advanceTimersByTime(1000);
-		expect(first).toHaveBeenCalledTimes(1);
+		expect(first).toHaveBeenCalledOnce();
 
 		rerender({ cb: second });
 		vi.advanceTimersByTime(1000);
-		expect(second).toHaveBeenCalledTimes(1);
-		expect(first).toHaveBeenCalledTimes(1); // the old closure is not called again
+		expect(second).toHaveBeenCalledOnce();
+		expect(first).toHaveBeenCalledOnce(); // the old closure is not called again
 	});
 
 	it('stops the timer on unmount', () => {

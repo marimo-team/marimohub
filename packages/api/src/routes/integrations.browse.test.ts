@@ -827,7 +827,7 @@ describe('Data browser routes', () => {
 			'SERVICE_UNAVAILABLE',
 		);
 		await expectError(await request('POST', `${base}/${upload.id}/complete`), 409, 'CONFLICT');
-		expect(put).toHaveBeenCalledTimes(1);
+		expect(put).toHaveBeenCalledOnce();
 		const events = await expectOk<{ event: string }[]>(
 			await request('GET', `/projects/${pid}/events`),
 		);

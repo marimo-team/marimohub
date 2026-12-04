@@ -29,7 +29,7 @@ describe('startup migrations', () => {
 		const stop = startMigrations(deps, loops);
 		try {
 			await loops.drain();
-			expect(tick).toHaveBeenCalledTimes(1);
+			expect(tick).toHaveBeenCalledOnce();
 			expect((await deps.services.catalog.getCurrentSnapshot()).projects[0].access?.version).toBe(
 				1,
 			);
@@ -88,14 +88,14 @@ describe('startup migrations', () => {
 		const loops = new BackgroundLoops();
 		const stop = startMigrations(deps, loops);
 		await vi.advanceTimersByTimeAsync(0);
-		expect(tick).toHaveBeenCalledTimes(1);
+		expect(tick).toHaveBeenCalledOnce();
 		const signal = tick.mock.calls[0][0]!;
 		stop();
 		expect(signal.aborted).toBe(true);
 		pending.resolve(false);
 		await loops.drain();
 		await vi.advanceTimersByTimeAsync(60_000);
-		expect(tick).toHaveBeenCalledTimes(1);
+		expect(tick).toHaveBeenCalledOnce();
 	});
 });
 
@@ -109,11 +109,11 @@ it('does not overlap a timed-out attempt and retries after the stalled work sett
 	const stop = startMigrations(deps, loops);
 	try {
 		await vi.advanceTimersByTimeAsync(55_000);
-		expect(tick).toHaveBeenCalledTimes(1);
+		expect(tick).toHaveBeenCalledOnce();
 		expect(tick.mock.calls[0][0]!.aborted).toBe(true);
 		expect(loops.health().loops.migrations.status).toBe('stalled');
 		await vi.advanceTimersByTimeAsync(15_000);
-		expect(tick).toHaveBeenCalledTimes(1);
+		expect(tick).toHaveBeenCalledOnce();
 		pending.resolve(false);
 		await loops.drain();
 		await vi.advanceTimersByTimeAsync(5_000);

@@ -235,7 +235,7 @@ describe('chat tool session', () => {
 		);
 		resolve.mockClear();
 		await expect(call('list_catalog', {})).resolves.toHaveProperty('projects');
-		expect(resolve).toHaveBeenCalledTimes(1);
+		expect(resolve).toHaveBeenCalledOnce();
 		await expect(call('list_catalog', {})).resolves.toHaveProperty('projects');
 		expect(resolve).toHaveBeenCalledTimes(2);
 		resolve.mockResolvedValue(makeSubjectContext({ classification: 'UNCLASSIFIED' }));

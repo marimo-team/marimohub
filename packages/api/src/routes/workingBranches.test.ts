@@ -127,7 +127,7 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		expect(resume).toHaveBeenCalledTimes(2);
 		expect(resume.mock.calls[1][2]).toBe(resume.mock.calls[0][2]);
 		expect(newSave).not.toHaveBeenCalled();
-		expect(env.writer.advanceBranch).toHaveBeenCalledTimes(1);
+		expect(env.writer.advanceBranch).toHaveBeenCalledOnce();
 		expect(env.writer.openBranchChangeRequest).toHaveBeenCalledTimes(2);
 		expect(env.writer.openBranchChangeRequest).toHaveBeenCalledWith(
 			expect.objectContaining({ title: 'Reviewed PR', body: 'Reviewed description' }),
@@ -162,7 +162,7 @@ describe('working branch routes', { timeout: 30000 }, () => {
 				)
 			).notebook.id,
 		).toBe(created.notebook.id);
-		expect(env.writer.createBranch).toHaveBeenCalledTimes(1);
+		expect(env.writer.createBranch).toHaveBeenCalledOnce();
 		await expectError(
 			await api.request('POST', path, { ...env.createBody, fork: undefined, branch: 'main' }),
 			403,
@@ -218,7 +218,7 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		);
 		await expectError(await api.request('GET', `${path}/${nid}`), 404);
 		await expectError(await create(), 404);
-		expect(env.writer.createBranch).toHaveBeenCalledTimes(1);
+		expect(env.writer.createBranch).toHaveBeenCalledOnce();
 	});
 	it('revalidates editor access after provider reads and before creating a branch', async () => {
 		const env = await workingBranchFixture();
@@ -359,7 +359,7 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		);
 		const pr = await expectOk(await openPr(), 201);
 		expect(await expectOk(await openPr(), 201)).toEqual(pr);
-		expect(env.writer.openBranchChangeRequest).toHaveBeenCalledTimes(1);
+		expect(env.writer.openBranchChangeRequest).toHaveBeenCalledOnce();
 		expect(pr).toMatchObject({
 			number: 42,
 			base_branch: 'main',
@@ -466,8 +466,8 @@ describe('working branch routes', { timeout: 30000 }, () => {
 			await env.request('POST', `${env.path}/working-branch/saves/${pending.id}/retry`),
 		);
 		expect(done.state).toBe('complete');
-		expect(env.writer.prepareCommit).toHaveBeenCalledTimes(1);
-		expect(env.writer.advanceBranch).toHaveBeenCalledTimes(1);
+		expect(env.writer.prepareCommit).toHaveBeenCalledOnce();
+		expect(env.writer.advanceBranch).toHaveBeenCalledOnce();
 		expect(new TextDecoder().decode(env.snapshots.get(done.commit)!.get('app.py'))).toBe(
 			'captured',
 		);

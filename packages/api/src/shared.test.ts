@@ -577,7 +577,7 @@ describe('retireLiveSessions lifecycle filter', () => {
 					: `/projects/${project.id}/notebooks/${notebook.id}`;
 			expect((await request('DELETE', url)).status).toBe(200);
 			const retry = await sessions.getSession(project.id, editor.session_id);
-			expect(destroy).toHaveBeenCalledTimes(1);
+			expect(destroy).toHaveBeenCalledOnce();
 			expect(retry.stop).toMatchObject({
 				force: true,
 				previous_id: requested.stop!.id,
@@ -676,7 +676,7 @@ describe('notebook metadata authorization', () => {
 				if (state === 'allowed') await expect(result).resolves.toBeDefined();
 				else await expect(result).rejects.toBeInstanceOf(NotFoundError);
 			}
-			expect(full).toHaveBeenCalledTimes(1);
+			expect(full).toHaveBeenCalledOnce();
 			expect(meta).toHaveBeenCalledWith(project.id, notebook.id, { consistency: 'validated' });
 			const keys = [...get.mock.calls, ...head.mock.calls].map(([key]) => key);
 			expect(keys).toContain(state === 'preview' ? nb.previewMeta : nb.meta);

@@ -44,14 +44,14 @@ it('confirms dismissal, keeps edits on cancel, and clears reload protection afte
 		</IntegrationEditorGuard>,
 	);
 	await user.click(screen.getByRole('button', { name: 'Close editor' }));
-	expect(close).toHaveBeenCalledTimes(1);
+	expect(close).toHaveBeenCalledOnce();
 	await user.type(screen.getByRole('textbox'), 'draft');
 	const unload = new Event('beforeunload', { cancelable: true });
 	window.dispatchEvent(unload);
 	expect(unload.defaultPrevented).toBe(true);
 	await user.click(screen.getByRole('button', { name: 'Close editor' }));
 	await user.click(screen.getByRole('button', { name: 'Cancel' }));
-	expect(close).toHaveBeenCalledTimes(1);
+	expect(close).toHaveBeenCalledOnce();
 	expect(screen.getByRole('textbox')).toHaveValue('draft');
 	await user.click(screen.getByRole('button', { name: 'Save' }));
 	const savedUnload = new Event('beforeunload', { cancelable: true });

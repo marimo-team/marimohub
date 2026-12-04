@@ -75,7 +75,7 @@ describe('project_conversations MCP tool', () => {
 		const sent = await call({ action: 'send', conversation: conversation.id, content: 'count' });
 		expect(sent.message).toMatchObject({ role: 'assistant', text: 'Three notebooks.' });
 		const read = await call({ action: 'get', conversation: conversation.id });
-		expect((read.messages as unknown[]).length).toBe(2);
+		expect(read.messages).toHaveLength(2);
 		const listed = await call({ action: 'list' });
 		expect(listed.total_conversations).toBe(1);
 		// The HTTP API sees the same private record.

@@ -141,7 +141,7 @@ describe('authorizeProxyRequest', () => {
 			const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
 			const decision = authorizeProxyRequest(proxyRequest(), d);
 			try {
-				await vi.waitFor(() => expect(sessionRead).toHaveBeenCalledTimes(1));
+				await vi.waitFor(() => expect(sessionRead).toHaveBeenCalledOnce());
 				await createServices(bucket).sessions.terminate(pid, sessionId);
 				clock.mockReturnValue(startedAt + delay);
 				suspension.resolve(false);
@@ -170,7 +170,7 @@ describe('authorizeProxyRequest', () => {
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
 		const decision = authorizeProxyRequest(proxyRequest(), d);
 		try {
-			await vi.waitFor(() => expect(sessionRead).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(sessionRead).toHaveBeenCalledOnce());
 			clock.mockReturnValue(startedAt + 5_000);
 			suspension.resolve(false);
 			expect(await decision).toMatchObject({ kind: 'reject', status: 404 });
@@ -207,8 +207,8 @@ describe('authorizeProxyRequest', () => {
 				});
 			}
 			expect(sessionReads()).toBe(1);
-			expect(projectRead).toHaveBeenCalledTimes(1);
-			expect(labelsRead).toHaveBeenCalledTimes(1);
+			expect(projectRead).toHaveBeenCalledOnce();
+			expect(labelsRead).toHaveBeenCalledOnce();
 			clock.mockReturnValue(Date.now() + 5_000);
 			expect(await authorizeProxyRequest(proxyRequest(), d)).toMatchObject({
 				kind: 'forward',
@@ -327,7 +327,7 @@ describe('authorizeProxyRequest', () => {
 							: { kind: 'forward', targetUrl: `${ORIGIN}/proxy/${token}${paths[index]}` },
 					);
 				}
-				expect(projectSpy).toHaveBeenCalledTimes(1);
+				expect(projectSpy).toHaveBeenCalledOnce();
 				expect(await authorizeProxyRequest(proxyRequest('/retry'), d)).toMatchObject({
 					kind: 'forward',
 				});
@@ -350,14 +350,14 @@ describe('authorizeProxyRequest', () => {
 		const first = authorizeProxyRequest(proxyRequest('/one'), d);
 		let second: Promise<unknown> | undefined;
 		try {
-			await vi.waitFor(() => expect(projectSpy).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(projectSpy).toHaveBeenCalledOnce());
 			second = authorizeProxyRequest(proxyRequest('/two'), d);
 			await vi.waitFor(() => expect(suspensionSpy).toHaveBeenCalledTimes(2));
 			projectRead.resolve(project);
 			expect(await first).toMatchObject({ kind: 'forward' });
 			expect(await second).toMatchObject({ kind: 'forward' });
 			expect(sessionReads()).toBe(1);
-			expect(projectSpy).toHaveBeenCalledTimes(1);
+			expect(projectSpy).toHaveBeenCalledOnce();
 		} finally {
 			projectRead.resolve(project);
 			await Promise.all([first, second]);
@@ -375,7 +375,7 @@ describe('authorizeProxyRequest', () => {
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
 		const decision = authorizeProxyRequest(proxyRequest(), d);
 		try {
-			await vi.waitFor(() => expect(projectSpy).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(projectSpy).toHaveBeenCalledOnce());
 			clock.mockReturnValue(startedAt + 4_000);
 			projectRead.resolve(project);
 			expect(await decision).toMatchObject({ kind: 'forward' });
@@ -401,7 +401,7 @@ describe('authorizeProxyRequest', () => {
 			kind: 'reject',
 			status: 403,
 		});
-		expect(authenticate).toHaveBeenCalledTimes(1);
+		expect(authenticate).toHaveBeenCalledOnce();
 		expect(sessionReads()).toBe(1);
 	});
 
@@ -591,7 +591,7 @@ describe('authorizeProxyRequest', () => {
 				kind: 'reject',
 				status: 410,
 			});
-			expect(d.services.sessions.getSession).toHaveBeenCalledTimes(1);
+			expect(d.services.sessions.getSession).toHaveBeenCalledOnce();
 			expect(sessionReads()).toBe(1);
 		} finally {
 			clock.mockRestore();

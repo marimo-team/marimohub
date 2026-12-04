@@ -72,7 +72,7 @@ describe('toolError', () => {
 			isError: true,
 			structuredContent: { code: 'INTERNAL_ERROR', message: 'Internal error' },
 		});
-		expect(log).toHaveBeenCalledTimes(1);
+		expect(log).toHaveBeenCalledOnce();
 		expect(JSON.parse(log.mock.calls[0][0] as string)).toMatchObject({
 			level: 'error',
 			event: 'mcp_tool_error',
@@ -91,6 +91,6 @@ describe('toolError', () => {
 			isError: true,
 			structuredContent: { code: 'INTERNAL_ERROR', message: 'Internal error' },
 		});
-		expect(log).toHaveBeenCalledTimes(1);
+		expect(log).toHaveBeenCalledOnce();
 	});
 });

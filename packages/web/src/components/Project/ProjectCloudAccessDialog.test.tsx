@@ -117,7 +117,7 @@ describe('ProjectCloudAccessDialog', () => {
 		await user.click(screen.getByRole('radio', { name: 'Enabled' }));
 		await user.click(screen.getByRole('button', { name: 'Save' }));
 		await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
-		expect(onSave).toHaveBeenCalledTimes(1);
+		expect(onSave).toHaveBeenCalledOnce();
 
 		await user.click(screen.getByRole('button', { name: 'Save' }));
 		await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));

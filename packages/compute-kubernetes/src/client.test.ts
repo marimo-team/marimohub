@@ -441,7 +441,7 @@ describe('createK8sClient', () => {
 				namespace: 'kernels',
 			}),
 		).resolves.toEqual({ createdPod: true });
-		expect(k8sMock.core.createNamespacedPod).toHaveBeenCalledTimes(1);
+		expect(k8sMock.core.createNamespacedPod).toHaveBeenCalledOnce();
 	});
 
 	it('creates pod, service, and ingress manifests and tolerates already-exists responses', async () => {

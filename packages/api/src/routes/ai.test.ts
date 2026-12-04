@@ -145,7 +145,7 @@ describe('POST /api/ai/v1/chat/completions', () => {
 		});
 
 		expect(res.status).toBe(200);
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 
 	it('returns 502 when the upstream provider is unreachable', async () => {
@@ -243,7 +243,7 @@ describe('POST /api/ai/v1/chat/completions', () => {
 		expect(res.headers.get('content-type')).toBe('text/event-stream');
 		expect(await res.text()).toContain('[DONE]');
 
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 		// `proxy` calls fetch with a single Request carrying the rewritten body + key.
 		const req = fetchMock.mock.calls[0][0] as Request;
 		expect(req.url).toBe('https://upstream.test/v1/chat/completions');

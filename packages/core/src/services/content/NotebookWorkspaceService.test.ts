@@ -394,7 +394,7 @@ describe('NotebookWorkspaceService', () => {
 				assertMutable,
 			}),
 		).rejects.toThrow('session started');
-		expect(assertMutable).toHaveBeenCalledTimes(1);
+		expect(assertMutable).toHaveBeenCalledOnce();
 		expect(await readClaim(bucket)).toEqual({ holder: null, expires_at: null });
 		await expect(service.stat(PROJECT_ID, NOTEBOOK_ID, 'late.txt')).rejects.toThrow('not found');
 	});

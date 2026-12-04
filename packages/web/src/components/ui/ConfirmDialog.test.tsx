@@ -36,14 +36,14 @@ describe('ConfirmDialog', () => {
 		const user = setupUser();
 		const { onConfirm } = setup();
 		await user.click(screen.getByRole('button', { name: 'Delete' }));
-		expect(onConfirm).toHaveBeenCalledTimes(1);
+		expect(onConfirm).toHaveBeenCalledOnce();
 	});
 
 	it('fires onClose when Cancel is pressed', async () => {
 		const user = setupUser();
 		const { onClose } = setup();
 		await user.click(screen.getByRole('button', { name: 'Cancel' }));
-		expect(onClose).toHaveBeenCalledTimes(1);
+		expect(onClose).toHaveBeenCalledOnce();
 	});
 
 	it('confirms when Enter is pressed (the dialog is a real form)', async () => {
@@ -52,7 +52,7 @@ describe('ConfirmDialog', () => {
 		// No type-to-confirm field → the confirm button is focused on open, so Enter
 		// activates it.
 		await user.keyboard('{Enter}');
-		expect(onConfirm).toHaveBeenCalledTimes(1);
+		expect(onConfirm).toHaveBeenCalledOnce();
 	});
 
 	it('does not confirm on Enter while the confirm guard is active', async () => {

@@ -128,7 +128,7 @@ describe('Azure DevOps reader', () => {
 			async () => new Response(null, { status: 302, headers: { location: 'https://evil.test' } }),
 		);
 		await expect(adapter.getBranchHead(repository, 'main')).rejects.toThrow('302');
-		expect(fake.fetcher).toHaveBeenCalledTimes(1);
+		expect(fake.fetcher).toHaveBeenCalledOnce();
 	});
 	it('reports credential failures as auth failures', async () => {
 		const { adapter, credential, input, fake } = setup();

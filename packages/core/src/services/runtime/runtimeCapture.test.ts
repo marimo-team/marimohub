@@ -17,7 +17,7 @@ describe('runtime checkpoint client', () => {
 		await expect(
 			new RuntimeCaptureClient(instance, createSandboxId()).prepare('/workspace', 'notebook.py'),
 		).rejects.toMatchObject({ code: 'CAPTURE_RUNTIME_UNSUPPORTED', runtimeState: 'running' });
-		expect(exec).toHaveBeenCalledTimes(1);
+		expect(exec).toHaveBeenCalledOnce();
 	});
 
 	it.each(['SOURCE_MISSING', 'ARTIFACT_TOO_LARGE', 'CAPTURE_INVALID_PATH', 'CAPTURE_READ_FAILED'])(
@@ -238,7 +238,7 @@ it('does not retry a native commit-stop with a mismatched token', async () => {
 	await expect(
 		runtime.commitStop({ token: crypto.randomUUID(), directory: '/checkpoint' }),
 	).rejects.toMatchObject({ code: 'CAPTURE_UNAVAILABLE' });
-	expect(requestLifecycle).toHaveBeenCalledTimes(1);
+	expect(requestLifecycle).toHaveBeenCalledOnce();
 	expect(exec).not.toHaveBeenCalled();
 });
 

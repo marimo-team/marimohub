@@ -308,7 +308,7 @@ describe.skipIf(!url)('offline metadata transfer', () => {
 		while (lease.state !== 'ready') lease = await transfer.step(lease);
 		const fault = vi
 			.spyOn(pool, 'query')
-			.mockImplementationOnce(() => Promise.reject(new Error('lost activation receipt')));
+			.mockRejectedValueOnce(new Error('lost activation receipt'));
 		try {
 			await expect(transfer.activate()).rejects.toThrow('lost activation receipt');
 		} finally {

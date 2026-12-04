@@ -195,7 +195,7 @@ describe('TokenService', () => {
 			// though the 20 expired records still exist (and still list).
 			advanceTime(2 * 24 * 60 * 60 * 1000);
 			await expect(tokens.create({ name: 'fits-now' }, OWNER)).resolves.toBeTruthy();
-			expect((await tokens.list(OWNER)).length).toBe(TokenService.MAX_TOKENS_PER_USER + 1);
+			expect(await tokens.list(OWNER)).toHaveLength(TokenService.MAX_TOKENS_PER_USER + 1);
 		});
 	});
 

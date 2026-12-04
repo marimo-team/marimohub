@@ -114,7 +114,7 @@ describe('MoveNotebookDialog', () => {
 		await screen.findByText(/No other projects are available/);
 		expect(screen.getByRole('button', { name: /^Move$/ })).toBeDisabled();
 		expect(screen.queryByRole('radio')).not.toBeInTheDocument();
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 
 	it('reports a failed destination listing', async () => {

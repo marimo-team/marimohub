@@ -121,7 +121,7 @@ describe('AuthProvider', () => {
 		await waitFor(() => expect(screen.getByTestId('error')).toHaveTextContent('not signed in'));
 		expect(screen.getByTestId('user')).toHaveTextContent('anonymous');
 		expect(screen.getByTestId('pending')).toHaveTextContent('false');
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 
 	it('signIn navigates to the server OIDC entry point without redirect_url from the root', async () => {
@@ -273,7 +273,7 @@ describe('AuthProvider', () => {
 		);
 
 		await waitFor(() => expect(screen.getByTestId('user')).toHaveTextContent('ada@example.com'));
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 
 		await user.click(screen.getByRole('button', { name: 'Refetch' }));
 

@@ -23,7 +23,7 @@ describe('IconButton', () => {
 			</IconButton>,
 		);
 		await user.click(screen.getByRole('button', { name: 'Edit' }));
-		expect(onPress).toHaveBeenCalledTimes(1);
+		expect(onPress).toHaveBeenCalledOnce();
 	});
 
 	it('carries the focus-visible ring class so keyboard focus is always visible', () => {

@@ -25,7 +25,7 @@ it('coalesces requests, reuses fresh CSS, and revalidates with its ETag', async 
 		]),
 	).toEqual(['body {}', 'body {}']);
 	expect(await cache.get('https://example.com/a.css')).toBe('body {}');
-	expect(fetch).toHaveBeenCalledTimes(1);
+	expect(fetch).toHaveBeenCalledOnce();
 	now = 60_001;
 	expect(await cache.get('https://example.com/a.css')).toBe('body {}');
 	expect(fetch.mock.calls[1][1].headers).toEqual({ 'If-None-Match': 'v1' });
@@ -52,7 +52,7 @@ it('accepts exactly 64 KiB', async () => {
 		'fetch',
 		vi.fn(async () => css('x'.repeat(65536))),
 	);
-	expect((await new NotebookCssCache().get('https://example.com/css')).length).toBe(65536);
+	expect(await new NotebookCssCache().get('https://example.com/css')).toHaveLength(65536);
 });
 it('reuses deployment CSS without sharing cached content across deployments', async () => {
 	const theme = { ...DEFAULT_THEME_CONFIG };

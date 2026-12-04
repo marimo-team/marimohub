@@ -123,6 +123,6 @@ describe('form meta-framework', () => {
 		expect(confirm).toBeEnabled();
 
 		await user.click(confirm);
-		expect(onConfirm).toHaveBeenCalledTimes(1);
+		expect(onConfirm).toHaveBeenCalledOnce();
 	});
 });

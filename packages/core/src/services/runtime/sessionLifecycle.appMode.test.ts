@@ -315,7 +315,7 @@ describe('SessionLifecycleService (app sessions)', () => {
 
 		const result = await makeService().sweep(now);
 
-		expect(notebooks.commitSession).toHaveBeenCalledTimes(1);
+		expect(notebooks.commitSession).toHaveBeenCalledOnce();
 		expect(result.reclaimed).toBe(1);
 	});
 
