@@ -103,7 +103,7 @@ export interface HostPlatform<
 	R extends HostRuntimeHandle,
 	S extends HostCatalogSnapshot = HostCatalogSnapshot,
 > {
-	/** Called per request and again on every stream tick, so revoked credentials end streams. */
+	/** Authenticate from headers without reading the body. Streams recheck credentials for revocation. */
 	authenticate(request: Request): Promise<P>;
 	/** Once per request after authentication; streams do not repeat it. */
 	onAuthenticated?(principal: P, context: HostRequestContext): Promise<void>;
