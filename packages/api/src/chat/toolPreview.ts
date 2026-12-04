@@ -142,7 +142,7 @@ export function redactSecrets(value: unknown, depth = 0): unknown {
 
 /** Short, redacted failure line for a tool error. */
 export function toolErrorSummary(value: unknown): string | undefined {
-	if (typeof value === 'string') return redactPreviewText(value).slice(0, 160);
+	if (typeof value === 'string') return redactPreviewText(value.split('\n', 1)[0]).slice(0, 160);
 	if (
 		value === null ||
 		typeof value !== 'object' ||
@@ -151,7 +151,7 @@ export function toolErrorSummary(value: unknown): string | undefined {
 	)
 		return;
 	const code = 'code' in value && typeof value.code === 'string' ? `${value.code}: ` : '';
-	return `${code}${redactPreviewText(value.message)}`.slice(0, 160);
+	return toolErrorSummary(`${code}${value.message}`);
 }
 
 export function toolPreview(value: unknown): string {

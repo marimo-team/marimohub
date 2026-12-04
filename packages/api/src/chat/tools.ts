@@ -18,7 +18,7 @@ import { checkPermission } from './permissions/gate';
 import { oversizedDetail } from './permissions/policies';
 import { workingBranchConsentInput } from '../mcp/workingBranches';
 import type { GatedTool } from './permissions/policies';
-import { boundedOutput, MODEL_OUTPUT_ITEMS, redactSecrets } from './toolPreview';
+import { boundedOutput, MODEL_OUTPUT_ITEMS, redactSecrets, redactSecretText } from './toolPreview';
 
 export interface ToolDefinition extends GatedTool {
 	description: string;
@@ -114,10 +114,23 @@ function modelSchema(schema: Record<string, unknown>): Record<string, unknown> {
 	};
 }
 
-function toolFailure(data: Record<string, unknown>): Error {
+const MAX_DIAGNOSTIC_CHARACTERS = 3000;
+
+function toolFailure(data: Record<string, unknown>, stderr: unknown): Error {
 	const code = typeof data.code === 'string' ? data.code : 'TOOL_FAILED';
 	const message = typeof data.message === 'string' ? data.message : 'The tool failed.';
-	return new Error(`${code}: ${message}`);
+	const detail =
+		typeof stderr === 'string' && stderr.trim()
+			? stderr
+			: Array.isArray(data.content)
+				? data.content.filter((text) => typeof text === 'string').join('\n')
+				: '';
+	const diagnostic = redactSecretText(detail.trimEnd());
+	const tail =
+		diagnostic.length > MAX_DIAGNOSTIC_CHARACTERS
+			? `[Earlier output omitted]\n${diagnostic.slice(-MAX_DIAGNOSTIC_CHARACTERS)}`
+			: diagnostic;
+	return new Error([`${code}: ${redactSecretText(message)}`, tail].filter(Boolean).join('\n'));
 }
 
 /**
@@ -311,8 +324,11 @@ export async function openToolSession(
 									.map((block) => (typeof block.text === 'string' ? block.text : '')),
 							};
 					const output = boundedOutput(data);
-					await complete(JSON.stringify(redactSecrets(output)), 'known');
-					if (reply.isError) throw toolFailure(output);
+					const failure = reply.isError ? toolFailure(output, data.stderr) : undefined;
+					const observation =
+						failure && data.stderr ? failure.message : JSON.stringify(redactSecrets(output));
+					await complete(observation, 'known');
+					if (failure) throw failure;
 					if (definition.name === 'create_notebook' && onNotebookCreated) {
 						const created = z.object({ notebook_id: z.string() }).safeParse(output);
 						if (created.success && NotebookId.is(created.data.notebook_id))

@@ -106,6 +106,7 @@ This context remains subject to deployment rules and tool permissions.
 Claude Code and OpenCode settings apply only to sandbox agents.
 
 Review the submitted code or source on the consent card, then allow or deny the call.
+Chat rejects code or source longer than 20,000 characters so you can review each call in full.
 For `execute_code` and other eligible tools, **Always allow** remembers your choice for that
 tool in this project. Irreversible actions, `create_branch_notebook`, and `run_query` ask
 every time. Manage saved permissions under **Permissions** in chat or with `project_conversations`.
@@ -116,14 +117,13 @@ consent decisions are written to the conversation record, so they reach the inst
 running the turn without session affinity. A stopped or interrupted reply leaves a
 saved task to continue or dismiss.
 
-Earlier turns reach the model as text only; it re-reads what it needs rather than
-replaying old tool results. Stored tool inputs and results are redacted previews:
-credential-like fields and large payloads (code, query results, stdout) are omitted,
-URLs and bearer tokens masked. The observations a saved task keeps for resuming hold
-the payloads but mask credential-like fields and inline secrets. Code or source
-longer than a consent card can show (20,000 characters) is refused rather than
-approved unseen. Any call opens in an inspector that links the notebooks and jobs it
-touched.
+If Python execution fails, the model receives up to the last 3,000 characters of
+redacted stderr, including any traceback there. The transcript shows a short error summary.
+
+The model reads earlier turns as text and can call tools for fresh results. The
+transcript shows redacted tool previews that omit code and large outputs and mask
+credentials and URLs. Saved tasks keep bounded tool results with credentials masked
+so the model can resume. Open a tool call to see the notebooks and jobs it touched.
 
 | Variable                                       | Default | Description                                                         |
 | ---------------------------------------------- | ------- | ------------------------------------------------------------------- |

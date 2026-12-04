@@ -1,4 +1,5 @@
-import { CHAT_LIMITS } from '@marimo-hub/core/chat';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { CHAT_LIMITS, ChatPermissionStore } from '@marimo-hub/core/chat';
 import { defaultRegistry, OrgIntegrationsStore, ProjectIntegrationsStore } from '@marimo-hub/core';
 import { describe, expect, it, vi } from 'vitest';
 import { MockLanguageModelV3 } from 'ai/test';
@@ -59,6 +60,48 @@ describe('executeTurn', () => {
 		});
 		expect(saved.conversation.last_error).toBeTruthy();
 	});
+});
+
+it('passes the redacted traceback tail to the next model step after a failed execution', async () => {
+	const model = chatModel(
+		toolCallStream('execute_code', { session_id: 'session', code: 'f()' }),
+		textStream('Done'),
+	);
+	const { input } = await contextFixture(model);
+	await new ChatPermissionStore(input.deps.bucket).grant(input.pid, ACTOR, {
+		kind: 'tool',
+		scope_key: 'tool:execute_code',
+		scope_label: 'running code',
+		action: 'Run code',
+	});
+	const trace =
+		'Traceback (most recent call last):\n  File "analysis.py", line 12, in f\nValueError: token=private-value';
+	const call = vi.spyOn(Client.prototype, 'callTool').mockResolvedValueOnce({
+		isError: true,
+		content: [],
+		structuredContent: {
+			success: false,
+			stdout: 'x'.repeat(24000),
+			stderr: `${'w'.repeat(16000)}\n${trace}`,
+		},
+	});
+	try {
+		await executeTurn(input);
+		const reply = model.doStreamCalls[1].prompt.find((message) => message.role === 'tool');
+		expect(reply?.content).toMatchObject([
+			{
+				output: {
+					type: 'error-text',
+					value: expect.stringContaining(trace.replace('private-value', '[Redacted]')),
+				},
+			},
+		]);
+		expect(JSON.stringify(reply)).not.toContain('w'.repeat(3001));
+		const { conversation } = await getConversation(input);
+		expect(JSON.stringify(conversation.messages)).not.toContain('analysis.py');
+	} finally {
+		call.mockRestore();
+	}
 });
 
 it('inherits org and project instructions and loads skills, refreshing on the next turn', async () => {
