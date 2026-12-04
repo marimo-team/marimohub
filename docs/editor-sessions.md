@@ -208,18 +208,16 @@ Hub keeps one filesystem snapshot per notebook. When it belongs to a private edi
 
 ### Save failures and stopping
 
-A normal stop saves the notebook source, dependencies, and native outputs before
-stopping the editor. If saving fails, choose one of these actions:
+Stopping a persistent editor saves its notebook source, dependencies, and native outputs.
+If the save fails, the sandbox keeps its editor claim and capacity slot. If the session
+has expired, reopen the notebook as the session owner to see the recovery options.
 
-- **Retry save** tries a new capture. Use this after storage recovers or after fixing
-  a missing or oversized source file.
-- **Keep running** closes the decision dialog and leaves the editor attached.
-- **Force stop** opens a separate confirmation. It discards changes that were not
-  captured successfully.
+- **Retry save** captures the changes again and stops the editor if the save succeeds.
+- **Keep running** leaves a running editor attached. **Leave session retained** keeps
+  the sandbox for later recovery.
+- **Force stop** asks for confirmation before discarding changes since the last durable save.
 
-Restart starts a replacement only after the previous editor stops successfully.
-A retained editor keeps its editor claim and its capacity slot.
-The session list shows pending and retained outcomes after a page reload.
+Restart waits for the previous editor to stop before starting its replacement.
 
 Each capture pauses the marimo process tree, including running cells.
 Periodic and explicit saves resume it after the checkpoint read. Stops keep it paused until commit.

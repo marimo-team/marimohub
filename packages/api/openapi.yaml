@@ -4323,6 +4323,9 @@ components:
             - activity
         can_take_over:
           type: boolean
+        recoverable_session_id:
+          type: string
+          description: The caller's claimed editor with an unfinished stop they can recover.
         transfer:
           type: object
           properties:

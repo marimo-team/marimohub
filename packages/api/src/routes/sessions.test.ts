@@ -4770,6 +4770,83 @@ describe('Session routes', () => {
 		return holder;
 	};
 
+	it.each([false, true])(
+		'recovers a failed expiry save through the claimed editor (force=%s)',
+		async (force) => {
+			const holder = await seedEditorHolder({
+				status: 'expired',
+				user_id: ACTOR,
+				started_at: new Date(Date.now() - Millis.hours(1)).toISOString(),
+			});
+			const { instance, calls } = makeFakeSandbox({
+				files: { '/workspace/notebook.py': 'print(42)' },
+			});
+			const readFile = vi.spyOn(instance, 'readFile').mockImplementation(async () => {
+				throw new Error('notebook unavailable');
+			});
+			const compute = fakeComputeFrom(instance);
+			const api = createTestApi({ bucket, userId: ACTOR, compute });
+			const { sessions, notebooks } = api.deps.services;
+			const lifecycle = new SessionLifecycleService(
+				sessions,
+				notebooks,
+				compute,
+				bucket,
+				{
+					idleTimeoutMsByMode: { edit: 60000, app: 60000 },
+					snapshotIntervalMs: 0,
+					extensionMs: 60000,
+					connectionAware: true,
+					persistWorkspace: 'source',
+				},
+				async () => 0,
+			);
+			await lifecycle.sweep();
+			const stored = await sessions.getSession(pid, holder.session_id);
+			expect(stored).toMatchObject({ status: 'expired', stop: { outcome: 'retained' } });
+			expect(calls.destroy).toBe(0);
+			expect((await sessions.getEditorClaim(pid, nid))?.session_id).toBe(holder.session_id);
+			await expectError(await api.request('POST', sessionsPath()), 409, 'EDIT_SESSION_RETIRING');
+			expect(await expectPage(await api.request('GET', `/projects/${pid}/sessions`))).toEqual([]);
+			await api.deps.services.projects.addMember(pid, { user_id: MANAGER }, 'manager', ACTOR);
+			const manager = exclusiveApi(MANAGER);
+			expect(await expectOk(await manager('GET', editorSessionPath()))).not.toHaveProperty(
+				'recoverable_session_id',
+			);
+			const editor = await expectOk<{ recoverable_session_id: string }>(
+				await api.request('GET', editorSessionPath()),
+			);
+			expect(editor).toMatchObject({
+				recoverable_session_id: holder.session_id,
+				holder: null,
+				can_take_over: false,
+			});
+			const path = sessionsPath(`/${editor.recoverable_session_id}`);
+			if (!force) readFile.mockRestore();
+			const direct = await expectOk<ApiSession>(await api.request('GET', path));
+			expect(direct.stop?.id).toBe(stored.stop!.id);
+			await expectOk(
+				await api.request(
+					'DELETE',
+					`${path}?wait=true&force=${force}&previous_attempt_id=${direct.stop!.id}&request_key=${crypto.randomUUID()}`,
+				),
+			);
+			expect((await sessions.getEditorClaim(pid, nid))?.session_id).toBeNull();
+			expect(await expectOk(await api.request('GET', editorSessionPath()))).not.toHaveProperty(
+				'recoverable_session_id',
+			);
+			if (!force) {
+				const source = await notebooks.getNotebookSource(pid, nid);
+				expect((await notebooks.getVersion(pid, nid, source.current_version_id!)).code).toBe(
+					'print(42)',
+				);
+			}
+			expect(
+				(await expectOk<ApiSession>(await api.request('POST', sessionsPath()))).session_id,
+			).not.toBe(holder.session_id);
+		},
+	);
+
 	it('saves an expired editor and admits its successor after persistent probe failures', async () => {
 		const skipped = captureLogEvents('session_reclaim_skipped');
 		vi.useFakeTimers({ toFake: ['Date'] });

@@ -131,15 +131,12 @@ This keeps each drain budget within its pod termination grace.
 
 ## Session stop and recovery
 
-A normal stop saves a persistent local editor before it stops the writers. If the save
-fails and resume is confirmed, the runtime stays available. The editor offers
-**Retry save**, **Keep running**, and a separately confirmed **Force stop**.
-Force stop can discard changes made after the last confirmed capture. Restart waits
-for a successful stop before it starts a replacement.
+A failed save keeps the persistent editor's sandbox, claim, and capacity slot.
+The session owner can reopen the notebook to retry the save or confirm a discard,
+even after expiry. See [editor recovery options](./editor-sessions.md#save-failures-and-stopping).
 
-[The API reference](./api.md#endpoints) defines the stop status codes and retry keys.
-A pending stop keeps its editor claim and capacity slot. Maintenance reconciles
-unfinished stops. It does not replay an abandoned interactive failure.
+Maintenance reconciles unfinished stops. An abandoned interactive failure requires a
+new stop request. The [API reference](./api.md#endpoints) defines the status codes and retry keys.
 
 Automatic idle and lifetime stops recheck eligibility before each attempt.
 After a failed stop, the next automatic attempt waits 1 minute × 2^n, to a maximum of
