@@ -199,7 +199,7 @@ base), so the common case is a near-instant no-op.
 
 Pin marimo to a specific version so it's consistent and never silently upgrades;
 bump it deliberately. Encode the Python + marimo version in the image tag (e.g.
-`py3.13-marimo0.26.1`) so each image is traceable.
+`py3.13-marimo<VERSION>`) so each image is traceable.
 
 ## Build your own
 
@@ -210,7 +210,7 @@ directory is a ready-to-fork starting point. marimo is pinned via the
 
 ```dockerfile
 FROM python:3.13-slim
-ARG MARIMO_VERSION=0.26.1
+ARG MARIMO_VERSION
 ENV MARIMO_VERSION=${MARIMO_VERSION}
 COPY --from=ghcr.io/astral-sh/uv:0.10.9 /uv /uvx /usr/local/bin/
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
@@ -231,12 +231,19 @@ WORKDIR /workspace
 Build with a version-stamped tag, push, and point `MARIMOHUB_COMPUTE_IMAGE` at it:
 
 ```sh
-docker build --build-arg MARIMO_VERSION=0.26.1 \
-  -t ghcr.io/orgname/marimo-sandbox:py3.13-marimo0.26.1 examples/sandbox-image
-docker push ghcr.io/orgname/marimo-sandbox:py3.13-marimo0.26.1
+MARIMO_VERSION=$(node scripts/marimo-version.mjs)
+docker build --build-arg MARIMO_VERSION="$MARIMO_VERSION" \
+  -t ghcr.io/orgname/marimo-sandbox:py3.13-marimo${MARIMO_VERSION} examples/sandbox-image
+docker push ghcr.io/orgname/marimo-sandbox:py3.13-marimo${MARIMO_VERSION}
 ```
 
-To upgrade marimo, bump `MARIMO_VERSION` and rebuild. To change the pre-installed
+Renovate groups the marimo pins in one upgrade PR. Its nightly update window is midnight to 5 a.m.
+New York time.
+For a manual upgrade, run `node scripts/marimo-version.mjs --set X.Y.Z` from the repository root.
+The maintained Dockerfile supplies the repository pin. The updater also writes the defaults in the
+standalone example Dockerfile and the inline dependencies for the app-source test.
+
+To upgrade a custom image, set its `MARIMO_VERSION` build argument and rebuild. To change the pre-installed
 libraries, edit `warm/pyproject.toml`; add system libraries with extra
 `apt-get install` lines.
 

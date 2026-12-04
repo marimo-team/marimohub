@@ -141,11 +141,7 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/thumbnail-browsers
         run: |
           python3 -m venv "$RUNNER_TEMP/thumbnail-python"
-          MARIMO_INTEGRATION_VERSION="$(sed -n 's/^ARG MARIMO_VERSION=//p' images/marimo-sandbox/Dockerfile)"
-          if [[ ! "$MARIMO_INTEGRATION_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Missing or invalid sandbox marimo version"
-            exit 1
-          fi
+          MARIMO_INTEGRATION_VERSION="$(node scripts/marimo-version.mjs)"
           "$RUNNER_TEMP/thumbnail-python/bin/pip" install "marimo==$MARIMO_INTEGRATION_VERSION" playwright==1.58.0 opentelemetry-sdk==1.40.0 opentelemetry-exporter-otlp-proto-http==1.40.0
           # The Azure mirror can trickle data indefinitely without hitting apt's timeout.
           if [ -f /etc/apt/apt-mirrors.txt ]; then
@@ -166,7 +162,7 @@ jobs:
       - name: Prepare logging integration environments
         timeout-minutes: 8
         run: |
-          MARIMO_INTEGRATION_VERSION="$(sed -n 's/^ARG MARIMO_VERSION=//p' images/marimo-sandbox/Dockerfile)"
+          MARIMO_INTEGRATION_VERSION="$(node scripts/marimo-version.mjs)"
           LOGGING_FIXTURES=packages/core/src/services/runtime/fixtures
           UV="$RUNNER_TEMP/uv-python/bin/uv"
           "$UV" venv --python "$RUNNER_TEMP/thumbnail-python/bin/python" "$RUNNER_TEMP/logging-env-missing"

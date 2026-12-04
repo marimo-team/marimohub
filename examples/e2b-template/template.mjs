@@ -11,8 +11,7 @@
  */
 import { Template } from 'e2b';
 
-// Pin marimo so rebuilds don't silently upgrade it (match your sandbox image).
-const MARIMO_VERSION = '0.26.1';
+import { marimoVersion } from '../../scripts/marimo-version.mjs';
 
 export const template = Template()
 	.fromImage('python:3.13-slim')
@@ -36,7 +35,7 @@ export const template = Template()
 	// kernel needs no install; warm/pyproject.toml is copied from the build dir.
 	.copy('warm/pyproject.toml', '/tmp/base/pyproject.toml')
 	.runCmd(
-		`cd /tmp/base && uv venv --python 3.13 /opt/venv && uv add --compile-bytecode "marimo[recommended,ai,sql]==${MARIMO_VERSION}" && rm -rf /tmp/base`,
+		`cd /tmp/base && uv venv --python 3.13 /opt/venv && uv add --compile-bytecode "marimo[recommended,ai,sql]==${marimoVersion()}" && rm -rf /tmp/base`,
 	)
 	// The exec user must be able to write the notebook and snapshots in /workspace.
 	.runCmd('mkdir -p /workspace && chmod -R 0777 /workspace')
