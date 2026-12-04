@@ -8,19 +8,27 @@ import { KERNEL_AUTH_TOKEN_FILE } from './kernelAuth';
 
 const run = promisify(execFile);
 
-describe.concurrent('runtime host bridge', () => {
-	it.each(['initial', 'reset'])(
-		'requires a complete %s snapshot on EOF or timeout',
-		async (kind) => {
-			const script = String.raw`
-import io, sys, types
+const bridgeFixture = String.raw`
+import io, os, sys, types
+from pathlib import Path
 xdg = types.ModuleType("marimo._utils.xdg")
-xdg.marimo_state_dir = lambda: None
+xdg.marimo_state_dir = lambda: Path(os.environ["XDG_STATE_HOME"])
 sys.modules["marimo._utils.xdg"] = xdg
 host = types.ModuleType("marimo._server.host")
 host.HOST_API_PATH = "/api/marimo/v1"
 sys.modules["marimo._server.host"] = host
+__name__ = "host_bridge"
+${HOST_BRIDGE_CLIENT}
 `;
+
+function runBridgeFixture(script: string, ...args: string[]) {
+	return run('python3', ['-c', `${bridgeFixture}\n${script}`, ...args]);
+}
+
+describe.concurrent('runtime host bridge', () => {
+	it.each(['initial', 'reset'])(
+		'requires a complete %s snapshot on EOF or timeout',
+		async (kind) => {
 			const assertions = String.raw`
 initial = sys.argv[1] == "initial"
 prefix = b"" if initial else b"event: reset\ndata: {}\n\n"
@@ -47,13 +55,49 @@ live = b'id: live\nevent: cell\ndata: {"cell": {"id": "c"}}\n\n'
 for response in (io.BytesIO(live), TimedOut(live)):
     assert events(response) == [{"event": "cell", "id": "live", "data": {"cell": {"id": "c"}}}]
 `;
-			await run('python3', [
-				'-c',
-				`${script}\n${HOST_BRIDGE_CLIENT.replace('if __name__ == "__main__":', 'if False:')}\n${assertions}`,
-				kind,
-			]);
+			await runBridgeFixture(assertions, kind);
 		},
 	);
+
+	it.each(['snapshot', 'live'])('relays non-finite output in a %s batch', async (kind) => {
+		const fixture = String.raw`
+values = [float("nan"), float("inf"), float("-inf"), 1.5, None, "literal NaN"]
+media = {"mimetype": "application/json", "data": {"values": values}}
+frames = "event: output\ndata: " + json.dumps({"output": {"media": media}}) + "\n\n"
+frames += 'event: cell\ndata: {"cell":{"id":"next"}}\n\n'
+if sys.argv[1] == "snapshot":
+    frames += "id: cursor\nevent: ready\ndata: {}\n\n"
+batch = events(io.BytesIO(frames.encode()), snapshot=sys.argv[1] == "snapshot")
+print(json.dumps({"status": 200, "notebook": {"id": "local", "operations": []}, "events": batch}))
+`;
+		const { stdout } = await runBridgeFixture(fixture, kind);
+		const sandbox = {
+			writeFiles: vi.fn(),
+			exec: vi.fn().mockResolvedValue({ success: true, stdout }),
+		} as unknown as SandboxInstance;
+		const { events } = await requestRuntimeHost(sandbox, {
+			method: 'GET',
+			path: '/events',
+			notebookPath: '/workspace/notebook.py',
+		});
+		expect(events).toEqual([
+			{
+				event: 'output',
+				data: {
+					output: {
+						media: {
+							mimetype: 'application/json',
+							data: {
+								values: ['NaN', 'Infinity', '-Infinity', 1.5, null, 'literal NaN'],
+							},
+						},
+					},
+				},
+			},
+			{ event: 'cell', data: { cell: { id: 'next' } } },
+			...(kind === 'snapshot' ? [{ event: 'ready', id: 'cursor', data: {} }] : []),
+		]);
+	});
 
 	it.each([
 		{ auth: ['--no-token'], port: 2718, bridgeLauncher: undefined },
@@ -111,19 +155,12 @@ with tempfile.TemporaryDirectory() as directory:
 
 	it('uses the server state directory, selects the exact notebook, and keeps bearer requests on loopback', async () => {
 		const script = String.raw`
-import json, os, sys, tempfile, threading, types
-from pathlib import Path
+import tempfile, threading
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 root = Path(tempfile.mkdtemp())
 state = root / "hosts-v1"
 state.mkdir()
-xdg = types.ModuleType("marimo._utils.xdg")
-xdg.marimo_state_dir = lambda: Path(os.environ["XDG_STATE_HOME"])
-sys.modules["marimo._utils.xdg"] = xdg
-host = types.ModuleType("marimo._server.host")
-host.HOST_API_PATH = "/api/marimo/v1"
-sys.modules["marimo._server.host"] = host
 psutil = types.ModuleType("psutil")
 psutil.Process = lambda pid: types.SimpleNamespace(create_time=lambda: 1000)
 psutil.Error = OSError
@@ -185,8 +222,7 @@ record = state / "host.json"
 record.write_text(json.dumps({"version": 1, "url": "http://127.0.0.1:" + str(server.server_port) + "/prefix/api/marimo/v1",
     "token": "private-token", "process": {"pid": os.getpid(), "started_at": datetime.fromtimestamp(1000, timezone.utc).isoformat()}}))
 record.chmod(0o600)
-`;
-		const assertions = String.raw`
+
 cfg = {"port": server.server_port, "base_url": "/prefix", "server_args": server_args,
        "request": {"method": "GET", "path": "/events", "notebookPath": "/workspace/notebook.py"}}
 result = run(cfg)
@@ -240,10 +276,7 @@ except RuntimeError:
 server.shutdown()
 target.shutdown()
 `;
-		await run('python3', [
-			'-c',
-			`${script}\n${HOST_BRIDGE_CLIENT.replace('if __name__ == "__main__":', 'if False:')}\n${assertions}`,
-		]);
+		await runBridgeFixture(script);
 	});
 
 	it.each(['writeFiles', 'exec'] as const)('sanitizes %s failures', async (operation) => {

@@ -2,9 +2,8 @@ export { HostEventSchema, HostReplySchema } from './events';
 export type { HostEvent, HostReply, HostRequest } from './events';
 
 /**
- * Runs inside the sandbox with the marimo server's Python: it finds the server's private host
- * discovery record, so the discovery token never leaves the sandbox, and relays one request.
- * Stdin carries `{ port, base_url, server_args, request }`; stdout carries a `HostReply`.
+ * Relays one host request with the server’s Python so the discovery token stays in the sandbox.
+ * Reads `{ port, base_url, server_args, request }` from stdin and writes a `HostReply` to stdout.
  */
 export const HOST_BRIDGE_CLIENT = String.raw`
 import json, os, signal, stat, sys
@@ -79,7 +78,8 @@ def events(response, snapshot=False):
             line = line.decode().rstrip("\r\n")
             if not line:
                 if "event" in current:
-                    current["data"] = json.loads("\n".join(data) or "{}")
+                    # Strict JSON readers require marimo's NaN and infinities to be quoted.
+                    current["data"] = json.loads("\n".join(data) or "{}", parse_constant=str)
                     result.append(current)
                     if current["event"] == "reset" and not snapshot:
                         snapshot = True
