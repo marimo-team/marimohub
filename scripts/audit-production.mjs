@@ -9,7 +9,9 @@ const allowedAdvisories = new Map([
 ]);
 
 const vp = process.platform === 'win32' ? 'vp.exe' : 'vp';
-const result = spawnSync(vp, ['pm', 'audit', '--', '--prod', '--json'], { encoding: 'utf8' });
+const result = spawnSync(vp, ['pm', 'audit', '--', '--prod', '--audit-level=low', '--json'], {
+	encoding: 'utf8',
+});
 if (result.error) throw result.error;
 
 function failScan(message) {
@@ -39,7 +41,7 @@ if (!isRecord(report) || 'error' in report) {
 if (!isRecord(report.advisories)) failScan('missing or invalid advisory map');
 
 const advisories = Object.values(report.advisories);
-const severities = ['low', 'moderate', 'high', 'critical'];
+const advisoryCounts = { low: 0, moderate: 0, high: 0, critical: 0 };
 const counts = report.metadata?.vulnerabilities;
 if (!isRecord(counts)) failScan('missing vulnerability counts');
 
@@ -47,22 +49,20 @@ function hasText(value) {
 	return typeof value === 'string' && value.length > 0;
 }
 
-const reportedSeverities = new Set();
 for (const advisory of advisories) {
 	if (
 		!isRecord(advisory) ||
-		!severities.includes(advisory.severity) ||
+		typeof advisory.severity !== 'string' ||
+		!Object.hasOwn(advisoryCounts, advisory.severity) ||
 		!hasText(advisory.github_advisory_id) ||
 		!hasText(advisory.title)
 	) {
 		failScan('invalid advisory');
 	}
-	reportedSeverities.add(advisory.severity);
+	advisoryCounts[advisory.severity] += 1;
 }
-for (const level of severities) {
-	const count = counts[level];
-	if (!Number.isSafeInteger(count) || count < 0) failScan('invalid vulnerability counts');
-	if (reportedSeverities.has(level) !== count > 0) {
+for (const [level, count] of Object.entries(advisoryCounts)) {
+	if (counts[level] !== count) {
 		failScan(`inconsistent ${level} vulnerability count`);
 	}
 }

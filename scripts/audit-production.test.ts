@@ -17,7 +17,7 @@ describe.skipIf(process.platform === 'win32')('production audit CLI', () => {
 		writeFileSync(
 			join(bin, 'vp'),
 			`#!/bin/sh
-[ "$*" = "pm audit -- --prod --json" ] || exit 2
+[ "$*" = "pm audit -- --prod --audit-level=low --json" ] || exit 2
 printf '%s' "$SCANNER_OUTPUT"
 if [ "$SCANNER_STATUS" = "signal" ]; then kill -TERM $$; fi
 exit "$SCANNER_STATUS"
@@ -54,6 +54,17 @@ exit "$SCANNER_STATUS"
 			'missing high advisory',
 			{ ...clean, metadata: { vulnerabilities: { ...counts, high: 1 } } },
 			0,
+			'high vulnerability count',
+		],
+		[
+			'only one of two high advisories returned',
+			{
+				metadata: { vulnerabilities: { ...counts, high: 2 } },
+				advisories: {
+					1: { severity: 'high', github_advisory_id: 'GHSA-xcx6-jx8p-x3h5', title: 'Allowed' },
+				},
+			},
+			1,
 			'high vulnerability count',
 		],
 	] as const)('fails on %s', (_name, report, status, message) => {
