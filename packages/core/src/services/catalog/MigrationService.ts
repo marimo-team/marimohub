@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { asRecord } from '../../internal/validation';
 import { utcTimestamp } from '../../stringFormats';
 import { createSnapshotId } from '../../ids';
 import { logEvent } from '../../logs';
@@ -349,7 +350,8 @@ export class MigrationService {
 				});
 			return true;
 		} catch (error) {
-			if (!signal?.aborted || ['TimeoutError', 'LoopDeadlineError'].includes(signal.reason?.name)) {
+			const abortName = asRecord(signal?.reason)?.name;
+			if (!signal?.aborted || abortName === 'TimeoutError' || abortName === 'LoopDeadlineError') {
 				pending.waiting_reason = undefined;
 				pending.failure = {
 					code: signal?.aborted ? 'timeout' : 'migration_failed',

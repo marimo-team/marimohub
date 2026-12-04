@@ -27,7 +27,7 @@ export function createLogicalStorage(
 		source: MetadataStore,
 		placement: 'artifact' | 'metadata',
 		options: BucketListOptions,
-	): AsyncGenerator<Entry> {
+	): AsyncGenerator<Entry, void> {
 		let cursor: string | undefined;
 		do {
 			const page = await source.list({
@@ -110,16 +110,15 @@ export function createLogicalStorage(
 		let lastPrefix = previousPrefix;
 		while (true) {
 			let selected = -1;
+			let entry: Entry | undefined;
 			for (let i = 0; i < heads.length; i++) {
-				if (
-					!heads[i].done &&
-					(selected === -1 ||
-						compareBucketKeys(heads[i].value!.key, heads[selected].value!.key) < 0)
-				)
+				const head = heads[i];
+				if (!head.done && (!entry || compareBucketKeys(head.value.key, entry.key) < 0)) {
 					selected = i;
+					entry = head.value;
+				}
 			}
-			if (selected === -1) return { objects, delimitedPrefixes, truncated: false };
-			const entry = heads[selected].value!;
+			if (!entry) return { objects, delimitedPrefixes, truncated: false };
 			const rolled = 'prefix' in entry ? entry.prefix : undefined;
 			if (rolled === undefined || rolled !== lastPrefix) {
 				if (objects.length + delimitedPrefixes.length === limit) {
