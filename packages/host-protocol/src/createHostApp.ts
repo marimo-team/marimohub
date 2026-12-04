@@ -349,20 +349,39 @@ export function createHostApp<
 	app.get('/events', async (c) => {
 		const types = parseKinds(c.req.query('kinds'), CATALOG_KINDS);
 		const requester = principalOf(c);
-		let principal = requester;
-		let catalog = await platform.catalog(principal, c.req.raw.signal);
-		let version = await platform.catalogVersion(principal);
+		const host = types?.size === 1 && types.has('host') ? platform.staticHost : undefined;
+		async function initialCatalog() {
+			await platform.initializeResources?.(requester);
+			const catalog = await platform.catalog(requester, c.req.raw.signal);
+			return { catalog, version: await platform.catalogVersion(requester) };
+		}
+		const initial = host ? { host } : await initialCatalog();
+		const nextPrincipal = async (signal: AbortSignal) => {
+			await sleep(pollIntervalMs, signal);
+			return platform.authenticate(c.req.raw);
+		};
 		return eventStream(
 			c.req.raw,
 			async (send, signal) => {
 				const stream = new CatalogStream(types);
+				const reset = c.req.header('Last-Event-ID')
+					? send({ event: 'reset', data: {} })
+					: undefined;
+				if ('host' in initial) {
+					await reset;
+					await stream.update([{ event: 'host', data: initial }], send, true);
+					while (!signal.aborted) await nextPrincipal(signal);
+					return;
+				}
+				let { catalog, version } = initial;
+				let principal = requester;
 				const pending: { event: HostEvent; notebookId: string }[] = [];
 				const listener = (event: HostEvent, notebookId: string) => {
 					if (pending.length < 10_000) pending.push({ event, notebookId });
 				};
 				attachmentListeners.add(listener);
 				try {
-					if (c.req.header('Last-Event-ID')) await send({ event: 'reset', data: {} });
+					await reset;
 					let first = true;
 					let refreshed = Date.now();
 					// Discovery re-authorizes every running session, so it follows the catalog cadence.
@@ -394,8 +413,7 @@ export function createHostApp<
 							if (ids.has(change.notebookId)) await stream.change(change.event, send);
 						}
 						first = false;
-						await sleep(pollIntervalMs, signal);
-						principal = await platform.authenticate(c.req.raw);
+						principal = await nextPrincipal(signal);
 						const next = await platform.catalogVersion(principal);
 						if (next !== version || Date.now() - refreshed >= CATALOG_REFRESH_MS) {
 							catalog = await platform.catalog(principal, signal);
@@ -410,6 +428,11 @@ export function createHostApp<
 			},
 			toResponse,
 		);
+	});
+
+	app.use('*', async (c, next) => {
+		await platform.initializeResources?.(principalOf(c));
+		await next();
 	});
 
 	app.post('/notebooks', async (c) => {

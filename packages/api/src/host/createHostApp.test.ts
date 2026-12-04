@@ -7,6 +7,7 @@ import {
 	HostNotebookId,
 	NotebookId,
 	NotFoundError,
+	paths,
 	ProjectId,
 	SandboxId,
 	SessionCaptureCoordinator,
@@ -22,6 +23,7 @@ import { requestRuntimeHost } from '@marimo-hub/core/host-bridge';
 import { createApi } from '../createApi';
 import type { ApiDeps } from '../context';
 import { createInitializedBucket, makeTestDeps } from '../testing';
+import { OPERATIONS } from '@marimo-hub/host-protocol';
 import type { HostDecision } from '@marimo-hub/host-protocol';
 import { HOST_PREFIX } from './createHostApp';
 
@@ -435,6 +437,41 @@ describe('hub host protocol', () => {
 		const restarted = createApi({ ...deps, services: createServices(deps.bucket) });
 		expect(await (await send(restarted)).json()).toEqual(notebooks[0]);
 		expect((await send(restarted, 'Different')).status).toBe(409);
+	});
+
+	it('serves concurrent host-only streams across refreshes without resource catalog reads', async () => {
+		const { request, deps, setUser } = await setup({}, { host: { pollIntervalMs: 1_000 } });
+		const get = vi.spyOn(deps.bucket, 'get');
+		const head = vi.spyOn(deps.bucket, 'head');
+		const listProjects = vi.spyOn(deps.services.projects, 'listProjects');
+		vi.useFakeTimers();
+		const streams = await Promise.all(
+			Array.from({ length: 4 }, async () =>
+				request('GET', '/events?kinds=host', undefined, undefined, { 'Last-Event-ID': 'old' }),
+			),
+		);
+		const bodies = Promise.all(streams.map((response) => response.text()));
+		await vi.advanceTimersByTimeAsync(15_000);
+		setUser(null);
+		await vi.advanceTimersByTimeAsync(1_000);
+		for (const body of await bodies) {
+			expect([...body.matchAll(/^event: (.+)$/gm)].map((match) => match[1])).toEqual([
+				'reset',
+				'host',
+				'ready',
+				'effect/httpapi/stream/failure',
+			]);
+			expect(body).toContain(JSON.stringify({ host: { operations: OPERATIONS } }));
+			expect(body).toMatch(/id: [^\n]+:1\nevent: ready/);
+			expect(body).toContain(': ping');
+			expect(body).toContain('urn:marimo:problem:unauthorized');
+		}
+		expect(listProjects).not.toHaveBeenCalled();
+		for (const [key] of [...get.mock.calls, ...head.mock.calls]) {
+			expect(key).not.toBe(paths.catalog);
+			expect(key.startsWith(paths.snapshotsPrefix) || key.startsWith('projects/')).toBe(false);
+		}
+		expect(requestRuntimeHost).not.toHaveBeenCalled();
 	});
 
 	it('serves authenticated catalog SSE without CORS when MCP OAuth is enabled', async () => {

@@ -28,7 +28,13 @@ import {
 	parseIfMatch,
 	resolvePublicBaseUrlFor,
 } from '../shared';
-import { catalogEvents, hostNotebookSubject, loadHostNotebook, notebookRecord } from './catalog';
+import {
+	catalogEvents,
+	HUB_HOST,
+	hostNotebookSubject,
+	loadHostNotebook,
+	notebookRecord,
+} from './catalog';
 import type { HostCatalog } from './catalog';
 import { callRuntime, DECISION_PREFIX, ensureHostSession, existingHostSession } from './runtime';
 import type { HostSessionRequest } from './runtime';
@@ -132,6 +138,10 @@ export function createHubHostPlatform(deps: ResolvedApiDeps): HubHostPlatform {
 				method: context.request.method,
 				path: new URL(context.request.url).pathname,
 			});
+		},
+
+		staticHost: HUB_HOST,
+		async initializeResources(user) {
 			if (user.credential.kind !== 'service-account') await initializeForSubject(deps, user);
 		},
 
