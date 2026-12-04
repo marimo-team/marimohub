@@ -57,7 +57,7 @@ uv run --no-sync marimo edit notebook.py …
 ## Customize
 
 - **Pinned libraries** — edit `warm/pyproject.toml` (marimo is added separately via
-  `MARIMO_VERSION` in `template.mjs`).
+  the repository’s sandbox image pin).
 - **Sizing** — `cpuCount` / `memoryMB` are passed to `Template.build` in
   `build.prod.mjs`; E2B bills per sandbox-second.
 - **System packages** — add to the `.aptInstall([...])` call.

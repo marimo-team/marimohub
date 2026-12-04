@@ -136,7 +136,7 @@ cookie. Browsers do not store `Secure` cookies over HTTP.
 The Hub sets `MARIMO_SERVER_SESSION_COOKIE_PARTITIONED` in the marimo launch
 command. This requires marimo 0.26.0 or later, which includes
 [CHIPS support](https://github.com/marimo-team/marimo/pull/11785).
-The bundled sandbox images use marimo 0.26.1. Older marimo versions ignore the
+Earlier marimo versions ignore the
 variable. After you update the image, restart existing sessions.
 
 With an HTTPS kernel URL, marimo sets `HttpOnly; SameSite=None; Secure; Partitioned`.
