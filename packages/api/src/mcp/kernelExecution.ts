@@ -49,7 +49,7 @@ export async function executeMcpCode(
 	try {
 		const active = await executeInActiveKernel(
 			kernelBaseUrl(session),
-			{ code },
+			{ code, maxFailureStderrTailBytes: 16 * 1024 },
 			{
 				fetchImpl: kernelFetch(deps),
 				kernelAuthToken: session.kernel_auth_token,

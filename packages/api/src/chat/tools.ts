@@ -133,6 +133,20 @@ function toolFailure(data: Record<string, unknown>, stderr: unknown): Error {
 	return new Error([`${code}: ${redactSecretText(message)}`, tail].filter(Boolean).join('\n'));
 }
 
+function executionFailureObservation(output: Record<string, unknown>, failure: Error): string {
+	const metadata = redactSecrets({
+		project_id: output.project_id,
+		notebook_id: output.notebook_id,
+		session_id: output.session_id,
+		kernel_session_id: output.kernel_session_id,
+		completed: output.completed,
+		success: output.success,
+		timedOut: output.timedOut,
+		truncated: output.truncated,
+	});
+	return `${JSON.stringify(metadata)}\n${failure.message}`;
+}
+
 /**
  * Connect an in-process MCP server for the principal. Chat gets exactly the
  * tools the hub exposes to any MCP client, under the same authorization, with
@@ -324,11 +338,16 @@ export async function openToolSession(
 									.map((block) => (typeof block.text === 'string' ? block.text : '')),
 							};
 					const output = boundedOutput(data);
-					const failure = reply.isError ? toolFailure(output, data.stderr) : undefined;
-					const observation =
-						failure && data.stderr ? failure.message : JSON.stringify(redactSecrets(output));
-					await complete(observation, 'known');
-					if (failure) throw failure;
+					if (reply.isError) {
+						const stderr = data.stderrTail ?? data.stderr;
+						const failure = toolFailure(output, stderr);
+						const observation = stderr
+							? executionFailureObservation(output, failure)
+							: JSON.stringify(redactSecrets(output));
+						await complete(observation, 'known');
+						throw failure;
+					}
+					await complete(JSON.stringify(redactSecrets(output)), 'known');
 					if (definition.name === 'create_notebook' && onNotebookCreated) {
 						const created = z.object({ notebook_id: z.string() }).safeParse(output);
 						if (created.success && NotebookId.is(created.data.notebook_id))
