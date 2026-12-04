@@ -105,12 +105,10 @@ Chat receives skill names and descriptions, then loads complete skills with
 This context remains subject to deployment rules and tool permissions.
 Claude Code and OpenCode settings apply only to sandbox agents.
 
-Tools that change something show a consent card: allow once, always allow that kind of action
-in this project, or refuse. Consent cards show the code or source that the call submits.
-Irreversible actions (`update_notebook`, `sync_notebook_source`, `delete_notebook`,
-`stop_session`), `execute_code`, and `create_branch_notebook` always ask.
-Chat can remember consent for the other actions. Manage remembered grants under
-**Permissions** on the chat page or with the `project_conversations` MCP tool.
+Review the submitted code or source on the consent card, then allow or deny the call.
+For `execute_code` and other eligible tools, **Always allow** remembers your choice for that
+tool in this project. Irreversible actions, `create_branch_notebook`, and `run_query` ask
+every time. Manage saved permissions under **Permissions** in chat or with `project_conversations`.
 
 Replies keep running if the browser disconnects: a reload re-attaches to the live
 stream on the same instance and otherwise shows the saved progress. Stop requests and

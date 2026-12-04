@@ -181,8 +181,6 @@ const ACTIONS: Record<
 			['Session', 'session_id'],
 			['Code', 'code', DETAIL_LIMITS.code],
 		],
-		// Arbitrary code is never a standing grant.
-		remember: false,
 	},
 	create_job: {
 		action: 'Create a job',
@@ -293,7 +291,6 @@ export function permissionRequest(
 			key: `tool:${tool.name}`.slice(0, 200),
 			label: `${known?.label ?? humanize(tool.name)} in this project`.slice(0, 120),
 		},
-		// Irreversible actions and arbitrary code ask every time; a remembered grant would hide them.
 		can_remember: tool.annotations?.destructiveHint !== true && known?.remember !== false,
 	};
 }
