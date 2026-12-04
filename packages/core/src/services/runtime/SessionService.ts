@@ -768,6 +768,19 @@ export class SessionService {
 		);
 	}
 
+	async recordAdmission(session: KnownObject<Session>): Promise<KnownObject<Session>> {
+		return this.mutateWithEtag(
+			session.value.project_id,
+			session.value.session_id,
+			(current) => {
+				if (current.status !== 'starting' || current.stop || current.sandbox_reclaimed_at)
+					throw new ConflictError('The session is no longer starting');
+				return current.admitted_at ? null : { ...current, admitted_at: new Date().toISOString() };
+			},
+			session,
+		);
+	}
+
 	async recordStartupCompletion(
 		projectId: ProjectId,
 		id: SessionId,
