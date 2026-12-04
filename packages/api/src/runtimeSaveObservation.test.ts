@@ -11,7 +11,7 @@ import {
 } from '@marimo-hub/core';
 import { ACTOR, makeSession, makeFakeCompute, MemoryBucket } from '@marimo-hub/core/testing';
 import { queuedBackgroundWork } from '@marimo-hub/core/testing/background-work';
-import { observeRuntimeSave } from './sandboxProxy';
+import { isRuntimeSaveRequest, observeRuntimeSave } from '@marimo-hub/api';
 import { makeTestDeps } from './testing';
 
 afterEach(() => {
@@ -111,7 +111,9 @@ it.each([
 	'/base/api/marimo/v1/notebooks/folder%2Fnotebook/save?view=edit',
 ])('observes acknowledged host notebook saves at %s', async (path) => {
 	const env = fixture();
-	await env.save({ targetUrl: `http://runtime${path}` });
+	const targetUrl = `http://runtime${path}`;
+	expect(isRuntimeSaveRequest(env.request, targetUrl)).toBe(true);
+	await env.save({ targetUrl });
 	expect(env.acknowledge).toHaveBeenCalledOnce();
 	expect(env.response.bodyUsed).toBe(false);
 	await env.background.runAll();
