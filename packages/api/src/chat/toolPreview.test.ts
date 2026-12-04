@@ -98,6 +98,9 @@ describe('toolPreview', () => {
 			'FORBIDDEN: No [URL omitted]',
 		);
 		expect(toolErrorSummary('Bearer abc')).toBe('Bearer [Redacted]');
+		expect(toolErrorSummary('TOOL_FAILED: The tool failed.\nTraceback: private source')).toBe(
+			'TOOL_FAILED: The tool failed.',
+		);
 		expect(toolErrorSummary({ nope: 1 })).toBeUndefined();
 		expect(toolErrorSummary({ message: 'x'.repeat(500) })?.length).toBe(160);
 	});
