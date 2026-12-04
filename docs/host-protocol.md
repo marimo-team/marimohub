@@ -190,7 +190,8 @@ discovery, use `kinds=host,project,notebook`.
 
 Each open notebook stream creates an attachment. Its `created_at` records when the stream opened.
 Its `identity` is the optional `Marimo-Attachment-Identity` header value, or `null` if omitted.
-The attachment appears in the notebook stream and in catalog streams that can see the notebook.
+Notebook and catalog streams emit attachment records only when `kinds` is omitted or includes
+`attachment`. Catalog streams include attachments only for notebooks the caller can see.
 
 Attachments and catalog change correlation are local to each API process. Route all host streams to
 one API instance for complete presence across clients. On Cloudflare Workers, streams can reach
