@@ -93,6 +93,12 @@ describe('toolPreview', () => {
 		expect(toolErrorSummary(text)).not.toContain('hunter2');
 	});
 
+	it('masks quoted assignments and case-insensitive authentication schemes in diagnostics', () => {
+		expect(
+			redactSecrets(String.raw`password="two words" token='one\' two' and bEaReR abc.def`),
+		).toBe('password=[Redacted] token=[Redacted] and bEaReR [Redacted]');
+	});
+
 	it('masks quoted Python credentials including escapes and spaces', () => {
 		expect(redactSecrets(String.raw`{'token': 'one\' two', 'info': 'kept'}`)).toBe(
 			"{'token': '[Redacted]', 'info': 'kept'}",

@@ -52,7 +52,15 @@ function FrameAttempt({
 		const url = chatNotebookUrl(retryUrl, chatEditorUser);
 		return { src: url ?? retryUrl, compact: url !== null };
 	});
-	const showFullEditor = () => setLaunch({ src: retryUrl, compact: false });
+	const [loaded, setLoaded] = useState(false);
+	const [showRecovery, setShowRecovery] = useState(false);
+	const showFullEditor = () => {
+		if (retryUrl !== launchSrc) {
+			setLoaded(false);
+			setShowRecovery(false);
+		}
+		setLaunch({ src: retryUrl, compact: false });
+	};
 	const onUnsupportedView = useEffectEvent(showFullEditor);
 	const [view, setView] = useState<EditorView>();
 	const [switchStatus, setSwitchStatus] = useState<'idle' | 'pending' | 'failed'>('idle');
@@ -127,8 +135,6 @@ function FrameAttempt({
 			bridge?.dispose();
 		};
 	}, [sandboxUrl, launchSrc, appBaseUrl, compact, chatEditorUser]);
-	const [loaded, setLoaded] = useState(false);
-	const [showRecovery, setShowRecovery] = useState(false);
 	const [pathHelpDismissed, setPathHelpDismissed] = useState(false);
 	// A saved page path that no longer exists still fires load, so the stalled-load help never
 	// appears and Retry would reopen the same page.

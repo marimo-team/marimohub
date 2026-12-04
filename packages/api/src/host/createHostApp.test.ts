@@ -333,36 +333,42 @@ describe('hub host protocol', () => {
 		);
 	});
 
-	it('rejects a token revoked while the notebook creation body is being buffered', async () => {
-		const { app, deps, project, setUser } = await setup();
-		const create = vi.spyOn(deps.services.notebooks, 'createNotebook');
-		const body = new ReadableStream<Uint8Array>(
-			{
-				pull(controller) {
-					setUser(null);
-					controller.enqueue(
-						new TextEncoder().encode(JSON.stringify({ project_id: project.id, name: 'Revoked' })),
-					);
-					controller.close();
+	it.each(['chunked', 'content-length'])(
+		'rejects token revocation during a %s notebook creation upload',
+		async (framing) => {
+			const { app, deps, project, setUser } = await setup();
+			const create = vi.spyOn(deps.services.notebooks, 'createNotebook');
+			const payload = new TextEncoder().encode(
+				JSON.stringify({ project_id: project.id, name: 'Revoked' }),
+			);
+			const body = new ReadableStream<Uint8Array>(
+				{
+					pull(controller) {
+						setUser(null);
+						controller.enqueue(payload);
+						controller.close();
+					},
 				},
-			},
-			{ highWaterMark: 0 },
-		);
-		const init = {
-			method: 'POST',
-			headers: {
-				Authorization: 'Bearer test',
-				'Transfer-Encoding': 'chunked',
-				'Content-Type': 'application/json',
-				'Idempotency-Key': 'revoked-upload',
-			},
-			body,
-			duplex: 'half',
-		};
-		const response = await app.request(`${HOST_PREFIX}/notebooks`, init);
-		expect(response.status).toBe(401);
-		expect(create).not.toHaveBeenCalled();
-	});
+				{ highWaterMark: 0 },
+			);
+			const init = {
+				method: 'POST',
+				headers: {
+					Authorization: 'Bearer test',
+					...(framing === 'chunked'
+						? { 'Transfer-Encoding': 'chunked' }
+						: { 'Content-Length': String(payload.byteLength) }),
+					'Content-Type': 'application/json',
+					'Idempotency-Key': 'revoked-upload',
+				},
+				body,
+				duplex: 'half',
+			};
+			const response = await app.request(`${HOST_PREFIX}/notebooks`, init);
+			expect(response.status).toBe(401);
+			expect(create).not.toHaveBeenCalled();
+		},
+	);
 
 	it('requires bearer credential provenance and returns protocol problems', async () => {
 		const { app, request, setUser } = await setup();

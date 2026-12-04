@@ -197,6 +197,8 @@ export async function bootstrap(
 			wideEvents,
 		});
 	} catch (err) {
+		if (otel)
+			await settleAllWithin([Promise.resolve().then(() => otel.shutdown())], CLEANUP_TIMEOUT_MS);
 		if (isConfigError(err)) {
 			console.error(`\n${err.format()}\n`);
 			exit(1);

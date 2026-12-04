@@ -2735,19 +2735,25 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		const active = await this.activeIntegrations(projectId);
 		return active
 			.filter(({ head }) => head.kind === 'mcp_server')
-			.map(({ head }) => ({
-				id: head.id,
-				name: head.name,
-				revision: head.updated_at,
-				assertCurrent: () =>
+			.map(({ head }) => {
+				const assertCurrent = () =>
 					this.withBrowseScope(projectId, head.id, (scope) =>
 						this.store.assertChatIntegrationCurrent(scope, head, 'mcp_server'),
-					),
-				open: (allowedEndpoints: readonly string[]) =>
-					this.withBrowseScope(projectId, head.id, (scope) =>
-						this.store.openChatServer(scope, head, allowedEndpoints),
-					),
-			}));
+					);
+				return {
+					id: head.id,
+					name: head.name,
+					revision: head.updated_at,
+					assertCurrent,
+					open: async (allowedEndpoints: readonly string[]) => {
+						const settings = await this.withBrowseScope(projectId, head.id, (scope) =>
+							this.store.openChatServer(scope, head, allowedEndpoints),
+						);
+						await assertCurrent();
+						return settings;
+					},
+				};
+			});
 	}
 
 	async resolveAgentContext(projectId: ProjectId) {

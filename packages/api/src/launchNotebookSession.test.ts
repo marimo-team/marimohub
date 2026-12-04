@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
-import { createServices, Millis, SessionId } from '@marimo-hub/core';
+import { createServices, Millis, paths, SessionId } from '@marimo-hub/core';
 import { ACTOR, fakeComputeFrom, makeFakeSandbox, uid } from '@marimo-hub/core/testing';
+import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
 import { createInitializedBucket, makeTestDeps } from './testing';
 import { launchNotebookSession } from './launchNotebookSession';
 import { startNotebookSession } from './routes/sessionStart';
@@ -42,7 +43,15 @@ async function fixture() {
 		},
 		lifetime: { maxLifetimeMs: Millis.minutes(5), idleTimeoutMs: Millis.minutes(1) },
 	};
-	return { input, instance, sessions: deps.services.sessions };
+	const duringExposure = (work: () => unknown) => {
+		const exposure = deps.sandbox.exposure;
+		const prepare = exposure.prepare.bind(exposure);
+		vi.spyOn(exposure, 'prepare').mockImplementation(async (context) => {
+			await work();
+			return prepare(context);
+		});
+	};
+	return { input, instance, sessions: deps.services.sessions, duringExposure };
 }
 
 it.each(['edit', 'app'] as const)(
@@ -89,6 +98,72 @@ it('rejects unauthorized starts before returning a session', async () => {
 		launchNotebookSession({ ...input, user: { ...input.user, id: uid('outsider') } }),
 	).rejects.toThrow();
 	expect(await sessions.listSessions()).toHaveLength(0);
+});
+
+it.each([
+	{ kind: 'personal-access-token' as const, mcpResource: 'https://hub.test/mcp' },
+	{ kind: 'development' as const, expiresAt: '2020-01-01T00:00:00Z' },
+])('rejects ineligible credentials before allocating a session', async (credential) => {
+	const { input, sessions } = await fixture();
+	await expect(
+		launchNotebookSession({ ...input, user: { ...input.user, credential } }),
+	).rejects.toThrow();
+	expect(await sessions.listSessions()).toHaveLength(0);
+});
+
+it('leaves catalog initialization to a human when a service account attempts a launch', async () => {
+	const { input } = await fixture();
+	const bucket = new MemoryBucket();
+	await expect(
+		launchNotebookSession({
+			...input,
+			deps: makeTestDeps(bucket),
+			lifetime: undefined,
+			user: { ...input.user, credential: { kind: 'service-account' } },
+		}),
+	).rejects.toThrow();
+	expect(await bucket.head(paths.catalog)).toBeNull();
+});
+
+it('rejects a suspended owner before allocating a session', async () => {
+	const { input, sessions } = await fixture();
+	await input.deps.services.identities.upsert(input.user);
+	await input.deps.services.identities.setSuspension(input.user.id, true);
+	await expect(launchNotebookSession(input)).rejects.toThrow('suspended');
+	expect(await sessions.listSessions()).toHaveLength(0);
+});
+
+it('rechecks project membership before handing off a prepared session', async () => {
+	const { input, duringExposure } = await fixture();
+	const editor = { ...input.user, id: uid('member'), email: 'member@example.com' };
+	const projects = createServices(input.deps.bucket).projects;
+	await projects.addMember(input.pid, { user_id: editor.id }, 'editor', ACTOR);
+	duringExposure(() => projects.removeMember(input.pid, editor.id, ACTOR));
+	await expect(launchNotebookSession({ ...input, user: editor })).rejects.toThrow();
+});
+
+it('rejects a PAT revoked while preparing exposure', async () => {
+	const { input, duringExposure } = await fixture();
+	const { tokens } = input.deps.services;
+	const { record } = await tokens.create({ name: 'launch' }, ACTOR);
+	duringExposure(() => tokens.revoke(ACTOR, record.id));
+	await expect(
+		launchNotebookSession({
+			...input,
+			user: { ...input.user, credential: { kind: 'personal-access-token', id: record.id } },
+		}),
+	).rejects.toThrow('revoked');
+});
+
+it('finishes provisioning after the host disconnects during a launch', async () => {
+	const { input, duringExposure } = await fixture();
+	const controller = new AbortController();
+	duringExposure(() => controller.abort());
+	const accepted = await launchNotebookSession({
+		...input,
+		request: { ...input.request, signal: controller.signal },
+	});
+	await expect(accepted.completion).resolves.toMatchObject({ status: 'running' });
 });
 
 it('withholds credentials from a concurrent caller until exposure preparation succeeds', async () => {
@@ -159,11 +234,19 @@ it.each(['session.attach', 'session.proxy'] as const)(
 		const actions = (
 			['session.start', 'project.read', 'session.proxy', 'session.attach'] as const
 		).filter((action) => action !== excluded);
+		const { record } = await input.deps.services.tokens.create(
+			{ name: 'launch', grant: { projects: [input.pid], actions } },
+			ACTOR,
+		);
 		const accepted = await launchNotebookSession({
 			...input,
 			user: {
 				...input.user,
-				credential: { kind: 'personal-access-token', grant: { projects: [input.pid], actions } },
+				credential: {
+					kind: 'personal-access-token',
+					id: record.id,
+					grant: { projects: [input.pid], actions },
+				},
 			},
 		});
 		expect(accepted.kernel_auth_token).toBeUndefined();

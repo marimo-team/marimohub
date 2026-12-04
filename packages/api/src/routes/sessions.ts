@@ -116,6 +116,7 @@ import { previewAppPoolPolicy, previewIdleTimeout, PREVIEW_MAX_SESSIONS } from '
 import { checkComputeProfile } from '../computeProfile';
 import { logObserver } from '../saga';
 import { appendAudit, describeError, errorMetadata, logEvent } from '../log';
+import { withRequestMemo } from '../requestMemo';
 import { sessionClientFor } from '../sessionClient';
 import {
 	assertNotificationMutationAllowed,
@@ -134,6 +135,7 @@ import { federationFor } from '../federation';
 import { GITHUB_TOKEN_PATH, sessionMayHoldGitHubToken } from './githubToken';
 import { WIF_CREDENTIALS_PATH } from './wifCredentials';
 import {
+	delegatedPrincipalFailure,
 	deferTeardown,
 	assertProjectRole,
 	assertSessionAccess,
@@ -149,6 +151,7 @@ import {
 	loadAuthorizedNotebookMeta,
 	loadVisibleProject,
 	loadSessionProject,
+	principalDeadline,
 	NotebookIdParam,
 	ProjectIdParam,
 	resolvePublicBaseUrl,
@@ -1919,9 +1922,8 @@ async function startNotebookSessionOnce(
 			: Promise.resolve(undefined);
 	const restoreSnapshotRead = readRestoreSnapshot();
 	for (const read of [surfaceGrantRead, editorReuseRead, restoreSnapshotRead]) read.catch(() => {});
-	const initialGrants = await surfaceGrantRead;
-	const surfaceGrant = initialGrants.surface;
-	const accept = (session: Session, can: typeof initialGrants, reused: boolean) => {
+	const surfaceGrant = (await surfaceGrantRead).surface;
+	const accept = async (session: Session, reused: boolean) => {
 		if (!input.onAdmitted) return;
 		// A starting record or app reservation can be visible before the cap and editor checks settle.
 		if (
@@ -1931,6 +1933,29 @@ async function startNotebookSessionOnce(
 			!session.startup_completion
 		)
 			throw new UnavailableError('Session admission is still in progress. Retry shortly.');
+		// Exposure preparation and runtime probes can outlive the caller's access.
+		const fresh = withRequestMemo(deps);
+		const [projectNow, meta, failure] = await Promise.all([
+			projects.getProject(pid, { consistency: 'validated' }),
+			notebooks.getNotebookMeta(pid, nid, { consistency: 'validated' }),
+			delegatedPrincipalFailure(deps, user, { freshSuspension: true }),
+		]);
+		if (meta.status === 'deleted' || projectNow.status === 'deleted')
+			throw new NotFoundError('Notebook not found');
+		if (failure) throw new ForbiddenError(`Session authorization is ${failure}`);
+		await recheckSessionAuthorization(projectNow, user, mode, fresh, meta.security_labels ?? null, {
+			ephemeral: authorization.ephemeral,
+			restrictedViewerCredentials: authorization.restrictedViewerCredentials,
+		});
+		const can = await sessionGrantsFor(
+			projectNow,
+			user,
+			session,
+			fresh,
+			meta.security_labels ?? null,
+		);
+		if (!(principalDeadline(user) > Date.now()) || isPastAuthorizationDeadline(session, Date.now()))
+			throw new ForbiddenError('Session authorization expired during admission');
 		input.onAdmitted({
 			session_id: session.session_id,
 			kernel_auth_token:
@@ -1943,6 +1968,7 @@ async function startNotebookSessionOnce(
 					: undefined,
 			reused,
 		});
+		return can;
 	};
 	const requestedSurfaces = body?.surfaces ?? [];
 	if (requestedSurfaces.length > 0 && mode !== 'edit') {
@@ -2210,8 +2236,8 @@ async function startNotebookSessionOnce(
 			reusable = await finalizeSurfaces(reusable, { includeEager: recoveredStartup });
 			// Probing and surface startup can overlap a stop or an authorization update.
 			if (mode === 'edit') reusable = await revalidateEditorReuse(reusable);
-			accept(reusable, reusableGrants, true);
-			const response = toSessionResponse(reusable, reusableGrants, deps.theme?.session_links);
+			const currentGrants = (await accept(reusable, true)) ?? reusableGrants;
+			const response = toSessionResponse(reusable, currentGrants, deps.theme?.session_links);
 			return {
 				...(body?.replace_app_session_id ? withoutConnectionUrls(response) : response),
 				reused: true,
@@ -2900,7 +2926,7 @@ async function startNotebookSessionOnce(
 									if (input.onAdmitted && !session!.admitted_at) {
 										createdSession = await sessions.recordAdmission(createdSession!);
 										session = createdSession.value;
-										accept(session, initialGrants, false);
+										await accept(session, false);
 									}
 									preparedContextFile =
 										publicUrl === undefined
@@ -3173,8 +3199,7 @@ async function startNotebookSessionOnce(
 				if (sharing === 'exclusive' && winner.user_id !== user.id) {
 					throw new EditSessionOwnedError(`Editing is currently owned by ${winner.user_id}`);
 				}
-				const winnerGrants = await grants(winner);
-				accept(winner, winnerGrants, true);
+				const winnerGrants = (await accept(winner, true)) ?? (await grants(winner));
 				return {
 					...toSessionResponse(winner, winnerGrants, deps.theme?.session_links),
 					reused: true,

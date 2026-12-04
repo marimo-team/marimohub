@@ -72,7 +72,12 @@ export function decideHostRetryAcquire(
 		previous && (lease === 'rebind' || (previous.expires ?? 0) > now) ? previous : null;
 	if (previous && (lease === 'held' || retained) && previous.fingerprint !== fingerprint)
 		return { kind: 'conflict' };
-	if (lease === 'held') return { kind: 'pending' };
+	if (lease === 'held') {
+		// A stalled refresh still owns its dispatch, but the original success is safe to replay.
+		if (retained?.reply && runtimeRetryExpired(retained, now))
+			return { kind: 'reply', reply: retained.reply };
+		return { kind: 'pending' };
+	}
 	if (retained) {
 		const pastCutoff = now >= redispatchDeadline(retained);
 		if (retained.reply && (!refresh || pastCutoff)) return { kind: 'reply', reply: retained.reply };

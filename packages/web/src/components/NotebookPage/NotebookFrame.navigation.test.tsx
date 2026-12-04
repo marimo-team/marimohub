@@ -314,6 +314,22 @@ it.each(['button', 'unsupported bridge'])(
 	},
 );
 
+it('offers recovery when the full editor stalls after the compact editor loaded', async () => {
+	vi.useFakeTimers();
+	try {
+		openChatEditor();
+		fireEvent.load(screen.getByTitle('Report'));
+		fireEvent.click(screen.getByRole('button', { name: 'Show full editor' }));
+		await act(() => vi.advanceTimersByTimeAsync(15_000));
+		expect(screen.getByRole('link', { name: 'Open in new window' })).toHaveAttribute(
+			'href',
+			chatSrc,
+		);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
 it('keeps the selected view and lets the user recover after a refused switch', async () => {
 	openChatEditor();
 	const iframe = screen.getByTitle('Report');

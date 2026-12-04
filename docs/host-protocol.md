@@ -13,7 +13,7 @@ Authorization: Bearer <hub-token>
 
 Every request requires a bearer token (personal, service-account, or configured external access
 token). The hub returns `401` for missing or invalid credentials before reading the request body.
-After buffering a streamed body, the hub checks the credentials again. Hub permissions,
+For requests with a body, the hub checks the credentials again after reading the last byte. Hub permissions,
 notebook security labels, token grants, and account suspension still apply.
 
 The upstream transport is loopback-only. This endpoint adds authenticated remote connections.
@@ -131,8 +131,9 @@ upstream cursor.
 Every mutation requires an `Idempotency-Key` of 1–256 characters. The key is scoped to the
 authenticated user across all routes.
 
-- Shared storage claims each key before work starts. Successful responses stay available for
-  five minutes, across API instances and process restarts.
+- Shared storage claims each key before work starts. A successful hub-only response expires five
+  minutes after completion. For runtime-bound requests, the five-minute window starts at the
+  original claim. Receipts survive API instance changes and process restarts.
 - While a claim or unexpired receipt exists, a changed method, path, body, or `If-Match` value
   with the same key returns `409`.
 - Concurrent identical requests share work. A concurrent request on another instance waits up to
@@ -142,8 +143,9 @@ authenticated user across all routes.
   mutations. Only an unknown outcome keeps a claim.
 - Runtime requests bind to a session before dispatch. Retries use that session and never start a
   replacement after a lost reply.
-- Retries of `runtime.run` and `runtime.execute` refresh the run record for the first four minutes.
-  Later retries return the stored response, without dispatch to the runtime.
+- Retries of `runtime.run` and `runtime.execute` can refresh the run record during the first four minutes
+  after the original claim. During the final minute, retries replay an available successful
+  response, including when a previous refresh stalled.
 - Retries of accepted cancellations and interruptions return the original acknowledgement. They
   do not interrupt later work, even after runtime replacement.
 

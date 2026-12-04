@@ -300,6 +300,21 @@ export function hostRetryStoreContract(
 			expect(await store.acquire('user', 'key', 'run', true)).toEqual({ kind: 'reply', reply });
 		});
 
+		it('replays a retained run receipt when a dispatched refresh stalls past cutoff', async () => {
+			vi.useFakeTimers();
+			const store = makeStore();
+			await settleRun(store, reply);
+			const refresh = await claim(store, 'run', true);
+			await store.dispatch(refresh, 'original');
+			vi.advanceTimersByTime(HOST_RETRY_REFRESH_MS);
+			expect(await store.acquire('user', 'key', 'run', true)).toEqual({ kind: 'reply', reply });
+			await expect(store.acquire('user', 'key', 'other', true)).rejects.toThrow(
+				'different request',
+			);
+			vi.advanceTimersByTime(HOST_RETRY_WINDOW_MS - HOST_RETRY_REFRESH_MS);
+			expect(await store.acquire('user', 'key', 'run', true)).toEqual({ kind: 'pending' });
+		});
+
 		it('keeps the accepted run receipt when the runtime returns a refresh error', async () => {
 			vi.useFakeTimers();
 			const store = makeStore();

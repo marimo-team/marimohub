@@ -9,6 +9,7 @@ it.each(['Control-.', 'COMMAND+.', 'Mod-.', 'Cmd+.', '.-ctrl', 'Control', 'Ctrl-
 			document: { querySelector: () => ({ querySelector: () => null }), dispatchEvent },
 			__MARIMO_MOUNT_CONFIG__: {
 				mode: 'edit',
+				configOverrides: { keymap: { overrides: { 'global.save': 'Mod-s' } } },
 				config: { keymap: { overrides: { 'global.interrupt': binding } } },
 			},
 		};

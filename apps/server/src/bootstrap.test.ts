@@ -159,8 +159,12 @@ describe('bootstrap', () => {
 			}),
 			close: vi.fn(async () => {}),
 		};
-		const harness = makeHarness(deps);
+		const shutdown = vi.fn(async () => {});
+		const harness = makeHarness(deps, {
+			otel: { tracing: false, metrics: true, logs: false, shutdown },
+		});
 		await expect(bootstrap(BASE_ENV, harness.overrides)).rejects.toThrow('storage unavailable');
+		expect(shutdown).toHaveBeenCalledOnce();
 		expect(harness.serveFn).not.toHaveBeenCalled();
 		expect(deps.storageLifecycle.close).toHaveBeenCalledOnce();
 	});

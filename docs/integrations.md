@@ -1370,8 +1370,10 @@ An integration named `wandb` maps the server's `list_artifacts` tool to `mcp__wa
 ```
 
 Chat discovers up to 16 active servers per turn and accepts up to 64 tool names per server.
-An empty list exposes no tools. Chat admits up to 128 tools in total, including hub tools
-and the skill loader when present. Chat reports how many tools it omitted from each server.
+An omitted or empty allowlist exposes no tools. Chat admits up to 128 tools in total, including hub tools
+and the skill loader when present. When the tool count reaches 128, chat reports how many tools it omitted. If adding a
+server would cause a name collision or take the combined external tool definitions over
+48,000 UTF-16 code units of serialized JSON, chat skips that server and displays a warning.
 See [project chat](./ai.md#project-chat) for consent rules.
 
 Enable **Send user identity** to include a 60-second RS256 token in

@@ -37,8 +37,10 @@ export async function setEditorView(win: Window, view: EditorView): Promise<bool
 	// Chrome-less editors retain marimo's Toggle app view shortcut. Avoid dispatching
 	// a shortcut that the user's keymap might have assigned to another action.
 	const config = mount(win);
-	const bindings =
-		config?.configOverrides?.keymap?.overrides ?? config?.config?.keymap?.overrides ?? {};
+	const bindings = {
+		...config?.config?.keymap?.overrides,
+		...config?.configOverrides?.keymap?.overrides,
+	};
 	if (bindings['global.hideCode'] || Object.values(bindings).some(matchesToggleShortcut))
 		return false;
 	const handled = !win.document.dispatchEvent(
