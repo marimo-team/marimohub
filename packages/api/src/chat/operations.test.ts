@@ -8,7 +8,7 @@ import type { AuthenticatedPrincipal, ProjectId } from '@marimo-hub/core';
 import { NotFoundError } from '@marimo-hub/core/errors';
 import { withRequestMemo } from '../requestMemo';
 import { createInitializedBucket, createTestApi, expectOk } from '../testing';
-import { chatAi, chatModel, toolCallStream, textStream } from '../testing/chat';
+import { chatAi, chatModel, finish, toolCallStream, textStream } from '../testing/chat';
 import { createConversation, executeTurn, getConversation } from './operations';
 
 const principal: AuthenticatedPrincipal = {
@@ -63,10 +63,14 @@ describe('executeTurn', () => {
 });
 
 it('passes the redacted traceback tail to the next model step after a failed execution', async () => {
-	const model = chatModel(
-		toolCallStream('execute_code', { session_id: 'session', code: 'f()' }),
-		textStream('Done'),
-	);
+	const model = chatModel(toolCallStream('execute_code', { session_id: 'session', code: 'f()' }), {
+		stream: new ReadableStream({
+			start(controller) {
+				controller.enqueue(finish('length'));
+				controller.close();
+			},
+		}),
+	});
 	const { input } = await contextFixture(model);
 	await new ChatPermissionStore(input.deps.bucket).grant(input.pid, ACTOR, {
 		kind: 'tool',
@@ -75,14 +79,19 @@ it('passes the redacted traceback tail to the next model step after a failed exe
 		action: 'Run code',
 	});
 	const trace =
-		'Traceback (most recent call last):\n  File "analysis.py", line 12, in f\nValueError: token=private-value';
+		'Traceback (most recent call last):\n  File "analysis.py", line 12, in f\nValueError: {"context": {"access_token": "private-value"}}';
 	const call = vi.spyOn(Client.prototype, 'callTool').mockResolvedValueOnce({
 		isError: true,
 		content: [],
 		structuredContent: {
 			success: false,
+			completed: false,
+			timedOut: true,
+			session_id: 'session',
+			truncated: true,
 			stdout: 'x'.repeat(24000),
-			stderr: `${'w'.repeat(16000)}\n${trace}`,
+			stderr: 'older warnings',
+			stderrTail: `${'w'.repeat(16000)}\n${trace}`,
 		},
 	});
 	try {
@@ -99,6 +108,12 @@ it('passes the redacted traceback tail to the next model step after a failed exe
 		expect(JSON.stringify(reply)).not.toContain('w'.repeat(3001));
 		const { conversation } = await getConversation(input);
 		expect(JSON.stringify(conversation.messages)).not.toContain('analysis.py');
+		const saved = conversation.continuation?.observations[0]?.result;
+		expect(saved).toContain('"session_id":"session"');
+		expect(saved).toContain('"timedOut":true');
+		expect(saved).toContain('"completed":false');
+		expect(saved).toContain(trace.replace('private-value', '[Redacted]'));
+		expect(saved).not.toContain('private-value');
 	} finally {
 		call.mockRestore();
 	}
