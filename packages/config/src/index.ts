@@ -897,6 +897,7 @@ export function createFromEnv(
 			defaultRole: parseDefaultRole(env),
 			viewerMode: parseViewerMode(env),
 			editorSandboxSharing,
+			chatMcpEndpoints: parseList(env.MARIMOHUB_CHAT_MCP_ENDPOINTS),
 			allowedOrigins: parseList(env.MARIMOHUB_ALLOWED_ORIGINS),
 			superAdmins: parseList(env.MARIMOHUB_SUPER_ADMINS),
 			...(projectCreationRestricted(env) ? { projectCreationRestricted: true } : {}),

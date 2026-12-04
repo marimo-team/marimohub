@@ -1,3 +1,4 @@
+import { mcpServerConfig } from './kinds/mcpServer';
 import { resolveAgentContext } from './agentContext';
 import type { AgentContextSource } from './agentContext';
 import { changedConfigPaths } from './reconciliation';
@@ -1758,6 +1759,27 @@ class ScopedIntegrationsStore {
 		return { head, def, version, browse: def.browse, config: parsed, probe };
 	}
 
+	async assertChatServerCurrent(scope: IntegrationScope, expected: IntegrationRecord) {
+		const head = await this.getHead(scope, expected.id);
+		if (head.kind !== 'mcp_server' || !head.enabled || head.updated_at !== expected.updated_at)
+			throw new ValidationError('The MCP server configuration changed.');
+	}
+
+	async openChatServer(
+		scope: IntegrationScope,
+		head: IntegrationRecord,
+		allowedEndpoints: readonly string[],
+	) {
+		await this.assertChatServerCurrent(scope, head);
+		const current = await this.loadCurrent(scope, head);
+		const settings = mcpServerConfig.parse({ ...current.config, bearer_token: undefined });
+		if (!settings.allowed_tools?.length) return settings;
+		if (!allowedEndpoints.includes(settings.url))
+			throw new ValidationError('MCP endpoint is unavailable.');
+		const config = await this.open(scope, head.id, current.def, current.config);
+		return mcpServerConfig.parse(config);
+	}
+
 	private async openResolvedBrowse(scope: IntegrationScope, id: IntegrationId) {
 		const head = await this.getHead(scope, id);
 		if (!head.enabled) throw new ValidationError(`Integration "${head.name}" is disabled.`);
@@ -2654,6 +2676,25 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		].sort((a, b) => a.head.name.localeCompare(b.head.name));
 	}
 
+	async listChatServers(projectId: ProjectId) {
+		const active = await this.activeIntegrations(projectId);
+		return active
+			.filter(({ head }) => head.kind === 'mcp_server')
+			.map(({ head }) => ({
+				id: head.id,
+				name: head.name,
+				revision: head.updated_at,
+				assertCurrent: () =>
+					this.withBrowseScope(projectId, head.id, (scope) =>
+						this.store.assertChatServerCurrent(scope, head),
+					),
+				open: (allowedEndpoints: readonly string[]) =>
+					this.withBrowseScope(projectId, head.id, (scope) =>
+						this.store.openChatServer(scope, head, allowedEndpoints),
+					),
+			}));
+	}
+
 	async resolveAgentContext(projectId: ProjectId) {
 		const active = await this.activeIntegrations(projectId);
 		const sources = await mapWithConcurrency(
@@ -2674,7 +2715,9 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		projectId: ProjectId,
 		context: SessionRenderContext,
 	): Promise<SessionRender | undefined> {
-		const active = await this.activeIntegrations(projectId);
+		const active = (await this.activeIntegrations(projectId)).filter(
+			({ head }) => head.kind !== 'mcp_server',
+		);
 		if (active.length === 0) return undefined;
 
 		const resolutionOperation = {};

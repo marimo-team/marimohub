@@ -196,6 +196,39 @@ async function contextFixture(model = chatModel(textStream('Done'))) {
 	};
 }
 
+it('finishes the turn and saves a notice when an external server is unavailable', async () => {
+	const { org, input, model } = await contextFixture();
+	await org.create(
+		{
+			kind: 'mcp_server',
+			name: 'wandb',
+			config: {
+				url: 'https://wandb.example/mcp',
+				allowed_tools: [{ name: 'list_artifacts' }],
+			},
+		},
+		ACTOR,
+	);
+	const { conversation } = await executeTurn({
+		...input,
+		deps: {
+			...input.deps,
+			policy: { ...input.deps.policy, chatMcpEndpoints: ['https://another.example/mcp'] },
+		},
+	});
+	const answer = conversation.messages.at(-1)?.parts;
+	expect(answer).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				type: 'text',
+				text: expect.stringContaining('wandb are unavailable'),
+			}),
+			expect.objectContaining({ type: 'text', text: 'Done' }),
+		]),
+	);
+	expect(model.doStreamCalls[0].tools?.some(({ name }) => name === 'list_catalog')).toBe(true);
+});
+
 it('fails before contacting the model on skill collisions and permits retry after repair', async () => {
 	const { integrations, org, model, input } = await contextFixture();
 	const config = { skills: [{ name: 'shared', content: 'Skill body' }] };

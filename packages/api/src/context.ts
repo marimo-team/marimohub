@@ -336,6 +336,7 @@ export interface PolicyConfig {
 	 * clients — are not blocked). CSRF defense-in-depth for the cookie session.
 	 */
 	allowedOrigins?: string[];
+	chatMcpEndpoints?: string[];
 	/**
 	 * Max concurrent non-terminal sessions a single user may hold. A cost-DoS
 	 * guard (each session is billable compute); the create-session route rejects

@@ -1,11 +1,11 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { dynamicTool, jsonSchema } from 'ai';
 import type { ToolSet, UIMessageChunk } from 'ai';
 import { z } from 'zod';
 import { CHAT_LIMITS } from '@marimo-hub/core/chat';
 import type { ConversationPermission, TurnContext } from '@marimo-hub/core/chat';
-import { NotebookId } from '@marimo-hub/core';
+import { deadlineSignal, NotebookId } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, Project } from '@marimo-hub/core';
 import { ForbiddenError } from '@marimo-hub/core/errors';
 import type { ResolvedApiDeps } from '../context';
@@ -19,8 +19,20 @@ import { oversizedDetail } from './permissions/policies';
 import { workingBranchConsentInput } from '../mcp/workingBranches';
 import type { GatedTool } from './permissions/policies';
 import { boundedOutput, MODEL_OUTPUT_ITEMS, redactSecrets, redactSecretText } from './toolPreview';
+import { createChatMcpClient, describeMcpTool } from './mcpClient';
+import { discoverChatServers } from './externalServers';
+
+interface ToolConnection {
+	client: Client;
+	disconnect(): Promise<void>;
+	checkReply?(reply: unknown): void;
+}
 
 export interface ToolDefinition extends GatedTool {
+	connectRemote?(
+		signal: AbortSignal,
+		authorizeCall: ToolSession['authorizeCall'],
+	): Promise<ToolConnection>;
 	description: string;
 	inputSchema: Record<string, unknown>;
 	readOnly: boolean;
@@ -61,6 +73,7 @@ export interface ToolSession {
 	definitions: readonly ToolDefinition[];
 	readOnlyToolNames: ReadonlySet<string>;
 	state: ToolSessionState;
+	discoverExternal(signal: AbortSignal, hasSkills: boolean): Promise<string[]>;
 	authorizeCall(signal: AbortSignal): Promise<ResolvedApiDeps>;
 	buildTools(input: BuildToolsInput): ToolSet;
 	close(): Promise<void>;
@@ -147,11 +160,6 @@ function executionFailureObservation(output: Record<string, unknown>, failure: E
 	return `${JSON.stringify(metadata)}\n${failure.message}`;
 }
 
-/**
- * Connect an in-process MCP server for the principal. Chat gets exactly the
- * tools the hub exposes to any MCP client, under the same authorization, with
- * consent cards added in front of every mutating call.
- */
 export async function openToolSession(
 	deps: ResolvedApiDeps,
 	principal: AuthenticatedPrincipal,
@@ -161,7 +169,7 @@ export async function openToolSession(
 	const open = new Set<() => Promise<void>>();
 	const connect = async (scope: ResolvedApiDeps) => {
 		const server = createMcpServer(scope, principal, request);
-		const client = new Client({ name: 'marimohub-chat', version: '1' });
+		const client = createChatMcpClient();
 		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 		const disconnect = async () => {
 			open.delete(disconnect);
@@ -193,19 +201,13 @@ export async function openToolSession(
 			await listing.disconnect();
 		}
 		const definitions: ToolDefinition[] = exposed.map((tool) => ({
-			name: tool.name,
+			...describeMcpTool(tool),
 			consentInput: workingBranchConsentInput(deps, principal, project.id, tool.name),
-			description: tool.description ?? tool.name,
-			inputSchema: modelSchema(tool.inputSchema as Record<string, unknown>),
-			annotations: tool.annotations,
-			readOnly: tool.annotations?.readOnlyHint === true,
-			pageLimit: pageLimitOf(tool.inputSchema as Record<string, unknown>),
+			inputSchema: modelSchema(tool.inputSchema),
+			pageLimit: pageLimitOf(tool.inputSchema),
 		}));
 		const scopeFields = new Map(
-			exposed.map((tool) => [
-				tool.name,
-				scopeFieldsOf(tool.inputSchema as Record<string, unknown>),
-			]),
+			exposed.map((tool) => [tool.name, scopeFieldsOf(tool.inputSchema)]),
 		);
 		const authorizeCall = async (signal: AbortSignal) => {
 			const callDeps = withRequestMemo(deps);
@@ -217,6 +219,18 @@ export async function openToolSession(
 			(deps.ai?.chat?.taskTimeoutSeconds ?? DEFAULT_CHAT_CONFIG.taskTimeoutSeconds) * 1000;
 		return {
 			definitions,
+			async discoverExternal(signal, hasSkills) {
+				const remote = await discoverChatServers(
+					deps,
+					project.id,
+					principal,
+					signal,
+					definitions,
+					hasSkills,
+				);
+				definitions.push(...remote.definitions);
+				return remote.warnings;
+			},
 			readOnlyToolNames: new Set(definitions.filter((d) => d.readOnly).map((d) => d.name)),
 			state,
 			authorizeCall,
@@ -298,22 +312,25 @@ export async function openToolSession(
 						return output;
 					}
 					const callDeps = await authorizeCall(signal);
-					let connection: Awaited<ReturnType<typeof connect>>;
+					let connection: ToolConnection;
 					try {
-						connection = await connect(callDeps);
+						connection = definition.connectRemote
+							? await definition.connectRemote(deadlineSignal(timeoutMs, signal), authorizeCall)
+							: await connect(callDeps);
 					} catch (error) {
 						if (signal.aborted) throw error;
-						// Nothing was sent to the server, so the call is known not to have run.
+						// Connection setup failed before tools/call.
 						await complete('The tool server could not be started.', 'known');
 						throw new Error('TOOL_FAILED: The tool could not start. Nothing changed.');
 					}
 					let reply: Awaited<ReturnType<Client['callTool']>>;
 					try {
 						reply = await connection.client.callTool(
-							{ name: definition.name, arguments: scoped },
+							{ name: definition.external?.tool ?? definition.name, arguments: scoped },
 							undefined,
 							{ signal, timeout: timeoutMs },
 						);
+						connection.checkReply?.(reply);
 					} catch (error) {
 						if (signal.aborted) throw error;
 						// The call may have reached the server; only the server's answer is known.
