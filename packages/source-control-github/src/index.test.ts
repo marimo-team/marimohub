@@ -447,7 +447,7 @@ describe('GitHubAppPublisher', () => {
 
 			const error = await publisher(fetcher)
 				.updateChangeRequest(updateInput)
-				.catch((failure) => failure);
+				.catch((failure: unknown) => failure);
 			expect(error).toBeInstanceOf(explicit ? ConflictError : UnavailableError);
 			expect((error as Error).message).toContain(message);
 			expect(sourceControlPublishFailure(error)).toEqual({
@@ -739,7 +739,7 @@ describe('GitHubAppPublisher', () => {
 
 		const error = await publisher(fetcher)
 			.updateChangeRequest(updateInput)
-			.catch((failure) => failure);
+			.catch((failure: unknown) => failure);
 		expect(error).toBeInstanceOf(Error);
 		expect((error as Error).message).toContain('changed outside marimohub');
 		expect(sourceControlPublishFailure(error)).toEqual({
@@ -799,7 +799,7 @@ describe('GitHubAppPublisher', () => {
 
 		const error = await publisher(fetcher)
 			.updateChangeRequest(updateInput)
-			.catch((failure) => failure);
+			.catch((failure: unknown) => failure);
 		expect(error).toBeInstanceOf(Error);
 		expect((error as Error).message).toContain(
 			'pull request branch was deleted; create a new pull request',
@@ -1587,7 +1587,7 @@ describe('GitHubAppPublisher', () => {
 		const fetcher = vi.fn(async () => response({ message: 'secret details' }, 404));
 		const error = await publisher(fetcher)
 			.openChangeRequest(input)
-			.catch((failure) => failure);
+			.catch((failure: unknown) => failure);
 		expect(error).toBeInstanceOf(Error);
 		expect((error as Error).message).toBe('The GitHub App is not installed for owner/repo');
 		expect(sourceControlPublishFailure(error)).toEqual({
@@ -1624,7 +1624,7 @@ describe('GitHubAppPublisher', () => {
 		});
 		const error = await publisher(fetcher)
 			.openChangeRequest(input)
-			.catch((failure) => failure);
+			.catch((failure: unknown) => failure);
 		expect(error).toBeInstanceOf(Error);
 		expect((error as Error).message).toBe('GitHub is unavailable');
 		expect(sourceControlPublishFailure(error)).toEqual({
@@ -1935,7 +1935,7 @@ describe('GitHubAppPublisher', () => {
 
 		const error = await publisher(fetcher)
 			.openChangeRequest(input)
-			.catch((failure) => failure);
+			.catch((failure: unknown) => failure);
 		expect(error).toBeInstanceOf(Error);
 		expect((error as Error).message).toBe('GitHub rejected the pull request');
 		expect((error as Error).message).not.toContain('App lacks pull request permission');

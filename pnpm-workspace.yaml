@@ -18,6 +18,7 @@ catalog:
   '@azure/core-auth': ^1.11.0
   '@azure/identity': ^4.13.1
   '@azure/storage-blob': ^12.33.0
+  '@cloudflare/oxlint-config': 0.1.0
   '@cloudflare/sandbox': ^0.12.1
   '@cloudflare/workers-types': ^4.20260610.1
   '@codemirror/autocomplete': ^6.20.3
@@ -55,7 +56,6 @@ catalog:
   '@opentelemetry/sdk-metrics': ^2.9.0
   '@opentelemetry/sdk-trace-base': ^2.9.0
   '@opentelemetry/sdk-trace-node': ^2.9.0
-  '@oxlint/plugins': 1.67.0
   '@smithy/node-http-handler': ^4.9.1
   '@smithy/signature-v4': ^5.6.0
   '@smithy/types': ^4.15.0

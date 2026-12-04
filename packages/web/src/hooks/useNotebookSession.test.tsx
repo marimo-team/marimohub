@@ -3,6 +3,7 @@ import { act, waitFor } from '@testing-library/react';
 import type { Session } from '@/types';
 import { deferred } from '@/test/deferred';
 import { createTestQueryClient, jsonError, jsonOk, renderHookWithClient } from '@/test/render';
+import * as sessionStartup from '@/api/sessionStartupStream';
 import { userKeys } from '@/api/queryKeys';
 import {
 	SESSION_START_POLL_INTERVAL_MS,
@@ -605,6 +606,14 @@ describe('useNotebookSession', () => {
 		await waitFor(() => expect(result.current.error?.message).toBe('sandbox unavailable'));
 		expect(result.current.session).toBeNull();
 		expect(result.current.isRunning).toBe(false);
+	});
+
+	it('surfaces a string rejection during session startup', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonOk(makeSession())));
+		vi.spyOn(sessionStartup, 'readSessionStart').mockRejectedValueOnce('connection lost');
+		const { result } = renderHookWithClient(() => useNotebookSession(PID, NID), { toaster: false });
+
+		await waitFor(() => expect(result.current.error?.message).toBe('connection lost'));
 	});
 
 	it('keeps temporary intent and provisioning visible during the one-shot Default retry', async () => {

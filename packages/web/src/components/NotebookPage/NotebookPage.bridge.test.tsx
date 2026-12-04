@@ -29,19 +29,31 @@ function Controls() {
 				{location.search}
 				{location.hash}
 			</output>
-			<button onClick={() => void navigate('?id=external')}>External query</button>
-			<button onClick={() => void navigate('?id=123')}>Original query</button>
-			<button onClick={() => void navigate('?id=123&__mh_path=..%2Fadmin')}>Invalid path</button>
+			<button type="button" onClick={() => void navigate('?id=external')}>
+				External query
+			</button>
+			<button type="button" onClick={() => void navigate('?id=123')}>
+				Original query
+			</button>
+			<button type="button" onClick={() => void navigate('?id=123&__mh_path=..%2Fadmin')}>
+				Invalid path
+			</button>
 			<button
+				type="button"
 				onClick={() =>
 					void navigate('?id=123&__mh_path=studio%2Fone%2F&%5f_mh_path=studio%2Ftwo%2F')
 				}
 			>
 				Duplicate path
 			</button>
-			<button onClick={() => void navigate(-1)}>Go back</button>
-			<button onClick={() => void navigate(1)}>Go forward</button>
+			<button type="button" onClick={() => void navigate(-1)}>
+				Go back
+			</button>
+			<button type="button" onClick={() => void navigate(1)}>
+				Go forward
+			</button>
 			<button
+				type="button"
 				onClick={() =>
 					void navigate(location.pathname + location.search + location.hash, {
 						replace: true,

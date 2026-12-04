@@ -253,7 +253,7 @@ export class JobRunService {
 							if (renewed) holder = renewed;
 							else leaseLost = true;
 						})
-						.catch((err) => {
+						.catch((err: unknown) => {
 							leaseLost = true;
 							logOperationalError(
 								'job_operation_renew_failed',
@@ -938,16 +938,18 @@ export class JobRunService {
 			if (source)
 				await this.publishProjectRun(await readStoredJobRun(source, this.runPaths(marker).record));
 		}
-		await this.bucket.delete(paths.jobRunMarker(run.project_id, run.run_id)).catch((err) => {
-			logOperationalError(
-				'job_run_marker_delete_failed',
-				{
-					operation: 'job.run.marker.delete',
-					object: paths.jobRunMarker(run.project_id, run.run_id),
-				},
-				err,
-			);
-		});
+		await this.bucket
+			.delete(paths.jobRunMarker(run.project_id, run.run_id))
+			.catch((err: unknown) => {
+				logOperationalError(
+					'job_run_marker_delete_failed',
+					{
+						operation: 'job.run.marker.delete',
+						object: paths.jobRunMarker(run.project_id, run.run_id),
+					},
+					err,
+				);
+			});
 	}
 
 	async getMarker(run: Pick<JobRun, 'project_id' | 'run_id'>): Promise<JobRunMarker | null> {

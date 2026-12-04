@@ -19,8 +19,11 @@ function Form({ onClose = () => {} }: { onClose?: () => void }) {
 	return (
 		<>
 			<input aria-label="Draft" value={value} onChange={(event) => setValue(event.target.value)} />
-			<button onClick={() => guard.requestLeave(onClose)}>Close editor</button>
+			<button type="button" onClick={() => guard.requestLeave(onClose)}>
+				Close editor
+			</button>
 			<button
+				type="button"
 				onClick={() => {
 					setSaved(value);
 					guard.reset();

@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
+import { relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
@@ -52,7 +53,7 @@ describe('@marimo-hub/core dependency rule', () => {
 			'@marimo-hub/host-protocol/bridge',
 			'@marimo-hub/host-protocol/retry-store',
 		]);
-		const root = fileURLToPath(new URL('.', import.meta.url));
+		const root = import.meta.dirname;
 		const offending: string[] = [];
 		for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
 			if (!entry.isFile() || !entry.name.endsWith('.ts')) continue;
@@ -60,7 +61,7 @@ describe('@marimo-hub/core dependency rule', () => {
 			for (const match of readFileSync(file, 'utf8').matchAll(
 				/from\s+'(@marimo-hub\/host-protocol[^']*)'/g,
 			)) {
-				if (!allowed.has(match[1])) offending.push(`${file.slice(root.length)}: ${match[1]}`);
+				if (!allowed.has(match[1])) offending.push(`${relative(root, file)}: ${match[1]}`);
 			}
 		}
 		expect(offending).toEqual([]);

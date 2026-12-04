@@ -328,7 +328,7 @@ export class JobsService {
 					key,
 					(raw) => parseStoredJobDefinition(raw, key),
 					(current) => (current.updated_at === updated.updated_at ? prior : null),
-				).catch((rollbackError) => {
+				).catch((rollbackError: unknown) => {
 					logOperationalError(
 						'job_update_rollback_failed',
 						{ operation: 'job.update.rollback', object: key },
@@ -338,7 +338,7 @@ export class JobsService {
 				});
 				if (rollback?.written) {
 					await this.syncIndex('job.update.rollback', actor, prior, jobIndexEntry(prior)).catch(
-						(rollbackError) => {
+						(rollbackError: unknown) => {
 							logOperationalError(
 								'job_update_index_rollback_failed',
 								{ operation: 'job.update.index.rollback', object: key },

@@ -98,7 +98,7 @@ export function createSandboxPublishRequestsApp(deps: ApiDeps) {
 		const denied = () => fail(c, 'UNAUTHORIZED', 'Invalid publication request credential', 401);
 		if (!ProjectId.is(pid) || !SessionId.is(sid) || !key?.startsWith(PUBLISH_REQUEST_KEY_PREFIX))
 			return denied();
-		const session = await deps.services.sessions.getSession(pid, sid).catch((error) => {
+		const session = await deps.services.sessions.getSession(pid, sid).catch((error: unknown) => {
 			if (error instanceof NotFoundError) return null;
 			throw error;
 		});

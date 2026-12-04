@@ -269,7 +269,7 @@ class WorkerRuntime implements DuckDBWasmRuntime {
 				this.fail(new Error('DuckDB HTTP bridge message is invalid.'));
 				return;
 			}
-			void this.onHttpRequest(message).catch((error) => this.fail(asError(error)));
+			void this.onHttpRequest(message).catch((error: unknown) => this.fail(asError(error)));
 			return;
 		}
 		if (!isRuntimeResponse(message)) {

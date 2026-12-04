@@ -3981,9 +3981,7 @@ describe('Session routes', () => {
 			const started = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
 			await background.runAll();
 			const replies = await Promise.all(
-				[1, 2].map(() =>
-					Promise.resolve(api.request('DELETE', sessionsPath(`/${started.session_id}`))),
-				),
+				[1, 2].map(async () => api.request('DELETE', sessionsPath(`/${started.session_id}`))),
 			);
 			for (const reply of replies) await expectOk(reply, 202);
 			expect((await api.deps.services.sessions.getSession(pid, started.session_id)).status).toBe(

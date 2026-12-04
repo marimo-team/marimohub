@@ -1,4 +1,5 @@
 import { SessionKeptRunningError } from '@/api/sessionStop';
+import { errorMessage } from '@/lib/errors';
 import { prefetchMarimoAssets } from '@/lib/marimoAssets';
 import { useSandboxPreconnect } from './useSandboxPreconnect';
 import { leaveAppVisit } from '@/api/sessionVisits';
@@ -36,9 +37,9 @@ export interface SessionError {
 	generic?: boolean;
 }
 
-function toSessionError(err: Error): SessionError {
+function toSessionError(err: unknown): SessionError {
 	return {
-		message: err.message,
+		message: errorMessage(err),
 		code: err instanceof ApiRequestError ? err.code : undefined,
 		kind: 'request',
 	};
@@ -230,7 +231,7 @@ export function useNotebookSession(
 						}
 						commitSession(data);
 					},
-					async (err) => {
+					async (err: unknown) => {
 						if (!mountedRef.current || controller.signal.aborted || !generation.isCurrent(gen))
 							return;
 						setStarting(false);
@@ -328,7 +329,7 @@ export function useNotebookSession(
 				setError(null);
 				return false;
 			}
-			setError(toSessionError(err as Error));
+			setError(toSessionError(err));
 			return false;
 		}
 	}, [stopSession, commitSession, generation, invalidateSession, restarting]);

@@ -47,7 +47,7 @@ parentPort?.on('message', (message: PostgresWorkerRequest | { type: 'terminate' 
 	void execute(request).then(
 		(value) =>
 			parentPort?.postMessage({ id: request.id, ok: true, value } satisfies PostgresWorkerResponse),
-		(error) =>
+		(error: unknown) =>
 			parentPort?.postMessage({
 				id: request.id,
 				ok: false,

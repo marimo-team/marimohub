@@ -290,7 +290,7 @@ class ModalSandboxInstance implements SandboxInstance {
 				if (!this.existingOnly) this.reusedSandbox = sandbox;
 				return sandbox;
 			})
-			.catch((error) => {
+			.catch((error: unknown) => {
 				if (mayCreate && isNotFound(error)) return this.createSandbox();
 				throw error;
 			});
@@ -488,7 +488,7 @@ class ModalSandboxInstance implements SandboxInstance {
 			});
 		const processId = options?.processId ?? `modal-process-${++processSequence}`;
 		const completed = Promise.all([stdoutDone, stderrDone, exited]).then(() => {});
-		void completed.catch((error) => {
+		void completed.catch((error: unknown) => {
 			logOperationalError(
 				'sandbox_process_failed',
 				{ operation: 'modal.start_process', sandbox: this.id, process_id: processId },
@@ -602,7 +602,7 @@ class ModalSandboxInstance implements SandboxInstance {
 					rejectOutcome(new Error('Modal launch stream ended before reporting readiness'));
 				}
 			},
-			(error) => {
+			(error: unknown) => {
 				if (!settled) {
 					settled = true;
 					rejectOutcome(error);

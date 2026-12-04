@@ -1,5 +1,4 @@
 import { readFile, writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import openapiTS, { astToString } from 'openapi-typescript';
 import { SAMPLE_CONFIGS } from '../../core/src/services/integrations/kinds/sampleConfigs.ts';
@@ -25,7 +24,7 @@ export async function generate() {
 		samples: `// Generated from the core kind samples; do not edit.\nimport type { IntegrationConfigMap } from './generated';\nexport const samples = ${JSON.stringify(SAMPLE_CONFIGS, null, '\t')} satisfies IntegrationConfigMap;\n`,
 	};
 }
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === import.meta.filename) {
 	const output = await generate();
 	await writeFile(new URL('../src/generated.ts', import.meta.url), output.types);
 	await writeFile(new URL('../src/samples.ts', import.meta.url), output.samples);

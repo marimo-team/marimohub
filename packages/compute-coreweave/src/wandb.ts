@@ -117,7 +117,7 @@ export function createWandbCompute(
 	});
 	// Same controlled cast as `CoreWeaveCompute.getClient()`: the SDK client
 	// exposes the CoreWeaveClient surface at runtime.
-	// oxlint-disable-next-line anti-slop/no-chained-type-assertions
+	// oxlint-disable-next-line quality/no-chained-type-assertions
 	const instrumented = instrumentCoreWeaveClient(sdk as unknown as CoreWeaveClient, gatewayUrl);
 	return new CoreWeaveCompute(
 		{
