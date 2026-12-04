@@ -13,6 +13,14 @@ export const samples = {
 			],
 		},
 	},
+	mcp_server: {
+		url: 'https://mcp.example.test/mcp',
+		allowed_tools: [
+			{
+				name: 'list_items',
+			},
+		],
+	},
 	agent_context: {
 		instructions: 'Use polars for data analysis.',
 	},

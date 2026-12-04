@@ -171,6 +171,7 @@ export type {
 	IntegrationsStoreOptions,
 } from './integrations/ProjectIntegrationsStore';
 export type {
+	ChatMcpServer,
 	IntegrationTestOptions,
 	OrgIntegrationsService,
 	ProjectIntegrationsService,

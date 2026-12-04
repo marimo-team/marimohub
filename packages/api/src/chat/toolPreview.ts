@@ -120,16 +120,10 @@ function redactTableRows(columns: unknown[], rows: unknown[]): unknown[] {
 	);
 }
 
-/**
- * Redact credential-like keys, credential-named table columns, and inline
- * secrets everywhere in a tool result, keeping payloads such as code or output
- * intact. Saved observations use this: the model needs the data back on
- * resume, but the record must not keep secrets.
- */
-export function redactSecrets(value: unknown, depth = 0): unknown {
-	if (depth > 12) return value;
+/** Consent cards and saved observations keep the bounded payload with credentials masked. */
+export function redactSecrets(value: unknown): unknown {
 	if (typeof value === 'string') return redactSecretText(value);
-	if (Array.isArray(value)) return value.map((item) => redactSecrets(item, depth + 1));
+	if (Array.isArray(value)) return value.map(redactSecrets);
 	if (value !== null && typeof value === 'object') {
 		const record = value as Record<string, unknown>;
 		const table =
@@ -139,7 +133,7 @@ export function redactSecrets(value: unknown, depth = 0): unknown {
 		return Object.fromEntries(
 			Object.entries(table).map(([key, child]) => [
 				key,
-				isPrivateKey(key) ? '[Redacted]' : redactSecrets(child, depth + 1),
+				isPrivateKey(key) ? '[Redacted]' : redactSecrets(child),
 			]),
 		);
 	}

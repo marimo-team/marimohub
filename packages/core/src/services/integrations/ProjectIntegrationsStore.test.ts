@@ -2075,6 +2075,50 @@ describe('ProjectIntegrationsStore', () => {
 		});
 	});
 
+	it('inherits a chat server, fences stale calls, and excludes its credentials from sessions', async () => {
+		const options = { bucket, registry: defaultRegistry(), codec };
+		const project = new ProjectIntegrationsStore(options);
+		const org = new OrgIntegrationsStore(options);
+		const input = {
+			kind: 'mcp_server',
+			name: 'wandb',
+			config: {
+				url: 'https://wandb.example/mcp',
+				bearer_token: 'scope-secret',
+				allowed_tools: [{ name: 'list_items' }],
+			},
+		};
+		const created = await org.create(input, ACTOR);
+		expect(JSON.stringify(created)).not.toContain('scope-secret');
+		const [inherited] = await project.listChatServers(pid);
+		const decrypt = vi.spyOn(codec, 'decrypt');
+		await expect(inherited.open(['https://other.example/mcp'])).rejects.toThrow('endpoint');
+		expect(decrypt).not.toHaveBeenCalled();
+		decrypt.mockRestore();
+		expect(await inherited.open([input.config.url])).toEqual(input.config);
+		expect(
+			await project.resolveForSession(pid, {
+				workload: { kind: 'session', id: createSessionId() },
+				principal: { userId: ACTOR, email: 'actor@example.com' },
+			}),
+		).toBeUndefined();
+		const renamed = await org.update(created.id, { name: 'other' }, ACTOR);
+		expect(renamed.current_version).toBe(created.current_version);
+		await expect(inherited.assertCurrent()).rejects.toThrow('configuration changed');
+		await org.update(created.id, { name: input.name }, ACTOR);
+		const [restored] = await project.listChatServers(pid);
+		expect(restored.revision).not.toBe(inherited.revision);
+		await expect(inherited.open([input.config.url])).rejects.toThrow('configuration changed');
+		const local = await project.create(pid, input, ACTOR);
+		await expect(restored.open([input.config.url])).rejects.toThrow();
+		const [override] = await project.listChatServers(pid);
+		expect(override.id).toBe(local.id);
+		await project.update(pid, local.id, { config: { ...input.config, allowed_tools: [] } }, ACTOR);
+		await expect(override.open([input.config.url])).rejects.toThrow();
+		await project.update(pid, local.id, { enabled: false }, ACTOR);
+		expect(await project.listChatServers(pid)).toEqual([]);
+	});
+
 	it('listKinds describes every built-in kind serializably in kind order', () => {
 		const store = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
 		const kinds = store.listKinds();
@@ -2103,6 +2147,7 @@ describe('ProjectIntegrationsStore', () => {
 			'iceberg_sql',
 			'jfrog_artifactory',
 			'marimo_studio',
+			'mcp_server',
 			'mongodb',
 			'motherduck',
 			'mysql',

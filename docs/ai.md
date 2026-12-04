@@ -89,14 +89,19 @@ if the notebook session remains active.
 
 ## Project chat
 
-With managed AI configured, every project gets a **Chat** page: a private, per-user
-assistant that works through the hub's own tools. Conversations belong to the person
-who started them; nobody else can read or change them, and service accounts cannot
-use chat.
+With managed AI enabled, users can start conversations on the project's **Chat** page.
+Only the person who starts a conversation can read or change it. Service accounts cannot use chat.
 
-The assistant has the same tools as the [MCP server](./mcp.md), under the caller's
-project permissions. Read-only tools run without consent, except
-[data discovery tools](./mcp.md#discover-data) that can start compute and send data to the model provider.
+Chat offers the hub's [MCP tools](./mcp.md) under your project permissions.
+Most hub reads run without consent. [Data previews](./mcp.md#discover-data)
+ask first because they can start compute and send data to the model provider.
+
+For [external MCP tools](./integrations.md#mcp-server), the consent card shows the
+server, destination, tool, and arguments, with credentials masked. **Always allow**
+covers all allowed reads on that server in this project, or one write tool the server
+explicitly marks as non-destructive. Other writes ask every time. Editing the
+integration requires fresh consent. Hub and external tools share 24 calls per turn.
+If discovery fails, chat names the unavailable server and continues.
 
 Each turn inherits the current instructions and skills from active org and project
 [Agent context integrations](./surfaces.md#shared-instructions-and-skills).

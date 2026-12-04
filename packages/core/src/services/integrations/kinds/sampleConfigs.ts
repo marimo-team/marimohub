@@ -24,6 +24,7 @@ export const OTLP_LOGS_AUTH_SAMPLES = {
  */
 export const SAMPLE_CONFIGS: Record<string, unknown> = {
 	otlp_logs: OTLP_LOGS_AUTH_SAMPLES.headers,
+	mcp_server: { url: 'https://mcp.example.test/mcp', allowed_tools: [{ name: 'list_items' }] },
 	agent_context: { instructions: 'Use polars for data analysis.' },
 	marimo_studio: {},
 	startup_script: { script: '#!/bin/sh\necho ready\n' },

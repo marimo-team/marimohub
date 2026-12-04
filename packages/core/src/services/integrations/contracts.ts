@@ -1,3 +1,5 @@
+import type { z } from 'zod';
+import type { mcpServerConfig } from './kinds/mcpServer';
 import type { IntegrationId, ProjectId, SessionId, UserId } from '../../ids';
 import type {
 	ReconcileIntegrationInput,
@@ -66,8 +68,18 @@ export interface ResolvedAgentContext {
 	skills: { name: string; content: string; description?: string }[];
 }
 
+export interface ChatMcpServer {
+	id: IntegrationId;
+	name: string;
+	revision: string;
+	assertCurrent(): Promise<void>;
+	/** Rechecks scope, revision, and endpoint before resolving the server credential. */
+	open(allowedEndpoints: readonly string[]): Promise<z.infer<typeof mcpServerConfig>>;
+}
+
 /** Application service for project integrations and inherited organization integrations. */
 export interface ProjectIntegrationsService {
+	listChatServers?(projectId: ProjectId): Promise<ChatMcpServer[]>;
 	resolveAgentContext(projectId: ProjectId): Promise<ResolvedAgentContext>;
 	planReconciliation(
 		projectId: ProjectId,
