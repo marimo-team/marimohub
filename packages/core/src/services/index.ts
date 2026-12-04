@@ -172,6 +172,7 @@ export type {
 } from './integrations/ProjectIntegrationsStore';
 export type {
 	ChatMcpServer,
+	ChatTraceDestination,
 	IntegrationTestOptions,
 	OrgIntegrationsService,
 	ProjectIntegrationsService,

@@ -2,6 +2,7 @@ export { athena, redshift } from './awsQueryEngines';
 export { bigquery } from './bigquery';
 export { clickhouse } from './clickhouse';
 export { codeArtifact } from './codeArtifact';
+export { chatTraces } from './chatTraces';
 export { mcpServer } from './mcpServer';
 export { agentContext } from './agentContext';
 export { customEnv } from './customEnv';

@@ -2119,6 +2119,84 @@ describe('ProjectIntegrationsStore', () => {
 		expect(await project.listChatServers(pid)).toEqual([]);
 	});
 
+	it('resolves Weave routing, checks the endpoint before decrypting, and fences rotation', async () => {
+		const options = { bucket, registry: defaultRegistry(), codec };
+		const project = new ProjectIntegrationsStore(options);
+		const org = new OrgIntegrationsStore(options);
+		const destination = {
+			type: 'weave',
+			entity: 'team',
+			project: 'assistant',
+			api_key: 'private-key',
+		};
+		const created = await org.create(
+			{ kind: 'otlp_traces', name: 'weave', config: { destination } },
+			ACTOR,
+		);
+		expect(JSON.stringify(created)).not.toContain('private-key');
+		const [recipient] = await project.listChatTraceDestinations(pid);
+		const decrypt = vi.spyOn(codec, 'decrypt');
+		await expect(recipient.open([])).rejects.toThrow('endpoint');
+		expect(decrypt).not.toHaveBeenCalled();
+		decrypt.mockRestore();
+		const url = 'https://trace.wandb.ai/agents/otel/v1/traces';
+		expect(await recipient.open([url])).toEqual({
+			url,
+			headers: { 'wandb-api-key': 'private-key' },
+			attributes: { 'wandb.entity': 'team', 'wandb.project': 'assistant' },
+		});
+		expect(
+			await project.resolveForSession(pid, {
+				workload: { kind: 'session', id: createSessionId() },
+				principal: { userId: ACTOR, email: 'actor@example.com' },
+			}),
+		).toBeUndefined();
+		await org.update(
+			created.id,
+			{ config: { destination: { ...destination, api_key: 'rotated' } } },
+			ACTOR,
+		);
+		await expect(recipient.open([url])).rejects.toThrow('changed');
+	});
+
+	it('drops an inherited trace destination disabled while its credential is being resolved', async () => {
+		const options = { bucket, registry: defaultRegistry(), codec };
+		const project = new ProjectIntegrationsStore(options);
+		const org = new OrgIntegrationsStore(options);
+		const record = await org.create(
+			{
+				kind: 'otlp_traces',
+				name: 'weave',
+				config: {
+					destination: {
+						type: 'weave',
+						entity: 'team',
+						project: 'chat',
+						api_key: 'private-key',
+					},
+				},
+			},
+			ACTOR,
+		);
+		const [recipient] = await project.listChatTraceDestinations(pid);
+		const started = Promise.withResolvers<void>();
+		const credential = Promise.withResolvers<string>();
+		const decrypt = vi.spyOn(codec, 'decrypt').mockImplementationOnce(() => {
+			started.resolve();
+			return credential.promise;
+		});
+		try {
+			const opening = recipient.open(['https://trace.wandb.ai/agents/otel/v1/traces']);
+			await started.promise;
+			await org.update(record.id, { enabled: false }, ACTOR);
+			credential.resolve('private-key');
+			await expect(opening).rejects.toThrow('changed');
+		} finally {
+			credential.resolve('private-key');
+			decrypt.mockRestore();
+		}
+	});
+
 	it('listKinds describes every built-in kind serializably in kind order', () => {
 		const store = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
 		const kinds = store.listKinds();
@@ -2152,6 +2230,7 @@ describe('ProjectIntegrationsStore', () => {
 			'motherduck',
 			'mysql',
 			'otlp_logs',
+			'otlp_traces',
 			'postgres',
 			'pyspark',
 			'python_package_index',

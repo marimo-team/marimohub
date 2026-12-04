@@ -1,3 +1,4 @@
+import { chatTraceConfig, traceDestination } from './kinds/chatTraces';
 import { mcpServerConfig } from './kinds/mcpServer';
 import { resolveAgentContext } from './agentContext';
 import type { AgentContextSource } from './agentContext';
@@ -1759,10 +1760,44 @@ class ScopedIntegrationsStore {
 		return { head, def, version, browse: def.browse, config: parsed, probe };
 	}
 
-	async assertChatServerCurrent(scope: IntegrationScope, expected: IntegrationRecord) {
+	async assertChatIntegrationCurrent(
+		scope: IntegrationScope,
+		expected: IntegrationRecord,
+		kind: 'mcp_server' | 'otlp_traces',
+	) {
 		const head = await this.getHead(scope, expected.id);
-		if (head.kind !== 'mcp_server' || !head.enabled || head.updated_at !== expected.updated_at)
-			throw new ValidationError('The MCP server configuration changed.');
+		if (
+			head.kind !== kind ||
+			!head.enabled ||
+			head.updated_at !== expected.updated_at ||
+			head.current_version !== expected.current_version
+		) {
+			throw new ValidationError(
+				kind === 'mcp_server'
+					? 'The MCP server configuration changed.'
+					: 'The trace destination changed.',
+			);
+		}
+	}
+
+	async openChatTrace(
+		scope: IntegrationScope,
+		head: IntegrationRecord,
+		endpoints: readonly string[],
+	) {
+		await this.assertChatIntegrationCurrent(scope, head, 'otlp_traces');
+		const current = await this.loadCurrent(scope, head);
+		const settings = parseStoredWithPlaceholders({
+			schema: chatTraceConfig,
+			paths: this.registry.secretPathsOf(head.kind),
+			stored: current.config,
+		});
+		if (!settings) throw new ValidationError('Invalid stored trace destination.');
+		if (!endpoints.includes(settings.destination.url))
+			throw new ValidationError('Trace endpoint is unavailable.');
+		return traceDestination(
+			chatTraceConfig.parse(await this.open(scope, head.id, current.def, current.config)),
+		);
 	}
 
 	async openChatServer(
@@ -1770,7 +1805,7 @@ class ScopedIntegrationsStore {
 		head: IntegrationRecord,
 		allowedEndpoints: readonly string[],
 	) {
-		await this.assertChatServerCurrent(scope, head);
+		await this.assertChatIntegrationCurrent(scope, head, 'mcp_server');
 		const current = await this.loadCurrent(scope, head);
 		const settings = mcpServerConfig.parse({ ...current.config, bearer_token: undefined });
 		if (!settings.allowed_tools?.length) return settings;
@@ -2676,6 +2711,26 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		].sort((a, b) => a.head.name.localeCompare(b.head.name));
 	}
 
+	async listChatTraceDestinations(projectId: ProjectId) {
+		const active = await this.activeIntegrations(projectId);
+		return active
+			.filter(({ head }) => head.kind === 'otlp_traces')
+			.map(({ head }) => ({
+				id: head.id,
+				revision: head.updated_at,
+				open: async (endpoints: readonly string[]) => {
+					const destination = await this.withBrowseScope(projectId, head.id, (scope) =>
+						this.store.openChatTrace(scope, head, endpoints),
+					);
+					// Resolving an external secret may outlive an override or credential rotation.
+					await this.withBrowseScope(projectId, head.id, (scope) =>
+						this.store.assertChatIntegrationCurrent(scope, head, 'otlp_traces'),
+					);
+					return destination;
+				},
+			}));
+	}
+
 	async listChatServers(projectId: ProjectId) {
 		const active = await this.activeIntegrations(projectId);
 		return active
@@ -2686,7 +2741,7 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 				revision: head.updated_at,
 				assertCurrent: () =>
 					this.withBrowseScope(projectId, head.id, (scope) =>
-						this.store.assertChatServerCurrent(scope, head),
+						this.store.assertChatIntegrationCurrent(scope, head, 'mcp_server'),
 					),
 				open: (allowedEndpoints: readonly string[]) =>
 					this.withBrowseScope(projectId, head.id, (scope) =>
@@ -2716,7 +2771,7 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		context: SessionRenderContext,
 	): Promise<SessionRender | undefined> {
 		const active = (await this.activeIntegrations(projectId)).filter(
-			({ head }) => head.kind !== 'mcp_server',
+			({ head }) => head.kind !== 'mcp_server' && head.kind !== 'otlp_traces',
 		);
 		if (active.length === 0) return undefined;
 

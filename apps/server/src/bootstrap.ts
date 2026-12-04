@@ -15,6 +15,7 @@ import { validateServerEnv } from './env';
 import { startServerLifecycle } from './serverLifecycle';
 import { logEvent } from './log';
 import { fanoutMetrics, OtelMetrics, WideEventMetrics } from './metrics';
+import { exportChatTrace } from './chatTraceExporter';
 import { buildVersion, startOtel } from './otel';
 import { onceAsync, settleAllWithin } from './promise';
 import { serveSpaFallback, serveStaticWithCache } from './staticCache';
@@ -174,6 +175,8 @@ export async function bootstrap(
 				}),
 			prepareDeps: async (deps) => {
 				await prepareDeps?.(deps);
+				if (validatedEnv.OTEL_SDK_DISABLED?.toLowerCase() !== 'true')
+					deps.exportChatTrace = exportChatTrace;
 				deps.sandbox.thumbnailDeadline = () => thumbnailDeadline;
 				// Installed for metrics-only mode too: RED metrics still record, spans don't.
 				const tracing = otel

@@ -1109,6 +1109,40 @@ paths:
       responses:
         '204':
           description: Accepted.
+  /kinds/otlp_traces/config:
+    summary: OpenTelemetry traces
+    description: Export project chat turns, model calls, and tool executions to
+      Weave or an OTLP collector.
+    x-kind-schema-version: 1
+    x-category: other
+    x-brand-color: '#F5A800'
+    x-secret-paths:
+      - destination.api_key
+      - destination.headers.*.value
+    x-supports-test: false
+    x-requirements: []
+    get:
+      operationId: read_otlp_traces_config
+      summary: Stored otlp_traces config
+      responses:
+        '200':
+          description: A stored config every reader and migration must accept.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/otlp_traces_stored'
+    put:
+      operationId: write_otlp_traces_config
+      summary: Input otlp_traces config
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/otlp_traces'
+      responses:
+        '204':
+          description: Accepted.
   /kinds/postgres/config:
     summary: PostgreSQL
     description: Direct Postgres connection for SQL cells and SQLAlchemy.
@@ -5777,6 +5811,205 @@ components:
         - auth
         - level
         - service_name
+      additionalProperties: false
+    otlp_traces:
+      type: object
+      properties:
+        destination:
+          oneOf:
+            - type: object
+              properties:
+                type:
+                  type: string
+                  const: weave
+                entity:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: W&B team or user name
+                project:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: W&B project for these traces
+                api_key:
+                  type: string
+                  minLength: 1
+                  x-marimohub-secret: true
+                  description: Forge API key for the destination project
+                  writeOnly: true
+                url:
+                  default: https://trace.wandb.ai/agents/otel/v1/traces
+                  description: Weave Agents OTLP traces endpoint
+                  type: string
+                  maxLength: 2048
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:\/[^\s?#]*)?$
+                    - pattern: ^https:\/\/
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) base URL with an authority, no userinfo,
+                    query, fragment, or port 0
+              required:
+                - type
+                - entity
+                - project
+                - api_key
+              additionalProperties: false
+            - type: object
+              properties:
+                type:
+                  type: string
+                  const: otlp
+                url:
+                  type: string
+                  maxLength: 2048
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:\/[^\s?#]*)?$
+                    - pattern: ^https:\/\/
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) base URL with an authority, no userinfo,
+                    query, fragment, or port 0
+                  description: Full OTLP/HTTP protobuf traces endpoint
+                headers:
+                  maxItems: 32
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                        pattern: ^[!#$%&'*+.^_`|~0-9A-Za-z-]+$
+                        description: HTTP header name
+                      value:
+                        type: string
+                        minLength: 1
+                        x-marimohub-secret: true
+                        description: Header value, stored as a secret
+                        writeOnly: true
+                    required:
+                      - name
+                      - value
+                    additionalProperties: false
+                  x-unique-by: name
+                  x-unique-case-insensitive: true
+                resource_attributes:
+                  description: Resource attributes attached to each trace
+                  type: object
+                  propertyNames:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  additionalProperties:
+                    type: string
+                    maxLength: 1024
+              required:
+                - type
+                - url
+              additionalProperties: false
+          discriminator:
+            propertyName: type
+      required:
+        - destination
+      additionalProperties: false
+    otlp_traces_stored:
+      type: object
+      properties:
+        destination:
+          oneOf:
+            - type: object
+              properties:
+                type:
+                  type: string
+                  const: weave
+                entity:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: W&B team or user name
+                project:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: W&B project for these traces
+                api_key:
+                  oneOf:
+                    - $ref: '#/components/schemas/ManagedStoredSecret'
+                    - $ref: '#/components/schemas/ReferenceStoredSecret'
+                  x-marimohub-secret: true
+                  description: Forge API key for the destination project
+                url:
+                  default: https://trace.wandb.ai/agents/otel/v1/traces
+                  description: Weave Agents OTLP traces endpoint
+                  type: string
+                  maxLength: 2048
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:\/[^\s?#]*)?$
+                    - pattern: ^https:\/\/
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) base URL with an authority, no userinfo,
+                    query, fragment, or port 0
+              required:
+                - type
+                - entity
+                - project
+                - api_key
+                - url
+              additionalProperties: false
+            - type: object
+              properties:
+                type:
+                  type: string
+                  const: otlp
+                url:
+                  type: string
+                  maxLength: 2048
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:\/[^\s?#]*)?$
+                    - pattern: ^https:\/\/
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) base URL with an authority, no userinfo,
+                    query, fragment, or port 0
+                  description: Full OTLP/HTTP protobuf traces endpoint
+                headers:
+                  maxItems: 32
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                        pattern: ^[!#$%&'*+.^_`|~0-9A-Za-z-]+$
+                        description: HTTP header name
+                      value:
+                        oneOf:
+                          - $ref: '#/components/schemas/ManagedStoredSecret'
+                          - $ref: '#/components/schemas/ReferenceStoredSecret'
+                        x-marimohub-secret: true
+                        description: Header value, stored as a secret
+                    required:
+                      - name
+                      - value
+                    additionalProperties: false
+                  x-unique-by: name
+                  x-unique-case-insensitive: true
+                resource_attributes:
+                  description: Resource attributes attached to each trace
+                  type: object
+                  propertyNames:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  additionalProperties:
+                    type: string
+                    maxLength: 1024
+              required:
+                - type
+                - url
+              additionalProperties: false
+          discriminator:
+            propertyName: type
+      required:
+        - destination
       additionalProperties: false
     postgres:
       type: object

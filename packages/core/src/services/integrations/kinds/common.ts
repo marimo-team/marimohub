@@ -124,6 +124,11 @@ export const serviceUrlField = () =>
 				'A valid http(s) base URL with an authority, no userinfo, query, fragment, or port 0',
 		});
 
+export const httpsEndpointField = () =>
+	serviceUrlField()
+		.max(2048)
+		.regex(/^https:\/\//, 'Use an HTTPS endpoint');
+
 /** Appends a path to a configured base URL, tolerating a trailing slash. */
 export function serviceUrl(base: string, path: string): string {
 	const url = new URL(base);

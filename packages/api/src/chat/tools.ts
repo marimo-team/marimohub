@@ -1,3 +1,4 @@
+import type { ChatTrace } from './tracing';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { dynamicTool, jsonSchema } from 'ai';
@@ -59,6 +60,7 @@ export function reserveToolCall(state: ToolSessionState) {
 }
 
 export interface BuildToolsInput {
+	telemetry?: ChatTrace;
 	turn: TurnContext;
 	conversationId: string;
 	canPrompt: boolean;
@@ -235,7 +237,7 @@ export async function openToolSession(
 			state,
 			authorizeCall,
 			close,
-			buildTools({ turn, conversationId, canPrompt, signal, emit, onNotebookCreated }) {
+			buildTools({ telemetry, turn, conversationId, canPrompt, signal, emit, onNotebookCreated }) {
 				// Mutating tools run one at a time; read-only tools may overlap.
 				let mutations: Promise<unknown> = Promise.resolve();
 				const serialize = <T>(task: () => Promise<T>): Promise<T> => {
@@ -324,6 +326,7 @@ export async function openToolSession(
 						throw new Error('TOOL_FAILED: The tool could not start. Nothing changed.');
 					}
 					let reply: Awaited<ReturnType<Client['callTool']>>;
+					const finishTool = telemetry?.tool(definition.name, toolCallId);
 					try {
 						reply = await connection.client.callTool(
 							{ name: definition.external?.tool ?? definition.name, arguments: scoped },
@@ -331,7 +334,9 @@ export async function openToolSession(
 							{ signal, timeout: timeoutMs },
 						);
 						connection.checkReply?.(reply);
+						finishTool?.(reply.isError ? 'error' : 'complete');
 					} catch (error) {
+						finishTool?.(definition.readOnly ? 'error' : 'uncertain');
 						if (signal.aborted) throw error;
 						// The call may have reached the server; only the server's answer is known.
 						await complete(

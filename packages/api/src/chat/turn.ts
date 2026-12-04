@@ -1,3 +1,4 @@
+import type { ChatTrace } from './tracing';
 import type { ProjectIntegrationsService } from '@marimo-hub/core';
 import {
 	dynamicTool,
@@ -56,6 +57,7 @@ const PASSTHROUGH_CHUNKS = new Set<UIMessageChunk['type']>([
 type ChatUIMessage = UIMessage<{ created_at: string }, { permission: ConversationPermission }>;
 
 export interface RunTurnInput {
+	telemetry?: ChatTrace;
 	deps: ApiDeps;
 	model: LanguageModel;
 	context: string;
@@ -381,7 +383,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 					required: ['name'],
 					additionalProperties: false,
 				}),
-				execute: async (value) => {
+				execute: async (value, { toolCallId }) => {
 					turnSignal.throwIfAborted();
 					const limit = reserveToolCall(session.state);
 					if (limit) return limit;
@@ -389,6 +391,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 					const skill = inherited?.skills.find((skill) => skill.name === name);
 					if (!skill) throw new Error('Unknown agent skill.');
 					await session.authorizeCall(turnSignal);
+					input.telemetry?.tool('load_agent_skill', toolCallId)('complete');
 					return skill.content;
 				},
 			});
@@ -427,6 +430,16 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 			maxOutputTokens,
 			...(ai.chatProviderOptions ? { providerOptions: ai.chatProviderOptions } : {}),
 			stopWhen: [stepCountIs(MAX_PROVIDER_STEPS), stopAtLimits],
+			onLanguageModelCallStart: ({ callId, provider, modelId }) =>
+				input.telemetry?.modelStart(callId, provider, modelId),
+			onLanguageModelCallEnd: ({ callId, modelId, finishReason, usage }) =>
+				input.telemetry?.modelEnd(
+					callId,
+					modelId,
+					finishReason,
+					tokenCount(usage.inputTokens),
+					tokenCount(usage.outputTokens),
+				),
 			onStepEnd: (step) => {
 				logEvent({
 					level: 'info',

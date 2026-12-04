@@ -1855,6 +1855,13 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						default: '60',
 					},
 					{
+						id: 'MARIMOHUB_CHAT_TRACE_ENDPOINTS',
+						name: 'Project chat trace endpoints',
+						description:
+							'Comma-separated list of exact HTTPS URLs permitted for project chat OTLP traces on the Node server. Empty disables export.',
+						example: 'https://trace.wandb.ai/agents/otel/v1/traces',
+					},
+					{
 						id: 'MARIMOHUB_CHAT_MCP_ENDPOINTS',
 						name: 'Project chat MCP endpoints',
 						description:
