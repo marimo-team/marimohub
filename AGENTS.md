@@ -195,9 +195,9 @@ These CAS-managed records also have one writer each:
 - `OAuthAuthorizationService` owns each short-lived MCP OAuth grant at
   `_system/oauth-authorizations/{authorization-id}.json`.
 - `HostRetryStore` owns each host mutation claim and receipt at
-  `_system/host-retries/{digest}.json` and the cleanup cursor at
-  `_system/host-retry-cleanup.json`, all updated by CAS. Maintenance compacts expired receipts
-  to heads and deletes the heads after 24 hours. Claims are reclaimable after a five-minute lease
+  `_system/host-retries/{digest}.json` and its expiry markers under
+  `_system/host-retry-expiry/`. The backfill cursor lives at
+  `_system/host-retry-cleanup.json`, updated by CAS. Keep the CAS head after receipt expiry. Claims are reclaimable after a five-minute lease
   if undispatched, or two to four minutes after the first claim if runtime-bound. Other
   dispatched claims never expire.
 - `OAuthRateLimitService` owns each shared MCP OAuth request window at

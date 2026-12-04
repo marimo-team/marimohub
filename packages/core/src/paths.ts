@@ -371,6 +371,9 @@ export const paths = {
 	eventIdempotency: (date: string, id: string) =>
 		`_system/events/${date}/_idempotency/${encodeURIComponent(id)}.json`,
 	hostRetryCleanup: '_system/host-retry-cleanup.json',
+	hostRetryExpiryPrefix: '_system/host-retry-expiry/',
+	hostRetryExpiry: (expires: string, id: string) =>
+		`_system/host-retry-expiry/${expires}_${id}.json`,
 	hostRetriesPrefix: '_system/host-retries/',
 	hostRetry: (digest: string) => `_system/host-retries/${digest}.json`,
 	idempotencyPrefix: '_system/idempotency/',

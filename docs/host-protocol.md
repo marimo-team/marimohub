@@ -156,8 +156,7 @@ authenticated user across all routes.
 Before you recover a claim that never expires, inspect the notebook. A new key can duplicate the
 mutation.
 
-Maintenance compacts expired receipts in pages of 100 records and deletes them 24 hours later.
-It keeps unresolved claims. Maintenance instances share cleanup progress.
+After a receipt expires, maintenance discards its response and retains one record per key.
 
 Request cancellation stops the wait. It cannot terminate a dispatched sandbox command or undo an
 accepted mutation. Use `runtime.cancel` to stop one run, or `runtime.interrupt` to interrupt all work.

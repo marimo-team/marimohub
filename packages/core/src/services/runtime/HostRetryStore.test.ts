@@ -1,12 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryBucket } from '../../testing/MemoryBucket';
-import {
-	HostRetryStore,
-	HOST_RETRY_REFRESH_MS,
-	HOST_RETRY_TOMBSTONE_GRACE_MS,
-	HOST_RETRY_WINDOW_MS,
-} from './HostRetryStore';
+import { HostRetryStore, HOST_RETRY_REFRESH_MS, HOST_RETRY_WINDOW_MS } from './HostRetryStore';
 import type { HostRetryClaim } from './HostRetryStore';
+import { Millis } from '../../duration';
 import { paths } from '../../paths';
 
 const reply = { status: 201, body: { id: 'one-notebook' } };
@@ -62,7 +58,7 @@ describe('shared host retry receipts', () => {
 		const acquired = await claim(store);
 		await store.dispatch(acquired);
 		await store.finish(acquired);
-		vi.advanceTimersByTime(HOST_RETRY_WINDOW_MS * 10);
+		vi.advanceTimersByTime(Millis.days(2));
 		expect(await store.compactExpired()).toBe(0);
 		expect(await new HostRetryStore(bucket).acquire('user', 'key', 'create', false)).toEqual({
 			kind: 'pending',
@@ -74,7 +70,11 @@ describe('shared host retry receipts', () => {
 		const store = new HostRetryStore(bucket);
 		const acquired = await claim(store);
 		await store.dispatch(acquired);
-		const put = vi.spyOn(bucket, 'put').mockRejectedValueOnce(new Error('Storage unavailable'));
+		const write = bucket.put.bind(bucket);
+		const put = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+			if (key === acquired.key) throw new Error('Storage unavailable');
+			return write(key, value, options);
+		});
 		await expect(store.finish(acquired, reply)).rejects.toThrow('Storage unavailable');
 		put.mockRestore();
 		expect(await new HostRetryStore(bucket).acquire('user', 'key', 'create', false)).toEqual({
@@ -157,9 +157,13 @@ describe('shared host retry receipts', () => {
 		await store.finish(acquired, reply);
 		vi.advanceTimersByTime(HOST_RETRY_WINDOW_MS + 1);
 		expect(await store.compactExpired()).toBe(1);
-		const compacted = await (await bucket.get(acquired.key))!.json();
+		const head = (await bucket.get(acquired.key))!;
+		const compacted = await head.json();
 		expect(compacted).not.toHaveProperty('reply');
 		expect(compacted).toMatchObject({ expires: 0 });
+		vi.advanceTimersByTime(Millis.days(2));
+		expect(await store.compactExpired()).toBe(0);
+		expect((await bucket.head(acquired.key))?.etag).toBe(head.etag);
 		await expect(store.finish(acquired, reply)).rejects.toThrow('no longer owned');
 		const next = await claim(store, 'key', 'another-create');
 		await store.dispatch(next);
@@ -176,40 +180,47 @@ describe('shared host retry receipts', () => {
 		await store.finish(first, reply);
 		const refresh = await store.acquire('user', 'key', 'create', true);
 		if (refresh.kind !== 'claimed') throw new Error('Expected refresh claim');
-		vi.advanceTimersByTime(HOST_RETRY_TOMBSTONE_GRACE_MS);
+		vi.advanceTimersByTime(Millis.days(1));
 		expect(await store.compactExpired()).toBe(1);
 		expect(await (await bucket.get(first.key))!.json()).toMatchObject({ expires: 0 });
 		await expect(store.finish(refresh.claim, reply)).rejects.toThrow('no longer owned');
 	});
 
-	it('deletes tombstones after the grace without touching unresolved claims', async () => {
+	it('replays the new notebook ID when cleanup read the expired receipt before key reuse', async () => {
 		vi.useFakeTimers();
 		const bucket = new MemoryBucket();
 		const store = new HostRetryStore(bucket);
-		const settled = await claim(store);
-		await store.finish(settled, reply);
-		const unresolved = await claim(store, 'unresolved');
-		await store.dispatch(unresolved);
-		vi.advanceTimersByTime(HOST_RETRY_WINDOW_MS + 1);
-		expect(await store.compactExpired()).toBe(1);
-		vi.advanceTimersByTime(HOST_RETRY_TOMBSTONE_GRACE_MS - 1);
-		expect(await store.compactExpired()).toBe(0);
-		expect(await bucket.get(settled.key)).not.toBeNull();
-		vi.advanceTimersByTime(1);
-		// An accepted race, as in IdempotencyService.prune: the Bucket port has no conditional delete,
-		// so an acquire of this key between the compactor's read and this delete loses its claim.
-		expect(await store.compactExpired()).toBe(1);
-		expect(await bucket.get(settled.key)).toBeNull();
-		expect(await store.acquire('user', 'unresolved', 'create', false)).toEqual({
-			kind: 'pending',
+		await store.compactExpired();
+		const original = await claim(store);
+		await store.finish(original, reply);
+		vi.advanceTimersByTime(Millis.hours(25));
+
+		const creator = new HostRetryStore(bucket);
+		const freshReply = { status: 201, body: { id: 'new-notebook' } };
+		const get = bucket.get.bind(bucket);
+		const read = vi.spyOn(bucket, 'get').mockImplementation(async (key) => {
+			const snapshot = await get(key);
+			if (key === original.key) {
+				read.mockRestore();
+				const reused = await claim(creator);
+				await creator.dispatch(reused);
+				await creator.finish(reused, freshReply);
+			}
+			return snapshot;
 		});
-		expect((await store.acquire('user', 'key', 'another-create', false)).kind).toBe('claimed');
+
+		await store.compactExpired();
+		expect(await creator.acquire('user', 'key', 'create', false)).toEqual({
+			kind: 'reply',
+			reply: freshReply,
+		});
 	});
 
 	it('does not let expiry cleanup overwrite a concurrently renewed claim', async () => {
 		vi.useFakeTimers();
 		const bucket = new MemoryBucket();
 		const store = new HostRetryStore(bucket);
+		await store.compactExpired();
 		const acquired = await claim(store);
 		await store.finish(acquired, reply);
 		vi.advanceTimersByTime(HOST_RETRY_WINDOW_MS + 1);
@@ -220,6 +231,63 @@ describe('shared host retry receipts', () => {
 		});
 		expect(await store.compactExpired()).toBe(0);
 		expect(await store.acquire('user', 'key', 'renewed', false)).toEqual({ kind: 'pending' });
+	});
+
+	it('indexes legacy receipts once and spends subsequent sweeps only on due work', async () => {
+		vi.useFakeTimers();
+		const bucket = new MemoryBucket();
+		const store = new HostRetryStore(bucket);
+		const legacy = paths.hostRetry('f'.repeat(64));
+		const record = {
+			schema_version: 1,
+			fingerprint: 'create',
+			claimed_at: Date.now(),
+			dispatched: false,
+		};
+		await Promise.all(
+			Array.from({ length: 101 }, (_, i) =>
+				bucket.put(
+					paths.hostRetry(i.toString(16).padStart(64, '0')),
+					JSON.stringify({ ...record, expires: 0 }),
+				),
+			),
+		);
+		await bucket.put(
+			legacy,
+			JSON.stringify({ ...record, reply, expires: Date.now() + HOST_RETRY_WINDOW_MS }),
+		);
+		await bucket.put(paths.hostRetryCleanup, JSON.stringify({ after: legacy }));
+		await store.compactExpired();
+		await new HostRetryStore(bucket).compactExpired();
+		const list = vi.spyOn(bucket, 'list');
+		const get = vi.spyOn(bucket, 'get');
+		expect(await store.compactExpired()).toBe(0);
+		expect(list.mock.calls.map(([options]) => options?.prefix)).toEqual([
+			paths.hostRetryExpiryPrefix,
+		]);
+		expect(get.mock.calls.map(([key]) => key)).toEqual([paths.hostRetryCleanup]);
+		vi.advanceTimersByTime(HOST_RETRY_WINDOW_MS);
+		expect(await store.compactExpired()).toBe(1);
+		expect(await (await bucket.get(legacy))!.json()).not.toHaveProperty('reply');
+	});
+
+	it('requeues a finish that was still publishing when its marker expired', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		const bucket = new MemoryBucket();
+		const store = new HostRetryStore(bucket);
+		await store.compactExpired();
+		const acquired = await claim(store);
+		const put = bucket.put.bind(bucket);
+		vi.spyOn(bucket, 'put').mockImplementationOnce(async (key, body, options) => {
+			const marker = await put(key, body, options);
+			vi.setSystemTime(Date.now() + HOST_RETRY_WINDOW_MS);
+			expect(await new HostRetryStore(bucket).compactExpired()).toBe(0);
+			return marker;
+		});
+		await store.finish(acquired, reply);
+		expect(await store.acquire('user', 'key', 'create', false)).toEqual({ kind: 'reply', reply });
+		vi.setSystemTime(Date.now() + HOST_RETRY_WINDOW_MS);
+		expect(await store.compactExpired()).toBe(1);
 	});
 
 	it('continues bounded cleanup across service restarts and preserves corrupt records', async () => {
@@ -234,8 +302,8 @@ describe('shared host retry receipts', () => {
 		const corruptKey = paths.hostRetry('0'.repeat(64));
 		await bucket.put(corruptKey, 'invalid json');
 		vi.advanceTimersByTime(HOST_RETRY_WINDOW_MS + 1);
-		expect(await store.compactExpired()).toBe(99);
-		expect(await new HostRetryStore(bucket).compactExpired()).toBe(2);
+		expect(await store.compactExpired()).toBe(100);
+		expect(await new HostRetryStore(bucket).compactExpired()).toBe(1);
 		expect(await new HostRetryStore(bucket).compactExpired()).toBe(0);
 		expect(await (await bucket.get(corruptKey))!.text()).toBe('invalid json');
 	});
