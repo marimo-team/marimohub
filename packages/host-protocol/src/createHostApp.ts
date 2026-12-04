@@ -204,19 +204,24 @@ export function createHostApp<
 		return response;
 	});
 	app.use('*', requestId());
+	const limitBody = bodyLimit({
+		maxSize: MAX_BODY_BYTES,
+		onError: () =>
+			HostProblemError.payloadTooLarge('Request body exceeds the host API limit').toResponse(),
+	});
 	app.use('*', async (c, next) => {
 		c.header('Cache-Control', 'no-store');
-		c.set('hostPrincipal', await platform.authenticate(c.req.raw));
-		await next();
+		const request = c.req.raw;
+		const principal = await platform.authenticate(request);
+		return limitBody(c, async () => {
+			// A replacement request means the limiter waited for the upload; credentials may have changed.
+			c.set(
+				'hostPrincipal',
+				c.req.raw === request ? principal : await platform.authenticate(c.req.raw),
+			);
+			await next();
+		});
 	});
-	app.use(
-		'*',
-		bodyLimit({
-			maxSize: MAX_BODY_BYTES,
-			onError: () =>
-				HostProblemError.payloadTooLarge('Request body exceeds the host API limit').toResponse(),
-		}),
-	);
 	app.use('*', async (c, next) => {
 		await platform.onAuthenticated?.(c.get('hostPrincipal'), contextOf(c));
 		if (c.req.method === 'HEAD') return unmatchedRoute(c);

@@ -13,7 +13,8 @@ Authorization: Bearer <hub-token>
 
 Every request requires a bearer token (personal, service-account, or configured external access
 token). The hub returns `401` for missing or invalid credentials before reading the request body.
-Hub permissions, notebook security labels, token grants, and account suspension still apply.
+After buffering a streamed body, the hub checks the credentials again. Hub permissions,
+notebook security labels, token grants, and account suspension still apply.
 
 The upstream transport is loopback-only. This endpoint adds authenticated remote connections.
 It has no local discovery record and does not claim full v1 conformance.
