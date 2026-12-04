@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
+import { parseEvents, streamEventSchema } from './testFixtures';
 import { createHostApp } from './createHostApp';
 import type { HostEvent, HostReply } from './events';
 import { MemoryHostRetryStore } from './memoryRetryStore';
@@ -33,7 +34,10 @@ const DECISION_PREFIX = 'fake:';
 function fakePlatform() {
 	const projects = new Map([['p1', { id: 'p1', name: 'Project' }]]);
 	const notebooks = new Map([
-		['p1/n1', { id: 'p1/n1', project_id: 'p1', name: 'Notebook', modified_at: '2026-01-01' }],
+		[
+			'p1/n1',
+			{ id: 'p1/n1', project_id: 'p1', name: 'Notebook', modified_at: '2026-01-01T00:00:00Z' },
+		],
 	]);
 	const writers = new Set(['alice']);
 	const running = new Map<string, Runtime>();
@@ -46,7 +50,7 @@ function fakePlatform() {
 		notebook: { id: 'local', operations: [] },
 	});
 	type Platform = HostPlatform<Principal, Notebook, Runtime, Snapshot>;
-	const ready: HostEvent = { event: 'ready', data: {} };
+	const ready: HostEvent = { event: 'ready', id: '1', data: {} };
 	const callRuntime = vi.fn<Platform['callRuntime']>(async (_principal, _runtime, request) =>
 		request.method === 'GET' ? reply(200, undefined, [ready]) : reply(200, {}),
 	);
@@ -232,32 +236,23 @@ function streamText(response: Response) {
 async function readUntilReady(response: Response): Promise<HostEvent[]> {
 	expect(response.status).toBe(200);
 	expect(response.headers.get('content-type')).toContain('text/event-stream');
-	const reader = response.body!.getReader();
-	const decoder = new TextDecoder();
-	let text = '';
-	while (!text.includes('event: ready\n')) {
-		const chunk = await reader.read();
-		if (chunk.done) break;
-		text += decoder.decode(chunk.value, { stream: true });
+	const stream = streamText(response);
+	try {
+		await stream.until('event: ready\n');
+		return parseEvents(stream.text);
+	} finally {
+		await stream.cancel();
 	}
-	await reader.cancel();
-	return text
-		.split('\n\n')
-		.filter((block) => block.startsWith('event:') || block.startsWith('id:'))
-		.map((block) => {
-			const fields = Object.fromEntries(
-				block.split('\n').map((line) => {
-					const [name, ...rest] = line.split(': ');
-					return [name, rest.join(': ')];
-				}),
-			);
-			return {
-				event: fields.event,
-				id: fields.id,
-				data: JSON.parse(fields.data ?? '{}') as Record<string, unknown>,
-			};
-		});
 }
+
+function snapshotAttachment(events: HostEvent[], schema: ReturnType<typeof streamEventSchema>) {
+	for (const event of events) schema.parse(event);
+	expect(events.at(-1)?.event).toBe('ready');
+	return events.find((event) => event.event === 'attachment')?.data.attachment;
+}
+
+const notebookEvent = streamEventSchema('NotebookStreamEvent');
+const catalogEvent = streamEventSchema('CatalogStreamEvent');
 
 describe('generic host app', () => {
 	it('executes scratch code, interrupts without a body, and replays the acknowledgement', async () => {
@@ -672,6 +667,28 @@ describe('generic host app', () => {
 			await stream.cancel();
 		}
 	});
+
+	it.each([null, 'editor-1'])(
+		'decodes notebook and catalog snapshots through ready with attachment identity %s',
+		async (identity) => {
+			const { request } = fakePlatform();
+			const notebook = streamText(
+				await request('GET', '/notebooks/p1%2Fn1/events', {
+					headers: identity === null ? {} : { 'Marimo-Attachment-Identity': identity },
+				}),
+			);
+			try {
+				await notebook.until('event: ready\n');
+				const notebookEvents = parseEvents(notebook.text);
+				const catalogEvents = await readUntilReady(await request('GET', '/events'));
+				const attachment = snapshotAttachment(notebookEvents, notebookEvent);
+				expect(attachment).toMatchObject({ identity, notebook_id: 'p1/n1' });
+				expect(snapshotAttachment(catalogEvents, catalogEvent)).toEqual(attachment);
+			} finally {
+				await notebook.cancel();
+			}
+		},
+	);
 
 	it('removes the attachment when the notebook stream fails before its first poll', async () => {
 		const { request, platform } = fakePlatform();
