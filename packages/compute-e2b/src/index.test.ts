@@ -953,6 +953,16 @@ describe('E2bCompute', () => {
 	});
 });
 
+function loadSdkStub(sdk: {
+	Sandbox: {
+		create?: () => Promise<unknown>;
+		connect?: () => Promise<unknown>;
+		list?: E2bSdk['Sandbox']['list'];
+	};
+}): () => Promise<E2bSdk> {
+	return async () => sdk as E2bSdk;
+}
+
 describe('createE2bClient', () => {
 	it('cleans up output that overflows before the SDK returns its handle', async () => {
 		const handle = {
@@ -964,8 +974,8 @@ describe('createE2bClient', () => {
 			options.onStdout('too much');
 			return handle;
 		});
-		const sdk: E2bSdk = { Sandbox: { connect: async () => ({ commands: { run } }) } };
-		const sandbox = await createE2bClient(baseConfig, async () => sdk).connect('e2b-1');
+		const sdk = { Sandbox: { connect: async () => ({ commands: { run } }) } };
+		const sandbox = await createE2bClient(baseConfig, loadSdkStub(sdk)).connect('e2b-1');
 		await expect(sandbox.commands.run('read', { maxOutputBytes: 1 })).rejects.toThrow();
 		expect(handle.wait).not.toHaveBeenCalled();
 		expect(handle.disconnect).toHaveBeenCalledOnce();
@@ -983,11 +993,11 @@ describe('createE2bClient', () => {
 					finish = resolve;
 				}),
 		};
-		const sdk: E2bSdk = {
+		const sdk = {
 			Sandbox: { connect: async () => ({ commands: { run: async () => handle } }) },
 		};
 		try {
-			const sandbox = await createE2bClient(baseConfig, async () => sdk).connect('e2b-1');
+			const sandbox = await createE2bClient(baseConfig, loadSdkStub(sdk)).connect('e2b-1');
 			const result = sandbox.commands.run('read', { maxOutputBytes: 1, timeoutMs });
 			await vi.advanceTimersByTimeAsync(timeoutMs === 0 ? 20_000 : 100);
 			expect(handle.kill).not.toHaveBeenCalled();
@@ -1014,10 +1024,10 @@ describe('createE2bClient', () => {
 			emit = options.onStdout;
 			return process;
 		});
-		const sdk: E2bSdk = {
+		const sdk = {
 			Sandbox: { connect: vi.fn(async () => ({ sandboxId: 'e2b-1', commands: { run } })) },
 		};
-		const client = createE2bClient(baseConfig, async () => sdk);
+		const client = createE2bClient(baseConfig, loadSdkStub(sdk));
 		const sandbox = await client.connect('e2b-1');
 		await expect(
 			sandbox.commands.run('read', { maxOutputBytes: 4, timeoutMs: 10 }),
@@ -1040,11 +1050,11 @@ describe('createE2bClient', () => {
 					completeStartup = resolve;
 				}),
 		);
-		const sdk: E2bSdk = {
+		const sdk = {
 			Sandbox: { connect: async () => ({ sandboxId: 'e2b-1', commands: { run } }) },
 		};
 		try {
-			const sandbox = await createE2bClient(baseConfig, async () => sdk).connect('e2b-1');
+			const sandbox = await createE2bClient(baseConfig, loadSdkStub(sdk)).connect('e2b-1');
 			const result = sandbox.commands.run('read', { maxOutputBytes: 4, timeoutMs: 10 });
 			const assertion = expect(result).rejects.toThrow('cancelled');
 			await vi.advanceTimersByTimeAsync(10);
@@ -1070,10 +1080,10 @@ describe('createE2bClient', () => {
 			options.onStderr('é');
 			return process;
 		});
-		const sdk: E2bSdk = {
+		const sdk = {
 			Sandbox: { connect: async () => ({ sandboxId: 'e2b-1', commands: { run } }) },
 		};
-		const sandbox = await createE2bClient(baseConfig, async () => sdk).connect('e2b-1');
+		const sandbox = await createE2bClient(baseConfig, loadSdkStub(sdk)).connect('e2b-1');
 		await expect(
 			sandbox.commands.run('read', { maxOutputBytes: 4, timeoutMs: 100 }),
 		).resolves.toEqual({ stdout: 'ab', stderr: 'é', exitCode: 0 });
@@ -1098,8 +1108,8 @@ describe('createE2bClient', () => {
 			if (stage === 'startup') throw failure;
 			return handle;
 		});
-		const sdk: E2bSdk = { Sandbox: { connect: async () => ({ commands: { run } }) } };
-		const sandbox = await createE2bClient(baseConfig, async () => sdk).connect('e2b-1');
+		const sdk = { Sandbox: { connect: async () => ({ commands: { run } }) } };
+		const sandbox = await createE2bClient(baseConfig, loadSdkStub(sdk)).connect('e2b-1');
 		await expect(sandbox.commands.run('bad', { maxOutputBytes: 6 })).resolves.toEqual({
 			stdout: 'out',
 			stderr: 'err',
@@ -1140,8 +1150,8 @@ describe('createE2bClient', () => {
 				onOutput = options.onStdout;
 				return handle;
 			});
-			const sdk: E2bSdk = { Sandbox: { connect: async () => ({ commands: { run } }) } };
-			const sandbox = await createE2bClient(baseConfig, async () => sdk).connect('e2b-1');
+			const sdk = { Sandbox: { connect: async () => ({ commands: { run } }) } };
+			const sandbox = await createE2bClient(baseConfig, loadSdkStub(sdk)).connect('e2b-1');
 			await expect(sandbox.commands.run('bad', { maxOutputBytes: 4 })).rejects.toThrow(
 				failureKind === 'transport'
 					? 'connection lost'
@@ -1165,10 +1175,10 @@ describe('createE2bClient', () => {
 		const create = vi.fn(async () => handle);
 		const connect = vi.fn(async () => handle);
 		const list = vi.fn(() => []);
-		const sdk: E2bSdk = { Sandbox: { create, connect, list } };
+		const sdk = { Sandbox: { create, connect, list } };
 		const client = createE2bClient(
 			{ apiKey: 'my-key', template: 'tpl', domain: 'e2b.internal' },
-			async () => sdk,
+			loadSdkStub(sdk),
 		);
 
 		await client.create({});
@@ -1183,8 +1193,22 @@ describe('createE2bClient', () => {
 		expect(list).toHaveBeenCalledWith({ apiKey: 'my-key', domain: 'e2b.internal' });
 	});
 
+	it('passes connection options to the default template and accepts legacy list results', async () => {
+		const create = vi.fn(async () => ({ sandboxId: 'e2b-1' }));
+		const info = { sandboxId: 'e2b-1', startedAt: '2026-01-01T00:00:00Z' };
+		const client = createE2bClient(
+			{ apiKey: 'my-key' },
+			loadSdkStub({
+				Sandbox: { create, list: async () => [info] },
+			}),
+		);
+		await client.create({});
+		expect(create).toHaveBeenCalledWith({ apiKey: 'my-key' });
+		await expect(client.list()).resolves.toEqual([info]);
+	});
+
 	it('runBackground does not throw when the SDK exposes no commands.kill', async () => {
-		const sdk: E2bSdk = {
+		const sdk = {
 			Sandbox: {
 				connect: vi.fn(async () => ({
 					sandboxId: 'e2b-1',
@@ -1195,7 +1219,7 @@ describe('createE2bClient', () => {
 				})),
 			},
 		};
-		const client = createE2bClient(baseConfig, async () => sdk);
+		const client = createE2bClient(baseConfig, loadSdkStub(sdk));
 		const sb = await client.connect('e2b-1');
 		const handle = await sb.commands.runBackground('sleep 1');
 		await expect(handle.kill()).resolves.toBeUndefined();
@@ -1211,7 +1235,7 @@ describe('createE2bClient', () => {
 	});
 
 	it('surfaces CommandExitError-like SDK failures as command results', async () => {
-		const sdk: E2bSdk = {
+		const sdk = {
 			Sandbox: {
 				create: vi.fn(async () => ({
 					sandboxId: 'e2b-1',
@@ -1230,7 +1254,7 @@ describe('createE2bClient', () => {
 				})),
 			},
 		};
-		const client = createE2bClient(baseConfig, async () => sdk);
+		const client = createE2bClient(baseConfig, loadSdkStub(sdk));
 		const sb = await client.create({});
 
 		await expect(sb.commands.run('bad')).resolves.toEqual({
@@ -1255,7 +1279,7 @@ describe('createE2bClient', () => {
 				];
 			}),
 		};
-		const sdk: E2bSdk = {
+		const sdk = {
 			Sandbox: {
 				connect: vi.fn(async () => ({
 					sandboxId: 'e2b-1',
@@ -1270,7 +1294,7 @@ describe('createE2bClient', () => {
 				list: vi.fn(() => paginator),
 			},
 		};
-		const client = createE2bClient(baseConfig, async () => sdk);
+		const client = createE2bClient(baseConfig, loadSdkStub(sdk));
 
 		await expect(client.list()).resolves.toEqual([
 			{
