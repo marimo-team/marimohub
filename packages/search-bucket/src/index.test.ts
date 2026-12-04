@@ -47,7 +47,7 @@ describe('bucket search index', () => {
 				(await index.head(scope, signal())).revision,
 				signal(),
 			);
-		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 24 * 3600_000);
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 24 * 3_600_000);
 		const put = vi.spyOn(bucket, 'put');
 		const remove = vi.spyOn(bucket, 'delete');
 		await index.prune(scope, signal());
@@ -82,7 +82,7 @@ describe('bucket search index', () => {
 			const index = new BucketSearchIndex(bucket);
 			await index.publish(scope, snapshot(), null, signal());
 			await bucket.put(searchPaths.scope(scope).snapshot(crypto.randomUUID()), '{}');
-			if (expired) vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 24 * 3600_000);
+			if (expired) vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 24 * 3_600_000);
 			const controller = new AbortController();
 			const list = bucket.list.bind(bucket);
 			vi.spyOn(bucket, 'list').mockImplementationOnce(async (options) => {
@@ -107,7 +107,7 @@ describe('bucket search index', () => {
 			await index.publish(scope, snapshot(), null, signal());
 			const paths = searchPaths.scope(scope);
 			for (let i = 0; i < count; i++) await bucket.put(paths.snapshot(crypto.randomUUID()), '{}');
-			vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 24 * 3600_000);
+			vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 24 * 3_600_000);
 			const controller = new AbortController();
 			const remove = bucket.delete.bind(bucket);
 			const deletions = vi.spyOn(bucket, 'delete').mockImplementationOnce(async (keys) => {
@@ -135,7 +135,7 @@ describe('bucket search index', () => {
 		const index = new BucketSearchIndex(bucket);
 		await index.publish(scope, snapshot(), null, signal());
 		await index.publish(scope, snapshot(2), (await index.head(scope, signal())).revision, signal());
-		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 24 * 3600_000);
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 24 * 3_600_000);
 		const list = bucket.list.bind(bucket);
 		vi.spyOn(bucket, 'list').mockImplementationOnce(async (options) => {
 			const result = await list(options);
@@ -393,7 +393,7 @@ describe('bucket search index', () => {
 		const old = await index.read(scope, signal());
 		await index.publish(scope, snapshot(2), old.revision, signal());
 		const now = Date.now();
-		vi.spyOn(Date, 'now').mockReturnValue(now + 2 * 24 * 3600_000);
+		vi.spyOn(Date, 'now').mockReturnValue(now + 2 * 24 * 3_600_000);
 		await index.prune(scope, signal());
 		const listed = await bucket.list({
 			prefix: `_system/search/projects/${scope.projectId}/notebooks/snapshots/`,

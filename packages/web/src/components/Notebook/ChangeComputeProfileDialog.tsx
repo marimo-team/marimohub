@@ -115,7 +115,7 @@ export function ChangeComputeProfileDialog({
 			pendingLabel="Saving..."
 		>
 			<p className="text-xs text-muted-foreground">
-				Choose separate resources for editing "{notebook.title}" and running it as an app.
+				Choose separate resources for editing &quot;{notebook.title}&quot; and running it as an app.
 			</p>
 			{stale && (
 				<p className="flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-500">

@@ -1417,7 +1417,7 @@ describe('OIDC routes', () => {
 		const user = await authenticator.authenticate(requestWithCookie(sessionCookie.split('=')[1]));
 
 		expect(user).not.toHaveProperty('entitlements');
-		expect(Date.parse(user!.entitlementsExpiresAt!)).toBeGreaterThan(Date.now() + 3500_000);
+		expect(Date.parse(user!.entitlementsExpiresAt!)).toBeGreaterThan(Date.now() + 3_500_000);
 	});
 
 	it('fails closed when no configured login group matches', async () => {

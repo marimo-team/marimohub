@@ -791,8 +791,8 @@ function CopyView({
 	return (
 		<div className="flex flex-col gap-4">
 			<p className="max-w-3xl text-muted-foreground">
-				Copy an integration's current config from a project you manage. Secrets are re-encrypted for
-				this project; the copy starts its own version history.
+				Copy an integration&apos;s current config from a project you manage. Secrets are
+				re-encrypted for this project; the copy starts its own version history.
 			</p>
 			{/* An errored roster must not masquerade as "no matching projects". */}
 			{projectsQuery.isError ? (
@@ -821,7 +821,7 @@ function CopyView({
 					You need the <code>manager</code> role on both projects to copy an integration.
 				</p>
 			) : sourcePid && (entriesQuery.isError || sourceProject.isError) ? (
-				<p className="text-destructive">Could not load that project's integrations.</p>
+				<p className="text-destructive">Could not load that project&apos;s integrations.</p>
 			) : sourcePid && canManageSource && entriesQuery.data !== undefined ? (
 				entries.length === 0 ? (
 					<p className="text-muted-foreground">That project has no integrations of its own.</p>
@@ -918,7 +918,7 @@ function EditorView({
 	const detail = opened?.detail;
 	if (!kind) {
 		// A stored custom kind may be unavailable after a deployment change.
-		return <p className="text-muted-foreground">This integration's kind is not available.</p>;
+		return <p className="text-muted-foreground">This integration&apos;s kind is not available.</p>;
 	}
 	if (editing && detailQuery.isError && !opened) {
 		return <p className="text-destructive">Could not load this integration. Go back and retry.</p>;

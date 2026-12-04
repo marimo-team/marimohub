@@ -327,7 +327,7 @@ function parseLabels(env: Env, key: string): Record<string, string> | undefined 
 }
 
 // Linux uids are unsigned 32-bit; Kubernetes rejects negatives at admission.
-const MAX_UID = 0xffff_ffff;
+const MAX_UID = 0xff_ff_ff_ff;
 
 function parseRunAsUser(env: Env, key: string): number | undefined {
 	const uid = parseIntEnv(env, key);

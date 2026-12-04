@@ -20,7 +20,7 @@ export const PreviewSourceSchema = z.discriminatedUnion('type', [
 			.min(1)
 			.regex(
 				// Git refs cannot contain ASCII controls or ref-expression operators.
-				// eslint-disable-next-line no-control-regex
+				// oxlint-disable-next-line no-control-regex, unicorn/no-hex-escape -- the pattern is published verbatim in OpenAPI
 				/^(?!@(?:$|\{))(?![-/])(?!.*(?:\.\.|\/\/|@\{|[\x00-\x20\x7f~^:?*[\\]))(?!.*(?:^|\/)\.)(?!.*\.lock(?:\/|$))[^/]+(?:\/[^/]+)*(?<![/.])$/,
 			),
 	}),

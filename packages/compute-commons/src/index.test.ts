@@ -816,7 +816,7 @@ describe('base64Encode', () => {
 
 	it('round-trips arbitrary bytes including a NUL and high bytes', () => {
 		const bytes = new Uint8Array([0x00, 0xff, 0xfe, 0x80, 0x7f]);
-		expect(base64Encode(bytes)).toBe(btoa('\x00\xff\xfe\x80\x7f'));
+		expect(base64Encode(bytes)).toBe(btoa('\u0000\u00ff\u00fe\u0080\u007f'));
 	});
 });
 

@@ -233,7 +233,7 @@ export class BucketSearchIndex implements SearchRetriever, SearchSnapshotStore {
 		const page = await this.bucket.list({ prefix: paths.snapshots, limit: 100 });
 		signal.throwIfAborted();
 		const expired = page.objects.filter(
-			(item) => item.key !== head.key && Date.now() - item.uploaded.getTime() > 24 * 3600_000,
+			(item) => item.key !== head.key && Date.now() - item.uploaded.getTime() > 24 * 3_600_000,
 		);
 		if (expired.length === 0) return;
 		signal.throwIfAborted();

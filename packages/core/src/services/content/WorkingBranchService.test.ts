@@ -435,7 +435,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 				'{}',
 			);
 		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-		const now = Date.now() + 26 * 3600_000;
+		const now = Date.now() + 26 * 3_600_000;
 		expect(await service.pruneExpiredPayloads(now)).toBe(0);
 		expect(log).toHaveBeenCalledWith(expect.stringContaining('working_branch.cleanup_failed'));
 		expect(await (await env.bucket.get(WORKING_BRANCH_CLEANUP_KEY))!.json()).toHaveProperty(
@@ -449,7 +449,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 	});
 	it('does not rewrite the cleanup cursor when one page covers every record', async () => {
 		const put = vi.spyOn(env.bucket, 'put');
-		expect(await service.pruneExpiredPayloads(Date.now() + 26 * 3600_000)).toBe(0);
+		expect(await service.pruneExpiredPayloads(Date.now() + 26 * 3_600_000)).toBe(0);
 		expect(put).not.toHaveBeenCalled();
 		expect(await env.bucket.get(WORKING_BRANCH_CLEANUP_KEY)).toBeNull();
 	});
@@ -979,7 +979,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 	it('expires completed payloads while retaining replay receipts', async () => {
 		write('dashboard.py', 'saved');
 		const saved = await save('one');
-		await service.pruneExpiredPayloads(Date.now() + 2 * 86400_000);
+		await service.pruneExpiredPayloads(Date.now() + 2 * 86_400_000);
 		expect(await env.bucket.get(workingBranchPaths(pid, nid).capture(saved.id))).toBeNull();
 		expect((await save('one')).state).toBe('complete');
 	});
@@ -1140,7 +1140,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		vi.mocked(writer.prepareCommit).mockRejectedValueOnce(new Error('provider unavailable'));
 		await expect(save('abandoned')).rejects.toThrow('provider unavailable');
 		const record = await new WorkingBranchStore(env.bucket).read(pid, nid);
-		expect(await service.pruneExpiredPayloads(Date.now() + 26 * 3600_000)).toBe(1);
+		expect(await service.pruneExpiredPayloads(Date.now() + 26 * 3_600_000)).toBe(1);
 		expect((await service.getSave(pid, nid, record.active_save!)).state).toBe('expired');
 		expect((await new WorkingBranchStore(env.bucket).read(pid, nid)).active_save).toBeUndefined();
 	});
@@ -1148,7 +1148,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		write('dashboard.py', 'captured');
 		vi.mocked(writer.advanceBranch).mockRejectedValueOnce(new Error('response lost'));
 		const result = await save('unresolved');
-		expect(await service.pruneExpiredPayloads(Date.now() + 26 * 3600_000)).toBe(0);
+		expect(await service.pruneExpiredPayloads(Date.now() + 26 * 3_600_000)).toBe(0);
 		expect((await service.getSave(pid, nid, result.id)).state).toBe('ref_dispatched');
 		expect(await service.recovery(pid, nid, result.id)).toBeInstanceOf(Uint8Array);
 	});
@@ -1246,7 +1246,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		await expect(save('abandoned')).rejects.toThrow();
 		const record = await new WorkingBranchStore(env.bucket).read(pid, nid);
 		await env.notebooks.deleteNotebook(pid, nid, ACTOR);
-		expect(await service.pruneExpiredPayloads(Date.now() + 26 * 3600_000)).toBe(1);
+		expect(await service.pruneExpiredPayloads(Date.now() + 26 * 3_600_000)).toBe(1);
 		expect((await service.getSave(pid, nid, record.active_save!)).state).toBe('expired');
 		expect((await new WorkingBranchStore(env.bucket).read(pid, nid)).state).toBe('deleted');
 	});

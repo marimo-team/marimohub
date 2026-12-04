@@ -2,6 +2,9 @@ import cloudflare from '@cloudflare/oxlint-config';
 import { vitestTaskCache } from '@marimo-hub/vite-config';
 import { defineConfig } from 'vite-plus';
 
+const typeSafeSources =
+	'packages/{core,auth-*,credentials-*,database-browser-*,embeddings-http,iac,metadata-*,notify-*,search-*,secrets-*,source-control-*,storage-*}/src';
+
 // Root Vite+ workspace config. Per-package configs live in each package and
 // inherit/override these defaults. See https://viteplus.dev/guide/
 export default defineConfig({
@@ -22,7 +25,9 @@ export default defineConfig({
 	},
 	lint: {
 		jsPlugins: cloudflare.jsPlugins?.filter(
-			(plugin) => typeof plugin === 'object' && plugin.name === 'quality',
+			(plugin) =>
+				typeof plugin === 'object' &&
+				(plugin.name === 'quality' || plugin.name === 'no-only-tests'),
 		),
 		plugins: [
 			'react',
@@ -64,6 +69,7 @@ export default defineConfig({
 			'quality/no-widen-then-assert': 'error',
 			'eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
 			'react/react-in-jsx-scope': 'off',
+			'no-only-tests/no-only-tests': 'error',
 
 			// --- consistency + bug-catchers ---
 			'eslint/eqeqeq': ['error', 'always', { null: 'ignore' }],
@@ -77,6 +83,10 @@ export default defineConfig({
 			'unicorn/prefer-import-meta-properties': 'error',
 			'eslint/no-console': ['error', { allow: ['warn', 'error'] }],
 
+			'typescript/ban-ts-comment': 'error',
+			'typescript/no-non-null-asserted-nullish-coalescing': 'error',
+			'typescript/no-unsafe-function-type': 'error',
+			'typescript/no-empty-object-type': ['error', { allowInterfaces: 'with-single-extends' }],
 			'typescript/no-explicit-any': 'error',
 			'typescript/array-type': ['error', { default: 'array' }],
 
@@ -98,6 +108,15 @@ export default defineConfig({
 			'typescript/require-array-sort-compare': ['error', { ignoreStringArrays: true }],
 			'typescript/no-deprecated': 'error',
 
+			'unicorn/consistent-empty-array-spread': 'error',
+			'unicorn/no-abusive-eslint-disable': 'error',
+			'unicorn/no-hex-escape': 'error',
+			'unicorn/no-magic-array-flat-depth': 'error',
+			'unicorn/no-typeof-undefined': 'error',
+			'unicorn/numeric-separators-style': [
+				'error',
+				{ onlyIfContainsSeparator: true, number: { minimumDigits: 4, groupLength: 3 } },
+			],
 			'unicorn/prefer-node-protocol': 'error',
 			'unicorn/throw-new-error': 'error',
 			'unicorn/prefer-string-replace-all': 'error',
@@ -134,6 +153,12 @@ export default defineConfig({
 			'unicorn/explicit-length-check': 'error',
 			'unicorn/no-instanceof-array': 'error',
 			'react/jsx-no-useless-fragment': 'error',
+			'react/checked-requires-onchange-or-readonly': 'error',
+			'react/jsx-no-comment-textnodes': 'error',
+			'react/jsx-no-script-url': 'error',
+			'react/jsx-no-target-blank': 'error',
+			'react/no-unknown-property': 'error',
+			'react/no-unescaped-entities': 'error',
 			'react/no-array-index-key': 'error',
 
 			// --- autofixable style cleanups ---
@@ -197,6 +222,20 @@ export default defineConfig({
 			// loops are intentionally sequential (CAS retries, ordered writes).
 
 			// --- correctness + foot-guns ---
+			'eslint/array-callback-return': 'error',
+			'eslint/no-array-constructor': 'error',
+			'eslint/no-empty': ['error', { allowEmptyCatch: true }],
+			'eslint/no-case-declarations': 'error',
+			'eslint/no-extra-bind': 'error',
+			'eslint/no-fallthrough': 'error',
+			'eslint/no-new-wrappers': 'error',
+			'eslint/no-prototype-builtins': 'error',
+			'eslint/no-regex-spaces': 'error',
+			'eslint/no-unexpected-multiline': 'error',
+			'eslint/no-var': 'error',
+			'oxc/approx-constant': 'error',
+			'oxc/bad-bitwise-operator': 'error',
+			'oxc/misrefactored-assign-op': 'error',
 			'eslint/no-self-compare': 'error',
 			'eslint/no-unmodified-loop-condition': 'error',
 			'eslint/no-constructor-return': 'error',
@@ -267,6 +306,7 @@ export default defineConfig({
 			'react/no-unstable-nested-components': 'error',
 
 			// --- imports / architecture ---
+			'import/export': 'error',
 			'import/no-cycle': 'error',
 			'import/no-duplicates': 'error',
 			'import/no-self-import': 'error',
@@ -299,7 +339,7 @@ export default defineConfig({
 		},
 		overrides: [
 			{
-				files: ['packages/core/src/**/*.ts'],
+				files: [`${typeSafeSources}/**/*.ts`],
 				rules: {
 					'typescript/no-unsafe-argument': 'error',
 					'typescript/no-unsafe-assignment': 'error',
@@ -310,9 +350,9 @@ export default defineConfig({
 			},
 			{
 				files: [
-					'packages/core/src/**/*.test.ts',
-					'packages/core/src/testing/**',
-					'packages/core/src/**/*Testkit.ts',
+					`${typeSafeSources}/**/*.test.ts`,
+					`${typeSafeSources}/testing/**`,
+					`${typeSafeSources}/**/*Testkit.ts`,
 				],
 				rules: {
 					'typescript/no-unsafe-argument': 'off',
@@ -324,7 +364,10 @@ export default defineConfig({
 			},
 			{
 				files: ['**/*.{ts,tsx,mts,cts}'],
-				rules: { 'typescript/use-unknown-in-catch-callback-variable': 'error' },
+				rules: {
+					'typescript/use-unknown-in-catch-callback-variable': 'error',
+					'typescript/no-require-imports': 'error',
+				},
 			},
 			{
 				// Tests and test helpers may use `any`, log freely, and stringify/spread
@@ -341,6 +384,7 @@ export default defineConfig({
 					'quality/no-chained-type-assertions': 'off',
 					'quality/no-object-parameters': 'off',
 					'typescript/no-explicit-any': 'off',
+					'eslint/no-empty': 'off',
 					'eslint/no-console': 'off',
 					'typescript/no-base-to-string': 'off',
 					'typescript/no-misused-spread': 'off',

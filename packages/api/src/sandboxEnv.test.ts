@@ -313,7 +313,7 @@ describe('resolveJobSandboxEnv', () => {
 			const exchange = vi.fn(async () => ({
 				accessKeyId: `AK${++issued}`,
 				secretAccessKey: 'SK',
-				expiration: new Date(Date.now() + 3600_000).toISOString(),
+				expiration: new Date(Date.now() + 3_600_000).toISOString(),
 			}));
 			const config = makeTestWif({ exchange });
 			const first = context({ run: { timeout_seconds: 1800 } });

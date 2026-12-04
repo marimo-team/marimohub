@@ -69,7 +69,7 @@ function validateEndpoint(endpoint: string, headers: Record<string, string>): vo
 	for (const [name, value] of Object.entries(headers)) {
 		if (
 			!HTTP_HEADER_NAME_REGEX.test(name) ||
-			/[^\x20-\x7e]/.test(value) ||
+			/[^\u0020-\u007e]/.test(value) ||
 			RESERVED_HEADER_REGEX.test(name)
 		) {
 			throw new ValidationError('Invalid OTLP authentication header.');

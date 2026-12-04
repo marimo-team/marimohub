@@ -423,7 +423,9 @@ function objectChanged(): IcebergHttpBrokerError {
 
 function isStrongEtag(value: string | undefined): boolean {
 	return (
-		value !== undefined && !value.startsWith('W/') && /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(value)
+		value !== undefined &&
+		!value.startsWith('W/') &&
+		/^"[\u0021\u0023-\u007e\u0080-\u00ff]*"$/.test(value)
 	);
 }
 

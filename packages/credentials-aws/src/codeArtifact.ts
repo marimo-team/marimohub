@@ -29,7 +29,7 @@ const responseSchema = z.object({
 		.string()
 		.min(1)
 		.max(16384)
-		.regex(/^[\x21-\x7e]+$/),
+		.regex(/^[\u0021-\u007e]+$/),
 	expiration: z.number(),
 });
 
@@ -148,7 +148,7 @@ export class AwsCodeArtifactCredentials implements PackageRegistryCredentialProv
 				expiresAt: new Date(parsed.expiration * 1000).toISOString(),
 			};
 		} catch (error) {
-			const cause = signal?.aborted ? signal.reason : error;
+			const cause: unknown = signal?.aborted ? signal.reason : error;
 			if (
 				signal?.aborted ||
 				(cause instanceof DOMException && ['AbortError', 'TimeoutError'].includes(cause.name))

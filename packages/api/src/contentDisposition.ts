@@ -10,7 +10,7 @@ export function objectContentDisposition(key: string, inline: boolean): string {
 	const fallback =
 		safe
 			.normalize('NFKD')
-			.replaceAll(/[^\x20-\x7e]/g, '_')
+			.replaceAll(/[^\u0020-\u007e]/g, '_')
 			.replaceAll(/["%;]/g, '_')
 			.slice(0, 150) || 'download';
 	const encoded = encodeURIComponent(safe).replaceAll(

@@ -116,7 +116,7 @@ describe('search lifecycle across deployments', () => {
 		expect(await late).toBe(false);
 		expect(await f.index.publish(f.scope, old.snapshot, old.revision, signal())).toBe(false);
 		expect((await f.bucket.list({ prefix: f.paths.pages })).objects.length).toBeGreaterThan(0);
-		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 3600_000);
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 3_600_000);
 		await f.indexer().tick(signal());
 		expect((await f.bucket.list({ prefix: f.paths.pages })).objects).toEqual([]);
 		expect((await f.bucket.list({ prefix: f.paths.snapshots })).objects).toEqual([]);

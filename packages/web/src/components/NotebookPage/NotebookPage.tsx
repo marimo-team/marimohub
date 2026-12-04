@@ -861,8 +861,8 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 						>
 							<AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-500" />
 							<span>
-								This notebook was updated in its git repository since this session started — you're
-								viewing an older version.
+								This notebook was updated in its git repository since this session started —
+								you&apos;re viewing an older version.
 							</span>
 							{session?.can?.stop && (
 								<Button

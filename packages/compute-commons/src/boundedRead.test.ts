@@ -157,14 +157,17 @@ describe('bounded sandbox reads', () => {
 		},
 	);
 
-	it.each(['', '\x00\xff\x80x'])('accepts binary content at the exact limit', async (content) => {
-		const result = await readBoundedFile(
-			'/workspace/file',
-			{ maxBytes: content.length, timeoutMs: 100 },
-			async () => ({ success: true, stdout: btoa(content), stderr: '' }),
-		);
-		expect(result).toEqual({ success: true, content: btoa(content), encoding: 'base64' });
-	});
+	it.each(['', '\u0000\u00ff\u0080x'])(
+		'accepts binary content at the exact limit',
+		async (content) => {
+			const result = await readBoundedFile(
+				'/workspace/file',
+				{ maxBytes: content.length, timeoutMs: 100 },
+				async () => ({ success: true, stdout: btoa(content), stderr: '' }),
+			);
+			expect(result).toEqual({ success: true, content: btoa(content), encoding: 'base64' });
+		},
+	);
 
 	it.each([
 		['not_found', 'NOT_FOUND'],

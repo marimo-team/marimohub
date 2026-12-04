@@ -74,7 +74,7 @@ export async function assertGitPackLimits(pack: Uint8Array, repository: string):
 		try {
 			inflater.end(cursor.bytes.subarray(cursor.position));
 			for await (const chunk of inflater) {
-				if (expanded + chunk.length > size) throw invalid();
+				if (!Buffer.isBuffer(chunk) || expanded + chunk.length > size) throw invalid();
 				delta?.set(chunk, expanded);
 				expanded += chunk.length;
 			}

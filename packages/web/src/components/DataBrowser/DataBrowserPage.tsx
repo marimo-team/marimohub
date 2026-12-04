@@ -1014,7 +1014,9 @@ function TableDetail({
 				</tbody>
 			</table>
 			{columns.length === 0 && (
-				<p className="text-xs text-muted-foreground">No columns match "{columnFilter}".</p>
+				<p className="text-xs text-muted-foreground">
+					No columns match &quot;{columnFilter}&quot;.
+				</p>
 			)}
 		</div>
 	);
