@@ -603,7 +603,7 @@ export class NotebookPreviewService {
 				if (error instanceof NotFoundError) {
 					const parent = await this.notebooks
 						.getNotebookMeta(pid, group.notebook_id)
-						.catch((failure) => {
+						.catch((failure: unknown) => {
 							if (failure instanceof NotFoundError) return null;
 							throw failure;
 						});
@@ -929,7 +929,7 @@ export class NotebookPreviewService {
 			if (error instanceof NotFoundError) {
 				const parent = await this.notebooks
 					.getNotebookMeta(record.project_id, record.notebook_id)
-					.catch((failure) => {
+					.catch((failure: unknown) => {
 						if (failure instanceof NotFoundError) return null;
 						throw failure;
 					});

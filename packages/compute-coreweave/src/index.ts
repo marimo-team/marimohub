@@ -1027,7 +1027,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 				await stdin.close({ timeoutMs: options?.timeout ?? 10_000 });
 			})();
 			const [, { stdout, stderr, result }] = await Promise.all([
-				sending.catch((error) => {
+				sending.catch((error: unknown) => {
 					// A missing receiver can exit before the SDK accepts stdin.
 					if (process.poll() !== 127) throw error;
 				}),

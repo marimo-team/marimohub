@@ -239,7 +239,7 @@ export class SessionRetirer {
 		const fencePublication = async () => {
 			const source = await this.deps.notebooks
 				.getNotebookSource(selected.project_id, selected.notebook_id)
-				.catch((error) => {
+				.catch((error: unknown) => {
 					if (error instanceof NotFoundError) return null;
 					throw error;
 				});

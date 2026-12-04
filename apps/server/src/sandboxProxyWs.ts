@@ -212,7 +212,7 @@ export function attachSandboxProxyUpgrade(
 				});
 				proxyReq.end();
 			})
-			.catch((err) => {
+			.catch((err: unknown) => {
 				logEvent({
 					level: 'error',
 					event: 'sandbox_proxy_ws_error',

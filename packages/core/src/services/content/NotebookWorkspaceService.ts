@@ -802,7 +802,7 @@ export class NotebookWorkspaceService {
 						.then((renewedEtag) => {
 							etag = renewedEtag;
 						})
-						.catch((error) => {
+						.catch((error: unknown) => {
 							leaseLost = true;
 							throw error;
 						})

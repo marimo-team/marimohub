@@ -1064,7 +1064,7 @@ describe('JobScheduler', () => {
 				)
 				.then(
 					() => null,
-					(error) => error,
+					(error: unknown) => error,
 				);
 			const claim = vi.spyOn(env.jobRuns, 'claimOccurrence');
 			const clock = scheduler(fakeRunner(env), { config: NO_DISPATCH_CONFIG });

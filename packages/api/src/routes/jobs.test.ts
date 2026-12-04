@@ -725,9 +725,7 @@ describe('Job routes', () => {
 	it('bounds concurrent manual triggers atomically', async () => {
 		const job = await createJob();
 		const responses = await Promise.all(
-			Array.from({ length: 24 }, () =>
-				Promise.resolve(request('POST', `${base()}/${job.id}/runs`)),
-			),
+			Array.from({ length: 24 }, async () => request('POST', `${base()}/${job.id}/runs`)),
 		);
 		expect(responses.filter((response) => response.status === 201)).toHaveLength(20);
 		expect(responses.filter((response) => response.status === 429)).toHaveLength(4);
@@ -739,10 +737,8 @@ describe('Job routes', () => {
 		const job = await createJob();
 		const url = `${base()}/${job.id}/runs`;
 		const responses = await Promise.all(
-			Array.from({ length: 100 }, (_, i) =>
-				Promise.resolve(
-					replicas[i % 2]('POST', url, undefined, { 'idempotency-key': `burst-${i}` }),
-				),
+			Array.from({ length: 100 }, async (_, i) =>
+				replicas[i % 2]('POST', url, undefined, { 'idempotency-key': `burst-${i}` }),
 			),
 		);
 		const runs = await Promise.all(responses.map((response) => expectOk<any>(response, 201)));
@@ -840,9 +836,7 @@ describe('Job routes', () => {
 			await expectError(await limited('POST', url, undefined, headers), 429, 'RESOURCE_EXHAUSTED');
 			await expectOk(await limited('POST', `${url}/${accepted.run_id}/cancel`));
 			const responses = await Promise.all(
-				Array.from({ length: 8 }, () =>
-					Promise.resolve(withLimit(1)('POST', url, undefined, headers)),
-				),
+				Array.from({ length: 8 }, async () => withLimit(1)('POST', url, undefined, headers)),
 			);
 			const retries = await Promise.all(
 				responses.map((response) => expectOk<JobRun>(response, 201)),

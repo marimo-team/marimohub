@@ -184,7 +184,7 @@ export class ReconciliationService {
 		const deadline = Date.now() + CLAIM_CLEANUP_BUDGET_MS;
 		const pending = Promise.all(
 			['_system/editors/', '_system/apps/'].map((prefix) =>
-				this.releaseClaimPage(prefix, deadline).catch((error) => {
+				this.releaseClaimPage(prefix, deadline).catch((error: unknown) => {
 					logOperationalError('reclaimed_claim_scan_failed', { prefix }, error);
 				}),
 			),
@@ -197,7 +197,7 @@ export class ReconciliationService {
 		await withDeadline(pending, {
 			timeoutMs: CLAIM_CLEANUP_BUDGET_MS,
 			timeoutError: () => new Error('Claim cleanup timed out'),
-		}).catch((error) => logOperationalError('reclaimed_claim_scan_failed', {}, error));
+		}).catch((error: unknown) => logOperationalError('reclaimed_claim_scan_failed', {}, error));
 	}
 
 	private async releaseClaimPage(prefix: string, deadline: number): Promise<void> {
@@ -223,7 +223,7 @@ export class ReconciliationService {
 					if (!claim.session_id || Date.now() >= deadline) return;
 					const session = await this.sessions
 						.getSession(match[2], claim.session_id)
-						.catch((error) => {
+						.catch((error: unknown) => {
 							if (error instanceof NotFoundError) return null;
 							throw error;
 						});
@@ -479,7 +479,7 @@ export class ReconciliationService {
 				);
 			}
 		}
-		await this.bucket.put(key, JSON.stringify({ first_seen: now })).catch((err) => {
+		await this.bucket.put(key, JSON.stringify({ first_seen: now })).catch((err: unknown) => {
 			logOperationalError(
 				'orphan_marker_write_failed',
 				{ operation: 'reconciliation.orphan_marker.write', object: key },

@@ -296,9 +296,9 @@ describe('AzureStorage request mapping', () => {
 
 		const error = await bucket
 			.put('missing', 'value', { onlyIfEtagMatches: 'bogus-etag' })
-			.catch((cause) => cause);
+			.catch((cause: unknown) => cause);
 		expect(error).toBeInstanceOf(PreconditionFailedError);
-		expect(error.message).toBe('ETag mismatch for key "missing"');
+		expect(error).toMatchObject({ message: 'ETag mismatch for key "missing"' });
 		expect(fake.calls.uploads[0]?.options?.conditions?.ifMatch).toBe('"bogus-etag"');
 	});
 
@@ -359,9 +359,9 @@ describe('AzureStorage error handling', () => {
 		} as unknown as ContainerClient;
 		const error = await new AzureStorage({ containerClient: client })
 			.put('k', 'v')
-			.catch((cause) => cause);
+			.catch((cause: unknown) => cause);
 		expect(error).toBeInstanceOf(PreconditionFailedError);
-		expect(error.message).toBe('Precondition not met for key "k"');
+		expect(error).toMatchObject({ message: 'Precondition not met for key "k"' });
 
 		const deniedClient = {
 			getBlockBlobClient: () => ({
@@ -385,9 +385,11 @@ describe('AzureStorage error handling', () => {
 		} as unknown as ContainerClient;
 		const bucket = new AzureStorage({ containerClient: client });
 
-		const error = await bucket.put('k', 'v', { onlyIfNotExists: true }).catch((cause) => cause);
+		const error = await bucket
+			.put('k', 'v', { onlyIfNotExists: true })
+			.catch((cause: unknown) => cause);
 		expect(error).toBeInstanceOf(PreconditionFailedError);
-		expect(error.message).toBe('Key "k" already exists');
+		expect(error).toMatchObject({ message: 'Key "k" already exists' });
 		await expect(bucket.put('k', 'v')).rejects.toMatchObject({
 			statusCode: 409,
 			code: 'BlobAlreadyExists',

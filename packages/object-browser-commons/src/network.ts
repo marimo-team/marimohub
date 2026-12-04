@@ -129,7 +129,7 @@ export function createGuardedLookup(
 					cb(null, candidates[0].address, candidates[0].family);
 				}
 			},
-			(error) => {
+			(error: unknown) => {
 				const aborted =
 					(error as { name?: unknown } | null)?.name === 'AbortError' || signal?.aborted;
 				const mapped = new Error(

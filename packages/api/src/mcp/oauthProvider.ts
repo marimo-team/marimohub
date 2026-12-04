@@ -122,7 +122,7 @@ export function createOAuthProvider(deps: ApiDeps): OAuthServerProvider {
 						grant: credential.record.grant,
 						source: 'mcp',
 					})
-					.catch((error) => {
+					.catch((error: unknown) => {
 						logEvent({
 							level: 'error',
 							event: 'audit_append_failed',

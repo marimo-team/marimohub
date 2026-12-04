@@ -197,7 +197,7 @@ function createDeploymentDeps(env: Env): ApiDeps {
 			ctx.waitUntil(
 				Promise.resolve()
 					.then(() => services.migrations.tick(AbortSignal.timeout(20_000)))
-					.catch((error) =>
+					.catch((error: unknown) =>
 						logOperationalError(
 							'migration_attempt_failed',
 							{ operation: 'migration.attempt' },
@@ -281,7 +281,7 @@ export default {
 			const refresh = deps.services.migrations.refreshCompleted();
 			if (refresh)
 				ctx.waitUntil(
-					refresh.catch((error) => {
+					refresh.catch((error: unknown) => {
 						logOperationalError(
 							'migration_refresh_failed',
 							{ operation: 'migration.refresh' },

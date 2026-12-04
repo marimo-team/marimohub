@@ -99,7 +99,7 @@ export class MaintenanceLock {
 		const expired: LockRecord = { holder, expires_at: new Date(Date.now()).toISOString() };
 		await this.bucket
 			.put(this.key, JSON.stringify(expired), { onlyIfEtagMatches: held.etag })
-			.catch((err) => {
+			.catch((err: unknown) => {
 				if (err instanceof PreconditionFailedError) return;
 				logOperationalError(
 					'maintenance_lock_release_failed',

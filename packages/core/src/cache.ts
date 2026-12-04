@@ -411,7 +411,7 @@ export class StaleWhileRevalidateCache<K, V> {
 		this.entries.set(key, { ...cached, nextRefreshAt: now + this.backgroundRetryMs });
 		void this.entries
 			.reload(key, load ? { load } : {})
-			.catch((error) => this.options.onBackgroundError?.(error, key))
+			.catch((error: unknown) => this.options.onBackgroundError?.(error, key))
 			.finally(() => this.refreshing.delete(key));
 	}
 }

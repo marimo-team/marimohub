@@ -2979,7 +2979,7 @@ export class SessionService {
 				claim.transfer?.takeover_id === takeoverId && claim.transfer.phase === 'requested'
 					? { ...claim, transfer: undefined }
 					: null,
-		).catch((err) => {
+		).catch((err: unknown) => {
 			logOperationalError(
 				'editor_claim_cancel_failed',
 				{

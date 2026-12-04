@@ -126,7 +126,7 @@ export async function inspectPublishRequest(
 			: undefined;
 	const proposal =
 		proposalId && reviewer && !source.working_branch
-			? await proposals.getProposal(pid, nid, proposalId).catch((error) => {
+			? await proposals.getProposal(pid, nid, proposalId).catch((error: unknown) => {
 					if (!(error instanceof NotFoundError)) throw error;
 				})
 			: undefined;
