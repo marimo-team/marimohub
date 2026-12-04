@@ -1,5 +1,8 @@
 import { configureLogLevel, logEvent } from '@marimo-hub/core/logs';
 import { ACTOR } from '@marimo-hub/core/testing';
+import { once } from 'node:events';
+import { createServer, get } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { gunzipSync } from 'node:zlib';
 import type { ServerType } from '@hono/node-server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -103,6 +106,36 @@ describe('bootstrap', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		vi.useRealTimers();
+	});
+
+	it('closes an unclaimed proxy-mode upgrade before shutdown', async () => {
+		vi.useRealTimers();
+		deps.sandbox.exposure = new ProxyExposure('a-secret-that-is-at-least-thirty-two-bytes');
+		const server = createServer({ keepAliveTimeout: 10 });
+		server.listen(0, '127.0.0.1');
+		await once(server, 'listening');
+		const harness = makeHarness(deps);
+		const handle = await bootstrap(BASE_ENV, { ...harness.overrides, serveFn: () => server });
+		const proxy = vi.mocked(attachSandboxProxyUpgrade).mock.results.at(-1)!.value;
+		const upgraded = vi.fn();
+		server.once('upgrade', upgraded);
+		const request = get({
+			host: '127.0.0.1',
+			port: (server.address() as AddressInfo).port,
+			path: '/unclaimed',
+			headers: { Connection: 'Upgrade', Upgrade: 'websocket' },
+		});
+		try {
+			const closed = vi.fn();
+			request.on('error', () => {});
+			request.once('close', closed);
+			await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
+			expect(upgraded).toHaveBeenCalledOnce();
+			expect(proxy.size).toBe(0);
+		} finally {
+			request.destroy();
+			await handle!.drain();
+		}
 	});
 
 	it('does not start traffic or workers before storage is ready', async () => {

@@ -8,11 +8,10 @@ import { createInitializedBucket, makeTestDeps } from '@marimo-hub/api/testing';
 import { createServices, ProxyExposure, signProxyToken } from '@marimo-hub/core';
 import type { Authenticator, ProjectId, UserId } from '@marimo-hub/core';
 import { ACTOR, MemoryBucket, TEST_KERNEL_AUTH_TOKEN } from '@marimo-hub/core/testing';
+import type { UpgradeListener } from './sandboxProxyWs';
 import { attachSandboxProxyUpgrade } from './sandboxProxyWs';
 
 const SECRET = 'a-test-signing-secret-at-least-32-bytes-long!!';
-
-type UpgradeListener = (req: http.IncomingMessage, socket: PassThrough, head: Buffer) => void;
 
 function fakeUpgradeServer() {
 	const listeners: UpgradeListener[] = [];
@@ -34,6 +33,12 @@ function authAs(userId: UserId | null): Authenticator {
 					}
 				: null,
 	};
+}
+
+function proxyDeps(bucket = new MemoryBucket()) {
+	const deps = makeTestDeps(bucket);
+	deps.sandbox.exposure = new ProxyExposure(SECRET);
+	return deps;
 }
 
 async function runningProxySession(
@@ -65,16 +70,8 @@ async function runningProxySession(
 	});
 	await services.sessions.setRunning(pid, session.session_id, '/proxy/x/', false, origin);
 	const token = await signProxyToken(pid, session.session_id, SECRET);
-	const deps = makeTestDeps(bucket, {
-		authenticator: authAs(ACTOR),
-		sandbox: {
-			bucket: { name: 'test', endpoint: '' },
-			hostname: 'localhost',
-			workdir: '/workspace',
-			persistWorkspace: 'source',
-			exposure: new ProxyExposure(SECRET),
-		},
-	});
+	const deps = proxyDeps(bucket);
+	deps.authenticator = authAs(ACTOR);
 	return { deps, token, services, session };
 }
 
@@ -86,6 +83,10 @@ function collect(socket: PassThrough): { text(): string } {
 }
 
 describe('attachSandboxProxyUpgrade', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
 	it('is a no-op when sandbox exposure is not proxy mode', async () => {
 		const deps = makeTestDeps(new MemoryBucket());
 		const server = fakeUpgradeServer();
@@ -96,36 +97,21 @@ describe('attachSandboxProxyUpgrade', () => {
 	});
 
 	it('leaves a non-proxy upgrade path alone (no write, no destroy)', async () => {
-		const deps = makeTestDeps(new MemoryBucket(), {
-			sandbox: {
-				bucket: { name: 'test', endpoint: '' },
-				hostname: 'localhost',
-				workdir: '/workspace',
-				persistWorkspace: 'source',
-				exposure: new ProxyExposure(SECRET),
-			},
-		});
+		const deps = proxyDeps();
 		const server = fakeUpgradeServer();
-		attachSandboxProxyUpgrade(server, deps);
+		const proxy = attachSandboxProxyUpgrade(server, deps);
 
 		const socket = new PassThrough();
 		const out = collect(socket);
 		server.listeners[0](fakeIncomingMessage('/socket.io/?transport=ws'), socket, Buffer.alloc(0));
 
-		await vi.waitFor(() => expect(out.text()).toBe('')); // give the async authorize a tick
+		await vi.waitFor(() => expect(proxy.size).toBe(0));
+		expect(out.text()).toBe('');
 		expect(socket.destroyed).toBe(false);
 	});
 
 	it('rejects an invalid token with an HTTP status line and destroys the socket', async () => {
-		const deps = makeTestDeps(new MemoryBucket(), {
-			sandbox: {
-				bucket: { name: 'test', endpoint: '' },
-				hostname: 'localhost',
-				workdir: '/workspace',
-				persistWorkspace: 'source',
-				exposure: new ProxyExposure(SECRET),
-			},
-		});
+		const deps = proxyDeps();
 		const server = fakeUpgradeServer();
 		attachSandboxProxyUpgrade(server, deps);
 
@@ -474,23 +460,39 @@ describe('attachSandboxProxyUpgrade', () => {
 		});
 	});
 
-	afterEach(() => {
-		vi.restoreAllMocks();
-	});
-});
+	it('hands an unmatched upgrade and its buffered bytes to the configured handler', async () => {
+		const server = fakeUpgradeServer();
+		const onUnmatched = vi.fn();
+		const proxy = attachSandboxProxyUpgrade(server, proxyDeps(), onUnmatched);
+		const req = fakeIncomingMessage('/custom');
+		const socket = new PassThrough();
+		const head = Buffer.from('buffered');
+		server.listeners[0](req, socket, head);
 
-describe('upgrade Host header validation', () => {
-	function proxyDeps() {
-		return makeTestDeps(new MemoryBucket(), {
-			sandbox: {
-				bucket: { name: 'test', endpoint: '' },
-				hostname: 'localhost',
-				workdir: '/workspace',
-				persistWorkspace: 'source',
-				exposure: new ProxyExposure(SECRET),
-			},
-		});
-	}
+		await vi.waitFor(() => expect(onUnmatched).toHaveBeenCalledExactlyOnceWith(req, socket, head));
+		expect(proxy.size).toBe(0);
+		proxy.destroyAll();
+		expect(socket.destroyed).toBe(false);
+		socket.destroy();
+	});
+
+	it('closes the socket when an async upgrade handoff rejects', async () => {
+		const server = fakeUpgradeServer();
+		const handoff = Promise.withResolvers<void>();
+		const onUnmatched = vi.fn(() => handoff.promise);
+		const proxy = attachSandboxProxyUpgrade(server, proxyDeps(), onUnmatched);
+		const socket = new PassThrough();
+		const out = collect(socket);
+		server.listeners[0](fakeIncomingMessage('/custom'), socket, Buffer.alloc(0));
+
+		await vi.waitFor(() => expect(onUnmatched).toHaveBeenCalledOnce());
+		expect(proxy.size).toBe(1);
+		handoff.reject(new Error('Authentication failed'));
+
+		await vi.waitFor(() => expect(proxy.size).toBe(0));
+		expect(socket.destroyed).toBe(true);
+		expect(out.text()).toMatch(/^HTTP\/1\.1 500/);
+	});
 
 	it('rejects an upgrade with an unparseable Host header instead of throwing synchronously', async () => {
 		const server = fakeUpgradeServer();

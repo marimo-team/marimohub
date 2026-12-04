@@ -32,6 +32,7 @@ import { onceAsync, settleAllWithin, settleEach } from './promise';
 import { serveSpaFallback, serveStaticWithCache } from './staticCache';
 import { RequestStorage } from './requestStorage';
 import { SHELL_PREFETCH_CSP } from './shellPrefetch';
+import type { UnmatchedUpgradeHandler } from './sandboxProxyWs';
 import { attachSandboxProxyUpgrade } from './sandboxProxyWs';
 
 const CLEANUP_TIMEOUT_MS = 10_000;
@@ -44,6 +45,8 @@ export interface BootstrapOverrides {
 	prepareDeps?: (deps: ApiDeps) => Promise<void>;
 	hostname?: string;
 	serveFn?: typeof serve;
+	/** Owns unmatched sockets and must close any it declines. */
+	onUnmatchedUpgrade?: UnmatchedUpgradeHandler;
 	startOtelFn?: typeof startOtel;
 	exit?: (code: number) => void;
 	registerSignal?: (signal: Signal, handler: () => void) => void | (() => void);
@@ -266,9 +269,14 @@ export async function bootstrap(
 		});
 	});
 
-	// In `proxy` exposure mode, forward `…/proxy/<token>/` WebSocket upgrades to the
-	// kernel (the HTTP side is handled inside `app.fetch`). A no-op otherwise.
-	const proxySockets = attachSandboxProxyUpgrade(server, deps);
+	const proxySockets = attachSandboxProxyUpgrade(
+		server,
+		deps,
+		overrides.onUnmatchedUpgrade ??
+			((_req, socket) => {
+				socket.destroy();
+			}),
+	);
 
 	const unregisterSignals: (() => void)[] = [];
 	let drainPromise: Promise<void> | undefined;
