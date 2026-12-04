@@ -1030,6 +1030,8 @@ export const SessionPublishDraftSchema = z.object({
 });
 
 export const SessionSchema = z.looseObject({
+	/** An embedding host may acknowledge admission while provisioning continues. */
+	admitted_at: utcTimestamp().optional(),
 	startup_completion: SessionStartupCompletionSchema.optional(),
 	startup: SessionStartupSchema.optional(),
 	status_changed_at: utcTimestamp().optional(),

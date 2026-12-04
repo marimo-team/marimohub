@@ -1662,15 +1662,18 @@ async function completeNotebookSessionStart(
 	}
 }
 
-export async function startNotebookSession(input: {
-	onProgress?: (progress: SandboxStartupSnapshot) => void;
-	onAuthorized?: () => void;
+export interface SessionAdmission {
+	session_id: SessionId;
+	kernel_auth_token?: string;
+	reused: boolean;
+}
+
+export interface NotebookSessionLaunch {
 	deps: ResolvedApiDeps;
 	user: AuthenticatedPrincipal;
 	pid: ProjectId;
 	nid: NotebookId;
 	body: SessionCreateBody | undefined;
-	preview?: { id: PreviewId; notebook_id: NotebookId };
 	request: {
 		requestId?: string;
 		method: string;
@@ -1680,7 +1683,17 @@ export async function startNotebookSession(input: {
 		via?: 'mcp' | 'rest';
 		signal?: AbortSignal;
 	};
-}): Promise<SessionCreateResult> {
+	lifetime?: { maxLifetimeMs: Millis; idleTimeoutMs: Millis };
+}
+
+export async function startNotebookSession(
+	input: NotebookSessionLaunch & {
+		onAdmitted?: (admission: SessionAdmission) => void;
+		onProgress?: (progress: SandboxStartupSnapshot) => void;
+		onAuthorized?: () => void;
+		preview?: { id: PreviewId; notebook_id: NotebookId };
+	},
+): Promise<SessionCreateResult> {
 	const startedAt = Date.now();
 	let authReuseMs = 0;
 	let provisionAttempted = false;
@@ -1774,6 +1787,27 @@ async function startNotebookSessionOnce(
 	const { deps, user, pid, nid, body, request } = input;
 	const { sessions, projects, notebooks } = deps.services;
 	const mode: SessionMode = body?.mode ?? 'edit';
+	const lifetime = input.lifetime;
+	if (lifetime) {
+		const policy = deps.sandbox.sessionLifetime;
+		if (!policy) throw new UnavailableError('Session lifetime configuration is required');
+		if (
+			!Number.isSafeInteger(lifetime.maxLifetimeMs) ||
+			lifetime.maxLifetimeMs <= 0 ||
+			!Number.isSafeInteger(lifetime.idleTimeoutMs) ||
+			lifetime.idleTimeoutMs <= 0
+		)
+			throw new BadRequestError('Session lifetime must use positive whole milliseconds');
+		if (
+			lifetime.maxLifetimeMs > policy.maxLifetimeMs ||
+			lifetime.idleTimeoutMs > policy.idleTimeoutMsByMode[mode]
+		)
+			throw new BadRequestError('Requested lifetime exceeds the deployment limit');
+		if (mode === 'edit' && policy.connectionAware)
+			throw new UnavailableError(
+				'A fixed editor lifetime requires connection-aware extension to be disabled',
+			);
+	}
 	const onProgress = mode === 'edit' ? input.onProgress : undefined;
 	if ((body?.app_visit_id || body?.replace_app_session_id) && mode !== 'app')
 		throw new BadRequestError('App visit and replacement options are only valid for app sessions');
@@ -1885,7 +1919,31 @@ async function startNotebookSessionOnce(
 			: Promise.resolve(undefined);
 	const restoreSnapshotRead = readRestoreSnapshot();
 	for (const read of [surfaceGrantRead, editorReuseRead, restoreSnapshotRead]) read.catch(() => {});
-	const surfaceGrant = (await surfaceGrantRead).surface;
+	const initialGrants = await surfaceGrantRead;
+	const surfaceGrant = initialGrants.surface;
+	const accept = (session: Session, can: typeof initialGrants, reused: boolean) => {
+		if (!input.onAdmitted) return;
+		// A starting record or app reservation can be visible before the cap and editor checks settle.
+		if (
+			reused &&
+			session.status === 'starting' &&
+			!session.admitted_at &&
+			!session.startup_completion
+		)
+			throw new UnavailableError('Session admission is still in progress. Retry shortly.');
+		input.onAdmitted({
+			session_id: session.session_id,
+			kernel_auth_token:
+				can.attach &&
+				!can.appReadOnly &&
+				session.user_id === user.id &&
+				!body?.replace_app_session_id &&
+				authorizationService(deps).credentialAllowsAction(user, 'session.proxy')
+					? session.kernel_auth_token
+					: undefined,
+			reused,
+		});
+	};
 	const requestedSurfaces = body?.surfaces ?? [];
 	if (requestedSurfaces.length > 0 && mode !== 'edit') {
 		throw new BadRequestError('Session surfaces are only valid for edit sessions');
@@ -2152,6 +2210,7 @@ async function startNotebookSessionOnce(
 			reusable = await finalizeSurfaces(reusable, { includeEager: recoveredStartup });
 			// Probing and surface startup can overlap a stop or an authorization update.
 			if (mode === 'edit') reusable = await revalidateEditorReuse(reusable);
+			accept(reusable, reusableGrants, true);
 			const response = toSessionResponse(reusable, reusableGrants, deps.theme?.session_links);
 			return {
 				...(body?.replace_app_session_id ? withoutConnectionUrls(response) : response),
@@ -2508,7 +2567,7 @@ async function startNotebookSessionOnce(
 			userHome,
 			sessionIdleTimeoutMs: isPreview
 				? (previewIdleTimeout(sandbox.sessionLifetime?.idleTimeoutMsByMode[mode]) as Millis)
-				: sandbox.sessionLifetime?.idleTimeoutMsByMode[mode],
+				: (lifetime?.idleTimeoutMs ?? sandbox.sessionLifetime?.idleTimeoutMsByMode[mode]),
 			sessionEnv: envResolution!.sessionEnv,
 			gitIdentity: envResolution!.gitIdentity,
 			entryNotebook: workspacePolicy.entryNotebook,
@@ -2643,7 +2702,7 @@ async function startNotebookSessionOnce(
 							compute_from_snapshot: restoreFilesystemSnapshot !== undefined,
 							ephemeral,
 							restricted_viewer_credentials: restrictedViewerCredentials,
-							idle_timeout_ms: isPreview ? PREVIEW_IDLE_MS : undefined,
+							idle_timeout_ms: isPreview ? PREVIEW_IDLE_MS : lifetime?.idleTimeoutMs,
 							mode,
 							source_version_id: sourceVersionId,
 							editor_sandbox_sharing: mode === 'edit' ? sharing : undefined,
@@ -2838,6 +2897,11 @@ async function startNotebookSessionOnce(
 								async provision(): Promise<ProvisionResult> {
 									const { baseUrl, publicUrl, cookiePartitioned } =
 										await sandboxExposure.prepare(exposureCtx);
+									if (input.onAdmitted && !session!.admitted_at) {
+										createdSession = await sessions.recordAdmission(createdSession!);
+										session = createdSession.value;
+										accept(session, initialGrants, false);
+									}
 									preparedContextFile =
 										publicUrl === undefined
 											? undefined
@@ -2933,7 +2997,7 @@ async function startNotebookSessionOnce(
 				}
 				// The lifetime clock starts here — when the kernel is live, not at record
 				// creation — so provisioning time never eats into the session TTL.
-				const ttlMs = sandbox.sessionLifetime?.maxLifetimeMs;
+				const ttlMs = lifetime?.maxLifetimeMs ?? sandbox.sessionLifetime?.maxLifetimeMs;
 				const providerDeadline =
 					warmClaim?.member.sandbox_deadline_at ??
 					(compute.warmPool?.maxLifetimeMs
@@ -3110,6 +3174,7 @@ async function startNotebookSessionOnce(
 					throw new EditSessionOwnedError(`Editing is currently owned by ${winner.user_id}`);
 				}
 				const winnerGrants = await grants(winner);
+				accept(winner, winnerGrants, true);
 				return {
 					...toSessionResponse(winner, winnerGrants, deps.theme?.session_links),
 					reused: true,
