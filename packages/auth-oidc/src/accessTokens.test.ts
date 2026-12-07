@@ -31,6 +31,10 @@ function logEvents() {
 		.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
 }
 
+function outageLogs() {
+	return logEvents().filter(({ event }) => event === 'oidc_access_token_keys_unavailable');
+}
+
 function claims(overrides: JWTPayload = {}): JWTPayload {
 	return {
 		iss: issuer,
@@ -244,8 +248,6 @@ describe('external OIDC access tokens', () => {
 			...(stage === 'jwks' ? { jwksUrl } : {}),
 		});
 		const token = await sign();
-		const outageLogs = () =>
-			logEvents().filter(({ event }) => event === 'oidc_access_token_keys_unavailable');
 		fetchMock
 			.mockRejectedValueOnce(new Error('unavailable'))
 			.mockRejectedValueOnce(new Error('unavailable'));
@@ -561,6 +563,27 @@ describe('external token verification failures', () => {
 			expect(fetchMock).toHaveBeenCalledTimes(2);
 		},
 	);
+
+	it('logs a JWKS outage once across cache hits and rearms after a refresh', async () => {
+		vi.useFakeTimers();
+		const auth = createOidcAccessTokenAuthenticator({ ...config, jwksUrl });
+		const known = request(await sign());
+		const rotated = request(await sign(claims(), nextKey, 'second'));
+		expect(await auth.authenticate(known)).not.toBeNull();
+		vi.setSystemTime(Date.now() + 31000);
+		for (let attempt = 0; attempt < 2; attempt++) {
+			fetchMock.mockRejectedValueOnce(new Error('JWKS unavailable'));
+			expect(await auth.authenticate(rotated)).toBeNull();
+			expect(await auth.authenticate(known)).not.toBeNull();
+		}
+		expect(outageLogs()).toHaveLength(1);
+		// A successful refresh can still leave the requested key unknown.
+		expect(await auth.authenticate(rotated)).toBeNull();
+		vi.setSystemTime(Date.now() + 31000);
+		fetchMock.mockRejectedValueOnce(new Error('JWKS unavailable'));
+		expect(await auth.authenticate(rotated)).toBeNull();
+		expect(outageLogs()).toHaveLength(2);
+	});
 
 	it('denies unknown keys during cooldown without refetching on every token', async () => {
 		vi.useFakeTimers();

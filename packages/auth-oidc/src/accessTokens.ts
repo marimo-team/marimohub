@@ -1,5 +1,5 @@
-import { createRemoteJWKSet, errors, jwtVerify } from 'jose';
-import type { JWTVerifyGetKey } from 'jose';
+import { createRemoteJWKSet, errors, jwksCache, jwtVerify } from 'jose';
+import type { JWKSCacheInput, JWTVerifyGetKey } from 'jose';
 import { bearerToken } from '@marimo-hub/core/bearer-token';
 import { logEvent } from '@marimo-hub/core/logs';
 import { isReservedAccessTokenScope } from '@marimo-hub/core/token-grants';
@@ -72,31 +72,32 @@ export function createOidcAccessTokenAuthenticator(config: OidcAccessTokenConfig
 		maxLifetimeSeconds,
 		admission: createAdmissionPolicy(config),
 	};
-	const explicitKeys =
-		config.jwksUrl === undefined ? undefined : createRemoteJWKSet(jwksUrl(config.jwksUrl));
+	const cache: JWKSCacheInput = {};
+	const remoteKeys = (url: string) => createRemoteJWKSet(jwksUrl(url), { [jwksCache]: cache });
+	const explicitKeys = config.jwksUrl === undefined ? undefined : remoteKeys(config.jwksUrl);
 	const discoverKeys = createOidcDiscovery(issuer, (metadata) => {
 		if (metadata.issuer !== config.issuer || typeof metadata.jwks_uri !== 'string') {
 			throw new Error('Invalid OIDC access-token discovery');
 		}
-		return createRemoteJWKSet(jwksUrl(metadata.jwks_uri));
+		return remoteKeys(metadata.jwks_uri);
 	});
 
-	let keysUnavailable = false;
+	let reportedRefresh: number | undefined;
 	const resolveKey: JWTVerifyGetKey = async (...args) => {
 		try {
 			const keys = explicitKeys ?? (await discoverKeys());
-			const key = await keys(...args);
-			keysUnavailable = false;
-			return key;
+			return await keys(...args);
 		} catch (error) {
+			// jose advances uat only on a successful refresh, including one without a matching key.
+			const lastRefresh = cache.uat ?? -1;
 			if (
 				!(
 					error instanceof errors.JWKSNoMatchingKey ||
 					error instanceof errors.JWKSMultipleMatchingKeys
 				) &&
-				!keysUnavailable
+				reportedRefresh !== lastRefresh
 			) {
-				keysUnavailable = true;
+				reportedRefresh = lastRefresh;
 				logEvent({
 					level: 'error',
 					event: 'oidc_access_token_keys_unavailable',

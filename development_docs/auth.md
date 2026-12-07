@@ -212,7 +212,7 @@ issues or revokes its own credentials. Issuer-side revocation generally takes
 effect at token expiry.
 
 Discovery or signing-key failures log `oidc_access_token_keys_unavailable` once
-until a key lookup succeeds.
+until the Hub successfully refreshes the signing keys.
 
 See [External access tokens](../docs/auth.md#external-access-tokens) for
 configuration, required claims, and lifetime limits.
