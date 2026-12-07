@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:net';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test as base } from '@playwright/test';
@@ -17,11 +17,9 @@ const test = base.extend<{ runtime: { root: string; launcher: string } }>({
 		const root = await mkdtemp(join(tmpdir(), 'marimohub-bridge-'));
 		const payload = notebookBridgeRuntime();
 		try {
-			await Promise.all([
-				...payload.files.map(({ name, content }) => writeFile(join(root, name), content)),
-				// marimo searches cwd before user config; editor cells must run in a clean CI environment.
-				writeFile(join(root, '.marimo.toml'), '[runtime]\nauto_instantiate = true\n'),
-			]);
+			await Promise.all(
+				payload.files.map(({ name, content }) => writeFile(join(root, name), content)),
+			);
 			await provide({ root, launcher: join(root, payload.launcher) });
 		} finally {
 			await rm(root, { recursive: true, force: true });
@@ -82,7 +80,22 @@ for (const version of versions) {
 		test(`Python query mutations with marimo ${version} ${mode}`, async ({ page, runtime }) => {
 			const host = await harness();
 			const { root } = runtime;
-			await writeFile(join(root, 'notebook.py'), notebook);
+			const compact = mode === 'edit' && version === marimoVersion();
+			await writeFile(join(root, '.marimo.toml'), `[runtime]\nauto_instantiate = ${!compact}\n`);
+			const cases = `@app.cell(disabled=True)
+def _():
+    open("disabled-ran", "w").close()
+    return
+@app.cell
+def _():
+    with open("failed-runs", "a") as _log:
+        _log.write("x")
+    raise ValueError("Failed preview cell")
+`;
+			await writeFile(
+				join(root, 'notebook.py'),
+				compact ? notebook.replace('if __name__', `${cases}if __name__`) : notebook,
+			);
 			const port = await freePort();
 			let logs = '';
 			const child = spawn(
@@ -123,7 +136,6 @@ for (const version of versions) {
 					expect(child.exitCode, logs).toBeNull();
 					expect((await fetch(url)).ok).toBe(true);
 				}).toPass({ timeout: 120_000 });
-				const compact = mode === 'edit' && version === marimoVersion();
 				const source = new URL(url);
 				source.searchParams.set('id', '123');
 				if (compact) {
@@ -138,6 +150,37 @@ for (const version of versions) {
 					.poll(() => page.evaluate(() => window.bridge?.status), { timeout: 30_000 })
 					.toBe('connected');
 				const frame = page.frameLocator('iframe');
+				const executeCode = (code: string) =>
+					exec(
+						'uv',
+						[
+							'run',
+							'--no-project',
+							'--with',
+							`marimo==${version}`,
+							'marimo',
+							'pair',
+							'execute',
+							'--url',
+							url,
+							'--code',
+							code,
+						],
+						{ cwd: root },
+					);
+				const runPending = () =>
+					executeCode(`import marimo._code_mode as cm
+async with cm.get_context() as ctx:
+    for cell in ctx.cells:
+        if cell.status == "stale" and not cell.config.disabled:
+            ctx.run_cell(cell.id)`);
+				if (compact) {
+					await expect.poll(() => page.evaluate(() => window.editorView)).toBe('present');
+					await expect(frame.getByRole('button', { name: 'Count', exact: true })).toHaveCount(0);
+					await expect(runPending()).rejects.toMatchObject({
+						stdout: expect.stringContaining('Failed preview cell'),
+					});
+				}
 				await expect(frame.getByText('Current id: 123', { exact: true })).toBeVisible({
 					timeout: 30_000,
 				});
@@ -173,28 +216,16 @@ for (const version of versions) {
 					expect(await page.evaluate(() => window.bridge.setView('present'))).toBe(true);
 					await frame.getByRole('button', { name: 'Count', exact: true }).click();
 					await expect(frame.getByText('Count is 1', { exact: true })).toBeVisible();
-					await exec(
-						'uv',
-						[
-							'run',
-							'--no-project',
-							'--with',
-							`marimo==${version}`,
-							'marimo',
-							'pair',
-							'execute',
-							'--url',
-							url,
-							'--code',
-							[
-								'import marimo._code_mode as cm',
-								'async with cm.get_context() as ctx:',
-								`    cell = ctx.create_cell('mo.md("Live preview update")')`,
-								'    ctx.run_cell(cell)',
-							].join('\n'),
-						],
-						{ cwd: root },
-					);
+					await runPending();
+					await expect(frame.getByText('Count is 1', { exact: true })).toBeVisible();
+					expect(await readFile(join(root, 'failed-runs'), 'utf8')).toBe('x');
+					await expect(readFile(join(root, 'disabled-ran'))).rejects.toMatchObject({
+						code: 'ENOENT',
+					});
+					await executeCode(`import marimo._code_mode as cm
+async with cm.get_context() as ctx:
+    cell = ctx.create_cell('mo.md("Live preview update")')
+    ctx.run_cell(cell)`);
 					await expect(frame.getByText('Live preview update', { exact: true })).toBeVisible();
 					for (const view of ['edit', 'present'] as const) {
 						expect(await page.evaluate((v) => window.bridge.setView(v), view)).toBe(true);
