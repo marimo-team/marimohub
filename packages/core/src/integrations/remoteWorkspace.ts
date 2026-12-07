@@ -27,6 +27,24 @@ export function localEntryNotebook(source: { entry_notebook?: string }): string 
 	return source.entry_notebook ?? DEFAULT_LOCAL_ENTRY_NOTEBOOK;
 }
 
+export function workspaceArtifactPaths(entryNotebook: string) {
+	const separator = entryNotebook.lastIndexOf('/');
+	const root = `${entryNotebook.slice(0, separator + 1)}__marimo__`;
+	const filename = entryNotebook.slice(separator + 1);
+	return {
+		html: `${root}/${filename.replace(/\.[^.]+$/, '')}.html`,
+		session: `${root}/session/${filename}.json`,
+	};
+}
+
+export function hiddenWorkspaceSnapshot(
+	source: Source,
+	htmlSnapshots: boolean,
+): string | undefined {
+	if (!htmlSnapshots && source.type === 'local')
+		return workspaceArtifactPaths(localEntryNotebook(source)).html;
+}
+
 export interface WorkspaceLimits {
 	readonly maxFileBytes: number;
 	readonly maxTotalBytes: number;

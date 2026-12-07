@@ -189,11 +189,12 @@ class CaptureGate:
             if content is not None:
                 json.loads(content)
                 write_file(checkpoint / native_path, [content])
-        html = entry.parent / "__marimo__" / (source.stem + ".html")
-        try:
-            write_file(checkpoint / html, [read_file(workdir, html)])
-        except (OSError, CaptureUnsupported):
-            (checkpoint / html).unlink(missing_ok=True)
+        if request.get("include_html", True):
+            html = entry.parent / "__marimo__" / (source.stem + ".html")
+            try:
+                write_file(checkpoint / html, [read_file(workdir, html)])
+            except (OSError, CaptureUnsupported):
+                (checkpoint / html).unlink(missing_ok=True)
         return {"ok": True, "capabilities": ["http-drain", "native-snapshot", "writer-pause"]}
 
     async def control(self, reader, writer):

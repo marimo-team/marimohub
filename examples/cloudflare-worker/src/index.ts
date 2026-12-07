@@ -1,5 +1,6 @@
 import { assertBucketMetadataBackend } from '@marimo-hub/core/storage/backend-marker';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { parseHtmlSnapshots } from '@marimo-hub/config/session-defaults';
 import { parseTheme } from '@marimo-hub/config/theme';
 // Reference deployment: the shared API with R2 storage, Cloudflare Containers, and Access auth.
 import { hostsOverlap, normalizeHostname } from '@marimo-hub/core/host-isolation';
@@ -69,7 +70,10 @@ const deploymentResources = weakMemo((env: Env) => {
 	const bucket = new R2BucketAdapter(env.NOTEBOOKS_BUCKET);
 	return {
 		bucket,
-		services: createServices(bucket, undefined, { backgroundWork }),
+		services: createServices(bucket, undefined, {
+			backgroundWork,
+			htmlSnapshots: parseHtmlSnapshots(env),
+		}),
 		compute: new CloudflareSandboxProvider(env.SANDBOX, {
 			useTunnel: !env.SANDBOX_HOSTNAME?.trim(),
 		}),

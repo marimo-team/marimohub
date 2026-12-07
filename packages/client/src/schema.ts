@@ -1070,7 +1070,7 @@ export interface paths {
 		};
 		/**
 		 * Latest HTML snapshot of the notebook's outputs
-		 * @description Serves the newest version's HTML snapshot (captured best-effort at session teardown) raw — the static outputs shown to viewers under MARIMOHUB_VIEWER_MODE=static. `X-Marimohub-Version-Id` / `X-Marimohub-Captured-At` identify the snapshot. 404 with code `NO_HTML_SNAPSHOT` when no version has one.
+		 * @description Returns the latest available snapshot as HTML. The X-Marimohub-Version-Id and X-Marimohub-Captured-At headers identify its version and capture time. Returns `HTML_SNAPSHOTS_DISABLED` (403) when disabled and `NO_HTML_SNAPSHOT` (404) when no snapshot is available.
 		 */
 		get: operations['notebooks.html'];
 		put?: never;
@@ -1090,7 +1090,7 @@ export interface paths {
 		};
 		/**
 		 * One version's HTML snapshot of the notebook's outputs
-		 * @description Serves the HTML snapshot captured for this specific version, raw. 404 with code `NO_HTML_SNAPSHOT` when the version captured none.
+		 * @description Returns the requested version’s snapshot as HTML. Returns `HTML_SNAPSHOTS_DISABLED` (403) when disabled and `NO_HTML_SNAPSHOT` (404) when no snapshot is available.
 		 */
 		get: operations['notebooks.versions.html'];
 		put?: never;
@@ -3034,6 +3034,7 @@ export interface components {
 					| 'BAD_REQUEST'
 					| 'PRECONDITION_FAILED'
 					| 'NOT_FOUND'
+					| 'HTML_SNAPSHOTS_DISABLED'
 					| 'CONFLICT'
 					| 'APP_ASSIGNMENT_EXPIRED'
 					| 'PREVIEW_NOT_READY'

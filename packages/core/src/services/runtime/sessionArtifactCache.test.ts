@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createServices } from '../index';
 import { createSandboxId } from '../../ids';
 import { sha256Hex } from '../../internal/sha256';
 import { ACTOR, fakeComputeFrom, makeFsSandbox, setupTestEnv } from '../../testing';
@@ -56,10 +57,10 @@ async function fixture() {
 		read,
 		commit,
 		fingerprints,
-		capture: () =>
+		capture: (notebooks = env.notebooks) =>
 			provisioner.captureSession(
 				{ ...instance },
-				env.notebooks,
+				notebooks,
 				env.bucket,
 				project.id,
 				notebook.id,
@@ -91,6 +92,23 @@ describe('incremental autosave artifacts', () => {
 		});
 		expect(f.read).not.toHaveBeenCalled();
 		expect(f.commit).toHaveBeenCalledOnce();
+	});
+
+	it('drops cached HTML when a running sandbox is captured after opting out, even if the probe fails', async () => {
+		const f = await fixture();
+		await f.capture();
+		const disabled = createServices(f.bucket, undefined, { htmlSnapshots: false }).notebooks;
+		const commit = vi.spyOn(disabled, 'commitSession');
+		f.read.mockClear();
+		f.probe.mockResolvedValue(execResult(false, '', 'probe unavailable'));
+		await f.capture(disabled);
+		expect(f.read.mock.calls.map(([path]) => path)).not.toContain(f.paths.html);
+		expect(f.probe.mock.calls.at(-1)?.[0]).not.toContain(f.paths.html);
+		expect(commit.mock.calls[0][2].html).toBeUndefined();
+		expect((await commit.mock.results[0].value)?.capturedHtml).toBe(false);
+		expect((await f.notebooks.getLatestHtmlSnapshot(f.projectId, f.notebookId))?.html).toBe(
+			'<p>result</p>',
+		);
 	});
 
 	it('repairs missing published artifacts even when cached files are unchanged', async () => {

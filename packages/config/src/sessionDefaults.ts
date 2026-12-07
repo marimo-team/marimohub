@@ -1,6 +1,10 @@
-import { parseSecondsEnv } from './env';
+import { parseBool, parseSecondsEnv } from './env';
 export const DEFAULT_SESSION_MAX_LIFETIME_S = 14_400;
 export const DEFAULT_SESSION_IDLE_TIMEOUT_S = 1_800;
+
+export function parseHtmlSnapshots(env: { MARIMOHUB_HTML_SNAPSHOTS?: string }) {
+	return parseBool(env, 'MARIMOHUB_HTML_SNAPSHOTS', true);
+}
 
 export function parseSessionIdleTimeouts(
 	env: Partial<

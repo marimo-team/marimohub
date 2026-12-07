@@ -99,7 +99,7 @@ export class RuntimeCaptureClient {
 		return reply;
 	}
 
-	async prepare(workdir: string, entry: string): Promise<RuntimeCheckpoint> {
+	async prepare(workdir: string, entry: string, htmlSnapshots = true): Promise<RuntimeCheckpoint> {
 		const status = await this.request({ action: 'status' });
 		if (status.supported === false)
 			throw new RuntimeCaptureError(
@@ -116,6 +116,7 @@ export class RuntimeCaptureClient {
 				generation: status.generation,
 				workdir: this.sandbox.resolveProcessPath?.(workdir) ?? workdir,
 				entry,
+				...(!htmlSnapshots && { include_html: false }),
 			});
 			if (reply.state !== 'paused' || reply.token !== token || !reply.checkpoint)
 				throw new RuntimeCaptureError('CAPTURE_UNAVAILABLE');

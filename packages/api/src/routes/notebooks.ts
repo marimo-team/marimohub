@@ -645,26 +645,26 @@ const getVersion = createRoute({
 	},
 });
 
+const htmlSnapshotErrors =
+	'Returns `HTML_SNAPSHOTS_DISABLED` (403) when disabled and `NO_HTML_SNAPSHOT` (404) when no snapshot is available.';
+const htmlSnapshotResponses = {
+	200: {
+		content: { 'text/html': { schema: z.string() } },
+		description: 'The HTML snapshot, served sandboxed (CSP forces an opaque origin)',
+	},
+	...commonErrors(),
+	...errorResponses(404),
+};
+
 const getNotebookHtml = createRoute({
 	method: 'get',
 	path: '/projects/{pid}/notebooks/{nid}/html',
 	operationId: 'notebooks.html',
 	tags: ['Notebooks'],
 	summary: "Latest HTML snapshot of the notebook's outputs",
-	description:
-		"Serves the newest version's HTML snapshot (captured best-effort at session teardown) " +
-		'raw — the static outputs shown to viewers under MARIMOHUB_VIEWER_MODE=static. ' +
-		'`X-Marimohub-Version-Id` / `X-Marimohub-Captured-At` identify the snapshot. ' +
-		'404 with code `NO_HTML_SNAPSHOT` when no version has one.',
+	description: `Returns the latest available snapshot as HTML. The X-Marimohub-Version-Id and X-Marimohub-Captured-At headers identify its version and capture time. ${htmlSnapshotErrors}`,
 	request: { params: NotebookIdParam },
-	responses: {
-		200: {
-			content: { 'text/html': { schema: z.string() } },
-			description: 'The HTML snapshot, served sandboxed (CSP forces an opaque origin)',
-		},
-		...commonErrors(),
-		...errorResponses(404),
-	},
+	responses: htmlSnapshotResponses,
 });
 
 const getVersionHtml = createRoute({
@@ -673,18 +673,9 @@ const getVersionHtml = createRoute({
 	operationId: 'notebooks.versions.html',
 	tags: ['Notebooks'],
 	summary: "One version's HTML snapshot of the notebook's outputs",
-	description:
-		'Serves the HTML snapshot captured for this specific version, raw. ' +
-		'404 with code `NO_HTML_SNAPSHOT` when the version captured none.',
+	description: `Returns the requested version’s snapshot as HTML. ${htmlSnapshotErrors}`,
 	request: { params: VersionIdParam },
-	responses: {
-		200: {
-			content: { 'text/html': { schema: z.string() } },
-			description: 'The HTML snapshot, served sandboxed (CSP forces an opaque origin)',
-		},
-		...commonErrors(),
-		...errorResponses(404),
-	},
+	responses: htmlSnapshotResponses,
 });
 
 const restoreVersion = createRoute({

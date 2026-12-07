@@ -2578,6 +2578,7 @@ async function startNotebookSessionOnce(
 			workspaceLimits: notebooks.workspace.limits,
 			workdir: sandbox.workdir,
 			assetUrl: sandbox.assetUrl,
+			htmlSnapshots: notebooks.htmlSnapshots,
 			notebookBridge: sandbox.notebookBridge,
 			runtimeCapture: mode === 'edit' && !ephemeral && notebook.source.type === 'local',
 			bridgeParentOrigin: new URL(appBaseUrl).origin,

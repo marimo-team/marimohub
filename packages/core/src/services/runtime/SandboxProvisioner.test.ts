@@ -2723,6 +2723,24 @@ describe('SandboxProvisioner', () => {
 			expect(result.counters.execs).toBe(calls.exec.length - claimExecs);
 		});
 
+		it('installs the HTML auto-export policy for editors without the notebook bridge', async () => {
+			const { instance, calls } = makeFakeSandbox();
+			await new SandboxProvisioner(fakeComputeFrom(instance)).provision({
+				sandboxId,
+				projectId,
+				notebookId,
+				hostname: 'localhost',
+				bucket: bucketConfig,
+				htmlSnapshots: false,
+			});
+			expect(calls.startProcess[0].cmd).toContain(
+				"python3 -I '/tmp/marimohub-html-snapshot-policy'",
+			);
+			expect(calls.writeFiles.flat().map((file) => file.path)).toContain(
+				'/tmp/marimohub-html-snapshot-policy/__main__.py',
+			);
+		});
+
 		it('passes --asset-url when assetUrl is set', async () => {
 			const { instance, calls } = makeFakeSandbox();
 			const provisioner = new SandboxProvisioner(fakeComputeFrom(instance));

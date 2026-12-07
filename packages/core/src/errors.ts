@@ -7,6 +7,7 @@ export const DOMAIN_ERROR_CODES = [
 	'BAD_REQUEST',
 	'PRECONDITION_FAILED',
 	'NOT_FOUND',
+	'HTML_SNAPSHOTS_DISABLED',
 	'CONFLICT',
 	'APP_ASSIGNMENT_EXPIRED',
 	'PREVIEW_NOT_READY',
@@ -67,6 +68,15 @@ export class BadRequestError extends DomainError {
 	constructor(message = 'Bad request') {
 		super(message);
 		this.name = 'BadRequestError';
+	}
+}
+
+export class HtmlSnapshotsDisabledError extends DomainError {
+	readonly code = 'HTML_SNAPSHOTS_DISABLED';
+	readonly status = 403;
+	constructor() {
+		super('HTML snapshots are disabled on this deployment.');
+		this.name = 'HtmlSnapshotsDisabledError';
 	}
 }
 

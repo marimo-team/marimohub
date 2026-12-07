@@ -2155,6 +2155,20 @@ describe('createFromEnv boolean knobs', () => {
 		expect(deps.sandbox.sessionLifetime?.connectionAware).toBe(false);
 	});
 
+	it('enables HTML snapshots by default and accepts an explicit opt-out', () => {
+		expect(createFromEnv(baseEnv).services.notebooks.htmlSnapshots).toBe(true);
+		expect(
+			createFromEnv({ ...baseEnv, MARIMOHUB_HTML_SNAPSHOTS: 'FALSE' }).services.notebooks
+				.htmlSnapshots,
+		).toBe(false);
+	});
+
+	it('rejects an invalid snapshot setting instead of enabling capture', () => {
+		expect(() => createFromEnv({ ...baseEnv, MARIMOHUB_HTML_SNAPSHOTS: 'off' })).toThrow(
+			'Invalid MARIMOHUB_HTML_SNAPSHOTS',
+		);
+	});
+
 	it('treats a case-variant "FALSE" for MARIMOHUB_AUTOMATIC_THUMBNAILS as off', () => {
 		const deps = createFromEnv({ ...baseEnv, MARIMOHUB_AUTOMATIC_THUMBNAILS: 'FALSE' });
 		expect(deps.sandbox.automaticThumbnails).toBe(false);

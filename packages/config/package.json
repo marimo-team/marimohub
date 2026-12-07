@@ -11,6 +11,7 @@
 		".": "./src/index.ts",
 		"./app-pool": "./src/appPool.ts",
 		"./compute-profiles": "./src/computeProfiles.ts",
+		"./session-defaults": "./src/sessionDefaults.ts",
 		"./sandbox-auth": "./src/sandboxAuth.ts",
 		"./spec": "./src/spec.ts",
 		"./package.json": "./package.json",
