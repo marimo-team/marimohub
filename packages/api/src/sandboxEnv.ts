@@ -21,12 +21,14 @@ import type {
 	SessionEnv,
 	SessionRender,
 	TempS3Creds,
-	UserId,
 	WorkloadRef,
 } from '@marimo-hub/core';
 import { JOB_PROVISION_ALLOWANCE_MS } from '@marimo-hub/core/jobs';
 import type { JobRunContext } from '@marimo-hub/core/jobs';
-import type { FederatedCredentialResolver } from '@marimo-hub/core/ports/integrations';
+import type {
+	IntegrationWorkloadContext,
+	FederatedCredentialResolver,
+} from '@marimo-hub/core/ports/integrations';
 import { federationFor } from './federation';
 import type { ApiDeps } from './context';
 import { errorMetadata, logEvent } from './log';
@@ -199,11 +201,9 @@ export async function resolveGitHubTokenVars(
 	return githubTokenEnv(endpoint.url, credential);
 }
 
-export interface IntegrationRenderOptions {
+export interface IntegrationRenderOptions extends IntegrationWorkloadContext {
 	project?: Project;
 	projectId: ProjectId;
-	workload: WorkloadRef;
-	principal: { userId: UserId; email: string };
 	restricted: boolean;
 	/** Shares the exchange with {@link resolveFederatedVars}; built per call when absent. */
 	federatedCredentials?: FederatedCredentials;
@@ -231,6 +231,8 @@ export async function resolveIntegrationRender(
 		const render = await deps.integrations.resolveForSession(options.projectId, {
 			workload: options.workload,
 			principal: options.principal,
+			...(options.workload.kind === 'session' &&
+				options.personalOAuth && { personalOAuth: options.personalOAuth }),
 			...(resolveFederatedCredentials ? { resolveFederatedCredentials } : {}),
 		});
 		if (render) options.onRendered?.(render);

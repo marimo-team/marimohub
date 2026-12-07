@@ -425,6 +425,29 @@ describe('SandboxProvisioner', () => {
 		expect(calls.destroy).toBe(1);
 	});
 
+	it('maps integration descriptors into the local process filesystem', async () => {
+		const { instance, calls } = makeFakeSandbox();
+		instance.resolveProcessPath = (path) => `/local${path}`;
+		const dir = '/tmp/marimohub-integrations';
+		const descriptor = `${dir}/personal-oauth/iceberg_rest/private.json`;
+		await new SandboxProvisioner(fakeComputeFrom(instance)).provision({
+			...startupOptions,
+			sessionEnv: {
+				vars: {
+					MARIMOHUB_INTEGRATIONS_DIR: dir,
+					MARIMOHUB_ICEBERG_REST_PRIVATE_PERSONAL_OAUTH: descriptor,
+				},
+				files: [{ path: descriptor, content: '{}' }],
+			},
+		});
+		expect(calls.setEnvVars).toContainEqual(
+			expect.objectContaining({
+				MARIMOHUB_INTEGRATIONS_DIR: `/local${dir}`,
+				MARIMOHUB_ICEBERG_REST_PRIVATE_PERSONAL_OAUTH: `/local${descriptor}`,
+			}),
+		);
+	});
+
 	it('injects mapped presentation configuration before launching an app', async () => {
 		const { instance, calls } = makeFakeSandbox();
 		instance.resolveProcessPath = (path) => `/local${path}`;

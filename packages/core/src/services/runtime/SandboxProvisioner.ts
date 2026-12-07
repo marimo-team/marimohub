@@ -13,6 +13,7 @@ import {
 } from './sessionArtifactCache';
 import { mergeRuntimeContributions } from './runtimeContributions';
 import { sandboxContextEnv, publishRequestFilePath } from './sandboxContext';
+import { INTEGRATIONS_DIR, INTEGRATIONS_DIR_ENV } from '../integrations/bundle';
 import { AGENT_CONTEXT_DIR_ENV } from './sandboxEnvironment';
 import type { SessionEnv } from './sandboxEnvironment';
 import { prepareMarimoPresentation } from '../marimoConfig';
@@ -1698,6 +1699,19 @@ export class SandboxProvisioner {
 					files.push({ path: options.contextFile.path, content: options.contextFile.content });
 				}
 				const vars = { ...sessionEnv?.vars };
+				if (sandbox.resolveProcessPath && vars[INTEGRATIONS_DIR_ENV] === INTEGRATIONS_DIR) {
+					const integrationFiles = new Set(
+						files
+							.filter((file) => file.path.startsWith(`${INTEGRATIONS_DIR}/`))
+							.map((file) => file.path),
+					);
+					vars[INTEGRATIONS_DIR_ENV] = sandbox.resolveProcessPath(INTEGRATIONS_DIR);
+					for (const [name, value] of Object.entries(vars)) {
+						if (name.startsWith('MARIMOHUB_') && integrationFiles.has(value)) {
+							vars[name] = sandbox.resolveProcessPath(value);
+						}
+					}
+				}
 				if (gitIdentity) {
 					Object.assign(vars, {
 						GIT_AUTHOR_NAME: gitIdentity.name.trim(),

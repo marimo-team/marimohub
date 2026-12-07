@@ -1,6 +1,12 @@
+import type { PersonalOAuthProfiles } from '../services/integrations/personalOAuth';
 import type { TempS3Creds } from './credentialBroker';
 import type { IntegrationId, RunId, SessionId, UserId } from '../ids';
 import type { BrowseSurface, ObjectBrowseCapability } from './objectBrowser';
+
+export type {
+	PersonalOAuthProfile,
+	PersonalOAuthProfiles,
+} from '../services/integrations/personalOAuth';
 
 export type QueryDialect = 'duckdb' | 'postgresql';
 
@@ -180,6 +186,7 @@ export interface BrowseCapabilityResult {
 	current_version: number;
 	updated_at: string;
 	surfaces: {
+		personal_sign_in?: boolean;
 		tables?: { available: boolean; preview: boolean; reason?: string };
 		objects?: ObjectBrowseCapability;
 		query?: { available: boolean; dialect: QueryDialect; reason?: string };
@@ -325,10 +332,14 @@ export interface FederatedCredentialResolver<
 	sourceIdentity?: string;
 }
 
-export interface SessionRenderContext {
-	resolveFederatedCredentials?: FederatedCredentialResolver;
+export interface IntegrationWorkloadContext {
+	personalOAuth?: PersonalOAuthProfiles;
 	workload: WorkloadRef;
 	principal: { userId: UserId; email: string };
+}
+
+export interface SessionRenderContext extends IntegrationWorkloadContext {
+	resolveFederatedCredentials?: FederatedCredentialResolver;
 }
 
 export interface IntegrationVersionPin {

@@ -170,11 +170,15 @@ function useDataBrowserPageState() {
 
 	const selected = dataIntegrations.find((entry) => entry.id === iid);
 	const selectedKind = selected ? kindsByName.get(selected.kind) : undefined;
+	const selectedCapability = useBrowseCapabilityQuery(pid!, iid ?? '', selected !== undefined);
 	const selectedNotebookInfo = selected
-		? integrationNotebookInfo(selected, selectedKind)
+		? integrationNotebookInfo(
+				selected,
+				selectedKind,
+				selectedCapability.data?.surfaces.personal_sign_in,
+			)
 		: undefined;
 	const requestedSurface = searchParams.get('surface');
-	const selectedCapability = useBrowseCapabilityQuery(pid!, iid ?? '', selected !== undefined);
 	const querySurface = selectedCapability.data?.surfaces.query;
 	const canManageQueries = project.your_role === 'manager' || project.your_role === 'admin';
 	const querySurfaceAvailable =
@@ -439,6 +443,15 @@ export default function DataBrowserPage() {
 									}
 								/>
 							)
+						) : selected &&
+						  (selected.kind === 'pyspark' || selected.kind === 'iceberg_rest') &&
+						  !selectedCapability.data ? (
+							<LoadState
+								depth={0}
+								error={selectedCapability.error ?? undefined}
+								pending={selectedCapability.isFetching}
+								onRetry={() => void selectedCapability.refetch()}
+							/>
 						) : selected && selectedKind && selectedNotebookInfo ? (
 							<NotebookIntegrationDetail
 								projectId={pid!}
@@ -522,7 +535,7 @@ function NotebookIntegrationDetail({
 				<OpenInNotebookButton
 					projectId={projectId}
 					notebook={notebook}
-					label="Create PySpark Notebook"
+					label={kind.kind === 'pyspark' ? 'Create PySpark Notebook' : 'Create Iceberg Notebook'}
 					className="w-full sm:w-auto"
 				/>
 			</header>
@@ -545,7 +558,7 @@ function NotebookIntegrationDetail({
 				</section>
 			)}
 
-			<NotebookSnippet snippet={info.snippet} title="PySpark Connection Code" />
+			<NotebookSnippet snippet={info.snippet} title="Connection Code" />
 		</article>
 	);
 }

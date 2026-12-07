@@ -21,6 +21,7 @@ import {
 	SECONDARY_SURFACE_IDS,
 	signProxyToken,
 	SurfaceManager,
+	SurfaceForbiddenError,
 	SurfaceNotEnabledError,
 	SurfaceRegistry,
 	SurfaceUnsupportedProviderError,
@@ -243,6 +244,13 @@ interface BeginSurfaceInput {
 
 export async function beginSessionSurface(input: BeginSurfaceInput) {
 	const { deps, session, user, id, workspaceDir, exposure, hostname, appBaseUrl, open } = input;
+	if (
+		session.personal_oauth &&
+		exposure.mode === 'subdomain' &&
+		!deps.sandbox.personalOAuth?.ownerIngress
+	) {
+		throw new SurfaceForbiddenError();
+	}
 	const config = surfaceConfig(deps, id);
 	let basePath: string | undefined;
 	let clientBaseUrl: string | undefined;

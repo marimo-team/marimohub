@@ -105,6 +105,7 @@ import {
 	kernelActiveConnections,
 	localKernelBasePath,
 	joinUrlPath,
+	isPersonalOAuthCredential,
 	SECONDARY_SURFACE_IDS,
 	SurfaceForbiddenError,
 	workspaceSourcePolicy,
@@ -165,6 +166,7 @@ import {
 	sessionRetirer,
 	SuccessResponseSchema,
 } from '../shared';
+import { personalOAuthForEditor } from '../personalOAuth';
 import type { AuthzDeps } from '../shared';
 import { durableStartup } from './durableStartup';
 import { sessionStartupReporter } from './sessionStartup';
@@ -1540,6 +1542,11 @@ async function rejectStartupCompletion(
 	}
 }
 
+function assertEditorCredential(session: Session, user: AuthenticatedPrincipal): void {
+	if (session.personal_oauth && !isPersonalOAuthCredential(user.credential.kind))
+		throw new ForbiddenError('Personal OAuth editors require an interactive login');
+}
+
 function canRecoverStartup(session: Session): boolean {
 	return (
 		sessionMode(session) === 'edit' && !session.ephemeral && !session.origin && !session.app_pool
@@ -1626,6 +1633,7 @@ async function completeNotebookSessionStart(
 	if (!deps.compute.connectExisting)
 		throw new UnavailableError('The compute provider cannot reconnect to this runtime');
 	// A different caller cannot invalidate the owner's pending launch.
+	assertEditorCredential(session, user);
 	if (session.user_id !== user.id)
 		throw new ForbiddenError('Only the session owner can complete startup');
 	try {
@@ -1989,10 +1997,12 @@ async function startNotebookSessionOnce(
 			: undefined;
 	const profileOverrideEligible = authorization.profileOverrideEligible;
 	const restrictedViewerCredentials = authorization.restrictedViewerCredentials;
-	const tightenAuthorizationDeadline = (session: Session) =>
-		authorizationExpiresAt
+	const authorizeReuse = (session: Session) => {
+		assertEditorCredential(session, user);
+		return authorizationExpiresAt
 			? sessions.tightenAuthorizationDeadline(pid, session.session_id, authorizationExpiresAt)
 			: Promise.resolve(session);
+	};
 	const revalidateEditorReuse = async (session: Session) => {
 		const current = await sessions.getReusableEditor(pid, session.session_id);
 		if (!current) {
@@ -2203,7 +2213,7 @@ async function startNotebookSessionOnce(
 				throw new NotFoundError('Preview not found');
 		}
 		const [reusableTightened, reusableGrants] = await Promise.all([
-			tightenAuthorizationDeadline(reusableCandidate),
+			authorizeReuse(reusableCandidate),
 			grants(reusableCandidate),
 		]);
 		let reusable = reusableTightened;
@@ -2379,10 +2389,25 @@ async function startNotebookSessionOnce(
 	let provisionedSandbox: SandboxInstance;
 	let preparedContextFile: ReturnType<typeof sandboxContextFile> | undefined;
 	let contextPublication: Promise<void> | undefined;
+	const personalOAuth = personalOAuthForEditor(
+		sandbox.personalOAuth,
+		{
+			mode,
+			origin,
+			editor_sandbox_sharing: sharing,
+			restricted_viewer_credentials: restrictedViewerCredentials,
+		},
+		authorization.role,
+		user.credential.kind,
+		sandboxExposure.mode,
+		kernelAuthToken !== undefined,
+		sandbox.surfaces,
+	);
 	const contextFor = (publicUrl: string) =>
 		buildSandboxContext({
 			session: session!,
 			sessionMode: mode,
+			personalOAuthSession: personalOAuth && sessionId,
 			appBaseUrl,
 			publicUrl,
 			exposureMode: sandboxExposure.mode,
@@ -2480,6 +2505,7 @@ async function startNotebookSessionOnce(
 
 		const resolveIntegrationEnv = () =>
 			resolveIntegrationRender(deps, {
+				personalOAuth,
 				projectId: pid,
 				project,
 				workload: sessionWorkload,
@@ -2723,6 +2749,7 @@ async function startNotebookSessionOnce(
 							user_id: user.id,
 							sandbox_id: sandboxId,
 							kernel_auth_token: kernelAuthToken,
+							personal_oauth: personalOAuth ? true : undefined,
 							publish_request_key_hash: publishRequestKey && (await sha256Hex(publishRequestKey)),
 							compute_profile: appliedComputeProfile.name,
 							compute_resources: appliedComputeProfile.record,
@@ -3194,9 +3221,7 @@ async function startNotebookSessionOnce(
 			if (winnerCandidate?.notebook_id === nid && sessionMode(winnerCandidate) === 'edit') {
 				// Revalidate before the ownership check: a dead holder must yield the
 				// retryable 409, not "owned by" a session that is already gone.
-				const winner = await revalidateEditorReuse(
-					await tightenAuthorizationDeadline(winnerCandidate),
-				);
+				const winner = await revalidateEditorReuse(await authorizeReuse(winnerCandidate));
 				if (sharing === 'exclusive' && winner.user_id !== user.id) {
 					throw new EditSessionOwnedError(`Editing is currently owned by ${winner.user_id}`);
 				}

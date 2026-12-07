@@ -113,6 +113,7 @@ const BrowsePageQuery = z.object({
 const BrowseCapabilitySchema = z
 	.object({
 		surfaces: z.object({
+			personal_sign_in: z.boolean().optional(),
 			tables: z
 				.object({
 					available: z.boolean(),
@@ -1252,6 +1253,7 @@ app.openapi(browseCapability, async (c) => {
 			success: true,
 			data: {
 				surfaces: {
+					...(capability.surfaces.personal_sign_in ? { personal_sign_in: true } : {}),
 					...(capability.surfaces.tables
 						? {
 								tables: {

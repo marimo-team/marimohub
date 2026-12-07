@@ -2,6 +2,7 @@ import type { EditorSandboxSharing, Role, SessionMode, ViewerMode } from '../../
 import { viewerSessionModes } from '../../constants';
 import { roleAtLeast } from '../../authz';
 import type { UserId } from '../../ids';
+import type { CredentialKind } from '../../ports/auth';
 import type { Session } from '../../schema';
 import { MODE_POLICY, sessionMode } from './sessionState';
 
@@ -11,6 +12,7 @@ import { MODE_POLICY, sessionMode } from './sessionState';
  * request (via `effectiveRole`) and fed to every `sessionCan` decision.
  */
 export interface SessionActor {
+	credentialKind?: CredentialKind;
 	userId: UserId;
 	role: Role | null;
 	viewerMode?: ViewerMode;
@@ -54,9 +56,20 @@ export function sessionCan(
 	actor: SessionActor,
 	session: Pick<
 		Session,
-		'mode' | 'ephemeral' | 'user_id' | 'editor_sandbox_sharing' | 'restricted_viewer_credentials'
+		| 'mode'
+		| 'ephemeral'
+		| 'user_id'
+		| 'editor_sandbox_sharing'
+		| 'restricted_viewer_credentials'
+		| 'personal_oauth'
 	>,
 ): boolean {
+	if (
+		action !== 'stop' &&
+		session.personal_oauth &&
+		!isPersonalOAuthCredential(actor.credentialKind)
+	)
+		return false;
 	if (action === 'surface') {
 		if (!roleAtLeast(actor.role, 'editor') || sessionMode(session) !== 'edit') return false;
 		return sessionCan('attach', actor, session);
@@ -90,12 +103,21 @@ export function sessionCan(
 	);
 }
 
+export function isPersonalOAuthCredential(kind: CredentialKind | undefined): boolean {
+	return kind === 'sso' || kind === 'development';
+}
+
 /** Both grants at once — the `can` object shipped on every session response. */
 export function sessionGrants(
 	actor: SessionActor,
 	session: Pick<
 		Session,
-		'mode' | 'ephemeral' | 'user_id' | 'editor_sandbox_sharing' | 'restricted_viewer_credentials'
+		| 'mode'
+		| 'ephemeral'
+		| 'user_id'
+		| 'editor_sandbox_sharing'
+		| 'restricted_viewer_credentials'
+		| 'personal_oauth'
 	>,
 ): { attach: boolean; stop: boolean; surface: boolean } {
 	return {

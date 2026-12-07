@@ -5357,6 +5357,7 @@ export interface components {
 		};
 		IntegrationBrowseCapability: {
 			surfaces: {
+				personal_sign_in?: boolean;
 				tables?: {
 					available: boolean;
 					preview: boolean;

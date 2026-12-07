@@ -33,6 +33,7 @@ const WRITE_CONTEXT_TIMEOUT_MS = 15_000;
 
 export interface SandboxContext {
 	schema_version: 1;
+	personal_oauth_session?: string;
 	public_url: string;
 	notebook_url: string;
 	exposure_mode: SandboxExposureMode;
@@ -41,6 +42,7 @@ export interface SandboxContext {
 }
 
 export interface SandboxContextInput {
+	personalOAuthSession?: string;
 	session: Pick<Session, 'project_id' | 'notebook_id' | 'origin'>;
 	sessionMode: SessionMode;
 	appBaseUrl: string;
@@ -52,6 +54,10 @@ export interface SandboxContextInput {
 export function buildSandboxContext(input: SandboxContextInput): SandboxContext {
 	return {
 		schema_version: 1,
+		...(input.personalOAuthSession &&
+			(input.exposureMode === 'proxy' || new URL(input.publicUrl).protocol === 'https:') && {
+				personal_oauth_session: input.personalOAuthSession,
+			}),
 		public_url: input.publicUrl,
 		notebook_url: joinUrlPath(input.appBaseUrl, sessionResourcePath(input.session)),
 		exposure_mode: input.exposureMode,

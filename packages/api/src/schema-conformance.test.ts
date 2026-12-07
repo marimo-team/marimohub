@@ -199,6 +199,7 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 			'last_capture_attempt_at',
 			'idle_timeout_ms',
 			'restricted_viewer_credentials',
+			'personal_oauth',
 			'app_pool',
 			'runtime',
 			'sandbox_id',

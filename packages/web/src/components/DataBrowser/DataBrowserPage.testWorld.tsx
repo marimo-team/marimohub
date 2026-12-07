@@ -141,7 +141,7 @@ function makeFetch({
 	available?: boolean;
 	pagedTables?: boolean;
 	tables?: string[];
-	capability?: { metadata: boolean; preview: boolean; reason?: string };
+	capability?: { metadata: boolean; preview: boolean; reason?: string; personalSignIn?: boolean };
 	querySurface?: { available: boolean; reason?: string };
 	queryEnabled?: boolean;
 	role?: 'editor' | 'manager';
@@ -335,6 +335,7 @@ function makeFetch({
 						preview: capability.preview,
 						...(capability.reason ? { reason: capability.reason } : {}),
 					},
+					...(capability.personalSignIn && { personal_sign_in: true }),
 					...(querySurface ? { query: querySurface } : {}),
 				},
 			});

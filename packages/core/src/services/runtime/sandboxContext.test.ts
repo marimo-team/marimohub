@@ -74,6 +74,22 @@ describe('buildSandboxContext', () => {
 		expect(Object.keys(document)[0]).toBe('schema_version');
 	});
 
+	it.each([
+		['https://kernel.example', 'sid'],
+		['http://kernel.example', undefined],
+	])('binds eligible descriptors to the live secure kernel at %s', (publicUrl, expected) => {
+		const built = buildSandboxContext({
+			session: session as never,
+			sessionMode: 'edit',
+			publicUrl,
+			appBaseUrl: 'https://hub.example',
+			exposureMode: 'subdomain',
+			persistence: 'source',
+			personalOAuthSession: 'sid',
+		});
+		expect(built.personal_oauth_session).toBe(expected);
+	});
+
 	it('points a preview session at its preview resource', () => {
 		const built = buildSandboxContext({
 			session: { ...session, origin: { notebook_id: 'n', preview_id: 'pv' } } as never,

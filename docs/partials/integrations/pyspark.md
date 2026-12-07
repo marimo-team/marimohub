@@ -13,7 +13,7 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `host` | string | Yes |  |  |
 | `port` | integer |  | `15002` |  |
 | `use_ssl` | boolean |  | `true` |  |
-| `auth.method` | `none`, `token` |  | `none` |  |
+| `auth.method` | `none`, `oauth2_device_code`, `token` |  | `none` |  |
 | `user_id` | string |  |  |  |
 | `user_agent` | string |  |  |  |
 | `app_name` | string |  |  |  |
@@ -29,6 +29,17 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `secret_spark_config[].name` | string | Yes |  |  |
 | `secret_spark_config[].value` 🔒 | string | Yes |  |  |
 | `ambient_env` | boolean |  | `true` | Automatically offer this connection in marimo's data-source discovery by exporting SPARK_REMOTE. If multiple integrations request the same variables, one is discovered and every connection remains available through its notebook snippet. |
+
+**`auth.method: oauth2_device_code`**
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `auth.device_authorization_endpoint` | string | Yes |  |  |
+| `auth.token_endpoint` | string | Yes |  |  |
+| `auth.client_id` | string | Yes |  |  |
+| `auth.scope` | string |  |  |  |
+| `auth.resource` | string |  |  |  |
+| `auth.audience` | string |  |  |  |
 
 **`auth.method: token`**
 

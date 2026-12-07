@@ -40,7 +40,7 @@ import {
 	unsupportedBackendNotice,
 } from '@marimo-hub/config/compute-profiles';
 import { R2BucketAdapter } from '@marimo-hub/storage-r2';
-import { parseSandboxAuth } from '@marimo-hub/config/sandbox-auth';
+import { parsePersonalOAuthConfig, parseSandboxAuth } from '@marimo-hub/config/sandbox-auth';
 import { notebookBridgeRuntime } from '@marimo-hub/notebook-bridge/runtime';
 
 // Re-export the Sandbox Durable Object so wrangler can discover it, and
@@ -242,6 +242,10 @@ function createDeploymentDeps(env: Env): ApiDeps {
 			// subdomain exposure on a dedicated isolated domain.
 			hostname: sandboxHostname ?? '',
 			auth: parseSandboxAuth(env.MARIMOHUB_SANDBOX_AUTH),
+			personalOAuth: parsePersonalOAuthConfig(
+				env.MARIMOHUB_PERSONAL_OAUTH_PROFILES,
+				env.MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS,
+			),
 			workdir: env.SANDBOX_WORKDIR || '/workspace',
 			notebookBridge,
 			computeProfiles: [],

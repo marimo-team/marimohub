@@ -20,6 +20,7 @@ const output = (Array.isArray(built) ? built[0] : built).output;
 const script = output.find((item) => item.type === 'chunk').code;
 const launcher = await readFile(`${root}python/launcher.py`, 'utf8');
 const jobs = await readFile(`${root}python/jobs.py`, 'utf8');
+const personalOauth = await readFile(`${root}python/personal_oauth.py`, 'utf8');
 const extension = await readFile(`${root}python/extension.py`, 'utf8');
 const lifecycleFiles = Object.fromEntries(
 	await Promise.all(
@@ -28,7 +29,11 @@ const lifecycleFiles = Object.fromEntries(
 		),
 	),
 );
-const sdkFiles = { 'marimohub/__init__.py': '', 'marimohub/jobs.py': jobs };
+const sdkFiles = {
+	'marimohub/__init__.py': '',
+	'marimohub/jobs.py': jobs,
+	'marimohub/personal_oauth.py': personalOauth,
+};
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const identity = hash(
 	JSON.stringify(sdkFiles) + extension + script + launcher + JSON.stringify(lifecycleFiles),

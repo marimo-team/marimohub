@@ -13,7 +13,7 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `uri` | string | Yes |  | REST catalog base URI, e.g. https://catalog.internal/api/catalog |
 | `warehouse` | string |  |  | Warehouse name/path if the server hosts several |
 | `allow_insecure_transport` | boolean |  | `false` | Allow http:// endpoints to carry credentials — local development only |
-| `auth.method` | `none`, `bearer_token`, `basic`, `oauth2_client_credentials`, `sigv4`, `google`, `entra` | Yes |  |  |
+| `auth.method` | `none`, `oauth2_device_code`, `bearer_token`, `basic`, `oauth2_client_credentials`, `sigv4`, `google`, `entra` | Yes |  |  |
 | `storage` |  |  |  |  |
 | `runtime` |  |  |  |  |
 | `access_delegation` | `none`, `vended_credentials`, `remote_signing`, `both` |  | `vended_credentials` | Catalog delegation mode. Guarded Run SQL supports bounded S3 vended credentials. |
@@ -30,6 +30,17 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `rest.table_cache_max_entries` | integer |  | `100` |  |
 | `headers` | map&lt;string, string&gt; |  |  | Additional HTTP headers sent to the REST catalog |
 | `extra_properties` |  |  |  |  |
+
+**`auth.method: oauth2_device_code`**
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `auth.device_authorization_endpoint` | string | Yes |  |  |
+| `auth.token_endpoint` | string | Yes |  |  |
+| `auth.client_id` | string | Yes |  |  |
+| `auth.scope` | string |  |  |  |
+| `auth.resource` | string |  |  |  |
+| `auth.audience` | string |  |  |  |
 
 **`auth.method: bearer_token`**
 

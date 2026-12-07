@@ -6,6 +6,7 @@ import type {
 	BrowsePage,
 	BrowsePageRequest,
 	IntegrationCategory,
+	IntegrationWorkloadContext,
 	IntegrationProbe,
 	IntegrationVersionPin,
 	RuntimeContributions,
@@ -19,10 +20,9 @@ import type {
 	TestResult,
 	UiHints,
 	QueryDialect,
-	WorkloadRef,
 } from '../../ports/integrations';
 import type { DatabaseSource } from '../../ports/databaseBrowser';
-import type { ProjectId, UserId } from '../../ids';
+import type { ProjectId } from '../../ids';
 import type { ObjectStoreProvider, ObjectStoreSourceFor } from '../../ports/objectBrowser';
 import type {
 	PackageRegistryCredentials,
@@ -37,14 +37,12 @@ import type { DataQueryPlan } from './data-query';
 import { secretPaths } from './secretFields';
 import type { SecretPath } from './secretFields';
 
-export interface RenderInput<C> {
+export interface RenderInput<C> extends IntegrationWorkloadContext {
 	/** Validated config with secret fields resolved to plaintext. */
 	config: C;
 	/** Instance name used to parameterize paths and environment variables. */
 	instanceName: string;
 	projectId: ProjectId;
-	principal: { userId: UserId; email: string };
-	workload: WorkloadRef;
 	/** Present for `packageRegistry` kinds: credentials the store minted for this workload. */
 	packageRegistryCredentials?: PackageRegistryCredentials;
 }
@@ -220,6 +218,7 @@ export interface IntegrationDefinition<S extends z.ZodType = z.ZodType> {
 	 * network, or storage — anything session-specific arrives via the input.
 	 */
 	render(input: RenderInput<z.infer<S>>): RenderOutput;
+	usesPersonalOAuth?(config: z.infer<S>): boolean;
 	/**
 	 * Optional write-time check for rules Zod cannot express in JSON Schema
 	 * (reserved names, cross-field constraints). Runs after schema validation

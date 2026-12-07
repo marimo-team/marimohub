@@ -1,3 +1,4 @@
+import type { PersonalOAuthProfiles } from '@marimo-hub/core/ports/integrations';
 import type { ChatTraceBatch } from './chat/tracing';
 import { DEFAULT_MAX_QUEUED_RUNS_PER_JOB } from '@marimo-hub/core';
 import type { PromiseMemo } from '@marimo-hub/core/cache';
@@ -138,6 +139,10 @@ export interface SandboxUserHomeResolver {
 
 /** Everything about how a notebook sandbox is mounted, exposed, and persisted. */
 export interface SandboxConfig {
+	personalOAuth?: {
+		profiles: PersonalOAuthProfiles;
+		ownerIngress: boolean;
+	};
 	gitIdentity?: 'none' | 'user';
 	/** Ingress identity headers stripped before HTTP and WebSocket kernel forwarding. */
 	credentialHeaders?: readonly string[];

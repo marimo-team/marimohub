@@ -345,6 +345,7 @@ export {
 	type SessionAction,
 	type SessionActor,
 	sessionCan,
+	isPersonalOAuthCredential,
 	sessionGrants,
 } from './runtime/sessionAuthz';
 export { AuthorizationService } from './authorization/AuthorizationService';

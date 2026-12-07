@@ -7,6 +7,7 @@ import {
 	INTEGRATIONS_DIR_ENV,
 	OrgIntegrationsStore,
 	ProjectIntegrationsStore,
+	ProxyExposure,
 	projectSessionEnv,
 } from '@marimo-hub/core';
 import type { NotebookId, ProjectId } from '@marimo-hub/core';
@@ -21,7 +22,8 @@ import {
 	makeTestDeps,
 	makeTestWif,
 } from '../testing';
-import type { WifConfig } from '../context';
+import { readSandboxContexts } from '../testing/sandboxContext';
+import type { SandboxConfig, WifConfig } from '../context';
 
 const codec = new AesGcmSecretCodec({ kek: 'sBN3HR4/RHc81JkWZ794UoUuUnPEHvt7zvkBjjbTWk0=' });
 
@@ -47,8 +49,10 @@ describe('Session provisioning with integrations', () => {
 		store: ProjectIntegrationsStore,
 		options: {
 			userId?: ReturnType<typeof uid>;
+			pat?: boolean;
 			ephemeralViewer?: boolean;
 			exclusiveEditor?: boolean;
+			sandbox?: Partial<SandboxConfig>;
 			wif?: WifConfig;
 		} = {},
 	) {
@@ -56,11 +60,20 @@ describe('Session provisioning with integrations', () => {
 		const { request } = createTestApi({
 			bucket,
 			userId: options.userId ?? ACTOR,
+			subject: options.pat
+				? {
+						credential: { kind: 'personal-access-token', grant: { actions: '*', projects: [pid] } },
+					}
+				: undefined,
 			compute: fakeComputeFrom(sandbox.instance),
 			deps: {
 				integrations: store,
 				wif: options.wif,
-				sandbox: { ...makeTestDeps(bucket).sandbox, appBaseUrl: 'https://hub.example.com' },
+				sandbox: {
+					...makeTestDeps(bucket).sandbox,
+					appBaseUrl: 'https://hub.example.com',
+					...options.sandbox,
+				},
 				...(options.ephemeralViewer
 					? { policy: { defaultRole: 'viewer' as const, viewerMode: 'ephemeral-sandbox' as const } }
 					: options.exclusiveEditor
@@ -208,6 +221,123 @@ describe('Session provisioning with integrations', () => {
 			expect(exchange).toHaveBeenCalledTimes(delivery === 'env' || delivery === 'endpoint' ? 1 : 0);
 		},
 	);
+
+	describe.each(['pinned', '*'] as const)('personal OAuth policy %s', (policy) => {
+		it.each([
+			['persistent exclusive editor through the proxy', 'exclusive', 'proxy', 'edit', true],
+			[
+				'temporary exclusive editor with kernel auth',
+				'exclusive',
+				'authenticated',
+				'temporary',
+				true,
+			],
+			['exclusive editor behind owner-only ingress', 'exclusive', 'ingress', 'edit', true],
+			['unprotected direct editor', 'exclusive', 'direct', 'edit', false],
+			['shared editor through the proxy', 'shared', 'proxy', 'edit', false],
+			['pooled app on an exclusive deployment', 'exclusive', 'proxy', 'app', false],
+			['restricted viewer editor', 'viewer', 'proxy', 'edit', false],
+		] as const)(
+			'provisions personal sign-in for the correct workload: %s',
+			async (_, sharing, exposure, mode, allowed) => {
+				const store = makeStore();
+				const auth = {
+					method: 'oauth2_device_code',
+					client_id: 'hub',
+					device_authorization_endpoint: 'https://id.example/device',
+					token_endpoint: 'https://id.example/token',
+				};
+				await store.create(
+					pid,
+					{
+						kind: 'iceberg_rest',
+						name: 'analytics',
+						config: { uri: 'https://data.example/catalog', storage: { scheme: 'catalog' }, auth },
+					},
+					ACTOR,
+				);
+				const { request, calls } = api(store, {
+					exclusiveEditor: sharing === 'exclusive',
+					ephemeralViewer: sharing === 'viewer',
+					userId: sharing === 'viewer' ? uid('user_personal_oauth_viewer') : ACTOR,
+					sandbox: {
+						exposure: exposure === 'proxy' ? new ProxyExposure('test') : undefined,
+						auth: exposure === 'authenticated' ? 'on' : 'off',
+						personalOAuth: {
+							ownerIngress: exposure === 'ingress',
+							profiles:
+								policy === 'pinned'
+									? [
+											{
+												clientId: auth.client_id,
+												deviceEndpoint: auth.device_authorization_endpoint,
+												tokenEndpoint: auth.token_endpoint,
+												resourceOrigin: 'https://data.example',
+												verificationOrigins: ['https://id.example'],
+											},
+										]
+									: '*',
+						},
+					},
+				});
+				const session = await expectOk(
+					await request(
+						'POST',
+						`/projects/${pid}/notebooks/${nid}/sessions`,
+						mode === 'temporary' ? { edit_intent: 'temporary' } : { mode },
+					),
+				);
+				const env = Object.assign({}, ...calls.setEnvVars);
+				const path = `${INTEGRATIONS_DIR}/personal-oauth/iceberg_rest/analytics.json`;
+				const descriptor = calls.writeFile.find((file) => file.path === path);
+				if (allowed) {
+					expect(env.MARIMOHUB_ICEBERG_REST_ANALYTICS_PERSONAL_OAUTH).toBe(path);
+					expect(JSON.parse(String(descriptor?.content))).toMatchObject({
+						session_id: session.session_id,
+						connection: { uri: 'https://data.example/catalog' },
+						verification_origins: policy === 'pinned' ? ['https://id.example'] : '*',
+					});
+					await vi.waitFor(() =>
+						expect(readSandboxContexts(calls)).toContainEqual(
+							expect.objectContaining({ personal_oauth_session: session.session_id }),
+						),
+					);
+				} else {
+					expect(env.MARIMOHUB_ICEBERG_REST_ANALYTICS_PERSONAL_OAUTH).toBeUndefined();
+					expect(descriptor).toBeUndefined();
+				}
+			},
+		);
+	});
+
+	it('denies a same-owner PAT reuse and kernel URLs after an interactive personal OAuth launch', async () => {
+		const store = makeStore();
+		const options = {
+			exclusiveEditor: true,
+			sandbox: { personalOAuth: { profiles: '*' as const, ownerIngress: true } },
+		};
+		const url = `/projects/${pid}/notebooks/${nid}/sessions`;
+		const { session_id } = await expectOk(
+			await api(store, options).request('POST', url, { mode: 'edit' }),
+		);
+		const token = api(store, { ...options, pat: true });
+		await expectError(await token.request('POST', url, { mode: 'edit' }), 403);
+		const view = await expectOk(await token.request('GET', `${url}/${session_id}`));
+		expect(view.can.attach).toBe(false);
+		expect(view.can.surfaces.vscode).toBe(false);
+		expect(view.sandbox_url).toBeUndefined();
+		const surface = `${url}/${session_id}/surfaces/opencode`;
+		await expectError(await token.request('POST', surface, {}), 403);
+		const changed = api(store, {
+			...options,
+			sandbox: {
+				auth: 'on',
+				personalOAuth: { profiles: '*', ownerIngress: false },
+				surfaces: { opencode: { start: 'on-demand', port: 8081, embed: 'tab' } },
+			},
+		});
+		await expectError(await changed.request('POST', surface, {}), 403, 'SURFACE_FORBIDDEN');
+	});
 
 	it('injects integration env + files into the sandbox and pins the audit trail', async () => {
 		const store = makeStore();

@@ -226,14 +226,15 @@ Secondary surfaces in the same sandbox see the same variable.
 See [Sandbox environment](./environment-and-access.md#sandbox-environment) for every variable the hub sets.
 The JSON file contains:
 
-| Field              | Meaning                                                                                                                            |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `schema_version`   | `1`. A breaking change to the document increments it.                                                                              |
-| `public_url`       | The marimo endpoint without credentials, query parameters, or fragments. Deployment prefixes and signed proxy paths remain intact. |
-| `notebook_url`     | The notebook or preview page in the hub. Use this for links to other users.                                                        |
-| `exposure_mode`    | `subdomain` or `proxy`.                                                                                                            |
-| `persistence_mode` | `source`: notebook and dependencies only. `workspace`: also saves workspace files. `none`: session edits do not persist.           |
-| `session_mode`     | `edit` or `app`.                                                                                                                   |
+| Field                    | Meaning                                                                                                                            |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `schema_version`         | `1`. A breaking change to the document increments it.                                                                              |
+| `public_url`             | The marimo endpoint without credentials, query parameters, or fragments. Deployment prefixes and signed proxy paths remain intact. |
+| `notebook_url`           | The notebook or preview page in the hub. Use this for links to other users.                                                        |
+| `exposure_mode`          | `subdomain` or `proxy`.                                                                                                            |
+| `persistence_mode`       | `source`: notebook and dependencies only. `workspace`: also saves workspace files. `none`: session edits do not persist.           |
+| `personal_oauth_session` | Session ID for matching personal OAuth integration descriptors in eligible exclusive editors.                                      |
+| `session_mode`           | `edit` or `app`.                                                                                                                   |
 
 Persistent GitHub editors with personal publishing enabled set `MARIMOHUB_PUBLISH_REQUEST_FILE` to a JSON file containing `url` and `key`. POST `{ "title": "...", "body": "..." }` to that URL using the key as a bearer token.
 Open `data.review_url` from the response to review and publish with your connected GitHub account.
