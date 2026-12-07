@@ -367,7 +367,7 @@ _No environment variables to set here._
 
 | Variable | Description | Required | Default | Example |
 | --- | --- | --- | --- | --- |
-| `MARIMOHUB_PERSONAL_OAUTH_PROFILES` | JSON array of approved device grants for Iceberg REST and Spark Connect in exclusive editors. Each profile pins deviceEndpoint, tokenEndpoint, clientId, resourceOrigin, verificationOrigins and any scope, resource or audience. Empty or unset disables personal OAuth. | — | — | — |
+| `MARIMOHUB_PERSONAL_OAUTH_PROFILES` | Personal OAuth for Iceberg REST and Spark Connect in exclusive editors. Unset or empty disables it. A JSON array pins approved profiles. `*` trusts project managers to choose the OAuth provider, client, scopes and destination. | — | — | — |
 | `MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS` | Set true only if ingress restricts direct kernel and secondary surface access to the owner. Required for personal OAuth on HTTPS subdomains with native kernel authentication off. | — | `false` | — |
 | `MARIMOHUB_SANDBOX_AUTH` | Enable native marimo token authentication for new editor and app sessions: `on` or `off`. See [Native kernel authentication](./security.md#native-kernel-authentication) for deployment requirements. | — | `off` | `on` |
 

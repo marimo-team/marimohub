@@ -33,12 +33,12 @@ class SignInError(RuntimeError):
     pass
 
 
-def _origin(url):
+def _origin(url, *, allow_fragment=False):
     if not isinstance(url, str) or not url.isascii() or not url.isprintable() or any(c in url for c in " \\"):
         raise SignInError("Expected an HTTPS URL.")
     try:
         parts = urlsplit(url)
-        if parts.scheme == "https" and parts.hostname and parts.username is None and not parts.fragment:
+        if parts.scheme == "https" and parts.hostname and parts.username is None and (allow_fragment or not parts.fragment):
             return parts.hostname.lower(), 443 if parts.port is None else parts.port
     except ValueError:
         pass
@@ -121,8 +121,9 @@ def _device_grant(config, display):
     if "error" in challenge:
         raise SignInError("The identity provider rejected the device challenge.")
     url = challenge.get("verification_uri")
-    allowed = {_origin(item) for item in config["verification_origins"]}
-    if _origin(url) not in allowed:
+    allowed = config.get("verification_origins")
+    origin = _origin(url, allow_fragment=allowed == "*")
+    if allowed != "*" and (not isinstance(allowed, list) or origin not in {_origin(item) for item in allowed}):
         raise SignInError("The verification site is outside the approved origins.")
     code = challenge.get("user_code")
     device = challenge.get("device_code")

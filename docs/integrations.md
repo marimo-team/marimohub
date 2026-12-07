@@ -865,9 +865,22 @@ With `auth.method: oauth2_device_code`, the notebook uses the account the editor
 approves at the data provider. The catalog or Spark gateway must enforce that
 account's permissions.
 
-Register a public OAuth client that supports the device authorization grant.
-Add its profile to `MARIMOHUB_PERSONAL_OAUTH_PROFILES`. This example approves
-a catalog at `https://catalog.example.com/api`.
+Set `MARIMOHUB_PERSONAL_OAUTH_PROFILES` to choose who approves the provider and destination.
+
+| Value                  | Who chooses                                                                                                |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Unset, blank or `[]`   | Personal sign-in is disabled.                                                                              |
+| `*`                    | Project managers choose the provider, OAuth client, scopes and catalog or gateway that receives the token. |
+| JSON array of profiles | The operator pins these choices and the allowed verification sites.                                        |
+
+Use `*` only if you trust project managers to make these choices for editors.
+A manager can pair a genuine identity provider with a destination they control.
+Approving the code at that provider then lets the destination receive the editor's token.
+The terminal shows the full HTTPS verification URL, which can use a different host from the device endpoint.
+
+Both modes require a public client that supports the device authorization grant.
+The helper rejects `offline_access` and caches access tokens for at most one hour.
+For pinned profiles, this example approves a catalog at `https://catalog.example.com/api`.
 
 ```json
 [
@@ -882,9 +895,9 @@ a catalog at `https://catalog.example.com/api`.
 ]
 ```
 
-Set the integration's `auth.client_id`, `auth.device_authorization_endpoint`,
+For a pinned profile, set the integration's `auth.client_id`, `auth.device_authorization_endpoint`,
 `auth.token_endpoint`, and any `scope`, `resource` or `audience` to match the
-profile exactly. For Spark, use the gateway's HTTPS origin and port as
+profile exactly. For a pinned Spark profile, use the gateway's HTTPS origin and port as
 `resourceOrigin`. For Iceberg, configure the catalog to supply table-scoped
 storage credentials. If Spark reads Iceberg tables, configure the cluster to
 pass the user's identity to the catalog.

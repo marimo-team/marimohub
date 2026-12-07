@@ -1354,7 +1354,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_PERSONAL_OAUTH_PROFILES',
 						name: 'Trusted personal OAuth profiles',
 						description:
-							'JSON array of approved device grants for Iceberg REST and Spark Connect in exclusive editors. Each profile pins deviceEndpoint, tokenEndpoint, clientId, resourceOrigin, verificationOrigins and any scope, resource or audience. Empty or unset disables personal OAuth.',
+							'Personal OAuth for Iceberg REST and Spark Connect in exclusive editors. Unset or empty disables it. A JSON array pins approved profiles. `*` trusts project managers to choose the OAuth provider, client, scopes and destination.',
 					},
 					{
 						id: 'MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS',

@@ -50,6 +50,17 @@ describe('personal notebook sign-in', () => {
 		expect(
 			integration.render({ ...input, personalOAuth: [{ ...profile, scope: 'write' }] }).files,
 		).toBeUndefined();
+		const anyProvider = { ...input, personalOAuth: '*' as const };
+		const wildcardFile = integration.render(anyProvider).files?.[0];
+		expect(JSON.parse(wildcardFile!.content)).toMatchObject({ auth, verification_origins: '*' });
+		expect(
+			integration.render({ ...anyProvider, workload: { kind: 'job-run', id: createRunId() } })
+				.files,
+		).toBeUndefined();
+		expect(
+			kind.configSchema.safeParse({ ...raw, auth: { ...auth, scope: 'read offline_access' } })
+				.success,
+		).toBe(false);
 		const admitted = { ...input, personalOAuth: [profile] };
 		expect(
 			integration.render({

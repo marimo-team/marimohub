@@ -85,6 +85,26 @@ class PersonalOAuthTest(unittest.TestCase):
                 with self.assertRaises(oauth.SignInError):
                     oauth._device_grant(self.config, lambda _: self.fail("displayed a URL"))
 
+    def test_wildcard_displays_full_https_verification_url_and_caps_grant_lifetime(self):
+        url = "https://verify.other.example/activate?lang=en#device"
+        config = {**self.config, "verification_origins": "*"}
+        replies = [{**self.challenge, "verification_uri": url},
+                   {"access_token": "access", "token_type": "Bearer", "expires_in": 7200}]
+        output = []
+        with (patch.object(oauth, "_post", side_effect=replies), patch.object(time, "sleep"),
+              patch.object(time, "monotonic", return_value=10)):
+            self.assertEqual(oauth._device_grant(config, output.append), ("access", 3610))
+        self.assertEqual(output, [f"Open {url} in a separate browser tab and enter ABCD-1234."])
+
+    def test_wildcard_requires_a_safe_https_url_and_an_explicit_policy(self):
+        for policy, url in [("*", "http://login.example/"), ("*", "https://user@login.example/"),
+                            ("*", "https://login.example/\ntext"), (None, "https://login.example/"),
+                            ([], "https://login.example/"), (["*"], "https://login.example/")]:
+            config = {**self.config, "verification_origins": policy}
+            with self.subTest(policy=policy, url=url), patch.object(oauth, "_post", return_value={**self.challenge, "verification_uri": url}):
+                with self.assertRaises(oauth.SignInError):
+                    oauth._device_grant(config, lambda _: self.fail("displayed a URL"))
+
     def test_denial_and_device_expiry(self):
         for replies in [
             [{**self.challenge, "interval": 6, "expires_in": 5}],

@@ -216,87 +216,93 @@ describe('Session provisioning with integrations', () => {
 		},
 	);
 
-	it.each([
-		['persistent exclusive editor through the proxy', 'exclusive', 'proxy', 'edit', true],
-		[
-			'temporary exclusive editor with kernel auth',
-			'exclusive',
-			'authenticated',
-			'temporary',
-			true,
-		],
-		['exclusive editor behind owner-only ingress', 'exclusive', 'ingress', 'edit', true],
-		['unprotected direct editor', 'exclusive', 'direct', 'edit', false],
-		['shared editor through the proxy', 'shared', 'proxy', 'edit', false],
-		['pooled app on an exclusive deployment', 'exclusive', 'proxy', 'app', false],
-		['restricted viewer editor', 'viewer', 'proxy', 'edit', false],
-	] as const)(
-		'provisions personal sign-in for the correct workload: %s',
-		async (_, sharing, exposure, mode, allowed) => {
-			const store = makeStore();
-			const auth = {
-				method: 'oauth2_device_code',
-				client_id: 'hub',
-				device_authorization_endpoint: 'https://id.example/device',
-				token_endpoint: 'https://id.example/token',
-			};
-			await store.create(
-				pid,
-				{
-					kind: 'iceberg_rest',
-					name: 'analytics',
-					config: { uri: 'https://data.example/catalog', storage: { scheme: 'catalog' }, auth },
-				},
-				ACTOR,
-			);
-			const { request, calls } = api(store, {
-				exclusiveEditor: sharing === 'exclusive',
-				ephemeralViewer: sharing === 'viewer',
-				userId: sharing === 'viewer' ? uid('user_personal_oauth_viewer') : ACTOR,
-				sandbox: {
-					exposure: exposure === 'proxy' ? new ProxyExposure('test') : undefined,
-					auth: exposure === 'authenticated' ? 'on' : 'off',
-					personalOAuth: {
-						ownerIngress: exposure === 'ingress',
-						profiles: [
-							{
-								clientId: auth.client_id,
-								deviceEndpoint: auth.device_authorization_endpoint,
-								tokenEndpoint: auth.token_endpoint,
-								resourceOrigin: 'https://data.example',
-								verificationOrigins: ['https://id.example'],
-							},
-						],
+	describe.each(['pinned', '*'] as const)('personal OAuth policy %s', (policy) => {
+		it.each([
+			['persistent exclusive editor through the proxy', 'exclusive', 'proxy', 'edit', true],
+			[
+				'temporary exclusive editor with kernel auth',
+				'exclusive',
+				'authenticated',
+				'temporary',
+				true,
+			],
+			['exclusive editor behind owner-only ingress', 'exclusive', 'ingress', 'edit', true],
+			['unprotected direct editor', 'exclusive', 'direct', 'edit', false],
+			['shared editor through the proxy', 'shared', 'proxy', 'edit', false],
+			['pooled app on an exclusive deployment', 'exclusive', 'proxy', 'app', false],
+			['restricted viewer editor', 'viewer', 'proxy', 'edit', false],
+		] as const)(
+			'provisions personal sign-in for the correct workload: %s',
+			async (_, sharing, exposure, mode, allowed) => {
+				const store = makeStore();
+				const auth = {
+					method: 'oauth2_device_code',
+					client_id: 'hub',
+					device_authorization_endpoint: 'https://id.example/device',
+					token_endpoint: 'https://id.example/token',
+				};
+				await store.create(
+					pid,
+					{
+						kind: 'iceberg_rest',
+						name: 'analytics',
+						config: { uri: 'https://data.example/catalog', storage: { scheme: 'catalog' }, auth },
 					},
-				},
-			});
-			const session = await expectOk(
-				await request(
-					'POST',
-					`/projects/${pid}/notebooks/${nid}/sessions`,
-					mode === 'temporary' ? { edit_intent: 'temporary' } : { mode },
-				),
-			);
-			const env = Object.assign({}, ...calls.setEnvVars);
-			const path = `${INTEGRATIONS_DIR}/personal-oauth/iceberg_rest/analytics.json`;
-			const descriptor = calls.writeFile.find((file) => file.path === path);
-			if (allowed) {
-				expect(env.MARIMOHUB_ICEBERG_REST_ANALYTICS_PERSONAL_OAUTH).toBe(path);
-				expect(JSON.parse(String(descriptor?.content))).toMatchObject({
-					session_id: session.session_id,
-					connection: { uri: 'https://data.example/catalog' },
+					ACTOR,
+				);
+				const { request, calls } = api(store, {
+					exclusiveEditor: sharing === 'exclusive',
+					ephemeralViewer: sharing === 'viewer',
+					userId: sharing === 'viewer' ? uid('user_personal_oauth_viewer') : ACTOR,
+					sandbox: {
+						exposure: exposure === 'proxy' ? new ProxyExposure('test') : undefined,
+						auth: exposure === 'authenticated' ? 'on' : 'off',
+						personalOAuth: {
+							ownerIngress: exposure === 'ingress',
+							profiles:
+								policy === 'pinned'
+									? [
+											{
+												clientId: auth.client_id,
+												deviceEndpoint: auth.device_authorization_endpoint,
+												tokenEndpoint: auth.token_endpoint,
+												resourceOrigin: 'https://data.example',
+												verificationOrigins: ['https://id.example'],
+											},
+										]
+									: '*',
+						},
+					},
 				});
-				await vi.waitFor(() =>
-					expect(readSandboxContexts(calls)).toContainEqual(
-						expect.objectContaining({ personal_oauth_session: session.session_id }),
+				const session = await expectOk(
+					await request(
+						'POST',
+						`/projects/${pid}/notebooks/${nid}/sessions`,
+						mode === 'temporary' ? { edit_intent: 'temporary' } : { mode },
 					),
 				);
-			} else {
-				expect(env.MARIMOHUB_ICEBERG_REST_ANALYTICS_PERSONAL_OAUTH).toBeUndefined();
-				expect(descriptor).toBeUndefined();
-			}
-		},
-	);
+				const env = Object.assign({}, ...calls.setEnvVars);
+				const path = `${INTEGRATIONS_DIR}/personal-oauth/iceberg_rest/analytics.json`;
+				const descriptor = calls.writeFile.find((file) => file.path === path);
+				if (allowed) {
+					expect(env.MARIMOHUB_ICEBERG_REST_ANALYTICS_PERSONAL_OAUTH).toBe(path);
+					expect(JSON.parse(String(descriptor?.content))).toMatchObject({
+						session_id: session.session_id,
+						connection: { uri: 'https://data.example/catalog' },
+						verification_origins: policy === 'pinned' ? ['https://id.example'] : '*',
+					});
+					await vi.waitFor(() =>
+						expect(readSandboxContexts(calls)).toContainEqual(
+							expect.objectContaining({ personal_oauth_session: session.session_id }),
+						),
+					);
+				} else {
+					expect(env.MARIMOHUB_ICEBERG_REST_ANALYTICS_PERSONAL_OAUTH).toBeUndefined();
+					expect(descriptor).toBeUndefined();
+				}
+			},
+		);
+	});
 
 	it('injects integration env + files into the sandbox and pins the audit trail', async () => {
 		const store = makeStore();

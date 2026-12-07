@@ -15,6 +15,15 @@ describe('personal OAuth deployment policy', () => {
 	it('defaults to disabled and requires an explicit owner-only ingress assertion', () => {
 		expect(parsePersonalOAuthConfig(undefined, undefined)).toBeUndefined();
 		expect(parsePersonalOAuthConfig('[]', 'true')).toBeUndefined();
+		expect(parsePersonalOAuthConfig('  ', undefined)).toBeUndefined();
+		expect(parsePersonalOAuthConfig(' * ', undefined)).toEqual({
+			profiles: '*',
+			ownerIngress: false,
+		});
+		for (const malformed of ['"*"', '["*"]', '**', 'null']) {
+			expect(() => parsePersonalOAuthConfig(malformed, undefined)).toThrow();
+		}
+		expect(() => parsePersonalOAuthConfig('*', 'all-users')).toThrow();
 		expect(parsePersonalOAuthConfig(JSON.stringify([profile]), undefined)).toEqual({
 			profiles: [profile],
 			ownerIngress: false,

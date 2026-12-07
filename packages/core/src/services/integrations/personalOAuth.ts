@@ -27,6 +27,7 @@ const grant = z.strictObject({
 
 const profile = grant.extend({ verificationOrigins: z.array(origin).min(1).readonly() });
 export type PersonalOAuthProfile = z.infer<typeof profile>;
+export type PersonalOAuthProfiles = '*' | readonly PersonalOAuthProfile[];
 export const personalOAuthProfilesSchema = z.array(profile);
 
 const grantFields = grant.keyof().options;

@@ -22,13 +22,15 @@ export function parsePersonalOAuthConfig(
 		{ MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS: rawOwnerIngress },
 		'MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS',
 	);
-	if (!rawProfiles?.trim()) return;
+	const value = rawProfiles?.trim();
+	if (!value) return;
+	if (value === '*') return { profiles: '*' as const, ownerIngress };
 	try {
-		const profiles = personalOAuthProfilesSchema.parse(JSON.parse(rawProfiles));
+		const profiles = personalOAuthProfilesSchema.parse(JSON.parse(value));
 		return profiles.length > 0 ? { profiles, ownerIngress } : undefined;
 	} catch {
 		throw new ConfigError(
-			'Expected a JSON array of personal OAuth profiles with HTTPS endpoints and origins.',
+			'Expected a JSON array of personal OAuth profiles with HTTPS endpoints and origins, or * to trust project managers.',
 			{
 				variable: 'MARIMOHUB_PERSONAL_OAUTH_PROFILES',
 				docs: 'docs/integrations.md',

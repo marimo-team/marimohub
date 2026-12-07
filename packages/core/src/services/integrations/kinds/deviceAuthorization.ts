@@ -36,16 +36,19 @@ export function renderPersonalConnection(
 	resourceUrl: string,
 	connection: Record<string, unknown>,
 ): RenderOutput {
-	const profile = matchPersonalOAuthProfile(input.personalOAuth, {
-		clientId: auth.client_id,
-		deviceEndpoint: auth.device_authorization_endpoint,
-		tokenEndpoint: auth.token_endpoint,
-		resourceOrigin: new URL(resourceUrl).origin,
-		scope: auth.scope,
-		resource: auth.resource,
-		audience: auth.audience,
-	});
-	if (!profile || input.workload.kind !== 'session') {
+	const verificationOrigins =
+		input.personalOAuth === '*'
+			? '*'
+			: matchPersonalOAuthProfile(input.personalOAuth, {
+					clientId: auth.client_id,
+					deviceEndpoint: auth.device_authorization_endpoint,
+					tokenEndpoint: auth.token_endpoint,
+					resourceOrigin: new URL(resourceUrl).origin,
+					scope: auth.scope,
+					resource: auth.resource,
+					audience: auth.audience,
+				})?.verificationOrigins;
+	if (!verificationOrigins || input.workload.kind !== 'session') {
 		return {
 			warnings: [
 				`Integration "${input.instanceName}" is unavailable. ${PERSONAL_SIGN_IN_REASON} The deployment must allow the provider and destination.`,
@@ -66,7 +69,7 @@ export function renderPersonalConnection(
 					session_id: input.workload.id,
 					auth,
 					connection,
-					verification_origins: profile.verificationOrigins,
+					verification_origins: verificationOrigins,
 				}),
 			},
 		],

@@ -1,9 +1,12 @@
-import type { PersonalOAuthProfile } from '../services/integrations/personalOAuth';
+import type { PersonalOAuthProfiles } from '../services/integrations/personalOAuth';
 import type { TempS3Creds } from './credentialBroker';
 import type { IntegrationId, RunId, SessionId, UserId } from '../ids';
 import type { BrowseSurface, ObjectBrowseCapability } from './objectBrowser';
 
-export type { PersonalOAuthProfile } from '../services/integrations/personalOAuth';
+export type {
+	PersonalOAuthProfile,
+	PersonalOAuthProfiles,
+} from '../services/integrations/personalOAuth';
 
 export type QueryDialect = 'duckdb' | 'postgresql';
 
@@ -330,7 +333,7 @@ export interface FederatedCredentialResolver<
 }
 
 export interface IntegrationWorkloadContext {
-	personalOAuth?: readonly PersonalOAuthProfile[];
+	personalOAuth?: PersonalOAuthProfiles;
 	workload: WorkloadRef;
 	principal: { userId: UserId; email: string };
 }
