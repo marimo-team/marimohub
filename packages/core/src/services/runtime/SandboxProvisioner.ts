@@ -7,7 +7,6 @@ import type { NotebookAgentHistory } from './NotebookAgentHistory';
 import type { CriticalCaptureResult, SessionCaptureResult } from './sessionCapture';
 import {
 	SessionArtifactCache,
-	SESSION_ARTIFACT_FIELDS,
 	probeSessionArtifacts,
 	reusableSessionArtifacts,
 	sameArtifactFingerprints,
@@ -74,6 +73,7 @@ import { assertValidKernelAuthToken, KERNEL_AUTH_TOKEN_FILE } from './kernelAuth
 import { shellQuote } from './shell';
 import type { CapturePublicationAuthority, NotebookService } from '../content/NotebookService';
 import {
+	SESSION_ARTIFACT_FIELDS,
 	captureWorkspace,
 	loadWorkspaceOverlay,
 	readSessionArtifacts,
@@ -303,6 +303,7 @@ export interface ProvisionOptions {
 	 * Config: MARIMOHUB_COMPUTE_ASSET_URL. Omit to use the image's bundled assets.
 	 */
 	assetUrl?: string;
+	htmlSnapshots?: boolean;
 	notebookBridge?: NotebookBridgeRuntime;
 	runtimeCapture?: boolean;
 	bridgeParentOrigin?: string;
@@ -1841,6 +1842,9 @@ export class SandboxProvisioner {
 		if (prepared.bridgeLauncher) {
 			await this.configureNotebookBridge(sandbox, options, startup, prepared.bridgeLauncher);
 		}
+		if (options.htmlSnapshots === false && (options.launchMode ?? 'edit') === 'edit') {
+			startup.plan.start = `if [ "$_MARIMO_APP_OVERLOAD_AUTO_DOWNLOAD" = '[html]' ]; then unset _MARIMO_APP_OVERLOAD_AUTO_DOWNLOAD; fi; ${startup.plan.start}`;
+		}
 		const { pythonPath } = prepared;
 		if (pythonPath) {
 			// marimo adds the entry's directory; other workspace tools also need the shared root.
@@ -2082,15 +2086,16 @@ export class SandboxProvisioner {
 				workspace: skipped,
 			};
 
+		const { htmlSnapshots } = notebooks;
 		const mountPath = workdir;
 		const listing = sharedWorkspaceListing(sandbox, mountPath);
 		const cacheKey = opts?.sandboxId
 			? JSON.stringify([projectId, notebookId, opts.sandboxId, mountPath, policy.entryNotebook])
 			: undefined;
 		const previous = cacheKey ? this.artifactCache.get(cacheKey) : undefined;
-		const fingerprints = cacheKey
-			? await probeSessionArtifacts(sandbox, mountPath, policy.entryNotebook)
-			: undefined;
+		const probe = () =>
+			probeSessionArtifacts(sandbox, mountPath, policy.entryNotebook, htmlSnapshots);
+		const fingerprints = cacheKey ? await probe() : undefined;
 		const reusable = fingerprints ? reusableSessionArtifacts(fingerprints, previous) : undefined;
 		const artifactPaths = sessionArtifactPaths(mountPath, policy.entryNotebook);
 		const hints =
@@ -2106,6 +2111,16 @@ export class SandboxProvisioner {
 						reusable,
 					}
 				: undefined;
+		const readArtifacts = (reuse?: typeof hints) =>
+			readSessionArtifacts(
+				sandbox,
+				mountPath,
+				listing,
+				policy.entryNotebook,
+				reuse,
+				true,
+				htmlSnapshots,
+			);
 		const cache = this.artifactCache;
 		let publicationDispatched = false;
 		// The optional workspace projection cannot mask a critical publication result.
@@ -2114,21 +2129,12 @@ export class SandboxProvisioner {
 				const token =
 					opts?.publicationToken ?? (await notebooks.beginSessionCapture(projectId, notebookId));
 				await opts?.assertOwnership?.();
-				let artifacts = await telemetry.time('artifact_read', () =>
-					readSessionArtifacts(sandbox, mountPath, listing, policy.entryNotebook, hints, true),
-				);
+				let artifacts = await telemetry.time('artifact_read', () => readArtifacts(hints));
 				let verified = fingerprints;
 				if (fingerprints && reusable && Object.keys(reusable).length > 0) {
-					verified = await probeSessionArtifacts(sandbox, mountPath, policy.entryNotebook);
+					verified = await probe();
 					if (!verified || !sameArtifactFingerprints(verified, fingerprints)) {
-						artifacts = await readSessionArtifacts(
-							sandbox,
-							mountPath,
-							listing,
-							policy.entryNotebook,
-							undefined,
-							true,
-						);
+						artifacts = await readArtifacts();
 						verified = undefined;
 					}
 				}
@@ -2193,6 +2199,7 @@ export class SandboxProvisioner {
 					listing,
 					policy.entryNotebook,
 					notebooks.workspace.limits,
+					htmlSnapshots,
 				);
 			},
 		});

@@ -396,6 +396,31 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         await self.gate.control(reader, writer)
         return replies[0]
 
+    async def test_html_opt_out_preserves_nested_session_recovery_and_rejects_corrupt_state(self):
+        await self.control(action="drain", generation=1)
+        with tempfile.TemporaryDirectory() as directory, patch("lifecycle.importlib.import_module"):
+            root = Path(directory)
+            entry = Path("nested/report.v2.py")
+            session = entry.parent / "__marimo__" / "session" / (entry.name + ".json")
+            html = entry.parent / "__marimo__" / (entry.stem + ".html")
+            (root / session.parent).mkdir(parents=True)
+            (root / entry).write_text("x = 1")
+            (root / html).write_text("<p>old</p>")
+            (root / session).write_text("{}")
+            request = {"workdir": directory, "entry": str(entry), "include_html": False}
+
+            destination = root / "saved"
+            with patch("lifecycle.read_file", wraps=read_file) as read:
+                self.gate.checkpoint({**request, "checkpoint": str(destination)})
+                self.assertNotIn((root.resolve(), html), [call.args for call in read.call_args_list])
+            self.assertEqual((destination / entry).read_text(), "x = 1")
+            self.assertEqual((destination / session).read_text(), "{}")
+            self.assertFalse((destination / html).exists())
+
+            (root / session).write_text("invalid JSON")
+            with self.assertRaises(json.JSONDecodeError):
+                self.gate.checkpoint({**request, "checkpoint": str(root / "retry")})
+
     async def test_expired_native_checkpoint_never_self_stops(self):
         await self.control(action='drain', generation=1)
         with tempfile.TemporaryDirectory() as directory, patch.object(self.gate, 'checkpoint', return_value={'ok': True}), patch('os.kill') as kill:

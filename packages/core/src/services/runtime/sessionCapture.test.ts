@@ -115,6 +115,32 @@ async function coordinatorFixture(
 }
 
 describe('capture preparation', () => {
+	it('omits the generated HTML from artifact and workspace reads while keeping user HTML', async () => {
+		const f = await fixture({
+			'notebook.py': '# edited',
+			'__marimo__/notebook.html': '<p>snapshot</p>',
+			'__marimo__/session/notebook.py.json': '{}',
+			'report.html': '<p>report</p>',
+		});
+		const { notebooks } = createServices(f.bucket, undefined, { htmlSnapshots: false });
+		const result = await f.provisioner.captureSessionResult(
+			f.instance,
+			notebooks,
+			f.bucket,
+			f.project.id,
+			f.notebook.id,
+			ACTOR,
+			'workspace',
+		);
+		expect(result.critical.status).toBe('durable');
+		expect(result.workspace.status).toBe('captured');
+		expect(f.calls.readFile).not.toContain('/workspace/__marimo__/notebook.html');
+		expect(await f.bucket.get(f.nb.workspaceFile('__marimo__/notebook.html'))).toBeNull();
+		expect(await (await f.bucket.get(f.nb.workspaceFile('report.html')))?.text()).toBe(
+			'<p>report</p>',
+		);
+	});
+
 	it('publishes notebook edits before the deferred chat checkpoint runs and keeps them on failure', async () => {
 		const queue = queuedBackgroundWork();
 		const f = await coordinatorFixture('exclusive', queue.work);

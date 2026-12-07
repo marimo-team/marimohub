@@ -105,7 +105,11 @@ import { makeSourceControlAccounts } from './sourceControlAccounts';
 import { makeStorage, makeSandboxBucketConfig, storageBackend } from './storage';
 import { loadAdapterLibraries } from './library';
 import type { LoadedAdapterLibraries } from './library';
-import { parseSessionIdleTimeouts, DEFAULT_SESSION_MAX_LIFETIME_S } from './sessionDefaults';
+import {
+	parseHtmlSnapshots,
+	parseSessionIdleTimeouts,
+	DEFAULT_SESSION_MAX_LIFETIME_S,
+} from './sessionDefaults';
 import { parseAppPoolPolicy } from './appPool';
 import { makeWif } from './wif';
 import { makeSandboxUserHome } from './userHome';
@@ -763,6 +767,7 @@ export function createFromEnv(
 		metrics,
 		{
 			workspaceLimits,
+			htmlSnapshots: parseHtmlSnapshots(env),
 			backgroundWork: options?.backgroundWork,
 			tracing: options?.tracing,
 			repositoryHosts: sourceControlConfig.sourceControl?.repositoryHosts,

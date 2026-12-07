@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createServices } from '../index';
 import * as logs from '../../logs';
 import { captureThumbnail } from './captureThumbnail';
 import { ACTOR, setupTestEnv } from '../../testing';
@@ -21,6 +22,13 @@ async function setup() {
 	return { ...env, pid: p.id, nid: n.id };
 }
 describe('shutdown capture', () => {
+	it('skips rendering retained HTML when snapshots are disabled', async () => {
+		const { bucket, pid, nid } = await setup();
+		const { notebooks } = createServices(bucket, undefined, { htmlSnapshots: false });
+		const prepare = vi.spyOn(notebooks.thumbnails, 'prepare');
+		await captureThumbnail(makeFakeSandbox().instance, notebooks, pid, nid, 'sandbox');
+		expect(prepare).not.toHaveBeenCalled();
+	});
 	it.each(['missing_playwright', 'missing_chromium', 'render_failed', 'timeout'])(
 		'preserves the fallback on %s',
 		async (status) => {

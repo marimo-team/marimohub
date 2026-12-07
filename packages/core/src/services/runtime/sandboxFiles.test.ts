@@ -1911,6 +1911,50 @@ describe('readSessionArtifacts', () => {
 		expect(single).not.toHaveBeenCalled();
 	});
 
+	it('excludes oversized HTML from the batch budget and still requires readable session state', async () => {
+		const entry = 'nested/report.v2.py';
+		const html = 'nested/__marimo__/report.v2.html';
+		const session = 'nested/__marimo__/session/report.v2.py.json';
+		const { instance } = makeFsSandbox({
+			files: { [entry]: 'code', [html]: 'large', [session]: '{}' },
+			sizes: { [html]: MAX_ARTIFACT_BYTES + 1 },
+		});
+		const batch = vi.fn(async (paths: string[]) =>
+			Promise.all(
+				paths.map((path) =>
+					instance.readFileBounded!(path, { maxBytes: MAX_ARTIFACT_BYTES, timeoutMs: 1000 }),
+				),
+			),
+		);
+		const capture = () =>
+			readSessionArtifacts(
+				{ ...instance, readFilesBounded: batch },
+				MOUNT,
+				undefined,
+				entry,
+				undefined,
+				true,
+				false,
+			);
+		expect(await capture()).toEqual({
+			code: 'code',
+			deps: undefined,
+			html: undefined,
+			session: '{}',
+		});
+		expect(batch.mock.calls[0][0]).toEqual([
+			`${MOUNT}/${entry}`,
+			`${MOUNT}/pyproject.toml`,
+			`${MOUNT}/${session}`,
+		]);
+		batch.mockResolvedValueOnce([
+			{ success: true, content: 'code' },
+			readFileFailure('NOT_FOUND'),
+			readFileFailure('BACKEND_ERROR'),
+		]);
+		await expect(capture()).rejects.toMatchObject({ code: 'BACKEND_ERROR', object: 'session' });
+	});
+
 	it('gives a batch one read deadline per listed artifact', async () => {
 		const { instance } = makeFsSandbox({
 			files: {

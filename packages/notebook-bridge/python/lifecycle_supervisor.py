@@ -160,7 +160,16 @@ class Supervisor:
             connection.settimeout(20)
             with socket_path(self.directory / "native.sock") as address:
                 connection.connect(address)
-            connection.sendall(json.dumps({"action": "checkpoint", "checkpoint": str(checkpoint), "entry": request["entry"], "workdir": request["workdir"], "generation": request["generation"] + 1, "deadline": request["deadline"]}).encode() + b"\n")
+            payload = {
+                "action": "checkpoint",
+                "checkpoint": str(checkpoint),
+                "entry": request["entry"],
+                "workdir": request["workdir"],
+                "include_html": request.get("include_html", True),
+                "generation": request["generation"] + 1,
+                "deadline": request["deadline"],
+            }
+            connection.sendall(json.dumps(payload).encode() + b"\n")
             deadline = self.clock() + 20
             while self.clock() < deadline:
                 worker = self.tree.table().get(self.worker)

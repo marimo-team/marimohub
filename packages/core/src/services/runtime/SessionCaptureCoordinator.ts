@@ -100,7 +100,9 @@ export class SessionCaptureCoordinator {
 			runtime = new RuntimeCaptureClient(sandbox, session.sandbox_id, telemetry);
 			const workdir = this.deps.workdir ?? '/workspace';
 			const entry = workspaceSourcePolicy(source).entryNotebook;
-			checkpoint = await telemetry.time('prepare', () => runtime!.prepare(workdir, entry));
+			checkpoint = await telemetry.time('prepare', () =>
+				runtime!.prepare(workdir, entry, notebooks.htmlSnapshots),
+			);
 			const result = await new SandboxProvisioner(compute).captureSessionResult(
 				sandbox,
 				notebooks,
@@ -161,6 +163,7 @@ export class SessionCaptureCoordinator {
 							undefined,
 							entry,
 							notebooks.workspace.limits,
+							notebooks.htmlSnapshots,
 						),
 					);
 					result.workspace = { status: 'captured' };

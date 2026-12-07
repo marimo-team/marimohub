@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { LinkButton } from '@/components/ui/Button';
 import { notebookAppUrl } from '@/lib/notebookUrls';
 import { cn } from '@/lib/utils';
+import { isApiErrorCode } from '@/api/request';
 import { useNotebookHtmlQuery } from '@/api/hooks';
 import { formatRelative } from '@/lib/time';
 
@@ -38,8 +39,13 @@ export function StaticNotebookView({
 	headVersionId,
 }: StaticNotebookViewProps) {
 	const location = useLocation();
-	const { data, isPending, isError } = useNotebookHtmlQuery(projectId, notebookId, versionId);
+	const { data, isPending, isError, error } = useNotebookHtmlQuery(
+		projectId,
+		notebookId,
+		versionId,
+	);
 
+	const snapshotsDisabled = isApiErrorCode(error, 'HTML_SNAPSHOTS_DISABLED');
 	const capturedFrom = data?.capturedAt ? ` from ${formatRelative(data.capturedAt)}` : '';
 	const stale = !!data?.versionId && !!headVersionId && data.versionId !== headVersionId;
 	const canOpenApp = variant === 'viewer' && canRunApp;
@@ -90,7 +96,14 @@ export function StaticNotebookView({
 				</div>
 			) : isError ? (
 				<div className="flex flex-1 items-center justify-center p-6 text-center">
-					<p className="max-w-md text-sm text-destructive">Failed to load the notebook outputs.</p>
+					<p
+						className={cn(
+							'max-w-md text-sm',
+							snapshotsDisabled ? 'text-muted-foreground' : 'text-destructive',
+						)}
+					>
+						{snapshotsDisabled ? error.message : 'Failed to load the notebook outputs.'}
+					</p>
 				</div>
 			) : data ? (
 				<div className="flex-1 overflow-hidden">

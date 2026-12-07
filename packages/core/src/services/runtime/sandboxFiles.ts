@@ -484,6 +484,7 @@ export async function captureWorkspace(
 	listing: WorkspaceListing = sharedWorkspaceListing(sandbox, workingDir),
 	entryNotebook = DEFAULT_LOCAL_ENTRY_NOTEBOOK,
 	configuredLimits: WorkspaceLimits = WORKSPACE_LIMITS,
+	htmlSnapshots = true,
 ): Promise<void> {
 	const limits = validateWorkspaceLimits(configuredLimits);
 	if (!supportsBoundedReads(sandbox)) return;
@@ -526,6 +527,9 @@ export async function captureWorkspace(
 				: 'captureWorkspace: the workspace root contains CACHEDIR.TAG; skipping every runtime file and removing their stored copies',
 		);
 	}
+	const excludedHtml = htmlSnapshots
+		? undefined
+		: sessionArtifactPaths('', entryNotebook).html.slice(1);
 	const present = new Set<string>();
 	const retainedGitGroups = new Set<string>();
 
@@ -547,7 +551,8 @@ export async function captureWorkspace(
 	};
 	for (const file of files) {
 		const rel = file.relativePath;
-		if (isCaptureExcluded(rel, entryNotebook) || isTaggedCache(rel)) continue;
+		if (rel === excludedHtml || isCaptureExcluded(rel, entryNotebook) || isTaggedCache(rel))
+			continue;
 		const group = gitGroupOf(rel);
 		if (file.type === 'directory') {
 			(group === null ? directoryMarkers : gitGroupFor(group).directoryMarkers).push(
@@ -639,7 +644,7 @@ export async function captureWorkspace(
 	const existingKeys = await listAllKeys(bucket, nb.workspacePrefix);
 	const staleKeys = existingKeys.filter((key) => {
 		const rel = key.slice(nb.workspacePrefix.length);
-		if (!rel || isMirrorProtected(rel, entryNotebook)) return false;
+		if (!rel || rel === excludedHtml || isMirrorProtected(rel, entryNotebook)) return false;
 		if (isGitHooksPath(rel)) return true;
 		const group = gitGroupOf(rel);
 		if (group !== null && retainedGitGroups.has(group)) return false;
@@ -648,6 +653,16 @@ export async function captureWorkspace(
 	if (staleKeys.length > 0) {
 		await bucket.delete(staleKeys);
 	}
+}
+
+export const SESSION_ARTIFACT_FIELDS = ['code', 'deps', 'html', 'session'] as const;
+
+export function sessionArtifactFields(
+	htmlSnapshots: boolean,
+): readonly (keyof CommitSessionInput)[] {
+	return htmlSnapshots
+		? SESSION_ARTIFACT_FIELDS
+		: SESSION_ARTIFACT_FIELDS.filter((field) => field !== 'html');
 }
 
 export function sessionArtifactPaths(
@@ -673,9 +688,10 @@ export async function readSessionArtifacts(
 	entryNotebook = DEFAULT_LOCAL_ENTRY_NOTEBOOK,
 	hints?: { sizes: ReadonlyMap<string, number>; reusable: CommitSessionInput },
 	strict = false,
+	htmlSnapshots = true,
 ): Promise<CommitSessionInput> {
 	if (!supportsBoundedReads(sandbox)) return {};
-	const fields = ['code', 'deps', 'html', 'session'] as const;
+	const fields = sessionArtifactFields(htmlSnapshots);
 	const files = sessionArtifactPaths(mountPath, entryNotebook);
 	const listed =
 		strict && !hints && sandbox.readFilesBounded
@@ -730,13 +746,13 @@ export async function readSessionArtifacts(
 				? new TextDecoder().decode(result.bytes)
 				: undefined;
 	};
-	const [code, deps, html, session] = await Promise.all([
-		read('code'),
-		read('deps'),
-		read('html'),
-		read('session'),
-	]);
-	return { code, deps, html, session };
+	const artifacts: CommitSessionInput = { html: undefined };
+	await Promise.all(
+		fields.map(async (field) => {
+			artifacts[field] = await read(field);
+		}),
+	);
+	return artifacts;
 }
 
 function decodeNotebookCode(

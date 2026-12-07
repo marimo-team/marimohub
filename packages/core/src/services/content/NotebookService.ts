@@ -43,6 +43,7 @@ import { Millis } from '../../duration';
 import {
 	assertVersionMatch,
 	ConflictError,
+	HtmlSnapshotsDisabledError,
 	NotFoundError,
 	PreconditionFailedError,
 } from '../../errors';
@@ -286,6 +287,7 @@ export class NotebookService {
 		repositoryHosts?: GitProviderHosts,
 		workspaceLimits?: WorkspaceLimits,
 		private backgroundWork?: BackgroundWork,
+		readonly htmlSnapshots = true,
 	) {
 		this.metaCache = new MetadataCache(
 			bucket,
@@ -1260,9 +1262,10 @@ export class NotebookService {
 		const now = new Date().toISOString();
 		const captureId = crypto.randomUUID();
 		const publication: LocalPublicationVersion = { ...previous, version_id: versionId };
-		let capturedHtml = input.html !== undefined;
+		const html = this.htmlSnapshots ? input.html : undefined;
+		let capturedHtml = html !== undefined;
 		for (const [field, content] of [
-			['html', input.html],
+			['html', html],
 			['session', input.session],
 		] as const) {
 			if (content === undefined) continue;
@@ -1562,6 +1565,7 @@ export class NotebookService {
 		notebookId: NotebookId,
 		versionId: string,
 	): Promise<{ versionId: string; capturedAt: string; html: string } | null> {
+		if (!this.htmlSnapshots) throw new HtmlSnapshotsDisabledError();
 		const vid = this.parseVersionId(versionId);
 		const source = await this.getNotebookSource(projectId, notebookId);
 		const ver = paths.project(projectId).notebook(notebookId).version(vid);
@@ -1595,6 +1599,7 @@ export class NotebookService {
 		projectId: ProjectId,
 		notebookId: NotebookId,
 	): Promise<{ versionId: string; capturedAt: string; html: string } | null> {
+		if (!this.htmlSnapshots) throw new HtmlSnapshotsDisabledError();
 		const versions = (await this.listVersions(projectId, notebookId))
 			.filter((version) => version.html_snapshot)
 			.sort((a, b) => b.version_id.localeCompare(a.version_id));

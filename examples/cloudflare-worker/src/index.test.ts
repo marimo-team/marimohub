@@ -389,6 +389,16 @@ describe('Cloudflare Worker isolate reuse', () => {
 });
 
 describe('Cloudflare Worker configuration', () => {
+	it('honors the HTML snapshot opt-out', () => {
+		const deps = buildDeps(new Request('https://hub.example.com'), {
+			AUTH_MODE: 'dev',
+			NOTEBOOKS_BUCKET: {},
+			SANDBOX: {},
+			MARIMOHUB_HTML_SNAPSHOTS: 'False',
+		} as unknown as Env);
+		expect(deps.services.notebooks.htmlSnapshots).toBe(false);
+	});
+
 	it('supports disabling automatic thumbnails while keeping uploads available', () => {
 		const deps = buildDeps(new Request('https://hub.example.com'), {
 			AUTH_MODE: 'dev',

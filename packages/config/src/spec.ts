@@ -1821,6 +1821,13 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 							'Time an app sandbox remains empty after its last visit assignment expires, including reconnect grace, subject to connection protection. Falls back to MARIMOHUB_SESSION_IDLE_TIMEOUT_SECONDS (1800 seconds by default). Credential and provider lifetime limits still apply.',
 					},
 					{
+						id: 'MARIMOHUB_HTML_SNAPSHOTS',
+						name: 'Notebook HTML snapshots',
+						description:
+							'Set false to disable editor HTML snapshot capture, snapshot viewing, and automatic thumbnail rendering.',
+						default: 'true',
+					},
+					{
 						id: 'MARIMOHUB_AUTOMATIC_THUMBNAILS',
 						name: 'Automatic notebook thumbnails',
 						description:

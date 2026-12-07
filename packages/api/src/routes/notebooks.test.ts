@@ -1808,6 +1808,44 @@ describe('Notebook routes', () => {
 		await expectError(await request('GET', nb(`/${created.id}/html`)), 404, 'NO_HTML_SNAPSHOT');
 	});
 
+	it('hides retained snapshots and skips new HTML while snapshots are disabled', async () => {
+		const created = await expectOk<any>(
+			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			201,
+		);
+		const enabled = createServices(bucket).notebooks;
+		const first = await enabled.commitSession(
+			projectId,
+			created.id,
+			{ code: 'v1', html: '<p>old</p>' },
+			ACTOR,
+		);
+		const services = createServices(bucket, undefined, { htmlSnapshots: false });
+		const disabled = createTestApi({ bucket, deps: { services } }).request;
+		const outsider = createTestApi({ bucket, userId: uid('user_z'), deps: { services } }).request;
+		const latest = nb(`/${created.id}/html`);
+		const pinned = nb(`/${created.id}/versions/${first!.versionId}/html`);
+		for (const path of [latest, pinned]) {
+			await expectError(await outsider('GET', path), 404, 'NOT_FOUND');
+			await expectError(await disabled('GET', path), 403, 'HTML_SNAPSHOTS_DISABLED');
+		}
+		const second = await services.notebooks.commitSession(
+			projectId,
+			created.id,
+			{
+				code: 'v2',
+				html: '<p>new</p>',
+				session: '{}',
+			},
+			ACTOR,
+		);
+		expect(second?.capturedHtml).toBe(false);
+		const version = await enabled.getVersion(projectId, created.id, second!.versionId);
+		expect(version.version.session_snapshot).toBeDefined();
+		expect(version.version.html_snapshot).toBeUndefined();
+		expect(await (await request('GET', latest)).text()).toBe('<p>old</p>');
+	});
+
 	it('GET /{nid}/html returns 404 for an unknown notebook', async () => {
 		await expectError(await request('GET', nb(`/${createNotebookId()}/html`)), 404, 'NOT_FOUND');
 	});

@@ -2723,6 +2723,19 @@ describe('SandboxProvisioner', () => {
 			expect(result.counters.execs).toBe(calls.exec.length - claimExecs);
 		});
 
+		it('drops the reference image HTML auto-export setting when snapshots are disabled', async () => {
+			const { instance, calls } = makeFakeSandbox();
+			await new SandboxProvisioner(fakeComputeFrom(instance)).provision({
+				sandboxId,
+				projectId,
+				notebookId,
+				hostname: 'localhost',
+				bucket: bucketConfig,
+				htmlSnapshots: false,
+			});
+			expect(calls.startProcess[0].cmd).toContain('unset _MARIMO_APP_OVERLOAD_AUTO_DOWNLOAD');
+		});
+
 		it('passes --asset-url when assetUrl is set', async () => {
 			const { instance, calls } = makeFakeSandbox();
 			const provisioner = new SandboxProvisioner(fakeComputeFrom(instance));

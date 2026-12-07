@@ -5,7 +5,11 @@ import { sha256Hex } from '../../internal/sha256';
 import type { CommitSessionInput } from '../content/NotebookService';
 import type { SandboxInstance } from '../../ports/sandbox';
 import { shellQuote } from './shell';
-import { sessionArtifactPaths } from './sandboxFiles';
+import {
+	SESSION_ARTIFACT_FIELDS,
+	sessionArtifactFields,
+	sessionArtifactPaths,
+} from './sandboxFiles';
 
 export type ArtifactFingerprints = z.infer<typeof FingerprintsSchema>;
 export interface CachedSessionArtifacts {
@@ -13,7 +17,6 @@ export interface CachedSessionArtifacts {
 	artifacts: CommitSessionInput;
 }
 
-export const SESSION_ARTIFACT_FIELDS = ['code', 'deps', 'html', 'session'] as const;
 const FingerprintsSchema = z.record(
 	z.enum(SESSION_ARTIFACT_FIELDS),
 	z
@@ -24,7 +27,7 @@ const FingerprintsSchema = z.record(
 		.nullable(),
 );
 const PROBE = `import hashlib,json,os,stat,sys
-result={}
+result={'html':None}
 for name,path in json.loads(sys.argv[1]).items():
  try:
   fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
@@ -53,11 +56,12 @@ export async function probeSessionArtifacts(
 	sandbox: SandboxInstance,
 	mountPath: string,
 	entryNotebook: string,
+	htmlSnapshots = true,
 ): Promise<ArtifactFingerprints | undefined> {
 	if (!sandbox.readFileBounded) return;
 	const paths = sessionArtifactPaths(mountPath, entryNotebook);
 	const processPaths = Object.fromEntries(
-		SESSION_ARTIFACT_FIELDS.map((field) => [
+		sessionArtifactFields(htmlSnapshots).map((field) => [
 			field,
 			sandbox.resolveProcessPath?.(paths[field]) ?? paths[field],
 		]),

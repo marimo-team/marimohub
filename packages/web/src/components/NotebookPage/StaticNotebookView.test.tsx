@@ -79,6 +79,18 @@ describe('StaticNotebookView', () => {
 		},
 	);
 
+	it('explains disabled snapshots and keeps the live app link available', async () => {
+		const message = 'HTML snapshots are disabled on this deployment.';
+		vi.stubGlobal(
+			'fetch',
+			vi.fn().mockResolvedValue(jsonError('HTML_SNAPSHOTS_DISABLED', message, 403)),
+		);
+		renderWithClient(<StaticNotebookView {...props} canRunApp />, { route: path });
+		expect(await screen.findByText(message)).toBeVisible();
+		expect(screen.getByRole('link', { name: 'Run as app' })).toBeVisible();
+		expect(screen.queryByTitle('Forecast')).toBeNull();
+	});
+
 	it('keeps the pinned-version empty state without offering to run the current app', async () => {
 		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonError('NO_HTML_SNAPSHOT', 'none', 404)));
 		renderWithClient(

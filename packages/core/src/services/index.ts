@@ -544,6 +544,7 @@ const bucketAttrs: AttrExtractors<Bucket> = {
 
 export interface CreateServicesOptions {
 	backgroundWork?: BackgroundWork;
+	htmlSnapshots?: boolean;
 	workspaceLimits?: WorkspaceLimits;
 	repositoryHosts?: GitProviderHosts;
 	sourceControl?: SourceControlRegistry;
@@ -671,6 +672,7 @@ export function createServices(
 			options?.repositoryHosts,
 			options?.workspaceLimits,
 			options?.backgroundWork,
+			options?.htmlSnapshots,
 		),
 		{
 			listNotebooks: project,
