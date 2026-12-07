@@ -42,8 +42,13 @@ describe('API warm pool preconnection', () => {
 	it('prepares eligible references independently per replica without changing ownership', async () => {
 		vi.useFakeTimers();
 		const { deps, store, member } = await fixture();
+		deps.warmPool!.config.profiles = [
+			...deps.warmPool!.config.profiles,
+			{ key: 'zero', resources: {}, size: 0 },
+		];
 		const ready = Array.from({ length: 9 }, () => member());
 		await store.mutate((record) => {
+			record.pools.push({ key: 'zero', failures: 0, retry_at: 0, members: [member()] });
 			record.pools.push({
 				key: 'configured',
 				failures: 0,

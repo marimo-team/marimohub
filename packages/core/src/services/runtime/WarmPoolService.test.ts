@@ -462,6 +462,11 @@ describe('warm sandbox pools', () => {
 	});
 
 	it.each([
+		{
+			name: 'zero target',
+			options: { profiles: [{ key: 'default', resources: {}, size: 0 }] },
+			remaining: 0,
+		},
 		{ name: 'disabled', options: { enabled: false }, remaining: 0 },
 		{ name: 'downsized', options: { size: 1 }, remaining: 1 },
 	])('retires $name in-flight reservations before they publish', async ({ options, remaining }) => {
@@ -1134,6 +1139,40 @@ describe('warm pool failure boundaries', () => {
 		expect(
 			pools.find((pool) => pool.key === 'large')!.members.map((member) => member.sandbox_id),
 		).toContain(claim.member.sandbox_id);
+	});
+
+	it('resizes pools across replicas while preserving an assigned session and compatible idle members', async () => {
+		const app = { key: 'app', name: 'app', resources: {} };
+		const editor = { key: 'editor', name: 'editor', resources: {} };
+		const w = setup({ size: 2, profiles: [app, editor] });
+		await w.service.sweep();
+		await w.service.sweep();
+		const before = await w.service.store.read();
+		const request = { ...w.request(), profile: 'editor' };
+		const claimed = (await claimWarm(w.service, request))!;
+		await w.sessions.createSession({
+			...request.destination,
+			user_id: ACTOR,
+			sandbox_id: claimed.member.sandbox_id,
+		});
+		await w.service.handoff(claimed);
+		const profiles = [
+			{ ...app, size: 3 },
+			{ ...editor, size: 0 },
+		];
+		const resized = w.replica({ profiles });
+		expect(await resized.reserve({ ...w.request(), profile: 'editor' })).toBeUndefined();
+		await Promise.all([resized.sweep(), w.replica({ profiles }).sweep()]);
+		const pools = (await resized.store.read()).pools;
+		const apps = pools.find((pool) => pool.key === 'app')!.members;
+		expect(apps).toHaveLength(3);
+		expect(apps).toEqual(
+			expect.arrayContaining(before.pools.find((pool) => pool.key === 'app')!.members),
+		);
+		expect(pools.find((pool) => pool.key === 'editor')!.members).toMatchObject([
+			{ sandbox_id: claimed.member.sandbox_id, state: 'claimed', assigned: true },
+		]);
+		expect(w.destroyed).toHaveLength(1);
 	});
 
 	it('does not contact compute when the creation reservation cannot be persisted', async () => {
@@ -1970,20 +2009,28 @@ it.each(['resolve', 'reject'] as const)(
 );
 
 it('logs pool capacity at most once a minute', async () => {
-	const w = setup();
+	const w = setup({
+		profiles: [
+			{ key: 'app', name: 'app', resources: {}, size: 2 },
+			{ key: 'editor', name: 'editor', resources: {}, size: 0 },
+		],
+	});
 	const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 	const capacity = () =>
 		log.mock.calls
 			.map(([line]) => JSON.parse(line) as Record<string, unknown>)
 			.filter((event) => event.event === 'warm_pool_capacity');
 	await w.service.sweep();
-	expect(capacity()).toHaveLength(1);
+	expect(capacity()).toMatchObject([
+		{ profile: 'app', ready: 2, target: 2 },
+		{ profile: 'editor', ready: 0, target: 0 },
+	]);
 	for (let tick = 0; tick < 11; tick++) {
 		w.advance(5000);
 		await w.service.sweep();
 	}
-	expect(capacity()).toHaveLength(1);
+	expect(capacity()).toHaveLength(2);
 	w.advance(5000);
 	await w.service.sweep();
-	expect(capacity()).toHaveLength(2);
+	expect(capacity()).toHaveLength(4);
 });

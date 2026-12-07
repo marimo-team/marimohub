@@ -6,6 +6,31 @@ import type { Env } from './env';
 import { parseBool, parseEnum, parseIntEnv } from './env';
 import { ConfigError } from './errors';
 
+function parseSizeOverrides(raw: string | undefined, selected: readonly { name?: string }[]) {
+	const sizes = new Map<string | undefined, number>();
+	if (!raw?.trim()) return sizes;
+	const variable = 'MARIMOHUB_COMPUTE_WARM_POOL_SIZES';
+	for (const entry of raw.split(',')) {
+		const match = /^([^:\s]+)\s*:\s*(\d+)$/.exec(entry.trim());
+		if (!match || !Number.isSafeInteger(Number(match[2]))) {
+			throw new ConfigError(
+				`Invalid ${variable} entry "${entry}": expected name:nonnegative-integer`,
+				{ variable },
+			);
+		}
+		const [, name, size] = match;
+		if (!selected.some((profile) => profile.name === name)) {
+			throw new ConfigError(`${variable}: "${name}" is not a selected warm pool profile`, {
+				variable,
+			});
+		}
+		if (sizes.has(name))
+			throw new ConfigError(`${variable}: duplicate profile "${name}"`, { variable });
+		sizes.set(name, Number(size));
+	}
+	return sizes;
+}
+
 export function parseWarmPoolConfig(
 	env: Env,
 	options: {
@@ -28,8 +53,8 @@ export function parseWarmPoolConfig(
 		return;
 	}
 	const size = enabled ? (parseIntEnv(env, 'MARIMOHUB_COMPUTE_WARM_POOL_SIZE') ?? 1) : 1;
-	if (!Number.isSafeInteger(size) || size < 1) {
-		throw new ConfigError('MARIMOHUB_COMPUTE_WARM_POOL_SIZE must be a positive safe integer', {
+	if (!Number.isSafeInteger(size) || size < 0) {
+		throw new ConfigError('MARIMOHUB_COMPUTE_WARM_POOL_SIZE must be a nonnegative safe integer', {
 			variable: 'MARIMOHUB_COMPUTE_WARM_POOL_SIZE',
 		});
 	}
@@ -94,6 +119,10 @@ export function parseWarmPoolConfig(
 					sameComputeResources(candidate.resources, profile.resources),
 			) === index,
 	);
+	const sizes = parseSizeOverrides(
+		enabled ? env.MARIMOHUB_COMPUTE_WARM_POOL_SIZES : undefined,
+		selected,
+	);
 	return {
 		backend: options.backend,
 		config: {
@@ -105,6 +134,7 @@ export function parseWarmPoolConfig(
 			providerLifetimeMs,
 			profiles: selected.map((profile) => ({
 				...profile,
+				size: sizes.get(profile.name),
 				image: options.images[0],
 				key: createHash('sha256')
 					.update(configuration)

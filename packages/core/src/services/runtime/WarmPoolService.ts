@@ -32,6 +32,7 @@ const MAX_HEALTH_FAILURES = 2;
 const MAX_CONCURRENT_CREATIONS = 2;
 
 export interface WarmPoolProfile {
+	size?: number;
 	key: string;
 	name?: string;
 	image?: string;
@@ -81,6 +82,10 @@ interface ClaimRequest {
 	destination: NonNullable<WarmPoolMember['destination']>;
 }
 
+function countsTowardTarget(member: WarmPoolMember): boolean {
+	return member.state === 'ready' || member.state === 'creating';
+}
+
 export class WarmPoolService {
 	private lastCapacityLogAt = -Infinity;
 	private readonly healthRetryAt = new Map<string, number>();
@@ -95,11 +100,16 @@ export class WarmPoolService {
 		private readonly notebookBridge?: NotebookBridgeRuntime,
 	) {}
 
+	targetSize(profile: WarmPoolProfile): number {
+		return this.config.enabled ? (profile.size ?? this.config.size) : 0;
+	}
+
 	async reserve(request: ClaimRequest): Promise<WarmPoolClaim | undefined> {
 		if (!this.config.enabled) return;
 		const started = this.now();
 		const profile = this.config.profiles.find(
 			(item) =>
+				this.targetSize(item) > 0 &&
 				item.name === request.profile &&
 				item.image === request.image &&
 				(!request.resources || sameComputeResources(item.resources, request.resources)),
@@ -200,17 +210,15 @@ export class WarmPoolService {
 	}
 
 	async sweep(): Promise<void> {
-		const desired = new Set(
-			this.config.enabled ? this.config.profiles.map((profile) => profile.key) : [],
+		const desired = new Map(
+			this.config.profiles.map((profile) => [profile.key, this.targetSize(profile)] as const),
 		);
 		const snapshot = await this.store.mutate((record) => {
 			for (const pool of record.pools) {
-				const target = desired.has(pool.key) ? this.config.size : 0;
-				let excess =
-					pool.members.filter((member) => member.state === 'ready' || member.state === 'creating')
-						.length - target;
+				const target = desired.get(pool.key) ?? 0;
+				let excess = pool.members.filter(countsTowardTarget).length - target;
 				for (const member of pool.members) {
-					if (excess > 0 && (member.state === 'ready' || member.state === 'creating')) {
+					if (excess > 0 && countsTowardTarget(member)) {
 						member.state = 'retiring';
 						excess--;
 					} else if (
@@ -273,7 +281,7 @@ export class WarmPoolService {
 						if (member.operation_until > this.now()) continue;
 						await this.retire(member);
 					} else if (member.state === 'ready') {
-						if (!desired.has(pool.key) || member.ready_until <= this.now()) {
+						if (!desired.get(pool.key) || member.ready_until <= this.now()) {
 							changed = true;
 							await this.retire(member);
 						} else if (
@@ -331,9 +339,7 @@ export class WarmPoolService {
 					const pool = snapshot.pools.find((item) => item.key === profile.key);
 					return (
 						(!pool || pool.retry_at <= this.now()) &&
-						(pool?.members.filter(
-							(member) => member.state === 'ready' || member.state === 'creating',
-						).length ?? 0) < this.config.size
+						(pool?.members.filter(countsTowardTarget).length ?? 0) < this.targetSize(profile)
 					);
 				}));
 		if (needsFill) {
@@ -359,7 +365,7 @@ export class WarmPoolService {
 					profile: profile.name ?? 'default',
 					ready: members.filter((member) => member.state === 'ready').length,
 					creating: members.filter((member) => member.state === 'creating').length,
-					target: this.config.enabled ? this.config.size : 0,
+					target: this.targetSize(profile),
 				});
 			}
 		}
@@ -376,14 +382,14 @@ export class WarmPoolService {
 		return this.store.mutate((record) => {
 			const reservations: { profile: WarmPoolProfile; member: WarmPoolMember }[] = [];
 			for (const profile of this.config.profiles) {
+				const target = this.targetSize(profile);
+				if (target === 0) continue;
 				const pool = getOrCreateWarmPool(record, profile.key);
 				if (pool.retry_at > this.now()) continue;
-				const available = pool.members.filter(
-					(member) => member.state === 'creating' || member.state === 'ready',
-				).length;
+				const available = pool.members.filter(countsTowardTarget).length;
 				for (
 					let index = available;
-					index < this.config.size && reservations.length < MAX_CONCURRENT_CREATIONS;
+					index < target && reservations.length < MAX_CONCURRENT_CREATIONS;
 					index++
 				) {
 					const now = this.now();

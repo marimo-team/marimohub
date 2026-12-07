@@ -8,37 +8,21 @@ A warm sandbox runs the default image and passes a command check. Notebook files
 
 ## Configuration
 
-Set these variables on both the API and maintenance replicas:
+Set the same warm-pool configuration on API and maintenance replicas. For example, to keep three idle sandboxes for a selected profile named `app` and start other profiles cold:
 
 ```sh
 MARIMOHUB_COMPUTE_WARM_POOL_ENABLED=true
-MARIMOHUB_COMPUTE_WARM_POOL_SIZE=2
-MARIMOHUB_COMPUTE_WARM_POOL_PROFILES=default
+MARIMOHUB_COMPUTE_WARM_POOL_SIZE=0
+MARIMOHUB_COMPUTE_WARM_POOL_SIZES=app:3
 ```
 
-| Variable                                 | Default   | Meaning                                                                                                                                                                           |
-| ---------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MARIMOHUB_COMPUTE_WARM_POOL_ENABLED`    | `false`   | Enable warm pools for `coreweave` or `kubernetes`.                                                                                                                                |
-| `MARIMOHUB_COMPUTE_WARM_POOL_SIZE`       | `1`       | Positive integer target of idle sandboxes per selected profile.                                                                                                                   |
-| `MARIMOHUB_COMPUTE_WARM_POOL_PROFILES`   | `default` | `default` warms the first profile in each editing and app list; `all` warms every profile in both lists.                                                                          |
-| `MARIMOHUB_COMPUTE_WARM_POOL_PRECONNECT` | `true`    | Prepare CoreWeave Direct credentials and channels for ready members on every Node process. Set `false` to disable. See [Compute](./compute.md#warm-pool-transport-preconnection). |
+`MARIMOHUB_COMPUTE_WARM_POOL_PROFILES=default` selects the first editing and app profiles. Use `all` to select both lists in full. Matching names and resources share a pool. If resources differ, each pool gets the target for that name.
 
-When `MARIMOHUB_COMPUTE_APP_PROFILES` is set, `default` warms the first profile in each list and `all` warms both lists. Profiles with identical names and resources share a pool; the same name with different resources gets separate pools.
+Each selected pool inherits `MARIMOHUB_COMPUTE_WARM_POOL_SIZE` (default `1`) unless its name appears in `MARIMOHUB_COMPUTE_WARM_POOL_SIZES`. With no editing profiles, the unnamed editor pool always inherits the default. Use each name once in the override list. When warming is enabled, duplicate or unselected names and invalid counts fail startup. Counts must be nonnegative integers.
 
-When no editing profiles are configured, both `default` and `all` include an adapter-default editing pool, in addition to any selected app pools. Without either profile list, one pool uses adapter defaults. Capacity is shared across server replicas. Three profiles with size two maintain six idle sandboxes.
+Idle sandboxes consume compute. One maintenance replica (`MARIMOHUB_RUN_MAINTENANCE=true`) replenishes idle capacity as sessions claim it and drains excess capacity when targets shrink. Assigned sessions continue running.
 
-Idle sandboxes consume compute. Assigned sandboxes stop counting toward the idle target. The maintenance replica creates replacements.
-
-Run one maintenance replica with `MARIMOHUB_RUN_MAINTENANCE=true`. Without it, sessions start cold when the pool is empty.
-
-For Helm deployments, keep `maintenance.enabled: true` and add the variables under `config`:
-
-```yaml
-config:
-  MARIMOHUB_COMPUTE_WARM_POOL_ENABLED: 'true'
-  MARIMOHUB_COMPUTE_WARM_POOL_SIZE: '2'
-  MARIMOHUB_COMPUTE_WARM_POOL_PROFILES: default
-```
+With Helm, set the variables under `config` and keep `maintenance.enabled: true`. See the [configuration reference](./configuration.md#compute) for all warm-pool settings and [Compute](./compute.md#warm-pool-transport-preconnection) for CoreWeave preconnection.
 
 ## Assignment and cleanup
 

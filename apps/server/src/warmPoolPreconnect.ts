@@ -27,7 +27,11 @@ export function startWarmPoolPreconnect(
 		run: async ({ signal }) => {
 			const record = await pool.store.read();
 			signal.throwIfAborted();
-			const keys = new Set(pool.config.profiles.map((profile) => profile.key));
+			const keys = new Set(
+				pool.config.profiles
+					.filter((profile) => pool.targetSize(profile) > 0)
+					.map((profile) => profile.key),
+			);
 			const eligible = record.pools
 				.filter((item) => keys.has(item.key))
 				.map((item) =>
