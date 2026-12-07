@@ -5,6 +5,7 @@ import {
 	DEFAULT_APP_POOL_POLICY,
 	DEFAULT_SANDBOX_STARTUP_TIMEOUT_MS,
 	isSuperAdmin,
+	mcpResourceUrl,
 	MAX_REQUEST_BYTES,
 	DEFAULT_MAX_QUEUED_RUNS_PER_JOB,
 	MAX_VERSIONS,
@@ -172,7 +173,7 @@ app.openapi(capabilitiesRoute, (c) => {
 		mcp: {
 			available: Boolean(deps.mcp),
 			manual_tokens: deps.mcp?.manualTokens ?? false,
-			url: deps.mcp ? `${deps.mcp.publicBaseUrl}/mcp` : null,
+			url: deps.mcp ? mcpResourceUrl(deps.mcp.publicBaseUrl) : null,
 		},
 		search: {
 			available: Boolean(deps.search),

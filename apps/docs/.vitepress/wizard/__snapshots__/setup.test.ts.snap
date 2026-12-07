@@ -249,16 +249,15 @@ This optional feature supports the API and the Node MCP server. Browser login
 and existing Hub tokens continue to work.</p>
 <p>After you configure OIDC browser login, add these variables:</p>
 <pre><code class="language-dotenv">MARIMOHUB_AUTH_OIDC_ACCESS_TOKENS=on
-MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE=https://hub.example.com/mcp
+MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE=https://hub.example.com/api
 # Optional. Otherwise, the Hub discovers JWKS from the configured OIDC issuer.
 # MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_JWKS_URL=https://accounts.example.com/jwks
 # Optional. Lets issuer-specific scopes grant a preset. See &quot;Scope grants&quot;.
 # MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_SCOPE_GRANTS=marimohub-prod=edit
 </code></pre>
-<p>If MCP is enabled, set the audience to the exact public MCP URL.
-For example, a base URL of <code>https://hub.example.com/hub</code> requires
-<code>https://hub.example.com/hub/mcp</code>. The API accepts this same audience.
-For API-only deployments, choose a Hub resource audience that differs from the browser client ID.</p>
+<p>REST clients use the configured audience. MCP clients use the public MCP URL, including
+any base path (e.g. <code>https://hub.example.com/hub/mcp</code>). For isolation, issue separate
+tokens for each audience. For a shared audience, set the REST audience to the MCP URL.</p>
 <p>The issuer and JWKS endpoint must use HTTPS without embedded credentials.
 Startup fails for incomplete configuration, non-OIDC backends, or custom OIDC login-policy modules.
 The audience, JWKS, and scope-grant variables require <code>MARIMOHUB_AUTH_OIDC_ACCESS_TOKENS=on</code>.</p>
@@ -278,7 +277,7 @@ The audience, JWKS, and scope-grant variables require <code>MARIMOHUB_AUTH_OIDC_
 </tr>
 <tr>
 <td><code>aud</code></td>
-<td>Configured access-token audience. Must not include the browser client ID.</td>
+<td>Includes the endpoint audience. Excludes the browser client ID.</td>
 </tr>
 <tr>
 <td><code>sub</code></td>

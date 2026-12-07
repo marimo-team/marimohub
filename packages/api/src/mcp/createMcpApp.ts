@@ -1,3 +1,4 @@
+import { mcpResourceUrl } from '@marimo-hub/core';
 import { withRequestMemo } from '../requestMemo';
 import { EXTERNAL_TOKEN_SCOPE_PRESETS } from '@marimo-hub/core/token-grants';
 import { initializeForSubject } from '../shared';
@@ -20,7 +21,7 @@ export function createMcpApp(deps: ResolvedApiDeps): Hono<HonoEnv> {
 	const app = new Hono<HonoEnv>();
 	if (!deps.mcp) return app;
 	const { publicBaseUrl } = deps.mcp;
-	const resource = `${publicBaseUrl}/mcp`;
+	const resource = mcpResourceUrl(publicBaseUrl);
 	const baseUrl = new URL(publicBaseUrl);
 	const provider = createOAuthProvider(deps);
 	const protectedResourceMetadata = {

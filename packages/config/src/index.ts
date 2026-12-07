@@ -37,6 +37,7 @@ import {
 	AppPoolStore,
 	WarmPoolService,
 	Millis,
+	mcpResourceUrl,
 	normalizeBaseUrl,
 	parseHttpUrl,
 	MAX_TIMER_DELAY_MS,
@@ -488,12 +489,10 @@ function parseMcpConfig(env: Env, externalIssuer?: string): McpConfig | undefine
 		});
 	}
 	const publicBaseUrl = normalizeBaseUrl(parsed.url);
-	if (
-		externalIssuer &&
-		env.MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE?.trim() !== `${publicBaseUrl}/mcp`
-	) {
-		throw new ConfigError('OIDC access-token audience must equal the public MCP URL.', {
-			variable: 'MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE',
+	if (externalIssuer && env.MARIMOHUB_AUTH_OIDC_CLIENT_ID === mcpResourceUrl(publicBaseUrl)) {
+		throw new ConfigError('The browser client ID must differ from the public MCP URL.', {
+			variable: 'MARIMOHUB_AUTH_OIDC_CLIENT_ID',
+			remediation: 'Use a distinct OIDC client ID for browser login.',
 		});
 	}
 	return {

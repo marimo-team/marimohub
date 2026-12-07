@@ -413,7 +413,7 @@ App-native OpenID Connect (the production backend). If the allowlist contains on
 | `MARIMOHUB_AUTH_OIDC_REDIRECT_URI` | Absolute callback URL. | Yes | — | `https://hub.example.com/api/auth/callback` |
 | `MARIMOHUB_AUTH_OIDC_AUDIENCE` | Deprecated and ignored. The ID-token `aud` claim must contain the configured client ID. | — | — | — |
 | `MARIMOHUB_AUTH_OIDC_ACCESS_TOKENS` | Accept JWT access tokens from the browser OIDC issuer for API and MCP access. Cannot be combined with a custom login policy. | — | `off` | — |
-| `MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE` | Required when external access tokens are on. Must differ from the browser client ID and equal the public MCP URL when MCP is on. | — | — | `https://hub.example.com/mcp` |
+| `MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE` | Required REST audience when external tokens are on. Must differ from the browser client ID. MCP uses its public URL. | — | — | `https://hub.example.com/api` |
 | `MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_JWKS_URL` | Optional HTTPS signing-key endpoint. Defaults to the JWKS URL discovered from the OIDC issuer. | — | — | — |
 | `MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_SCOPE_GRANTS` | Optional comma-separated `scope=preset` pairs that let issuer-specific scopes grant a preset (`read`, `run`, `edit`, or `full`), for example `marimohub-prod=edit`. Adds to the built-in `marimohub:*` scopes and cannot remap them. | — | — | `marimohub-prod=edit` |
 | `MARIMOHUB_AUTH_OIDC_PROMPT` | OAuth `prompt` value. `select_account` displays the account chooser. Use `consent` to display consent again. Space-separated combinations are valid. | — | `select_account` | `consent` |

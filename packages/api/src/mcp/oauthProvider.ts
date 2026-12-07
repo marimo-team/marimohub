@@ -11,7 +11,7 @@ import {
 	InvalidScopeError,
 	InvalidTargetError,
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import { BadRequestError, TokenId } from '@marimo-hub/core';
+import { mcpResourceUrl, BadRequestError, TokenId } from '@marimo-hub/core';
 import type { ApiDeps, HonoEnv } from '../context';
 import { logEvent } from '../log';
 import { authenticateBearer } from './auth';
@@ -33,7 +33,7 @@ function honoContext(value: unknown): Context<HonoEnv> {
 
 export function createOAuthProvider(deps: ApiDeps): OAuthServerProvider {
 	if (!deps.mcp) throw new Error('MCP is not configured');
-	const canonicalResource = `${deps.mcp.publicBaseUrl}/mcp`;
+	const canonicalResource = mcpResourceUrl(deps.mcp.publicBaseUrl);
 	return {
 		clientsStore: {
 			getClient: async (clientId) => {

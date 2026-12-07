@@ -1,7 +1,7 @@
 import type { Context } from 'hono';
 import type { HonoEnv } from '../context';
 import { createRoute, z } from '@hono/zod-openapi';
-import { NotFoundError, TokenGrantSchema, TokenId } from '@marimo-hub/core';
+import { mcpResourceUrl, NotFoundError, TokenGrantSchema, TokenId } from '@marimo-hub/core';
 import type { CreatedToken, PublicToken, TokenGrant } from '@marimo-hub/core';
 import { appendAudit } from '../log';
 import { auditTokenCreation } from '../tokenAudit';
@@ -210,7 +210,7 @@ async function issueToken(
 	let mcpResource: string | undefined;
 	if (kind === 'mcp') {
 		if (!deps.mcp?.manualTokens) throw new NotFoundError('Manual MCP tokens are not enabled');
-		mcpResource = `${deps.mcp.publicBaseUrl}/mcp`;
+		mcpResource = mcpResourceUrl(deps.mcp.publicBaseUrl);
 	}
 	if (grant !== undefined) await assertTokenGrantProjectsVisible(deps, user, grant);
 	const credential = await deps.services.tokens.create(

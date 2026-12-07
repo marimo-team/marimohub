@@ -2112,13 +2112,14 @@ describe('external issuer MCP composition', () => {
 			),
 		).toBeNull();
 	});
-	it('rejects an audience that does not match the canonical MCP resource', () => {
+	it('rejects a browser client ID equal to the canonical MCP resource', () => {
 		expect(() =>
 			createFromEnv({
 				...env,
-				MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE: 'https://gateway.example.com',
+				MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE: 'hub-api',
+				MARIMOHUB_AUTH_OIDC_CLIENT_ID: 'https://hub.example.com/hub/mcp',
 			}),
-		).toThrow(/audience must equal/);
+		).toThrow(/browser client ID must differ/);
 	});
 	it('supports API-only deployments with their configured audience', () => {
 		expect(

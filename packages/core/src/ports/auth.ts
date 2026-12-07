@@ -126,8 +126,8 @@ export interface AuthenticatedPrincipal extends AuthUser {
 }
 
 export interface Authenticator {
-	/** Resolve the principal from the incoming request, or null if unauthenticated. */
-	authenticate(request: Request): Promise<AuthenticatedPrincipal | null>;
+	/** The route may supply its configured resource for external tokens. Omission selects the API audience. */
+	authenticate(request: Request, externalResource?: string): Promise<AuthenticatedPrincipal | null>;
 	/** Optional provider end-session URL, surfaced by `GET /api/v1/me`. */
 	logoutUrl?(): string | null;
 }
