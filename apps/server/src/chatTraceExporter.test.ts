@@ -11,11 +11,15 @@ const request = parse(`
 	message Value { optional string string_value = 1; }
 	message Attribute { optional string key = 1; optional Value value = 2; }
 	message Resource { repeated Attribute attributes = 1; }
-	message Span { optional bytes trace_id = 1; optional bytes span_id = 2; optional bytes parent_span_id = 4; optional string name = 5; }
+	message Span { optional bytes trace_id = 1; optional bytes span_id = 2; optional bytes parent_span_id = 4; optional string name = 5; repeated Attribute attributes = 9; }
 	message ScopeSpans { repeated Span spans = 2; }
 	message ResourceSpans { optional Resource resource = 1; repeated ScopeSpans scope_spans = 2; }
 	message Request { repeated ResourceSpans resource_spans = 1; }
 `).root.lookupType('Request');
+
+const inputMessages = JSON.stringify([
+	{ role: 'user', parts: [{ type: 'text', content: '日本語\n“quoted”' }] },
+]);
 
 const batch: Parameters<NonNullable<ApiDeps['exportChatTrace']>>[1] = {
 	root: {
@@ -25,7 +29,15 @@ const batch: Parameters<NonNullable<ApiDeps['exportChatTrace']>>[1] = {
 		end: 1010,
 		attributes: { 'gen_ai.conversation.id': 'conversation' },
 	},
-	children: [{ operation: 'chat', name: 'model', start: 1001, end: 1009, attributes: {} }],
+	children: [
+		{
+			operation: 'chat',
+			name: 'model',
+			start: 1001,
+			end: 1009,
+			attributes: { 'gen_ai.input.messages': inputMessages },
+		},
+	],
 };
 
 const collector = { url: 'https://collector.example', headers: {}, attributes: {} };
@@ -79,6 +91,10 @@ it('posts independent protobuf batches with project-specific authentication and 
 		const [root, child] = decoded.resourceSpans[0].scopeSpans[0].spans;
 		traceIds.add(root.traceId);
 		expect(root.parentSpanId).toBeUndefined();
+		expect(child.attributes).toContainEqual({
+			key: 'gen_ai.input.messages',
+			value: { stringValue: inputMessages },
+		});
 		expect(child.traceId).toBe(root.traceId);
 		expect(child.parentSpanId).toBe(root.spanId);
 	}

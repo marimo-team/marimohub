@@ -1,3 +1,7 @@
+import type { LanguageModelCallStartEvent, LanguageModelCallEndEvent } from 'ai';
+import { redactSecrets } from './toolPreview';
+import { messageText } from '@marimo-hub/core/chat';
+import type { ConversationMessage } from '@marimo-hub/core/chat';
 import type { ProjectId } from '@marimo-hub/core';
 import { deploymentState } from '../requestMemo';
 import { KeyedAdmission, withAbortSignal } from '@marimo-hub/core';
@@ -20,11 +24,48 @@ export interface ChatTraceBatch {
 
 const agentName = 'marimohub.project-chat';
 
+function encodeContent(value: unknown): string | undefined {
+	try {
+		return JSON.stringify(redactSecrets(value));
+	} catch {
+		return undefined;
+	}
+}
+
+export function tokenCount(value: number | undefined): number | undefined {
+	return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function textPart(content: string) {
+	return { type: 'text', content };
+}
+
+type MessagePart =
+	| Extract<LanguageModelCallStartEvent['messages'][number]['content'], unknown[]>[number]
+	| LanguageModelCallEndEvent['content'][number];
+
+function tracePart(part: MessagePart): Record<string, unknown>[] {
+	if (part.type === 'text') return [textPart(part.text)];
+	if (part.type === 'tool-call')
+		return [{ type: 'tool_call', id: part.toolCallId, name: part.toolName, arguments: part.input }];
+	if (part.type === 'tool-result')
+		return [{ type: 'tool_call_response', id: part.toolCallId, response: part.output }];
+	return [];
+}
+
+function traceMessage(role: string, content: string | readonly MessagePart[]) {
+	return {
+		role,
+		parts: typeof content === 'string' ? [textPart(content)] : content.flatMap(tracePart),
+	};
+}
+
 export class ChatTrace {
 	readonly batch: ChatTraceBatch;
 	private readonly models = new Map<string, ChatSpan>();
 	constructor(
 		cid: string,
+		private readonly captureContent: boolean,
 		private readonly submit: (batch: ChatTraceBatch) => void,
 	) {
 		this.batch = {
@@ -51,7 +92,27 @@ export class ChatTrace {
 		return span;
 	}
 
-	modelStart(id: string, provider: string, model: string) {
+	turnInput(text: string | undefined) {
+		if (this.captureContent && text !== undefined)
+			this.batch.root.attributes['gen_ai.input.messages'] = encodeContent([
+				traceMessage('user', text),
+			]);
+	}
+
+	turnOutput(message: ConversationMessage | undefined) {
+		if (this.captureContent && message?.role === 'assistant')
+			this.batch.root.attributes['gen_ai.output.messages'] = encodeContent([
+				traceMessage('assistant', messageText(message)),
+			]);
+	}
+
+	modelStart({
+		callId: id,
+		provider,
+		modelId: model,
+		instructions,
+		messages,
+	}: LanguageModelCallStartEvent) {
 		const previous = this.models.get(id);
 		if (previous) {
 			previous.end = Date.now();
@@ -61,27 +122,44 @@ export class ChatTrace {
 			'gen_ai.request.model': model,
 			'gen_ai.provider.name': provider.replace(/\.chat$/, ''),
 		});
+		if (this.captureContent) {
+			const system =
+				typeof instructions === 'string'
+					? [instructions]
+					: [instructions ?? []].flat().map((message) => message.content);
+			span.attributes['gen_ai.system_instructions'] = encodeContent(system.map(textPart));
+			span.attributes['gen_ai.input.messages'] = encodeContent(
+				messages.map(({ role, content }) => traceMessage(role, content)),
+			);
+		}
 		this.models.set(id, span);
 	}
 
-	modelEnd(id: string, model: string, reason: string, input?: number, output?: number) {
-		const span = this.models.get(id);
+	modelEnd({ callId, modelId, finishReason, usage, content }: LanguageModelCallEndEvent) {
+		const span = this.models.get(callId);
 		if (!span) return;
-		this.models.delete(id);
+		this.models.delete(callId);
 		span.end = Date.now();
-		span.failed = reason === 'error';
-		span.attributes['gen_ai.response.model'] = model;
-		span.attributes['gen_ai.response.finish_reasons'] = [reason];
-		span.attributes['gen_ai.usage.input_tokens'] = input;
-		span.attributes['gen_ai.usage.output_tokens'] = output;
+		span.failed = finishReason === 'error';
+		if (this.captureContent)
+			span.attributes['gen_ai.output.messages'] = encodeContent([
+				{ ...traceMessage('assistant', content), finish_reason: finishReason },
+			]);
+		span.attributes['gen_ai.response.model'] = modelId;
+		span.attributes['gen_ai.response.finish_reasons'] = [finishReason];
+		span.attributes['gen_ai.usage.input_tokens'] = tokenCount(usage.inputTokens);
+		span.attributes['gen_ai.usage.output_tokens'] = tokenCount(usage.outputTokens);
 	}
 
-	tool(name: string, id: string) {
+	tool(name: string, id: string, args: unknown) {
 		const span = this.startChild('execute_tool', name, {
 			'gen_ai.tool.name': name,
 			'gen_ai.tool.call.id': id,
 		});
-		return (outcome: 'complete' | 'error' | 'uncertain') => {
+		if (this.captureContent) span.attributes['gen_ai.tool.call.arguments'] = encodeContent(args);
+		return (outcome: 'complete' | 'error' | 'uncertain', result?: unknown) => {
+			if (this.captureContent && result !== undefined)
+				span.attributes['gen_ai.tool.call.result'] = encodeContent(result);
 			span.end = Date.now();
 			span.failed = outcome !== 'complete';
 			span.attributes['marimohub.tool.outcome'] = outcome;
@@ -130,7 +208,7 @@ export async function startChatTrace(deps: ApiDeps, pid: ProjectId, cid: string)
 			AbortSignal.timeout(1000),
 		);
 		if (destinations.length === 0) return;
-		return new ChatTrace(cid, (batch) => {
+		return new ChatTrace(cid, deps.policy?.chatTraceCaptureContent ?? true, (batch) => {
 			for (const destination of destinations) {
 				let release: (() => void) | undefined;
 				try {

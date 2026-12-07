@@ -512,6 +512,7 @@ Server-wide settings; no backend selector.
 | `MARIMOHUB_SESSION_CONNECTION_AWARE` | Ask the kernel for its active connection count before a lifetime/idle teardown, extending instead of reaping while editors are connected. Set `false` to reap strictly on schedule. | — | `true` | — |
 | `MARIMOHUB_SESSION_SWEEP_INTERVAL_SECONDS` | How often the session-lifecycle sweep runs (on the maintenance replica). | — | `60` | — |
 | `MARIMOHUB_CHAT_TRACE_ENDPOINTS` | Comma-separated list of exact HTTPS URLs permitted for project chat OTLP traces on the Node server. Empty disables export. | — | — | `https://trace.wandb.ai/agents/otel/v1/traces` |
+| `MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT` | Include messages, system instructions, and tool inputs and outputs in project chat traces. Set to false for metadata only. | — | `true` | — |
 | `MARIMOHUB_CHAT_MCP_ENDPOINTS` | Comma-separated list of exact HTTPS endpoint URLs permitted for external MCP server integrations. Empty disables external connections. | — | — | `https://wandb.example.com/mcp,https://publish.example.com/mcp` |
 | `MARIMOHUB_ALLOWED_ORIGINS` | Comma-separated extra Origins allowed for state-changing requests (CSRF; same-origin is always allowed). | — | — | `https://app.example.com` |
 | `MARIMOHUB_DEFAULT_ROLE` | Fallback role for signed-in non-members (app-user \| viewer \| editor \| manager \| none). `none` grants no default access. Project defaults and explicit memberships take precedence. See [default access](./auth.md#default-access-for-non-members). | — | `editor` | `editor` |

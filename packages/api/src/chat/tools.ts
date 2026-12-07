@@ -326,7 +326,7 @@ export async function openToolSession(
 						throw new Error('TOOL_FAILED: The tool could not start. Nothing changed.');
 					}
 					let reply: Awaited<ReturnType<Client['callTool']>>;
-					const finishTool = telemetry?.tool(definition.name, toolCallId);
+					const finishTool = telemetry?.tool(definition.name, toolCallId, scoped);
 					try {
 						reply = await connection.client.callTool(
 							{ name: definition.external?.tool ?? definition.name, arguments: scoped },
@@ -334,7 +334,6 @@ export async function openToolSession(
 							{ signal, timeout: timeoutMs },
 						);
 						connection.checkReply?.(reply);
-						finishTool?.(reply.isError ? 'error' : 'complete');
 					} catch (error) {
 						finishTool?.(definition.readOnly ? 'error' : 'uncertain');
 						if (signal.aborted) throw error;
@@ -360,6 +359,7 @@ export async function openToolSession(
 									.map((block) => (typeof block.text === 'string' ? block.text : '')),
 							};
 					const output = boundedOutput(data);
+					finishTool?.(reply.isError ? 'error' : 'complete', output);
 					if (reply.isError) {
 						const stderr = data.stderrTail ?? data.stderr;
 						const failure = toolFailure(output, stderr);

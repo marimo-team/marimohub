@@ -1347,9 +1347,9 @@ The Node server exports one trace per project chat turn, grouped by conversation
 2. Add **OpenTelemetry traces** in organization or project integrations. Select **weave** and enter your W&B entity, project, and API key. For an OTLP/HTTP protobuf collector, select **otlp** and enter its URL, headers, and resource attributes.
 3. Send a chat message. In Weave, open **Agents → marimohub.project-chat**.
 
-Traces contain timing, models, token counts, tool names, call IDs, and outcomes. They exclude messages, instructions, and tool inputs and outputs. [GenAI conventions v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0)
+By default, each active destination receives potentially sensitive chat messages, system instructions, and tool inputs and outputs. For metadata-only traces across all projects, set `MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT=false` and restart the Node server. Metadata includes timing, models, token counts, tool names, call IDs, and outcomes. [GenAI conventions v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0)
 
-Each active destination receives a copy. A project integration overrides a same-name organization destination, even when the override is disabled.
+A project integration overrides an organization destination of the same name, even if the project integration is disabled.
 
 If traces are missing, check the endpoint allowlist, credentials, routing fields, and server logs for `chat_trace_export_unavailable`. A full queue can drop traces. `OTEL_SDK_DISABLED=true` disables export.
 

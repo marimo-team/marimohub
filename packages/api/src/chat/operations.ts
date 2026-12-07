@@ -226,6 +226,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 			const signal = AbortSignal.any([controller.signal, turn.stopSignal]);
 			try {
 				trace = await startChatTrace(deps, pid, cid);
+				trace?.turnInput(input.resume ? turn.continuation?.task : input.content);
 				signal.throwIfAborted();
 				const notebooks = await deps.services.notebooks.listNotebooks(pid, {
 					subject: principal,
@@ -323,6 +324,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 			: await service.send(pid, principal.id, cid, input.content ?? '', complete, {
 					readOnlyToolNames: session.readOnlyToolNames,
 				});
+		trace?.turnOutput(conversation.messages.at(-1));
 		outcome = conversation.continuation ? 'paused' : 'complete';
 		return { conversation };
 	} finally {
