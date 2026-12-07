@@ -289,6 +289,7 @@ export function permissionRequest(
 	input: Record<string, unknown>,
 ): PermissionRequest | undefined {
 	if (!isGated(tool)) return undefined;
+	const canRemember = tool.annotations?.destructiveHint !== true;
 	if (tool.external) {
 		const { server, endpoint, key, tool: remoteName } = tool.external;
 		const readOnly = tool.annotations?.readOnlyHint === true;
@@ -306,9 +307,7 @@ export function permissionRequest(
 					? `read-only calls to ${server}`
 					: `${server} tool ${remoteName}`.slice(0, 120),
 			},
-			can_remember: readOnly
-				? tool.annotations?.destructiveHint !== true
-				: tool.annotations?.destructiveHint === false,
+			can_remember: canRemember,
 		};
 	}
 	const known = ACTIONS[tool.name];
@@ -326,6 +325,6 @@ export function permissionRequest(
 			key: `tool:${tool.name}`.slice(0, 200),
 			label: `${known?.label ?? humanize(tool.name)} in this project`.slice(0, 120),
 		},
-		can_remember: tool.annotations?.destructiveHint !== true && known?.remember !== false,
+		can_remember: canRemember && known?.remember !== false,
 	};
 }

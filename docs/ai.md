@@ -101,12 +101,18 @@ Chat offers the hub's [MCP tools](./mcp.md) under your project permissions.
 Most hub reads run without consent. [Data previews](./mcp.md#discover-data)
 ask first because they can start compute and send data to the model provider.
 
-For [external MCP tools](./integrations.md#mcp-server), the consent card shows the
-server, destination, tool, and arguments, with credentials masked. **Always allow**
-covers all allowed reads on that server in this project, or one write tool the server
-explicitly marks as non-destructive. Other writes ask every time. Editing the
-integration requires fresh consent. Hub and external tools share 24 calls per turn.
-If discovery fails, chat names the unavailable server and continues.
+Chat rejects code or source over 20,000 characters so the consent card can show it
+in full. **Always allow** saves your approval for one tool in this project, including
+`execute_code`. Irreversible actions, `create_branch_notebook`, and `run_query` ask every time.
+
+For [external MCP tools](./integrations.md#mcp-server), the card shows the server,
+destination, tool, and arguments with credentials masked. Unannotated tools use per-tool
+approval. Tools marked read-only share one approval per server. Tools marked destructive
+always prompt. Editing the integration requires fresh consent. Manage approvals under
+**Permissions** in chat or with `project_conversations`.
+
+Hub and external tools share a limit of 24 calls per turn. If discovery fails,
+chat names the unavailable server and continues.
 
 Each turn inherits the current instructions and skills from active org and project
 [Agent context integrations](./surfaces.md#shared-instructions-and-skills).
@@ -114,12 +120,6 @@ Chat receives skill names and descriptions, then loads complete skills with
 `load_agent_skill`. Skills without valid descriptions remain available by name.
 This context remains subject to deployment rules and tool permissions.
 Claude Code and OpenCode settings apply only to sandbox agents.
-
-Review the submitted code or source on the consent card, then allow or deny the call.
-Chat rejects code or source longer than 20,000 characters so you can review each call in full.
-For `execute_code` and other eligible tools, **Always allow** remembers your choice for that
-tool in this project. Irreversible actions, `create_branch_notebook`, and `run_query` ask
-every time. Manage saved permissions under **Permissions** in chat or with `project_conversations`.
 
 Replies keep running if the browser disconnects: a reload re-attaches to the live
 stream on the same instance and otherwise shows the saved progress. Stop requests and

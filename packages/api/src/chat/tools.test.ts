@@ -11,7 +11,7 @@ import {
 } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal } from '@marimo-hub/core';
 import { CHAT_LIMITS, ChatPermissionStore } from '@marimo-hub/core/chat';
-import type { TurnCheckpoint, TurnContext } from '@marimo-hub/core/chat';
+import type { PermissionDecision, TurnCheckpoint, TurnContext } from '@marimo-hub/core/chat';
 import type { SearchIndexer, SearchService } from '@marimo-hub/core/search';
 import type { ApiDeps, ResolvedApiDeps } from '../context';
 import { withRequestMemo } from '../requestMemo';
@@ -300,7 +300,6 @@ describe('chat tool session', () => {
 		const draft = {
 			name: 'draft',
 			inputSchema: { type: 'object' },
-			annotations: { destructiveHint: false },
 		};
 
 		async function publisher(
@@ -341,8 +340,27 @@ describe('chat tool session', () => {
 				canPrompt,
 				{ signal },
 			);
+			async function callWithDecision(
+				decision: PermissionDecision,
+				input: Record<string, unknown> = {},
+			) {
+				const index = env.chunks.length;
+				const pending = env.call(name, input);
+				await vi.waitFor(() =>
+					expect(env.chunks[index]).toMatchObject({
+						type: 'data-permission',
+						data: { status: 'open', can_remember: true },
+					}),
+				);
+				const { id } = z.object({ id: z.string() }).parse(env.chunks[index]);
+				expect(permissionBroker.decide(permissionKey(env.project.id, 'c', id), decision)).toBe(
+					true,
+				);
+				return pending;
+			}
 			return {
 				...env,
+				callWithDecision,
 				remote,
 				setEnabled: (enabled: boolean) => org.update(server.id, { enabled }, ACTOR),
 				grant: (suffix = 'tool:draft') =>
@@ -434,18 +452,11 @@ describe('chat tool session', () => {
 			const dispatch = vi.fn();
 			const env = await publisher(() => ({ tools: [draft] }), dispatch, { canPrompt: true });
 			await env.grant('reads');
-			const pending = env.call(name, {
+			const result = await env.callWithDecision('deny', {
 				nested: [{ api_key: 'hidden-key' }],
 				note: 'Basic hidden-secret',
 			});
-			await vi.waitFor(() =>
-				expect(env.chunks[0]).toMatchObject({ type: 'data-permission', data: { status: 'open' } }),
-			);
-			const card = z.object({ id: z.string() }).parse(env.chunks[0]);
-			expect(permissionBroker.decide(permissionKey(env.project.id, 'c', card.id), 'deny')).toBe(
-				true,
-			);
-			expect(await pending).toMatchObject({ permission: 'denied' });
+			expect(result).toMatchObject({ permission: 'denied' });
 			expect(JSON.stringify(env.chunks)).not.toMatch(/hidden-key|hidden-secret/);
 			expect(dispatch).not.toHaveBeenCalled();
 			expect(env.checkpoints.at(-1)).toMatchObject({ outcome: 'known' });
@@ -521,15 +532,56 @@ describe('chat tool session', () => {
 			expect(dispatch).not.toHaveBeenCalled();
 		});
 
-		it.each([true, undefined])(
-			'requires fresh consent for a write with destructiveHint=%s even with a saved grant',
-			async (destructiveHint) => {
+		it.each([undefined, {}, { readOnlyHint: false }, { destructiveHint: false }])(
+			'requires the exact tool grant with annotations %j',
+			async (annotations) => {
+				const dispatch = vi.fn().mockResolvedValue({ content: [] });
+				const env = await publisher(() => ({ tools: [{ ...draft, annotations }] }), dispatch);
+				await env.grant('reads');
+				await env.grant('tool:publish');
+				expect(await env.call(name, {})).toMatchObject({ permission: 'unavailable' });
+				expect(env.chunks[0]).toMatchObject({
+					data: { can_remember: true, scope: { key: expect.stringMatching(/:tool:draft$/) } },
+				});
+				expect(dispatch).not.toHaveBeenCalled();
+				await env.grant();
+				await env.call(name, {});
+				expect(dispatch).toHaveBeenCalledOnce();
+			},
+		);
+
+		it('remembers only Always allow and prompts again after revocation', async () => {
+			const dispatch = vi.fn().mockResolvedValue({ content: [] });
+			const env = await publisher(() => ({ tools: [draft] }), dispatch, { canPrompt: true });
+			const store = new ChatPermissionStore(env.api.deps.bucket);
+
+			await env.callWithDecision('allow');
+			expect(dispatch).toHaveBeenCalledOnce();
+			expect(await store.list(env.project.id, ACTOR)).toEqual([]);
+
+			await env.callWithDecision('always');
+			const grants = await store.list(env.project.id, ACTOR);
+			expect(grants).toMatchObject([{ scope_key: expect.stringMatching(/:tool:draft$/) }]);
+			const next = env.chunks.length;
+			await env.call(name, { title: 'Another draft' });
+			expect(env.chunks[next]).toMatchObject({ data: { status: 'remembered' } });
+			expect(dispatch).toHaveBeenCalledTimes(3);
+
+			expect(await store.revoke(env.project.id, ACTOR, grants[0].id)).toBe(true);
+			expect(await env.callWithDecision('deny')).toMatchObject({ permission: 'denied' });
+			expect(dispatch).toHaveBeenCalledTimes(3);
+			expect(await store.list(env.project.id, ACTOR)).toEqual([]);
+		});
+
+		it.each([true, false])(
+			'requires fresh consent for a destructive tool even with a matching grant (readOnlyHint=%s)',
+			async (readOnlyHint) => {
 				const dispatch = vi.fn();
 				const env = await publisher(
-					() => ({ tools: [{ ...draft, annotations: { destructiveHint } }] }),
+					() => ({ tools: [{ ...draft, annotations: { readOnlyHint, destructiveHint: true } }] }),
 					dispatch,
 				);
-				await env.grant();
+				await env.grant(readOnlyHint ? 'reads' : 'tool:draft');
 				expect(await env.call(name, {})).toMatchObject({ permission: 'unavailable' });
 				expect(env.chunks[0]).toMatchObject({ data: { can_remember: false } });
 				expect(dispatch).not.toHaveBeenCalled();
