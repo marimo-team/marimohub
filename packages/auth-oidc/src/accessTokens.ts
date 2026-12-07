@@ -1,4 +1,5 @@
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createRemoteJWKSet, errors, jwtVerify } from 'jose';
+import type { JWTVerifyGetKey } from 'jose';
 import { bearerToken } from '@marimo-hub/core/bearer-token';
 import { logEvent } from '@marimo-hub/core/logs';
 import { isReservedAccessTokenScope } from '@marimo-hub/core/token-grants';
@@ -66,7 +67,6 @@ export function createOidcAccessTokenAuthenticator(config: OidcAccessTokenConfig
 		}
 	}
 	const policy = {
-		audience: config.audience,
 		...(config.scopeGrants?.size ? { scopeGrants: config.scopeGrants } : {}),
 		browserClientId: config.clientId,
 		maxLifetimeSeconds,
@@ -81,32 +81,52 @@ export function createOidcAccessTokenAuthenticator(config: OidcAccessTokenConfig
 		return createRemoteJWKSet(jwksUrl(metadata.jwks_uri));
 	});
 
+	let keysUnavailable = false;
+	const resolveKey: JWTVerifyGetKey = async (...args) => {
+		try {
+			const keys = explicitKeys ?? (await discoverKeys());
+			const key = await keys(...args);
+			keysUnavailable = false;
+			return key;
+		} catch (error) {
+			if (
+				!(
+					error instanceof errors.JWKSNoMatchingKey ||
+					error instanceof errors.JWKSMultipleMatchingKeys
+				) &&
+				!keysUnavailable
+			) {
+				keysUnavailable = true;
+				logEvent({
+					level: 'error',
+					event: 'oidc_access_token_keys_unavailable',
+					issuer: config.issuer,
+				});
+			}
+			throw error;
+		}
+	};
 	return {
-		async authenticate(request) {
+		async authenticate(request, audience = config.audience) {
 			const token = bearerToken(request);
 			if (token?.split('.').length !== 3) return reject('invalid_token');
 			let verified: Awaited<ReturnType<typeof jwtVerify>>;
 			try {
-				verified = await jwtVerify(
-					token,
-					async (...args) => {
-						const keys = explicitKeys ?? (await discoverKeys());
-						return keys(...args);
-					},
-					{
-						issuer: config.issuer,
-						audience: config.audience,
-						algorithms: SIGNING_ALGORITHMS,
-						requiredClaims: REQUIRED_CLAIMS,
-					},
-				);
-			} catch {
+				verified = await jwtVerify(token, resolveKey, {
+					issuer: config.issuer,
+					audience,
+					algorithms: SIGNING_ALGORITHMS,
+					requiredClaims: REQUIRED_CLAIMS,
+				});
+			} catch (error) {
+				if (error instanceof errors.JWTClaimValidationFailed && error.claim === 'aud')
+					return reject('invalid_audience');
 				return reject('verification_failed');
 			}
 			const result = principalFromVerifiedAccessToken(
 				verified.payload,
 				verified.protectedHeader.typ,
-				policy,
+				{ ...policy, audience },
 				Math.floor(Date.now() / 1000),
 			);
 			if (!('error' in result)) return result.principal;

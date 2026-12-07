@@ -1,6 +1,7 @@
 import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApi } from '@marimo-hub/api';
+import { postMcp } from '@marimo-hub/api/testing';
 import { generateServiceAccountToken, UserId } from '@marimo-hub/core';
 import { groupsExceedingBytes, groupsExceedingCount } from '@marimo-hub/core/testing/auth-groups';
 import { createFromEnv } from './index';
@@ -143,18 +144,29 @@ describe('signed external tokens through the composition root', () => {
 		const response = await app.request('/api/v1/me', { headers });
 		expect(response.status).toBe(200);
 		expect(await response.json()).toMatchObject({ success: true, data: { id: 'user-one' } });
-		const mcp = await app.request('/mcp', {
-			method: 'POST',
-			headers: {
-				...headers,
-				'Content-Type': 'application/json',
-				Accept: 'application/json, text/event-stream',
-			},
-			body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-		});
+		const mcp = await postMcp(app, { method: 'tools/list' }, headers);
 		expect(mcp.status).toBe(200);
 		expect(create).not.toHaveBeenCalled();
 		expect(verify).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ aud: 'hub-api', api: 200, mcp: 401 },
+		{ aud: audience, api: 401, mcp: 200 },
+		{ aud: [audience, 'hub-api'], api: 200, mcp: 200 },
+		{ aud: ['other', 'hub-api'], api: 200, mcp: 401 },
+		{ aud: ['hub-api', 'browser', audience], api: 401, mcp: 401 },
+		{ aud: 'https://hub.example.com/mcp', api: 401, mcp: 401 },
+		{ aud: [], api: 401, mcp: 401 },
+		{ aud: [audience, 42, 'hub-api'], api: 401, mcp: 401 },
+	])('checks the endpoint audience for $aud', async ({ aud, api, mcp }) => {
+		const app = createApi(
+			createFromEnv({ ...env, MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE: 'hub-api' }),
+		);
+		const headers = { Authorization: `Bearer ${accessToken({ aud })}`, Cookie: sessionCookie() };
+		expect((await app.request('/api/v1/me', { headers })).status).toBe(api);
+		const response = await postMcp(app, { method: 'tools/list' }, headers);
+		expect(response.status).toBe(mcp);
 	});
 
 	it.each([
@@ -233,22 +245,17 @@ describe('signed external tokens through the composition root', () => {
 	);
 
 	it('requires mcp:tools even when a mapped scope grants full access', async () => {
-		const { request } = mappedTokenFixture();
+		const app = createApi(createFromEnv(mappedEnv));
 		for (const [scope, status] of [
 			[['hub-full'], 401],
 			[['hub-full', 'mcp:tools'], 200],
 			[['mcp:tools'], 401],
 		] as const) {
-			const response = await request(
-				'/mcp',
-				{ scope },
+			const response = await postMcp(
+				app,
+				{ method: 'tools/list' },
 				{
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-						Accept: 'application/json, text/event-stream',
-					},
-					body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+					Authorization: `Bearer ${accessToken({ scope })}`,
 				},
 			);
 			expect(response.status).toBe(status);

@@ -46,33 +46,8 @@ export async function connectMcpClient(
 	return client;
 }
 
-interface RequestableApp {
-	request(path: string, init?: RequestInit): Response | Promise<Response>;
-}
-
-export interface McpRequestBody {
-	method: string;
-	params?: unknown;
-	id?: number | string;
-}
-
-export function postMcp(
-	app: RequestableApp,
-	body: McpRequestBody,
-	headers: Record<string, string> = {},
-	signal?: AbortSignal,
-) {
-	return app.request('/mcp', {
-		method: 'POST',
-		signal,
-		headers: {
-			'Content-Type': 'application/json',
-			Accept: 'application/json, text/event-stream',
-			...headers,
-		},
-		body: JSON.stringify({ jsonrpc: '2.0', id: 1, params: {}, ...body }),
-	});
-}
+export { postMcp } from './index';
+export type { McpRequestBody } from './index';
 
 /** Every JSON-RPC message in a Streamable HTTP response, SSE-framed or plain JSON. */
 export async function readMcpMessages(response: Response): Promise<JSONRPCMessage[]> {

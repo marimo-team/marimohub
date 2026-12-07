@@ -206,11 +206,13 @@ External grants always use `projects: '*'`: all projects the user can already
 access. Grants cannot elevate user permissions or bypass resource security,
 suspension, or session-only guards.
 
-API and MCP use the same configured audience. MCP also requires the canonical
-public `/mcp` resource and `mcp:tools` scope. Hub OAuth issuance, verification, and
-revocation remain limited to Hub-owned credentials. The Hub does not persist
-external tokens or mint replacement credentials. Issuer-side revocation generally
-takes effect at token expiry.
+The credential records the audience verified for the endpoint, even for multi-audience
+tokens. MCP also requires `mcp:tools`. The Hub stores no external tokens and only
+issues or revokes its own credentials. Issuer-side revocation generally takes
+effect at token expiry.
+
+Discovery or signing-key failures log `oidc_access_token_keys_unavailable` once
+until a key lookup succeeds.
 
 See [External access tokens](../docs/auth.md#external-access-tokens) for
 configuration, required claims, and lifetime limits.

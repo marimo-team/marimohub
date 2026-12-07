@@ -318,17 +318,16 @@ After you configure OIDC browser login, add these variables:
 
 ```dotenv
 MARIMOHUB_AUTH_OIDC_ACCESS_TOKENS=on
-MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE=https://hub.example.com/mcp
+MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE=https://hub.example.com/api
 # Optional. Otherwise, the Hub discovers JWKS from the configured OIDC issuer.
 # MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_JWKS_URL=https://accounts.example.com/jwks
 # Optional. Lets issuer-specific scopes grant a preset. See "Scope grants".
 # MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_SCOPE_GRANTS=marimohub-prod=edit
 ```
 
-If MCP is enabled, set the audience to the exact public MCP URL.
-For example, a base URL of `https://hub.example.com/hub` requires
-`https://hub.example.com/hub/mcp`. The API accepts this same audience.
-For API-only deployments, choose a Hub resource audience that differs from the browser client ID.
+REST clients use the configured audience. MCP clients use the public MCP URL, including
+any base path (e.g. `https://hub.example.com/hub/mcp`). For isolation, issue separate
+tokens for each audience. For a shared audience, set the REST audience to the MCP URL.
 
 The issuer and JWKS endpoint must use HTTPS without embedded credentials.
 Startup fails for incomplete configuration, non-OIDC backends, or custom OIDC login-policy modules.
@@ -338,16 +337,16 @@ The audience, JWKS, and scope-grant variables require `MARIMOHUB_AUTH_OIDC_ACCES
 
 Configure the issuer to issue JWT access tokens for the Hub resource with these claims:
 
-| Claim            | Requirement                                                               |
-| ---------------- | ------------------------------------------------------------------------- |
-| `iss`            | Exact configured OIDC issuer                                              |
-| `aud`            | Configured access-token audience. Must not include the browser client ID. |
-| `sub`            | Same subject as browser login                                             |
-| `email`          | User email that satisfies the domain allowlist                            |
-| `email_verified` | `true` or `"true"`. Omission requires `trusted-issuer`.                   |
-| `client_id`      | Nonempty ID of the OAuth client that requested the token                  |
-| `iat`, `exp`     | Integer issuance and expiry times, in Unix seconds                        |
-| `scope`          | OAuth scopes, including a Hub grant scope (see below)                     |
+| Claim            | Requirement                                                     |
+| ---------------- | --------------------------------------------------------------- |
+| `iss`            | Exact configured OIDC issuer                                    |
+| `aud`            | Includes the endpoint audience. Excludes the browser client ID. |
+| `sub`            | Same subject as browser login                                   |
+| `email`          | User email that satisfies the domain allowlist                  |
+| `email_verified` | `true` or `"true"`. Omission requires `trusted-issuer`.         |
+| `client_id`      | Nonempty ID of the OAuth client that requested the token        |
+| `iat`, `exp`     | Integer issuance and expiry times, in Unix seconds              |
+| `scope`          | OAuth scopes, including a Hub grant scope (see below)           |
 
 The `scope` claim can be a space-separated string (RFC 9068) or a JSON array of
 strings, as IdentityServer and Duende send it. `["marimohub-prod", "openid"]` is

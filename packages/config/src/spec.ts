@@ -1444,8 +1444,8 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE',
 						name: 'External access-token audience',
 						description:
-							'Required when external access tokens are on. Must differ from the browser client ID and equal the public MCP URL when MCP is on.',
-						example: 'https://hub.example.com/mcp',
+							'Required REST audience when external tokens are on. Must differ from the browser client ID. MCP uses its public URL.',
+						example: 'https://hub.example.com/api',
 						optIn: true,
 					},
 					{

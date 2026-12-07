@@ -19,6 +19,7 @@ export interface AccessTokenPolicy {
 }
 export type AccessTokenRejection =
 	| 'invalid_token'
+	| 'invalid_audience'
 	| 'verification_failed'
 	| 'invalid_claims'
 	| 'admission_denied'
@@ -87,7 +88,11 @@ export function principalFromVerifiedAccessToken(
 	}
 	// ID tokens target OAuth clients; access tokens target the Hub resource.
 	const audiences = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
-	if (audiences.includes(policy.browserClientId)) return { error: 'invalid_claims' };
+	if (
+		audiences.includes(policy.browserClientId) ||
+		!audiences.every((value) => typeof value === 'string' && value.length > 0)
+	)
+		return { error: 'invalid_claims' };
 	const expiresAt = tokenExpiry(payload.iat, payload.exp, now, policy.maxLifetimeSeconds);
 	const scopes = parseAccessTokenScopes(payload.scope);
 	if (!expiresAt || !scopes) return { error: 'invalid_claims' };

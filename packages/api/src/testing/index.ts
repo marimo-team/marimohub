@@ -200,3 +200,31 @@ export async function expectError(res: Response, status: number, code?: string):
 	if (code) expect(json.error.code).toBe(code);
 	return json.error;
 }
+
+interface RequestableApp {
+	request(path: string, init?: RequestInit): Response | Promise<Response>;
+}
+
+export interface McpRequestBody {
+	method: string;
+	params?: unknown;
+	id?: number | string;
+}
+
+export function postMcp(
+	app: RequestableApp,
+	body: McpRequestBody,
+	headers: Record<string, string> = {},
+	signal?: AbortSignal,
+) {
+	return app.request('/mcp', {
+		method: 'POST',
+		signal,
+		headers: {
+			'Content-Type': 'application/json',
+			Accept: 'application/json, text/event-stream',
+			...headers,
+		},
+		body: JSON.stringify({ jsonrpc: '2.0', id: 1, params: {}, ...body }),
+	});
+}
