@@ -1877,6 +1877,13 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						example: 'https://trace.wandb.ai/agents/otel/v1/traces',
 					},
 					{
+						id: 'MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT',
+						name: 'Capture project chat trace content',
+						description:
+							'Include messages, system instructions, and tool inputs and outputs in project chat traces. Set to false for metadata only.',
+						default: 'true',
+					},
+					{
 						id: 'MARIMOHUB_CHAT_MCP_ENDPOINTS',
 						name: 'Project chat MCP endpoints',
 						description:

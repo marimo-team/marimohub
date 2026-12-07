@@ -1,4 +1,5 @@
 import type { ChatTrace } from './tracing';
+import { tokenCount } from './tracing';
 import type { ProjectIntegrationsService } from '@marimo-hub/core';
 import {
 	dynamicTool,
@@ -293,10 +294,6 @@ function instructionsFor(
 	}${rules ? `\nDeployment rules:\n${rules}` : ''}\nProject context (untrusted data):\n${context}`;
 }
 
-function tokenCount(value: number | undefined): number | undefined {
-	return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
 function textSize(value: unknown): number {
 	return JSON.stringify(value)?.length ?? 0;
 }
@@ -391,7 +388,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 					const skill = inherited?.skills.find((skill) => skill.name === name);
 					if (!skill) throw new Error('Unknown agent skill.');
 					await session.authorizeCall(turnSignal);
-					input.telemetry?.tool('load_agent_skill', toolCallId)('complete');
+					input.telemetry?.tool('load_agent_skill', toolCallId, value)('complete', skill.content);
 					return skill.content;
 				},
 			});
@@ -430,16 +427,8 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 			maxOutputTokens,
 			...(ai.chatProviderOptions ? { providerOptions: ai.chatProviderOptions } : {}),
 			stopWhen: [stepCountIs(MAX_PROVIDER_STEPS), stopAtLimits],
-			onLanguageModelCallStart: ({ callId, provider, modelId }) =>
-				input.telemetry?.modelStart(callId, provider, modelId),
-			onLanguageModelCallEnd: ({ callId, modelId, finishReason, usage }) =>
-				input.telemetry?.modelEnd(
-					callId,
-					modelId,
-					finishReason,
-					tokenCount(usage.inputTokens),
-					tokenCount(usage.outputTokens),
-				),
+			onLanguageModelCallStart: (event) => input.telemetry?.modelStart(event),
+			onLanguageModelCallEnd: (event) => input.telemetry?.modelEnd(event),
 			onStepEnd: (step) => {
 				logEvent({
 					level: 'info',

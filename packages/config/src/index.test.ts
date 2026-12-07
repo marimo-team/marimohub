@@ -31,6 +31,30 @@ describe('createFromEnv auth backend selection', () => {
 		MARIMOHUB_COMPUTE_BACKEND: 'none',
 	};
 
+	it.each([
+		[undefined, true],
+		['', true],
+		['false', false],
+		['true', true],
+	] as const)('sets chat trace content capture from %j', (value, expected) => {
+		const deps = createFromEnv({
+			...baseEnv,
+			MARIMOHUB_AUTH_BACKEND: 'dev',
+			MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT: value,
+		});
+		expect(deps.policy.chatTraceCaptureContent).toBe(expected);
+	});
+
+	it('rejects an ambiguous chat trace content setting at startup', () => {
+		expect(() =>
+			createFromEnv({
+				...baseEnv,
+				MARIMOHUB_AUTH_BACKEND: 'dev',
+				MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT: 'yes',
+			}),
+		).toThrow(/MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT/);
+	});
+
 	it.each([undefined, 'none', 'user'])('configures local Git identity %s', (value) => {
 		const deps = createFromEnv({
 			...baseEnv,
