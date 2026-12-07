@@ -43,6 +43,11 @@ import {
 } from '../../integrations/remoteWorkspace';
 
 import { logEvent } from '../../logs';
+import {
+	disableHtmlAutoExport,
+	HTML_SNAPSHOT_POLICY_DIR,
+	htmlSnapshotPolicyFiles,
+} from './htmlSnapshotPolicy';
 import { LOGGING_DIR, loggingFiles } from './logging';
 import { paths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
@@ -781,6 +786,10 @@ function normalizeAbsoluteSandboxPath(value: string): string {
 		else segments.push(segment);
 	}
 	return `/${segments.join('/')}`;
+}
+
+function disableEditorHtmlSnapshots(options: ProvisionOptions): boolean {
+	return options.htmlSnapshots === false && (options.launchMode ?? 'edit') === 'edit';
 }
 
 async function writeSessionFiles(
@@ -1675,6 +1684,7 @@ export class SandboxProvisioner {
 					{ restored: options.restoreFilesystemSnapshotId !== undefined, mode: options.launchMode },
 				);
 				const files = [...(sessionEnv?.files ?? [])];
+				if (disableEditorHtmlSnapshots(options)) files.push(...htmlSnapshotPolicyFiles);
 				if (resolvedEnv?.logging?.length) {
 					files.push(
 						...loggingFiles(resolvedEnv.logging, {
@@ -1842,8 +1852,10 @@ export class SandboxProvisioner {
 		if (prepared.bridgeLauncher) {
 			await this.configureNotebookBridge(sandbox, options, startup, prepared.bridgeLauncher);
 		}
-		if (options.htmlSnapshots === false && (options.launchMode ?? 'edit') === 'edit') {
-			startup.plan.start = `if [ "$_MARIMO_APP_OVERLOAD_AUTO_DOWNLOAD" = '[html]' ]; then unset _MARIMO_APP_OVERLOAD_AUTO_DOWNLOAD; fi; ${startup.plan.start}`;
+		if (disableEditorHtmlSnapshots(options)) {
+			const directory =
+				sandbox.resolveProcessPath?.(HTML_SNAPSHOT_POLICY_DIR) ?? HTML_SNAPSHOT_POLICY_DIR;
+			startup.plan.start = disableHtmlAutoExport(directory, startup.plan.start);
 		}
 		const { pythonPath } = prepared;
 		if (pythonPath) {

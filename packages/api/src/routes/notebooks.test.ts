@@ -1846,6 +1846,60 @@ describe('Notebook routes', () => {
 		expect(await (await request('GET', latest)).text()).toBe('<p>old</p>');
 	});
 
+	it('hides the retained workspace HTML on opt-out before the next save', async () => {
+		const directory = 'apps/__marimo__';
+		const snapshot = `${directory}/report.v2.html`;
+		const sibling = `${directory}/guide.html`;
+		const { id } = await services.notebooks.createNotebook(
+			projectId,
+			{
+				title: 'Report',
+				description: '',
+				code: 'pass',
+				entry_notebook: 'apps/report.v2.py',
+				workspaceFiles: [snapshot, sibling].map((path) => ({
+					path,
+					bytes: new TextEncoder().encode(path),
+				})),
+			},
+			ACTOR,
+		);
+		const disabledServices = createServices(bucket, undefined, { htmlSnapshots: false });
+		const disabled = createTestApi({ bucket, deps: { services: disabledServices } }).request;
+		const workspace = nb(`/${id}/workspace`);
+		const download = `${workspace}/files?path=/${snapshot}`;
+		const viewer = createTestApi({
+			bucket,
+			userId: uid('user_v'),
+			deps: { services: disabledServices, policy: { defaultRole: 'viewer' } },
+		}).request;
+		await expectError(await viewer('GET', download), 404, 'NOT_FOUND');
+		expect(await (await viewer('GET', `${workspace}/files?path=/${sibling}`)).text()).toBe(sibling);
+		await expect(
+			disabledServices.notebooks.workspace.stat(projectId, id, snapshot),
+		).rejects.toThrow('not found');
+		for (const url of [
+			`${workspace}/entries?path=/${directory}`,
+			`${workspace}/search?query=.html`,
+		]) {
+			const result = await expectOk<any>(await disabled('GET', url));
+			expect(result.items.map((item: { path: string }) => item.path)).toEqual([`/${sibling}`]);
+		}
+		await expectError(
+			await disabled('POST', `${workspace}/copy`, { from: snapshot, to: 'copy.html' }),
+			404,
+			'NOT_FOUND',
+		);
+		await expectOk(await disabled('POST', `${workspace}/copy`, { from: directory, to: 'copy' }));
+		const response = await disabled('GET', `${workspace}.zip`);
+		expect(response.status).toBe(200);
+		const files = unzipSync(new Uint8Array(await response.arrayBuffer()));
+		expect(Object.keys(files)).not.toContain(snapshot);
+		expect(Object.keys(files)).not.toContain('copy/report.v2.html');
+		expect(strFromU8(files['copy/guide.html'])).toBe(sibling);
+		expect(await (await request('GET', download)).text()).toBe(snapshot);
+	});
+
 	it('GET /{nid}/html returns 404 for an unknown notebook', async () => {
 		await expectError(await request('GET', nb(`/${createNotebookId()}/html`)), 404, 'NOT_FOUND');
 	});

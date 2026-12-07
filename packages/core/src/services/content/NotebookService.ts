@@ -51,6 +51,7 @@ import { createNotebookId, createVersionId, SYSTEM_ACTOR, VersionId } from '../.
 import {
 	isWorkspaceDirectoryMarkerPath,
 	localEntryNotebook,
+	hiddenWorkspaceSnapshot,
 	remoteWorkspaceEntry,
 	workspaceSourcePolicy,
 } from '../../integrations/remoteWorkspace';
@@ -320,6 +321,7 @@ export class NotebookService {
 					this.saveWorkspaceSourceFile(projectId, notebookId, path, content, actor, assertWritable),
 			},
 			workspaceLimits,
+			htmlSnapshots,
 		);
 	}
 
@@ -606,12 +608,14 @@ export class NotebookService {
 		if (!prefix) return [];
 		const objects = await listAllObjects(this.bucket, prefix);
 
+		const hidden = hiddenWorkspaceSnapshot(source, this.htmlSnapshots);
 		// Read the workspace files in bounded-parallel (download-to-zip path).
 		const read = await mapWithConcurrency(objects, BUCKET_SCAN_CONCURRENCY, async ({ key }) => {
-			if (isWorkspaceDirectoryMarkerPath(key.slice(prefix.length))) return;
+			const path = key.slice(prefix.length);
+			if (path === hidden || isWorkspaceDirectoryMarkerPath(path)) return;
 			const obj = await this.bucket.get(key);
 			if (!obj) return; // listed-then-deleted race; skip rather than fail.
-			return { path: key.slice(prefix.length), bytes: await obj.bytes() };
+			return { path, bytes: await obj.bytes() };
 		});
 		const result = read.filter((f): f is { path: string; bytes: Uint8Array } => f !== undefined);
 		if (source.type === 'local' && source.publication) {

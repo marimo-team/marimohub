@@ -1,11 +1,17 @@
 import { spawn, exec as nodeExec } from 'node:child_process';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MARIMO_PORT } from '../../constants';
 import type { SandboxInstance } from '../../ports/sandbox';
+import {
+	disableHtmlAutoExport,
+	HTML_SNAPSHOT_POLICY_DIR,
+	htmlSnapshotPolicyFiles,
+} from './htmlSnapshotPolicy';
+import { shellQuote } from './shell';
 import { bootstrapKernel } from './kernelBootstrap';
 import { createKernelAuthToken, KERNEL_AUTH_TOKEN_FILE } from './kernelAuth';
 import { executeInKernel, listKernelSessions } from './kernelExecute';
@@ -22,8 +28,9 @@ async function runtime(
 	prefix = '',
 	fault?: 'fail' | 'delay' | 'startup-delay' | 'catalog-delay' | 'attachment-delay',
 	authenticated = true,
-	bridge = false,
+	options: { bridge?: boolean; disableHtmlSnapshots?: boolean } = {},
 ) {
+	const { bridge, disableHtmlSnapshots } = options;
 	const root = await mkdtemp(join(tmpdir(), 'mhub-bootstrap-'));
 	cleanup.push(() => rm(root, { recursive: true, force: true }));
 	const token = createKernelAuthToken();
@@ -33,7 +40,7 @@ async function runtime(
 	await writeFile(
 		join(root, 'notebook.py'),
 		`import marimo
-app = marimo.App()
+app = marimo.App(${disableHtmlSnapshots ? 'auto_download=["html", "markdown"]' : ''})
 @app.cell
 def _():
     from pathlib import Path
@@ -115,25 +122,47 @@ if __name__ == "__main__":
 `;
 	const launcher = join(root, bridge ? 'custom bridge.py' : 'marimo');
 	await writeFile(launcher, serverMain);
-	const child = spawn(
-		python!,
-		[
-			launcher,
-			'--quiet',
-			'edit',
-			'notebook.py',
-			'--headless',
-			...(authenticated ? ['--token', '--token-password-file', tokenFile] : ['--no-token']),
-			'--host',
-			'127.0.0.1',
-			...(prefix ? [`--base-url=${prefix}`] : []),
-		],
-		{
-			cwd: root,
-			stdio: ['ignore', 'pipe', 'pipe'],
-			detached: true,
-		},
-	);
+	const args = [
+		launcher,
+		'--quiet',
+		'edit',
+		'notebook.py',
+		'--headless',
+		...(authenticated ? ['--token', '--token-password-file', tokenFile] : ['--no-token']),
+		'--host',
+		'127.0.0.1',
+		...(prefix ? [`--base-url=${prefix}`] : []),
+	];
+	let executable = python!;
+	let argv = args;
+	if (disableHtmlSnapshots) {
+		for (const file of htmlSnapshotPolicyFiles) {
+			const path = join(root, file.path);
+			await mkdir(dirname(path), { recursive: true });
+			await writeFile(path, file.content);
+		}
+		executable = 'sh';
+		argv = [
+			'-c',
+			disableHtmlAutoExport(
+				join(root, HTML_SNAPSHOT_POLICY_DIR),
+				`exec ${[python!, ...args].map(shellQuote).join(' ')}`,
+			),
+		];
+	}
+	const child = spawn(executable, argv, {
+		cwd: root,
+		env: disableHtmlSnapshots
+			? {
+					...process.env,
+					_MARIMO_APP_OVERLOAD_AUTO_DOWNLOAD: '[html]',
+					MARIMO_SERVER_ASGI_MIDDLEWARE_ALLOWLIST: 'another_plugin',
+					MARIMO_SERVER_ASGI_MIDDLEWARE_DENYLIST: 'other, MARIMOHUB_HTML_SNAPSHOT_POLICY',
+				}
+			: process.env,
+		stdio: ['ignore', 'pipe', 'pipe'],
+		detached: true,
+	});
 	cleanup.push(async () => {
 		if (child.exitCode === null && child.pid) {
 			const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
@@ -274,6 +303,39 @@ with connect(cfg["base"].replace("http:", "ws:") + "/ws?session_id=browser-sessi
 }
 
 describe.skipIf(!python)('real marimo headless bootstrap', () => {
+	it('skips notebook-requested HTML auto-exports and still exports Markdown and manual HTML', async () => {
+		const rt = await runtime(true, '/nested/prefix', undefined, true, {
+			disableHtmlSnapshots: true,
+		});
+		await attachBrowser(rt, true);
+		const headers = { Authorization: `Bearer ${rt.token}` };
+		const page = await (await fetch(`${rt.base}/`, { headers })).text();
+		const skewToken = page.match(/<marimo-server-token\s+data-token="([^"]+)"/)?.[1];
+		expect(skewToken).toBeTruthy();
+		const post = (path: string, body: object) =>
+			fetch(`${rt.base}/api/export/${path}`, {
+				method: 'POST',
+				headers: {
+					...headers,
+					'Marimo-Session-Id': 'browser-session',
+					'Marimo-Server-Token': skewToken!,
+					'Content-Type': 'application/json',
+				},
+				body: JSON.stringify(body),
+			});
+		const body = { download: true, files: [], includeCode: true };
+		expect((await post('auto_export/html', body)).status).toBe(304);
+		expect((await post('auto_export/markdown', { download: false })).status).toBe(200);
+		const manual = await post('html', body);
+		expect(manual.status).toBe(200);
+		expect(await manual.text()).toContain('<html');
+		await expect
+			.poll(() => readFile(join(rt.root, '__marimo__/notebook.md'), 'utf8').catch(() => ''))
+			.toContain('initial_value');
+		await expect(readFile(join(rt.root, '__marimo__/notebook.html'))).rejects.toMatchObject({
+			code: 'ENOENT',
+		});
+	}, 30_000);
 	it.each([
 		{ authenticated: false, autoRun: true },
 		{ authenticated: false, autoRun: false },
@@ -281,7 +343,9 @@ describe.skipIf(!python)('real marimo headless bootstrap', () => {
 	])(
 		'bootstraps a bridge with auth=$authenticated and auto execution=$autoRun without a browser',
 		async ({ authenticated, autoRun }) => {
-			const rt = await runtime(autoRun, '/bridge/prefix', undefined, authenticated, true);
+			const rt = await runtime(autoRun, '/bridge/prefix', undefined, authenticated, {
+				bridge: true,
+			});
 			if (!authenticated) {
 				expect(await bootstrapKernel(rt.sandbox, { timeoutMs: 5_000 })).toMatchObject({
 					status: 'awaiting_client',

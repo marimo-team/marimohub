@@ -4,6 +4,7 @@ import {
 	DEFAULT_LOCAL_ENTRY_NOTEBOOK,
 	isSafeWorkspacePath,
 	isWorkspaceInternalPath,
+	workspaceArtifactPaths,
 	workspaceDirectoryFromMarkerPath,
 	workspaceDirectoryMarkerPath,
 } from '../../integrations/remoteWorkspace';
@@ -527,9 +528,7 @@ export async function captureWorkspace(
 				: 'captureWorkspace: the workspace root contains CACHEDIR.TAG; skipping every runtime file and removing their stored copies',
 		);
 	}
-	const excludedHtml = htmlSnapshots
-		? undefined
-		: sessionArtifactPaths('', entryNotebook).html.slice(1);
+	const excludedHtml = htmlSnapshots ? undefined : workspaceArtifactPaths(entryNotebook).html;
 	const present = new Set<string>();
 	const retainedGitGroups = new Set<string>();
 
@@ -669,15 +668,12 @@ export function sessionArtifactPaths(
 	mountPath: string,
 	entryNotebook = DEFAULT_LOCAL_ENTRY_NOTEBOOK,
 ): Record<keyof CommitSessionInput, string> {
-	const separator = entryNotebook.lastIndexOf('/');
-	const directory = entryNotebook.slice(0, separator + 1);
-	const filename = entryNotebook.slice(separator + 1);
-	const artifactRoot = `${mountPath}/${directory}__marimo__`;
+	const artifacts = workspaceArtifactPaths(entryNotebook);
 	return {
 		code: `${mountPath}/${entryNotebook}`,
 		deps: `${mountPath}/pyproject.toml`,
-		html: `${artifactRoot}/${filename.replace(/\.[^.]+$/, '')}.html`,
-		session: `${artifactRoot}/session/${filename}.json`,
+		html: `${mountPath}/${artifacts.html}`,
+		session: `${mountPath}/${artifacts.session}`,
 	};
 }
 

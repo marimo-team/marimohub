@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
 	WORKSPACE_LIMITS,
 	validateWorkspaceLimits,
+	hiddenWorkspaceSnapshot,
 	isProtectedWorkspacePath,
 	isWorkspaceDirectoryMarkerPath,
 	workspaceDirectoryFromMarkerPath,
@@ -91,8 +92,16 @@ interface MutationLease {
 }
 
 interface WorkspaceContext {
+	hiddenSnapshot: string | undefined;
 	detail: NotebookDetail;
 	prefix: string | null;
+}
+
+function visibleWorkspacePath(context: WorkspaceContext, path: string): string {
+	const relative = normalizeWorkspacePathInput(path);
+	if (relative === context.hiddenSnapshot)
+		throw new NotFoundError(`Workspace file ${relative} not found`);
+	return relative;
 }
 
 interface ParsedWorkspaceMutationClaim {
@@ -178,6 +187,7 @@ export class NotebookWorkspaceService {
 		private readonly bucket: Bucket,
 		private readonly owner: WorkspaceServiceOwner,
 		readonly limits: WorkspaceLimits = WORKSPACE_LIMITS,
+		private readonly htmlSnapshots = true,
 	) {
 		this.limits = validateWorkspaceLimits(limits);
 	}
@@ -226,7 +236,12 @@ export class NotebookWorkspaceService {
 				const result = await this.bucket.list({ prefix, delimiter: '/', cursor: state.raw, limit });
 				for (const object of result.objects) {
 					const relative = object.key.slice(context.prefix.length);
-					if (relative && !isWorkspaceDirectoryMarkerPath(relative) && !overlays.has(relative))
+					if (
+						relative &&
+						relative !== context.hiddenSnapshot &&
+						!isWorkspaceDirectoryMarkerPath(relative) &&
+						!overlays.has(relative)
+					)
 						entries.set(relative, fileItem(relative, object));
 				}
 				for (const child of result.delimitedPrefixes) {
@@ -255,7 +270,12 @@ export class NotebookWorkspaceService {
 		const entries = new Map<string, WorkspaceFileItem>();
 		for (const object of result.objects) {
 			const relative = object.key.slice(context.prefix.length);
-			if (!relative || isWorkspaceDirectoryMarkerPath(relative)) continue;
+			if (
+				!relative ||
+				relative === context.hiddenSnapshot ||
+				isWorkspaceDirectoryMarkerPath(relative)
+			)
+				continue;
 			entries.set(relative, fileItem(relative, object));
 		}
 		for (const childPrefix of result.delimitedPrefixes) {
@@ -309,7 +329,7 @@ export class NotebookWorkspaceService {
 	): Promise<WorkspaceFileItem> {
 		const context = await this.context(projectId, notebookId);
 		if (!context.prefix) throw new NotFoundError('Workspace entry not found');
-		const relative = normalizeWorkspacePathInput(path);
+		const relative = visibleWorkspacePath(context, path);
 		const key = this.criticalFileKey(context, projectId, notebookId, relative);
 		if (key) {
 			const object = await this.bucket.head(key);
@@ -326,7 +346,7 @@ export class NotebookWorkspaceService {
 	): Promise<{ item: WorkspaceFileItem; bytes: Uint8Array }> {
 		const context = await this.context(projectId, notebookId);
 		if (!context.prefix) throw new NotFoundError('Workspace file not found');
-		const relative = normalizeWorkspacePathInput(path);
+		const relative = visibleWorkspacePath(context, path);
 		const key =
 			this.criticalFileKey(context, projectId, notebookId, relative) ??
 			`${context.prefix}${relative}`;
@@ -359,7 +379,7 @@ export class NotebookWorkspaceService {
 		const results = new Map<string, WorkspaceFileItem>();
 		for (const object of objects) {
 			const relative = object.key.slice(context.prefix.length);
-			if (!relative) continue;
+			if (!relative || relative === context.hiddenSnapshot) continue;
 			const markerDirectory = workspaceDirectoryFromMarkerPath(relative);
 			if (markerDirectory !== null) {
 				const directoryPath = markerDirectory;
@@ -669,7 +689,7 @@ export class NotebookWorkspaceService {
 	): Promise<WorkspaceFileItem> {
 		const context = await this.mutableContext(projectId, notebookId, 'copy', from);
 		const source = normalizeWorkspacePathInput(from);
-		const target = normalizeWorkspacePathInput(to);
+		const target = visibleWorkspacePath(context, to);
 		this.assertTargetUnprotected(context.detail.source, 'copy', target);
 		if (source === target || target.startsWith(`${source}/`)) {
 			throw new BadRequestError('Cannot copy a workspace entry into itself');
@@ -681,7 +701,11 @@ export class NotebookWorkspaceService {
 
 		const sourceKey = `${context.prefix}${source}`;
 		const direct = await this.bucket.head(sourceKey);
-		const sourceObjects = direct ? [direct] : await listAllObjects(this.bucket, `${sourceKey}/`);
+		const sourceObjects = direct
+			? [direct]
+			: (await listAllObjects(this.bucket, `${sourceKey}/`)).filter(
+					({ key }) => key.slice(context.prefix.length) !== context.hiddenSnapshot,
+				);
 		if (sourceObjects.length === 0) throw new NotFoundError(`Workspace entry ${source} not found`);
 		const additions = sourceObjects.filter((object) => {
 			const relative = object.key.slice(context.prefix.length);
@@ -894,7 +918,11 @@ export class NotebookWorkspaceService {
 				: detail.source.current_version_id
 					? nb.version(detail.source.current_version_id).workspacePrefix
 					: null;
-		return { detail, prefix };
+		return {
+			detail,
+			prefix,
+			hiddenSnapshot: hiddenWorkspaceSnapshot(detail.source, this.htmlSnapshots),
+		};
 	}
 
 	private async mutableContext(
@@ -904,7 +932,7 @@ export class NotebookWorkspaceService {
 		path: string,
 	): Promise<WorkspaceContext & { prefix: string }> {
 		const context = await this.context(projectId, notebookId);
-		const relative = normalizeWorkspacePathInput(path);
+		const relative = visibleWorkspacePath(context, path);
 		if (!context.prefix || workspaceOperationDenied(context.detail.source, operation, relative)) {
 			throw new ForbiddenError(this.deniedMessage(context.detail.source, operation, relative));
 		}
