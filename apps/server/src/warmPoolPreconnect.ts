@@ -16,6 +16,12 @@ export function startWarmPoolPreconnect(
 	const pool = deps.warmPool;
 	const preconnect = deps.compute.preconnect?.bind(deps.compute);
 	if (!pool?.config.enabled || pool.config.preconnect === false || !preconnect) return;
+	const keys = new Set(
+		pool.config.profiles
+			.filter((profile) => pool.targetSize(profile) > 0)
+			.map((profile) => profile.key),
+	);
+	if (keys.size === 0) return;
 	const cached = new Map<SandboxId, { reference: string; nextAt: number }>();
 	let profileOffset = 0;
 	let nextSelectionAt = Date.now() + REFRESH_MS;
@@ -27,11 +33,6 @@ export function startWarmPoolPreconnect(
 		run: async ({ signal }) => {
 			const record = await pool.store.read();
 			signal.throwIfAborted();
-			const keys = new Set(
-				pool.config.profiles
-					.filter((profile) => pool.targetSize(profile) > 0)
-					.map((profile) => profile.key),
-			);
 			const eligible = record.pools
 				.filter((item) => keys.has(item.key))
 				.map((item) =>

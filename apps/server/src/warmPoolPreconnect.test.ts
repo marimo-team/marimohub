@@ -82,6 +82,18 @@ describe('API warm pool preconnection', () => {
 		await Promise.all([first.drain(), second.drain()]);
 	});
 
+	it('skips polling storage when all selected pools have zero targets', async () => {
+		const { deps, store } = await fixture();
+		deps.compute.preconnect = vi.fn<Connect>();
+		deps.warmPool!.config.size = 0;
+		const read = vi.spyOn(store, 'read');
+		const loops = new BackgroundLoops();
+		const start = vi.spyOn(loops, 'start');
+		expect(startWarmPoolPreconnect(deps, loops)).toBeUndefined();
+		expect(start).not.toHaveBeenCalled();
+		expect(read).not.toHaveBeenCalled();
+	});
+
 	it('shares the member budget across profiles without cycling prepared members', async () => {
 		vi.useFakeTimers();
 		const { deps, store, member } = await fixture();
