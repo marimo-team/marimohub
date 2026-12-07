@@ -35,8 +35,21 @@ const NOTEBOOK_INFO_BUILDERS: Record<string, (entry: IntegrationEntry) => Integr
 export function integrationNotebookInfo(
 	entry: IntegrationEntry,
 	kind: IntegrationKind | undefined,
+	personalSignIn = false,
 ): IntegrationNotebookInfo | undefined {
 	if (kind === undefined) return undefined;
+	if (personalSignIn && (kind.kind === 'pyspark' || kind.kind === 'iceberg_rest')) {
+		const variable = kind.kind === 'pyspark' ? 'spark' : 'catalog';
+		return {
+			description:
+				'Run this cell in an exclusive editor. Follow its sign-in instructions in the editor terminal, then run the cell again.',
+			snippet: [
+				'from marimohub.personal_oauth import connect',
+				`${variable} = connect(${JSON.stringify(kind.kind)}, ${JSON.stringify(entry.name)})`,
+				variable,
+			].join('\n'),
+		};
+	}
 	return NOTEBOOK_INFO_BUILDERS[kind.kind]?.(entry);
 }
 

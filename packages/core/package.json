@@ -27,6 +27,7 @@
 		"./errors": "./src/errors.ts",
 		"./ids": "./src/ids.ts",
 		"./identity-match": "./src/identityMatch.ts",
+		"./personal-oauth": "./src/services/integrations/personalOAuth.ts",
 		"./integration-validation": "./src/services/integrations/validation.ts",
 		"./jobs": "./src/services/jobs/public.ts",
 		"./kernel-auth": "./src/services/runtime/kernelAuth.ts",

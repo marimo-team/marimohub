@@ -13,6 +13,8 @@ declare global {
 		// Notebook jobs are off unless `on` (see docs/jobs.md).
 		MARIMOHUB_JOBS?: 'on' | 'off';
 		MARIMOHUB_SANDBOX_AUTH?: string;
+		MARIMOHUB_PERSONAL_OAUTH_PROFILES?: string;
+		MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS?: string;
 		NOTEBOOKS_BUCKET: R2Bucket;
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		SANDBOX: DurableObjectNamespace<Sandbox<any>>;

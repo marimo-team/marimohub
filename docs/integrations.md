@@ -855,9 +855,68 @@ PyIceberg settings apply to the whole process rather than one catalog; see the
 ### Iceberg REST Catalog
 
 Connects to an Iceberg REST catalog such as Polaris, Unity, Gravitino, or Glue.
-Supports no auth, bearer tokens, Basic, OAuth2 client credentials, AWS SigV4,
+Supports no auth, bearer tokens, Basic, OAuth2 client credentials, personal OAuth device sign-in, AWS SigV4,
 Google ADC/service accounts, and Entra; REST/TLS tuning; access delegation; and
 the documented remote FileIO families.
+
+#### Personal sign-in for Iceberg REST and Spark Connect
+
+With `auth.method: oauth2_device_code`, the notebook uses the account the editor
+approves at the data provider. The catalog or Spark gateway must enforce that
+account's permissions.
+
+Register a public OAuth client that supports the device authorization grant.
+Add its profile to `MARIMOHUB_PERSONAL_OAUTH_PROFILES`. This example approves
+a catalog at `https://catalog.example.com/api`.
+
+```json
+[
+	{
+		"clientId": "notebook-client",
+		"deviceEndpoint": "https://id.example.com/oauth/device",
+		"tokenEndpoint": "https://id.example.com/oauth/token",
+		"resourceOrigin": "https://catalog.example.com",
+		"verificationOrigins": ["https://id.example.com"],
+		"scope": "catalog"
+	}
+]
+```
+
+Set the integration's `auth.client_id`, `auth.device_authorization_endpoint`,
+`auth.token_endpoint`, and any `scope`, `resource` or `audience` to match the
+profile exactly. For Spark, use the gateway's HTTPS origin and port as
+`resourceOrigin`. For Iceberg, configure the catalog to supply table-scoped
+storage credentials. If Spark reads Iceberg tables, configure the cluster to
+pass the user's identity to the catalog.
+
+Personal sign-in requires a Hub user session and a persistent or temporary
+editor with `MARIMOHUB_EDITOR_SANDBOX_SHARING=exclusive`.
+
+| Exposure                              | Required configuration                                                                                                                                                                                      |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Proxy (Node)                          | Route editor traffic through the trusted Hub proxy. Native kernel authentication is optional.                                                                                                               |
+| Subdomain (Node or Cloudflare Worker) | Serve the kernel over HTTPS. Enable native kernel authentication, or restrict ingress to the owner and set `MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS=true`. Protect enabled editor and terminal surfaces too. |
+
+Shared editors, viewers, apps, previews, jobs, API tokens and service accounts
+cannot use personal sign-in. Hub browsing, previews and Run SQL cannot use the
+notebook's grant. Restart the editor after changing the integration or profile.
+
+1. Install `pyiceberg` or `pyspark[connect]` in the notebook environment. Run
+   the line for your integration below, using its name in your project.
+2. Run the command from the cell in the same editor's terminal. Keep the
+   terminal open while you visit the displayed site and approve the code.
+3. Rerun the cell within 90 seconds of approval. Sign in again after token
+   expiry or a kernel restart.
+
+```python
+from marimohub.personal_oauth import connect
+
+catalog = connect("iceberg_rest", "analytics")
+spark = connect("pyspark", "compute")
+```
+
+Notebook code can use the grant, and other project members can see saved
+outputs. The provider controls token revocation after Hub logout or editor shutdown.
 
 <!--@include: ./partials/integrations/iceberg_rest.md-->
 
@@ -919,19 +978,17 @@ provisioning warning.
 
 ## PySpark (Spark Connect)
 
-The sandbox gets `MARIMOHUB_PYSPARK_<NAME>_REMOTE`, optional `_TOKEN`, and
-`pyspark/<name>.json` with the SparkSession settings. Supports token auth, user
-identity, gRPC keepalive/metadata, and plain or encrypted Spark configuration.
+For per-user access, follow [personal sign-in for Spark Connect](#personal-sign-in-for-iceberg-rest-and-spark-connect).
 
-Pass the named remote URL to `SparkSession.builder.remote()`, then apply the
-settings from the JSON descriptor before calling `getOrCreate()`. This
-integration targets Spark Connect. Provisioning a classic Spark driver or
-cluster remains the compute backend's responsibility.
+With token authentication or no authentication, pass `MARIMOHUB_PYSPARK_<NAME>_REMOTE`
+to `SparkSession.builder.remote()`. Apply the settings from `pyspark/<name>.json`
+before calling `getOrCreate()`. Token authentication also sets the named `_TOKEN`
+variable. The integration supports a user ID, gRPC keepalive and metadata, and
+plain or encrypted Spark settings. Provision the Spark cluster separately.
 
-By default, `ambient_env` also exports the same string as `SPARK_REMOTE`, which
-`SparkSession.builder` reads on its own and marimo
-[discovers](#vendor-standard-variables-and-one-click-connections) — so
-`getOrCreate()` needs no arguments at all.
+By default, `ambient_env` also exports `SPARK_REMOTE` for
+[marimo discovery](#vendor-standard-variables-and-one-click-connections) and
+`SparkSession.builder.getOrCreate()`.
 
 **Test** verifies DNS, TCP reachability, and the TLS handshake when enabled. It
 does not create a Spark session or validate authentication and Spark configuration.

@@ -1351,6 +1351,19 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 				name: 'Native kernel authentication',
 				vars: [
 					{
+						id: 'MARIMOHUB_PERSONAL_OAUTH_PROFILES',
+						name: 'Trusted personal OAuth profiles',
+						description:
+							'JSON array of approved device grants for Iceberg REST and Spark Connect in exclusive editors. Each profile pins deviceEndpoint, tokenEndpoint, clientId, resourceOrigin, verificationOrigins and any scope, resource or audience. Empty or unset disables personal OAuth.',
+					},
+					{
+						id: 'MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS',
+						name: 'Owner-only sandbox ingress',
+						description:
+							'Set true only if ingress restricts direct kernel and secondary surface access to the owner. Required for personal OAuth on HTTPS subdomains with native kernel authentication off.',
+						default: 'false',
+					},
+					{
 						id: 'MARIMOHUB_SANDBOX_AUTH',
 						name: 'Sandbox authentication',
 						description:

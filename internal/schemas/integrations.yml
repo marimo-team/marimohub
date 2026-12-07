@@ -4380,6 +4380,49 @@ components:
               properties:
                 method:
                   type: string
+                  const: oauth2_device_code
+                device_authorization_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                token_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                client_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                scope:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                resource:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                audience:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+              required:
+                - method
+                - device_authorization_endpoint
+                - token_endpoint
+                - client_id
+              additionalProperties: false
+            - type: object
+              properties:
+                method:
+                  type: string
                   const: bearer_token
                 token:
                   type: string
@@ -4612,6 +4655,49 @@ components:
                   const: none
               required:
                 - method
+              additionalProperties: false
+            - type: object
+              properties:
+                method:
+                  type: string
+                  const: oauth2_device_code
+                device_authorization_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                token_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                client_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                scope:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                resource:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                audience:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+              required:
+                - method
+                - device_authorization_endpoint
+                - token_endpoint
+                - client_id
               additionalProperties: false
             - type: object
               properties:
@@ -6250,6 +6336,49 @@ components:
               properties:
                 method:
                   type: string
+                  const: oauth2_device_code
+                device_authorization_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                token_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                client_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                scope:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                resource:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                audience:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+              required:
+                - method
+                - device_authorization_endpoint
+                - token_endpoint
+                - client_id
+              additionalProperties: false
+            - type: object
+              properties:
+                method:
+                  type: string
                   const: token
                 token:
                   type: string
@@ -6377,6 +6506,49 @@ components:
                   const: none
               required:
                 - method
+              additionalProperties: false
+            - type: object
+              properties:
+                method:
+                  type: string
+                  const: oauth2_device_code
+                device_authorization_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                token_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                client_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                scope:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                resource:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                audience:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+              required:
+                - method
+                - device_authorization_endpoint
+                - token_endpoint
+                - client_id
               additionalProperties: false
             - type: object
               properties:

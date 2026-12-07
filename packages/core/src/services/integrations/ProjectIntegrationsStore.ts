@@ -1284,7 +1284,8 @@ class ScopedIntegrationsStore {
 			...state,
 			...(reason ? { reason } : {}),
 		});
-		if (!def.browse && !def.databaseBrowse && !def.objectBrowse && !def.query) {
+		const supportsBrowse = def.browse || def.databaseBrowse || def.objectBrowse || def.query;
+		if (!supportsBrowse && !def.usesPersonalOAuth) {
 			return compatibility(`Integration kind "${head.kind}" does not support browsing.`);
 		}
 		if (!head.enabled) {
@@ -1314,6 +1315,10 @@ class ScopedIntegrationsStore {
 				surfaces.query = { available: false, dialect: def.query.dialect ?? 'duckdb', reason };
 			}
 			return compatibility(reason);
+		}
+		if (def.usesPersonalOAuth?.(parsed)) surfaces.personal_sign_in = true;
+		if (!supportsBrowse) {
+			return compatibility(`Integration kind "${head.kind}" does not support browsing.`);
 		}
 		if (def.browse && this.browseProbe) {
 			const verdict = def.browse.available(parsed);
@@ -1881,6 +1886,7 @@ class ScopedIntegrationsStore {
 				projectId: renderProjectId,
 				principal: context.principal,
 				workload: context.workload,
+				personalOAuth: context.workload.kind === 'session' ? context.personalOAuth : undefined,
 			});
 		} catch {
 			throw new ValidationError(`Integration "${head.name}" could not be rendered.`);

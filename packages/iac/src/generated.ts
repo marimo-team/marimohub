@@ -2002,6 +2002,18 @@ export interface components {
 				  }
 				| {
 						/** @constant */
+						method: 'oauth2_device_code';
+						/** Format: uri */
+						device_authorization_endpoint: string & (unknown & unknown);
+						/** Format: uri */
+						token_endpoint: string & (unknown & unknown);
+						client_id: string;
+						scope?: string;
+						resource?: string;
+						audience?: string;
+				  }
+				| {
+						/** @constant */
 						method: 'bearer_token';
 						token: SecretInput;
 				  }
@@ -2120,6 +2132,18 @@ export interface components {
 				| {
 						/** @constant */
 						method: 'none';
+				  }
+				| {
+						/** @constant */
+						method: 'oauth2_device_code';
+						/** Format: uri */
+						device_authorization_endpoint: string & (unknown & unknown);
+						/** Format: uri */
+						token_endpoint: string & (unknown & unknown);
+						client_id: string;
+						scope?: string;
+						resource?: string;
+						audience?: string;
 				  }
 				| {
 						/** @constant */
@@ -2880,6 +2904,18 @@ export interface components {
 				  }
 				| {
 						/** @constant */
+						method: 'oauth2_device_code';
+						/** Format: uri */
+						device_authorization_endpoint: string & (unknown & unknown);
+						/** Format: uri */
+						token_endpoint: string & (unknown & unknown);
+						client_id: string;
+						scope?: string;
+						resource?: string;
+						audience?: string;
+				  }
+				| {
+						/** @constant */
 						method: 'token';
 						token: SecretInput;
 				  };
@@ -2939,6 +2975,18 @@ export interface components {
 				| {
 						/** @constant */
 						method: 'none';
+				  }
+				| {
+						/** @constant */
+						method: 'oauth2_device_code';
+						/** Format: uri */
+						device_authorization_endpoint: string & (unknown & unknown);
+						/** Format: uri */
+						token_endpoint: string & (unknown & unknown);
+						client_id: string;
+						scope?: string;
+						resource?: string;
+						audience?: string;
 				  }
 				| {
 						/** @constant */

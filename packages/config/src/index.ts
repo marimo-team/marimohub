@@ -117,7 +117,7 @@ import { makeSandboxUserHome } from './userHome';
 import { parseWarmPoolConfig } from './warmPool';
 
 import type { Env } from './env';
-import { parseSandboxAuth } from './sandboxAuth';
+import { parsePersonalOAuthConfig, parseSandboxAuth } from './sandboxAuth';
 import { ConfigError } from './errors';
 import {
 	checkSandboxHostIsolation,
@@ -875,6 +875,10 @@ export function createFromEnv(
 			startupTimeoutMs: parseSecondsEnv(env, 'MARIMOHUB_SANDBOX_STARTUP_TIMEOUT_SECONDS'),
 			exposure,
 			auth: parseSandboxAuth(env.MARIMOHUB_SANDBOX_AUTH),
+			personalOAuth: parsePersonalOAuthConfig(
+				env.MARIMOHUB_PERSONAL_OAUTH_PROFILES,
+				env.MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS,
+			),
 			appBaseUrl: env.MARIMOHUB_APP_BASE_URL,
 			persistWorkspace: parsePersistWorkspace(env),
 			automaticThumbnails: parseBool(env, 'MARIMOHUB_AUTOMATIC_THUMBNAILS', true),

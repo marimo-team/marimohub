@@ -5415,6 +5415,8 @@ components:
         surfaces:
           type: object
           properties:
+            personal_sign_in:
+              type: boolean
             tables:
               type: object
               properties:

@@ -21,7 +21,7 @@ describe('DataBrowserPage catalog', () => {
 
 		expect(await screen.findByTestId('browse-integration')).toHaveTextContent('analytics-prod');
 		expect(
-			screen.getByText(/cannot inspect its catalogs without opening a Spark session/),
+			await screen.findByText(/cannot inspect its catalogs without opening a Spark session/),
 		).toBeInTheDocument();
 		expect(screen.getByText('pyspark[connect]>=4.2')).toBeInTheDocument();
 		expect(screen.getByText(/SparkSession\.builder\.remote/)).toBeInTheDocument();
@@ -40,6 +40,15 @@ describe('DataBrowserPage catalog', () => {
 		expect(body.code).toContain('builder.getOrCreate()');
 	});
 
+	it('offers the personal connection snippet for a notebook-only catalog', async () => {
+		setup(`/projects/${PID}/data/${IID}`, {
+			capability: { metadata: false, preview: false, personalSignIn: true },
+		});
+		expect(
+			await screen.findByText(/from marimohub.personal_oauth import connect/),
+		).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Create Iceberg Notebook' })).toBeEnabled();
+	});
 	it('shows a disabled Query control with the server blocker reason', async () => {
 		setup(`/projects/${PID}/data/${IID}`, {
 			role: 'manager',

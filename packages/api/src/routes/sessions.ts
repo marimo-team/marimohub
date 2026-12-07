@@ -165,6 +165,7 @@ import {
 	sessionRetirer,
 	SuccessResponseSchema,
 } from '../shared';
+import { personalOAuthForEditor } from '../personalOAuth';
 import type { AuthzDeps } from '../shared';
 import { durableStartup } from './durableStartup';
 import { sessionStartupReporter } from './sessionStartup';
@@ -2379,10 +2380,24 @@ async function startNotebookSessionOnce(
 	let provisionedSandbox: SandboxInstance;
 	let preparedContextFile: ReturnType<typeof sandboxContextFile> | undefined;
 	let contextPublication: Promise<void> | undefined;
+	const personalOAuth = personalOAuthForEditor(
+		sandbox.personalOAuth,
+		{
+			mode,
+			origin,
+			editor_sandbox_sharing: sharing,
+			restricted_viewer_credentials: restrictedViewerCredentials,
+		},
+		authorization.role,
+		user.credential.kind,
+		sandboxExposure.mode,
+		kernelAuthToken !== undefined,
+	);
 	const contextFor = (publicUrl: string) =>
 		buildSandboxContext({
 			session: session!,
 			sessionMode: mode,
+			personalOAuthSession: personalOAuth && sessionId,
 			appBaseUrl,
 			publicUrl,
 			exposureMode: sandboxExposure.mode,
@@ -2480,6 +2495,7 @@ async function startNotebookSessionOnce(
 
 		const resolveIntegrationEnv = () =>
 			resolveIntegrationRender(deps, {
+				personalOAuth,
 				projectId: pid,
 				project,
 				workload: sessionWorkload,
