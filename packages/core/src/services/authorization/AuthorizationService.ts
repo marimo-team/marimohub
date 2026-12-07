@@ -76,7 +76,12 @@ export type AuthorizationSubject = AuthSubject | AuthenticatedPrincipal;
 /** The session fields admission decisions read. */
 export type SessionAdmissionRecord = Pick<
 	Session,
-	'mode' | 'ephemeral' | 'user_id' | 'editor_sandbox_sharing' | 'restricted_viewer_credentials'
+	| 'mode'
+	| 'ephemeral'
+	| 'user_id'
+	| 'editor_sandbox_sharing'
+	| 'restricted_viewer_credentials'
+	| 'personal_oauth'
 >;
 
 /**
@@ -979,9 +984,10 @@ export class AuthorizationService {
 		logEvent({ level: 'warn', event, ...(action ? { action } : {}) }, { channel: 'warn' });
 	}
 
-	private sessionActor(subject: AuthSubject, role: Role | null) {
+	private sessionActor(subject: AuthorizationSubject, role: Role | null) {
 		return {
 			userId: subject.id,
+			credentialKind: 'credential' in subject ? subject.credential.kind : undefined,
 			role,
 			viewerMode: this.policy?.viewerMode,
 			editorSandboxSharing: this.policy?.editorSandboxSharing,

@@ -41,6 +41,30 @@ describe('personal OAuth editor admission', () => {
 		},
 	);
 
+	it.each(['eager', 'on-demand'] as const)(
+		'requires owner ingress for a %s secondary surface on a subdomain',
+		(start) => {
+			const surfaces = { opencode: { start, port: 8081, embed: 'tab' as const } };
+			expect(
+				personalOAuthForEditor(policy, editor, 'editor', 'sso', 'subdomain', true, surfaces),
+			).toBeUndefined();
+			expect(
+				personalOAuthForEditor(
+					{ ...policy, ownerIngress: true },
+					editor,
+					'editor',
+					'sso',
+					'subdomain',
+					true,
+					surfaces,
+				),
+			).toEqual(policy.profiles);
+			expect(
+				personalOAuthForEditor(policy, editor, 'editor', 'sso', 'proxy', false, surfaces),
+			).toEqual(policy.profiles);
+		},
+	);
+
 	it('requires positive ownership and a human editor credential', () => {
 		for (const session of [
 			{ ...editor, mode: 'app' },

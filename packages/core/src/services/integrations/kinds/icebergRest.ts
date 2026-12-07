@@ -225,14 +225,14 @@ export const icebergRest = defineIntegration({
 			(!PERSONAL_HTTPS_ENDPOINT.test(config.uri) ||
 				config.allow_insecure_transport ||
 				config.storage.scheme !== 'catalog' ||
-				config.access_delegation === 'none' ||
+				config.access_delegation !== 'vended_credentials' ||
 				Object.keys(config.tls).length > 0 ||
 				Object.keys(config.headers).length > 0 ||
 				Object.keys(config.extra_properties).length > 0 ||
 				Object.keys(runtimeRootProperties(config.runtime)).length > 0)
 		) {
 			throw new ValidationError(
-				'Personal Iceberg sign-in requires an HTTPS catalog with delegated storage access, system TLS, and no header, extra property, or root runtime overrides.',
+				'Personal Iceberg sign-in requires an HTTPS catalog with vended storage credentials, system TLS, and no header, extra property, or root runtime overrides.',
 			);
 		}
 		if ((config.tls.client_certificate === undefined) !== (config.tls.client_key === undefined)) {

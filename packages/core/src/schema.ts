@@ -1090,6 +1090,7 @@ export const SessionSchema = z.looseObject({
 	 */
 	ephemeral: z.boolean().optional(),
 	/** Only an explicitly restricted editor kernel is safe for viewer attachment. */
+	personal_oauth: z.literal(true).optional(),
 	restricted_viewer_credentials: z.boolean().optional(),
 	editor_sandbox_sharing: z.enum(['shared', 'exclusive']).optional(),
 	ended_reason: z.enum(['takeover']).optional(),

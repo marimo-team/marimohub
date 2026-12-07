@@ -1,8 +1,7 @@
-import { roleAtLeast } from '@marimo-hub/core';
+import { roleAtLeast, isPersonalOAuthCredential } from '@marimo-hub/core';
 import type { CredentialKind, Role, Session } from '@marimo-hub/core';
 import type { SandboxExposureMode } from '@marimo-hub/core/ports/sandbox-exposure';
 import type { SandboxConfig } from './context';
-import { authMethodFor } from './shared';
 
 export function personalOAuthForEditor(
 	policy: SandboxConfig['personalOAuth'],
@@ -14,6 +13,7 @@ export function personalOAuthForEditor(
 	credential: CredentialKind,
 	exposure: SandboxExposureMode,
 	kernelAuth: boolean,
+	surfaces?: SandboxConfig['surfaces'],
 ) {
 	if (
 		!policy?.profiles.length ||
@@ -22,8 +22,10 @@ export function personalOAuthForEditor(
 		session.editor_sandbox_sharing !== 'exclusive' ||
 		session.restricted_viewer_credentials !== false ||
 		!roleAtLeast(role, 'editor') ||
-		authMethodFor(credential) !== 'session' ||
-		(exposure === 'subdomain' && !kernelAuth && !policy.ownerIngress)
+		!isPersonalOAuthCredential(credential) ||
+		(exposure === 'subdomain' &&
+			!policy.ownerIngress &&
+			(!kernelAuth || surfaces?.vscode || surfaces?.opencode))
 	)
 		return;
 	return policy.profiles;

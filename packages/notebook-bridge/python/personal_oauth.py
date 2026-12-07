@@ -244,7 +244,7 @@ def _grant(kind, name, key):
             raise SignInError("Could not receive the approved grant. Sign in again.") from None
         item = _active_grant(key)
         if item:
-            return item[0], item[2]
+            return item[2]
         command = shlex.join([sys.executable, "-m", "marimohub.personal_oauth", kind, name])
         raise SignInError(f"Run this in the same editor's terminal, approve access, then rerun this cell: {command}")
 
@@ -260,12 +260,13 @@ class CatalogAuth:
         with _GRANT_LOCK:
             item = _active_grant(self.integration)
             if not item or self.grant != item[2]:
-                raise SignInError("The catalog grant expired. Sign in again.")
+                raise SignInError("The grant expired or was replaced. Sign in again.")
             return f"Bearer {item[0]}"
 
 
 def _iceberg(name, connection, key, grant):
     from pyiceberg.catalog.rest import RestCatalog
+    from pyiceberg.io import load_file_io
 
     origin = _origin(connection["uri"])
 
@@ -276,6 +277,15 @@ def _iceberg(name, connection, key, grant):
         return response
 
     class PersonalCatalog(RestCatalog):
+        def _load_file_io(self, properties=None, location=None):
+            # RestCatalog normally forwards its auth manager to the S3 remote signer.
+            options = {**self.properties, **(properties or {})}
+            if any(key == "s3.signer" or key.startswith("s3.signer.") for key in options):
+                raise SignInError("Personal Iceberg connections require vended storage credentials.")
+            options.pop("auth", None)
+            options.pop("auth.manager", None)
+            return load_file_io(options, location)
+
         def _create_session(self):
             # A catalog can change its base URI through /v1/config overrides.
             if _origin(self.uri) != origin:
@@ -288,27 +298,44 @@ def _iceberg(name, connection, key, grant):
     return PersonalCatalog(name, **connection, auth=auth)
 
 
-def _spark(connection, token):
+def _spark(connection, key, grant):
+    import grpc
     from pyspark.sql.connect.client.core import DefaultChannelBuilder
     from pyspark.sql.connect.session import SparkSession
 
-    channel = DefaultChannelBuilder(connection["remote"])
-    if not channel.use_ssl:
-        raise SignInError("Spark Connect requires TLS for personal sign-in.")
-    channel.set(channel.PARAM_TOKEN, token)
-    builder = SparkSession.builder.channelBuilder(channel)
+    auth = CatalogAuth(key, grant)
+
+    def metadata(context, callback):
+        try:
+            header = auth.auth_header()
+        except SignInError as error:
+            callback((), error)
+        else:
+            callback((("authorization", header),), None)
+
+    class PersonalChannel(DefaultChannelBuilder):
+        def toChannel(self):
+            if not self.use_ssl:
+                raise SignInError("Spark Connect requires TLS for personal sign-in.")
+            credentials = grpc.composite_channel_credentials(
+                grpc.ssl_channel_credentials(), grpc.metadata_call_credentials(metadata)
+            )
+            return self._secure_channel(self.endpoint, credentials)
+
+    # Builder.create() also installs the personal session as PySpark's default.
+    session = SparkSession(connection=PersonalChannel(connection["remote"]))
     if connection.get("app_name"):
-        builder = builder.appName(connection["app_name"])
-    return builder.create()
+        SparkSession.builder.appName(connection["app_name"])._apply_options(session)
+    return session
 
 
 def connect(kind, name):
     """Open a connection with the grant approved in this editor's terminal."""
     config, key = _descriptor(kind, name)
-    token, grant = _grant(kind, name, key)
+    grant = _grant(kind, name, key)
     if kind == "iceberg_rest":
         return _iceberg(name, config["connection"], key, grant)
-    return _spark(config["connection"], token)
+    return _spark(config["connection"], key, grant)
 
 
 if __name__ == "__main__":

@@ -167,6 +167,7 @@ export interface CreateSessionInput {
 	compute_from_snapshot?: boolean;
 	/** Discard-only session whose edits are never persisted (see SessionSchema). */
 	ephemeral?: boolean;
+	personal_oauth?: true;
 	restricted_viewer_credentials?: boolean;
 	/** `edit` (default) or `app` (a shared pool member; see SessionSchema). */
 	mode?: SessionMode;
@@ -554,6 +555,7 @@ export class SessionService {
 			started_at: now,
 			last_heartbeat: now,
 			...(input.ephemeral ? { ephemeral: true } : {}),
+			...(input.personal_oauth && { personal_oauth: true as const }),
 			...(input.restricted_viewer_credentials !== undefined
 				? { restricted_viewer_credentials: input.restricted_viewer_credentials }
 				: {}),

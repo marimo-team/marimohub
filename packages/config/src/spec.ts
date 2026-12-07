@@ -1360,7 +1360,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS',
 						name: 'Owner-only sandbox ingress',
 						description:
-							'Set true only if ingress restricts direct kernel and secondary surface access to the owner. Required for personal OAuth on HTTPS subdomains with native kernel authentication off.',
+							'Set true only if ingress restricts direct kernel and secondary surface access to the owner. Required for personal OAuth on HTTPS subdomains when native kernel authentication is off or a secondary surface is enabled.',
 						default: 'false',
 					},
 					{

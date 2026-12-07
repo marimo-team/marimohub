@@ -49,6 +49,7 @@ describe('Session provisioning with integrations', () => {
 		store: ProjectIntegrationsStore,
 		options: {
 			userId?: ReturnType<typeof uid>;
+			pat?: boolean;
 			ephemeralViewer?: boolean;
 			exclusiveEditor?: boolean;
 			sandbox?: Partial<SandboxConfig>;
@@ -59,6 +60,11 @@ describe('Session provisioning with integrations', () => {
 		const { request } = createTestApi({
 			bucket,
 			userId: options.userId ?? ACTOR,
+			subject: options.pat
+				? {
+						credential: { kind: 'personal-access-token', grant: { actions: '*', projects: [pid] } },
+					}
+				: undefined,
 			compute: fakeComputeFrom(sandbox.instance),
 			deps: {
 				integrations: store,
@@ -302,6 +308,35 @@ describe('Session provisioning with integrations', () => {
 				}
 			},
 		);
+	});
+
+	it('denies a same-owner PAT reuse and kernel URLs after an interactive personal OAuth launch', async () => {
+		const store = makeStore();
+		const options = {
+			exclusiveEditor: true,
+			sandbox: { personalOAuth: { profiles: '*' as const, ownerIngress: true } },
+		};
+		const url = `/projects/${pid}/notebooks/${nid}/sessions`;
+		const { session_id } = await expectOk(
+			await api(store, options).request('POST', url, { mode: 'edit' }),
+		);
+		const token = api(store, { ...options, pat: true });
+		await expectError(await token.request('POST', url, { mode: 'edit' }), 403);
+		const view = await expectOk(await token.request('GET', `${url}/${session_id}`));
+		expect(view.can.attach).toBe(false);
+		expect(view.can.surfaces.vscode).toBe(false);
+		expect(view.sandbox_url).toBeUndefined();
+		const surface = `${url}/${session_id}/surfaces/opencode`;
+		await expectError(await token.request('POST', surface, {}), 403);
+		const changed = api(store, {
+			...options,
+			sandbox: {
+				auth: 'on',
+				personalOAuth: { profiles: '*', ownerIngress: false },
+				surfaces: { opencode: { start: 'on-demand', port: 8081, embed: 'tab' } },
+			},
+		});
+		await expectError(await changed.request('POST', surface, {}), 403, 'SURFACE_FORBIDDEN');
 	});
 
 	it('injects integration env + files into the sandbox and pins the audit trail', async () => {

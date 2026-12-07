@@ -980,6 +980,31 @@ describe('authorizeProxyRequest', () => {
 		);
 	});
 
+	it('denies the owner’s PAT at the kernel and surface proxy of a personal OAuth session', async () => {
+		const d = deps(ACTOR);
+		await d.services.sessions.setSurfaceState(pid, sessionId, 'vscode', {
+			status: 'ready',
+			origin_url: 'http://vscode.internal:8443',
+			proxy_path: 'strip-prefix',
+		});
+		const session = await d.services.sessions.getSession(pid, sessionId);
+		vi.spyOn(d.services.sessions, 'getSession').mockResolvedValue({
+			...session,
+			personal_oauth: true,
+			editor_sandbox_sharing: 'exclusive',
+		});
+		const requests = [proxyRequest(), req(`/surface-proxy/${token}/vscode/`)];
+		for (const request of requests)
+			expect(await authorizeProxyRequest(request, d)).toMatchObject({ kind: 'forward' });
+		d.authenticator = authWithGrant({ actions: '*', projects: [pid] });
+		for (const request of requests) {
+			expect(await authorizeProxyRequest(request, d)).toMatchObject({
+				kind: 'reject',
+				status: 403,
+			});
+		}
+	});
+
 	it('rejects a non-owner editor from an exclusive editor kernel', async () => {
 		const services = createServices(bucket);
 		const notebooks = await services.notebooks.listNotebooks(pid);

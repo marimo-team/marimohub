@@ -899,20 +899,20 @@ For a pinned profile, set the integration's `auth.client_id`, `auth.device_autho
 `auth.token_endpoint`, and any `scope`, `resource` or `audience` to match the
 profile exactly. For a pinned Spark profile, use the gateway's HTTPS origin and port as
 `resourceOrigin`. For Iceberg, configure the catalog to supply table-scoped
-storage credentials. If Spark reads Iceberg tables, configure the cluster to
+storage credentials. Personal Iceberg connections require `vended_credentials` and reject remote S3 signing. If Spark reads Iceberg tables, configure the cluster to
 pass the user's identity to the catalog.
 
 Personal sign-in requires a Hub user session and a persistent or temporary
 editor with `MARIMOHUB_EDITOR_SANDBOX_SHARING=exclusive`.
 
-| Exposure                              | Required configuration                                                                                                                                                                                      |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Proxy (Node)                          | Route editor traffic through the trusted Hub proxy. Native kernel authentication is optional.                                                                                                               |
-| Subdomain (Node or Cloudflare Worker) | Serve the kernel over HTTPS. Enable native kernel authentication, or restrict ingress to the owner and set `MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS=true`. Protect enabled editor and terminal surfaces too. |
+| Exposure                              | Required configuration                                                                                                                                                                                       |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Proxy (Node)                          | Route editor traffic through the trusted Hub proxy. Native kernel authentication is optional.                                                                                                                |
+| Subdomain (Node or Cloudflare Worker) | Serve the kernel over HTTPS. If native kernel authentication is off or VS Code or OpenCode is enabled (even on demand), restrict ingress to the owner and set `MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS=true`. |
 
 Shared editors, viewers, apps, previews, jobs, API tokens and service accounts
 cannot use personal sign-in. Hub browsing, previews and Run SQL cannot use the
-notebook's grant. Restart the editor after changing the integration or profile.
+notebook's grant. An API token cannot attach to an existing personal OAuth editor, even for the same user. Restart the editor after changing the integration or profile.
 
 1. Install `pyiceberg` or `pyspark[connect]` in the notebook environment. Run
    the line for your integration below, using its name in your project.

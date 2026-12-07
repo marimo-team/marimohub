@@ -1,4 +1,5 @@
 from http.client import IncompleteRead
+from importlib.util import find_spec
 import io
 import json
 import os
@@ -143,13 +144,12 @@ class PersonalOAuthTest(unittest.TestCase):
             thread = threading.Thread(target=oauth._terminal_sign_in, args=("iceberg_rest", "lake"), daemon=True)
             thread.start()
             self.assertTrue(approved.wait(3))
-            token, grant = oauth._grant("iceberg_rest", "lake", key)
+            grant = oauth._grant("iceberg_rest", "lake", key)
             thread.join(3)
             self.assertFalse(thread.is_alive())
-            self.assertEqual(token, "access")
-            self.assertNotIn(token, terminal.getvalue())
+            self.assertNotIn("access", terminal.getvalue())
             self.assertFalse((directory / "grant.sock").exists())
-            self.assertEqual(oauth._grant("iceberg_rest", "lake", key), (token, grant))
+            self.assertEqual(oauth._grant("iceberg_rest", "lake", key), grant)
             manager = oauth.CatalogAuth(key, grant)
             self.assertEqual(manager.auth_header(), "Bearer access")
             oauth._GRANTS[key] = "other", time.monotonic() + 300, "another-login"
@@ -158,6 +158,63 @@ class PersonalOAuthTest(unittest.TestCase):
             oauth._GRANTS[key] = "old", time.monotonic() - 1, grant
             with self.assertRaises(oauth.SignInError):
                 oauth._grant("iceberg_rest", "lake", key)
+
+    @unittest.skipUnless(find_spec("pyspark"), "requires PySpark Connect")
+    def test_spark_checks_each_rpc_without_setting_a_default_session(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import grpc
+        from pyspark.sql.connect.session import SparkSession
+
+        headers = []
+        def receive(request, context):
+            headers.append(dict(context.invocation_metadata()).get("authorization"))
+            return b"ok"
+
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            server = grpc.server(workers)
+            server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler(
+                "test", {"read": grpc.unary_unary_rpc_method_handler(receive)}),))
+            port = server.add_secure_port("localhost:0", grpc.local_server_credentials())
+            server.start()
+            try:
+                default = SparkSession.getActiveSession()
+                with patch.object(grpc, "ssl_channel_credentials", grpc.local_channel_credentials):
+                    session = oauth._spark({"remote": f"sc://localhost:{port}/;use_ssl=true"}, "key", "login")
+                channel = session.client._channel
+                self.addCleanup(channel.close)
+                self.assertIs(SparkSession.getActiveSession(), default)
+                self.assertIsNot(SparkSession._default_session, session)
+                rpc = channel.unary_unary("/test/read")
+                oauth._GRANTS["key"] = "alice", time.monotonic() + 10, "login"
+                self.assertEqual(rpc(b"", timeout=3), b"ok")
+                for expiry, reference in [(time.monotonic() - 1, "login"), (time.monotonic() + 10, "bob-login")]:
+                    oauth._GRANTS["key"] = "other", expiry, reference
+                    with self.assertRaises(grpc.RpcError):
+                        rpc(b"", timeout=3)
+                self.assertEqual(headers, ["Bearer alice"])
+            finally:
+                server.stop(0).wait()
+
+    @unittest.skipUnless(find_spec("pyiceberg"), "requires PyIceberg")
+    def test_iceberg_file_io_accepts_only_vended_credentials(self):
+        from pyiceberg.catalog.rest import RestCatalog
+        with (patch("pyiceberg.io.load_file_io") as load, patch.object(RestCatalog, "_fetch_config"),
+              patch.object(RestCatalog, "_create_session")):
+            catalog = oauth._iceberg("lake", {"uri": "https://lake.example"}, "key", "login")
+            for field in ["s3.signer", "s3.signer.uri", "s3.signer.endpoint"]:
+                with self.assertRaises(oauth.SignInError):
+                    catalog._load_file_io({field: "signing-service"})
+                catalog.properties[field] = "signing-service"
+                with self.assertRaises(oauth.SignInError):
+                    catalog._load_file_io()
+                del catalog.properties[field]
+            load.assert_not_called()
+            catalog._load_file_io({"s3.session-token": "vended"}, "s3://bucket/table")
+            options, location = load.call_args.args
+            self.assertEqual(location, "s3://bucket/table")
+            self.assertEqual(options["s3.session-token"], "vended")
+            self.assertNotIn("auth", options)
+            self.assertNotIn("auth.manager", options)
 
     def test_no_challenge_without_explicit_terminal_command(self):
         key = oauth._descriptor("iceberg_rest", "lake")[1]

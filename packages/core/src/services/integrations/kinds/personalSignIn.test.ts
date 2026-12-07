@@ -94,6 +94,8 @@ describe('personal notebook sign-in', () => {
 		{ allow_insecure_transport: true },
 		{ storage: { scheme: 's3', region: 'us-east-1' } },
 		{ access_delegation: 'none' },
+		{ access_delegation: 'remote_signing' },
+		{ access_delegation: 'both' },
 		{ extra_properties: { 'auth.type': 'noop' } },
 	])('rejects alternative catalog credentials and transport overrides', (overrides) => {
 		const config = icebergRest.configSchema.parse({ ...catalog, ...overrides });
