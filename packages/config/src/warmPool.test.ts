@@ -57,6 +57,65 @@ describe('warm pool configuration', () => {
 		},
 	);
 
+	it('applies overrides to every matching pool after profile selection and deduplication', () => {
+		const parsed = parseWarmPoolConfig(
+			{
+				...enabled,
+				MARIMOHUB_COMPUTE_WARM_POOL_PROFILES: 'all',
+				MARIMOHUB_COMPUTE_WARM_POOL_SIZE: '2',
+				MARIMOHUB_COMPUTE_WARM_POOL_SIZES: 'small:3, large:0',
+			},
+			{
+				...options,
+				appProfiles: parseComputeProfiles('small:cpu=2,large:cpu=4;mem=8Gi,other:cpu=1').profiles,
+			},
+		)!;
+		expect(parsed.config.profiles.map(({ name, size }) => [name, size])).toEqual([
+			['small', 3],
+			['large', 0],
+			['small', 3],
+			['other', undefined],
+		]);
+	});
+
+	it('warms only the named app profile with a zero default', () => {
+		const parsed = parseWarmPoolConfig(
+			{
+				...enabled,
+				MARIMOHUB_COMPUTE_WARM_POOL_SIZE: '0',
+				MARIMOHUB_COMPUTE_WARM_POOL_SIZES: 'app:3',
+			},
+			{
+				...options,
+				profiles: parseComputeProfiles(undefined),
+				appProfiles: parseComputeProfiles('app:cpu=1').profiles,
+			},
+		)!;
+		expect(parsed.config.size).toBe(0);
+		expect(parsed.config.profiles.map(({ name, size }) => [name, size])).toEqual([
+			[undefined, undefined],
+			['app', 3],
+		]);
+	});
+
+	it.each([
+		'unknown:2',
+		'large:1',
+		'small:1,small:0',
+		'small:',
+		':1',
+		'small:-1',
+		'small:1.5',
+		'small:1e2',
+		'small:9007199254740992',
+		'small:2:3',
+		'small:1,',
+	])('rejects invalid size override %s', (sizes) => {
+		expect(() =>
+			parseWarmPoolConfig({ ...enabled, MARIMOHUB_COMPUTE_WARM_POOL_SIZES: sizes }, options),
+		).toThrow('MARIMOHUB_COMPUTE_WARM_POOL_SIZES');
+	});
+
 	it('accepts an external provider through capabilities without a backend allowlist', () => {
 		const sandbox = makeFakeSandbox().instance;
 		const compute: SandboxProvider = {
@@ -154,7 +213,7 @@ describe('warm pool configuration', () => {
 		]);
 	});
 
-	it.each(['0', '-1', '1.5', 'NaN', '9007199254740992'])('rejects invalid size %s', (size) => {
+	it.each(['-1', '1.5', 'NaN', '9007199254740992'])('rejects invalid size %s', (size) => {
 		expect(() =>
 			parseWarmPoolConfig({ ...enabled, MARIMOHUB_COMPUTE_WARM_POOL_SIZE: size }, options),
 		).toThrow('MARIMOHUB_COMPUTE_WARM_POOL_SIZE');
@@ -164,6 +223,7 @@ describe('warm pool configuration', () => {
 		const env = {
 			MARIMOHUB_COMPUTE_WARM_POOL_ENABLED: value,
 			MARIMOHUB_COMPUTE_WARM_POOL_SIZE: 'not-a-number',
+			MARIMOHUB_COMPUTE_WARM_POOL_SIZES: 'invalid',
 			MARIMOHUB_COMPUTE_WARM_POOL_PROFILES: 'unknown',
 		};
 		const parsed = parseWarmPoolConfig(env, options)!;
@@ -234,6 +294,7 @@ describe('warm pool configuration', () => {
 				...enabled,
 				MARIMOHUB_COMPUTE_WARM_POOL_SIZE: '2',
 				MARIMOHUB_COMPUTE_WARM_POOL_PRECONNECT: 'false',
+				MARIMOHUB_COMPUTE_WARM_POOL_SIZES: 'small:3',
 			}),
 		);
 		expect(key(enabled)).not.toBe(
