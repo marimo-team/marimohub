@@ -208,7 +208,7 @@ describe('ChatPage', () => {
 		fireEvent.scroll(history);
 		update('More output near the bottom');
 		await screen.findByText('More output near the bottom');
-		expect(scroll).toHaveBeenCalledWith({ top: 2000 });
+		await waitFor(() => expect(scroll).toHaveBeenCalledWith({ top: 2000 }));
 	});
 
 	it('opens saved conversations through accessible history and confirms deletion', async () => {
