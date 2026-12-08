@@ -169,7 +169,7 @@ describe('AdminRuntimePage', () => {
 		},
 	);
 
-	it('keeps a failed reclaim dialog open for retry', async () => {
+	it('offers explicit discard after a retained save in the same dialog', async () => {
 		const data = structuredClone(fixture);
 		Object.assign(data.editors[0], {
 			status: 'expired',
@@ -180,18 +180,26 @@ describe('AdminRuntimePage', () => {
 		await user.click(await screen.findByRole('tab', { name: 'Editors' }));
 		await user.click(screen.getByRole('button', { name: 'Reclaim session' }));
 		expect(
-			screen.getByText(
-				/reclamation stops and keeps the claim. Uncheck this option to discard unsaved edits/,
-			),
+			screen.getByText(/keeps the sandbox if it cannot confirm a required save/),
 		).toBeInTheDocument();
 		const toastError = vi.spyOn(toast, 'error');
 		fetcher.mockImplementationOnce(async () =>
-			jsonError('SERVICE_UNAVAILABLE', 'Retry shortly', 503),
+			jsonError('CONFLICT', 'The runtime was retained because saving was not confirmed.', 409),
 		);
 		await user.click(screen.getByRole('button', { name: 'Save and reclaim' }));
-		expect(await screen.findByRole('alert')).toHaveTextContent('Retry shortly');
+		expect(await screen.findByRole('alert')).toHaveTextContent('saving was not confirmed');
 		expect(toastError).not.toHaveBeenCalled();
 		expect(screen.getByRole('button', { name: 'Save and reclaim' })).toBeEnabled();
+		const checkbox = screen.getByRole('checkbox', { name: 'Attempt to save before reclaiming' });
+		expect(checkbox).toBeChecked();
+		await user.click(checkbox);
+		fetcher.mockImplementationOnce(async () => jsonOk({ reclaimed: true, saved: false }));
+		await user.click(screen.getByRole('button', { name: 'Discard and reclaim' }));
+		await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+		expect(fetcher).toHaveBeenCalledWith(
+			'/api/v1/admin/runtime/projects/analytics/sessions/editor-one/reclaim',
+			expect.objectContaining({ method: 'POST', body: JSON.stringify({ save: false }) }),
+		);
 	});
 
 	it.each([

@@ -206,7 +206,7 @@ it.each(['missing', 'stopped', 'unavailable', 'malformed', 'mismatched'] as cons
 
 it.each(
 	['malformed', 'provider-mismatched'].flatMap((reference) => [
-		{ reference, mode: 'save', options: { save: true }, reason: 'destroy_failed' },
+		{ reference, mode: 'save', options: { save: true }, reason: 'persistence_required' },
 		{ reference, mode: 'destroy-only', options: { save: false }, reason: 'destroy_failed' },
 		{
 			reference,

@@ -250,7 +250,7 @@ describe('POST /admin/runtime/projects/{pid}/sessions/{sid}/reclaim', () => {
 			});
 			expect(reclaim).toHaveBeenCalledWith(
 				expect.objectContaining({ session_id: session.session_id }),
-				{ save: true },
+				{ save: true, requestedBy: ACTOR },
 			);
 		} finally {
 			reclaim.mockRestore();

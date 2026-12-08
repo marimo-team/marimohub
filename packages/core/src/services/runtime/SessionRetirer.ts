@@ -10,8 +10,9 @@ import type { Bucket } from '../../ports/bucket';
 import type { SandboxInstance, SandboxProvider } from '../../ports/sandbox';
 import { reconnectSessionSandbox, sessionSandbox } from './sessionSandbox';
 import { readStored, VersionSchema } from '../../schema';
-import type { GitSource, Session } from '../../schema';
+import type { GitSource, Session, SessionStopAttempt } from '../../schema';
 import { paths } from '../../paths';
+import type { UserId } from '../../ids';
 import { Millis } from '../../duration';
 import { ConflictError, NotFoundError, SessionPersistenceRequiredError } from '../../errors';
 import { logOperationalError } from '../../operationalLog';
@@ -59,6 +60,16 @@ export interface ReclaimPlanOptions {
 	requireIdle?: boolean;
 	/** A live persisting editor on the notebook owns the content, so this sandbox must not save. */
 	superseded?: boolean;
+}
+
+function isRetainedStop(
+	stop: Session['stop'],
+): stop is SessionStopAttempt & { outcome: 'retained' | 'uncertain' } {
+	return stop?.outcome === 'retained' || stop?.outcome === 'uncertain';
+}
+
+function retryStopRequest(previous: SessionStopAttempt) {
+	return { previousId: previous.id, key: crypto.randomUUID() };
 }
 
 function isStopping(session: Session): boolean {
@@ -109,6 +120,7 @@ export function reclaimBlockedReason(
 	if (session.sandbox_reclaimed_at) return null;
 	if (
 		isStopping(session) &&
+		!isRetainedStop(session.stop) &&
 		now - Date.parse(session.terminating_at ?? session.last_heartbeat) < RECLAIM_TEARDOWN_GRACE_MS
 	)
 		return 'teardown_grace';
@@ -181,8 +193,7 @@ export class SessionRetirer {
 	async reconcileRetained(session: Session): Promise<Session> {
 		if (
 			!session.sandbox_id ||
-			!session.stop ||
-			!['retained', 'uncertain'].includes(session.stop.outcome) ||
+			!isRetainedStop(session.stop) ||
 			session.stop.runtime_state === 'running'
 		)
 			return session;
@@ -213,8 +224,7 @@ export class SessionRetirer {
 	private async stopMissingRetained(session: Session): Promise<Session> {
 		const requested = await this.deps.sessions.requestStop(session.project_id, session.session_id, {
 			trigger: 'reconcile',
-			key: crypto.randomUUID(),
-			previousId: session.stop!.id,
+			...retryStopRequest(session.stop!),
 		});
 		return this.stop(requested);
 	}
@@ -692,9 +702,7 @@ export class SessionRetirer {
 		await lease.assertLease();
 		const requested = await this.deps.sessions.requestStop(session.project_id, session.session_id, {
 			trigger: 'takeover',
-			...(session.stop && ['retained', 'uncertain'].includes(session.stop.outcome)
-				? { key: crypto.randomUUID(), previousId: session.stop.id }
-				: {}),
+			...(isRetainedStop(session.stop) && retryStopRequest(session.stop)),
 		});
 		const result = await this.stop(requested, {
 			preserveEditorClaim: true,
@@ -716,12 +724,14 @@ export class SessionRetirer {
 		selected: Session,
 		{
 			save,
+			requestedBy,
 			thumbnailDeadlineAt,
 			thumbnail,
 			requireIdle = false,
 			sandboxGone = false,
 		}: {
 			save?: boolean;
+			requestedBy?: UserId;
 			thumbnailDeadlineAt?: number;
 			thumbnail?: ThumbnailPolicy;
 			requireIdle?: boolean;
@@ -730,19 +740,6 @@ export class SessionRetirer {
 		} = {},
 	): Promise<ReclaimOutcome> {
 		const session = await this.deps.sessions.getSession(selected.project_id, selected.session_id);
-		if (session.stop && !session.sandbox_reclaimed_at) {
-			if (['retained', 'uncertain'].includes(session.stop.outcome)) {
-				const reconciled = sandboxGone
-					? await this.stopMissingRetained(session)
-					: await this.reconcileRetained(session);
-				if (reconciled.stop?.outcome === 'stopped') return { reclaimed: true, saved: false };
-				return this.skipReclaim(session, 'persistence_required');
-			}
-			const result = await this.stop(session);
-			return result.stop?.outcome === 'stopped'
-				? { reclaimed: true, saved: !!result.stop.captured_at }
-				: this.skipReclaim(session, 'stop_pending');
-		}
 		const now = Date.now();
 		const options: ReclaimPlanOptions = {
 			attachmentSupported: !!this.deps.compute.connectExisting,
@@ -750,6 +747,19 @@ export class SessionRetirer {
 			requireIdle,
 		};
 		let blocked = reclaimBlockedReason(session, now, options);
+		const stop = session.sandbox_reclaimed_at ? undefined : session.stop;
+		const retry = requestedBy && isRetainedStop(stop) ? stop : undefined;
+		if (stop && !retry) {
+			if (requestedBy && blocked) return this.skipReclaim(session, blocked);
+			if (isRetainedStop(stop)) {
+				const reconciled = sandboxGone
+					? await this.stopMissingRetained(session)
+					: await this.reconcileRetained(session);
+				if (reconciled.stop?.outcome === 'stopped') return { reclaimed: true, saved: false };
+				return this.skipReclaim(session, 'persistence_required');
+			}
+			return this.reclaimStopOutcome(await this.stop(session));
+		}
 		// The sibling scan is I/O, so it runs only when its answer can change the plan.
 		if (
 			(blocked === null || blocked === 'attachment_unsupported') &&
@@ -765,6 +775,8 @@ export class SessionRetirer {
 		}
 		const capture = reclaimCaptures(session, now, options);
 		const probe = reclaimProbes(session, now, options);
+		if (retry && save !== false && !capture)
+			return this.skipReclaim(session, 'persistence_required');
 		let existing: ReturnType<SandboxProvider['create']> | undefined;
 		if ((capture || probe) && session.sandbox_id) {
 			// create().read/exec may launch a replacement when the original is gone.
@@ -777,6 +789,7 @@ export class SessionRetirer {
 				);
 			} catch (error) {
 				if (error instanceof NotFoundError) {
+					if (retry) return this.reclaimStopOutcome(await this.stopMissingRetained(session));
 					return this.finishReclaim(session);
 				}
 				logOperationalError(
@@ -809,9 +822,11 @@ export class SessionRetirer {
 			}
 		}
 		const requested =
-			capture && existing
+			(capture && existing) || retry
 				? await this.deps.sessions.requestStop(session.project_id, session.session_id, {
 						trigger: 'reconcile',
+						requestedBy,
+						...(retry && { ...retryStopRequest(retry), force: save === false }),
 						unreachableEditorGraceMs: active === null ? UNREACHABLE_EDITOR_GRACE_MS : undefined,
 					})
 				: undefined;
@@ -833,14 +848,15 @@ export class SessionRetirer {
 			thumbnail: thumbnailDeadlineAt === SKIP_THUMBNAIL ? 'skip' : (thumbnail ?? 'bounded'),
 			thumbnailDeadlineAt,
 		});
-		if (result.stop?.outcome === 'stopped')
-			return { reclaimed: true, saved: !!result.stop.captured_at };
-		if (active !== null) return this.skipReclaim(session, 'destroy_failed');
+		return this.reclaimStopOutcome(result);
+	}
+
+	private reclaimStopOutcome(session: Session): ReclaimOutcome {
+		if (session.stop?.outcome === 'stopped')
+			return { reclaimed: true, saved: !!session.stop.captured_at };
 		return this.skipReclaim(
 			session,
-			result.stop?.outcome === 'retained' || result.stop?.outcome === 'uncertain'
-				? 'persistence_required'
-				: 'stop_pending',
+			isRetainedStop(session.stop) ? 'persistence_required' : 'stop_pending',
 		);
 	}
 

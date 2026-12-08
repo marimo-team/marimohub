@@ -526,7 +526,7 @@ const RECLAIM_BLOCKED_MESSAGES: Record<ReclaimBlockedReason, string> = {
 	destroy_failed: 'The sandbox could not be destroyed. Retry shortly.',
 	timeout: 'Reclaiming the sandbox timed out. Retry shortly.',
 	persistence_required:
-		'The runtime was retained because saving was not confirmed. Retry stopping or explicitly force stop.',
+		'The sandbox was retained. Retry saving or choose Discard and reclaim to delete unsaved edits.',
 	stop_pending: 'A stop attempt is still in progress. Poll its session status.',
 };
 
@@ -564,7 +564,7 @@ app.openapi(reclaimRuntimeSession, async (c) => {
 	);
 	let outcome: ReclaimOutcome | undefined;
 	try {
-		outcome = await sessionRetirer(deps).reclaim(session, { save });
+		outcome = await sessionRetirer(deps).reclaim(session, { save, requestedBy: actor.id });
 	} finally {
 		deps.services.runtimeInspection.invalidate();
 		await appendAudit(
