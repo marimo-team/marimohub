@@ -209,8 +209,12 @@ Hub keeps one filesystem snapshot per notebook. When it belongs to a private edi
 ### Save failures and stopping
 
 Stopping a persistent editor saves its notebook source, dependencies, and native outputs.
-If the save fails, the sandbox keeps its editor claim and capacity slot. If the session
-has expired, reopen the notebook as the session owner to see the recovery options.
+If the save fails, the sandbox keeps its editor claim and capacity slot. Reopen the
+notebook to recover it, even after expiry. In shared mode, any project editor or
+higher can recover the session. In exclusive mode, the session owner, a project
+manager, or an administrator can recover it. Stopping someone else's exclusive
+session does not grant access to its kernel. While a save is in progress, wait
+for it to finish.
 
 - **Retry save** captures the changes again and stops the editor if the save succeeds.
 - **Keep running** leaves a running editor attached. **Leave session retained** keeps

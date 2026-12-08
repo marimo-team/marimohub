@@ -132,8 +132,8 @@ This keeps each drain budget within its pod termination grace.
 ## Session stop and recovery
 
 A failed save keeps the persistent editor's sandbox, claim, and capacity slot.
-The session owner can reopen the notebook to retry the save or confirm a discard,
-even after expiry. See [editor recovery options](./editor-sessions.md#save-failures-and-stopping).
+Users with permission to stop the session can reopen the notebook to
+[retry the save or confirm a discard](./editor-sessions.md#save-failures-and-stopping).
 
 Maintenance reconciles unfinished stops. An abandoned interactive failure requires a
 new stop request. The [API reference](./api.md#endpoints) defines the status codes and retry keys.

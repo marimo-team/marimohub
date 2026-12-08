@@ -5,6 +5,9 @@ import type { Session } from '@/types';
 import { SessionStopDialog } from './SessionStopDialog';
 
 const mocked = vi.hoisted(() => ({ decision: vi.fn(), current: undefined as unknown }));
+vi.mock('@/api/hooks', () => ({
+	useUsersQuery: () => ({ data: { user_alice: { name: 'Alice' } } }),
+}));
 vi.mock('@/api/sessionStop', () => ({
 	currentStopDecision: () => mocked.current,
 	subscribeStopDecision: () => () => {},
@@ -21,7 +24,8 @@ function setup(
 ) {
 	mocked.current = {
 		session: {
-			can: { stop: true },
+			can: { stop: true, attach: true },
+			user_id: 'user_alice',
 			status,
 			stop: {
 				id: 'attempt',
@@ -41,6 +45,8 @@ describe('stop failure dialog', () => {
 		const user = setup();
 		await user.click(screen.getByRole('button', { name: 'Force stop…' }));
 		expect(mocked.decision).not.toHaveBeenCalled();
+		expect(screen.getByText('Alice')).toBeInTheDocument();
+		expect(screen.getByText(/Last durable save/)).toBeInTheDocument();
 		expect(screen.getByText(/permanently lost/)).toBeInTheDocument();
 		await user.click(screen.getByRole('button', { name: 'Force stop and discard changes' }));
 		expect(mocked.decision).toHaveBeenCalledWith('force', mocked.current);

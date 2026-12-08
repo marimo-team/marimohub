@@ -2246,6 +2246,7 @@ describe('retained stop recovery', () => {
 				runtime_state: 'paused' as const,
 			};
 			const retained = makeSession({
+				can: { attach: true, stop: true },
 				stop: {
 					...stop,
 					outcome: 'retained',
@@ -2293,19 +2294,20 @@ describe('retained stop recovery', () => {
 	);
 
 	it.each([
-		['keep', 'running'],
-		['keep', 'expired'],
-		['retry', 'expired'],
-		['leave', 'expired'],
-		['leavePending', 'expired'],
-		['force', 'expired'],
-	] as const)('recovers the claimed stop after reload with %s (%s)', async (choice, status) => {
+		['keep', 'running', true],
+		['keep', 'running', false],
+		['keep', 'expired', true],
+		['retry', 'expired', true],
+		['leave', 'expired', true],
+		['leavePending', 'expired', true],
+		['force', 'expired', true],
+	] as const)('recovers on reload (%s, %s, attach=%s)', async (choice, status, attach) => {
 		const { currentStopDecision, decideStop } = await import('@/api/sessionStop');
 		const retained = makeSession({
 			notebook_id: NID,
 			status,
 			user_id: 'me',
-			can: { attach: true, stop: true },
+			can: { attach, stop: true },
 			stop: {
 				id: crypto.randomUUID(),
 				outcome: 'retained',
@@ -2367,7 +2369,7 @@ describe('retained stop recovery', () => {
 			expect(deletes[0].searchParams.get('previous_attempt_id')).toBe(retained.stop!.id);
 			return;
 		}
-		if (status === 'expired') {
+		if (status === 'expired' || !attach) {
 			await waitFor(() => expect(result.current.error?.message).toContain('unsaved changes'));
 			expect(result.current.isRunning).toBe(false);
 			return;
@@ -2377,7 +2379,7 @@ describe('retained stop recovery', () => {
 		expect(result.current.error).toBeNull();
 	});
 
-	it("does not stop another user's retained session on a conflict", async () => {
+	it('does not offer recovery when the server returns only a holder', async () => {
 		const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
 			if (init?.method === 'POST') return jsonError('CONFLICT', 'Editor in use', 409);
 			if (String(url).endsWith('/editor-session'))

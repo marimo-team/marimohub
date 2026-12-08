@@ -140,6 +140,12 @@ async function stopSessionRequest(
 			if (session.stop?.outcome === 'stopped' || (session.status === 'terminated' && !session.stop))
 				return;
 			if (session.stop && ['retained', 'uncertain'].includes(session.stop.outcome)) {
+				if (!session.can.stop)
+					throw new ApiRequestError(
+						'FORBIDDEN',
+						'You no longer have permission to stop this session.',
+						{ status: 403 },
+					);
 				retained = session;
 				break;
 			}
