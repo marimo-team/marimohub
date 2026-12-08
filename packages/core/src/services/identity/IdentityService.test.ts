@@ -61,6 +61,17 @@ describe('IdentityService', () => {
 			expect(put).toHaveBeenCalledOnce();
 		});
 
+		it('persists a restored display name after another replica saved an intervening name', async () => {
+			const user = { id: uid('profile-change'), email: 'ada@x.io', name: 'Ada' };
+			const second = new IdentityService(bucket);
+			await identities.upsert(user);
+			await second.upsert({ ...user, name: 'Ada L.' });
+			expect((await identities.get(user.id))?.name).toBe('Ada L.');
+
+			await identities.upsert(user);
+			expect((await second.get(user.id))?.name).toBe('Ada');
+		});
+
 		it('shares concurrent unchanged writes and skips an unchanged stored profile after restart', async () => {
 			const user = { id: uid('burst'), email: 'ada@x.io', name: 'Ada' };
 			const put = vi.spyOn(bucket, 'put');

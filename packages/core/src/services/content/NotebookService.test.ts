@@ -1791,6 +1791,24 @@ describe('NotebookService', () => {
 			},
 		);
 
+		it('removes the notebook from listings when retrying a failed catalog deletion', async () => {
+			const notebook = await notebooks.createNotebook(
+				projectId,
+				{ title: 'Doomed', description: '', code: 'v1' },
+				ACTOR,
+			);
+			vi.spyOn(catalog, 'updateNotebookEntry').mockRejectedValueOnce(new Error('catalog offline'));
+			await expect(notebooks.deleteNotebook(projectId, notebook.id, ACTOR)).rejects.toThrow(
+				'catalog offline',
+			);
+
+			await notebooks.deleteNotebook(projectId, notebook.id, ACTOR);
+
+			expect(await notebooks.listNotebooks(projectId)).toEqual([]);
+			const snapshot = await catalog.getCurrentSnapshot();
+			expect(snapshot.projects.find((p) => p.id === projectId)?.notebook_count).toBe(0);
+		});
+
 		it('retries all cleanup after the deletion fence fails following the catalog commit', async () => {
 			const notebook = await notebooks.createNotebook(
 				projectId,
@@ -3034,6 +3052,36 @@ describe('NotebookService', () => {
 
 			expect(result).toBeNull();
 			expect(await countVersionFolders(bucket, projectId, created.id)).toBe(1);
+		});
+
+		it('rejects a stale editor update after capture committed but its metadata write failed', async () => {
+			const created = await notebooks.createNotebook(
+				projectId,
+				{ title: 'N', description: '', code: 'original' },
+				ACTOR,
+			);
+			const metaKey = paths.project(projectId).notebook(created.id).meta;
+			const put = bucket.put.bind(bucket);
+			const failMetadata = vi.spyOn(bucket, 'put').mockImplementation((key, value, options) => {
+				if (key === metaKey) throw new Error('metadata unavailable');
+				return put(key, value, options);
+			});
+			try {
+				await notebooks.commitSession(projectId, created.id, { code: 'captured edit' }, ACTOR);
+			} finally {
+				failMetadata.mockRestore();
+			}
+			expect(await notebooks.getNotebookContent(projectId, created.id)).toBe('captured edit');
+
+			await expect(
+				notebooks.updateNotebook(
+					projectId,
+					created.id,
+					{ code: 'stale edit' },
+					ACTOR,
+					created.updated_at,
+				),
+			).rejects.toBeInstanceOf(PreconditionFailedError);
 		});
 
 		it('preserves existing deps when none are read back', async () => {

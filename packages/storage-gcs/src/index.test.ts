@@ -246,6 +246,8 @@ function makeFakeGcsFetch(): typeof fetch {
 
 		if (method === 'DELETE') {
 			if (!obj) return new Response('not found', { status: 404 });
+			if (q.has('ifGenerationMatch') && q.get('ifGenerationMatch') !== String(obj.generation))
+				return new Response(null, { status: 412 });
 			store.delete(key);
 			return new Response(null, { status: 204 });
 		}
@@ -488,6 +490,29 @@ describe('GcsStorage auth and request mapping', () => {
 			cursor: 'next-page',
 			delimitedPrefixes: ['runs/sub/'],
 		});
+	});
+
+	it('preserves a recreated generation after losing a successful delete response', async () => {
+		const transport = makeFakeGcsFetch();
+		const writer = new GcsStorage({ bucket: 'test', fetchImpl: transport });
+		await writer.put('data', 'old');
+		let responseLost = false;
+		const bucket = new GcsStorage({
+			bucket: 'test',
+			fetchImpl: async (input, init) => {
+				const response = await transport(input, init);
+				if (init?.method === 'DELETE' && response.ok && !responseLost) {
+					responseLost = true;
+					await writer.put('data', 'replacement', { onlyIfNotExists: true });
+					throw new TypeError('Connection closed before the response arrived');
+				}
+				return response;
+			},
+		});
+
+		await Promise.allSettled([bucket.delete('data')]);
+		expect(responseLost).toBe(true);
+		expect(await (await writer.get('data'))?.text()).toBe('replacement');
 	});
 
 	it('treats delete 404s as success across batches', async () => {

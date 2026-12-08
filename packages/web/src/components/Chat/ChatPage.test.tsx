@@ -314,6 +314,44 @@ describe('ChatPage', () => {
 		expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
 	});
 
+	it('keeps the selected conversation open when an earlier creation finishes', async () => {
+		const pending = deferred<Response>();
+		const { user, writes } = setup({
+			createResponse: pending.promise,
+			detailResponse: (cid) => jsonOk({ conversation: { ...record, id: cid } }),
+		});
+		await user.type(
+			await screen.findByRole('textbox', { name: 'Message the project assistant' }),
+			'Start a new investigation{Enter}',
+		);
+		await waitFor(() => expect(writes).toHaveLength(1));
+		await user.click(screen.getByRole('button', { name: 'Switch conversation' }));
+		await screen.findByText('Persisted project findings');
+		expect(screen.getByTestId('location')).toHaveTextContent('conversation=conversation-2');
+
+		await act(async () => pending.resolve(jsonOk({ conversation: record })));
+		expect(screen.getByTestId('location')).toHaveTextContent('conversation=conversation-2');
+	});
+
+	it('keeps an unsent draft out of another conversation after route navigation', async () => {
+		const { user } = setup({
+			route: saved,
+			detailResponse: (cid) =>
+				jsonOk({
+					conversation: {
+						...record,
+						id: cid,
+						messages: [textMessage('reply', 'assistant', `Answer for ${cid}`)],
+					},
+				}),
+		});
+		await screen.findByText('Answer for conversation-1');
+		await user.type(textbox(), 'Follow up on the first investigation');
+		await user.click(screen.getByRole('button', { name: 'Switch conversation' }));
+		await screen.findByText('Answer for conversation-2');
+		expect(textbox()).toHaveValue('');
+	});
+
 	it('does not send a message into another project when creation finishes late', async () => {
 		const pending = deferred<Response>();
 		const { user, writes } = setup({ createResponse: pending.promise });

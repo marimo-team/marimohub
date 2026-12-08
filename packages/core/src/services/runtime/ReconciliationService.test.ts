@@ -1089,6 +1089,20 @@ describe('ReconciliationService', () => {
 		expect(stored.status).toBe('failed');
 	});
 
+	it('preserves a session that finishes provisioning after provider enumeration', async () => {
+		const session = await createSession(healthyId);
+		const list = compute.listActive.bind(compute);
+		vi.spyOn(compute, 'listActive').mockImplementationOnce(async () => {
+			const snapshot = await list();
+			compute.active = [{ id: healthyId }];
+			await sessions.setRunning(projectId, session.session_id, 'https://kernel.example');
+			return snapshot;
+		});
+
+		await reconciler.reconcile();
+		expect((await sessions.getSession(projectId, session.session_id)).status).toBe('running');
+	});
+
 	it('Rule 2: leaves a fresh starting record alone while its provision is in flight', async () => {
 		// The record is published while the cold boot is still in flight, so a fresh
 		// `starting` record with no live sandbox is a provision, not a corpse.
@@ -1390,6 +1404,21 @@ describe('ReconciliationService', () => {
 			const stored = await sessions.getSession(projectId, session.session_id);
 			expect(stored.status).toBe('failed');
 			expect(await claim()).toBeNull();
+		});
+
+		it('retains the app claim when the failed-session write cannot commit', async () => {
+			const session = await createApp(goneId);
+			await sessions.setRunning(projectId, session.session_id, 'https://kernel.example');
+			const key = paths.session(projectId, session.session_id);
+			const put = bucket.put.bind(bucket);
+			vi.spyOn(bucket, 'put').mockImplementation((...args) => {
+				if (args[0] === key) throw new Error('session storage unavailable');
+				return put(...args);
+			});
+
+			await reconciler.reconcile();
+			expect((await sessions.getSession(projectId, session.session_id)).status).toBe('running');
+			expect(await claim()).toBe(session.session_id);
 		});
 
 		it('Rule 2: keeps the app claim while a fresh starting app is still provisioning', async () => {

@@ -34,6 +34,18 @@ describe('logical storage', () => {
 		expect(() => logicalBucket.get('_system/metadata-backend.json')).toThrow();
 	});
 
+	it('omits deleted project prefixes backed only by stale metadata after migration', async () => {
+		const { raw, logicalBucket } = fixture();
+		await raw.put('projects/old/project.json', 'legacy copy');
+		await logicalBucket.put('projects/old/project.json', 'current copy');
+		await logicalBucket.put('projects/live/project.json', 'live');
+		await logicalBucket.delete('projects/old/project.json');
+		expect((await logicalBucket.list({ prefix: 'projects/old/' })).objects).toEqual([]);
+
+		const page = await logicalBucket.list({ prefix: 'projects/', delimiter: '/' });
+		expect(page.delimitedPrefixes).toEqual(['projects/live/']);
+	});
+
 	it('retains CAS and conditional GET semantics', async () => {
 		const { logicalBucket } = fixture();
 		const written = await logicalBucket.put(metaKey, 'one', { onlyIfNotExists: true });

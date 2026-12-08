@@ -1043,6 +1043,38 @@ describe('NotebookMoveService', () => {
 		expect(await (await bucket.get(file(to.id)))!.bytes()).toEqual(new Uint8Array([7]));
 	});
 
+	it('can move again after a cancelled executor finishes an outstanding destination write', async () => {
+		const { bucket, services, from, to, notebook, input } = await setup();
+		const key = paths.project(to.id).notebook(notebook.id).workspaceFile('data.bin');
+		const entered = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const put = bucket.put.bind(bucket);
+		vi.spyOn(bucket, 'put').mockImplementation(async (...args) => {
+			if (args[0] === key) {
+				entered.resolve();
+				await resume.promise;
+			}
+			return put(...args);
+		});
+
+		const moving = services.moves.move(input);
+		await entered.promise;
+		try {
+			const record = (await moveRecord(bucket, notebook.id))!;
+			await bucket.put(
+				paths.notebookMove(notebook.id),
+				JSON.stringify({ ...record, lease: { ...record.lease, expires_at: Date.now() - 1 } }),
+			);
+			await services.moves.cancel({ source: from.id, notebookId: notebook.id }, allowCancel);
+		} finally {
+			resume.resolve();
+		}
+		await expect(moving).rejects.toThrow();
+
+		await expect(services.moves.move(input)).resolves.toMatchObject({ project_id: to.id });
+		expect(await services.notebooks.getNotebookContent(to.id, notebook.id)).toBe('print(1)');
+	});
+
 	it('stops a stale executor from publishing after its lease was taken over and cancelled', async () => {
 		const { bucket, services, from, to, notebook, input } = await setup();
 		const before = await services.catalog.getCurrentSnapshot();

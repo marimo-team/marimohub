@@ -561,6 +561,35 @@ describe('startMaintenance', () => {
 		);
 	});
 
+	it('reaps provider snapshots belonging to a purged project', async () => {
+		const { projects, notebooks } = deps.services;
+		const deleteSnapshot = vi.fn().mockResolvedValue(undefined);
+		Object.assign(deps.compute, {
+			filesystemSnapshotsEnabled: true,
+			createFromSnapshot: vi.fn(),
+			captureSnapshot: vi.fn(),
+			deleteSnapshot,
+		});
+		const project = await projects.createProject({ name: 'p', description: '' }, ACTOR);
+		const notebook = await notebooks.createNotebook(
+			project.id,
+			{ title: 'nb', description: '', code: 'v1' },
+			ACTOR,
+		);
+		await notebooks.setFsSnapshot(project.id, notebook.id, {
+			snapshot_id: 'project-snapshot',
+			captured_at: new Date().toISOString(),
+		});
+		await projects.deleteProject(project.id, ACTOR);
+		vi.setSystemTime(Date.now() + 31 * 24 * 3_600_000);
+
+		h.track(startMaintenance(deps, metrics));
+		await flushRun();
+
+		expect(await bucket.get(paths.project(project.id).notebook(notebook.id).fsSnapshot)).toBeNull();
+		expect(deleteSnapshot).toHaveBeenCalledWith('project-snapshot');
+	});
+
 	it('forwards orphaned notebook snapshots to reapFilesystemSnapshots', async () => {
 		const orphaned = [{ snapshot_id: 'snap-1', captured_at: new Date().toISOString() }];
 		vi.spyOn(deps.services.notebooks, 'sweepDeletedNotebooks').mockResolvedValue({

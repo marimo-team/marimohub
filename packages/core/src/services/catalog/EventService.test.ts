@@ -186,6 +186,22 @@ describe('EventService', () => {
 			expect(second.nextCursor).toBeNull();
 		});
 
+		it('paginates by event time when a job finish is recorded late', async () => {
+			const actor = uid('a');
+			await events.append({ event: 'notebook.update', actor });
+			await events.append(
+				{ event: 'job.run.finish', actor },
+				{ id: 'finished-job', timestamp: '2025-03-05T12:00:00.000Z', onlyIfAbsent: true },
+			);
+			const query = { from: '2025-03-05', to: '2025-03-05', limit: 1 };
+			const first = await events.listEvents(query);
+			const second = await events.listEvents({ ...query, cursor: first.nextCursor ?? undefined });
+			expect([...first.items, ...second.items].map(({ ts }) => ts)).toEqual([
+				'2025-03-05T14:00:00.000Z',
+				'2025-03-05T12:00:00.000Z',
+			]);
+		});
+
 		it('does not repeat a newer event appended between pages', async () => {
 			await events.append({ event: 'first', actor: uid('a') });
 			await events.append({ event: 'second', actor: uid('a') });

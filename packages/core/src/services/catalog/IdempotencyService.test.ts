@@ -122,6 +122,28 @@ describe('IdempotencyService', () => {
 		expect(log.mock.calls[0]?.[0]).toContain('idempotency_record_repair_failed');
 	});
 
+	it('preserves a fresh delivery claim when an older prune resumes', async () => {
+		vi.useFakeTimers();
+		const bucket = new MemoryBucket();
+		const service = new IdempotencyService(bucket);
+		const replica = new IdempotencyService(bucket);
+		const scope = 'u1:external-delivery';
+
+		vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+		expect(await service.reserve(scope, 'k1')).toBe(true);
+		vi.setSystemTime(new Date('2026-01-03T00:00:00Z'));
+		const list = bucket.list.bind(bucket);
+		vi.spyOn(bucket, 'list').mockImplementationOnce(async (options) => {
+			const page = await list(options);
+			await replica.prune();
+			expect(await replica.reserve(scope, 'k1')).toBe(true);
+			return page;
+		});
+
+		await service.prune();
+		expect(await replica.reserve(scope, 'k1')).toBe(false);
+	});
+
 	it('prune deletes records past the retention window and keeps recent ones', async () => {
 		vi.useFakeTimers();
 		const bucket = new MemoryBucket();

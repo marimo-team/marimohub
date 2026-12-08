@@ -10,6 +10,7 @@ import { paths } from '../../paths';
 import { noopMetrics } from '../../ports/metrics';
 import { MAX_GIT_DIRECTORY_BYTES, MAX_GIT_DIRECTORY_FILES } from '../../ports/sourceControl';
 import type { CatalogService } from '../catalog/CatalogService';
+import { MAX_VERSIONS } from './NotebookService';
 import type { NotebookService } from './NotebookService';
 import type { ProjectService } from './ProjectService';
 import { SyncedNotebookService } from './SyncedNotebookService';
@@ -800,6 +801,89 @@ describe('SyncedNotebookService', () => {
 				notebook.source.current_version_id,
 			);
 			expect(version.git_source?.provider).toBeNull();
+		});
+
+		it('keeps the current Git version readable after pruning overlaps an in-flight push', async () => {
+			const { meta } = await notebooks.synced.create(projectId, CREATE_INPUT, ACTOR);
+			const push = (commit: string) =>
+				notebooks.synced.sync(projectId, meta.id, {
+					...syncInput(commit),
+					files: [{ path: 'app.py', bytes: enc(commit) }],
+				});
+			const sourceKey = paths.project(projectId).notebook(meta.id).source;
+			const entered = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			const put = bucket.put.bind(bucket);
+			let paused = false;
+			const gate = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				if (!paused && key === sourceKey) {
+					paused = true;
+					entered.resolve();
+					await resume.promise;
+				}
+				return put(key, value, options);
+			});
+			const pending = push('delayed');
+			try {
+				await entered.promise;
+				for (let i = 0; i < MAX_VERSIONS; i++) await push(`overlap-${i}`);
+			} finally {
+				resume.resolve();
+				await Promise.allSettled([pending]);
+				gate.mockRestore();
+			}
+
+			const { source } = await notebooks.getNotebook(projectId, meta.id);
+			if (source.type !== 'git') throw new Error('expected synced source');
+			await expect(notebooks.getNotebookContent(projectId, meta.id)).resolves.toBe(source.commit);
+		});
+
+		it('reads historical code from the entry notebook recorded for that version', async () => {
+			const { meta } = await notebooks.synced.create(projectId, CREATE_INPUT, ACTOR);
+			const files = [
+				{ path: 'app.py', bytes: enc('original entry') },
+				{ path: 'report.py', bytes: enc('other notebook') },
+			];
+			const first = await notebooks.synced.sync(projectId, meta.id, {
+				...syncInput('commit-aaaa'),
+				files,
+			});
+			await notebooks.synced.updateSource(
+				projectId,
+				meta.id,
+				{ ...CREATE_INPUT, root_path: '', entry_notebook: 'report.py' },
+				ACTOR,
+			);
+			await notebooks.synced.sync(projectId, meta.id, { ...syncInput('commit-bbbb'), files });
+
+			expect(await notebooks.getNotebookContent(projectId, meta.id)).toBe('other notebook');
+			const historical = await notebooks.getVersion(projectId, meta.id, first.versionId!);
+			expect(historical.version.git_source?.entry_notebook).toBe('app.py');
+			expect(historical.code).toBe('original entry');
+		});
+
+		it('finishes activation when the first sync committed its source before a metadata failure', async () => {
+			const { meta } = await notebooks.synced.create(projectId, CREATE_INPUT, ACTOR);
+			const nb = paths.project(projectId).notebook(meta.id);
+			const put = bucket.put.bind(bucket);
+			const failure = vi.spyOn(bucket, 'put').mockImplementation((key, value, options) => {
+				if (key === nb.meta) throw new Error('metadata offline');
+				return put(key, value, options);
+			});
+			const input = syncInput('commit-aaaa');
+			try {
+				await expect(notebooks.synced.sync(projectId, meta.id, input)).rejects.toThrow(
+					'metadata offline',
+				);
+			} finally {
+				failure.mockRestore();
+			}
+
+			const retry = await notebooks.synced.sync(projectId, meta.id, input);
+			expect(retry.versionId).toBeNull();
+			expect(await notebooks.listVersions(projectId, meta.id)).toHaveLength(1);
+			expect(retry.meta.status).toBe('active');
+			expect((await entry(meta.id))?.status).toBe('active');
 		});
 
 		it('is a no-op when re-syncing the same commit', async () => {

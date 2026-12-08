@@ -4,7 +4,7 @@ import {
 	MAX_WORKSPACE_FILE_BYTES,
 	MAX_WORKSPACE_FILES,
 } from '../../constants';
-import { ConflictError, ForbiddenError } from '../../errors';
+import { ConflictError, ForbiddenError, ResourceExhaustedError } from '../../errors';
 import { NotebookId, ProjectId, VersionId } from '../../ids';
 import type { UserId } from '../../ids';
 import { paths } from '../../paths';
@@ -18,6 +18,7 @@ import {
 	WORKSPACE_LIMITS,
 	workspaceDirectoryMarkerPath,
 } from '../../integrations/remoteWorkspace';
+import { createServices } from '../index';
 import { WORKSPACE_MUTATION_HEARTBEAT_EVERY } from './NotebookWorkspaceService';
 import type { NotebookWorkspaceService } from './NotebookWorkspaceService';
 
@@ -157,6 +158,43 @@ describe('NotebookWorkspaceService', () => {
 
 		await service.delete(PROJECT_ID, NOTEBOOK_ID, 'copy');
 		await expect(service.stat(PROJECT_ID, NOTEBOOK_ID, 'copy')).rejects.toThrow('not found');
+	});
+
+	describe('published local source files', () => {
+		async function setup() {
+			const { catalog, projects, notebooks } = createServices(bucket, undefined, {
+				workspaceLimits: { maxFiles: 10, maxFileBytes: 10, maxTotalBytes: 10 },
+			});
+			await catalog.initialize(ACTOR);
+			const project = await projects.createProject({ name: 'P', description: '' }, ACTOR);
+			const notebook = await notebooks.createNotebook(
+				project.id,
+				{ title: 'N', description: '', code: 'x' },
+				ACTOR,
+			);
+			return { pid: project.id, nid: notebook.id, workspace: notebooks.workspace };
+		}
+
+		it('copies the current contents of an edited notebook source file', async () => {
+			const { workspace, pid, nid } = await setup();
+			await workspace.write(pid, nid, 'notebook.py', encode('edit'), ACTOR);
+			const source = await workspace.read(pid, nid, 'notebook.py');
+
+			await workspace.copy(pid, nid, 'notebook.py', 'backup.py');
+
+			expect((await workspace.read(pid, nid, 'backup.py')).bytes).toEqual(source.bytes);
+		});
+
+		it('counts the published source size when admitting a completed upload', async () => {
+			const { workspace, pid, nid } = await setup();
+			await workspace.write(pid, nid, 'notebook.py', encode('12345678'), ACTOR);
+			const upload = await workspace.startUpload(pid, nid, { path: 'data.txt', size: 3 }, ACTOR);
+			await workspace.putUploadPart(pid, nid, upload.id, 1, encode('abc'), ACTOR);
+
+			await expect(workspace.completeUpload(pid, nid, upload.id, ACTOR)).rejects.toThrow(
+				ResourceExhaustedError,
+			);
+		});
 	});
 
 	it('keeps whitespace-containing paths distinct from protected source paths', async () => {

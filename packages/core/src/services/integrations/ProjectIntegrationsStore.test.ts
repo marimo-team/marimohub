@@ -154,6 +154,33 @@ describe('ProjectIntegrationsStore', () => {
 		).rejects.toThrow(/already exists/);
 	});
 
+	it('keeps integrations listable when two creates compete for the last slot', async () => {
+		const store = makeStore(bucket);
+		const template = await store.create(
+			pid,
+			{ kind: 'echo', name: 'template', config: { token: 't' } },
+			ACTOR,
+		);
+		const head = await (await bucket.get(paths.project(pid).integration(template.id).head))!.json<
+			Record<string, unknown>
+		>();
+		for (let index = 1; index < MAX_INTEGRATIONS_PER_SCOPE - 1; index++) {
+			const id = createIntegrationId();
+			await bucket.put(
+				paths.project(pid).integration(id).head,
+				JSON.stringify({ ...head, id, name: `item-${index}` }),
+			);
+		}
+
+		const results = await Promise.allSettled(
+			['first', 'second'].map((name) =>
+				store.create(pid, { kind: 'echo', name, config: { token: 't' } }, ACTOR),
+			),
+		);
+		expect.soft(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+		await expect(store.list(pid)).resolves.toHaveLength(MAX_INTEGRATIONS_PER_SCOPE);
+	});
+
 	it('follows every delimiter page and enforces the per-scope bound', async () => {
 		const createdAt = new Date(1_700_000_000_000).toISOString();
 		for (let index = 0; index <= MAX_INTEGRATIONS_PER_SCOPE; index++) {
@@ -433,6 +460,28 @@ describe('ProjectIntegrationsStore', () => {
 		expect(detail.current_version).toBe(3);
 		const versions = await store.listVersions(pid, created.id);
 		expect(versions.items.map((v) => v.version)).toEqual([3, 2, 1]);
+	});
+
+	it('keeps the current config readable after losing the head update response', async () => {
+		const store = makeStore(bucket);
+		const created = await store.create(
+			pid,
+			{ kind: 'echo', name: 'prod', config: { token: 'old' } },
+			ACTOR,
+		);
+		const head = paths.project(pid).integration(created.id).head;
+		const put = bucket.put.bind(bucket);
+		const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+			const result = await put(key, value, options);
+			if (key === head) {
+				writes.mockRestore();
+				throw new Error('response lost after commit');
+			}
+			return result;
+		});
+
+		await Promise.allSettled([store.update(pid, created.id, { config: { token: 'new' } }, ACTOR)]);
+		await expect(makeStore(bucket).get(pid, created.id)).resolves.toMatchObject({ id: created.id });
 	});
 
 	it('create removes its version when writing the head fails', async () => {

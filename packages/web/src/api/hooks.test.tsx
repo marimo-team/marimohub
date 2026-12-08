@@ -1215,6 +1215,23 @@ describe('delete mutations and the apps gallery cache', () => {
 });
 
 describe('job history polling', () => {
+	it('removes pruned runs when the server returns the entire remaining history', async () => {
+		const retained = { run_id: 'recent', status: 'succeeded', queued_at: '2026-12-01T12:00:00Z' };
+		const pruned = { run_id: 'older', status: 'succeeded', queued_at: '2026-10-01T12:00:00Z' };
+		let items = [retained, pruned];
+		stubFetch(async () => jsonOk({ items, next_cursor: null }));
+		const { result } = renderHookWithClient(() => useJobRunsQuery(PID, NID, 'job'), {
+			toaster: false,
+		});
+		await waitFor(() => expect(result.current.data).toEqual([retained, pruned]));
+		items = [retained];
+		await act(async () => {
+			await result.current.refetch();
+		});
+		await waitFor(() => expect(result.current.latestRuns).toEqual([retained]));
+		expect(result.current.data).toEqual([retained]);
+	});
+
 	it('reopens exhausted history when a burst of runs leaves a gap between head polls', async () => {
 		let newest = 200;
 		const runs = (first: number, last: number) =>

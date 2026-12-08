@@ -610,6 +610,20 @@ describe.concurrent('DuckDB-Wasm data-query executor', () => {
 		}
 	}, 15_000);
 
+	it('preserves distinct cent amounts in exact decimal query results', async ({ expect }) => {
+		const signal = new AbortController().signal;
+		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(signal);
+		try {
+			const sql = `SELECT amount FROM (VALUES
+				(1234567890123456.01::DECIMAL(18,2)),
+				(1234567890123456.02::DECIMAL(18,2))) t(amount) ORDER BY amount`;
+			const result = await executor.execute(dataQuery(sql), signal);
+			expect(result.rows).toEqual([['1234567890123456.01'], ['1234567890123456.02']]);
+		} finally {
+			executor.terminate();
+		}
+	}, 15_000);
+
 	it('rejects multiple statements and ambient external access', async ({ expect }) => {
 		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(
 			new AbortController().signal,
@@ -722,6 +736,18 @@ describe.concurrent('DuckDB-Wasm worker runtime', () => {
 		await expect(runtime.initialize({ memoryLimitMb: 64 })).resolves.toBeUndefined();
 		await expect(runtime.ping()).resolves.toBeUndefined();
 	}, 15_000);
+
+	it('preserves both values when a join returns columns with the same name', async ({
+		expect,
+		onTestFinished,
+	}) => {
+		const runtime = await initialized(mode, onTestFinished);
+		const preview = await runtime.execute({
+			setup: [],
+			query: { text: 'SELECT a.id, b.id FROM (VALUES (1)) a(id) CROSS JOIN (VALUES (2)) b(id)' },
+		});
+		expect(preview.rows).toEqual([[1, 2]]);
+	});
 
 	it('executes SQL and normalizes Arrow values', async ({ expect, onTestFinished }) => {
 		const runtime = await initialized(mode, onTestFinished);

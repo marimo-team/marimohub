@@ -1143,6 +1143,32 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		expect((await service.getSave(pid, nid, record.active_save!)).state).toBe('expired');
 		expect((await new WorkingBranchStore(env.bucket).read(pid, nid)).active_save).toBeUndefined();
 	});
+	it('admits a new save after retrying interrupted expiry cleanup', async () => {
+		write('dashboard.py', 'captured');
+		vi.mocked(writer.prepareCommit).mockRejectedValueOnce(new Error('provider unavailable'));
+		await expect(save('abandoned')).rejects.toThrow('provider unavailable');
+		const id = (await service.status(pid, nid)).active_save!;
+		const put = env.bucket.put.bind(env.bucket);
+		const head = workingBranchPaths(pid, nid).head;
+		const failure = vi.spyOn(env.bucket, 'put').mockImplementation(async (key, value, options) => {
+			if (
+				key === head &&
+				typeof value === 'string' &&
+				!WorkingBranchRecordSchema.parse(JSON.parse(value)).active_save
+			) {
+				throw new Error('head unavailable');
+			}
+			return put(key, value, options);
+		});
+		const sweepTime = Date.now() + 26 * 3_600_000;
+		await service.pruneExpiredPayloads(sweepTime);
+		failure.mockRestore();
+		expect((await service.getSave(pid, nid, id)).state).toBe('expired');
+
+		await service.pruneExpiredPayloads(sweepTime);
+		await expect(save('fresh-save')).resolves.toMatchObject({ state: 'complete' });
+	});
+
 	it('keeps unresolved remote operations beyond normal retention', async () => {
 		write('dashboard.py', 'captured');
 		vi.mocked(writer.advanceBranch).mockRejectedValueOnce(new Error('response lost'));

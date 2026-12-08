@@ -65,6 +65,13 @@ describe('ConversationService', () => {
 		await expect(service.get(pid, alice, 'not-a-ulid')).rejects.toBeInstanceOf(NotFoundError);
 	});
 
+	it('keeps an explicit conversation title after the first turn', async () => {
+		const service = new ConversationService(new MemoryBucket());
+		const created = await service.create(pid, alice, 'Quarterly sales review');
+		await service.send(pid, alice, created.id, 'Summarize sales', answer('Done'));
+		expect((await service.list(pid, alice))[0]?.title).toBe('Quarterly sales review');
+	});
+
 	it('titles a conversation from its first message and summarizes it in listings', async () => {
 		const service = new ConversationService(new MemoryBucket());
 		const created = await service.create(pid, alice);

@@ -62,6 +62,54 @@ describe('DuckDBWasmDataPreview', () => {
 		).toBe(false);
 	});
 
+	it('reserves a newly initialized slot for the preview that requested it', async () => {
+		const poolExpanded = Promise.withResolvers<void>();
+		const secondExecuting = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		const result = { columns: ['id'], rows: [[1]] };
+		const first = runtime({
+			execute: async () => {
+				await finish.promise;
+				return result;
+			},
+		});
+		const second = runtime({
+			execute: async (program) => {
+				if (program.query.text === 'SELECT 2') secondExecuting.resolve();
+				await finish.promise;
+				return result;
+			},
+		});
+		const preview = new DuckDBWasmDataPreview(
+			vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second),
+			{
+				...options,
+				maxPoolSize: 2,
+				metrics: {
+					increment: vi.fn(),
+					gauge(name, size) {
+						if (name === 'data_preview.duckdb.pool_size' && size === 2) poolExpanded.resolve();
+					},
+				},
+			},
+		);
+		await preview.check();
+		const program = { setup: [], query: { text: 'SELECT 1' } };
+		const active = preview.preview(program);
+		const expanding = preview.preview({ setup: [], query: { text: 'SELECT 2' } });
+		await poolExpanded.promise;
+		const extra = preview.preview(program);
+		const outcomes = Promise.allSettled([active, expanding, extra]);
+		await secondExecuting.promise;
+		finish.resolve();
+		await outcomes;
+		await preview.close();
+
+		await expect(active).resolves.toEqual(result);
+		await expect(expanding).resolves.toEqual(result);
+		await expect(extra).rejects.toThrow('pool is currently full');
+	});
+
 	it('poisons a failed slot and replaces it without retrying the failed query', async () => {
 		const failure = new Error('private runtime detail');
 		const failed = runtime({
