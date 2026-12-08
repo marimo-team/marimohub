@@ -413,7 +413,7 @@ export default defineConfig({
 				files: [
 					'packages/{storage-*,notify-*,auth-*,object-browser-*,embeddings-http}/src/**/*.{ts,tsx,mts,cts}',
 					'packages/{credentials-*,secrets-*,source-control-*,database-browser-*,search-*,metadata-*}/src/**/*.{ts,tsx,mts,cts}',
-					'packages/compute-{commons,container,modal,e2b,cloudflare}/src/**/*.{ts,tsx,mts,cts}',
+					'packages/compute-*/src/**/*.{ts,tsx,mts,cts}',
 				],
 				rules: { 'typescript/no-unsafe-type-assertion': 'error' },
 			},

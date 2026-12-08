@@ -967,6 +967,19 @@ describe('bounded file transport', () => {
 });
 
 describe('bounded exec output', () => {
+	it.each([{}, { success: true, stdout: [], stderr: '' }])(
+		'rejects malformed agent exec results %j',
+		async (payload) => {
+			const instance = makeCompute(new FakeEcs()).create(ID, { reuse: false });
+			await instance.exec('true');
+			vi.mocked(fetch).mockResolvedValueOnce(Response.json(payload));
+			expect(await instance.exec('cmd')).toMatchObject({
+				success: false,
+				error: { code: 'BACKEND_ERROR' },
+			});
+		},
+	);
+
 	it.each([0, Infinity])('supports explicit unlimited timeout %s', async (timeout) => {
 		const instance = makeCompute(new FakeEcs()).create(ID, { reuse: false });
 		await instance.exec('true');

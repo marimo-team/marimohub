@@ -159,12 +159,12 @@ export function parseImagePullMs(message: string | undefined): number | undefine
 	if (message.includes('already present')) return 0;
 	const duration = message.match(/ in ([0-9.hms]+)/)?.[1];
 	if (!duration) return undefined;
+	const unitMs: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
 	let ms = 0;
 	let matched = false;
 	for (const [, value, unit] of duration.matchAll(/([\d.]+)(ms|s|m|h)/g)) {
 		matched = true;
-		ms +=
-			Number(value) * { ms: 1, s: 1000, m: 60_000, h: 3_600_000 }[unit as 'ms' | 's' | 'm' | 'h'];
+		ms += Number(value) * unitMs[unit];
 	}
 	return matched && Number.isFinite(ms) ? Math.round(ms) : undefined;
 }
@@ -258,6 +258,8 @@ function assertDistinctPortRouting(config: KubernetesConfig): void {
 	}
 }
 
+const emptyCounters = { file_write_waves: 0, env_writes: 0, stream_execs: 0, status_polls: 0 };
+
 class KubernetesSandboxInstance implements SandboxInstance {
 	readonly supportsBucketMount = false;
 	private readonly name: string;
@@ -270,7 +272,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 	private resolved = false;
 	private ensuring?: Promise<void>;
 	private execCount = 0;
-	private counters = { file_write_waves: 0, env_writes: 0, stream_execs: 0, status_polls: 0 };
+	private counters = { ...emptyCounters };
 	private firstDataplaneStarted = false;
 	private dataplaneTimings: Timings = {};
 	private lastEnsureTimings?: Timings;
@@ -475,8 +477,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 
 	drainCounters(): Record<string, number> {
 		const counters = { execs: this.execCount, ...this.counters };
-		for (const key of Object.keys(this.counters) as (keyof typeof this.counters)[])
-			this.counters[key] = 0;
+		this.counters = { ...emptyCounters };
 		this.execCount = 0;
 		return counters;
 	}

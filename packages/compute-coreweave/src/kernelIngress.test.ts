@@ -12,7 +12,7 @@ interface Call {
 }
 
 function fakeApi(handlers: {
-	services?: () => { items: { metadata: { name: string; uid: string } }[] };
+	services?: () => unknown;
 	ingressStatus?: number;
 	deleteStatus?: number;
 }) {
@@ -34,6 +34,20 @@ function fakeApi(handlers: {
 const target = { sandboxId: 'abc-123', host: 'abc-123.sandbox.example.com', port: 2718 };
 
 describe('createKernelIngressPublisher', () => {
+	it.each([{}, { items: [null] }, { items: [{ metadata: { name: 'service' } }] }])(
+		'rejects malformed service listings %j before publishing',
+		async (body) => {
+			const { api, calls } = fakeApi({ services: () => body });
+			const publisher = createKernelIngressPublisher({
+				namespace: 'ns',
+				ingressClassName: 'nginx',
+				api,
+			});
+			await expect(publisher.publish(target)).rejects.toThrow('Invalid Kubernetes Service');
+			expect(calls.map((call) => call.method)).toEqual(['GET']);
+		},
+	);
+
 	it('polls at 100 ms while retaining a ten-second retry budget', async () => {
 		vi.mocked(sleep).mockClear();
 		const { api, calls } = fakeApi({});

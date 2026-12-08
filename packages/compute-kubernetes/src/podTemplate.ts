@@ -211,7 +211,17 @@ const templateSchema = z
 				nodeSelector: stringMap.optional(),
 				affinity: object.optional(),
 				tolerations: z.array(object).optional(),
-				topologySpreadConstraints: z.array(object).optional(),
+				topologySpreadConstraints: z
+					.array(
+						z
+							.object({
+								maxSkew: z.number().int().positive(),
+								topologyKey: nonemptyString,
+								whenUnsatisfiable: nonemptyString,
+							})
+							.catchall(z.json()),
+					)
+					.optional(),
 				runtimeClassName: dnsSubdomain.optional(),
 				dnsPolicy: nonemptyString.optional(),
 				dnsConfig: object.optional(),
@@ -277,7 +287,7 @@ export function validatePodTemplate(value: unknown): KubernetesPodTemplate {
 			throw new Error('Pod template volumeMounts must reference a volume in spec.volumes');
 		}
 	}
-	return template as KubernetesPodTemplate;
+	return template;
 }
 
 export function parsePodTemplate(source: string): KubernetesPodTemplate {

@@ -35,7 +35,8 @@ import type {
 	WaitForPortOptions,
 } from '@marimo-hub/core/ports/sandbox';
 import { sleep } from '@marimo-hub/core/duration';
-import type { SandboxId } from '@marimo-hub/core/ids';
+import { isRecord } from '@marimo-hub/core/validation';
+import { SandboxId } from '@marimo-hub/core/ids';
 import { execResult, listFilesFailure, readFileFailure } from '@marimo-hub/core/ports/sandbox';
 import { createFargateClient } from './client';
 import type {
@@ -94,21 +95,15 @@ function errorMessage(error: unknown): string {
 }
 
 function isNotFound(error: unknown): boolean {
-	if (typeof error !== 'object' || error === null) return false;
-	const value = error as {
-		name?: unknown;
-		message?: unknown;
-		statusCode?: unknown;
-		$metadata?: { httpStatusCode?: number };
-	};
+	if (!isRecord(error)) return false;
 	return (
-		value.name === 'ResourceNotFoundException' ||
-		value.name === 'NotFound' ||
-		(value.name === 'ClientException' &&
-			typeof value.message === 'string' &&
-			/(?:not found|does not exist|already stopped|is stopped)/i.test(value.message)) ||
-		value.statusCode === 404 ||
-		value.$metadata?.httpStatusCode === 404
+		error.name === 'ResourceNotFoundException' ||
+		error.name === 'NotFound' ||
+		(error.name === 'ClientException' &&
+			typeof error.message === 'string' &&
+			/(?:not found|does not exist|already stopped|is stopped)/i.test(error.message)) ||
+		error.statusCode === 404 ||
+		(isRecord(error.$metadata) && error.$metadata.httpStatusCode === 404)
 	);
 }
 
@@ -144,19 +139,15 @@ class AgentProtocolError extends Error {
 }
 
 function asJsonRecord(value: unknown): Record<string, unknown> {
-	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+	if (!isRecord(value)) {
 		throw new Error('Fargate agent returned an invalid JSON object');
 	}
-	return value as Record<string, unknown>;
+	return value;
 }
 
 function stringField(body: Record<string, unknown>, key: string): string {
 	if (typeof body[key] !== 'string') throw new Error(`Fargate agent response is missing ${key}`);
 	return body[key];
-}
-
-function textValue(value: unknown): string {
-	return typeof value === 'string' ? value : '';
 }
 
 function agentJsonBody(value: unknown): string {
@@ -458,13 +449,13 @@ class FargateSandboxInstance implements SandboxInstance {
 		}
 	}
 
-	private async request<T>(
+	private async request(
 		path: string,
 		init: RequestInit = {},
 		parse = true,
 		requestedTimeoutMs?: number,
 		maxResponseBytes?: number,
-	): Promise<T> {
+	): Promise<unknown> {
 		await this.ensure();
 		return this.requestAt(
 			this.handle!.privateIp,
@@ -474,10 +465,10 @@ class FargateSandboxInstance implements SandboxInstance {
 			requestedTimeoutMs,
 			AGENT_TRANSPORT_GRACE_MS,
 			maxResponseBytes,
-		) as Promise<T>;
+		);
 	}
 
-	private async requestAt<T>(
+	private async requestAt(
 		privateIp: string,
 		path: string,
 		init: RequestInit = {},
@@ -485,7 +476,7 @@ class FargateSandboxInstance implements SandboxInstance {
 		requestedTimeoutMs?: number,
 		transportGraceMs = AGENT_TRANSPORT_GRACE_MS,
 		maxResponseBytes?: number,
-	): Promise<T> {
+	): Promise<unknown> {
 		const token = deriveAgentToken(this.config.agentSecret, String(this.id));
 		const headers = new Headers(init.headers);
 		headers.set('authorization', `Bearer ${token}`);
@@ -507,7 +498,7 @@ class FargateSandboxInstance implements SandboxInstance {
 		const response = await fetch(`http://${privateIp}:${this.agentPort}${path}`, requestInit);
 		if (!response.ok)
 			throw new AgentHttpError(response.status, `Fargate agent returned HTTP ${response.status}`);
-		if (!parse) return undefined as T;
+		if (!parse) return;
 		if (maxResponseBytes !== undefined) {
 			if (!response.body) throw new Error('Missing agent response');
 			return JSON.parse(
@@ -516,9 +507,9 @@ class FargateSandboxInstance implements SandboxInstance {
 					maxResponseBytes,
 					requestInit.signal ?? new AbortController().signal,
 				),
-			) as T;
+			);
 		}
-		return (await response.json()) as T;
+		return response.json();
 	}
 
 	private commandEnv(extra?: Record<string, string | undefined>): Record<string, string> {
@@ -559,15 +550,17 @@ class FargateSandboxInstance implements SandboxInstance {
 					options?.maxOutputBytes === undefined ? undefined : options.maxOutputBytes * 6 + 4096,
 				),
 			);
-			const stdout = textValue(body.stdout);
-			const stderr = textValue(body.stderr);
+			if (typeof body.success !== 'boolean')
+				throw new Error('Fargate agent returned an invalid exec result');
+			const stdout = stringField(body, 'stdout');
+			const stderr = stringField(body, 'stderr');
 			if (
 				options?.maxOutputBytes !== undefined &&
 				Buffer.byteLength(stdout) + Buffer.byteLength(stderr) > options.maxOutputBytes
 			) {
 				throw new Error('Sandbox output limit exceeded');
 			}
-			return execResult(body.success === true, stdout, stderr);
+			return execResult(body.success, stdout, stderr);
 		} catch (error) {
 			return execResult(false, '', errorMessage(error), 'BACKEND_ERROR');
 		}
@@ -721,7 +714,7 @@ class FargateSandboxInstance implements SandboxInstance {
 			},
 			getLogs: async () => {
 				const logs = asJsonRecord(await this.request(`${path}/logs`, { method: 'GET' }));
-				return { stdout: textValue(logs.stdout), stderr: textValue(logs.stderr) };
+				return { stdout: stringField(logs, 'stdout'), stderr: stringField(logs, 'stderr') };
 			},
 		};
 	}
@@ -880,7 +873,7 @@ export class FargateCompute implements SandboxProvider {
 		const seen = new Set<string>();
 		for (const task of tasks.filter((candidate) => candidate.lastStatus === 'RUNNING')) {
 			const id = tagMap(task.tags).get(SANDBOX_ID_TAG);
-			if (!id || !/^sb-[0-9a-z]{16}$/.test(id)) continue;
+			if (!SandboxId.is(id)) continue;
 			if (seen.has(id)) throw new Error(`Multiple live ECS tasks found for sandbox ${id}`);
 			seen.add(id);
 			const containerName = this.config.containerName ?? DEFAULT_CONTAINER_NAME;
@@ -902,7 +895,7 @@ export class FargateCompute implements SandboxProvider {
 				});
 			}
 			active.push({
-				id: id as SandboxId,
+				id,
 				createdAt: task.createdAt ?? tagMap(task.tags).get(CREATED_AT_TAG),
 				taskArn: arn,
 			});

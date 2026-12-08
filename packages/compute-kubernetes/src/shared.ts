@@ -54,7 +54,12 @@ export function resolveIngressTlsMode(
 ): ResolvedIngressTlsMode {
 	const normalized = mode?.trim().toLowerCase();
 	if (!normalized) return tlsSecretName ? 'secret' : 'controller-default';
-	if (!['disabled', 'default', 'controller-default', 'secret'].includes(normalized)) {
+	if (
+		normalized !== 'disabled' &&
+		normalized !== 'default' &&
+		normalized !== 'controller-default' &&
+		normalized !== 'secret'
+	) {
 		throw new Error(
 			`invalid ingress TLS mode "${mode}" (expected disabled, controller-default, default, or secret)`,
 		);
@@ -66,7 +71,7 @@ export function resolveIngressTlsMode(
 	if (resolved !== 'secret' && tlsSecretName) {
 		throw new Error(`ingress TLS mode "${normalized}" conflicts with a TLS secret name`);
 	}
-	return resolved as ResolvedIngressTlsMode;
+	return resolved;
 }
 
 export function validateIngressHostnameTemplate(
