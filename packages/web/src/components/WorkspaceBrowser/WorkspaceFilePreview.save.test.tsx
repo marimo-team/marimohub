@@ -1,3 +1,4 @@
+import { createRef } from 'react';
 import type { ReactNode } from 'react';
 import { EditorView } from '@codemirror/view';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
@@ -5,6 +6,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { deferred } from '@/test/deferred';
 import { renderWithClient, setupUser } from '@/test/render';
 import { WorkspaceFilePreview } from './WorkspaceFilePreview';
+import type { WorkspaceFilePreviewHandle } from './WorkspaceFilePreview';
 
 const { writeFile } = vi.hoisted(() => ({ writeFile: vi.fn() }));
 
@@ -36,35 +38,35 @@ beforeEach(() => {
 });
 
 async function openEditor() {
-	const onDirtyChange = vi.fn();
+	const previewRef = createRef<WorkspaceFilePreviewHandle>();
 	const user = setupUser();
 	renderWithClient(
 		<WorkspaceFilePreview
 			path="file.txt"
 			access={{ writable: true, read_only_reason: null, protected_paths: [] }}
-			onDirtyChange={onDirtyChange}
+			ref={previewRef}
 		/>,
 		{ toaster: false },
 	);
 	const editor = EditorView.findFromDOM(await screen.findByRole('textbox'))!;
 	const append = (text: string) =>
 		act(() => editor.dispatch({ changes: { from: editor.state.doc.length, insert: text } }));
-	return { append, editor, onDirtyChange, user };
+	return { append, editor, previewRef, user };
 }
 
 it('keeps the discard prompt active for edits typed during an in-flight save', async () => {
 	const saved = deferred<void>();
 	writeFile.mockReturnValue(saved.promise);
-	const { append, user, onDirtyChange } = await openEditor();
+	const { append, user, previewRef } = await openEditor();
 	append(' A');
 	await user.click(screen.getByRole('button', { name: 'Save' }));
 	expect(writeFile).toHaveBeenCalledWith('file.txt', 'initial A');
 	append(' B');
-	expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+	expect(previewRef.current?.dirty).toBe(true);
 	await act(async () => saved.resolve());
 
 	await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
-	expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+	expect(previewRef.current?.dirty).toBe(true);
 });
 
 it('prevents the save shortcut from starting an overlapping write for the same file', async () => {

@@ -3,7 +3,8 @@ import type { FileItem, PreviewContent } from '@marimo-team/react-finder';
 import type { EditorView } from '@codemirror/view';
 import { useQueryClient } from '@tanstack/react-query';
 import { Download, File, Save } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import type { Ref } from 'react';
 import { toast } from 'sonner';
 import { notebookKeys } from '@/api/queryKeys';
 import { Button } from '@/components/ui';
@@ -101,14 +102,18 @@ function CodeEditor({
 	return <div ref={host} className="min-h-0 flex-1 overflow-hidden border-t" />;
 }
 
+export interface WorkspaceFilePreviewHandle {
+	readonly dirty: boolean;
+}
+
 export function WorkspaceFilePreview({
 	path,
 	access,
-	onDirtyChange,
+	ref,
 }: {
 	path: string | null;
 	access: WorkspaceAccess;
-	onDirtyChange: (dirty: boolean) => void;
+	ref?: Ref<WorkspaceFilePreviewHandle>;
 }) {
 	return (
 		<Finder.Preview path={path ?? undefined} read>
@@ -118,7 +123,7 @@ export function WorkspaceFilePreview({
 					item={item}
 					content={content}
 					access={access}
-					onDirtyChange={onDirtyChange}
+					ref={ref}
 				/>
 			)}
 		</Finder.Preview>
@@ -129,12 +134,12 @@ function FilePreviewContent({
 	item,
 	content,
 	access,
-	onDirtyChange,
+	ref,
 }: {
 	item: FileItem | null;
 	content: PreviewContent;
 	access: WorkspaceAccess;
-	onDirtyChange: (dirty: boolean) => void;
+	ref?: Ref<WorkspaceFilePreviewHandle>;
 }) {
 	const store = useFinderStore();
 	const queryClient = useQueryClient();
@@ -144,7 +149,7 @@ function FilePreviewContent({
 		revision: number;
 	} | null>(null);
 	const dirty = document !== null && document.draft !== document.baseline;
-	useLayoutEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
+	useImperativeHandle(ref, () => ({ dirty }), [dirty]);
 	const writing = useRef(false);
 	const [textError, setTextError] = useState(false);
 	const [saving, setSaving] = useState(false);

@@ -1208,9 +1208,8 @@ function useAbortableBrowseMutation<TInput, TData>(
 		},
 		[identityKey],
 	);
-	return useMutation({
-		mutationKey: [identityKey],
-		mutationFn: (input: TInput) => {
+	return useApiMutation(
+		(input: TInput) => {
 			active.current?.abort();
 			const controller = new AbortController();
 			active.current = controller;
@@ -1218,8 +1217,10 @@ function useAbortableBrowseMutation<TInput, TData>(
 				if (active.current === controller) active.current = undefined;
 			});
 		},
-		meta: { suppressErrorToast: true },
-	});
+		undefined,
+		{ suppressErrorToast: true },
+		[identityKey],
+	);
 }
 
 export function useBrowseTablePreview(projectId: string, integrationId: string) {
