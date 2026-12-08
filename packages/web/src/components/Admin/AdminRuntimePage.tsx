@@ -34,9 +34,13 @@ const reclaimBlockedLabels: Record<ReclaimBlockedReason, string> = {
 	kernel_unreachable: 'Kernel is unreachable',
 	destroy_failed: 'Sandbox destroy failed',
 	timeout: 'Reclaim timed out',
-	persistence_required: 'Save failed; retry or explicitly discard edits',
+	persistence_required: 'This session cannot save its edits; reclaim to discard them',
 	stop_pending: 'A stop attempt is still in progress',
 };
+
+function requiresDiscard(reason: Editor['reclaim_blocked_reason']) {
+	return reason === 'attachment_unsupported' || reason === 'persistence_required';
+}
 
 const versionLabels = {
 	current: 'Current version',
@@ -428,7 +432,7 @@ function EditorsTable({
 								<Button
 									isDisabled={
 										editor.reclaim_blocked_reason !== null &&
-										editor.reclaim_blocked_reason !== 'attachment_unsupported'
+										!requiresDiscard(editor.reclaim_blocked_reason)
 									}
 									onPress={() => onReclaim(editor)}
 								>
@@ -461,8 +465,7 @@ function EditorsTable({
 }
 
 function ReclaimSessionDialog({ editor, onClose }: { editor: Editor; onClose: () => void }) {
-	// The provider cannot attach to save, so only a discarding reclaim can succeed.
-	const saveUnsupported = editor.reclaim_blocked_reason === 'attachment_unsupported';
+	const saveUnsupported = requiresDiscard(editor.reclaim_blocked_reason);
 	const [save, setSave] = useState(!saveUnsupported);
 	const reclaim = useReclaimRuntimeSession();
 	return (
@@ -491,7 +494,7 @@ function ReclaimSessionDialog({ editor, onClose }: { editor: Editor; onClose: ()
 				</label>
 				<p className="text-sm text-muted-foreground">
 					{save
-						? 'Saving is best effort and only applies while this session owns its edits. If we cannot safely connect to the sandbox, reclamation stops and keeps the claim. Uncheck this option to discard unsaved edits. Other save failures do not prevent destruction.'
+						? 'The Hub keeps the sandbox if it cannot confirm a required save.'
 						: 'Unsaved edits in this sandbox will be discarded.'}
 				</p>
 				{reclaim.error && (

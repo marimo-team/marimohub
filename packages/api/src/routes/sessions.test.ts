@@ -4770,21 +4770,75 @@ describe('Session routes', () => {
 		return holder;
 	};
 
-	it.each([false, true])(
-		'recovers a failed expiry save through the claimed editor (force=%s)',
-		async (force) => {
-			const holder = await seedEditorHolder({
-				status: 'expired',
-				user_id: ACTOR,
-				started_at: new Date(Date.now() - Millis.hours(1)).toISOString(),
+	async function expiredEditorWithFailedRead(sharing?: Session['editor_sandbox_sharing']) {
+		const holder = await seedEditorHolder({
+			editor_sandbox_sharing: sharing,
+			status: 'expired',
+			started_at: new Date(Date.now() - Millis.hours(1)).toISOString(),
+		});
+		const code = 'print("recovered edits")';
+		const { instance, calls } = makeFakeSandbox({ files: { '/workspace/notebook.py': code } });
+		const read = vi.spyOn(instance, 'readFile').mockRejectedValue(new Error('read failed'));
+		const compute = fakeComputeFrom(instance);
+		return { holder, code, read, calls, compute };
+	}
+
+	it.each([true, false])(
+		'admin reclaims a retained editor after a failed save (save=%s)',
+		async (save) => {
+			const { holder, code, read, calls, compute } = await expiredEditorWithFailedRead();
+			const admin = createTestApi({
+				bucket,
+				compute,
+				userId: MANAGER,
+				deps: { policy: { superAdmins: [MANAGER] } },
 			});
-			const { instance, calls } = makeFakeSandbox({
-				files: { '/workspace/notebook.py': 'print(42)' },
+			const { sessions, notebooks } = admin.deps.services;
+			const path = `/admin/runtime/projects/${pid}/sessions/${holder.session_id}/reclaim`;
+			for (let attempt = 0; attempt < 2; attempt++) {
+				const error = await expectError(await admin.request('POST', path), 409, 'CONFLICT');
+				expect(error.message).toContain('Discard and reclaim');
+				expect(calls.destroy).toBe(0);
+				expect((await sessions.getEditorClaim(pid, nid))?.session_id).toBe(holder.session_id);
+			}
+			await expectError(await owner('POST', sessionsPath()), 409, 'EDIT_SESSION_RETIRING');
+			const previous = await sessions.getSession(pid, holder.session_id);
+			read.mockClear();
+			if (save) read.mockRestore();
+			expect(await expectOk(await admin.request('POST', path, { save }))).toEqual({
+				reclaimed: true,
+				saved: save,
 			});
-			const readFile = vi.spyOn(instance, 'readFile').mockImplementation(async () => {
-				throw new Error('notebook unavailable');
+			const stopped = await sessions.getSession(pid, holder.session_id);
+			expect(stopped.stop).toMatchObject({
+				outcome: 'stopped',
+				force: !save,
+				requested_by: MANAGER,
+				previous_id: previous.stop!.id,
 			});
-			const compute = fakeComputeFrom(instance);
+			if (save) {
+				const source = await notebooks.getNotebookSource(pid, nid);
+				expect((await notebooks.getVersion(pid, nid, source.current_version_id!)).code).toBe(code);
+			} else expect(read).not.toHaveBeenCalled();
+			await expectOk(await admin.request('POST', path, { save }));
+			expect(calls.destroy).toBe(1);
+			expect((await sessions.getEditorClaim(pid, nid))?.session_id).toBeNull();
+			expect((await expectOk<ApiSession>(await owner('POST', sessionsPath()))).session_id).not.toBe(
+				holder.session_id,
+			);
+		},
+	);
+
+	it.each([
+		{ sharing: 'exclusive', role: 'owner', force: false },
+		{ sharing: 'exclusive', role: 'owner', force: true },
+		{ sharing: 'shared', role: 'editor', force: true },
+		{ sharing: 'exclusive', role: 'manager', force: false },
+		{ sharing: 'exclusive', role: 'manager', force: true },
+	] as const)(
+		'recovers a failed expiry save as $role in $sharing mode (force=$force)',
+		async ({ sharing, role, force }) => {
+			const { holder, code, read, calls, compute } = await expiredEditorWithFailedRead(sharing);
 			const api = createTestApi({ bucket, userId: ACTOR, compute });
 			const { sessions, notebooks } = api.deps.services;
 			const lifecycle = new SessionLifecycleService(
@@ -4806,15 +4860,14 @@ describe('Session routes', () => {
 			expect(stored).toMatchObject({ status: 'expired', stop: { outcome: 'retained' } });
 			expect(calls.destroy).toBe(0);
 			expect((await sessions.getEditorClaim(pid, nid))?.session_id).toBe(holder.session_id);
-			await expectError(await api.request('POST', sessionsPath()), 409, 'EDIT_SESSION_RETIRING');
 			expect(await expectPage(await api.request('GET', `/projects/${pid}/sessions`))).toEqual([]);
-			await api.deps.services.projects.addMember(pid, { user_id: MANAGER }, 'manager', ACTOR);
-			const manager = exclusiveApi(MANAGER);
-			expect(await expectOk(await manager('GET', editorSessionPath()))).not.toHaveProperty(
-				'recoverable_session_id',
-			);
+			const actor = role === 'owner' ? ACTOR : STRANGER;
+			if (role !== 'owner')
+				await api.deps.services.projects.addMember(pid, { user_id: actor }, role, ACTOR);
+			const { request } = createTestApi({ bucket, userId: actor, compute });
+			await expectError(await request('POST', sessionsPath()), 409, 'EDIT_SESSION_RETIRING');
 			const editor = await expectOk<{ recoverable_session_id: string }>(
-				await api.request('GET', editorSessionPath()),
+				await request('GET', editorSessionPath()),
 			);
 			expect(editor).toMatchObject({
 				recoverable_session_id: holder.session_id,
@@ -4822,30 +4875,72 @@ describe('Session routes', () => {
 				can_take_over: false,
 			});
 			const path = sessionsPath(`/${editor.recoverable_session_id}`);
-			if (!force) readFile.mockRestore();
-			const direct = await expectOk<ApiSession>(await api.request('GET', path));
+			if (!force) read.mockRestore();
+			const direct = await expectOk<ApiSession>(await request('GET', path));
+			if (sharing === 'exclusive' && role !== 'owner') {
+				expect(direct.can).toMatchObject({ stop: true, attach: false });
+				expect(direct.sandbox_url).toBeUndefined();
+			}
 			expect(direct.stop?.id).toBe(stored.stop!.id);
 			await expectOk(
-				await api.request(
+				await request(
 					'DELETE',
 					`${path}?wait=true&force=${force}&previous_attempt_id=${direct.stop!.id}&request_key=${crypto.randomUUID()}`,
 				),
 			);
 			expect((await sessions.getEditorClaim(pid, nid))?.session_id).toBeNull();
-			expect(await expectOk(await api.request('GET', editorSessionPath()))).not.toHaveProperty(
+			expect(await expectOk(await request('GET', editorSessionPath()))).not.toHaveProperty(
 				'recoverable_session_id',
 			);
 			if (!force) {
 				const source = await notebooks.getNotebookSource(pid, nid);
-				expect((await notebooks.getVersion(pid, nid, source.current_version_id!)).code).toBe(
-					'print(42)',
-				);
+				expect((await notebooks.getVersion(pid, nid, source.current_version_id!)).code).toBe(code);
 			}
 			expect(
-				(await expectOk<ApiSession>(await api.request('POST', sessionsPath()))).session_id,
+				(await expectOk<ApiSession>(await request('POST', sessionsPath()))).session_id,
 			).not.toBe(holder.session_id);
 		},
 	);
+
+	it.each([
+		['exclusive', 'editor'],
+		['exclusive', 'viewer'],
+		['shared', 'viewer'],
+	] as const)('denies recovery of another user’s %s editor to a %s', async (sharing, role) => {
+		const at = new Date().toISOString();
+		const holder = await seedEditorHolder({
+			user_id: ACTOR,
+			editor_sandbox_sharing: sharing,
+			status: 'expired',
+			stop: {
+				id: crypto.randomUUID(),
+				trigger: 'interactive',
+				outcome: 'retained',
+				force: false,
+				requested_at: at,
+				updated_at: at,
+			},
+		});
+		const api = createTestApi({ bucket, userId: STRANGER });
+		await api.deps.services.projects.addMember(pid, { user_id: STRANGER }, role, ACTOR);
+		const state = await api.request('GET', editorSessionPath());
+		if (role === 'editor')
+			expect(await expectOk(state)).not.toHaveProperty('recoverable_session_id');
+		else expect(state.status).toBe(403);
+		await expectError(
+			await api.request(
+				'DELETE',
+				sessionsPath(
+					`/${holder.session_id}?wait=true&force=true&previous_attempt_id=${holder.stop!.id}&request_key=${crypto.randomUUID()}`,
+				),
+			),
+			403,
+			'FORBIDDEN',
+		);
+		expect((await api.deps.services.sessions.getEditorClaim(pid, nid))?.session_id).toBe(
+			holder.session_id,
+		);
+	});
 
 	it('saves an expired editor and admits its successor after persistent probe failures', async () => {
 		const skipped = captureLogEvents('session_reclaim_skipped');

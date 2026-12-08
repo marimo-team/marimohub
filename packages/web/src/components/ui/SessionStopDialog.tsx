@@ -1,5 +1,7 @@
 import { useState, useSyncExternalStore } from 'react';
 import { currentStopDecision, decideStop, subscribeStopDecision } from '@/api/sessionStop';
+import { useUsersQuery } from '@/api/hooks';
+import { UserLabel } from './UserLabel';
 import { DialogModal } from './Dialog';
 import { Button } from './Button';
 import type { Session } from '@/types';
@@ -28,9 +30,10 @@ function failureGuidance(code: string, expired: boolean) {
 
 function StopChoice({ session, decide }: { session: Session; decide: typeof decideStop }) {
 	const [confirmForce, setConfirmForce] = useState(false);
+	const { data: users } = useUsersQuery([session.user_id]);
 	const stop = session.stop!;
 	const expired = session.status === 'expired';
-	const running = !expired && stop.runtime_state === 'running';
+	const running = session.can.attach && !expired && stop.runtime_state === 'running';
 
 	return (
 		<DialogModal
@@ -46,9 +49,15 @@ function StopChoice({ session, decide }: { session: Session; decide: typeof deci
 						: expired
 							? 'This editor expired before its changes could be saved. Its sandbox is retained.'
 							: running
-								? 'Your session is still running. You can keep editing.'
-								: 'The save or runtime state is uncertain. The sandbox has been retained. You can leave it retained for later.'}
+								? 'The session is still running. You can keep editing.'
+								: 'The sandbox is retained for later recovery.'}
 				</p>
+				{session.user_id && (
+					<p className="text-sm">
+						Session started by{' '}
+						<UserLabel user={users?.[session.user_id]} fallbackId={session.user_id} />
+					</p>
+				)}
 				{session.last_durable_capture && (
 					<p className="text-sm">
 						Last durable save: {new Date(session.last_durable_capture.at).toLocaleString()}

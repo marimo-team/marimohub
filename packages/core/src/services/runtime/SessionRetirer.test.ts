@@ -471,6 +471,60 @@ describe('SessionRetirer', () => {
 		);
 	});
 
+	it.each(['retained', 'uncertain'] as const)(
+		'only explicit admin reclaim can discard an expired %s stop',
+		async (outcome) => {
+			const stop = {
+				id: crypto.randomUUID(),
+				outcome,
+				force: false,
+				trigger: 'idle' as const,
+				requested_at: new Date().toISOString(),
+				updated_at: new Date().toISOString(),
+				runtime_state: 'running' as const,
+			};
+			const session = await expiredEditor({ stop, terminating_at: stop.updated_at });
+			const { instance, calls } = makeFakeSandbox();
+			const service = retirer({ create: () => instance, proxy: async () => null });
+			expect(await service.reclaim(session)).toEqual({
+				reclaimed: false,
+				reason: 'persistence_required',
+			});
+			expect(await service.reclaim(session, { requestedBy: ACTOR, save: true })).toEqual({
+				reclaimed: false,
+				reason: 'attachment_unsupported',
+			});
+			expect((await sessions.getSession(projectId, session.session_id)).stop?.id).toBe(stop.id);
+			expect(calls.destroy).toBe(0);
+			expect(await service.reclaim(session, { requestedBy: ACTOR, save: false })).toEqual({
+				reclaimed: true,
+				saved: false,
+			});
+			expect(calls.destroy).toBe(1);
+		},
+	);
+
+	it('does not replace a save in progress with an admin discard', async () => {
+		const session = await expiredEditor();
+		const requested = await sessions.requestStop(projectId, session.session_id);
+		const leaseId = crypto.randomUUID();
+		const leased = (await sessions.claimStop(requested, leaseId))!;
+		await sessions.updateStop(leased, leaseId, { outcome: 'capturing' });
+		const { instance, calls } = makeFakeSandbox();
+		const service = retirer(fakeComputeFrom(instance));
+		expect(await service.reclaim(session, { save: false, requestedBy: ACTOR })).toEqual({
+			reclaimed: false,
+			reason: 'teardown_grace',
+		});
+		expect((await sessions.getSession(projectId, session.session_id)).stop).toMatchObject({
+			id: requested.stop!.id,
+			force: false,
+			outcome: 'capturing',
+			lease_id: leaseId,
+		});
+		expect(calls.destroy).toBe(0);
+	});
+
 	it('waits for a fresh Stop even if the stale reaper expires its record', async () => {
 		vi.useFakeTimers();
 		const { instance, calls } = makeFakeSandbox();

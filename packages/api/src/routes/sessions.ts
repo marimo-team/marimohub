@@ -536,7 +536,7 @@ const EditorSessionStateSchema = z
 		recoverable_session_id: z
 			.string()
 			.optional()
-			.describe("The caller's claimed editor with an unfinished stop they can recover."),
+			.describe('The claimed editor with an unfinished stop the caller is authorized to recover.'),
 		transfer: z.object({ status: z.enum(['requested', 'draining', 'ready']) }).optional(),
 	})
 	.openapi('EditorSessionState');
@@ -1238,10 +1238,10 @@ export async function getEditorSessionState(
 	const claimedSession = claim?.session_id
 		? await deps.services.sessions.getSession(pid, claim.session_id).catch(() => null)
 		: undefined;
+	// Recovery grants control of the stop attempt. Kernel access still requires session.attach.
 	const recoverable =
 		claimedSession?.notebook_id === nid &&
 		sessionPersistsEdits(claimedSession) &&
-		claimedSession.user_id === user.id &&
 		!claimedSession.sandbox_reclaimed_at &&
 		claimedSession.stop &&
 		claimedSession.stop.outcome !== 'stopped' &&

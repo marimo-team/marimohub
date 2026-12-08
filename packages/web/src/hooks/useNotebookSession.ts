@@ -192,12 +192,12 @@ export function useNotebookSession(
 		(error: unknown) => {
 			if (!(error instanceof SessionKeptRunningError)) {
 				setError(toSessionError(error));
-			} else if (error.session.status === 'expired') {
+			} else if (error.session.status === 'expired' || !error.session.can.attach) {
 				commitSession(null);
 				setError({
 					kind: 'request',
 					message:
-						'Your expired editor still holds unsaved changes. Select Retry to review your save options.',
+						'The editor still holds unsaved changes. Select Retry to review the save options.',
 				});
 			} else {
 				commitSession(error.session);

@@ -250,7 +250,7 @@ describe('POST /admin/runtime/projects/{pid}/sessions/{sid}/reclaim', () => {
 			});
 			expect(reclaim).toHaveBeenCalledWith(
 				expect.objectContaining({ session_id: session.session_id }),
-				{ save: true },
+				{ save: true, requestedBy: ACTOR },
 			);
 		} finally {
 			reclaim.mockRestore();
@@ -325,6 +325,72 @@ describe('POST /admin/runtime/projects/{pid}/sessions/{sid}/reclaim', () => {
 			const { request, sandbox, path } = await setup(status);
 			await expectError(await request('POST', path, { save: false }), 409, 'CONFLICT');
 			expect(sandbox.destroy).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each(['resumed', 'competing retry'] as const)(
+		'reports a %s racing an admin discard',
+		async (race) => {
+			const { request, deps, bucket, path, session, sandbox } = await setup('terminating');
+			const { sessions, events } = deps.services;
+			const at = new Date().toISOString();
+			const retained = {
+				...session,
+				stop: {
+					id: crypto.randomUUID(),
+					outcome: 'uncertain' as const,
+					trigger: 'interactive' as const,
+					force: false,
+					requested_at: at,
+					updated_at: at,
+				},
+			};
+			await bucket.put(
+				paths.session(session.project_id, session.session_id),
+				JSON.stringify(retained),
+			);
+			const append = vi.spyOn(events, 'append');
+			const requestStop = sessions.requestStop.bind(sessions);
+			vi.spyOn(sessions, 'requestStop').mockImplementationOnce(async (pid, sid, options) => {
+				if (race === 'resumed') {
+					await sessions.confirmRetainedRuntimeResumed(retained);
+				} else {
+					const winner = await requestStop(pid, sid, {
+						key: crypto.randomUUID(),
+						previousId: retained.stop.id,
+					});
+					await sessions.claimStop(winner, crypto.randomUUID());
+				}
+				return requestStop(pid, sid, options);
+			});
+			const response = await request('POST', path, { save: false });
+			if (race === 'resumed') {
+				await expectError(response, 409, 'CONFLICT');
+				expect(await sessions.getSession(session.project_id, session.session_id)).toMatchObject({
+					status: 'running',
+					stop: { id: retained.stop.id, outcome: 'uncertain' },
+				});
+			} else {
+				expect(response.headers.get('retry-after')).toBe('2');
+				await expectError(response, 503, 'SERVICE_UNAVAILABLE');
+				expect(
+					(await sessions.getSession(session.project_id, session.session_id)).stop,
+				).toMatchObject({
+					previous_id: retained.stop.id,
+					outcome: 'pending',
+					force: false,
+				});
+			}
+			expect(append).toHaveBeenCalledWith(
+				expect.objectContaining({
+					reclaimed: false,
+					reason: race === 'resumed' ? 'not_terminal' : 'stop_pending',
+				}),
+			);
+			expect(sandbox.destroy).not.toHaveBeenCalled();
+			expect(
+				(await sessions.getEditorClaim(session.project_id, session.notebook_id))?.session_id,
+			).toBe(session.session_id);
 		},
 	);
 

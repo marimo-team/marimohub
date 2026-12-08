@@ -162,6 +162,7 @@ const sessionResponse = (outcome: 'retained' | 'stopped') =>
 			data: {
 				session_id: 'session-a',
 				status: outcome === 'stopped' ? 'terminated' : 'running',
+				can: { attach: true, stop: true },
 				stop: { id: 'attempt', outcome },
 			} as Session,
 		},

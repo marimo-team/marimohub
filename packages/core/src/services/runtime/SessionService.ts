@@ -67,6 +67,7 @@ import type { SurfaceId } from './surfaces/types';
 import { assertValidKernelAuthToken } from './kernelAuth';
 import {
 	ACTIVE_STATUSES,
+	isInactive,
 	isTerminal,
 	nextStatus,
 	PRESENT_STATUSES,
@@ -1172,6 +1173,14 @@ export class SessionService {
 		const attemptId = crypto.randomUUID();
 		return this.mutate(projectId, id, (current) => {
 			const previous = current.stop;
+			// A retained runtime can resume without changing its stop ID.
+			if (
+				request.trigger === 'reconcile' &&
+				request.requestedBy &&
+				request.previousId &&
+				(!isInactive(current.status) || previous?.id !== request.previousId)
+			)
+				return null;
 			if (request.unreachableEditorGraceMs !== undefined) {
 				if (current.status !== 'expired' || current.sandbox_reclaimed_at || previous) return null;
 				// Claim the stop in the same CAS as the grace check so an active probe can reset it.
