@@ -52,15 +52,14 @@ export function podSandboxId(metadata?: V1ObjectMeta): string | undefined {
 	return current ?? legacy;
 }
 
-export function podMetadata(o: EnsureSandboxOptions, template?: V1ObjectMeta): V1ObjectMeta {
-	const labels = { ...template?.labels, ...o.extraLabels };
-	for (const key of reservedPodLabels) delete labels[key];
-
-	const annotations: Record<string, string> = {
-		...template?.annotations,
-		[SANDBOX_ID_ANNOTATION]: o.sandboxId,
-		[legacySandboxId]: o.sandboxId,
-	};
+export function withNotebookMetadata(
+	metadata: V1ObjectMeta,
+	notebook?: EnsureSandboxOptions['notebook'],
+	computeProfile?: string,
+) {
+	const labels = { ...metadata.labels };
+	const annotations = { ...metadata.annotations };
+	for (const key of annotationKeys.notebookTitle) delete annotations[key];
 	let remaining = remainingAnnotationBytes(Object.entries(annotations));
 	function addIfFits(key: string, value: string) {
 		const bytes = Buffer.byteLength(key) + Buffer.byteLength(value);
@@ -69,18 +68,33 @@ export function podMetadata(o: EnsureSandboxOptions, template?: V1ObjectMeta): V
 			remaining -= bytes;
 		}
 	}
-	if (o.computeProfile) addIfFits(COMPUTE_PROFILE_ANNOTATION, o.computeProfile);
-	if (o.notebook) {
-		addIfFits(legacyNotebookTitle, o.notebook.title);
-		addIfFits(NOTEBOOK_TITLE_ANNOTATION, o.notebook.title);
+	if (computeProfile) addIfFits(COMPUTE_PROFILE_ANNOTATION, computeProfile);
+	if (notebook) {
+		addIfFits(legacyNotebookTitle, notebook.title);
+		addIfFits(NOTEBOOK_TITLE_ANNOTATION, notebook.title);
 		Object.assign(
 			labels,
-			labelOf('projectId', o.notebook.projectId),
-			labelOf('notebookId', o.notebook.notebookId),
+			labelOf('projectId', notebook.projectId),
+			labelOf('notebookId', notebook.notebookId),
 		);
 	}
-	return {
-		...managedMetadata(o, { ...labels, ...labelOf('sandboxName', o.name) }),
-		annotations,
-	};
+	return { name: metadata.name, namespace: metadata.namespace, labels, annotations };
+}
+
+export function podMetadata(o: EnsureSandboxOptions, template?: V1ObjectMeta): V1ObjectMeta {
+	const labels = { ...template?.labels, ...o.extraLabels };
+	for (const key of reservedPodLabels) delete labels[key];
+
+	return withNotebookMetadata(
+		{
+			...managedMetadata(o, { ...labels, ...labelOf('sandboxName', o.name) }),
+			annotations: {
+				...template?.annotations,
+				[SANDBOX_ID_ANNOTATION]: o.sandboxId,
+				[legacySandboxId]: o.sandboxId,
+			},
+		},
+		o.notebook,
+		o.computeProfile,
+	);
 }

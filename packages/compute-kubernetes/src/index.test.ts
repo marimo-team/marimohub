@@ -90,6 +90,7 @@ function makeWorld(opts?: {
 	>();
 
 	const client: K8sClient = {
+		setNotebookIdentity: vi.fn(),
 		reconcileRoutes: vi.fn(async () => {}),
 		ensure: async (o) => {
 			ensured.push(o);
@@ -367,7 +368,17 @@ describe('KubernetesCompute', () => {
 			};
 			await compute.create(SANDBOX_ID, { notebook }).ready!();
 			expect(world.ensured[0].notebook).toEqual(notebook);
-			await compute.connectExisting(SANDBOX_ID).ready!();
+			const claimed = compute.connectExisting(SANDBOX_ID);
+			await claimed.ready!();
+			const signal = new AbortController().signal;
+			await claimed.setNotebookIdentity!(notebook, signal);
+			expect(world.client.setNotebookIdentity).toHaveBeenCalledExactlyOnceWith(
+				NAME,
+				SANDBOX_ID,
+				'pod-uid',
+				notebook,
+				signal,
+			);
 			expect(world.ensured).toHaveLength(1);
 			await compute.connectExisting(SANDBOX_ID).destroy();
 			expect(world.deleted).toEqual([NAME]);

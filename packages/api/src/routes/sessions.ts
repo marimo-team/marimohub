@@ -56,6 +56,7 @@ import {
 	createSandboxId,
 	createSessionId,
 	deferOrAwait,
+	withDeadline,
 	DomainError,
 	marimoAiContributor,
 	marimoConfigToSessionEnv,
@@ -2591,6 +2592,25 @@ async function startNotebookSessionOnce(
 					record: toComputeResourceRecord(requestedComputeProfile.resources),
 				};
 		observer.tag('compute_profile', appliedComputeProfile.name);
+		const notebookIdentity = { projectId: pid, notebookId: nid, title: notebook.meta.title };
+		const handoff = async () => {
+			if (!warmClaim) return;
+			await deps.warmPool!.handoff(warmClaim);
+			const { sandbox } = warmClaim;
+			const setIdentity = sandbox.setNotebookIdentity?.bind(sandbox);
+			if (!setIdentity) return;
+			void deferOrAwait(
+				deps.backgroundWork,
+				'warm_pool.notebook_identity',
+				() =>
+					withDeadline((signal) => setIdentity(notebookIdentity, signal), {
+						timeoutMs: 5_000,
+						timeoutError: () => new Error('Warm sandbox notebook identity update timed out'),
+					}),
+				deps.metrics,
+				{ sandbox_id: sandboxId, session_id: sessionId },
+			);
+		};
 		const provisionOptions = (): Parameters<SandboxProvisioner['provision']>[0] => ({
 			onSandboxDestroyed: recordSandboxCleanup,
 			sandboxId,
@@ -2598,7 +2618,7 @@ async function startNotebookSessionOnce(
 			userId: user.id,
 			notebookId: nid,
 			hostname,
-			notebook: { projectId: pid, notebookId: nid, title: notebook.meta.title },
+			notebook: notebookIdentity,
 			bucket: sandbox.bucket,
 			bucketHandle,
 			workspaceLimits: notebooks.workspace.limits,
@@ -2945,9 +2965,7 @@ async function startNotebookSessionOnce(
 								handoff: () => Promise<void>;
 								provision: () => Promise<ProvisionResult>;
 							}>({
-								handoff: async () => {
-									if (warmClaim) await deps.warmPool!.handoff(warmClaim);
-								},
+								handoff,
 								async provision(): Promise<ProvisionResult> {
 									const { baseUrl, publicUrl, cookiePartitioned } =
 										await sandboxExposure.prepare(exposureCtx);

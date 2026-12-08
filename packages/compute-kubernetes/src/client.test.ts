@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import type * as K8s from '@kubernetes/client-node';
 import type { Readable, Writable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotebookId, ProjectId, SandboxId } from '@marimo-hub/core/ids';
@@ -9,6 +10,7 @@ const k8sMock = vi.hoisted(() => {
 
 	const core = {
 		createNamespacedPod: vi.fn(),
+		patchNamespacedPod: vi.fn(),
 		createNamespacedService: vi.fn(),
 		readNamespacedService: vi.fn(),
 		replaceNamespacedService: vi.fn(),
@@ -50,14 +52,16 @@ const k8sMock = vi.hoisted(() => {
 	return { CoreV1Api, NetworkingV1Api, KubeConfig, Exec, core, net, exec, kubeConfigs };
 });
 
-vi.mock('@kubernetes/client-node', () => ({
+vi.mock('@kubernetes/client-node', async (importOriginal) => ({
+	...(await importOriginal<typeof K8s>()),
 	CoreV1Api: k8sMock.CoreV1Api,
 	NetworkingV1Api: k8sMock.NetworkingV1Api,
 	KubeConfig: k8sMock.KubeConfig,
 	Exec: k8sMock.Exec,
 }));
 
-import { createK8sClient } from './client';
+import { createK8sClient, podManifest } from './client';
+import { remainingAnnotationBytes } from '@marimo-hub/compute-commons';
 import { parsePodTemplate } from './podTemplate';
 import { projectedToken } from './podTemplate.testUtils';
 import {
@@ -97,6 +101,7 @@ function podAbsent(times = 1): void {
 beforeEach(() => {
 	for (const fn of [
 		k8sMock.core.createNamespacedPod,
+		k8sMock.core.patchNamespacedPod,
 		k8sMock.core.createNamespacedService,
 		k8sMock.core.readNamespacedService,
 		k8sMock.core.replaceNamespacedService,
@@ -127,6 +132,100 @@ describe('createK8sClient', () => {
 		image: 'kernel',
 		ports: [{ port: 2718, host: '' }],
 	};
+
+	const notebook = {
+		projectId: 'proj-aaaaaaaaaaaaaaaa' as ProjectId,
+		notebookId: 'nb-aaaaaaaaaaaaaaaa' as NotebookId,
+		title: '📚 Sales',
+	};
+	function setNotebookIdentity(uid = OWNED_POD.metadata.uid) {
+		return createK8sClient({ namespace: sandbox.namespace }).setNotebookIdentity(
+			sandbox.name,
+			sandbox.sandboxId,
+			uid,
+			notebook,
+			new AbortController().signal,
+		);
+	}
+
+	it('patches the observed Pod version with the same notebook identity as a cold start', async () => {
+		const warm = podManifest(sandbox).metadata!;
+		const cold = podManifest({ ...sandbox, notebook }).metadata!;
+		const { uid, resourceVersion } = OWNED_POD.metadata;
+		k8sMock.core.readNamespacedPod.mockResolvedValueOnce({
+			metadata: { ...warm, uid, resourceVersion },
+		});
+		await setNotebookIdentity();
+		expect(k8sMock.core.patchNamespacedPod).toHaveBeenCalledWith(
+			{
+				name: sandbox.name,
+				namespace: sandbox.namespace,
+				body: [
+					{ op: 'test', path: '/metadata/uid', value: uid },
+					{ op: 'test', path: '/metadata/resourceVersion', value: resourceVersion },
+					{ op: 'add', path: '/metadata/labels', value: cold.labels },
+					{ op: 'add', path: '/metadata/annotations', value: cold.annotations },
+				],
+			},
+			expect.anything(),
+		);
+	});
+
+	it.each([0, 1])(
+		'budgets a Unicode title against live annotations (%i bytes short of the legacy title)',
+		async (shortfall) => {
+			const legacyTitle = 'marimohub.io/notebook-title';
+			const annotations = {
+				...OWNED_POD.metadata.annotations,
+				'hub.marimo.io/compute-profile': 'edit',
+				'operator/padding': '',
+			};
+			const remaining = remainingAnnotationBytes(Object.entries(annotations));
+			annotations['operator/padding'] = 'x'.repeat(
+				remaining - Buffer.byteLength(legacyTitle + notebook.title) + shortfall,
+			);
+			k8sMock.core.readNamespacedPod.mockResolvedValueOnce({
+				metadata: { ...OWNED_POD.metadata, annotations },
+			});
+			await setNotebookIdentity();
+			const { body } = k8sMock.core.patchNamespacedPod.mock.calls[0][0];
+			expect(body).toContainEqual({
+				op: 'add',
+				path: '/metadata/annotations',
+				value: {
+					...annotations,
+					...(shortfall === 0 ? { [legacyTitle]: notebook.title } : {}),
+				},
+			});
+			expect(body).toContainEqual({
+				op: 'add',
+				path: '/metadata/labels',
+				value: expect.objectContaining({ 'hub.marimo.io/notebook-id': notebook.notebookId }),
+			});
+		},
+	);
+
+	it.each([
+		{ labels: {} },
+		{ annotations: { [SANDBOX_ID_ANNOTATION]: 'another-sandbox' } },
+		{
+			annotations: {
+				[SANDBOX_ID_ANNOTATION]: SANDBOX_ID,
+				'marimohub.io/sandbox-id': 'another-sandbox',
+			},
+		},
+	])('skips the patch when ownership changes on the same Pod: %j', async (change) => {
+		k8sMock.core.readNamespacedPod.mockResolvedValueOnce({
+			metadata: { ...OWNED_POD.metadata, resourceVersion: '3', ...change },
+		});
+		await expect(setNotebookIdentity()).rejects.toThrow('changed');
+		expect(k8sMock.core.patchNamespacedPod).not.toHaveBeenCalled();
+	});
+
+	it('skips the patch when the claimed Pod was replaced before the read', async () => {
+		await expect(setNotebookIdentity('old-uid')).rejects.toThrow('changed');
+		expect(k8sMock.core.patchNamespacedPod).not.toHaveBeenCalled();
+	});
 
 	it.each([
 		{ 'marimohub.io/sandbox-id': SANDBOX_ID },

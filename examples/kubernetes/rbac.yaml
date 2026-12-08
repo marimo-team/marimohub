@@ -25,7 +25,7 @@ metadata:
 rules:
   - apiGroups: ['']
     resources: ['pods']
-    verbs: ['create', 'get', 'list', 'watch', 'delete']
+    verbs: ['create', 'get', 'list', 'watch', 'patch', 'delete']
   # `update` on services: a reconnect reconciles the Service so it picks up
   # newly reserved surface ports rather than 409-ing on the re-create.
   - apiGroups: ['']

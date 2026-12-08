@@ -123,6 +123,60 @@ async function seedEditorClaim(
 afterEach(() => vi.restoreAllMocks());
 
 describe('session warm sandbox assignment', () => {
+	it.each(['denied', 'timeout'])(
+		'keeps the assigned sandbox and reports a %s metadata update once',
+		async (failure) => {
+			const w = await setup();
+			await w.warmPool.sweep();
+			const member = (await w.warmPool.store.read()).pools[0].members[0];
+			const metrics = { increment: vi.fn(), gauge: vi.fn() };
+			const api = createTestApi({
+				bucket: w.bucket,
+				compute: w.compute,
+				deps: { warmPool: w.warmPool, metrics },
+			});
+			const log = captureLogEvents('background_work_failed');
+			const patch = Promise.withResolvers<void>();
+			const setIdentity = vi.fn((_notebook: unknown, _signal: AbortSignal) => patch.promise);
+			if (failure === 'denied')
+				setIdentity.mockRejectedValue(Object.assign(new Error('Forbidden'), { code: 403 }));
+			w.fake.instance.setNotebookIdentity = setIdentity;
+			vi.useFakeTimers();
+			try {
+				const response = await expectOk<Session>(await api.request('POST', w.path));
+				expect(setIdentity).toHaveBeenCalledExactlyOnceWith(
+					{ projectId: w.project.id, notebookId: w.notebook.id, title: 'Notebook' },
+					expect.any(AbortSignal),
+				);
+				if (failure === 'timeout') {
+					await vi.advanceTimersByTimeAsync(4_999);
+					expect(setIdentity.mock.calls[0][1].aborted).toBe(false);
+					await vi.advanceTimersByTimeAsync(1);
+					expect(setIdentity.mock.calls[0][1].aborted).toBe(true);
+					patch.reject(new Error('Late transport failure'));
+				}
+				await vi.advanceTimersByTimeAsync(0);
+				expect(log.events()).toEqual([
+					expect.objectContaining({
+						operation: 'warm_pool.notebook_identity',
+						error: failure === 'denied' ? { name: 'Error', code: 403 } : { name: 'Error' },
+						sandbox_id: member.sandbox_id,
+						session_id: response.session_id,
+					}),
+				]);
+				expect(
+					metrics.increment.mock.calls.filter(([metric]) => metric === 'background.failed'),
+				).toEqual([['background.failed', 1, { label: 'warm_pool.notebook_identity' }]]);
+				expect(
+					await w.services.sessions.getSession(w.project.id, response.session_id),
+				).toMatchObject({ status: 'running', sandbox_id: member.sandbox_id });
+			} finally {
+				patch.resolve();
+				vi.useRealTimers();
+			}
+		},
+	);
+
 	it.each(['edit', 'app'] as const)('claims the %s profile from a warm pool', async (mode) => {
 		const w = await setup({}, undefined, mode);
 		await w.warmPool.sweep();
@@ -145,6 +199,8 @@ describe('session warm sandbox assignment', () => {
 			const w = await setup({}, lifetime);
 			await w.warmPool.sweep();
 			const original = (await w.warmPool.store.read()).pools[0].members[0];
+			const setIdentity = vi.fn(async () => {});
+			w.fake.instance.setNotebookIdentity = setIdentity;
 			expect(original.sandbox_deadline_at).toBe(original.checked_at + lifetime);
 			if (scenario === 'legacy-warm') {
 				await w.warmPool.store.mutate((record) => {
@@ -166,6 +222,7 @@ describe('session warm sandbox assignment', () => {
 					scenario === 'cold-fallback' ? now + lifetime : original.checked_at + lifetime,
 				).toISOString(),
 			);
+			expect(setIdentity).toHaveBeenCalledTimes(scenario === 'cold-fallback' ? 0 : 1);
 			if (scenario === 'cold-fallback') expect(stored.sandbox_id).not.toBe(original.sandbox_id);
 			else expect(stored.sandbox_id).toBe(original.sandbox_id);
 		},

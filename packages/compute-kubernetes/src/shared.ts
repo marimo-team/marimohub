@@ -266,6 +266,13 @@ export interface K8sExecOptions {
  * seam: tests pass an in-memory fake, production passes the real client.
  */
 export interface K8sClient {
+	setNotebookIdentity(
+		name: string,
+		sandboxId: SandboxId,
+		uid: string,
+		notebook: SandboxNotebook,
+		signal: AbortSignal,
+	): Promise<void>;
 	/**
 	 * Read the Pod and create it only if absent; reconcile Service and Ingress routes.
 	 * `createdPod` is false on reconnect, including a create lost to another writer.
