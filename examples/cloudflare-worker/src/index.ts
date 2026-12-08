@@ -299,9 +299,9 @@ export default {
 				);
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
-			return new Response(
-				JSON.stringify({ success: false, error: { code: 'CONFIG_ERROR', message } }),
-				{ status: 500, headers: { 'content-type': 'application/json' } },
+			return Response.json(
+				{ success: false, error: { code: 'CONFIG_ERROR', message } },
+				{ status: 500 },
 			);
 		}
 		return executionContext.run(ctx, () => api.fetch(request, env, ctx));

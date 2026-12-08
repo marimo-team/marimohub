@@ -950,8 +950,7 @@ describe('NotebookProposalService', () => {
 		expect(second).toEqual(first);
 		expect(reusable?.proposal).toEqual(proposal);
 		expect(reusable?.publication.state).toBe('published');
-		expect(openChangeRequest).toHaveBeenCalledOnce();
-		expect(openChangeRequest).toHaveBeenCalledWith(
+		expect(openChangeRequest).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({
 				repository: 'owner/repo',
 				baseBranch: 'main',

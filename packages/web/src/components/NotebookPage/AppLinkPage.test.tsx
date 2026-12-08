@@ -69,27 +69,25 @@ function linkFetch(
 		const url = input instanceof Request ? input.url : String(input);
 		if (url.includes('/api/v1/deep-links/')) {
 			if (options.resolve) return options.resolve();
-			return new Response(
-				JSON.stringify(
-					options.missing
-						? { success: false, error: { code: 'NOT_FOUND', message: 'App link not found' } }
-						: {
-								success: true,
-								data: {
-									target: { kind: 'app', project_id: PID, notebook_id: NID },
-									app: {
-										project_id: PID,
-										project_name: 'Sales',
-										notebook_id: NID,
-										title: 'Forecast',
-										url: `/projects/${PID}/notebooks/${NID}/app`,
-										your_role: 'viewer',
-										can: { run: true },
-									},
+			return Response.json(
+				options.missing
+					? { success: false, error: { code: 'NOT_FOUND', message: 'App link not found' } }
+					: {
+							success: true,
+							data: {
+								target: { kind: 'app', project_id: PID, notebook_id: NID },
+								app: {
+									project_id: PID,
+									project_name: 'Sales',
+									notebook_id: NID,
+									title: 'Forecast',
+									url: `/projects/${PID}/notebooks/${NID}/app`,
+									your_role: 'viewer',
+									can: { run: true },
 								},
 							},
-				),
-				{ status: options.missing ? 404 : 200, headers: { 'content-type': 'application/json' } },
+						},
+				{ status: options.missing ? 404 : 200 },
 			);
 		}
 		return existing(input, init);
@@ -291,12 +289,12 @@ describe('AppLinkPage', () => {
 		expect(existing).not.toHaveBeenCalled();
 		await act(async () =>
 			resolveResponse(
-				new Response(
-					JSON.stringify({
+				Response.json(
+					{
 						success: false,
 						error: { code: 'NOT_FOUND', message: 'App link not found' },
-					}),
-					{ status: 404, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: 404 },
 				),
 			),
 		);
@@ -332,19 +330,17 @@ describe('AppLinkPage', () => {
 			let unavailable = true;
 			const { existing, fetch } = linkFetch({
 				resolve: async () =>
-					new Response(
-						JSON.stringify(
-							unavailable
-								? {
-										success: false,
-										error: { code: 'SERVICE_UNAVAILABLE', message: 'Temporarily unavailable' },
-									}
-								: {
-										success: true,
-										data: { target: { kind: 'app', project_id: PID, notebook_id: NID } },
-									},
-						),
-						{ status: unavailable ? 503 : 200, headers: { 'content-type': 'application/json' } },
+					Response.json(
+						unavailable
+							? {
+									success: false,
+									error: { code: 'SERVICE_UNAVAILABLE', message: 'Temporarily unavailable' },
+								}
+							: {
+									success: true,
+									data: { target: { kind: 'app', project_id: PID, notebook_id: NID } },
+								},
+						{ status: unavailable ? 503 : 200 },
 					),
 			});
 			if (boot)

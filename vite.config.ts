@@ -2,6 +2,7 @@ import cloudflare from '@cloudflare/oxlint-config/vite-plus';
 import { vitestTaskCache } from '@marimo-hub/vite-config';
 import { defineConfig } from 'vite-plus';
 
+const postgresImports = ['@marimo-hub/postgres-runtime', '@marimo-hub/postgres-runtime/*'];
 const typeSafeSources = '{apps,packages,examples}/*/src';
 
 // Root Vite+ workspace config. Per-package configs live in each package and
@@ -30,7 +31,6 @@ export default defineConfig({
 		),
 		plugins: [
 			'react',
-			'react-hooks',
 			'react-perf',
 			'promise',
 			'typescript',
@@ -76,11 +76,26 @@ export default defineConfig({
 
 			// --- consistency + bug-catchers ---
 			'eslint/eqeqeq': ['error', 'always', { null: 'ignore' }],
+			'eslint/no-extend-native': 'error',
+			'eslint/no-useless-computed-key': 'error',
+			'eslint/operator-assignment': 'error',
+			'eslint/prefer-exponentiation-operator': 'error',
+			'eslint/prefer-numeric-literals': 'error',
 			'eslint/prefer-const': 'error',
 			'eslint/prefer-template': 'error',
 			'eslint/prefer-object-has-own': 'error',
 			'oxc/no-accumulating-spread': 'error',
 			'react/button-has-type': 'error',
+			'unicorn/consistent-date-clone': 'error',
+			'unicorn/no-length-as-slice-end': 'error',
+			'unicorn/no-new-buffer': 'error',
+			'unicorn/no-unnecessary-array-splice-count': 'error',
+			'unicorn/no-useless-collection-argument': 'error',
+			'unicorn/no-useless-error-capture-stack-trace': 'error',
+			'unicorn/no-useless-iterator-to-array': 'error',
+			'unicorn/prefer-negative-index': 'error',
+			'unicorn/prefer-response-static-json': 'error',
+			'unicorn/prefer-string-trim-start-end': 'error',
 			'unicorn/no-unnecessary-slice-end': 'error',
 			'unicorn/prefer-array-flat-map': 'error',
 			'unicorn/prefer-import-meta-properties': 'error',
@@ -103,6 +118,9 @@ export default defineConfig({
 			'promise/no-return-in-finally': 'error',
 			'typescript/return-await': ['error', 'in-try-catch'],
 
+			'typescript/adjacent-overload-signatures': 'error',
+			'typescript/consistent-generic-constructors': 'error',
+			'typescript/unified-signatures': 'error',
 			'typescript/consistent-type-imports': 'error',
 			'typescript/consistent-type-exports': 'error',
 			'typescript/no-mixed-enums': 'error',
@@ -314,6 +332,7 @@ export default defineConfig({
 			// --- react hooks correctness (packages/web) ---
 			'react-hooks/rules-of-hooks': 'error',
 			'react-hooks/exhaustive-deps': 'warn',
+			'react/no-object-type-as-default-prop': 'error',
 			'react/no-unstable-nested-components': 'error',
 
 			// --- imports / architecture ---
@@ -364,6 +383,7 @@ export default defineConfig({
 					'vitest/no-test-prefixes': 'error',
 					'vitest/no-unneeded-async-expect-function': 'error',
 					'vitest/prefer-called-once': 'error',
+					'vitest/prefer-called-exactly-once-with': 'error',
 					'vitest/prefer-to-be': 'error',
 					'vitest/prefer-equality-matcher': 'error',
 					'vitest/prefer-to-be-object': 'error',
@@ -392,6 +412,8 @@ export default defineConfig({
 			{
 				files: [
 					'packages/{storage-*,notify-*,auth-*,object-browser-*,embeddings-http}/src/**/*.{ts,tsx,mts,cts}',
+					'packages/{credentials-*,secrets-*,source-control-*,database-browser-*,search-*,metadata-*}/src/**/*.{ts,tsx,mts,cts}',
+					'packages/compute-{commons,container,modal,e2b,cloudflare}/src/**/*.{ts,tsx,mts,cts}',
 				],
 				rules: { 'typescript/no-unsafe-type-assertion': 'error' },
 			},
@@ -474,6 +496,16 @@ export default defineConfig({
 				},
 			},
 			{
+				files: ['packages/**', 'apps/**', 'examples/**'],
+				rules: {
+					'no-restricted-imports': ['error', { patterns: postgresImports }],
+				},
+			},
+			{
+				files: ['packages/config/**', 'apps/server/src/postgresWorker.ts'],
+				rules: { 'no-restricted-imports': 'off' },
+			},
+			{
 				files: ['packages/core/**', 'packages/api/**'],
 				rules: {
 					'no-restricted-imports': [
@@ -493,27 +525,12 @@ export default defineConfig({
 								'@marimo-hub/search-*',
 								'@marimo-hub/embeddings-*',
 								'@marimo-hub/duckdb-wasm-runtime',
-								'@marimo-hub/postgres-runtime',
+								'@marimo-hub/duckdb-wasm-runtime/*',
+								...postgresImports,
 								'@marimo-hub/notebook-bridge',
 								'@marimo-hub/notebook-bridge/*',
 							],
 						},
-					],
-				},
-			},
-			{
-				files: ['packages/**', 'apps/**', 'examples/**'],
-				excludeFiles: [
-					'packages/config/**',
-					'packages/core/**',
-					'packages/api/**',
-					'packages/postgres-runtime/**',
-					'apps/server/src/postgresWorker.ts',
-				],
-				rules: {
-					'no-restricted-imports': [
-						'error',
-						{ patterns: ['@marimo-hub/postgres-runtime', '@marimo-hub/postgres-runtime/*'] },
 					],
 				},
 			},
@@ -557,7 +574,7 @@ export default defineConfig({
 									message: 'Import the specific search subpath, such as contracts or paths.',
 								},
 							],
-							patterns: ['@marimo-hub/postgres-runtime', '@marimo-hub/postgres-runtime/*'],
+							patterns: postgresImports,
 						},
 					],
 				},

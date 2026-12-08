@@ -13,10 +13,7 @@ export function testPrivateKey(): string {
 }
 
 export function response(value: unknown, status = 200): Response {
-	return new Response(JSON.stringify(value), {
-		status,
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json(value, { status });
 }
 
 /**

@@ -24,10 +24,7 @@ const KINDS: ProjectAlertKind[] = [
 ];
 
 function ok(data: unknown) {
-	return new Response(JSON.stringify({ success: true, data }), {
-		status: 200,
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json({ success: true, data });
 }
 
 function destinationPage(items: ProjectAlertDestination[]) {
@@ -165,12 +162,12 @@ describe('ProjectAlertsPanel', () => {
 		let unavailable = true;
 		renderPanel([], async () =>
 			unavailable
-				? new Response(
-						JSON.stringify({
+				? Response.json(
+						{
 							success: false,
 							error: { code: 'SERVICE_UNAVAILABLE', message: 'Unavailable' },
-						}),
-						{ status: 503, headers: { 'content-type': 'application/json' } },
+						},
+						{ status: 503 },
 					)
 				: ok(destinationPage([])),
 		);
@@ -274,12 +271,12 @@ describe('ProjectAlertsPanel', () => {
 		renderPanel([], async (input, init) => {
 			const method = input instanceof Request ? input.method : (init?.method ?? 'GET');
 			if (method === 'POST') {
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: { code: 'VALIDATION_ERROR', message: 'Invalid webhook URL' },
-					}),
-					{ status: 422, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: 422 },
 				);
 			}
 			return ok(destinationPage([]));
@@ -321,12 +318,12 @@ describe('ProjectAlertsPanel', () => {
 		renderPanel([destination], async (input, init) => {
 			const method = input instanceof Request ? input.method : (init?.method ?? 'GET');
 			if (method === 'DELETE') {
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: { code: 'PRECONDITION_FAILED', message: 'Stale destination' },
-					}),
-					{ status: 412, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: 412 },
 				);
 			}
 			return ok(destinationPage([destination]));
@@ -351,12 +348,12 @@ describe('ProjectAlertsPanel', () => {
 			if (method !== 'POST') return ok(destinationPage([destination]));
 			attempts++;
 			if (attempts === 1) {
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: { code: 'SERVICE_UNAVAILABLE', message: 'Delivery response was lost' },
-					}),
-					{ status: 503, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: 503 },
 				);
 			}
 			return ok({ ...destination, verified_at: '2026-08-12T12:05:00.000Z' });
@@ -383,12 +380,12 @@ describe('ProjectAlertsPanel', () => {
 			const method = input instanceof Request ? input.method : (init?.method ?? 'GET');
 			if (method !== 'POST') return ok(destinationPage([destination]));
 			attempts++;
-			return new Response(
-				JSON.stringify({
+			return Response.json(
+				{
 					success: false,
 					error: { code: 'SERVICE_UNAVAILABLE', message: 'Delivery response was lost' },
-				}),
-				{ status: 503, headers: { 'content-type': 'application/json' } },
+				},
+				{ status: 503 },
 			);
 		});
 

@@ -134,7 +134,7 @@ function renderObject(schema: JsonSchema, base: string): string {
 }
 
 function collectRows(schema: JsonSchema, base: string, rows: string[], blocks: string[]): void {
-	const required = new Set(schema.required ?? []);
+	const required = new Set(schema.required);
 	for (const [name, prop] of Object.entries(schema.properties ?? {})) {
 		const path = base === '' ? name : `${base}.${name}`;
 		const union = discriminatedUnion(prop);

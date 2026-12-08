@@ -57,6 +57,8 @@ export interface SchemaFormProps {
 	secretSources?: SecretSources;
 }
 
+const defaultSecretSources: SecretSources = { inline: true, references: [] };
+
 /** Controlled form for the integration JSON Schema dialect. */
 export function SchemaForm({
 	schema,
@@ -65,7 +67,7 @@ export function SchemaForm({
 	onChange,
 	errors,
 	editing,
-	secretSources = { inline: true, references: [] },
+	secretSources = defaultSecretSources,
 }: SchemaFormProps) {
 	const groups = groupFields(schema, hints);
 	const requiredFields = new Set(schema.required);

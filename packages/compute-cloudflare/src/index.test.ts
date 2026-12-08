@@ -677,6 +677,7 @@ describe('bounded file transport', () => {
 
 	it.each([
 		'data: invalid-json\n\n',
+		'data: {"type":42}\n\ndata: {"type":"complete","exitCode":0}\n\n',
 		'data: {"type":"stdout","data":"aGk="}\n\n',
 		'data: {"type":"stdout","data":"aGk="}\n\ndata: {"type":"complete","exitCode":1}\n\n',
 		'data: {"type":"stdout","data":"aGk="}\n\ndata: {"type":"stderr","data":"x"}\n\ndata: {"type":"complete","exitCode":0}\n\n',

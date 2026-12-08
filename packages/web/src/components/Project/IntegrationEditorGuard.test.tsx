@@ -11,7 +11,9 @@ import {
 
 beforeEach(() => installMatchMedia(false));
 
-function Form({ onClose = () => {} }: { onClose?: () => void }) {
+const noop = () => {};
+
+function Form({ onClose = noop }: { onClose?: () => void }) {
 	const [value, setValue] = useState('');
 	const [saved, setSaved] = useState('');
 	const guard = useIntegrationGuard();

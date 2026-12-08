@@ -89,26 +89,23 @@ function setup(
 					? options.projectStatus
 					: undefined;
 		if (status)
-			return new Response(
-				JSON.stringify({ success: false, error: { code: 'NOT_FOUND', message: 'Unavailable' } }),
-				{ status, headers: { 'content-type': 'application/json' } },
+			return Response.json(
+				{ success: false, error: { code: 'NOT_FOUND', message: 'Unavailable' } },
+				{ status },
 			);
 		if (url.pathname === '/api/v1/apps') {
 			if (options.appsResponse) return options.appsResponse(url);
 			const q = url.searchParams.get('q') ?? '';
-			return new Response(
-				JSON.stringify({
-					success: true,
-					data: {
-						items: items.filter((item) => item.title.includes(q)),
-						next_cursor: null,
-						...(url.searchParams.has('project_id')
-							? { project: { id: PID, name: 'Analytics', your_role: 'app-user' } }
-							: {}),
-					},
-				}),
-				{ headers: { 'content-type': 'application/json' } },
-			);
+			return Response.json({
+				success: true,
+				data: {
+					items: items.filter((item) => item.title.includes(q)),
+					next_cursor: null,
+					...(url.searchParams.has('project_id')
+						? { project: { id: PID, name: 'Analytics', your_role: 'app-user' } }
+						: {}),
+				},
+			});
 		}
 		if (isReload && options.projectReloadRole) {
 			const body = (await (await existing(input, init)).json()) as {

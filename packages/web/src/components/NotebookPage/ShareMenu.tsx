@@ -9,10 +9,12 @@ import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
 import { withBasePath } from '@/lib/basePath';
 import { shareableNotebookQuery } from '@/lib/notebookUrls';
 
+const emptyOptions: DropdownMenuOption[] = [];
+
 export function ShareUrlMenu({
 	label,
 	successMessage,
-	options = [],
+	options = emptyOptions,
 	onAction,
 	showLabel = false,
 }: {

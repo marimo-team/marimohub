@@ -178,9 +178,7 @@ app.openapi(capabilitiesRoute, (c) => {
 		search: {
 			available: Boolean(deps.search),
 			semantic: deps.search?.service.supportsSemantic ?? false,
-			kinds: [
-				...new Set(deps.search?.service.sources.flatMap((source) => [...source.kinds]) ?? []),
-			],
+			kinds: [...new Set(deps.search?.service.sources.flatMap((source) => [...source.kinds]))],
 		},
 		chat: { available: chatAvailable(deps) },
 		data_browser: {

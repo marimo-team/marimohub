@@ -17,6 +17,7 @@
  * validate against the live E2B SDK (versions shift method shapes); the
  * fake-injected path is fully covered by tests.
  */
+import { asRecord } from '@marimo-hub/core/validation';
 import {
 	validateOutputBudget,
 	readBoundedFile,
@@ -121,16 +122,13 @@ export interface E2bSandboxHandle {
 }
 
 /**
- * E2B's SDK takes an `ArrayBuffer`, not a `Uint8Array`. Slice to the view's own
+ * E2B's SDK takes an `ArrayBuffer`, not a `Uint8Array`. Copy the view's own
  * range — passing `.buffer` straight through would send the whole backing buffer
  * whenever the caller handed us a subarray.
  */
 function toE2bData(content: string | Uint8Array): string | ArrayBuffer {
 	if (typeof content === 'string') return content;
-	return content.buffer.slice(
-		content.byteOffset,
-		content.byteOffset + content.byteLength,
-	) as ArrayBuffer;
+	return new Uint8Array(content).buffer;
 }
 
 export interface E2bSandboxInfo {
@@ -763,10 +761,14 @@ export function createE2bClient(
 
 function commandExitResult(error: unknown): E2bExecResult {
 	// Nonzero exits carry their output on CommandExitError; transport faults do not.
-	const result = error as Partial<E2bExecResult> | null;
-	if (result && typeof result.exitCode === 'number')
-		return { stdout: result.stdout ?? '', stderr: result.stderr ?? '', exitCode: result.exitCode };
-	throw error;
+	const result = asRecord(error);
+	if (
+		typeof result?.exitCode !== 'number' ||
+		(result.stdout != null && typeof result.stdout !== 'string') ||
+		(result.stderr != null && typeof result.stderr !== 'string')
+	)
+		throw error;
+	return { stdout: result.stdout ?? '', stderr: result.stderr ?? '', exitCode: result.exitCode };
 }
 
 function isE2bSdk(module: unknown): module is E2bSdk {

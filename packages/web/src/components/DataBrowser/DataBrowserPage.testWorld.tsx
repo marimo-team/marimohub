@@ -75,16 +75,13 @@ export const sparkEntry: IntegrationEntry = {
 const SNIPPET = 'from pyiceberg.catalog import load_catalog\n\ncatalog = load_catalog("lake")';
 
 function ok(data: unknown) {
-	return new Response(JSON.stringify({ success: true, data }), {
-		status: 200,
-		headers: { 'Content-Type': 'application/json' },
-	});
+	return Response.json({ success: true, data });
 }
 
 function failed(message: string) {
-	return new Response(
-		JSON.stringify({ success: false, error: { code: 'SERVICE_UNAVAILABLE', message } }),
-		{ status: 503, headers: { 'Content-Type': 'application/json' } },
+	return Response.json(
+		{ success: false, error: { code: 'SERVICE_UNAVAILABLE', message } },
+		{ status: 503 },
 	);
 }
 
@@ -251,16 +248,16 @@ function makeFetch({
 			const override = catalogResponse?.(target);
 			if (override) return override;
 			if (namespacesDown) {
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: {
 							code: 'SERVICE_UNAVAILABLE',
 							message: 'The catalog answered HTTP 503.',
 							request_id: 'browse-req-123',
 						},
-					}),
-					{ status: 503, headers: { 'Content-Type': 'application/json' } },
+					},
+					{ status: 503 },
 				);
 			}
 			const parent = target.searchParams.get('parent');

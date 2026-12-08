@@ -1223,8 +1223,7 @@ describe('Read visibility (MARIMOHUB_DEFAULT_ROLE)', () => {
 		await expectOk(await alertsOwner('PATCH', `/projects/${pid}`, { default_role: 'none' }));
 		await expectOk(await alertsOwner('PATCH', `/projects/${pid}`, { default_role: 'none' }));
 		await host.runAll();
-		expect(deliver).toHaveBeenCalledOnce();
-		expect(deliver).toHaveBeenCalledWith(
+		expect(deliver).toHaveBeenCalledExactlyOnceWith(
 			pid,
 			'project.default_access_changed',
 			expect.objectContaining({

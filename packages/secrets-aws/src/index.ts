@@ -157,13 +157,17 @@ function selectJsonKey(secretString: string, key: string): string {
 			'AWS Secrets Manager value is not valid JSON for the requested selection.',
 		);
 	}
-	if (typeof parsed !== 'object' || parsed === null || !Object.hasOwn(parsed, key)) {
+	const field =
+		typeof parsed === 'object' && parsed !== null
+			? Object.getOwnPropertyDescriptor(parsed, key)
+			: undefined;
+	if (!field) {
 		throw new SecretResolutionError(
 			'invalid_value',
 			'AWS Secrets Manager value does not contain the requested JSON key.',
 		);
 	}
-	const value = (parsed as Record<string, unknown>)[key];
+	const value: unknown = field.value;
 	return typeof value === 'string' ? value : JSON.stringify(value);
 }
 

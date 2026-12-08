@@ -112,7 +112,7 @@ function useProjectAlertsPanelState({
 		editor?.destination?.kinds.filter((kind) => !Object.hasOwn(LABELS, kind)) ?? [];
 	const hasSelectedKinds = (editor?.kinds.length ?? 0) > 0 || unknownKinds.length > 0;
 	const selectableKindSet = new Set(selectableKinds);
-	const selectedKindSet = new Set(editor?.kinds ?? []);
+	const selectedKindSet = new Set(editor?.kinds);
 	const visibleGroups = GROUPS.map((group) => ({
 		...group,
 		kinds: group.kinds.filter((kind) => selectableKindSet.has(kind)),

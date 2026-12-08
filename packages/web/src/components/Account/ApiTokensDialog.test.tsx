@@ -18,10 +18,7 @@ const tokenMeta = (over: Partial<ApiToken> = {}): ApiToken => ({
 });
 
 function ok(data: unknown, status = 200) {
-	return new Response(JSON.stringify({ success: true, data }), {
-		status,
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json({ success: true, data }, { status });
 }
 
 /** Route the dialog's requests; the GET list serves `tokens` (mutable). */
@@ -42,12 +39,12 @@ function makeFetch(
 		if (url.includes('/projects') && method === 'GET') {
 			projectAttempts++;
 			if (projectAttempts <= (options.projectFailures ?? 0)) {
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: { code: 'UNAVAILABLE', message: 'Projects unavailable' },
-					}),
-					{ status: 503, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: 503 },
 				);
 			}
 			return ok({ items: options.projects ?? [], next_cursor: null });
@@ -297,12 +294,12 @@ describe('ApiTokensDialog', () => {
 					return ok({ items: [], next_cursor: null });
 				}
 				if (String(input).includes('/me/tokens') && method === 'GET') return ok([]);
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: { code: 'RESOURCE_EXHAUSTED', message: 'Token limit reached' },
-					}),
-					{ status: 429, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: 429 },
 				);
 			}),
 		);

@@ -32,7 +32,7 @@ describe('decodeUtf8PreservingBom', () => {
 	it('decodes only the supplied byte view without modifying it', () => {
 		const bytes = new TextEncoder().encode('x\ufeffcafé🐍z');
 		const original = new Uint8Array(bytes);
-		const view = bytes.subarray(1, bytes.length - 1);
+		const view = bytes.subarray(1, -1);
 		expect(decodeUtf8PreservingBom(view)).toBe('\ufeffcafé🐍');
 		expect(bytes).toEqual(original);
 	});
@@ -106,7 +106,7 @@ describe('UTF-8 byte budgets', () => {
 	it('decodes a byte view without reading outside it or mutating the source', () => {
 		const encoded = new TextEncoder().encode('xé😀z');
 		const original = new Uint8Array(encoded);
-		const view = encoded.subarray(1, encoded.length - 1);
+		const view = encoded.subarray(1, -1);
 		expect(utf8HeadBytes(view, 5.5)).toBe('é');
 		expect(utf8HeadBytes(view, Infinity)).toBe('é😀');
 		expect(utf8HeadBytes(view.subarray(0, 0), Infinity)).toBe('');

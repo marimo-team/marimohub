@@ -1,6 +1,11 @@
 import { PreconditionFailedError } from '@marimo-hub/core/errors';
 import type { Pool } from 'pg';
 import type { MetadataTransaction, MetadataStore } from '@marimo-hub/core/ports/metadata';
+import type {
+	BucketGetOptions,
+	BucketGetResult,
+	BucketObjectBody,
+} from '@marimo-hub/core/ports/bucket';
 import { compareBucketKeys } from '@marimo-hub/core/ports/bucket';
 import { classifyMetadataKey } from '@marimo-hub/core/storage/metadata-keys';
 import { guardedTransaction } from './transactions';
@@ -61,12 +66,13 @@ export async function runScopedTransaction<T>(
 					);
 					return operation;
 				};
+				function get(key: string): Promise<BucketObjectBody | null>;
+				function get(key: string, options?: BucketGetOptions): Promise<BucketGetResult>;
+				function get(key: string, options?: BucketGetOptions): Promise<BucketGetResult> {
+					return invoke(() => getRecord(client, identity.namespace, key, options, true), [key]);
+				}
 				const records: MetadataStore = {
-					get: ((key, options) =>
-						invoke(
-							() => getRecord(client, identity.namespace, key, options, true),
-							[key],
-						)) as MetadataStore['get'],
+					get,
 					head: (key) => invoke(() => headRecord(client, identity.namespace, key), [key]),
 					put: (key, value, options) =>
 						invoke(() => putRecord(client, identity.namespace, key, value, options), [key]),

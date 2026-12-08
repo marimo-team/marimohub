@@ -147,8 +147,7 @@ describe('SqlWorkspace', () => {
 
 		await screen.findByRole('columnheader', { name: 'value' });
 		expect(screen.getByRole('button', { name: '1' })).toHaveAttribute('title', 'Copy cell');
-		expect(hookMocks.executeQuery).toHaveBeenCalledOnce();
-		expect(hookMocks.executeQuery).toHaveBeenCalledWith({
+		expect(hookMocks.executeQuery).toHaveBeenCalledExactlyOnceWith({
 			sql: 'SELECT 1 AS value',
 			signal: expect.any(AbortSignal),
 		});

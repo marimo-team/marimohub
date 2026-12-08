@@ -42,10 +42,9 @@ function sleep(ms: number): Promise<void> {
 export function removeUndefined<V>(
 	obj: Readonly<Record<string, V | undefined>>,
 ): Record<string, V> {
-	return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as Record<
-		string,
-		V
-	>;
+	return Object.fromEntries(
+		Object.entries(obj).filter((entry): entry is [string, V] => entry[1] !== undefined),
+	);
 }
 
 export interface GitCloneOptions {

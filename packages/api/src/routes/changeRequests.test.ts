@@ -538,7 +538,7 @@ describe('change request routes', () => {
 			number: 17,
 			url: 'https://github.com/owner/repo/pull/17',
 		});
-		expect(openChangeRequest).toHaveBeenCalledWith(
+		expect(openChangeRequest).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({
 				repository: 'owner/repo',
 				baseBranch: 'main',

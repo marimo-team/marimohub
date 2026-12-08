@@ -88,8 +88,7 @@ describe('logical storage', () => {
 				[rawList, 1000],
 				[metaList, Math.min(limit, 1000)],
 			] as const) {
-				expect(spy).toHaveBeenCalledOnce();
-				expect(spy).toHaveBeenCalledWith(
+				expect(spy).toHaveBeenCalledExactlyOnceWith(
 					expect.objectContaining({ delimiter: '/', limit: pageLimit }),
 				);
 			}

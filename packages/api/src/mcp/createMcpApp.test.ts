@@ -99,12 +99,9 @@ describe('MCP OAuth app', () => {
 			const path = new URL(request.url).pathname;
 			if (path.endsWith('/api/sessions')) {
 				kernelAuthorizations.push(request.headers.get('Authorization'));
-				return new Response(
-					JSON.stringify({
-						'kernel-one': { filename: '/workspace/renamed.py', path: '/workspace/renamed.py' },
-					}),
-					{ headers: { 'Content-Type': 'application/json' } },
-				);
+				return Response.json({
+					'kernel-one': { filename: '/workspace/renamed.py', path: '/workspace/renamed.py' },
+				});
 			}
 			if (path.endsWith('/api/kernel/execute')) {
 				kernelAuthorizations.push(request.headers.get('Authorization'));
@@ -779,8 +776,7 @@ describe('MCP OAuth app', () => {
 				error: 'too_many_requests',
 				error_description: 'Try again later',
 			});
-			expect(consume).toHaveBeenCalledOnce();
-			expect(consume).toHaveBeenCalledWith(endpoint);
+			expect(consume).toHaveBeenCalledExactlyOnceWith(endpoint);
 		},
 	);
 

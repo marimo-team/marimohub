@@ -128,19 +128,18 @@ it('reconnects even when an app link points to the current URL', () => {
 it.each([403, 404, 503])(
 	'shows target resolution failure %s without starting a session or accepting old queries',
 	async (status) => {
-		const fetch = vi.fn(
-			async () =>
-				new Response(
-					JSON.stringify({
-						success: false,
-						error: {
-							code:
-								status === 404 ? 'NOT_FOUND' : status === 403 ? 'FORBIDDEN' : 'SERVICE_UNAVAILABLE',
-							message: 'Target unavailable',
-						},
-					}),
-					{ status, headers: { 'content-type': 'application/json' } },
-				),
+		const fetch = vi.fn(async () =>
+			Response.json(
+				{
+					success: false,
+					error: {
+						code:
+							status === 404 ? 'NOT_FOUND' : status === 403 ? 'FORBIDDEN' : 'SERVICE_UNAVAILABLE',
+						message: 'Target unavailable',
+					},
+				},
+				{ status },
+			),
 		);
 		vi.stubGlobal('fetch', fetch);
 		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

@@ -846,8 +846,7 @@ describe('createFromEnv external adapter libraries', () => {
 				},
 			});
 			expect(claim?.member.sandbox_id).toBe(ready.sandbox_id);
-			expect(compute.create).toHaveBeenCalledOnce();
-			expect(compute.create).toHaveBeenCalledWith(ready.sandbox_id, {
+			expect(compute.create).toHaveBeenCalledExactlyOnceWith(ready.sandbox_id, {
 				image: undefined,
 				resources: {},
 				reuse: false,

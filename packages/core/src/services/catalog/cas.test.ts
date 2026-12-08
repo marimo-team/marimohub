@@ -124,8 +124,7 @@ describe('withCasRetry', () => {
 		expect(onConflict).toHaveBeenNthCalledWith(1, 0, precondition);
 		expect(onConflict).toHaveBeenNthCalledWith(2, 1, precondition);
 		expect(onConflict).toHaveBeenNthCalledWith(3, 2, precondition);
-		expect(onExhausted).toHaveBeenCalledOnce();
-		expect(onExhausted).toHaveBeenCalledWith(precondition);
+		expect(onExhausted).toHaveBeenCalledExactlyOnceWith(precondition);
 	});
 
 	it('does not attach a cause when zero retries run', async () => {

@@ -2623,8 +2623,7 @@ describe('capture transport budgets', () => {
 				expect(await readSessionArtifacts(instance, MOUNT)).toEqual({});
 				await captureWorkspace(instance, bucket, projectId, notebookId, MOUNT, mode);
 				await readSessionArtifacts(instance, MOUNT);
-				expect(warn).toHaveBeenCalledOnce();
-				expect(warn).toHaveBeenCalledWith(
+				expect(warn).toHaveBeenCalledExactlyOnceWith(
 					expect.stringContaining(
 						'New sandbox changes will not be saved; stored content is preserved',
 					),

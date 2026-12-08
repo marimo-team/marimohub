@@ -18,10 +18,7 @@ function stubFetch(impl: (url: string, init?: RequestInit) => Response) {
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
-	return new Response(JSON.stringify(body), {
-		status,
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json(body, { status });
 }
 
 /** Run an exchange expected to fail and return the thrown error message. */

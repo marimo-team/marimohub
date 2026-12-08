@@ -961,8 +961,7 @@ describe('ProjectService', () => {
 			const resolve = vi.spyOn(identities, 'getUniqueByEmails');
 
 			expect(await projects.claimPendingInvites()).toBe(1);
-			expect(resolve).toHaveBeenCalledOnce();
-			expect(resolve).toHaveBeenCalledWith(['known@example.com', 'unknown@example.com']);
+			expect(resolve).toHaveBeenCalledExactlyOnceWith(['known@example.com', 'unknown@example.com']);
 			const snapshotAfterClaim = await catalog.getCurrentSnapshot();
 			expect(await projects.claimPendingInvites()).toBe(0);
 			expect((await catalog.getCurrentSnapshot()).snapshot_id).toBe(snapshotAfterClaim.snapshot_id);

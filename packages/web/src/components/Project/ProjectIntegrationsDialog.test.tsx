@@ -161,23 +161,26 @@ const s3Entry = (name: string, overrides: Partial<IntegrationEntry> = {}) => ({
 });
 
 function ok(data: unknown, status = 200, headers: Record<string, string> = {}) {
-	return new Response(JSON.stringify({ success: true, data }), {
-		status,
-		headers: { 'content-type': 'application/json', ...headers },
-	});
+	return Response.json(
+		{ success: true, data },
+		{
+			status,
+			headers: { 'content-type': 'application/json', ...headers },
+		},
+	);
 }
 
 function notFound() {
-	return new Response(
-		JSON.stringify({ success: false, error: { code: 'NOT_FOUND', message: 'disabled' } }),
-		{ status: 404, headers: { 'content-type': 'application/json' } },
+	return Response.json(
+		{ success: false, error: { code: 'NOT_FOUND', message: 'disabled' } },
+		{ status: 404 },
 	);
 }
 
 function serverError() {
-	return new Response(
-		JSON.stringify({ success: false, error: { code: 'INTERNAL', message: 'boom' } }),
-		{ status: 500, headers: { 'content-type': 'application/json' } },
+	return Response.json(
+		{ success: false, error: { code: 'INTERNAL', message: 'boom' } },
+		{ status: 500 },
 	);
 }
 

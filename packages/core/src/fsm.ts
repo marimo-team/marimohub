@@ -20,7 +20,7 @@ export interface StateMachineConfig<S extends string, E extends string> {
 export function createStateMachine<S extends string, E extends string>(
 	config: StateMachineConfig<S, E>,
 ): StateMachine<S, E> {
-	const terminal = new Set<S>(config.terminal ?? []);
+	const terminal = new Set<S>(config.terminal);
 	return {
 		next(state, event) {
 			const to = config.transitions[state]?.[event];
