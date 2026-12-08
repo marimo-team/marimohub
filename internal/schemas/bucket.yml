@@ -78,6 +78,48 @@ paths:
       responses:
         '204':
           description: Stored.
+  /projects/{pid}/cancelled-notebook-moves/{nid}.json:
+    summary: Identifies uncommitted destination writes that arrive after a move is
+      cancelled.
+    parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: nid
+        in: path
+        required: true
+        schema:
+          type: string
+    x-mutability: last-writer-wins
+    x-owner: NotebookMoveService
+    get:
+      operationId: read_projects_cancelled_notebook_moves_json
+      summary: Read CancelledNotebookMove
+      tags:
+        - notebook
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CancelledNotebookMove'
+    put:
+      operationId: write_projects_cancelled_notebook_moves_json
+      summary: Write CancelledNotebookMove
+      tags:
+        - notebook
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelledNotebookMove'
+      responses:
+        '204':
+          description: Stored.
   /_system/search/projects/{pid}/{source}/head.json:
     summary: Current search snapshot or retained deletion tombstone.
     parameters:
@@ -1806,6 +1848,42 @@ paths:
       responses:
         '204':
           description: Stored.
+  /projects/{pid}/integrations/_admissions.json:
+    summary: Reservations for concurrent integration creates in this scope.
+    parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+    x-mutability: cas
+    x-owner: ProjectIntegrationsStore
+    get:
+      operationId: read_projects_integrations_admissions_json
+      summary: Read IntegrationAdmissions
+      tags:
+        - integration
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationAdmissions'
+    put:
+      operationId: write_projects_integrations_admissions_json
+      summary: Write IntegrationAdmissions
+      tags:
+        - integration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IntegrationAdmissions'
+      responses:
+        '204':
+          description: Stored.
   /projects/{pid}/integrations/{iid}/integration.json:
     summary: 'Project integration head: kind, name, enabled, current_version pointer.'
     parameters:
@@ -1890,6 +1968,37 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/IntegrationVersionRecord'
+      responses:
+        '204':
+          description: Stored.
+  /_system/integrations/_admissions.json:
+    summary: Reservations for concurrent integration creates in this scope.
+    parameters: []
+    x-mutability: cas
+    x-owner: OrgIntegrationsStore
+    get:
+      operationId: read_system_integrations_admissions_json
+      summary: Read IntegrationAdmissions
+      tags:
+        - integration
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationAdmissions'
+    put:
+      operationId: write_system_integrations_admissions_json
+      summary: Write IntegrationAdmissions
+      tags:
+        - integration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IntegrationAdmissions'
       responses:
         '204':
           description: Stored.
@@ -3450,8 +3559,17 @@ components:
           enum:
             - preparing
             - copying
+            - cancelling
+            - releasing
             - published
             - complete
+        cleanup:
+          type: string
+          enum:
+            - destination
+            - cancellation
+            - source
+            - release
         lease:
           anyOf:
             - type: object
@@ -3586,6 +3704,10 @@ components:
               additionalProperties: false
             move_id:
               type: string
+            workspace_generation:
+              type: string
+              format: ulid
+              pattern: ^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$
           required:
             - schema_version
             - id
@@ -3628,6 +3750,10 @@ components:
                         properties:
                           version_id:
                             type: string
+                          content_updated_at:
+                            type: string
+                            format: date-time
+                            pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z))$
                           html_snapshot:
                             type: object
                             properties:
@@ -3726,6 +3852,8 @@ components:
                   anyOf:
                     - type: string
                     - type: 'null'
+                prune_cutoff:
+                  type: string
                 commit:
                   anyOf:
                     - type: string
@@ -3781,6 +3909,13 @@ components:
         - snapshots
         - meta
         - source_record
+    CancelledNotebookMove:
+      type: object
+      properties:
+        move_id:
+          type: string
+      required:
+        - move_id
     SearchHead:
       type: object
       properties:
@@ -4998,6 +5133,8 @@ components:
     Snapshot:
       type: object
       properties:
+        parent_snapshot_id:
+          type: string
         snapshot_id:
           type: string
         schema_version:
@@ -5828,6 +5965,8 @@ components:
         working_notebook:
           type: string
           pattern: ^nb-[0-9a-z]{16}$
+        auto_title:
+          type: boolean
         permission_decisions:
           maxItems: 24
           type: array
@@ -6004,6 +6143,10 @@ components:
           additionalProperties: false
         move_id:
           type: string
+        workspace_generation:
+          type: string
+          format: ulid
+          pattern: ^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$
       required:
         - schema_version
         - id
@@ -6099,6 +6242,10 @@ components:
           additionalProperties: false
         move_id:
           type: string
+        workspace_generation:
+          type: string
+          format: ulid
+          pattern: ^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$
       required:
         - preview
         - schema_version
@@ -6142,6 +6289,10 @@ components:
                     properties:
                       version_id:
                         type: string
+                      content_updated_at:
+                        type: string
+                        format: date-time
+                        pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z))$
                       html_snapshot:
                         type: object
                         properties:
@@ -6240,6 +6391,8 @@ components:
               anyOf:
                 - type: string
                 - type: 'null'
+            prune_cutoff:
+              type: string
             commit:
               anyOf:
                 - type: string
@@ -6724,6 +6877,8 @@ components:
                 - url
                 - head_branch
                 - head_commit
+            previous_root_head:
+              type: string
           required:
             - state
             - updated_at
@@ -7743,6 +7898,19 @@ components:
         - notebook_id
         - project_id
         - created_at
+    IntegrationAdmissions:
+      maxItems: 500
+      type: array
+      items:
+        type: object
+        properties:
+          id:
+            type: string
+          staged_etag:
+            type: string
+        required:
+          - id
+          - staged_etag
     IntegrationRecord:
       type: object
       properties:
@@ -8831,6 +8999,9 @@ components:
             - publishing
             - complete
             - expired
+        purge_publication:
+          type: boolean
+          const: true
         notebook:
           type: object
           properties:
@@ -8914,6 +9085,10 @@ components:
               additionalProperties: false
             move_id:
               type: string
+            workspace_generation:
+              type: string
+              format: ulid
+              pattern: ^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$
           required:
             - schema_version
             - id

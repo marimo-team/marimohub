@@ -54,7 +54,11 @@ export function useProjectChatController(pid: string) {
 	const mounted = useRef(true);
 	const activeCid = useRef(cid);
 	useLayoutEffect(() => {
-		activeCid.current = cid;
+		if (activeCid.current !== cid) {
+			setDraft('');
+			setError(null);
+			activeCid.current = cid;
+		}
 	}, [cid]);
 	useLayoutEffect(() => {
 		mounted.current = true;
@@ -164,13 +168,14 @@ export function useProjectChatController(pid: string) {
 		}
 		try {
 			const created = await create.mutateAsync(content);
-			if (!mounted.current) return;
+			if (!mounted.current || activeCid.current !== cid) return;
 			// The new conversation's session mounts on the next render; the queue
 			// delivers the message once it is ready.
 			chat.enqueue(content, created.conversation.id);
+			activeCid.current = created.conversation.id;
 			setParams({ conversation: created.conversation.id }, { replace: true });
 		} catch (cause) {
-			if (mounted.current) {
+			if (mounted.current && activeCid.current === cid) {
 				setDraft((current) => current || content);
 				setError(cause instanceof Error ? cause.message : 'Unable to send your message.');
 			}
@@ -227,7 +232,9 @@ export function useProjectChatController(pid: string) {
 		}
 		try {
 			const created = await create.mutateAsync('Notebook chat');
-			if (mounted.current) setParams({ conversation: created.conversation.id, notebook: '1' });
+			if (!mounted.current || activeCid.current !== cid) return;
+			activeCid.current = created.conversation.id;
+			setParams({ conversation: created.conversation.id, notebook: '1' });
 		} catch (cause) {
 			report(cause, 'Could not create conversation.');
 		}
@@ -237,7 +244,7 @@ export function useProjectChatController(pid: string) {
 		try {
 			await remove.mutateAsync(deleting.id);
 			if (!mounted.current) return;
-			if (cid === deleting.id) select(null);
+			if (activeCid.current === deleting.id) select(null);
 		} catch (cause) {
 			report(cause, 'Could not delete conversation.');
 		} finally {

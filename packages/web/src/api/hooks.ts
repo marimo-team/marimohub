@@ -18,7 +18,7 @@ import {
 	keepPreviousData,
 } from '@tanstack/react-query';
 import type { InfiniteData, QueryClient } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { apiClient, apiData, apiDataWithResponse, apiErrorFromResponse } from './client';
 import { useApiMutation, useInvalidate } from './mutation';
 import { isApiErrorCode, isNotFoundError, notebookPath, workspaceArchivePath } from './request';
@@ -1202,7 +1202,7 @@ function useAbortableBrowseMutation<TInput, TData>(
 	identityKey: string,
 ) {
 	const active = useRef<AbortController | undefined>(undefined);
-	useEffect(
+	useLayoutEffect(
 		() => () => {
 			active.current?.abort();
 		},
@@ -1218,9 +1218,8 @@ function useAbortableBrowseMutation<TInput, TData>(
 			});
 		},
 		undefined,
-		// Consumers render preview failures inline; aborts (unmount, supersede)
-		// must not surface as toasts either.
 		{ suppressErrorToast: true },
+		[identityKey],
 	);
 }
 
@@ -1439,7 +1438,7 @@ export function useObjectVersionsQuery(
 	});
 }
 
-export function useObjectPreview(projectId: string, integrationId: string) {
+export function useObjectPreview(projectId: string, integrationId: string, etag?: string) {
 	return useAbortableBrowseMutation(
 		(input: { bucket: string; key: string; version_id?: string; limit?: number }, signal) =>
 			apiData(
@@ -1449,7 +1448,7 @@ export function useObjectPreview(projectId: string, integrationId: string) {
 					signal,
 				}),
 			),
-		`${projectId}\0${integrationId}`,
+		JSON.stringify([projectId, integrationId, etag]),
 	);
 }
 
@@ -2046,6 +2045,14 @@ export function useJobRunsQuery(projectId: string, notebookId: string, jobId: st
 		queryFn: async ({ signal }): Promise<RunPoll> => {
 			const page = await fetchPage(null, signal);
 			signal.throwIfAborted();
+			if (!page.next_cursor) {
+				if (client.getQueryData(historyKey)) {
+					// The head now contains every run. The next expansion must use its own cursor.
+					await client.resetQueries({ queryKey: historyKey, exact: true });
+					signal.throwIfAborted();
+				}
+				return { ...page, observed: page.items, refreshQueue: [] };
+			}
 			const previous = client.getQueryData<RunPoll>(latestKey);
 			const observed = mergeJobRuns(page.items, previous?.observed ?? [], ...historyRuns()).map(
 				(run) => {

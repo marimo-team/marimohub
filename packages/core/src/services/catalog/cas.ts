@@ -1,4 +1,5 @@
 import type { Bucket, BucketObject, BucketPutOptions } from '../../ports/bucket';
+import { parseBucketJson } from '../../ports/bucket';
 import { sleep } from '../../duration';
 import { ConflictError, NotFoundError, PreconditionFailedError } from '../../errors';
 import { logOperationalError } from '../../operationalLog';
@@ -132,9 +133,10 @@ export async function acquireSingletonClaim(
 				const written = await cas.put(cfg.key, body, { onlyIfNotExists: true });
 				return { acquired: true, holder, etag: written.etag };
 			}
+			const serialized = await existing.text();
 			let current: string | null | undefined;
 			try {
-				current = cfg.parseHolder(await readStoredJson(existing, cfg.key));
+				current = cfg.parseHolder(parseBucketJson(serialized));
 			} catch (err) {
 				logOperationalError(
 					'corrupt_singleton_claim_replaced',

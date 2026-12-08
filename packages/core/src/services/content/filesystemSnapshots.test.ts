@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createNotebookId, createProjectId, createSandboxId } from '../../ids';
+import { paths } from '../../paths';
 import { Millis } from '../../duration';
 import type {
 	ComputeResources,
@@ -356,6 +357,36 @@ describe('filesystemSnapshots', () => {
 				nb.id,
 			);
 			expect(await env.notebooks.getFsSnapshot(project.id, nb.id)).toBeNull();
+		});
+
+		it('keeps a committed restore point when its pointer write loses the response', async () => {
+			const { projects, notebooks, bucket } = await setupTestEnv();
+			const project = await projects.createProject({ name: 'P', description: '' }, ACTOR);
+			const notebook = await notebooks.createNotebook(
+				project.id,
+				{ title: 'N', description: '', code: 'x' },
+				ACTOR,
+			);
+			const { instance } = makeFakeSandbox();
+			const provider = snapshotProvider(instance, { captureId: 'captured' });
+			const pointer = paths.project(project.id).notebook(notebook.id).fsSnapshot;
+			const put = bucket.put.bind(bucket);
+			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await put(key, value, options);
+				if (key === pointer) {
+					writes.mockRestore();
+					throw new Error('response lost after commit');
+				}
+				return result;
+			});
+
+			await captureFilesystemSnapshot(provider, notebooks, instance, project.id, notebook.id);
+			expect.soft(provider.deleted).not.toContain('captured');
+			expect(
+				await resolveRestoreSnapshot(provider, notebooks, project.id, notebook.id),
+			).toMatchObject({
+				snapshot_id: 'captured',
+			});
 		});
 
 		it('clears a stale restore pointer after capture fails', async () => {

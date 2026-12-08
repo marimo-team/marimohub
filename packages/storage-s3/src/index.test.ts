@@ -278,6 +278,26 @@ describe('S3Storage command mapping', () => {
 
 	const puts = () => fake.calls.filter((c) => c.name === 'PutObjectCommand');
 
+	it('returns each upload’s own version when two uploads finish at the same key', async () => {
+		const bucket = new S3Storage(CFG);
+		const stage = async (body: string) => {
+			const { uploadId } = await bucket.multipart.create('data');
+			const part = await bucket.multipart.putPart(
+				'data',
+				uploadId,
+				1,
+				new TextEncoder().encode(body),
+			);
+			return () => bucket.multipart.complete('data', uploadId, [part]);
+		};
+		const first = await stage('one');
+		const second = await stage('second');
+		const [firstResult, secondResult] = await Promise.all([first(), second()]);
+
+		expect.soft([firstResult.size, secondResult.size]).toEqual([3, 6]);
+		expect(firstResult.etag).not.toBe(secondResult.etag);
+	});
+
 	it('rejects missing uploads, invalid parts, and undersized non-final parts', async () => {
 		const bucket = new S3Storage(CFG);
 		await expect(bucket.multipart.complete('data', 'missing', [])).rejects.toThrow('NoSuchUpload');

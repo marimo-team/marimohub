@@ -825,6 +825,43 @@ describe('Session routes', () => {
 		return { fake, api, key, sessions: api.deps.services.sessions };
 	}
 
+	it('restores auxiliary files from the published move generation when starting an editor', async () => {
+		const { api, fake } = await coldWorkspaceFixture();
+		const nb = paths.project(pid).notebook(nid);
+		const generation = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+		const meta = await api.deps.services.notebooks.getNotebookMeta(pid, nid);
+		await bucket.put(nb.meta, JSON.stringify({ ...meta, workspace_generation: generation }));
+		await bucket.put(nb.workspaceAt(generation).workspaceFile('active.txt'), 'current');
+		await expectOk(await api.request('POST', sessionsPath()));
+		const files = fake.calls.writeFiles.flat().map((file) => file.path);
+		expect(files).toContain('/workspace/active.txt');
+		expect(files).not.toContain('/workspace/data.txt');
+	});
+
+	it.each(['edit', 'app'] as const)(
+		'rejects %s startup when a move changes the workspace generation before admission',
+		async (mode) => {
+			const { api, fake } = await coldWorkspaceFixture();
+			const nb = paths.project(pid).notebook(nid);
+			const { notebooks } = api.deps.services;
+			const get = notebooks.getNotebook.bind(notebooks);
+			vi.spyOn(notebooks, 'getNotebook').mockImplementationOnce(async (...args) => {
+				const notebook = await get(...args);
+				await bucket.put(
+					nb.meta,
+					JSON.stringify({
+						...notebook.meta,
+						workspace_generation: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+					}),
+				);
+				return notebook;
+			});
+
+			await expectError(await api.request('POST', sessionsPath(), { mode }), 409, 'CONFLICT');
+			expect(fake.calls.destroy).toBe(1);
+		},
+	);
+
 	it.each(['boot', 'admission'] as const)(
 		'waits for publication fencing before cold prefetch and for boot before writes (%s first)',
 		async (first) => {

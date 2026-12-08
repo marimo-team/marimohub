@@ -3,7 +3,7 @@ import {
 	SignedPreparationSchema,
 	CommitVerificationSchema,
 } from './sourceControlPublication';
-import { utcTimestamp } from './stringFormats';
+import { ulidString, utcTimestamp } from './stringFormats';
 import { z } from 'zod';
 import { isAuthGroupId } from './ports/auth';
 import { ResourceSecurityLabelsSchema } from './securityLabels';
@@ -397,6 +397,7 @@ export function toPublicProjectEntry(
 // rolling-deploy compatibility policy (see development_docs/migrations.md). The matching
 // "never downgrade the version" half lives in `CatalogService.mutateSnapshot`.
 export const SnapshotSchema = z.looseObject({
+	parent_snapshot_id: SnapshotIdSchema.optional(),
 	snapshot_id: SnapshotIdSchema,
 	schema_version: SchemaVersionSchema,
 	created_at: utcTimestamp(),
@@ -586,6 +587,8 @@ export const NotebookMetaSchema = z.object({
 	security_labels: ResourceSecurityLabelsSchema.optional(),
 	/** Set while a cross-project move is in progress; the notebook is unreadable until cleared. */
 	move_id: z.string().optional(),
+	/** Selects the local workspace copied by the move that published this notebook. */
+	workspace_generation: ulidString().optional(),
 });
 
 export type NotebookMeta = z.infer<typeof NotebookMetaSchema>;
@@ -594,9 +597,18 @@ export const PreviewRuntimeMetaSchema = NotebookMetaSchema.extend({
 	preview: NotebookMetaSchema.shape.preview.unwrap(),
 });
 
-export type PublicNotebookMeta = Omit<NotebookMeta, 'schema_version' | 'preview' | 'move_id'>;
+export type PublicNotebookMeta = Omit<
+	NotebookMeta,
+	'schema_version' | 'preview' | 'move_id' | 'workspace_generation'
+>;
 export function toPublicNotebookMeta(meta: NotebookMeta): PublicNotebookMeta {
-	const { schema_version: _schema_version, preview: _preview, move_id: _move_id, ...rest } = meta;
+	const {
+		schema_version: _schema_version,
+		preview: _preview,
+		move_id: _move_id,
+		workspace_generation: _workspace_generation,
+		...rest
+	} = meta;
 	return rest;
 }
 
@@ -615,6 +627,7 @@ export const PublicationArtifactSchema = z.object({
 
 export const LocalPublicationVersionSchema = z.object({
 	version_id: VersionIdSchema,
+	content_updated_at: utcTimestamp().optional(),
 	html_snapshot: PublicationArtifactSchema.optional(),
 	session_snapshot: PublicationArtifactSchema.optional(),
 });
@@ -669,6 +682,7 @@ export const GitSourceSchema = z.object({
 	pending_config: GitSourceConfigSchema.optional(),
 	sync_mode: z.enum(['push', 'pull']),
 	current_version_id: VersionIdSchema.nullable(),
+	prune_cutoff: VersionIdSchema.optional(),
 	commit: z.string().nullable(),
 	last_synced_at: utcTimestamp().nullable(),
 	working_branch: z
@@ -687,15 +701,17 @@ export type Source = z.infer<typeof SourceSchema>;
 export type LocalSource = z.infer<typeof LocalSourceSchema>;
 export type GitSource = z.infer<typeof GitSourceSchema>;
 
+export function toPublicGitSource(source: GitSource) {
+	const { schema_version: _schema_version, prune_cutoff: _prune_cutoff, ...rest } = source;
+	return rest;
+}
+
 export type PublicSource =
 	| Omit<LocalSource, 'schema_version' | 'publication'>
-	| Omit<GitSource, 'schema_version'>;
+	| ReturnType<typeof toPublicGitSource>;
 export function toPublicSource(source: Source): PublicSource {
-	if (source.type === 'local') {
-		const { schema_version: _schema_version, publication: _publication, ...rest } = source;
-		return rest;
-	}
-	const { schema_version: _schema_version, ...rest } = source;
+	if (source.type === 'git') return toPublicGitSource(source);
+	const { schema_version: _schema_version, publication: _publication, ...rest } = source;
 	return rest;
 }
 
@@ -815,6 +831,7 @@ export const ProposalPublicationSchema = z.discriminatedUnion('state', [
 		publication_lease: z.object({ owner: z.string(), until: z.number() }).optional(),
 		updated_at: utcTimestamp(),
 		change_request: ChangeRequestPublicationSchema,
+		previous_root_head: z.string().optional(),
 	}),
 ]);
 
@@ -849,6 +866,16 @@ export const FsSnapshotSchema = z.object({
 export type FsSnapshot = z.infer<typeof FsSnapshotSchema>;
 
 // --- Integration ---
+
+export const MAX_INTEGRATIONS_PER_SCOPE = 500;
+export const IntegrationAdmissionsSchema = z
+	.array(
+		z.object({
+			id: IntegrationIdSchema,
+			staged_etag: z.string(),
+		}),
+	)
+	.max(MAX_INTEGRATIONS_PER_SCOPE);
 
 // Mutable CAS-managed head; IntegrationVersionRecord objects are immutable.
 export const IntegrationRecordSchema = z.looseObject({

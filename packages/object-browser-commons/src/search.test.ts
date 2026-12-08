@@ -75,6 +75,19 @@ describe('boundedKeySearch', () => {
 		expect(resumed.items).toEqual([entry('match-2')]);
 	});
 
+	it('rejects a repeated provider cursor when the final item fills the search page', async () => {
+		const cursor = encodeCursor({ token: 'same' });
+		await expect(
+			boundedKeySearch({
+				request: { bucket: 'bucket', query: 'match', limit: 1, cursor },
+				maxKeys: 10,
+				cursorStyle: 'start-after',
+				loadPage: async () => ({ items: ['match'], hasMore: true, nextToken: 'same' }),
+				toEntry: entry,
+			}),
+		).rejects.toMatchObject({ code: 'invalid_cursor' });
+	});
+
 	it('rejects a provider cursor that does not advance', async () => {
 		const first = await boundedKeySearch({
 			request: { bucket: 'bucket', query: 'absent', limit: 1 },

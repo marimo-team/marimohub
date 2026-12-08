@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { zip } from 'fflate';
+import { ulid } from 'ulidx';
 import { WORKSPACE_LIMITS } from './remoteWorkspace';
+import { paths } from '../paths';
+import { createNotebookId, createProjectId, createVersionId } from '../ids';
 import {
 	isRegenerableArtifactPath,
 	folderImportExcludedDirectories,
@@ -82,10 +85,14 @@ describe('folder import paths and archive budget', () => {
 		);
 	});
 
-	it('keeps the longest workspace key under the 1024-byte object-key limit', () => {
-		const versionWorkspacePrefix =
-			'projects/proj-0000000000000000/notebooks/nb-0000000000000000/versions/ver_00000000000000000000000000/workspace/';
-		expect(versionWorkspacePrefix.length + MAX_FOLDER_IMPORT_PATH_BYTES).toBeLessThanOrEqual(1024);
+	it('keeps version and generation workspace keys within the object-key limit', () => {
+		const nb = paths.project(createProjectId()).notebook(createNotebookId());
+		const prefixes = [
+			nb.version(createVersionId()).workspacePrefix,
+			nb.workspaceAt(ulid()).workspacePrefix,
+		];
+		for (const prefix of prefixes)
+			expect(prefix.length + MAX_FOLDER_IMPORT_PATH_BYTES).toBeLessThanOrEqual(1024);
 	});
 
 	it('excludes non-dot virtualenvs and site-packages directories', () => {

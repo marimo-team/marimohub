@@ -699,6 +699,21 @@ describe('PR preview automation', () => {
 		expect((await groups())[0].checked_at).toBe(now + 61 * 60_000);
 	});
 
+	it('keeps an open preview when maintenance is cancelled during an overdue PR check', async () => {
+		const first = (await reconcile(1)).items[0];
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 8 * 86_400_000);
+		const controller = new AbortController();
+		vi.mocked(reader.getPullRequest!).mockImplementationOnce(async (_repo, _number, options) => {
+			controller.abort();
+			options?.signal?.throwIfAborted();
+			return { number: 1, state, branch: 'feature/chart', commit: head, sameRepository: true };
+		});
+
+		await api.deps.services.previews.preparePending(api.deps.sourceControl!, controller.signal);
+		expect(controller.signal.aborted).toBe(true);
+		expect((await record(first.id)).state).toBe('active');
+	});
+
 	it('closes a group that was never verified for seven days', async () => {
 		const first = (await reconcile(1)).items[0];
 		vi.mocked(reader.getPullRequest!).mockRejectedValue(new NotFoundError('PR unavailable'));

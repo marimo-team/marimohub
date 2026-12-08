@@ -362,7 +362,11 @@ export class ResumableUploads {
 			return this.bucket.multipart.complete(
 				key,
 				record.backend.id,
-				record.parts.map((part) => ({ partNumber: part.number, etag: part.etag! })),
+				record.parts.map((part) => ({
+					partNumber: part.number,
+					etag: part.etag!,
+					size: Math.min(record.part_size, record.size - (part.number - 1) * record.part_size),
+				})),
 			);
 		}
 		if (this.bucket.multipart && record.size > 0) {

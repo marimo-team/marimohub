@@ -122,9 +122,9 @@ export class NotebookPreviewService {
 	// Maintenance runs on one replica, so a restart only repeats one check per group.
 	private readonly automationChecks = new Map<ProjectId, Map<string, number>>();
 	private readonly failingProjects = new Set<ProjectId>();
-	async finishMove(source: ProjectId, nid: NotebookId): Promise<void> {
-		await this.store.finishMove(source, nid);
-		await deleteByPrefix(this.bucket, paths.previewRecords(source, nid));
+	async finishMove(source: ProjectId, nid: NotebookId, bucket = this.bucket): Promise<void> {
+		await (bucket === this.bucket ? this.store : new PreviewStore(bucket)).finishMove(source, nid);
+		await deleteByPrefix(bucket, paths.previewRecords(source, nid));
 	}
 
 	/** Runtime notebooks the source's preview membership reserves for `nid`. */
@@ -141,6 +141,7 @@ export class NotebookPreviewService {
 		runtimes: readonly NotebookId[],
 		updatedAt: string,
 		moveId: string,
+		assertCurrent?: () => Promise<void>,
 	): Promise<void> {
 		await this.store.copyForMove(source, destination, nid);
 		await copyMovePrefix(
@@ -153,7 +154,7 @@ export class NotebookPreviewService {
 			},
 		);
 		for (const id of runtimes) {
-			await this.notebooks.copyForMove(source, destination, id, updatedAt, moveId);
+			await this.notebooks.copyForMove(source, destination, id, updatedAt, moveId, assertCurrent);
 			await this.notebooks.thumbnails.copyForMove(source, destination, id);
 		}
 	}
@@ -600,6 +601,7 @@ export class NotebookPreviewService {
 					await this.store.checkedAutomation(pid, group.key, group.revision);
 				}
 			} catch (error) {
+				signal?.throwIfAborted();
 				if (error instanceof NotFoundError) {
 					const parent = await this.notebooks
 						.getNotebookMeta(pid, group.notebook_id)

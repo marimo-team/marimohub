@@ -191,6 +191,24 @@ describe('JobFormDialog', () => {
 		);
 	});
 
+	it('can rename a saved job whose parameter contains a Unicode paragraph separator', async () => {
+		const calls = makeFetch();
+		const user = setupUser();
+		const parameters = { prompt: 'First paragraph.\u2029Second paragraph.' };
+		renderDialog(job({ parameters }));
+		const dialog = await screen.findByRole('dialog');
+		await user.type(within(dialog).getByLabelText('Name'), ' renamed');
+		const save = within(dialog).getByRole('button', { name: 'Save' });
+		expect(save).toBeEnabled();
+		await user.click(save);
+		await waitFor(() =>
+			expect(calls.find((call) => call.method === 'PATCH')?.body).toMatchObject({
+				name: 'Existing renamed',
+				parameters,
+			}),
+		);
+	});
+
 	it('uses the wider job-form layout', async () => {
 		makeFetch();
 		renderDialog();

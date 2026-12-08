@@ -277,6 +277,16 @@ function hasUnreclaimedSandbox(session: Session): boolean {
 	return !!session.sandbox_id && !session.sandbox_reclaimed_at;
 }
 
+type StopEligibility = Pick<Session, 'status' | 'expires_at' | 'last_heartbeat'>;
+
+function sameStopEligibility(current: Session, observed: StopEligibility): boolean {
+	return (
+		current.status === observed.status &&
+		current.last_heartbeat === observed.last_heartbeat &&
+		current.expires_at === observed.expires_at
+	);
+}
+
 function needsSessionIndexEntry(session: Session | null): boolean {
 	return session !== null && (!isTerminal(session.status) || hasUnreclaimedSandbox(session));
 }
@@ -350,8 +360,12 @@ export class SessionService {
 		);
 	}
 
-	async finishNotebookMove(source: ProjectId, nid: NotebookId): Promise<void> {
-		await this.bucket.delete([
+	async finishNotebookMove(
+		source: ProjectId,
+		nid: NotebookId,
+		bucket = this.bucket,
+	): Promise<void> {
+		await bucket.delete([
 			paths.editorClaim(source, nid),
 			paths.appClaim(source, nid),
 			paths.versionPruneCutoff(source, nid),
@@ -1168,10 +1182,12 @@ export class SessionService {
 			force?: boolean;
 			trigger?: SessionStopAttempt['trigger'];
 			unreachableEditorGraceMs?: number;
+			eligibility?: StopEligibility;
 		} = {},
 	): Promise<Session> {
 		const attemptId = crypto.randomUUID();
 		return this.mutate(projectId, id, (current) => {
+			if (request.eligibility && !sameStopEligibility(current, request.eligibility)) return null;
 			const previous = current.stop;
 			// A retained runtime can resume without changing its stop ID.
 			if (
@@ -1621,13 +1637,17 @@ export class SessionService {
 		id: SessionId,
 		attribution?: { reason: 'takeover'; by: UserId },
 		known?: KnownObject<Session>,
+		eligibility?: StopEligibility,
 	): Promise<{ session: Session; transitioned: boolean }> {
 		let transitioned = false;
 		const session = await this.mutate(
 			projectId,
 			id,
 			(current) => {
-				const next = nextStatus(current.status, 'terminate');
+				const next =
+					eligibility && !sameStopEligibility(current, eligibility)
+						? null
+						: nextStatus(current.status, 'terminate');
 				transitioned = next !== null;
 				if (!next) return null;
 				const now = new Date().toISOString();
@@ -1705,6 +1725,7 @@ export class SessionService {
 		id: SessionId,
 		error?: { code: string; message: string },
 		startup?: NonNullable<Session['startup']>,
+		observed?: Pick<Session, 'status' | 'sandbox_id'>,
 	): Promise<{ session: Session; transitioned: boolean }> {
 		const progress = startup === undefined ? undefined : SessionStartupSchema.parse(startup);
 		const path = paths.session(projectId, id);
@@ -1713,7 +1734,10 @@ export class SessionService {
 			path,
 			(raw) => parseStored(SessionSchema, raw, path),
 			(session) =>
-				isTerminal(session.status) || session.status === 'terminating'
+				isTerminal(session.status) ||
+				session.status === 'terminating' ||
+				(observed &&
+					(session.status !== observed.status || session.sandbox_id !== observed.sandbox_id))
 					? null
 					: {
 							...session,

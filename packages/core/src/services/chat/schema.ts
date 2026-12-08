@@ -226,6 +226,7 @@ export function summarizeConversation(conversation: Conversation): ConversationS
 }
 
 export const StoredConversationSchema = ConversationSchema.extend({
+	auto_title: z.boolean().optional(),
 	/** Consent decisions for the active turn only; cleared on claim and on finish. */
 	permission_decisions: z
 		.array(

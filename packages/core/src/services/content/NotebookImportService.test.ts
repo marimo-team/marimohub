@@ -862,6 +862,22 @@ describe('folder notebook import', () => {
 		await expect(notebooks.imports.get(projectId, importId, ACTOR)).rejects.toThrow('not found');
 	});
 
+	it('keeps an abandoned unpublished notebook out of catalog rebuilds after receipt purge', async () => {
+		const { catalog, notebooks, projectId, importId } = env;
+		vi.spyOn(notebooks, 'publishImportNotebook').mockRejectedValue(new Error('catalog offline'));
+		await expect(notebooks.imports.publish(projectId, importId, input, ACTOR)).rejects.toThrow(
+			'catalog offline',
+		);
+		const before = await catalog.planRecovery({ mode: 'rebuild' });
+		expect(before.projects.find((p) => p.id === projectId)?.notebooks).toEqual([]);
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + IMPORT_RETENTION_MS + IMPORT_PURGE_MS + 1);
+
+		await notebooks.imports.sweep(projectId);
+
+		const after = await catalog.planRecovery({ mode: 'rebuild' });
+		expect(after.projects.find((p) => p.id === projectId)?.notebooks).toEqual([]);
+	});
+
 	it('logs and purges a publication that never completed by the retention horizon', async () => {
 		const { notebooks, projectId, importId, bucket } = env;
 		vi.spyOn(notebooks, 'publishImportNotebook').mockRejectedValue(new Error('unavailable'));

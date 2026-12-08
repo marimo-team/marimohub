@@ -7,6 +7,7 @@ import { previewKeys, userKeys } from '@/api/queryKeys';
 import { AuthProvider } from '@/context/AuthContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { installMatchMedia, jsonError, jsonOk, renderWithClient, setupUser } from '@/test/render';
+import { deferred } from '@/test/deferred';
 import { PreviewPage } from './PreviewPage';
 
 const route = '/projects/project/notebooks/notebook/previews/preview';
@@ -30,22 +31,25 @@ type HeartbeatResponse =
 	| 'terminating'
 	| 'network'
 	| number;
-function setup({
-	appUser = false,
-	heartbeatIntervalSeconds = 30,
-	heartbeat = 'running' as HeartbeatResponse,
-	deleteStatus = 200,
-	startupTimeoutSeconds = 120,
-	pending = false,
-	failed = false,
-	lazy = false,
-	prepareStatus = 200,
-	canPrepare = true,
-	queueOnPrepare = false,
-	detailStatus = 200,
-	sourceType = 'branch',
-	managed = false,
-} = {}) {
+function setup(
+	{
+		appUser = false,
+		heartbeatIntervalSeconds = 30,
+		heartbeat = 'running' as HeartbeatResponse,
+		deleteStatus = 200,
+		startupTimeoutSeconds = 120,
+		pending = false,
+		failed = false,
+		lazy = false,
+		prepareStatus = 200,
+		canPrepare = true,
+		queueOnPrepare = false,
+		detailStatus = 200,
+		sourceType = 'branch',
+		managed = false,
+	} = {},
+	admission?: Promise<Response>,
+) {
 	let heartbeatResponse = heartbeat;
 	let preparationStatus = prepareStatus;
 	let preparation = failed ? 'failed' : pending ? (lazy ? 'deferred' : 'pending') : 'ready';
@@ -88,6 +92,7 @@ function setup({
 			}
 			if (url === `${endpoint}/sessions`) {
 				appStarts++;
+				if (admission) return admission;
 				return jsonOk({
 					notebook_id: 'notebook',
 					session_id: appUser ? `${userId}-${version}-session` : `${userId}-session`,
@@ -334,6 +339,46 @@ describe('PreviewPage', () => {
 			expect(screen.queryByText('Could not stop editor')).not.toBeInTheDocument();
 		},
 	);
+
+	it('clears the discarded editor when replacement admission fails', async () => {
+		sessionStorage.setItem(storageKey('alice'), JSON.stringify(savedEditor));
+		const { calls } = setup({}, Promise.resolve(jsonError('RESOURCE_EXHAUSTED', 'App busy', 429)));
+		const user = setupUser();
+		await screen.findByTitle('Review preview');
+		await user.click(screen.getByRole('button', { name: 'Discard edits and open app' }));
+		await screen.findByText('App busy');
+
+		expect(calls).toContainEqual({
+			url: '/api/v1/projects/project/notebooks/notebook/sessions/alice-session?wait=true',
+			method: 'DELETE',
+		});
+		expect.soft(screen.queryByTitle('Review preview')).not.toBeInTheDocument();
+		expect(sessionStorage.getItem(storageKey('alice'))).toBeNull();
+	});
+
+	it('releases a preview app visit admitted after the user navigates away', async () => {
+		const admission = deferred<Response>();
+		const { calls, unmount } = setup({ appUser: true }, admission.promise);
+		const user = setupUser();
+		await user.click(await screen.findByRole('button', { name: 'Open app' }));
+		await waitFor(() =>
+			expect(calls).toContainEqual({ url: `${endpoint}/sessions`, method: 'POST' }),
+		);
+		unmount();
+		admission.resolve(
+			jsonOk({
+				notebook_id: 'runtime',
+				session_id: 'late-session',
+				app_assignment: { visit_id: 'late-visit', generation: 'first-version' },
+			}),
+		);
+		await waitFor(() =>
+			expect(calls).toContainEqual({
+				url: '/api/v1/projects/project/notebooks/runtime/sessions/late-session/leave',
+				method: 'POST',
+			}),
+		);
+	});
 
 	it('preserves the editor and reports nonterminal cleanup failures', async () => {
 		sessionStorage.setItem(storageKey('alice'), JSON.stringify(savedEditor));

@@ -83,5 +83,8 @@ Safe captures deliberately add three completeness HEADs and one publication CAS 
 an unchanged save (warm total: 6 to 10 calls). They do not upload unchanged artifacts
 or list the workspace. Persisting editor admission adds one fence CAS and bounded
 source reads. Changed-save cleanup uses five deferred calls in these fixtures; it
-does not scan sessions unless committed versions need pruning. Reuse and heartbeat
-costs remain unchanged.
+does not scan sessions unless committed versions need pruning.
+
+Warm authenticated requests validate the cached profile ETag once per refresh.
+This adds one conditional GET round at both fixture sizes and picks up profile
+changes written by other replicas.

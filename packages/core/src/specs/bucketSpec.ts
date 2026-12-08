@@ -48,7 +48,10 @@ import { AppPoolSchema } from '../services/runtime/AppPoolRouter';
 import { ThumbnailRecordSchema } from '../services/content/ThumbnailService';
 import { DeepLinkRecordSchema } from '../deepLinks';
 import type { z } from 'zod';
-import { NotebookMoveSchema } from '../services/content/notebookMoveRecord';
+import {
+	CancelledNotebookMoveSchema,
+	NotebookMoveSchema,
+} from '../services/content/notebookMoveRecord';
 import { jsonSchema } from './jsonSchema';
 import type {
 	ImportId,
@@ -77,6 +80,7 @@ import {
 	EventSchema,
 	FsSnapshotSchema,
 	IdentitySchema,
+	IntegrationAdmissionsSchema,
 	IntegrationRecordSchema,
 	IntegrationVersionRecordSchema,
 	JobDefinitionSchema,
@@ -163,6 +167,15 @@ export const STORED_OBJECTS: BucketObject[] = [
 		schema: NotebookMoveSchema,
 		summary: 'Resumable cross-project notebook move, leased by its running executor.',
 		mutability: 'cas',
+		owner: 'NotebookMoveService',
+		tag: 'notebook',
+	},
+	{
+		name: 'CancelledNotebookMove',
+		key: project.cancelledNotebookMove(NID),
+		schema: CancelledNotebookMoveSchema,
+		summary: 'Identifies uncommitted destination writes that arrive after a move is cancelled.',
+		mutability: 'last-writer-wins',
 		owner: 'NotebookMoveService',
 		tag: 'notebook',
 	},
@@ -541,6 +554,15 @@ export const STORED_OBJECTS: BucketObject[] = [
 		tag: 'job',
 	},
 	{
+		name: 'IntegrationAdmissions',
+		key: project.integrationAdmissions,
+		schema: IntegrationAdmissionsSchema,
+		summary: 'Reservations for concurrent integration creates in this scope.',
+		mutability: 'cas',
+		owner: 'ProjectIntegrationsStore',
+		tag: 'integration',
+	},
+	{
 		name: 'IntegrationRecord',
 		key: projectIntegration.head,
 		schema: IntegrationRecordSchema,
@@ -556,6 +578,15 @@ export const STORED_OBJECTS: BucketObject[] = [
 		summary:
 			'Immutable integration config revision (secret fields stored as managed envelopes or external references).',
 		mutability: 'immutable',
+		tag: 'integration',
+	},
+	{
+		name: 'IntegrationAdmissions',
+		key: paths.orgIntegrationAdmissions,
+		schema: IntegrationAdmissionsSchema,
+		summary: 'Reservations for concurrent integration creates in this scope.',
+		mutability: 'cas',
+		owner: 'OrgIntegrationsStore',
 		tag: 'integration',
 	},
 	{

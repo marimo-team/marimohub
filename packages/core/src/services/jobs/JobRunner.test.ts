@@ -106,6 +106,22 @@ describe('JobRunner', () => {
 			...overrides,
 		});
 
+	it('loads only the published move generation when running a local job', async () => {
+		const nb = paths.project(pid).notebook(nid);
+		const meta = await env.notebooks.getNotebookMeta(pid, nid);
+		const generation = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+		await env.bucket.put(nb.meta, JSON.stringify({ ...meta, workspace_generation: generation }));
+		await env.bucket.put(nb.workspaceAt(generation).workspaceFile('active.txt'), 'current');
+		await env.bucket.put(nb.workspaceFile('orphan.txt'), 'cancelled copy');
+		const sandbox = makeJobSandbox({ html: '<html/>' });
+
+		const run = await runner(sandbox).execute(await enqueue());
+		expect(run.status).toBe('succeeded');
+		const files = sandbox.calls.writeFiles.flat().map((file) => file.path);
+		expect(files).toContain(`${WORKDIR}/active.txt`);
+		expect(files).not.toContain(`${WORKDIR}/orphan.txt`);
+	});
+
 	it.each(['acknowledge', 'deadline', 'poll_failure'] as const)(
 		'observes %s and destroys an executing sandbox',
 		async (mode) => {

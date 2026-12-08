@@ -163,10 +163,10 @@ export class S3Storage implements Bucket {
 				),
 			);
 			if (!result.ETag) throw new Error('S3 did not return a part ETag');
-			return { partNumber, etag: result.ETag };
+			return { partNumber, etag: result.ETag, size: bytes.byteLength };
 		},
 		complete: async (key, uploadId, parts) => {
-			await this.request((abortSignal) =>
+			const completed = await this.request((abortSignal) =>
 				this.client.send(
 					new CompleteMultipartUploadCommand({
 						Bucket: this.bucket,
@@ -179,9 +179,20 @@ export class S3Storage implements Bucket {
 					{ abortSignal },
 				),
 			);
-			const object = await this.head(key);
-			if (!object) throw new Error('Completed S3 object is missing');
-			return object;
+			const etag = stripETag(completed.ETag);
+			if (!etag) throw new Error('S3 did not return the completed object ETag');
+			if (parts.every((part) => part.size !== undefined)) {
+				return {
+					key,
+					etag,
+					size: parts.reduce((size, part) => size + part.size!, 0),
+					uploaded: new Date(),
+				};
+			}
+			// Receipts issued before part sizes were recorded need a version-checked HEAD.
+			const object = await this.readHead(key, completed.VersionId);
+			if (object?.etag === etag) return object;
+			throw new Error('Completed S3 object has been replaced');
 		},
 		abort: async (key, uploadId) => {
 			try {
@@ -250,10 +261,17 @@ export class S3Storage implements Bucket {
 		}
 	}
 
-	async head(key: string): Promise<BucketObject | null> {
+	head(key: string): Promise<BucketObject | null> {
+		return this.readHead(key);
+	}
+
+	private async readHead(key: string, versionId?: string): Promise<BucketObject | null> {
 		try {
 			const res = await this.request((abortSignal) =>
-				this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }), { abortSignal }),
+				this.client.send(
+					new HeadObjectCommand({ Bucket: this.bucket, Key: key, VersionId: versionId }),
+					{ abortSignal },
+				),
 			);
 			return {
 				key,

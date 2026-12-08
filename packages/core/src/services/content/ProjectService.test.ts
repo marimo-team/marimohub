@@ -1401,6 +1401,67 @@ describe('ProjectService', () => {
 	});
 
 	describe('hardDeleteProject', () => {
+		it.each(['{', '{}'])(
+			'purges a project with a malformed snapshot pointer (%s)',
+			async (body) => {
+				const project = await projects.createProject({ name: 'Doomed', description: '' }, ACTOR);
+				const scope = paths.project(project.id);
+				const bad = scope.notebook(createNotebookId()).fsSnapshot;
+				const good = scope.notebook(createNotebookId()).fsSnapshot;
+				await bucket.put(bad, body);
+				await bucket.put(
+					good,
+					JSON.stringify({ snapshot_id: 'valid', captured_at: project.created_at }),
+				);
+				await projects.deleteProject(project.id, ACTOR);
+				const remove = vi.fn(async () => {});
+				const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+				expect(await projects.sweepDeletedProjects(0, remove)).toBe(1);
+				expect(remove).toHaveBeenCalledExactlyOnceWith('valid');
+				expect((await catalog.getCurrentSnapshot()).projects).toEqual([]);
+				expect(await listAllKeys(bucket, `projects/${project.id}/`)).toEqual([]);
+				expect(log).toHaveBeenCalledOnce();
+				expect(JSON.parse(log.mock.calls[0][0] as string)).toMatchObject({
+					event: 'stored_object_skipped',
+					object: bad,
+				});
+			},
+		);
+
+		it.each(['body', 'provider'])(
+			'retries snapshot reclamation after a %s failure',
+			async (failure) => {
+				const project = await projects.createProject({ name: 'Doomed', description: '' }, ACTOR);
+				const pointer = paths.project(project.id).notebook(createNotebookId()).fsSnapshot;
+				await bucket.put(
+					pointer,
+					JSON.stringify({ snapshot_id: 'valid', captured_at: project.created_at }),
+				);
+				await projects.deleteProject(project.id, ACTOR);
+				const remove = vi.fn(async (_snapshotId: string) => {});
+				if (failure === 'body') {
+					const get = bucket.get.bind(bucket);
+					const read = vi.spyOn(bucket, 'get').mockImplementation(async (key, options) => {
+						const object = await get(key, options);
+						if (key !== pointer || !object || !('json' in object)) return object;
+						read.mockRestore();
+						const unavailable = async () => {
+							throw new Error('unavailable');
+						};
+						return { ...object, json: unavailable, text: unavailable, bytes: unavailable };
+					});
+				} else {
+					remove.mockRejectedValueOnce(new Error('unavailable'));
+				}
+
+				await expect(projects.hardDeleteProject(project.id, Infinity, remove)).rejects.toThrow();
+				expect(await bucket.get(pointer)).not.toBeNull();
+				expect(await projects.sweepDeletedProjects(0, remove)).toBe(1);
+				expect(remove).toHaveBeenLastCalledWith('valid');
+			},
+		);
+
 		it('rotates past a full batch of failed project deletions', async () => {
 			const ids: ProjectId[] = [];
 			for (let i = 0; i < 26; i++) {
@@ -1420,7 +1481,7 @@ describe('ProjectService', () => {
 			expect(remove).toHaveBeenCalledTimes(25);
 			remove.mockClear();
 			expect(await projects.sweepDeletedProjects(0)).toBe(1);
-			expect(remove).toHaveBeenCalledExactlyOnceWith(ids[25], 5);
+			expect(remove).toHaveBeenCalledExactlyOnceWith(ids[25], 5, undefined);
 		});
 
 		it('bounds project object deletion and resumes from objects remaining in storage', async () => {

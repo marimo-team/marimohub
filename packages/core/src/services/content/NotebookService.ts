@@ -1,3 +1,4 @@
+import { ulid } from 'ulidx';
 import { NotebookAgentHistory } from '../runtime/NotebookAgentHistory';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import {
@@ -23,6 +24,7 @@ import { copyMoveObject, copyMovePrefix, moveJson } from './moveObjects';
 import { assertNotMoving, readNotebookMove } from './notebookMoveRecord';
 import { ResumableUploads } from './ResumableUploads';
 import type { WorkspaceLimits } from '../../integrations/remoteWorkspace';
+import { resolveNotebookWorkspace } from '../../integrations/workspaceFiles';
 import { MetadataCache } from './metadataCache';
 import type { ReadConsistency } from './metadataCache';
 import { NotebookImportService } from './NotebookImportService';
@@ -53,7 +55,6 @@ import {
 	localEntryNotebook,
 	hiddenWorkspaceSnapshot,
 	remoteWorkspaceEntry,
-	workspaceSourcePolicy,
 } from '../../integrations/remoteWorkspace';
 import type { NotebookId, ProjectId, UserId } from '../../ids';
 import { noopMetrics } from '../../ports/metrics';
@@ -62,7 +63,6 @@ import { paths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
 import { compensableWrite, metricsObserver, saga } from '../../saga';
 import {
-	FsSnapshotSchema,
 	JobRunMarkerSchema,
 	NotebookMetaSchema,
 	PreviewRuntimeMetaSchema,
@@ -106,6 +106,7 @@ import {
 import { SyncedNotebookService } from './SyncedNotebookService';
 import { deleteByPrefix, listAllKeys, listAllObjects, listAllPrefixes } from '../catalog/storage';
 import { loadNotebookCatalogPatch } from './catalogProjection';
+import { readFsSnapshot } from './filesystemSnapshots';
 import { createListFilter } from './listFilters';
 import type { ListFilters } from './listFilters';
 import { NotebookWorkspaceService } from './NotebookWorkspaceService';
@@ -236,10 +237,14 @@ export class NotebookService {
 	readonly imports: NotebookImportService;
 
 	/** Removes the metadata records first so the source stops resolving before its files go. */
-	async removeMovedObjects(projectId: ProjectId, notebookId: NotebookId): Promise<void> {
+	async removeMovedObjects(
+		projectId: ProjectId,
+		notebookId: NotebookId,
+		bucket = this.bucket,
+	): Promise<void> {
 		const nb = paths.project(projectId).notebook(notebookId);
-		await this.bucket.delete([nb.meta, nb.previewMeta]);
-		await deleteByPrefix(this.bucket, `${nb.base}/`);
+		await bucket.delete([nb.meta, nb.previewMeta]);
+		await deleteByPrefix(bucket, `${nb.base}/`);
 	}
 
 	async pruneVersionsAfterMove(projectId: ProjectId, notebookId: NotebookId): Promise<void> {
@@ -256,6 +261,7 @@ export class NotebookService {
 		nid: NotebookId,
 		updatedAt: string,
 		moveId: string,
+		assertCurrent?: () => Promise<void>,
 	): Promise<void> {
 		const from = paths.project(source).notebook(nid);
 		const to = paths.project(destination).notebook(nid);
@@ -263,17 +269,63 @@ export class NotebookService {
 		await copyMovePrefix(this.bucket, `${from.base}/`, `${to.base}/`, {
 			include: (key) =>
 				!metaFiles.includes(key) &&
-				!/^(agent-history\/|jobs\/|job-index\/|proposals\/|thumbnail.json$|thumbnails\/|thumbnail-attempts\/|deep-links\/|uploads\/|workspace_mutation_claim.json$|integration_sync_token.json$|fs_snapshot.json$)/.test(
+				!/^(workspace\/|workspace-generations\/|agent-history\/|jobs\/|job-index\/|proposals\/|thumbnail.json$|thumbnails\/|thumbnail-attempts\/|deep-links\/|uploads\/|workspace_mutation_claim.json$|integration_sync_token.json$|fs_snapshot.json$)/.test(
 					key,
 				),
 		});
 		for (const file of metaFiles) {
-			await copyMoveObject(this.bucket, `${from.base}/${file}`, `${to.base}/${file}`, (bytes) =>
+			await assertCurrent?.();
+			const sourceKey = `${from.base}/${file}`;
+			const destinationKey = `${to.base}/${file}`;
+			const sourceMeta = await this.bucket.get(sourceKey);
+			if (!sourceMeta) continue;
+			const sourcePointer = await readStored(
+				NotebookMetaSchema.pick({ workspace_generation: true }),
+				sourceMeta,
+				sourceKey,
+			);
+			const existing = await this.bucket.get(destinationKey);
+			let generation: string | undefined;
+			if (existing) {
+				const staged = await readStored(
+					NotebookMetaSchema.pick({ move_id: true, workspace_generation: true }),
+					existing,
+					destinationKey,
+				);
+				if (staged.move_id !== moveId)
+					throw new ConflictError('The move destination contains different data');
+				// A fenced head already references a complete copy. A retry must never write
+				// into that generation: the notebook could reopen while the PUT is in flight.
+				generation = staged.workspace_generation;
+			} else {
+				generation = ulid();
+				const prefix = to.workspaceAt(generation).workspacePrefix;
+				try {
+					await copyMovePrefix(
+						this.bucket,
+						from.workspaceAt(sourcePointer.workspace_generation).workspacePrefix,
+						prefix,
+					);
+					await assertCurrent?.();
+				} catch (error) {
+					// This writer has not dispatched the pointer yet, so nobody can select its files.
+					await deleteByPrefix(this.bucket, prefix).catch((cleanupError: unknown) =>
+						logOperationalError(
+							'notebook.move_workspace_cleanup_failed',
+							{ object: prefix },
+							cleanupError,
+						),
+					);
+					throw error;
+				}
+			}
+			await copyMoveObject(this.bucket, sourceKey, destinationKey, (bytes) =>
 				moveJson(bytes, (meta) => ({
 					...meta,
 					project_id: destination,
 					updated_at: updatedAt,
 					move_id: moveId,
+					workspace_generation: generation,
 				})),
 			);
 		}
@@ -306,7 +358,7 @@ export class NotebookService {
 		);
 		this.thumbnails = new ThumbnailService(bucket, this);
 		this.agentHistory = new NotebookAgentHistory(bucket, sessions);
-		this.imports = new NotebookImportService(bucket, this);
+		this.imports = new NotebookImportService(bucket, this, catalog);
 		this.synced = new SyncedNotebookService(bucket, catalog, metrics, {
 			repositoryHosts,
 			getNotebook: (projectId, notebookId) => this.getNotebook(projectId, notebookId),
@@ -413,7 +465,7 @@ export class NotebookService {
 		}
 
 		// Preview runtimes have no README of their own; they show the parent's.
-		const [meta, readmeObj] = await Promise.all([
+		const [resolvedMeta, readmeObj] = await Promise.all([
 			this.resolvePreviewMeta(projectId, storedMeta, options.readMemo),
 			storedMeta.preview
 				? this.bucket.get(paths.project(projectId).notebook(storedMeta.preview.notebook_id).readme)
@@ -421,6 +473,28 @@ export class NotebookService {
 		]);
 		const source = await readStored(SourceSchema, sourceObj, nb.source);
 		const readme = readmeObj ? await readmeObj.text() : null;
+
+		const contentTime =
+			source.type === 'local'
+				? source.publication?.versions.find(
+						(version) => version.version_id === source.current_version_id,
+					)?.content_updated_at
+				: undefined;
+		// Repair the metadata token if a capture committed its source but lost its metadata write.
+		const meta =
+			contentTime && resolvedMeta.updated_at < contentTime && !resolvedMeta.preview
+				? await mutateObject(
+						this.bucket,
+						nb.meta,
+						(raw) => parseStored(NotebookMetaSchema, raw, nb.meta),
+						(current) => {
+							assertNotMoving(current, notebookId);
+							return current.status !== 'deleted' && current.updated_at < contentTime
+								? { ...current, updated_at: contentTime }
+								: null;
+						},
+					)
+				: resolvedMeta;
 
 		return { meta, readme, source };
 	}
@@ -498,6 +572,7 @@ export class NotebookService {
 		return {
 			...parent,
 			id: notebookId,
+			workspace_generation: meta.workspace_generation,
 			preview: meta.preview,
 			title: record.name,
 			compute_profile: record.compute_profile,
@@ -544,72 +619,51 @@ export class NotebookService {
 	async getNotebookContent(
 		projectId: ProjectId,
 		notebookId: NotebookId,
-		source?: Source,
+		knownSource?: Source,
 	): Promise<string> {
-		const resolvedSource = source ?? (await this.getNotebook(projectId, notebookId)).source;
-		return this.getContentForSource(projectId, notebookId, resolvedSource);
+		let source = knownSource;
+		let generation: string | undefined;
+		if (!source) {
+			const detail = await this.getNotebook(projectId, notebookId);
+			source = detail.source;
+			generation = detail.meta.workspace_generation;
+		} else if (source.type === 'local' && !source.publication) {
+			generation = (await this.getNotebookMeta(projectId, notebookId)).workspace_generation;
+		}
+		const nb = paths.project(projectId).notebook(notebookId);
+		const { codeKey } = resolveNotebookWorkspace(nb, source, generation);
+		return this.readNotebookCode(notebookId, source, codeKey);
 	}
 
-	private async getContentForSource(
-		projectId: ProjectId,
+	private async readNotebookCode(
 		notebookId: NotebookId,
 		source: Source,
+		key: string | undefined,
 	): Promise<string> {
-		const nb = paths.project(projectId).notebook(notebookId);
-		const entryNotebook = remoteWorkspaceEntry(source);
-
-		if (!entryNotebook) {
-			const codeObj = await this.bucket.get(
-				source.type === 'local' && source.publication
-					? nb.version(source.current_version_id).code
-					: nb.workspaceFile(workspaceSourcePolicy(source).entryNotebook),
-			);
-			if (!codeObj) {
-				throw new NotFoundError(`Notebook code for ${notebookId} not found`);
-			}
-			return decodeUtf8PreservingBom(await codeObj.bytes());
+		const object = key && (await this.bucket.get(key));
+		if (!object) {
+			if (source.type === 'git')
+				throw new NotFoundError(`Synced notebook ${notebookId} has not been synced`);
+			throw new NotFoundError(`Notebook code for ${notebookId} not found`);
 		}
-
-		// Synced sources serve the entry notebook from the immutable workspace of the
-		// version the source pointer currently references.
-		if (!source.current_version_id) {
-			throw new NotFoundError(`Synced notebook ${notebookId} has not been synced`);
-		}
-		const codeObj = await this.bucket.get(
-			nb.version(source.current_version_id).workspaceFile(entryNotebook),
-		);
-		if (!codeObj) {
-			throw new NotFoundError(`Synced notebook ${notebookId} has not been synced`);
-		}
-		return decodeUtf8PreservingBom(await codeObj.bytes());
+		return decodeUtf8PreservingBom(await object.bytes());
 	}
 
-	/**
-	 * Read every file under a notebook's `workspace/` mirror, each with its path
-	 * relative to the workspace root (e.g. `notebook.py`, `data/cars.csv`). Used to
-	 * package the workspace for download. The notebook must exist (404 otherwise);
-	 * an empty workspace simply yields an empty list. Vendor-free by design — the
-	 * caller (api) owns any archive encoding so `core` keeps no zip dependency.
-	 */
 	async listWorkspaceFiles(
 		projectId: ProjectId,
 		notebookId: NotebookId,
 	): Promise<{ path: string; bytes: Uint8Array }[]> {
-		// Assert the notebook exists so a missing notebook is a 404, not an empty zip.
-		const { source } = await this.getNotebook(projectId, notebookId);
-
+		const { meta, source } = await this.getNotebook(projectId, notebookId);
 		const nb = paths.project(projectId).notebook(notebookId);
-		// Local notebooks keep a live `workspace/` mirror; synced ones serve the
-		// immutable workspace of the version their source points at (an unsynced
-		// draft has none yet).
-		const prefix = remoteWorkspaceEntry(source)
-			? source.current_version_id && nb.version(source.current_version_id).workspacePrefix
-			: nb.workspacePrefix;
+		const { prefix, publishedFiles } = resolveNotebookWorkspace(
+			nb,
+			source,
+			meta.workspace_generation,
+		);
 		if (!prefix) return [];
 		const objects = await listAllObjects(this.bucket, prefix);
 
 		const hidden = hiddenWorkspaceSnapshot(source, this.htmlSnapshots);
-		// Read the workspace files in bounded-parallel (download-to-zip path).
 		const read = await mapWithConcurrency(objects, BUCKET_SCAN_CONCURRENCY, async ({ key }) => {
 			const path = key.slice(prefix.length);
 			if (path === hidden || isWorkspaceDirectoryMarkerPath(path)) return;
@@ -618,20 +672,13 @@ export class NotebookService {
 			return { path, bytes: await obj.bytes() };
 		});
 		const result = read.filter((f): f is { path: string; bytes: Uint8Array } => f !== undefined);
-		if (source.type === 'local' && source.publication) {
-			const entry = workspaceSourcePolicy(source).entryNotebook;
-			const version = nb.version(source.current_version_id);
-			for (const [path, key] of [
-				[entry, version.code],
-				['pyproject.toml', version.deps],
-			]) {
-				const object = await this.bucket.get(key);
-				if (!object) throw new NotFoundError(`Committed notebook file ${path} not found`);
-				const index = result.findIndex((file) => file.path === path);
-				const file = { path, bytes: await object.bytes() };
-				if (index === -1) result.push(file);
-				else result[index] = file;
-			}
+		for (const [path, key] of publishedFiles) {
+			const object = await this.bucket.get(key);
+			if (!object) throw new NotFoundError(`Committed notebook file ${path} not found`);
+			const index = result.findIndex((file) => file.path === path);
+			const file = { path, bytes: await object.bytes() };
+			if (index === -1) result.push(file);
+			else result[index] = file;
 		}
 		return result;
 	}
@@ -781,6 +828,7 @@ export class NotebookService {
 		projectId: ProjectId,
 		notebookId: NotebookId,
 		actor: UserId,
+		beforeAppend?: () => Promise<void>,
 	): Promise<NotebookMeta> {
 		const meta = await this.getNotebookMeta(projectId, notebookId);
 		// A replay after the user deleted the notebook must not report it as imported.
@@ -790,7 +838,7 @@ export class NotebookService {
 			actor,
 			projectId,
 			buildNotebookEntry(meta, 'local', paths.project(projectId).notebook(notebookId).base, actor),
-			{ ifAbsent: true },
+			{ ifAbsent: true, beforeAppend },
 		);
 		return meta;
 	}
@@ -811,13 +859,14 @@ export class NotebookService {
 	): Promise<NotebookMeta> {
 		const { meta, readme, source } = await this.getNotebook(projectId, notebookId);
 		const nb = paths.project(projectId).notebook(notebookId);
+		const { codeKey, localDepsKey } = resolveNotebookWorkspace(
+			nb,
+			source,
+			meta.workspace_generation,
+		);
 		const [code, depsObj] = await Promise.all([
-			this.getContentForSource(projectId, notebookId, source),
-			this.bucket.get(
-				source.type === 'local' && source.publication
-					? nb.version(source.current_version_id).deps
-					: nb.deps,
-			),
+			this.readNotebookCode(notebookId, source, codeKey),
+			this.bucket.get(localDepsKey),
 		]);
 		const deps = depsObj ? await depsObj.text() : '';
 
@@ -1018,7 +1067,14 @@ export class NotebookService {
 			source.type === 'local' && (input.code !== undefined || input.deps !== undefined)
 				? await this.beginSessionCapture(projectId, notebookId)
 				: undefined;
-		if (token) source = token.source;
+		if (token) {
+			source = token.source;
+			const contentTime = token.versions.find(
+				(version) => version.version_id === token.source.current_version_id,
+			)?.content_updated_at;
+			if (contentTime && expectedVersion && contentTime > expectedVersion)
+				assertVersionMatch(contentTime, expectedVersion);
+		}
 		// Preserve stale If-Match precedence for remote-source content updates; the CAS
 		// callback repeats the authoritative check against the latest metadata.
 		assertVersionMatch(existing.updated_at, expectedVersion);
@@ -1029,18 +1085,18 @@ export class NotebookService {
 			await this.assertSourceUpdateAllowed(projectId, notebookId);
 
 		const nb = paths.project(projectId).notebook(notebookId);
-		const depsKey =
-			source.type === 'local' && source.publication
-				? nb.version(source.current_version_id).deps
-				: nb.deps;
+		const { codeKey, localDepsKey } = resolveNotebookWorkspace(
+			nb,
+			source,
+			existing.workspace_generation,
+		);
+		const readCode = () => this.readNotebookCode(notebookId, source, codeKey);
 		const [codeChanged, depsChanged, readmeChanged] = await Promise.all([
 			input.code !== undefined
-				? this.getContentForSource(projectId, notebookId, source).then(
-						(code) => forceVersion || input.code !== code,
-					)
+				? readCode().then((code) => forceVersion || input.code !== code)
 				: false,
 			input.deps !== undefined
-				? this.resolveDeps(depsKey, undefined).then((deps) => input.deps !== deps)
+				? this.resolveDeps(localDepsKey, undefined).then((deps) => input.deps !== deps)
 				: false,
 			input.readme !== undefined
 				? this.bucket
@@ -1058,8 +1114,8 @@ export class NotebookService {
 			const [stored, versionMeta, code, deps] = await Promise.all([
 				this.readVersionContents(version.code, version.deps),
 				this.bucket.head(version.meta),
-				input.code ?? this.getContentForSource(projectId, notebookId, source),
-				this.resolveDeps(depsKey, input.deps),
+				input.code ?? readCode(),
+				this.resolveDeps(localDepsKey, input.deps),
 			]);
 			// Equal workspace files can survive a partially failed version publication.
 			sourceChanged =
@@ -1111,12 +1167,12 @@ export class NotebookService {
 		}
 
 		if (sourceChanged && source.type === 'local' && token) {
-			const code = input.code ?? (await this.getContentForSource(projectId, notebookId, source));
+			const code = input.code ?? (await readCode());
 			const versionId = createVersionId();
 
 			// Read once, before the Promise.all, so the read does not race the write
 			// of the same key inside the batch.
-			const deps = await this.resolveDeps(depsKey, input.deps);
+			const deps = await this.resolveDeps(localDepsKey, input.deps);
 
 			const version = buildVersion({
 				versionId,
@@ -1203,12 +1259,16 @@ export class NotebookService {
 		projectId: ProjectId,
 		notebookId: NotebookId,
 	): Promise<LocalPublicationToken | null> {
-		const [, { source, etag }] = await Promise.all([
+		const [meta, { source, etag }] = await Promise.all([
 			this.getNotebookMeta(projectId, notebookId),
 			readPublicationSource(this.bucket, projectId, notebookId),
 		]);
 		if (source.type !== 'local') return null;
-		return prepareLocalPublication(this.bucket, projectId, notebookId, { source, etag });
+		const token = await prepareLocalPublication(this.bucket, projectId, notebookId, {
+			source,
+			etag,
+		});
+		return { ...token, workspaceGeneration: meta.workspace_generation };
 	}
 
 	// Acquire before reading runtime bytes or validating editor ownership.
@@ -1266,6 +1326,7 @@ export class NotebookService {
 		const now = new Date().toISOString();
 		const captureId = crypto.randomUUID();
 		const publication: LocalPublicationVersion = { ...previous, version_id: versionId };
+		if (changed) publication.content_updated_at = nextIsoTimestamp(meta.updated_at, now);
 		const html = this.htmlSnapshots ? input.html : undefined;
 		let capturedHtml = html !== undefined;
 		for (const [field, content] of [
@@ -1457,20 +1518,20 @@ export class NotebookService {
 			},
 			{ notFound: () => new NotFoundError(`Notebook ${notebookId} not found`) },
 		);
-		const snapshot = written
-			? await this.catalog.updateNotebookEntry(
-					'notebook.delete',
-					actor,
-					projectId,
-					notebookId,
-					async (entry) =>
-						(await loadNotebookCatalogPatch(this.bucket, projectId, notebookId, entry)) ??
-						notebookCatalogPatch(updated, entry),
-					(p) => ({
-						notebook_count: Math.max(0, p.notebook_count - 1),
-					}),
-				)
-			: null;
+		const snapshot = await this.catalog.updateNotebookEntry(
+			'notebook.delete',
+			actor,
+			projectId,
+			notebookId,
+			async (entry) =>
+				(await loadNotebookCatalogPatch(this.bucket, projectId, notebookId, entry)) ??
+				notebookCatalogPatch(updated, entry),
+			(p) => ({
+				notebook_count: p.notebooks.filter(
+					(entry) => entry.id !== notebookId && entry.status !== 'deleted',
+				).length,
+			}),
+		);
 
 		await new WorkingBranchStore(this.bucket).retire(projectId, notebookId);
 		await new AppPoolStore(this.bucket, this.metrics).retireForDeletion(projectId, notebookId);
@@ -1482,7 +1543,7 @@ export class NotebookService {
 		await this.deepLinks.releaseNotebook(projectId, notebookId).catch((error: unknown) => {
 			logOperationalError('deep_links.cleanup_failed', { operation: 'releaseNotebook' }, error);
 		});
-		return snapshot ? { notebook: updated, mutationId: snapshot.snapshot_id } : null;
+		return written ? { notebook: updated, mutationId: snapshot.snapshot_id } : null;
 	}
 
 	async listVersions(projectId: ProjectId, notebookId: NotebookId): Promise<Version[]> {
@@ -1536,18 +1597,14 @@ export class NotebookService {
 		const vid = this.parseVersionId(versionId);
 		const { source } = await this.getNotebook(projectId, notebookId);
 		const ver = paths.project(projectId).notebook(notebookId).version(vid);
-		const entryNotebook = remoteWorkspaceEntry(source);
-		const codeKey = entryNotebook ? ver.workspaceFile(entryNotebook) : ver.code;
-		const [metaObj, codeObj] = await Promise.all([
-			this.bucket.get(ver.meta),
-			this.bucket.get(codeKey),
-		]);
-
-		if (!metaObj || !codeObj) {
-			throw new NotFoundError(`Version ${versionId} not found`);
-		}
-
+		const metaObj = await this.bucket.get(ver.meta);
+		if (!metaObj) throw new NotFoundError(`Version ${versionId} not found`);
 		const stored = await readStored(VersionSchema, metaObj, ver.meta);
+		const entryNotebook = stored.git_source?.entry_notebook ?? remoteWorkspaceEntry(source);
+		const codeObj = await this.bucket.get(
+			entryNotebook ? ver.workspaceFile(entryNotebook) : ver.code,
+		);
+		if (!codeObj) throw new NotFoundError(`Version ${versionId} not found`);
 		if (
 			source.type === 'local' &&
 			source.publication &&
@@ -1640,7 +1697,7 @@ export class NotebookService {
 				// `listAllPrefixes` returns sorted `.../versions/{vid}/` prefixes, so the
 				// newest (largest ULID) come last.
 				const versionPrefixes = await listAllPrefixes(this.bucket, versionsRoot);
-				const source = await this.getNotebookSource(projectId, notebookId);
+				let source = await this.getNotebookSource(projectId, notebookId);
 				let token =
 					source.type === 'local' && source.publication
 						? await this.beginSessionCapture(projectId, notebookId)
@@ -1652,6 +1709,18 @@ export class NotebookService {
 				if (prunable.length > 0) {
 					const cutoff = VersionId.parse(prunable.at(-1)!.slice(versionsRoot.length, -1));
 					await this.sessions.advanceVersionPruneCutoff(projectId, notebookId, cutoff);
+					if (source.type === 'git') {
+						// Fence staged syncs in the same CAS head they must advance to publish.
+						source = await mutateObject(
+							this.bucket,
+							nb.source,
+							(raw) => parseStored(SourceSchema, raw, nb.source),
+							(current) =>
+								current.type === 'git' && (!current.prune_cutoff || current.prune_cutoff < cutoff)
+									? { ...current, prune_cutoff: cutoff }
+									: null,
+						);
+					}
 				}
 				const protectedVersionIds = new Set<VersionId>();
 				if (prunable.length > 0) {
@@ -1750,19 +1819,7 @@ export class NotebookService {
 	 * meta.json never clobber it.
 	 */
 	async getFsSnapshot(projectId: ProjectId, notebookId: NotebookId): Promise<FsSnapshot | null> {
-		const nb = paths.project(projectId).notebook(notebookId);
-		const obj = await this.bucket.get(nb.fsSnapshot);
-		if (!obj) return null;
-		try {
-			return await readStored(FsSnapshotSchema, obj, nb.fsSnapshot);
-		} catch (err) {
-			logOperationalError(
-				'stored_object_skipped',
-				{ operation: 'notebook.fs_snapshot.read', object: nb.fsSnapshot },
-				err,
-			);
-			return null;
-		}
+		return readFsSnapshot(this.bucket, paths.project(projectId).notebook(notebookId).fsSnapshot);
 	}
 
 	/**

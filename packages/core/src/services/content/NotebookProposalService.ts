@@ -114,14 +114,15 @@ export interface PruneExpiredProposalPayloadsOptions {
 }
 
 interface PublishedChangeRequestTarget {
+	rootHeadCommit: string;
 	rootProposalId: ProposalId;
 	changeRequest: OpenChangeRequestResult;
 	observedHeadCommits: ReadonlySet<string>;
 }
 
 export class NotebookProposalService {
-	async finishMove(source: ProjectId, nid: NotebookId): Promise<void> {
-		await deleteByPrefix(this.bucket, paths.proposalPayloadMarkersForNotebook(source, nid));
+	async finishMove(source: ProjectId, nid: NotebookId, bucket = this.bucket): Promise<void> {
+		await deleteByPrefix(bucket, paths.proposalPayloadMarkersForNotebook(source, nid));
 	}
 
 	async copyForMove(source: ProjectId, destination: ProjectId, nid: NotebookId): Promise<void> {
@@ -727,6 +728,7 @@ export class NotebookProposalService {
 						target.observedHeadCommits,
 						proposal.created_at,
 						'replay',
+						publication.previous_root_head,
 					);
 				} catch (error) {
 					logOperationalError(
@@ -778,6 +780,7 @@ export class NotebookProposalService {
 		let result: OpenChangeRequestResult;
 		let expectedChangeRequest: OpenChangeRequestResult | undefined;
 		let rootProposalId: ProposalId | undefined;
+		let previousRootHead: string | undefined;
 		let observedHeadCommits: ReadonlySet<string> | undefined;
 		let publishStartedAt: number;
 		if (proposal.target_proposal_id) {
@@ -793,6 +796,7 @@ export class NotebookProposalService {
 				);
 			}
 			rootProposalId = target.rootProposalId;
+			previousRootHead = target.rootHeadCommit;
 			expectedChangeRequest = target.changeRequest;
 			observedHeadCommits = target.observedHeadCommits;
 			headBranch = expectedChangeRequest.headBranch;
@@ -865,6 +869,7 @@ export class NotebookProposalService {
 				return {
 					...current,
 					state: 'published' as const,
+					previous_root_head: previousRootHead,
 					updated_at: new Date().toISOString(),
 					change_request: {
 						provider: publisher.provider,
@@ -941,6 +946,7 @@ export class NotebookProposalService {
 		provider: string,
 	): Promise<PublishedChangeRequestTarget> {
 		let child = proposal;
+		let rootHeadCommit: string | undefined;
 		let targetId = proposal.target_proposal_id;
 		const visited = new Set<ProposalId>([proposal.proposal_id]);
 		let rootProposalId: ProposalId | undefined;
@@ -983,14 +989,15 @@ export class NotebookProposalService {
 				newestUpdatedAt = target.publication.updated_at;
 			}
 			rootProposalId = targetId;
+			rootHeadCommit = published.head_commit;
 			child = target.proposal;
 			targetId = target.proposal.target_proposal_id;
 		}
 
-		if (!rootProposalId || !changeRequest) {
+		if (!rootProposalId || !rootHeadCommit || !changeRequest) {
 			throw new ConflictError('The proposal has no target change request');
 		}
-		return { rootProposalId, changeRequest, observedHeadCommits };
+		return { rootProposalId, rootHeadCommit, changeRequest, observedHeadCommits };
 	}
 
 	private async advanceChangeRequestHead(
@@ -1002,6 +1009,7 @@ export class NotebookProposalService {
 		observedHeadCommits: ReadonlySet<string>,
 		sourceProposalCreatedAt: string,
 		mode: 'publish' | 'replay',
+		previousRootHead?: string,
 	): Promise<void> {
 		const publicationPath = paths
 			.project(projectId)
@@ -1027,7 +1035,10 @@ export class NotebookProposalService {
 				if (changeRequest.head_commit === result.headCommit) return null;
 				if (
 					!observedHeadCommits.has(changeRequest.head_commit) ||
-					(mode === 'replay' && current.updated_at > sourceProposalCreatedAt)
+					(mode === 'replay' &&
+						(previousRootHead
+							? changeRequest.head_commit !== previousRootHead
+							: current.updated_at > sourceProposalCreatedAt))
 				) {
 					return null;
 				}

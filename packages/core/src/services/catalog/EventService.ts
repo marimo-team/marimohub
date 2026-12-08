@@ -32,6 +32,7 @@ export interface EventPage {
 }
 
 interface EventCursor {
+	ts?: string;
 	date: string;
 	id: string;
 }
@@ -51,7 +52,7 @@ function parseEventIdempotencyMarker(value: string, key: string) {
 }
 
 function encodeCursor(cursor: EventCursor): string {
-	return btoa(JSON.stringify([cursor.date, cursor.id]));
+	return btoa(JSON.stringify([cursor.date, cursor.id, cursor.ts]));
 }
 
 function decodeCursor(value: string | undefined): EventCursor | null {
@@ -64,7 +65,7 @@ function decodeCursor(value: string | undefined): EventCursor | null {
 	}
 	if (
 		!Array.isArray(parsed) ||
-		parsed.length !== 2 ||
+		(parsed.length !== 2 && parsed.length !== 3) ||
 		typeof parsed[0] !== 'string' ||
 		parseUtcDate(parsed[0]) === null ||
 		typeof parsed[1] !== 'string' ||
@@ -72,7 +73,11 @@ function decodeCursor(value: string | undefined): EventCursor | null {
 	) {
 		throw new BadRequestError('Invalid event pagination cursor');
 	}
-	return { date: parsed[0], id: parsed[1] };
+	const [date, id, ts] = parsed;
+	if (ts !== undefined && (typeof ts !== 'string' || !Number.isFinite(Date.parse(ts)))) {
+		throw new BadRequestError('Invalid event pagination cursor');
+	}
+	return { date, id, ts };
 }
 
 function previousDate(date: string): string {
@@ -191,9 +196,16 @@ export class EventService {
 
 		while (date >= options.from && found.length <= options.limit) {
 			const events = await this.getEvents(date);
-			for (let index = events.length - 1; index >= 0; index--) {
-				const event = events[index];
-				if (cursor?.date === date && event.id >= cursor.id) continue;
+			events.sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts) || b.id.localeCompare(a.id));
+			const boundary =
+				cursor?.date === date
+					? (cursor.ts ?? events.find((event) => event.id === cursor.id)?.ts)
+					: undefined;
+			for (const event of events) {
+				if (cursor?.date === date) {
+					const delta = boundary ? Date.parse(event.ts) - Date.parse(boundary) : 0;
+					if (delta > 0 || (delta === 0 && event.id.localeCompare(cursor.id) >= 0)) continue;
+				}
 				if (!matches(event, options)) continue;
 				found.push({ event, date });
 				if (found.length > options.limit) break;
@@ -207,7 +219,7 @@ export class EventService {
 			items: page.map(({ event }) => event),
 			nextCursor:
 				found.length > options.limit && last
-					? encodeCursor({ date: last.date, id: last.event.id })
+					? encodeCursor({ date: last.date, id: last.event.id, ts: last.event.ts })
 					: null,
 		};
 	}

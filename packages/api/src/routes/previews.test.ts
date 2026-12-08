@@ -232,7 +232,8 @@ describe('Notebook previews', () => {
 				`/projects/${pid}/notebooks/${session.notebook_id}/sessions/${session.session_id}/heartbeat`,
 			),
 		);
-		expect(get).toHaveBeenCalledTimes(mode === 'app' ? 6 : 5);
+		expect(get.mock.calls.filter(([key]) => key === paths.identity(ACTOR))).toHaveLength(1);
+		expect(get).toHaveBeenCalledTimes(mode === 'app' ? 7 : 6);
 		expect(
 			get.mock.calls.filter(([key]) => key === paths.session(pid, session.session_id)),
 		).toHaveLength(1);

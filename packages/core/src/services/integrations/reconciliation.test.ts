@@ -220,21 +220,26 @@ describe('integration reconciliation', () => {
 			release = resolve;
 		});
 		vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+			const result = await original(key, value, options);
 			if (key.endsWith('/integration.json')) {
-				heads.push(z.object({ enabled: z.boolean() }).parse(JSON.parse(String(value))).enabled);
-				const result = await original(key, value, options);
-				arrivals++;
-				if (arrivals === 2) release();
-				await barrier;
-				return result;
+				const head = z
+					.object({ enabled: z.boolean(), deleted_at: z.string().optional() })
+					.parse(JSON.parse(String(value)));
+				if (head.deleted_at) {
+					arrivals++;
+					if (arrivals === 2) release();
+					await barrier;
+				} else {
+					heads.push(head.enabled);
+				}
 			}
-			return original(key, value, options);
+			return result;
 		});
 		const outcomes = await Promise.allSettled([
 			store.applyReconciliation(pid, input, first.precondition, ACTOR),
 			store.applyReconciliation(pid, input, second.precondition, ACTOR),
 		]);
-		expect(heads).toEqual([false, false]);
+		expect(heads).toEqual([false]);
 		expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1);
 		expect(outcomes.find((outcome) => outcome.status === 'rejected')).toMatchObject({
 			reason: { code: 'CONFLICT' },

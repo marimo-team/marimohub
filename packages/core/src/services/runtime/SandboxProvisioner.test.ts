@@ -4954,7 +4954,7 @@ describe('SandboxProvisioner', () => {
 			const provisioner = new SandboxProvisioner(fakeComputeFrom(instance));
 			const failingNotebooks = {
 				workspace: { limits: WORKSPACE_LIMITS },
-				getNotebook: async () => ({ source: makeLocalSource() }),
+				getNotebook: async () => ({ meta: {}, source: makeLocalSource() }),
 				beginSessionCapture: async () => ({}),
 				commitSession: async () => {
 					throw new Error('commit boom');
@@ -5015,7 +5015,7 @@ describe('SandboxProvisioner', () => {
 			const provisioner = new SandboxProvisioner(fakeComputeFrom(instance));
 			const failingNotebooks = {
 				workspace: { limits: WORKSPACE_LIMITS },
-				getNotebook: async () => ({ source: makeLocalSource() }),
+				getNotebook: async () => ({ meta: {}, source: makeLocalSource() }),
 				beginSessionCapture: async () => ({}),
 				commitSession: async () => {
 					throw new Error('commit boom');

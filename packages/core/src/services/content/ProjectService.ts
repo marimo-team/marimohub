@@ -4,6 +4,7 @@ import {
 	retentionBatch,
 } from '../catalog/retentionCursor';
 import { WorkingBranchStore } from './workingBranchRecords';
+import { readFsSnapshot } from './filesystemSnapshots';
 import { PROJECT_ACCESS_VERSION } from './projectAccess';
 import type { MigrationBatch, MigrationContext } from '../catalog/MigrationService';
 import { ResumableUploads } from './ResumableUploads';
@@ -1075,7 +1076,11 @@ export class ProjectService {
 	 * mistake. Remove the snapshot entry only after cleanup succeeds so failures
 	 * remain discoverable by the GC sweep.
 	 */
-	async hardDeleteProject(id: ProjectId, maxDeletePages = Infinity): Promise<boolean> {
+	async hardDeleteProject(
+		id: ProjectId,
+		maxDeletePages = Infinity,
+		deleteSnapshot?: (snapshotId: string) => Promise<void>,
+	): Promise<boolean> {
 		const key = paths.project(id).meta;
 		const obj = await this.bucket.get(key);
 		const project = obj ? await readStored(ProjectSchema, obj, key) : null;
@@ -1105,6 +1110,20 @@ export class ProjectService {
 			const remaining = await this.bucket.list({ prefix, limit: 200 });
 			if (remaining.objects.length === 0) break;
 			if (page >= maxDeletePages) return false;
+			if (deleteSnapshot) {
+				for (const { key } of remaining.objects) {
+					const [folder, nid, file, ...rest] = key.slice(prefix.length).split('/');
+					if (
+						folder !== 'notebooks' ||
+						!NotebookId.is(nid) ||
+						file !== 'fs_snapshot.json' ||
+						rest.length > 0
+					)
+						continue;
+					const snapshot = await readFsSnapshot(this.bucket, key);
+					if (snapshot) await deleteSnapshot(snapshot.snapshot_id);
+				}
+			}
 			await this.bucket.delete(remaining.objects.map((object) => object.key));
 		}
 		await this.catalog.mutateSnapshot(
@@ -1125,6 +1144,7 @@ export class ProjectService {
 	 */
 	async sweepDeletedProjects(
 		retentionMs: number = DEFAULT_DELETED_PROJECT_RETENTION_MS,
+		deleteSnapshot?: (snapshotId: string) => Promise<void>,
 	): Promise<number> {
 		const snapshot = await this.catalog.getCurrentSnapshot();
 		const now = Date.now();
@@ -1163,7 +1183,7 @@ export class ProjectService {
 		)) {
 			if (Date.now() >= deadline) break;
 			try {
-				if (await this.hardDeleteProject(p.id, 5)) purged++;
+				if (await this.hardDeleteProject(p.id, 5, deleteSnapshot)) purged++;
 			} catch (error) {
 				logOperationalError(
 					'projects.cleanup_failed',

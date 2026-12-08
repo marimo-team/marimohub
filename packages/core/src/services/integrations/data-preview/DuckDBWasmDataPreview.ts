@@ -140,7 +140,7 @@ export class DuckDBWasmDataPreview {
 	}
 
 	private async initializeForPreflight(): Promise<void> {
-		const slot = await this.startSlot();
+		const slot = await this.startSlot(false);
 		if (this.closed) {
 			await this.disposeSlot(slot, 'shutdown');
 			throw new UnavailableError('DuckDB-Wasm was closed during initialization.');
@@ -230,22 +230,21 @@ export class DuckDBWasmDataPreview {
 			return slot;
 		}
 		if (replacement) await this.disposeSlot(replacement, 'brokered_execution');
-		const slot = await this.startSlot();
+		const slot = await this.startSlot(true);
 		if (this.closed) {
 			await this.disposeSlot(slot, 'shutdown');
 			throw new UnavailableError('DuckDB-Wasm is closed.');
 		}
-		slot.busy = true;
 		return slot;
 	}
 
-	private startSlot(): Promise<RuntimeSlot> {
+	private startSlot(busy: boolean): Promise<RuntimeSlot> {
 		if (this.capacityReservations.size >= this.maxPoolSize) {
 			throw new ResourceExhaustedError('The DuckDB-Wasm preview pool is currently full.');
 		}
 		const capacityToken = Symbol('duckdb-runtime-capacity');
 		this.capacityReservations.add(capacityToken);
-		return this.track(this.initializations, this.initializeSlot(capacityToken));
+		return this.track(this.initializations, this.initializeSlot(capacityToken, busy));
 	}
 
 	private track<T>(pending: Set<Promise<unknown>>, work: Promise<T>): Promise<T> {
@@ -257,7 +256,7 @@ export class DuckDBWasmDataPreview {
 		return work;
 	}
 
-	private async initializeSlot(capacityToken: symbol): Promise<RuntimeSlot> {
+	private async initializeSlot(capacityToken: symbol, busy: boolean): Promise<RuntimeSlot> {
 		const startedAt = Date.now();
 		let runtime: DuckDBWasmRuntime | undefined;
 		let abandoned = false;
@@ -292,7 +291,7 @@ export class DuckDBWasmDataPreview {
 					throw new UnavailableError('DuckDB-Wasm runtime capabilities changed within the pool.');
 				}
 				this.capabilities = capabilities;
-				const slot = { runtime, capacityToken, busy: false, executions: 0 };
+				const slot = { runtime, capacityToken, busy, executions: 0 };
 				this.slots.add(slot);
 				this.recordPoolSize(runtime.mode);
 				return slot;

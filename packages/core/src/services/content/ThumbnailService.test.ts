@@ -119,6 +119,29 @@ describe('thumbnails', () => {
 			);
 		},
 	);
+	it('can serve an automatic thumbnail after losing its publication response', async () => {
+		const { pid, nid, thumbnails } = await notebook();
+		await env.notebooks.commitSession(pid, nid, { code: 'x = 1', html: '<div>saved</div>' }, ACTOR);
+		const capture = (await thumbnails.prepare(pid, nid))!;
+		const headKey = paths.project(pid).notebook(nid).thumbnail;
+		const put = env.bucket.put.bind(env.bucket);
+		const writes = vi.spyOn(env.bucket, 'put').mockImplementation(async (key, value, options) => {
+			const result = await put(key, value, options);
+			if (key === headKey) {
+				writes.mockRestore();
+				throw new Error('response lost after commit');
+			}
+			return result;
+		});
+
+		await Promise.allSettled([thumbnails.publish(pid, nid, capture, thumbnailPng())]);
+		const retry = await thumbnails.prepare(pid, nid);
+		if (retry) await thumbnails.publish(pid, nid, retry, thumbnailPng());
+
+		expect((await thumbnails.metadata(pid, nid)).source).toBe('automatic');
+		expect(await thumbnails.image(pid, nid)).not.toBeNull();
+	});
+
 	it('does not retry a stale automatic CAS over a concurrent custom thumbnail', async () => {
 		const { pid, nid, thumbnails } = await notebook();
 		await env.notebooks.commitSession(pid, nid, { code: 'x = 1', html: '<div>saved</div>' }, ACTOR);

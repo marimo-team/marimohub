@@ -687,6 +687,7 @@ describe('app listing pagination and reads', () => {
 			expect(metadata).toHaveLength(6);
 			expect(new Set(metadata).size).toBe(6);
 			expect(keys.filter((key) => key.endsWith('/project.json'))).toHaveLength(scoped ? 1 : 2);
+			expect(keys.filter((key) => key === paths.identity(STAKEHOLDER))).toHaveLength(1);
 			counts.push(keys.length);
 
 			const next = await recordGets(() =>
@@ -698,7 +699,7 @@ describe('app listing pagination and reads', () => {
 				expect(metadata.slice(0, 5)).not.toContain(key);
 			}
 		}
-		expect(counts).toEqual(scoped ? [8, 8] : [10, 10]);
+		expect(counts).toEqual(scoped ? [9, 9] : [11, 11]);
 	});
 
 	it.each([false, true])(

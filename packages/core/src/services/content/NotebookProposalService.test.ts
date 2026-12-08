@@ -1510,6 +1510,55 @@ describe('NotebookProposalService', () => {
 		).toMatchObject({ state: 'published', change_request: { head_commit: 'updated-head' } });
 	});
 
+	it('repairs the shared head when another proposal published between capture and dispatch', async () => {
+		const change = (text: string, targetProposalId?: ProposalId) =>
+			capture(makeFsSandbox({ files: { 'dashboard.py': text } }).instance, { targetProposalId });
+		const root = await change('initial');
+		const opened = {
+			number: 17,
+			url: 'https://github.com/owner/repo/pull/17',
+			headBranch: `marimohub/${notebookId}/${root.proposal_id}`,
+			headCommit: 'initial',
+		};
+		const publisher: SourceControlPublisher = {
+			provider: 'github',
+			openChangeRequest: async () => opened,
+			updateChangeRequest: async ({ title }) => ({ ...opened, headCommit: title }),
+		};
+		const publish = (proposalId: ProposalId, title: string, service = env.proposals) =>
+			service.publishChangeRequest({
+				projectId,
+				notebookId,
+				proposalId,
+				title,
+				body: '',
+				publisher,
+			});
+		await publish(root.proposal_id, 'initial');
+		const first = await change('first', root.proposal_id);
+		const second = await change('second', root.proposal_id);
+		await vi.waitUntil(() => Date.now() > Date.parse(second.created_at));
+		await publish(first.proposal_id, 'first');
+		const rootKey = paths
+			.project(projectId)
+			.notebook(notebookId)
+			.proposal(root.proposal_id).publication;
+		const failing = new NotebookProposalService(
+			proxyBucket(async (key, value, options) => {
+				if (key === rootKey) throw new Error('root unavailable');
+				return env.bucket.put(key, value, options);
+			}),
+		);
+		await expect(publish(second.proposal_id, 'second', failing)).rejects.toThrow(
+			'root unavailable',
+		);
+
+		expect(await publish(second.proposal_id, 'second')).toMatchObject({ headCommit: 'second' });
+		expect(
+			(await env.proposals.getProposal(projectId, notebookId, root.proposal_id)).publication,
+		).toMatchObject({ change_request: { head_commit: 'second' } });
+	});
+
 	it('does not advance the shared head before the update publication is durable', async () => {
 		const initial = await capture(
 			makeFsSandbox({ files: { 'dashboard.py': 'print("first")' } }).instance,

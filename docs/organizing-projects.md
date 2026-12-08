@@ -102,16 +102,16 @@ It must pass the destination's [repository policy](./syncing.md#repository-proje
 A pull source also needs checkout support and branch access in the destination.
 A push source needs a new sync token. After the move, [rotate the token](./syncing.md#rotating-the-sync-token) and update CI with the new sync URL and token.
 
-While the move runs, the notebook is unavailable in both projects, and opening it returns `409 MOVE_IN_PROGRESS`.
-The project list shows a **Moving** badge on the notebook.
-From the notebook's menu, managers can choose **Resume move** or **Cancel move**.
+During the copy, the source list shows a **Moving** badge. Opening the fenced notebook returns
+`409 MOVE_IN_PROGRESS`.
+If the move stops, a manager can choose either action from the notebook menu.
 
-- **Resume:** If a move stops before it finishes, choose **Resume move** or repeat the move request.
-  After the move publishes, the destination serves the notebook; resume to finish the cleanup.
-- **Cancel:** Until the move publishes, choose **Cancel move**, run
-  `mohub notebooks move cancel --pid <PROJECT_ID> --nid <NOTEBOOK_ID>`,
-  or call `DELETE /api/v1/projects/{pid}/notebooks/{nid}/move`.
-  While the copy runs, cancel returns `409`. It succeeds after the move stops or its 60-second lease expires.
-  Cancellation removes the destination copies and restores the notebook in the source project.
+- **Resume move** retries the original request. After publication, this finishes cleanup in the source project.
+- **Cancel move** restores the notebook in the source project before publication. From the CLI, run
+  `mohub notebooks move cancel --pid <PROJECT_ID> --nid <NOTEBOOK_ID>`, or send
+  `DELETE /api/v1/projects/{pid}/notebooks/{nid}/move`.
+
+If the move returns 409 because another worker holds the lease, retry after the worker stops or
+its 60-second lease expires. If cleanup is still in flight after the worker stops, contact your hub administrator.
 
 The [API reference](./api.md) lists the move routes.

@@ -12,7 +12,7 @@ import type { Project } from '../schema';
 import type { ResourceSecurityLabels } from '../securityLabels';
 import { NotebookMetaSchema, SourceSchema } from '../schema';
 import { paths } from '../paths';
-import { remoteWorkspaceEntry, workspaceSourcePolicy } from '../integrations/remoteWorkspace';
+import { resolveNotebookWorkspace } from '../integrations/workspaceFiles';
 import { sha256Hex } from '../internal/sha256';
 import { mapWithConcurrency } from '../concurrency';
 import type { SearchDocument, SearchSnapshot, SearchSource } from './contracts';
@@ -20,7 +20,7 @@ import type { SearchDocument, SearchSnapshot, SearchSource } from './contracts';
 const MAX_ARTIFACT_BYTES = 2 * 1024 * 1024;
 const MAX_HTML_LENGTH = 32 * 1024;
 export class NotebookSource implements SearchSource {
-	readonly revision = 4;
+	readonly revision = 5;
 	readonly id = 'notebooks';
 	readonly embeddable = true;
 	readonly incremental = true;
@@ -53,14 +53,7 @@ export class NotebookSource implements SearchSource {
 		if (!sourceObject || sourceObject.size > MAX_ARTIFACT_BYTES)
 			throw new Error('Notebook source is missing or exceeds the read budget');
 		const source = SourceSchema.parse(await sourceObject.json());
-		const remote = remoteWorkspaceEntry(source);
-		const codeKey = remote
-			? source.current_version_id
-				? nb.version(source.current_version_id).workspaceFile(remote)
-				: undefined
-			: source.type === 'local' && source.publication
-				? nb.version(source.current_version_id).code
-				: nb.workspaceFile(workspaceSourcePolicy(source).entryNotebook);
+		const { codeKey } = resolveNotebookWorkspace(nb, source, meta.workspace_generation);
 		const publication =
 			source.type === 'local'
 				? source.publication?.versions.find(
@@ -104,6 +97,7 @@ export class NotebookSource implements SearchSource {
 			reusable: [metaObject, sourceObject, code, output].every((object) => !object || object.etag),
 			fingerprint: await sha256Hex(
 				JSON.stringify([
+					this.revision,
 					metaObject.etag,
 					source.type === 'local' && source.publication
 						? { ...source, publication: undefined }
@@ -167,15 +161,14 @@ export class NotebookSource implements SearchSource {
 					title: source.meta.title.slice(0, 256),
 					fingerprint: source.fingerprint,
 				};
+				const notebookText = `${source.meta.title}\n${boundedHtmlText(source.meta.description, truncated)}`;
+				incomplete ||= notebookText.length > MAX_SEARCH_TEXT_LENGTH;
 				const docs: SearchDocument[] = [
 					{
 						...base,
 						id: `${entry.id}:notebook`,
 						kind: 'notebook',
-						text: `${source.meta.title}\n${boundedHtmlText(source.meta.description, truncated)}`.slice(
-							0,
-							MAX_SEARCH_TEXT_LENGTH,
-						),
+						text: notebookText.slice(0, MAX_SEARCH_TEXT_LENGTH),
 					},
 				];
 				for (const kind of ['code', 'output'] as const) {

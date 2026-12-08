@@ -464,6 +464,20 @@ it('does not activate a later receipt before its predecessor completes', async (
 	expect(runBatch).not.toHaveBeenCalled();
 });
 
+it('refreshes an independent completion receipt when an earlier record is corrupt', async () => {
+	const bucket = new MemoryBucket();
+	const registry = [definition(), { id: 'test-v2', after: [], runBatch: complete }];
+	const worker = new MigrationService(bucket, registry);
+	await bucket.put(key, '{}');
+	await expect(worker.tick()).rejects.toThrow();
+	expect(worker.isComplete('test-v2')).toBe(true);
+
+	const reader = new MigrationService(bucket, registry);
+	await expect(reader.refreshCompleted()).rejects.toThrow();
+	expect(reader.isComplete(id)).toBe(false);
+	expect(reader.isComplete('test-v2')).toBe(true);
+});
+
 it('advances an independent migration while an earlier one keeps failing', async () => {
 	const bucket = new MemoryBucket();
 	const failing = vi.fn<BackgroundMigration['runBatch']>().mockRejectedValue(new Error('stuck'));

@@ -727,6 +727,36 @@ describe('JobScheduler', () => {
 		expect(runs[0].status).toBe('succeeded');
 	});
 
+	it('skips a scheduled fire when a manual run wins the job claim after the active scan', async () => {
+		const job = await createJob({ concurrency_policy: 'forbid' });
+		const scan = env.jobRuns.listActiveSnapshot.bind(env.jobRuns);
+		vi.spyOn(env.jobRuns, 'listActiveSnapshot').mockImplementationOnce(async () => {
+			const snapshot = await scan();
+			await env.jobRuns.withJobMutation(job, () =>
+				env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 }),
+			);
+			return snapshot;
+		});
+
+		const s = scheduler(fakeRunner(env), { config: NO_DISPATCH_CONFIG });
+		await s.tick();
+		const runs = await env.jobRuns.listRuns(pid, nid, job.id);
+		expect(runs.find((run) => run.trigger === 'manual')?.status).toBe('queued');
+		expect(runs.find((run) => run.trigger === 'schedule')?.status).toBe('skipped');
+	});
+
+	it('keeps queued work from starting after a job deletion is interrupted', async () => {
+		const job = await createJob({ schedule: undefined });
+		await env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
+		await env.jobs.beginDelete(pid, nid, job.id, ACTOR);
+
+		const runner = fakeRunner(env);
+		const s = scheduler(runner);
+		await s.tick();
+		await s.drain();
+		expect(runner.executed).toHaveLength(0);
+	});
+
 	it('skips a fire under the forbid policy while a run is active, and allows it under allow', async () => {
 		const forbid = await createJob({ name: 'forbid' });
 		const allow = await createJob({ name: 'allow', concurrency_policy: 'allow' });
@@ -825,6 +855,24 @@ describe('JobScheduler', () => {
 		const stored = await env.jobRuns.getRun(pid, nid, job.id, run.run_id);
 		expect(stored).toMatchObject({ status: 'timed_out', error: { code: 'RUN_TIMED_OUT' } });
 		expect(await env.jobRuns.listActive()).toEqual([]);
+	});
+
+	it('reclaims other overdue sandboxes when the first timeout cannot be audited', async () => {
+		const job = await createJob({ schedule: undefined });
+		const sandboxIds = [SB, SandboxId.parse('sb-1123456789abcdef')];
+		for (const sandboxId of sandboxIds) {
+			const run = await env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
+			await env.jobRuns.transition(run, 'provision', () => ({
+				sandbox_id: sandboxId,
+				deadline_at: new Date(now - 2 * MINUTE).toISOString(),
+			}));
+		}
+		vi.spyOn(env.events, 'append').mockRejectedValueOnce(new Error('audit unavailable'));
+		const s = scheduler(fakeRunner(env), { events: env.events });
+		const [result] = await Promise.allSettled([s.tick()]);
+
+		expect(compute.destroyed).toEqual(sandboxIds);
+		expect(result).toMatchObject({ status: 'fulfilled', value: { errors: 1 } });
 	});
 
 	it('leaves an active run alone before its deadline', async () => {
@@ -957,6 +1005,36 @@ describe('JobScheduler', () => {
 		expect(await env.bucket.head(paths.jobRunMarker(pid, run.run_id))).toBeNull();
 		const events = await env.events.getEvents(new Date(now).toISOString().slice(0, 10));
 		expect(events.filter((event) => event.run_id === run.run_id)).toHaveLength(1);
+	});
+
+	it('keeps a single retry chain when the original finalization marker outlives its retry', async () => {
+		const job = await createJob({
+			schedule: undefined,
+			retry: { max_retries: 2, backoff_seconds: 0 },
+		});
+		const first = await env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
+		await env.jobRuns.transition(first, 'fail');
+		const marker = paths.jobRunMarker(pid, first.run_id);
+		const remove = env.bucket.delete.bind(env.bucket);
+		const unavailable = vi.spyOn(env.bucket, 'delete').mockImplementation(async (key) => {
+			if (key === marker) throw new Error('marker deletion failed');
+			await remove(key);
+		});
+		const s = scheduler(fakeRunner(env), { config: NO_DISPATCH_CONFIG });
+		await s.tick();
+		const second = (await env.jobRuns.listRuns(pid, nid, job.id)).find(
+			(run) => run.retry_of === first.run_id,
+		)!;
+		await env.jobRuns.transition(second, 'fail');
+		await s.tick();
+		expect(await env.jobRuns.getMarker(second)).toBeNull();
+		expect(await env.jobRuns.getMarker(first)).not.toBeNull();
+
+		unavailable.mockRestore();
+		await s.tick();
+		await s.tick();
+		const runs = await env.jobRuns.listRuns(pid, nid, job.id);
+		expect(runs.filter((run) => run.retry_of === second.run_id)).toHaveLength(1);
 	});
 
 	it('retries partial alert delivery before deleting the finalization marker', async () => {

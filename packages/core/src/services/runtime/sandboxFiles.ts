@@ -486,10 +486,11 @@ export async function captureWorkspace(
 	entryNotebook = DEFAULT_LOCAL_ENTRY_NOTEBOOK,
 	configuredLimits: WorkspaceLimits = WORKSPACE_LIMITS,
 	htmlSnapshots = true,
+	workspaceGeneration?: string,
 ): Promise<void> {
 	const limits = validateWorkspaceLimits(configuredLimits);
 	if (!supportsBoundedReads(sandbox)) return;
-	const nb = paths.project(projectId).notebook(notebookId);
+	const nb = paths.project(projectId).notebook(notebookId).workspaceAt(workspaceGeneration);
 	const warnListingFailed = (code: string) =>
 		console.warn(
 			`captureWorkspace: listing ${workingDir} failed (${code}); skipping capture + cleanup`,

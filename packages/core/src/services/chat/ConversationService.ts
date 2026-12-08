@@ -218,8 +218,8 @@ export class ConversationService {
 		return ConversationSchema.parse((await this.read(pid, owner, id)).conversation);
 	}
 
-	async create(pid: ProjectId, owner: UserId, title = DEFAULT_TITLE): Promise<Conversation> {
-		const trimmed = title.trim();
+	async create(pid: ProjectId, owner: UserId, title?: string): Promise<Conversation> {
+		const trimmed = (title ?? DEFAULT_TITLE).trim();
 		if (trimmed.length === 0 || trimmed.length > 120)
 			throw new ValidationError('Title must contain 1–120 characters');
 		const timestamp = new Date(this.now()).toISOString();
@@ -234,7 +234,11 @@ export class ConversationService {
 		const key = this.key(pid, owner, conversation.id);
 		const indexKey = this.indexKey(pid, owner);
 		try {
-			await this.bucket.put(key, JSON.stringify(conversation), { onlyIfNotExists: true });
+			await this.bucket.put(
+				key,
+				JSON.stringify({ ...conversation, auto_title: title === undefined }),
+				{ onlyIfNotExists: true },
+			);
 			await this.mutateIndex(pid, owner, async (stale) => {
 				const ids = await this.liveIds(pid, owner, stale);
 				if (ids.length >= CHAT_LIMITS.conversationsPerProject)
@@ -504,7 +508,11 @@ export class ConversationService {
 		const assistantId = ulid();
 		const claimed: StoredConversation = StoredConversationSchema.parse({
 			...previous,
-			title: previous.messages.length > 0 ? previous.title : text.slice(0, 120),
+			title:
+				previous.messages.length === 0 && (previous.auto_title ?? previous.title === DEFAULT_TITLE)
+					? text.slice(0, 120)
+					: previous.title,
+			auto_title: undefined,
 			updated_at: timestamp,
 			pending,
 			permission_decisions: undefined,

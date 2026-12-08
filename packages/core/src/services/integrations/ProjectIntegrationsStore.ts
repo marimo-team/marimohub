@@ -52,7 +52,7 @@ import { createIntegrationId } from '../../ids';
 import { paths } from '../../paths';
 import type { IntegrationPaths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
-import type { Bucket } from '../../ports/bucket';
+import type { Bucket, BucketObjectBody } from '../../ports/bucket';
 import { createSlidingWindowBudget } from '../../rateLimit';
 import type { SlidingWindowBudget } from '../../rateLimit';
 import { noopMetrics } from '../../ports/metrics';
@@ -118,6 +118,8 @@ import type {
 import { metricsObserver, saga } from '../../saga';
 import {
 	CURRENT_INTEGRATION_CONFIG_VERSION,
+	IntegrationAdmissionsSchema,
+	MAX_INTEGRATIONS_PER_SCOPE,
 	IntegrationRecordSchema,
 	IntegrationVersionRecordSchema,
 	parseStored,
@@ -184,7 +186,8 @@ const DATABASE_BROWSE_PROBE: IntegrationProbe = {
 };
 
 /** Bounds list scans and session rendering for one integration tier. */
-export const MAX_INTEGRATIONS_PER_SCOPE = 500;
+export { MAX_INTEGRATIONS_PER_SCOPE } from '../../schema';
+const ADMISSION_LEASE_MS = 60_000;
 
 /**
  * Version numbers a page may probe beyond its `limit` before it stops short and
@@ -203,6 +206,7 @@ const VERSION_PROBE_SLACK = 32;
 interface IntegrationScope {
 	integration: (id: IntegrationId) => IntegrationPaths;
 	prefix: string;
+	admissions: string;
 	nameClaim: (name: string) => string;
 	/** Stamped on and required of every head in the scope; absent for org. */
 	projectId?: ProjectId;
@@ -215,6 +219,7 @@ function projectScope(projectId: ProjectId): IntegrationScope {
 	return {
 		integration: project.integration,
 		prefix: project.integrationsPrefix,
+		admissions: project.integrationAdmissions,
 		nameClaim: project.integrationNameClaim,
 		projectId,
 		where: 'in this project',
@@ -224,6 +229,7 @@ function projectScope(projectId: ProjectId): IntegrationScope {
 const ORG_SCOPE: IntegrationScope = {
 	integration: paths.orgIntegration,
 	prefix: paths.orgIntegrationsPrefix,
+	admissions: paths.orgIntegrationAdmissions,
 	nameClaim: paths.orgIntegrationNameClaim,
 	where: 'at the org level',
 };
@@ -535,7 +541,7 @@ class ScopedIntegrationsStore {
 				}
 			}
 		}
-		// A create or rename publishes its head before it claims the name.
+		// A rename can publish its provisional head before acquiring the new name.
 		if ((await this.listHeads(scope)).some((head) => head.name === name)) {
 			throw new ConflictError('Integration name publication is in progress. Retry the operation.');
 		}
@@ -673,6 +679,43 @@ class ScopedIntegrationsStore {
 		};
 	}
 
+	private async reserveCreate(scope: IntegrationScope, id: IntegrationId, stagedEtag: string) {
+		const key = scope.admissions;
+		await withCasRetry(this.bucket, async (cas) => {
+			const record = await this.bucket.get(key);
+			const reservations = record ? await readStored(IntegrationAdmissionsSchema, record, key) : [];
+			const occupied = new Set(
+				(await this.listHeads(scope, undefined, true)).map((head) => head.id),
+			);
+			const pending: typeof reservations = [];
+
+			for (const reservation of reservations) {
+				if (occupied.has(reservation.id)) continue;
+				const location = scope.integration(reservation.id);
+				const head = await this.bucket.get(location.head);
+				if (!head) continue;
+				if (head.etag !== reservation.staged_etag) {
+					// It may have become visible after listHeads read this directory.
+					if (!isTombstoned(await readStoredJson(head, location.head)))
+						occupied.add(reservation.id);
+					continue;
+				}
+				pending.push(reservation);
+			}
+			if (occupied.size + pending.length >= MAX_INTEGRATIONS_PER_SCOPE) {
+				throw new ResourceExhaustedError(
+					`Integration limit reached ${scope.where} (${MAX_INTEGRATIONS_PER_SCOPE}).`,
+				);
+			}
+			pending.push({ id, staged_etag: stagedEtag });
+			await cas.put(
+				key,
+				JSON.stringify(pending),
+				record ? { onlyIfEtagMatches: record.etag } : { onlyIfNotExists: true },
+			);
+		});
+	}
+
 	async create(
 		scope: IntegrationScope,
 		input: CreateIntegrationInput,
@@ -682,11 +725,6 @@ class ScopedIntegrationsStore {
 		const def = this.registry.get(input.kind);
 		assertValidIntegrationName(input.name);
 		await this.assertNameFree(scope, input.name, options.reconciliation);
-		if ((await this.listHeads(scope)).length >= MAX_INTEGRATIONS_PER_SCOPE) {
-			throw new ResourceExhaustedError(
-				`Integration limit reached ${scope.where} (${MAX_INTEGRATIONS_PER_SCOPE}).`,
-			);
-		}
 
 		const id = createIntegrationId();
 		const config = await this.seal(scope, id, def, input.config);
@@ -715,25 +753,61 @@ class ScopedIntegrationsStore {
 		};
 		const integrationPaths = scope.integration(id);
 		const versionPath = integrationPaths.version(1);
-		// Claimed AFTER the head exists so a rival's `isHolderLive` probe can see it;
-		// the claim key is the atomic arbiter two concurrent creates race on. The
-		// loser removes its own just-written objects.
+		const expiresAt = Date.parse(timestamp) + ADMISSION_LEASE_MS;
+		let stagedEtag: string;
+		let canRemoveCreate = true;
 		await saga(metricsObserver(this.metrics, 'saga.integration_create'))
 			.step('write_version', {
 				do: () =>
 					this.bucket.put(versionPath, JSON.stringify(version), {
 						onlyIfNotExists: true,
 					}),
-				compensate: () => this.bucket.delete(versionPath),
+				compensate: async () => {
+					if (canRemoveCreate) await this.bucket.delete(versionPath);
+				},
 			})
-			.step('write_head', {
-				do: () =>
-					this.bucket.put(integrationPaths.head, JSON.stringify(head), {
-						onlyIfNotExists: true,
-					}),
-				compensate: () => this.bucket.delete(integrationPaths.head),
+			.step('stage_head', {
+				do: async () => {
+					const stage = await this.bucket.put(
+						integrationPaths.head,
+						JSON.stringify({ ...head, deleted_at: timestamp, admission_expires_at: expiresAt }),
+						{ onlyIfNotExists: true },
+					);
+					stagedEtag = stage.etag;
+				},
+				compensate: async () => {
+					if (!canRemoveCreate) return;
+					canRemoveCreate = false;
+					await this.bucket.delete(integrationPaths.head);
+					canRemoveCreate = true;
+					await this.releaseName(scope, input.name, id);
+				},
 			})
-			.step('claim_name', () => this.claimName(scope, input.name, id, options.reconciliation))
+			.step('reserve_slot', () => this.reserveCreate(scope, id, stagedEtag))
+			.step('claim_name', async () => {
+				try {
+					await this.claimName(scope, input.name, id, options.reconciliation);
+				} catch (error) {
+					if (error instanceof ValidationError || error instanceof ConflictError) throw error;
+					const claim = this.nameClaimConfig(scope, input.name);
+					const body = await this.bucket.get(claim.key);
+					const holder = body && claim.parseHolder(await readStoredJson(body, claim.key));
+					if (holder !== id) throw error;
+				}
+			})
+			.step('write_head', async () => {
+				try {
+					await this.bucket.put(integrationPaths.head, JSON.stringify(head), {
+						onlyIfEtagMatches: stagedEtag,
+					});
+				} catch (error) {
+					if (error instanceof PreconditionFailedError) throw error;
+					// A delayed publish may still win its CAS. Only expiry can fence the
+					// staged head before reclaiming its name and config.
+					canRemoveCreate = false;
+					if (!(await this.findHead(scope, id))) throw error;
+				}
+			})
 			.run();
 		return this.toDetail(scope, head, version, config);
 	}
@@ -777,6 +851,9 @@ class ScopedIntegrationsStore {
 
 		let appended: number | undefined;
 		let updated: IntegrationRecord | undefined;
+		let attempted: IntegrationRecord | undefined;
+		let previousRevision: string | undefined;
+		let canRollback = true;
 		// The version each head CAS must still observe. The early check above only
 		// covers the read; a CAS attempt (including a retry after a lost race) can
 		// see a newer head, and applying its mutation there would silently overwrite
@@ -805,11 +882,15 @@ class ScopedIntegrationsStore {
 						// ordinary PATCH's later CAS into a 412 on any concurrent write.
 						if (expected !== undefined) expected = renamed.updated_at;
 					},
-					compensate: () => this.revertRename(scope, id, newName, head.name),
+					compensate: async () => {
+						if (canRollback) await this.revertRename(scope, id, newName, head.name);
+					},
 				})
 				.step('claim_name', {
 					do: () => this.claimName(scope, newName, id),
-					compensate: () => this.releaseName(scope, newName, id),
+					compensate: async () => {
+						if (canRollback) await this.releaseName(scope, newName, id);
+					},
 				});
 		}
 		if (sealed) {
@@ -826,36 +907,84 @@ class ScopedIntegrationsStore {
 					});
 				},
 				compensate: async () => {
-					if (appended !== undefined) {
+					if (canRollback && appended !== undefined) {
 						await this.bucket.delete(scope.integration(id).version(appended));
 					}
 				},
 			});
 		}
 		transaction.step('commit_head', async () => {
-			updated = await mutateObject(
-				this.bucket,
-				headPath,
-				parseHead,
-				(current) => {
-					assertVersionMatch(current.updated_at, expected);
-					return {
-						...current,
-						...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
-						// Two concurrent config edits both land in history; the higher version
-						// number wins the pointer regardless of head-commit order, and the
-						// denormalised `ambient_env` follows the pointer.
-						...(appended !== undefined && appended >= current.current_version
-							? {
-									current_version: appended,
-									...this.ambientEnvField(sealed!.def.kind, sealed!.config),
-								}
-							: {}),
-						updated_at: nextIsoTimestamp(current.updated_at, this.now()),
-					};
-				},
-				headNotFound,
-			);
+			try {
+				updated = await mutateObject(
+					this.bucket,
+					headPath,
+					parseHead,
+					(current) => {
+						assertVersionMatch(current.updated_at, expected);
+						previousRevision = current.updated_at;
+						attempted = {
+							...current,
+							...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+							// Two concurrent config edits both land in history; the higher version
+							// number wins the pointer regardless of head-commit order, and the
+							// denormalised `ambient_env` follows the pointer.
+							...(appended !== undefined && appended >= current.current_version
+								? {
+										current_version: appended,
+										...this.ambientEnvField(sealed!.def.kind, sealed!.config),
+									}
+								: {}),
+							updated_at: nextIsoTimestamp(current.updated_at, this.now()),
+						};
+						return attempted;
+					},
+					headNotFound,
+				);
+			} catch (error) {
+				if (
+					!attempted ||
+					error instanceof PreconditionFailedError ||
+					error instanceof NotFoundError ||
+					error instanceof ConflictError
+				)
+					throw error;
+				// A failed readback leaves the outcome unknown. Retain all dependencies
+				// until a matching head or a fence proves which side committed.
+				canRollback = false;
+				const desired = attempted;
+				await withCasRetry(this.bucket, async (cas) => {
+					const body = await this.bucket.get(headPath);
+					if (!body) {
+						canRollback = true;
+						return;
+					}
+					const raw = await readStoredJson(body, headPath);
+					if (isTombstoned(raw)) {
+						canRollback = true;
+						return;
+					}
+					const current = parseHead(raw);
+					if (JSON.stringify(current) === JSON.stringify(parseHead(desired))) {
+						updated = current;
+						return;
+					}
+					if (current.updated_at === previousRevision) {
+						await cas.put(
+							headPath,
+							JSON.stringify({
+								...current,
+								updated_at: nextIsoTimestamp(desired.updated_at, this.now()),
+							}),
+							{ onlyIfEtagMatches: body.etag },
+						);
+						canRollback = true;
+					} else if (appended !== undefined && current.current_version < appended) {
+						canRollback = true;
+					}
+				});
+				if (updated) return;
+				throw error;
+			}
 		});
 		await transaction.run();
 		if (newName !== undefined) await this.releaseName(scope, head.name, id);
@@ -1953,6 +2082,7 @@ class ScopedIntegrationsStore {
 	async listHeads(
 		scope: IntegrationScope,
 		options?: IntegrationListOptions,
+		reapExpiredStages = false,
 	): Promise<IntegrationRecord[]> {
 		if (
 			options?.maxHeads !== undefined &&
@@ -1987,11 +2117,13 @@ class ScopedIntegrationsStore {
 			const body = await this.bucket.get(`${dir}integration.json`);
 			if (!body) return null; // deleted between list and get — skip
 			const raw = await readStoredJson(body, `${dir}integration.json`);
-			if (isTombstoned(raw)) return null; // a committed delete, sweep pending
-			const head = parseStored(IntegrationRecordSchema, raw, `${dir}integration.json`);
-			const rawId = dir.slice(prefix.length, -1);
+			const rawId = dir.slice(prefix.length, -1) as IntegrationId;
 			if (!rawId) throw new ValidationError(`Invalid integration path "${dir}".`);
-			this.assertHeadIdentity(scope, rawId as IntegrationId, head);
+			if (isTombstoned(raw)) {
+				return reapExpiredStages ? this.reapExpiredStage(scope, rawId, body, raw) : null;
+			}
+			const head = parseStored(IntegrationRecordSchema, raw, body.key);
+			this.assertHeadIdentity(scope, rawId, head);
 			return head;
 		});
 		const liveHeads = heads.filter((h) => h !== null);
@@ -2001,6 +2133,32 @@ class ScopedIntegrationsStore {
 			);
 		}
 		return liveHeads;
+	}
+
+	private async reapExpiredStage(
+		scope: IntegrationScope,
+		id: IntegrationId,
+		body: BucketObjectBody,
+		raw: unknown,
+	) {
+		const expiry = (raw as { admission_expires_at?: unknown }).admission_expires_at;
+		if (typeof expiry !== 'number' || expiry > Date.parse(this.now())) return null;
+		const stage = parseStored(IntegrationRecordSchema, raw, body.key);
+		this.assertHeadIdentity(scope, id, stage);
+		if (stage.admission_expired !== true) {
+			try {
+				await this.bucket.put(body.key, JSON.stringify({ ...stage, admission_expired: true }), {
+					onlyIfEtagMatches: body.etag,
+				});
+			} catch (error) {
+				if (!(error instanceof PreconditionFailedError)) throw error;
+				// Publication may have won the fence after this scan read the stage.
+				return (await this.findHead(scope, id)) ?? null;
+			}
+		}
+		await this.bucket.delete(scope.integration(id).version(1));
+		await this.bucket.delete(body.key);
+		return null;
 	}
 
 	private async getHead(scope: IntegrationScope, id: IntegrationId): Promise<IntegrationRecord> {
@@ -2134,11 +2292,20 @@ class ScopedIntegrationsStore {
 			{
 				...this.nameClaimConfig(scope, name),
 				isHolderLive: async (holder) => {
-					try {
-						return (await this.getHead(scope, holder as IntegrationId)).name === name;
-					} catch {
-						return false;
+					const holderId = holder as IntegrationId;
+					const key = scope.integration(holderId).head;
+					const body = await this.bucket.get(key);
+					if (!body) return false;
+					const raw = await readStoredJson(body, key);
+					if (isTombstoned(raw)) {
+						const stage = raw as { admission_expires_at?: number; admission_expired?: boolean };
+						// Wall-clock expiry alone cannot stop a pending publication CAS.
+						if (typeof stage.admission_expires_at !== 'number' || stage.admission_expired)
+							return false;
 					}
+					const head = parseStored(IntegrationRecordSchema, raw, key);
+					this.assertHeadIdentity(scope, holderId, head);
+					return head.name === name;
 				},
 			},
 			id,

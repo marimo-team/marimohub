@@ -346,6 +346,7 @@ export class ReconciliationService {
 		let orphansReaped = 0;
 		const orphanSandboxIds: string[] = [];
 		const markedDeadSessions: Session[] = [];
+		let confirmedActive: Promise<Set<string>> | undefined;
 
 		for (const session of sessions) {
 			try {
@@ -384,19 +385,23 @@ export class ReconciliationService {
 						)
 							continue;
 					}
-					try {
-						const failed = await this.sessions.markFailedWithOutcome(
-							session.project_id,
-							session.session_id,
-						);
-						if (failed.transitioned) {
-							markedDead++;
-							markedDeadSessions.push(session);
-						}
-					} catch {
-						// Best-effort: the session may have been deleted concurrently.
+					// The sandbox may have started between the provider and session scans.
+					confirmedActive ??= this.compute
+						.listActive()
+						.then((listed) => new Set(listed.map(({ id }) => id)));
+					if ((await confirmedActive).has(sandboxId)) continue;
+					const failed = await this.sessions.markFailedWithOutcome(
+						session.project_id,
+						session.session_id,
+						undefined,
+						undefined,
+						session,
+					);
+					if (failed.transitioned) {
+						markedDead++;
+						markedDeadSessions.push(session);
+						await this.sessions.releaseAppFor(session);
 					}
-					await this.sessions.releaseAppFor(session);
 				}
 			} catch (error) {
 				logOperationalError(

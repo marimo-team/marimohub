@@ -7,6 +7,7 @@ import {
 	createServices,
 	createVersionId,
 	MAX_WORKSPACE_FILE_BYTES,
+	paths,
 } from '@marimo-hub/core';
 
 import { ACTOR, uid } from '@marimo-hub/core/testing';
@@ -796,6 +797,10 @@ describe('Notebook routes', () => {
 			}),
 		);
 
+		const sourceKey = paths.project(projectId).notebook(created.notebook.id).source;
+		const stored = await services.notebooks.getNotebookSource(projectId, created.notebook.id);
+		await bucket.put(sourceKey, JSON.stringify({ ...stored, prune_cutoff: createVersionId() }));
+
 		const data = await expectOk<any>(
 			await request('PATCH', nb(`/${created.notebook.id}/source`), {
 				repo: 'new/repo',
@@ -805,6 +810,11 @@ describe('Notebook routes', () => {
 			}),
 		);
 
+		expect(data.source).not.toHaveProperty('prune_cutoff');
+		const detail = await expectOk<{ source: unknown }>(
+			await request('GET', nb(`/${created.notebook.id}`)),
+		);
+		expect(detail.source).toEqual(data.source);
 		expect(data.source.repo).toBe('org/repo');
 		expect(data.source.pending_config).toEqual({
 			repo: 'new/repo',
