@@ -20,10 +20,15 @@ export function inspectDependencyFile(
 			const lines = metadata.split(/\r?\n/);
 			const start = lines.indexOf('# /// script');
 			if (start === -1) return { path, status: 'no_metadata', warnings: [] };
-			const end = lines.indexOf('# ///', start + 1);
-			if (end === -1 || lines.lastIndexOf('# /// script') !== start) return invalid;
+			// uv uses the last delimiter in the contiguous metadata comments.
+			let end = -1;
+			for (let i = start + 1; i < lines.length; i++) {
+				const line = lines[i];
+				if (line !== '#' && !line.startsWith('# ')) break;
+				if (line === '# ///') end = i;
+			}
+			if (end < 0 || lines.includes('# /// script', end + 1)) return invalid;
 			const block = lines.slice(start + 1, end);
-			if (block.some((line) => line !== '#' && !line.startsWith('# '))) return invalid;
 			metadata = block.map((line) => line.slice(2)).join('\n');
 		}
 		if (metadata.startsWith('\uFEFF')) return invalid;
@@ -36,10 +41,18 @@ export function inspectDependencyFile(
 			!dependencies.every((dependency): dependency is string => typeof dependency === 'string')
 		)
 			return invalid;
-		const sources = table(table(table(manifest.tool).uv).sources);
+		const uv = table(table(manifest.tool).uv);
+		// uv resolves all project groups together when it creates the lockfile.
+		const grouped =
+			kind === 'project'
+				? [...Object.values(table(manifest['dependency-groups'])), uv['dev-dependencies']].flat()
+				: [];
 		const git =
-			dependencies.some((dependency) => /\bgit\+(?:https?|ssh|git):/i.test(dependency)) ||
-			Object.values(sources)
+			[...dependencies, ...grouped].some(
+				(requirement) =>
+					typeof requirement === 'string' && /\bgit\+(?:https?|ssh|git):/i.test(requirement),
+			) ||
+			Object.values(table(uv.sources))
 				.flat()
 				.some((source) => typeof table(source).git === 'string');
 		return {

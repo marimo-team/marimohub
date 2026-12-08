@@ -125,12 +125,12 @@ export async function browseGitHubRepository(
 				const mode = stringField(item, 'mode');
 				const type = entryTypes.get(mode);
 				if (!type) throw new UnavailableError('Invalid GitHub tree entry');
-				const name = stringField(item, 'path');
-				return { path: root ? `${root}/${name}` : name, type };
+				return { name: stringField(item, 'path'), type };
 			});
 		return {
 			commit: revision,
 			entries,
+			path: root,
 			next_page: offset + PAGE_SIZE < count ? selection.page + 1 : null,
 			truncated: directory.truncated || directory.items.length > count,
 		};

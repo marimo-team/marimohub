@@ -464,8 +464,8 @@ retry rules, and capture retention.
 it reads with the connected GitHub account.
 
 - `branches` lists branch names and commit SHAs.
-- `directory` lists one path at a branch or commit. For the next page, pass
-  `next_page` as `page` with the returned `commit` and the same path. Pages hold 30
+- `directory` returns one `path` and its children’s names and types. For the next page,
+  pass `next_page` as `page` with the returned `commit` and the same path. Pages hold 30
   entries. Directories cap at 1,000 and report `truncated` for incomplete listings.
 - `dependencies` checks the root’s `pyproject.toml` and the entry’s PEP 723 metadata
   at a commit, up to 256 KiB per file. For `apps/sales/report.py` beside its own

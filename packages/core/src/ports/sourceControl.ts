@@ -172,7 +172,8 @@ export type RepositoryBrowseResult =
 	| { branches: SourceRefSuggestion[]; next_page: number | null }
 	| {
 			commit: string;
-			entries: { path: string; type: 'directory' | 'file' | 'symlink' | 'submodule' }[];
+			path: string;
+			entries: { name: string; type: 'directory' | 'file' | 'symlink' | 'submodule' }[];
 			next_page: number | null;
 			truncated: boolean;
 	  }

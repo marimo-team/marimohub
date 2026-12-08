@@ -75,8 +75,8 @@ it('lists one pinned directory and reports the selected dependency files without
 	).resolves.toMatchObject({
 		commit,
 		entries: expect.arrayContaining([
-			{ path: 'sales/report.py', type: 'file' },
-			{ path: 'sales/link.py', type: 'symlink' },
+			{ name: 'report.py', type: 'file' },
+			{ name: 'link.py', type: 'symlink' },
 		]),
 		next_page: 2,
 		truncated: true,
@@ -84,7 +84,7 @@ it('lists one pinned directory and reports the selected dependency files without
 	await expect(
 		github.browse({ repository, selection: { ...directory, page: 34 } }),
 	).resolves.toMatchObject({
-		entries: expect.arrayContaining([{ path: 'sales/file995', type: 'file' }]),
+		entries: expect.arrayContaining([{ name: 'file995', type: 'file' }]),
 		next_page: null,
 		truncated: true,
 	});
@@ -124,7 +124,7 @@ it('does not report an entry as missing when GitHub truncates its parent directo
 	);
 	await expect(
 		github.browse({ repository, selection: { operation: 'directory', commit, path: '', page: 1 } }),
-	).resolves.toEqual({ commit, entries: [], next_page: null, truncated: true });
+	).resolves.toEqual({ commit, path: '', entries: [], next_page: null, truncated: true });
 	await expect(
 		github.browse({
 			repository,
@@ -203,4 +203,32 @@ it('rejects inconsistent blob sizes before inspecting contents', async () => {
 			selection: { operation: 'dependencies', commit, root_path: '', entry_notebook: 'app.py' },
 		}),
 	).rejects.toThrow('size differs');
+});
+
+it('returns a long directory path once across a full page of names', async () => {
+	const parts = Array.from({ length: 7 }, (_, i) => String(i).padEnd(100, 'x'));
+	const path = parts.join('/');
+	const names = Array.from({ length: 31 }, (_, i) => `entry-${i}.py`);
+	const github = publisher((url) => {
+		if (url.pathname.endsWith(`/${commit}`)) return Response.json({ tree: { sha: '0' } });
+		const depth = Number(url.pathname.split('/').at(-1));
+		const tree =
+			depth === parts.length
+				? names.map((name) => ({ path: name, mode: '100644' }))
+				: [{ path: parts[depth], type: 'tree', sha: String(depth + 1) }];
+		return Response.json({ tree, truncated: false });
+	});
+	for (const page of [1, 2]) {
+		const result = await github.browse({
+			repository,
+			selection: { operation: 'directory', path, page, commit },
+		});
+		expect(result).toEqual({
+			commit,
+			path,
+			entries: names.slice((page - 1) * 30, page * 30).map((name) => ({ name, type: 'file' })),
+			next_page: page === 1 ? 2 : null,
+			truncated: false,
+		});
+	}
 });
