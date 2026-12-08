@@ -21,7 +21,7 @@ import { captureFilesystemSnapshot } from '../content/filesystemSnapshots';
 import type { NotebookService } from '../content/NotebookService';
 import { SessionCaptureCoordinator } from './SessionCaptureCoordinator';
 import { RuntimeCaptureClient, RuntimeMissingError } from './runtimeCapture';
-import { isTerminal, sessionPersistsEdits } from './sessionState';
+import { isInactive, sessionPersistsEdits } from './sessionState';
 import { isPastAuthorizationDeadline } from './SessionService';
 import { pullSourceRootPath, sandboxWorkspaceLayout } from './workspaceLayout';
 import type { SessionService, TakeoverDrainStage } from './SessionService';
@@ -116,7 +116,7 @@ export function reclaimBlockedReason(
 	now: number,
 	options: ReclaimPlanOptions,
 ): ReclaimBlockedReason | null {
-	if (!isTerminal(session.status) && session.status !== 'terminating') return 'not_terminal';
+	if (!isInactive(session.status)) return 'not_terminal';
 	if (session.sandbox_reclaimed_at) return null;
 	if (
 		isStopping(session) &&
@@ -134,6 +134,12 @@ export function reclaimBlockedReason(
 		now - Date.parse(session.started_at) < RECLAIM_PROVISION_GRACE_MS
 	)
 		return 'provision_grace';
+	if (
+		isRetainedStop(session.stop) &&
+		options.save !== false &&
+		!reclaimCaptures(session, now, options)
+	)
+		return 'persistence_required';
 	if (
 		session.sandbox_id &&
 		!options.attachmentSupported &&
@@ -775,8 +781,6 @@ export class SessionRetirer {
 		}
 		const capture = reclaimCaptures(session, now, options);
 		const probe = reclaimProbes(session, now, options);
-		if (retry && save !== false && !capture)
-			return this.skipReclaim(session, 'persistence_required');
 		let existing: ReturnType<SandboxProvider['create']> | undefined;
 		if ((capture || probe) && session.sandbox_id) {
 			// create().read/exec may launch a replacement when the original is gone.
@@ -787,19 +791,18 @@ export class SessionRetirer {
 					this.deps.metrics,
 					'teardown',
 				);
+				if (!existing) return this.skipReclaim(session, 'attachment_unsupported');
 			} catch (error) {
-				if (error instanceof NotFoundError) {
-					if (retry) return this.reclaimStopOutcome(await this.stopMissingRetained(session));
-					return this.finishReclaim(session);
+				if (!(error instanceof NotFoundError)) {
+					logOperationalError(
+						'session_capture_unavailable',
+						{ operation: 'session.reclaim', session_id: session.session_id },
+						error,
+					);
+					return this.skipReclaim(session, 'attachment_failed');
 				}
-				logOperationalError(
-					'session_capture_unavailable',
-					{ operation: 'session.reclaim', session_id: session.session_id },
-					error,
-				);
-				return this.skipReclaim(session, 'attachment_failed');
+				if (!retry) return this.finishReclaim(session);
 			}
-			if (!existing) return this.skipReclaim(session, 'attachment_unsupported');
 		}
 		let active: number | null | undefined;
 		let probeFailure: ProbeFailure | undefined;
@@ -821,15 +824,20 @@ export class SessionRetirer {
 				return this.skipReclaim(session, 'kernel_active');
 			}
 		}
+		const retryRequest = retry && retryStopRequest(retry);
 		const requested =
-			(capture && existing) || retry
+			(capture && existing) || retryRequest
 				? await this.deps.sessions.requestStop(session.project_id, session.session_id, {
 						trigger: 'reconcile',
 						requestedBy,
-						...(retry && { ...retryStopRequest(retry), force: save === false }),
+						...(retryRequest && { ...retryRequest, force: save === false }),
 						unreachableEditorGraceMs: active === null ? UNREACHABLE_EDITOR_GRACE_MS : undefined,
 					})
 				: undefined;
+		if (requested && retryRequest && requested.stop?.request_key !== retryRequest.key) {
+			if (!isInactive(requested.status)) return this.skipReclaim(requested, 'not_terminal');
+			return this.reclaimStopOutcome(requested);
+		}
 		if (active === null) {
 			if (!requested?.stop)
 				return this.skipReclaim(session, 'kernel_unreachable', { probe_failure: probeFailure });

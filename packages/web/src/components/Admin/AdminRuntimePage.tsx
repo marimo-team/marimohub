@@ -34,9 +34,13 @@ const reclaimBlockedLabels: Record<ReclaimBlockedReason, string> = {
 	kernel_unreachable: 'Kernel is unreachable',
 	destroy_failed: 'Sandbox destroy failed',
 	timeout: 'Reclaim timed out',
-	persistence_required: 'Save failed; retry or explicitly discard edits',
+	persistence_required: 'This session cannot save its edits; reclaim to discard them',
 	stop_pending: 'A stop attempt is still in progress',
 };
+
+function requiresDiscard(reason: Editor['reclaim_blocked_reason']) {
+	return reason === 'attachment_unsupported' || reason === 'persistence_required';
+}
 
 const versionLabels = {
 	current: 'Current version',
@@ -428,7 +432,7 @@ function EditorsTable({
 								<Button
 									isDisabled={
 										editor.reclaim_blocked_reason !== null &&
-										editor.reclaim_blocked_reason !== 'attachment_unsupported'
+										!requiresDiscard(editor.reclaim_blocked_reason)
 									}
 									onPress={() => onReclaim(editor)}
 								>
@@ -461,8 +465,7 @@ function EditorsTable({
 }
 
 function ReclaimSessionDialog({ editor, onClose }: { editor: Editor; onClose: () => void }) {
-	// The provider cannot attach to save, so only a discarding reclaim can succeed.
-	const saveUnsupported = editor.reclaim_blocked_reason === 'attachment_unsupported';
+	const saveUnsupported = requiresDiscard(editor.reclaim_blocked_reason);
 	const [save, setSave] = useState(!saveUnsupported);
 	const reclaim = useReclaimRuntimeSession();
 	return (

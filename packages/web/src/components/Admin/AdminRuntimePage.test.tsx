@@ -214,17 +214,18 @@ describe('AdminRuntimePage', () => {
 		expect(screen.getByText(label)).toBeInTheDocument();
 	});
 
-	it('forces discarding when the provider cannot save, and surfaces conflicts', async () => {
+	it.each([
+		['attachment_unsupported', 'Provider cannot save; reclaim without saving to discard edits'],
+		['persistence_required', 'This session cannot save its edits; reclaim to discard them'],
+	])('offers discard when saving is blocked by %s', async (reason, label) => {
 		const data = structuredClone(fixture);
 		Object.assign(data.editors[0], {
 			status: 'expired',
-			reclaim_blocked_reason: 'attachment_unsupported',
+			reclaim_blocked_reason: reason,
 		});
 		const { user, fetcher } = setup(data);
 		await user.click(await screen.findByRole('tab', { name: 'Editors' }));
-		expect(
-			screen.getByText('Provider cannot save; reclaim without saving to discard edits'),
-		).toBeInTheDocument();
+		expect(screen.getByText(label)).toBeInTheDocument();
 		await user.click(screen.getByRole('button', { name: 'Reclaim session' }));
 		const saveOption = screen.getByRole('checkbox', { name: 'Attempt to save before reclaiming' });
 		expect(saveOption).not.toBeChecked();
