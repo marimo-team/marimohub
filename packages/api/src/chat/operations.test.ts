@@ -541,11 +541,12 @@ it('exports only metadata after opt-out and drops a queued export after an overr
 it('captures model messages, instructions and dispatched tool content by default', async () => {
 	const model = chatModel(
 		toolCallStream('list_catalog', { q: 'analysis' }),
-		textStream('Private reply'),
+		textStream('Private reply with refresh_token=private-refresh'),
 	);
 	const { input, exportBatch } = await tracedTurnFixture(model);
-	await executeTurn(input);
+	await executeTurn({ ...input, content: `${input.content} access_token=private-access` });
 	const { root, children } = await exportBatch();
+	expect(JSON.stringify({ root, children })).not.toMatch(/private-access|private-refresh/);
 	expect(root.attributes['gen_ai.input.messages']).toContain(input.content);
 	expect(root.attributes['gen_ai.output.messages']).toContain('Private reply');
 	const [first, tool, last] = children;

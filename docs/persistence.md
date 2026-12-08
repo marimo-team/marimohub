@@ -14,9 +14,10 @@ Recovery uses the last successful save to the configured bucket. A lost sandbox 
 App, ephemeral, and remote-source sessions do not write edits back.
 See [configuration](./configuration.md) for workspace limits and exclusions.
 
-Set `MARIMOHUB_HTML_SNAPSHOTS=false` to disable automatic HTML exports in new editors and hide saved snapshots from snapshot URLs, workspace downloads, and file listings.
-Re-enabling the setting restores access to snapshots still within retention. Source saves, session
-recovery, manual exports, and job outputs continue in either mode.
+Set `MARIMOHUB_HTML_SNAPSHOTS=false` to disable automatic HTML exports in new editors.
+The hub hides saved snapshots from snapshot URLs, workspace downloads, and file listings.
+While snapshots are disabled, moving or deleting a directory that contains one returns `409`.
+Re-enable snapshots to access retained copies. Source saves, session recovery, manual exports, and job outputs continue in either mode.
 
 ### Workspace saves
 

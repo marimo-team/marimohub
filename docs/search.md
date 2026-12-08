@@ -110,7 +110,8 @@ New result kinds, resource types, and coverage statuses can appear in later rele
 ## Access, freshness, and coverage
 
 Search returns only content the caller can currently access. Data source, namespace, table, and column results require the editor role (`integration.use`) in the project; viewers do not see them.
-Search excludes integration credentials and table rows. Saved outputs include plain text and visible HTML text, excluding hidden or external content.
+Search excludes integration credentials and table rows. For notebook outputs, search uses the saved session or, if absent, the [HTML snapshot](./persistence.md#what-is-saved) when enabled.
+It indexes plain text and visible HTML text and skips hidden or external content.
 
 Indexes update asynchronously. New or changed content can remain absent until indexing completes.
 `not_indexed` means no index is available. `stale` means the index was last verified more than 15 minutes ago; stale results are still returned and do not mark the search incomplete.

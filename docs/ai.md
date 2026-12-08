@@ -92,10 +92,12 @@ if the notebook session remains active.
 With managed AI enabled, users can start conversations on the project's **Chat** page.
 Only the person who starts a conversation can read or change it. Service accounts cannot use chat.
 
-Chat runs pending cells in new notebooks unless you ask to leave them unrun. **Preview**
-shows live outputs before the notebook saves. Switch to **Edit** to inspect errors or change
-code in the same session. The pane starts in Preview and remembers your last view in this
-browser. If switching fails, choose **Show full editor**.
+Chat can launch a new notebook and run its pending cells if you approve the required tools.
+Ask chat to leave it unrun to keep the notebook closed.
+
+**Preview** shows live output before you save. Switch to **Edit** to inspect errors or change code
+in the same session. The pane opens in Preview on first use and remembers your choice in this browser.
+If switching fails, choose **Show full editor**.
 
 Chat offers the hub's [MCP tools](./mcp.md) under your project permissions.
 Most hub reads run without consent. [Data previews](./mcp.md#discover-data)

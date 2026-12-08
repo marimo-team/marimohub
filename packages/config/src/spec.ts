@@ -582,7 +582,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_COMPUTE_WARM_POOL_SIZE',
 						name: 'Warm sandboxes per profile',
 						description:
-							'Default idle sandbox count per selected pool, shared across replicas. Zero disables warming.',
+							'Default number of idle sandboxes per selected pool, shared across replicas.',
 						default: '1',
 						optIn: true,
 					},

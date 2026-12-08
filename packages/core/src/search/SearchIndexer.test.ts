@@ -480,6 +480,31 @@ it('does not memoize a competing partial publication as a complete crawl', async
 	expect((await f.snapshot())?.partial).toBe(false);
 });
 
+it('hides indexed HTML output immediately when snapshots are disabled and skips it on the next crawl', async () => {
+	const f = await seed(1, 1);
+	const project = await f.services.projects.getProject(f.entries[0].id);
+	const id = f.entries[0].notebooks[0].id;
+	const source = await f.services.notebooks.getNotebookSource(project.id, id);
+	const version = paths.project(project.id).notebook(id).version(source.current_version_id!);
+	await f.bucket.put(version.html, '<p>retained output</p>');
+	await f.indexer().tick(signal());
+	const previous = (await f.snapshot())!;
+	const output = previous.documents.filter((document) => document.kind === 'output');
+	expect(output.map((document) => document.text)).toEqual(['retained output']);
+
+	const { notebooks } = createServices(f.bucket, undefined, { htmlSnapshots: false });
+	const disabled = new NotebookSource(
+		f.bucket,
+		f.services.catalog,
+		notebooks,
+		new AuthorizationService({}),
+	);
+	const validated = await disabled.validate(project, output, searchOwner, 'return', signal());
+	expect(validated.documents).toEqual([]);
+	const page = await disabled.page(project, undefined, signal(), previous);
+	expect(page.documents.map((document) => document.kind)).toEqual(['notebook', 'code']);
+});
+
 it.each(['html', 'session'] as const)(
 	'refreshes notebook %s changed without a catalog mutation',
 	async (artifact) => {

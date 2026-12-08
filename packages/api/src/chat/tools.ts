@@ -370,7 +370,11 @@ export async function openToolSession(
 						throw failure;
 					}
 					await complete(JSON.stringify(redactSecrets(output)), 'known');
-					if (definition.name === 'create_notebook' && onNotebookCreated) {
+					if (
+						definition.name === 'create_notebook' &&
+						output.launched === true &&
+						onNotebookCreated
+					) {
 						const created = z.object({ notebook_id: z.string() }).safeParse(output);
 						if (created.success && NotebookId.is(created.data.notebook_id))
 							await onNotebookCreated(NotebookId.parse(created.data.notebook_id));

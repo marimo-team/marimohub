@@ -33,6 +33,10 @@ class SignInError(RuntimeError):
     pass
 
 
+class _ProviderTimeout(SignInError):
+    pass
+
+
 def _origin(url, *, allow_fragment=False):
     if not isinstance(url, str) or not url.isascii() or not url.isprintable() or any(c in url for c in " \\"):
         raise SignInError("Expected an HTTPS URL.")
@@ -104,7 +108,10 @@ def _post(url, fields, timeout):
             elif response.status != 200:
                 raise ValueError
             return result
-    except (HTTPException, URLError, OSError, ValueError):
+    except (HTTPException, OSError, ValueError) as error:
+        cause = error.reason if isinstance(error, URLError) else error
+        if isinstance(cause, TimeoutError):
+            raise _ProviderTimeout("The identity provider request timed out.") from None
         raise SignInError("Could not read the identity provider response.") from None
 
 
@@ -138,9 +145,13 @@ def _device_grant(config, display):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        result = _post(auth["token_endpoint"], {
-            "grant_type": _DEVICE_GRANT, "device_code": device, "client_id": auth["client_id"],
-        }, min(10, remaining))
+        try:
+            result = _post(auth["token_endpoint"], {
+                "grant_type": _DEVICE_GRANT, "device_code": device, "client_id": auth["client_id"],
+            }, min(10, remaining))
+        except _ProviderTimeout:
+            interval *= 2
+            continue
         if time.monotonic() >= deadline:
             break
         error = result.get("error")

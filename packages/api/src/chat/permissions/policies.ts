@@ -31,10 +31,12 @@ const DATA_PREVIEW_TOOLS: ReadonlySet<string> = new Set([
 	'profile_table',
 ]);
 
+export function isReadOnlyTool(tool: Pick<GatedTool, 'annotations'>): boolean {
+	return tool.annotations?.readOnlyHint === true && tool.annotations.destructiveHint !== true;
+}
+
 export function isGated(tool: GatedTool): boolean {
-	return (
-		!!tool.external || tool.annotations?.readOnlyHint !== true || DATA_PREVIEW_TOOLS.has(tool.name)
-	);
+	return !!tool.external || !isReadOnlyTool(tool) || DATA_PREVIEW_TOOLS.has(tool.name);
 }
 
 /** Code the user is asked to approve must be readable in full; other fields stay short. */
@@ -292,7 +294,7 @@ export function permissionRequest(
 	const canRemember = tool.annotations?.destructiveHint !== true;
 	if (tool.external) {
 		const { server, endpoint, key, tool: remoteName } = tool.external;
-		const readOnly = tool.annotations?.readOnlyHint === true;
+		const readOnly = isReadOnlyTool(tool);
 		return {
 			kind: 'tool',
 			action: `Run a tool on ${server}`,

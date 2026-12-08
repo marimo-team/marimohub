@@ -90,7 +90,7 @@ function pythonErrorType(value: unknown): string | undefined {
 }
 
 const SECRET_ASSIGNMENT =
-	/\b(password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|authorization)\b\s*[=:]\s*(?:"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|(?!\[Redacted\])[^\s"',;&]+)/gi;
+	/\b(password|passwd|passphrase|(?:client[_-]?)?secret|(?:(?:access|refresh|id)[_-]?)?token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|authorization)\b\s*[=:]\s*(?:"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|(?!\[Redacted\])[^\s"',;&]+)/gi;
 
 const QUOTED_FIELD =
 	/(["'])([\w-]+)\1(\s*:\s*)("(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|[^\s"'{}[\],]+)/g;

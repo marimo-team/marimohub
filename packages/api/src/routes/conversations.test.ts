@@ -7,6 +7,7 @@ import type { Conversation, ConversationPermission } from '@marimo-hub/core/chat
 import type { ApiDeps } from '../context';
 import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
 import { chatAi, chatModel, hangingStream, textStream, toolCallStream } from '../testing/chat';
+import { makeFakeCompute } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 
 interface ConversationResult {
@@ -17,13 +18,19 @@ async function fixture(
 	responses: LanguageModelV3StreamResult | LanguageModelV3StreamResult[],
 	options: {
 		bucket?: MemoryBucket;
+		compute?: ApiDeps['compute'];
 		userId?: UserId;
 		ai?: Partial<NonNullable<ApiDeps['ai']>>;
 	} = {},
 ) {
 	const bucket = options.bucket ?? (await createInitializedBucket());
 	const model = chatModel(...[responses].flat());
-	const api = createTestApi({ bucket, userId: options.userId, deps: chatAi(model, options.ai) });
+	const api = createTestApi({
+		bucket,
+		userId: options.userId,
+		compute: options.compute,
+		deps: chatAi(model, options.ai),
+	});
 	return { ...api, model };
 }
 
@@ -258,50 +265,63 @@ describe('project conversations', () => {
 		expect(saved.conversation.continuation).toBeUndefined();
 	});
 
-	it('asks for consent before mutating tools and runs them once allowed', async () => {
-		const { request, model } = await fixture([
-			toolCallStream('create_notebook', { title: 'Revenue', code: 'import marimo as mo' }),
-			textStream('Created the notebook.'),
-		]);
-		const pid = await createProject(request);
-		const path = await startConversation(request, pid);
-		const streaming = request('POST', `${path}/stream`, { content: 'make a notebook' });
-		const cid = path.split('/').at(-1)!;
-		// Wait for the card to be persisted, then answer from a "different" client.
-		const card = openCard(await waitForRecord(request, path, (c) => Boolean(openCard(c))));
-		expect(card).toMatchObject({ status: 'open', action: 'Create a notebook', can_remember: true });
-		expect(card!.details).toContainEqual({ label: 'Title', value: 'Revenue' });
-		expect(card!.details).toContainEqual({ label: 'Code', value: 'import marimo as mo' });
-		expect(
-			await expectOk(
-				await request('POST', `${path}/permissions/${card!.id}`, { decision: 'allow' }),
-			),
-		).toEqual({ accepted: true });
-		const chunks = await readChunks(await streaming);
-		expect(permissionChunks(chunks).map((permission) => permission.status)).toEqual([
-			'open',
-			'allowed',
-		]);
-		expect(chunks.some((chunk) => chunk.type === 'data-working-notebook')).toBe(true);
-		const saved = await expectOk<ConversationResult>(await request('GET', path));
-		expect(saved.conversation.working_notebook).toBeDefined();
-		expect(saved.conversation.messages.at(-1)?.parts.map((part) => part.type)).toEqual([
-			'dynamic-tool',
-			'data-permission',
-			'text',
-		]);
-		const notebooks = await expectOk<{ items: { title: string }[] }>(
-			await request('GET', `/projects/${pid}/notebooks`),
-		);
-		expect(notebooks.items.map((item) => item.title)).toContain('Revenue');
-		expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('notebook_id');
-		expect(
-			await expectOk(
-				await request('POST', `${path}/permissions/${card!.id}`, { decision: 'deny' }),
-			),
-		).toEqual({ accepted: false, reason: 'closed' });
-		expect(cid).toBe(saved.conversation.id);
-	});
+	it.each([true, false])(
+		'creates an approved notebook and opens its pane only when launched (launch=%s)',
+		async (launch) => {
+			const { request, model } = await fixture(
+				[
+					toolCallStream('create_notebook', {
+						title: 'Revenue',
+						code: 'import marimo as mo',
+						launch,
+					}),
+					textStream('Created the notebook.'),
+				],
+				{ compute: makeFakeCompute() },
+			);
+			const pid = await createProject(request);
+			const path = await startConversation(request, pid);
+			const streaming = request('POST', `${path}/stream`, { content: 'make a notebook' });
+			const cid = path.split('/').at(-1)!;
+			const card = openCard(await waitForRecord(request, path, (c) => Boolean(openCard(c))));
+			expect(card).toMatchObject({
+				status: 'open',
+				action: 'Create a notebook',
+				can_remember: true,
+			});
+			expect(card!.details).toContainEqual({ label: 'Title', value: 'Revenue' });
+			expect(card!.details).toContainEqual({ label: 'Code', value: 'import marimo as mo' });
+			expect(
+				await expectOk(
+					await request('POST', `${path}/permissions/${card!.id}`, { decision: 'allow' }),
+				),
+			).toEqual({ accepted: true });
+			const chunks = await readChunks(await streaming);
+			expect(permissionChunks(chunks).map((permission) => permission.status)).toEqual([
+				'open',
+				'allowed',
+			]);
+			expect(chunks.some((chunk) => chunk.type === 'data-working-notebook')).toBe(launch);
+			const saved = await expectOk<ConversationResult>(await request('GET', path));
+			expect(Boolean(saved.conversation.working_notebook)).toBe(launch);
+			expect(saved.conversation.messages.at(-1)?.parts.map((part) => part.type)).toEqual([
+				'dynamic-tool',
+				'data-permission',
+				'text',
+			]);
+			const notebooks = await expectOk<{ items: { title: string }[] }>(
+				await request('GET', `/projects/${pid}/notebooks`),
+			);
+			expect(notebooks.items.map((item) => item.title)).toContain('Revenue');
+			expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('notebook_id');
+			expect(
+				await expectOk(
+					await request('POST', `${path}/permissions/${card!.id}`, { decision: 'deny' }),
+				),
+			).toEqual({ accepted: false, reason: 'closed' });
+			expect(cid).toBe(saved.conversation.id);
+		},
+	);
 
 	it('leaves a stopped consent wait resumable without an uncertainty review', async () => {
 		const { request } = await fixture([

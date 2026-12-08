@@ -28,7 +28,7 @@ export class NotebookSource implements SearchSource {
 	constructor(
 		private readonly bucket: Bucket,
 		private readonly catalog: CatalogService,
-		_notebooks: NotebookService,
+		private readonly notebooks: NotebookService,
 		private readonly authz: AuthorizationService,
 	) {}
 	private async source(
@@ -84,7 +84,8 @@ export class NotebookSource implements SearchSource {
 		]);
 		const output =
 			session ??
-			(source.current_version_id &&
+			(this.notebooks.htmlSnapshots &&
+			source.current_version_id &&
 			(!(source.type === 'local' && source.publication) || publication?.html_snapshot)
 				? await this.bucket.head(
 						publicationArtifactKey(

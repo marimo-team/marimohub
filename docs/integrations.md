@@ -895,12 +895,14 @@ For pinned profiles, this example approves a catalog at `https://catalog.example
 ]
 ```
 
-For a pinned profile, set the integration's `auth.client_id`, `auth.device_authorization_endpoint`,
-`auth.token_endpoint`, and any `scope`, `resource` or `audience` to match the
-profile exactly. For a pinned Spark profile, use the gateway's HTTPS origin and port as
-`resourceOrigin`. For Iceberg, configure the catalog to supply table-scoped
-storage credentials. Personal Iceberg connections require `vended_credentials` and reject remote S3 signing. If Spark reads Iceberg tables, configure the cluster to
-pass the user's identity to the catalog.
+For a pinned profile, match `auth.client_id`, `auth.device_authorization_endpoint`,
+`auth.token_endpoint`, and any `scope`, `resource` or `audience` to the profile exactly.
+For Spark, set `resourceOrigin` to the gateway's HTTPS origin, including its port.
+If Spark reads Iceberg tables, configure the cluster to pass the user's identity to the catalog.
+
+Personal Iceberg connections request `vended_credentials` and reject remote S3 signing.
+If the catalog omits storage credentials, PyIceberg can use the editor's credentials.
+For table-scoped access, configure the catalog to supply table-scoped credentials and keep broader storage credentials out of the editor.
 
 Personal sign-in requires a Hub user session and a persistent or temporary
 editor with `MARIMOHUB_EDITOR_SANDBOX_SHARING=exclusive`.

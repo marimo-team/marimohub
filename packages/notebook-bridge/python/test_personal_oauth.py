@@ -86,6 +86,26 @@ class PersonalOAuthTest(unittest.TestCase):
                 with self.assertRaises(oauth.SignInError):
                     oauth._device_grant(self.config, lambda _: self.fail("displayed a URL"))
 
+    def test_token_poll_timeouts_back_off_without_restarting_sign_in(self):
+        def response(body):
+            stream = io.BytesIO(json.dumps(body).encode())
+            stream.status = 200
+            return stream
+
+        approved = {"access_token": "token", "token_type": "Bearer", "expires_in": 60}
+        with patch.object(oauth, "build_opener") as opener, patch.object(time, "sleep") as sleep:
+            send = opener.return_value.open
+            send.side_effect = [
+                response(self.challenge), oauth.URLError(TimeoutError()), TimeoutError(), response(approved),
+            ]
+            token, _ = oauth._device_grant(self.config, lambda _: None)
+        self.assertEqual(token, "token")
+        self.assertEqual([entry.args[0] for entry in sleep.call_args_list], [2, 4, 8])
+        self.assertEqual([entry.args[0].full_url for entry in send.call_args_list], [
+            self.config["auth"]["device_authorization_endpoint"],
+            *([self.config["auth"]["token_endpoint"]] * 3),
+        ])
+
     def test_wildcard_displays_full_https_verification_url_and_caps_grant_lifetime(self):
         url = "https://verify.other.example/activate?lang=en#device"
         config = {**self.config, "verification_origins": "*"}

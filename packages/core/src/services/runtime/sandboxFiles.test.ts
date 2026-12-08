@@ -1727,6 +1727,31 @@ describe('workspace metadata edge cases', () => {
 		}
 	});
 
+	it.each(['source', 'workspace'] as const)(
+		'%s capture retains the stored HTML file when snapshot capture is disabled',
+		async (mode) => {
+			const { projectId, notebookId, nb } = nbCtx();
+			const bucket = new MemoryBucket();
+			const entry = 'app/report.py';
+			const path = 'app/__marimo__/report.html';
+			const { instance } = makeFsSandbox({ files: { [path]: 'new' } });
+			await bucket.put(nb.workspaceFile(path), 'retained');
+			await captureWorkspace(
+				instance,
+				bucket,
+				projectId,
+				notebookId,
+				MOUNT,
+				mode,
+				undefined,
+				entry,
+				undefined,
+				false,
+			);
+			expect(await (await bucket.get(nb.workspaceFile(path)))?.text()).toBe('retained');
+		},
+	);
+
 	it('source mode removes stored metadata without touching source files or versioned snapshots', async () => {
 		const { projectId, notebookId, nb } = nbCtx();
 		const bucket = new MemoryBucket();

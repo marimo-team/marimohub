@@ -99,6 +99,15 @@ describe('toolPreview', () => {
 		).toBe('password=[Redacted] token=[Redacted] and bEaReR [Redacted]');
 	});
 
+	it('masks OAuth credentials in URLs and diagnostic assignments', () => {
+		expect(redactSecrets('https://hub.example/?access_token=a&limit=2')).toBe(
+			'https://hub.example/?access_token=[Redacted]&limit=2',
+		);
+		expect(toolErrorSummary('clientSecret="a b" refresh_token=c id_token=d')).toBe(
+			'clientSecret=[Redacted] refresh_token=[Redacted] id_token=[Redacted]',
+		);
+	});
+
 	it('masks quoted Python credentials including escapes and spaces', () => {
 		expect(redactSecrets(String.raw`{'token': 'one\' two', 'info': 'kept'}`)).toBe(
 			"{'token': '[Redacted]', 'info': 'kept'}",
