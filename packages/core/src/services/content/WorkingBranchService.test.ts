@@ -234,9 +234,9 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		await expect(service.openChangeRequest(pid, nid, ACTOR, {})).rejects.toThrow(
 			'GitHub unavailable',
 		);
-		expect((await new WorkingBranchStore(env.bucket).read(pid, nid)).change_request_actor).toBe(
-			undefined,
-		);
+		expect(
+			(await new WorkingBranchStore(env.bucket).read(pid, nid)).change_request_actor,
+		).toBeUndefined();
 		vi.mocked(writer.openBranchChangeRequest).mockResolvedValueOnce({
 			number: 2,
 			url: 'https://github.com/owner/repo/pull/2',

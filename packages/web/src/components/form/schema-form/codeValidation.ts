@@ -38,25 +38,23 @@ export function validateCodeFields(
 		return error ? { [path]: error } : {};
 	}
 	if (value === undefined || value === null) return {};
+	const errors: Record<string, string> = {};
 	if (node.type === 'object') {
-		return Object.assign(
-			{},
-			...Object.entries(node.properties ?? {}).map(([key, child]) =>
+		for (const [key, child] of Object.entries(node.properties ?? {})) {
+			Object.assign(
+				errors,
 				validateCodeFields(
 					child,
 					(value as Record<string, unknown>)[key],
 					hints,
 					path ? `${path}.${key}` : key,
 				),
-			),
-		);
+			);
+		}
+	} else if (node.type === 'array' && Array.isArray(value)) {
+		for (const [index, item] of value.entries()) {
+			Object.assign(errors, validateCodeFields(node.items ?? {}, item, hints, `${path}[${index}]`));
+		}
 	}
-	if (node.type === 'array' && Array.isArray(value))
-		return Object.assign(
-			{},
-			...value.map((item, index) =>
-				validateCodeFields(node.items ?? {}, item, hints, `${path}[${index}]`),
-			),
-		);
-	return {};
+	return errors;
 }

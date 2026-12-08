@@ -16,7 +16,7 @@ export interface DevAuthConfig {
 }
 
 export class DevAuthenticator implements Authenticator {
-	private user: AuthenticatedPrincipal;
+	private readonly user: AuthenticatedPrincipal;
 
 	constructor(config: DevAuthConfig = {}) {
 		this.user = {

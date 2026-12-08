@@ -186,8 +186,8 @@ export class CliAuthorizationService {
 	static readonly PRUNE_LIMIT = 100;
 
 	constructor(
-		private bucket: Bucket,
-		private tokens: TokenService,
+		private readonly bucket: Bucket,
+		private readonly tokens: TokenService,
 	) {}
 
 	async approve(

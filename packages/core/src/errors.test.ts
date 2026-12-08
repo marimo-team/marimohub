@@ -88,7 +88,7 @@ describe('domain errors', () => {
 		expect(() => {
 			throw new Err();
 		}).toThrow(Error);
-		expect(typeof new Err().stack).toBe('string');
+		expect(new Err().stack).toBeTypeOf('string');
 	});
 
 	it('BadRequestError carries 400 / BAD_REQUEST and its name', () => {

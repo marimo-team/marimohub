@@ -98,7 +98,7 @@ function matches(event: Event, options: EventListOptions): boolean {
 }
 
 export class EventService {
-	constructor(private bucket: Bucket) {}
+	constructor(private readonly bucket: Bucket) {}
 
 	async append(
 		event: { event: string; actor: UserId } & Record<string, unknown>,

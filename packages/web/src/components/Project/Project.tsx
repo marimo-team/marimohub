@@ -841,7 +841,7 @@ function useProjectContent() {
 											<AppSessionIndicator
 												key={appSession.session_id}
 												session={appSession}
-												canControl={!!appSession.can?.stop}
+												canControl={appSession.can?.stop ?? false}
 												editActive={!!live.persistentEdit}
 												profiles={modeComputeProfiles(capabilities, 'app')}
 												appProfilesConfigured={hasSeparateAppProfiles(capabilities)}

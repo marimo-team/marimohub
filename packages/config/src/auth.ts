@@ -31,7 +31,7 @@ const AUTH_BACKEND_VALUES = (
 	CONFIG_SPEC.find((g) => g.selector === 'MARIMOHUB_AUTH_BACKEND')?.backends ?? []
 )
 	.map((b) => b.selectorValue)
-	.filter((v): v is string => Boolean(v));
+	.filter(Boolean);
 
 export function authBackend(env: Env): string | undefined {
 	return parseEnum(env, 'MARIMOHUB_AUTH_BACKEND', {

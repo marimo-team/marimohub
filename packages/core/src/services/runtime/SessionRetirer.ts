@@ -174,7 +174,7 @@ export class TakeoverRetirementError extends Error {
 export class SessionRetirer {
 	private readonly telemetry: CaptureTelemetry;
 
-	constructor(private deps: SessionRetirerDeps) {
+	constructor(private readonly deps: SessionRetirerDeps) {
 		this.telemetry = new CaptureTelemetry(deps.metrics);
 	}
 

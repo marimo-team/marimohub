@@ -3065,7 +3065,7 @@ export const CONFIG_VAR_IDS: ReadonlySet<string> = new Set(
 
 /** The `*_BACKEND` selector ids the registry declares. */
 export const CONFIG_SELECTOR_IDS: ReadonlySet<string> = new Set(
-	CONFIG_SPEC.map((g) => g.selector).filter((s): s is string => Boolean(s)),
+	CONFIG_SPEC.map((g) => g.selector).filter(Boolean),
 );
 
 /**

@@ -259,7 +259,7 @@ describe('project conversations', () => {
 		expect(assistant.parts.map((part) => part.type)).toEqual(['dynamic-tool', 'text']);
 		const tool = assistant.parts[0];
 		expect(tool).toMatchObject({ toolName: 'list_catalog', state: 'output-available' });
-		expect(typeof (tool as { output?: unknown }).output).toBe('string');
+		expect((tool as { output?: unknown }).output).toBeTypeOf('string');
 		// The model got the structured result; the second request carries the tool reply.
 		expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('"projects"');
 		expect(saved.conversation.continuation).toBeUndefined();

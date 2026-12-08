@@ -41,7 +41,7 @@ function renderGroup(group: ConfigGroup): string {
 	if (group.selector) {
 		const values = group.backends
 			.map((b) => b.selectorValue)
-			.filter((v): v is string => Boolean(v))
+			.filter(Boolean)
 			.map((v) => `\`${v}\``)
 			.join(', ');
 		const def = group.selectorDefault ? ` (default \`${group.selectorDefault}\`)` : '';

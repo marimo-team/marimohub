@@ -29,7 +29,7 @@ import { surfacePorts } from './surfaces';
 const COMPUTE_BACKEND_VALUES = [
 	...(CONFIG_SPEC.find((g) => g.selector === 'MARIMOHUB_COMPUTE_BACKEND')?.backends ?? [])
 		.map((b) => b.selectorValue)
-		.filter((v): v is string => Boolean(v)),
+		.filter(Boolean),
 	// Wiring-level aliases the registry does not list as first-class backends.
 	'noop',
 	'cloudflare',

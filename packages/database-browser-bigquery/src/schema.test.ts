@@ -75,9 +75,7 @@ describe('BigQuery row decoding', () => {
 		['INTEGER', '-9223372036854775808', '-9223372036854775808'],
 		['BOOL', 'false', false],
 	])('decodes %s value %s without precision loss', (type, value, expected) => {
-		expect(decodeRow([{ name: 'value', type: String(type) }], { f: [{ v: value }] })).toEqual([
-			expected,
-		]);
+		expect(decodeRow([{ name: 'value', type }], { f: [{ v: value }] })).toEqual([expected]);
 	});
 
 	it.each([

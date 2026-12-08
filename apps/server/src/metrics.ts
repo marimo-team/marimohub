@@ -25,9 +25,10 @@ function seriesKey(name: string, tags?: MetricTags): string {
 /** Cumulative counters, histogram summaries, and latest gauges, keyed by labels. */
 export class WideEventMetrics implements Metrics {
 	private droppedSamples = 0;
-	private counters: MetricSeries<number> = new Map();
-	private gauges: MetricSeries<number> = new Map();
-	private histograms: MetricSeries<{ count: number; sum: number; max: number }> = new Map();
+	private readonly counters: MetricSeries<number> = new Map();
+	private readonly gauges: MetricSeries<number> = new Map();
+	private readonly histograms: MetricSeries<{ count: number; sum: number; max: number }> =
+		new Map();
 
 	increment(name: string, value = 1, tags?: MetricTags): void {
 		const series = this.series(name, tags, this.counters);

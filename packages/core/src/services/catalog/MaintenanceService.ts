@@ -42,8 +42,8 @@ export interface PruneEventsOptions {
 
 export class MaintenanceService {
 	constructor(
-		private bucket: Bucket,
-		private metrics: Metrics = noopMetrics,
+		private readonly bucket: Bucket,
+		private readonly metrics: Metrics = noopMetrics,
 	) {}
 
 	/**

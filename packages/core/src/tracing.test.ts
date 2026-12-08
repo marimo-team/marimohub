@@ -1,4 +1,4 @@
-import { context, trace } from '@opentelemetry/api';
+import { context, SpanStatusCode, trace } from '@opentelemetry/api';
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
 import {
 	BasicTracerProvider,
@@ -194,7 +194,9 @@ describe('createServices tracing option', () => {
 		expect(spans.find((span) => span.name === 'ProjectService.findProject')?.attributes).toEqual({
 			'marimohub.project_id': pid,
 		});
-		expect(spans.every((span) => span.status.code !== 2 && span.events.length === 0)).toBe(true);
+		expect(
+			spans.every((span) => span.status.code !== SpanStatusCode.ERROR && span.events.length === 0),
+		).toBe(true);
 		await expect(services.projects.getProject(pid)).rejects.toThrow(NotFoundError);
 	});
 

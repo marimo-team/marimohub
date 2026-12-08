@@ -61,7 +61,7 @@ function makeR2ObjectBody(key: string, stored: FakeStored): R2ObjectBody {
 }
 
 class FakeR2Bucket {
-	private uploads = new Map<string, Map<number, { bytes: Uint8Array; etag: string }>>();
+	private readonly uploads = new Map<string, Map<number, { bytes: Uint8Array; etag: string }>>();
 	async createMultipartUpload(key: string) {
 		const id = crypto.randomUUID();
 		this.uploads.set(id, new Map());
@@ -100,7 +100,7 @@ class FakeR2Bucket {
 		};
 	}
 
-	private store = new Map<string, FakeStored>();
+	private readonly store = new Map<string, FakeStored>();
 
 	async get(key: string, options?: R2GetOptions): Promise<R2ObjectBody | R2Object | null> {
 		const stored = this.store.get(key);
@@ -159,10 +159,7 @@ class FakeR2Bucket {
 		const cursor = options?.cursor;
 		const startAfter = options?.startAfter;
 
-		const after = [cursor, startAfter]
-			.filter((v): v is string => Boolean(v))
-			.sort(compareBucketKeys)
-			.pop();
+		const after = [cursor, startAfter].filter(Boolean).sort(compareBucketKeys).pop();
 
 		const sorted = [...this.store.keys()]
 			.filter((k) => k.startsWith(prefix))

@@ -142,9 +142,9 @@ export class NotebookProposalService {
 	}
 
 	constructor(
-		private bucket: Bucket,
-		private metrics: Metrics = noopMetrics,
-		private sourceControl?: SourceControlRegistry,
+		private readonly bucket: Bucket,
+		private readonly metrics: Metrics = noopMetrics,
+		private readonly sourceControl?: SourceControlRegistry,
 	) {}
 
 	async resolveSourceRevision(

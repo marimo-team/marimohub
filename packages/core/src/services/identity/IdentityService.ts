@@ -39,7 +39,7 @@ export class IdentityService {
 	private readonly directory: StaleWhileRevalidateCache<string, Identity[]>;
 	private readonly suspensions: StaleWhileRevalidateCache<UserId, boolean>;
 
-	constructor(private bucket: Bucket) {
+	constructor(private readonly bucket: Bucket) {
 		this.directory = new StaleWhileRevalidateCache({
 			load: () => this.scanDirectory('search'),
 			maxSize: 1,

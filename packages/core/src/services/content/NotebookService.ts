@@ -280,14 +280,14 @@ export class NotebookService {
 	}
 
 	constructor(
-		private bucket: Bucket,
-		private catalog: CatalogService,
-		private metrics: Metrics = noopMetrics,
-		private sessions = new SessionService(bucket, metrics),
-		private deepLinks = new DeepLinkService(bucket, metrics),
+		private readonly bucket: Bucket,
+		private readonly catalog: CatalogService,
+		private readonly metrics: Metrics = noopMetrics,
+		private readonly sessions = new SessionService(bucket, metrics),
+		private readonly deepLinks = new DeepLinkService(bucket, metrics),
 		repositoryHosts?: GitProviderHosts,
 		workspaceLimits?: WorkspaceLimits,
-		private backgroundWork?: BackgroundWork,
+		private readonly backgroundWork?: BackgroundWork,
 		readonly htmlSnapshots = true,
 	) {
 		this.metaCache = new MetadataCache(

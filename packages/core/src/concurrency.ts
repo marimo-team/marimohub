@@ -8,7 +8,7 @@ import { assertPositiveInteger } from './internal/validation';
 export class Semaphore {
 	private readonly maxPermits: number;
 	private permits: number;
-	private waiters: (() => void)[] = [];
+	private readonly waiters: (() => void)[] = [];
 
 	constructor(permits: number) {
 		if (!Number.isInteger(permits) || permits < 1) {

@@ -488,7 +488,7 @@ describe('OTEL_SDK_DISABLED', () => {
 		expect(isLogsEnabled({ ...endpoint, OTEL_SDK_DISABLED: 'TRUE' })).toBe(false);
 		expect(
 			metricsExporter({ OTEL_METRICS_EXPORTER: 'prometheus', OTEL_SDK_DISABLED: 'TRUE' }),
-		).toBe(null);
+		).toBeNull();
 	});
 });
 

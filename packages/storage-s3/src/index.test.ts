@@ -173,7 +173,7 @@ function installFakeS3(opts: { ignoreIfMatch?: boolean } = {}) {
 					const delimiter: string | undefined = input.Delimiter;
 					const limit: number = input.MaxKeys ?? 1000;
 					const after = [input.ContinuationToken, input.StartAfter]
-						.filter((v): v is string => Boolean(v))
+						.filter(Boolean)
 						.sort(compareBucketKeys)
 						.pop();
 					const sorted = [...store.map.keys()]

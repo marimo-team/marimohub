@@ -243,11 +243,11 @@ export class ProjectService {
 	private readonly projectCache: MetadataCache<Project>;
 
 	constructor(
-		private bucket: Bucket,
-		private catalog: CatalogService,
-		private metrics: Metrics = noopMetrics,
-		private resolveIdentitiesByEmail: InviteIdentityResolver = async () => new Map(),
-		private deepLinks = new DeepLinkService(bucket, metrics),
+		private readonly bucket: Bucket,
+		private readonly catalog: CatalogService,
+		private readonly metrics: Metrics = noopMetrics,
+		private readonly resolveIdentitiesByEmail: InviteIdentityResolver = async () => new Map(),
+		private readonly deepLinks = new DeepLinkService(bucket, metrics),
 	) {
 		this.projectCache = new MetadataCache(bucket, METADATA_CACHE_MAX_ENTRIES, undefined, metrics, {
 			cache: 'project',

@@ -19,9 +19,7 @@ if (!STORAGE_CONFIG?.selectorDefault) {
 
 export const DEFAULT_STORAGE_BACKEND = STORAGE_CONFIG.selectorDefault;
 
-const STORAGE_BACKEND_VALUES = STORAGE_CONFIG.backends
-	.map((b) => b.selectorValue)
-	.filter((v): v is string => Boolean(v));
+const STORAGE_BACKEND_VALUES = STORAGE_CONFIG.backends.map((b) => b.selectorValue).filter(Boolean);
 
 export function storageBackend(env: Env): string {
 	return parseEnumOr(

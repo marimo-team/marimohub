@@ -65,8 +65,8 @@ type ImportSettings = Pick<ImportNotebookInput, 'base_image' | 'compute_profile'
 
 export class NotebookImportService {
 	constructor(
-		private bucket: Bucket,
-		private notebooks: NotebookService,
+		private readonly bucket: Bucket,
+		private readonly notebooks: NotebookService,
 	) {}
 
 	async prepare(projectId: ProjectId, bytes: Uint8Array, actor: UserId) {

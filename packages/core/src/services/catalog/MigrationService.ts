@@ -60,7 +60,7 @@ export class MigrationService {
 	private readonly failures = new Map<string, { count: number; retryAt: number }>();
 
 	constructor(
-		private bucket: Bucket,
+		private readonly bucket: Bucket,
 		migrations: readonly BackgroundMigration[],
 		private readonly retired: readonly MigrationDescriptor[] = [],
 	) {

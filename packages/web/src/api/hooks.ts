@@ -290,7 +290,7 @@ export type UserDirectory = Record<string, ResolvedUser>;
  * result is held fresh for a while to avoid re-fetching as rows re-render.
  */
 export function useUsersQuery(ids: readonly (string | undefined)[]) {
-	const unique = [...new Set(ids.filter((id): id is string => Boolean(id)))].sort();
+	const unique = [...new Set(ids.filter(Boolean))].sort();
 	return useQuery({
 		queryKey: userKeys.resolve(unique),
 		queryFn: async ({ signal }): Promise<UserDirectory> => {

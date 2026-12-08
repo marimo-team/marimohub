@@ -1509,7 +1509,7 @@ describe('forwardHttp', () => {
 				// precise-code property is pinned in log.test.ts instead)…
 				const error = e.error as { error_name: string; cause?: { error_code?: unknown } };
 				expect(error.error_name).toBe('TypeError');
-				expect(typeof error.cause?.error_code).toBe('string');
+				expect(error.cause?.error_code).toBeTypeOf('string');
 				// …but never free-form error text: no message/stack that could quote
 				// the token-bearing target URL, and no token.
 				const line = JSON.stringify(e);

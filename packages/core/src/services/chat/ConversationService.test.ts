@@ -531,9 +531,9 @@ describe('ConversationService', () => {
 		held.release.resolve([text('done')]);
 		const saved = await turn;
 		expect(saved.working_notebook).toBe(notebook);
-		expect((await service.setWorkingNotebook(pid, alice, created.id, null)).working_notebook).toBe(
-			undefined,
-		);
+		expect(
+			(await service.setWorkingNotebook(pid, alice, created.id, null)).working_notebook,
+		).toBeUndefined();
 	});
 
 	it('enforces the conversation size limits', async () => {

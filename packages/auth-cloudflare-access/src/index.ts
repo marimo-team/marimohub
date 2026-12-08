@@ -18,9 +18,9 @@ export interface CloudflareAccessConfig {
 }
 
 export class CloudflareAccessAuthenticator implements Authenticator {
-	private jwks: ReturnType<typeof createRemoteJWKSet>;
+	private readonly jwks: ReturnType<typeof createRemoteJWKSet>;
 
-	constructor(private config: CloudflareAccessConfig) {
+	constructor(private readonly config: CloudflareAccessConfig) {
 		const team = config.team.trim().toLowerCase();
 		const aud = config.aud.trim();
 		if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(team) || team.length > 63) {

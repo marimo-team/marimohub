@@ -525,9 +525,9 @@ describe('NotebookMoveService', () => {
 			});
 			await expect(services.moves.move(input)).rejects.toThrow('phase response lost');
 			expect(await moveRecord(bucket, notebook.id)).toBeNull();
-			expect((await services.notebooks.getNotebook(from.id, notebook.id)).meta.move_id).toBe(
-				undefined,
-			);
+			expect(
+				(await services.notebooks.getNotebook(from.id, notebook.id)).meta.move_id,
+			).toBeUndefined();
 			if (lateWrite)
 				await expect(lateWrite()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
 			await expect(services.moves.move(input)).resolves.toMatchObject({ project_id: to.id });

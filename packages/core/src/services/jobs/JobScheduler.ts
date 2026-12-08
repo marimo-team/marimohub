@@ -164,7 +164,7 @@ export class JobScheduler {
 	private readonly metrics: Metrics;
 	private readonly now: () => number;
 
-	constructor(private deps: JobSchedulerDeps) {
+	constructor(private readonly deps: JobSchedulerDeps) {
 		this.metrics = deps.metrics ?? noopMetrics;
 		this.now = deps.now ?? (() => Date.now());
 	}
@@ -771,7 +771,7 @@ export class JobScheduler {
 					{ project_id: projectId, notebook_id: notebookId, id: entry.id },
 					retentionMs,
 					now,
-					Math.max(retentionMs, Number(this.deps.config.catchupWindowMs)),
+					Math.max(retentionMs, this.deps.config.catchupWindowMs),
 					100,
 					deadline,
 				);

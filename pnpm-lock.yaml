@@ -207,6 +207,9 @@ catalogs:
     ajv:
       specifier: ^8.20.0
       version: 8.20.0
+    apache-arrow:
+      specifier: ^17.0.0
+      version: 17.0.0
     better-all:
       specifier: ^0.0.7
       version: 0.0.7
@@ -1515,6 +1518,9 @@ importers:
       '@marimo-hub/core':
         specifier: workspace:*
         version: link:../core
+      apache-arrow:
+        specifier: 'catalog:'
+        version: 17.0.0
     devDependencies:
       '@marimo-hub/tsconfig':
         specifier: workspace:*

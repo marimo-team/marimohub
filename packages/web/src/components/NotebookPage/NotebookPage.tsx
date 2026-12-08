@@ -172,7 +172,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		currentUserId !== undefined &&
 		editorState?.holder?.user_id !== undefined &&
 		editorState.holder.user_id !== currentUserId;
-	const showEditorChoice = !!otherOwner && editIntent !== 'temporary';
+	const showEditorChoice = otherOwner && editIntent !== 'temporary';
 	const editorDecisionReady =
 		isApp ||
 		isViewer ||

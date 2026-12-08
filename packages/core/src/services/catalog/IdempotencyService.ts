@@ -36,7 +36,7 @@ async function digestKey(scope: string, key: string): Promise<string> {
  * tolerate that window.
  */
 export class IdempotencyService {
-	constructor(private bucket: Bucket) {}
+	constructor(private readonly bucket: Bucket) {}
 
 	/** Existing claims, including corrupt records, fail closed. */
 	async reserve(scope: string, key: string): Promise<boolean> {

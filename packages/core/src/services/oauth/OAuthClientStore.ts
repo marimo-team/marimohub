@@ -116,7 +116,7 @@ export class OAuthClientStore {
 	static readonly CLIENT_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 	static readonly PRUNE_LIMIT = 100;
 
-	constructor(private bucket: Bucket) {}
+	constructor(private readonly bucket: Bucket) {}
 
 	async register(input: RegisterOAuthClientInput): Promise<OAuthClientRecord> {
 		if (exceedsRegistrationBounds(input)) {
