@@ -503,9 +503,9 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 					.filter(
 						(event) =>
 							event.reason === 'FailedScheduling' ||
-							value.message?.toLowerCase().includes('unschedulable'),
+							event.message?.toLowerCase().includes('unschedulable'),
 					)
-					.filter((event) => Boolean(value.message))
+					.filter((event) => Boolean(event.message))
 					.sort((a, b) => {
 						const aTime =
 							a.series?.lastObservedTime ??
