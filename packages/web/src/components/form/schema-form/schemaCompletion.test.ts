@@ -114,7 +114,7 @@ it('places the cursor at an enum value after inserting its property', async () =
 	const option = result!.options.find((item) => item.label === 'share')!;
 	const view = new EditorView({ state });
 	try {
-		expect(typeof option.apply).toBe('function');
+		expect(option.apply).toBeTypeOf('function');
 		if (typeof option.apply === 'function')
 			option.apply(view, option, result!.from, result!.to ?? result!.from);
 		const pos = view.state.selection.main.head;

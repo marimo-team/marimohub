@@ -265,7 +265,7 @@ describe('GitHub working branches', () => {
 		);
 		const permissions = () =>
 			fetcher.mock.calls
-				.filter(([url]) => String(url).endsWith('/access_tokens'))
+				.filter(([url]) => url.endsWith('/access_tokens'))
 				.map(
 					([, init]) => (JSON.parse(String(init?.body)) as { permissions: unknown }).permissions,
 				);

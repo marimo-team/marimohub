@@ -378,9 +378,7 @@ export class S3Storage implements Bucket {
 				})),
 			truncated: res.IsTruncated ?? false,
 			cursor: res.IsTruncated ? res.NextContinuationToken : undefined,
-			delimitedPrefixes: (res.CommonPrefixes ?? [])
-				.map((p) => p.Prefix)
-				.filter((p): p is string => Boolean(p)),
+			delimitedPrefixes: (res.CommonPrefixes ?? []).map((p) => p.Prefix).filter(Boolean),
 		};
 	}
 

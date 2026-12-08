@@ -244,7 +244,7 @@ export class JobRunner {
 	private readonly provisioner: SandboxProvisioner;
 	private readonly metrics: Metrics;
 
-	constructor(private deps: JobRunnerDeps) {
+	constructor(private readonly deps: JobRunnerDeps) {
 		this.provisioner = deps.provisioner ?? new SandboxProvisioner(deps.compute);
 		this.metrics = deps.metrics ?? noopMetrics;
 	}

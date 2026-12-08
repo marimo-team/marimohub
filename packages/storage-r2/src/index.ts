@@ -33,7 +33,7 @@ function toObjectBody(r2obj: R2ObjectBody): BucketObjectBody {
 }
 
 export class R2BucketAdapter implements Bucket {
-	constructor(private r2: R2Bucket) {}
+	constructor(private readonly r2: R2Bucket) {}
 
 	readonly multipart: BucketMultipart = {
 		isolatedSessions: true,

@@ -20,7 +20,8 @@
 	},
 	"dependencies": {
 		"@duckdb/duckdb-wasm": "catalog:",
-		"@marimo-hub/core": "workspace:*"
+		"@marimo-hub/core": "workspace:*",
+		"apache-arrow": "catalog:"
 	},
 	"devDependencies": {
 		"@marimo-hub/tsconfig": "workspace:*",

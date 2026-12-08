@@ -1,5 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import * as duckdb from '@duckdb/duckdb-wasm/blocking';
+import type { DataType, Schema } from 'apache-arrow';
+import { Type } from 'apache-arrow/enum';
 import type { DataQueryExecution, DataQueryResult } from '@marimo-hub/core/data-query-contracts';
 import type { DuckDBPreviewProgram } from '@marimo-hub/core/data-preview-programs';
 import type { TablePreview } from '@marimo-hub/core/ports/integrations';
@@ -133,7 +135,7 @@ export class BlockingDuckDBEngine {
 				connection.query('BEGIN TRANSACTION READ ONLY');
 				transactionOpen = true;
 				userStatementStarted = true;
-				const result = await connection.send(
+				const result = await connection.send<Record<string, DataType>>(
 					`SELECT * FROM (${statement}\n) AS "__marimohub_query" LIMIT ${maxRows + 1}`,
 					true,
 				);
@@ -233,10 +235,15 @@ function closeReadOnlyConnection(
 	return cleanupError;
 }
 
+interface PreviewTable {
+	schema: Schema<Record<string, DataType>>;
+	toArray(): { toJSON(): Record<string, unknown> }[];
+}
+
 function runStatement(
 	connection: Connection,
 	statement: DuckDBPreviewProgram['query'],
-): ReturnType<Connection['query']> {
+): PreviewTable {
 	if (!statement.params || statement.params.length === 0) return connection.query(statement.text);
 	const prepared = connection.prepare(statement.text);
 	try {
@@ -283,13 +290,11 @@ function classifyUserStatementError(error: unknown): unknown {
 	return error;
 }
 
-function normalizeResult(
-	result: ReturnType<ReturnType<Database['connect']>['query']>,
-): TablePreview {
+function normalizeResult(result: PreviewTable): TablePreview {
 	const columns = result.schema.fields.map((field) => field.name);
-	const dateColumns = result.schema.fields.map((field) => field.type.typeId === 8);
+	const dateColumns = result.schema.fields.map((field) => field.type.typeId === Type.Date);
 	const rows = result.toArray().map((row) => {
-		const record = row.toJSON() as Record<string, unknown>;
+		const record = row.toJSON();
 		return columns.map((column, index) => jsonValue(record[column], dateColumns[index]));
 	});
 	const preview = { columns, rows };
@@ -305,7 +310,7 @@ function normalizeQueryResultStream(
 	maxBytes: number,
 ): DataQueryResult {
 	const columns = result.schema.fields.map((field) => field.name);
-	const dateColumns = result.schema.fields.map((field) => field.type.typeId === 8);
+	const dateColumns = result.schema.fields.map((field) => field.type.typeId === Type.Date);
 	const rows: unknown[][] = [];
 	let truncated = false;
 	let stopped = false;

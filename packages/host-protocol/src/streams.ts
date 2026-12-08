@@ -99,7 +99,7 @@ export class CatalogStream {
 	private cursor = 0;
 	private readonly epoch = crypto.randomUUID();
 
-	constructor(private types: EventKinds) {}
+	constructor(private readonly types: EventKinds) {}
 
 	async change(event: HostEvent, send: SendEvent) {
 		if (event.event.endsWith('.removed') && typeof event.data.id === 'string') {

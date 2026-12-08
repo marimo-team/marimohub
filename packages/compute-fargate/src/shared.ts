@@ -305,7 +305,7 @@ export function taskDiagnostic(task: FargateTask | undefined): string {
 		task.stoppedReason,
 		container?.reason,
 		container?.exitCode === undefined ? undefined : `exit code ${container.exitCode}`,
-	].filter((value): value is string => Boolean(value));
+	].filter(Boolean);
 	return parts.length > 0 ? parts.join('; ') : `task status ${task.lastStatus ?? 'unknown'}`;
 }
 

@@ -2,8 +2,7 @@ import cloudflare from '@cloudflare/oxlint-config';
 import { vitestTaskCache } from '@marimo-hub/vite-config';
 import { defineConfig } from 'vite-plus';
 
-const typeSafeSources =
-	'packages/{api,auth-*,client,compute-*,config,core,credentials-*,database-browser-*,embeddings-http,host-protocol,iac,metadata-*,notebook-bridge,notify-*,object-browser-*,search-*,secrets-*,source-control-*,storage-*,vite-config}/src';
+const typeSafeSources = '{apps,packages,examples}/*/src';
 
 // Root Vite+ workspace config. Per-package configs live in each package and
 // inherit/override these defaults. See https://viteplus.dev/guide/
@@ -70,6 +69,10 @@ export default defineConfig({
 			'eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
 			'react/react-in-jsx-scope': 'off',
 			'no-only-tests/no-only-tests': 'error',
+			'eslint/no-warning-comments': ['error', { terms: ['@nocommit'] }],
+			'react/display-name': 'error',
+			'react/require-render-return': 'error',
+			'unicorn/prefer-native-coercion-functions': 'error',
 
 			// --- consistency + bug-catchers ---
 			'eslint/eqeqeq': ['error', 'always', { null: 'ignore' }],
@@ -101,6 +104,14 @@ export default defineConfig({
 			'typescript/return-await': ['error', 'in-try-catch'],
 
 			'typescript/consistent-type-imports': 'error',
+			'typescript/consistent-type-exports': 'error',
+			'typescript/no-mixed-enums': 'error',
+			'typescript/no-unnecessary-qualifier': 'error',
+			'typescript/no-unnecessary-type-conversion': 'error',
+			'typescript/no-unsafe-enum-comparison': 'error',
+			'typescript/prefer-readonly': 'error',
+			'typescript/related-getter-setter-pairs': 'error',
+			'typescript/restrict-plus-operands': 'error',
 			'typescript/no-import-type-side-effects': 'error',
 			'typescript/only-throw-error': 'error',
 			'typescript/switch-exhaustiveness-check': 'error',
@@ -353,6 +364,10 @@ export default defineConfig({
 					'vitest/no-test-prefixes': 'error',
 					'vitest/no-unneeded-async-expect-function': 'error',
 					'vitest/prefer-called-once': 'error',
+					'vitest/prefer-to-be': 'error',
+					'vitest/prefer-equality-matcher': 'error',
+					'vitest/prefer-to-be-object': 'error',
+					'vitest/prefer-expect-type-of': 'error',
 					'vitest/prefer-mock-promise-shorthand': 'error',
 					'vitest/prefer-to-contain': 'error',
 					'vitest/prefer-to-have-length': 'error',
@@ -375,7 +390,7 @@ export default defineConfig({
 				},
 			},
 			{
-				files: [`${typeSafeSources}/**/*.ts`, 'apps/server/src/**/*.ts'],
+				files: [`${typeSafeSources}/**/*.{ts,tsx,mts,cts}`],
 				rules: {
 					'typescript/no-unsafe-argument': 'error',
 					'typescript/no-unsafe-assignment': 'error',
@@ -386,8 +401,7 @@ export default defineConfig({
 			},
 			{
 				files: [
-					`${typeSafeSources}/**/*.test.ts`,
-					'apps/server/src/**/*.test.ts',
+					`${typeSafeSources}/**/*.{test,spec}.{ts,tsx,mts,cts}`,
 					`${typeSafeSources}/testing/**`,
 					`${typeSafeSources}/testing.ts`,
 					`${typeSafeSources}/testWorld.ts`,

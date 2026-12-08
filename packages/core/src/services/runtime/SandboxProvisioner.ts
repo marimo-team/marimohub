@@ -718,7 +718,7 @@ class CopyWorkspaceLoadStrategy implements WorkspaceLoadStrategy {
 class MountOrCopyWorkspaceLoadStrategy implements WorkspaceLoadStrategy {
 	readonly supportsPrefetch = true;
 
-	constructor(private copyFallback: WorkspaceLoadStrategy) {}
+	constructor(private readonly copyFallback: WorkspaceLoadStrategy) {}
 
 	async load(ctx: WorkspaceLoadContext): Promise<WorkspaceLoadResult> {
 		if (ctx.bucket.mountable === false || ctx.sandbox.supportsBucketMount === false) {
@@ -833,8 +833,8 @@ export class SandboxProvisioner {
 	private readonly artifactCache = new SessionArtifactCache();
 
 	constructor(
-		private provider: SandboxProvider,
-		private workspaceLoadStrategies: WorkspaceLoadStrategies = createWorkspaceLoadStrategies(),
+		private readonly provider: SandboxProvider,
+		private readonly workspaceLoadStrategies: WorkspaceLoadStrategies = createWorkspaceLoadStrategies(),
 		options: { prefetchBudget?: ByteBudget } = {},
 	) {
 		this.prefetchBudget = options.prefetchBudget ?? DEFAULT_PREFETCH_BUDGET;

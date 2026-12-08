@@ -9,9 +9,10 @@ import { makeSourceControl } from './sourceControl';
 import { CONFIG_SPEC } from './spec';
 
 function privateKey(): string {
-	return generateKeyPairSync('rsa', { modulusLength: 2048 })
-		.privateKey.export({ type: 'pkcs8', format: 'pem' })
-		.toString();
+	return generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+		type: 'pkcs8',
+		format: 'pem',
+	});
 }
 
 describe('makeSourceControl', () => {

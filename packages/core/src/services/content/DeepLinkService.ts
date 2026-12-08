@@ -50,8 +50,8 @@ export class DeepLinkService {
 	}
 
 	constructor(
-		private bucket: Bucket,
-		private metrics: Metrics = noopMetrics,
+		private readonly bucket: Bucket,
+		private readonly metrics: Metrics = noopMetrics,
 	) {}
 
 	private slug(value: string): string {

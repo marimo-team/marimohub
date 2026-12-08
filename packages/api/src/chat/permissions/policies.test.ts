@@ -8,7 +8,7 @@ describe('consent policies', () => {
 		expect(isGated({ name: 'create_notebook' })).toBe(true);
 		expect(
 			permissionRequest({ name: 'get_notebook', annotations: { readOnlyHint: true } }, {}),
-		).toBe(undefined);
+		).toBeUndefined();
 	});
 
 	it('keeps nested external arguments visible while masking credentials at every depth', () => {

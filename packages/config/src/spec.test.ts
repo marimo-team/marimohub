@@ -148,9 +148,7 @@ describe('config registry sanity', () => {
 
 	it('selector values are unique within a group, and only appear where a group has a selector', () => {
 		for (const g of CONFIG_SPEC) {
-			const selectorValues = g.backends
-				.map((b) => b.selectorValue)
-				.filter((v): v is string => Boolean(v));
+			const selectorValues = g.backends.map((b) => b.selectorValue).filter(Boolean);
 			expect(new Set(selectorValues).size, g.name).toBe(selectorValues.length);
 			if (!g.selector) expect(selectorValues, g.name).toEqual([]);
 		}

@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, vi } from 'vitest';
+import type { MockInstance } from 'vitest';
 import { cleanup } from '@testing-library/react';
 
 // Production waits (polling, debouncing, stream throttling) would otherwise be paid
@@ -12,7 +13,7 @@ vi.mock('@/lib/timing', () => ({
 	SEARCH_SUBMIT_DELAY_MS: 5,
 }));
 
-let consoleWarn: ReturnType<typeof vi.spyOn>;
+let consoleWarn: MockInstance<typeof console.warn>;
 
 const REACT_ARIA_WARNING =
 	/<Focusable> child must have an interactive ARIA role|If you do not provide a visible label/;
@@ -34,7 +35,7 @@ afterEach(() => {
 	cleanup();
 	const warnings = consoleWarn.mock.calls
 		.map((args: unknown[]) => args.map(String).join(' '))
-		.filter((warning: string) => REACT_ARIA_WARNING.test(warning));
+		.filter((warning) => REACT_ARIA_WARNING.test(warning));
 	consoleWarn.mockRestore();
 	if (warnings.length > 0) {
 		throw new Error(`Unexpected console warning(s):\n${warnings.join('\n')}`);

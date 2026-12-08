@@ -67,10 +67,10 @@ interface SyncedNotebookServiceHooks {
  */
 export class SyncedNotebookService {
 	constructor(
-		private bucket: Bucket,
-		private catalog: CatalogService,
-		private metrics: Metrics,
-		private hooks: SyncedNotebookServiceHooks,
+		private readonly bucket: Bucket,
+		private readonly catalog: CatalogService,
+		private readonly metrics: Metrics,
+		private readonly hooks: SyncedNotebookServiceHooks,
 	) {}
 
 	async create(

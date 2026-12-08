@@ -86,17 +86,17 @@ export class ReconciliationService {
 	private readonly timedOutReclaims = new Map<SessionId, Promise<ReclaimOutcome>>();
 
 	constructor(
-		private sessions: SessionService,
-		private notebooks: NotebookService,
-		private compute: SandboxProvider,
-		private bucket: Bucket,
-		private persistWorkspace: 'source' | 'workspace',
-		private workdir?: string,
+		private readonly sessions: SessionService,
+		private readonly notebooks: NotebookService,
+		private readonly compute: SandboxProvider,
+		private readonly bucket: Bucket,
+		private readonly persistWorkspace: 'source' | 'workspace',
+		private readonly workdir?: string,
 		/**
 		 * Sandboxes owned by active job runs. A job sandbox has no session record,
 		 * so without this Rule 3 would reap every run longer than the grace window.
 		 */
-		private jobRuns?: ActiveSandboxSource,
+		private readonly jobRuns?: ActiveSandboxSource,
 		retirementOptions?: Pick<
 			SessionRetirerDeps,
 			'automaticThumbnails' | 'thumbnailDeadline' | 'backgroundWork' | 'metrics'

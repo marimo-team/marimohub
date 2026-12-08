@@ -123,8 +123,8 @@ export class TokenService {
 	>();
 
 	constructor(
-		private bucket: Bucket,
-		private identities: IdentityService,
+		private readonly bucket: Bucket,
+		private readonly identities: IdentityService,
 	) {}
 
 	async create(input: CreateTokenInput, userId: UserId): Promise<CreatedToken> {

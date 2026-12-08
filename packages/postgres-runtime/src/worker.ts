@@ -429,7 +429,8 @@ function parseAndNormalizeValue(value: unknown, field: FieldDef | undefined): un
 	if (value === null) return null;
 	if (typeof value !== 'string' || field === undefined) throw malformed();
 	try {
-		return normalizeValue(pg.types.getTypeParser(field.dataTypeID, 'text')(value));
+		const parse = pg.types.getTypeParser(field.dataTypeID, 'text') as (text: string) => unknown;
+		return normalizeValue(parse(value));
 	} catch (error) {
 		if ((error as { marimohubCode?: unknown } | null)?.marimohubCode === 'malformed_result') {
 			throw error;
@@ -460,10 +461,10 @@ class BoundedConnection extends Connection {
 			},
 		);
 		stream.pipe(guarded);
-		const attach = Reflect.get(Connection.prototype, 'attachListeners');
+		const attach: unknown = Reflect.get(Connection.prototype, 'attachListeners');
 		if (typeof attach !== 'function')
 			throw new Error('PostgreSQL protocol listener is unavailable.');
-		Reflect.apply(attach, this, [guarded]);
+		attach.call(this, guarded);
 	}
 }
 

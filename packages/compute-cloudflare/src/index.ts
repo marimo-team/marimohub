@@ -141,8 +141,8 @@ async function collectExecOutput(
 
 class CloudflareSandboxInstance implements SandboxInstance {
 	readonly supportsBucketMount = true;
-	private sandbox: SandboxType;
-	private useTunnel: boolean;
+	private readonly sandbox: SandboxType;
+	private readonly useTunnel: boolean;
 	private envDefaults: Record<string, string> = {};
 	private readonly exposures = new Map<number, Promise<ExposePortResult>>();
 
@@ -344,8 +344,8 @@ export interface CloudflareSandboxProviderOptions {
 
 export class CloudflareSandboxProvider implements SandboxProvider {
 	readonly capabilities = { multiPort: true } as const;
-	private namespace: DurableObjectNamespace<SandboxType>;
-	private useTunnel: boolean;
+	private readonly namespace: DurableObjectNamespace<SandboxType>;
+	private readonly useTunnel: boolean;
 
 	constructor(
 		namespace: DurableObjectNamespace<SandboxType>,

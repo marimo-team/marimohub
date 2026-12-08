@@ -10,6 +10,6 @@ export function useSearchAccess() {
 		allowed,
 		capabilities,
 		search: capabilities.data?.search,
-		available: allowed && capabilities.isSuccess && Boolean(capabilities.data?.search?.available),
+		available: allowed && capabilities.isSuccess && (capabilities.data?.search?.available ?? false),
 	};
 }

@@ -219,8 +219,8 @@ export class JobRunService {
 	}
 
 	constructor(
-		private bucket: Bucket,
-		private metrics: Metrics = noopMetrics,
+		private readonly bucket: Bucket,
+		private readonly metrics: Metrics = noopMetrics,
 	) {}
 
 	private runPaths(run: Pick<JobRun, 'project_id' | 'notebook_id' | 'job_id' | 'run_id'>) {

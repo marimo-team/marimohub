@@ -159,8 +159,8 @@ export class NotebookPreviewService {
 	}
 
 	constructor(
-		private bucket: Bucket,
-		private notebooks: NotebookService,
+		private readonly bucket: Bucket,
+		private readonly notebooks: NotebookService,
 	) {
 		this.store = new PreviewStore(bucket);
 	}

@@ -26,7 +26,7 @@ const releasedRecord = (): SandboxDiagnosticLeaseRecord => ({
 });
 
 export class SandboxDiagnosticLease {
-	constructor(private bucket: Bucket) {}
+	constructor(private readonly bucket: Bucket) {}
 
 	async acquire(userId: UserId, sandboxId: SandboxId, ttlMs: number): Promise<boolean> {
 		const key = paths.sandboxDiagnosticLease(userId);

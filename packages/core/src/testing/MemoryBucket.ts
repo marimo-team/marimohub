@@ -129,7 +129,7 @@ export class MemoryBucket implements Bucket {
 		// Both `cursor` (resume token) and `startAfter` are exclusive lower bounds on
 		// the key; honor whichever is larger.
 		const after = [options?.cursor, options?.startAfter]
-			.filter((v): v is string => Boolean(v))
+			.filter(Boolean)
 			.sort(compareBucketKeys)
 			.pop();
 

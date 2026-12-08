@@ -77,12 +77,12 @@ export class SessionLifecycleService {
 	});
 
 	constructor(
-		private sessions: SessionService,
-		private notebooks: NotebookService,
-		private compute: SandboxProvider,
-		private bucket: Bucket,
-		private cfg: SessionLifecycleConfig,
-		private probe: ConnectionProbe = kernelActiveConnections,
+		private readonly sessions: SessionService,
+		private readonly notebooks: NotebookService,
+		private readonly compute: SandboxProvider,
+		private readonly bucket: Bucket,
+		private readonly cfg: SessionLifecycleConfig,
+		private readonly probe: ConnectionProbe = kernelActiveConnections,
 	) {
 		this.capture = new SessionCaptureCoordinator({
 			compute,

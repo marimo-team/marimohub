@@ -24,8 +24,8 @@ type LockRecord = z.infer<typeof LockRecordSchema>;
 export class MaintenanceLock {
 	private held: { holder: string; etag: string; expiresAt: number } | undefined;
 	constructor(
-		private bucket: Bucket,
-		private key: string = paths.maintenanceLock,
+		private readonly bucket: Bucket,
+		private readonly key: string = paths.maintenanceLock,
 	) {}
 
 	/** Create, renew, or take over an expired lease with CAS. */

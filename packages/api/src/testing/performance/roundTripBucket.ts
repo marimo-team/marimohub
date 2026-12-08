@@ -32,7 +32,7 @@ export interface StorageCost {
 export class RoundTripBucket implements Bucket {
 	private recording = false;
 	private pending: (() => void)[] = [];
-	private active = new Set<Promise<unknown>>();
+	private readonly active = new Set<Promise<unknown>>();
 	private rounds = 0;
 	private operations: { kind: Operation; round: number }[] = [];
 

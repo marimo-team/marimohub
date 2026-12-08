@@ -108,7 +108,9 @@ function SearchContent({
 	const failed = !typing && valid && normalized && result.isError;
 	useSearchHotkey(input);
 	useEffect(() => {
-		if (location.state?.focusSearch === true) input.current?.focus();
+		const state: unknown = location.state;
+		if (state && typeof state === 'object' && 'focusSearch' in state && state.focusSearch === true)
+			input.current?.focus();
 	}, [location.key, location.state]);
 	const update = (key: string, value: string, replace = false) => {
 		setParams(

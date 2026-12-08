@@ -358,8 +358,8 @@ export class SessionService {
 	}
 
 	constructor(
-		private bucket: Bucket,
-		private metrics: Metrics = noopMetrics,
+		private readonly bucket: Bucket,
+		private readonly metrics: Metrics = noopMetrics,
 		private readonly recordCache: EtagRecordCache<Session> = new EtagRecordCache(),
 		private readonly indexReady: () => boolean = () => false,
 		private readonly sessionRecords?: IndexedSessionRecords,

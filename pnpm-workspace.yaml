@@ -75,6 +75,7 @@ catalog:
   '@vitest/coverage-v8': 5.0.5
   ai: ^7.0.147
   ajv: ^8.20.0
+  apache-arrow: ^17.0.0
   better-all: ^0.0.7
   class-variance-authority: ^0.7.1
   clsx: ^2.1.1

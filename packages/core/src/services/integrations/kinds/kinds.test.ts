@@ -227,7 +227,7 @@ describe('kind renders (golden)', () => {
 		// byte-identical to what a v1 boolean config rendered.
 		for (const mode of ['disable', 'prefer', 'require'] as const) {
 			expect(params(parse({ mode })).get('sslmode'), mode).toBe(mode);
-			expect(params(parse({ mode })).get('sslrootcert'), mode).toBe(null);
+			expect(params(parse({ mode })).get('sslrootcert'), mode).toBeNull();
 		}
 
 		const defaultDescriptor = JSON.parse(
@@ -323,7 +323,7 @@ describe('kind renders (golden)', () => {
 			expect(url.searchParams.get('sslmode'), String(stored)).toBe(
 				stored === false ? 'prefer' : 'require',
 			);
-			expect(url.searchParams.get('sslrootcert'), String(stored)).toBe(null);
+			expect(url.searchParams.get('sslrootcert'), String(stored)).toBeNull();
 		}
 	});
 
@@ -3736,9 +3736,10 @@ describe('schema dialect', () => {
 				const additional = node.additionalProperties as Node | undefined;
 				if (additional && typeof additional === 'object') {
 					expect(additional.type, `${kind}:${path} record values must be strings`).toBe('string');
-					expect(additional[SECRET_MARK], `${kind}:${path} record values must not be secret`).toBe(
-						undefined,
-					);
+					expect(
+						additional[SECRET_MARK],
+						`${kind}:${path} record values must not be secret`,
+					).toBeUndefined();
 				}
 				break;
 			}
@@ -4027,7 +4028,7 @@ describe('testConnection goes through the injected probe only', () => {
 			});
 			// A kind that reported no detail at all would pass the check below for
 			// the wrong reason.
-			expect(typeof result.details, def.kind).toBe('string');
+			expect(result.details, def.kind).toBeTypeOf('string');
 			for (const value of secrets) {
 				expect(result.details, def.kind).not.toContain(value);
 			}

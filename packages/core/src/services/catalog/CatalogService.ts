@@ -69,14 +69,14 @@ export class CatalogService {
 	private readonly mutations = new Semaphore(1);
 
 	constructor(
-		private bucket: Bucket,
-		private metrics: Metrics = noopMetrics,
-		private events?: EventService,
+		private readonly bucket: Bucket,
+		private readonly metrics: Metrics = noopMetrics,
+		private readonly events?: EventService,
 		/** Retry timing override; metrics hooks remain owned by this service. */
-		private casRetry?: Pick<CasRetryOptions, 'retries' | 'backoffMs'>,
-		private initializeRecheckMs = INITIALIZE_RECHECK_MS,
+		private readonly casRetry?: Pick<CasRetryOptions, 'retries' | 'backoffMs'>,
+		private readonly initializeRecheckMs = INITIALIZE_RECHECK_MS,
 		cacheBucket: Bucket = bucket,
-		private backgroundWork?: BackgroundWork,
+		private readonly backgroundWork?: BackgroundWork,
 	) {
 		this.cache = snapshotCache(cacheBucket);
 		this.pointer = new MetadataCache(bucket, 1, this.cache.pointer, metrics, {

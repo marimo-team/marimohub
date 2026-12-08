@@ -8,7 +8,9 @@ import type { AnyFieldMeta } from '@tanstack/react-form';
  */
 export function firstError(meta: AnyFieldMeta): string | undefined {
 	if (!meta.isTouched) return undefined;
-	const e = meta.errors[0];
-	if (e == null) return undefined;
-	return typeof e === 'string' ? e : (e.message as string);
+	const error: unknown = meta.errors[0];
+	if (typeof error === 'string') return error;
+	if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string')
+		return error.message;
+	return undefined;
 }

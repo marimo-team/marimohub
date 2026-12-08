@@ -22,11 +22,13 @@ function resolveAppLink(client: QueryClient, slug: string, signal?: AbortSignal)
 	});
 }
 
+type BootLookups = Map<string, ReturnType<typeof resolveAppLink>>;
+
 // Consume boot lookups once: revisiting a slug must resolve its current target.
-const bootLookups = new WeakMap<QueryClient, Map<string, ReturnType<typeof resolveAppLink>>>();
+const bootLookups = new WeakMap<QueryClient, BootLookups>();
 
 export function prefetchAppLink(client: QueryClient, slug: string) {
-	const lookups = bootLookups.get(client) ?? new Map();
+	const lookups: BootLookups = bootLookups.get(client) ?? new Map();
 	bootLookups.set(client, lookups);
 	if (!lookups.has(slug)) {
 		const pending = resolveAppLink(client, slug);

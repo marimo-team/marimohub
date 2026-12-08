@@ -103,7 +103,7 @@ export function folderProblems(files: FolderFile[]): string[] {
 }
 
 export async function packFolder(files: FolderFile[]): Promise<Uint8Array<ArrayBuffer>> {
-	const entries: Record<string, Uint8Array> = Object.create(null);
+	const entries = Object.create(null) as Record<string, Uint8Array>;
 	await mapWithConcurrency(
 		files.filter((file) => file.included),
 		8,

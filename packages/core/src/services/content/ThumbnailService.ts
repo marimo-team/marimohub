@@ -63,8 +63,8 @@ export class ThumbnailService {
 	}
 
 	constructor(
-		private bucket: Bucket,
-		private notebooks: Pick<NotebookService, 'getNotebook' | 'getVersionHtmlSnapshot'>,
+		private readonly bucket: Bucket,
+		private readonly notebooks: Pick<NotebookService, 'getNotebook' | 'getVersionHtmlSnapshot'>,
 	) {}
 
 	async get(pid: ProjectId, nid: NotebookId): Promise<ThumbnailRecord | null> {

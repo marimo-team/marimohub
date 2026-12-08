@@ -1693,7 +1693,7 @@ describe('CoreWeaveCompute', () => {
 			expect(timings).toHaveProperty('find');
 			expect(timings).toHaveProperty('create');
 			expect(timings).toHaveProperty('boot');
-			expect(typeof timings.create).toBe('number');
+			expect(timings.create).toBeTypeOf('number');
 			// Drained once — a second drain is empty.
 			expect(inst.drainTimings!()).toEqual({});
 		});

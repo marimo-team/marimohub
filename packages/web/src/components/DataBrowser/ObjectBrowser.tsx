@@ -3,7 +3,7 @@ import { ObjectUploadButton } from './ObjectUploadButton';
 import { formatBytes } from '@/lib/formatBytes';
 import { useEffect, useMemo, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
-import { useNavigationType, useSearchParams } from 'react-router-dom';
+import { NavigationType, useNavigationType, useSearchParams } from 'react-router-dom';
 import { Button as AriaButton, Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { toast } from 'sonner';
 import {
@@ -117,7 +117,7 @@ function useObjectBrowserState({
 		bucketParam || (bucketItems.length === 1 && !buckets.hasNextPage ? bucketItems[0].name : '');
 	const selectionLocation = objectSelectionLocation(bucket, prefix, key);
 	const selectedKeys =
-		selection.location === selectionLocation && navigationType !== 'POP'
+		selection.location === selectionLocation && navigationType !== NavigationType.Pop
 			? selection.keys
 			: new Set(key ? [key] : []);
 	const listing = useObjectsQuery(
@@ -195,7 +195,7 @@ function useObjectBrowserState({
 					return { location, keys: new Set([entry.key]) };
 				}
 				const next = new Set(
-					current.location === selectionLocation && navigationType !== 'POP'
+					current.location === selectionLocation && navigationType !== NavigationType.Pop
 						? current.keys
 						: key
 							? [key]

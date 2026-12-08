@@ -204,7 +204,7 @@ describe('CloudflareSandboxProvider', () => {
 			expect(path).toBe('/f.bin');
 			expect(opts).toEqual({ encoding: 'base64' });
 			// The payload is base64 TEXT that decodes back to the original bytes.
-			expect(typeof armored).toBe('string');
+			expect(armored).toBeTypeOf('string');
 			expect(atob(armored as string)).toHaveLength(big.length);
 		});
 

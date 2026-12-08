@@ -156,8 +156,8 @@ export class JobsService {
 	}
 
 	constructor(
-		private bucket: Bucket,
-		private catalog: CatalogService,
+		private readonly bucket: Bucket,
+		private readonly catalog: CatalogService,
 		private readonly backgroundWork?: BackgroundWork,
 		private readonly metrics: Metrics = noopMetrics,
 	) {}
