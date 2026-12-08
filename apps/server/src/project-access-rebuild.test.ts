@@ -3,7 +3,10 @@ import { loadAdapterLibraries, makeStorage } from '@marimo-hub/config';
 import { CatalogService, ProjectService, SYSTEM_ACTOR } from '@marimo-hub/core';
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
 
-vi.mock('@marimo-hub/config', () => ({ loadAdapterLibraries: vi.fn(), makeStorage: vi.fn() }));
+vi.mock('@marimo-hub/config', () => ({
+	loadAdapterLibraries: vi.fn(),
+	makeStorage: vi.fn(),
+}));
 
 beforeEach(() => {
 	vi.resetModules();

@@ -516,8 +516,7 @@ describe('CliAuthorizationService', () => {
 		await approve(authorizations, { tokenName: 'new' });
 
 		expect(get).not.toHaveBeenCalled();
-		expect(list).toHaveBeenCalledOnce();
-		expect(list).toHaveBeenCalledWith({
+		expect(list).toHaveBeenCalledExactlyOnceWith({
 			prefix: paths.cliAuthorizationsPrefix,
 			limit: CliAuthorizationService.PRUNE_LIMIT,
 		});

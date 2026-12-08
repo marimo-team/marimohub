@@ -12,10 +12,7 @@ function renderPopover(
 	source: Record<string, unknown>,
 	options: { canSync?: boolean; syncProviders?: string[] } = {},
 ) {
-	const json = (data: unknown) =>
-		new Response(JSON.stringify({ success: true, data }), {
-			headers: { 'content-type': 'application/json' },
-		});
+	const json = (data: unknown) => Response.json({ success: true, data });
 	vi.stubGlobal(
 		'fetch',
 		vi.fn(async (input: RequestInfo | URL) => {

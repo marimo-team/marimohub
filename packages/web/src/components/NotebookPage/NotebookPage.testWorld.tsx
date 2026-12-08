@@ -16,9 +16,7 @@ export const PID = 'proj-x';
 export const NID = 'nb-1';
 
 function ok(data: unknown) {
-	return new Response(JSON.stringify({ success: true, data }), {
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json({ success: true, data });
 }
 
 export function changeRequestBody(init?: RequestInit): { target_proposal_id?: string } {
@@ -120,10 +118,7 @@ export function makeFetch(opts: FetchOptions) {
 		if (method === 'POST' && url.endsWith(`/notebooks/${NID}/sessions`)) {
 			if (opts.createError) {
 				const { code, message, status } = opts.createError;
-				return new Response(JSON.stringify({ success: false, error: { code, message } }), {
-					status,
-					headers: { 'content-type': 'application/json' },
-				});
+				return Response.json({ success: false, error: { code, message } }, { status });
 			}
 			const response =
 				opts.sessionResponses?.[sessionPostCount] ?? opts.session ?? runningSession();
@@ -134,10 +129,7 @@ export function makeFetch(opts: FetchOptions) {
 			await opts.vscodeStartPromise;
 			if (opts.vscodeStartError) {
 				const { code, message, status } = opts.vscodeStartError;
-				return new Response(JSON.stringify({ success: false, error: { code, message } }), {
-					status,
-					headers: { 'content-type': 'application/json' },
-				});
+				return Response.json({ success: false, error: { code, message } }, { status });
 			}
 			return ok({
 				id: 'vscode',
@@ -149,10 +141,7 @@ export function makeFetch(opts: FetchOptions) {
 			await opts.opencodeStartPromise;
 			if (opts.opencodeStartError) {
 				const { code, message, status } = opts.opencodeStartError;
-				return new Response(JSON.stringify({ success: false, error: { code, message } }), {
-					status,
-					headers: { 'content-type': 'application/json' },
-				});
+				return Response.json({ success: false, error: { code, message } }, { status });
 			}
 			return ok({
 				id: 'opencode',
@@ -164,10 +153,7 @@ export function makeFetch(opts: FetchOptions) {
 			await opts.vscodeStopPromise;
 			if (opts.vscodeStopError) {
 				const { code, message, status } = opts.vscodeStopError;
-				return new Response(JSON.stringify({ success: false, error: { code, message } }), {
-					status,
-					headers: { 'content-type': 'application/json' },
-				});
+				return Response.json({ success: false, error: { code, message } }, { status });
 			}
 			return ok(undefined);
 		}
@@ -175,10 +161,7 @@ export function makeFetch(opts: FetchOptions) {
 			await opts.opencodeStopPromise;
 			if (opts.opencodeStopError) {
 				const { code, message, status } = opts.opencodeStopError;
-				return new Response(JSON.stringify({ success: false, error: { code, message } }), {
-					status,
-					headers: { 'content-type': 'application/json' },
-				});
+				return Response.json({ success: false, error: { code, message } }, { status });
 			}
 			return ok(undefined);
 		}
@@ -193,12 +176,12 @@ export function makeFetch(opts: FetchOptions) {
 					message: 'GitHub is unavailable',
 					status: 503,
 				};
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: { code: failure.code, message: failure.message },
-					}),
-					{ status: failure.status, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: failure.status },
 				);
 			}
 			successfulChangeRequestCount += 1;
@@ -231,9 +214,9 @@ export function makeFetch(opts: FetchOptions) {
 		}
 		if (url.endsWith(`/notebooks/${NID}/html`)) {
 			if (opts.html == null) {
-				return new Response(
-					JSON.stringify({ success: false, error: { code: 'NO_HTML_SNAPSHOT', message: 'none' } }),
-					{ status: 404, headers: { 'content-type': 'application/json' } },
+				return Response.json(
+					{ success: false, error: { code: 'NO_HTML_SNAPSHOT', message: 'none' } },
+					{ status: 404 },
 				);
 			}
 			return new Response(opts.html, {
@@ -345,12 +328,12 @@ export function makeFetch(opts: FetchOptions) {
 		if (url.endsWith('/me')) {
 			meRequestCount += 1;
 			if (meRequestCount <= (opts.meFailures ?? 0)) {
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: { code: 'SERVICE_UNAVAILABLE', message: 'identity unavailable' },
-					}),
-					{ status: 503, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: 503 },
 				);
 			}
 			return ok(
@@ -371,12 +354,12 @@ export function makeFetch(opts: FetchOptions) {
 				editorStateRequestCount <= (opts.editorStateFailures ?? 0) ||
 				opts.editorStateFailOn?.includes(editorStateRequestCount)
 			) {
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: { code: 'SERVICE_UNAVAILABLE', message: 'ownership unavailable' },
-					}),
-					{ status: 503, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: 503 },
 				);
 			}
 			const owner = takeoverComplete ? undefined : opts.editorOwner;

@@ -26,7 +26,7 @@ describe('CoreWeave preconnection', () => {
 			signal: new AbortController().signal,
 		};
 		expect(await provider.preconnect!(id, options)).toBe(true);
-		expect(preconnect).toHaveBeenCalledWith('provider-id', options);
+		expect(preconnect).toHaveBeenCalledExactlyOnceWith('provider-id', options);
 		expect(await provider.preconnect!(createSandboxId(), options)).toBe(false);
 		expect(await provider.preconnect!(id, { ...options, reconnectReference: 'invalid' })).toBe(
 			false,

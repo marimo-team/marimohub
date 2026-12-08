@@ -100,7 +100,7 @@ function makeFakeGcsFetch(): typeof fetch {
 		const oIndex = url.pathname.indexOf('/o/');
 		const key = oIndex !== -1 ? decodeURIComponent(url.pathname.slice(oIndex + 3)) : undefined;
 		const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
-			new Response(JSON.stringify(body), {
+			Response.json(body, {
 				status,
 				headers: { 'content-type': 'application/json', ...headers },
 			});
@@ -255,10 +255,7 @@ function makeFakeGcsFetch(): typeof fetch {
 }
 
 function json(body: unknown, status = 200): Response {
-	return new Response(JSON.stringify(body), {
-		status,
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json(body, { status });
 }
 
 function headerValue(headers: HeadersInit | undefined, name: string): string | null {
@@ -341,8 +338,7 @@ describe('GcsStorage auth and request mapping', () => {
 		await bucket.list();
 		await bucket.list();
 
-		expect(joseMock.importPKCS8).toHaveBeenCalledOnce();
-		expect(joseMock.importPKCS8).toHaveBeenCalledWith('line1\nline2', 'RS256');
+		expect(joseMock.importPKCS8).toHaveBeenCalledExactlyOnceWith('line1\nline2', 'RS256');
 		expect(joseMock.sign).toHaveBeenCalledOnce();
 		expect(tokenRequests).toHaveLength(1);
 		expect(headerValue(tokenRequests[0]?.headers, 'content-type')).toBe(

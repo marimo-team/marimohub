@@ -25,21 +25,18 @@ function renderDialog(
 		vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
 			if (String(url).endsWith('/api/v1/capabilities')) {
 				const available = await pullAvailable;
-				return new Response(
-					JSON.stringify({
-						success: true,
-						data: {
-							source_control: {
-								working_branch_providers: resources.workingBranchProviders,
-								pull_source_providers: resources.pullProviders ?? (available ? ['github'] : []),
-							},
-							sandbox_images: resources.sandboxImages ?? [],
-							compute_profiles: resources.computeProfiles ?? [],
-							compute_profile_override: resources.computeProfileOverride ?? 'none',
+				return Response.json({
+					success: true,
+					data: {
+						source_control: {
+							working_branch_providers: resources.workingBranchProviders,
+							pull_source_providers: resources.pullProviders ?? (available ? ['github'] : []),
 						},
-					}),
-					{ headers: { 'content-type': 'application/json' } },
-				);
+						sandbox_images: resources.sandboxImages ?? [],
+						compute_profiles: resources.computeProfiles ?? [],
+						compute_profile_override: resources.computeProfileOverride ?? 'none',
+					},
+				});
 			}
 			return fetchImpl(url, init);
 		}),
@@ -112,19 +109,15 @@ describe('SyncedNotebookDialog', () => {
 
 	it('POSTs to the git endpoint and hands the write-once token to onCreated', async () => {
 		const user = setupUser();
-		const fetchImpl = vi.fn(
-			async (_url: RequestInfo | URL, _init?: RequestInit) =>
-				new Response(
-					JSON.stringify({
-						success: true,
-						data: {
-							notebook: { id: 'nb-9', title: 'Dash' },
-							sync_url: 'https://host/api/sync/git/v1/projects/proj-x/notebooks/nb-9',
-							sync_token: 'mhsync_secret',
-						},
-					}),
-					{ headers: { 'content-type': 'application/json' } },
-				),
+		const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+			Response.json({
+				success: true,
+				data: {
+					notebook: { id: 'nb-9', title: 'Dash' },
+					sync_url: 'https://host/api/sync/git/v1/projects/proj-x/notebooks/nb-9',
+					sync_token: 'mhsync_secret',
+				},
+			}),
 		);
 		const { onCreated } = renderDialog(fetchImpl);
 
@@ -158,15 +151,11 @@ describe('SyncedNotebookDialog', () => {
 
 	it('stores selected container and compute options', async () => {
 		const user = setupUser();
-		const fetchImpl = vi.fn(
-			async (_url: RequestInfo | URL, _init?: RequestInit) =>
-				new Response(
-					JSON.stringify({
-						success: true,
-						data: { notebook: { id: 'nb-9', title: 'Dash' } },
-					}),
-					{ headers: { 'content-type': 'application/json' } },
-				),
+		const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+			Response.json({
+				success: true,
+				data: { notebook: { id: 'nb-9', title: 'Dash' } },
+			}),
 		);
 		renderDialog(fetchImpl, false, {
 			sandboxImages: ['registry.example.com/marimo:cpu', 'registry.example.com/marimo:gpu'],
@@ -205,15 +194,11 @@ describe('SyncedNotebookDialog', () => {
 
 	it('offers GitHub pull mode and creates without CI credentials', async () => {
 		const user = setupUser();
-		const fetchImpl = vi.fn(
-			async (_url: RequestInfo | URL, _init?: RequestInit) =>
-				new Response(
-					JSON.stringify({
-						success: true,
-						data: { notebook: { id: 'nb-pull', title: 'Connected', status: 'active' } },
-					}),
-					{ headers: { 'content-type': 'application/json' } },
-				),
+		const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+			Response.json({
+				success: true,
+				data: { notebook: { id: 'nb-pull', title: 'Connected', status: 'active' } },
+			}),
 		);
 		const { onCreated } = renderDialog(fetchImpl, true);
 
@@ -331,15 +316,11 @@ it('offers Azure pull mode without GitHub configuration', async () => {
 });
 
 it('lets editors create a working notebook without offering existing-branch tracking', async () => {
-	const fetchImpl = vi.fn(
-		async (_url: RequestInfo | URL, _init?: RequestInit) =>
-			new Response(
-				JSON.stringify({
-					success: true,
-					data: { notebook: { id: 'nb-working', title: 'Working' } },
-				}),
-				{ headers: { 'content-type': 'application/json' } },
-			),
+	const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) =>
+		Response.json({
+			success: true,
+			data: { notebook: { id: 'nb-working', title: 'Working' } },
+		}),
 	);
 	renderDialog(fetchImpl, true, { workingBranchProviders: ['github'], canManage: false });
 	const user = setupUser();

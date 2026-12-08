@@ -295,7 +295,9 @@ function AppContent({ initialRoutes }: { initialRoutes: InitialRoutes }) {
 	);
 }
 
-function App({ initialRoutes = {} }: { initialRoutes?: InitialRoutes }) {
+const defaultRoutes: InitialRoutes = {};
+
+function App({ initialRoutes = defaultRoutes }: { initialRoutes?: InitialRoutes }) {
 	return (
 		<AppErrorBoundary>
 			<ThemeProvider>

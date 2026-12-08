@@ -52,11 +52,9 @@ describe('kernel execution', () => {
 	});
 
 	it('lists kernel sessions', async () => {
-		const fetchImpl = vi.fn().mockResolvedValue(
-			new Response(JSON.stringify({ sessions: [{ id: 'one', path: '/notebook.py' }] }), {
-				headers: { 'Content-Type': 'application/json' },
-			}),
-		);
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValue(Response.json({ sessions: [{ id: 'one', path: '/notebook.py' }] }));
 		await expect(listKernelSessions('https://kernel', { fetchImpl })).resolves.toEqual([
 			{ id: 'one', path: '/notebook.py' },
 		]);
@@ -68,7 +66,7 @@ describe('kernel execution', () => {
 		const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			authorizations.push(new Headers(init?.headers).get('Authorization'));
 			return String(input).endsWith('/api/sessions')
-				? new Response(JSON.stringify([{ id: 'one' }]))
+				? Response.json([{ id: 'one' }])
 				: sse('event: done\ndata: {"success":true}\n\n');
 		});
 
@@ -87,17 +85,15 @@ describe('kernel execution', () => {
 
 	it('normalizes marimo session maps keyed by session id', async () => {
 		const fetchImpl = vi.fn().mockResolvedValue(
-			new Response(
-				JSON.stringify({
-					'kernel-one': {
-						filename: '/workspace/notebook.py',
-						path: '/workspace/notebook.py',
-					},
-					'kernel-two': { filename: null, path: null },
-					'bad-fields': { filename: 42, path: false },
-					malformed: 'not-a-session',
-				}),
-			),
+			Response.json({
+				'kernel-one': {
+					filename: '/workspace/notebook.py',
+					path: '/workspace/notebook.py',
+				},
+				'kernel-two': { filename: null, path: null },
+				'bad-fields': { filename: 42, path: false },
+				malformed: 'not-a-session',
+			}),
 		);
 
 		await expect(listKernelSessions('https://kernel', { fetchImpl })).resolves.toEqual([
@@ -112,16 +108,14 @@ describe('kernel execution', () => {
 
 	it('normalizes legacy session ids and drops malformed session entries', async () => {
 		const fetchImpl = vi.fn().mockResolvedValue(
-			new Response(
-				JSON.stringify({
-					sessions: [
-						{ session_id: 'legacy', path: '/notebook.py' },
-						{ id: 42 },
-						null,
-						'not-an-object',
-					],
-				}),
-			),
+			Response.json({
+				sessions: [
+					{ session_id: 'legacy', path: '/notebook.py' },
+					{ id: 42 },
+					null,
+					'not-an-object',
+				],
+			}),
 		);
 
 		await expect(listKernelSessions('https://kernel', { fetchImpl })).resolves.toEqual([
@@ -130,7 +124,7 @@ describe('kernel execution', () => {
 	});
 
 	it('returns an empty list for an unexpected sessions payload', async () => {
-		const fetchImpl = vi.fn().mockResolvedValue(new Response(JSON.stringify({ sessions: null })));
+		const fetchImpl = vi.fn().mockResolvedValue(Response.json({ sessions: null }));
 
 		await expect(listKernelSessions('https://kernel', { fetchImpl })).resolves.toEqual([]);
 	});
@@ -312,12 +306,9 @@ describe('kernel execution', () => {
 	});
 
 	it('surfaces JSON error details', async () => {
-		const fetchImpl = vi.fn().mockResolvedValue(
-			new Response(JSON.stringify({ detail: 'edit scope required' }), {
-				status: 403,
-				headers: { 'Content-Type': 'application/json' },
-			}),
-		);
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValue(Response.json({ detail: 'edit scope required' }, { status: 403 }));
 		await expect(listKernelSessions('https://kernel', { fetchImpl })).rejects.toEqual(
 			new KernelHttpError(403, 'edit scope required'),
 		);

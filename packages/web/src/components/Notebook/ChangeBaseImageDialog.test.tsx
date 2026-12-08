@@ -6,10 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { ChangeBaseImageDialog } from './ChangeBaseImageDialog';
 
-const json = (data: unknown) =>
-	new Response(JSON.stringify({ success: true, data }), {
-		headers: { 'content-type': 'application/json' },
-	});
+const json = (data: unknown) => Response.json({ success: true, data });
 
 /** Routes the capabilities + notebook-detail GETs; records the PATCH. */
 function makeFetch(currentBaseImage?: string) {
@@ -102,10 +99,7 @@ describe('ChangeBaseImageDialog', () => {
 				return json({ sandbox_images: ['img-a', 'img-b', 'img-c'] });
 			}
 			if ((init?.method ?? 'GET') === 'GET') {
-				return new Response(JSON.stringify({ success: false, error: { code: 'INTERNAL' } }), {
-					status: 500,
-					headers: { 'content-type': 'application/json' },
-				});
+				return Response.json({ success: false, error: { code: 'INTERNAL' } }, { status: 500 });
 			}
 			throw new Error(`unexpected fetch: ${init?.method} ${url}`);
 		});

@@ -588,9 +588,7 @@ export class ContainerCompute implements SandboxProvider {
 		config: ContainerConfig = {},
 		private readonly runner: ContainerRunner = spawnContainerRunner(engine),
 	) {
-		const surfacePorts = [...new Set(config.surfacePorts ?? [])].filter(
-			(port) => port !== KERNEL_PORT,
-		);
+		const surfacePorts = [...new Set(config.surfacePorts)].filter((port) => port !== KERNEL_PORT);
 		for (const port of surfacePorts) {
 			if (!isTcpPort(port)) {
 				throw new Error(`Invalid ${engine} surface port: ${port}`);

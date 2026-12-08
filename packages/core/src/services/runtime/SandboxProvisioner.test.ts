@@ -3637,8 +3637,7 @@ describe('SandboxProvisioner', () => {
 			});
 
 			expect(list).not.toHaveBeenCalled();
-			expect(get).toHaveBeenCalledOnce();
-			expect(get).toHaveBeenCalledWith(version.workspaceArchive);
+			expect(get).toHaveBeenCalledExactlyOnceWith(version.workspaceArchive);
 			expect(calls.writeFiles).toHaveLength(1);
 			expect(calls.writeFiles[0]).toHaveLength(2);
 			expect(

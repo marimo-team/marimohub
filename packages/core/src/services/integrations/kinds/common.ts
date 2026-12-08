@@ -412,7 +412,7 @@ export interface ConnectionRender {
  */
 export function renderConnection(spec: ConnectionRender): RenderOutput {
 	const prefix = `MARIMOHUB_${spec.tool}_${envSegment(spec.instanceName)}`;
-	const secret = new Set(spec.secretFields ?? []);
+	const secret = new Set(spec.secretFields);
 	const env: Record<string, string> = {};
 	const descriptor: Record<string, unknown> = {};
 

@@ -84,15 +84,14 @@ afterEach(() => {
 describe('useNotebookSession', () => {
 	it('cancels a scheduled app admission retry on unmount', async () => {
 		vi.useFakeTimers();
-		const fetch = vi.fn(
-			async () =>
-				new Response(
-					JSON.stringify({
-						success: false,
-						error: { code: 'SERVICE_UNAVAILABLE', message: 'Busy' },
-					}),
-					{ status: 503, headers: { 'Content-Type': 'application/json', 'Retry-After': '2' } },
-				),
+		const fetch = vi.fn(async () =>
+			Response.json(
+				{
+					success: false,
+					error: { code: 'SERVICE_UNAVAILABLE', message: 'Busy' },
+				},
+				{ status: 503, headers: { 'Content-Type': 'application/json', 'Retry-After': '2' } },
+			),
 		);
 		vi.stubGlobal('fetch', fetch);
 		const { unmount } = renderHookWithClient(() => useNotebookSession(PID, NID, { mode: 'app' }), {
@@ -153,11 +152,11 @@ describe('useNotebookSession', () => {
 				jsonOk(makeSession()),
 			);
 			fetch.mockResolvedValueOnce(
-				new Response(
-					JSON.stringify({
+				Response.json(
+					{
 						success: false,
 						error: { code: 'SERVICE_UNAVAILABLE', message: 'Busy' },
-					}),
+					},
 					{ status: 503, headers: { 'Content-Type': 'application/json', 'Retry-After': '2' } },
 				),
 			);

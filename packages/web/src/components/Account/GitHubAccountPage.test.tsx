@@ -70,12 +70,12 @@ it.each(['POST', 'DELETE'] as const)(
 		installMatchMedia(false);
 		const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
 			init?.method === method
-				? new Response(
-						JSON.stringify({
+				? Response.json(
+						{
 							success: false,
 							error: { code: 'UNAVAILABLE', message: 'GitHub is unavailable; try again' },
-						}),
-						{ status: 503, headers: { 'Content-Type': 'application/json' } },
+						},
+						{ status: 503 },
 					)
 				: jsonOk({
 						enabled: true,

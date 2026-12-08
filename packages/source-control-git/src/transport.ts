@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import git from 'isomorphic-git';
 import type { GitHttpRequest, GitHttpResponse, HttpClient } from 'isomorphic-git';
 import { withAbortSignal } from '@marimo-hub/core/async';
@@ -231,7 +232,7 @@ export function gitHttp(options: GitHttpOptions): GitHttpClient {
 
 function httpStatus(error: unknown): number | undefined {
 	if (error instanceof git.Errors.HttpError) return error.data.statusCode;
-	const status = (error as { providerStatus?: unknown } | null)?.providerStatus;
+	const status = asRecord(error)?.providerStatus;
 	return typeof status === 'number' ? status : undefined;
 }
 

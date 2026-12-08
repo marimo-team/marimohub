@@ -218,8 +218,7 @@ describe('bootstrapKernel', () => {
 		expect(await bootstrapKernel(instance, { timeoutMs: 5_000, inspectOnly: true })).toEqual({
 			status: 'initializing',
 		});
-		expect(exec).toHaveBeenCalledOnce();
-		expect(exec).toHaveBeenCalledWith(expect.any(String), { timeout: 6_000 });
+		expect(exec).toHaveBeenCalledExactlyOnceWith(expect.any(String), { timeout: 6_000 });
 	});
 	it('does no work without remaining time', async () => {
 		const { instance, calls } = makeFakeSandbox();

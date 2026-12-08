@@ -3168,8 +3168,7 @@ it('reserves the URL during ingress publication and waits only at exposePort', a
 	pending.resolve();
 	await expect(exposed).resolves.toEqual({ url: 'https://cw-1-2718.example.test' });
 	expect(instance.drainTimings!()).toMatchObject({ ingress_publish: expect.any(Number) });
-	expect(publish).toHaveBeenCalledOnce();
-	expect(publish).toHaveBeenCalledWith({
+	expect(publish).toHaveBeenCalledExactlyOnceWith({
 		sandboxId: 'cw-1',
 		host: 'cw-1-2718.example.test',
 		port: 2718,

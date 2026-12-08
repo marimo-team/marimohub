@@ -1906,10 +1906,9 @@ it.each([false, true])(
 			{ launcher: 'bridge.py', files: [{ name: 'bridge.py', content: 'launcher' }] },
 		);
 		await service.sweep();
-		expect(writes).toHaveBeenCalledOnce();
 		const member = (await w.members())[0];
 		const path = `/tmp/marimohub-bridge/${member.sandbox_id}/bridge.py`;
-		expect(writes).toHaveBeenCalledWith([{ path, content: 'launcher' }]);
+		expect(writes).toHaveBeenCalledExactlyOnceWith([{ path, content: 'launcher' }]);
 		expect(exec).toHaveBeenCalledWith(`python '${mapped ? '/mapped' : ''}${path}' --install-only`, {
 			timeout: 10_000,
 			maxOutputBytes: 4096,

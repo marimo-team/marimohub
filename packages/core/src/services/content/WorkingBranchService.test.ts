@@ -565,8 +565,7 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 		const saved = await save('already-saved');
 		const getSave = vi.spyOn(service, 'getSave');
 		await service.resume(pid, nid, saved.id, ACTOR, { workdir, getSandbox: () => sandbox() });
-		expect(getSave).toHaveBeenCalledOnce();
-		expect(getSave).toHaveBeenCalledWith(pid, nid, saved.id);
+		expect(getSave).toHaveBeenCalledExactlyOnceWith(pid, nid, saved.id);
 		await expect(
 			service.resume(pid, nid, 'a'.repeat(64), ACTOR, { workdir, getSandbox: () => sandbox() }),
 		).rejects.toThrow('not found');

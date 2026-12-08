@@ -149,7 +149,7 @@ export class SearchIndexer {
 				signal,
 				loaded.verifiedAt ? previous : null,
 			);
-			const oldDocuments = new Set(previous?.documents ?? []);
+			const oldDocuments = new Set(previous?.documents);
 			const reused = page.documents.filter((document) => oldDocuments.has(document)).length;
 			this.metrics.increment('search.documents.reused', reused, { source: source.id });
 			this.metrics.increment('search.documents.read', page.documents.length - reused, {

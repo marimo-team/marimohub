@@ -359,7 +359,6 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		);
 		const pr = await expectOk(await openPr(), 201);
 		expect(await expectOk(await openPr(), 201)).toEqual(pr);
-		expect(env.writer.openBranchChangeRequest).toHaveBeenCalledOnce();
 		expect(pr).toMatchObject({
 			number: 42,
 			base_branch: 'main',
@@ -369,7 +368,7 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		expect(pr).not.toHaveProperty('baseBranch');
 		const status = await expectOk(await env.request('GET', `${env.path}/working-branch`));
 		expect(status.change_request).toEqual(pr);
-		expect(env.writer.openBranchChangeRequest).toHaveBeenCalledWith(
+		expect(env.writer.openBranchChangeRequest).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({ draft: true, baseBranch: 'main' }),
 		);
 	});

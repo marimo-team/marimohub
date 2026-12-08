@@ -131,7 +131,7 @@ function serverVar(id: string): ConfigVar {
 }
 
 /** Every declared var, keyed by id (no selectors) — for value resolution. */
-export const ALL_VARS_BY_ID: Map<string, ConfigVar> = new Map(
+export const ALL_VARS_BY_ID = new Map<string, ConfigVar>(
 	CONFIG_SPEC.flatMap((g) => g.backends.flatMap((b) => b.vars)).map((v) => [v.id, v]),
 );
 

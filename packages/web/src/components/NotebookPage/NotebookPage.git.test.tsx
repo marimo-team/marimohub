@@ -462,8 +462,7 @@ describe('NotebookPage git-synced editor', () => {
 
 		await user.click(await screen.findByRole('button', { name: 'Open PR' }));
 		await waitFor(() => expect(assign).toHaveBeenCalledWith('https://github.com/org/repo/pull/17'));
-		expect(open).toHaveBeenCalledOnce();
-		expect(open).toHaveBeenCalledWith('about:blank', '_blank');
+		expect(open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank');
 	});
 
 	it('reuses the idempotency key when a manager retries a failed publication', async () => {

@@ -153,16 +153,22 @@ export function installMatchMedia(matches = false): void {
 export function jsonOk(data: unknown, init: ResponseInit = {}): Response {
 	const headers = new Headers(init.headers);
 	headers.set('content-type', headers.get('content-type') ?? 'application/json');
-	return new Response(JSON.stringify({ success: true, data }), {
-		...init,
-		headers,
-	});
+	return Response.json(
+		{ success: true, data },
+		{
+			...init,
+			headers,
+		},
+	);
 }
 
 export function jsonError(code: string, message: string, status = 500): Response {
 	const headers = new Headers({ 'content-type': 'application/json' });
-	return new Response(JSON.stringify({ success: false, error: { code, message } }), {
-		status,
-		headers,
-	});
+	return Response.json(
+		{ success: false, error: { code, message } },
+		{
+			status,
+			headers,
+		},
+	);
 }

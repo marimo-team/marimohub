@@ -40,11 +40,8 @@ describe('RenameNotebookDialog', () => {
 
 	it('PATCHes the new title and closes on success', async () => {
 		const user = setupUser();
-		const fetchImpl = vi.fn(
-			async (_input: RequestInfo | URL, _init: RequestInit) =>
-				new Response(JSON.stringify({ success: true, data: { title: 'New Name' } }), {
-					headers: { 'content-type': 'application/json' },
-				}),
+		const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init: RequestInit) =>
+			Response.json({ success: true, data: { title: 'New Name' } }),
 		);
 		const { onClose } = renderDialog(fetchImpl);
 

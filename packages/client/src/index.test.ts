@@ -3,10 +3,7 @@ import { apiClient, apiData, ApiRequestError, createApiClient } from './index';
 import type { components } from './schema';
 
 function jsonResponse(body: unknown, status = 200): Response {
-	return new Response(JSON.stringify(body), {
-		status,
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json(body, { status });
 }
 
 function stubFetch(impl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) {
@@ -338,15 +335,14 @@ describe('Retry-After', () => {
 		async ({ header, expected }) => {
 			vi.useFakeTimers({ toFake: ['Date'] });
 			vi.setSystemTime(new Date('2026-11-10T20:00:00Z'));
-			stubFetch(
-				async () =>
-					new Response(
-						JSON.stringify({
-							success: false,
-							error: { code: 'SERVICE_UNAVAILABLE', message: 'Try later' },
-						}),
-						{ status: 503, headers: { 'Retry-After': header } },
-					),
+			stubFetch(async () =>
+				Response.json(
+					{
+						success: false,
+						error: { code: 'SERVICE_UNAVAILABLE', message: 'Try later' },
+					},
+					{ status: 503, headers: { 'Retry-After': header } },
+				),
 			);
 			await expect(apiData(apiClient.GET('/api/v1/me'))).rejects.toMatchObject({
 				retryAfterMs: expected,

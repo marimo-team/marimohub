@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { markSourceControlPublishFailure } from '@marimo-hub/core/ports/source-control';
 import type { SourceControlPublishStage } from '@marimo-hub/core/ports/source-control';
 
@@ -6,7 +7,7 @@ export function createPublishStage(provider: string) {
 		try {
 			return await action();
 		} catch (error) {
-			const status = (error as { providerStatus?: unknown } | null)?.providerStatus;
+			const status = asRecord(error)?.providerStatus;
 			throw markSourceControlPublishFailure(error, {
 				provider,
 				stage,

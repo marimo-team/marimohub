@@ -34,8 +34,7 @@ describe('DropdownMenu', () => {
 		await user.click(screen.getByRole('button', { name: 'Notebook actions' }));
 		await user.click(screen.getByRole('menuitem', { name: 'Download notebook file' }));
 
-		expect(onAction).toHaveBeenCalledOnce();
-		expect(onAction).toHaveBeenCalledWith('download-file');
+		expect(onAction).toHaveBeenCalledExactlyOnceWith('download-file');
 	});
 
 	it('renders separators before grouped options', async () => {

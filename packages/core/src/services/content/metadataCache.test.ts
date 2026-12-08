@@ -50,8 +50,7 @@ describe('MetadataCache fallback keys', () => {
 		if (warm) await read();
 		const failure = vi.spyOn(bucket, 'get').mockRejectedValueOnce(new Error('unavailable'));
 		await expect(read()).rejects.toThrow('unavailable');
-		expect(failure).toHaveBeenCalledOnce();
-		expect(failure).toHaveBeenCalledWith('primary');
+		expect(failure).toHaveBeenCalledExactlyOnceWith('primary');
 		expect(await read()).toBe('preview');
 	});
 });

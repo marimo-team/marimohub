@@ -52,12 +52,12 @@ function renderIndicator(
 		vi.fn(async (input: RequestInfo | URL) => {
 			const url = String(input);
 			if (notebookError && url.includes('/notebooks/')) {
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: { code: 'INTERNAL_ERROR', message: 'notebook unavailable' },
-					}),
-					{ status: 500, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: 500 },
 				);
 			}
 			const body = url.includes('/notebooks/')
@@ -74,9 +74,7 @@ function renderIndicator(
 						},
 					}
 				: {};
-			return new Response(JSON.stringify({ success: true, data: body }), {
-				headers: { 'content-type': 'application/json' },
-			});
+			return Response.json({ success: true, data: body });
 		}),
 	);
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

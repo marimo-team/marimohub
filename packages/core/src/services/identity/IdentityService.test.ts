@@ -230,8 +230,7 @@ describe('IdentityService', () => {
 			expect(await checking.isSuspended(uid('target'))).toBe(false);
 
 			expect(list).not.toHaveBeenCalled();
-			expect(get).toHaveBeenCalledOnce();
-			expect(get).toHaveBeenCalledWith(paths.identity(uid('target')));
+			expect(get).toHaveBeenCalledExactlyOnceWith(paths.identity(uid('target')));
 		});
 
 		it('coalesces concurrent cold checks for the same user', async () => {

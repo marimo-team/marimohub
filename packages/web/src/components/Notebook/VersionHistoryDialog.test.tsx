@@ -52,16 +52,11 @@ const CODE: Record<string, string> = {
 const DIRECTORY = { 'u-1': { id: 'u-1', email: 'ana@x.io', name: 'Ana Author' } };
 
 function ok(data: unknown) {
-	return new Response(JSON.stringify({ success: true, data }), {
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json({ success: true, data });
 }
 
 function fail(status: number, message: string) {
-	return new Response(JSON.stringify({ success: false, error: { code: 'ERR', message } }), {
-		status,
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json({ success: false, error: { code: 'ERR', message } }, { status });
 }
 
 /**

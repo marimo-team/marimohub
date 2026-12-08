@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { ProjectId } from '@marimo-hub/core/ids';
 
 export interface KubernetesSecretPolicy {
@@ -12,11 +13,10 @@ export function parseKubernetesSecretPolicies(value: unknown): KubernetesSecretP
 	}
 
 	const seenSecrets = new Set<string>();
-	return value.map((candidate, index) => {
-		if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+	return value.map((rule: unknown, index) => {
+		if (!isRecord(rule)) {
 			throw invalidRule(index, 'must be an object');
 		}
-		const rule = candidate as Record<string, unknown>;
 		if (Object.keys(rule).some((key) => !['namespace', 'name', 'projects'].includes(key))) {
 			throw invalidRule(index, 'contains an unknown field');
 		}

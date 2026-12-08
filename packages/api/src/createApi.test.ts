@@ -154,8 +154,7 @@ describe('createApi rejected request observability', () => {
 			project_id: pid,
 			notebook_id: nid,
 		});
-		expect(metrics.increment).toHaveBeenCalledOnce();
-		expect(metrics.increment).toHaveBeenCalledWith('requests.rejected', 1, {
+		expect(metrics.increment).toHaveBeenCalledExactlyOnceWith('requests.rejected', 1, {
 			route,
 			code: 'CONFLICT',
 		});

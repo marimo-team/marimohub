@@ -1,4 +1,4 @@
 {
 	"extends": "@marimo-hub/tsconfig/base.json",
-	"include": ["src"]
+	"include": ["src", "../../vite.config.ts"]
 }

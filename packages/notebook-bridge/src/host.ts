@@ -49,7 +49,7 @@ export function createHostBridge(
 	const { iframe } = options;
 	const origin = exactOrigin(options.origin);
 	const win = iframe.ownerDocument.defaultView!;
-	const excludedKeys = [...new Set(options.excludedKeys ?? [])];
+	const excludedKeys = [...new Set(options.excludedKeys)];
 	const sandbox = options.sandboxUrl ? new URL(options.sandboxUrl) : undefined;
 	const basePath = sandbox?.origin === origin ? sandboxBasePath(sandbox.pathname) : undefined;
 	let status: BridgeStatus = 'connecting';

@@ -28,12 +28,7 @@ function renderDot(
 ) {
 	vi.stubGlobal(
 		'fetch',
-		vi.fn(
-			async () =>
-				new Response(JSON.stringify({ success: true, data: {} }), {
-					headers: { 'content-type': 'application/json' },
-				}),
-		),
+		vi.fn(async () => Response.json({ success: true, data: {} })),
 	);
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	const wrapper = ({ children }: { children: ReactNode }) => (
@@ -64,20 +59,17 @@ describe('SessionStatusDot', () => {
 	it('shows the resolved session owner in the details popover', async () => {
 		renderDot(makeSession('running'));
 		vi.mocked(fetch).mockResolvedValueOnce(
-			new Response(
-				JSON.stringify({
-					success: true,
-					data: {
-						user_1: {
-							id: 'user_1',
-							name: 'Session Owner',
-							email: 'owner@example.com',
-							picture_url: null,
-						},
+			Response.json({
+				success: true,
+				data: {
+					user_1: {
+						id: 'user_1',
+						name: 'Session Owner',
+						email: 'owner@example.com',
+						picture_url: null,
 					},
-				}),
-				{ headers: { 'content-type': 'application/json' } },
-			),
+				},
+			}),
 		);
 		await setupUser().click(screen.getByRole('button'));
 		expect(await screen.findByText('Session Owner')).toBeVisible();
