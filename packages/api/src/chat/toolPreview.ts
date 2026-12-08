@@ -38,7 +38,7 @@ function isPrivateKey(key: string): boolean {
 	);
 }
 const PAYLOAD_FIELD =
-	/^(?:code|source|source_code|notebook_code|python_code|sql|content|stdout|stderr|stderrTail|query|prompt|reasoning|data|rows|records|values)$/i;
+	/^(?:code|command|source|source_code|notebook_code|python_code|sql|content|stdout|stderr|stderrTail|query|prompt|reasoning|data|rows|records|values)$/i;
 const MAX_PREVIEW = CHAT_LIMITS.previewCharacters;
 const PYTHON_ERROR_TYPES = new Set([
 	'AssertionError',

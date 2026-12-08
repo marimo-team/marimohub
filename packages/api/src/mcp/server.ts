@@ -1,3 +1,4 @@
+import { shellProgram } from './shellProgram';
 import { SearchRequestSchema } from '@marimo-hub/core/search';
 import { searchWorkspace } from '../search/operations';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -510,58 +511,82 @@ export function createMcpServer(
 		},
 	);
 
+	const executionFields = {
+		project: z.string().describe(PROJECT_REFERENCE_DESCRIPTION),
+		session_id: z.string().describe('Edit session ID returned by start_session or list_catalog.'),
+		timeout_seconds: z.number().int().min(1).max(300).default(60),
+	};
+	const executionText = z
+		.string()
+		.refine(
+			(text) => new TextEncoder().encode(text).byteLength <= MAX_EXECUTE_CODE_BYTES,
+			`Code exceeds the ${MAX_EXECUTE_CODE_BYTES}-byte limit`,
+		);
+	async function runInKernel(
+		tool: string,
+		input: { project: string; session_id: string; code: string; timeout_seconds: number },
+		signal: AbortSignal,
+	) {
+		const requestAbortSignal = requestSignal(signal);
+		const startedAt = Date.now();
+		const deadlineAt = startedAt + input.timeout_seconds * 1000;
+		try {
+			requestAbortSignal.throwIfAborted();
+			const project = await resolveProject(deps, principal, input.project);
+			if (!SessionId.is(input.session_id)) throw new NotFoundError('Session not found');
+			const session = await deps.services.sessions.getSession(project.id, input.session_id);
+			if (session.status !== 'running') throw new BadRequestError('Session is not running');
+			if (sessionMode(session) !== 'edit') {
+				throw new BadRequestError('Code execution requires an edit session');
+			}
+			return await withMcpSessionActivity(
+				deps,
+				principal,
+				project,
+				session,
+				(signal, authorizationDeadline) =>
+					executeMcpCode(deps, session, input.code, {
+						deadlineAt: Math.min(deadlineAt, authorizationDeadline),
+						signal,
+						timeoutSeconds: input.timeout_seconds,
+						startedAt,
+						appBaseUrl: request.appBaseUrl,
+					}),
+				requestAbortSignal,
+			);
+		} catch (error) {
+			return errorResult(tool, error, requestAbortSignal);
+		}
+	}
+
 	server.registerTool(
 		'execute_code',
 		{
 			description:
 				'Run Python in a live edit kernel initialized by start_session or a browser. Notebook variables stay live; scratchpad execution does not save notebook cells. For persistent cell edits, inspect `import marimo._code_mode as cm; help(cm)`.',
 			inputSchema: z.object({
-				project: z.string().describe(PROJECT_REFERENCE_DESCRIPTION),
-				session_id: z
-					.string()
-					.describe('Edit session ID returned by start_session or list_catalog.'),
-				code: z
-					.string()
-					.describe('Python statements to execute in the live scratchpad.')
-					.refine(
-						(code) => new TextEncoder().encode(code).byteLength <= MAX_EXECUTE_CODE_BYTES,
-						`Code exceeds the ${MAX_EXECUTE_CODE_BYTES}-byte limit`,
-					),
-				timeout_seconds: z.number().int().min(1).max(300).default(60),
+				...executionFields,
+				code: executionText.describe('Python statements to execute in the live scratchpad.'),
 			}),
 		},
-		async (input, extra) => {
-			const requestAbortSignal = requestSignal(extra.signal);
-			const startedAt = Date.now();
-			const deadlineAt = startedAt + input.timeout_seconds * 1000;
-			try {
-				requestAbortSignal.throwIfAborted();
-				const project = await resolveProject(deps, principal, input.project);
-				if (!SessionId.is(input.session_id)) throw new NotFoundError('Session not found');
-				const session = await deps.services.sessions.getSession(project.id, input.session_id);
-				if (session.status !== 'running') throw new BadRequestError('Session is not running');
-				if (sessionMode(session) !== 'edit') {
-					throw new BadRequestError('Code execution requires an edit session');
-				}
-				return await withMcpSessionActivity(
-					deps,
-					principal,
-					project,
-					session,
-					(signal, authorizationDeadline) =>
-						executeMcpCode(deps, session, input.code, {
-							deadlineAt: Math.min(deadlineAt, authorizationDeadline),
-							signal,
-							timeoutSeconds: input.timeout_seconds,
-							startedAt,
-							appBaseUrl: request.appBaseUrl,
-						}),
-					requestAbortSignal,
-				);
-			} catch (error) {
-				return errorResult('execute_code', error, requestAbortSignal);
-			}
+		(input, extra) => runInKernel('execute_code', input, extra.signal),
+	);
+	server.registerTool(
+		'execute_shell',
+		{
+			description:
+				'Run a Bash command or skill script in the working directory of a live notebook edit kernel.',
+			inputSchema: z.object({
+				...executionFields,
+				command: executionText.describe('Bash command to run in the sandbox.'),
+			}),
 		},
+		(input, extra) =>
+			runInKernel(
+				'execute_shell',
+				{ ...input, code: shellProgram(input.command, input.timeout_seconds) },
+				extra.signal,
+			),
 	);
 
 	if (deps.search) {

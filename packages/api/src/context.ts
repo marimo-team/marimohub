@@ -9,6 +9,7 @@ import type { NotebookBridgeRuntime } from '@marimo-hub/core/ports/notebook-brid
 import type { Hono, MiddlewareHandler } from 'hono';
 import type { LanguageModel, ToolLoopAgentSettings } from 'ai';
 import type {
+	DeploymentSkill,
 	SourceControlAccountService,
 	BackgroundWork,
 	AppPoolPolicy,
@@ -578,6 +579,7 @@ export interface ApiDeps {
 	configSummary?: ConfigSummary;
 	/** Optional project integration service; absence disables its routes and injection. */
 	integrations?: ProjectIntegrationsService;
+	deploymentSkills?: DeploymentSkill[];
 	/**
 	 * Org-scoped (deployment-wide) integrations, inherited by every project and
 	 * managed by super admins only. Wired alongside `integrations` — present iff

@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 describe('MCP session cancellation', () => {
-	it.each(['create_notebook', 'start_session', 'execute_code'])(
+	it.each(['create_notebook', 'start_session', 'execute_code', 'execute_shell'])(
 		'does not start work for an already cancelled %s request',
 		async (name) => {
 			const { deps, project, session } = await createMcpSession();
@@ -34,6 +34,7 @@ describe('MCP session cancellation', () => {
 						session_id: session.session_id,
 						title: 'Cancelled',
 						code: 'side_effect()',
+						command: 'echo side_effect',
 						launch: true,
 					},
 				}),

@@ -96,6 +96,7 @@ Use `project_tag_namespace` to filter [project namespaces](./organizing-projects
 | `delete_notebook`      | Soft-delete a notebook, end its live sessions, and cancel job runs.               |
 | `start_session`        | Start or reuse an edit or app session.                                            |
 | `execute_code`         | Run Python in an edit session's live scratchpad.                                  |
+| `execute_shell`        | Run a Bash command or skill script in an edit session’s live kernel.              |
 | `stop_session`         | Stop a session and destroy its sandbox, with a save attempt for persistent edits. |
 
 When profile selection is enabled, both tools accept an optional `compute_profile`:

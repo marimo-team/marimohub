@@ -77,6 +77,7 @@ export * from './duration';
 export * from './fsm';
 
 export * from './deepLinks';
+export * from './services/integrations/agentSkill';
 
 export * from './tagPaths';
 

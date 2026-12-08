@@ -105,7 +105,7 @@ ask first because they can start compute and send data to the model provider.
 
 Chat rejects code or source over 20,000 characters so the consent card can show it
 in full. **Always allow** saves your approval for one tool in this project, including
-`execute_code`. Irreversible actions, `create_branch_notebook`, and `run_query` ask every time.
+`execute_code` and `execute_shell`. Irreversible actions, `create_branch_notebook`, and `run_query` ask every time.
 
 For [external MCP tools](./integrations.md#mcp-server), the card shows the server,
 destination, tool, and arguments with credentials masked. Unannotated tools use per-tool
@@ -118,8 +118,8 @@ chat names the unavailable server and continues.
 
 Each turn inherits the current instructions and skills from active org and project
 [Agent context integrations](./surfaces.md#shared-instructions-and-skills).
-Chat receives skill names and descriptions, then loads complete skills with
-`load_agent_skill`. Skills without valid descriptions remain available by name.
+Chat lists skills by name and YAML frontmatter description. It reads the selected
+`SKILL.md` with `load_agent_skill`. The description is optional.
 This context remains subject to deployment rules and tool permissions.
 Claude Code and OpenCode settings apply only to sandbox agents.
 
@@ -149,6 +149,31 @@ has no chat model and hides the Chat page.
 Each model call defaults to 8,192 output tokens. Set `MARIMOHUB_AI_MAX_TOKENS` to
 change the budget (maximum 65,536). For direct OpenAI requests, the AI SDK selects the token-limit
 field for the model. Other OpenAI-compatible endpoints receive `max_tokens`.
+
+### Ship deployment skills with your images
+
+Ship the same skill tree at the same absolute path in the hub and sandbox images.
+Set `MARIMOHUB_SKILLS_DIR` to that path on the Node hub. At startup it indexes
+each `SKILL.md` for all project chats. The 16-skill limit applies per integration.
+
+For `anomaly-detection/seasonal-spikes/SKILL.md`, chat lists `seasonal-spikes`
+and its sandbox directory. Use unique names across deployment skills and active
+integrations (1–64 lowercase letters, digits, or hyphens). Each manifest can be
+up to 64 KiB. Keep scripts and references in the skill folder.
+
+From the repository root, set `SKILL_TREE` to your skills folder and export
+`HUB_IMAGE` and `SANDBOX_IMAGE` with your base image references.
+
+```sh
+for target in hub sandbox; do
+  docker build -f examples/deployment-skills/Dockerfile \
+    --build-arg HUB_IMAGE --build-arg SANDBOX_IMAGE \
+    --target "$target" -t "my-$target:skills" "$SKILL_TREE"
+done
+```
+
+Deploy both images. In a live edit session, `execute_shell` can run bundled
+scripts. For scripts that use relative paths, `cd` to the skill directory first.
 
 ## Proxy contract
 

@@ -49,8 +49,12 @@ describe('toolPreview', () => {
 		expect(preview.source).toBe('[Redacted or omitted]');
 		expect(preview.stdout).toBe('[Redacted or omitted]');
 		expect(preview.message).toBe('Missing');
-		const code = JSON.parse(toolPreview({ code: 'import os' })) as Record<string, unknown>;
+		const code = JSON.parse(toolPreview({ code: 'import os', command: 'ls -la' })) as Record<
+			string,
+			unknown
+		>;
 		expect(code.code).toBe('[Redacted or omitted]');
+		expect(code.command).toBe('[Redacted or omitted]');
 	});
 
 	it('bounds depth, width, and length', () => {
