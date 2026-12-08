@@ -34,7 +34,13 @@ import {
 	resolveIngressTlsMode,
 	validateIngressAnnotations,
 } from './shared';
-import { managedMetadata, podMetadata, podSandboxId, sandboxSelector } from './podMetadata';
+import {
+	withNotebookMetadata,
+	managedMetadata,
+	podMetadata,
+	podSandboxId,
+	sandboxSelector,
+} from './podMetadata';
 import { validatePodTemplate } from './podTemplate';
 import type {
 	EnsureSandboxOptions,
@@ -225,19 +231,12 @@ function collector(accept: (bytes: number) => boolean): { stream: Writable; text
 	return { stream, text: () => Buffer.concat(chunks).toString('utf-8') };
 }
 
-/** The lazily-loaded cluster API handles this client drives. */
-interface Apis {
-	core: K8s.CoreV1Api;
-	net: K8s.NetworkingV1Api;
-	exec: K8s.Exec;
-}
-
 /**
  * Load `@kubernetes/client-node` at runtime (never bundled) and build the API
  * handles. The variable specifier + the optional-dependency contract keep it out
  * of the server image; throw an actionable error when it isn't installed.
  */
-async function loadApis(): Promise<Apis> {
+async function loadApis() {
 	const moduleName = ['@kubernetes', 'client-node'].join('/');
 	let k8s: typeof K8s;
 	try {
@@ -257,6 +256,7 @@ async function loadApis(): Promise<Apis> {
 		kc.loadFromDefault();
 	}
 	return {
+		k8s,
 		core: kc.makeApiClient(k8s.CoreV1Api),
 		net: kc.makeApiClient(k8s.NetworkingV1Api),
 		exec: new k8s.Exec(kc),
@@ -267,8 +267,8 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 	const namespace = config.namespace ?? 'default';
 
 	// Load the SDK + API handles once, lazily, on first use.
-	let apisPromise: Promise<Apis> | undefined;
-	const apis = (): Promise<Apis> => (apisPromise ??= loadApis());
+	let apisPromise: ReturnType<typeof loadApis> | undefined;
+	const apis = () => (apisPromise ??= loadApis());
 
 	/** True when the resource was created now, false when it already existed. */
 	async function createTolerant(create: () => Promise<unknown>): Promise<boolean> {
@@ -385,6 +385,40 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 	}
 
 	return {
+		async setNotebookIdentity(name, sandboxId, uid, notebook, signal) {
+			const { core, k8s } = await apis();
+			const options: K8s.ConfigurationOptions = {
+				middlewareMergeStrategy: 'append',
+				middleware: [
+					{
+						pre: (request) => {
+							request.setSignal(signal);
+							return new k8s.Observable(Promise.resolve(request));
+						},
+						post: (response) => new k8s.Observable(Promise.resolve(response)),
+					},
+				],
+			};
+			const pod = await core.readNamespacedPod({ name, namespace }, options);
+			const { metadata } = pod;
+			if (!ownsPod(pod, sandboxId) || metadata?.uid !== uid || !metadata.resourceVersion)
+				throw new Error(`Pod ${name} changed before warm pool metadata update`);
+			const { labels, annotations } = withNotebookMetadata(metadata, notebook);
+			await core.patchNamespacedPod(
+				{
+					name,
+					namespace,
+					body: [
+						{ op: 'test', path: '/metadata/uid', value: uid },
+						{ op: 'test', path: '/metadata/resourceVersion', value: metadata.resourceVersion },
+						{ op: 'add', path: '/metadata/labels', value: labels },
+						{ op: 'add', path: '/metadata/annotations', value: annotations },
+					],
+				},
+				k8s.setHeaderOptions('Content-Type', 'application/json-patch+json', options),
+			);
+		},
+
 		async reconcileRoutes(o: EnsureSandboxOptions): Promise<void> {
 			await reconcileRoutes(
 				serviceManifest(o),

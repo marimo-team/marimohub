@@ -367,6 +367,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 			if (pod.uid !== confirmed.uid) {
 				throw new NotFoundError(`Kubernetes sandbox ${this.id} was replaced during reconnect`);
 			}
+			this.bootInfo = confirmed;
 			this.resolved = true;
 			return;
 		}
@@ -478,6 +479,12 @@ class KubernetesSandboxInstance implements SandboxInstance {
 			this.counters[key] = 0;
 		this.execCount = 0;
 		return counters;
+	}
+
+	async setNotebookIdentity(notebook: SandboxNotebook, signal: AbortSignal): Promise<void> {
+		const uid = this.bootInfo?.uid;
+		if (!uid) throw new Error(`Missing Pod UID for sandbox ${this.id}`);
+		await this.client.setNotebookIdentity(this.name, this.id, uid, notebook, signal);
 	}
 
 	async ready(): Promise<void> {

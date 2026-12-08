@@ -5,9 +5,8 @@ the cluster is ready:
 
 1. **Bake the client in:** `pnpm add @kubernetes/client-node` (bring-your-own
    dependency) and rebuild your server image.
-2. **Grant RBAC:** marimohub's ServiceAccount needs `pods` and `services` in the
-   kernel namespace, including `get` on Pods and `update` on Services.
-   Subdomain exposure also needs `ingresses`.
+2. **Grant RBAC:** Apply the [example Role](https://github.com/marimo-team/marimohub/blob/main/examples/kubernetes/rbac.yaml)
+   in the kernel namespace. Include Pod `patch` permission for warm-pool metadata.
 3. **For subdomain exposure, configure ingress + TLS:** an ingress controller, a
    `*.{host}` DNS record, and either a matching wildcard TLS secret or an
    ingress-controller default certificate so each `{id}.{host}` kernel URL is
@@ -41,15 +40,16 @@ Ingresses. Kubernetes label syntax applies, including empty values such as `team
 The hub's management and selector labels take precedence.
 Pods ignore notebook identity labels supplied through this setting.
 
-Sandbox Pods carry the `sandbox-id` annotation and `sandbox-name` label under
-both `hub.marimo.io/` and `marimohub.io/`. Editor and app Pods use both prefixes
-for the `project-id` and `notebook-id` labels and the `notebook-title` annotation.
-Warm-pool and job Pods omit notebook identity. Titles preserve spaces, punctuation,
-and Unicode. Renames and warm-pool claims leave Pod metadata unchanged.
+Sandbox Pods use both `hub.marimo.io/` and `marimohub.io/` for the `sandbox-id` annotation
+and `sandbox-name` label. Editor and app Pods add `project-id` and `notebook-id` labels
+and the `notebook-title` annotation. The title preserves the original text across renames.
 
-Pods with a named profile carry `hub.marimo.io/compute-profile`, including warm-pool
-and job Pods. Within the 256 KiB annotation limit, the profile takes priority,
-then the legacy title, then the new title.
+After warm-pool handoff, the hub patches notebook identity in the background. It logs
+and counts failures while the session continues. Job Pods omit notebook identity.
+
+Pods with a named profile carry `hub.marimo.io/compute-profile`. Within the 256 KiB
+annotation limit, the profile takes priority, followed by the legacy title and then
+the current title.
 
 To group resource usage by profile, set kube-state-metrics'
 `--metric-annotations-allowlist='pods=[hub.marimo.io/compute-profile]'`. Join

@@ -200,6 +200,7 @@ export interface SetEnvVarsOptions {
 }
 
 export interface SandboxInstance {
+	setNotebookIdentity?(notebook: SandboxNotebook, signal: AbortSignal): Promise<void>;
 	/**
 	 * Return undefined only before dispatch to permit exec fallback.
 	 * Reject after dispatch to prevent mutation replay. Bound response size and duration.

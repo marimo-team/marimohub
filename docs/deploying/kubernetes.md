@@ -43,9 +43,9 @@ Pods by the `app.kubernetes.io/managed-by=marimohub` label.
 3. For `subdomain` exposure, configure an **ingress controller** and a
    `*.<hostname>` DNS record. Use a matching wildcard certificate or the
    controller default.
-4. **RBAC**: marimohub's ServiceAccount needs create/get/list/update/delete on
-   `pods`, `services`, and `pods/exec` in the kernel namespace. Subdomain
-   exposure also needs the listed `ingresses` permissions.
+4. **RBAC**: Grant the hub ServiceAccount the kernel namespace permissions in the
+   [example Role](https://github.com/marimo-team/marimohub/blob/main/examples/kubernetes/rbac.yaml).
+   The Pod `patch` permission labels claimed warm-pool Pods. Subdomain exposure uses the Ingress rule.
 
 ## Configuration
 
