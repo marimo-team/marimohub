@@ -1890,12 +1890,23 @@ describe('Notebook routes', () => {
 			404,
 			'NOT_FOUND',
 		);
+		await expectError(
+			await disabled('POST', `${workspace}/move`, { from: directory, to: 'moved' }),
+			409,
+			'CONFLICT',
+		);
+		await expectError(
+			await disabled('DELETE', `${workspace}/entries?path=/${directory}`),
+			409,
+			'CONFLICT',
+		);
 		await expectOk(await disabled('POST', `${workspace}/copy`, { from: directory, to: 'copy' }));
 		const response = await disabled('GET', `${workspace}.zip`);
 		expect(response.status).toBe(200);
 		const files = unzipSync(new Uint8Array(await response.arrayBuffer()));
 		expect(Object.keys(files)).not.toContain(snapshot);
 		expect(Object.keys(files)).not.toContain('copy/report.v2.html');
+		expect(Object.keys(files)).not.toContain('moved/guide.html');
 		expect(strFromU8(files['copy/guide.html'])).toBe(sibling);
 		expect(await (await request('GET', download)).text()).toBe(snapshot);
 	});

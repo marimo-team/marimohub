@@ -169,10 +169,9 @@ Listing data comes from the catalog snapshot.
 
 ### What viewers see: `MARIMOHUB_VIEWER_MODE`
 
-What a viewer gets depends on `MARIMOHUB_VIEWER_MODE`. The modes are ordered:
-each tier includes everything the previous one grants.
+Each viewer mode includes the permissions of the preceding mode.
 
-- `static` (default): opening a notebook shows the last captured HTML snapshot.
+- `static` (default): viewers can open the last saved [HTML snapshot](./persistence.md#what-is-saved) when snapshots are enabled.
   Viewers cannot start compute or use apps.
 - `applications`: additionally, viewers can use
   [notebook apps](./apps.md) — start one, open it, and keep it alive while they

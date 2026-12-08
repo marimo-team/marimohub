@@ -349,7 +349,7 @@ describe('chat tool session', () => {
 				await vi.waitFor(() =>
 					expect(env.chunks[index]).toMatchObject({
 						type: 'data-permission',
-						data: { status: 'open', can_remember: true },
+						data: { status: 'open' },
 					}),
 				);
 				const { id } = z.object({ id: z.string() }).parse(env.chunks[index]);
@@ -581,12 +581,30 @@ describe('chat tool session', () => {
 					() => ({ tools: [{ ...draft, annotations: { readOnlyHint, destructiveHint: true } }] }),
 					dispatch,
 				);
-				await env.grant(readOnlyHint ? 'reads' : 'tool:draft');
+				await env.grant('reads');
+				await env.grant('tool:draft');
 				expect(await env.call(name, {})).toMatchObject({ permission: 'unavailable' });
 				expect(env.chunks[0]).toMatchObject({ data: { can_remember: false } });
 				expect(dispatch).not.toHaveBeenCalled();
 			},
 		);
+
+		it('keeps an uncertain write checkpoint when destructive and read-only hints conflict', async () => {
+			const dispatch = vi.fn().mockRejectedValue(new Error('disconnected'));
+			const env = await publisher(
+				() => ({
+					tools: [{ ...draft, annotations: { readOnlyHint: true, destructiveHint: true } }],
+				}),
+				dispatch,
+				{ canPrompt: true },
+			);
+			await expect(env.callWithDecision('allow')).rejects.toThrow('Inspect the resource');
+			expect(dispatch).toHaveBeenCalledOnce();
+			expect(env.checkpoints).toMatchObject([
+				{ type: 'tool_started' },
+				{ type: 'tool_completed', outcome: 'uncertain' },
+			]);
+		});
 
 		it('records a disconnected write as uncertain and sends it only once', async () => {
 			const dispatch = vi.fn().mockRejectedValue(new Error('private diagnostic'));

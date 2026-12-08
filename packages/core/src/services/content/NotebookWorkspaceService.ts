@@ -936,6 +936,13 @@ export class NotebookWorkspaceService {
 		if (!context.prefix || workspaceOperationDenied(context.detail.source, operation, relative)) {
 			throw new ForbiddenError(this.deniedMessage(context.detail.source, operation, relative));
 		}
+		if (
+			(operation === 'move' || operation === 'delete') &&
+			context.hiddenSnapshot?.startsWith(`${relative}/`) &&
+			(await this.bucket.head(`${context.prefix}${context.hiddenSnapshot}`))
+		) {
+			throw new ConflictError(`Workspace directory ${relative} contains a retained snapshot`);
+		}
 		return { ...context, prefix: context.prefix };
 	}
 

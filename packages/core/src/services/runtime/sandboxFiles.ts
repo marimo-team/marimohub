@@ -495,10 +495,11 @@ export async function captureWorkspace(
 			`captureWorkspace: listing ${workingDir} failed (${code}); skipping capture + cleanup`,
 		);
 
+	const excludedHtml = htmlSnapshots ? undefined : workspaceArtifactPaths(entryNotebook).html;
 	if (mode === 'source') {
 		const deletable = (await listAllKeys(bucket, nb.workspacePrefix)).filter((key) => {
 			const rel = key.slice(nb.workspacePrefix.length);
-			return rel !== '' && !isMirrorProtected(rel, entryNotebook);
+			return rel !== '' && rel !== excludedHtml && !isMirrorProtected(rel, entryNotebook);
 		});
 		if (deletable.length === 0) return;
 		const listed = await listing().catch(() => listFilesFailure('BACKEND_ERROR'));
@@ -528,7 +529,6 @@ export async function captureWorkspace(
 				: 'captureWorkspace: the workspace root contains CACHEDIR.TAG; skipping every runtime file and removing their stored copies',
 		);
 	}
-	const excludedHtml = htmlSnapshots ? undefined : workspaceArtifactPaths(entryNotebook).html;
 	const present = new Set<string>();
 	const retainedGitGroups = new Set<string>();
 
