@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { RepositorySelectionSchema } from '@marimo-hub/core/ports/source-control';
 import { SessionId, toPublicNotebookMeta, toPublicSource } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, WorkingBranchSave } from '@marimo-hub/core';
 import type { ResolvedApiDeps } from '../context';
@@ -92,6 +93,20 @@ export function registerWorkingBranchTools(
 			},
 		);
 	}
+	register(
+		'browse_repository',
+		'Discover inputs for create_branch_notebook. List branches, browse directories, or inspect dependencies. Page through a directory using the returned commit.',
+		z.object({
+			project,
+			repo: z.string().min(1),
+			selection: RepositorySelectionSchema,
+		}),
+		true,
+		async ({ project: ref, repo, selection }, signal) => {
+			const p = await resolveProject(deps, principal, ref, 'working-branch.write');
+			return deps.services.workingBranches.browse(p.id, principal.id, repo, selection, signal);
+		},
+	);
 	register(
 		'create_branch_notebook',
 		'Create a new working branch from a base branch and import an existing entry notebook. Provider credentials stay on the server. Requires working-branch.write; optional launch starts an edit session.',

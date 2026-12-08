@@ -689,6 +689,30 @@ describe('SandboxProvisioner', () => {
 		},
 	);
 
+	it.each([
+		['pyproject_layer', 'workspace pyproject.toml'],
+		['install_script_pins', 'entry notebook PEP 723 dependencies'],
+	])(
+		'identifies Git authentication failures during %s without disclosing stderr',
+		async (step, layer) => {
+			const { instance } = makeFakeSandbox();
+			stubStartupExec(instance, {
+				success: false,
+				error: { code: 'COMMAND_FAILED' },
+				stdout: '',
+				stderr: `__MARIMOHUB_SETUP__ step ${step} 1000000000\nfatal: could not read Username for https://secret@example.test`,
+			});
+			await expect(
+				new SandboxProvisioner(fakeComputeFrom(instance)).provision({
+					...startupOptions,
+					sessionEnv: { startupScripts: ['/tmp/setup.sh'] },
+				}),
+			).rejects.toMatchObject({
+				code: 'PYTHON_ENV_SETUP_FAILED',
+				message: `Failed to prepare the notebook Python environment (${layer}): Git dependency authentication failed. Check the repository access configured inside the sandbox`,
+			});
+		},
+	);
 	it('keeps dependency failures distinct from successful startup hooks', async () => {
 		const { instance } = makeFakeSandbox();
 		stubStartupExec(instance, {

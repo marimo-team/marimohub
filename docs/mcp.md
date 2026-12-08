@@ -452,12 +452,25 @@ retry rules, and capture retention.
 
 | Tool                     | Purpose                                                                          |
 | ------------------------ | -------------------------------------------------------------------------------- |
+| `browse_repository`      | Find a base branch, notebook path, and dependency metadata before import.        |
 | `create_branch_notebook` | Create a working branch from a base branch and import an entry notebook.         |
 | `save_to_branch`         | Commit eligible source files from a running edit session to the branch.          |
 | `open_change_request`    | Open or return the branch's PR, draft by default. Does not commit unsaved edits. |
 | `get_working_branch`     | Read the remote branch, PR state, and latest save stage.                         |
 | `get_branch_save`        | Read your save receipt and its recovery ZIP URL. Managers can read any receipt.  |
 | `retry_branch_save`      | Resume a save by ID without a new capture.                                       |
+
+`browse_repository` takes `project`, `repo`, and `selection.operation`. In user publish mode,
+it reads with the connected GitHub account.
+
+- `branches` lists branch names and commit SHAs.
+- `directory` lists one path at a branch or commit. For the next page, pass
+  `next_page` as `page` with the returned `commit` and the same path. Pages hold 30
+  entries. Directories cap at 1,000 and report `truncated` for incomplete listings.
+- `dependencies` checks the root’s `pyproject.toml` and the entry’s PEP 723 metadata
+  at a commit, up to 256 KiB per file. For `apps/sales/report.py` beside its own
+  `pyproject.toml`, use `root_path: "apps/sales"` and `entry_notebook: "report.py"`.
+  Git dependencies may need sandbox credentials at launch.
 
 `create_branch_notebook` and `save_to_branch` require `idempotency_key`. After a lost
 response, reuse the key. In project chat, the four tools that write to GitHub need consent.
