@@ -1,16 +1,14 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { ObjectBrowseError } from '@marimo-hub/core/ports/object-browser';
 import { isAbortError, objectBrowseHttpError } from '@marimo-hub/object-browser-commons';
 
 export function mapS3Error(error: unknown): ObjectBrowseError {
 	if (error instanceof ObjectBrowseError) return error;
-	const value = error as {
-		name?: string;
-		Code?: string;
-		$metadata?: { httpStatusCode?: number; requestId?: string };
-	};
-	const name = value?.name ?? value?.Code ?? '';
-	const status = value?.$metadata?.httpStatusCode;
-	const requestId = value?.$metadata?.requestId;
+	const value = asRecord(error);
+	const name = value?.name ?? value?.Code;
+	const metadata = asRecord(value?.$metadata);
+	const status = typeof metadata?.httpStatusCode === 'number' ? metadata.httpStatusCode : undefined;
+	const requestId = typeof metadata?.requestId === 'string' ? metadata.requestId : undefined;
 	if (isAbortError(error)) return new ObjectBrowseError('aborted', 'The request was canceled.');
 	let mappedStatus: number | undefined;
 	if (status === 401 || status === 403 || name === 'AccessDenied') {

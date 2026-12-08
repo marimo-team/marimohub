@@ -15,6 +15,7 @@
 		"./response-body": "./src/responseBody.ts",
 		"./cache": "./src/cache.ts",
 		"./batching": "./src/batching.ts",
+		"./validation": "./src/internal/validation.ts",
 		"./text": "./src/text.ts",
 		"./string-formats": "./src/stringFormats.ts",
 		"./concurrency": "./src/concurrency.ts",

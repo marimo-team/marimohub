@@ -12,6 +12,7 @@
  * concerns so other hosts (e.g. a policy analyzer dry-running a module against
  * sample claims) can reuse them and get the same bounded outcomes.
  */
+import { isRecord } from '@marimo-hub/core/validation';
 import { z } from 'zod';
 import { AUTH_ENTITLEMENTS, normalizeAuthGroups } from '@marimo-hub/core/ports/auth';
 import { withDeadline } from '@marimo-hub/core/async';
@@ -100,10 +101,6 @@ export type LoginPolicyParseResult =
 	| { ok: false; problem: LoginPolicyResultProblem };
 
 const DENY_REASON_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 /**
  * The bounded version-1 result shape. Strict objects reject unknown fields
@@ -204,20 +201,20 @@ function parseDecision(value: unknown): LoginPolicyParseResult {
  * prototype and let hostile claims satisfy policy reads via inheritance.
  */
 export function frozenClaimsClone(claims: Record<string, unknown>): Record<string, unknown> {
-	return cloneJsonValue(claims) as Record<string, unknown>;
+	const clone: Record<string, unknown> = { __proto__: null };
+	for (const [key, entry] of Object.entries(claims)) {
+		const cloned = cloneJsonValue(entry);
+		if (cloned !== undefined) clone[key] = cloned;
+	}
+	return Object.freeze(clone);
 }
 
 function cloneJsonValue(value: unknown): unknown {
 	if (Array.isArray(value)) {
 		return Object.freeze(value.map((item) => cloneJsonValue(item) ?? null));
 	}
-	if (typeof value === 'object' && value !== null) {
-		const clone: Record<string, unknown> = { __proto__: null };
-		for (const [key, entry] of Object.entries(value)) {
-			const cloned = cloneJsonValue(entry);
-			if (cloned !== undefined) clone[key] = cloned;
-		}
-		return Object.freeze(clone);
+	if (isRecord(value)) {
+		return frozenClaimsClone(value);
 	}
 	return typeof value === 'string' ||
 		typeof value === 'number' ||

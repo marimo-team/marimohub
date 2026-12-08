@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import {
 	objectUploadChunks,
 	assertBucket,
@@ -589,8 +590,9 @@ function invalidRange(): ObjectBrowseError {
 }
 
 function isVersioningUnsupported(error: unknown): boolean {
-	const code = (error as { code?: unknown; details?: { errorCode?: unknown } } | null)?.code;
-	const detail = (error as { details?: { errorCode?: unknown } } | null)?.details?.errorCode;
+	const record = asRecord(error);
+	const code = record?.code;
+	const detail = asRecord(record?.details)?.errorCode;
 	const value = typeof code === 'string' ? code : typeof detail === 'string' ? detail : '';
 	return ['FeatureVersionMismatch', 'UnsupportedHeader', 'UnsupportedQueryParameter'].includes(
 		value,
@@ -599,15 +601,10 @@ function isVersioningUnsupported(error: unknown): boolean {
 
 function mapAzureError(error: unknown): ObjectBrowseError {
 	if (error instanceof ObjectBrowseError) return error;
-	const value = error as {
-		statusCode?: number;
-		code?: string;
-		details?: { errorCode?: string };
-		requestId?: string;
-		name?: string;
-	};
-	const status = value?.statusCode;
-	const code = value?.code ?? value?.details?.errorCode ?? '';
+	const value = asRecord(error);
+	const status = typeof value?.statusCode === 'number' ? value.statusCode : undefined;
+	const requestId = typeof value?.requestId === 'string' ? value.requestId : undefined;
+	const code = value?.code ?? asRecord(value?.details)?.errorCode;
 	if (isAbortError(error)) {
 		return new ObjectBrowseError('aborted', 'The request was canceled.');
 	}
@@ -615,7 +612,7 @@ function mapAzureError(error: unknown): ObjectBrowseError {
 		return new ObjectBrowseError(
 			'unsupported',
 			'This Azure Blob account does not support the operation.',
-			value.requestId,
+			requestId,
 		);
 	}
 	const mappedStatus =
@@ -631,7 +628,7 @@ function mapAzureError(error: unknown): ObjectBrowseError {
 	return objectBrowseHttpError(mappedStatus, {
 		accessDenied: 'Access to Azure Blob was denied.',
 		unavailable: 'The Azure Blob request failed.',
-		requestId: value?.requestId,
+		requestId,
 	});
 }
 

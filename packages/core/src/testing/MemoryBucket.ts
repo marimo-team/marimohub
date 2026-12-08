@@ -1,5 +1,5 @@
 import { PreconditionFailedError } from '../errors';
-import { assertValidBucketListLimit, compareBucketKeys } from '../ports/bucket';
+import { parseBucketJson, assertValidBucketListLimit, compareBucketKeys } from '../ports/bucket';
 import type {
 	Bucket,
 	BucketListOptions,
@@ -63,7 +63,7 @@ export class MemoryBucket implements Bucket {
 			uploaded,
 			...structuredClone(stored.metadata),
 			text: async () => new TextDecoder().decode(body),
-			json: async <T>() => JSON.parse(new TextDecoder().decode(body)) as T,
+			json: async <T>() => parseBucketJson<T>(new TextDecoder().decode(body)),
 			bytes: async () => body,
 		};
 	}

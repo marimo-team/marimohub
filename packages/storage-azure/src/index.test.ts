@@ -255,6 +255,19 @@ describe('AzureStorage construction', () => {
 });
 
 describe('AzureStorage request mapping', () => {
+	it('rejects malformed multipart receipts before staging or committing blocks', async () => {
+		const fake = makeFakeContainer();
+		const bucket = new AzureStorage({ containerClient: fake.client });
+		await expect(
+			bucket.multipart.putPart('data', '{"id":42}', 1, new Uint8Array([42])),
+		).rejects.toThrow('Invalid Azure upload ID');
+		const invalid = JSON.stringify({ id: 'upload', options: { customMetadata: { owner: false } } });
+		await expect(bucket.multipart.complete('data', invalid, [])).rejects.toThrow(
+			'Invalid Azure upload ID',
+		);
+		expect(fake.store.has('data')).toBe(false);
+	});
+
 	it('preserves multipart content type and custom metadata', async () => {
 		const fake = makeFakeContainer();
 		const bucket = new AzureStorage({ containerClient: fake.client });

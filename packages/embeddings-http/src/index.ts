@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import type { EmbeddingProvider } from '@marimo-hub/core/search/contracts';
 import { validateEmbeddingVectors } from '@marimo-hub/core/search/embeddings';
 import { MAX_EMBEDDING_BATCH_SIZE, MAX_SEARCH_TEXT_LENGTH } from '@marimo-hub/core/search/limits';
@@ -73,12 +74,16 @@ export class HttpEmbeddings implements EmbeddingProvider {
 			offset += chunk.length;
 		}
 		try {
-			const body = JSON.parse(new TextDecoder().decode(bytes)) as {
-				data?: { index: number; embedding: number[] }[];
-			};
-			if (!Array.isArray(body.data) || body.data.length !== texts.length)
+			const body: unknown = JSON.parse(new TextDecoder().decode(bytes));
+			if (!isRecord(body) || !Array.isArray(body.data) || body.data.length !== texts.length)
 				throw new Error('Invalid embedding response');
-			const rows = body.data.sort((a, b) => a.index - b.index);
+			const rows = body.data
+				.map((row: unknown) => {
+					if (!isRecord(row) || typeof row.index !== 'number')
+						throw new Error('Invalid embedding response');
+					return { index: row.index, embedding: row.embedding };
+				})
+				.sort((a, b) => a.index - b.index);
 			if (rows.some((row, i) => row.index !== i)) throw new Error('Invalid embedding response');
 			const vectors = rows.map((row) => row.embedding);
 			validateEmbeddingVectors(vectors, texts.length);

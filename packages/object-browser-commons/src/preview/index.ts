@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { utf8HeadBytes } from '@marimo-hub/core/text';
 import type {
 	ObjectBrowseContext,
@@ -408,9 +409,8 @@ function detectDelimiter(bytes: Uint8Array, truncated: boolean): ',' | '\t' | ';
 			if (quoted && text[index + 1] === '"') index += 1;
 			else quoted = !quoted;
 		} else if (!quoted && char === '\n') break;
-		else if (!quoted && counts.has(char as ',' | '\t' | ';')) {
-			const delimiter = char as ',' | '\t' | ';';
-			counts.set(delimiter, counts.get(delimiter)! + 1);
+		else if (!quoted && (char === ',' || char === '\t' || char === ';')) {
+			counts.set(char, counts.get(char)! + 1);
 		}
 	}
 	return [...counts.entries()].sort((left, right) => right[1] - left[1])[0]?.[0] ?? ',';
@@ -445,7 +445,7 @@ function normalizeValue(value: unknown, warnings: string[], depth = 0): unknown 
 		const normalized = Array.isArray(value)
 			? value.slice(0, 100).map((child) => normalizeValue(child, warnings, depth + 1))
 			: Object.fromEntries(
-					Object.entries(value as Record<string, unknown>)
+					Object.entries(value)
 						.slice(0, 100)
 						.map(([key, child]) => [key, normalizeValue(child, warnings, depth + 1)]),
 				);
@@ -515,10 +515,6 @@ function unsupported(reason: string, type: string | undefined, totalBytes: numbe
 		detected_type: type,
 		total_bytes: totalBytes,
 	};
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 const CODE_EXTENSIONS = new Set([

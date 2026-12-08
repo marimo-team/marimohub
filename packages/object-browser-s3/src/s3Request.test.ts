@@ -20,12 +20,13 @@ describe('S3 request utilities', () => {
 	it('passes the abort signal and maps rejected provider requests', async () => {
 		const signal = new AbortController().signal;
 		const client = mockClient();
-		client.send.mockResolvedValue({ value: true });
-		await expect(sendS3(client, { command: true }, signal)).resolves.toEqual({ value: true });
-		expect(client.send).toHaveBeenCalledWith({ command: true }, { abortSignal: signal });
+		const command = new GetObjectCommand({ Bucket: 'lake', Key: 'key' });
+		client.send.mockResolvedValue({ ETag: 'v1' });
+		await expect(sendS3(client, command, signal)).resolves.toEqual({ ETag: 'v1' });
+		expect(client.send).toHaveBeenCalledWith(command, { abortSignal: signal });
 
 		client.send.mockRejectedValueOnce(Object.assign(new Error('raw'), { name: 'NoSuchKey' }));
-		await expect(sendS3(client, {})).rejects.toMatchObject({ code: 'not_found' });
+		await expect(sendS3(client, command)).rejects.toMatchObject({ code: 'not_found' });
 	});
 
 	it('destroys scoped clients after success and failure', async () => {

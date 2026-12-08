@@ -13,15 +13,6 @@ import { detectRasterImage, rasterContentType } from './formats';
 import { readObjectRange, releaseClientOnce, sendS3 } from './s3Request';
 import { guardObjectStream } from '@marimo-hub/object-browser-commons';
 
-interface GetOutput {
-	Body?: unknown;
-	ContentLength?: number;
-	ContentRange?: string;
-	ContentType?: string;
-	ETag?: string;
-	VersionId?: string;
-}
-
 export async function openS3Object(
 	clientFactory: S3ClientFactory,
 	limits: S3ObjectBrowserLimits,
@@ -35,7 +26,7 @@ export async function openS3Object(
 		let verifiedType: string | undefined;
 		let ifMatch = request.if_match;
 		if (request.inline) {
-			const head = await sendS3<{ ContentLength?: number; ETag?: string }>(
+			const head = await sendS3(
 				client,
 				new HeadObjectCommand({
 					Bucket: request.bucket,
@@ -62,7 +53,7 @@ export async function openS3Object(
 			}
 			verifiedType = rasterContentType(imageFormat);
 		}
-		const output = await sendS3<GetOutput>(
+		const output = await sendS3(
 			client,
 			new GetObjectCommand({
 				Bucket: request.bucket,

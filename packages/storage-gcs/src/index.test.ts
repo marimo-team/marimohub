@@ -546,6 +546,16 @@ describe('GcsStorage error propagation and edge cases', () => {
 		expect(seenUrl).toContain('/o/dir%2Fnb.py');
 	});
 
+	it.each([
+		{ items: [{ name: 'a', generation: 42 }] },
+		{ items: [{ name: 'a', metadata: { owner: false } }] },
+		{ prefixes: [1] },
+		{ nextPageToken: {} },
+	])('rejects malformed object-list responses %#', async (page) => {
+		const bucket = new GcsStorage({ bucket: 'test', fetchImpl: async () => json(page) });
+		await expect(bucket.list()).rejects.toThrow('Malformed GCS object list');
+	});
+
 	it('list reports truncated=false and no cursor when nextPageToken is absent', async () => {
 		const fetchImpl = vi.fn(async () =>
 			json({

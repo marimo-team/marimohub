@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { ObjectBrowseError } from '@marimo-hub/core/ports/object-browser';
 
 export function encodeCursor(value: Record<string, unknown>): string {
@@ -17,19 +18,20 @@ export function decodeCursor<const K extends string>(
 		if (!isRecord(value) || value.v !== 1) throw new Error('version');
 		const allowed = new Set<string>(['v', ...fields]);
 		if (Object.keys(value).some((key) => !allowed.has(key))) throw new Error('shape');
+		const result: Partial<Record<K, string>> = {};
 		for (const field of fields) {
-			if (value[field] !== undefined && typeof value[field] !== 'string') {
-				throw new Error('shape');
-			}
+			const item = value[field];
+			if (item === undefined) continue;
+			if (typeof item !== 'string') throw new Error('shape');
+			Object.defineProperty(result, field, {
+				value: item,
+				enumerable: true,
+				writable: true,
+				configurable: true,
+			});
 		}
-		return Object.fromEntries(
-			fields.flatMap((field) => (typeof value[field] === 'string' ? [[field, value[field]]] : [])),
-		) as Partial<Record<K, string>>;
+		return result;
 	} catch {
 		throw new ObjectBrowseError('invalid_cursor', 'The object-browser cursor is invalid.');
 	}
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
