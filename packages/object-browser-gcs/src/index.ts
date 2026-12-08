@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import {
 	objectUploadChunks,
 	assertBucket,
@@ -79,13 +80,7 @@ interface GcsObject {
 	contentType?: string;
 	contentEncoding?: string;
 	cacheControl?: string;
-	metadata?: Record<string, unknown>;
-}
-
-interface GcsObjectPage {
-	items?: unknown;
-	prefixes?: unknown;
-	nextPageToken?: unknown;
+	metadata?: Record<string, string>;
 }
 
 export class GcsObjectBrowser implements ObjectBrowser<'gcs'> {
@@ -543,13 +538,13 @@ export class GcsObjectBrowser implements ObjectBrowser<'gcs'> {
 		auth?: GcsAuth,
 	): Promise<{ items: GcsObject[]; prefixes: string[]; next?: string }> {
 		params.set('fields', LIST_FIELDS);
-		const value = (await this.json(
+		const value = await this.json(
 			source,
 			context,
 			`/storage/v1/b/${encodeURIComponent(bucket)}/o?${params}`,
 			auth,
 			this.limits.listMaxResponseBytes,
-		)) as GcsObjectPage;
+		);
 		const record = strictRecord(value);
 		return {
 			items: optionalArray(record.items).map(validateObject),
@@ -696,16 +691,16 @@ function detail(request: ObjectIdentity, object: GcsObject): ObjectDetail {
 			...(object.crc32c ? [{ algorithm: 'crc32c', value: object.crc32c }] : []),
 			...(object.md5Hash ? [{ algorithm: 'md5', value: object.md5Hash }] : []),
 		],
-		metadata: (object.metadata ?? {}) as Record<string, string>,
+		metadata: object.metadata ?? {},
 		tags_available: false,
 	};
 }
 
 function strictRecord(value: unknown): Record<string, unknown> {
-	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+	if (!isRecord(value)) {
 		throw new ObjectBrowseError('unavailable', 'GCS returned a malformed response.');
 	}
-	return value as Record<string, unknown>;
+	return value;
 }
 
 function optionalArray(value: unknown): unknown[] {

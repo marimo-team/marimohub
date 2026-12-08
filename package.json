@@ -36,7 +36,6 @@
 		"@cloudflare/oxlint-config": "catalog:",
 		"@marimo-hub/vite-config": "workspace:*",
 		"@vitest/coverage-v8": "catalog:",
-		"oxlint": "catalog:",
 		"postject": "catalog:",
 		"react-doctor": "catalog:",
 		"vite-plus": "catalog:",

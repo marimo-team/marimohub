@@ -1,4 +1,9 @@
 import { Readable } from 'node:stream';
+import type {
+	HeadObjectCommandOutput,
+	_Object as S3Object,
+	ObjectVersion as S3Version,
+} from '@aws-sdk/client-s3';
 import {
 	PutObjectCommand,
 	GetObjectTaggingCommand,
@@ -163,10 +168,7 @@ export class S3ObjectBrowser implements ObjectBrowser<'s3'> {
 			const cursor = decodeCursor(request.cursor, ['token']);
 			return this.metadataOperation(context, (scopedContext) =>
 				withS3Client(this.clientFactory, source, scopedContext, async (client) => {
-					const output = await sendS3<{
-						Buckets?: { Name?: string; CreationDate?: Date }[];
-						ContinuationToken?: string;
-					}>(
+					const output = await sendS3(
 						client,
 						new ListBucketsCommand({
 							MaxBuckets: request.limit,
@@ -204,7 +206,7 @@ export class S3ObjectBrowser implements ObjectBrowser<'s3'> {
 			const cursor = decodeCursor(request.cursor, ['token']);
 			return this.metadataOperation(context, (scopedContext) =>
 				withS3Client(this.clientFactory, source, scopedContext, async (client) => {
-					const output = await sendS3<ListObjectsOutput>(
+					const output = await sendS3(
 						client,
 						new ListObjectsV2Command({
 							Bucket: request.bucket,
@@ -255,7 +257,7 @@ export class S3ObjectBrowser implements ObjectBrowser<'s3'> {
 						batchSize: SEARCH_BATCH_SIZE,
 						cursorStyle: 'start-after',
 						loadPage: async ({ token, startAfter, limit }) => {
-							const output = await sendS3<ListObjectsOutput>(
+							const output = await sendS3(
 								client,
 								new ListObjectsV2Command({
 									Bucket: request.bucket,
@@ -297,9 +299,9 @@ export class S3ObjectBrowser implements ObjectBrowser<'s3'> {
 						Key: request.key,
 						VersionId: request.version_id,
 					};
-					let head: HeadOutput;
+					let head: HeadObjectCommandOutput;
 					try {
-						head = await sendS3<HeadOutput>(
+						head = await sendS3(
 							client,
 							new HeadObjectCommand({ ...input, ChecksumMode: 'ENABLED' }),
 							scopedContext.signal,
@@ -307,16 +309,12 @@ export class S3ObjectBrowser implements ObjectBrowser<'s3'> {
 					} catch (error) {
 						if (!(error instanceof ObjectBrowseError) || error.code !== 'access_denied')
 							throw error;
-						head = await sendS3<HeadOutput>(
-							client,
-							new HeadObjectCommand(input),
-							scopedContext.signal,
-						);
+						head = await sendS3(client, new HeadObjectCommand(input), scopedContext.signal);
 					}
 					let tags: { key: string; value: string }[] | undefined;
 					let tagsAvailable = false;
 					try {
-						const tagged = await sendS3<{ TagSet?: { Key?: string; Value?: string }[] }>(
+						const tagged = await sendS3(
 							client,
 							new GetObjectTaggingCommand({
 								Bucket: request.bucket,
@@ -351,7 +349,7 @@ export class S3ObjectBrowser implements ObjectBrowser<'s3'> {
 			const cursor = decodeCursor(request.cursor, ['key', 'version']);
 			return this.metadataOperation(context, (scopedContext) =>
 				withS3Client(this.clientFactory, source, scopedContext, async (client) => {
-					const output = await sendS3<VersionsOutput>(
+					const output = await sendS3(
 						client,
 						new ListObjectVersionsCommand({
 							Bucket: request.bucket,
@@ -438,7 +436,7 @@ export class S3ObjectBrowser implements ObjectBrowser<'s3'> {
 		return withS3Client(this.clientFactory, source, context, (client) => {
 			const reader: ObjectPreviewReader = {
 				async head(identity, signal) {
-					const head = await sendS3<HeadOutput>(
+					const head = await sendS3(
 						client,
 						new HeadObjectCommand({
 							Bucket: identity.bucket,
@@ -468,65 +466,13 @@ export class S3ObjectBrowser implements ObjectBrowser<'s3'> {
 	}
 }
 
-interface ListObjectsOutput {
-	Contents?: {
-		Key?: string;
-		Size?: number;
-		LastModified?: Date;
-		ETag?: string;
-		StorageClass?: string;
-	}[];
-	CommonPrefixes?: { Prefix?: string }[];
-	IsTruncated?: boolean;
-	NextContinuationToken?: string;
-}
-
 function providerArray<T>(value: T[] | undefined): T[] {
 	if (value === undefined) return [];
 	if (Array.isArray(value)) return value;
 	throw new ObjectBrowseError('unavailable', 'The object-store request failed.');
 }
 
-interface HeadOutput {
-	ContentLength?: number;
-	LastModified?: Date;
-	ETag?: string;
-	StorageClass?: string;
-	ContentType?: string;
-	ContentEncoding?: string;
-	CacheControl?: string;
-	VersionId?: string;
-	Metadata?: Record<string, string>;
-	ChecksumCRC32?: string;
-	ChecksumCRC32C?: string;
-	ChecksumCRC64NVME?: string;
-	ChecksumSHA1?: string;
-	ChecksumSHA256?: string;
-}
-
-interface VersionsOutput {
-	Versions?: VersionOutput[];
-	DeleteMarkers?: VersionOutput[];
-	IsTruncated?: boolean;
-	NextKeyMarker?: string;
-	NextVersionIdMarker?: string;
-}
-
-interface VersionOutput {
-	Key?: string;
-	VersionId?: string;
-	IsLatest?: boolean;
-	LastModified?: Date;
-	Size?: number;
-	ETag?: string;
-	StorageClass?: string;
-	Owner?: { ID?: string; DisplayName?: string };
-}
-
-function objectEntry(
-	object: NonNullable<ListObjectsOutput['Contents']>[number],
-	prefix: string,
-): ObjectEntry {
+function objectEntry(object: S3Object, prefix: string): ObjectEntry {
 	return {
 		kind: 'object',
 		name: object.Key!.slice(prefix.length),
@@ -540,7 +486,7 @@ function objectEntry(
 
 function detailFromHead(
 	request: ObjectIdentity,
-	head: HeadOutput,
+	head: HeadObjectCommandOutput,
 	tags: { key: string; value: string }[] | undefined,
 	tagsAvailable: boolean,
 ): ObjectDetail {
@@ -570,7 +516,7 @@ function detailFromHead(
 
 function versionEntry(
 	bucket: string,
-	version: VersionOutput & { Key?: string; VersionId?: string },
+	version: S3Version & { Key?: string; VersionId?: string },
 	kind: 'version' | 'delete-marker',
 ): ObjectVersion {
 	return {

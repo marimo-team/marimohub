@@ -1,4 +1,4 @@
-import cloudflare from '@cloudflare/oxlint-config';
+import cloudflare from '@cloudflare/oxlint-config/vite-plus';
 import { vitestTaskCache } from '@marimo-hub/vite-config';
 import { defineConfig } from 'vite-plus';
 
@@ -390,6 +390,12 @@ export default defineConfig({
 				},
 			},
 			{
+				files: [
+					'packages/{storage-*,notify-*,auth-*,object-browser-*,embeddings-http}/src/**/*.{ts,tsx,mts,cts}',
+				],
+				rules: { 'typescript/no-unsafe-type-assertion': 'error' },
+			},
+			{
 				files: [`${typeSafeSources}/**/*.{ts,tsx,mts,cts}`],
 				rules: {
 					'typescript/no-unsafe-argument': 'error',
@@ -408,6 +414,7 @@ export default defineConfig({
 					`${typeSafeSources}/**/*Testkit.ts`,
 				],
 				rules: {
+					'typescript/no-unsafe-type-assertion': 'off',
 					'typescript/no-unsafe-argument': 'off',
 					'typescript/no-unsafe-assignment': 'off',
 					'typescript/no-unsafe-call': 'off',

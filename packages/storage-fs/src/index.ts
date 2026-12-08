@@ -28,7 +28,11 @@ import type { BigIntStats } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { PreconditionFailedError } from '@marimo-hub/core/errors';
-import { assertValidBucketListLimit, compareBucketKeys } from '@marimo-hub/core/ports/bucket';
+import {
+	parseBucketJson,
+	assertValidBucketListLimit,
+	compareBucketKeys,
+} from '@marimo-hub/core/ports/bucket';
 import type {
 	Bucket,
 	BucketListOptions,
@@ -231,7 +235,7 @@ export class FsStorage implements Bucket {
 				size: body.length,
 				uploaded: stat.mtime,
 				text: async () => new TextDecoder().decode(body),
-				json: async <T>() => JSON.parse(new TextDecoder().decode(body)) as T,
+				json: async <T>() => parseBucketJson<T>(new TextDecoder().decode(body)),
 				bytes: async () => body,
 			};
 		});

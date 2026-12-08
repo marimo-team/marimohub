@@ -22,7 +22,8 @@
 		"@aws-sdk/client-s3": "catalog:",
 		"@marimo-hub/core": "workspace:*",
 		"@marimo-hub/object-browser-commons": "workspace:*",
-		"@smithy/node-http-handler": "catalog:"
+		"@smithy/node-http-handler": "catalog:",
+		"@smithy/types": "catalog:"
 	},
 	"devDependencies": {
 		"@marimo-hub/tsconfig": "workspace:*",

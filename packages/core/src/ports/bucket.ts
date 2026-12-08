@@ -21,6 +21,11 @@ export interface BucketObjectBody extends BucketObject {
 	bytes(): Promise<Uint8Array>;
 }
 
+// The caller of BucketObjectBody.json<T>() supplies the stored schema.
+export function parseBucketJson<T = unknown>(text: string): T {
+	return JSON.parse(text) as T;
+}
+
 export interface BucketGetOptions {
 	/** Opaque ETag from a previous read of this key. Empty tags disable validation. */
 	ifNoneMatch?: string;

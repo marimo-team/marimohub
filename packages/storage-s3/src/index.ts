@@ -9,6 +9,7 @@
  * in-memory adapters honor. Verify support on a target store with
  * `verifyConditionalWrites()` (run at boot by apps/server).
  */
+import { asRecord } from '@marimo-hub/core/validation';
 import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
 import {
@@ -27,7 +28,7 @@ import {
 import type { PutObjectCommandInput } from '@aws-sdk/client-s3';
 import { assertTimerDelay, withDeadline } from '@marimo-hub/core/async';
 import { PreconditionFailedError } from '@marimo-hub/core/errors';
-import { assertValidBucketListLimit } from '@marimo-hub/core/ports/bucket';
+import { parseBucketJson, assertValidBucketListLimit } from '@marimo-hub/core/ports/bucket';
 import type {
 	BucketMultipart,
 	Bucket,
@@ -69,21 +70,22 @@ function utf8ByteLength(value: string): number {
 }
 
 function httpStatus(err: unknown): number | undefined {
-	return (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+	const status = asRecord(asRecord(err)?.$metadata)?.httpStatusCode;
+	return typeof status === 'number' ? status : undefined;
 }
 
 function isNotFound(err: unknown): boolean {
-	const name = (err as { name?: string })?.name;
+	const name = asRecord(err)?.name;
 	return name === 'NoSuchKey' || name === 'NotFound' || httpStatus(err) === 404;
 }
 
 function isPreconditionFailed(err: unknown): boolean {
-	const name = (err as { name?: string })?.name;
+	const name = asRecord(err)?.name;
 	return name === 'PreconditionFailed' || httpStatus(err) === 412;
 }
 
 function isConditionalRequestConflict(err: unknown): boolean {
-	return (err as { name?: string })?.name === 'ConditionalRequestConflict';
+	return asRecord(err)?.name === 'ConditionalRequestConflict';
 }
 
 function* chunk<T>(items: T[], size: number): Generator<T[]> {
@@ -236,7 +238,7 @@ export class S3Storage implements Bucket {
 				httpMetadata: { contentType: res.ContentType },
 				customMetadata: res.Metadata,
 				text: async () => decode(),
-				json: async <T = unknown>() => JSON.parse(decode()) as T,
+				json: async <T = unknown>() => parseBucketJson<T>(decode()),
 				bytes: async () => bodyBytes,
 			};
 		} catch (err) {

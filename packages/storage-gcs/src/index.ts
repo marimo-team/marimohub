@@ -19,11 +19,16 @@
  * service-account JWT exchanged for an access token (cached), or an injected token
  * provider (e.g. the GCE/GKE metadata server) / static token.
  */
+import { isRecord, isStringRecord } from '@marimo-hub/core/validation';
 import { importPKCS8, SignJWT } from 'jose';
 import { ofetch } from 'ofetch';
 import type { $Fetch } from 'ofetch';
 import { PreconditionFailedError } from '@marimo-hub/core/errors';
-import { assertValidBucketListLimit, compareBucketKeys } from '@marimo-hub/core/ports/bucket';
+import {
+	parseBucketJson,
+	assertValidBucketListLimit,
+	compareBucketKeys,
+} from '@marimo-hub/core/ports/bucket';
 import type {
 	Bucket,
 	BucketListOptions,
@@ -54,16 +59,20 @@ export interface GcsServiceAccountKey {
 function parseServiceAccountKey(raw: string): GcsServiceAccountKey {
 	const parsed: unknown = JSON.parse(raw);
 	if (
-		typeof parsed !== 'object' ||
-		parsed === null ||
-		typeof (parsed as GcsServiceAccountKey).client_email !== 'string' ||
-		typeof (parsed as GcsServiceAccountKey).private_key !== 'string'
+		!isRecord(parsed) ||
+		typeof parsed.client_email !== 'string' ||
+		typeof parsed.private_key !== 'string' ||
+		(parsed.token_uri !== undefined && typeof parsed.token_uri !== 'string')
 	) {
 		throw new Error(
 			'Invalid GCS service account key: expected JSON with string client_email and private_key',
 		);
 	}
-	return parsed as GcsServiceAccountKey;
+	return {
+		client_email: parsed.client_email,
+		private_key: parsed.private_key,
+		token_uri: parsed.token_uri,
+	};
 }
 
 export interface GcsStorageConfig {
@@ -111,6 +120,21 @@ interface GcsObjectResource {
 	generation?: string;
 	size?: string;
 	updated?: string;
+}
+
+function isGcsObjectResource(value: unknown): value is GcsObjectResource {
+	return (
+		isRecord(value) &&
+		['contentType', 'name', 'generation', 'size', 'updated'].every(
+			(key) => value[key] === undefined || typeof value[key] === 'string',
+		) &&
+		(value.metadata === undefined || isStringRecord(value.metadata))
+	);
+}
+
+function parseObjectResource(value: unknown): GcsObjectResource {
+	if (!isGcsObjectResource(value)) throw new Error('Malformed GCS object metadata');
+	return value;
 }
 
 function chunk<T>(items: T[], size: number): T[][] {
@@ -203,14 +227,13 @@ export class GcsStorage implements Bucket {
 		}
 		const json: unknown = await res.json();
 		if (
-			typeof json !== 'object' ||
-			json === null ||
-			typeof (json as { access_token?: unknown }).access_token !== 'string' ||
-			typeof (json as { expires_in?: unknown }).expires_in !== 'number'
+			!isRecord(json) ||
+			typeof json.access_token !== 'string' ||
+			typeof json.expires_in !== 'number'
 		) {
 			throw new Error('GCS token exchange returned a malformed response (no access_token)');
 		}
-		const { access_token, expires_in } = json as { access_token: string; expires_in: number };
+		const { access_token, expires_in } = json;
 		// Refresh a minute early to avoid using a token that expires mid-request.
 		this.cachedToken = {
 			token: access_token,
@@ -266,7 +289,7 @@ export class GcsStorage implements Bucket {
 			size,
 			uploaded: uploaded ? new Date(uploaded) : new Date(),
 			text: async () => decode(),
-			json: async <T = unknown>() => JSON.parse(decode()) as T,
+			json: async <T = unknown>() => parseBucketJson<T>(decode()),
 			bytes: async () => bodyBytes,
 		};
 	}
@@ -280,7 +303,7 @@ export class GcsStorage implements Bucket {
 		);
 		if (res.status === 404) return null;
 		if (!res.ok) return this.failNonOk(res, 'head', key);
-		const meta = (await res.json()) as GcsObjectResource;
+		const meta = parseObjectResource(await res.json());
 		return {
 			key,
 			etag: meta.generation ?? '',
@@ -351,7 +374,7 @@ export class GcsStorage implements Bucket {
 			throw new PreconditionFailedError(`ETag (generation) mismatch for key "${key}"`);
 		}
 		if (!res.ok) return this.failNonOk(res, 'put', key);
-		const meta = (await res.json()) as GcsObjectResource;
+		const meta = parseObjectResource(await res.json());
 		return {
 			key,
 			etag: meta.generation ?? '',
@@ -458,7 +481,7 @@ export class GcsStorage implements Bucket {
 			}
 			if (offset + used !== size) throw new Error('Stream does not match declared size');
 			const response = await send(true);
-			const meta = (await response.json()) as GcsObjectResource;
+			const meta = parseObjectResource(await response.json());
 			return {
 				key,
 				etag: meta.generation ?? '',
@@ -505,11 +528,18 @@ export class GcsStorage implements Bucket {
 			const url = `${this.apiEndpoint}/storage/v1/b/${this.bucket}/o?${params}`;
 			const res = await this.client.raw(url, { headers: await this.authHeaders() });
 			if (!res.ok) return this.failNonOk(res, 'list', options?.prefix ?? '');
-			const json = (await res.json()) as {
-				items?: GcsObjectResource[];
-				prefixes?: string[];
-				nextPageToken?: string;
-			};
+			const json: unknown = await res.json();
+			if (
+				!isRecord(json) ||
+				(json.items !== undefined &&
+					(!Array.isArray(json.items) || !json.items.every(isGcsObjectResource))) ||
+				(json.prefixes !== undefined &&
+					(!Array.isArray(json.prefixes) ||
+						!json.prefixes.every((p: unknown) => typeof p === 'string'))) ||
+				(json.nextPageToken !== undefined && typeof json.nextPageToken !== 'string')
+			) {
+				throw new Error('Malformed GCS object list');
+			}
 			const objects = (json.items ?? [])
 				.filter((o): o is GcsObjectResource & { name: string } => Boolean(o.name))
 				.filter((o) => !startAfter || compareBucketKeys(o.name, startAfter) > 0)

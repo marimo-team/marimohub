@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { ASSIGNABLE_ROLES } from '@marimo-hub/core/constants';
 import type { AssignableRole } from '@marimo-hub/core/constants';
 import { isAuthGroupId } from '@marimo-hub/core/ports/auth';
@@ -92,13 +93,13 @@ export function claimAtPointer(claims: unknown, pointer: string): unknown {
 	for (const rawSegment of pointer.slice(1).split('/')) {
 		const segment = rawSegment.replaceAll('~1', '/').replaceAll('~0', '~');
 		if (typeof value !== 'object' || value === null) return undefined;
-		if (
-			Array.isArray(value) &&
-			(!/^(?:0|[1-9][0-9]*)$/.test(segment) || Number(segment) >= value.length)
-		)
-			return undefined;
 		if (!Object.hasOwn(value, segment)) return undefined;
-		value = (value as Record<string, unknown>)[segment];
+		if (Array.isArray(value)) {
+			if (!/^(?:0|[1-9][0-9]*)$/.test(segment) || Number(segment) >= value.length) return undefined;
+			value = value[Number(segment)];
+		} else if (isRecord(value)) {
+			value = value[segment];
+		} else return undefined;
 	}
 	return value;
 }

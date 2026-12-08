@@ -1,24 +1,39 @@
 import { Readable } from 'node:stream';
 import { ObjectBrowseError } from '@marimo-hub/core/ports/object-browser';
 
+function hasStreamTransform(
+	body: unknown,
+): body is { transformToWebStream(): ReadableStream<unknown> } {
+	return (
+		typeof body === 'object' &&
+		body !== null &&
+		'transformToWebStream' in body &&
+		typeof body.transformToWebStream === 'function'
+	);
+}
+
+function isAsyncIterable(body: unknown): body is AsyncIterable<unknown> {
+	return (
+		typeof body === 'object' &&
+		body !== null &&
+		Symbol.asyncIterator in body &&
+		typeof body[Symbol.asyncIterator] === 'function'
+	);
+}
+
 export function toWebStream<T>(body: ReadableStream<T>): ReadableStream<T>;
 export function toWebStream(body: unknown): ReadableStream<unknown>;
 export function toWebStream(body: unknown): ReadableStream<unknown> {
 	if (body instanceof ReadableStream) return body as ReadableStream<unknown>;
-	if (
-		body &&
-		typeof (body as { transformToWebStream?: unknown }).transformToWebStream === 'function'
-	) {
-		return (body as { transformToWebStream(): ReadableStream<unknown> }).transformToWebStream();
-	}
+	if (hasStreamTransform(body)) return body.transformToWebStream();
 	if (body instanceof Readable) {
+		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Node and lib.dom declare incompatible BYOB reader types for the same stream.
 		return Readable.toWeb(body) as ReadableStream<unknown>;
 	}
-	const iterable = body as AsyncIterable<unknown, unknown> | undefined;
-	if (!iterable?.[Symbol.asyncIterator]) {
+	if (!isAsyncIterable(body)) {
 		throw new ObjectBrowseError('unavailable', 'The object store returned an invalid body.');
 	}
-	const iterator = iterable[Symbol.asyncIterator]();
+	const iterator = body[Symbol.asyncIterator]();
 	let finished = false;
 	const closeIterator = async (reason?: unknown) => {
 		if (finished) return;
@@ -186,5 +201,5 @@ export async function readBoundedBody(body: unknown, maxBytes: number): Promise<
 }
 
 export function arrayBuffer(bytes: Uint8Array): ArrayBuffer {
-	return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+	return new Uint8Array(bytes).buffer;
 }

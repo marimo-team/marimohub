@@ -88,6 +88,19 @@ function authorityHostFor(endpointSuffix: string): string {
 	}
 }
 
+function isRequestBody(body: unknown): body is BodyInit | null | undefined {
+	return (
+		body == null ||
+		typeof body === 'string' ||
+		body instanceof ArrayBuffer ||
+		ArrayBuffer.isView(body) ||
+		body instanceof Blob ||
+		body instanceof FormData ||
+		body instanceof URLSearchParams ||
+		body instanceof ReadableStream
+	);
+}
+
 export function guardedHttpClient(
 	resolveHost: GuardedHostResolver,
 	fetchImpl: typeof fetch,
@@ -111,10 +124,12 @@ export function guardedHttpClient(
 			try {
 				const url = new URL(request.url);
 				if (fetchImpl !== fetch) await resolveHost(url.hostname, controller.signal);
+				const body: unknown = request.body;
+				if (!isRequestBody(body)) throw new Error('Invalid Azure request body');
 				const response = await pinnedFetch(url, {
 					method: request.method,
 					headers: request.headers.toJson({ preserveCase: true }),
-					body: request.body as BodyInit | null | undefined,
+					body,
 					signal: controller.signal,
 					redirect: 'error',
 				});
@@ -122,6 +137,7 @@ export function guardedHttpClient(
 				const stream = request.streamResponseStatusCodes?.has(response.status);
 				if (stream && response.body) {
 					streaming = true;
+					// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Node and lib.dom disagree on the BYOB reader type of the same fetch stream.
 					const readable = Readable.fromWeb(response.body as NodeReadableStream);
 					readable.once('close', cleanup);
 					return { request, status: response.status, headers, readableStreamBody: readable };
