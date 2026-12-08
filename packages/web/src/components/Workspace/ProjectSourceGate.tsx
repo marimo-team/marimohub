@@ -1,3 +1,4 @@
+import { PageFallback } from '@/components/ui/PageFallback';
 import { useEffect } from 'react';
 import { QueryErrorResetBoundary, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
@@ -26,8 +27,7 @@ export function ProjectSourceGate() {
 				isApiErrorCode(error, 'FORBIDDEN')),
 	});
 	if (appOnly) return <ProjectAppAccessGate pid={pid} />;
-	if (project.isPending || (!project.data && project.isFetching))
-		return <output>Checking project access…</output>;
+	if (project.isPending || (!project.data && project.isFetching)) return <PageFallback />;
 	if (isNotFoundError(project.error)) return <ProjectAppAccessGate pid={pid} />;
 	if (project.data?.your_role === 'app-user')
 		return <Navigate to={`/apps?project_id=${encodeURIComponent(pid)}`} replace />;
@@ -57,7 +57,7 @@ function ProjectAppAccess({ pid }: { pid: string }) {
 		if (missing && user) forgetProject(user.id, pid);
 	}, [client, missing, pid]);
 	if (!access.isFetchedAfterMount || (access.data?.pages[0].missing && access.isFetching))
-		return <output>Checking project access…</output>;
+		return <PageFallback />;
 	if (missing) return <Navigate to="/projects" replace />;
 	if (access.data?.pages[0].project?.your_role === 'app-user')
 		return <Navigate to={`/apps?project_id=${encodeURIComponent(pid)}`} replace />;

@@ -30,10 +30,7 @@ function SourceDriftLine({
 	drift: ReturnType<typeof useSourceDriftQuery>;
 	branch: string;
 }) {
-	if (drift.isError) return null;
-	if (!drift.data) {
-		return <span className="text-xs text-muted-foreground">Checking sync status...</span>;
-	}
+	if (drift.isError || !drift.data) return null;
 	const { in_sync, pending_config, current_commit, remote_commit } = drift.data;
 	if (pending_config) {
 		return <span className="text-xs text-muted-foreground">Pending settings awaiting sync</span>;
@@ -60,6 +57,7 @@ function SyncNowButton({ projectId, notebookId }: { projectId: string; notebookI
 		<Button
 			type="button"
 			size="sm"
+			className="ml-auto"
 			isDisabled={syncNow.isPending}
 			onPress={() =>
 				syncNow.mutate(notebookId, {

@@ -69,7 +69,7 @@ describe('project loading', () => {
 			if (url.pathname === `/api/v1/projects/${PID}`) return details.promise;
 			if (url.pathname === `/api/v1/projects/${PID}/notebooks`) return notebooks.promise;
 		});
-		expect(screen.getByText('Checking project access…')).toBeVisible();
+		expect(screen.getByRole('status', { name: 'Loading' })).toHaveTextContent(/^$/);
 		expect(screen.queryByRole('heading', { name: 'Sales' })).not.toBeInTheDocument();
 		await act(async () => details.resolve(jsonOk(project())));
 		await waitFor(() => {

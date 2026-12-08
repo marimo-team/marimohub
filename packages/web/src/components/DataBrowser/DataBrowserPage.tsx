@@ -432,6 +432,8 @@ export default function DataBrowserPage() {
 									rootKind={selectedObjectCapability.root_kind}
 									uriScheme={selectedObjectCapability.uri_scheme}
 								/>
+							) : selectedCapability.isPending ? (
+								<Skeleton className="h-full min-h-96 w-full" />
 							) : (
 								<EmptyState
 									icon={<Folder />}
@@ -439,7 +441,7 @@ export default function DataBrowserPage() {
 									description={
 										selectedCapability.error
 											? errorMessage(selectedCapability.error)
-											: (selectedObjectCapability?.reason ?? 'Checking object-store access…')
+											: selectedObjectCapability?.reason
 									}
 								/>
 							)
