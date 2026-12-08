@@ -179,6 +179,14 @@ const ACTIONS: Record<
 		label: 'stopping sessions',
 		fields: [['Session', 'session_id']],
 	},
+	execute_shell: {
+		action: 'Run a shell command in a notebook session',
+		label: 'running shell commands',
+		fields: [
+			['Session', 'session_id'],
+			['Command', 'command', DETAIL_LIMITS.code],
+		],
+	},
 	execute_code: {
 		action: 'Run code in a notebook session',
 		label: 'running code',

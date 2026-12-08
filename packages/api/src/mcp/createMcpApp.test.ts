@@ -266,6 +266,7 @@ describe('MCP OAuth app', () => {
 			'start_session',
 			'stop_session',
 			'execute_code',
+			'execute_shell',
 			'list_jobs',
 			'create_job',
 			'schedule_job',

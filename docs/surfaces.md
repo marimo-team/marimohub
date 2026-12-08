@@ -114,6 +114,8 @@ provider uses its own credential.
 
 ## Shared instructions and skills
 
+For skills shipped as folders with scripts and references, see [Ship deployment skills with your images](./ai.md#ship-deployment-skills-with-your-images).
+
 Create an **Agent context** integration (`agent_context`) at org scope for all
 projects, or at project scope for one project. Changes apply to new sandbox sessions
 and the next [project chat](./ai.md#project-chat) turn.

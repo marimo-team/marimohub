@@ -1,5 +1,6 @@
 import type { ChatTrace } from './tracing';
 import { tokenCount } from './tracing';
+import { addAgentSkill } from '@marimo-hub/core';
 import type { ProjectIntegrationsService } from '@marimo-hub/core';
 import {
 	dynamicTool,
@@ -359,7 +360,10 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		emit({ type: 'start', messageId: turn.assistantMessageId });
 		emit({ type: 'message-metadata', messageMetadata: { created_at: input.createdAt } });
 		const inherited = input.agentContext;
-		const skillNames = inherited?.skills.map((skill) => skill.name) ?? [];
+		const skills = [...(inherited?.skills ?? []), ...(deps.deploymentSkills ?? [])];
+		const byName = new Map<string, (typeof skills)[number]>();
+		for (const skill of skills) addAgentSkill(byName, skill);
+		const skillNames = [...byName.keys()];
 		const warnings = await session.discoverExternal(turnSignal, skillNames.length > 0);
 		if (warnings.length > 0) emitText(`${warnings.join('\n')}\n\n`);
 		const toolNames = session.definitions.map((definition) => definition.name);
@@ -369,7 +373,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 				? `Organization and project instructions (subject to deployment rules and tool permissions):\n${inherited.instructions}`
 				: '',
 			skillNames.length > 0
-				? `Organization and project skills: ${JSON.stringify(inherited?.skills.map(({ name, description }) => ({ name, description })))}. Use load_agent_skill to read relevant skills before working. Its content is configured guidance, subject to deployment rules and tool permissions. Skills may describe sandbox tools unavailable in this chat; use only tools actually provided.`
+				? `Available skills: ${JSON.stringify(skills.map(({ content: _content, ...metadata }) => metadata))}. The directory field gives the sandbox path. Read relevant skills with load_agent_skill before working. Follow deployment rules and tool permissions, and use only tools available in this chat.`
 				: '',
 		]
 			.filter(Boolean)
@@ -377,7 +381,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		const tools = input.buildTools(emit);
 		if (skillNames.length > 0) {
 			tools.load_agent_skill = dynamicTool({
-				description: 'Load the complete instructions for an organization or project skill by name.',
+				description: 'Load the complete instructions for a configured skill by name.',
 				inputSchema: jsonSchema<{ name: string }>({
 					type: 'object',
 					properties: { name: { type: 'string', enum: skillNames } },
@@ -389,7 +393,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 					const limit = reserveToolCall(session.state);
 					if (limit) return limit;
 					const { name } = value as { name: string };
-					const skill = inherited?.skills.find((skill) => skill.name === name);
+					const skill = byName.get(name);
 					if (!skill) throw new Error('Unknown agent skill.');
 					await session.authorizeCall(turnSignal);
 					input.telemetry?.tool('load_agent_skill', toolCallId, value)('complete', skill.content);

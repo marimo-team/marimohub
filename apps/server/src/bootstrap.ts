@@ -11,6 +11,7 @@ import { createApi, SANDBOX_PROXY_PREFIXES } from '@marimo-hub/api';
 import { ConfigError, createFromEnvAsync, isConfigError } from '@marimo-hub/config';
 import { configureLogLevel } from '@marimo-hub/core/logs';
 import { compressResponse } from './compression';
+import { readDeploymentSkills } from './deploymentSkills';
 import { validateServerEnv } from './env';
 import { startServerLifecycle } from './serverLifecycle';
 import { logEvent } from './log';
@@ -175,6 +176,8 @@ export async function bootstrap(
 				}),
 			prepareDeps: async (deps) => {
 				await prepareDeps?.(deps);
+				if (validatedEnv.MARIMOHUB_SKILLS_DIR !== undefined)
+					deps.deploymentSkills = await readDeploymentSkills(validatedEnv.MARIMOHUB_SKILLS_DIR);
 				if (validatedEnv.OTEL_SDK_DISABLED?.toLowerCase() !== 'true')
 					deps.exportChatTrace = exportChatTrace;
 				deps.sandbox.thumbnailDeadline = () => thumbnailDeadline;

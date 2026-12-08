@@ -195,6 +195,28 @@ it('inherits org and project instructions and loads skills, refreshing on the ne
 	expect(JSON.stringify(updated)).not.toContain('Use project conventions.');
 });
 
+it('lists image skill paths and loads their instructions without an integration', async () => {
+	const model = chatModel(
+		toolCallStream('load_agent_skill', { name: 'seasonal' }),
+		textStream('Done'),
+	);
+	const { input } = await contextFixture(model);
+	input.deps.deploymentSkills = [
+		{
+			name: 'seasonal',
+			directory: '/skills/anomalies/seasonal',
+			description: 'Find seasonal anomalies',
+			content: 'Run scripts/seasonal.py',
+		},
+	];
+	await executeTurn(input);
+	const first = JSON.stringify(model.doStreamCalls[0].prompt);
+	expect(first).toContain('/skills/anomalies/seasonal');
+	expect(first).toContain('Find seasonal anomalies');
+	expect(first).not.toContain('Run scripts/seasonal.py');
+	expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('Run scripts/seasonal.py');
+});
+
 async function contextFixture(model = chatModel(textStream('Done'))) {
 	const bucket = await createInitializedBucket();
 	const options = { bucket, registry: defaultRegistry() };
@@ -248,25 +270,32 @@ it('finishes the turn and saves a notice when an external server is unavailable'
 	expect(model.doStreamCalls[0].tools?.some(({ name }) => name === 'list_catalog')).toBe(true);
 });
 
-it('fails before contacting the model on skill collisions and permits retry after repair', async () => {
-	const { integrations, org, model, input } = await contextFixture();
-	const config = { skills: [{ name: 'shared', content: 'Skill body' }] };
-	await org.create({ kind: 'agent_context', name: 'org', config }, ACTOR);
-	const local = await integrations.create(
-		input.pid,
-		{ kind: 'agent_context', name: 'project', config },
-		ACTOR,
-	);
-	await expect(executeTurn(input)).rejects.toThrow('Duplicate agent skill');
-	expect(model.doStreamCalls).toHaveLength(0);
-	const failed = await getConversation(input);
-	expect(failed.conversation.pending).toBeUndefined();
-	expect(failed.conversation.last_error).toBeTruthy();
-	await integrations.update(input.pid, local.id, { enabled: false }, ACTOR);
-	const recovered = await executeTurn(input);
-	expect(model.doStreamCalls).toHaveLength(1);
-	expect(recovered.conversation.last_error).toBeUndefined();
-});
+it.each(['org', 'deployment'])(
+	'rejects a project skill colliding with a %s skill and permits retry after repair',
+	async (source) => {
+		const { integrations, org, model, input } = await contextFixture();
+		const config = { skills: [{ name: 'shared', content: 'Skill body' }] };
+		if (source === 'org') await org.create({ kind: 'agent_context', name: 'org', config }, ACTOR);
+		else
+			input.deps.deploymentSkills = [
+				{ name: 'shared', content: 'Image instructions', directory: '/skills/shared' },
+			];
+		const local = await integrations.create(
+			input.pid,
+			{ kind: 'agent_context', name: 'project', config },
+			ACTOR,
+		);
+		await expect(executeTurn(input)).rejects.toThrow('Duplicate agent skill');
+		expect(model.doStreamCalls).toHaveLength(0);
+		const failed = await getConversation(input);
+		expect(failed.conversation.pending).toBeUndefined();
+		expect(failed.conversation.last_error).toBeTruthy();
+		await integrations.update(input.pid, local.id, { enabled: false }, ACTOR);
+		const recovered = await executeTurn(input);
+		expect(model.doStreamCalls).toHaveLength(1);
+		expect(recovered.conversation.last_error).toBeUndefined();
+	},
+);
 
 it('does not disclose a context backend failure or call the model with partial context', async () => {
 	const { integrations, model, input } = await contextFixture();

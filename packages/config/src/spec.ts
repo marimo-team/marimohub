@@ -1774,6 +1774,13 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						example: 'app',
 					},
 					{
+						id: 'MARIMOHUB_SKILLS_DIR',
+						name: 'Deployment skills directory',
+						description:
+							'Absolute path to the deployment skill tree shared by the Node server and sandbox images.',
+						example: '/opt/marimohub/skills',
+					},
+					{
 						id: 'MARIMOHUB_STATIC_ROOT',
 						name: 'Static root',
 						description: "Directory containing the web UI's static files.",

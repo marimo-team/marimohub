@@ -1,10 +1,10 @@
-import { parse } from 'yaml';
+import { agentSkillDescription } from './agentSkill';
+import type { AgentSkill } from './agentSkill';
 import { ValidationError } from '../../errors';
 import { isRecord } from '../../internal/validation';
 import type { SessionRender } from '../../ports/integrations';
 import type { RenderedIntegration } from './bundle';
-import type { ResolvedAgentContext } from './contracts';
-import { agentContextConfig, parseAgentJson, validateAgentSkills } from './kinds/agentContext';
+import { agentContextConfig, parseAgentJson, collectAgentSkills } from './kinds/agentContext';
 
 export const AGENT_CONTEXT_DIR = '/tmp/marimohub-integrations/agent-context';
 export const AGENT_HOME_FILES_MANIFEST = `${AGENT_CONTEXT_DIR}/home-files.json`;
@@ -41,8 +41,7 @@ export type AgentContextSource = Pick<RenderedIntegration, 'name' | 'kind' | 'sc
 
 export function resolveAgentContext(sources: readonly AgentContextSource[]) {
 	const instructions = { org: [] as string[], project: [] as string[] };
-	const resolvedSkills: ResolvedAgentContext['skills'] = [];
-	const skills = new Set<string>();
+	const skills = new Map<string, AgentSkill>();
 	let opencode: Record<string, unknown> = {};
 	let claude: Record<string, unknown> | undefined;
 	// Project settings enter first; org settings have final precedence regardless of instance name.
@@ -52,10 +51,8 @@ export function resolveAgentContext(sources: readonly AgentContextSource[]) {
 		if (item.kind !== 'agent_context')
 			throw new ValidationError('Only agent_context can render agent context.');
 		const config = agentContextConfig.parse(item.config);
-		validateAgentSkills(config, skills);
+		collectAgentSkills(config, skills);
 		if (config.instructions) instructions[item.scope ?? 'project'].push(config.instructions);
-		for (const skill of config.skills ?? [])
-			resolvedSkills.push({ ...skill, description: agentSkillDescription(skill.content) });
 		if (config.opencode_json)
 			opencode = mergeAgentSettings(opencode, parseAgentJson(config.opencode_json));
 		if (config.claude_settings_json)
@@ -64,7 +61,15 @@ export function resolveAgentContext(sources: readonly AgentContextSource[]) {
 	const org = instructions.org.join('\n\n');
 	const project = instructions.project.join('\n\n');
 	const content = org && project ? `${org}\n\n## Project\n\n${project}` : org || project;
-	return { instructions: content, skills: resolvedSkills, opencode, claude };
+	return {
+		instructions: content,
+		skills: Array.from(skills.values(), (skill) => ({
+			...skill,
+			description: agentSkillDescription(skill.content),
+		})),
+		opencode,
+		claude,
+	};
 }
 
 export function composeAgentContext(rendered: RenderedIntegration[]): SessionRender['files'] {
@@ -96,17 +101,4 @@ export function composeAgentContext(rendered: RenderedIntegration[]): SessionRen
 		content: JSON.stringify(opencode, null, 2),
 	});
 	return files;
-}
-
-function agentSkillDescription(content: string): string | undefined {
-	const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
-	if (!frontmatter) return undefined;
-	try {
-		const metadata: unknown = parse(frontmatter[1], { maxAliasCount: 0 });
-		return isRecord(metadata) && typeof metadata.description === 'string'
-			? metadata.description.slice(0, 2000)
-			: undefined;
-	} catch {
-		return undefined;
-	}
 }
