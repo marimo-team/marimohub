@@ -31,9 +31,9 @@ export function SqlReadinessChecklist({
 				<h4 id="sql-readiness-title" className="text-xs font-semibold">
 					Run SQL readiness
 				</h4>
-				<p className="mt-0.5 text-xs text-muted-foreground">
-					{isError ? 'Could not check SQL readiness.' : 'Checking this configuration…'}
-				</p>
+				{isError && (
+					<p className="mt-0.5 text-xs text-muted-foreground">Could not check SQL readiness.</p>
+				)}
 			</section>
 		);
 	}

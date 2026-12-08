@@ -1,3 +1,4 @@
+import { PageFallback } from '@/components/ui/PageFallback';
 import { SessionStopDialog } from '@/components/ui/SessionStopDialog';
 import type { InitialRoutes } from '@/lib/initialRoute';
 import { useSearchAccess } from '@/hooks/useSearchAccess';
@@ -202,14 +203,6 @@ function AuthGate({ children }: { children: React.ReactNode }) {
 	}
 
 	return children;
-}
-
-function PageFallback() {
-	return (
-		<div className="flex flex-1 flex-col items-center justify-center gap-3 text-muted-foreground">
-			<div className="size-8 animate-spin rounded-full border-[3px] border-border border-t-primary" />
-		</div>
-	);
 }
 
 function StandardLayout({ initialRoutes }: { initialRoutes: InitialRoutes }) {

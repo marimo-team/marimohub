@@ -1,3 +1,4 @@
+import { PageFallback } from '@/components/ui/PageFallback';
 import { CalendarClock } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import { useCapabilitiesQuery, useJobNotebooksQuery, useProjectQuery } from '@/api/hooks';
@@ -9,12 +10,7 @@ export function ProjectJobsPage() {
 	const capabilities = useCapabilitiesQuery();
 	const notebooks = useJobNotebooksQuery(pid, capabilities.data?.jobs?.available === true);
 	const items = notebooks.data?.pages.flatMap((page) => page.items) ?? [];
-	if (capabilities.isPending)
-		return (
-			<output className="m-auto p-8 text-sm text-muted-foreground">
-				Checking job availability…
-			</output>
-		);
+	if (capabilities.isPending) return <PageFallback />;
 	if (capabilities.isError)
 		return (
 			<div role="alert" className="m-auto space-y-3 p-8">
@@ -39,7 +35,7 @@ export function ProjectJobsPage() {
 			subtitle="Schedule notebook runs and inspect their results."
 		>
 			{notebooks.isPending ? (
-				<output className="block text-sm text-muted-foreground">Loading notebooks…</output>
+				<PageFallback />
 			) : notebooks.isError && !notebooks.data ? (
 				<div role="alert" className="rounded-lg border border-destructive/30 p-4 text-sm">
 					<p>{notebooks.error.message}</p>
