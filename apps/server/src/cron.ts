@@ -9,7 +9,9 @@ import {
 } from '@marimo-hub/api';
 import type { ApiDeps, JobsConfig } from '@marimo-hub/api';
 import {
+	asFilesystemSnapshots,
 	MaintenanceLock,
+	NotFoundError,
 	Millis,
 	mapWithConcurrency,
 	notificationRouter,
@@ -232,7 +234,22 @@ function startRetention(
 			name: 'notebook_gc',
 			run: async (step) => {
 				// Project cleanup owns its subtree; run it before per-notebook cleanup.
-				const projectsSwept = await step(() => projects.sweepDeletedProjects());
+				const snapshots = asFilesystemSnapshots(deps.compute);
+				let projectSnapshotsReaped = 0;
+				const projectsSwept = await step(() =>
+					projects.sweepDeletedProjects(
+						undefined,
+						snapshots &&
+							(async (id) => {
+								try {
+									await snapshots.deleteSnapshot(id);
+									projectSnapshotsReaped++;
+								} catch (error) {
+									if (!(error instanceof NotFoundError)) throw error;
+								}
+							}),
+					),
+				);
 				const { purged, snapshotsReaped } = await step(async () => {
 					const swept = await notebooks.sweepDeletedNotebooks();
 					// Finish provider cleanup even if GC returns after the loop deadline.
@@ -245,7 +262,7 @@ function startRetention(
 				return {
 					projects_swept: projectsSwept,
 					notebooks_swept: purged,
-					snapshots_reaped: snapshotsReaped,
+					snapshots_reaped: snapshotsReaped + projectSnapshotsReaped,
 				};
 			},
 		},

@@ -1,75 +1,56 @@
 # Notebook moves
 
-`NotebookMoveService` moves one notebook and its hidden preview runtimes to another project.
-The [user guide](../docs/organizing-projects.md#move-a-notebook-to-another-project) lists what
-moves, what stays, and what must finish before a move.
+`NotebookMoveService` moves a notebook and its hidden preview runtimes between projects.
+See the [user guide](../docs/organizing-projects.md#move-a-notebook-to-another-project) for prerequisites and what moves with the notebook.
 
 ## Requests
 
-`POST /api/v1/projects/{pid}/notebooks/{nid}/move` takes `{ "destination_project_id": "proj-…" }`.
-`If-Match` carries the notebook's `updated_at`. Repeating the request resumes an interrupted move.
-The caller needs a manager or admin role, `project.read`, and `notebook.manage` in both projects.
-Token scopes and the notebook's security labels apply.
-The destination project or the notebook must keep at least the source project's label restrictions.
-
-`DELETE …/notebooks/{nid}/move` cancels a move that has not published.
-It needs `project.read` and `notebook.manage` in the source, with the notebook's labels.
+- `POST /api/v1/projects/{pid}/notebooks/{nid}/move` takes `{ "destination_project_id": "proj-…" }` and the notebook's `updated_at` in `If-Match`. The caller needs a manager or admin role, `project.read`, and `notebook.manage` in both projects. Token scopes and notebook security labels apply. The destination project or notebook must retain the source project's label restrictions.
+- `DELETE …/notebooks/{nid}/move` cancels an unpublished move. It requires `project.read`, `notebook.manage`, and clearance for the notebook in the source project.
 
 ## Fence
 
-The move writes `move_id` into the notebook's `meta.json` and each hidden runtime's
-`preview-runtime.json`. Every writer already reads or compare-and-swaps these records, so ordinary
-reads and writes pay no extra cost. The fencing CAS also proves that the metadata still matches
-the request's `If-Match`.
+A CAS verifies the source metadata against `If-Match` and stamps `move_id` on the notebook's
+`meta.json`. Hidden runtimes carry the same fence in `preview-runtime.json`. Fenced reads raise
+`MoveInProgressError` (HTTP 409, `MOVE_IN_PROGRESS`). It extends `NotFoundError` so search,
+scheduling, and reconciliation skip fenced notebooks.
 
-While the fence is present, `getNotebook` throws `MoveInProgressError` (409 `MOVE_IN_PROGRESS` in
-the API). This stops editors, the job scheduler, previews, and uploads. The error extends
-`NotFoundError`, so internal callers that skip missing notebooks also skip a moving one. Examples
-are search crawls, schedulers, and session reconciliation. The move then takes the workspace
-mutation lease and each job operation claim once, so writers admitted before the fence finish first.
-
-After the fence, one catalog CAS sets `moving: { move_id, destination_project_id }` on the source
-catalog entry. List responses show `moving: { destination_project_id }` from the snapshot they
-already read, so lists pay no extra cost. A resumed or taken-over move finds its own stamp and skips
-the write. Cancellation and preflight failures clear the catalog stamp before they delete the
-record. A leftover catalog stamp therefore always has a record that `DELETE …/move` can clear.
+The move stamps the source catalog entry with its move ID and destination. Lists expose the
+destination from that snapshot. The executor then acquires the workspace mutation lease and each
+job operation claim to drain writers admitted before the fence.
 
 ## Copy and publication
 
-Each record owner copies its own records under the move record through a `copyForMove` helper.
-The owners are notebooks, thumbnails, uploads, jobs, job runs, proposals, sessions, and previews.
-The copies carry the same fence. They are not in the destination catalog, so a direct read returns
-404 until the copied `meta.json` lands, and 409 after it.
+Each record owner copies its data. Direct destination reads return 404 until the fenced metadata
+arrives, then 409 until the fence clears. Each executor stages the active local workspace in its
+own directory. Destination metadata selects a completed copy, which retries reuse. Late writes
+from another executor stay invisible. Abandoned directories can survive until the notebook moves
+again or is hard-deleted. See [workspace storage](./bucket_spec.md#311-local-and-git-workspaces).
 
-One `mutateSnapshot` write publishes the move. It removes the source entry, adds the destination
-entry with its job index, and sets `search_refresh` on both projects. Search hides stale results
-and crawls both projects again. The executor then clears the destination fence, finishes the other
-owners' cleanup, and deletes the source objects, `meta.json` first.
+During a rolling deployment, wait until every hub process supports `workspace_generation` before starting or resuming moves.
+
+A single `mutateSnapshot` CAS checks the source move stamp, transfers the catalog entry and its
+job index, and sets `search_refresh` on both projects. Cancellation clears the stamp before
+deleting destination objects. After publication, the executor clears the destination fence and
+removes source objects, `meta.json` first.
 
 ## Leases and retries
 
-The record at `_system/notebook-moves/{nid}.json` moves through the phases `preparing`, `copying`,
-`published`, and `complete`. Its executor holds a one-minute lease and renews it while it runs.
-An executor that fails drops its lease, so a repeated request resumes at once. While another
-executor holds a live lease, a repeated request or a cancellation returns 409. After the lease
-expires, a repeated request takes the move over and resumes from the last phase.
+The move record at `_system/notebook-moves/{nid}.json` advances through `preparing`, `copying`,
+`published`, and `complete`. The executor renews a one-minute lease and releases it on ordinary
+failure. A retry or cancellation returns 409 while another executor holds a live lease.
 
-Retries verify copied bytes before publication. An executor re-checks its lease before the catalog
-write and before it deletes source objects, so a stale executor stops instead of publishing. A
-completed record stays until the notebook moves again or is hard-deleted. A replayed request then
-returns the result without a second copy.
+After lease expiry, repeat the POST to resume. Retries verify existing copies before publication.
+Replaying a completed move returns its result. The record stays until the next move or hard deletion.
+Cancellation during copying enters `cancelling`. Both cancellation and preflight rollback enter
+`releasing` to clear the source fence and remove the record. Repeat the DELETE to finish either phase.
 
 ## Stuck moves
 
-- **Preflight failures** (sessions, runs, uploads, previews, or a changed notebook) release the
-  notebook at once. No record remains.
-- **Failures while copying** (lost connection, revoked authorization, destination limits) leave the
-  notebook unopenable in both projects. The source list shows it as moving. Repeat the request to
-  resume, or call `DELETE …/move` to remove the destination copies and restore the source.
-  Cancellation refuses once the catalog shows the publication.
-- **Failures after publication** need only a repeated request. The destination already serves the
-  notebook.
-- **A fence without a record** comes only from a lost move. `DELETE …/move` clears it.
+- **Preflight failed.** The move releases the notebook. Resolve the reported issue before retrying.
+- **Copy interrupted.** The source list shows the notebook as moving. Resume with POST or use DELETE to restore the source. On stores with a 1,024-byte key limit, the destination prefix can make a long path exceed that limit. Cancel, shorten the path at the source, and retry. Paths accepted by folder import fit.
+- **Already published.** Repeat the POST to finish cleanup. Publication closes the cancellation window.
+- **Source fence without a record.** DELETE clears the orphaned fence.
+- **Cleanup in flight.** Each destructive cleanup write claims the move record by CAS until storage acknowledges it. The `cleanup` field blocks takeover even after lease expiry. If the executor can no longer acknowledge the write, drain all hub writers and outstanding storage requests. Read the move record from the active metadata backend. In a single ETag CAS, remove `cleanup` and set `lease` to `null`, preserving all other fields. Restart writers. Retry DELETE for `cancelling` or `releasing`, or POST for other phases.
 
-Catalog recovery refuses to run while any move is not `complete`. Repeat or cancel each move
-through the API before you stop the writers.
+Finish or cancel pending moves before catalog recovery.

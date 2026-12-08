@@ -203,11 +203,17 @@ export class MigrationService {
 	}
 
 	private async readCompleted(): Promise<void> {
+		let failure: { error: unknown } | undefined;
 		for (const migration of this.migrations) {
 			if (this.completed.has(migration.id) || !this.ready(migration.id)) continue;
-			const { state } = await this.readState(migration.id);
-			if (state?.status === 'complete') this.completed.add(migration.id);
+			try {
+				const { state } = await this.readState(migration.id);
+				if (state?.status === 'complete') this.completed.add(migration.id);
+			} catch (error) {
+				failure ??= { error };
+			}
 		}
+		if (failure) throw failure.error;
 	}
 
 	private async readState(id: string): Promise<{ state?: MigrationState; etag?: string }> {

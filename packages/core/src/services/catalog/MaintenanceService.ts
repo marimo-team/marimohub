@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { mapWithConcurrency } from '../../concurrency';
+import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 import { PreconditionFailedError } from '../../errors';
 import type { Bucket } from '../../ports/bucket';
 import { Millis } from '../../duration';
@@ -97,17 +99,17 @@ export class MaintenanceService {
 
 		let deleted = 0;
 		for (let page = 0; page < maxPages; page++) {
+			const listing = await this.bucket.list({
+				prefix: paths.snapshotsPrefix,
+				startAfter: cursor.after,
+				limit: pageSize,
+			});
 			const catalogObj = await this.bucket.get(paths.catalog);
 			if (!catalogObj) return deleted;
 			const catalog = await readStored(CatalogSchema, catalogObj, paths.catalog);
 			const protectedKeys = new Set([paths.snapshot(catalog.current_snapshot_id)]);
 			if (catalog.previous_snapshot_id)
 				protectedKeys.add(paths.snapshot(catalog.previous_snapshot_id));
-			const listing = await this.bucket.list({
-				prefix: paths.snapshotsPrefix,
-				startAfter: cursor.after,
-				limit: pageSize,
-			});
 			const objects = listing.objects.map((object) => ({
 				key: object.key,
 				uploaded: object.uploaded.getTime(),
@@ -118,9 +120,27 @@ export class MaintenanceService {
 			);
 			// Anything displaced from this prefix's newest N cannot be in the full scan's newest N.
 			const cutoff: number = cursor.cutoff;
-			const expired = candidates
+			const eligible = candidates
 				.slice(keepLast)
 				.filter((object) => object.uploaded < cutoff && !protectedKeys.has(object.key));
+			// A writer based on this head can still publish its staged child. Listing before
+			// reading the head ensures every candidate was already staged at that point.
+			const inspected = await mapWithConcurrency(
+				eligible,
+				BUCKET_SCAN_CONCURRENCY,
+				async (candidate) => {
+					const body = await this.bucket.get(candidate.key);
+					if (!body) return candidate;
+					try {
+						const snapshot = await body.json<{ parent_snapshot_id?: string } | null>();
+						return snapshot?.parent_snapshot_id === catalog.current_snapshot_id ? null : candidate;
+					} catch (error) {
+						if (!(error instanceof SyntaxError)) throw error;
+						return candidate;
+					}
+				},
+			);
+			const expired = inspected.filter((candidate) => candidate !== null);
 			if (expired.length > 0) {
 				await this.bucket.delete(expired.map((object) => object.key));
 				deleted += expired.length;

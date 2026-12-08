@@ -398,9 +398,8 @@ export interface ProvisionOptions {
 	/** How to load the cached workspace into the sandbox. Defaults to mount-or-copy. */
 	workspaceLoadMode?: WorkspaceLoadMode;
 	/**
-	 * Bucket prefix to load the workspace from. Defaults to the notebook's mutable
-	 * `workspace/` mirror; synced sources pass their current immutable
-	 * `versions/{vid}/workspace/` prefix instead.
+	 * Bucket prefix for the current local workspace or immutable synced version.
+	 * The default is the original local workspace of a notebook that has never moved.
 	 */
 	workspacePrefix?: string;
 	/** Overrides workspace files. Object restores include these files in the first batch. */
@@ -2101,10 +2100,16 @@ export class SandboxProvisioner {
 		if (opts?.persistEdits === false)
 			return { critical: { status: 'not_required', reason: 'discard' }, workspace: skipped };
 		let source;
+		let workspaceGeneration: string | undefined;
 		try {
-			source =
-				opts?.publicationToken?.source ??
-				(await notebooks.getNotebook(projectId, notebookId)).source;
+			if (opts?.publicationToken) {
+				source = opts.publicationToken.source;
+				workspaceGeneration = opts.publicationToken.workspaceGeneration;
+			} else {
+				const notebook = await notebooks.getNotebook(projectId, notebookId);
+				source = notebook.source;
+				workspaceGeneration = notebook.meta.workspace_generation;
+			}
 		} catch (cause) {
 			return {
 				critical: { status: 'failed', code: 'SOURCE_UNAVAILABLE', retryable: true, cause },
@@ -2241,6 +2246,7 @@ export class SandboxProvisioner {
 					policy.entryNotebook,
 					notebooks.workspace.limits,
 					htmlSnapshots,
+					workspaceGeneration,
 				);
 			},
 		});

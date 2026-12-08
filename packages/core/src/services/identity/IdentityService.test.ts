@@ -74,8 +74,10 @@ describe('IdentityService', () => {
 
 		it('shares concurrent unchanged writes and skips an unchanged stored profile after restart', async () => {
 			const user = { id: uid('burst'), email: 'ada@x.io', name: 'Ada' };
+			const get = vi.spyOn(bucket, 'get');
 			const put = vi.spyOn(bucket, 'put');
 			await Promise.all(Array.from({ length: 20 }, () => identities.upsert(user)));
+			expect(get).toHaveBeenCalledOnce();
 			expect(put).toHaveBeenCalledOnce();
 			await new IdentityService(bucket).upsert(user);
 			expect(put).toHaveBeenCalledOnce();

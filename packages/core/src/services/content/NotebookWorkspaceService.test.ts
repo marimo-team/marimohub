@@ -160,6 +160,56 @@ describe('NotebookWorkspaceService', () => {
 		await expect(service.stat(PROJECT_ID, NOTEBOOK_ID, 'copy')).rejects.toThrow('not found');
 	});
 
+	it('reads, edits, uploads, and deletes files in the moved workspace generation', async () => {
+		const { projects, notebooks, catalog, moves } = createServices(bucket);
+		await catalog.initialize(ACTOR);
+		const from = await projects.createProject({ name: 'Source', description: '' }, ACTOR);
+		const to = await projects.createProject({ name: 'Destination', description: '' }, ACTOR);
+		const notebook = await notebooks.createNotebook(
+			from.id,
+			{
+				title: 'Moved notebook',
+				description: '',
+				code: 'print(1)',
+				workspaceFiles: [{ path: 'data/values.csv', bytes: encode('original') }],
+			},
+			ACTOR,
+		);
+		const nid = notebook.id;
+		await moves.move({
+			source: from.id,
+			destination: to.id,
+			notebookId: nid,
+			actor: ACTOR,
+			expectedVersion: notebook.updated_at,
+			authorize: async () => {},
+		});
+		const legacy = paths.project(to.id).notebook(nid);
+		await bucket.put(legacy.workspaceFile('data/values.csv'), 'obsolete');
+		await bucket.put(legacy.workspaceFile('data/deleted.csv'), 'obsolete');
+
+		const workspace = notebooks.workspace;
+		expect((await workspace.list(to.id, nid, 'data')).items.map((item) => item.path)).toEqual([
+			'data/values.csv',
+		]);
+		expect((await workspace.read(to.id, nid, 'data/values.csv')).bytes).toEqual(encode('original'));
+		await workspace.write(to.id, nid, 'data/values.csv', encode('edited'), ACTOR);
+		await workspace.copy(to.id, nid, 'data', 'copy');
+		expect((await workspace.read(to.id, nid, 'copy/values.csv')).bytes).toEqual(encode('edited'));
+		expect(await workspace.search(to.id, nid, 'deleted.csv')).toEqual([]);
+		await workspace.delete(to.id, nid, 'data');
+		await expect(workspace.stat(to.id, nid, 'data')).rejects.toThrow('not found');
+
+		const upload = await workspace.startUpload(to.id, nid, { path: 'upload.txt', size: 3 }, ACTOR);
+		await workspace.putUploadPart(to.id, nid, upload.id, 1, encode('new'), ACTOR);
+		await workspace.completeUpload(to.id, nid, upload.id, ACTOR);
+		expect((await workspace.read(to.id, nid, 'upload.txt')).bytes).toEqual(encode('new'));
+		expect(await bucket.head(legacy.workspaceFile('upload.txt'))).toBeNull();
+		expect(await (await bucket.get(legacy.workspaceFile('data/values.csv')))!.text()).toBe(
+			'obsolete',
+		);
+	});
+
 	describe('published local source files', () => {
 		async function setup() {
 			const { catalog, projects, notebooks } = createServices(bucket, undefined, {

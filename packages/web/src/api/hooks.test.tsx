@@ -1215,6 +1215,51 @@ describe('delete mutations and the apps gallery cache', () => {
 });
 
 describe('job history polling', () => {
+	it('resumes pagination when a pruned history grows past one page again', async () => {
+		const run = (id: number) => ({
+			run_id: String(id),
+			status: 'succeeded',
+			queued_at: new Date(id * 1_000).toISOString(),
+		});
+		let visible = [4, 3, 2, 1];
+		const fetch = stubFetch(async (input) => {
+			const cursor = new URL(String(input), 'http://localhost').searchParams.get('cursor');
+			const start = cursor ? visible.indexOf(Number(cursor)) + 1 : 0;
+			const items = visible.slice(start, start + 2).map(run);
+			return jsonOk({
+				items,
+				next_cursor: start + items.length < visible.length ? items.at(-1)?.run_id : null,
+			});
+		});
+		const { result } = renderHookWithClient(() => useJobRunsQuery(PID, NID, 'job'), {
+			toaster: false,
+		});
+		await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+		await act(async () => {
+			await result.current.fetchNextPage();
+		});
+		await waitFor(() => expect(result.current.data).toEqual(visible.map(run)));
+
+		visible = [4, 3];
+		await act(async () => {
+			await result.current.refetch();
+		});
+		await waitFor(() => expect(result.current.data).toEqual(visible.map(run)));
+		expect(result.current.hasNextPage).toBe(false);
+
+		visible = [5, 4, 3];
+		await act(async () => {
+			await result.current.refetch();
+		});
+		await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+		await act(async () => {
+			await result.current.fetchNextPage();
+		});
+		await waitFor(() => expect(result.current.hasNextPage).toBe(false));
+		expect(urlsOf(fetch).at(-1)).toContain('cursor=4');
+		expect(result.current.data).toEqual(visible.map(run));
+	});
+
 	it('removes pruned runs when the server returns the entire remaining history', async () => {
 		const retained = { run_id: 'recent', status: 'succeeded', queued_at: '2026-12-01T12:00:00Z' };
 		const pruned = { run_id: 'older', status: 'succeeded', queued_at: '2026-10-01T12:00:00Z' };

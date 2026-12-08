@@ -28,6 +28,7 @@ import type { NotebookId, ProjectId, UserId } from '../../ids';
 import {
 	normalizeWorkspaceDirectoryInput,
 	normalizeWorkspacePathInput,
+	resolveNotebookWorkspace,
 	workspaceMimeType,
 	workspacePathName,
 } from '../../integrations/workspaceFiles';
@@ -95,6 +96,7 @@ interface WorkspaceContext {
 	hiddenSnapshot: string | undefined;
 	detail: NotebookDetail;
 	prefix: string | null;
+	publishedFiles: ReadonlyMap<string, string>;
 }
 
 function visibleWorkspacePath(context: WorkspaceContext, path: string): string {
@@ -212,7 +214,7 @@ export class NotebookWorkspaceService {
 		if (!context.prefix) return { items: [] };
 		const directory = normalizeWorkspaceDirectoryInput(path);
 		const prefix = `${context.prefix}${directory ? `${directory}/` : ''}`;
-		if (context.detail.source.type === 'local' && context.detail.source.publication) {
+		if (context.publishedFiles.size > 0) {
 			let state: { raw?: string; overlay: number } = { overlay: -1 };
 			if (cursor) {
 				try {
@@ -224,7 +226,7 @@ export class NotebookWorkspaceService {
 				}
 			}
 			const overlays = new Map<string, WorkspaceFileItem>();
-			for (const item of await this.criticalFiles(context, projectId, notebookId)) {
+			for (const item of await this.criticalFiles(context)) {
 				if (directory && !item.path.startsWith(`${directory}/`)) continue;
 				const relative = item.path.slice(directory ? directory.length + 1 : 0);
 				const child = relative.split('/')[0];
@@ -288,38 +290,14 @@ export class NotebookWorkspaceService {
 		};
 	}
 
-	private async criticalFiles(
-		context: WorkspaceContext,
-		projectId: ProjectId,
-		notebookId: NotebookId,
-	): Promise<WorkspaceFileItem[]> {
-		const source = context.detail.source;
-		if (source.type !== 'local' || !source.publication) return [];
+	private async criticalFiles(context: WorkspaceContext): Promise<WorkspaceFileItem[]> {
 		return Promise.all(
-			[workspaceSourcePolicy(source).entryNotebook, 'pyproject.toml'].map(async (relative) => {
-				const object = await this.bucket.head(
-					this.criticalFileKey(context, projectId, notebookId, relative)!,
-				);
+			Array.from(context.publishedFiles, async ([relative, key]) => {
+				const object = await this.bucket.head(key);
 				if (!object) throw new NotFoundError(`Committed workspace entry ${relative} is missing`);
 				return fileItem(relative, object);
 			}),
 		);
-	}
-
-	private criticalFileKey(
-		context: WorkspaceContext,
-		projectId: ProjectId,
-		notebookId: NotebookId,
-		relative: string,
-	): string | undefined {
-		const source = context.detail.source;
-		if (source.type !== 'local' || !source.publication) return;
-		const version = paths
-			.project(projectId)
-			.notebook(notebookId)
-			.version(source.current_version_id);
-		if (relative === workspaceSourcePolicy(source).entryNotebook) return version.code;
-		if (relative === 'pyproject.toml') return version.deps;
 	}
 
 	async stat(
@@ -330,7 +308,7 @@ export class NotebookWorkspaceService {
 		const context = await this.context(projectId, notebookId);
 		if (!context.prefix) throw new NotFoundError('Workspace entry not found');
 		const relative = visibleWorkspacePath(context, path);
-		const key = this.criticalFileKey(context, projectId, notebookId, relative);
+		const key = context.publishedFiles.get(relative);
 		if (key) {
 			const object = await this.bucket.head(key);
 			if (!object) throw new NotFoundError(`Committed workspace file ${relative} not found`);
@@ -347,9 +325,7 @@ export class NotebookWorkspaceService {
 		const context = await this.context(projectId, notebookId);
 		if (!context.prefix) throw new NotFoundError('Workspace file not found');
 		const relative = visibleWorkspacePath(context, path);
-		const key =
-			this.criticalFileKey(context, projectId, notebookId, relative) ??
-			`${context.prefix}${relative}`;
+		const key = context.publishedFiles.get(relative) ?? `${context.prefix}${relative}`;
 		const head = await this.bucket.head(key);
 		if (!head || key.endsWith('/')) throw new NotFoundError(`Workspace file ${relative} not found`);
 		if (head.size > this.limits.maxFileBytes) {
@@ -397,7 +373,7 @@ export class NotebookWorkspaceService {
 				}
 			}
 			if (matchesSearch(relative)) {
-				const canonical = this.criticalFileKey(context, projectId, notebookId, relative);
+				const canonical = context.publishedFiles.get(relative);
 				results.set(
 					relative,
 					fileItem(relative, canonical ? ((await this.bucket.head(canonical)) ?? object) : object),
@@ -405,7 +381,7 @@ export class NotebookWorkspaceService {
 			}
 			if (results.size >= MAX_WORKSPACE_SEARCH_RESULTS) break;
 		}
-		for (const item of await this.criticalFiles(context, projectId, notebookId)) {
+		for (const item of await this.criticalFiles(context)) {
 			if (matchesSearch(item.path)) results.set(item.path, item);
 		}
 		return [...results.values()].slice(0, MAX_WORKSPACE_SEARCH_RESULTS);
@@ -440,16 +416,12 @@ export class NotebookWorkspaceService {
 			throw new ResourceExhaustedError(`Workspace file exceeds ${this.limits.maxFileBytes} bytes`);
 		}
 		const key = `${context.prefix}${relative}`;
-		const existing = await this.bucket.head(key);
+		const existing = await this.bucket.head(context.publishedFiles.get(relative) ?? key);
 		if ((!existing && (await this.exists(context.prefix, relative))) || (createOnly && existing)) {
 			throw new ConflictError(`Workspace entry ${relative} already exists`);
 		}
 		await this.assertParentDirectories(context.prefix, relative);
-		await this.assertCapacity(
-			context.prefix,
-			existing ? 0 : 1,
-			bytes.byteLength - (existing?.size ?? 0),
-		);
+		await this.assertCapacity(context, existing ? 0 : 1, bytes.byteLength - (existing?.size ?? 0));
 
 		if (
 			relative === workspaceSourcePolicy(context.detail.source).entryNotebook ||
@@ -560,11 +532,7 @@ export class NotebookWorkspaceService {
 				)
 					throw new ConflictError(`Workspace entry ${record.path} already exists`);
 				await this.assertParentDirectories(context.prefix, record.path);
-				await this.assertCapacity(
-					context.prefix,
-					existing ? 0 : 1,
-					record.size - (existing?.size ?? 0),
-				);
+				await this.assertCapacity(context, existing ? 0 : 1, record.size - (existing?.size ?? 0));
 				await lease.heartbeat();
 				return async () => {
 					const object = await uploads.publishToBucket(
@@ -700,32 +668,30 @@ export class NotebookWorkspaceService {
 		await this.assertParentDirectories(context.prefix, target);
 
 		const sourceKey = `${context.prefix}${source}`;
-		const direct = await this.bucket.head(sourceKey);
-		const sourceObjects = direct
-			? [direct]
-			: (await listAllObjects(this.bucket, `${sourceKey}/`)).filter(
-					({ key }) => key.slice(context.prefix.length) !== context.hiddenSnapshot,
-				);
-		if (sourceObjects.length === 0) throw new NotFoundError(`Workspace entry ${source} not found`);
-		const additions = sourceObjects.filter((object) => {
-			const relative = object.key.slice(context.prefix.length);
-			return !isWorkspaceDirectoryMarkerPath(relative);
-		});
+		const direct = await this.bucket.head(context.publishedFiles.get(source) ?? sourceKey);
+		const files = direct
+			? new Map([[source, direct.size]])
+			: await this.workspaceFileSizes(context, `${source}/`);
+		if (context.hiddenSnapshot) files.delete(context.hiddenSnapshot);
+		if (files.size === 0) throw new NotFoundError(`Workspace entry ${source} not found`);
+		const additions = [...files].filter(([path]) => !isWorkspaceDirectoryMarkerPath(path));
 		await this.assertCapacity(
-			context.prefix,
+			context,
 			additions.length,
-			additions.reduce((total, object) => total + object.size, 0),
+			additions.reduce((sum, [, size]) => sum + size, 0),
 		);
 
 		const written: string[] = [];
 		try {
-			for (const object of sourceObjects) {
+			for (const relative of files.keys()) {
 				if (written.length > 0 && written.length % WORKSPACE_MUTATION_HEARTBEAT_EVERY === 0) {
 					await lease.heartbeat();
 				}
-				const suffix = direct ? '' : object.key.slice(sourceKey.length);
+				const suffix = relative.slice(source.length);
 				const targetKey = `${context.prefix}${target}${suffix}`;
-				const body = await this.bucket.get(object.key);
+				const body = await this.bucket.get(
+					context.publishedFiles.get(relative) ?? context.prefix + relative,
+				);
 				if (!body) throw new ConflictError(`Workspace entry ${source} changed during copy`);
 				await this.bucket.put(targetKey, await body.bytes(), { onlyIfNotExists: true });
 				written.push(targetKey);
@@ -912,15 +878,15 @@ export class NotebookWorkspaceService {
 	private async context(projectId: ProjectId, notebookId: NotebookId): Promise<WorkspaceContext> {
 		const detail = await this.owner.getNotebook(projectId, notebookId);
 		const nb = paths.project(projectId).notebook(notebookId);
-		const prefix =
-			detail.source.type === 'local'
-				? nb.workspacePrefix
-				: detail.source.current_version_id
-					? nb.version(detail.source.current_version_id).workspacePrefix
-					: null;
+		const { prefix, publishedFiles } = resolveNotebookWorkspace(
+			nb,
+			detail.source,
+			detail.meta.workspace_generation,
+		);
 		return {
 			detail,
 			prefix,
+			publishedFiles,
 			hiddenSnapshot: hiddenWorkspaceSnapshot(detail.source, this.htmlSnapshots),
 		};
 	}
@@ -986,18 +952,30 @@ export class NotebookWorkspaceService {
 		}
 	}
 
+	private async workspaceFileSizes(
+		context: WorkspaceContext & { prefix: string },
+		relativePrefix = '',
+	): Promise<Map<string, number>> {
+		const sizes = new Map<string, number>();
+		for (const object of await listAllObjects(this.bucket, context.prefix + relativePrefix)) {
+			sizes.set(object.key.slice(context.prefix.length), object.size);
+		}
+		for (const item of await this.criticalFiles(context)) {
+			if (item.path.startsWith(relativePrefix)) sizes.set(item.path, item.size!);
+		}
+		return sizes;
+	}
+
 	private async assertCapacity(
-		prefix: string,
+		context: WorkspaceContext & { prefix: string },
 		addedFiles: number,
 		addedBytes: number,
 	): Promise<void> {
-		const objects = (await listAllObjects(this.bucket, prefix)).filter(
-			(object) => !isWorkspaceDirectoryMarkerPath(object.key.slice(prefix.length)),
-		);
-		if (objects.length + addedFiles > this.limits.maxFiles) {
+		const sizes = await this.workspaceFileSizes(context);
+		const files = [...sizes].filter(([path]) => !isWorkspaceDirectoryMarkerPath(path));
+		if (files.length + addedFiles > this.limits.maxFiles)
 			throw new ResourceExhaustedError(`Workspace exceeds ${this.limits.maxFiles} files`);
-		}
-		const currentBytes = objects.reduce((total, object) => total + object.size, 0);
+		const currentBytes = files.reduce((sum, [, size]) => sum + size, 0);
 		if (currentBytes + addedBytes > this.limits.maxTotalBytes) {
 			throw new ResourceExhaustedError(`Workspace exceeds ${this.limits.maxTotalBytes} bytes`);
 		}

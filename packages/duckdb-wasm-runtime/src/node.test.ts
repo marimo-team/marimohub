@@ -624,6 +624,20 @@ describe.concurrent('DuckDB-Wasm data-query executor', () => {
 		}
 	}, 15_000);
 
+	it('preserves signs and scale in nested decimal query results', async ({ expect }) => {
+		const signal = new AbortController().signal;
+		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(signal);
+		try {
+			const result = await executor.execute(
+				dataQuery("SELECT {'amounts': [-0.01::DECIMAL(4,2), 0.20::DECIMAL(4,2)]}"),
+				signal,
+			);
+			expect(result.rows).toEqual([[{ amounts: ['-0.01', '0.20'] }]]);
+		} finally {
+			executor.terminate();
+		}
+	}, 15_000);
+
 	it('rejects multiple statements and ambient external access', async ({ expect }) => {
 		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(
 			new AbortController().signal,

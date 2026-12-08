@@ -19,6 +19,7 @@ import type {
 	EditorClaim,
 	EditorSandboxSharing,
 	NotebookId,
+	NotebookMeta,
 	PreviewId,
 	Project,
 	ProjectId,
@@ -1510,13 +1511,20 @@ const EDITOR_STOP_WAIT_MS = 10_000;
 
 class StartupCompletionRejectedError extends ConflictError {
 	override readonly name = 'StartupCompletionRejectedError';
-	constructor(readonly reason: 'claim' | 'expiry') {
+	constructor(readonly reason: 'claim' | 'expiry' | 'workspace') {
 		super(
-			reason === 'claim'
-				? 'The editor claim changed during startup'
-				: 'The prepared runtime has expired',
+			{
+				claim: 'The editor claim changed during startup',
+				expiry: 'The prepared runtime has expired',
+				workspace: 'The notebook moved during startup. Retry the session.',
+			}[reason],
 		);
 	}
+}
+
+function assertStartupWorkspace(current: NotebookMeta, requested: NotebookMeta): void {
+	if (current.workspace_generation !== requested.workspace_generation)
+		throw new StartupCompletionRejectedError('workspace');
 }
 
 async function rejectStartupCompletion(
@@ -1558,7 +1566,7 @@ async function validateStartupCompletion(
 	deps: ResolvedApiDeps,
 	user: AuthenticatedPrincipal,
 	session: Session,
-): Promise<void> {
+): Promise<NotebookMeta> {
 	if (
 		isPastAuthorizationDeadline(session, Date.now()) ||
 		(user.credential.expiresAt && Date.parse(user.credential.expiresAt) <= Date.now())
@@ -1607,6 +1615,7 @@ async function validateStartupCompletion(
 	);
 	if (deadline)
 		await sessions.tightenAuthorizationDeadline(session.project_id, session.session_id, deadline);
+	return notebook;
 }
 
 /** The caller supplies a freshly authenticated principal; stored receipts carry no authorization. */
@@ -1623,7 +1632,7 @@ export async function recoverNotebookSessionStart(input: {
 async function completeNotebookSessionStart(
 	{ deps, user }: Pick<Parameters<typeof recoverNotebookSessionStart>[0], 'deps' | 'user'>,
 	prepared: KnownObject<Session>,
-	{ verifyRuntime }: { verifyRuntime: boolean },
+	{ verifyRuntime, launchMeta }: { verifyRuntime: boolean; launchMeta?: NotebookMeta },
 ): Promise<Session> {
 	const { sessions } = deps.services;
 	const session = prepared.value;
@@ -1660,7 +1669,8 @@ async function completeNotebookSessionStart(
 					? new StartupCompletionRejectedError('expiry')
 					: error;
 			});
-		await validateStartupCompletion(deps, user, updated);
+		const current = await validateStartupCompletion(deps, user, updated);
+		if (launchMeta) assertStartupWorkspace(current, launchMeta);
 		return updated;
 	} catch (error) {
 		if (
@@ -1951,6 +1961,7 @@ async function startNotebookSessionOnce(
 		]);
 		if (meta.status === 'deleted' || projectNow.status === 'deleted')
 			throw new NotFoundError('Notebook not found');
+		assertStartupWorkspace(meta, notebook.meta);
 		if (failure) throw new ForbiddenError(`Session authorization is ${failure}`);
 		await recheckSessionAuthorization(projectNow, user, mode, fresh, meta.security_labels ?? null, {
 			ephemeral: authorization.ephemeral,
@@ -2020,7 +2031,9 @@ async function startNotebookSessionOnce(
 	}
 	const notebookPaths = paths.project(pid).notebook(nid);
 	const syncedVersionPaths = syncedVersionId ? notebookPaths.version(syncedVersionId) : undefined;
-	const workspacePrefix = syncedVersionPaths?.workspacePrefix;
+	const workspacePrefix =
+		syncedVersionPaths?.workspacePrefix ??
+		notebookPaths.workspaceAt(notebook.meta.workspace_generation).workspacePrefix;
 	const workspaceArchive = syncedVersionPaths?.workspaceArchive;
 	const pullSourceGit = pullSourceGitOptions(notebook.source, syncedVersionPaths);
 	const workspaceDir = sessionWorkspaceDir(notebook.source, deps.sandbox.workdir);
@@ -2043,7 +2056,7 @@ async function startNotebookSessionOnce(
 	if (isPreview && !origin) throw new ConflictError('Preview revision provenance is unavailable');
 	let launchSource = resolveNotebookLaunchSource({
 		entryNotebook: workspacePolicy.entryNotebook,
-		workspacePrefix: workspacePrefix ?? notebookPaths.workspacePrefix,
+		workspacePrefix,
 		localVersion:
 			notebook.source.type === 'local'
 				? notebookPaths.version(sourceVersionId ?? notebook.source.current_version_id)
@@ -2746,7 +2759,7 @@ async function startNotebookSessionOnce(
 				observer.tag('sandbox_id', sandboxId);
 				observer.tag('warm_pool_hit', true);
 				// Mutable workspace reads must follow publication under the source lease.
-				if (workspacePrefix) prefetchWorkspace();
+				if (syncedVersionPaths) prefetchWorkspace();
 				await bindAppSandbox();
 			})
 			.step('sandbox_boot', {
@@ -2878,7 +2891,7 @@ async function startNotebookSessionOnce(
 										throw new ConflictError('Notebook source changed during admission');
 									launchSource = resolveNotebookLaunchSource({
 										entryNotebook: workspacePolicy.entryNotebook,
-										workspacePrefix: notebookPaths.workspacePrefix,
+										workspacePrefix,
 										localVersion: notebookPaths.version(fenced.current_version_id),
 										localCapture: fenced.publication?.versions.find(
 											(version) => version.version_id === fenced.current_version_id,
@@ -3116,6 +3129,7 @@ async function startNotebookSessionOnce(
 						});
 					updated = await completeNotebookSessionStart({ deps, user }, prepared, {
 						verifyRuntime: false,
+						launchMeta: notebook.meta,
 					});
 					return;
 				}
@@ -3164,6 +3178,7 @@ async function startNotebookSessionOnce(
 				if (!rechecks.notebook || rechecks.notebook.status === 'deleted') {
 					throw new NotFoundError(`Notebook ${nid} not found`);
 				}
+				assertStartupWorkspace(rechecks.notebook, notebook.meta);
 				if (!rechecks.project || rechecks.project.status === 'deleted') {
 					throw new NotFoundError(`Project ${pid} not found`);
 				}

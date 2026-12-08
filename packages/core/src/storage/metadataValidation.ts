@@ -17,7 +17,10 @@ import { classifyMetadataKey, MAINTENANCE_LOCK_KEY_PATTERN } from './metadataKey
 import { CursorSchema } from '../services/catalog/retentionCursor';
 import { SnapshotExpiryCursorSchema } from '../services/catalog/MaintenanceService';
 import { LockRecordSchema } from '../services/catalog/MaintenanceLock';
-import { IdempotencyRecordSchema } from '../services/catalog/IdempotencyService';
+import {
+	IdempotencyPruneCursorSchema,
+	IdempotencyRecordSchema,
+} from '../services/catalog/IdempotencyService';
 import { OrphanMarkerSchema } from '../services/runtime/ReconciliationService';
 import { SandboxDiagnosticLeaseSchema } from '../services/runtime/SandboxDiagnosticLease';
 import { OAuthClientRecordSchema } from '../services/oauth/OAuthClientStore';
@@ -46,6 +49,7 @@ const additional: [RegExp, z.ZodType][] = [
 		z.object({ integration_id: z.string().nullable(), claimed_at: utcTimestamp() }),
 	],
 	[/^_system\/(notebook-gc|notebook-purge|project-purge|job-prune)-cursor\.json$/, CursorSchema],
+	[/^_system\/idempotency-prune-cursor\.json$/, IdempotencyPruneCursorSchema],
 	[/\/prune-(runs|occurrences)\.json$/, CursorSchema],
 	[/^_system\/snapshot-expiry-cursor\.json$/, SnapshotExpiryCursorSchema],
 	[MAINTENANCE_LOCK_KEY_PATTERN, LockRecordSchema],

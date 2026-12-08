@@ -852,7 +852,7 @@ function ObjectDetail({
 		objectKey,
 		versionsAvailable,
 	);
-	const preview = useObjectPreview(projectId, integration.id);
+	const preview = useObjectPreview(projectId, integration.id, detail.data?.etag);
 	if (!detail.data) {
 		return detail.error ? (
 			<p className="text-destructive">

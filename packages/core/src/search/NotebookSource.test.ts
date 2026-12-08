@@ -56,6 +56,22 @@ it.each(['meta', 'source'] as const)(
 		});
 	},
 );
+it('indexes the active workspace generation for a local notebook without a publication head', async () => {
+	const f = await setup();
+	const generation = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+	await f.outputVersion();
+	const meta = await (await f.bucket.get(f.keys.meta))!.json<Record<string, unknown>>();
+	await f.bucket.put(f.keys.meta, JSON.stringify({ ...meta, workspace_generation: generation }));
+	await f.bucket.put(f.keys.code, 'stale_code = 0');
+	await f.bucket.put(
+		f.keys.workspaceAt(generation).workspaceFile('notebook.py'),
+		'current_code = 1',
+	);
+
+	const documents = (await f.page()).documents.filter((document) => document.kind === 'code');
+	expect(documents.map((document) => document.text)).toEqual(['current_code = 1']);
+});
+
 it('intentionally skips deleted notebooks even when their source has been removed', async () => {
 	const f = await setup();
 	const meta = await (await f.bucket.get(f.keys.meta))!.json<Record<string, unknown>>();

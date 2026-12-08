@@ -1,3 +1,4 @@
+import { tableFromArrays } from 'apache-arrow';
 import { describe, expect, it, vi } from 'vitest';
 import type { DataQueryExecution } from '@marimo-hub/core/data-query-contracts';
 import type { IntegrationId } from '@marimo-hub/core/ids';
@@ -250,7 +251,7 @@ describe('BlockingDuckDBEngine initialization', () => {
 			open: vi.fn(),
 			cancel: vi.fn(),
 			*[Symbol.iterator]() {
-				yield [{ toJSON: () => ({ value: 1 }) }];
+				yield* tableFromArrays({ value: [1] }).batches;
 			},
 		};
 		const queryConnection = {
@@ -317,7 +318,7 @@ describe('BlockingDuckDBEngine initialization', () => {
 			open: vi.fn(),
 			cancel: vi.fn(),
 			*[Symbol.iterator]() {
-				yield [{ toJSON: () => ({ value: 1 }) }];
+				yield* tableFromArrays({ value: [1] }).batches;
 			},
 		};
 		let finishFirst: ((value: typeof result) => void) | undefined;

@@ -181,44 +181,47 @@ export class FsStorage implements Bucket {
 		read: (handle: fsp.FileHandle, stat: BigIntStats) => Promise<T>,
 	): Promise<T | null> {
 		const filePath = this.resolvePath(key);
-		let handle: fsp.FileHandle;
-		try {
-			handle = await fsp.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
-		} catch (err) {
-			if (NOT_FOUND_CODES.has(errCode(err) ?? '')) return null;
-			throw err;
-		}
-		try {
-			const stat = await handle.stat({ bigint: true });
-			if (!stat.isFile()) return null;
-			// O_NOFOLLOW only guards the final component; an intermediate symlinked
-			// directory can still escape the root. Re-resolve the real path, refuse
-			// anything outside the root, and require the opened fd to still be that same
-			// inode (dev+ino) — so a static escaping symlink reads as absent.
-			//
-			// Threat model: this is defense-in-depth against a MISCONFIGURED tree (e.g.
-			// an operator-mounted symlink escaping the root), NOT a race-free guarantee.
-			// Node exposes no beneath-resolving open (openat2/RESOLVE_BENEATH), so an
-			// attacker able to swap symlinks inside the root *concurrently* could still
-			// win the open→realpath→stat window — but such an attacker already has write
-			// access to the hub's private storage tree and has fully compromised it.
-			let real: string;
-			let realStat: BigIntStats;
+		for (let attempt = 0; attempt < 8; attempt++) {
+			let handle: fsp.FileHandle;
 			try {
-				real = await fsp.realpath(filePath);
-				if (real !== this.root && !real.startsWith(this.rootPrefix)) return null;
-				realStat = await fsp.stat(real, { bigint: true });
+				handle = await fsp.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW);
 			} catch (err) {
-				// The path vanished (or a segment did) after open — treat as absent so
-				// list()'s concurrent-delete behavior stays intact.
 				if (NOT_FOUND_CODES.has(errCode(err) ?? '')) return null;
 				throw err;
 			}
-			if (realStat.ino !== stat.ino || realStat.dev !== stat.dev) return null;
-			return await read(handle, stat);
-		} finally {
-			await handle.close();
+			try {
+				const stat = await handle.stat({ bigint: true });
+				if (!stat.isFile()) return null;
+				// O_NOFOLLOW only guards the final component; an intermediate symlinked
+				// directory can still escape the root. Re-resolve the real path, refuse
+				// anything outside the root, and require the opened fd to still be that same
+				// inode (dev+ino) — so a static escaping symlink reads as absent.
+				//
+				// Threat model: this is defense-in-depth against a MISCONFIGURED tree (e.g.
+				// an operator-mounted symlink escaping the root), NOT a race-free guarantee.
+				// Node exposes no beneath-resolving open (openat2/RESOLVE_BENEATH), so an
+				// attacker able to swap symlinks inside the root *concurrently* could still
+				// win the open→realpath→stat window — but such an attacker already has write
+				// access to the hub's private storage tree and has fully compromised it.
+				let real: string;
+				let realStat: BigIntStats;
+				try {
+					real = await fsp.realpath(filePath);
+					if (real !== this.root && !real.startsWith(this.rootPrefix)) return null;
+					realStat = await fsp.stat(real, { bigint: true });
+				} catch (err) {
+					// The path vanished (or a segment did) after open — treat as absent so
+					// list()'s concurrent-delete behavior stays intact.
+					if (NOT_FOUND_CODES.has(errCode(err) ?? '')) return null;
+					throw err;
+				}
+				if (realStat.ino !== stat.ino || realStat.dev !== stat.dev) continue;
+				return await read(handle, stat);
+			} finally {
+				await handle.close();
+			}
 		}
+		throw new Error(`Object kept changing while opening "${key}"`);
 	}
 
 	get(key: string): Promise<BucketObjectBody | null>;

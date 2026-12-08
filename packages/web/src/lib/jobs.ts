@@ -1,6 +1,6 @@
 import type { JobRun, JobRunStatus } from '@/types';
 
-const PARAMETER_LINE = /^([A-Za-z][A-Za-z0-9_-]{0,63})=(.*)$/;
+const PARAMETER_LINE = /^([A-Za-z][A-Za-z0-9_-]{0,63})=(.*)$/s;
 
 export function parseJobParameters(text: string): Record<string, string> {
 	const parameters: Record<string, string> = {};

@@ -17,6 +17,7 @@ import {
 	ProjectId,
 	sourceDrift,
 	isMonotonicRestrictionIncrease,
+	toPublicGitSource,
 	toPublicNotebookMeta,
 	ValidationError,
 	toPublicSource,
@@ -1531,8 +1532,7 @@ app.openapi(updateGitSource, async (c) => {
 		applyGitSourceUpdate(current, input, deps.sourceControl?.repositoryHosts) ?? current;
 	if (current.sync_mode === 'pull') assertPullSourceSupported(deps, prospective, pid);
 	const source = await notebooks.synced.updateSource(pid, nid, input, user.id);
-	const { schema_version: _schemaVersion, ...publicSource } = source;
-	return c.json({ success: true, data: { source: publicSource } }, 200);
+	return c.json({ success: true, data: { source: toPublicGitSource(source) } }, 200);
 });
 
 app.openapi(getSourceDrift, async (c) => {

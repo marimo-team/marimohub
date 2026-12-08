@@ -115,6 +115,33 @@ async function coordinatorFixture(
 }
 
 describe('capture preparation', () => {
+	it.each(['coordinator', 'provisioner'] as const)(
+		'%s captures workspace files into the published move generation',
+		async (caller) => {
+			const f = await coordinatorFixture();
+			const generation = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+			const workspace = f.nb.workspaceAt(generation);
+			await f.bucket.put(
+				f.nb.meta,
+				JSON.stringify({ ...f.notebook, workspace_generation: generation }),
+			);
+			await f.bucket.put(f.nb.workspaceFile('orphan.txt'), 'cancelled copy');
+			await f.bucket.put(workspace.workspaceFile('removed.txt'), 'removed in sandbox');
+
+			const result =
+				caller === 'coordinator'
+					? await f.coordinator.capture(f.session, f.instance)
+					: await f.capture();
+			expect(result.workspace.status).toBe('captured');
+			expect(await (await f.bucket.get(workspace.workspaceFile('data.csv')))?.text()).toBe('1');
+			expect(await f.bucket.get(workspace.workspaceFile('removed.txt'))).toBeNull();
+			expect(await f.bucket.get(f.nb.workspaceFile('data.csv'))).toBeNull();
+			expect(await (await f.bucket.get(f.nb.workspaceFile('orphan.txt')))?.text()).toBe(
+				'cancelled copy',
+			);
+		},
+	);
+
 	it('omits the generated HTML from artifact and workspace reads while keeping user HTML', async () => {
 		const f = await fixture({
 			'notebook.py': '# edited',

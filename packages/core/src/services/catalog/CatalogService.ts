@@ -401,6 +401,7 @@ export class CatalogService {
 					const newSnapshot: Snapshot = {
 						...result,
 						snapshot_id: newSnapshotId,
+						parent_snapshot_id: catalog.current_snapshot_id,
 						// Preserve newer schema versions during rolling deploys.
 						// SnapshotSchema retains unknown fields; see development_docs/migrations.md.
 						schema_version: Math.max(CURRENT_SNAPSHOT_VERSION, currentSnapshot.schema_version),
@@ -514,13 +515,13 @@ export class CatalogService {
 		actor: UserId,
 		projectId: ProjectId,
 		entry: SnapshotNotebookEntry,
-		options: { ifAbsent?: boolean } = {},
+		options: { ifAbsent?: boolean; beforeAppend?: () => Promise<void> } = {},
 	): Promise<Snapshot> {
 		try {
 			return await this.mutateSnapshot(
 				operation,
 				actor,
-				(snap) => {
+				async (snap) => {
 					const project = projectsById(snap).get(projectId);
 					if (options.ifAbsent) {
 						if (!project || project.status === 'deleted')
@@ -529,6 +530,7 @@ export class CatalogService {
 							throw new NotebookEntryExistsError(snap);
 					}
 					if (project === undefined) return snap;
+					await options.beforeAppend?.();
 					return {
 						...snap,
 						projects: snap.projects.map((p) =>

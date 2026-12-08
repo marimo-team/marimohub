@@ -165,12 +165,14 @@ These CAS-managed records also have one writer each:
 
 - `MigrationService` owns `_system/migrations/{id}.json`: batch leases, cursors, and permanent completion receipts. Domain writes remain with their existing owners.
 
-- `NotebookMoveService` owns the leased move record at `_system/notebook-moves/{nid}.json`
-  and, during a move, the `move_id` fence in `meta.json` and hidden runtimes' `preview-runtime.json`,
-  plus the `moving` stamp on the source catalog entry (written through `mutateSnapshot`).
-  Other owners' move helpers run only under that record. Moves need no offline recovery:
-  a repeated request takes over an expired lease, and an unpublished move can be cancelled.
+- `NotebookMoveService` owns `_system/notebook-moves/{nid}.json`, the destination receipt at
+  `projects/{pid}/cancelled-notebook-moves/{nid}.json`, the `move_id` fence on notebook and preview
+  metadata, and the source catalog's `moving` stamp (via `mutateSnapshot`). Other owners copy their
+  records under its lease. See [move recovery](development_docs/notebook_moves.md#stuck-moves).
 - `BucketSearchIndex` owns `_system/search/projects/{pid}/{source}/head.json`, immutable search snapshots, and retained deletion tombstones. `SearchIndexer` owns resumable crawl checkpoints, immutable pages, and `_system/search/cursor.json`. A notebook move's publishing `mutateSnapshot` write sets `search_refresh` on both project entries to request fresh crawls.
+- `IdempotencyService` owns the response and delivery claim records at
+  `_system/idempotency/{digest}.json` and their retention cursor at
+  `_system/idempotency-prune-cursor.json`. Retain released records to fence key reuse.
 - `ProjectService` owns the retention cursor at `_system/project-purge-cursor.json`.
 - `NotebookService` owns the retention cursor at `_system/notebook-purge-cursor.json`.
 - `NotebookService` owns each local notebook `source.json` publication head, immutable version payloads, and capture sidecars. Every accepted capture, including unchanged content, advances that head with ETag CAS. Editor handover and artifact GC use the same publication fence.
@@ -296,6 +298,8 @@ These CAS-managed records also have one writer each:
 - `MetadataTransfer` (`packages/metadata-postgres/src/transfer.ts`) owns the backend marker at
   `_system/metadata-backend.json` by ETag CAS; hosts only read it at startup.
 
+Each integration store owns the `integrations/_admissions.json` CAS record in its scope.
+It bounds concurrent creates and fences expired reservations against their staged head ETags.
 Each integration store also owns its immutable `versions/{n}.json` history and
 its `integrations/_names/{name}.json` uniqueness claim. Version writes use
 create-if-absent. Name claims use the same pattern as app claims.

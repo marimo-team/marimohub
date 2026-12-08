@@ -1,4 +1,30 @@
-import { normalizeWorkspaceFilePath } from './remoteWorkspace';
+import type { NotebookPaths } from '../paths';
+import type { Source } from '../schema';
+import { normalizeWorkspaceFilePath, workspaceSourcePolicy } from './remoteWorkspace';
+
+export function resolveNotebookWorkspace(nb: NotebookPaths, source: Source, generation?: string) {
+	const local = nb.workspaceAt(generation);
+	const workspace =
+		source.type === 'local'
+			? local
+			: source.current_version_id && nb.version(source.current_version_id);
+	const entry = workspaceSourcePolicy(source).entryNotebook;
+	const published =
+		source.type === 'local' && source.publication
+			? nb.version(source.current_version_id)
+			: undefined;
+	const publishedFiles = new Map<string, string>();
+	if (published) {
+		publishedFiles.set(entry, published.code);
+		publishedFiles.set('pyproject.toml', published.deps);
+	}
+	return {
+		prefix: workspace?.workspacePrefix ?? null,
+		codeKey: published?.code ?? workspace?.workspaceFile(entry),
+		localDepsKey: published?.deps ?? local.workspaceFile('pyproject.toml'),
+		publishedFiles,
+	};
+}
 
 const WORKSPACE_MIME_TYPES: Readonly<Record<string, string>> = {
 	'.avif': 'image/avif',

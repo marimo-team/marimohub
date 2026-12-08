@@ -174,12 +174,62 @@ describe('ProjectIntegrationsStore', () => {
 
 		const results = await Promise.allSettled(
 			['first', 'second'].map((name) =>
-				store.create(pid, { kind: 'echo', name, config: { token: 't' } }, ACTOR),
+				makeStore(bucket).create(pid, { kind: 'echo', name, config: { token: 't' } }, ACTOR),
 			),
 		);
 		expect.soft(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
 		await expect(store.list(pid)).resolves.toHaveLength(MAX_INTEGRATIONS_PER_SCOPE);
 	});
+
+	it.each(['stage', 'reservation', 'name claim'] as const)(
+		'fences an expired %s before a paused creator resumes',
+		async (step) => {
+			const registry = new IntegrationRegistry();
+			registry.register(echoKind);
+			let now = Date.now();
+			const replica = () =>
+				new ProjectIntegrationsStore({
+					bucket,
+					registry,
+					codec,
+					now: () => new Date(now).toISOString(),
+				});
+			const paused = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			const original = bucket.put.bind(bucket);
+			const pauseAfter = {
+				stage: '/integration.json',
+				reservation: paths.project(pid).integrationAdmissions,
+				'name claim': paths.project(pid).integrationNameClaim('abandoned'),
+			}[step];
+			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await original(key, value, options);
+				if (key.endsWith(pauseAfter)) {
+					writes.mockRestore();
+					paused.resolve();
+					await resume.promise;
+				}
+				return result;
+			});
+			const create = (name: string) =>
+				replica().create(pid, { kind: 'echo', name, config: { token: 't' } }, ACTOR);
+			const late = create('abandoned');
+			await paused.promise;
+			const oldVersion = (
+				await bucket.list({ prefix: paths.project(pid).integrationsPrefix })
+			).objects.find((object) => object.key.includes('/versions/'))!;
+			now += 120_000;
+			const winningName = step === 'name claim' ? 'abandoned' : 'winner';
+			try {
+				await create(winningName);
+				expect(await bucket.head(oldVersion.key)).toBeNull();
+			} finally {
+				resume.resolve();
+			}
+			await expect(late).rejects.toThrow(PreconditionFailedError);
+			expect((await replica().list(pid)).map((entry) => entry.name)).toEqual([winningName]);
+		},
+	);
 
 	it('follows every delimiter page and enforces the per-scope bound', async () => {
 		const createdAt = new Date(1_700_000_000_000).toISOString();
@@ -462,27 +512,69 @@ describe('ProjectIntegrationsStore', () => {
 		expect(versions.items.map((v) => v.version)).toEqual([3, 2, 1]);
 	});
 
-	it('keeps the current config readable after losing the head update response', async () => {
-		const store = makeStore(bucket);
-		const created = await store.create(
-			pid,
-			{ kind: 'echo', name: 'prod', config: { token: 'old' } },
-			ACTOR,
-		);
-		const head = paths.project(pid).integration(created.id).head;
-		const put = bucket.put.bind(bucket);
-		const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
-			const result = await put(key, value, options);
-			if (key === head) {
-				writes.mockRestore();
-				throw new Error('response lost after commit');
-			}
-			return result;
-		});
+	it.each([false, true])(
+		'keeps the current config readable after losing the head update response (failed readback: %s)',
+		async (failReadback) => {
+			const store = makeStore(bucket);
+			const created = await store.create(
+				pid,
+				{ kind: 'echo', name: 'prod', config: { token: 'old' } },
+				ACTOR,
+			);
+			const head = paths.project(pid).integration(created.id).head;
+			const put = bucket.put.bind(bucket);
+			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await put(key, value, options);
+				if (key === head) {
+					writes.mockRestore();
+					if (failReadback)
+						vi.spyOn(bucket, 'get').mockRejectedValueOnce(new UnavailableError('read unavailable'));
+					throw new UnavailableError('response lost after commit');
+				}
+				return result;
+			});
+			const update = store.update(
+				pid,
+				created.id,
+				{ config: { token: 'new', greeting: 'new' } },
+				ACTOR,
+			);
+			if (failReadback) await expect(update).rejects.toThrow(UnavailableError);
+			else await expect(update).resolves.toMatchObject({ current_version: 2 });
+			await expect(makeStore(bucket).get(pid, created.id)).resolves.toMatchObject({
+				id: created.id,
+				current_version: 2,
+				config: { greeting: 'new' },
+			});
+		},
+	);
 
-		await Promise.allSettled([store.update(pid, created.id, { config: { token: 'new' } }, ACTOR)]);
-		await expect(makeStore(bucket).get(pid, created.id)).resolves.toMatchObject({ id: created.id });
-	});
+	it.each(['name claim', 'publication'] as const)(
+		'reconciles an unavailable create %s response',
+		async (step) => {
+			const put = bucket.put.bind(bucket);
+			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await put(key, value, options);
+				if (
+					step === 'name claim'
+						? key === paths.project(pid).integrationNameClaim('prod')
+						: key.endsWith('/integration.json') && options?.onlyIfEtagMatches
+				) {
+					writes.mockRestore();
+					throw new UnavailableError('response lost after commit');
+				}
+				return result;
+			});
+			const created = await makeStore(bucket).create(
+				pid,
+				{ kind: 'echo', name: 'prod', config: { token: 'old' } },
+				ACTOR,
+			);
+			await expect(makeStore(bucket).get(pid, created.id)).resolves.toMatchObject({
+				current_version: 1,
+			});
+		},
+	);
 
 	it('create removes its version when writing the head fails', async () => {
 		const increment = vi.fn();
@@ -1193,6 +1285,82 @@ describe('ProjectIntegrationsStore', () => {
 				(o) => o.key.endsWith('/integration.json'),
 			);
 			expect(heads).toHaveLength(1);
+		});
+
+		it.each(['request', 'body'] as const)(
+			'keeps the losing create hidden when the claim %s and readback fail',
+			async (failure) => {
+				const started = Promise.withResolvers<void>();
+				const resume = Promise.withResolvers<void>();
+				const put = bucket.put.bind(bucket);
+				const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+					const result = await put(key, value, options);
+					if (key.endsWith('/versions/000001.json')) {
+						writes.mockRestore();
+						started.resolve();
+						await resume.promise;
+					}
+					return result;
+				});
+
+				const create = () =>
+					makeStore(bucket).create(
+						pid,
+						{ kind: 'echo', name: 'prod', config: { token: 't' } },
+						ACTOR,
+					);
+				const losing = create();
+				await started.promise;
+				const winner = await create();
+				const get = bucket.get.bind(bucket);
+				const unavailable = async (): Promise<never> => {
+					throw new UnavailableError('name storage offline');
+				};
+				const reads = vi.spyOn(bucket, 'get').mockImplementation(async (key) => {
+					if (key !== paths.project(pid).integrationNameClaim('prod')) return get(key);
+					if (failure === 'request') return unavailable();
+					const body = (await get(key))!;
+					return { ...body, text: unavailable, json: unavailable, bytes: unavailable };
+				});
+				resume.resolve();
+				try {
+					await expect(losing).rejects.toMatchObject({ status: 503 });
+				} finally {
+					reads.mockRestore();
+				}
+				expect((await makeStore(bucket).list(pid)).map(({ id }) => id)).toEqual([winner.id]);
+			},
+		);
+
+		it('holds the name while a claimed create is still hidden', async () => {
+			const claimed = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			const put = bucket.put.bind(bucket);
+			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await put(key, value, options);
+				if (key === paths.project(pid).integrationNameClaim('prod')) {
+					writes.mockRestore();
+					claimed.resolve();
+					await resume.promise;
+				}
+				return result;
+			});
+			const create = () =>
+				makeStore(bucket).create(
+					pid,
+					{ kind: 'echo', name: 'prod', config: { token: 't' } },
+					ACTOR,
+				);
+			const owner = create();
+			await claimed.promise;
+			try {
+				expect(await makeStore(bucket).list(pid)).toEqual([]);
+				await expect(create()).rejects.toThrow(/already exists/);
+			} finally {
+				resume.resolve();
+			}
+			const winner = await owner;
+			expect((await makeStore(bucket).list(pid)).map(({ id }) => id)).toEqual([winner.id]);
 		});
 
 		it('rename claims the new name, frees the old, and reverts on conflict', async () => {

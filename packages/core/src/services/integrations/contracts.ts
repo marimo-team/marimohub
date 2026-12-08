@@ -59,7 +59,7 @@ export interface IntegrationTestOptions {
 }
 
 export interface IntegrationListOptions {
-	/** Per-scope directory budget (1–500), including deleted and headless instances.
+	/** Per-scope directory budget (1–500), including staged, deleted and headless instances.
 	 * Exceeding it throws ResourceExhaustedError before reading instance heads. */
 	maxHeads?: number;
 	signal?: AbortSignal;

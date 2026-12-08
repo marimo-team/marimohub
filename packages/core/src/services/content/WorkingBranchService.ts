@@ -604,12 +604,14 @@ export class WorkingBranchService {
 			}
 			if (record.active_save && record.active_save !== id) {
 				const pending = await this.getSave(pid, nid, record.active_save);
-				if (!(await this.isUncapturedClaim(pending)))
-					throw new ConflictError('Another save needs completion or recovery first');
-				await this.putSave(
-					{ ...pending, state: 'conflict', error: 'Capture did not complete; start a new save.' },
-					check,
-				);
+				if (!SAVE_STAGES[pending.state].terminal) {
+					if (!(await this.isUncapturedClaim(pending)))
+						throw new ConflictError('Another save needs completion or recovery first');
+					await this.putSave(
+						{ ...pending, state: 'conflict', error: 'Capture did not complete; start a new save.' },
+						check,
+					);
+				}
 				await update((current) => ({ ...current, active_save: undefined }));
 			}
 			// Persist the receipt before exposing its ID to status and recovery readers.
@@ -1320,15 +1322,20 @@ export class WorkingBranchService {
 				}
 				// An unknown ref outcome can still become a remote commit; keep its capture and baseline.
 				if (!SAVE_STAGES[receipt.state].terminal) continue;
+				const head = await this.store.read(receipt.project_id, receipt.notebook_id);
+				if (head.active_save === receipt.id) {
+					await this.store.update(receipt.project_id, receipt.notebook_id, (record) =>
+						record.active_save === receipt.id ? { ...record, active_save: undefined } : record,
+					);
+				}
 				if (receipt.signed_preparation && !receipt.signed_preparation.cleaned) {
-					const record = await this.store.read(receipt.project_id, receipt.notebook_id);
 					const publisher = this.deps.sourceControl?.getPublisher(
-						record.provider,
+						head.provider,
 						receipt.project_id,
 					);
 					if (
 						await publisher?.cleanupPreparation?.({
-							repository: record.source.repo,
+							repository: head.source.repo,
 							preparation: receipt.signed_preparation,
 						})
 					) {

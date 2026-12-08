@@ -16,6 +16,8 @@ import { listAllObjects } from '../catalog/storage';
 /** How long one executor may run a move without renewing; a retry takes over after expiry. */
 export const NOTEBOOK_MOVE_LEASE_MS = 60_000;
 
+export const CancelledNotebookMoveSchema = z.object({ move_id: z.string() });
+
 export const NotebookMoveSchema = z.object({
 	schema_version: z.literal(1),
 	/** Attempt identifier; also stamped into the source metadata as `move_id`. */
@@ -26,7 +28,8 @@ export const NotebookMoveSchema = z.object({
 	actor: UserIdSchema,
 	/** The notebook's `updated_at` once moved. */
 	updated_at: z.string(),
-	phase: z.enum(['preparing', 'copying', 'published', 'complete']),
+	phase: z.enum(['preparing', 'copying', 'cancelling', 'releasing', 'published', 'complete']),
+	cleanup: z.enum(['destination', 'cancellation', 'source', 'release']).optional(),
 	lease: z.object({ executor: z.string(), expires_at: z.number() }).nullable(),
 	/** Hidden preview runtime notebooks that travel with the parent. */
 	runtimes: z.array(NotebookIdSchema),

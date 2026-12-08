@@ -503,6 +503,7 @@ export class GcsStorage implements Bucket {
 				batch.map(async (k) => {
 					const res = await this.client.raw(this.objectUrl(k), {
 						method: 'DELETE',
+						retry: 0,
 						headers: await this.authHeaders(),
 					});
 					// 404 is fine — delete is idempotent.

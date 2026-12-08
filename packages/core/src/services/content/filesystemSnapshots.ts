@@ -1,6 +1,8 @@
 import { deferOrAwait } from '../../ports/backgroundWork';
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import type { Metrics } from '../../ports/metrics';
+import type { Bucket } from '../../ports/bucket';
+import { parseBucketJson } from '../../ports/bucket';
 import type { NotebookId, ProjectId, SandboxId, UserId } from '../../ids';
 import { asFilesystemSnapshots } from '../../ports/sandbox';
 import type {
@@ -11,8 +13,26 @@ import type {
 	SandboxUserHome,
 } from '../../ports/sandbox';
 import type { FsSnapshot } from '../../schema';
+import { FsSnapshotSchema, parseStored, StoredObjectError } from '../../schema';
 import { logOperationalError } from '../../operationalLog';
 import type { NotebookService } from './NotebookService';
+
+export async function readFsSnapshot(bucket: Bucket, key: string): Promise<FsSnapshot | null> {
+	const object = await bucket.get(key);
+	if (!object) return null;
+	const text = await object.text();
+	try {
+		return parseStored(FsSnapshotSchema, parseBucketJson(text), key);
+	} catch (error) {
+		if (!(error instanceof SyntaxError || error instanceof StoredObjectError)) throw error;
+		logOperationalError(
+			'stored_object_skipped',
+			{ operation: 'notebook.fs_snapshot.read', object: key },
+			error,
+		);
+		return null;
+	}
+}
 
 type CreateOrRestoreSandboxOptions = Pick<
 	CreateSandboxOptions,
@@ -138,8 +158,10 @@ export async function captureFilesystemSnapshot(
 ): Promise<void> {
 	const fs = asFilesystemSnapshots(provider);
 	if (!fs) return;
+	let captured = false;
 	try {
 		const { snapshotId, sizeBytes } = await fs.captureSnapshot(sandbox);
+		captured = true;
 		const { previous } = await notebooks.setFsSnapshot(projectId, notebookId, {
 			snapshot_id: snapshotId,
 			captured_at: new Date().toISOString(),
@@ -156,17 +178,20 @@ export async function captureFilesystemSnapshot(
 			);
 		}
 	} catch (err) {
-		const { previous } = await notebooks
-			.setFsSnapshot(projectId, notebookId, null)
-			.catch(() => ({ previous: null }));
-		if (previous)
-			await deferOrAwait(
-				backgroundWork,
-				'filesystem_snapshot.delete',
-				() => fs.deleteSnapshot(previous.snapshot_id),
-				metrics,
-				{ project_id: projectId, notebook_id: notebookId },
-			).catch(() => {});
+		// Once publication starts, a failed write may already have installed the new pointer.
+		if (!captured) {
+			const { previous } = await notebooks
+				.setFsSnapshot(projectId, notebookId, null)
+				.catch(() => ({ previous: null }));
+			if (previous)
+				await deferOrAwait(
+					backgroundWork,
+					'filesystem_snapshot.delete',
+					() => fs.deleteSnapshot(previous.snapshot_id),
+					metrics,
+					{ project_id: projectId, notebook_id: notebookId },
+				).catch(() => {});
+		}
 		logOperationalError(
 			'filesystem_snapshot_capture_failed',
 			{ operation: 'filesystem_snapshot.capture', project_id: projectId, notebook_id: notebookId },

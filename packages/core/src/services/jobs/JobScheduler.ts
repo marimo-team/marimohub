@@ -190,59 +190,80 @@ export class JobScheduler {
 		};
 		const now = this.now();
 		const snapshot = await this.deps.catalog.getCurrentSnapshot();
+		const fireReads = new PromiseMemo();
+		const idle: IndexedJob[] = [];
+		const due = indexedJobs(snapshot).flatMap((job) => {
+			const { entry, projectId, notebookId } = job;
+			let occurrence: number | null;
+			try {
+				occurrence = this.dueOccurrence(
+					{ ...entry, project_id: projectId, notebook_id: notebookId },
+					now,
+				);
+			} catch (error) {
+				result.errors++;
+				logOperationalError(
+					'job_schedule_invalid',
+					{
+						operation: 'job.scheduler.parse',
+						project_id: projectId,
+						notebook_id: notebookId,
+						job_id: entry.id,
+					},
+					error,
+				);
+				return [];
+			}
+			if (occurrence === null) {
+				idle.push(job);
+				return [];
+			}
+			const occurrenceId = `${projectId}/${notebookId}/${entry.id}/${occurrence}`;
+			return this.completedOccurrences.has(occurrenceId)
+				? []
+				: [{ ...job, occurrence, occurrenceId }];
+		});
+		const operations = await mapWithConcurrency(due, 4, ({ projectId, notebookId, entry }) =>
+			this.deps.runs.lastJobOperation(projectId, notebookId, entry.id).catch((): undefined => {}),
+		);
 		const beforeFire = await this.deps.runs.listActiveSnapshot();
 		const activeJobs = new Set(
 			beforeFire.entries.flatMap(({ marker, run }) =>
-				run && !isTerminalRunStatus(run.status) ? [`${marker.project_id}:${marker.job_id}`] : [],
+				run && !isTerminalRunStatus(run.status)
+					? [`${marker.project_id}/${marker.notebook_id}/${marker.job_id}`]
+					: [],
 			),
 		);
-		const fireReads = new PromiseMemo();
-		const idle: IndexedJob[] = [];
-		await mapWithConcurrency(
-			beforeFire.complete ? indexedJobs(snapshot) : [],
-			4,
-			async (indexed) => {
-				const { projectId, notebookId, entry } = indexed;
-				try {
-					const occurrence = this.dueOccurrence(
-						{ ...entry, project_id: projectId, notebook_id: notebookId },
-						now,
-					);
-					if (occurrence === null) {
-						idle.push(indexed);
-						return;
-					}
-					const occurrenceId = `${projectId}/${notebookId}/${entry.id}/${occurrence}`;
-					if (this.completedOccurrences.has(occurrenceId)) return;
-					const jobKey = `${projectId}:${entry.id}`;
-					const fired = await this.fire(
-						projectId,
-						notebookId,
-						entry,
-						now,
-						activeJobs.has(jobKey),
-						fireReads,
-					);
-					if (fired !== 'none') this.completedOccurrences.set(occurrenceId, occurrence);
-					if (fired === 'fired') result.fired++;
-					else if (fired === 'repaired') result.repaired++;
-					else if (fired === 'skipped') result.skipped++;
-					if (fired === 'fired' || fired === 'repaired') activeJobs.add(jobKey);
-				} catch (err) {
-					result.errors++;
-					logOperationalError(
-						'job_fire_failed',
-						{
-							operation: 'job.scheduler.fire',
-							project_id: projectId,
-							notebook_id: notebookId,
-							job_id: entry.id,
-						},
-						err,
-					);
-				}
-			},
-		);
+		await mapWithConcurrency(beforeFire.complete ? due : [], 4, async (indexed, i) => {
+			const { projectId, notebookId, entry, occurrence, occurrenceId } = indexed;
+			try {
+				const fired = await this.fire(
+					projectId,
+					notebookId,
+					entry,
+					now,
+					activeJobs.has(`${projectId}/${notebookId}/${entry.id}`),
+					operations[i],
+					fireReads,
+				);
+				if (fired !== 'none') this.completedOccurrences.set(occurrenceId, occurrence);
+				if (fired === 'fired') result.fired++;
+				else if (fired === 'repaired') result.repaired++;
+				else if (fired === 'skipped') result.skipped++;
+			} catch (err) {
+				result.errors++;
+				logOperationalError(
+					'job_fire_failed',
+					{
+						operation: 'job.scheduler.fire',
+						project_id: projectId,
+						notebook_id: notebookId,
+						job_id: entry.id,
+					},
+					err,
+				);
+			}
+		});
 
 		result.errors += await this.recoverIdleIndexes(idle, now, fireReads);
 
@@ -331,9 +352,18 @@ export class JobScheduler {
 				}
 				continue;
 			}
-			if (await this.watchdog(run, now)) {
-				result.timedOut++;
-				continue;
+			try {
+				if (await this.watchdog(run, now)) {
+					result.timedOut++;
+					continue;
+				}
+			} catch (error) {
+				result.errors++;
+				logOperationalError(
+					'job_watchdog_failed',
+					{ operation: 'job.scheduler.watchdog', run_id: run.run_id },
+					error,
+				);
 			}
 			running.push(run);
 		}
@@ -426,12 +456,13 @@ export class JobScheduler {
 		notebookId: JobRun['notebook_id'],
 		entry: SnapshotJobEntry,
 		now: number,
-		hasActive: boolean,
+		activeAtScan: boolean,
+		observedOperation: string | null | undefined,
 		cache: PromiseMemo,
 	): Promise<'fired' | 'repaired' | 'skipped' | 'existing' | 'none'> {
 		const jobId = entry.id;
 		const jobRef = { project_id: projectId, notebook_id: notebookId, id: jobId };
-		return this.deps.runs.withJobMutation(jobRef, async () => {
+		return this.deps.runs.withJobMutation(jobRef, async (previousOperation) => {
 			if (await this.deps.jobs.isDeleting(jobRef)) return 'none';
 			const job = await this.loadJob(projectId, notebookId, jobId, cache);
 			if (!job) return 'none';
@@ -449,6 +480,22 @@ export class JobScheduler {
 			const occurrence = this.dueOccurrence(job, now);
 			if (occurrence === null) return 'none';
 			const scheduledFor = new Date(occurrence).toISOString();
+			let hasActive = activeAtScan;
+			// A manual submission or retry can win the job claim after the shared scan.
+			if (
+				job.concurrency_policy === 'forbid' &&
+				(previousOperation === undefined || previousOperation !== observedOperation)
+			) {
+				const current = await this.deps.runs.listActiveSnapshot(projectId);
+				if (!current.complete) return 'none';
+				hasActive = current.entries.some(
+					({ marker, run }) =>
+						marker.notebook_id === notebookId &&
+						marker.job_id === jobId &&
+						run &&
+						!isTerminalRunStatus(run.status),
+				);
+			}
 			const outcome = job.concurrency_policy === 'forbid' && hasActive ? 'skip' : 'run';
 			const runId = createRunId();
 			const claim = await this.deps.runs.claimOccurrence(
@@ -529,7 +576,8 @@ export class JobScheduler {
 	}
 
 	private async cancelRunIfDeleted(run: JobRun, cache?: PromiseMemo): Promise<boolean> {
-		if (await this.loadJob(run.project_id, run.notebook_id, run.job_id, cache)) return false;
+		const job = await this.loadJob(run.project_id, run.notebook_id, run.job_id, cache);
+		if (job && !(await this.deps.jobs.isDeleting(job))) return false;
 		await this.deps.runs.cancel(run, SYSTEM_ACTOR);
 		return true;
 	}
@@ -660,6 +708,11 @@ export class JobScheduler {
 		const retry = job.retry;
 		if (failed && retry && finished.attempt <= retry.max_retries) {
 			if (await this.deps.jobs.isDeleting(job)) return;
+			// The continuation may already have finished and released its own marker.
+			if (
+				await this.deps.runs.runExists(job.project_id, job.notebook_id, job.id, continuationRunId)
+			)
+				return;
 			const current = await this.loadJob(job.project_id, job.notebook_id, job.id);
 			if (!current) return;
 			const retryRun = await this.deps.runs.enqueue({

@@ -164,6 +164,7 @@ export class SessionCaptureCoordinator {
 							entry,
 							notebooks.workspace.limits,
 							notebooks.htmlSnapshots,
+							publicationToken.workspaceGeneration,
 						),
 					);
 					result.workspace = { status: 'captured' };

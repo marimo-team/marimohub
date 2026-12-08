@@ -1,5 +1,5 @@
 import { APP_HEARTBEAT_INTERVAL_MS } from '@marimo-hub/core/constants';
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { apiClient, apiData, ApiRequestError } from '@/api/client';
 import { usePreviewQuery } from '@/api/previews';
@@ -56,6 +56,24 @@ export function usePreviewSession(pid: string, nid: string, previewId: string, u
 	const storageKey = `preview-session:${userId}:${pid}:${nid}:${previewId}`;
 	const [runtime, setRuntime] = useState<Runtime | null>(() => readRuntime(storageKey, userId));
 	const [timedOutRuntime, setTimedOutRuntime] = useState<Runtime | null>(null);
+	const present = useRef(true);
+	const releaseVisit = useRef<(() => void) | null>(null);
+	useLayoutEffect(() => {
+		present.current = true;
+		const leave = () => {
+			present.current = false;
+			releaseVisit.current?.();
+		};
+		const onPageHide = (event: PageTransitionEvent) => {
+			if (!event.persisted) leave();
+		};
+		window.addEventListener('pagehide', onPageHide);
+		return () => {
+			leave();
+			releaseVisit.current = null;
+			window.removeEventListener('pagehide', onPageHide);
+		};
+	}, []);
 	const lastHeartbeat = useRef<{ runtime: Runtime | null; at: number } | null>(null);
 	const startupTimedOut = !!runtime && timedOutRuntime === runtime;
 	const preview = usePreviewQuery(pid, nid, previewId);
@@ -105,7 +123,7 @@ export function usePreviewSession(pid: string, nid: string, previewId: string, u
 			: EDITOR_HEARTBEAT_INTERVAL_MS;
 	const start = useMutation({
 		mutationFn: async (mode: 'app' | 'edit') => {
-			if (runtime?.mode === 'edit')
+			if (runtime?.mode === 'edit') {
 				await apiData(
 					apiClient.DELETE('/api/v1/projects/{pid}/notebooks/{nid}/sessions/{sid}', {
 						params: {
@@ -117,6 +135,16 @@ export function usePreviewSession(pid: string, nid: string, previewId: string, u
 				).catch((error: unknown) => {
 					if (!isTerminalSessionError(error)) throw error;
 				});
+				if (readRuntime(storageKey, userId)?.sid === runtime.sid) {
+					try {
+						sessionStorage.removeItem(storageKey);
+					} catch {
+						// Browser storage can be unavailable.
+					}
+				}
+				setRuntime(null);
+				if (!present.current) throw new DOMException('Preview closed', 'AbortError');
+			}
 
 			return apiData(
 				apiClient.POST('/api/v1/projects/{pid}/notebooks/{nid}/previews/{prid}/sessions', {
@@ -127,6 +155,13 @@ export function usePreviewSession(pid: string, nid: string, previewId: string, u
 			);
 		},
 		onSuccess: (session, mode) => {
+			if (mode === 'app' && !present.current) {
+				leaveAppVisit(pid, session.notebook_id, session);
+				return;
+			}
+			releaseVisit.current?.();
+			releaseVisit.current =
+				mode === 'app' ? () => leaveAppVisit(pid, session.notebook_id, session) : null;
 			const next: Runtime = {
 				userId,
 				startedAt: Date.now(),
@@ -208,23 +243,6 @@ export function usePreviewSession(pid: string, nid: string, previewId: string, u
 		);
 		return () => window.clearTimeout(timer);
 	}, [runtime, sessionEnded, session.data?.status, startupTimedOut, startupTimeoutMs]);
-	useEffect(() => {
-		const leave = () => {
-			if (runtime)
-				leaveAppVisit(pid, runtime.nid, {
-					session_id: runtime.sid,
-					app_assignment: runtime.assignment,
-				});
-		};
-		const onPageHide = (event: PageTransitionEvent) => {
-			if (!event.persisted) leave();
-		};
-		window.addEventListener('pagehide', onPageHide);
-		return () => {
-			window.removeEventListener('pagehide', onPageHide);
-			leave();
-		};
-	}, [pid, runtime]);
 	const sandboxUrl =
 		!sessionEnded && !startupTimedOut && !preview.isError && session.data?.status === 'running'
 			? session.data.sandbox_url

@@ -60,6 +60,8 @@ export async function boundedKeySearch<T>(
 			startAfter,
 			limit: Math.min(batchSize, options.maxKeys - scanned),
 		});
+		if (page.hasMore && (!page.nextToken || page.nextToken === requestedToken))
+			throw nonAdvancingCursor();
 		if (skip > page.items.length) throw invalidCursor();
 		for (let index = skip; index < page.items.length; index += 1) {
 			const entry = options.toEntry(page.items[index]);
@@ -95,7 +97,6 @@ export async function boundedKeySearch<T>(
 			complete = true;
 			break;
 		}
-		if (!page.nextToken || page.nextToken === requestedToken) throw nonAdvancingCursor();
 		token = page.nextToken;
 		startAfter = undefined;
 		skip = 0;

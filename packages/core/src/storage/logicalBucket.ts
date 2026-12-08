@@ -23,7 +23,7 @@ export function createLogicalStorage(
 	}
 
 	type Entry = { key: string; object: BucketObject } | { key: string; prefix: string };
-	async function* entries(
+	async function* listEntries(
 		source: MetadataStore,
 		placement: 'artifact' | 'metadata',
 		options: BucketListOptions,
@@ -44,7 +44,7 @@ export function createLogicalStorage(
 				...page.delimitedPrefixes.map((prefix) => ({ key: prefix, prefix })),
 			];
 			entries.sort((left, right) => compareBucketKeys(left.key, right.key));
-			for (const entry of entries) yield entry;
+			yield* entries;
 			cursor = page.cursor;
 		} while (cursor);
 	}
@@ -86,7 +86,7 @@ export function createLogicalStorage(
 		const inputs = [
 			// Full raw pages: stale bucket copies of metadata are skipped here, so a small caller
 			// limit would cost one LIST per stale object. The merge reads pages lazily.
-			entries(rawArtifacts, 'artifact', {
+			listEntries(rawArtifacts, 'artifact', {
 				prefix,
 				delimiter,
 				startAfter: after,
@@ -95,7 +95,7 @@ export function createLogicalStorage(
 		];
 		if (!artifactsOnly)
 			inputs.push(
-				entries(metadata, 'metadata', {
+				listEntries(metadata, 'metadata', {
 					prefix,
 					delimiter,
 					startAfter: after,
@@ -121,6 +121,22 @@ export function createLogicalStorage(
 			if (!entry) return { objects, delimitedPrefixes, truncated: false };
 			const rolled = 'prefix' in entry ? entry.prefix : undefined;
 			if (rolled === undefined || rolled !== lastPrefix) {
+				if (
+					selected === 0 &&
+					rolled &&
+					(heads[1]?.done !== false || heads[1].value.key !== rolled) &&
+					!/^projects\/[^/]+\/notebooks\/[^/]+\/workspace(?:-generations)?\//.test(rolled)
+				) {
+					// A raw prefix without a metadata match may contain only migrated copies.
+					const descendants = listEntries(rawArtifacts, 'artifact', {
+						prefix: rolled,
+						limit: 1000,
+					});
+					if ((await descendants.next()).done) {
+						heads[selected] = await inputs[selected].next();
+						continue;
+					}
+				}
 				if (objects.length + delimitedPrefixes.length === limit) {
 					return {
 						objects,

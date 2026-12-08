@@ -45,7 +45,11 @@ export function makeWorkspaceService(
 			saveSourceFile: async (projectId, notebookId, path, content, actor) => {
 				owner.saved.push({ projectId, notebookId, path, content, actor });
 				await bucket.put(
-					paths.project(projectId).notebook(notebookId).workspaceFile(path),
+					paths
+						.project(projectId)
+						.notebook(notebookId)
+						.workspaceAt(owner.detail.meta.workspace_generation)
+						.workspaceFile(path),
 					content,
 				);
 			},

@@ -39,6 +39,7 @@ import {
 	SurfaceStateSchema,
 	VersionIdSchema,
 	toPublicNotebookEntry,
+	toPublicNotebookMeta,
 	toPublicJobDefinition,
 	toPublicJobRun,
 	toPublicProjectEntry,
@@ -56,6 +57,16 @@ import {
 } from './testing';
 
 describe('preview metadata schemas', () => {
+	it('selects a move generation internally and keeps it out of public metadata', () => {
+		const workspace_generation = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+		const meta = makeNotebookMeta({ workspace_generation });
+		expect(NotebookMetaSchema.parse(meta).workspace_generation).toBe(workspace_generation);
+		expect(toPublicNotebookMeta(meta)).not.toHaveProperty('workspace_generation');
+		expect(
+			NotebookMetaSchema.safeParse({ ...meta, workspace_generation: '../workspace' }).success,
+		).toBe(false);
+	});
+
 	it('requires ownership for runtime metadata while allowing ordinary notebook metadata', () => {
 		const meta = makeNotebookMeta();
 		expect(NotebookMetaSchema.safeParse(meta).success).toBe(true);

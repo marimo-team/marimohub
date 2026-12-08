@@ -1,12 +1,15 @@
 import { publicationArtifactKey } from '../content/localPublication';
-import { assertNoPendingNotebookMoves } from '../content/notebookMoveRecord';
+import {
+	assertNoPendingNotebookMoves,
+	CancelledNotebookMoveSchema,
+} from '../content/notebookMoveRecord';
 import type { z } from 'zod';
 import type { Bucket, BucketObjectBody } from '../../ports/bucket';
 import { ConflictError } from '../../errors';
 import { NotebookId, ProjectId, SnapshotId, UserId } from '../../ids';
 import type { IdBrand } from '../../ids';
 import { paths } from '../../paths';
-import { workspaceSourcePolicy } from '../../integrations/remoteWorkspace';
+import { resolveNotebookWorkspace } from '../../integrations/workspaceFiles';
 import {
 	CatalogSchema,
 	JobDefinitionSchema,
@@ -90,6 +93,8 @@ function indexProjectKeys(keys: Iterable<string>): Map<string, ProjectKeys> {
 	for (const key of keys) {
 		if (!key.startsWith('projects/')) continue;
 		const parts = key.slice('projects/'.length).split('/');
+		// A cancelled move's in-flight copy can create generation objects after cleanup.
+		if (parts[1] === 'notebooks' && parts[3] === 'workspace-generations') continue;
 		let project = projects.get(parts[0]);
 		if (!project) {
 			project = { importReceipts: [], notebooks: new Map() };
@@ -342,8 +347,20 @@ async function planProject({
 			issue(nb.meta, 'excluded', 'Import attempt is not confirmed complete.');
 			continue;
 		}
+		const cancelledKey = projectPaths.cancelledNotebookMove(notebookId);
+		const cancelled = keys.has(cancelledKey)
+			? await read(cancelledKey, CancelledNotebookMoveSchema)
+			: null;
+		if (cancelled && !keys.has(nb.meta)) {
+			issue(nb.meta, 'excluded', 'Partial data from a cancelled notebook move.');
+			continue;
+		}
 		const meta = await read(nb.meta, NotebookMetaSchema);
 		if (!meta) continue;
+		if (cancelled && meta.move_id === cancelled.move_id) {
+			issue(nb.meta, 'excluded', 'Unpublished copy from a cancelled notebook move.');
+			continue;
+		}
 		if (meta.preview) {
 			issue(nb.meta, 'excluded', 'Preview runtimes are not catalog notebooks.');
 			continue;
@@ -364,42 +381,29 @@ async function planProject({
 				requiredKeys.push(nb.version(notebookSource.current_version_id).meta);
 			}
 			try {
-				const policy = workspaceSourcePolicy(notebookSource);
-				if (notebookSource.type === 'local') {
-					if (notebookSource.publication) {
-						const current = nb.version(notebookSource.current_version_id);
-						requiredKeys.push(current.code, current.deps);
-						const capture = notebookSource.publication.versions.find(
-							(item) => item.version_id === notebookSource.current_version_id,
-						);
-						if (!capture) issue(nb.source, 'error', 'Current notebook version is not published.');
-						if (capture?.session_snapshot)
-							requiredKeys.push(
-								publicationArtifactKey(
-									projectId,
-									notebookId,
-									capture.version_id,
-									'session',
-									capture.session_snapshot,
-								),
-							);
-						if (capture?.html_snapshot)
-							requiredKeys.push(
-								publicationArtifactKey(
-									projectId,
-									notebookId,
-									capture.version_id,
-									'html',
-									capture.html_snapshot,
-								),
-							);
-					} else requiredKeys.push(nb.workspaceFile(policy.entryNotebook));
-				} else if (notebookSource.current_version_id) {
-					requiredKeys.push(
-						nb.version(notebookSource.current_version_id).workspaceFile(policy.entryNotebook),
-					);
-				} else if (meta.status !== 'draft') {
+				const { codeKey, localDepsKey } = resolveNotebookWorkspace(
+					nb,
+					notebookSource,
+					meta.workspace_generation,
+				);
+				if (codeKey) requiredKeys.push(codeKey);
+				else if (meta.status !== 'draft')
 					issue(nb.source, 'error', 'Published synced notebook has no current version.');
+				if (notebookSource.type === 'local' && notebookSource.publication) {
+					requiredKeys.push(localDepsKey);
+					const capture = notebookSource.publication.versions.find(
+						(item) => item.version_id === notebookSource.current_version_id,
+					);
+					if (!capture) issue(nb.source, 'error', 'Current notebook version is not published.');
+					else {
+						for (const kind of ['session', 'html'] as const) {
+							const snapshot = capture[`${kind}_snapshot`];
+							if (snapshot)
+								requiredKeys.push(
+									publicationArtifactKey(projectId, notebookId, capture.version_id, kind, snapshot),
+								);
+						}
+					}
 				}
 			} catch {
 				issue(nb.source, 'error', 'Notebook entry path is invalid.');

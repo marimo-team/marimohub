@@ -258,7 +258,7 @@ export class ThumbnailService {
 		if (current?.deleted) return false;
 		if (Date.now() >= deadlineAt) return false;
 		const image = await this.writeImage(pid, nid, bytes);
-		let published = false;
+		let keepImage = false;
 		try {
 			if (Date.now() >= deadlineAt) return false;
 			// Image transfer can outlive a save or deletion; validate the source again before publication.
@@ -267,6 +267,8 @@ export class ThumbnailService {
 				return false;
 			await this.assertActive(pid, nid);
 			if (Date.now() >= deadlineAt) return false;
+			// An unconfirmed CAS can still reference this image. Prune checks the live head.
+			keepImage = true;
 			await this.bucket.put(
 				key,
 				JSON.stringify(
@@ -281,18 +283,16 @@ export class ThumbnailService {
 				),
 				obj ? { onlyIfEtagMatches: obj.etag } : { onlyIfNotExists: true },
 			);
-			published = true;
 			await this.checkPublication(pid, nid);
 			return true;
 		} catch (error) {
-			if (error instanceof PreconditionFailedError) return false;
-			if (error instanceof NotFoundError) {
-				published = false;
+			if (error instanceof PreconditionFailedError || error instanceof NotFoundError) {
+				keepImage = false;
 				return false;
 			}
 			throw error;
 		} finally {
-			if (!published)
+			if (!keepImage)
 				await this.bucket.delete(paths.project(pid).notebook(nid).thumbnailImage(image.id));
 		}
 	}

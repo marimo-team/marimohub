@@ -3,7 +3,7 @@ import type { FileItem, PreviewContent } from '@marimo-team/react-finder';
 import type { EditorView } from '@codemirror/view';
 import { useQueryClient } from '@tanstack/react-query';
 import { Download, File, Save } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { notebookKeys } from '@/api/queryKeys';
 import { Button } from '@/components/ui';
@@ -114,7 +114,7 @@ export function WorkspaceFilePreview({
 		<Finder.Preview path={path ?? undefined} read>
 			{({ item, content }) => (
 				<FilePreviewContent
-					key={`${item?.path ?? ''}:${item?.modifiedAt ?? ''}`}
+					key={item?.path}
 					item={item}
 					content={content}
 					access={access}
@@ -138,8 +138,14 @@ function FilePreviewContent({
 }) {
 	const store = useFinderStore();
 	const queryClient = useQueryClient();
-	const [loadedText, setLoadedText] = useState<string | null>(null);
-	const [text, setText] = useState<string | null>(null);
+	const [document, setDocument] = useState<{
+		baseline: string;
+		draft: string;
+		revision: number;
+	} | null>(null);
+	const dirty = document !== null && document.draft !== document.baseline;
+	useLayoutEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
+	const writing = useRef(false);
 	const [textError, setTextError] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const blob = content.blob;
@@ -155,15 +161,17 @@ function FilePreviewContent({
 				setTextError(true);
 				return;
 			}
-			setLoadedText(value);
-			setText(value);
+			setDocument((current) => {
+				if (current && (current.draft !== current.baseline || current.draft === value))
+					return { ...current, baseline: value };
+				return { draft: value, baseline: value, revision: (current?.revision ?? 0) + 1 };
+			});
 			setTextError(false);
-			onDirtyChange(false);
 		});
 		return () => {
 			cancelled = true;
 		};
-	}, [blob, onDirtyChange, textLike]);
+	}, [blob, textLike]);
 
 	if (!item) {
 		return (
@@ -179,7 +187,7 @@ function FilePreviewContent({
 			</div>
 		);
 	}
-	if (content.status === 'loading') {
+	if (content.status === 'loading' && !document) {
 		return <div className="p-4 text-sm text-muted-foreground">Loading preview…</div>;
 	}
 	if (content.status === 'error') {
@@ -189,25 +197,26 @@ function FilePreviewContent({
 			</div>
 		);
 	}
-	if (!blob) return null;
+	if (!blob && !document) return null;
 
-	const dirty = text !== null && loadedText !== null && text !== loadedText;
 	const save = async () => {
-		if (text === null || !dirty || !access.writable) return;
+		if (!document || !dirty || !access.writable || writing.current) return;
+		const saved = document.draft;
+		writing.current = true;
 		setSaving(true);
 		try {
-			await store.getState().writeFile(item.path, text);
-			setLoadedText(text);
-			onDirtyChange(false);
+			await store.getState().writeFile(item.path, saved);
+			setDocument((current) => current && { ...current, baseline: saved });
 			await queryClient.invalidateQueries({ queryKey: notebookKeys.all });
 			toast.success(`Saved ${item.name}`);
 		} catch {
 			// The finder store owns adapter error reporting.
 		}
+		writing.current = false;
 		setSaving(false);
 	};
 
-	if (textLike && blob.size <= MAX_TEXT_EDITOR_BYTES && !textError && text !== null) {
+	if (document && textLike && (!blob || blob.size <= MAX_TEXT_EDITOR_BYTES) && !textError) {
 		return (
 			<div className="flex h-full min-h-0 flex-col">
 				<div className="flex items-center justify-between gap-2 p-2">
@@ -226,18 +235,17 @@ function FilePreviewContent({
 					</Button>
 				</div>
 				<CodeEditor
-					value={text}
+					key={document.revision}
+					value={document.draft}
 					readOnly={!access.writable}
-					onChange={(next) => {
-						setText(next);
-						onDirtyChange(next !== loadedText);
-					}}
+					onChange={(draft) => setDocument((current) => current && { ...current, draft })}
 					onSave={() => void save()}
 				/>
 			</div>
 		);
 	}
 
+	if (!blob) return null;
 	if (item.mimeType?.startsWith('image/') && content.url) {
 		return (
 			<div className="flex h-full items-center justify-center overflow-auto p-4">

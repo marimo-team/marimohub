@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ProjectId, UserId, ForbiddenError, paths } from '@marimo-hub/core';
+import type { Bucket } from '@marimo-hub/core/ports/bucket';
 import { localResourceSecurity, makeSubjectContext, ACTOR } from '@marimo-hub/core/testing';
 import {
 	createInitializedBucket,
@@ -33,6 +34,17 @@ async function setup() {
 	const path = `/projects/${source.id}/notebooks/${notebook.id}/move`;
 	const headers = { 'If-Match': `"${notebook.updated_at}"` };
 	return { api, bucket, source, destination, notebook, path, headers };
+}
+
+function interruptCopy(bucket: Bucket, key: string) {
+	const put = bucket.put.bind(bucket);
+	const spy = vi.spyOn(bucket, 'put').mockImplementation(async (target, ...args) => {
+		if (target === key) {
+			spy.mockRestore();
+			throw new Error('copy interrupted');
+		}
+		return put(target, ...args);
+	});
 }
 
 describe('POST notebook move', () => {
@@ -305,16 +317,7 @@ describe('POST notebook move', () => {
 
 	it('lets a source manager cancel an interrupted move and resume editing', async () => {
 		const { api, bucket, source, destination, notebook, path, headers } = await setup();
-		const key = paths.project(destination.id).notebook(notebook.id).code;
-		const put = bucket.put.bind(bucket);
-		let interrupted = false;
-		vi.spyOn(bucket, 'put').mockImplementation(async (target, bytes, options) => {
-			if (!interrupted && target === key) {
-				interrupted = true;
-				throw new Error('copy interrupted');
-			}
-			return put(target, bytes, options);
-		});
+		interruptCopy(bucket, paths.project(destination.id).notebook(notebook.id).meta);
 		expect(
 			(await api.request('POST', path, { destination_project_id: destination.id }, headers)).status,
 		).toBe(500);
@@ -362,16 +365,7 @@ describe('POST notebook move', () => {
 
 	it('rejects cancellation from an editor and from the destination project', async () => {
 		const { api, bucket, source, destination, notebook, path, headers } = await setup();
-		const key = paths.project(destination.id).notebook(notebook.id).code;
-		const put = bucket.put.bind(bucket);
-		let interrupted = false;
-		vi.spyOn(bucket, 'put').mockImplementation(async (target, bytes, options) => {
-			if (!interrupted && target === key) {
-				interrupted = true;
-				throw new Error('copy interrupted');
-			}
-			return put(target, bytes, options);
-		});
+		interruptCopy(bucket, paths.project(destination.id).notebook(notebook.id).meta);
 		expect(
 			(await api.request('POST', path, { destination_project_id: destination.id }, headers)).status,
 		).toBe(500);
@@ -411,16 +405,7 @@ describe('POST notebook move', () => {
 				),
 			},
 		});
-		const key = paths.project(destination.id).notebook(notebook.id).code;
-		const put = bucket.put.bind(bucket);
-		let interrupted = false;
-		vi.spyOn(bucket, 'put').mockImplementation(async (target, bytes, options) => {
-			if (!interrupted && target === key) {
-				interrupted = true;
-				throw new Error('copy interrupted');
-			}
-			return put(target, bytes, options);
-		});
+		interruptCopy(bucket, paths.project(destination.id).notebook(notebook.id).meta);
 		expect(
 			(
 				await cleared.request(

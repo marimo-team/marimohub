@@ -3054,7 +3054,18 @@ describe('NotebookService', () => {
 			expect(await countVersionFolders(bucket, projectId, created.id)).toBe(1);
 		});
 
-		it('rejects a stale editor update after capture committed but its metadata write failed', async () => {
+		it.each([
+			{
+				title:
+					'rejects a stale editor update after capture committed but its metadata write failed',
+				duringUpdate: false,
+			},
+			{
+				title:
+					'checks the captured version when a session publishes between the editor metadata and source reads',
+				duringUpdate: true,
+			},
+		])('$title', async ({ duringUpdate }) => {
 			const created = await notebooks.createNotebook(
 				projectId,
 				{ title: 'N', description: '', code: 'original' },
@@ -3062,16 +3073,26 @@ describe('NotebookService', () => {
 			);
 			const metaKey = paths.project(projectId).notebook(created.id).meta;
 			const put = bucket.put.bind(bucket);
-			const failMetadata = vi.spyOn(bucket, 'put').mockImplementation((key, value, options) => {
-				if (key === metaKey) throw new Error('metadata unavailable');
-				return put(key, value, options);
-			});
-			try {
-				await notebooks.commitSession(projectId, created.id, { code: 'captured edit' }, ACTOR);
-			} finally {
-				failMetadata.mockRestore();
+			const capture = async () => {
+				const failMetadata = vi.spyOn(bucket, 'put').mockImplementation((key, value, options) => {
+					if (key === metaKey) throw new Error('metadata unavailable');
+					return put(key, value, options);
+				});
+				try {
+					await notebooks.commitSession(projectId, created.id, { code: 'captured edit' }, ACTOR);
+				} finally {
+					failMetadata.mockRestore();
+				}
+			};
+			if (duringUpdate) {
+				const begin = notebooks.beginSessionCapture.bind(notebooks);
+				vi.spyOn(notebooks, 'beginSessionCapture').mockImplementationOnce(async (...args) => {
+					await capture();
+					return begin(...args);
+				});
+			} else {
+				await capture();
 			}
-			expect(await notebooks.getNotebookContent(projectId, created.id)).toBe('captured edit');
 
 			await expect(
 				notebooks.updateNotebook(
@@ -3082,6 +3103,7 @@ describe('NotebookService', () => {
 					created.updated_at,
 				),
 			).rejects.toBeInstanceOf(PreconditionFailedError);
+			expect(await notebooks.getNotebookContent(projectId, created.id)).toBe('captured edit');
 		});
 
 		it('preserves existing deps when none are read back', async () => {

@@ -86,6 +86,10 @@ describe('logical storage', () => {
 		async (limit) => {
 			const { raw, metadata, logicalBucket } = fixture();
 			await raw.put('projects/p/notebooks/n/workspace/folder/deep/file', 'x');
+			await raw.put(
+				'projects/p/notebooks/n/workspace-generations/01ARZ3NDEKTSV4RRFFQ69G5FAV/folder/deep/file',
+				'y',
+			);
 			await metadata.put(metaKey, '{}');
 			const rawList = vi.spyOn(raw, 'list');
 			const metaList = vi.spyOn(metadata, 'list');
@@ -94,7 +98,10 @@ describe('logical storage', () => {
 				delimiter: '/',
 				limit,
 			});
-			expect(result.delimitedPrefixes).toEqual(['projects/p/notebooks/n/workspace/']);
+			expect(result.delimitedPrefixes).toEqual([
+				'projects/p/notebooks/n/workspace-generations/',
+				'projects/p/notebooks/n/workspace/',
+			]);
 			expect(result.objects.map((object) => object.key)).toEqual([metaKey]);
 			for (const [spy, pageLimit] of [
 				[rawList, 1000],

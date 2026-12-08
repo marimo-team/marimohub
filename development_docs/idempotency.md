@@ -43,7 +43,12 @@ Idempotency-Key: 8f3c1e2a-...
   Only the claim owner keeps the budget charge and attempts delivery.
   A completed test stores its response under the result scope.
   A concurrent or uncertain request cannot send the message again with the same key.
-- **Retention** — pruned after 24h by the maintenance cron, so replay is
-  guaranteed only within that window.
+- **Retention** — after 24 hours, maintenance can expire a response or delivery claim.
+  It replaces the observed record with a small release marker using its ETag.
+  A new request can claim the same key by replacing that marker with another conditional write.
+  Concurrent maintenance and request workers therefore preserve a newly acquired claim.
+  Each distinct scoped key retains one object. Maintenance scans up to 256 objects per run,
+  saves its position after each page, and wraps at the end. An eligible response can remain
+  available until the sweep reaches it.
 - **Create concurrency** — two requests with the same unused key can both create before either request stores its response.
   The first stored response wins. Later requests replay that response.

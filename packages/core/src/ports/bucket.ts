@@ -86,6 +86,7 @@ export interface BucketPutOptions {
 }
 
 export interface BucketUploadPart {
+	size?: number;
 	partNumber: number;
 	etag: string;
 }

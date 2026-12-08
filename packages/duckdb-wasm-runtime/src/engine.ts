@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import * as duckdb from '@duckdb/duckdb-wasm/blocking';
-import type { DataType, Schema } from 'apache-arrow';
+import type { DataType, Decimal, Field, Schema } from 'apache-arrow';
 import { Type } from 'apache-arrow/enum';
 import type { DataQueryExecution, DataQueryResult } from '@marimo-hub/core/data-query-contracts';
 import type { DuckDBPreviewProgram } from '@marimo-hub/core/data-preview-programs';
@@ -237,7 +237,8 @@ function closeReadOnlyConnection(
 
 interface PreviewTable {
 	schema: Schema<Record<string, DataType>>;
-	toArray(): { toJSON(): Record<string, unknown> }[];
+	numRows: number;
+	getChildAt(index: number): { get(index: number): unknown } | null;
 }
 
 function runStatement(
@@ -290,13 +291,19 @@ function classifyUserStatementError(error: unknown): unknown {
 	return error;
 }
 
+function* tableRows(table: PreviewTable): Generator<unknown[]> {
+	const fields = table.schema.fields.map((field, index) => ({
+		type: field.type,
+		column: table.getChildAt(index)!,
+	}));
+	for (let index = 0; index < table.numRows; index++) {
+		yield fields.map(({ type, column }) => jsonValue(column.get(index), type));
+	}
+}
+
 function normalizeResult(result: PreviewTable): TablePreview {
 	const columns = result.schema.fields.map((field) => field.name);
-	const dateColumns = result.schema.fields.map((field) => field.type.typeId === Type.Date);
-	const rows = result.toArray().map((row) => {
-		const record = row.toJSON();
-		return columns.map((column, index) => jsonValue(record[column], dateColumns[index]));
-	});
+	const rows = [...tableRows(result)];
 	const preview = { columns, rows };
 	if (new TextEncoder().encode(JSON.stringify(preview)).byteLength > MAX_RESULT_BYTES) {
 		throw new Error('DuckDB-Wasm result exceeded the response limit.');
@@ -310,7 +317,6 @@ function normalizeQueryResultStream(
 	maxBytes: number,
 ): DataQueryResult {
 	const columns = result.schema.fields.map((field) => field.name);
-	const dateColumns = result.schema.fields.map((field) => field.type.typeId === Type.Date);
 	const rows: unknown[][] = [];
 	let truncated = false;
 	let stopped = false;
@@ -322,16 +328,12 @@ function normalizeQueryResultStream(
 		);
 	}
 	for (const batch of result) {
-		for (const row of batch) {
+		for (const normalized of tableRows(batch)) {
 			if (rows.length === maxRows) {
 				truncated = true;
 				stopped = true;
 				break;
 			}
-			const record = row.toJSON() as Record<string, unknown>;
-			const normalized = columns.map((column, index) =>
-				jsonValue(record[column], dateColumns[index]),
-			);
 			const rowBytes = new TextEncoder().encode(JSON.stringify(normalized)).byteLength;
 			const separatorBytes = rows.length === 0 ? 0 : 1;
 			if (responseBytes + separatorBytes + rowBytes > maxBytes) {
@@ -358,17 +360,39 @@ function queryResponseBaseBytes(columns: string[]): number {
 	return new TextEncoder().encode(serialized).byteLength;
 }
 
-function jsonValue(value: unknown, dateValue = false): unknown {
+function jsonValue(value: unknown, type?: DataType): unknown {
+	if (type?.typeId === Type.Decimal && value instanceof Uint32Array) {
+		const scale = (type as Decimal).scale;
+		const integer = value.toString();
+		if (scale === 0) return integer;
+		if (scale < 0) return integer + '0'.repeat(-scale);
+		const negative = integer.startsWith('-');
+		const digits = (negative ? integer.slice(1) : integer).padStart(scale + 1, '0');
+		return `${negative ? '-' : ''}${digits.slice(0, -scale)}.${digits.slice(-scale)}`;
+	}
 	if (typeof value === 'bigint') return value.toString();
-	if (typeof value === 'number' && dateValue) {
+	if (typeof value === 'number' && type?.typeId === Type.Date) {
 		return new Date(value).toISOString();
 	}
 	if (typeof value === 'number') return Number.isFinite(value) ? value : null;
 	if (value instanceof Date) return value.toISOString();
 	if (value instanceof Uint8Array) return Buffer.from(value).toString('base64');
-	if (Array.isArray(value)) return value.map((item) => jsonValue(item));
+	if (type?.typeId === Type.Struct && value && typeof value === 'object') {
+		const row = value as Record<string, unknown>;
+		return Object.fromEntries(
+			type.children.map((field: Field<DataType>) => [
+				field.name,
+				jsonValue(row[field.name], field.type),
+			]),
+		);
+	}
+	const elementType =
+		type?.typeId === Type.List || type?.typeId === Type.FixedSizeList
+			? (type.children[0] as Field<DataType>).type
+			: undefined;
+	if (Array.isArray(value)) return value.map((item) => jsonValue(item, elementType));
 	if (value && typeof value === 'object' && isIterable(value)) {
-		return Array.from(value, (item) => jsonValue(item));
+		return Array.from(value, (item) => jsonValue(item, elementType));
 	}
 	if (value && typeof value === 'object') {
 		return Object.fromEntries(
