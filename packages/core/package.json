@@ -35,6 +35,7 @@
 		"./runtime-capture": "./src/services/runtime/runtimeCapture.ts",
 		"./host-bridge": "./src/services/runtime/hostBridge.ts",
 		"./logs": "./src/logs.ts",
+		"./dependency-inspection": "./src/services/runtime/dependencyInspection.ts",
 		"./marimo-launch": "./src/services/runtime/marimoLaunch.ts",
 		"./notifications": "./src/notifications.ts",
 		"./operational-log": "./src/operationalLog.ts",

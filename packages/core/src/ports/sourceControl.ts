@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type {
 	PublicationActor,
 	PreparationCheckpoint,
@@ -144,7 +145,53 @@ export interface WorkingBranchInspection {
 	};
 }
 
+const page = z.number().int().positive().max(2147483647).default(1);
+const commit = z
+	.string()
+	.regex(/^[a-f0-9]{40}$/i)
+	.describe('Commit SHA from the branches listing.');
+const directory = z.strictObject({
+	operation: z.literal('directory'),
+	path: z.string().default(''),
+});
+
+export const RepositorySelectionSchema = z.union([
+	z.object({ operation: z.literal('branches'), page }),
+	directory.extend({ commit, page }),
+	directory.extend({ branch: z.string().min(1), page: z.literal(1).default(1) }),
+	z.object({
+		operation: z.literal('dependencies'),
+		commit,
+		root_path: z.string().default(''),
+		entry_notebook: z.string().min(1),
+	}),
+]);
+export type RepositorySelection = z.infer<typeof RepositorySelectionSchema>;
+
+export type RepositoryBrowseResult =
+	| { branches: SourceRefSuggestion[]; next_page: number | null }
+	| {
+			commit: string;
+			path: string;
+			entries: { name: string; type: 'directory' | 'file' | 'symlink' | 'submodule' }[];
+			next_page: number | null;
+			truncated: boolean;
+	  }
+	| { pyproject: DependencyInspection; entry: DependencyInspection };
+
+export interface DependencyInspection {
+	dependency_count?: number;
+	path: string;
+	status: 'missing' | 'too_large' | 'unsupported' | 'no_metadata' | 'invalid' | 'inspected';
+	warnings: string[];
+}
+
 export interface WorkingBranchWriter {
+	browse?(input: {
+		repository: string;
+		selection: RepositorySelection;
+		signal?: AbortSignal;
+	}): Promise<RepositoryBrowseResult>;
 	/** Existing refs are a conflict, even when they point at fromCommit. */
 	createBranch(input: {
 		repository: string;

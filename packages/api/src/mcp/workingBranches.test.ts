@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { NotebookId, UserId } from '@marimo-hub/core';
+import { describe, expect, it, vi } from 'vitest';
+import { ForbiddenError, NotebookId, UserId } from '@marimo-hub/core';
 import { ACTOR, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
 import { connectMcpClient } from '../testing/mcp';
 import { workingBranchFixture } from '../testing/workingBranches';
@@ -17,9 +17,9 @@ describe('working branch MCP and chat', { timeout: 30000 }, () => {
 	it('registers only when enabled and requires explicit operation keys', async () => {
 		const env = await workingBranchFixture();
 		const off = await connectMcpClient({ ...env.deps, sourceControl: undefined }, principal);
-		expect((await off.listTools()).tools.map((tool) => tool.name)).not.toContain(
-			'create_branch_notebook',
-		);
+		const disabledTools = (await off.listTools()).tools.map((tool) => tool.name);
+		expect(disabledTools).not.toContain('create_branch_notebook');
+		expect(disabledTools).not.toContain('browse_repository');
 		const client = await connectMcpClient(env.deps, principal);
 		const tools = (await client.listTools()).tools;
 		expect(tools.find((tool) => tool.name === 'save_to_branch')!.inputSchema.required).toContain(
@@ -28,6 +28,98 @@ describe('working branch MCP and chat', { timeout: 30000 }, () => {
 		expect(
 			tools.find((tool) => tool.name === 'create_branch_notebook')!.inputSchema.required,
 		).toContain('idempotency_key');
+	});
+	it('scopes read-only repository discovery to editors before contacting the provider', async () => {
+		const env = await workingBranchFixture();
+		env.writer.browse = vi.fn(async () => ({ branches: [], next_page: null }));
+		const actor = {
+			kind: 'user',
+			verification: 'required',
+			userId: principal.id,
+			connectionId: 'connection',
+			generation: '1',
+			accountId: '42',
+		} as const;
+		env.sourceControl.publicationActor = vi.fn(async () => actor);
+		const publisher = vi.spyOn(env.sourceControl, 'getPublisher');
+		const client = await connectMcpClient(env.deps, principal);
+		const tool = (await client.listTools()).tools.find((tool) => tool.name === 'browse_repository');
+		expect(tool?.annotations?.readOnlyHint).toBe(true);
+		const request = {
+			name: 'browse_repository',
+			arguments: {
+				project: env.project.id,
+				repo: 'owner/repo',
+				selection: { operation: 'branches' },
+			},
+		};
+		const viewer = await connectMcpClient(env.deps, {
+			...principal,
+			credential: {
+				kind: 'personal-access-token',
+				grant: { actions: ['project.read'], projects: [env.project.id] },
+			},
+		});
+		expect((await viewer.callTool(request)).isError).toBe(true);
+		expect(env.writer.browse).not.toHaveBeenCalled();
+		expect((await client.callTool(request)).structuredContent).toEqual({
+			branches: [],
+			next_page: null,
+		});
+		expect(env.sourceControl.publicationActor).toHaveBeenCalledWith('github', principal.id);
+		expect(publisher).toHaveBeenCalledWith('github', env.project.id, actor);
+		expect(env.writer.browse).toHaveBeenCalledWith(
+			expect.objectContaining({
+				repository: 'owner/repo',
+				selection: { operation: 'branches', page: 1 },
+			}),
+		);
+	});
+	it('rejects invalid page numbers and ambiguous directory revisions before browsing', async () => {
+		const env = await workingBranchFixture();
+		env.writer.browse = vi.fn();
+		const client = await connectMcpClient(env.deps, principal);
+		for (const selection of [
+			{ operation: 'branches', page: 0 },
+			{ operation: 'branches', page: 1.5 },
+			{ operation: 'directory', branch: 'main', page: 2 },
+			{ operation: 'directory', branch: 'main', commit: 'a'.repeat(40) },
+			{ operation: 'directory', commit: 'abcdef' },
+		]) {
+			const response = await client.callTool({
+				name: 'browse_repository',
+				arguments: { project: env.project.id, repo: 'owner/repo', selection },
+			});
+			expect(response.isError, JSON.stringify(selection)).toBe(true);
+		}
+		expect(env.writer.browse).not.toHaveBeenCalled();
+	});
+	it('returns access errors before reading branches or falling back to the app account', async () => {
+		const env = await workingBranchFixture();
+		const client = await connectMcpClient(env.deps, principal);
+		const publisher = vi.spyOn(env.sourceControl, 'getPublisher');
+		const unavailableAccount = vi.fn(async () => {
+			throw new ForbiddenError('Account disconnected');
+		});
+		env.sourceControl.publicationActor = unavailableAccount;
+		env.sourceControl.assertRepositoryAllowed = (_provider, repo) => {
+			if (repo !== 'owner/allowed') throw new ForbiddenError('Repository denied');
+		};
+		const browse = (repo: string) =>
+			client.callTool({
+				name: 'browse_repository',
+				arguments: { project: env.project.id, repo, selection: { operation: 'branches' } },
+			});
+		await expect(browse('owner/denied')).resolves.toMatchObject({
+			isError: true,
+			structuredContent: { code: 'FORBIDDEN', message: 'Repository denied' },
+		});
+		expect(unavailableAccount).not.toHaveBeenCalled();
+		await expect(browse('owner/allowed')).resolves.toMatchObject({
+			isError: true,
+			structuredContent: { code: 'FORBIDDEN', message: 'Account disconnected' },
+		});
+		expect(publisher).not.toHaveBeenCalled();
 	});
 	it('creates, saves and returns recovery links and current branch details for chat consent', async () => {
 		const env = await workingBranchFixture();

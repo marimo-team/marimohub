@@ -183,6 +183,9 @@ export class ConfiguredSourceControlRegistry implements SourceControlRegistry {
 		projectId?: ProjectId,
 	): WorkingBranchWriter {
 		return {
+			...(writer.browse
+				? { browse: this.guard(writer.browse.bind(writer), authorize, projectId) }
+				: {}),
 			createBranch: this.guard(writer.createBranch.bind(writer), authorize, projectId),
 			prepareCommit: this.guard(writer.prepareCommit.bind(writer), authorize, projectId),
 			advanceBranch: this.guard(writer.advanceBranch.bind(writer), authorize, projectId),

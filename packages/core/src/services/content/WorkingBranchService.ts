@@ -16,12 +16,14 @@ import { createNotebookId } from '../../ids';
 import type { NotebookId, ProjectId, SessionId, UserId } from '../../ids';
 import { sha256Hex } from '../../internal/sha256';
 import { toBase64 } from '../../internal/base64url';
+import { detectProvider, normalizeRepo } from '../../integrations/gitRepo';
 import { createGitSource, prepareSync } from '../../integrations/syncedSource';
 import type { CreateSyncedNotebookInput } from '../../integrations/syncedSource';
 import { paths } from '../../paths';
 import type { Bucket } from '../../ports/bucket';
 import type { SandboxInstance } from '../../ports/sandbox';
 import type {
+	RepositorySelection,
 	SourceControlRegistry,
 	SourceControlReader,
 	WorkingBranchWriter,
@@ -141,6 +143,26 @@ export class WorkingBranchService {
 		}
 		return { reader, writer };
 	}
+	async browse(
+		pid: ProjectId,
+		actor: UserId,
+		repo: string,
+		selection: RepositorySelection,
+		signal?: AbortSignal,
+	) {
+		await this.assertActiveProject(pid);
+		const registry = this.deps.sourceControl;
+		const repository = normalizeRepo(repo, registry?.repositoryHosts);
+		const provider = repository && detectProvider(repository, registry?.repositoryHosts);
+		if (!repository || !provider || !registry?.workingBranchesEnabled)
+			throw new ValidationError('Unsupported working branch repository');
+		registry.assertRepositoryAllowed?.(provider, repository, pid);
+		const identity = await registry.publicationActor?.(provider, actor);
+		const { writer } = this.provider(provider, repository, pid, identity);
+		if (!writer.browse) throw new UnavailableError('Repository browsing is unavailable');
+		return writer.browse({ repository, selection, signal });
+	}
+
 	private key(value: string) {
 		if (!value.trim() || value.length > 256)
 			throw new BadRequestError('A valid Idempotency-Key is required');

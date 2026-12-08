@@ -16,6 +16,7 @@ import type {
 	SourceWorkspaceFile,
 	UpdateChangeRequestInput,
 } from '@marimo-hub/core/ports/source-control';
+import { branchPage } from './githubBrowse';
 import { GitHubClient } from './githubClient';
 import { GitHubWorkingBranches } from './githubWorkingBranches';
 import type { GitHubAppPublisherOptions, GitHubAppPublisherRuntime } from './githubClient';
@@ -147,19 +148,8 @@ export class GitHubAppPublisher implements SourceControlPublisher, SourceControl
 
 	async listBranches(repository: string, query: string, options?: SourceReadOptions) {
 		const { base, token } = await this.readContext(repository, options);
-		const data = await responseJson(
-			await this.client.request(`${base}/branches?per_page=100`, token, {
-				signal: options?.signal,
-			}),
-			options?.signal,
-		);
-		if (!Array.isArray(data)) throw new UnavailableError('Invalid GitHub branch response');
-		return data
-			.map((item) => ({
-				value: stringField(item, 'name'),
-				label: stringField(item, 'name'),
-				commit: nestedString(item, 'commit', 'sha'),
-			}))
+		const { branches } = await branchPage(this.client, base, token, 1, 100, options?.signal);
+		return branches
 			.filter((item) => item.value.toLowerCase().includes(query.toLowerCase()))
 			.slice(0, 30);
 	}

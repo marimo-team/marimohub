@@ -214,7 +214,16 @@ function pythonEnvironmentSetupFailure(
 	}
 	const output = `${result.stdout}\n${result.stderr}`;
 	let reason = 'uv exited unsuccessfully';
-	if (/permission denied/i.test(output)) {
+	if (
+		/could not read (?:Username|Password)|terminal prompts disabled|authentication failed for|permission denied \(publickey\)/i.test(
+			output,
+		)
+	) {
+		reason =
+			'Git dependency authentication failed. Check the repository access configured inside the sandbox';
+	} else if (/fatal: repository .* not found/i.test(output)) {
+		reason = 'a Git dependency repository was missing or inaccessible to the sandbox';
+	} else if (/permission denied/i.test(output)) {
 		reason = 'the sandbox image does not allow replacing its Python environment';
 	} else if (/TOMLDecodeError/i.test(output)) {
 		reason = 'pyproject.toml could not be parsed';
@@ -225,8 +234,14 @@ function pythonEnvironmentSetupFailure(
 	} else if (/no solution found|resolution failed|requirements are unsatisfiable/i.test(output)) {
 		reason = 'the notebook dependency constraints could not be resolved';
 	}
+	const layer =
+		failedStep === 'pyproject_layer'
+			? ' (workspace pyproject.toml)'
+			: failedStep === 'export_script_pins' || failedStep === 'install_script_pins'
+				? ' (entry notebook PEP 723 dependencies)'
+				: '';
 	return new PythonEnvironmentSetupError(
-		`Failed to prepare the notebook Python environment: ${reason}`,
+		`Failed to prepare the notebook Python environment${layer}: ${reason}`,
 	);
 }
 

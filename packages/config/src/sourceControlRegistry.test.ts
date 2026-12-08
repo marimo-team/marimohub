@@ -57,6 +57,7 @@ describe('ConfiguredSourceControlRegistry', () => {
 	it('guards every working-branch operation and preserves its receiver', async () => {
 		const adapter = new Provider();
 		const writer: WorkingBranchWriter = {
+			browse: vi.fn(async () => ({ branches: [], next_page: null })),
 			createBranch: vi.fn(async function (this: WorkingBranchWriter) {
 				expect(this).toBe(writer);
 				return { commit: 'abc' };
@@ -81,6 +82,7 @@ describe('ConfiguredSourceControlRegistry', () => {
 		expect(Object.keys(guarded)).toEqual(methods);
 		expect(guarded).not.toHaveProperty('client');
 		const invoke = (repository: string) => [
+			() => guarded.browse!({ repository, selection: { operation: 'branches', page: 1 } }),
 			() => guarded.createBranch({ repository, branch: 'change', fromCommit: 'abc' }),
 			() =>
 				guarded.prepareCommit({ repository, parentCommit: 'abc', message: 'Save', changes: [] }),
@@ -102,8 +104,8 @@ describe('ConfiguredSourceControlRegistry', () => {
 			await expect(operation()).rejects.toThrow('Denied');
 		for (const operation of operations) expect(operation).toHaveBeenCalledOnce();
 		expect(authorize.mock.calls).toEqual([
-			...Array.from({ length: 5 }, () => ['team/repo', projectId]),
-			...Array.from({ length: 5 }, () => ['denied/repo', projectId]),
+			...Array.from({ length: methods.length }, () => ['team/repo', projectId]),
+			...Array.from({ length: methods.length }, () => ['denied/repo', projectId]),
 		]);
 		expect(registry.workingBranchProviders()).toEqual(['test']);
 	});

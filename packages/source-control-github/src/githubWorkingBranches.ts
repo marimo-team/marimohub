@@ -1,3 +1,4 @@
+import { browseGitHubRepository } from './githubBrowse';
 import type { GitHubUserCredential } from './githubSignedCommit';
 import { ConflictError, UnavailableError, ValidationError } from '@marimo-hub/core/errors';
 import type {
@@ -22,7 +23,9 @@ import {
 	validateCommitIdentity,
 } from './githubValidation';
 
-type Input<M extends keyof WorkingBranchWriter> = Parameters<WorkingBranchWriter[M]>[0];
+type Input<M extends keyof WorkingBranchWriter> = Parameters<
+	NonNullable<WorkingBranchWriter[M]>
+>[0];
 type Pull = NonNullable<WorkingBranchInspection['changeRequest']> & { headCommit: string };
 
 function workingBranch(branch: string): void {
@@ -47,11 +50,15 @@ export class GitHubWorkingBranches implements WorkingBranchWriter {
 		private readonly user?: GitHubUserCredential,
 	) {}
 
-	private async context(coordinate: string, access: 'preview' | 'write' = 'write') {
+	private async context(
+		coordinate: string,
+		access: 'preview' | 'write' | 'read' = 'write',
+		signal?: AbortSignal,
+	) {
 		const { owner, repo } = parseRepository(coordinate, this.client.origin);
 		const token = this.user
 			? await this.user.token()
-			: await this.client.installationToken(owner, repo, access);
+			: await this.client.installationToken(owner, repo, access, signal);
 		return {
 			owner,
 			repo,
@@ -59,6 +66,11 @@ export class GitHubWorkingBranches implements WorkingBranchWriter {
 			base: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
 			repository: new GitHubRepositoryWriter(this.client, owner, repo, token, this.user),
 		};
+	}
+
+	async browse(input: Input<'browse'>) {
+		const { base, token } = await this.context(input.repository, 'read', input.signal);
+		return browseGitHubRepository(this.client, base, token, input.selection, input.signal);
 	}
 
 	async createBranch(input: Input<'createBranch'>): Promise<{ commit: string }> {
