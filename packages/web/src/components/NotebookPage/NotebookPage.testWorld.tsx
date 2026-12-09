@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import type { ReactNode } from 'react';
 import { Suspense } from 'react';
 import { afterEach, beforeEach, vi } from 'vitest';
@@ -20,7 +21,8 @@ function ok(data: unknown) {
 }
 
 export function changeRequestBody(init?: RequestInit): { target_proposal_id?: string } {
-	return JSON.parse(String(init?.body ?? '{}')) as { target_proposal_id?: string };
+	const id = asRecord(JSON.parse(String(init?.body ?? '{}')))?.target_proposal_id;
+	return typeof id === 'string' ? { target_proposal_id: id } : {};
 }
 
 export function runningSession(overrides: Partial<Session> = {}): Session {
@@ -30,12 +32,13 @@ export function runningSession(overrides: Partial<Session> = {}): Session {
 		project_id: PID,
 		user_id: 'me',
 		status: 'running',
+		mode: 'edit',
 		started_at: '2025-03-05T14:00:00Z',
 		last_heartbeat: '2025-03-05T14:00:00Z',
 		sandbox_url: 'https://sandbox.example/kernel',
 		can: { attach: true, stop: true },
 		...overrides,
-	} as Session;
+	};
 }
 
 interface FetchOptions {
@@ -370,6 +373,7 @@ export function makeFetch(opts: FetchOptions) {
 							session_id: 'sess-owner',
 							user_id: owner.id,
 							status: 'running',
+							mode: 'edit',
 							started_at: '2025-03-05T14:00:00Z',
 							activity: { state: owner.activity },
 						}

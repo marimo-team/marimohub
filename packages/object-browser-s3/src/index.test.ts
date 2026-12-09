@@ -47,14 +47,14 @@ function harness(
 	const queue = Array.isArray(responses) ? [...responses] : undefined;
 	const responder = Array.isArray(responses) ? undefined : responses;
 	const client: S3ClientLike = {
-		async send(command, commandOptions) {
+		send: vi.fn().mockImplementation(async (command, commandOptions) => {
 			const value = command as { constructor: { name: string }; input: Record<string, unknown> };
 			const call = { name: value.constructor.name, input: value.input, options: commandOptions };
 			sent.push(call);
 			const response = queue ? queue.shift() : await responder!(call);
 			if (response instanceof Error) throw response;
 			return response;
-		},
+		}),
 		destroy() {
 			destroyed += 1;
 		},

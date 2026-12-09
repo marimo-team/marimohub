@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryBucket } from '../../testing/MemoryBucket';
 import { Millis } from '../../duration';
@@ -299,7 +300,9 @@ describe('IdempotencyService', () => {
 		// where a record for a different scope lands at the same object key.
 		const { objects } = await bucket.list({ prefix: paths.idempotencyPrefix });
 		const key = objects[0].key;
-		const record = await (await bucket.get(key))!.json<any>();
+		const record = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...record, scope: 'u2:POST /other' }));
 
 		expect(await svc.lookup('u1:POST /projects', 'k1')).toBeNull();

@@ -24,13 +24,13 @@ export function useSearchHotkey(
 			)
 				return;
 
-			const active = document.activeElement as HTMLElement | null;
+			const active = document.activeElement;
 			const tag = active?.tagName;
 			const isTyping =
 				tag === 'INPUT' ||
 				tag === 'TEXTAREA' ||
 				tag === 'SELECT' ||
-				active?.isContentEditable === true;
+				(active instanceof HTMLElement && active.isContentEditable);
 			if (isTyping) return;
 
 			event.preventDefault();

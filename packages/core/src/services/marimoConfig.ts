@@ -35,7 +35,9 @@ function isTomlTable(value: TomlValue | undefined): value is TomlTable {
 }
 
 function emptyTable(): TomlTable {
-	return Object.create(null) as TomlTable;
+	const table: TomlTable = {};
+	Object.setPrototypeOf(table, null);
+	return table;
 }
 
 export function serializeMarimoToml(table: TomlTable): string {

@@ -15,26 +15,30 @@
 // with `Millis.of(...)` / `Seconds.of(...)` only where the result must stay
 // typed.
 
+import { z } from 'zod';
 import { assertTimerDelay, withAbortSignal } from './async';
 
-export type Millis = number & { __brand: 'Millis' };
-export type Seconds = number & { __brand: 'Seconds' };
+const numericUnit = z.custom<number>((value) => typeof value === 'number');
+const milliseconds = numericUnit.brand<'Millis'>();
+const seconds = numericUnit.brand<'Seconds'>();
+export type Millis = z.output<typeof milliseconds>;
+export type Seconds = z.output<typeof seconds>;
 
 export const Millis = {
-	of: (n: number): Millis => n as Millis,
-	seconds: (n: number): Millis => (n * 1000) as Millis,
-	minutes: (n: number): Millis => (n * 60 * 1000) as Millis,
-	hours: (n: number): Millis => (n * 60 * 60 * 1000) as Millis,
-	days: (n: number): Millis => (n * 24 * 60 * 60 * 1000) as Millis,
+	of: (n: number): Millis => milliseconds.parse(n),
+	seconds: (n: number): Millis => Millis.of(n * 1000),
+	minutes: (n: number): Millis => Millis.of(n * 60 * 1000),
+	hours: (n: number): Millis => Millis.of(n * 60 * 60 * 1000),
+	days: (n: number): Millis => Millis.of(n * 24 * 60 * 60 * 1000),
 	/** Floors, matching JWT epoch math (`Math.floor(Date.now() / 1000)`). */
-	toSeconds: (ms: Millis): Seconds => Math.floor(ms / 1000) as Seconds,
+	toSeconds: (ms: Millis): Seconds => Seconds.of(Math.floor(ms / 1000)),
 };
 
 export const Seconds = {
-	of: (n: number): Seconds => n as Seconds,
-	minutes: (n: number): Seconds => (n * 60) as Seconds,
-	hours: (n: number): Seconds => (n * 60 * 60) as Seconds,
-	toMillis: (s: Seconds): Millis => (s * 1000) as Millis,
+	of: (n: number): Seconds => seconds.parse(n),
+	minutes: (n: number): Seconds => Seconds.of(n * 60),
+	hours: (n: number): Seconds => Seconds.of(n * 60 * 60),
+	toMillis: (s: Seconds): Millis => Millis.of(s * 1000),
 };
 
 export async function sleep(ms: number, signal?: AbortSignal): Promise<void> {

@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { afterEach, beforeEach, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 import type { SessionLifetimeConfig } from '@marimo-hub/api';
@@ -27,9 +28,12 @@ export async function flushRun(): Promise<void> {
 export function parseLoggedEvents(logSpy: {
 	mock: { calls: unknown[][] };
 }): Record<string, unknown>[] {
-	return logSpy.mock.calls.map(
-		(call: unknown[]) => JSON.parse(call[0] as string) as Record<string, unknown>,
-	);
+	return logSpy.mock.calls.map(([line]) => {
+		if (typeof line !== 'string') throw new TypeError('Expected a log line');
+		const event: unknown = JSON.parse(line);
+		if (!isRecord(event)) throw new TypeError('Expected a log event');
+		return event;
+	});
 }
 
 type Stoppable = (() => void) | { stop(): void } | undefined;
@@ -44,8 +48,11 @@ export interface LoopHarness {
 /** Fake timers, captured `console.log` wide events, and loop teardown for each test. */
 export function useLoopHarness(): LoopHarness {
 	let stops: Stoppable[] = [];
+	let logSpy: LoopHarness['logSpy'];
 	const harness: LoopHarness = {
-		logSpy: undefined as never,
+		get logSpy() {
+			return logSpy;
+		},
 		events: () => parseLoggedEvents(harness.logSpy),
 		track(handle) {
 			stops.push(handle);
@@ -55,7 +62,7 @@ export function useLoopHarness(): LoopHarness {
 	beforeEach(() => {
 		stops = [];
 		vi.useFakeTimers();
-		harness.logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 	});
 	afterEach(() => {
 		for (const handle of stops) {

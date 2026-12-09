@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { Hono } from 'hono';
 import {
 	bearerToken,
@@ -107,8 +108,8 @@ function frame(event: RunFollowEvent): string | undefined {
 		// A follower can never operate the run, whatever its marimo host offers its own clients.
 		// The host runs beside notebook code, so its output is not trusted to be well formed.
 		try {
-			const record = JSON.parse(data) as { notebook?: Record<string, unknown> } | null;
-			if (!record || typeof record.notebook !== 'object' || record.notebook === null) return;
+			const record: unknown = JSON.parse(data);
+			if (!isRecord(record) || !isRecord(record.notebook)) return;
 			record.notebook.operations = [];
 			data = JSON.stringify(record);
 		} catch {

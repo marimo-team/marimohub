@@ -172,9 +172,9 @@ export function resolveApiDeps(rawDeps: ApiDeps): ResolvedApiDeps {
 	if (
 		rawDeps.workspaceLimits &&
 		serviceLimits &&
-		Object.entries(serviceLimits).some(
-			([key, value]) => rawDeps.workspaceLimits![key as keyof typeof serviceLimits] !== value,
-		)
+		(rawDeps.workspaceLimits.maxFiles !== serviceLimits.maxFiles ||
+			rawDeps.workspaceLimits.maxFileBytes !== serviceLimits.maxFileBytes ||
+			rawDeps.workspaceLimits.maxTotalBytes !== serviceLimits.maxTotalBytes)
 	) {
 		throw new Error('API workspace limits must match the notebook service limits');
 	}
@@ -274,9 +274,9 @@ export function createApi(rawDeps: ApiDeps) {
 					...requestResourceContext(c.req.path),
 					error: errorMetadata(err),
 				});
-				return fail(c, code, internalErrorMessage(c.get('requestId')), res.status);
+				return fail(c, code, internalErrorMessage(c.get('requestId')), err.status);
 			}
-			return fail(c, code, err.message || res.statusText || 'Request failed', res.status);
+			return fail(c, code, err.message || res.statusText || 'Request failed', err.status);
 		}
 		if (err instanceof DomainError) {
 			if (err.status >= 500) {
@@ -630,6 +630,15 @@ export function createApi(rawDeps: ApiDeps) {
 		}
 	});
 
+	mountDocumentedRoutes(app);
+
+	// OpenAPI spec.
+	app.doc(`${API_PREFIX}/doc`, OPENAPI_DOC);
+
+	return app;
+}
+
+function mountDocumentedRoutes(app: ReturnType<typeof createApp>) {
 	// Mount resource routers.
 	app.route(API_PREFIX, systemApp);
 	app.route(API_PREFIX, supportApp);
@@ -675,21 +684,14 @@ export function createApi(rawDeps: ApiDeps) {
 			'Hub personal access token (`mhub_pat_…`), configured service-account token (`mhub_sa_…`), ' +
 			'or a trusted external OIDC access token when enabled. Bearer credentials cannot manage personal tokens.',
 	});
-
-	// OpenAPI spec.
-	app.doc(`${API_PREFIX}/doc`, OPENAPI_DOC);
-
-	return app;
 }
 
-/**
- * Produce the OpenAPI 3.1 document without a running server. Used by
- * @marimo-hub/client codegen. The document is derived purely from route
- * definitions, so stub deps suffice — only the groups `createApi` reads at wiring
- * time (`sandbox`, `policy`) need to be present.
- */
 export function generateOpenApiDocument(): Record<string, unknown> {
-	const app = createApi({ sandbox: {}, policy: {} } as ApiDeps);
-	// oxlint-disable-next-line quality/no-chained-type-assertions -- generated OpenAPI is JSON object data
-	return app.getOpenAPI31Document(OPENAPI_DOC) as unknown as Record<string, unknown>;
+	const app = createApp();
+	app.route(API_PREFIX, themeApp);
+	app.route('/', webManifestApp);
+	app.route('/api/sync/git/v1', gitSyncApp);
+	app.route('/api/cli/v1', cliTokenApp);
+	mountDocumentedRoutes(app);
+	return { ...app.getOpenAPI31Document(OPENAPI_DOC) };
 }

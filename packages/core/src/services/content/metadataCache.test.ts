@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { Metrics } from '../../ports/metrics';
 import { createServices } from '../index';
 import { makeProject, makeNotebookMeta } from '../../testing/fixtures';
@@ -82,7 +83,12 @@ describe('MetadataCache validated reads', () => {
 		const bucket = new MemoryBucket();
 		await bucket.put('meta', JSON.stringify({ tags: ['a'] }));
 		const cache = new MetadataCache<{ tags: string[] }>(bucket);
-		const read = () => cache.read(['meta'], (object) => object.json(), 'validated');
+		const read = () =>
+			cache.read(
+				['meta'],
+				(object) => object.json().then(z.object({ tags: z.array(z.string()) }).parse),
+				'validated',
+			);
 		(await read())!.tags.push('miss');
 		const hit = await read();
 		expect(hit).toEqual({ tags: ['a'] });
@@ -119,7 +125,12 @@ describe('MetadataCache failure and race handling', () => {
 	it('does not serve a cached fallback after primary parsing fails', async () => {
 		const bucket = new MemoryBucket();
 		const cache = new MetadataCache<{ role: string }>(bucket);
-		const read = () => cache.read(['primary', 'fallback'], (object) => object.json(), 'validated');
+		const read = () =>
+			cache.read(
+				['primary', 'fallback'],
+				(object) => object.json().then(z.object({ role: z.string() }).parse),
+				'validated',
+			);
 		await bucket.put('fallback', '{"role":"viewer"}');
 		expect(await read()).toEqual({ role: 'viewer' });
 		await bucket.put('primary', '{');

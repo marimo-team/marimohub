@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MemoryBucket } from '../../testing/MemoryBucket';
 import { paths } from '../../paths';
@@ -93,9 +94,9 @@ it('commits deltas across restart, includes the final batch, and preserves unkno
 	await new MigrationService(bucket, [def]).tick();
 	const restarted = new MigrationService(bucket, [def]);
 	await restarted.tick();
-	const stored = await (await bucket.get(paths.migration('first-v1')))!.json<
-		Record<string, unknown>
-	>();
+	const stored = await (await bucket.get(paths.migration('first-v1')))!
+		.json()
+		.then(z.record(z.string(), z.unknown()).parse);
 	expect(stored).toMatchObject({
 		status: 'complete',
 		attempts: 2,

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { describe, it, expect, vi } from 'vitest';
 import { SourceControlAccountService } from './SourceControlAccountService';
 import { AesGcmSecretCodec } from '../secrets/AesGcmSecretCodec';
@@ -248,7 +249,9 @@ it('removes orphan credentials after the publication deadline without touching t
 	const records = await Promise.all(
 		(await f.bucket.list({ prefix: `_system/source-control-accounts/${uid}/` })).objects
 			.filter((item) => !item.key.endsWith('head.json'))
-			.map(async (item) => (await f.bucket.get(item.key))!.json<Record<string, unknown>>()),
+			.map(async (item) =>
+				(await f.bucket.get(item.key))!.json().then(z.record(z.string(), z.unknown()).parse),
+			),
 	);
 	expect(records.filter((r) => r.tokens)).toHaveLength(1);
 });

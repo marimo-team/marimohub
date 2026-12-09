@@ -1,4 +1,6 @@
+import { z } from 'zod';
 import type { AuthenticatedPrincipal } from '../../ports/auth';
+import { principalSchema } from '../../internal/principalSchema';
 import { fromBase64Url, toBase64Url } from '../../internal/base64url';
 
 export const APP_JOB_CREDENTIAL_TTL_MS = 5 * 60_000;
@@ -8,15 +10,18 @@ const AUDIENCE = 'marimohub:app-jobs:v1';
 const IV_BYTES = 12;
 const encoder = new TextEncoder();
 
-export interface AppJobCredentialClaims {
-	audience: typeof AUDIENCE;
+const claimsSchema = z.object({
+	audience: z.literal(AUDIENCE),
+	expiresAt: z.number(),
+	principal: principalSchema,
+	routingToken: z.string(),
+	assignmentGenerations: z.array(z.string()),
+	endpoint: z.string(),
+	refreshUntil: z.number(),
+});
+export type AppJobCredentialClaims = Omit<z.output<typeof claimsSchema>, 'principal'> & {
 	principal: AuthenticatedPrincipal;
-	routingToken: string;
-	assignmentGenerations: string[];
-	endpoint: string;
-	expiresAt: number;
-	refreshUntil: number;
-}
+};
 
 // Notebook code can read this credential, so the visitor's identity is encrypted, not only signed.
 // AES-GCM authenticates the ciphertext, and the audience is bound as additional data.
@@ -63,12 +68,9 @@ export async function verifyAppJobCredential(
 			await credentialKey(secret),
 			new Uint8Array(fromBase64Url(parts[1])),
 		);
-		const claims = JSON.parse(new TextDecoder().decode(plaintext)) as AppJobCredentialClaims;
+		const claims = claimsSchema.parse(JSON.parse(new TextDecoder().decode(plaintext)));
 		if (
-			claims.audience !== AUDIENCE ||
 			claims.endpoint !== endpoint ||
-			!Number.isFinite(claims.expiresAt) ||
-			!Number.isFinite(claims.refreshUntil) ||
 			claims.refreshUntil <= now ||
 			(purpose === 'access' && claims.expiresAt <= now)
 		)

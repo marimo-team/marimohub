@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { describe, expect, it, vi } from 'vitest';
 import { ACTOR, uid, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
 import { paths } from '@marimo-hub/core';
@@ -209,7 +210,9 @@ describe('thumbnail API', () => {
 		});
 		const etag = (await app.request(`${path}/image`)).headers.get('etag')!;
 		const key = paths.project(project.id).notebook(notebook.id).meta;
-		const meta = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const meta = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(
 			key,
 			JSON.stringify({

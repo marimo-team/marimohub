@@ -75,15 +75,16 @@ const defined = (record: Record<string, unknown>) =>
 
 /** Every feature off; nested objects in `overrides` merge one level deep; `undefined` keeps the default. */
 export function makeCapabilities(overrides: CapabilityOverrides = {}): Capabilities {
-	const merged: Record<string, unknown> = structuredClone(BASE_CAPABILITIES);
+	const merged = structuredClone(BASE_CAPABILITIES);
+	const fields: Record<string, unknown> = merged;
 	for (const [key, value] of defined(overrides)) {
-		const base = merged[key];
-		merged[key] =
+		const base = fields[key];
+		fields[key] =
 			isRecord(base) && isRecord(value)
 				? { ...base, ...Object.fromEntries(defined(value)) }
 				: value;
 	}
-	return merged as Capabilities;
+	return merged;
 }
 
 export function makeUser(overrides: Partial<User> = {}): User {
@@ -106,7 +107,14 @@ export interface StubRequest {
 }
 
 /** A Response is returned as-is; any other value is wrapped in the success envelope. */
-type RouteResult = Response | object | string | number | boolean | null;
+type RouteResult =
+	| Response
+	| Record<string, unknown>
+	| readonly unknown[]
+	| string
+	| number
+	| boolean
+	| null;
 export type RouteHandler =
 	| RouteResult
 	| ((request: StubRequest) => RouteResult | Promise<RouteResult>);
@@ -153,9 +161,7 @@ export function stubApi(routes: Record<string, RouteHandler> = {}, options: Stub
 			)[0];
 		if (!route) throw new Error(`Unexpected request: ${method} ${url.pathname}${url.search}`);
 		const result =
-			typeof route.handler === 'function'
-				? await (route.handler as (request: StubRequest) => Promise<RouteResult>)(request)
-				: route.handler;
+			typeof route.handler === 'function' ? await route.handler(request) : route.handler;
 		return result instanceof Response ? result.clone() : jsonOk(result);
 	});
 	vi.stubGlobal('fetch', fetch);

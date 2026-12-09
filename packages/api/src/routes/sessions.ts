@@ -1,3 +1,4 @@
+import { Millis } from '@marimo-hub/core/duration';
 import { supportsSandboxPublishRequest } from './publishRequestSupport';
 import { sha256Hex } from '@marimo-hub/core/sha256';
 import { notebookCssCacheFor, notebookCssUrl } from '../notebookCss';
@@ -8,7 +9,6 @@ import { createRoute, z } from '@hono/zod-openapi';
 import { all, allSettled } from 'better-all';
 import type {
 	KnownObject,
-	Millis,
 	ProvisionResult,
 	SecondarySurfaceId,
 	WarmPoolClaim,
@@ -602,10 +602,7 @@ export function resolveSandboxHostname(
 }
 
 function surfaceGrants(granted: boolean): Record<SecondarySurfaceId, boolean> {
-	return Object.fromEntries(SECONDARY_SURFACE_IDS.map((id) => [id, granted])) as Record<
-		SecondarySurfaceId,
-		boolean
-	>;
+	return { vscode: granted, opencode: granted };
 }
 
 function publicSurfaces(s: Session, can: { attach: boolean; surface: boolean }) {
@@ -2652,7 +2649,7 @@ async function startNotebookSessionOnce(
 			computeProfile: appliedComputeProfile.name,
 			userHome,
 			sessionIdleTimeoutMs: isPreview
-				? (previewIdleTimeout(sandbox.sessionLifetime?.idleTimeoutMsByMode[mode]) as Millis)
+				? Millis.of(previewIdleTimeout(sandbox.sessionLifetime?.idleTimeoutMsByMode[mode]))
 				: (lifetime?.idleTimeoutMs ?? sandbox.sessionLifetime?.idleTimeoutMsByMode[mode]),
 			sessionEnv: envResolution!.sessionEnv,
 			gitIdentity: envResolution!.gitIdentity,

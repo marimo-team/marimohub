@@ -1,9 +1,10 @@
+import type { AuthenticatedPrincipal } from '../../ports/auth';
 import { z } from 'zod';
 import { withDeadline } from '../../async';
 import { UnavailableError } from '../../errors';
-import type { JobId, NotebookId, ProjectId, RunId } from '../../ids';
+import { JobId, NotebookId, ProjectId, RunId } from '../../ids';
 import { fromBase64Url, toBase64Url } from '../../internal/base64url';
-import type { AuthenticatedPrincipal } from '../../ports/auth';
+import { principalSchema } from '../../internal/principalSchema';
 import type { SandboxInstance, SandboxProvider } from '../../ports/sandbox';
 import type { JobRun } from '../../schema';
 import { shellQuote } from '../runtime/shell';
@@ -206,16 +207,18 @@ export async function readRunFollowShell(
 		.replaceAll(FOLLOW_TOKEN_PLACEHOLDER, () => embed(target.token));
 }
 
-export interface RunFollowTokenClaims {
-	audience: typeof AUDIENCE;
-	/** Identity as authenticated when the token was issued; access is rechecked on every use. */
+const claimsSchema = z.object({
+	audience: z.literal(AUDIENCE),
+	expiresAt: z.number(),
+	principal: principalSchema,
+	projectId: z.string().refine(ProjectId.is),
+	notebookId: z.string().refine(NotebookId.is),
+	jobId: z.string().refine(JobId.is),
+	runId: z.string().refine(RunId.is),
+});
+export type RunFollowTokenClaims = Omit<z.output<typeof claimsSchema>, 'principal'> & {
 	principal: AuthenticatedPrincipal;
-	projectId: ProjectId;
-	notebookId: NotebookId;
-	jobId: JobId;
-	runId: RunId;
-	expiresAt: number;
-}
+};
 
 async function tokenKey(secret: string): Promise<CryptoKey> {
 	const digest = await crypto.subtle.digest(
@@ -265,13 +268,8 @@ export async function verifyRunFollowToken(
 			await tokenKey(secret),
 			bytes.slice(12),
 		);
-		const claims = JSON.parse(new TextDecoder().decode(opened)) as RunFollowTokenClaims;
-		if (
-			claims.audience !== AUDIENCE ||
-			!Number.isFinite(claims.expiresAt) ||
-			claims.expiresAt <= now
-		)
-			return null;
+		const claims = claimsSchema.parse(JSON.parse(new TextDecoder().decode(opened)));
+		if (claims.expiresAt <= now) return null;
 		return claims;
 	} catch {
 		return null;

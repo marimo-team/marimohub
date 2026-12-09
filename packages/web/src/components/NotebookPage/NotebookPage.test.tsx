@@ -618,7 +618,7 @@ describe('NotebookPage viewer modes', () => {
 			makeFetch({
 				role: 'editor',
 				session: runningSession({
-					mode: testCase.variant === 'app' ? 'app' : undefined,
+					mode: testCase.variant === 'app' ? 'app' : 'edit',
 					status: 'starting',
 					sandbox_url: undefined,
 				}),

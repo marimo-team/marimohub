@@ -239,7 +239,10 @@ function useObjectBrowserState({
 		];
 		if (rows.length === 0) return;
 		event.preventDefault();
-		const current = rows.indexOf(document.activeElement as HTMLButtonElement);
+		const current =
+			document.activeElement instanceof HTMLButtonElement
+				? rows.indexOf(document.activeElement)
+				: -1;
 		const next =
 			event.key === 'ArrowDown' ? Math.min(current + 1, rows.length - 1) : Math.max(current - 1, 0);
 		rows[next].focus();

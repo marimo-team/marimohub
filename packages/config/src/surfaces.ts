@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import type { SandboxConfig } from '@marimo-hub/api';
 import { MARIMO_PORT, SECONDARY_SURFACE_IDS } from '@marimo-hub/core';
 import type { SecondarySurfaceId } from '@marimo-hub/core';
@@ -27,10 +28,10 @@ function vscodeExtrasFromEnv(env: Env) {
 	if (env.MARIMOHUB_SURFACE_VSCODE_SETTINGS_JSON) {
 		try {
 			const parsed: unknown = JSON.parse(env.MARIMOHUB_SURFACE_VSCODE_SETTINGS_JSON);
-			if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') {
+			if (!isRecord(parsed)) {
 				throw new Error('Settings must be an object');
 			}
-			settings = parsed as Record<string, unknown>;
+			settings = parsed;
 		} catch {
 			throw new ConfigError('Invalid MARIMOHUB_SURFACE_VSCODE_SETTINGS_JSON: expected an object', {
 				variable: 'MARIMOHUB_SURFACE_VSCODE_SETTINGS_JSON',

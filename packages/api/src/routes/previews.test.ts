@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { PromiseMemo } from '@marimo-hub/core/cache';
 import { thumbnailPng } from '@marimo-hub/core/testing/thumbnail';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1987,7 +1988,11 @@ describe('asynchronous preview preparation', () => {
 		vi.spyOn(service.store, 'projectPage').mockResolvedValue({ projects: [], cursor: undefined });
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		const queued = async () =>
-			(await (await api.bucket.get(paths.previewWork))!.json<{ pending?: string[] }>()).pending;
+			(
+				await (await api.bucket.get(paths.previewWork))!
+					.json()
+					.then(z.object({ pending: z.array(z.string()).optional() }).parse)
+			).pending;
 		await service.preparePending(api.deps.sourceControl!);
 		expect(await queued()).toEqual([pid]);
 		await service.preparePending(api.deps.sourceControl!);
@@ -2009,7 +2014,11 @@ describe('asynchronous preview preparation', () => {
 			.mockRejectedValueOnce(new Error('storage temporarily unavailable'));
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		const queued = async () =>
-			(await (await api.bucket.get(paths.previewWork))!.json<{ pending?: string[] }>()).pending;
+			(
+				await (await api.bucket.get(paths.previewWork))!
+					.json()
+					.then(z.object({ pending: z.array(z.string()).optional() }).parse)
+			).pending;
 		await service.preparePending(api.deps.sourceControl!);
 		expect(await queued()).toEqual([]);
 		await service.preparePending(api.deps.sourceControl!);
@@ -2100,9 +2109,15 @@ describe('asynchronous preview preparation', () => {
 		const first = await createPending();
 		for (let i = 1; i < 25; i++) await createPending();
 		await expect(createPending('retry-capacity')).rejects.toThrow(ResourceExhaustedError);
-		const receipt = await (await api.bucket.get(`_system/preview-receipts/${pid}.json`))!.json<{
-			entries: { id: string; created_at: string; expires_at: number }[];
-		}>();
+		const receipt = await (await api.bucket.get(`_system/preview-receipts/${pid}.json`))!
+			.json()
+			.then(
+				z.object({
+					entries: z.array(
+						z.object({ id: z.string(), created_at: z.string(), expires_at: z.number() }),
+					),
+				}).parse,
+			);
 		await expect(createPending('retry-capacity', { ...body, name: 'Different' })).rejects.toThrow(
 			'Idempotency',
 		);

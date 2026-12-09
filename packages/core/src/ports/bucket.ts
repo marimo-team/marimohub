@@ -16,14 +16,13 @@ export interface BucketObject {
 
 export interface BucketObjectBody extends BucketObject {
 	text(): Promise<string>;
-	json<T = unknown>(): Promise<T>;
+	json(): Promise<unknown>;
 	/** Raw bytes of the object — required to round-trip binary files. */
 	bytes(): Promise<Uint8Array>;
 }
 
-// The caller of BucketObjectBody.json<T>() supplies the stored schema.
-export function parseBucketJson<T = unknown>(text: string): T {
-	return JSON.parse(text) as T;
+export function parseBucketJson(text: string): unknown {
+	return JSON.parse(text);
 }
 
 export interface BucketGetOptions {

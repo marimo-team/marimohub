@@ -42,7 +42,10 @@ export function PreviewActionSetup({ pid, nid }: { pid: string; nid: string }) {
 						<select
 							className="block w-full rounded border bg-background p-2"
 							value={mode}
-							onChange={(event) => setMode(event.target.value as 'sticky' | 'commits')}
+							onChange={(event) => {
+								const mode = event.target.value;
+								if (mode === 'sticky' || mode === 'commits') setMode(mode);
+							}}
 						>
 							<option value="sticky">Follow branch HEAD with one stable link</option>
 							<option value="commits">Keep the latest commit previews</option>

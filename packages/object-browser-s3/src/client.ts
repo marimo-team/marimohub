@@ -4,6 +4,13 @@ import { Transform } from 'node:stream';
 import type { TransformCallback } from 'node:stream';
 import { S3Client } from '@aws-sdk/client-s3';
 import type {
+	ServiceInputTypes,
+	ServiceOutputTypes,
+	S3ClientResolvedConfig,
+} from '@aws-sdk/client-s3';
+import type { Command } from '@smithy/types';
+
+import type {
 	ObjectBrowseContext,
 	S3ObjectStoreSource,
 } from '@marimo-hub/core/ports/object-browser';
@@ -22,8 +29,19 @@ import type { NodeHttpHandlerOptions } from '@smithy/node-http-handler';
 
 export type { GuardedHostResolver, PinnedAddress } from '@marimo-hub/object-browser-commons';
 
+export type S3Command<I extends ServiceInputTypes, O extends ServiceOutputTypes> = Command<
+	ServiceInputTypes,
+	I,
+	ServiceOutputTypes,
+	O,
+	S3ClientResolvedConfig
+>;
+
 export interface S3ClientLike {
-	send(command: unknown, options?: { abortSignal?: AbortSignal }): Promise<unknown>;
+	send<I extends ServiceInputTypes, O extends ServiceOutputTypes>(
+		command: S3Command<I, O>,
+		options?: { abortSignal?: AbortSignal },
+	): Promise<O>;
 	destroy(): void;
 }
 
@@ -70,7 +88,7 @@ export function createS3ClientFactory(options: {
 				: credentials
 					? { credentials }
 					: {}),
-		}) as S3ClientLike;
+		});
 		const endpointAllowed = guardEndpoint(source.endpoint, options.resolveHost, context.signal);
 		return {
 			send: async (command, sendOptions) => {

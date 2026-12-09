@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import {
 	IntegrationEditorGuard,
 	useIntegrationGuard,
@@ -133,7 +134,9 @@ const KIND_ICONS: Record<string, typeof Database> = {
 	custom_env: Braces,
 };
 
-const CATEGORY_ORDER = Object.keys(CATEGORY_PRESENTATION) as IntegrationCategory[];
+const CATEGORY_ORDER = Object.keys(CATEGORY_PRESENTATION).filter(
+	(key): key is IntegrationCategory => Object.hasOwn(CATEGORY_PRESENTATION, key),
+);
 
 function getKindPresentation(kind: IntegrationKind | undefined) {
 	const category = kind?.category ?? 'other';
@@ -930,10 +933,7 @@ function EditorView({
 			scope={scope}
 			kind={kind}
 			initialName={detail?.name ?? ''}
-			initialConfig={
-				(detail?.config as Record<string, unknown> | undefined) ??
-				(buildDefaults(kind.json_schema as JsonSchemaNode) as Record<string, unknown>)
-			}
+			initialConfig={detail?.config ?? asRecord(buildDefaults(kind.json_schema)) ?? {}}
 			entryId={detail?.id}
 			etag={opened?.etag}
 			onDone={onDone}
@@ -971,11 +971,7 @@ function EditorForm({
 	const updateIntegration = useUpdateIntegration(scope);
 	const testIntegration = useTestIntegration(scope);
 	const readinessConfig = useMemo(
-		() =>
-			redactSecretsForRequest(schema, pruneForSubmit(schema, config), config) as Record<
-				string,
-				unknown
-			>,
+		() => asRecord(redactSecretsForRequest(schema, pruneForSubmit(schema, config), config)) ?? {},
 		[schema, config],
 	);
 	const debouncedReadinessConfig = useDebouncedValue(readinessConfig);
@@ -1002,7 +998,7 @@ function EditorForm({
 		setValidationMode(requireName ? 'save' : 'test');
 		return Object.keys(validateDraft(requireName)).length > 0
 			? undefined
-			: (pruneForSubmit(schema, config) as Record<string, unknown>);
+			: asRecord(pruneForSubmit(schema, config));
 	};
 
 	const submit = async () => {

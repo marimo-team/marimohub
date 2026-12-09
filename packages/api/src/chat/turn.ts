@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import type { ChatTrace } from './tracing';
 import { tokenCount } from './tracing';
 import { addAgentSkill } from '@marimo-hub/core';
@@ -392,8 +393,8 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 					turnSignal.throwIfAborted();
 					const limit = reserveToolCall(session.state);
 					if (limit) return limit;
-					const { name } = value as { name: string };
-					const skill = byName.get(name);
+					const skill =
+						isRecord(value) && typeof value.name === 'string' ? byName.get(value.name) : undefined;
 					if (!skill) throw new Error('Unknown agent skill.');
 					await session.authorizeCall(turnSignal);
 					input.telemetry?.tool('load_agent_skill', toolCallId, value)('complete', skill.content);

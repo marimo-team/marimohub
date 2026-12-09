@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { uid, ACTOR, localResourceSecurity, makeSubjectContext, setupTestEnv } from '../../testing';
@@ -1164,7 +1165,9 @@ describe('ProjectService', () => {
 			vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
 				if (!raced && key === metaKey && options?.onlyIfEtagMatches) {
 					raced = true;
-					const current = await (await bucket.get(metaKey))!.json<any>();
+					const current = await (await bucket.get(metaKey))!
+						.json()
+						.then(z.record(z.string(), z.unknown()).parse);
 					await realPut(
 						metaKey,
 						JSON.stringify({ ...current, name: 'Racer', updated_at: '2099-01-01T00:00:00.000Z' }),

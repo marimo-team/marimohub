@@ -507,12 +507,12 @@ function formatKernelLogs(stdout: string, stderr: string): string {
  * the server-side structured log.
  */
 function provisionFailure(step: string, err: unknown): UnavailableError {
-	const e = err as { name?: string; code?: string; transportCode?: string };
+	const e = asRecord(err);
 	const parts = [`Failed to start sandbox while ${step}`];
-	if (e?.name) parts.push(e.name);
+	if (typeof e?.name === 'string' && e.name) parts.push(e.name);
 	// gRPC status (e.g. INTERNAL, UNAVAILABLE) or SDK code — operational, not sensitive.
 	const code = e?.transportCode ?? e?.code;
-	if (code) parts.push(`[${code}]`);
+	if ((typeof code === 'string' || typeof code === 'number') && code) parts.push(`[${code}]`);
 	// The vendor message is deliberately dropped: an SDK can echo the request it
 	// failed on, credentials included, and this string is shown to the caller and
 	// persisted on the session record.
@@ -2148,11 +2148,10 @@ export class SandboxProvisioner {
 			fingerprints && reusable
 				? {
 						sizes: new Map(
-							Object.entries(fingerprints).flatMap(([field, value]) =>
-								value
-									? [[artifactPaths[field as keyof typeof artifactPaths], value.size] as const]
-									: [],
-							),
+							SESSION_ARTIFACT_FIELDS.flatMap((field) => {
+								const value = fingerprints[field];
+								return value ? [[artifactPaths[field], value.size] as const] : [];
+							}),
 						),
 						reusable,
 					}

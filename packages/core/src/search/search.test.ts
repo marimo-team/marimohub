@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	createSearchFixture as setup,
@@ -193,7 +194,9 @@ describe('authorized search', () => {
 	it('applies notebook labels before returning results', async () => {
 		const f = await setup();
 		const key = paths.project(f.project.id).notebook(f.notebook.id).meta;
-		const meta = await (await f.bucket.get(key))!.json<Record<string, unknown>>();
+		const meta = await (await f.bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await f.bucket.put(
 			key,
 			JSON.stringify({ ...meta, security_labels: { classification: 'secret', compartments: [] } }),

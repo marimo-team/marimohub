@@ -1,13 +1,6 @@
 import type { AssignableProjectRole, Capabilities, ProjectDefaultRole, ProjectRole } from '@/types';
 
-const ROLE_ORDER: Record<ProjectRole, true> = {
-	'app-user': true,
-	viewer: true,
-	editor: true,
-	manager: true,
-	admin: true,
-};
-export const PROJECT_ROLES = Object.keys(ROLE_ORDER) as ProjectRole[];
+export const PROJECT_ROLES: ProjectRole[] = ['app-user', 'viewer', 'editor', 'manager', 'admin'];
 export const ASSIGNABLE_ROLES: AssignableProjectRole[] = PROJECT_ROLES.filter(
 	(role) => role !== 'admin',
 );

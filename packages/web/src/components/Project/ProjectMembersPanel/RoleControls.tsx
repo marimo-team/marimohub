@@ -111,7 +111,10 @@ export function RoleSelect({ label, value, onChange, descriptions, disabled }: R
 				<select
 					aria-label={label}
 					value={value}
-					onChange={(e) => onChange(e.target.value as AssignableProjectRole)}
+					onChange={(e) => {
+						const role = ASSIGNABLE_ROLES.find((role) => role === e.target.value);
+						if (role) onChange(role);
+					}}
 					disabled={disabled}
 					className="peer h-8 max-sm:h-11 rounded-md border border-input bg-background appearance-none pl-2 pr-8 text-sm text-foreground shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
 				>

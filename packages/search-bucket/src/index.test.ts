@@ -63,8 +63,8 @@ describe('bucket search index', () => {
 		const controller = new AbortController();
 		const head = (await bucket.get(searchPaths.scope(scope).head))!;
 		const json = head.json.bind(head);
-		vi.spyOn(head, 'json').mockImplementationOnce(async <T>() => {
-			const value = await json<T>();
+		vi.spyOn(head, 'json').mockImplementationOnce(async () => {
+			const value = await json();
 			controller.abort();
 			return value;
 		});
@@ -272,9 +272,9 @@ describe('bucket search index', () => {
 				return (
 					body && {
 						...body,
-						json: <T>() => {
+						json: () => {
 							json();
-							return body.json<T>();
+							return body.json();
 						},
 					}
 				);

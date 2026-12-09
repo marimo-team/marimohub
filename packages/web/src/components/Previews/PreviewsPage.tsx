@@ -231,7 +231,8 @@ export function CreatePreviewForm({
 			<RadioGroup
 				value={type}
 				onChange={(next) => {
-					setType(next as 'branch' | 'commit');
+					if (next !== 'branch' && next !== 'commit') return;
+					setType(next);
 					change('');
 				}}
 				className="space-y-2"

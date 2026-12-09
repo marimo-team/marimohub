@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSearchFixture, searchOwner } from '../testing/search';
 import { paths } from '../paths';
@@ -60,7 +61,9 @@ it('indexes the active workspace generation for a local notebook without a publi
 	const f = await setup();
 	const generation = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
 	await f.outputVersion();
-	const meta = await (await f.bucket.get(f.keys.meta))!.json<Record<string, unknown>>();
+	const meta = await (await f.bucket.get(f.keys.meta))!
+		.json()
+		.then(z.record(z.string(), z.unknown()).parse);
 	await f.bucket.put(f.keys.meta, JSON.stringify({ ...meta, workspace_generation: generation }));
 	await f.bucket.put(f.keys.code, 'stale_code = 0');
 	await f.bucket.put(
@@ -74,7 +77,9 @@ it('indexes the active workspace generation for a local notebook without a publi
 
 it('intentionally skips deleted notebooks even when their source has been removed', async () => {
 	const f = await setup();
-	const meta = await (await f.bucket.get(f.keys.meta))!.json<Record<string, unknown>>();
+	const meta = await (await f.bucket.get(f.keys.meta))!
+		.json()
+		.then(z.record(z.string(), z.unknown()).parse);
 	await f.bucket.put(f.keys.meta, JSON.stringify({ ...meta, status: 'deleted' }));
 	await f.bucket.delete(f.keys.source);
 	expect(await f.page()).toMatchObject({
@@ -86,7 +91,9 @@ it('intentionally skips deleted notebooks even when their source has been remove
 it('rejects move-fenced notebooks even when the indexed fingerprint matches and recovers after unfencing', async () => {
 	const f = await setup();
 	const scope = { projectId: f.project.id, source: f.source.id };
-	const meta = await (await f.bucket.get(f.keys.meta))!.json<Record<string, unknown>>();
+	const meta = await (await f.bucket.get(f.keys.meta))!
+		.json()
+		.then(z.record(z.string(), z.unknown()).parse);
 	const fenced = await f.bucket.put(
 		f.keys.meta,
 		JSON.stringify({ ...meta, move_id: 'pending-move' }),

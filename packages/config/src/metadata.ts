@@ -1,4 +1,9 @@
-import type { Bucket } from '@marimo-hub/core/ports/bucket';
+import type {
+	Bucket,
+	BucketGetOptions,
+	BucketGetResult,
+	BucketObjectBody,
+} from '@marimo-hub/core/ports/bucket';
 import { bucketStorage } from '@marimo-hub/core/ports/metadata';
 import type {
 	HubStorage,
@@ -16,6 +21,16 @@ import { classifyMetadataKey } from '@marimo-hub/core/storage/metadata-keys';
 import { ConfigError } from './errors';
 import type { Env } from './env';
 import { parseBool, parseEnumOr, requiredVar } from './env';
+
+function delegatedGet(select: (key: string) => Pick<Bucket, 'get'>): Bucket['get'] {
+	function get(key: string): Promise<BucketObjectBody | null>;
+	function get(key: string, options?: BucketGetOptions): Promise<BucketGetResult>;
+	async function get(key: string, options?: BucketGetOptions): Promise<BucketGetResult> {
+		const target = select(key);
+		return options === undefined ? target.get(key) : target.get(key, options);
+	}
+	return get;
+}
 
 export interface MetadataRuntime extends MetadataStore {
 	sessions: IndexedSessionRecords;
@@ -151,7 +166,7 @@ export function makeHubStorage(
 			throw new Error('Metadata operation requires a metadata key');
 	};
 	const lazy = (which: 'logicalBucket' | 'artifacts'): Bucket => ({
-		get: (async (key, options) => requireTarget()[which].get(key, options)) as Bucket['get'],
+		get: delegatedGet(() => requireTarget()[which]),
 		head: async (key) => requireTarget()[which].head(key),
 		put: async (key, value, options) => requireTarget()[which].put(key, value, options),
 		delete: async (keys) => requireTarget()[which].delete(keys),
@@ -184,10 +199,10 @@ export function makeHubStorage(
 		artifacts: lazy('artifacts'),
 		// Services handed the direct store must never place artifacts in SQL.
 		metadata: {
-			get: (async (key, options) => {
+			get: delegatedGet((key) => {
 				requireMetadataKey(key);
-				return requireTarget().metadata.get(key, options);
-			}) as MetadataStore['get'],
+				return requireTarget().metadata;
+			}),
 			head: async (key) => {
 				requireMetadataKey(key);
 				return requireTarget().metadata.head(key);

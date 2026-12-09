@@ -1,7 +1,8 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { fileURLToPath } from 'node:url';
 import * as duckdb from '@duckdb/duckdb-wasm/blocking';
-import type { DataType, Decimal, Field, Schema } from 'apache-arrow';
-import { Type } from 'apache-arrow/enum';
+import type { Field, Schema } from 'apache-arrow';
+import { DataType } from 'apache-arrow';
 import type { DataQueryExecution, DataQueryResult } from '@marimo-hub/core/data-query-contracts';
 import type { DuckDBPreviewProgram } from '@marimo-hub/core/data-preview-programs';
 import type { TablePreview } from '@marimo-hub/core/ports/integrations';
@@ -361,8 +362,8 @@ function queryResponseBaseBytes(columns: string[]): number {
 }
 
 function jsonValue(value: unknown, type?: DataType): unknown {
-	if (type?.typeId === Type.Decimal && value instanceof Uint32Array) {
-		const scale = (type as Decimal).scale;
+	if (type && DataType.isDecimal(type) && value instanceof Uint32Array) {
+		const scale = type.scale;
 		const integer = value.toString();
 		if (scale === 0) return integer;
 		if (scale < 0) return integer + '0'.repeat(-scale);
@@ -371,14 +372,14 @@ function jsonValue(value: unknown, type?: DataType): unknown {
 		return `${negative ? '-' : ''}${digits.slice(0, -scale)}.${digits.slice(-scale)}`;
 	}
 	if (typeof value === 'bigint') return value.toString();
-	if (typeof value === 'number' && type?.typeId === Type.Date) {
+	if (typeof value === 'number' && type && DataType.isDate(type)) {
 		return new Date(value).toISOString();
 	}
 	if (typeof value === 'number') return Number.isFinite(value) ? value : null;
 	if (value instanceof Date) return value.toISOString();
 	if (value instanceof Uint8Array) return Buffer.from(value).toString('base64');
-	if (type?.typeId === Type.Struct && value && typeof value === 'object') {
-		const row = value as Record<string, unknown>;
+	if (type && DataType.isStruct(type) && isRecord(value)) {
+		const row = value;
 		return Object.fromEntries(
 			type.children.map((field: Field<DataType>) => [
 				field.name,
@@ -386,18 +387,16 @@ function jsonValue(value: unknown, type?: DataType): unknown {
 			]),
 		);
 	}
-	const elementType =
-		type?.typeId === Type.List || type?.typeId === Type.FixedSizeList
-			? (type.children[0] as Field<DataType>).type
+	const child: Field<DataType> | undefined =
+		type && (DataType.isList(type) || DataType.isFixedSizeList(type))
+			? type.children[0]
 			: undefined;
-	if (Array.isArray(value)) return value.map((item) => jsonValue(item, elementType));
+	if (Array.isArray(value)) return value.map((item) => jsonValue(item, child?.type));
 	if (value && typeof value === 'object' && isIterable(value)) {
-		return Array.from(value, (item) => jsonValue(item, elementType));
+		return Array.from(value, (item) => jsonValue(item, child?.type));
 	}
-	if (value && typeof value === 'object') {
-		return Object.fromEntries(
-			Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, jsonValue(item)]),
-		);
+	if (isRecord(value)) {
+		return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, jsonValue(item)]));
 	}
 	return value;
 }

@@ -26,7 +26,7 @@ import { isPastAuthorizationDeadline } from './SessionService';
 import { pullSourceRootPath, sandboxWorkspaceLayout } from './workspaceLayout';
 import type { SessionService, TakeoverDrainStage } from './SessionService';
 import { stopSurfaceProcessCommand, surfaceCancelFile, surfacePidFile } from './surfaces/state';
-import type { SurfaceId } from './surfaces/types';
+import { SECONDARY_SURFACE_IDS } from './surfaces/types';
 
 const UNREACHABLE_EDITOR_GRACE_MS = Millis.minutes(5);
 export const RECLAIM_PROVISION_GRACE_MS = Millis.minutes(15);
@@ -1051,28 +1051,26 @@ export class SessionRetirer {
 		session: Session,
 	): Promise<void> {
 		const current = await this.deps.sessions.getSession(session.project_id, session.session_id);
-		const surfaces = Object.entries(current.surfaces ?? {}).filter(
-			([id, state]) =>
-				id !== 'marimo' &&
+		const surfaces = SECONDARY_SURFACE_IDS.filter((id) => {
+			const state = current.surfaces?.[id];
+			return (
+				state &&
 				(state.status === 'starting' ||
 					state.status === 'ready' ||
 					state.status === 'stopping' ||
-					state.status === 'failed'),
-		);
+					state.status === 'failed')
+			);
+		});
 		if (surfaces.length === 0) return;
 		await Promise.all(
-			surfaces.map(([id]) =>
-				this.deps.sessions.beginSurfaceStop(
-					session.project_id,
-					session.session_id,
-					id as SurfaceId,
-				),
+			surfaces.map((id) =>
+				this.deps.sessions.beginSurfaceStop(session.project_id, session.session_id, id),
 			),
 		);
 		const fenced = await this.deps.sessions.getSession(session.project_id, session.session_id);
 		const stopped = await Promise.allSettled(
-			surfaces.map(async ([id]) => {
-				const surface = id as SurfaceId;
+			surfaces.map(async (surface) => {
+				const id = surface;
 				const state = fenced.surfaces?.[id];
 				if (state?.status === 'stopped') return;
 				const attemptId = state?.attempt_id;

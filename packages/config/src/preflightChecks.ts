@@ -52,16 +52,17 @@ async function fetchWithTimeout(
 
 async function checkStorage(env: Env, deps: ApiDeps): Promise<CheckOutcome> {
 	const backend = storageBackend(env);
-	const bucket = deps.bucket as {
-		verifyConditionalWrites?: () => Promise<void>;
-		casScope?: 'process' | 'global';
-	};
-	if (typeof bucket.verifyConditionalWrites !== 'function') {
+	const bucket = deps.bucket;
+	if (
+		!('verifyConditionalWrites' in bucket) ||
+		typeof bucket.verifyConditionalWrites !== 'function'
+	) {
 		return { status: 'skipped', message: `${backend} backend: no conditional-write probe` };
 	}
 	try {
-		await bucket.verifyConditionalWrites();
-		if (bucket.casScope === 'process') {
+		const verify = bucket.verifyConditionalWrites;
+		await verify.call(bucket);
+		if ('casScope' in bucket && bucket.casScope === 'process') {
 			return {
 				status: 'warn',
 				message:
@@ -211,7 +212,7 @@ async function checkCompute(env: Env, deps: ApiDeps): Promise<CheckOutcome> {
 	// Optional, duck-typed: adapters may expose a cheap reachability probe. We never
 	// invent a heavy vendor call here — if none is exposed, credentials are validated
 	// lazily on the first session.
-	const probe = (deps.compute as { healthCheck?: () => Promise<void> }).healthCheck;
+	const probe = 'healthCheck' in deps.compute ? deps.compute.healthCheck : undefined;
 	if (typeof probe !== 'function') {
 		return { status: 'skipped', message: `${backend} backend: validated on first session` };
 	}

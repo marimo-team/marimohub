@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { composeAuthenticators, execResult, paths } from '@marimo-hub/core';
 import type { SandboxInstance, SandboxProvider } from '@marimo-hub/core';
@@ -694,10 +695,9 @@ describe('Admin routes', () => {
 
 			const first = firstReplica.request('POST', '/admin/debug/sandbox-startup', {});
 			await vi.waitFor(() => expect(instance.exec).toHaveBeenCalledOnce());
-			const held = await (await bucket.get(paths.sandboxDiagnosticLease(ACTOR)))!.json<{
-				sandbox_id: string;
-				expires_at: string;
-			}>();
+			const held = await (await bucket.get(paths.sandboxDiagnosticLease(ACTOR)))!
+				.json()
+				.then(z.object({ sandbox_id: z.string(), expires_at: z.string() }).parse);
 			expect(create).toHaveBeenCalledOnce();
 			expect(held.sandbox_id).toMatch(/^sb-/);
 			expect(Date.parse(held.expires_at) - Date.now()).toBeGreaterThan(20 * 60_000);

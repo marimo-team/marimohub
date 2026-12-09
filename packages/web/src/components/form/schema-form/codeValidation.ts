@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { parse } from 'smol-toml';
 import { branchForValue, hintFor, isSecretNode } from './model';
 import type { FieldHint, JsonSchemaNode, UiHints } from './model';
@@ -39,16 +40,11 @@ export function validateCodeFields(
 	}
 	if (value === undefined || value === null) return {};
 	const errors: Record<string, string> = {};
-	if (node.type === 'object') {
+	if (node.type === 'object' && isRecord(value)) {
 		for (const [key, child] of Object.entries(node.properties ?? {})) {
 			Object.assign(
 				errors,
-				validateCodeFields(
-					child,
-					(value as Record<string, unknown>)[key],
-					hints,
-					path ? `${path}.${key}` : key,
-				),
+				validateCodeFields(child, value[key], hints, path ? `${path}.${key}` : key),
 			);
 		}
 	} else if (node.type === 'array' && Array.isArray(value)) {

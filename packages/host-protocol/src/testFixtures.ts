@@ -9,11 +9,11 @@ export function readFixture(path: string) {
 }
 
 // Zod resolves local JSON Schema references under $defs.
-const spec = JSON.parse(
-	readFixture('openapi.json').replaceAll('#/components/schemas/', '#/$defs/'),
-) as {
-	components: { schemas: Record<string, z.core.JSONSchema.JSONSchema> };
-};
+const spec = z
+	.object({
+		components: z.object({ schemas: z.record(z.string(), z.record(z.string(), z.unknown())) }),
+	})
+	.parse(JSON.parse(readFixture('openapi.json').replaceAll('#/components/schemas/', '#/$defs/')));
 
 export function streamEventSchema(name: 'NotebookStreamEvent' | 'CatalogStreamEvent') {
 	return z.fromJSONSchema({ $ref: `#/$defs/${name}`, $defs: spec.components.schemas });

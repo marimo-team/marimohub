@@ -194,6 +194,7 @@ app.openapi(openPr, async (c) => {
 	const data = await idempotentCreate(
 		c,
 		'POST /projects/{pid}/notebooks/{nid}/working-branch/change-request',
+		WorkingBranchChangeRequestResponse.parse,
 		() => openBranchPullRequest(c, pid, nid, c.req.valid('json')),
 	);
 	return c.json({ success: true, data }, 201);

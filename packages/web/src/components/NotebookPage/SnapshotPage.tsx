@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { PageTitle } from '@/components/ui/PageTitle';
 import { useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Camera } from 'lucide-react';
@@ -17,7 +18,9 @@ export function SnapshotPage() {
 	const location = useLocation();
 	const [searchParams] = useSearchParams();
 	const versionId = searchParams.get('version') ?? undefined;
-	const fallbackTitle = (location.state as { title?: string } | null)?.title ?? nid ?? 'Notebook';
+	const locationTitle = asRecord(location.state)?.title;
+	const fallbackTitle =
+		(typeof locationTitle === 'string' ? locationTitle : undefined) ?? nid ?? 'Notebook';
 	const { data: notebook } = useNotebookQuery(pid!, nid!);
 	// Prefer the canonical title once detail loads, so a rename reflects immediately.
 	const title = notebook?.meta.title ?? fallbackTitle;

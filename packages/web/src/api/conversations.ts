@@ -41,7 +41,25 @@ export function isTurnPending(conversation: Pick<Conversation, 'pending'> | unde
 }
 
 export function toUIMessages(conversation: Pick<Conversation, 'messages'>): ChatUIMessage[] {
-	return conversation.messages.map((message) => message as ChatUIMessage);
+	return conversation.messages.map(({ parts, ...message }) => ({
+		...message,
+		parts: parts.map((part): ChatUIMessage['parts'][number] => {
+			if (part.type !== 'dynamic-tool') return part;
+			const { type, toolName, toolCallId, input, state } = part;
+			const tool = { type, toolName, toolCallId, input };
+			switch (state) {
+				case 'input-streaming':
+				case 'input-available':
+					return { ...tool, state };
+				case 'output-available':
+					return { ...tool, state, output: part.output };
+				case 'output-error':
+					return { ...tool, state, errorText: part.errorText ?? 'Tool execution failed' };
+				default:
+					throw new TypeError('Unknown tool state');
+			}
+		}),
+	}));
 }
 
 function streamUrl(pid: string, cid: string): string {
@@ -306,7 +324,7 @@ function createSession(
 			messages: inProgress ? seed.slice(0, -1) : seed,
 			transport: new DefaultChatTransport<ChatUIMessage>({
 				api,
-				prepareSendMessagesRequest: ({ body }) => ({ api, body: body as TurnBody }),
+				prepareSendMessagesRequest: ({ body }) => ({ api, body: body ?? {} }),
 				prepareReconnectToStreamRequest: () => ({ api }),
 			}),
 			onFinish: () => callbacks.current.onFinish?.(cid),

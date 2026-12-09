@@ -42,7 +42,7 @@ export abstract class DomainError extends Error {
 	/** Stable, machine-readable code surfaced in the API error envelope. */
 	abstract readonly code: DomainErrorCode;
 	/** HTTP status this error maps to. */
-	abstract readonly status: number;
+	abstract readonly status: 400 | 403 | 404 | 409 | 412 | 422 | 429 | 500 | 503;
 	constructor(message?: string, options?: ErrorOptions) {
 		super(message, options);
 		// Default; concrete subclasses override with their own name. Guarantees a
@@ -91,7 +91,7 @@ export class PreconditionFailedError extends DomainError {
 
 export class NotFoundError extends DomainError {
 	readonly code: DomainErrorCode = 'NOT_FOUND';
-	readonly status: number = 404;
+	readonly status: 404 | 409 = 404;
 	constructor(message = 'Not found') {
 		super(message);
 		this.name = 'NotFoundError';

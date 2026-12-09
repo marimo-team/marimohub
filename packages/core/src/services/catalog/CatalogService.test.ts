@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
 	ACTOR,
@@ -698,11 +699,14 @@ describe('CatalogService', () => {
 		it('second initialize does not overwrite the catalog', async () => {
 			await catalog.initialize(ACTOR);
 			const afterFirst = await bucket.get(paths.catalog);
-			const idAfterFirst = (await afterFirst!.json<any>()).current_snapshot_id;
+			const idAfterFirst = (await afterFirst!.json().then(z.record(z.string(), z.unknown()).parse))
+				.current_snapshot_id;
 
 			await catalog.initialize(ACTOR);
 			const afterSecond = await bucket.get(paths.catalog);
-			const idAfterSecond = (await afterSecond!.json<any>()).current_snapshot_id;
+			const idAfterSecond = (
+				await afterSecond!.json().then(z.record(z.string(), z.unknown()).parse)
+			).current_snapshot_id;
 
 			// The conditional create-if-absent put must reject the second writer
 			// rather than clobbering the committed catalog.
@@ -720,7 +724,7 @@ describe('CatalogService', () => {
 			// Exactly one valid catalog exists and getCurrentSnapshot() succeeds.
 			const current = await catalog.getCurrentSnapshot();
 			const catalogObj = await bucket.get(paths.catalog);
-			const catalogData = await catalogObj!.json<any>();
+			const catalogData = await catalogObj!.json().then(z.record(z.string(), z.unknown()).parse);
 			expect(catalogData.current_snapshot_id).toBe(current.snapshot_id);
 
 			// Both callers agree on the same committed snapshot id.
@@ -832,7 +836,7 @@ describe('CatalogService', () => {
 			await catalog.mutateSnapshot('test', ACTOR, (s) => ({ ...s }));
 
 			const catalogObj = await bucket.get(paths.catalog);
-			const catalogData = await catalogObj!.json<any>();
+			const catalogData = await catalogObj!.json().then(z.record(z.string(), z.unknown()).parse);
 			expect(catalogData.previous_snapshot_id).toBe(before.snapshot_id);
 		});
 
@@ -1015,7 +1019,7 @@ describe('CatalogService', () => {
 
 			// looseObject: the unknown field survives the read→mutate→write round-trip.
 			const newObj = await bucket.get(paths.snapshot(result.snapshot_id));
-			const raw = await newObj!.json<any>();
+			const raw = await newObj!.json().then(z.record(z.string(), z.unknown()).parse);
 			expect(raw.schema_version).toBe(2);
 			expect(raw.future_field).toBe('keep-me');
 		});

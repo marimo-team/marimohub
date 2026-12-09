@@ -14,8 +14,8 @@ export function filterBySearch<T>(
 	items: readonly T[],
 	query: string,
 	getText: (item: T) => string,
-): T[] {
+): readonly T[] {
 	const q = query.trim();
-	if (!q) return items as T[];
+	if (!q) return items;
 	return items.filter((item) => matchesQuery(getText(item), q));
 }

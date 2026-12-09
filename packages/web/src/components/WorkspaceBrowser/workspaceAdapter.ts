@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { resumableUpload } from '@/lib/resumableUpload';
 import type { UploadProgress } from '@/lib/resumableUpload';
 import { FinderError, readOnlyAdapter } from '@marimo-team/react-finder';
@@ -93,12 +94,11 @@ async function workspaceItemResponse(response: Response, path: string): Promise<
 		!('success' in body) ||
 		body.success !== true ||
 		!('data' in body) ||
-		typeof body.data !== 'object' ||
-		body.data === null
+		!isRecord(body.data)
 	) {
 		throw new FinderError('unknown', 'Workspace returned an invalid response', { path });
 	}
-	const item = body.data as Partial<WorkspaceItem>;
+	const item = body.data;
 	if (
 		typeof item.path !== 'string' ||
 		typeof item.name !== 'string' ||
@@ -106,7 +106,14 @@ async function workspaceItemResponse(response: Response, path: string): Promise<
 	) {
 		throw new FinderError('unknown', 'Workspace returned an invalid response', { path });
 	}
-	return workspaceItemFromApi(item as WorkspaceItem);
+	return workspaceItemFromApi({
+		path: item.path,
+		name: item.name,
+		kind: item.kind,
+		size: typeof item.size === 'number' ? item.size : undefined,
+		mime_type: typeof item.mime_type === 'string' ? item.mime_type : undefined,
+		modified_at: typeof item.modified_at === 'number' ? item.modified_at : undefined,
+	});
 }
 
 export async function fetchWorkspaceAccess(
