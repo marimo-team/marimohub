@@ -394,6 +394,107 @@ describe('NotebookService', () => {
 			);
 		});
 
+		it.each(['file', 'metadata', 'catalog'])(
+			'resumes an interrupted host create at %s',
+			async (stage) => {
+				const id = NotebookId.parse('nb_recover');
+				const nb = paths.project(projectId).notebook(id);
+				const input = {
+					title: 'Recovered',
+					description: '',
+					code: 'x = 1',
+					runtime: { python_version: '3.12', marimo_version: '0.20' },
+				};
+				if (stage === 'catalog')
+					vi.spyOn(catalog, 'appendNotebookEntry').mockRejectedValueOnce(new Error('interrupted'));
+				else {
+					const put = bucket.put.bind(bucket);
+					const fault = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+						if (key === (stage === 'metadata' ? nb.meta : nb.code)) {
+							fault.mockRestore();
+							throw new Error('interrupted');
+						}
+						return put(key, value, options);
+					});
+				}
+				await expect(notebooks.createNotebook(projectId, input, ACTOR, id)).rejects.toThrow(
+					'interrupted',
+				);
+				const restarted = new NotebookService(bucket, catalog);
+				await expect(
+					restarted.createNotebook(projectId, { ...input, code: 'other' }, ACTOR, id),
+				).rejects.toThrow(ConflictError);
+				const original = await restarted.getNotebookSource(projectId, id);
+				const retry = () =>
+					restarted.createNotebook(
+						projectId,
+						{ ...input, runtime: { marimo_version: '0.20', python_version: '3.12' } },
+						ACTOR,
+						id,
+					);
+				const results = await Promise.allSettled([retry(), retry()]);
+				expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+				expect(results.find((r) => r.status === 'rejected')?.reason).toBeInstanceOf(ConflictError);
+				const meta = await restarted.getNotebookMeta(projectId, id);
+				expect(
+					await (await bucket.get(
+						nb.workspaceAt(meta.workspace_generation).workspaceFile('notebook.py'),
+					))!.text(),
+				).toBe(input.code);
+				expect(await restarted.getNotebookSource(projectId, id)).toEqual(original);
+				expect((await catalog.getCurrentSnapshot()).projects[0]).toMatchObject({
+					notebook_count: 1,
+					notebooks: [{ id }],
+				});
+			},
+		);
+
+		it('keeps a delayed creator out of the workspace published by a retry', async () => {
+			const id = NotebookId.parse('nb_delayed');
+			const nb = paths.project(projectId).notebook(id);
+			const blocked = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const put = bucket.put.bind(bucket);
+			vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				if (key === nb.code) {
+					blocked.resolve();
+					await release.promise;
+				}
+				return put(key, value, options);
+			});
+			const input = { title: 'Delayed', description: '', code: 'old' };
+			const first = notebooks.createNotebook(projectId, input, ACTOR, id);
+			await blocked.promise;
+			try {
+				const meta = await new NotebookService(bucket, catalog).createNotebook(
+					projectId,
+					input,
+					ACTOR,
+					id,
+				);
+				expect(meta.workspace_generation).toBeDefined();
+				const code = nb.workspaceAt(meta.workspace_generation).workspaceFile('notebook.py');
+				await bucket.delete(code);
+				release.resolve();
+				await expect(first).rejects.toThrow(ConflictError);
+				expect(await bucket.head(code)).toBeNull();
+			} finally {
+				release.resolve();
+				await first.catch(() => {});
+			}
+		});
+
+		it('rejects a retired host id after its notebook files are purged', async () => {
+			const id = NotebookId.parse('nb_retired');
+			const create = () =>
+				notebooks.createNotebook(projectId, { title: 'Old', description: '', code: '' }, ACTOR, id);
+			await create();
+			await notebooks.deleteNotebook(projectId, id, ACTOR);
+			expect((await notebooks.sweepDeletedNotebooks(0)).purged).toBe(1);
+			await expect(create()).rejects.toThrow('retired');
+			expect(await bucket.head(paths.project(projectId).notebook(id).source)).toBeNull();
+		});
+
 		it('creates a notebook with all content files', async () => {
 			const meta = await notebooks.createNotebook(
 				projectId,

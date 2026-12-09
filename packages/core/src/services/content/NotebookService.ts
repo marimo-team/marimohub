@@ -1,3 +1,4 @@
+import { forEachConcurrentUntilFailure } from '../../async';
 import { ulid } from 'ulidx';
 import { NotebookAgentHistory } from '../runtime/NotebookAgentHistory';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
@@ -17,6 +18,7 @@ import {
 } from '../catalog/retentionCursor';
 import { BoundedLruMap } from '../../cache';
 import type { PromiseMemo } from '../../cache';
+import { canonicalJson } from '../../internal/canonicalJson';
 import { sha256Hex } from '../../internal/sha256';
 import { deferOrAwait } from '../../ports/backgroundWork';
 import type { BackgroundWork } from '../../ports/backgroundWork';
@@ -45,7 +47,11 @@ import type { GitProviderHosts } from '../../integrations/gitRepo';
 import { ThumbnailService } from './ThumbnailService';
 import type { Bucket } from '../../ports/bucket';
 import { mapWithConcurrency } from '../../concurrency';
-import { BUCKET_SCAN_CONCURRENCY, NOTEBOOK_META_CACHE_MAX_ENTRIES } from '../../constants';
+import {
+	BUCKET_SCAN_CONCURRENCY,
+	BUCKET_WRITE_CONCURRENCY,
+	NOTEBOOK_META_CACHE_MAX_ENTRIES,
+} from '../../constants';
 import { Millis } from '../../duration';
 import {
 	assertVersionMatch,
@@ -727,8 +733,42 @@ export class NotebookService {
 			requestedId === undefined
 				? (staging?.notebookId ?? createNotebookId())
 				: NotebookId.parse(requestedId);
-		const versionId = createVersionId();
-		const now = new Date().toISOString();
+		let versionId = createVersionId();
+		let now = new Date().toISOString();
+		let recoveryGeneration: string | undefined;
+		const nb = paths.project(projectId).notebook(notebookId);
+		const source = {
+			...localSource(versionId, input.entry_notebook),
+			publication: { generation: crypto.randomUUID(), versions: [{ version_id: versionId }] },
+		};
+		if (requestedId) {
+			await this.assertNotebookIdNotRetired(projectId, notebookId);
+			const project = projectsById(await this.catalog.getCurrentSnapshot()).get(projectId);
+			if (!project || project.status === 'deleted') throw new NotFoundError('Project not found');
+			if (project.notebooks.some((entry) => entry.id === notebookId))
+				throw new ConflictError('Notebook already exists');
+			const workspaceFiles = await Promise.all(
+				(input.workspaceFiles ?? []).map(async (file) => [file.path, await sha256Hex(file.bytes)]),
+			);
+			const fingerprint = await sha256Hex(
+				canonicalJson([projectId, notebookId, actor, { ...input, workspaceFiles }]),
+			);
+			try {
+				await this.bucket.put(
+					nb.source,
+					JSON.stringify({ ...source, creation: { fingerprint, created_at: now } }),
+					{ onlyIfNotExists: true },
+				);
+			} catch (error) {
+				if (!(error instanceof PreconditionFailedError)) throw error;
+				const existing = await this.getNotebookSource(projectId, notebookId);
+				if (existing.type !== 'local' || existing.creation?.fingerprint !== fingerprint)
+					throw new ConflictError('Notebook already exists');
+				versionId = existing.current_version_id;
+				now = existing.creation.created_at;
+				recoveryGeneration = ulid();
+			}
+		}
 
 		const meta = buildNotebookMeta({
 			notebookId,
@@ -746,11 +786,6 @@ export class NotebookService {
 			securityLabels,
 		});
 
-		const source = {
-			...localSource(versionId, input.entry_notebook),
-			publication: { generation: crypto.randomUUID(), versions: [{ version_id: versionId }] },
-		};
-
 		const version = buildVersion({
 			versionId,
 			notebookId,
@@ -760,89 +795,108 @@ export class NotebookService {
 			parentId: null,
 		});
 
-		const nb = paths.project(projectId).notebook(notebookId);
 		const ver = nb.version(versionId);
 		const entryNotebook = localEntryNotebook(input);
-		const codeKey = nb.workspaceFile(entryNotebook);
+		const workspace = nb.workspaceAt(recoveryGeneration);
+		const codeKey = workspace.workspaceFile(entryNotebook);
 		const workspaceFiles = (input.workspaceFiles ?? []).filter(
 			(file) => file.path !== entryNotebook && file.path !== 'pyproject.toml',
 		);
-		// Every blob this create writes; deleting them unreferences the notebook.
-		const contentKeys = [
-			nb.meta,
-			nb.readme,
-			...(requestedId ? [] : [nb.source]),
-			codeKey,
-			nb.deps,
-			ver.code,
-			ver.deps,
-			ver.meta,
-			...workspaceFiles.map((file) => nb.workspaceFile(file.path)),
+		const files: [string, string | Uint8Array][] = [
+			...workspaceFiles.map((file): [string, Uint8Array] => [
+				workspace.workspaceFile(file.path),
+				file.bytes,
+			]),
+			[nb.readme, input.readme ?? `# ${input.title}\n\n${input.description}\n`],
+			[codeKey, input.code],
+			[workspace.workspaceFile('pyproject.toml'), input.deps ?? ''],
+			[ver.code, input.code],
+			[ver.deps, input.deps ?? ''],
+			[ver.meta, JSON.stringify(version)],
 		];
-
-		// Write the immutable content + version blobs, then record the notebook in the
-		// catalog. If the catalog write fails the notebook is unreferenced, so the
-		// saga compensates by deleting the orphaned blobs.
-		const create = saga(metricsObserver(this.metrics, 'saga.notebook_create'));
+		const append = () =>
+			this.catalog.appendNotebookEntry(
+				'notebook.create',
+				actor,
+				projectId,
+				buildNotebookEntry(meta, 'local', nb.base, actor),
+				requestedId
+					? {
+							ifAbsent: 'conflict',
+							beforeAppend: () => this.assertNotebookIdNotRetired(projectId, notebookId),
+						}
+					: undefined,
+			);
 		if (requestedId) {
-			// Claim the canonical source before touching shared workspace paths. Release it
-			// last during compensation so a retry cannot race the preceding file cleanup.
-			create.step('claim_source', {
-				do: async () => {
-					try {
-						await this.bucket.put(nb.source, JSON.stringify(source), { onlyIfNotExists: true });
-					} catch (error) {
-						if (error instanceof PreconditionFailedError)
-							throw new ConflictError('Notebook already exists');
-						throw error;
-					}
-				},
-				compensate: () => this.bucket.delete(nb.source),
-			});
+			// A delayed retry must never write into a workspace another attempt has published.
+			const prepared = recoveryGeneration && (await this.bucket.get(nb.meta));
+			if (!prepared) {
+				try {
+					await forEachConcurrentUntilFailure({
+						items: files,
+						concurrency: BUCKET_WRITE_CONCURRENCY,
+						run: ([key, value]) => this.putInitialFile(key, value),
+					});
+				} catch (error) {
+					if (recoveryGeneration) await deleteByPrefix(this.bucket, workspace.workspacePrefix);
+					throw error;
+				}
+				if (recoveryGeneration) meta.workspace_generation = recoveryGeneration;
+				try {
+					await this.bucket.put(nb.meta, canonicalJson(meta), { onlyIfNotExists: true });
+				} catch (error) {
+					if (!(error instanceof PreconditionFailedError)) throw error;
+					if (recoveryGeneration) await deleteByPrefix(this.bucket, workspace.workspacePrefix);
+					throw new ConflictError('Notebook already exists');
+				}
+			} else {
+				const stored = await readStored(NotebookMetaSchema, prepared, nb.meta);
+				meta.workspace_generation = stored.workspace_generation;
+				if (canonicalJson(meta) !== canonicalJson(stored))
+					throw new ConflictError('Notebook already exists');
+			}
+			await append();
+		} else {
+			files.push([nb.source, JSON.stringify(source)]);
+			await saga(metricsObserver(this.metrics, 'saga.notebook_create'))
+				.step(
+					'write_files',
+					compensableWrite(
+						files.map(([key, value]) => async () => {
+							await staging?.beforeWrite?.();
+							return this.bucket.put(key, value);
+						}),
+						() => this.bucket.delete([nb.meta, ...files.map(([key]) => key)]),
+					),
+				)
+				.step('metadata', async () => {
+					await staging?.beforeWrite?.();
+					return this.bucket.put(nb.meta, JSON.stringify(meta));
+				})
+				.step('catalog', () => (staging ? Promise.resolve() : append()))
+				.run();
 		}
-		await create
-			.step(
-				'write_files',
-				compensableWrite(
-					[
-						...workspaceFiles.map(
-							(file) => () => this.bucket.put(nb.workspaceFile(file.path), file.bytes),
-						),
-						() =>
-							this.bucket.put(
-								nb.readme,
-								input.readme ?? `# ${input.title}\n\n${input.description}\n`,
-							),
-						...(requestedId ? [] : [() => this.bucket.put(nb.source, JSON.stringify(source))]),
-						() => this.bucket.put(codeKey, input.code),
-						() => this.bucket.put(nb.deps, input.deps ?? ''),
-						() => this.bucket.put(ver.code, input.code),
-						() => this.bucket.put(ver.deps, input.deps ?? ''),
-						() => this.bucket.put(ver.meta, JSON.stringify(version)),
-					].map((write) => async () => {
-						await staging?.beforeWrite?.();
-						return write();
-					}),
-					() => this.bucket.delete(contentKeys),
-				),
-			)
-			.step('metadata', async () => {
-				await staging?.beforeWrite?.();
-				return this.bucket.put(nb.meta, JSON.stringify(meta));
-			})
-			.step('catalog', () =>
-				staging
-					? Promise.resolve()
-					: this.catalog.appendNotebookEntry(
-							'notebook.create',
-							actor,
-							projectId,
-							buildNotebookEntry(meta, 'local', nb.base, actor),
-						),
-			)
-			.run();
 
 		return meta;
+	}
+
+	private async assertNotebookIdNotRetired(
+		projectId: ProjectId,
+		notebookId: NotebookId,
+	): Promise<void> {
+		const pool = await new AppPoolStore(this.bucket).read(projectId, notebookId);
+		if (pool?.deleted_at !== undefined) throw new ConflictError('Notebook ID has been retired');
+	}
+
+	private async putInitialFile(key: string, value: string | Uint8Array): Promise<void> {
+		try {
+			await this.bucket.put(key, value, { onlyIfNotExists: true });
+		} catch (error) {
+			if (!(error instanceof PreconditionFailedError)) throw error;
+			const existing = await this.bucket.get(key);
+			if (!existing || (await sha256Hex(await existing.bytes())) !== (await sha256Hex(value)))
+				throw new ConflictError('Notebook contents differ from the original create');
+		}
 	}
 
 	async stageImportNotebook(

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { NotebookId, ProjectId } from '@marimo-hub/core/ids';
 import { Hono } from 'hono';
 import type { HonoEnv } from './context';
 import { idempotentCreate } from './idempotency';
@@ -47,6 +48,41 @@ describe('idempotentCreate replay', () => {
 
 	const createProject = (body = payload) =>
 		request('POST', '/projects', body, { 'Idempotency-Key': 'shared-key' });
+
+	it('includes the host notebook id in replay validation', async () => {
+		const api = createTestApi({
+			deps: {
+				creationIds: { notebook: (req) => NotebookId.parse(req.headers.get('X-Notebook') ?? '') },
+			},
+		});
+		const project = await expectOk<{ id: string }>(
+			await api.request('POST', '/projects', payload),
+			201,
+		);
+		const create = (id: string) =>
+			api.request(
+				'POST',
+				`/projects/${project.id}/notebooks`,
+				{ title: 'Host', description: '', code: '' },
+				{
+					'Idempotency-Key': 'shared',
+					'X-Notebook': id,
+				},
+			);
+		const first = await expectOk(await create('nb_first'), 201);
+		expect(first).toMatchObject({ id: 'nb_first' });
+		expect(await expectOk(await create('nb_first'), 201)).toEqual(first);
+		await expectError(await create('nb_second'), 422, 'VALIDATION_ERROR');
+	});
+	it('rejects project replay when the host switches to generated ids', async () => {
+		let selected: ProjectId | undefined = ProjectId.create();
+		const api = createTestApi({ deps: { creationIds: { project: () => selected } } });
+		const create = () =>
+			api.request('POST', '/projects', payload, { 'Idempotency-Key': 'host-key' });
+		expect(await expectOk(await create(), 201)).toMatchObject({ id: selected });
+		selected = undefined;
+		await expectError(await create(), 422, 'VALIDATION_ERROR');
+	});
 
 	it('rejects a different body under the same key', async () => {
 		const first = await expectOk<{ id: string; name: string }>(await createProject(), 201);

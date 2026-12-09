@@ -1376,6 +1376,7 @@ app.openapi(createNotebook, async (c) => {
 	const { pid } = c.req.valid('param');
 	await assertProjectRole(projects, pid, user, 'notebook.write', deps);
 	const body = c.req.valid('json');
+	const requestedId = deps.creationIds?.notebook?.(c.req.raw);
 	const data = await idempotentCreate(
 		c,
 		'POST /projects/{pid}/notebooks',
@@ -1391,10 +1392,11 @@ app.openapi(createNotebook, async (c) => {
 				pid,
 				{ ...body, base_image, compute_profile, app_compute_profile },
 				user.id,
-				deps.creationIds?.notebook?.(c.req.raw),
+				requestedId,
 			);
 			return toPublicNotebookMeta(meta);
 		},
+		requestedId,
 	);
 	return c.json({ success: true, data }, 201);
 });

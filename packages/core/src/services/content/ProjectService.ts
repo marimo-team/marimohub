@@ -3,6 +3,7 @@ import {
 	writeRetentionCursor,
 	retentionBatch,
 } from '../catalog/retentionCursor';
+import { canonicalJson } from '../../internal/canonicalJson';
 import { WorkingBranchStore } from './workingBranchRecords';
 import { readFsSnapshot } from './filesystemSnapshots';
 import { PROJECT_ACCESS_VERSION } from './projectAccess';
@@ -422,10 +423,14 @@ export class ProjectService {
 		requestedId?: ProjectId,
 	): Promise<Project> {
 		const id = requestedId === undefined ? createProjectId() : ProjectId.parse(requestedId);
+		const key = paths.project(id).meta;
+		if (requestedId && (await this.catalog.getCurrentSnapshotEntry()).byProjectId.has(id))
+			throw new ConflictError('Project already exists');
+		let preparedEtag: string | undefined;
 		const now = new Date().toISOString();
 		const name = normalizeProjectName(input.name);
 
-		const project: Project = {
+		let project: Project = {
 			schema_version: 1,
 			id,
 			name,
@@ -439,42 +444,59 @@ export class ProjectService {
 			federation: input.federation,
 		};
 
-		// Write the project meta blob, then record it in the catalog. If the catalog
-		// write fails the project is unreferenced, so the saga compensates by deleting
-		// the orphaned blob.
+		// Keep host-selected metadata after an interrupted create so the same owner can resume.
 		await saga(metricsObserver(this.metrics, 'saga.project_create'))
 			.step('write_meta', {
 				do: async () => {
 					try {
-						await this.bucket.put(paths.project(id).meta, JSON.stringify(project), {
+						const written = await this.bucket.put(key, JSON.stringify(project), {
 							onlyIfNotExists: true,
 						});
+						preparedEtag = written.etag;
 					} catch (error) {
-						if (error instanceof PreconditionFailedError)
+						if (!(error instanceof PreconditionFailedError)) throw error;
+						const existing = requestedId && (await this.bucket.get(key));
+						if (!existing) throw new ConflictError('Project already exists');
+						const stored = await readStored(ProjectSchema, existing, key);
+						if (
+							canonicalJson(stored) !==
+							canonicalJson({
+								...project,
+								created_at: stored.created_at,
+								updated_at: stored.created_at,
+							})
+						)
 							throw new ConflictError('Project already exists');
-						throw error;
+						project = stored;
+						preparedEtag = existing.etag;
 					}
 				},
-				compensate: () => this.bucket.delete(paths.project(id).meta),
+				compensate: requestedId ? undefined : () => this.bucket.delete(key),
 			})
 			.step('catalog', () =>
 				this.catalog.mutateSnapshot(
 					'project.create',
 					actor,
-					(snap: Snapshot) => ({
-						...snap,
-						projects: [
-							...snap.projects,
-							{
-								...projectCatalogPatch(project, project),
-								id,
-								owner: actor,
-								created_at: now,
-								notebook_count: 0,
-								notebooks: [],
-							},
-						],
-					}),
+					async (snap: Snapshot) => {
+						if (snap.projects.some((entry) => entry.id === id))
+							throw new ConflictError('Project already exists');
+						if (requestedId && (await this.bucket.head(key))?.etag !== preparedEtag)
+							throw new ConflictError('Project changed during creation');
+						return {
+							...snap,
+							projects: [
+								...snap.projects,
+								{
+									...projectCatalogPatch(project, project),
+									id,
+									owner: actor,
+									created_at: project.created_at,
+									notebook_count: 0,
+									notebooks: [],
+								},
+							],
+						};
+					},
 					{ project_id: id },
 				),
 			)

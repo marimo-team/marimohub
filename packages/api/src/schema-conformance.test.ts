@@ -100,7 +100,7 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 		expect(CoreProjectMemberSchema.safeParse(member).success).toBe(false);
 	});
 
-	const internalLocalSource = ['schema_version', 'publication'];
+	const internalLocalSource = ['schema_version', 'publication', 'creation'];
 	const internalGitSource = ['schema_version', 'prune_cutoff'];
 	const storedResponses: [string, unknown, unknown, string[]][] = [
 		['NotebookVersion', NotebookVersionResponseSchema, CoreVersionSchema, ['schema_version']],

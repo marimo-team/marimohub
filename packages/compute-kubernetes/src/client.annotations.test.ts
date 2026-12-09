@@ -2,6 +2,7 @@ import { KubeConfig } from '@kubernetes/client-node';
 import { NotebookId, ProjectId, SandboxId } from '@marimo-hub/core/ids';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createK8sClient, podManifest } from './client';
+import { withNotebookMetadata } from './podMetadata';
 import { validatePodTemplate } from './podTemplate';
 import {
 	COMPUTE_PROFILE_ANNOTATION,
@@ -61,6 +62,37 @@ function templateAtMergedLimit(character: string, extraBytes = 0) {
 describe('merged Pod annotation size', () => {
 	afterEach(() => vi.restoreAllMocks());
 
+	it.each([
+		[`nb_${'a'.repeat(60)}`, false],
+		[`nb_${'a'.repeat(61)}`, true],
+		[`nb_${'A'.repeat(128)}`, true],
+		['nb_trailing_', true],
+	])('preserves the notebook identity for %s', (raw, hashed) => {
+		const notebookId = NotebookId.parse(raw);
+		const manifest = () =>
+			podManifest({ ...options, notebook: { ...notebook, notebookId } }).metadata!;
+		const { labels, annotations } = manifest();
+		const label = labels?.['hub.marimo.io/notebook-id'];
+		expect(label).toEqual(hashed ? expect.stringMatching(/^hash-[a-f0-9]{48}$/) : notebookId);
+		expect(labels?.['marimohub.io/notebook-id']).toBe(label);
+		expect(annotations?.['hub.marimo.io/notebook-id']).toBe(hashed ? notebookId : undefined);
+		expect(manifest().labels).toEqual(labels);
+	});
+
+	it('replaces the full host id when a warm pod receives a different notebook', () => {
+		const first = withNotebookMetadata({}, { ...notebook, notebookId: NotebookId.parse('nb_A_') });
+		const second = withNotebookMetadata(first, {
+			...notebook,
+			notebookId: NotebookId.parse('nb_a_'),
+		});
+		expect(second.labels['hub.marimo.io/notebook-id']).not.toBe(
+			first.labels['hub.marimo.io/notebook-id'],
+		);
+		expect(second.annotations['hub.marimo.io/notebook-id']).toBe('nb_a_');
+		const third = withNotebookMetadata(second, notebook);
+		expect(third.annotations['hub.marimo.io/notebook-id']).toBeUndefined();
+		expect(third.labels['hub.marimo.io/notebook-id']).toBe(notebook.notebookId);
+	});
 	it.each([0, 1])('adds the second title only if it fits (overflow: %i bytes)', (overflow) => {
 		const title = '📚';
 		const bytes = Buffer.byteLength(legacyTitle + title + NOTEBOOK_TITLE_ANNOTATION + title);

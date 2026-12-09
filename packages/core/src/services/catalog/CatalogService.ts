@@ -516,7 +516,7 @@ export class CatalogService {
 		actor: UserId,
 		projectId: ProjectId,
 		entry: SnapshotNotebookEntry,
-		options: { ifAbsent?: boolean; beforeAppend?: () => Promise<void> } = {},
+		options: { ifAbsent?: boolean | 'conflict'; beforeAppend?: () => Promise<void> } = {},
 	): Promise<Snapshot> {
 		try {
 			return await this.mutateSnapshot(
@@ -527,8 +527,11 @@ export class CatalogService {
 					if (options.ifAbsent) {
 						if (!project || project.status === 'deleted')
 							throw new NotFoundError('Project not found');
-						if (project.notebooks.some((notebook) => notebook.id === entry.id))
+						if (project.notebooks.some((notebook) => notebook.id === entry.id)) {
+							if (options.ifAbsent === 'conflict')
+								throw new ConflictError('Notebook already exists');
 							throw new NotebookEntryExistsError(snap);
+						}
 					}
 					if (project === undefined) return snap;
 					await options.beforeAppend?.();
