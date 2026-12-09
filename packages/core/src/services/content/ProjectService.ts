@@ -42,8 +42,8 @@ import {
 	PreconditionFailedError,
 	ValidationError,
 } from '../../errors';
-import { createProjectId, createSnapshotId, NotebookId, SYSTEM_ACTOR } from '../../ids';
-import type { ProjectId, SnapshotId, UserId } from '../../ids';
+import { createProjectId, createSnapshotId, NotebookId, ProjectId, SYSTEM_ACTOR } from '../../ids';
+import type { SnapshotId, UserId } from '../../ids';
 import { noopMetrics } from '../../ports/metrics';
 import type { Metrics } from '../../ports/metrics';
 import { paths } from '../../paths';
@@ -416,8 +416,12 @@ export class ProjectService {
 		);
 	}
 
-	async createProject(input: CreateProjectInput, actor: UserId): Promise<Project> {
-		const id = createProjectId();
+	async createProject(
+		input: CreateProjectInput,
+		actor: UserId,
+		requestedId?: ProjectId,
+	): Promise<Project> {
+		const id = requestedId === undefined ? createProjectId() : ProjectId.parse(requestedId);
 		const now = new Date().toISOString();
 		const name = normalizeProjectName(input.name);
 
@@ -440,7 +444,17 @@ export class ProjectService {
 		// the orphaned blob.
 		await saga(metricsObserver(this.metrics, 'saga.project_create'))
 			.step('write_meta', {
-				do: () => this.bucket.put(paths.project(id).meta, JSON.stringify(project)),
+				do: async () => {
+					try {
+						await this.bucket.put(paths.project(id).meta, JSON.stringify(project), {
+							onlyIfNotExists: true,
+						});
+					} catch (error) {
+						if (error instanceof PreconditionFailedError)
+							throw new ConflictError('Project already exists');
+						throw error;
+					}
+				},
 				compensate: () => this.bucket.delete(paths.project(id).meta),
 			})
 			.step('catalog', () =>

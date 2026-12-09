@@ -1387,6 +1387,7 @@ app.openapi(createNotebook, async (c) => {
 			pid,
 			{ ...body, base_image, compute_profile, app_compute_profile },
 			user.id,
+			deps.creationIds?.notebook?.(c.req.raw),
 		);
 		return toPublicNotebookMeta(meta);
 	});

@@ -5964,7 +5964,7 @@ components:
             - unresolved_calls
         working_notebook:
           type: string
-          pattern: ^nb-[0-9a-z]{16}$
+          pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
         auto_title:
           type: boolean
         permission_decisions:
@@ -8413,6 +8413,8 @@ components:
         project_id:
           type: string
         user_id:
+          type: string
+        initiator_id:
           type: string
         status:
           type: string

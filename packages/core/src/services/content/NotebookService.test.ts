@@ -12,11 +12,12 @@ import {
 import {
 	createJobId,
 	createNotebookId,
+	NotebookId,
 	createProjectId,
 	createRunId,
 	createVersionId,
 } from '../../ids';
-import type { NotebookId, ProjectId } from '../../ids';
+import type { ProjectId } from '../../ids';
 import type { NotebookMeta } from '../../schema';
 import { paths } from '../../paths';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
@@ -378,6 +379,20 @@ describe('NotebookService', () => {
 	});
 
 	describe('createNotebook', () => {
+		it('preserves a host notebook id and arbitrates concurrent creates before writing files', async () => {
+			const id = NotebookId.parse('nb_MolabCaseSensitive123');
+			const create = (code: string) =>
+				notebooks.createNotebook(projectId, { title: code, description: '', code }, ACTOR, id);
+			const attempts = await Promise.allSettled([create('first'), create('second')]);
+			expect(attempts.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+			expect(attempts.find((r) => r.status === 'rejected')?.reason).toBeInstanceOf(ConflictError);
+			const winner = attempts.find((r) => r.status === 'fulfilled')!.value;
+			expect(winner.id).toBe(id);
+			expect(await (await bucket.get(paths.project(projectId).notebook(id).code))!.text()).toBe(
+				winner.title,
+			);
+		});
+
 		it('creates a notebook with all content files', async () => {
 			const meta = await notebooks.createNotebook(
 				projectId,

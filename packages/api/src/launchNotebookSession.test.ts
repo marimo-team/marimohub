@@ -60,19 +60,21 @@ it.each(['edit', 'app'] as const)(
 		const { input, instance, sessions } = await fixture();
 		const gate = Promise.withResolvers<void>();
 		instance.ready = () => gate.promise;
-		const launch = () => launchNotebookSession({ ...input, body: { mode } });
+		const launch = (actor: string) =>
+			launchNotebookSession({ ...input, initiatorId: uid(actor), body: { mode } });
 		const before = Date.now();
-		const first = await launch();
+		const first = await launch('first');
 		try {
 			const stored = await sessions.getSession(input.pid, first.session_id);
 			expect(stored).toMatchObject({
 				status: 'starting',
+				initiator_id: uid('first'),
 				admitted_at: expect.any(String),
 				idle_timeout_ms: input.lifetime.idleTimeoutMs,
 			});
 			expect(first.kernel_auth_token).toBeTruthy();
 			expect(first.kernel_auth_token).toBe(stored.kernel_auth_token);
-			const second = await launch();
+			const second = await launch('second');
 			expect(second).toMatchObject({ session_id: first.session_id, reused: true });
 			await second.completion;
 		} finally {
@@ -83,6 +85,7 @@ it.each(['edit', 'app'] as const)(
 			status: 'running',
 		});
 		const running = await sessions.getSession(input.pid, first.session_id);
+		expect(running.initiator_id).toBe(uid('first'));
 		expect(Date.parse(running.expires_at!)).toBeGreaterThanOrEqual(
 			before + input.lifetime.maxLifetimeMs,
 		);

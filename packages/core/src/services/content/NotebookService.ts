@@ -49,14 +49,14 @@ import {
 	NotFoundError,
 	PreconditionFailedError,
 } from '../../errors';
-import { createNotebookId, createVersionId, SYSTEM_ACTOR, VersionId } from '../../ids';
+import { createNotebookId, createVersionId, NotebookId, SYSTEM_ACTOR, VersionId } from '../../ids';
 import {
 	isWorkspaceDirectoryMarkerPath,
 	localEntryNotebook,
 	hiddenWorkspaceSnapshot,
 	remoteWorkspaceEntry,
 } from '../../integrations/remoteWorkspace';
-import type { NotebookId, ProjectId, UserId } from '../../ids';
+import type { ProjectId, UserId } from '../../ids';
 import { noopMetrics } from '../../ports/metrics';
 import type { Metrics } from '../../ports/metrics';
 import { paths } from '../../paths';
@@ -698,8 +698,16 @@ export class NotebookService {
 		projectId: ProjectId,
 		input: CreateNotebookInput,
 		actor: UserId,
+		requestedId?: NotebookId,
 	): Promise<NotebookMeta> {
-		return this.createNotebookWithLabels(projectId, input, actor);
+		return this.createNotebookWithLabels(
+			projectId,
+			input,
+			actor,
+			undefined,
+			undefined,
+			requestedId,
+		);
 	}
 
 	private async createNotebookWithLabels(
@@ -708,8 +716,12 @@ export class NotebookService {
 		actor: UserId,
 		securityLabels?: ResourceSecurityLabels,
 		staging?: { notebookId: NotebookId; beforeWrite?: () => Promise<void> },
+		requestedId?: NotebookId,
 	): Promise<NotebookMeta> {
-		const notebookId = staging?.notebookId ?? createNotebookId();
+		const notebookId =
+			requestedId === undefined
+				? (staging?.notebookId ?? createNotebookId())
+				: NotebookId.parse(requestedId);
 		const versionId = createVersionId();
 		const now = new Date().toISOString();
 
@@ -754,7 +766,7 @@ export class NotebookService {
 		const contentKeys = [
 			nb.meta,
 			nb.readme,
-			nb.source,
+			...(requestedId ? [] : [nb.source]),
 			codeKey,
 			nb.deps,
 			ver.code,
@@ -766,7 +778,24 @@ export class NotebookService {
 		// Write the immutable content + version blobs, then record the notebook in the
 		// catalog. If the catalog write fails the notebook is unreferenced, so the
 		// saga compensates by deleting the orphaned blobs.
-		await saga(metricsObserver(this.metrics, 'saga.notebook_create'))
+		const create = saga(metricsObserver(this.metrics, 'saga.notebook_create'));
+		if (requestedId) {
+			// Claim the canonical source before touching shared workspace paths. Release it
+			// last during compensation so a retry cannot race the preceding file cleanup.
+			create.step('claim_source', {
+				do: async () => {
+					try {
+						await this.bucket.put(nb.source, JSON.stringify(source), { onlyIfNotExists: true });
+					} catch (error) {
+						if (error instanceof PreconditionFailedError)
+							throw new ConflictError('Notebook already exists');
+						throw error;
+					}
+				},
+				compensate: () => this.bucket.delete(nb.source),
+			});
+		}
+		await create
 			.step(
 				'write_files',
 				compensableWrite(
@@ -779,7 +808,7 @@ export class NotebookService {
 								nb.readme,
 								input.readme ?? `# ${input.title}\n\n${input.description}\n`,
 							),
-						() => this.bucket.put(nb.source, JSON.stringify(source)),
+						...(requestedId ? [] : [() => this.bucket.put(nb.source, JSON.stringify(source))]),
 						() => this.bucket.put(codeKey, input.code),
 						() => this.bucket.put(nb.deps, input.deps ?? ''),
 						() => this.bucket.put(ver.code, input.code),

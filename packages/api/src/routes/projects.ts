@@ -475,7 +475,11 @@ app.openapi(createProject, async (c) => {
 	);
 	const body = c.req.valid('json');
 	const data = await idempotentCreate(c, 'POST /projects', async () => {
-		const project = await deps.services.projects.createProject(body, user.id);
+		const project = await deps.services.projects.createProject(
+			body,
+			user.id,
+			deps.creationIds?.project?.(user.id),
+		);
 		return projectResponse(project, user, deps);
 	});
 	return c.json({ success: true, data }, 201);

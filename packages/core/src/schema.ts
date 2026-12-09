@@ -1075,6 +1075,7 @@ export const SessionSchema = z.looseObject({
 	notebook_id: NotebookIdSchema,
 	project_id: ProjectIdSchema,
 	user_id: UserIdSchema,
+	initiator_id: UserIdSchema.optional(),
 	status: z.enum(SESSION_STATUSES),
 	started_at: utcTimestamp(),
 	last_heartbeat: utcTimestamp(),

@@ -188,6 +188,7 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 		// `takeover_capture_completed_at`) stays internal until the UI surfaces the
 		// deadline.
 		const internalSessionFields = [
+			'initiator_id',
 			'admitted_at',
 			'startup',
 			'startup_completion',

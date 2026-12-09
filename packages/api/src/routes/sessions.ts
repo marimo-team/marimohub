@@ -1691,6 +1691,8 @@ export interface SessionAdmission {
 }
 
 export interface NotebookSessionLaunch {
+	/** Host user who initiated a new session under a shared principal. */
+	initiatorId?: UserId;
 	deps: ResolvedApiDeps;
 	user: AuthenticatedPrincipal;
 	pid: ProjectId;
@@ -2780,6 +2782,7 @@ async function startNotebookSessionOnce(
 							origin,
 							project_id: pid,
 							user_id: user.id,
+							initiator_id: input.initiatorId,
 							sandbox_id: sandboxId,
 							kernel_auth_token: kernelAuthToken,
 							personal_oauth: personalOAuth ? true : undefined,
