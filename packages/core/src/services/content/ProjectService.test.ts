@@ -344,6 +344,30 @@ describe('ProjectService', () => {
 			expect(snap.projects[0].member_ids).toEqual([ACTOR]);
 		});
 
+		it('recovers only the original host project and publishes it once across concurrent retries', async () => {
+			const id = createProjectId();
+			const input = { name: 'Host project', description: 'Requested' };
+			vi.spyOn(catalog, 'mutateSnapshot').mockRejectedValueOnce(new Error('interrupted'));
+			await expect(projects.createProject(input, ACTOR, id)).rejects.toThrow('interrupted');
+			const restarted = new ProjectService(bucket, catalog);
+			const original = await restarted.getProject(id);
+			await expect(restarted.createProject(input, uid('different-owner'), id)).rejects.toThrow(
+				ConflictError,
+			);
+			await expect(restarted.createProject({ ...input, name: 'Other' }, ACTOR, id)).rejects.toThrow(
+				ConflictError,
+			);
+			const retry = () => restarted.createProject(input, ACTOR, id);
+			const attempts = await Promise.allSettled([retry(), retry()]);
+			expect(attempts.filter((r) => r.status === 'fulfilled')).toEqual([
+				{ status: 'fulfilled', value: original },
+			]);
+			expect(attempts.find((r) => r.status === 'rejected')?.reason).toBeInstanceOf(ConflictError);
+			expect((await catalog.getCurrentSnapshot()).projects).toMatchObject([
+				{ id, created_at: original.created_at },
+			]);
+		});
+
 		it('uses provided tags', async () => {
 			const project = await projects.createProject(
 				{ name: 'P', description: 'D', tags: ['a', 'b'] },

@@ -100,7 +100,7 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 		expect(CoreProjectMemberSchema.safeParse(member).success).toBe(false);
 	});
 
-	const internalLocalSource = ['schema_version', 'publication'];
+	const internalLocalSource = ['schema_version', 'publication', 'creation'];
 	const internalGitSource = ['schema_version', 'prune_cutoff'];
 	const storedResponses: [string, unknown, unknown, string[]][] = [
 		['NotebookVersion', NotebookVersionResponseSchema, CoreVersionSchema, ['schema_version']],
@@ -188,6 +188,7 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 		// `takeover_capture_completed_at`) stays internal until the UI surfaces the
 		// deadline.
 		const internalSessionFields = [
+			'initiator_id',
 			'admitted_at',
 			'startup',
 			'startup_completion',

@@ -92,6 +92,7 @@
 		"./uploads": "./src/uploads.ts",
 		"./workspace-archive": "./src/integrations/workspaceArchive.ts",
 		"./ports/notebook-bridge": "./src/ports/notebookBridge.ts",
+		"./canonical-json": "./src/internal/canonicalJson.ts",
 		"./sha256": "./src/internal/sha256.ts",
 		"./git-repo": "./src/integrations/gitRepo.ts",
 		"./host-isolation": "./src/hostIsolation.ts",

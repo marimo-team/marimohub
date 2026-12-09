@@ -4,7 +4,7 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { sha256Hex } from '@marimo-hub/core/sha256';
 import { deadlineSignal, mapWithConcurrency, Seconds, withAbortSignal } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, ProjectId, ChatMcpServer } from '@marimo-hub/core';
-import { canonicalJson } from '../canonicalJson';
+import { canonicalJson } from '@marimo-hub/core/canonical-json';
 import type { ResolvedApiDeps } from '../context';
 import type { ToolDefinition } from './tools';
 import { createChatMcpClient, describeMcpTool } from './mcpClient';

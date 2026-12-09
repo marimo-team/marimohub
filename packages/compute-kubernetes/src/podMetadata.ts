@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { remainingAnnotationBytes } from '@marimo-hub/compute-commons';
 import type { V1ObjectMeta } from '@kubernetes/client-node';
 import type { EnsureSandboxOptions } from './shared';
@@ -13,6 +14,7 @@ const labelKeys = {
 
 const annotationKeys = {
 	sandboxId: ['hub.marimo.io/sandbox-id', 'marimohub.io/sandbox-id'],
+	notebookId: ['hub.marimo.io/notebook-id'],
 	notebookTitle: ['hub.marimo.io/notebook-title', 'marimohub.io/notebook-title'],
 	computeProfile: ['hub.marimo.io/compute-profile'],
 } as const;
@@ -60,6 +62,17 @@ export function withNotebookMetadata(
 	const labels = { ...metadata.labels };
 	const annotations = { ...metadata.annotations };
 	for (const key of annotationKeys.notebookTitle) delete annotations[key];
+	const [idAnnotation] = annotationKeys.notebookId;
+	delete annotations[idAnnotation];
+	if (notebook) {
+		const { notebookId, projectId } = notebook;
+		let label: string = notebookId;
+		if (label.length > 63 || label.endsWith('_')) {
+			annotations[idAnnotation] = notebookId;
+			label = `hash-${createHash('sha256').update(notebookId).digest('hex').slice(0, 48)}`;
+		}
+		Object.assign(labels, labelOf('projectId', projectId), labelOf('notebookId', label));
+	}
 	let remaining = remainingAnnotationBytes(Object.entries(annotations));
 	function addIfFits(key: string, value: string) {
 		const bytes = Buffer.byteLength(key) + Buffer.byteLength(value);
@@ -72,11 +85,6 @@ export function withNotebookMetadata(
 	if (notebook) {
 		addIfFits(legacyNotebookTitle, notebook.title);
 		addIfFits(NOTEBOOK_TITLE_ANNOTATION, notebook.title);
-		Object.assign(
-			labels,
-			labelOf('projectId', notebook.projectId),
-			labelOf('notebookId', notebook.notebookId),
-		);
 	}
 	return { name: metadata.name, namespace: metadata.namespace, labels, annotations };
 }

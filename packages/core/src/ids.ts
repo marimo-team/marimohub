@@ -139,7 +139,7 @@ export const ProjectId = defineId<ProjectId>(
 );
 export const NotebookId = defineId<NotebookId>(
 	'NotebookId',
-	/^nb-[0-9a-z]{16}$/,
+	/^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$/,
 	() => `nb-${randomBody()}`,
 );
 export const HostNotebookId = {

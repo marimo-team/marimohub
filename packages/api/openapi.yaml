@@ -10658,7 +10658,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -10763,7 +10763,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -10898,7 +10898,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -10986,7 +10986,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -11107,7 +11107,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -11203,7 +11203,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -11316,7 +11316,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -11429,7 +11429,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -11545,7 +11545,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -11661,7 +11661,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -11797,7 +11797,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -11894,7 +11894,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -11963,7 +11963,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -12092,7 +12092,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -13014,7 +13014,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -13110,7 +13110,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -13333,7 +13333,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -13432,7 +13432,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -13532,7 +13532,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -13637,7 +13637,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -13798,7 +13798,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -13888,7 +13888,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -13985,7 +13985,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -14103,7 +14103,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -14215,7 +14215,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -14322,7 +14322,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -14429,7 +14429,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -14510,7 +14510,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -14596,7 +14596,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -14697,7 +14697,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -14810,7 +14810,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -14895,7 +14895,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -15147,7 +15147,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -15258,7 +15258,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -15376,7 +15376,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -15488,7 +15488,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -15728,7 +15728,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -15836,7 +15836,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -15931,7 +15931,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -16237,7 +16237,7 @@ paths:
                               maxLength: 400
                             working_notebook:
                               type: string
-                              pattern: ^nb-[0-9a-z]{16}$
+                              pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
                             message_count:
                               type: integer
                               minimum: 0
@@ -16593,7 +16593,7 @@ paths:
                               - unresolved_calls
                           working_notebook:
                             type: string
-                            pattern: ^nb-[0-9a-z]{16}$
+                            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
                         required:
                           - schema_version
                           - id
@@ -16955,7 +16955,7 @@ paths:
                               - unresolved_calls
                           working_notebook:
                             type: string
-                            pattern: ^nb-[0-9a-z]{16}$
+                            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
                         required:
                           - schema_version
                           - id
@@ -17048,7 +17048,7 @@ paths:
                   type:
                     - string
                     - 'null'
-                  pattern: ^nb-[0-9a-z]{16}$
+                  pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
                   description: Notebook shown beside the conversation; null closes the pane.
               required:
                 - working_notebook
@@ -17333,7 +17333,7 @@ paths:
                               - unresolved_calls
                           working_notebook:
                             type: string
-                            pattern: ^nb-[0-9a-z]{16}$
+                            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
                         required:
                           - schema_version
                           - id
@@ -17779,7 +17779,7 @@ paths:
                               - unresolved_calls
                           working_notebook:
                             type: string
-                            pattern: ^nb-[0-9a-z]{16}$
+                            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
                         required:
                           - schema_version
                           - id
@@ -18151,7 +18151,7 @@ paths:
                               - unresolved_calls
                           working_notebook:
                             type: string
-                            pattern: ^nb-[0-9a-z]{16}$
+                            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
                         required:
                           - schema_version
                           - id
@@ -18735,7 +18735,7 @@ paths:
                               - unresolved_calls
                           working_notebook:
                             type: string
-                            pattern: ^nb-[0-9a-z]{16}$
+                            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
                         required:
                           - schema_version
                           - id
@@ -19059,7 +19059,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -19238,7 +19238,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -19368,7 +19368,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -19576,7 +19576,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -19697,7 +19697,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -19817,7 +19817,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -19928,7 +19928,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -20071,7 +20071,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -20337,7 +20337,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -20434,7 +20434,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -20558,7 +20558,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -20740,7 +20740,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -20851,7 +20851,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -20991,7 +20991,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -21119,7 +21119,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -21219,7 +21219,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -21330,7 +21330,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -21430,7 +21430,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -21539,7 +21539,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -21767,7 +21767,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -21873,7 +21873,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -22010,7 +22010,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -22099,7 +22099,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -22212,7 +22212,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -22347,7 +22347,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -22472,7 +22472,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -22581,7 +22581,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -22737,7 +22737,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -22849,7 +22849,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -22954,7 +22954,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -23058,7 +23058,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -23189,7 +23189,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -23297,7 +23297,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -23423,7 +23423,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -23523,7 +23523,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -23652,7 +23652,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -23803,7 +23803,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -23908,7 +23908,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -24025,7 +24025,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -24123,7 +24123,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid
@@ -24234,7 +24234,7 @@ paths:
           in: path
         - schema:
             type: string
-            pattern: ^nb-[0-9a-z]{16}$
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
             example: nb-3w8h2k9qm4xz7rp3
           required: true
           name: nid

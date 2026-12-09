@@ -659,6 +659,7 @@ export const LocalSourceSchema = z.object({
 	entry_notebook: z.string().optional(),
 	current_version_id: VersionIdSchema,
 	publication: LocalPublicationSchema.optional(),
+	creation: z.object({ fingerprint: z.string(), created_at: utcTimestamp() }).optional(),
 });
 
 // A Git repository mirrored into the store by CI push or a configured provider
@@ -718,11 +719,16 @@ export function toPublicGitSource(source: GitSource) {
 }
 
 export type PublicSource =
-	| Omit<LocalSource, 'schema_version' | 'publication'>
+	| Omit<LocalSource, 'schema_version' | 'publication' | 'creation'>
 	| ReturnType<typeof toPublicGitSource>;
 export function toPublicSource(source: Source): PublicSource {
 	if (source.type === 'git') return toPublicGitSource(source);
-	const { schema_version: _schema_version, publication: _publication, ...rest } = source;
+	const {
+		schema_version: _schema_version,
+		publication: _publication,
+		creation: _creation,
+		...rest
+	} = source;
 	return rest;
 }
 
@@ -1086,6 +1092,7 @@ export const SessionSchema = z.looseObject({
 	notebook_id: NotebookIdSchema,
 	project_id: ProjectIdSchema,
 	user_id: UserIdSchema,
+	initiator_id: UserIdSchema.optional(),
 	status: z.enum(SESSION_STATUSES),
 	started_at: utcTimestamp(),
 	last_heartbeat: utcTimestamp(),
