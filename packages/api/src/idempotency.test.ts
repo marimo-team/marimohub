@@ -55,8 +55,9 @@ describe('idempotentCreate replay', () => {
 				creationIds: { notebook: (req) => NotebookId.parse(req.headers.get('X-Notebook') ?? '') },
 			},
 		});
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await api.request('POST', '/projects', payload),
+			'projects.create',
 			201,
 		);
 		const create = (id: string) =>
@@ -69,9 +70,9 @@ describe('idempotentCreate replay', () => {
 					'X-Notebook': id,
 				},
 			);
-		const first = await expectOk(await create('nb_first'), 201);
+		const first = await expectOk(await create('nb_first'), 'notebooks.create', 201);
 		expect(first).toMatchObject({ id: 'nb_first' });
-		expect(await expectOk(await create('nb_first'), 201)).toEqual(first);
+		expect(await expectOk(await create('nb_first'), 'notebooks.create', 201)).toEqual(first);
 		await expectError(await create('nb_second'), 422, 'VALIDATION_ERROR');
 	});
 	it('rejects project replay when the host switches to generated ids', async () => {
@@ -79,7 +80,7 @@ describe('idempotentCreate replay', () => {
 		const api = createTestApi({ deps: { creationIds: { project: () => selected } } });
 		const create = () =>
 			api.request('POST', '/projects', payload, { 'Idempotency-Key': 'host-key' });
-		expect(await expectOk(await create(), 201)).toMatchObject({ id: selected });
+		expect(await expectOk(await create(), 'projects.create', 201)).toMatchObject({ id: selected });
 		selected = undefined;
 		await expectError(await create(), 422, 'VALIDATION_ERROR');
 	});
