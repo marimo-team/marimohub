@@ -43,6 +43,7 @@ export const ImportNotebookInputSchema = z.object({
 	entry_notebook: z.string().min(1),
 	title: z.string().trim().min(1),
 	base_image: z.string().optional(),
+	app_base_image: z.string().optional(),
 	compute_profile: z.string().optional(),
 });
 export type ImportNotebookInput = z.infer<typeof ImportNotebookInputSchema>;
@@ -63,7 +64,10 @@ export const NotebookImportItemSchema = z.object({
 });
 type NotebookImportItem = z.infer<typeof NotebookImportItemSchema>;
 
-type ImportSettings = Pick<ImportNotebookInput, 'base_image' | 'compute_profile'>;
+type ImportSettings = Pick<
+	ImportNotebookInput,
+	'base_image' | 'app_base_image' | 'compute_profile'
+>;
 
 export class NotebookImportService {
 	constructor(

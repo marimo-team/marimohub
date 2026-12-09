@@ -167,6 +167,17 @@ fn plan_notebook(
     );
     add_optional_string_change(
         &mut patch,
+        "app_base_image",
+        match local.app_base_image.as_ref() {
+            Some(DeploymentOverride::Name(name)) if name == "default" => {
+                Some(&DeploymentOverride::Clear)
+            }
+            choice => choice,
+        },
+        remote.app_base_image.as_deref(),
+    );
+    add_optional_string_change(
+        &mut patch,
         "compute_profile",
         local.compute_profile.as_ref(),
         remote.compute_profile.as_deref(),
@@ -283,6 +294,7 @@ mod tests {
             description: None,
             tags: Some(vec!["production".into()]),
             readme: None,
+            app_base_image: None,
             base_image: Some(DeploymentOverride::Clear),
             compute_profile: Some(DeploymentOverride::Name("large".into())),
         }
@@ -294,6 +306,7 @@ mod tests {
             description: "Description".into(),
             tags: vec![],
             readme: None,
+            app_base_image: None,
             base_image: Some("custom".into()),
             compute_profile: None,
             source_type: "local".into(),
@@ -398,20 +411,38 @@ mod tests {
     }
 
     #[test]
-    fn false_clears_both_remote_overrides() {
+    fn false_clears_remote_overrides() {
         let mut remote = remote();
         remote.compute_profile = Some("large".into());
         let mut local = local();
         local.code = remote.code.clone();
         local.title = None;
         local.tags = None;
+        remote.app_base_image = Some("image-b:v1".into());
+        local.app_base_image = Some(DeploymentOverride::Clear);
         local.base_image = Some(DeploymentOverride::Clear);
         local.compute_profile = Some(DeploymentOverride::Clear);
 
         let plan = plan_notebook("app", &local, remote, None).unwrap();
-        assert_eq!(plan.changes, ["base_image", "compute_profile"]);
+        assert_eq!(
+            plan.changes,
+            ["app_base_image", "base_image", "compute_profile"]
+        );
+        assert_eq!(plan.patch["app_base_image"], Value::Null);
         assert_eq!(plan.patch["base_image"], Value::Null);
         assert_eq!(plan.patch["compute_profile"], Value::Null);
+    }
+
+    #[test]
+    fn default_app_image_clears_once() {
+        let mut local = local();
+        local.app_base_image = Some(DeploymentOverride::Name("default".into()));
+        let mut existing = remote();
+        existing.app_base_image = Some("image-b:v1".into());
+        let first = plan_notebook("app", &local, existing, None).unwrap();
+        assert_eq!(first.patch.get("app_base_image"), Some(&Value::Null));
+        let next = plan_notebook("app", &local, remote(), None).unwrap();
+        assert!(next.patch.get("app_base_image").is_none());
     }
 
     #[test]

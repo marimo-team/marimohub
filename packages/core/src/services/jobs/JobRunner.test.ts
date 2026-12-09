@@ -1011,7 +1011,12 @@ describe('JobRunner provenance', () => {
 	const enqueue = () => env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
 
 	it('boots the notebook’s stored base image and records it', async () => {
-		await env.notebooks.updateNotebook(pid, nid, { base_image: 'ghcr.io/org/gpu:1' }, ACTOR);
+		await env.notebooks.updateNotebook(
+			pid,
+			nid,
+			{ base_image: 'ghcr.io/org/gpu:1', app_base_image: 'ghcr.io/org/default:1' },
+			ACTOR,
+		);
 		const sandbox = makeJobSandbox({ html: '<html/>' });
 		const compute = fakeComputeFrom(sandbox.instance);
 		const run = await new JobRunner({

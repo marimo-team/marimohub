@@ -274,30 +274,33 @@ describe('Project — Notebook Actions: configuration', () => {
 		expect(labels).not.toContain('Jobs & schedules');
 	});
 
-	it('offers "Change base image" only when the deployment lists multiple images', async () => {
+	it.each([{ images: ['img-b'] }, { images: ['img-a', 'img-b'] }])(
+		'offers "Change base image" for $images',
+		async ({ images }) => {
+			const user = setupUser();
+			makeFetch({
+				capabilities: {
+					federation: { available: false, default_enabled: false },
+					sandbox_images: images,
+				},
+			});
+			await renderProject();
+
+			await chooseNotebookAction(user, 'Change base image');
+			const dialog = await screen.findByRole('dialog');
+			expect(within(dialog).getByText('Change Base Image')).toBeInTheDocument();
+			expect(await within(dialog).findByRole('radio', { name: /Default/ })).toBeInTheDocument();
+			const appImages = within(dialog).getByRole('radiogroup', { name: 'App image' });
+			expect(within(appImages).getByRole('radio', { name: 'img-b' })).toBeInTheDocument();
+		},
+	);
+
+	it('hides "Change base image" when no images are configured', async () => {
 		const user = setupUser();
 		makeFetch({
 			capabilities: {
 				federation: { available: false, default_enabled: false },
-				sandbox_images: ['img-a', 'img-b'],
-			},
-		});
-		await renderProject();
-
-		await chooseNotebookAction(user, 'Change base image');
-		const dialog = await screen.findByRole('dialog');
-		expect(within(dialog).getByText('Change Base Image')).toBeInTheDocument();
-		// Default + one option per configured image.
-		expect(await within(dialog).findByRole('radio', { name: /Default/ })).toBeInTheDocument();
-		expect(within(dialog).getByRole('radio', { name: 'img-b' })).toBeInTheDocument();
-	});
-
-	it('hides "Change base image" when only one image is configured', async () => {
-		const user = setupUser();
-		makeFetch({
-			capabilities: {
-				federation: { available: false, default_enabled: false },
-				sandbox_images: ['img-a'],
+				sandbox_images: [],
 			},
 		});
 		await renderProject();

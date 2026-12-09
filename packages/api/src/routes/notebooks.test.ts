@@ -373,6 +373,32 @@ describe('Notebook routes', () => {
 			await expectError(res, 400);
 		});
 
+		it('validates and clears the app override independently of the base', async () => {
+			const body = { title: 'NB', description: '', code: 'x = 1', base_image: 'img-a' };
+			await expectError(await req('POST', nb(''), { ...body, app_base_image: 'missing' }), 400);
+			const created = await expectOk(
+				await req('POST', nb(''), { ...body, app_base_image: 'img-b' }),
+				'notebooks.create',
+				201,
+			);
+			expect(created.app_base_image).toBe('img-b');
+			const path = nb(`/${created.id}`);
+			await expectError(await req('PATCH', path, { app_base_image: 'missing' }), 400);
+			for (const clear of [null, 'default']) {
+				const saved = await expectOk(
+					await req('PATCH', path, { app_base_image: 'img-b' }),
+					'notebooks.update',
+				);
+				expect(saved.app_base_image).toBe('img-b');
+				const cleared = await expectOk(
+					await req('PATCH', path, { app_base_image: clear }),
+					'notebooks.update',
+				);
+				expect(cleared.base_image).toBe('img-a');
+				expect(cleared.app_base_image).toBeUndefined();
+			}
+		});
+
 		it('PATCH sets, re-defaults, and clears the choice', async () => {
 			const created = await expectOk(await create(), 'notebooks.create', 201);
 			const path = nb(`/${created.id}`);

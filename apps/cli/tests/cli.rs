@@ -576,7 +576,7 @@ fn malformed_content_stops_before_any_patch() {
 #[test]
 fn metadata_only_update_omits_code_and_message() {
     let (_temp, config) = deploy_fixture(
-        "notebook_id = \"nb-7h2k9qm4xz7rp3w8\"\npath = \"app.py\"\ntitle = \"New\"\nbase_image = false\n",
+        "notebook_id = \"nb-7h2k9qm4xz7rp3w8\"\npath = \"app.py\"\ntitle = \"New\"\nbase_image = false\napp_base_image = \"image-b:v1\"\n",
         &[("app.py", "print('same')")],
     );
     let (base_url, server) = serve_sequence(vec![
@@ -606,6 +606,7 @@ fn metadata_only_update_omits_code_and_message() {
         .success()
         .stdout(predicate::str::contains(
             r#""changes": [
+        "app_base_image",
         "base_image",
         "title"
       ]"#,
@@ -614,6 +615,7 @@ fn metadata_only_update_omits_code_and_message() {
     let requests = server.join().unwrap();
     assert!(requests[2].starts_with("PATCH "));
     assert!(requests[2].contains(r#""base_image":null"#));
+    assert!(requests[2].contains(r#""app_base_image":"image-b:v1""#));
     assert!(requests[2].contains(r#""title":"New""#));
     assert!(!requests[2].contains(r#""code""#));
     assert!(!requests[2].contains(r#""message""#));

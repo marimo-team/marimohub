@@ -151,6 +151,7 @@ export interface CreateNotebookInput {
 	deps?: string;
 	runtime?: { python_version?: string; marimo_version?: string };
 	base_image?: string;
+	app_base_image?: string;
 	compute_profile?: string;
 	app_compute_profile?: string;
 	/** Explicit entrypoints opt local notebooks into full workspace persistence. */
@@ -168,6 +169,7 @@ export interface UpdateNotebookInput {
 	message?: string;
 	/** `null` clears the choice back to the deployment default; `undefined` leaves it unchanged. */
 	base_image?: string | null;
+	app_base_image?: string | null;
 	/** `null` clears the choice back to the deployment default; `undefined` leaves it unchanged. */
 	compute_profile?: string | null;
 	app_compute_profile?: string | null;
@@ -781,6 +783,7 @@ export class NotebookService {
 			tags: input.tags,
 			runtime: input.runtime,
 			baseImage: input.base_image,
+			appBaseImage: input.app_base_image,
 			computeProfile: input.compute_profile,
 			appComputeProfile: input.app_compute_profile,
 			securityLabels,
@@ -969,6 +972,7 @@ export class NotebookService {
 				deps,
 				runtime: meta.runtime,
 				base_image: meta.base_image,
+				app_base_image: meta.app_base_image,
 				compute_profile: meta.compute_profile,
 				app_compute_profile: meta.app_compute_profile,
 				...(source.type === 'local' && source.entry_notebook
@@ -1229,6 +1233,10 @@ export class NotebookService {
 					// the written JSON); undefined leaves the stored choice as-is.
 					base_image:
 						input.base_image === null ? undefined : (input.base_image ?? current.base_image),
+					app_base_image:
+						input.app_base_image === null
+							? undefined
+							: (input.app_base_image ?? current.app_base_image),
 					compute_profile:
 						input.compute_profile === null
 							? undefined

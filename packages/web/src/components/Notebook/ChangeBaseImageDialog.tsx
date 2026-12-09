@@ -1,7 +1,8 @@
+import { useState } from 'react';
 import { toast } from 'sonner';
 import { FormDialog, useAppForm, useSeedOnOpen } from '@/components/form';
 import { useNotebookQuery, useUpdateNotebook } from '@/api/hooks';
-import { baseImageOptions, DEFAULT_BASE_IMAGE, imageLabel, useSandboxImages } from './baseImage';
+import { baseImageOptions, DEFAULT_BASE_IMAGE, useSandboxImages } from './baseImage';
 
 interface ChangeBaseImageDialogProps {
 	isOpen: boolean;
@@ -10,10 +11,11 @@ interface ChangeBaseImageDialogProps {
 	notebook: { id: string; title: string };
 }
 
-/**
- * Pick the sandbox image the notebook's sessions boot from. "Default" clears the
- * stored choice so the notebook follows the deployment's first configured image.
- */
+function imagePatchValue(current: string, selected: string): string | null | undefined {
+	if (selected === current) return undefined;
+	return selected === DEFAULT_BASE_IMAGE ? null : selected;
+}
+
 export function ChangeBaseImageDialog({
 	isOpen,
 	onClose,
@@ -22,37 +24,42 @@ export function ChangeBaseImageDialog({
 }: ChangeBaseImageDialogProps) {
 	const images = useSandboxImages();
 	const detail = useNotebookQuery(projectId, notebook.id);
-	const current = detail.data?.meta.base_image ?? DEFAULT_BASE_IMAGE;
+	const [seed, setSeed] = useState<{ baseImage: string; appBaseImage: string }>();
+	// Keep the opening values as the PATCH baseline across background refetches.
+	if (isOpen && detail.isSuccess && !seed) {
+		setSeed({
+			baseImage: detail.data.meta.base_image ?? DEFAULT_BASE_IMAGE,
+			appBaseImage: detail.data.meta.app_base_image ?? DEFAULT_BASE_IMAGE,
+		});
+	} else if (!isOpen && seed) {
+		setSeed(undefined);
+	}
+	const defaultValues = seed ?? { baseImage: DEFAULT_BASE_IMAGE, appBaseImage: DEFAULT_BASE_IMAGE };
 	const updateNotebook = useUpdateNotebook(projectId);
 	const form = useAppForm({
-		defaultValues: { baseImage: current },
+		defaultValues,
 		onSubmit: async ({ value }) => {
-			const choice = value.baseImage;
 			try {
 				await updateNotebook.mutateAsync({
 					notebookId: notebook.id,
-					base_image: choice === DEFAULT_BASE_IMAGE ? null : choice,
+					base_image: imagePatchValue(defaultValues.baseImage, value.baseImage),
+					app_base_image: imagePatchValue(defaultValues.appBaseImage, value.appBaseImage),
 				});
-				toast.success(
-					choice === DEFAULT_BASE_IMAGE
-						? 'Base image reset to default'
-						: `Base image set to "${imageLabel(choice)}"`,
-				);
+				toast.success('Sandbox images saved');
 				onClose();
 			} catch {
 				return;
 			}
 		},
 	});
-	// Seed once the current choice is KNOWN. Gating on success (not just
-	// !isLoading) keeps a failed detail fetch from seeding "Default" — saving
-	// that would silently clear a stored choice the user never saw.
-	useSeedOnOpen(form, isOpen && detail.isSuccess, { baseImage: current });
+	// A failed detail fetch must not seed defaults over unknown stored choices.
+	useSeedOnOpen(form, isOpen && seed !== undefined, defaultValues);
 
 	return (
 		<FormDialog
 			form={form}
 			isPending={updateNotebook.isPending}
+			requireDirty
 			submitDisabled={!detail.isSuccess}
 			isOpen={isOpen}
 			onClose={onClose}
@@ -62,10 +69,13 @@ export function ChangeBaseImageDialog({
 			width="lg"
 		>
 			<p className="text-xs text-muted-foreground">
-				The image &quot;{notebook.title}&quot; runs on. Takes effect the next time a session starts.
+				Choose the images for &quot;{notebook.title}&quot;. Changes apply when a new sandbox starts.
 			</p>
 			<form.AppField name="baseImage">
 				{(f) => <f.RadioGroupField label="Base image" options={baseImageOptions(images)} />}
+			</form.AppField>
+			<form.AppField name="appBaseImage">
+				{(f) => <f.RadioGroupField label="App image" options={baseImageOptions(images, true)} />}
 			</form.AppField>
 		</FormDialog>
 	);

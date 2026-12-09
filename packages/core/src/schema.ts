@@ -585,6 +585,7 @@ export const NotebookMetaSchema = z.object({
 	// persisted; session start resolves it against the configured list and falls
 	// back to the default when the image is no longer offered.
 	base_image: z.string().optional(),
+	app_base_image: z.string().optional(),
 	// Absent = the deployment's default compute profile. Only a non-default
 	// choice is persisted.
 	compute_profile: z.string().optional(),

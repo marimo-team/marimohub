@@ -2922,6 +2922,8 @@ components:
               type: string
         base_image:
           type: string
+        app_base_image:
+          type: string
         compute_profile:
           type: string
         app_compute_profile:
@@ -12362,7 +12364,13 @@ paths:
                 base_image:
                   type: string
                   minLength: 1
-                  example: ghcr.io/orgname/marimo-gpu:latest
+                  example: image-a:v1
+                app_base_image:
+                  type: string
+                  minLength: 1
+                  example: image-b:v1
+                  description: App session image. Inherits the resolved notebook base image when
+                    omitted on creation or cleared.
                 compute_profile:
                   type: string
                   minLength: 1
@@ -12604,7 +12612,13 @@ paths:
                 base_image:
                   type: string
                   minLength: 1
-                  example: ghcr.io/orgname/marimo-gpu:latest
+                  example: image-a:v1
+                app_base_image:
+                  type: string
+                  minLength: 1
+                  example: image-b:v1
+                  description: App session image. Inherits the resolved notebook base image when
+                    omitted on creation or cleared.
                 compute_profile:
                   type: string
                   minLength: 1
@@ -12899,6 +12913,12 @@ paths:
                 base_image:
                   type: string
                   minLength: 1
+                app_base_image:
+                  type: string
+                  minLength: 1
+                  example: image-b:v1
+                  description: App session image. Inherits the resolved notebook base image when
+                    omitted on creation or cleared.
                 compute_profile:
                   type: string
                   minLength: 1
@@ -13681,6 +13701,14 @@ paths:
                     - string
                     - 'null'
                   minLength: 1
+                app_base_image:
+                  type:
+                    - string
+                    - 'null'
+                  minLength: 1
+                  example: image-b:v1
+                  description: App session image. Inherits the resolved notebook base image when
+                    omitted on creation or cleared.
                 compute_profile:
                   type:
                     - string

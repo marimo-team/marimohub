@@ -14,6 +14,7 @@ interface BuildNotebookMetaArgs {
 	tags?: string[];
 	runtime?: NotebookMeta['runtime'];
 	baseImage?: string;
+	appBaseImage?: string;
 	computeProfile?: string;
 	appComputeProfile?: string;
 	securityLabels?: NotebookMeta['security_labels'];
@@ -38,6 +39,7 @@ export function buildNotebookMeta(args: BuildNotebookMetaArgs): NotebookMeta {
 		tags: args.tags ?? [],
 		runtime: args.runtime,
 		base_image: args.baseImage,
+		app_base_image: args.appBaseImage,
 		compute_profile: args.computeProfile,
 		app_compute_profile: args.appComputeProfile,
 		...(args.securityLabels ? { security_labels: args.securityLabels } : {}),

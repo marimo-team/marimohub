@@ -1568,6 +1568,7 @@ export function useCreateNotebook(projectId: string) {
 			description: string;
 			code: string;
 			base_image?: string;
+			app_base_image?: string;
 			compute_profile?: string;
 			app_compute_profile?: string;
 		}) =>
@@ -1612,6 +1613,7 @@ export function useCreateSyncedNotebook(projectId: string) {
 			sync_mode?: 'push' | 'pull';
 			fork?: { base_branch: string };
 			base_image?: string;
+			app_base_image?: string;
 			compute_profile?: string;
 			app_compute_profile?: string;
 		}) => {
@@ -1723,6 +1725,7 @@ export function useUpdateNotebook(projectId: string) {
 			notebookId: string;
 			title?: string;
 			base_image?: string | null;
+			app_base_image?: string | null;
 			compute_profile?: string | null;
 			app_compute_profile?: string | null;
 		}) =>

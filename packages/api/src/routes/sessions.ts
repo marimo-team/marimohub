@@ -71,6 +71,7 @@ import {
 	paths,
 	roleAtLeast,
 	resolveBaseImage,
+	resolveImageOverride,
 	toComputeResourceRecord,
 	resolveComputeProfile,
 	storedComputeProfile,
@@ -1931,8 +1932,32 @@ async function startNotebookSessionOnce(
 					claim: existingEditorClaim,
 				})
 			: Promise.resolve(undefined);
+	const logStoredConfigFallback = (config: 'base_image' | 'app_base_image' | 'compute_profile') =>
+		logEvent({
+			level: 'warn',
+			event: 'stored_config_fallback',
+			request_id: request.requestId ?? null,
+			config,
+			project_id: pid,
+			notebook_id: nid,
+			reason: 'selection_unavailable',
+			recovered: true,
+		});
+	const offeredImages = sandbox.images ?? [];
+	const appImage =
+		mode === 'app'
+			? resolveImageOverride(notebook.meta.app_base_image, offeredImages, () =>
+					logStoredConfigFallback('app_base_image'),
+				)
+			: undefined;
+	const image =
+		appImage ??
+		resolveBaseImage(notebook.meta.base_image, offeredImages, () =>
+			logStoredConfigFallback('base_image'),
+		);
 	const readRestoreSnapshot = () =>
-		!ephemeral && workspacePolicy.restoreFilesystemSnapshot
+		// A restored filesystem boots the captured editor image.
+		!appImage && !ephemeral && workspacePolicy.restoreFilesystemSnapshot
 			? resolveRestoreSnapshot(compute, notebooks, pid, nid, {
 					sharing: mode === 'edit' ? sharing : 'shared',
 					userId: user.id,
@@ -2068,17 +2093,6 @@ async function startNotebookSessionOnce(
 					)
 				: undefined,
 	});
-	const logStoredConfigFallback = (config: 'base_image' | 'compute_profile') =>
-		logEvent({
-			level: 'warn',
-			event: 'stored_config_fallback',
-			request_id: request.requestId ?? null,
-			config,
-			project_id: pid,
-			notebook_id: nid,
-			reason: 'selection_unavailable',
-			recovered: true,
-		});
 
 	const sandboxExposure = sandbox.exposure;
 	const hostname = sandbox.hostname || request.hostname;
@@ -2111,9 +2125,6 @@ async function startNotebookSessionOnce(
 			appBaseUrl,
 		});
 	};
-	const image = resolveBaseImage(notebook.meta.base_image, sandbox.images ?? [], () =>
-		logStoredConfigFallback('base_image'),
-	);
 	const retryWithDefault = mode === 'edit' && body?.compute_profile === 'default';
 	let selectedComputeProfile = isPreview
 		? (notebook.meta.compute_profile ?? sandbox.previewComputeProfile)

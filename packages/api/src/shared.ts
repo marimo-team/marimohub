@@ -1113,16 +1113,19 @@ export const ImportIdParam = ProjectIdParam.extend({
 
 // --- Shared request fields ---
 
-export const BaseImageField = z
-	.string()
-	.min(1)
-	.openapi({ example: 'ghcr.io/orgname/marimo-gpu:latest' });
+export const BaseImageField = z.string().min(1).openapi({ example: 'image-a:v1' });
+export const AppBaseImageField = z.string().min(1).openapi({
+	example: 'image-b:v1',
+	description:
+		'App session image. Inherits the resolved notebook base image when omitted on creation or cleared.',
+});
 export const ComputeProfileField = z.string().min(1).openapi({ example: 'large' });
 
 export const ImportNotebookBody = z.object({
 	entry_notebook: z.string().min(1).openapi({ example: 'reports/revenue.py' }),
 	title: z.string().trim().min(1).openapi({ example: 'Revenue Analysis' }),
 	base_image: BaseImageField.optional(),
+	app_base_image: AppBaseImageField.optional(),
 	compute_profile: ComputeProfileField.optional(),
 });
 
@@ -1381,6 +1384,7 @@ export const NotebookMetaResponseSchema = z
 		runtime: RuntimeResponseSchema.optional(),
 		/** The notebook's chosen sandbox image; absent = the deployment default. */
 		base_image: z.string().optional(),
+		app_base_image: z.string().optional(),
 		/** The notebook's non-default compute profile; absent = deployment default. */
 		compute_profile: z.string().optional(),
 		app_compute_profile: z.string().optional(),
