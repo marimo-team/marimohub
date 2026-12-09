@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { UnavailableError, ValidationError } from '../../../errors';
-import { isRecord } from '../../../internal/validation';
+import { asRecord, isRecord } from '../../../internal/validation';
 import type { IntegrationProbe } from '../../../ports/integrations';
 import { validateTableData } from '../data-preview/previewResult';
 import {
@@ -87,8 +87,9 @@ export const clickhouse = defineIntegration({
 			},
 			carriesSecrets: config.password !== undefined,
 			describe(body) {
-				const version = (body as { data?: { version?: string }[] } | undefined)?.data?.[0]?.version;
-				return version ? `ClickHouse ${version}` : 'reachable';
+				const data = asRecord(body)?.data;
+				const version = Array.isArray(data) ? asRecord(data[0])?.version : undefined;
+				return typeof version === 'string' && version ? `ClickHouse ${version}` : 'reachable';
 			},
 		});
 	},

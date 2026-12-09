@@ -374,6 +374,25 @@ describe('iceberg_rest browse unhappy paths', () => {
 		}
 	});
 
+	it.each([123, {}, ''])(
+		'rejects a malformed OAuth access token (%j) before contacting the catalog',
+		async (access_token) => {
+			const urls: string[] = [];
+			const probe: IntegrationProbe = {
+				connect: () => Promise.reject(new Error('unused')),
+				fetch: (url) => {
+					urls.push(url);
+					return respond(true, 200, { access_token });
+				},
+			};
+			await expect(browse.listNamespaces(oauthConfig(), probe, { limit: 10 })).rejects.toThrow(
+				'token endpoint returned no access_token',
+			);
+			expect(urls).toHaveLength(1);
+			expect(urls[0]).toContain('idp.internal/token');
+		},
+	);
+
 	it('oauth2: a failing token endpoint surfaces as unavailable, without the secret', async () => {
 		const probe: IntegrationProbe = {
 			connect: () => Promise.reject(new Error('unused')),

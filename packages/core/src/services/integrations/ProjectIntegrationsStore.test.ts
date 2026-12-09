@@ -1392,14 +1392,17 @@ describe('ProjectIntegrationsStore', () => {
 			await store.create(pid, { kind: 'echo', name: 'prod', config: { token: 't' } }, ACTOR);
 		});
 
-		it('an orphaned claim with no live head self-heals on the next create', async () => {
-			await bucket.put(
-				paths.project(pid).integrationNameClaim('ghost'),
-				JSON.stringify({ integration_id: 'intg-0000000000000000', claimed_at: 'x' }),
-			);
-			const store = makeStore(bucket);
-			await store.create(pid, { kind: 'echo', name: 'ghost', config: { token: 't' } }, ACTOR);
-		});
+		it.each(['intg-0000000000000000', 'invalid'])(
+			'reclaims an integration name with stale holder %s',
+			async (holder) => {
+				await bucket.put(
+					paths.project(pid).integrationNameClaim('ghost'),
+					JSON.stringify({ integration_id: holder, claimed_at: 'x' }),
+				);
+				const store = makeStore(bucket);
+				await store.create(pid, { kind: 'echo', name: 'ghost', config: { token: 't' } }, ACTOR);
+			},
+		);
 
 		it('a rename+config PATCH with an INVALID config commits nothing (not even the rename)', async () => {
 			const store = makeStore(bucket);

@@ -22,6 +22,7 @@ import type {
 	ObjectBrowseContext,
 	ObjectBrowser,
 	ObjectBrowserRegistry,
+	ObjectStoreProvider,
 	ObjectBucket,
 	ObjectDetail,
 	ObjectEntry,
@@ -47,8 +48,9 @@ import { all } from 'better-all';
 import { mapWithConcurrency } from '../../concurrency';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 
-import type { IntegrationId, ProjectId, SessionId, UserId } from '../../ids';
-import { createIntegrationId } from '../../ids';
+import type { ProjectId, SessionId, UserId } from '../../ids';
+import { asRecord, isRecord } from '../../internal/validation';
+import { IntegrationId, createIntegrationId } from '../../ids';
 import { paths } from '../../paths';
 import type { IntegrationPaths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
@@ -242,8 +244,8 @@ const ORG_SCOPE: IntegrationScope = {
  * interrupted before its sweep leaves the integration gone rather than
  * half-visible, and the next delete resumes it.
  */
-function isTombstoned(raw: unknown): boolean {
-	return typeof (raw as { deleted_at?: unknown } | null)?.deleted_at === 'string';
+function isTombstoned(raw: unknown): raw is Record<string, unknown> & { deleted_at: string } {
+	return isRecord(raw) && typeof raw.deleted_at === 'string';
 }
 
 function availabilityForPrograms(programs: PreviewPrograms): PreviewProgramAvailability {
@@ -479,10 +481,8 @@ class ScopedIntegrationsStore {
 	}
 
 	private hasAmbientSwitch(kind: string): boolean {
-		const properties = this.registry.jsonSchema(kind).properties as
-			| Record<string, unknown>
-			| undefined;
-		return properties !== undefined && 'ambient_env' in properties;
+		const properties = this.registry.jsonSchema(kind).properties;
+		return isRecord(properties) && 'ambient_env' in properties;
 	}
 
 	/** The head's copy of the config's `ambient_env`, so listing reads no version. */
@@ -534,7 +534,7 @@ class ScopedIntegrationsStore {
 			);
 			if (holder) {
 				try {
-					const head = await this.getHead(scope, holder as IntegrationId);
+					const head = await this.getHead(scope, holder);
 					if (head.name === name) return head;
 				} catch (error) {
 					if (!(error instanceof NotFoundError)) throw error;
@@ -1306,7 +1306,7 @@ class ScopedIntegrationsStore {
 		}
 		const objectBrowse = def.objectBrowse!;
 		const source = objectBrowse.source(parsed.data);
-		const browser = this.browserFor(source);
+		const browser = this.browserFor(source.provider);
 		if (!browser) {
 			throw new ValidationError(
 				'Object-store connection testing is not enabled on this deployment.',
@@ -1473,7 +1473,7 @@ class ScopedIntegrationsStore {
 		}
 		if (def.objectBrowse && objectContext) {
 			const source = def.objectBrowse.source(parsed);
-			const browser = this.browserFor(source);
+			const browser = this.browserFor(source.provider);
 			if (browser) {
 				surfaces.objects = await this.guardObjectBrowse(() =>
 					browser.capability(source, objectContext),
@@ -1775,7 +1775,7 @@ class ScopedIntegrationsStore {
 			);
 		}
 		const source = objectBrowse.source(config);
-		const browser = this.browserFor(source);
+		const browser = this.browserFor(source.provider);
 		if (!browser) throw new ValidationError('Object browsing is not enabled on this deployment.');
 		return this.guardObjectBrowse(async () => {
 			const capability = await browser.capability(source, context);
@@ -1788,9 +1788,9 @@ class ScopedIntegrationsStore {
 		});
 	}
 
-	private browserFor(source: ObjectStoreSource): ObjectBrowser | undefined {
-		const browser = this.objectBrowsers[source.provider];
-		return browser?.provider === source.provider ? (browser as ObjectBrowser) : undefined;
+	private browserFor<P extends ObjectStoreProvider>(provider: P): ObjectBrowser<P> | undefined {
+		const browser = this.objectBrowsers[provider];
+		return browser?.provider === provider ? browser : undefined;
 	}
 
 	private databaseBrowserFor(source: DatabaseSource): DatabaseBrowser | undefined {
@@ -2117,8 +2117,8 @@ class ScopedIntegrationsStore {
 			const body = await this.bucket.get(`${dir}integration.json`);
 			if (!body) return null; // deleted between list and get — skip
 			const raw = await readStoredJson(body, `${dir}integration.json`);
-			const rawId = dir.slice(prefix.length, -1) as IntegrationId;
-			if (!rawId) throw new ValidationError(`Invalid integration path "${dir}".`);
+			const rawId = dir.slice(prefix.length, -1);
+			if (!IntegrationId.is(rawId)) throw new ValidationError(`Invalid integration path "${dir}".`);
 			if (isTombstoned(raw)) {
 				return reapExpiredStages ? this.reapExpiredStage(scope, rawId, body, raw) : null;
 			}
@@ -2141,7 +2141,7 @@ class ScopedIntegrationsStore {
 		body: BucketObjectBody,
 		raw: unknown,
 	) {
-		const expiry = (raw as { admission_expires_at?: unknown }).admission_expires_at;
+		const expiry = asRecord(raw)?.admission_expires_at;
 		if (typeof expiry !== 'number' || expiry > Date.parse(this.now())) return null;
 		const stage = parseStored(IntegrationRecordSchema, raw, body.key);
 		this.assertHeadIdentity(scope, id, stage);
@@ -2274,9 +2274,9 @@ class ScopedIntegrationsStore {
 			key: scope.nameClaim(name),
 			serialize: (holder: string | null) =>
 				JSON.stringify({ integration_id: holder, claimed_at: this.now() }),
-			parseHolder: (raw: unknown): string | null => {
-				const holder = (raw as { integration_id?: unknown }).integration_id;
-				return typeof holder === 'string' ? holder : null;
+			parseHolder: (raw: unknown): IntegrationId | null => {
+				const holder = asRecord(raw)?.integration_id;
+				return IntegrationId.is(holder) ? holder : null;
 			},
 		};
 	}
@@ -2292,17 +2292,17 @@ class ScopedIntegrationsStore {
 			{
 				...this.nameClaimConfig(scope, name),
 				isHolderLive: async (holder) => {
-					const holderId = holder as IntegrationId;
+					const holderId = IntegrationId.parse(holder);
 					const key = scope.integration(holderId).head;
 					const body = await this.bucket.get(key);
 					if (!body) return false;
 					const raw = await readStoredJson(body, key);
-					if (isTombstoned(raw)) {
-						const stage = raw as { admission_expires_at?: number; admission_expired?: boolean };
-						// Wall-clock expiry alone cannot stop a pending publication CAS.
-						if (typeof stage.admission_expires_at !== 'number' || stage.admission_expired)
-							return false;
-					}
+					// Wall-clock expiry alone cannot stop a pending publication CAS.
+					if (
+						isTombstoned(raw) &&
+						(typeof raw.admission_expires_at !== 'number' || raw.admission_expired)
+					)
+						return false;
 					const head = parseStored(IntegrationRecordSchema, raw, key);
 					this.assertHeadIdentity(scope, holderId, head);
 					return head.name === name;
@@ -2389,7 +2389,9 @@ class ScopedIntegrationsStore {
 		for (let from = record.kind_schema_version; from < def.schemaVersion; from++) {
 			config = def.migrate(config, from);
 		}
-		return config as Record<string, unknown>;
+		if (!isRecord(config))
+			throw new ValidationError('Stored integration config must be an object.');
+		return config;
 	}
 
 	private async seal(
@@ -3046,7 +3048,7 @@ function objectTestFailure(error: unknown, rootKind: 'bucket' | 'container'): st
 }
 
 function hasAmbientEnv(config: unknown): boolean {
-	return typeof (config as { ambient_env?: unknown }).ambient_env === 'boolean';
+	return typeof asRecord(config)?.ambient_env === 'boolean';
 }
 
 function toEntry(scope: IntegrationScope, head: IntegrationRecord): IntegrationEntry {

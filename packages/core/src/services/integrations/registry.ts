@@ -1,3 +1,4 @@
+import { asRecord, isRecord } from '../../internal/validation';
 import { z } from 'zod';
 import { ValidationError } from '../../errors';
 import { logOperationalError } from '../../operationalLog';
@@ -178,9 +179,8 @@ function decorateJsonSchema(
 	schema: Record<string, unknown>,
 	stored = false,
 ): Record<string, unknown> {
-	const visit = (node: unknown): void => {
-		if (typeof node !== 'object' || node === null) return;
-		const record = node as Record<string, unknown>;
+	const visit = (record: unknown): void => {
+		if (!isRecord(record)) return;
 		if (record['x-marimohub-secret'] === true) {
 			if (stored) {
 				const description = record.description;
@@ -199,7 +199,7 @@ function decorateJsonSchema(
 			return;
 		}
 
-		const union = (record.oneOf ?? record.anyOf) as Record<string, unknown>[] | undefined;
+		const union = record.oneOf ?? record.anyOf;
 		if (Array.isArray(union) && union.length > 0) {
 			const discriminator = discriminatorOf(union);
 			if (discriminator) record.discriminator = { propertyName: discriminator };
@@ -213,14 +213,14 @@ function decorateJsonSchema(
 	return schema;
 }
 
-function discriminatorOf(branches: Record<string, unknown>[]): string | undefined {
+function discriminatorOf(branches: unknown[]): string | undefined {
 	let common: Set<string> | undefined;
 	for (const branch of branches) {
-		const properties = branch.properties as Record<string, Record<string, unknown>> | undefined;
-		if (!properties) return undefined;
+		const properties = asRecord(branch)?.properties;
+		if (!isRecord(properties)) return undefined;
 		const constants = new Set(
 			Object.entries(properties)
-				.filter(([, value]) => typeof value.const === 'string')
+				.filter(([, value]) => typeof asRecord(value)?.const === 'string')
 				.map(([key]) => key),
 		);
 		common =

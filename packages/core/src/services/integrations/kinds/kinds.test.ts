@@ -3897,6 +3897,25 @@ describe('testConnection goes through the injected probe only', () => {
 		}
 	});
 
+	it.each([
+		['trino', { nodeVersion: { version: 42 } }, 'reachable'],
+		['clickhouse', { data: [{ version: {} }] }, 'reachable'],
+		['wandb', { data: { viewer: { username: [] } } }, 'reachable'],
+		['huggingface', { name: true }, 'authenticated'],
+	] as const)(
+		'uses the fallback description for a malformed %s probe response',
+		async (kind, body, details) => {
+			const def = defaultRegistry().get(kind);
+			const { probe } = recordingProbe(() => body);
+			const config = def.configSchema.parse(FIXTURES[kind]);
+			expect(
+				await def.testConnection?.(config, probe, {
+					packageRegistryCredentials: REGISTRY_CREDENTIALS,
+				}),
+			).toMatchObject({ ok: true, details });
+		},
+	);
+
 	it('trino: probes /v1/info with UTF-8-safe basic auth', async () => {
 		const { probe, calls } = recordingProbe(() => ({ nodeVersion: { version: '444' } }));
 		const config = trino.configSchema.parse({
