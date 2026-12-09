@@ -1,3 +1,4 @@
+import { isRecord } from '../../../internal/validation';
 import { z } from 'zod';
 import type { PostgresConnectionCapability } from '../../../ports/databaseBrowser';
 import { INTEGRATIONS_DIR } from '../bundle';
@@ -229,8 +230,8 @@ export const postgres = defineIntegration({
 	},
 
 	migrate(stored, fromVersion) {
-		if (fromVersion !== 1 || typeof stored !== 'object' || stored === null) return stored;
-		const next = structuredClone(stored) as Record<string, unknown>;
+		if (fromVersion !== 1 || !isRecord(stored)) return stored;
+		const next = structuredClone(stored);
 		// v1 `ssl` was a boolean: true rendered `sslmode=require`, false rendered
 		// no sslmode at all (libpq's `prefer`). Carry both across verbatim rather
 		// than silently tightening a live connection to full verification.

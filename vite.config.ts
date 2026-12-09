@@ -414,6 +414,7 @@ export default defineConfig({
 					'packages/{storage-*,notify-*,auth-*,object-browser-*,embeddings-http}/src/**/*.{ts,tsx,mts,cts}',
 					'packages/{credentials-*,secrets-*,source-control-*,database-browser-*,search-*,metadata-*}/src/**/*.{ts,tsx,mts,cts}',
 					'packages/compute-*/src/**/*.{ts,tsx,mts,cts}',
+					'packages/core/src/{integrations,services/integrations}/**/*.{ts,tsx,mts,cts}',
 				],
 				rules: { 'typescript/no-unsafe-type-assertion': 'error' },
 			},

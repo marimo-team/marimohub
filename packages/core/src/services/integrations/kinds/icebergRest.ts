@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { NotFoundError, UnavailableError, ValidationError } from '../../../errors';
-import { asRecord } from '../../../internal/validation';
+import { asRecord, isRecord } from '../../../internal/validation';
 import type {
 	BrowsePageRequest,
 	IntegrationProbe,
@@ -296,32 +296,30 @@ export const icebergRest = defineIntegration({
 	},
 
 	migrate(stored, fromVersion) {
-		if ((fromVersion !== 1 && fromVersion !== 2) || typeof stored !== 'object' || stored === null) {
+		if ((fromVersion !== 1 && fromVersion !== 2) || !isRecord(stored)) {
 			return stored;
 		}
-		const next = structuredClone(stored) as Record<string, unknown>;
+		const next = structuredClone(stored);
 		if (fromVersion === 1) {
 			if (typeof next.vended_credentials === 'boolean' && next.access_delegation === undefined) {
 				next.access_delegation = next.vended_credentials ? 'vended_credentials' : 'none';
 			}
 			delete next.vended_credentials;
 			const storage = next.storage;
-			if (typeof storage === 'object' && storage !== null) {
-				delete (storage as Record<string, unknown>).path_style_access;
+			if (isRecord(storage)) {
+				delete storage.path_style_access;
 			}
 			return next;
 		}
 		const storage = next.storage;
-		if (typeof storage === 'object' && storage !== null) {
-			const fields = storage as Record<string, unknown>;
-			if (
-				fields.scheme === 's3' &&
-				fields.anonymous !== true &&
-				typeof fields.endpoint === 'string' &&
-				isInsecureHttpUrl(fields.endpoint)
-			) {
-				next.allow_insecure_transport = true;
-			}
+		if (
+			isRecord(storage) &&
+			storage.scheme === 's3' &&
+			storage.anonymous !== true &&
+			typeof storage.endpoint === 'string' &&
+			isInsecureHttpUrl(storage.endpoint)
+		) {
+			next.allow_insecure_transport = true;
 		}
 		return next;
 	},
@@ -1643,8 +1641,8 @@ async function oauth2Token(
 		signal,
 	});
 	if (!res.ok) return { ok: false, details: `token endpoint: HTTP ${res.status}` };
-	const body = (await res.json()) as { access_token?: string } | undefined;
-	return body?.access_token
-		? { ok: true, value: body.access_token }
+	const token = asRecord(await res.json())?.access_token;
+	return typeof token === 'string' && token.length > 0
+		? { ok: true, value: token }
 		: { ok: false, details: 'token endpoint returned no access_token' };
 }

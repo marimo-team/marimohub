@@ -3,6 +3,7 @@
 // hand a URL to — so these kinds render those names directly and are effectively
 // one per session; a second instance with a different key fails the bundle.
 import { z } from 'zod';
+import { asRecord } from '../../../internal/validation';
 import { basicAuthHeader, defineIntegration, probeEndpoint } from '../sdk';
 import { zSecret } from '../secretFields';
 import { renderConnection, serviceUrl, serviceUrlField } from './common';
@@ -97,9 +98,11 @@ export const wandb = defineIntegration({
 			},
 			carriesSecrets: true,
 			describe(body) {
-				const viewer = (body as { data?: { viewer?: { username?: string } | null } } | undefined)
-					?.data?.viewer;
-				return viewer?.username ? `authenticated as ${viewer.username}` : 'reachable';
+				const data = asRecord(asRecord(body)?.data);
+				const username = asRecord(data?.viewer)?.username;
+				return typeof username === 'string' && username
+					? `authenticated as ${username}`
+					: 'reachable';
 			},
 		});
 	},
@@ -160,8 +163,8 @@ export const huggingFace = defineIntegration({
 			init: { headers: { Authorization: `Bearer ${config.token}` } },
 			carriesSecrets: true,
 			describe(body) {
-				const name = (body as { name?: string } | undefined)?.name;
-				return name ? `authenticated as ${name}` : 'authenticated';
+				const name = asRecord(body)?.name;
+				return typeof name === 'string' && name ? `authenticated as ${name}` : 'authenticated';
 			},
 		});
 	},
