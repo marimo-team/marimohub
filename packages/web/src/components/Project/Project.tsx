@@ -610,7 +610,7 @@ function useProjectContent() {
 			runtimeActions,
 			[
 				{ id: 'browse-files', label: 'Browse files', icon: <FolderSearch className="size-4" /> },
-				...(offersImageChoice
+				...(sandboxImages.length > 0
 					? [
 							{
 								id: 'change-image',
@@ -1015,6 +1015,7 @@ function useProjectContent() {
 
 			{baseImageModal.target && (
 				<ChangeBaseImageDialog
+					key={baseImageModal.target.id}
 					isOpen={baseImageModal.isOpen}
 					onClose={baseImageModal.close}
 					projectId={pid!}

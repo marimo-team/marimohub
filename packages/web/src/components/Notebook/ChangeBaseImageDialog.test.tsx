@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within, waitFor } from '@testing-library/react';
+import { act, render, screen, within, waitFor } from '@testing-library/react';
 import { setupUser } from '@/test/render';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { notebookKeys } from '@/api/queryKeys';
 import { Toaster } from 'sonner';
 import { ChangeBaseImageDialog } from './ChangeBaseImageDialog';
 
@@ -54,7 +55,7 @@ function renderDialog(fetchImpl: ReturnType<typeof makeFetch>) {
 		/>,
 		{ wrapper },
 	);
-	return { onClose };
+	return { client, onClose };
 }
 
 const baseChoices = () => within(screen.getByRole('radiogroup', { name: 'Base image' }));
@@ -99,6 +100,20 @@ describe('ChangeBaseImageDialog', () => {
 		await user.click(app.getByRole('radio', { name: 'Use notebook base image' }));
 		await user.click(screen.getByRole('button', { name: 'Save' }));
 		expect(JSON.parse(patchCall(fetchImpl)![1]!.body as string)).toEqual({ app_base_image: null });
+	});
+
+	it('preserves a concurrent app image change when saving the base image', async () => {
+		const user = setupUser();
+		const fetchImpl = makeFetch('img-a', 'img-b');
+		const { client } = renderDialog(fetchImpl);
+		await waitFor(() => expect(baseChoices().getByRole('radio', { name: 'img-a' })).toBeChecked());
+		await user.click(baseChoices().getByRole('radio', { name: 'img-c' }));
+		fetchImpl.mockImplementation(makeFetch('img-a', 'img-c'));
+		await act(async () => {
+			await client.refetchQueries({ queryKey: notebookKeys.detail('proj-x', 'nb-1') });
+		});
+		await user.click(screen.getByRole('button', { name: 'Save' }));
+		expect(JSON.parse(patchCall(fetchImpl)![1]!.body as string)).toEqual({ base_image: 'img-c' });
 	});
 
 	it('seeds Default when the notebook stores no choice', async () => {

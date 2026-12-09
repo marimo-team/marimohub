@@ -168,7 +168,12 @@ fn plan_notebook(
     add_optional_string_change(
         &mut patch,
         "app_base_image",
-        local.app_base_image.as_ref(),
+        match local.app_base_image.as_ref() {
+            Some(DeploymentOverride::Name(name)) if name == "default" => {
+                Some(&DeploymentOverride::Clear)
+            }
+            choice => choice,
+        },
         remote.app_base_image.as_deref(),
     );
     add_optional_string_change(
@@ -426,6 +431,18 @@ mod tests {
         assert_eq!(plan.patch["app_base_image"], Value::Null);
         assert_eq!(plan.patch["base_image"], Value::Null);
         assert_eq!(plan.patch["compute_profile"], Value::Null);
+    }
+
+    #[test]
+    fn default_app_image_clears_once() {
+        let mut local = local();
+        local.app_base_image = Some(DeploymentOverride::Name("default".into()));
+        let mut existing = remote();
+        existing.app_base_image = Some("image-b:v1".into());
+        let first = plan_notebook("app", &local, existing, None).unwrap();
+        assert_eq!(first.patch.get("app_base_image"), Some(&Value::Null));
+        let next = plan_notebook("app", &local, remote(), None).unwrap();
+        assert!(next.patch.get("app_base_image").is_none());
     }
 
     #[test]

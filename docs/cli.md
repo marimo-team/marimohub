@@ -208,7 +208,7 @@ In `pyproject.toml`, nest these tables under `[tool.marimohub]`. For example, us
 Each named table requires `path`. Omitted fields keep their remote values.
 Optional metadata includes `title`, `description`, `tags`, and `readme_path`.
 For `base_image`, `app_base_image`, and `compute_profile`, use a name to set the override
-or `false` to clear it. The CLI sends names such as `"default"` literally.
+or `false` to clear it. For `app_base_image`, `"default"` also clears the override.
 Titles and override names must be nonempty.
 
 Preview or deploy notebooks:

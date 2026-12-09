@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { toast } from 'sonner';
 import { FormDialog, useAppForm, useSeedOnOpen } from '@/components/form';
 import { useNotebookQuery, useUpdateNotebook } from '@/api/hooks';
@@ -23,10 +24,17 @@ export function ChangeBaseImageDialog({
 }: ChangeBaseImageDialogProps) {
 	const images = useSandboxImages();
 	const detail = useNotebookQuery(projectId, notebook.id);
-	const defaultValues = {
-		baseImage: detail.data?.meta.base_image ?? DEFAULT_BASE_IMAGE,
-		appBaseImage: detail.data?.meta.app_base_image ?? DEFAULT_BASE_IMAGE,
-	};
+	const [seed, setSeed] = useState<{ baseImage: string; appBaseImage: string }>();
+	// Keep the opening values as the PATCH baseline across background refetches.
+	if (isOpen && detail.isSuccess && !seed) {
+		setSeed({
+			baseImage: detail.data.meta.base_image ?? DEFAULT_BASE_IMAGE,
+			appBaseImage: detail.data.meta.app_base_image ?? DEFAULT_BASE_IMAGE,
+		});
+	} else if (!isOpen && seed) {
+		setSeed(undefined);
+	}
+	const defaultValues = seed ?? { baseImage: DEFAULT_BASE_IMAGE, appBaseImage: DEFAULT_BASE_IMAGE };
 	const updateNotebook = useUpdateNotebook(projectId);
 	const form = useAppForm({
 		defaultValues,
@@ -45,7 +53,7 @@ export function ChangeBaseImageDialog({
 		},
 	});
 	// A failed detail fetch must not seed defaults over unknown stored choices.
-	useSeedOnOpen(form, isOpen && detail.isSuccess, defaultValues);
+	useSeedOnOpen(form, isOpen && seed !== undefined, defaultValues);
 
 	return (
 		<FormDialog
