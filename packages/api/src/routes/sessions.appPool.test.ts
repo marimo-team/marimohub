@@ -71,6 +71,36 @@ describe('app pool HTTP integration', () => {
 		expect(old.app_pool).toMatchObject({ state: 'draining', users: 4, max_users: 4 });
 	});
 
+	it('uses the current app image when scaling out a pool', async () => {
+		const notebooks = createServices(bucket).notebooks;
+		await notebooks.updateNotebook(pid, nid, { base_image: 'image-a:v1' }, ACTOR);
+		const launch = async (name: string) => {
+			const compute = makeFakeCompute();
+			const client = api(name, undefined, {
+				compute,
+				sandbox: {
+					bucket: { name: 'test', endpoint: '' },
+					hostname: 'localhost',
+					workdir: '/workspace',
+					persistWorkspace: 'source',
+					images: ['image-a:v1', 'image-b:v1'],
+				},
+			});
+			const session = await expectOk<any>(
+				await client.request('POST', path(), { mode: 'app', app_visit_id: 'tab' }),
+			);
+			return { session, image: compute.lastCreateOptions?.image };
+		};
+		const first = await launch('alice');
+		expect(first.image).toBe('image-a:v1');
+		await notebooks.updateNotebook(pid, nid, { app_base_image: 'image-b:v1' }, ACTOR);
+		for (const name of ['bob', 'charlie', 'dan'])
+			expect((await launch(name)).session.session_id).toBe(first.session.session_id);
+		const next = await launch('eve');
+		expect(next.session.session_id).not.toBe(first.session.session_id);
+		expect(next.image).toBe('image-b:v1');
+	});
+
 	it('rechecks a reused member session after admitting a second viewer', async () => {
 		const first = await start();
 		const get = vi.spyOn(bucket, 'get');

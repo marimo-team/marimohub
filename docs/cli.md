@@ -194,6 +194,8 @@ project_id = "proj-7h2k9qm4xz7rp3w8"
 [notebooks.revenue]
 notebook_id = "nb-7h2k9qm4xz7rp3w8"
 path = "notebooks/revenue.py"
+base_image = "image-a:v1"
+app_base_image = "image-b:v1"
 
 [notebooks.inventory]
 notebook_id = "nb-8h2k9qm4xz7rp3w8"
@@ -204,8 +206,8 @@ In `pyproject.toml`, nest these tables under `[tool.marimohub]`. For example, us
 `[tool.marimohub.notebooks.revenue]` instead of `[notebooks.revenue]`.
 
 Every named table in a multi-notebook configuration requires `path`. Optional fields are `title`,
-`description`, `tags`, `readme_path`, `base_image`, and `compute_profile`. Omitted fields preserve
-their remote values. Set `base_image` or `compute_profile` to `false` to clear an override. String
+`description`, `tags`, `readme_path`, `base_image`, `app_base_image`, and `compute_profile`. Omitted fields preserve
+their remote values. Set `base_image`, `app_base_image`, or `compute_profile` to `false` to clear an override. String
 values are literal names, including `"default"`. Override names and `title` cannot be empty.
 
 Preview or deploy notebooks:

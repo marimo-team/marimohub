@@ -3659,6 +3659,14 @@
 				"required": true,
 				"properties": [
 					{
+						"name": "app_base_image",
+						"cli_name": "app-base-image",
+						"required": false,
+						"description": "App session image. Inherits the resolved notebook base image when omitted on creation or cleared.",
+						"value_type": "string",
+						"repeatable": false
+					},
+					{
 						"name": "app_compute_profile",
 						"cli_name": "app-compute-profile",
 						"required": false,
@@ -3765,6 +3773,14 @@
 			"body": {
 				"required": true,
 				"properties": [
+					{
+						"name": "app_base_image",
+						"cli_name": "app-base-image",
+						"required": false,
+						"description": "App session image. Inherits the resolved notebook base image when omitted on creation or cleared.",
+						"value_type": "string",
+						"repeatable": false
+					},
 					{
 						"name": "app_compute_profile",
 						"cli_name": "app-compute-profile",
@@ -4944,6 +4960,14 @@
 			"body": {
 				"required": true,
 				"properties": [
+					{
+						"name": "app_base_image",
+						"cli_name": "app-base-image",
+						"required": false,
+						"description": "App session image. Inherits the resolved notebook base image when omitted on creation or cleared.",
+						"value_type": "string",
+						"repeatable": false
+					},
 					{
 						"name": "app_compute_profile",
 						"cli_name": "app-compute-profile",

@@ -28,6 +28,7 @@ import type { SessionService, WorkspaceFileItem, WorkspaceMutationOptions } from
 import {
 	authorizationService,
 	BaseImageField,
+	AppBaseImageField,
 	ComputeProfileField,
 	assertProjectActionOn,
 	assertSessionAuthenticated,
@@ -91,6 +92,7 @@ const CreateNotebookBody = z.object({
 	deps: z.string().optional(),
 	runtime: RuntimeResponseSchema.optional(),
 	base_image: BaseImageField.optional(),
+	app_base_image: AppBaseImageField.optional(),
 	compute_profile: ComputeProfileField.optional(),
 	app_compute_profile: ComputeProfileField.optional(),
 });
@@ -114,6 +116,7 @@ const CreateGitNotebookBody = z.object({
 	readme: z.string().optional(),
 	runtime: RuntimeResponseSchema.optional(),
 	base_image: z.string().min(1).optional(),
+	app_base_image: AppBaseImageField.optional(),
 	compute_profile: ComputeProfileField.optional(),
 	app_compute_profile: ComputeProfileField.optional(),
 	sync_mode: z.enum(['push', 'pull']).optional().default('push'),
@@ -156,6 +159,7 @@ const UpdateNotebookBody = z.object({
 	message: z.string().optional().openapi({ example: 'Add regional breakdown' }),
 	// null clears the choice back to the deployment default.
 	base_image: z.string().min(1).nullable().optional(),
+	app_base_image: AppBaseImageField.nullable().optional(),
 	// null clears the choice back to the deployment default.
 	compute_profile: z.string().min(1).nullable().optional(),
 	app_compute_profile: ComputeProfileField.nullable().optional(),
@@ -1337,11 +1341,13 @@ app.openapi(publishImport, async (c) => {
 			entry_notebook: body.entry_notebook,
 			title: body.title,
 			base_image: body.base_image,
+			app_base_image: body.app_base_image,
 			compute_profile: body.compute_profile,
 		},
 		user.id,
 		() => ({
 			base_image: checkBaseImage(deps.sandbox.images, body.base_image) ?? undefined,
+			app_base_image: checkBaseImage(deps.sandbox.images, body.app_base_image) ?? undefined,
 			compute_profile: checkComputeProfile(deps.sandbox, body.compute_profile) ?? undefined,
 		}),
 	);
@@ -1384,12 +1390,13 @@ app.openapi(createNotebook, async (c) => {
 			// Validated inside the idempotency wrapper: a replay of a recorded create
 			// returns the cached notebook even if the image list changed since.
 			const base_image = checkBaseImage(deps.sandbox.images, body.base_image) ?? undefined;
+			const app_base_image = checkBaseImage(deps.sandbox.images, body.app_base_image) ?? undefined;
 			const compute_profile = checkComputeProfile(deps.sandbox, body.compute_profile) ?? undefined;
 			const app_compute_profile =
 				checkComputeProfile(deps.sandbox, body.app_compute_profile, 'app') ?? undefined;
 			const meta = await notebooks.createNotebook(
 				pid,
-				{ ...body, base_image, compute_profile, app_compute_profile },
+				{ ...body, base_image, app_base_image, compute_profile, app_compute_profile },
 				user.id,
 			);
 			return toPublicNotebookMeta(meta);
@@ -1415,6 +1422,7 @@ app.openapi(createGitNotebook, async (c) => {
 		deps,
 	);
 	const base_image = checkBaseImage(deps.sandbox.images, body.base_image) ?? undefined;
+	const app_base_image = checkBaseImage(deps.sandbox.images, body.app_base_image) ?? undefined;
 	const compute_profile = checkComputeProfile(deps.sandbox, body.compute_profile) ?? undefined;
 	const app_compute_profile =
 		checkComputeProfile(deps.sandbox, body.app_compute_profile, 'app') ?? undefined;
@@ -1424,6 +1432,7 @@ app.openapi(createGitNotebook, async (c) => {
 		...settings,
 		branch: body.branch ?? fork!.base_branch,
 		base_image,
+		app_base_image,
 		compute_profile,
 		app_compute_profile,
 	};
@@ -1662,6 +1671,7 @@ app.openapi(updateNotebook, async (c) => {
 	await loadAuthorizedNotebookMeta(deps, project, nid, user, 'notebook.write');
 	const body = c.req.valid('json');
 	const base_image = checkBaseImage(deps.sandbox.images, body.base_image);
+	const app_base_image = checkBaseImage(deps.sandbox.images, body.app_base_image);
 	const compute_profile = checkComputeProfile(deps.sandbox, body.compute_profile);
 	const meta = await notebooks.updateNotebook(
 		pid,
@@ -1669,6 +1679,7 @@ app.openapi(updateNotebook, async (c) => {
 		{
 			...body,
 			base_image,
+			app_base_image,
 			compute_profile,
 			app_compute_profile: checkComputeProfile(deps.sandbox, body.app_compute_profile, 'app'),
 		},

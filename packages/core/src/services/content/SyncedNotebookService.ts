@@ -96,6 +96,7 @@ export class SyncedNotebookService {
 			tags: input.tags,
 			runtime: input.runtime,
 			baseImage: input.base_image,
+			appBaseImage: input.app_base_image,
 			computeProfile: input.compute_profile,
 			appComputeProfile: input.app_compute_profile,
 		});

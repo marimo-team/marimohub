@@ -49,7 +49,7 @@ To offer more than one image — say a lean default plus a GPU or heavy-ML
 variant — set `MARIMOHUB_COMPUTE_IMAGE` to a comma-separated list:
 
 ```bash
-MARIMOHUB_COMPUTE_IMAGE=ghcr.io/orgname/marimo-sandbox:latest,ghcr.io/orgname/marimo-gpu:latest
+MARIMOHUB_COMPUTE_IMAGE=image-a:v1,image-b:v1
 ```
 
 - **The first image is the default.** Every notebook uses it unless it chooses
@@ -58,6 +58,11 @@ MARIMOHUB_COMPUTE_IMAGE=ghcr.io/orgname/marimo-sandbox:latest,ghcr.io/orgname/ma
   menu's **Change base image** action offer "Default" plus each listed image.
   Only a non-default choice is stored (in the notebook's metadata); "Default"
   always follows the first image, even if you later reorder the list.
+- In **Change base image**, choose an **App image** to override the base for app
+  sessions. For example, set `base_image` to `image-a:v1` for editors and jobs
+  and `app_base_image` to `image-b:v1` for apps. Select **Use notebook base image**
+  or PATCH `app_base_image` to `null` to clear it. If the app image is removed
+  from the offered list, apps use the resolved notebook base image.
 - **Changes apply on the next session start.** A running kernel keeps the image
   it booted from; stop and restart the session to switch.
 - **Removing an image from the list is safe.** A notebook still pointing at it
@@ -71,7 +76,8 @@ which takes a comma-separated list of template ids.
 
 > With CoreWeave filesystem snapshots enabled, a notebook restoring from a
 > snapshot boots the snapshot's image — a base-image change takes effect once no
-> restore pointer exists (e.g. after the snapshot is dropped).
+> restore pointer exists (e.g. after the snapshot is dropped). Apps with an offered
+> app image override skip filesystem restore so they can boot their selected image.
 
 ## The contract
 

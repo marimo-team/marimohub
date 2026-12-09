@@ -28,6 +28,7 @@ pub struct DeploymentNotebook {
     pub tags: Option<Vec<String>>,
     pub readme: Option<String>,
     pub base_image: Option<DeploymentOverride>,
+    pub app_base_image: Option<DeploymentOverride>,
     pub compute_profile: Option<DeploymentOverride>,
 }
 
@@ -92,6 +93,7 @@ struct RawConfig {
     tags: Option<Vec<String>>,
     readme_path: Option<PathBuf>,
     base_image: Option<DeploymentOverride>,
+    app_base_image: Option<DeploymentOverride>,
     compute_profile: Option<DeploymentOverride>,
     #[serde(default)]
     notebooks: BTreeMap<String, RawNotebook>,
@@ -107,6 +109,7 @@ struct RawNotebook {
     tags: Option<Vec<String>>,
     readme_path: Option<PathBuf>,
     base_image: Option<DeploymentOverride>,
+    app_base_image: Option<DeploymentOverride>,
     compute_profile: Option<DeploymentOverride>,
 }
 
@@ -322,6 +325,7 @@ fn resolve_selected(
         tags,
         readme_path,
         base_image,
+        app_base_image,
         compute_profile,
         notebooks: mut raw_notebooks,
     } = raw;
@@ -333,6 +337,7 @@ fn resolve_selected(
         || tags.is_some()
         || readme_path.is_some()
         || base_image.is_some()
+        || app_base_image.is_some()
         || compute_profile.is_some();
     let uses_flat_notebook = raw_notebooks.is_empty();
     if uses_flat_notebook {
@@ -352,6 +357,7 @@ fn resolve_selected(
                 tags,
                 readme_path,
                 base_image,
+                app_base_image,
                 compute_profile,
             },
         );
@@ -393,6 +399,7 @@ fn resolve_selected(
         reject_empty(&path, &field("title"), notebook.title.as_deref())?;
         for (field_name, value) in [
             ("base_image", notebook.base_image.as_ref()),
+            ("app_base_image", notebook.app_base_image.as_ref()),
             ("compute_profile", notebook.compute_profile.as_ref()),
         ] {
             let value = match value {
@@ -478,6 +485,7 @@ fn resolve_selected(
                 tags: notebook.tags,
                 readme,
                 base_image: notebook.base_image,
+                app_base_image: notebook.app_base_image,
                 compute_profile: notebook.compute_profile,
             },
         );

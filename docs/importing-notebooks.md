@@ -57,11 +57,11 @@ Folder import creates editable local notebooks. For notebooks connected to Git, 
 
 The import uses three routes. All of them require permission to create notebooks in the project. Only the user who uploaded the folder can read or use an import.
 
-| Route                                                                | Result                                                                                                                                                          |
-| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /api/v1/projects/{pid}/notebook-imports`                       | Upload the folder as a ZIP with `Content-Type: application/zip`. Returns `id`, `expires_at`, and the stored `files`.                                            |
-| `POST /api/v1/projects/{pid}/notebook-imports/{import_id}/notebooks` | Create one notebook from `entry_notebook` with a `title` and optional `base_image` and `compute_profile`. A retry with the same body returns the same notebook. |
-| `GET /api/v1/projects/{pid}/notebook-imports/{import_id}`            | Returns the state of each notebook that has an attempt: `preparing`, `publishing`, `complete` (with the notebook), or `expired`.                                |
+| Route                                                                | Result                                                                                                                                                                             |
+| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/v1/projects/{pid}/notebook-imports`                       | Upload the folder as a ZIP with `Content-Type: application/zip`. Returns `id`, `expires_at`, and the stored `files`.                                                               |
+| `POST /api/v1/projects/{pid}/notebook-imports/{import_id}/notebooks` | Create one notebook from `entry_notebook` with a `title` and optional `base_image`, `app_base_image`, and `compute_profile`. A retry with the same body returns the same notebook. |
+| `GET /api/v1/projects/{pid}/notebook-imports/{import_id}`            | Returns the state of each notebook that has an attempt: `preparing`, `publishing`, `complete` (with the notebook), or `expired`.                                                   |
 
 A notebook that is absent from the `GET` result was not attempted, or its attempt stopped and you can retry it.
 `expired` and a `409 IMPORT_RESTART_REQUIRED` response mean that you must upload the folder again.

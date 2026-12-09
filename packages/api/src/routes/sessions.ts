@@ -1929,8 +1929,12 @@ async function startNotebookSessionOnce(
 					claim: existingEditorClaim,
 				})
 			: Promise.resolve(undefined);
+	const offeredImages = sandbox.images ?? [];
+	const appChoice = mode === 'app' ? notebook.meta.app_base_image : undefined;
+	const appImage = appChoice && offeredImages.includes(appChoice) ? appChoice : undefined;
 	const readRestoreSnapshot = () =>
-		!ephemeral && workspacePolicy.restoreFilesystemSnapshot
+		// A restored filesystem boots the captured editor image.
+		!appImage && !ephemeral && workspacePolicy.restoreFilesystemSnapshot
 			? resolveRestoreSnapshot(compute, notebooks, pid, nid, {
 					sharing: mode === 'edit' ? sharing : 'shared',
 					userId: user.id,
@@ -2066,7 +2070,7 @@ async function startNotebookSessionOnce(
 					)
 				: undefined,
 	});
-	const logStoredConfigFallback = (config: 'base_image' | 'compute_profile') =>
+	const logStoredConfigFallback = (config: 'base_image' | 'app_base_image' | 'compute_profile') =>
 		logEvent({
 			level: 'warn',
 			event: 'stored_config_fallback',
@@ -2109,9 +2113,13 @@ async function startNotebookSessionOnce(
 			appBaseUrl,
 		});
 	};
-	const image = resolveBaseImage(notebook.meta.base_image, sandbox.images ?? [], () =>
-		logStoredConfigFallback('base_image'),
-	);
+	if (appChoice && appChoice !== 'default' && !appImage && offeredImages.length > 0)
+		logStoredConfigFallback('app_base_image');
+	const image =
+		appImage ??
+		resolveBaseImage(notebook.meta.base_image, offeredImages, () =>
+			logStoredConfigFallback('base_image'),
+		);
 	const retryWithDefault = mode === 'edit' && body?.compute_profile === 'default';
 	let selectedComputeProfile = isPreview
 		? (notebook.meta.compute_profile ?? sandbox.previewComputeProfile)

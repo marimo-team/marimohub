@@ -287,9 +287,9 @@ describe('Project — Notebook Actions: configuration', () => {
 		await chooseNotebookAction(user, 'Change base image');
 		const dialog = await screen.findByRole('dialog');
 		expect(within(dialog).getByText('Change Base Image')).toBeInTheDocument();
-		// Default + one option per configured image.
 		expect(await within(dialog).findByRole('radio', { name: /Default/ })).toBeInTheDocument();
-		expect(within(dialog).getByRole('radio', { name: 'img-b' })).toBeInTheDocument();
+		const appImages = within(dialog).getByRole('radiogroup', { name: 'App image' });
+		expect(within(appImages).getByRole('radio', { name: 'img-b' })).toBeInTheDocument();
 	});
 
 	it('hides "Change base image" when only one image is configured', async () => {

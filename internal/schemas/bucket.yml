@@ -3682,6 +3682,8 @@ components:
                   type: string
             base_image:
               type: string
+            app_base_image:
+              type: string
             compute_profile:
               type: string
             app_compute_profile:
@@ -6121,6 +6123,8 @@ components:
               type: string
         base_image:
           type: string
+        app_base_image:
+          type: string
         compute_profile:
           type: string
         app_compute_profile:
@@ -6219,6 +6223,8 @@ components:
             marimo_version:
               type: string
         base_image:
+          type: string
+        app_base_image:
           type: string
         compute_profile:
           type: string
@@ -8981,6 +8987,8 @@ components:
               minLength: 1
             base_image:
               type: string
+            app_base_image:
+              type: string
             compute_profile:
               type: string
           required:
@@ -9062,6 +9070,8 @@ components:
                 marimo_version:
                   type: string
             base_image:
+              type: string
+            app_base_image:
               type: string
             compute_profile:
               type: string

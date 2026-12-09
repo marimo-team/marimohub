@@ -2915,6 +2915,41 @@ describe('Session routes', () => {
 			expect(compute.lastCreateOptions).toMatchObject({ image: 'img-b' });
 		});
 
+		it.each([
+			['app', 'img-a', 'img-a'],
+			['app', undefined, 'img-b'],
+			['app', 'unavailable', 'img-b'],
+			['edit', 'img-a', 'img-b'],
+		] as const)('launches %s with app override %s using %s', async (mode, appImage, expected) => {
+			await createServices(bucket).notebooks.updateNotebook(
+				pid,
+				nid,
+				{ base_image: 'img-b', app_base_image: appImage },
+				ACTOR,
+			);
+			const compute = makeFakeCompute();
+			await expectOk<ApiSession>(await imageApi(compute)('POST', sessionsPath(), { mode }));
+			expect(compute.lastCreateOptions?.image).toBe(expected);
+		});
+
+		it('boots the app image even when a shared editor snapshot exists', async () => {
+			const notebooks = createServices(bucket).notebooks;
+			await notebooks.updateNotebook(pid, nid, { app_base_image: 'img-b' }, ACTOR);
+			await notebooks.setFsSnapshot(pid, nid, {
+				snapshot_id: 'shared-snapshot',
+				captured_at: new Date().toISOString(),
+			});
+			const compute = makeFakeSnapshotCompute();
+			const request = createTestApi({
+				bucket,
+				userId: ACTOR,
+				compute,
+				deps: { sandbox: sandboxConfig({ images: ['img-a', 'img-b'] }) },
+			}).request;
+			await expectOk<ApiSession>(await request('POST', sessionsPath(), { mode: 'app' }));
+			expect(compute.createFromSnapshot).not.toHaveBeenCalled();
+		});
+
 		it('falls back to the default image and logs without the stored value', async () => {
 			const meta = await createServices(bucket).notebooks.getNotebook(pid, nid);
 			await bucket.put(

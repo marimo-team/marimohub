@@ -4247,6 +4247,7 @@ export interface components {
 				marimo_version?: string;
 			};
 			base_image?: string;
+			app_base_image?: string;
 			compute_profile?: string;
 			app_compute_profile?: string;
 			security_labels?: components['schemas']['SecurityLabels'];
@@ -11415,8 +11416,13 @@ export interface operations {
 						python_version?: string;
 						marimo_version?: string;
 					};
-					/** @example ghcr.io/orgname/marimo-gpu:latest */
+					/** @example image-a:v1 */
 					base_image?: string;
+					/**
+					 * @description App session image. Inherits the resolved notebook base image when omitted on creation or cleared.
+					 * @example image-b:v1
+					 */
+					app_base_image?: string;
 					/** @example large */
 					compute_profile?: string;
 					/** @example large */
@@ -11634,8 +11640,13 @@ export interface operations {
 					entry_notebook: string;
 					/** @example Revenue Analysis */
 					title: string;
-					/** @example ghcr.io/orgname/marimo-gpu:latest */
+					/** @example image-a:v1 */
 					base_image?: string;
+					/**
+					 * @description App session image. Inherits the resolved notebook base image when omitted on creation or cleared.
+					 * @example image-b:v1
+					 */
+					app_base_image?: string;
 					/** @example large */
 					compute_profile?: string;
 				};
@@ -11880,6 +11891,11 @@ export interface operations {
 						marimo_version?: string;
 					};
 					base_image?: string;
+					/**
+					 * @description App session image. Inherits the resolved notebook base image when omitted on creation or cleared.
+					 * @example image-b:v1
+					 */
+					app_base_image?: string;
 					/** @example large */
 					compute_profile?: string;
 					/** @example large */
@@ -12700,6 +12716,11 @@ export interface operations {
 					/** @example Add regional breakdown */
 					message?: string;
 					base_image?: string | null;
+					/**
+					 * @description App session image. Inherits the resolved notebook base image when omitted on creation or cleared.
+					 * @example image-b:v1
+					 */
+					app_base_image?: string | null;
 					compute_profile?: string | null;
 					/** @example large */
 					app_compute_profile?: string | null;
