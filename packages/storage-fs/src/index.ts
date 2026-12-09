@@ -238,7 +238,7 @@ export class FsStorage implements Bucket {
 				size: body.length,
 				uploaded: stat.mtime,
 				text: async () => new TextDecoder().decode(body),
-				json: async <T>() => parseBucketJson<T>(new TextDecoder().decode(body)),
+				json: async () => parseBucketJson(new TextDecoder().decode(body)),
 				bytes: async () => body,
 			};
 		});

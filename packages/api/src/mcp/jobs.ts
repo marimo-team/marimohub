@@ -21,7 +21,12 @@ import {
 	updateNotebookJob,
 } from '../jobs/operations';
 import type { AuthorizedNotebook, JobAction, JobNotebookAction } from '../jobs/operations';
-import { CreateJobBody, JobScheduleShape, TriggerRunBody } from '../jobs/schemas';
+import {
+	JobResponseSchema,
+	CreateJobBody,
+	JobScheduleShape,
+	TriggerRunBody,
+} from '../jobs/schemas';
 import { IdempotencyKeyHeader } from '../shared';
 import { observeJobRun, WaitShape } from './jobRuns';
 import type { JobToolExtra } from './jobRuns';
@@ -161,6 +166,7 @@ export function registerJobTools(
 				deps,
 				`${principal.id}:mcp:create_job:${target.project.id}:${target.notebook.id}`,
 				idempotency_key,
+				JobResponseSchema.parse,
 				async () => {
 					signal.throwIfAborted();
 					return toPublicJobDefinition(await createNotebookJob(deps, target, body));

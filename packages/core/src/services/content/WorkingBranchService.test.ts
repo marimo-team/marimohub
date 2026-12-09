@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import {
 	MAX_REQUEST_BYTES,
 	MAX_WORKSPACE_FILES,
@@ -1569,7 +1570,9 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 				const key = workingBranchPaths(pid, nid).capture(record.active_save!);
 				if (failure === 'missing') await env.bucket.delete(key);
 				else {
-					const payload = await (await env.bucket.get(key))!.json<{ content?: string }[]>();
+					const payload = await (await env.bucket.get(key))!
+						.json()
+						.then(z.array(z.looseObject({ content: z.string().optional() })).parse);
 					payload[0].content = btoa('tampered');
 					await env.bucket.put(key, JSON.stringify(payload));
 				}

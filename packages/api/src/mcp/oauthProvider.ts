@@ -1,4 +1,4 @@
-import type { Context } from 'hono';
+import { Context } from 'hono';
 import type { OAuthServerProvider } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import type {
@@ -12,7 +12,7 @@ import {
 	InvalidTargetError,
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { mcpResourceUrl, BadRequestError, TokenId } from '@marimo-hub/core';
-import type { ApiDeps, HonoEnv } from '../context';
+import type { ApiDeps } from '../context';
 import { logEvent } from '../log';
 import { authenticateBearer } from './auth';
 import { MCP_SCOPE, MCP_SCOPES } from './constants';
@@ -25,10 +25,6 @@ function requireSupportedScopes(scopes: string[]): void {
 	if (scopes.some((scope) => !MCP_SCOPES.includes(scope))) {
 		throw new InvalidScopeError(`Only ${MCP_SCOPE} is supported`);
 	}
-}
-
-function honoContext(value: unknown): Context<HonoEnv> {
-	return value as Context<HonoEnv>;
 }
 
 export function createOAuthProvider(deps: ApiDeps): OAuthServerProvider {
@@ -87,7 +83,8 @@ export function createOAuthProvider(deps: ApiDeps): OAuthServerProvider {
 				...(params.state !== undefined ? { state: params.state } : {}),
 				...(params.resource ? { resource: params.resource.href } : {}),
 			});
-			const c = honoContext(response);
+			const c: unknown = response;
+			if (!(c instanceof Context)) throw new TypeError('Expected a Hono request context');
 			c.res = c.redirect(`${deps.mcp?.publicBaseUrl}/oauth/consent?id=${pending.id}`);
 		},
 		async challengeForAuthorizationCode(client, authorizationCode) {

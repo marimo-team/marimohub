@@ -132,7 +132,9 @@ export function ChangeRequestActions({
 						icon: <GitPullRequest className="size-3.5" />,
 					},
 				]}
-				onAction={(action) => publish(action as 'update' | 'create-new')}
+				onAction={(action) => {
+					if (action === 'update' || action === 'create-new') return publish(action);
+				}}
 			/>
 		</div>
 	);

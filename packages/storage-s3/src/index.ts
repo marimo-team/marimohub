@@ -249,7 +249,7 @@ export class S3Storage implements Bucket {
 				httpMetadata: { contentType: res.ContentType },
 				customMetadata: res.Metadata,
 				text: async () => decode(),
-				json: async <T = unknown>() => parseBucketJson<T>(decode()),
+				json: async () => parseBucketJson(decode()),
 				bytes: async () => bodyBytes,
 			};
 		} catch (err) {

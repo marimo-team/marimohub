@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { sha256Hex } from '@marimo-hub/core/sha256';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -1068,8 +1069,9 @@ describe('change request routes', () => {
 		const versionPath = paths.project(projectId).notebook(notebookId).version(sourceVersionId).meta;
 		const object = await setup.bucket.get(versionPath);
 		if (!object) throw new Error('Expected the source version');
-		const { git_source: _gitSource, ...legacyVersion } =
-			await object.json<Record<string, unknown>>();
+		const { git_source: _gitSource, ...legacyVersion } = await object
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await setup.bucket.put(versionPath, JSON.stringify(legacyVersion));
 		await setup.deps.services.notebooks.synced.sync(projectId, notebookId, {
 			repo: 'owner/repo',

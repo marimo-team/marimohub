@@ -49,8 +49,7 @@ function missingMethods(value: unknown, required: readonly string[]): string[] {
 	if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
 		return [...required];
 	}
-	const shape = value as Record<string, unknown>;
-	return required.filter((method) => typeof shape[method] !== 'function');
+	return required.filter((method) => typeof Reflect.get(value, method) !== 'function');
 }
 
 export function missingBucketMethods(value: unknown): string[] {

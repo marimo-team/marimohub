@@ -291,7 +291,10 @@ export function AddMemberForm({
 						aria-label="Member type"
 						className="h-9 max-sm:h-11 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 						value={kind}
-						onChange={(event) => setKind(event.target.value as MemberKind)}
+						onChange={(event) => {
+							const kind = event.target.value;
+							if (kind === 'person' || kind === 'group') setKind(kind);
+						}}
 						disabled={isPending}
 					>
 						<option value="person">Person</option>

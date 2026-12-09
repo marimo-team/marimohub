@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import {
 	ConflictError,
 	ForbiddenError,
@@ -148,7 +149,9 @@ describe('NotebookMoveService', () => {
 	it('rejects working-branch notebooks before claiming or changing a move', async () => {
 		const { bucket, services, from, to, notebook, input } = await setup();
 		const key = paths.project(from.id).notebook(notebook.id).source;
-		const source = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const source = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(
 			key,
 			JSON.stringify({
@@ -300,7 +303,9 @@ describe('NotebookMoveService', () => {
 		const moving = services.moves.move(input);
 		await paused.entered;
 		const key = paths.project(from.id).notebook(notebook.id).meta;
-		const fenced = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const fenced = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...fenced, title: 'Bypassed' }));
 		paused.resume();
 		await expect(moving).rejects.toThrow('Notebook changed');
@@ -328,7 +333,9 @@ describe('NotebookMoveService', () => {
 		const moving = services.moves.move(input);
 		await paused.entered;
 		const key = paths.project(from.id).notebook(notebook.id).source;
-		const source = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const source = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...source, entry_notebook: 'other.py' }));
 		paused.resume();
 		await expect(moving).rejects.toThrow('Notebook changed');
@@ -1471,7 +1478,9 @@ describe('NotebookMoveService', () => {
 			'cleanup unavailable',
 		);
 		const key = paths.appPool(to.id, notebook.id);
-		const pool = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const pool = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		expect(pool).not.toHaveProperty('deleted_at');
 		const member = {
 			session_id: SessionId.create(),
@@ -1594,7 +1603,9 @@ describe('NotebookMoveService', () => {
 			services.moves.cancel({ source: to.id, notebookId: notebook.id }, allowCancel),
 		).rejects.toMatchObject({ code: 'NOT_FOUND' });
 		const key = paths.project(from.id).notebook(notebook.id).meta;
-		const meta = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const meta = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...meta, move_id: 'lost-move' }));
 		await expect(services.notebooks.getNotebook(from.id, notebook.id)).rejects.toMatchObject({
 			code: 'MOVE_IN_PROGRESS',
@@ -1653,9 +1664,9 @@ describe('NotebookMoveService', () => {
 		).toEqual([]);
 		expect(await bucket.get(paths.appPool(from.id, notebook.id))).not.toBeNull();
 		expect(
-			await (await bucket.get(paths.appPool(from.id, notebook.id)))!.json<{
-				deleted_at?: number;
-			}>(),
+			await (await bucket.get(paths.appPool(from.id, notebook.id)))!
+				.json()
+				.then(z.object({ deleted_at: z.number().optional() }).parse),
 		).not.toHaveProperty('deleted_at');
 	});
 

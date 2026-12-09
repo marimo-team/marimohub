@@ -223,11 +223,11 @@ describe('S3 object browser metrics', () => {
 function harness(responses: unknown[], metrics: Metrics): S3ObjectBrowser {
 	const queue = [...responses];
 	const client: S3ClientLike = {
-		async send() {
+		send: vi.fn().mockImplementation(async () => {
 			const response = queue.shift();
 			if (response instanceof Error) throw response;
 			return response;
-		},
+		}),
 		destroy() {},
 	};
 	return new S3ObjectBrowser({ mode: 'full', metrics, clientFactory: () => client });

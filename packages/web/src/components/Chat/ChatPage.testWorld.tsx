@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { afterAll, afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { screen } from '@testing-library/react';
 import { Route, Routes, useLocation, useNavigate } from 'react-router-dom';
@@ -153,8 +154,11 @@ export function setup(
 				}
 				if (request.method === 'PATCH') {
 					if (options.patchResponse) return options.patchResponse();
-					const body = writes.at(-1)!.body as { working_notebook: string | null };
-					current = { ...current, working_notebook: body.working_notebook ?? undefined };
+					const notebook = asRecord(writes.at(-1)?.body)?.working_notebook;
+					current = {
+						...current,
+						working_notebook: typeof notebook === 'string' ? notebook : undefined,
+					};
 					return jsonOk({ conversation: current });
 				}
 				if (path.endsWith('/stop')) return jsonOk({ stopped: true });

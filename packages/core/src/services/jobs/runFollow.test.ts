@@ -1,3 +1,4 @@
+import { ProjectId, NotebookId, JobId, RunId } from '../../ids';
 import { describe, expect, it } from 'vitest';
 import type { AuthenticatedPrincipal } from '../../ports/auth';
 import type { SandboxInstance, SandboxProvider } from '../../ports/sandbox';
@@ -24,16 +25,16 @@ const PRINCIPAL = {
 	id: ACTOR,
 	email: 'follower@example.com',
 	credential: { kind: 'sso' },
-} as unknown as AuthenticatedPrincipal;
+} satisfies AuthenticatedPrincipal;
 
 const CLAIMS = {
 	principal: PRINCIPAL,
-	projectId: 'p1',
-	notebookId: 'n1',
-	jobId: 'j1',
-	runId: 'r1',
+	projectId: ProjectId.create(),
+	notebookId: NotebookId.create(),
+	jobId: JobId.create(),
+	runId: RunId.create(),
 	expiresAt: 2_000,
-} as unknown as Parameters<typeof signRunFollowToken>[0];
+} satisfies Parameters<typeof signRunFollowToken>[0];
 
 function sandboxReplying(stdout: string, success = true): SandboxInstance & { commands: string[] } {
 	const { instance } = makeFakeSandbox();
@@ -148,7 +149,7 @@ describe('run follow tokens', () => {
 			atob(token.slice('mhub_follow_'.length).replaceAll('-', '+').replaceAll('_', '/')),
 		).not.toContain('follower@example.com');
 		expect(await verifyRunFollowToken(token, 'secret', 1_000)).toMatchObject({
-			runId: 'r1',
+			runId: CLAIMS.runId,
 			principal: { email: 'follower@example.com' },
 		});
 	});

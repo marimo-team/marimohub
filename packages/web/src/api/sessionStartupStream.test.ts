@@ -3,7 +3,16 @@ import { readSessionStart } from './sessionStartupStream';
 import { retrySessionAdmission } from './sessionRetry';
 import { admissionRetryDelay } from './sessionRetryPolicy';
 
-const session = { session_id: 'sess-1', status: 'running' };
+const session = {
+	session_id: 'sess-1',
+	status: 'running',
+	notebook_id: 'nb-1',
+	project_id: 'p',
+	mode: 'edit',
+	started_at: new Date(0).toISOString(),
+	last_heartbeat: new Date(0).toISOString(),
+	can: { attach: true, stop: true },
+};
 const progress = {
 	phase: 'allocating',
 	detail: 'Queued ☁',

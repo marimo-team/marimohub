@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryBucket } from '../../testing/MemoryBucket';
 import { createNotebookId, createPreviewId, createProjectId, PreviewId } from '../../ids';
@@ -68,9 +69,9 @@ describe('PreviewStore membership and receipts', () => {
 		expect((await store.project(pid)).entries).toEqual([]);
 		expect(await bucket.head(marker)).toBeNull();
 		expect(await store.nextProjects('cleanup')).toEqual([]);
-		const receipts = await (await bucket.get(previewReceiptsKey(pid)))!.json<{
-			entries: { deleted: boolean }[];
-		}>();
+		const receipts = await (await bucket.get(previewReceiptsKey(pid)))!
+			.json()
+			.then(z.object({ entries: z.array(z.object({ deleted: z.boolean() })) }).parse);
 		expect(receipts.entries).toHaveLength(2);
 		expect(receipts.entries.every((entry) => entry.deleted)).toBe(true);
 		await expect(store.receipt(pid, 'second', 'two')).rejects.toThrow('deleted');
@@ -478,9 +479,12 @@ describe('PreviewStore automation history', () => {
 		await store.reserve(runtime);
 		const readIntent = async () =>
 			(
-				await (await bucket.get(previewProjectKey(pid)))!.json<{
-					entries: { intent: object }[];
-				}>()
+				await (await bucket.get(previewProjectKey(pid)))!
+					.json()
+					.then(
+						z.object({ entries: z.array(z.object({ intent: z.record(z.string(), z.unknown()) })) })
+							.parse,
+					)
 			).entries[0].intent;
 		const runtimeKeys = [
 			'preparation',

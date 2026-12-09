@@ -26,7 +26,9 @@ describe('NotebookPage git-synced editor', () => {
 				sourceType: 'git',
 				workingBranch,
 				sourceControlProviders: ['github'],
-				session: gitEditSession({ pending_publish_request_id: 'draft' }),
+				session: gitEditSession({
+					pending_publish_request_id: '00000000-0000-4000-8000-000000000001',
+				}),
 			});
 			const { container } = renderPage();
 			await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull());

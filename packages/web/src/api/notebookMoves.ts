@@ -1,5 +1,5 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import type { QueryClient } from '@tanstack/react-query';
-import type { ProjectSummary } from '@/types';
 import { apiClient, apiData } from './client';
 import { useApiMutation } from './mutation';
 import { projectThumbnailsKey, thumbnailKey } from './thumbnails';
@@ -53,8 +53,10 @@ export function useCancelNotebookMove(projectId: string) {
 export function cachedProjectName(queryClient: QueryClient, projectId: string): string | undefined {
 	for (const [, data] of queryClient.getQueriesData({ queryKey: projectKeys.list() })) {
 		if (!Array.isArray(data)) continue;
-		const match = (data as ProjectSummary[]).find((project) => project.id === projectId);
-		if (match) return match.name;
+		for (const project of data) {
+			if (isRecord(project) && project.id === projectId && typeof project.name === 'string')
+				return project.name;
+		}
 	}
 	return undefined;
 }

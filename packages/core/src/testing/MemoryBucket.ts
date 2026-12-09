@@ -63,7 +63,7 @@ export class MemoryBucket implements Bucket {
 			uploaded,
 			...structuredClone(stored.metadata),
 			text: async () => new TextDecoder().decode(body),
-			json: async <T>() => parseBucketJson<T>(new TextDecoder().decode(body)),
+			json: async () => parseBucketJson(new TextDecoder().decode(body)),
 			bytes: async () => body,
 		};
 	}

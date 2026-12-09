@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import type { StopTarget } from './sessionStop';
 import { stopSessionSafely } from './sessionStop';
 import { retrySessionAdmission } from './sessionRetry';
@@ -8,6 +9,7 @@ import { MAX_RESOLVED_USERS } from '@marimo-hub/core/constants';
 import {
 	useInfiniteQuery,
 	useQueryClient,
+	skipToken,
 	useQuery,
 	useSuspenseQuery,
 	infiniteQueryOptions,
@@ -194,12 +196,15 @@ export function useApproveCliDeviceAuthorization() {
 export function useCliDeviceAuthorizationPreview(userCode: string | null) {
 	return useQuery({
 		queryKey: ['cli-device-authorization', userCode],
-		queryFn: () =>
-			apiData(
-				apiClient.GET('/api/v1/me/cli-device-authorizations/{userCode}', {
-					params: { path: { userCode: userCode as string } },
-				}),
-			),
+		queryFn:
+			userCode === null
+				? skipToken
+				: () =>
+						apiData(
+							apiClient.GET('/api/v1/me/cli-device-authorizations/{userCode}', {
+								params: { path: { userCode } },
+							}),
+						),
 		enabled: userCode !== null,
 		retry: false,
 	});
@@ -217,12 +222,15 @@ export function useApproveScopedCliDeviceAuthorization() {
 export function useOAuthAuthorizationPreview(id: string | null) {
 	return useQuery({
 		queryKey: ['oauth-authorization', id],
-		queryFn: () =>
-			apiData(
-				apiClient.GET('/api/v1/me/oauth-authorizations/{id}', {
-					params: { path: { id: id as string } },
-				}),
-			),
+		queryFn:
+			id === null
+				? skipToken
+				: () =>
+						apiData(
+							apiClient.GET('/api/v1/me/oauth-authorizations/{id}', {
+								params: { path: { id } },
+							}),
+						),
 		enabled: id !== null,
 		retry: false,
 	});
@@ -571,12 +579,14 @@ export function useUpdateProjectAlert(projectId: string) {
 		({
 			id,
 			updatedAt,
+			retainedKinds,
 			...body
 		}: {
 			id: string;
 			updatedAt: string;
 			name?: string;
 			kinds?: ProjectAlertKind[];
+			retainedKinds?: string[];
 			enabled?: boolean;
 		} & (
 			| { type: 'slack'; webhook_url?: string }
@@ -589,6 +599,12 @@ export function useUpdateProjectAlert(projectId: string) {
 						header: { 'if-match': updatedAt },
 					},
 					body,
+					...(retainedKinds?.length && body.kinds
+						? {
+								bodySerializer: () =>
+									JSON.stringify({ ...body, kinds: [...(body.kinds ?? []), ...retainedKinds] }),
+							}
+						: {}),
 				}),
 			),
 		() => [projectKeys.alerts(projectId)],
@@ -1047,7 +1063,7 @@ export function resetBrowseRefreshBudgetForTests(): void {
 
 /** Server operations a refetch of this query costs (one per retained page). */
 function refetchCost(query: { state: { data?: unknown } }): number {
-	const data = query.state.data as { pages?: unknown[] } | undefined;
+	const data = asRecord(query.state.data);
 	return Array.isArray(data?.pages) ? Math.max(data.pages.length, 1) : 1;
 }
 

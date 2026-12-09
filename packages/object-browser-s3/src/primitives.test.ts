@@ -241,7 +241,7 @@ describe('guarded DNS lookup', () => {
 		const factory = createS3ClientFactory({ resolveHost: resolver });
 		const client = factory(sourceWithEndpoint('http://169.254.169.254'), browseContext());
 		try {
-			await expect(client.send({})).rejects.toMatchObject({
+			await expect(client.send(new ListBucketsCommand({}))).rejects.toMatchObject({
 				code: 'access_denied',
 				message: expect.stringMatching(/endpoint is not permitted/),
 			});
@@ -258,7 +258,7 @@ describe('guarded DNS lookup', () => {
 			const factory = createS3ClientFactory({ resolveHost: resolver });
 			const client = factory(sourceWithEndpoint('http://169.254.169.254'), browseContext());
 			try {
-				await expect(client.send({})).rejects.toMatchObject({
+				await expect(client.send(new ListBucketsCommand({}))).rejects.toMatchObject({
 					code: 'aborted',
 					message: 'The request was canceled.',
 				});
@@ -281,7 +281,9 @@ describe('guarded DNS lookup', () => {
 		const factory = createS3ClientFactory({ resolveHost: async () => [] });
 		const client = factory(sourceWithEndpoint('not a url'), browseContext());
 		try {
-			await expect(client.send({})).rejects.toMatchObject({ code: 'access_denied' });
+			await expect(client.send(new ListBucketsCommand({}))).rejects.toMatchObject({
+				code: 'access_denied',
+			});
 		} finally {
 			client.destroy();
 		}

@@ -15,7 +15,11 @@ import type {
 } from '@marimo-hub/core/data-preview-programs';
 import type { Metrics } from '@marimo-hub/core/ports/metrics';
 import type { TablePreview } from '@marimo-hub/core/ports/integrations';
-import { DataQueryUserError } from '@marimo-hub/core/data-query-contracts';
+import {
+	isTablePreview,
+	isDataQueryResult,
+	DataQueryUserError,
+} from '@marimo-hub/core/data-query-contracts';
 import { noopMetrics } from '@marimo-hub/core/ports/metrics';
 import { ICEBERG_HTTP_UNAVAILABLE } from './networkPolicy';
 import { isHttpBridgeRequestMessage, rejectHttpBridge, resolveHttpBridge } from './httpBridge';
@@ -197,9 +201,14 @@ class WorkerRuntime implements DuckDBWasmRuntime {
 	async execute(program: DuckDBPreviewProgram, signal?: AbortSignal): Promise<TablePreview> {
 		assertSupported(program, this.features);
 		const { httpAccess, ...workerProgram } = program;
-		return this.withHttpAccess(httpAccess, signal, this.httpSessionTimeoutMs, (executionNonce) =>
-			this.request({ type: 'execute', program: workerProgram, executionNonce }),
+		const value = await this.withHttpAccess(
+			httpAccess,
+			signal,
+			this.httpSessionTimeoutMs,
+			(executionNonce) => this.request({ type: 'execute', program: workerProgram, executionNonce }),
 		);
+		if (!isTablePreview(value)) throw new Error('Invalid DuckDB preview result');
+		return value;
 	}
 
 	async executeQuery(request: DataQueryExecution, signal: AbortSignal): Promise<DataQueryResult> {
@@ -213,17 +222,23 @@ class WorkerRuntime implements DuckDBWasmRuntime {
 				connection: { ...request.connection, files: [], vars: {}, plan: workerPlan },
 			};
 		}
-		return this.withHttpAccess(httpAccess, signal, request.limits.deadlineMs, (executionNonce) =>
-			this.request<DataQueryResult>({
-				type: 'execute-query',
-				request: workerRequest,
-				executionNonce,
-			}),
+		const value = await this.withHttpAccess(
+			httpAccess,
+			signal,
+			request.limits.deadlineMs,
+			(executionNonce) =>
+				this.request({
+					type: 'execute-query',
+					request: workerRequest,
+					executionNonce,
+				}),
 		);
+		if (!isDataQueryResult(value)) throw new Error('Invalid DuckDB query result');
+		return value;
 	}
 
-	ping(): Promise<void> {
-		return this.request({ type: 'ping' });
+	async ping(): Promise<void> {
+		await this.request({ type: 'ping' });
 	}
 
 	async close(): Promise<void> {
@@ -246,11 +261,11 @@ class WorkerRuntime implements DuckDBWasmRuntime {
 		if (closeError) throw closeError;
 	}
 
-	private request<T>(request: RuntimeRequestInput): Promise<T> {
+	private request(request: RuntimeRequestInput): Promise<unknown> {
 		if (this.closed) return Promise.reject(new Error('DuckDB-Wasm worker is closed.'));
 		const id = this.nextId++;
-		return new Promise<T>((resolve, reject) => {
-			this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
+		return new Promise((resolve, reject) => {
+			this.pending.set(id, { resolve, reject });
 			try {
 				this.worker.postMessage({ ...request, id });
 			} catch (error) {
@@ -344,23 +359,22 @@ class WorkerRuntime implements DuckDBWasmRuntime {
 			} catch {}
 		};
 		signal?.addEventListener('abort', onAbort, { once: true });
-		let result: T | undefined;
-		let primaryError: unknown;
+		let outcome: { value: T } | { error: Error };
 		try {
-			result = await abortable(work(executionNonce), signal);
+			outcome = { value: await abortable(work(executionNonce), signal) };
 		} catch (error) {
-			primaryError = error;
-		} finally {
-			signal?.removeEventListener('abort', onAbort);
-			const active = this.detachHttpSession(session);
+			outcome = { error: asError(error) };
+		}
+		signal?.removeEventListener('abort', onAbort);
+		const active = this.detachHttpSession(session);
+		if ('error' in outcome) {
 			try {
 				active?.close();
-			} catch (error) {
-				if (primaryError === undefined) primaryError = error;
-			}
+			} catch {}
+			throw outcome.error;
 		}
-		if (primaryError !== undefined) throw asError(primaryError);
-		return result as T;
+		active?.close();
+		return outcome.value;
 	}
 
 	private detachHttpSession(expected?: DuckDBHttpSession): DuckDBHttpSession | undefined {

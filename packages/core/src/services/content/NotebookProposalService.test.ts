@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -207,7 +208,11 @@ describe('NotebookProposalService', () => {
 			.project(projectId)
 			.notebook(notebookId)
 			.proposal(proposal.proposal_id).meta;
-		const stored = await (await env.bucket.get(proposalPath))?.json<Record<string, unknown>>();
+		const stored = await (
+			await env.bucket.get(proposalPath)
+		)
+			?.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		if (!stored) throw new Error('expected proposal');
 		delete stored.capture_strategy;
 		await env.bucket.put(proposalPath, JSON.stringify(stored));
@@ -500,7 +505,9 @@ describe('NotebookProposalService', () => {
 		const proposal = await capture(instance);
 		const marker = await (
 			await env.bucket.get(paths.proposalPayloadMarker(projectId, notebookId, proposal.proposal_id))
-		)?.json<{ change_indexes: number[] }>();
+		)
+			?.json()
+			.then(z.object({ change_indexes: z.array(z.number()) }).parse);
 
 		expect(proposal.changes).toEqual([{ path: 'old.txt', operation: 'delete' }]);
 		expect(marker?.change_indexes).toEqual([]);
@@ -785,7 +792,9 @@ describe('NotebookProposalService', () => {
 			.project(projectId)
 			.notebook(notebookId)
 			.proposal(proposal.proposal_id).publication;
-		const stored = await (await env.bucket.get(publicationKey))!.json<Record<string, unknown>>();
+		const stored = await (await env.bucket.get(publicationKey))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		const actor = {
 			kind: 'user' as const,
 			verification: 'required' as const,
@@ -851,7 +860,9 @@ describe('NotebookProposalService', () => {
 			.project(projectId)
 			.notebook(notebookId)
 			.proposal(proposal.proposal_id).publication;
-		const stored = await (await env.bucket.get(publicationKey))!.json<Record<string, unknown>>();
+		const stored = await (await env.bucket.get(publicationKey))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await env.bucket.put(
 			publicationKey,
 			JSON.stringify({
@@ -2243,8 +2254,9 @@ describe('NotebookProposalService', () => {
 		const versionPath = paths.project(projectId).notebook(notebookId).version(versionId).meta;
 		const object = await env.bucket.get(versionPath);
 		if (!object) throw new Error('expected version');
-		const { git_source: _gitSource, ...legacyVersion } =
-			await object.json<Record<string, unknown>>();
+		const { git_source: _gitSource, ...legacyVersion } = await object
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await env.bucket.put(versionPath, JSON.stringify(legacyVersion));
 		const legacySource = {
 			provider: 'github',
@@ -2264,8 +2276,9 @@ describe('NotebookProposalService', () => {
 		const versionPath = paths.project(projectId).notebook(notebookId).version(versionId).meta;
 		const object = await env.bucket.get(versionPath);
 		if (!object) throw new Error('expected version');
-		const { git_source: _gitSource, ...legacyVersion } =
-			await object.json<Record<string, unknown>>();
+		const { git_source: _gitSource, ...legacyVersion } = await object
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await env.bucket.put(versionPath, JSON.stringify(legacyVersion));
 
 		await expect(
@@ -2277,8 +2290,9 @@ describe('NotebookProposalService', () => {
 		const versionPath = paths.project(projectId).notebook(notebookId).version(versionId).meta;
 		const object = await env.bucket.get(versionPath);
 		if (!object) throw new Error('expected version');
-		const { git_source: _gitSource, ...legacyVersion } =
-			await object.json<Record<string, unknown>>();
+		const { git_source: _gitSource, ...legacyVersion } = await object
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await env.bucket.put(versionPath, JSON.stringify(legacyVersion));
 
 		await expect(
@@ -2297,7 +2311,7 @@ describe('NotebookProposalService', () => {
 		const versionPath = paths.project(projectId).notebook(notebookId).version(versionId).meta;
 		const object = await env.bucket.get(versionPath);
 		if (!object) throw new Error('expected version');
-		const version = await object.json<Record<string, unknown>>();
+		const version = await object.json().then(z.record(z.string(), z.unknown()).parse);
 		version.git_source = {
 			provider: null,
 			repo: 'https://code.example.org/team/repo',

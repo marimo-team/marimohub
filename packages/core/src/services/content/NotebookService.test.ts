@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { publicationArtifactKey } from './localPublication';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { MemoryBucket } from '../../testing';
@@ -417,7 +418,7 @@ describe('NotebookService', () => {
 			expect(await codeObj!.text()).toBe('import marimo');
 
 			const sourceObj = await bucket.get(nb.source);
-			const source = await sourceObj!.json<any>();
+			const source = await sourceObj!.json().then(z.record(z.string(), z.unknown()).parse);
 			expect(source.type).toBe('local');
 			expect(source.current_version_id).toBeTruthy();
 		});
@@ -474,7 +475,9 @@ describe('NotebookService', () => {
 				ACTOR,
 			);
 			const stored = await bucket.get(paths.project(projectId).notebook(without.id).meta);
-			expect(await stored!.json<Record<string, unknown>>()).not.toHaveProperty('base_image');
+			expect(await stored!.json().then(z.record(z.string(), z.unknown()).parse)).not.toHaveProperty(
+				'base_image',
+			);
 		});
 
 		it('rolls back content blobs when the catalog write fails', async () => {
@@ -618,7 +621,9 @@ describe('NotebookService', () => {
 			expect(meta.status).toBe('draft');
 			expect(sync_token).toMatch(/^mhsync_/);
 			const nb = paths.project(projectId).notebook(meta.id);
-			const source = await (await bucket.get(nb.source))!.json<any>();
+			const source = await (await bucket.get(nb.source))!
+				.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			expect(source).toMatchObject({
 				type: 'git',
 				provider: 'github',
@@ -629,7 +634,9 @@ describe('NotebookService', () => {
 				sync_mode: 'push',
 				current_version_id: null,
 			});
-			const tokenRecord = await (await bucket.get(nb.integrationSyncToken))!.json<any>();
+			const tokenRecord = await (await bucket.get(nb.integrationSyncToken))!
+				.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			expect(tokenRecord.token_sha256).toBeTruthy();
 			expect(tokenRecord.token_sha256).not.toContain(sync_token);
 
@@ -701,7 +708,9 @@ describe('NotebookService', () => {
 				releaseMetaPut();
 				await expect(syncing).rejects.toThrow(NotFoundError);
 
-				const stored = await (await bucket.get(nb.meta))!.json<any>();
+				const stored = await (await bucket.get(nb.meta))!
+					.json()
+					.then(z.record(z.string(), z.unknown()).parse);
 				const snapshot = await catalog.getCurrentSnapshot();
 				const project = snapshot.projects.find((candidate) => candidate.id === projectId)!;
 				expect(stored.status).toBe('deleted');
@@ -822,7 +831,9 @@ describe('NotebookService', () => {
 			).rejects.toThrow();
 			spy.mockRestore();
 
-			const source = await (await bucket.get(nb.source))!.json<any>();
+			const source = await (await bucket.get(nb.source))!
+				.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			expect(source.commit).toBeNull();
 			expect(source.current_version_id).toBeNull();
 			expect(await notebooks.listVersions(projectId, meta.id)).toHaveLength(0);
@@ -1126,7 +1137,9 @@ describe('NotebookService', () => {
 
 			await notebooks.updateNotebook(projectId, created.id, { description: 'Mine' }, ACTOR);
 
-			const stored = await (await bucket.get(metaKey))!.json<any>();
+			const stored = await (await bucket.get(metaKey))!
+				.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			expect(raced).toBe(true);
 			expect(stored.title).toBe('Racer');
 			expect(stored.description).toBe('Mine');
@@ -1144,7 +1157,9 @@ describe('NotebookService', () => {
 			vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
 				if (!raced && key === metaKey && options?.onlyIfEtagMatches) {
 					raced = true;
-					const current = await (await bucket.get(metaKey))!.json<any>();
+					const current = await (await bucket.get(metaKey))!
+						.json()
+						.then(z.record(z.string(), z.unknown()).parse);
 					await realPut(
 						metaKey,
 						JSON.stringify({ ...current, title: 'Racer', updated_at: '2099-01-01T00:00:00.000Z' }),
@@ -1163,7 +1178,9 @@ describe('NotebookService', () => {
 				),
 			).rejects.toBeInstanceOf(PreconditionFailedError);
 
-			const stored = await (await bucket.get(metaKey))!.json<any>();
+			const stored = await (await bucket.get(metaKey))!
+				.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			expect(stored.title).toBe('Racer');
 			expect(stored.description).toBe('D');
 		});
@@ -1189,7 +1206,9 @@ describe('NotebookService', () => {
 				notebooks.updateNotebook(projectId, created.id, { title: 'Resurrected' }, ACTOR),
 			).rejects.toBeInstanceOf(NotFoundError);
 
-			const stored = await (await bucket.get(metaKey))!.json<any>();
+			const stored = await (await bucket.get(metaKey))!
+				.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			const snapshot = await catalog.getCurrentSnapshot();
 			const project = snapshot.projects.find((entry) => entry.id === projectId)!;
 			expect(stored.status).toBe('deleted');
@@ -1303,7 +1322,9 @@ describe('NotebookService', () => {
 			);
 			expect(cleared.base_image).toBeUndefined();
 			const stored = await bucket.get(paths.project(projectId).notebook(created.id).meta);
-			expect(await stored!.json<Record<string, unknown>>()).not.toHaveProperty('base_image');
+			expect(await stored!.json().then(z.record(z.string(), z.unknown()).parse)).not.toHaveProperty(
+				'base_image',
+			);
 		});
 
 		it('creates a new version when code changes', async () => {
@@ -1456,7 +1477,9 @@ describe('NotebookService', () => {
 					);
 					const source = await (await bucket.get(
 						paths.project(projectId).notebook(created.id).source,
-					))!.json<{ current_version_id: string }>();
+					))!
+						.json()
+						.then(z.object({ current_version_id: z.string() }).parse);
 					currentVid = source.current_version_id as typeof currentVid;
 				}
 			} finally {
@@ -1923,7 +1946,7 @@ describe('NotebookService', () => {
 			await notebooks.deleteNotebook(projectId, created.id, ACTOR);
 
 			const metaObj = await bucket.get(paths.project(projectId).notebook(created.id).meta);
-			const meta = await metaObj!.json<any>();
+			const meta = await metaObj!.json().then(z.record(z.string(), z.unknown()).parse);
 			expect(meta.status).toBe('deleted');
 
 			const snap = await catalog.getCurrentSnapshot();
@@ -2740,7 +2763,9 @@ describe('NotebookService', () => {
 		it('does not let a delayed legacy metadata write replace committed capture descriptors', async () => {
 			const { created, input, ver } = await artifactFixture();
 			const before = await captureState(created.id);
-			const metadata = await (await bucket.get(ver.meta))!.json<Record<string, unknown>>();
+			const metadata = await (await bucket.get(ver.meta))!
+				.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			await bucket.put(
 				ver.meta,
 				JSON.stringify({
@@ -3526,9 +3551,9 @@ describe('NotebookService', () => {
 			try {
 				for (let visit = 0; visit < 3; visit++) {
 					await notebooks.sweepDeletedNotebooks();
-					const cursor = await (await bucket.get('_system/notebook-gc-cursor.json'))!.json<{
-						next_at: number;
-					}>();
+					const cursor = await (await bucket.get('_system/notebook-gc-cursor.json'))!
+						.json()
+						.then(z.object({ next_at: z.number() }).parse);
 					clock.mockReturnValue(cursor.next_at);
 				}
 				expect(uploads.mock.calls.map(([, id]) => id)).toEqual([ids[0], ids[1], ids[0]]);
@@ -3569,9 +3594,9 @@ describe('NotebookService', () => {
 				notebooks: entry.notebooks.filter((notebook) => notebook.id !== ids[1]),
 			}));
 			await notebooks.sweepDeletedNotebooks();
-			const cursor = await (await bucket.get('_system/notebook-gc-cursor.json'))!.json<{
-				next_at: number;
-			}>();
+			const cursor = await (await bucket.get('_system/notebook-gc-cursor.json'))!
+				.json()
+				.then(z.object({ next_at: z.number() }).parse);
 			const clock = vi.spyOn(Date, 'now').mockReturnValue(cursor.next_at);
 			try {
 				await notebooks.sweepDeletedNotebooks();

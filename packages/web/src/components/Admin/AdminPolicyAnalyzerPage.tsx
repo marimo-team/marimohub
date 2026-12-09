@@ -1,3 +1,5 @@
+import { policySuiteSchemas } from '@marimo-hub/core/policy-suite';
+import { isRecord } from '@marimo-hub/core/validation';
 import { PROJECT_ROLES } from '@/lib/roles';
 import { useDeferredValue, useMemo, useRef, useState } from 'react';
 import type { Dispatch, ReactNode, RefObject, SetStateAction } from 'react';
@@ -70,24 +72,29 @@ const textAreaClass =
 
 function parseObject(value: string, label: string): Record<string, unknown> {
 	const parsed: unknown = JSON.parse(value);
-	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+	if (!isRecord(parsed)) {
 		throw new Error(`${label} must be a JSON object.`);
 	}
-	return parsed as Record<string, unknown>;
+	return parsed;
 }
+
+const { PolicySuiteV1Schema } = policySuiteSchemas();
+const draftSuiteSchema = PolicySuiteV1Schema.extend({
+	cases: PolicySuiteV1Schema.shape.cases.unwrap().array(),
+});
 
 function parseSuite(value: string, options?: { allowEmpty?: boolean }): PolicySuiteV1 {
 	const parsed: unknown = JSON.parse(value);
-	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+	if (!isRecord(parsed)) {
 		throw new Error('The suite must be a JSON object.');
 	}
-	const candidate = parsed as { schema_version?: unknown; cases?: unknown };
+	const candidate = parsed;
 	if (candidate.schema_version !== 1) throw new Error('Use suite schema version 1.');
 	if (!Array.isArray(candidate.cases)) throw new Error('The suite must contain a cases array.');
 	if (!options?.allowEmpty && candidate.cases.length === 0) {
 		throw new Error('Add at least 1 scenario before you run the suite.');
 	}
-	return parsed as PolicySuiteV1;
+	return draftSuiteSchema.parse(parsed);
 }
 
 function assertSuiteLimit(suite: PolicySuiteV1, maximum: number): void {
@@ -617,9 +624,10 @@ function SubjectStep({
 									autoComplete="off"
 									className={inputClass}
 									value={expectedLoginOutcome}
-									onChange={(event) =>
-										onExpectedLoginOutcomeChange(event.target.value as LoginOutcome)
-									}
+									onChange={(event) => {
+										const value = event.target.value;
+										if (value === 'allow' || value === 'deny') onExpectedLoginOutcomeChange(value);
+									}}
 								>
 									<option value="allow">Allow</option>
 									<option value="deny">Deny</option>
@@ -733,7 +741,12 @@ function ResourceStep({
 					translate="no"
 					className={inputClass}
 					value={action}
-					onChange={(event) => onActionChange(event.target.value as Action)}
+					onChange={(event) => {
+						const value = metadata.actions.find(
+							(entry) => entry.action === event.target.value,
+						)?.action;
+						if (value !== undefined) onActionChange(value);
+					}}
 				>
 					{metadata.actions.map((entry) => (
 						<option key={entry.action} value={entry.action}>
@@ -813,7 +826,11 @@ function ResourceStep({
 									autoComplete="off"
 									className={inputClass}
 									value={relationship}
-									onChange={(event) => onRelationshipChange(event.target.value as Relationship)}
+									onChange={(event) => {
+										const value = event.target.value;
+										if (value === 'owner' || value === 'member' || value === 'none')
+											onRelationshipChange(value);
+									}}
 								>
 									<option value="owner">Owner</option>
 									<option value="member">Member</option>
@@ -828,7 +845,10 @@ function ResourceStep({
 										autoComplete="off"
 										className={inputClass}
 										value={memberRole}
-										onChange={(event) => onMemberRoleChange(event.target.value as MemberRole)}
+										onChange={(event) => {
+											const value = PROJECT_ROLES.find((role) => role === event.target.value);
+											if (value !== undefined) onMemberRoleChange(value);
+										}}
 									>
 										{PROJECT_ROLES.map((role) => (
 											<option key={role} value={role}>
@@ -849,7 +869,10 @@ function ResourceStep({
 								autoComplete="off"
 								className={inputClass}
 								value={sessionMode}
-								onChange={(event) => onSessionModeChange(event.target.value as SessionMode)}
+								onChange={(event) => {
+									const value = event.target.value;
+									if (value === 'edit' || value === 'app') onSessionModeChange(value);
+								}}
 							>
 								<option value="edit">Edit</option>
 								<option value="app">App</option>
@@ -870,7 +893,10 @@ function ResourceStep({
 										autoComplete="off"
 										className={inputClass}
 										value={projectStatus}
-										onChange={(event) => onProjectStatusChange(event.target.value as ProjectStatus)}
+										onChange={(event) => {
+											const value = event.target.value;
+											if (value === 'active' || value === 'deleted') onProjectStatusChange(value);
+										}}
 									>
 										<option value="active">Active</option>
 										<option value="deleted">Deleted</option>
@@ -970,9 +996,13 @@ function ExpectedResultStep({
 							autoComplete="off"
 							className={inputClass}
 							value={expectedDenialCategory}
-							onChange={(event) =>
-								onExpectedDenialCategoryChange(event.target.value as DenialCategory | '')
-							}
+							onChange={(event) => {
+								const value =
+									event.target.value === ''
+										? ''
+										: DENIAL_CATEGORIES.find((category) => category === event.target.value);
+								if (value !== undefined) onExpectedDenialCategoryChange(value);
+							}}
 						>
 							<option value="">Any denial category</option>
 							{DENIAL_CATEGORIES.map((category) => (
@@ -1010,7 +1040,10 @@ function ExpectedResultStep({
 								autoComplete="off"
 								className={inputClass}
 								value={contextMode}
-								onChange={(event) => onContextModeChange(event.target.value as ContextMode)}
+								onChange={(event) => {
+									const value = event.target.value;
+									if (value === 'synthetic' || value === 'live-self') onContextModeChange(value);
+								}}
 							>
 								<option value="synthetic">Test Context</option>
 								<option value="live-self" disabled={!metadata.capabilities.live_self_context}>

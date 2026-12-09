@@ -37,8 +37,8 @@ import {
 	withCasRetry,
 } from '../catalog/cas';
 import type { KnownObject, SingletonClaimConfig } from '../catalog/cas';
-import { createSessionId } from '../../ids';
-import type { NotebookId, ProjectId, SandboxId, SessionId, UserId, VersionId } from '../../ids';
+import { createSessionId, ProjectId, SessionId } from '../../ids';
+import type { NotebookId, SandboxId, UserId, VersionId } from '../../ids';
 import { paths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
 import {
@@ -1844,7 +1844,7 @@ export class SessionService {
 					projectId:
 						prefix === paths.sessionsPrefix
 							? undefined
-							: (prefix.slice(paths.sessionsPrefix.length, -1) as ProjectId),
+							: ProjectId.parse(prefix.slice(paths.sessionsPrefix.length, -1)),
 					userId,
 					limit: 1000,
 					cursor,
@@ -2003,9 +2003,11 @@ export class SessionService {
 				.flatMap((session) =>
 					session.working_branch_version_id ? [session.working_branch_version_id] : [],
 				),
-			...sessions
-				.filter((session) => session.notebook_id === notebookId && session.source_version_id)
-				.map((session) => session.source_version_id as VersionId),
+			...sessions.flatMap((session) =>
+				session.notebook_id === notebookId && session.source_version_id
+					? [session.source_version_id]
+					: [],
+			),
 			// Reservations protect source before a session exists; retiring members protect it until reclamation.
 			...(pool?.members.flatMap((member) =>
 				member.source_version_id ? [member.source_version_id] : [],
@@ -3050,7 +3052,7 @@ export class SessionService {
 				JSON.stringify({ session_id: holder, claimed_at: new Date().toISOString() }),
 			parseHolder: (raw) =>
 				parseStored(AppClaimSchema, raw, paths.appClaim(projectId, notebookId)).session_id,
-			isHolderLive: (holder) => this.holdsLiveApp(projectId, notebookId, holder as SessionId),
+			isHolderLive: (holder) => this.holdsLiveApp(projectId, notebookId, SessionId.parse(holder)),
 			onReleaseError: (err) => {
 				this.metrics.increment('sessions.app_claim.release_error');
 				logOperationalError(
@@ -3086,7 +3088,7 @@ export class SessionService {
 			this.appClaimConfig(projectId, notebookId),
 			sessionId,
 		);
-		return { claimed: acquired, holder: holder as SessionId };
+		return { claimed: acquired, holder: SessionId.parse(holder) };
 	}
 
 	/**

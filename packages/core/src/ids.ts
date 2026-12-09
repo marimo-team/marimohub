@@ -9,7 +9,9 @@ import { monotonicFactory } from 'ulidx';
 export type SandboxId = string & { __brand: 'SandboxId' };
 export type ProjectId = string & { __brand: 'ProjectId' };
 export type NotebookId = string & { __brand: 'NotebookId' };
-export type HostNotebookId = string & { __brand: 'HostNotebookId' };
+export type HostNotebookId =
+	| `${ProjectId}:${NotebookId}`
+	| `${ProjectId}:${NotebookId}:${SessionId}`;
 export type SnapshotId = string & { __brand: 'SnapshotId' };
 export type VersionId = string & { __brand: 'VersionId' };
 export type ProposalId = string & { __brand: 'ProposalId' };
@@ -111,7 +113,11 @@ function defineId<T extends string>(name: string, regex: RegExp, body: () => str
 			assert(value);
 			return value;
 		},
-		create: () => body() as T,
+		create() {
+			const value = body();
+			assert(value);
+			return value;
+		},
 	};
 }
 
@@ -138,7 +144,7 @@ export const NotebookId = defineId<NotebookId>(
 );
 export const HostNotebookId = {
 	create(projectId: ProjectId, notebookId: NotebookId, sessionId?: SessionId): HostNotebookId {
-		return `${projectId}:${notebookId}${sessionId ? `:${sessionId}` : ''}` as HostNotebookId;
+		return sessionId ? `${projectId}:${notebookId}:${sessionId}` : `${projectId}:${notebookId}`;
 	},
 	parse(value: string): { projectId: ProjectId; notebookId: NotebookId; sessionId?: SessionId } {
 		const [projectId, notebookId, sessionId, extra] = value.split(':');

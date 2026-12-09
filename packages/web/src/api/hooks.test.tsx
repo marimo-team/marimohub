@@ -42,6 +42,15 @@ import { browseKeys, jobKeys, notebookKeys, projectKeys, sessionKeys } from './q
 
 const PID = 'proj-1';
 const NID = 'nb-1';
+const session = {
+	project_id: PID,
+	notebook_id: NID,
+	started_at: new Date(0).toISOString(),
+	last_heartbeat: new Date(0).toISOString(),
+	can: { attach: true, stop: true },
+	mode: 'edit',
+	status: 'running',
+};
 
 type FetchHandler = (url: RequestInfo | URL, init?: RequestInit | Request) => Promise<Response>;
 
@@ -569,7 +578,9 @@ describe('useStartSession', () => {
 	});
 
 	it('creates an edit session with no body at all', async () => {
-		const fetchMock = stubFetch(async () => jsonOk({ session_id: 'sess-1', status: 'running' }));
+		const fetchMock = stubFetch(async () =>
+			jsonOk({ ...session, session_id: 'sess-1', status: 'running' }),
+		);
 
 		const { result } = renderHookWithClient(() => useStartSession(PID, NID), { toaster: false });
 		await act(async () => {
@@ -584,7 +595,7 @@ describe('useStartSession', () => {
 
 	it('creates an app session with a JSON mode body', async () => {
 		const fetchMock = stubFetch(async () =>
-			jsonOk({ session_id: 'sess-1', mode: 'app', status: 'running' }),
+			jsonOk({ ...session, session_id: 'sess-1', mode: 'app', status: 'running' }),
 		);
 
 		const { result, client } = renderHookWithClient(() => useStartSession(PID, NID, 'app'), {
@@ -607,7 +618,9 @@ describe('useStartSession', () => {
 describe('app session replacement', () => {
 	it('sends the selected sandbox ID in one replacement request and refreshes the list', async () => {
 		const timeout = vi.spyOn(AbortSignal, 'timeout');
-		const fetchMock = stubFetch(async () => jsonOk({ session_id: 'sess-2', mode: 'app' }));
+		const fetchMock = stubFetch(async () =>
+			jsonOk({ ...session, session_id: 'sess-2', mode: 'app' }),
+		);
 		const { result, client } = renderHookWithClient(() => useRestartApp(PID, NID), {
 			toaster: false,
 		});
@@ -648,9 +661,9 @@ describe('edit session restart', () => {
 			if (method === 'DELETE' && String(url) === `${sessionsPath}/sess-1?wait=true&force=false`)
 				return stop();
 			if (method === 'GET' && String(url) === `${sessionsPath}/sess-1`)
-				return jsonOk({ session_id: 'sess-1', status: 'running' });
+				return jsonOk({ ...session, session_id: 'sess-1', status: 'running' });
 			if (method === 'POST' && String(url) === sessionsPath) {
-				return jsonOk({ session_id: 'sess-2', mode: 'app', status: 'running' });
+				return jsonOk({ ...session, session_id: 'sess-2', mode: 'app', status: 'running' });
 			}
 			throw new Error(`unexpected fetch: ${method} ${String(url)}`);
 		});

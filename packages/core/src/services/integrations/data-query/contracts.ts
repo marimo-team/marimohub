@@ -1,4 +1,4 @@
-import type { IntegrationVersionPin } from '../../../ports/integrations';
+import type { IntegrationVersionPin, TablePreview } from '../../../ports/integrations';
 import type { DuckDBHttpAccess } from '../data-preview/programs';
 import type { PostgresConnectionCapability } from '../../../ports/databaseBrowser';
 
@@ -9,6 +9,30 @@ export interface DataQueryResult {
 	rows: unknown[][];
 	truncated: boolean;
 	execution_ms?: number;
+}
+
+export function isTablePreview(value: unknown): value is TablePreview {
+	return (
+		typeof value === 'object' &&
+		value !== null &&
+		'columns' in value &&
+		Array.isArray(value.columns) &&
+		value.columns.every((column: unknown) => typeof column === 'string') &&
+		'rows' in value &&
+		Array.isArray(value.rows) &&
+		value.rows.every(Array.isArray)
+	);
+}
+
+export function isDataQueryResult(value: unknown): value is DataQueryResult {
+	return (
+		isTablePreview(value) &&
+		'truncated' in value &&
+		typeof value.truncated === 'boolean' &&
+		(!('execution_ms' in value) ||
+			value.execution_ms === undefined ||
+			typeof value.execution_ms === 'number')
+	);
 }
 
 export interface DataQueryStatement {

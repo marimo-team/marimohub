@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { formatCell, withOccurrenceKeys } from './tableValues';
 import {
 	forwardRef,
@@ -929,10 +930,7 @@ function keyedRows(rows: unknown[][]): { key: string; row: unknown[]; rowIndex: 
 
 function readStoredWorkspace(key: string): { draft: string; history: string[] } {
 	try {
-		const parsed = JSON.parse(localStorage.getItem(key) ?? '{}') as {
-			draft?: unknown;
-			history?: unknown;
-		};
+		const parsed = asRecord(JSON.parse(localStorage.getItem(key) ?? '{}')) ?? {};
 		return {
 			draft: typeof parsed.draft === 'string' ? parsed.draft : '',
 			history: Array.isArray(parsed.history)

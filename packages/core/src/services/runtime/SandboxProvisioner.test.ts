@@ -1,3 +1,4 @@
+import { LocalSourceSchema } from '../../schema';
 import { SessionRetirer } from './SessionRetirer';
 import { SessionService } from './SessionService';
 import { RuntimeCaptureClient } from './runtimeCapture';
@@ -4493,27 +4494,27 @@ describe('SandboxProvisioner', () => {
 
 			// A new version was cut (initial + this one) and source points at it.
 			expect(await env.notebooks.listVersions(project.id, created.id)).toHaveLength(2);
-			const source = await (await env.bucket.get(nb.source))!.json<any>();
+			const source = await (await env.bucket.get(nb.source))!.json().then(LocalSourceSchema.parse);
 			const ver = nb.version(source.current_version_id);
 
 			// HTML + session snapshots landed in that version's folder, with descriptors.
 			expect(
 				await (
 					await env.bucket.get(
-						ver.capture(source.publication.versions[0].html_snapshot.capture_id).html,
+						ver.capture(source.publication!.versions[0].html_snapshot!.capture_id!).html,
 					)
 				)?.text(),
 			).toBe('<html>output</html>');
 			expect(
 				await (
 					await env.bucket.get(
-						ver.capture(source.publication.versions[0].session_snapshot.capture_id).session,
+						ver.capture(source.publication!.versions[0].session_snapshot!.capture_id!).session,
 					)
 				)?.text(),
 			).toBe('{"version":"1"}');
-			const verMeta = source.publication.versions[0];
-			expect(verMeta.html_snapshot.size_bytes).toBeGreaterThan(0);
-			expect(verMeta.session_snapshot.size_bytes).toBeGreaterThan(0);
+			const verMeta = source.publication!.versions[0];
+			expect(verMeta.html_snapshot!.size_bytes).toBeGreaterThan(0);
+			expect(verMeta.session_snapshot!.size_bytes).toBeGreaterThan(0);
 
 			expect(calls.destroy).toBe(1);
 		});

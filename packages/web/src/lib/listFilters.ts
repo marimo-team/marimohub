@@ -29,7 +29,7 @@ export function readListFilters<Status extends string>(
 				}
 			: {}),
 		tag: readParam('tag'),
-		status: statuses.some((option) => option.value === status) ? (status as Status) : undefined,
+		status: statuses.find((option) => option.value === status)?.value,
 	};
 }
 

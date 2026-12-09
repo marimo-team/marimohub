@@ -22,17 +22,17 @@ export type NotificationBackend = (typeof NOTIFICATION_BACKENDS)[number];
 export function notificationBackends(env: Env): NotificationBackend[] {
 	const values =
 		parseList(env.MARIMOHUB_NOTIFY_BACKENDS)?.map((value) => value.toLowerCase()) ?? [];
-	const unsupported = values.filter(
-		(value): value is string => !NOTIFICATION_BACKENDS.includes(value as NotificationBackend),
-	);
-	if (unsupported.length > 0) {
+	const isBackend = (value: string): value is NotificationBackend =>
+		NOTIFICATION_BACKENDS.some((backend) => backend === value);
+	if (!values.every(isBackend)) {
+		const unsupported = values.filter((value) => !isBackend(value));
 		throw new ConfigError(
 			`Invalid MARIMOHUB_NOTIFY_BACKENDS: ${unsupported.join(', ')} ` +
 				`(expected ${NOTIFICATION_BACKENDS.join(', ')})`,
 			{ variable: 'MARIMOHUB_NOTIFY_BACKENDS', docs: 'docs/notifications.md' },
 		);
 	}
-	return [...new Set(values)] as NotificationBackend[];
+	return [...new Set(values)];
 }
 
 const BACKEND_KIND_VARIABLES: Record<NotificationBackend, string> = {

@@ -113,7 +113,7 @@ export function ListFilters<Status extends string>({
 							...values,
 							q: formValue(data, 'q'),
 							tag: formValue(data, 'tag'),
-							status: formValue(data, 'status') as Status | undefined,
+							status: statuses.find((option) => option.value === formValue(data, 'status'))?.value,
 						});
 					}}
 					className="mt-2 rounded-lg border bg-card p-2 shadow-xs"

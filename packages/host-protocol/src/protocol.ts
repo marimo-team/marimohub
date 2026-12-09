@@ -203,7 +203,11 @@ export function errorResponse(error: unknown, statusOf?: ErrorStatus): Response 
 		503: HostProblemError.unavailable,
 	};
 	const detail =
-		status >= 500 ? 'The host could not complete the request' : (error as Error).message;
+		status >= 500
+			? 'The host could not complete the request'
+			: error instanceof Error
+				? error.message
+				: 'Request failed';
 	const factory = factories[status];
 	if (factory) return factory(detail).toResponse();
 	// The protocol has no rate-limit type; `unavailable` tells clients to retry later.
@@ -237,7 +241,7 @@ export function acceptsEvent(types: EventKinds, kind: string): boolean {
 	);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 

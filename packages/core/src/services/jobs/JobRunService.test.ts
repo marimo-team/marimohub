@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { ulid } from 'ulidx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
@@ -517,10 +518,14 @@ describe('JobRunService', () => {
 		const mutation = runs.withJobMutation(job, () => blocked);
 		await vi.advanceTimersByTimeAsync(0);
 		const key = paths.jobOperationClaim(pid, nid, job.id);
-		const first = await (await env.bucket.get(key))!.json<{ holder: string }>();
+		const first = await (await env.bucket.get(key))!
+			.json()
+			.then(z.object({ holder: z.string() }).parse);
 
 		await vi.advanceTimersByTimeAsync(10_001);
-		const renewed = await (await env.bucket.get(key))!.json<{ holder: string }>();
+		const renewed = await (await env.bucket.get(key))!
+			.json()
+			.then(z.object({ holder: z.string() }).parse);
 		expect(Number(renewed.holder.split(':')[0])).toBeGreaterThan(
 			Number(first.holder.split(':')[0]),
 		);

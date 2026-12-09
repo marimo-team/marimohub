@@ -665,7 +665,15 @@ describe.skipIf(!url)('PostgreSQL metadata (live)', () => {
 			Array.from({ length: 8 }, (_, index) =>
 				store.transactions.run(index % 2 ? ['b', 'a'] : ['a', 'b'], async (tx) => {
 					const object = (await tx.records.get(key))!;
-					const { count } = await object.json<{ count: number }>();
+					const value = await object.json();
+					if (
+						!value ||
+						typeof value !== 'object' ||
+						!('count' in value) ||
+						typeof value.count !== 'number'
+					)
+						throw new Error('Invalid counter');
+					const { count } = value;
 					await tx.records.put(key, JSON.stringify({ count: count + 1 }), {
 						onlyIfEtagMatches: object.etag,
 					});

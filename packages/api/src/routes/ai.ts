@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 /**
  * OpenAI-compatible AI proxy for managed-AI notebooks (`/api/ai/v1`).
  *
@@ -56,10 +57,10 @@ async function forward(c: Context<AiEnv>, path: string): Promise<Response> {
 	let payload: Record<string, unknown>;
 	try {
 		const body: unknown = await c.req.json();
-		if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+		if (!isRecord(body)) {
 			return openAiError('Expected a JSON object', 'invalid_request_error', 400);
 		}
-		payload = body as Record<string, unknown>;
+		payload = body;
 	} catch {
 		return openAiError('Invalid JSON body', 'invalid_request_error', 400);
 	}

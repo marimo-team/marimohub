@@ -97,19 +97,16 @@ function rejectBedrockOrphans(env: Env): void {
 	);
 }
 
-const CHAT_TIMEOUT_VARS = {
-	taskTimeoutSeconds: 'MARIMOHUB_AI_CHAT_TASK_TIMEOUT_SECONDS',
-	permissionTimeoutSeconds: 'MARIMOHUB_AI_CHAT_PERMISSION_TIMEOUT_SECONDS',
-} as const;
+const CHAT_TIMEOUT_VARS = [
+	['taskTimeoutSeconds', 'MARIMOHUB_AI_CHAT_TASK_TIMEOUT_SECONDS'],
+	['permissionTimeoutSeconds', 'MARIMOHUB_AI_CHAT_PERMISSION_TIMEOUT_SECONDS'],
+] as const;
 
 /** Project chat budgets; undefined when `MARIMOHUB_AI_CHAT=off`. */
 function chatConfig(env: Env): ChatConfig | undefined {
 	if (!parseOnOff(env, 'MARIMOHUB_AI_CHAT', { fallback: true, docs: DOCS })) return undefined;
 	const config: ChatConfig = { ...DEFAULT_CHAT_CONFIG };
-	for (const [field, variable] of Object.entries(CHAT_TIMEOUT_VARS) as [
-		keyof ChatConfig,
-		string,
-	][]) {
+	for (const [field, variable] of CHAT_TIMEOUT_VARS) {
 		const value = parseIntEnv(env, variable);
 		if (value === undefined) continue;
 		if (value < 30 || value > 900)

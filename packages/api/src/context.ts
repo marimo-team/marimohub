@@ -1,3 +1,4 @@
+import { Millis } from '@marimo-hub/core/duration';
 import type { PersonalOAuthProfiles } from '@marimo-hub/core/ports/integrations';
 import type { ChatTraceBatch } from './chat/tracing';
 import { DEFAULT_MAX_QUEUED_RUNS_PER_JOB } from '@marimo-hub/core';
@@ -29,7 +30,6 @@ import type {
 	ProjectIntegrationsService,
 	ChatTraceDestination,
 	KernelProbe,
-	Millis,
 	Metrics,
 	Notifier,
 	OrgIntegrationsService,
@@ -120,15 +120,15 @@ export interface JobsConfig {
 }
 
 export const DEFAULT_JOBS_CONFIG: JobsConfig = {
-	tickMs: 60_000 as Millis,
+	tickMs: Millis.minutes(1),
 	maxConcurrentRuns: 5,
 	maxConcurrentRunsPerProject: 2,
 	maxQueuedRunsPerJob: DEFAULT_MAX_QUEUED_RUNS_PER_JOB,
 	maxPerNotebook: 5,
-	defaultTimeoutMs: 1_800_000 as Millis,
-	maxTimeoutMs: 14_400_000 as Millis,
-	runRetentionMs: (30 * 24 * 3_600_000) as Millis,
-	catchupWindowMs: 600_000 as Millis,
+	defaultTimeoutMs: Millis.minutes(30),
+	maxTimeoutMs: Millis.hours(4),
+	runRetentionMs: Millis.days(30),
+	catchupWindowMs: Millis.minutes(10),
 };
 
 export interface SandboxComputeProfile {

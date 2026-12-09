@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServices, paths } from '@marimo-hub/core';
 import type { JobDefinition, JobRun, UserId } from '@marimo-hub/core';
@@ -469,7 +470,9 @@ describe('project run history routes', () => {
 		);
 		await trigger({ app: 'shared' }, restricted);
 		const key = paths.project(job.project_id).notebook(n.id).meta;
-		const meta = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const meta = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(
 			key,
 			JSON.stringify({

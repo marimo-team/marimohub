@@ -337,7 +337,7 @@ app.openapi(testDestination, async (c) => {
 	const resultScope = `${user.id}:${routeId}`;
 	const deliveryScope = `${resultScope}:external-delivery`;
 	const respond = (data: unknown) => {
-		const destination = data as z.infer<typeof AlertDestinationResponseSchema>;
+		const destination = AlertDestinationResponseSchema.parse(data);
 		c.header('ETag', etagFor(destination.updated_at));
 		return c.json({ success: true, data: destination }, 200);
 	};

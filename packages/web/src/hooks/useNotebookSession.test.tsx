@@ -21,11 +21,13 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 		notebook_id: NID,
 		project_id: PID,
 		status: 'running',
+		mode: 'edit',
+		can: { attach: !('sandbox_url' in overrides) || !!overrides.sandbox_url, stop: true },
 		started_at: '2025-03-05T14:00:00Z',
 		last_heartbeat: '2025-03-05T14:00:00Z',
 		sandbox_url: 'https://sandbox.example/kernel',
 		...overrides,
-	} as Session;
+	};
 }
 
 async function settleHook(): Promise<void> {

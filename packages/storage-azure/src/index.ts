@@ -219,7 +219,7 @@ export class AzureStorage implements Bucket {
 				httpMetadata: { contentType: response.contentType },
 				customMetadata: response.metadata,
 				text: async () => decode(),
-				json: async <T = unknown>() => parseBucketJson<T>(decode()),
+				json: async () => parseBucketJson(decode()),
 				bytes: async () => bodyBytes,
 			};
 		} catch (err) {

@@ -8,7 +8,7 @@ interface SearchKindPresentation {
 	icon: LucideIcon;
 }
 
-const searchKinds: Partial<Record<SearchKind, SearchKindPresentation>> = {
+const searchKinds: Readonly<Record<string, SearchKindPresentation | undefined>> = {
 	notebook: { label: 'Notebooks', singular: 'Notebook', icon: BookOpen },
 	code: { label: 'Code', singular: 'Code', icon: Braces },
 	output: { label: 'Outputs', singular: 'Output', icon: Text },
@@ -16,12 +16,12 @@ const searchKinds: Partial<Record<SearchKind, SearchKindPresentation>> = {
 	namespace: { label: 'Namespaces', singular: 'Namespace', icon: Layers },
 	table: { label: 'Tables', singular: 'Table', icon: Table2 },
 	column: { label: 'Columns', singular: 'Column', icon: Columns3 },
-};
+} satisfies Partial<Record<SearchKind, SearchKindPresentation>>;
 
 // A newer server may return kinds this client does not know yet.
 export function searchKind(kind: string): SearchKindPresentation {
 	return (
-		(Object.hasOwn(searchKinds, kind) ? searchKinds[kind as SearchKind] : undefined) ?? {
+		(Object.hasOwn(searchKinds, kind) ? searchKinds[kind] : undefined) ?? {
 			label: kind,
 			singular: kind,
 			icon: Search,

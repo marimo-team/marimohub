@@ -105,7 +105,7 @@ changeRequestRoutes.openapi(openChangeRequest, async (c) => {
 	);
 	await loadAuthorizedNotebookMeta(deps, project, nid, user, 'change-request.publish');
 	const routeId = changeRequestRouteId(pid, nid, sid);
-	const data = await idempotentCreate(c, routeId, async () => {
+	const data = await idempotentCreate(c, routeId, ChangeRequestResponse.parse, async () => {
 		const proposalId = await changeRequestProposalId(user.id, routeId, idempotencyKey);
 		return publishNotebookProposal(c, project, nid, sid, proposalId, request);
 	});

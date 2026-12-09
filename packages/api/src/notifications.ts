@@ -87,9 +87,7 @@ function scheduleDelivery(
 	const delivery = () =>
 		Promise.resolve()
 			.then(makeNotification)
-			.then((rendered) =>
-				deliver((Array.isArray(rendered) ? rendered : [rendered]) as readonly Notification[]),
-			)
+			.then((rendered) => deliver('kind' in rendered ? [rendered] : rendered))
 			.then((outcome) => {
 				if (outcome === 'partial') {
 					logEvent({

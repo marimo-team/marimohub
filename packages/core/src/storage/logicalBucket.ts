@@ -1,7 +1,25 @@
 import { assertValidBucketListLimit, compareBucketKeys } from '../ports/bucket';
-import type { Bucket, BucketListOptions, BucketListResult, BucketObject } from '../ports/bucket';
+import type {
+	BucketGetOptions,
+	BucketGetResult,
+	BucketObjectBody,
+	Bucket,
+	BucketListOptions,
+	BucketListResult,
+	BucketObject,
+} from '../ports/bucket';
 import type { HubStorage, MetadataStore } from '../ports/metadata';
 import { classifyMetadataKey, METADATA_MANIFEST_VERSION } from './metadataKeys';
+
+function delegatedGet(select: (key: string) => Pick<Bucket, 'get'>): Bucket['get'] {
+	function get(key: string): Promise<BucketObjectBody | null>;
+	function get(key: string, options?: BucketGetOptions): Promise<BucketGetResult>;
+	function get(key: string, options?: BucketGetOptions): Promise<BucketGetResult> {
+		const target = select(key);
+		return options === undefined ? target.get(key) : target.get(key, options);
+	}
+	return get;
+}
 
 export function createLogicalStorage(
 	rawArtifacts: Bucket,
@@ -157,7 +175,7 @@ export function createLogicalStorage(
 	}
 
 	const logicalBucket: Bucket = {
-		get: ((key, options) => store(key).get(key, options)) as Bucket['get'],
+		get: delegatedGet(store),
 		head: (key) => store(key).head(key),
 		put: (key, value, options) => store(key).put(key, value, options),
 		async delete(keys) {
@@ -202,10 +220,10 @@ export function createLogicalStorage(
 	}
 	const artifacts: Bucket = {
 		...logicalBucket,
-		get: ((key, options) => {
+		get: delegatedGet((key) => {
 			artifactKey(key);
-			return rawArtifacts.get(key, options);
-		}) as Bucket['get'],
+			return rawArtifacts;
+		}),
 		head: (key) => {
 			artifactKey(key);
 			return rawArtifacts.head(key);

@@ -1,3 +1,4 @@
+import { SessionSchema } from '@marimo-hub/core';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { Session } from '@marimo-hub/core';
 import { seed } from './seed';
@@ -13,7 +14,7 @@ test.each([1, 5, 200])('terminal fixture distribution and ages with %i projects'
 	do {
 		const page = await fixture.bucket.list({ prefix: '_system/sessions/', cursor });
 		for (const object of page.objects) {
-			sessions.push(await (await fixture.bucket.get(object.key))!.json<Session>());
+			sessions.push(await (await fixture.bucket.get(object.key))!.json().then(SessionSchema.parse));
 		}
 		cursor = page.cursor;
 	} while (cursor);

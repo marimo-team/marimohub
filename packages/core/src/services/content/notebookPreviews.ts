@@ -1,3 +1,4 @@
+import { PromiseMemo } from '../../cache';
 import { utcTimestamp } from '../../stringFormats';
 import { z } from 'zod';
 import {
@@ -171,3 +172,5 @@ export function previewExpired(record: Pick<NotebookPreview, 'expires_at'>): boo
 export function previewAvailable(record: Pick<NotebookPreview, 'state' | 'expires_at'>): boolean {
 	return record.state === 'active' && !previewExpired(record);
 }
+
+export const previewRecordReads = PromiseMemo.namespace<NotebookPreview>();

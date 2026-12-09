@@ -1,3 +1,4 @@
+import { asRecord } from './internal/validation';
 import {
 	PublicationActorSchema,
 	SignedPreparationSchema,
@@ -455,7 +456,17 @@ export function withMemberIdentityRules<T extends z.ZodType>(
 		identities?: string;
 	} = {},
 ) {
-	const select = options.select ?? ((value: z.output<T>) => value as MemberIdentityFields);
+	const select =
+		options.select ??
+		((value: unknown): MemberIdentityFields => {
+			const member = asRecord(value);
+			return {
+				user_id: member?.user_id,
+				email: member?.email,
+				group: member?.group,
+				role: typeof member?.role === 'string' ? member.role : undefined,
+			};
+		});
 	return schema
 		.refine(
 			(value) => {

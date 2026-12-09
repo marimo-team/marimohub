@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import type { IntegrationQueryGate, QueryReadinessCheck } from '@marimo-hub/core';
 import { parseOnOff } from './env';
 import type { Env } from './env';
@@ -43,7 +44,7 @@ export function postgresTransportGate(
 ): IntegrationQueryGate {
 	return ({ kind, config }) => {
 		if (kind !== 'postgres') return;
-		const mode = (config as { ssl?: { mode?: unknown } } | null)?.ssl?.mode;
+		const mode = asRecord(asRecord(config)?.ssl)?.mode;
 		if (
 			(mode === 'disable' || mode === 'prefer' || mode === 'require') &&
 			!features.allowInsecureTransport

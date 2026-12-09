@@ -289,7 +289,7 @@ export class GcsStorage implements Bucket {
 			size,
 			uploaded: uploaded ? new Date(uploaded) : new Date(),
 			text: async () => decode(),
-			json: async <T = unknown>() => parseBucketJson<T>(decode()),
+			json: async () => parseBucketJson(decode()),
 			bytes: async () => bodyBytes,
 		};
 	}
