@@ -1,5 +1,6 @@
+import { assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import { ACTOR, uid } from '@marimo-hub/core/testing';
 import { composeAuthenticators, createCliAuthorizationId, ProjectId } from '@marimo-hub/core';
@@ -33,7 +34,7 @@ describe('CLI authorization routes', () => {
 	});
 
 	async function approve(overrides: Record<string, unknown> = {}) {
-		return expectOk<{ redirect_uri: string; expires_at: string }>(
+		return expectOk(
 			await request('POST', '/me/cli-authorizations', {
 				callback_uri: CALLBACK,
 				state: STATE,
@@ -42,19 +43,13 @@ describe('CLI authorization routes', () => {
 				expires_in_days: 30,
 				...overrides,
 			}),
+			'auth.cli.approve',
 			201,
 		);
 	}
 
 	async function requestDevice(grant?: TokenGrant) {
-		return expectOk<{
-			device_code: string;
-			user_code: string;
-			verification_uri: string;
-			verification_uri_complete: string;
-			expires_in: number;
-			interval: number;
-		}>(
+		return expectOk(
 			await app.request(
 				grant ? '/api/cli/v1/device-authorizations/scoped' : '/api/cli/v1/device-authorizations',
 				{
@@ -63,6 +58,7 @@ describe('CLI authorization routes', () => {
 					body: JSON.stringify({ code_challenge: CHALLENGE, ...(grant ? { grant } : {}) }),
 				},
 			),
+			grant ? 'auth.cli.device.requestScoped' : 'auth.cli.device.request',
 		);
 	}
 
@@ -78,7 +74,7 @@ describe('CLI authorization routes', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ code, code_verifier: VERIFIER }),
 		});
-		const exchanged = await expectOk<{ token: string }>(exchangeResponse);
+		const exchanged = await expectOk(exchangeResponse, 'auth.cli.exchange');
 		expect(exchanged.token).toMatch(/^mhub_pat_/);
 		expect(exchangeResponse.headers.get('Cache-Control')).toBe('no-store');
 		expect(exchangeResponse.headers.get('Pragma')).toBe('no-cache');
@@ -87,21 +83,23 @@ describe('CLI authorization routes', () => {
 			...makeTestDeps(bucket),
 			authenticator: testApiAuthenticator(bucket),
 		});
-		const me = await expectOk<{ id: string }>(
+		const me = await expectOk(
 			await patApp.request('/api/v1/me', {
 				headers: { authorization: `Bearer ${exchanged.token}` },
 			}),
+			'me',
 		);
 		expect(me.id).toBe(ACTOR);
 	});
 
 	it('carries a narrowed grant through scoped loopback approval', async () => {
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await request('POST', '/projects', { name: 'Scoped', description: 'd' }),
+			'projects.create',
 			201,
 		);
 		const grant = { actions: ['project.read'], projects: [project.id] };
-		const approved = await expectOk<{ redirect_uri: string }>(
+		const approved = await expectOk(
 			await request('POST', '/me/cli-authorizations/scoped', {
 				callback_uri: CALLBACK,
 				state: STATE,
@@ -111,6 +109,7 @@ describe('CLI authorization routes', () => {
 				requested_grant: FULL_GRANT,
 				grant,
 			}),
+			'auth.cli.approveScoped',
 			201,
 		);
 		const code = new URL(approved.redirect_uri).searchParams.get('code')!;
@@ -121,13 +120,14 @@ describe('CLI authorization routes', () => {
 				body: JSON.stringify({ code, code_verifier: VERIFIER }),
 			}),
 		);
-		const [listed] = await expectOk<{ grant?: unknown }[]>(await request('GET', '/me/tokens'));
+		const [listed] = await expectOk(await request('GET', '/me/tokens'), 'auth.tokens.list');
 		expect(listed.grant).toEqual(grant);
 	});
 
 	it('rejects loopback widening with 400 before creating an authorization', async () => {
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await request('POST', '/projects', { name: 'Narrow', description: 'd' }),
+			'projects.create',
 			201,
 		);
 		await expectError(
@@ -146,7 +146,7 @@ describe('CLI authorization routes', () => {
 			400,
 			'BAD_REQUEST',
 		);
-		expect(await expectOk<unknown[]>(await request('GET', '/me/tokens'))).toEqual([]);
+		expect(await expectOk(await request('GET', '/me/tokens'))).toEqual([]);
 	});
 
 	it('rejects grants on the legacy loopback endpoint', async () => {
@@ -178,7 +178,7 @@ describe('CLI authorization routes', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ device_code: device.device_code, code_verifier: VERIFIER }),
 		});
-		expect(await expectOk<{ status: string }>(pendingResponse, 202)).toEqual({
+		expect(await expectOk(pendingResponse, 202)).toEqual({
 			status: 'authorization_pending',
 		});
 		expect(pendingResponse.headers.get('Cache-Control')).toBe('no-store');
@@ -196,7 +196,7 @@ describe('CLI authorization routes', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ device_code: device.device_code, code_verifier: VERIFIER }),
 		});
-		const exchanged = await expectOk<{ token: string }>(tokenResponse);
+		const exchanged = await expectOk(tokenResponse, 'auth.cli.device.poll');
 		expect(exchanged.token).toMatch(/^mhub_pat_/);
 		expect(tokenResponse.headers.get('Cache-Control')).toBe('no-store');
 
@@ -217,7 +217,7 @@ describe('CLI authorization routes', () => {
 			'GET',
 			`/me/cli-device-authorizations/${device.user_code}`,
 		);
-		const preview = await expectOk<{ status: string; expires_at: string }>(previewResponse);
+		const preview = await expectOk(previewResponse, 'auth.cli.device.preview');
 		expect(preview).toMatchObject({ status: 'legacy' });
 		expect(preview).not.toHaveProperty('requested_grant');
 		expect(previewResponse.headers.get('Cache-Control')).toBe('no-store');
@@ -229,8 +229,9 @@ describe('CLI authorization routes', () => {
 			'GET',
 			`/me/cli-device-authorizations/${device.user_code}`,
 		);
-		const preview = await expectOk<{ status: string; requested_grant: unknown }>(previewResponse);
+		const preview = await expectOk(previewResponse, 'auth.cli.device.preview');
 		expect(preview.status).toBe('scoped');
+		assert(preview.status === 'scoped');
 		expect(preview.requested_grant).toEqual(FULL_GRANT);
 		expect(previewResponse.headers.get('Cache-Control')).toBe('no-store');
 
@@ -250,7 +251,7 @@ describe('CLI authorization routes', () => {
 				body: JSON.stringify({ device_code: device.device_code, code_verifier: VERIFIER }),
 			}),
 		);
-		const [listed] = await expectOk<{ grant?: unknown }[]>(await request('GET', '/me/tokens'));
+		const [listed] = await expectOk(await request('GET', '/me/tokens'), 'auth.tokens.list');
 		expect(listed.grant).toEqual(grant);
 	});
 
@@ -289,8 +290,9 @@ describe('CLI authorization routes', () => {
 
 	it('does not disclose inaccessible projects during device approval', async () => {
 		const other = createTestApi({ bucket, userId: uid('other-user') }).request;
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await other('POST', '/projects', { name: 'Private', description: 'd' }),
+			'projects.create',
 			201,
 		);
 		const device = await requestDevice({ actions: '*', projects: [ProjectId.parse(project.id)] });
@@ -351,16 +353,13 @@ describe('CLI authorization routes', () => {
 		deps.sandbox.appBaseUrl = 'https://hub.example.com/marimohub';
 		const publicApp = createApi(deps);
 
-		const device = await expectOk<{
-			user_code: string;
-			verification_uri: string;
-			verification_uri_complete: string;
-		}>(
+		const device = await expectOk(
 			await publicApp.request('http://api.internal/api/cli/v1/device-authorizations', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ code_challenge: CHALLENGE }),
 			}),
+			'auth.cli.device.request',
 		);
 
 		expect(device.verification_uri).toBe('https://hub.example.com/marimohub/cli/device');
@@ -627,8 +626,9 @@ describe('CLI authorization routes', () => {
 			'UNAUTHORIZED',
 		);
 
-		const created = await expectOk<{ token: string }>(
+		const created = await expectOk(
 			await request('POST', '/me/tokens', { name: 'existing' }),
+			'auth.tokens.create',
 			201,
 		);
 		const deps = makeTestDeps(bucket);
@@ -729,9 +729,7 @@ describe('CLI authorization routes', () => {
 			body: JSON.stringify({ code, code_verifier: VERIFIER }),
 		});
 
-		const listed = await expectOk<{ name: string; expires_at?: string }[]>(
-			await request('GET', '/me/tokens'),
-		);
+		const listed = await expectOk(await request('GET', '/me/tokens'), 'auth.tokens.list');
 		expect(listed).toHaveLength(1);
 		expect(listed[0]).toMatchObject({ name: 'mohub CLI' });
 		expect(listed[0].expires_at).toBeTruthy();

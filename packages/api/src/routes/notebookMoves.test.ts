@@ -107,8 +107,9 @@ describe('POST notebook move', () => {
 				},
 			},
 		});
-		const projects = await expectOk<{ items: { id: string }[] }>(
+		const projects = await expectOk(
 			await scoped.request('GET', '/projects?managed_only=true'),
+			'projects.list',
 		);
 		expect(projects.items.map((project) => project.id)).toEqual([source.id]);
 		await expectError(
@@ -326,12 +327,16 @@ describe('POST notebook move', () => {
 			409,
 			'MOVE_IN_PROGRESS',
 		);
-		const [listed] = await expectPage(await api.request('GET', `/projects/${source.id}/notebooks`));
+		const [listed] = await expectPage(
+			await api.request('GET', `/projects/${source.id}/notebooks`),
+			'notebooks.list',
+		);
 		expect(listed.moving).toEqual({ destination_project_id: destination.id });
 		await expectOk(await api.request('DELETE', path));
 		await expectOk(await api.request('GET', `/projects/${source.id}/notebooks/${notebook.id}`));
 		const [restored] = await expectPage(
 			await api.request('GET', `/projects/${source.id}/notebooks`),
+			'notebooks.list',
 		);
 		expect(restored).not.toHaveProperty('moving');
 		await expectError(await api.request('DELETE', path), 404, 'NOT_FOUND');
@@ -576,8 +581,9 @@ describe('POST notebook move', () => {
 			ACTOR,
 		);
 		const member = createTestApi({ bucket, userId });
-		const result = await expectOk<{ items: { id: string }[] }>(
+		const result = await expectOk(
 			await member.request('GET', '/projects?managed_only=true'),
+			'projects.list',
 		);
 		expect(result.items.map((item) => item.id)).toEqual([destination.id]);
 	});

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { spawn } from 'node:child_process';
 
 export interface PythonCase {
@@ -78,7 +79,9 @@ export function runPythonCases(
 			}
 			let results: PythonCaseResult[];
 			try {
-				results = JSON.parse(Buffer.concat(stdout).toString()) as PythonCaseResult[];
+				results = z
+					.array(z.object({ status: z.number().int(), stdout: z.string(), stderr: z.string() }))
+					.parse(JSON.parse(Buffer.concat(stdout).toString()));
 			} catch (error) {
 				reject(new Error('python case harness produced no result document', { cause: error }));
 				return;

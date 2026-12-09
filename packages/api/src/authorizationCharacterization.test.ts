@@ -10,7 +10,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NotebookId, ProjectId, UserId } from '@marimo-hub/core';
 import type {
 	Authenticator,
-	Event,
 	ResourceSecurityPolicy,
 	SubjectSecurityContext,
 } from '@marimo-hub/core';
@@ -20,7 +19,13 @@ import {
 	makeSubjectContext,
 	MemoryBucket,
 } from '@marimo-hub/core/testing';
-import { createInitializedBucket, createTestApi, expectError, expectOk } from './testing';
+import {
+	createInitializedBucket,
+	createTestApi,
+	expectError,
+	expectOk,
+	expectCreatedSession,
+} from './testing';
 
 const OWNER = UserId.parse('char-owner');
 const VIEWER = UserId.parse('char-viewer');
@@ -35,8 +40,9 @@ function apiFor(bucket: MemoryBucket, userId: UserId, deps = {}) {
 type TestApi = ReturnType<typeof createTestApi>;
 
 async function createProject(api: TestApi, name = 'char'): Promise<string> {
-	const project = await expectOk<{ id: string }>(
+	const project = await expectOk(
 		await api.request('POST', '/projects', { name, description: '' }),
+		'projects.create',
 		201,
 	);
 	return project.id;
@@ -47,12 +53,13 @@ async function addMember(api: TestApi, pid: string, member: Record<string, strin
 }
 
 async function createNotebook(api: TestApi, pid: string): Promise<string> {
-	const notebook = await expectOk<{ id: string }>(
+	const notebook = await expectOk(
 		await api.request('POST', `/projects/${pid}/notebooks`, {
 			title: 'nb',
 			description: '',
 			code: 'import marimo as mo',
 		}),
+		'notebooks.create',
 		201,
 	);
 	return notebook.id;
@@ -173,10 +180,9 @@ describe('authorization characterization: deployment standing', () => {
 			bucket,
 			deps: { authenticator, policy: { projectCreationRestricted: true } },
 		});
-		expect(
-			(await expectOk<{ can_create_projects: boolean }>(await creator.request('GET', '/me')))
-				.can_create_projects,
-		).toBe(true);
+		expect((await expectOk(await creator.request('GET', '/me'), 'me')).can_create_projects).toBe(
+			true,
+		);
 		await expectOk(
 			await creator.request('POST', '/projects', { name: 'ok', description: '' }),
 			201,
@@ -247,20 +253,23 @@ describe('authorization characterization: list filtering and pagination', () => 
 		}
 
 		const member = apiFor(bucket, VIEWER);
-		const firstPage = await expectOk<{ items: { id: string }[]; next_cursor: string | null }>(
+		const firstPage = await expectOk(
 			await member.request('GET', '/projects?limit=2'),
+			'projects.list',
 		);
 		expect(firstPage.items).toHaveLength(2);
-		const secondPage = await expectOk<{ items: { id: string }[]; next_cursor: string | null }>(
+		const secondPage = await expectOk(
 			await member.request('GET', `/projects?limit=2&cursor=${firstPage.next_cursor}`),
+			'projects.list',
 		);
 		const seen = [...firstPage.items, ...secondPage.items].map((p) => p.id);
 		expect(new Set(seen).size).toBe(3);
 		expect(seen.sort()).toEqual([...visible].sort());
 		expect(secondPage.next_cursor).toBeNull();
 
-		const strangerList = await expectOk<{ items: unknown[] }>(
+		const strangerList = await expectOk(
 			await apiFor(bucket, STRANGER).request('GET', '/projects'),
+			'projects.list',
 		);
 		expect(strangerList.items).toEqual([]);
 	});
@@ -305,12 +314,13 @@ describe('authorization characterization: unhappy paths', () => {
 		const bucket = new MemoryBucket();
 		const pid = await seedProject(bucket);
 		const owner = apiFor(bucket, OWNER);
-		const notebook = await expectOk<{ id: string }>(
+		const notebook = await expectOk(
 			await owner.request('POST', `/projects/${pid}/notebooks`, {
 				title: 'nb',
 				description: '',
 				code: 'import marimo as mo',
 			}),
+			'notebooks.create',
 			201,
 		);
 
@@ -363,13 +373,12 @@ describe('authorization characterization: unhappy paths', () => {
 		const owner = apiFor(bucket, OWNER);
 		await addMember(owner, pid, { email: 'pending@example.com', role: 'viewer' });
 
-		const asViewer = await expectOk<{ members: { email?: string }[] }>(
+		const asViewer = await expectOk(
 			await apiFor(bucket, VIEWER).request('GET', `/projects/${pid}`),
+			'projects.get',
 		);
 		expect(asViewer.members.some((m) => m.email === 'pending@example.com')).toBe(false);
-		const asOwner = await expectOk<{ members: { email?: string }[] }>(
-			await owner.request('GET', `/projects/${pid}`),
-		);
+		const asOwner = await expectOk(await owner.request('GET', `/projects/${pid}`), 'projects.get');
 		expect(asOwner.members.some((m) => m.email === 'pending@example.com')).toBe(true);
 	});
 });
@@ -425,8 +434,9 @@ describe('authorization characterization: resource security labels', () => {
 		const admitted = apiFor(bucket, VIEWER, {
 			resourceSecurity: security(context()),
 		});
-		const project = await expectOk<{ security_labels?: unknown }>(
+		const project = await expectOk(
 			await admitted.request('GET', `/projects/${pid}`),
+			'projects.get',
 		);
 		expect(project.security_labels).toEqual(LABELS);
 	});
@@ -438,7 +448,7 @@ describe('authorization characterization: resource security labels', () => {
 			policy: { superAdmins: [OWNER] },
 			resourceSecurity: security(context({ classification: 'CUI' })),
 		});
-		const list = await expectOk<{ items: { id: string }[] }>(await god.request('GET', '/projects'));
+		const list = await expectOk(await god.request('GET', '/projects'), 'projects.list');
 		expect(list.items.map((p) => p.id)).not.toContain(pid);
 	});
 
@@ -453,7 +463,7 @@ describe('authorization characterization: resource security labels', () => {
 			deps: { resourceSecurity: security(ctx) },
 		});
 		const nid = await createNotebook(editor, pid);
-		const session = await expectOk<{ session_id: string }>(
+		const session = await expectCreatedSession(
 			await editor.request('POST', `/projects/${pid}/notebooks/${nid}/sessions`, {}),
 		);
 		const record = await editor.deps.services.sessions.getSession(
@@ -721,8 +731,9 @@ describe('authorization characterization: label mutation unhappy paths', () => {
 		);
 		const pid = await createProject(god);
 		await expectOk(await god.request('PUT', `/projects/${pid}/security-labels`, LABELS));
-		const cleared = await expectOk<{ security_labels?: unknown }>(
+		const cleared = await expectOk(
 			await god.request('DELETE', `/projects/${pid}/security-labels`),
+			'projects.securityLabels.clear',
 		);
 		expect(cleared.security_labels).toBeUndefined();
 	});
@@ -833,7 +844,7 @@ describe('authorization characterization: label mutation unhappy paths', () => {
 			compute: makeFakeCompute(),
 			deps: { authenticator: entitled, resourceSecurity: security },
 		});
-		const session = await expectOk<{ session_id: string }>(
+		const session = await expectCreatedSession(
 			await api.request('POST', `/projects/${pid}/notebooks/${nid}/sessions`, {}),
 		);
 		const record = await api.deps.services.sessions.getSession(
@@ -886,7 +897,7 @@ describe('authorization characterization: notebook overrides on mutations and se
 	}
 
 	async function projectEvents(api: TestApi, pid: string) {
-		return expectOk<Event[]>(await api.request('GET', `/projects/${pid}/events`));
+		return expectOk(await api.request('GET', `/projects/${pid}/events`), 'projects.audit.list');
 	}
 
 	it('limits the project audit feed to visible notebooks and cleared label history', async () => {
@@ -1080,21 +1091,23 @@ describe('authorization characterization: notebook overrides on mutations and se
 			compute: makeFakeCompute(),
 			deps: { policy: { superAdmins: [OWNER] }, resourceSecurity: perUserSecurity() },
 		});
-		const session = await expectOk<{ session_id: string }>(
+		const session = await expectCreatedSession(
 			await ownerApi.request('POST', `/projects/${pid}/notebooks/${nid}/sessions`, {}),
 		);
 		const sid = session.session_id;
 		const base = `/projects/${pid}/notebooks/${nid}/sessions/${sid}`;
 
 		// The owner still sees their session (sanity for the filter below).
-		const ownerList = await expectOk<{ items: { session_id: string }[] }>(
+		const ownerList = await expectOk(
 			await ownerApi.request('GET', `/projects/${pid}/sessions`),
+			'sessions.list',
 		);
 		expect(ownerList.items.map((s) => s.session_id)).toContain(sid);
 
 		const viewer = apiFor(bucket, VIEWER, { resourceSecurity: perUserSecurity() });
-		const viewerList = await expectOk<{ items: { session_id: string }[] }>(
+		const viewerList = await expectOk(
 			await viewer.request('GET', `/projects/${pid}/sessions`),
+			'sessions.list',
 		);
 		expect(viewerList.items).toEqual([]);
 		await expectError(await viewer.request('GET', base), 404, 'NOT_FOUND');
@@ -1143,7 +1156,7 @@ describe('authorization characterization: deadline instant comparison', () => {
 			compute: makeFakeCompute(),
 			deps: { authenticator: entitled, resourceSecurity: security },
 		});
-		const session = await expectOk<{ session_id: string }>(
+		const session = await expectCreatedSession(
 			await api.request('POST', `/projects/${pid}/notebooks/${nid}/sessions`, {}),
 		);
 		const record = await api.deps.services.sessions.getSession(

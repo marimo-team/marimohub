@@ -7,7 +7,7 @@ export function mockRuntimeCapture() {
 	vi.spyOn(RuntimeCaptureClient.prototype, 'prepare').mockImplementation(
 		async function (this: RuntimeCaptureClient, directory) {
 			const checkpoint = { token: crypto.randomUUID(), directory };
-			checkpoints.set((this as unknown as { sandboxId: string }).sandboxId, checkpoint);
+			checkpoints.set(this.sandboxId, checkpoint);
 			return checkpoint;
 		},
 	);
@@ -16,7 +16,7 @@ export function mockRuntimeCapture() {
 			return {
 				ok: true,
 				state: 'stopped',
-				token: checkpoints.get((this as unknown as { sandboxId: string }).sandboxId)?.token,
+				token: checkpoints.get(this.sandboxId)?.token,
 			};
 		},
 	);

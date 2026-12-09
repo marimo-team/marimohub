@@ -10,12 +10,10 @@ import {
 } from '../index';
 import type {
 	Catalog,
-	NotebookId,
 	NotebookMeta,
 	Project,
 	ProjectId,
 	Session,
-	SessionId,
 	Snapshot,
 	SnapshotId,
 	SnapshotNotebookEntry,
@@ -42,35 +40,22 @@ export const bytesOfSize = (n: number): Uint8Array => new Uint8Array(n);
 
 // --- ID factories ---
 
-let _ids = {
-	project: null as ProjectId | null,
-	notebook: null as NotebookId | null,
-	snapshot: null as SnapshotId | null,
-	version: null as VersionId | null,
-	session: null as SessionId | null,
-};
-
-export function ids() {
-	if (!_ids.project) {
-		_ids = {
-			project: createProjectId(),
-			notebook: createNotebookId(),
-			snapshot: createSnapshotId(),
-			version: createVersionId(),
-			session: createSessionId(),
-		};
-	}
-	return _ids as {
-		project: ProjectId;
-		notebook: NotebookId;
-		snapshot: SnapshotId;
-		version: VersionId;
-		session: SessionId;
+function createIds() {
+	return {
+		project: createProjectId(),
+		notebook: createNotebookId(),
+		snapshot: createSnapshotId(),
+		version: createVersionId(),
+		session: createSessionId(),
 	};
 }
-
+let cachedIds: ReturnType<typeof createIds> | undefined;
+export function ids() {
+	cachedIds ??= createIds();
+	return cachedIds;
+}
 export function resetIds() {
-	_ids = { project: null, notebook: null, snapshot: null, version: null, session: null };
+	cachedIds = undefined;
 }
 
 // --- Object factories ---

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { composeAuthenticators, paths, TokenService, UnavailableError } from '@marimo-hub/core';
 import type { TokenGrant } from '@marimo-hub/core';
@@ -11,13 +12,6 @@ const publicBaseUrl = 'https://hub.example.com/hub';
 const resource = `${publicBaseUrl}/mcp`;
 const grant: TokenGrant = { actions: ['project.read'], projects: '*' };
 const body = { name: 'header-client', expires_in_days: 30, grant };
-interface Created {
-	id: string;
-	token: string;
-	mcp_resource: string;
-	grant: TokenGrant;
-	expires_at?: string;
-}
 
 function setup(manualTokens?: boolean) {
 	const api = createTestApi({ deps: { mcp: { publicBaseUrl, manualTokens } } });
@@ -35,11 +29,14 @@ function mcpRequest(app: ReturnType<typeof createApi>, token: string, params?: u
 }
 async function mcpResult(response: Response) {
 	expect(response.status).toBe(200);
-	return readMcpResult<{
-		tools?: unknown[];
-		structuredContent?: { projects: unknown[] };
-		isError?: boolean;
-	}>(response);
+	return readMcpResult(
+		response,
+		z.looseObject({
+			tools: z.array(z.unknown()).optional(),
+			structuredContent: z.looseObject({ projects: z.array(z.unknown()).optional() }).optional(),
+			isError: z.boolean().optional(),
+		}).parse,
+	);
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -55,7 +52,7 @@ describe('manual MCP tokens', () => {
 				ACTOR,
 			);
 			expect((await mcpRequest(app, minted.token)).status).toBe(401);
-			const capabilities = await expectOk(await request('GET', '/capabilities'));
+			const capabilities = await expectOk(await request('GET', '/capabilities'), 'capabilities');
 			expect(capabilities.mcp.manual_tokens).toBe(false);
 		},
 	);
@@ -67,10 +64,14 @@ describe('manual MCP tokens', () => {
 
 	it('creates a resource-bound token, lists metadata, and authenticates with only a header', async () => {
 		const { app, request, deps } = setup(true);
-		const created = await expectOk<Created>(await request('POST', '/me/tokens/mcp', body), 201);
+		const created = await expectOk(
+			await request('POST', '/me/tokens/mcp', body),
+			'auth.tokens.createMcp',
+			201,
+		);
 		expect(created).toMatchObject({ mcp_resource: resource, grant });
 		expect(created.token).toMatch(/^mhub_pat_/);
-		const listed = await expectOk(await request('GET', '/me/tokens'));
+		const listed = await expectOk(await request('GET', '/me/tokens'), 'auth.tokens.list');
 		expect(listed).toEqual([expect.objectContaining({ id: created.id, mcp_resource: resource })]);
 		expect(listed[0]).not.toHaveProperty('token');
 		expect(listed[0]).not.toHaveProperty('hash');
@@ -78,7 +79,9 @@ describe('manual MCP tokens', () => {
 		expect(result.tools).toEqual(
 			expect.arrayContaining([expect.objectContaining({ name: 'list_catalog' })]),
 		);
-		expect((await expectOk(await request('GET', '/capabilities'))).mcp.manual_tokens).toBe(true);
+		expect(
+			(await expectOk(await request('GET', '/capabilities'), 'capabilities')).mcp.manual_tokens,
+		).toBe(true);
 		await expect(createOAuthProvider(deps).verifyAccessToken(created.token)).rejects.toThrow(
 			/invalid or expired/,
 		);
@@ -86,7 +89,11 @@ describe('manual MCP tokens', () => {
 
 	it('requires session authentication to mint tokens', async () => {
 		const { request } = setup(true);
-		const scoped = await expectOk<Created>(await request('POST', '/me/tokens/scoped', body), 201);
+		const scoped = await expectOk(
+			await request('POST', '/me/tokens/scoped', body),
+			'auth.tokens.createScoped',
+			201,
+		);
 		await expectError(
 			await request('POST', '/me/tokens/mcp', body, { Authorization: `Bearer ${scoped.token}` }),
 			403,
@@ -95,7 +102,11 @@ describe('manual MCP tokens', () => {
 
 	it('keeps existing manual tokens off REST when manual tokens are disabled', async () => {
 		const { request, deps } = setup(true);
-		const { token } = await expectOk<Created>(await request('POST', '/me/tokens/mcp', body), 201);
+		const { token } = await expectOk(
+			await request('POST', '/me/tokens/mcp', body),
+			'auth.tokens.createMcp',
+			201,
+		);
 		const disabled = createApi({ ...deps, mcp: { publicBaseUrl, manualTokens: false } });
 		await expectError(
 			await disabled.request('/api/v1/projects', {
@@ -148,7 +159,11 @@ describe('manual MCP tokens', () => {
 			['/me/tokens', { name: 'legacy' }],
 			['/me/tokens/scoped', body],
 		] as const) {
-			const created = await expectOk<Created>(await request('POST', path, input), 201);
+			const created = await expectOk(
+				await request('POST', path, input),
+				path.endsWith('/scoped') ? 'auth.tokens.createScoped' : 'auth.tokens.create',
+				201,
+			);
 			expect((await mcpRequest(app, created.token)).status).toBe(401);
 			await expectOk(
 				await request('GET', '/projects', undefined, { Authorization: `Bearer ${created.token}` }),
@@ -158,7 +173,11 @@ describe('manual MCP tokens', () => {
 
 	it('enforces the current flag, resource, expiry, suspension, and revocation', async () => {
 		const { app, request, deps } = setup(true);
-		const created = await expectOk<Created>(await request('POST', '/me/tokens/mcp', body), 201);
+		const created = await expectOk(
+			await request('POST', '/me/tokens/mcp', body),
+			'auth.tokens.createMcp',
+			201,
+		);
 		expect((await mcpRequest(app, created.token)).status).toBe(200);
 		for (const mcp of [
 			{ publicBaseUrl, manualTokens: false },
@@ -183,12 +202,14 @@ describe('manual MCP tokens', () => {
 		const { app, request, bucket } = setup(true);
 		const a = await expectOk(
 			await request('POST', '/projects', { name: 'Allowed', description: '' }),
+			'projects.create',
 			201,
 		);
 		await expectOk(await request('POST', '/projects', { name: 'Excluded', description: '' }), 201);
 		const scopedGrant = { actions: ['project.read'], projects: [a.id] };
-		const created = await expectOk<Created>(
+		const created = await expectOk(
 			await request('POST', '/me/tokens/mcp', { ...body, grant: scopedGrant }),
+			'auth.tokens.createMcp',
 			201,
 		);
 		const catalog = await mcpResult(
@@ -210,6 +231,7 @@ describe('manual MCP tokens', () => {
 		const other = createTestApi({ bucket, userId: uid('other-user') });
 		const hidden = await expectOk(
 			await other.request('POST', '/projects', { name: 'Hidden', description: '' }),
+			'projects.create',
 			201,
 		);
 		await expectError(
@@ -229,7 +251,11 @@ describe('manual MCP tokens', () => {
 
 	it('does not fall back to a browser session for malformed or tampered bearer credentials', async () => {
 		const { app, request } = setup(true);
-		const created = await expectOk<Created>(await request('POST', '/me/tokens/mcp', body), 201);
+		const created = await expectOk(
+			await request('POST', '/me/tokens/mcp', body),
+			'auth.tokens.createMcp',
+			201,
+		);
 		const last = created.token.at(-1);
 		const tampered = created.token.slice(0, -1) + (last === 'a' ? 'b' : 'a');
 		for (const authorization of [
@@ -291,7 +317,11 @@ describe('manual MCP tokens', () => {
 
 	it('audits the grant and resource without recording the secret', async () => {
 		const { request, deps } = setup(true);
-		const created = await expectOk<Created>(await request('POST', '/me/tokens/mcp', body), 201);
+		const created = await expectOk(
+			await request('POST', '/me/tokens/mcp', body),
+			'auth.tokens.createMcp',
+			201,
+		);
 		const events = await deps.services.events.getEvents(new Date().toISOString().slice(0, 10));
 		expect(events.find((event) => event.event === 'token.create')).toMatchObject({
 			actor: ACTOR,
@@ -306,12 +336,14 @@ describe('manual MCP tokens', () => {
 
 	it('rejects a cached token at the exact expiry', async () => {
 		const { app, request } = setup(true);
-		const created = await expectOk<Created>(
+		const created = await expectOk(
 			await request('POST', '/me/tokens/mcp', { ...body, expires_in_days: 1 }),
+			'auth.tokens.createMcp',
 			201,
 		);
-		const longest = await expectOk<Created>(
+		const longest = await expectOk(
 			await request('POST', '/me/tokens/mcp', { ...body, expires_in_days: 90 }),
+			'auth.tokens.createMcp',
 			201,
 		);
 		const expiry = Date.parse(created.expires_at!);
@@ -324,8 +356,16 @@ describe('manual MCP tokens', () => {
 
 	it('keeps OAuth working when manual tokens are disabled and restores only unrevoked manual tokens', async () => {
 		const { app, request, deps } = setup(true);
-		const manual = await expectOk<Created>(await request('POST', '/me/tokens/mcp', body), 201);
-		const revoked = await expectOk<Created>(await request('POST', '/me/tokens/mcp', body), 201);
+		const manual = await expectOk(
+			await request('POST', '/me/tokens/mcp', body),
+			'auth.tokens.createMcp',
+			201,
+		);
+		const revoked = await expectOk(
+			await request('POST', '/me/tokens/mcp', body),
+			'auth.tokens.createMcp',
+			201,
+		);
 		const oauth = await deps.services.tokens.create(
 			{ name: 'oauth', grant, oauth: { clientId: 'client', resource, scopes: ['mcp:tools'] } },
 			ACTOR,
@@ -341,8 +381,9 @@ describe('manual MCP tokens', () => {
 	it('removes access when project membership is removed after issuance', async () => {
 		const { app, request, bucket } = setup(true);
 		const owner = createTestApi({ bucket, userId: uid('project-owner') });
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await owner.request('POST', '/projects', { name: 'Shared', description: '' }),
+			'projects.create',
 			201,
 		);
 		await request('GET', '/me');
@@ -353,11 +394,12 @@ describe('manual MCP tokens', () => {
 			}),
 			201,
 		);
-		const created = await expectOk<Created>(
+		const created = await expectOk(
 			await request('POST', '/me/tokens/mcp', {
 				...body,
 				grant: { ...grant, projects: [project.id] },
 			}),
+			'auth.tokens.createMcp',
 			201,
 		);
 		const catalog = async () =>

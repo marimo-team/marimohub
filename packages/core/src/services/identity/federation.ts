@@ -27,7 +27,7 @@ export function projectSubject(projectId: ProjectId): string {
  * route treats it as non-fatal so a federation gap never blocks a kernel).
  */
 export async function exchangeFederatedStorageEnv(
-	issuer: WorkloadIdentityIssuer,
+	issuer: Pick<WorkloadIdentityIssuer, 'mint'>,
 	issuerUrl: string,
 	target: FederationTarget,
 	projectId: ProjectId,
@@ -44,7 +44,7 @@ export async function exchangeFederatedStorageEnv(
 }
 
 export async function exchangeFederatedStorageCredentials(
-	issuer: WorkloadIdentityIssuer,
+	issuer: Pick<WorkloadIdentityIssuer, 'mint'>,
 	issuerUrl: string,
 	target: FederationTarget,
 	projectId: ProjectId,

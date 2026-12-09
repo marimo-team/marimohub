@@ -16,7 +16,13 @@ import {
 	localResourceSecurity,
 	makeSubjectContext,
 } from '@marimo-hub/core/testing';
-import { createInitializedBucket, createTestApi, expectOk, expectError } from '../testing';
+import {
+	createInitializedBucket,
+	createTestApi,
+	expectOk,
+	expectError,
+	expectCreatedSession,
+} from '../testing';
 import type { TestApiOptions } from '../testing';
 import { isSandboxContextCommand } from '../testing/sandboxContext';
 
@@ -75,7 +81,7 @@ it('recovers a prepared runtime through a fresh authenticated replica without cr
 	const env = await fixture();
 	const original = await env.prepare();
 	const other = env.replica();
-	const recovered = await expectOk<Session>(await other.request('POST', env.path));
+	const recovered = await expectCreatedSession(await other.request('POST', env.path));
 	expect(recovered).toMatchObject({ session_id: original.session_id, status: 'running' });
 	expect(env.create).toHaveBeenCalledOnce();
 	expect(env.calls.destroy).toBe(0);
@@ -84,7 +90,10 @@ it('recovers a prepared runtime through a fresh authenticated replica without cr
 	).toMatchObject({ session_id: original.session_id });
 	for (const response of [
 		recovered,
-		await expectOk(await other.request('GET', `${env.path}/${original.session_id}`)),
+		await expectOk(
+			await other.request('GET', `${env.path}/${original.session_id}`),
+			'sessions.get',
+		),
 		await other.deps.services.sessions.getStartupStatus(env.project.id, original.session_id),
 	]) {
 		expect(response).not.toHaveProperty('startup_completion');
@@ -104,7 +113,7 @@ it('recovers a receipt whose successful write lost its acknowledgement', async (
 	await expectError(await env.api.request('POST', env.path), 503);
 	const [original] = await sessions.listSessions();
 	expect(original.startup_completion).toBeDefined();
-	const recovered = await expectOk<Session>(await env.replica().request('POST', env.path));
+	const recovered = await expectCreatedSession(await env.replica().request('POST', env.path));
 	expect(recovered.session_id).toBe(original.session_id);
 	expect(recovered.status).toBe('running');
 	expect(env.create).toHaveBeenCalledOnce();
@@ -125,7 +134,7 @@ it('a stale original saga cannot destroy or fail a runtime completed by racing r
 		env.replica().request('POST', env.path),
 		env.replica().request('POST', env.path),
 	]);
-	const sessions = await Promise.all(results.map((response) => expectOk<Session>(response)));
+	const sessions = await Promise.all(results.map((response) => expectCreatedSession(response)));
 	expect(sessions[0].session_id).toBe(sessions[1].session_id);
 	gate.reject(new UnavailableError('Old replica lost storage'));
 	await expectError(await original, 503);
@@ -213,7 +222,7 @@ it("does not promote another owner's shared starting editor", async () => {
 		userId: uid('another-editor'),
 		deps: { policy: { defaultRole: 'editor' } },
 	});
-	const response = await expectOk<Session>(await other.request('POST', env.path));
+	const response = await expectCreatedSession(await other.request('POST', env.path));
 	expect(response).toMatchObject({ session_id: original.session_id, status: 'starting' });
 	expect(env.create).toHaveBeenCalledOnce();
 });
@@ -224,7 +233,7 @@ it.each(['app', 'temporary'] as const)(
 		const env = await fixture(
 			mode === 'temporary' ? { deps: { policy: { editorSandboxSharing: 'exclusive' } } } : {},
 		);
-		const response = await expectOk<Session>(
+		const response = await expectCreatedSession(
 			await env.api.request(
 				'POST',
 				env.path,
@@ -343,7 +352,7 @@ it('reclaims after a fresh permission check rejects the launching owner', async 
 it('leaves providers without strict reconnect on their existing startup path', async () => {
 	const env = await fixture();
 	delete env.compute.connectExisting;
-	const session = await expectOk<Session>(await env.api.request('POST', env.path));
+	const session = await expectCreatedSession(await env.api.request('POST', env.path));
 	expect(session.status).toBe('running');
 	expect(
 		(await env.api.deps.services.sessions.getSession(env.project.id, session.session_id))
@@ -391,9 +400,9 @@ it('retains the receipt when metadata becomes unavailable during recovery', asyn
 		await env.api.deps.services.sessions.getSession(env.project.id, original.session_id),
 	).toMatchObject({ status: 'starting', startup_completion: original.startup_completion });
 	expect(env.calls.destroy).toBe(0);
-	expect((await expectOk<Session>(await env.replica().request('POST', env.path))).session_id).toBe(
-		original.session_id,
-	);
+	expect(
+		(await expectCreatedSession(await env.replica().request('POST', env.path))).session_id,
+	).toBe(original.session_id);
 });
 
 it('never destroys before the rejection is durable', async () => {
@@ -547,7 +556,7 @@ it.each([false, true])(
 		});
 		try {
 			const original = await env.prepare();
-			const recovered = await expectOk<Session>(await env.replica().request('POST', env.path));
+			const recovered = await expectCreatedSession(await env.replica().request('POST', env.path));
 			expect(recovered).toMatchObject({ session_id: original.session_id, status: 'running' });
 			expect(env.calls.destroy).toBe(0);
 			gate.resolve();
@@ -609,7 +618,7 @@ it.each([false, true])(
 		Object.assign(env.compute, { capabilities: { multiPort: true } });
 		if (recover) await env.prepare();
 		const replica = env.replica();
-		const result = await expectOk<Session>(
+		const result = await expectCreatedSession(
 			await replica.request('POST', env.path, { surfaces: ['vscode'] }),
 		);
 		await vi.waitFor(async () => {
@@ -633,7 +642,7 @@ it('probes once during recovery and still probes ordinary reuse', async () => {
 	const original = await env.prepare();
 	const kernelProbe = vi.fn(async () => 'alive' as const);
 	const replica = env.replica({ deps: { kernelProbe } });
-	const recovered = await expectOk<Session>(await replica.request('POST', env.path));
+	const recovered = await expectCreatedSession(await replica.request('POST', env.path));
 	expect(recovered.session_id).toBe(original.session_id);
 	expect(kernelProbe).toHaveBeenCalledOnce();
 	await expectOk(await replica.request('POST', env.path));
@@ -658,7 +667,7 @@ it('rechecks session state after recovery even when its readiness probe succeede
 it('does not start newly configured eager surfaces during ordinary reuse', async () => {
 	const env = await fixture();
 	Object.assign(env.compute, { capabilities: { multiPort: true } });
-	const original = await expectOk<Session>(await env.api.request('POST', env.path));
+	const original = await expectCreatedSession(await env.api.request('POST', env.path));
 	const replica = env.replica({
 		deps: {
 			sandbox: {
@@ -667,7 +676,7 @@ it('does not start newly configured eager surfaces during ordinary reuse', async
 			},
 		},
 	});
-	const reused = await expectOk<Session>(await replica.request('POST', env.path));
+	const reused = await expectCreatedSession(await replica.request('POST', env.path));
 	expect(reused.session_id).toBe(original.session_id);
 	expect(reused.surfaces?.opencode).toBeUndefined();
 	expect(env.calls.startProcess.some(({ cmd }) => cmd.includes("'opencode' 'web'"))).toBe(false);

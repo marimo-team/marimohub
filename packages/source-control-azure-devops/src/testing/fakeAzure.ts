@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { vi } from 'vitest';
 import { blobId } from '@marimo-hub/source-control-git/file-tree';
@@ -21,13 +22,29 @@ interface Pull {
 	isDraft: boolean;
 	lastMergeSourceCommit?: { commitId: string };
 }
-interface PushBody {
-	refUpdates: { name: string; oldObjectId: string; newObjectId?: string }[];
-	commits: {
-		comment: string;
-		changes: { changeType: string; item: { path: string }; newContent?: { content: string } }[];
-	}[];
-}
+const refUpdate = z.object({ name: z.string(), oldObjectId: z.string() });
+const pushBody = z.object({
+	refUpdates: z.array(refUpdate),
+	commits: z.array(
+		z.object({
+			comment: z.string(),
+			changes: z.array(
+				z.object({
+					changeType: z.string(),
+					item: z.object({ path: z.string() }),
+					newContent: z.object({ content: z.string() }).optional(),
+				}),
+			),
+		}),
+	),
+});
+const newPull = z.object({
+	sourceRefName: z.string(),
+	targetRefName: z.string(),
+	title: z.string(),
+	description: z.string(),
+	isDraft: z.boolean(),
+});
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 export const repository = 'https://dev.azure.com/acme/Project%20One/_git/notebooks';
 
@@ -80,13 +97,15 @@ export class FakeAzure {
 					.map(([name, objectId]) => ({ name, objectId })),
 			});
 		if (path === '/refs' && method === 'POST') {
-			const updates = JSON.parse(String(init?.body)) as PushBody['refUpdates'];
+			const updates = z
+				.array(refUpdate.extend({ newObjectId: z.string() }))
+				.parse(JSON.parse(String(init?.body)));
 			return json({
 				value: updates.map((update) => {
 					const old = this.refs.get(update.name) ?? '0'.repeat(40);
 					if (old !== update.oldObjectId)
 						return { success: false, updateStatus: 'staleOldObjectId' };
-					this.refs.set(update.name, update.newObjectId!);
+					this.refs.set(update.name, update.newObjectId);
 					return { success: true, updateStatus: 'succeeded' };
 				}),
 			});
@@ -120,7 +139,7 @@ export class FakeAzure {
 			return file ? new Response(Buffer.from(file.bytes)) : json({}, 404);
 		}
 		if (path === '/pushes' && method === 'POST') {
-			const body = JSON.parse(String(init?.body)) as PushBody;
+			const body = pushBody.parse(JSON.parse(String(init?.body)));
 			const ref = body.refUpdates[0];
 			if (this.racePush || this.refs.get(ref.name) !== ref.oldObjectId) return json({}, 409);
 			const files = new Map(this.commits.get(ref.oldObjectId)!.files);
@@ -156,7 +175,7 @@ export class FakeAzure {
 				),
 			});
 		if (path === '/pullrequests' && method === 'POST') {
-			const input = JSON.parse(String(init?.body)) as Omit<Pull, 'pullRequestId' | 'status'>;
+			const input = newPull.parse(JSON.parse(String(init?.body)));
 			const pull: Pull = { ...input, pullRequestId: this.pulls.length + 1, status: 'active' };
 			this.pulls.push(pull);
 			if (this.failPrOnce) {

@@ -41,14 +41,16 @@ async function fixture() {
 describe('search REST/MCP parity', () => {
 	it('advertises only configured search sources and modes', async () => {
 		const { api } = await fixture();
-		const capabilities = await expectOk(await api.request('GET', '/capabilities'));
+		const capabilities = await expectOk(await api.request('GET', '/capabilities'), 'capabilities');
 		expect(capabilities.search).toEqual({
 			available: true,
 			semantic: false,
 			kinds: ['notebook', 'code', 'output'],
 		});
 		const disabled = createTestApi({ bucket: await createInitializedBucket() });
-		expect((await expectOk(await disabled.request('GET', '/capabilities'))).search).toEqual({
+		expect(
+			(await expectOk(await disabled.request('GET', '/capabilities'), 'capabilities')).search,
+		).toEqual({
 			available: false,
 			semantic: false,
 			kinds: [],
@@ -62,7 +64,7 @@ describe('search REST/MCP parity', () => {
 			`/search?${new URLSearchParams({ ...query, kinds: 'code', limit: '5' })}`,
 		);
 		expect(response.headers.get('cache-control')).toBe('no-store');
-		const data = await expectOk(response);
+		const data = await expectOk(response, 'search.query');
 		const mcp = await client.callTool({ name: 'search_workspace', arguments: query });
 		expect(mcp.structuredContent).toEqual({
 			...data,
@@ -101,7 +103,7 @@ describe('search REST/MCP parity', () => {
 		vi.spyOn(index, 'candidates').mockRejectedValue(new Error('credential=private-value'));
 		const query = { q: 'revenue', project_id: project.id };
 		const response = await api.request('GET', `/search?${new URLSearchParams(query)}`);
-		const data = await expectOk(response);
+		const data = await expectOk(response, 'search.query');
 		const mcp = await client.callTool({ name: 'search_workspace', arguments: query });
 		expect(mcp.structuredContent).toEqual(data);
 		expect(data).toEqual({

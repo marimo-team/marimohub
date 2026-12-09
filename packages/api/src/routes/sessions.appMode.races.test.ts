@@ -10,7 +10,13 @@ import {
 	makeFakeSandbox,
 } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
-import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
+import {
+	createInitializedBucket,
+	createTestApi,
+	expectError,
+	expectOk,
+	expectCreatedSession,
+} from '../testing';
 
 const STRANGER = uid('launch-member');
 
@@ -70,13 +76,13 @@ describe('Session routes (app mode) — deletion, provisioning and cap races', (
 
 			const firstPending = api('POST', sessionsPath(), { mode });
 			await entered;
-			const second = await expectOk<any>(await api('POST', sessionsPath(), { mode }));
+			const second = await expectCreatedSession(await api('POST', sessionsPath(), { mode }));
 
 			expect(second).toMatchObject({ status: 'starting', reused: true });
 			expect(second.sandbox_url).toBeUndefined();
 
 			release();
-			const first = await expectOk<any>(await firstPending);
+			const first = await expectCreatedSession(await firstPending);
 			expect(second.session_id).toBe(first.session_id);
 			expect(calls.startProcess).toHaveLength(1);
 			expect(await createServices(bucket).sessions.listSessions(nid)).toHaveLength(1);
@@ -169,7 +175,9 @@ describe('Session routes (app mode) — deletion, provisioning and cap races', (
 			userId: ACTOR,
 			compute: fakeComputeFrom(fake.instance),
 		});
-		const app = await expectOk<any>(await api.request('POST', sessionsPath(), { mode: 'app' }));
+		const app = await expectCreatedSession(
+			await api.request('POST', sessionsPath(), { mode: 'app' }),
+		);
 		expect(app.sandbox_url).toBeTruthy();
 
 		await expectOk(await api.request('DELETE', `/projects/${pid}`));
@@ -246,7 +254,7 @@ describe('Session routes (app mode) — deletion, provisioning and cap races', (
 	describe('provision errors never carry secret material', () => {
 		/** Every place a failed provision's reason can surface to a caller or to storage. */
 		async function assertNoLeak(sessionId: string) {
-			const got = await expectOk<any>(await owner('GET', sessionsPath(`/${sessionId}`)));
+			const got = await expectOk(await owner('GET', sessionsPath(`/${sessionId}`)), 'sessions.get');
 			expect(JSON.stringify(got)).not.toContain(SECRET);
 			const stored = await createServices(bucket).sessions.getSession(pid, sessionId as never);
 			expect(JSON.stringify(stored)).not.toContain(SECRET);

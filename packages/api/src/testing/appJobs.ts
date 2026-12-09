@@ -1,11 +1,11 @@
 import { ProxyExposure, signProxyToken, verifyAppJobCredential } from '@marimo-hub/core';
-import type { AppVisit, SessionId, UserId } from '@marimo-hub/core';
+import type { UserId } from '@marimo-hub/core';
 import { ACTOR, uid } from '@marimo-hub/core/testing';
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
 import { APP_JOBS_PATH } from '../jobs/appJobsEndpoint';
 import { authorizeProxyRequest } from '../sandboxProxy';
 import { createAppSessionFixture } from './appSession';
-import { createTestApi, expectOk } from './index';
+import { createTestApi, expectAppAdmission } from './index';
 
 export const APP_JOBS_TEST_ENDPOINT = `http://hub.test${APP_JOBS_PATH}`;
 
@@ -39,7 +39,7 @@ export async function createAppJobsFixture(user = uid('app-consumer')) {
 				},
 			},
 		});
-		const visit = await expectOk<{ session_id: SessionId; app_assignment: AppVisit }>(
+		const visit = await expectAppAdmission(
 			await client.request('POST', path, { mode: 'app', app_visit_id: visitId }),
 		);
 		const routing = await signProxyToken(f.project.id, visit.session_id, secret);

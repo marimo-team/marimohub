@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, test, vi } from 'vitest';
 import { AuthorizationService, createServices, UnavailableError } from '@marimo-hub/core';
@@ -7,7 +8,7 @@ import { MemorySearchIndex } from '@marimo-hub/core/testing/search';
 import type { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
 import { makeFakeCompute } from '@marimo-hub/core/testing';
 import { queuedBackgroundWork } from '@marimo-hub/core/testing/background-work';
-import { createTestApi, expectOk, expectError } from '../index';
+import { createTestApi, expectOk, expectError, expectCreatedSession } from '../index';
 import type { PolicyConfig } from '../../context';
 import { RoundTripBucket } from './roundTripBucket';
 import type { StorageCost } from './roundTripBucket';
@@ -63,9 +64,7 @@ async function buildSearch(s: Seeded) {
 }
 
 async function startEditor(a: Api, s: Seeded) {
-	const data = await expectOk<{ session_id: string }>(
-		await a.request('POST', `${nbBase(s)}/sessions`),
-	);
+	const data = await expectCreatedSession(await a.request('POST', `${nbBase(s)}/sessions`));
 	a.editSession = data.session_id;
 	await a.background.runAll();
 }
@@ -176,11 +175,17 @@ async function measure(
 	const foreground = await api.measuredBucket.measure(async () => {
 		const result = await call();
 		if (result instanceof Response) {
-			const data = await expectOk<{ items: unknown[]; coverage: { status: string }[] }>(result);
+			const data = await expectOk(result);
 			verify?.(data);
 			if (isSearch) {
-				expect(data.items.length).toBeGreaterThan(0);
-				expect(data.coverage.map((c) => c.status)).not.toContain('timeout');
+				const search = z
+					.object({
+						items: z.array(z.unknown()),
+						coverage: z.array(z.object({ status: z.string() })),
+					})
+					.parse(data);
+				expect(search.items.length).toBeGreaterThan(0);
+				expect(search.coverage.map((c) => c.status)).not.toContain('timeout');
 			}
 		} else {
 			expect(result).toBeDefined();
@@ -303,9 +308,7 @@ test.each([
 						},
 						call: async (a, s) => {
 							const response = await a.request('POST', `${nbBase(s)}/sessions`);
-							const session = await expectOk<{ session_id: string; status: string }>(
-								response.clone(),
-							);
+							const session = await expectCreatedSession(response.clone());
 							expect(session).toMatchObject({ session_id: a.editSession, status: 'running' });
 							return response;
 						},

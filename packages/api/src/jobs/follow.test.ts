@@ -139,9 +139,7 @@ describe('following a live run', () => {
 		`/projects/${pid}/notebooks/${nid}/jobs/${jid}/runs/${run.run_id}/follow`;
 
 	async function view(run: JobRun, who = api()) {
-		const data = await expectOk<{ html: string; expires_at: string }>(
-			await who.request('POST', followPath(run)),
-		);
+		const data = await expectOk(await who.request('POST', followPath(run)), 'jobs.runs.follow');
 		const token = /"authToken": "([^"]+)"/.exec(data.html)?.[1];
 		expect(token).toMatch(/^mhub_follow_/);
 		return { ...data, token: token! };
@@ -157,7 +155,12 @@ describe('following a live run', () => {
 		const who = api();
 
 		expect(
-			(await expectOk<any>(await who.request('GET', followPath(run).replace('/follow', '')))).live,
+			(
+				await expectOk(
+					await who.request('GET', followPath(run).replace('/follow', '')),
+					'jobs.runs.get',
+				)
+			).live,
 		).toBe(true);
 		const { html, expires_at, token } = await view(run, who);
 

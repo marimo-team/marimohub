@@ -23,11 +23,6 @@ const archive = makeFolderArchive({
 	'helpers.py': 'VALUE = 1',
 	'data/raw.bin': new Uint8Array([0, 255]),
 });
-type ImportOutcome = {
-	id: string;
-	expires_at: string;
-	notebooks: { entry_notebook: string; state: string; notebook?: { id: string } }[];
-};
 const upload = (
 	app = env.app,
 	contentType = 'application/zip',
@@ -39,10 +34,7 @@ const upload = (
 		body,
 	});
 async function prepare() {
-	return expectOk<{ id: string; expires_at: string; files: { path: string; size: number }[] }>(
-		await upload(),
-		201,
-	);
+	return expectOk(await upload(), 'notebooks.imports.prepare', 201);
 }
 const importPath = (id: string) => `/projects/${env.projectId}/notebook-imports/${id}`;
 
@@ -73,10 +65,12 @@ describe('notebook import routes', () => {
 			notebooks: [],
 		});
 		const body = { entry_notebook: 'reports/revenue.py', title: 'Revenue' };
-		const notebook = await expectOk<{ id: string }>(await env.request('POST', path, body), 201);
-		expect(
-			await expectOk<ImportOutcome>(await env.request('GET', importPath(preparation.id))),
-		).toMatchObject({
+		const notebook = await expectOk(
+			await env.request('POST', path, body),
+			'notebooks.imports.publish',
+			201,
+		);
+		expect(await expectOk(await env.request('GET', importPath(preparation.id)))).toMatchObject({
 			notebooks: [
 				{ entry_notebook: 'reports/revenue.py', state: 'complete', notebook: { id: notebook.id } },
 			],
@@ -190,7 +184,11 @@ describe('notebook import routes', () => {
 			const response = await request('POST', path, body);
 			if (state === 'publishing') await expectError(response, 500);
 			else await expectOk(response, 201);
-			const replay = await expectOk<{ id: string }>(await env.request('POST', path, body), 201);
+			const replay = await expectOk(
+				await env.request('POST', path, body),
+				'notebooks.imports.publish',
+				201,
+			);
 			expect(replay.id).toBe(notebookId);
 			await expectError(
 				await env.request('POST', path, { ...body, compute_profile: 'large' }),
@@ -234,8 +232,9 @@ describe('notebook import routes', () => {
 				rejectionStatus,
 			);
 			expect(await env.deps.services.notebooks.listNotebooks(env.projectId)).toHaveLength(0);
-			const outcome = await expectOk<ImportOutcome>(
+			const outcome = await expectOk(
 				await env.request('GET', importPath(preparation.id)),
+				'notebooks.imports.get',
 			);
 			expect(outcome.notebooks).toEqual([]);
 			await expectOk(

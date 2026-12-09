@@ -12,7 +12,13 @@ import {
 	uid,
 } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
-import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
+import {
+	createInitializedBucket,
+	createTestApi,
+	expectError,
+	expectOk,
+	expectCreatedSession,
+} from '../testing';
 
 const OTHER_EDITOR = uid('user_other');
 
@@ -42,8 +48,8 @@ describe('Session routes (app mode)', () => {
 		`/projects/${pid}/notebooks/${notebookId}/sessions${suffix}`;
 
 	it('starts an app alongside an edit session; stopping one leaves the other', async () => {
-		const edit = await expectOk<any>(await owner('POST', sessionsPath()));
-		const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+		const edit = await expectCreatedSession(await owner('POST', sessionsPath()));
+		const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 
 		expect(edit.mode).toBe('edit');
 		expect(app.mode).toBe('app');
@@ -51,7 +57,10 @@ describe('Session routes (app mode)', () => {
 		expect(app.status).toBe('running');
 
 		await expectOk(await owner('DELETE', sessionsPath(`/${app.session_id}`)), 202);
-		const remaining = await expectOk<any>(await owner('GET', sessionsPath(`/${edit.session_id}`)));
+		const remaining = await expectOk(
+			await owner('GET', sessionsPath(`/${edit.session_id}`)),
+			'sessions.get',
+		);
 		expect(remaining.status).toBe('running');
 	});
 
@@ -94,22 +103,25 @@ describe('Session routes (app mode)', () => {
 	it('stamps source_version_id from the notebook head at create', async () => {
 		const services = createServices(bucket);
 		const { source } = await services.notebooks.getNotebook(pid, nid);
-		const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+		const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 		expect(app.source_version_id).toBe(source.current_version_id);
 
 		// A later version cut does not mutate the running session's provenance.
 		await services.notebooks.commitSession(pid, nid, { code: 'import marimo  # changed' }, ACTOR);
-		const same = await expectOk<any>(await owner('GET', sessionsPath(`/${app.session_id}`)));
+		const same = await expectOk(
+			await owner('GET', sessionsPath(`/${app.session_id}`)),
+			'sessions.get',
+		);
 		expect(same.source_version_id).toBe(source.current_version_id);
 	});
 
 	it('does not stamp source_version_id on an edit session for a local notebook', async () => {
-		const edit = await expectOk<any>(await owner('POST', sessionsPath()));
+		const edit = await expectCreatedSession(await owner('POST', sessionsPath()));
 		expect(edit.source_version_id).toBeUndefined();
 	});
 
 	it('reserves pool membership and marks it retiring on delete', async () => {
-		const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+		const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 		const pool = new AppPoolService(bucket, createServices(bucket).sessions);
 		expect(await pool.inspect(pid, nid)).toEqual([
 			expect.objectContaining({ session_id: app.session_id, state: 'ready', users: 1 }),
@@ -122,9 +134,9 @@ describe('Session routes (app mode)', () => {
 	});
 
 	it('repeat app create reuses; a different editor attaches to the same app', async () => {
-		const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+		const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 
-		const again = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+		const again = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 		expect(again.session_id).toBe(app.session_id);
 		expect(again.reused).toBe(true);
 
@@ -134,7 +146,9 @@ describe('Session routes (app mode)', () => {
 			compute: makeFakeCompute(),
 			deps: { policy: { defaultRole: 'editor' } },
 		}).request;
-		const attached = await expectOk<any>(await other('POST', sessionsPath(), { mode: 'app' }));
+		const attached = await expectCreatedSession(
+			await other('POST', sessionsPath(), { mode: 'app' }),
+		);
 		expect(attached.session_id).toBe(app.session_id);
 		expect(attached.reused).toBe(true);
 		// Attribution stays with the starter.
@@ -160,7 +174,9 @@ describe('Session routes (app mode)', () => {
 				},
 			},
 		}).request;
-		const app = await expectOk<any>(await starterApi('POST', sessionsPath(), { mode: 'app' }));
+		const app = await expectCreatedSession(
+			await starterApi('POST', sessionsPath(), { mode: 'app' }),
+		);
 
 		const attachingDeadline = new Date(Date.now() + 15 * 60_000).toISOString();
 		const attachingApi = createTestApi({
@@ -180,7 +196,7 @@ describe('Session routes (app mode)', () => {
 			},
 		}).request;
 
-		const attached = await expectOk<any>(
+		const attached = await expectCreatedSession(
 			await attachingApi('POST', sessionsPath(), { mode: 'app' }),
 		);
 
@@ -209,7 +225,9 @@ describe('Session routes (app mode)', () => {
 			JSON.stringify({ session_id: winner.session_id, claimed_at: winner.started_at }),
 		);
 
-		const attached = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+		const attached = await expectCreatedSession(
+			await owner('POST', sessionsPath(), { mode: 'app' }),
+		);
 		expect(attached.session_id).not.toBe(winner.session_id);
 		expect(attached.reused).toBe(false);
 
@@ -250,7 +268,7 @@ describe('Session routes (app mode)', () => {
 			},
 		}).request;
 
-		const attached = await expectOk<any>(
+		const attached = await expectCreatedSession(
 			await groupEditor('POST', sessionsPath(), { mode: 'app' }),
 		);
 
@@ -282,7 +300,7 @@ describe('Session routes (app mode)', () => {
 	it('an app session never mounts the bucket and launches marimo run', async () => {
 		const fake = makeFakeSandbox();
 		const api = createTestApi({ bucket, userId: ACTOR, compute: fakeComputeFrom(fake.instance) });
-		await expectOk<any>(await api.request('POST', sessionsPath(), { mode: 'app' }));
+		await expectOk(await api.request('POST', sessionsPath(), { mode: 'app' }));
 
 		expect(fake.calls.mountBucket).toHaveLength(0);
 		expect(fake.calls.startProcess[0].cmd).toContain(' --quiet run ');
@@ -317,7 +335,7 @@ describe('Session routes (app mode)', () => {
 					theme: { ...DEFAULT_THEME_CONFIG, primary_color: '#7c3aed', notebook_palette: 'full' },
 				},
 			});
-			await expectOk<any>(await editApi.request('POST', sessionsPath()));
+			await expectOk(await editApi.request('POST', sessionsPath()));
 			const editConfig = editFake.calls.writeFiles
 				.flat()
 				.find((file) => file.path === '/tmp/marimohub-config/marimo/marimo.toml');
@@ -343,7 +361,7 @@ describe('Session routes (app mode)', () => {
 					theme: { ...DEFAULT_THEME_CONFIG, primary_color: '#7c3aed', notebook_palette: 'full' },
 				},
 			});
-			await expectOk<any>(await runApi.request('POST', sessionsPath(), { mode: 'app' }));
+			await expectOk(await runApi.request('POST', sessionsPath(), { mode: 'app' }));
 			const runConfig = runFake.calls.writeFiles
 				.flat()
 				.find((file) => file.path.endsWith('/marimo/marimo.toml'));
@@ -520,7 +538,7 @@ describe('Session routes (app mode)', () => {
 				},
 			},
 		});
-		const session = await expectOk<{ status: string }>(await api.request('POST', sessionsPath()));
+		const session = await expectCreatedSession(await api.request('POST', sessionsPath()));
 		expect(session.status).toBe('running');
 		const config = fake.calls.writeFiles
 			.flat()
@@ -548,7 +566,7 @@ describe('Session routes (app mode)', () => {
 
 		it('admits a viewer’s app under `applications` and `ephemeral-sandbox` — as the shared singleton, never ephemeral', async () => {
 			for (const viewerMode of ['applications', 'ephemeral-sandbox'] as const) {
-				const app = await expectOk<any>(
+				const app = await expectCreatedSession(
 					await viewerApi(viewerMode)('POST', sessionsPath(), { mode: 'app' }),
 				);
 				expect(app.mode).toBe('app');
@@ -567,14 +585,14 @@ describe('Session routes (app mode)', () => {
 		});
 
 		it('a viewer attaches to the app an editor started, with viewer-shaped grants', async () => {
-			const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+			const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 			expect(app.can).toEqual({
 				attach: true,
 				stop: true,
 				surfaces: { vscode: false, opencode: false },
 			});
 
-			const attached = await expectOk<any>(
+			const attached = await expectCreatedSession(
 				await viewerApi('applications')('POST', sessionsPath(), { mode: 'app' }),
 			);
 			expect(attached.session_id).toBe(app.session_id);
@@ -588,7 +606,7 @@ describe('Session routes (app mode)', () => {
 		});
 
 		it('a viewer may heartbeat the shared app under `applications`, not under `static`', async () => {
-			const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+			const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 			const beat = sessionsPath(`/${app.session_id}/heartbeat`);
 			await expectOk(await viewerApi('applications')('POST', sessionsPath(), { mode: 'app' }));
 			await expectOk(await viewerApi('applications')('POST', beat));
@@ -596,7 +614,7 @@ describe('Session routes (app mode)', () => {
 		});
 
 		it('a viewer can never stop the shared app', async () => {
-			const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+			const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 			await expectError(
 				await viewerApi('applications')('DELETE', sessionsPath(`/${app.session_id}`)),
 				403,
@@ -612,11 +630,14 @@ describe('Session routes (app mode)', () => {
 		it('read projections withhold the kernel URL from callers the kernel gates would reject', async () => {
 			// In subdomain exposure the URL carries the kernel token, so list/get must
 			// not hand it to a viewer who could not reach the kernel.
-			const edit = await expectOk<any>(await owner('POST', sessionsPath()));
-			const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+			const edit = await expectCreatedSession(await owner('POST', sessionsPath()));
+			const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 
 			const urlsFor = async (request: ReturnType<typeof createTestApi>['request']) => {
-				const page = await expectOk<any>(await request('GET', `/projects/${pid}/sessions`));
+				const page = await expectOk(
+					await request('GET', `/projects/${pid}/sessions`),
+					'sessions.list',
+				);
 				return new Map<string, string | undefined>(
 					page.items.map((s: any) => [s.session_id, s.sandbox_url]),
 				);
@@ -637,22 +658,27 @@ describe('Session routes (app mode)', () => {
 			expect(editorUrls.get(edit.session_id)).toBeTruthy();
 
 			// getSession mirrors the list projection.
-			const denied = await expectOk<any>(
+			const denied = await expectOk(
 				await viewerApi('static')('GET', sessionsPath(`/${app.session_id}`)),
+				'sessions.get',
 			);
 			expect(denied.sandbox_url).toBeUndefined();
-			const granted = await expectOk<any>(
+			const granted = await expectOk(
 				await viewerApi('applications')('GET', sessionsPath(`/${app.session_id}`)),
+				'sessions.get',
 			);
 			expect(granted.sandbox_url).toBeTruthy();
 		});
 
 		it('a viewer still sees the URL of their OWN ephemeral session in the list', async () => {
 			const viewer = viewerApi('ephemeral-sandbox');
-			const own = await expectOk<any>(await viewer('POST', sessionsPath()));
-			const page = await expectOk<any>(await viewer('GET', `/projects/${pid}/sessions`));
+			const own = await expectCreatedSession(await viewer('POST', sessionsPath()));
+			const page = await expectOk(
+				await viewer('GET', `/projects/${pid}/sessions`),
+				'sessions.list',
+			);
 			const item = page.items.find((s: any) => s.session_id === own.session_id);
-			expect(item.sandbox_url).toBeTruthy();
+			expect(item?.sandbox_url).toBeTruthy();
 		});
 
 		it('members-only deployment: membership, not the viewer mode alone, grants app access', async () => {
@@ -674,13 +700,13 @@ describe('Session routes (app mode)', () => {
 				compute: makeFakeCompute(),
 				deps: { policy: { viewerMode: 'applications' } },
 			}).request;
-			const app = await expectOk<any>(await member('POST', sessionsPath(), { mode: 'app' }));
+			const app = await expectCreatedSession(await member('POST', sessionsPath(), { mode: 'app' }));
 			expect(app.mode).toBe('app');
 			expect(app.ephemeral).toBeFalsy();
 		});
 
 		it('a viewer may not heartbeat another user’s EDIT session in any viewer mode', async () => {
-			const edit = await expectOk<any>(await owner('POST', sessionsPath()));
+			const edit = await expectCreatedSession(await owner('POST', sessionsPath()));
 			const beat = sessionsPath(`/${edit.session_id}/heartbeat`);
 			for (const viewerMode of ['static', 'applications', 'ephemeral-sandbox'] as const) {
 				await expectError(await viewerApi(viewerMode)('POST', beat), 403, 'FORBIDDEN');
@@ -699,8 +725,8 @@ describe('Session routes (app mode)', () => {
 			compute: makeFakeCompute(),
 			maxConcurrentSessionsPerUser: 1,
 		}).request;
-		await expectOk<any>(await capped('POST', sessionsPath()));
-		const app = await expectOk<any>(await capped('POST', sessionsPath(), { mode: 'app' }));
+		await expectOk(await capped('POST', sessionsPath()));
+		const app = await expectCreatedSession(await capped('POST', sessionsPath(), { mode: 'app' }));
 		expect(app.mode).toBe('app');
 		// The cap still applies to a second EDIT notebook.
 		const services = createServices(bucket);
@@ -733,9 +759,11 @@ describe('Session routes (app mode)', () => {
 			maxConcurrentSessionsPerUser: 1,
 		}).request;
 
-		const app = await expectOk<any>(await capped('POST', sessionsPath(), { mode: 'app' }));
+		const app = await expectCreatedSession(await capped('POST', sessionsPath(), { mode: 'app' }));
 		// Attaching to the app the user already started is a reuse, not a new start.
-		const attach = await expectOk<any>(await capped('POST', sessionsPath(), { mode: 'app' }));
+		const attach = await expectCreatedSession(
+			await capped('POST', sessionsPath(), { mode: 'app' }),
+		);
 		expect(attach.session_id).toBe(app.session_id);
 		await expectError(
 			await capped('POST', `/projects/${p2.id}/notebooks/${nb2.id}/sessions`, { mode: 'app' }),
@@ -755,7 +783,7 @@ describe('Session routes (app mode)', () => {
 	});
 
 	it('deleting the notebook preserves its pool deletion fence', async () => {
-		await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+		await expectOk(await owner('POST', sessionsPath(), { mode: 'app' }));
 		expect(await bucket.get(paths.appPool(pid, nid))).not.toBeNull();
 
 		await expectOk(await owner('DELETE', `/projects/${pid}/notebooks/${nid}`));
@@ -768,7 +796,7 @@ describe('Session routes (app mode)', () => {
 	});
 
 	it('deleting the notebook retires its running app', async () => {
-		const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+		const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 		await expectOk(await owner('DELETE', `/projects/${pid}/notebooks/${nid}`));
 		const services = createServices(bucket);
 		expect(await services.sessions.countActiveAppsForProject(pid)).toBe(0);
@@ -785,7 +813,7 @@ describe('Session routes (app mode)', () => {
 
 	describe('dead-kernel retire on the shared app', () => {
 		it('never runs for a caller who could not stop the app (viewer)', async () => {
-			const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+			const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 			const viewer = createTestApi({
 				bucket,
 				userId: uid('user_viewer'),
@@ -796,16 +824,21 @@ describe('Session routes (app mode)', () => {
 				},
 			}).request;
 
-			const attached = await expectOk<any>(await viewer('POST', sessionsPath(), { mode: 'app' }));
+			const attached = await expectCreatedSession(
+				await viewer('POST', sessionsPath(), { mode: 'app' }),
+			);
 			expect(attached.session_id).toBe(app.session_id);
 			expect(attached.reused).toBe(true);
 			// The shared app was not torn down under everyone else.
-			const still = await expectOk<any>(await owner('GET', sessionsPath(`/${app.session_id}`)));
+			const still = await expectOk(
+				await owner('GET', sessionsPath(`/${app.session_id}`)),
+				'sessions.get',
+			);
 			expect(still.status).toBe('running');
 		});
 
 		it('still replaces the dead app for a caller who may stop it (editor)', async () => {
-			const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+			const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 			const editor = createTestApi({
 				bucket,
 				userId: OTHER_EDITOR,
@@ -817,14 +850,16 @@ describe('Session routes (app mode)', () => {
 			}).request;
 
 			await expectError(await editor('POST', sessionsPath(), { mode: 'app' }), 409, 'CONFLICT');
-			const fresh = await expectOk<any>(await editor('POST', sessionsPath(), { mode: 'app' }));
+			const fresh = await expectCreatedSession(
+				await editor('POST', sessionsPath(), { mode: 'app' }),
+			);
 			expect(fresh.session_id).not.toBe(app.session_id);
 			expect(fresh.reused).toBe(false);
 			expect(fresh.status).toBe('running');
 		});
 
 		it('keeps a busy app for a caller who may stop it (probe unresponsive)', async () => {
-			const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+			const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 			const kernelProbe = vi.fn(async () => 'unresponsive' as const);
 			const editor = createTestApi({
 				bucket,
@@ -833,11 +868,16 @@ describe('Session routes (app mode)', () => {
 				deps: { policy: { defaultRole: 'editor' }, kernelProbe },
 			}).request;
 
-			const attached = await expectOk<any>(await editor('POST', sessionsPath(), { mode: 'app' }));
+			const attached = await expectCreatedSession(
+				await editor('POST', sessionsPath(), { mode: 'app' }),
+			);
 			expect(kernelProbe).toHaveBeenCalled();
 			expect(attached.session_id).toBe(app.session_id);
 			expect(attached.reused).toBe(true);
-			const still = await expectOk<any>(await owner('GET', sessionsPath(`/${app.session_id}`)));
+			const still = await expectOk(
+				await owner('GET', sessionsPath(`/${app.session_id}`)),
+				'sessions.get',
+			);
 			expect(still.status).toBe('running');
 		});
 	});
@@ -847,8 +887,8 @@ describe('Session routes (app mode)', () => {
 		// `append` keys events by its own clock, and `getEvents` reads one day's
 		// prefix — so a UTC-midnight rollover mid-test would hide them.
 		const startedOn = utcDay();
-		const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
-		await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+		const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
+		await expectOk(await owner('POST', sessionsPath(), { mode: 'app' }));
 
 		const services = createServices(bucket);
 		const days = [...new Set([startedOn, utcDay()])];
@@ -870,7 +910,10 @@ describe('Session routes (app mode)', () => {
 		});
 		await bucket.put(paths.session(pid, failed.session_id), JSON.stringify(failed));
 
-		const mine = await expectOk<any>(await owner('GET', sessionsPath(`/${failed.session_id}`)));
+		const mine = await expectOk(
+			await owner('GET', sessionsPath(`/${failed.session_id}`)),
+			'sessions.get',
+		);
 		expect(mine.error?.code).toBe('PROVISION_FAILED');
 
 		const viewer = createTestApi({
@@ -878,14 +921,17 @@ describe('Session routes (app mode)', () => {
 			userId: uid('user_viewer'),
 			deps: { policy: { defaultRole: 'viewer' } },
 		}).request;
-		const theirs = await expectOk<any>(await viewer('GET', sessionsPath(`/${failed.session_id}`)));
+		const theirs = await expectOk(
+			await viewer('GET', sessionsPath(`/${failed.session_id}`)),
+			'sessions.get',
+		);
 		expect(theirs.error).toBeUndefined();
 	});
 
 	it('delete/heartbeat 404 (never 403) when the project is hidden from the caller', async () => {
 		// Members-only deployment: a 403 would confirm the session id exists in a
 		// project the caller cannot even see; getSession already answers 404.
-		const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+		const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 		const outsider = createTestApi({ bucket, userId: uid('user_outsider') }).request;
 		await expectError(
 			await outsider('DELETE', sessionsPath(`/${app.session_id}`)),
@@ -913,9 +959,11 @@ describe('Session routes (app mode)', () => {
 			deps: { policy: { maxAppsPerProject: 1 } },
 		}).request;
 
-		const app = await expectOk<any>(await capped('POST', sessionsPath(), { mode: 'app' }));
+		const app = await expectCreatedSession(await capped('POST', sessionsPath(), { mode: 'app' }));
 		// Attaching to the running app is a reuse, never a cap rejection.
-		const attach = await expectOk<any>(await capped('POST', sessionsPath(), { mode: 'app' }));
+		const attach = await expectCreatedSession(
+			await capped('POST', sessionsPath(), { mode: 'app' }),
+		);
 		expect(attach.session_id).toBe(app.session_id);
 		// A second notebook's app exceeds the project cap.
 		await expectError(
@@ -928,7 +976,7 @@ describe('Session routes (app mode)', () => {
 	it('deleting an app session cuts no version', async () => {
 		const services = createServices(bucket);
 		const before = await services.notebooks.listVersions(pid, nid);
-		const app = await expectOk<any>(await owner('POST', sessionsPath(), { mode: 'app' }));
+		const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
 		await expectOk(await owner('DELETE', sessionsPath(`/${app.session_id}`)), 202);
 		const after = await services.notebooks.listVersions(pid, nid);
 		expect(after).toHaveLength(before.length);
@@ -941,7 +989,10 @@ describe('Session routes (app mode)', () => {
 			project_id: pid,
 			user_id: ACTOR,
 		});
-		const got = await expectOk<any>(await owner('GET', sessionsPath(`/${legacy.session_id}`)));
+		const got = await expectOk(
+			await owner('GET', sessionsPath(`/${legacy.session_id}`)),
+			'sessions.get',
+		);
 		expect(got.mode).toBe('edit');
 	});
 
@@ -966,7 +1017,7 @@ describe('Session routes (app mode)', () => {
 			files: [{ path: 'app.py', bytes: enc('import marimo') }],
 		});
 
-		const app = await expectOk<any>(
+		const app = await expectCreatedSession(
 			await owner('POST', sessionsPath('', meta.id as NotebookId), { mode: 'app' }),
 		);
 		expect(app.mode).toBe('app');
@@ -997,7 +1048,7 @@ describe('Session routes (app mode)', () => {
 			files: [{ path: 'app.py', bytes: enc('import marimo') }],
 		});
 
-		const edit = await expectOk<any>(await owner('POST', sessionsPath('', gitNid)));
+		const edit = await expectCreatedSession(await owner('POST', sessionsPath('', gitNid)));
 		expect(edit.mode).toBe('edit');
 		const { source } = await services.notebooks.getNotebook(pid, gitNid);
 		expect(edit.source_version_id).toBe(source.current_version_id);
@@ -1012,14 +1063,15 @@ describe('Session routes (app mode)', () => {
 		});
 		const after = await services.notebooks.getNotebook(pid, gitNid);
 		expect(after.source.current_version_id).not.toBe(edit.source_version_id);
-		const same = await expectOk<any>(
+		const same = await expectOk(
 			await owner('GET', sessionsPath(`/${edit.session_id}`, gitNid)),
+			'sessions.get',
 		);
 		expect(same.source_version_id).toBe(edit.source_version_id);
 
 		// Reopening the notebook attaches to the live session, provenance intact —
 		// the reconnect the client's staleness banner fires on.
-		const reattached = await expectOk<any>(await owner('POST', sessionsPath('', gitNid)));
+		const reattached = await expectCreatedSession(await owner('POST', sessionsPath('', gitNid)));
 		expect(reattached.reused).toBe(true);
 		expect(reattached.session_id).toBe(edit.session_id);
 		expect(reattached.source_version_id).toBe(edit.source_version_id);
