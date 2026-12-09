@@ -28,8 +28,11 @@ import { failSandboxContextPublication } from '../testing/sandboxContext';
 
 async function setup(
 	options: FakeSandboxOptions = {},
-	providerLifetimeMs?: number,
-	mode?: 'edit' | 'app',
+	{
+		providerLifetimeMs,
+		mode,
+		images,
+	}: { providerLifetimeMs?: number; mode?: 'edit' | 'app'; images?: string[] } = {},
 ) {
 	const bucket = await createInitializedBucket();
 	const services = createServices(bucket);
@@ -59,7 +62,7 @@ async function setup(
 						{ key: 'edit', name: 'edit', resources: { cpu: 2 } },
 						{ key: 'app', name: 'app', resources: { cpu: 1 } },
 					]
-				: [{ key: 'default', resources: {} }],
+				: [{ key: 'default', resources: {}, image: images?.[0] }],
 			creationTimeoutMs: 300_000,
 			minimumRemainingMs: 60_000,
 			providerLifetimeMs,
@@ -76,13 +79,14 @@ async function setup(
 		compute,
 		deps: {
 			warmPool,
-			...(mode
+			...(mode || images
 				? {
 						sandbox: {
 							bucket: { name: 'test', endpoint: '' },
 							hostname: 'localhost',
 							workdir: '/workspace',
 							persistWorkspace: 'source',
+							images,
 							...sandbox,
 						},
 					}
@@ -185,7 +189,7 @@ describe('session warm sandbox assignment', () => {
 	);
 
 	it.each(['edit', 'app'] as const)('claims the %s profile from a warm pool', async (mode) => {
-		const w = await setup({}, undefined, mode);
+		const w = await setup({}, { mode });
 		await w.warmPool.sweep();
 		const claim = vi.spyOn(w.warmPool, 'reserve');
 		const response = await expectCreatedSession(await w.api.request('POST', w.path, { mode }));
@@ -203,7 +207,7 @@ describe('session warm sandbox assignment', () => {
 			let now = Date.now();
 			vi.spyOn(Date, 'now').mockImplementation(() => now);
 			const lifetime = 60 * 60_000;
-			const w = await setup({}, lifetime);
+			const w = await setup({}, { providerLifetimeMs: lifetime });
 			await w.warmPool.sweep();
 			const original = (await w.warmPool.store.read()).pools[0].members[0];
 			const setIdentity = vi.fn(async () => {});
@@ -891,8 +895,8 @@ describe('session warm sandbox assignment', () => {
 	});
 
 	it('starts an app cold on its override image and leaves the warm base image for an editor', async () => {
-		const w = await setup();
 		const images = ['image-a:v1', 'image-b:v1'];
+		const w = await setup({}, { images });
 		await w.services.notebooks.updateNotebook(
 			w.project.id,
 			w.notebook.id,
@@ -902,35 +906,19 @@ describe('session warm sandbox assignment', () => {
 			},
 			ACTOR,
 		);
-		const warmPool = new WarmPoolService(w.warmPool.store, w.compute, w.services.sessions, {
-			...w.warmPool.config,
-			profiles: [{ key: 'base', image: images[0], resources: {} }],
-		});
-		const api = createTestApi({
-			bucket: w.bucket,
-			compute: w.compute,
-			deps: {
-				warmPool,
-				sandbox: {
-					bucket: { name: 'test', endpoint: '' },
-					hostname: 'localhost',
-					workdir: '/workspace',
-					persistWorkspace: 'source',
-					images,
-				},
-			},
-		});
-		await warmPool.sweep();
-		const warmId = (await warmPool.store.read()).pools[0].members[0].sandbox_id;
+		await w.warmPool.sweep();
+		const warmId = (await w.warmPool.store.read()).pools[0].members[0].sandbox_id;
 		w.create.mockClear();
-		const app = await expectCreatedSession(await api.request('POST', w.path, { mode: 'app' }));
+		const app = await expectCreatedSession(await w.api.request('POST', w.path, { mode: 'app' }));
 		const cold = await w.services.sessions.getSession(w.project.id, app.session_id);
 		expect(cold.sandbox_id).not.toBe(warmId);
 		expect(w.create).toHaveBeenCalledExactlyOnceWith(
 			cold.sandbox_id,
 			expect.objectContaining({ image: images[1] }),
 		);
-		const editor = await expectCreatedSession(await api.request('POST', w.path, { mode: 'edit' }));
+		const editor = await expectCreatedSession(
+			await w.api.request('POST', w.path, { mode: 'edit' }),
+		);
 		expect(await w.services.sessions.getSession(w.project.id, editor.session_id)).toMatchObject({
 			sandbox_id: warmId,
 		});

@@ -582,7 +582,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_COMPUTE_WARM_POOL_SIZE',
 						name: 'Warm sandboxes per profile',
 						description:
-							'Default number of idle sandboxes per selected pool, shared across replicas.',
+							'Deployment-wide idle target for each selected profile on the first offered image.',
 						default: '1',
 						optIn: true,
 					},
@@ -590,7 +590,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_COMPUTE_WARM_POOL_SIZES',
 						name: 'Warm pool size overrides',
 						description:
-							'Comma-separated `profile:count` (default image) or `profile@image:count` targets. Each matching selected profile gets the nonnegative integer count for that offered image. Use `@image:count` for the unnamed profile.',
+							'Comma-separated idle targets. Use `profile:count` for the default image, `profile@image:count` for an offered image, or `@image:count` for the unnamed profile. Counts must be nonnegative integers.',
 						example: 'small:1,small@image-b:v1:3',
 						optIn: true,
 					},
@@ -598,7 +598,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_COMPUTE_WARM_POOL_PROFILES',
 						name: 'Warm pool profiles',
 						description:
-							'`default` warms the first profile in each editing and app list; `all` warms every profile in both lists. Identical names and resources share a pool. Both selections include an adapter-default editing pool when no editing profiles are configured, even if app profiles are configured. Each selected profile warms the default image unless its target is zero.',
+							'`default` selects the first editor and app profiles. `all` selects both lists in full. Matching names and resources share capacity. An empty editor list selects the unnamed profile.',
 						default: 'default',
 						optIn: true,
 					},

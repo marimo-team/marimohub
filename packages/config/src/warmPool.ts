@@ -6,43 +6,32 @@ import type { Env } from './env';
 import { parseBool, parseEnum, parseIntEnv } from './env';
 import { ConfigError } from './errors';
 
-function parseSizeOverrides(
+function parsePoolTargets(
 	raw: string | undefined,
 	selected: readonly { name?: string }[],
 	images: readonly string[],
 ) {
-	const sizes = new Map<string | undefined, Map<string | undefined, number>>();
-	if (!raw?.trim()) return sizes;
+	type ImageTargets = Map<string | undefined, number | undefined>;
+	const targets = new Map<string | undefined, ImageTargets>();
+	for (const { name } of selected) targets.set(name, new Map([[images[0], undefined]]));
+	if (!raw?.trim()) return targets;
 	const variable = 'MARIMOHUB_COMPUTE_WARM_POOL_SIZES';
+	const invalid = (message: string) => new ConfigError(`${variable}: ${message}`, { variable });
 	for (const entry of raw.split(',')) {
 		const match = /^([^@:\s]*)(?:@([^\s]+))?\s*:\s*(\d+)$/.exec(entry.trim());
 		if (!match || (!match[1] && !match[2]) || !Number.isSafeInteger(Number(match[3]))) {
-			throw new ConfigError(
-				`Invalid ${variable} entry "${entry}": expected profile[@image]:nonnegative-integer`,
-				{ variable },
-			);
+			throw invalid(`invalid entry "${entry}": expected profile[@image]:nonnegative-integer`);
 		}
-		const [, profileName, image = images[0], size] = match;
-		const name = profileName || undefined;
-		if (!selected.some((profile) => profile.name === name)) {
-			throw new ConfigError(
-				`${variable}: "${name ?? '(unnamed)'}" is not a selected warm pool profile`,
-				{
-					variable,
-				},
-			);
-		}
-		if (match[2] && !images.includes(image)) {
-			throw new ConfigError(`${variable}: "${image}" is not an offered image`, { variable });
-		}
-		const targets = sizes.get(name) ?? new Map<string | undefined, number>();
-		if (targets.has(image)) {
-			throw new ConfigError(`${variable}: duplicate pool target "${entry}"`, { variable });
-		}
-		targets.set(image, Number(size));
-		sizes.set(name, targets);
+		const [, name, imageRef, count] = match;
+		const sizes = targets.get(name || undefined);
+		if (!sizes) throw invalid(`"${name || '(unnamed)'}" is not a selected warm pool profile`);
+		if (imageRef && !images.includes(imageRef))
+			throw invalid(`"${imageRef}" is not an offered image`);
+		const image = imageRef ?? images[0];
+		if (sizes.get(image) !== undefined) throw invalid(`duplicate pool target "${entry}"`);
+		sizes.set(image, Number(count));
 	}
-	return sizes;
+	return targets;
 }
 
 export function parseWarmPoolConfig(
@@ -133,17 +122,13 @@ export function parseWarmPoolConfig(
 					sameComputeResources(candidate.resources, profile.resources),
 			) === index,
 	);
-	const sizes = parseSizeOverrides(
+	const targets = parsePoolTargets(
 		enabled ? env.MARIMOHUB_COMPUTE_WARM_POOL_SIZES : undefined,
 		selected,
 		options.images,
 	);
-	const profiles = selected.flatMap((profile) => {
-		const targets = new Map<string | undefined, number | undefined>([
-			[options.images[0], undefined],
-		]);
-		for (const [image, targetSize] of sizes.get(profile.name) ?? []) targets.set(image, targetSize);
-		return Array.from(targets, ([image, size]) => ({
+	const profiles = selected.flatMap((profile) =>
+		Array.from(targets.get(profile.name)!, ([image, size]) => ({
 			...profile,
 			image,
 			size,
@@ -151,8 +136,8 @@ export function parseWarmPoolConfig(
 				.update(JSON.stringify({ ...configuration, image }))
 				.update(JSON.stringify(profile))
 				.digest('hex'),
-		}));
-	});
+		})),
+	);
 	return {
 		backend: options.backend,
 		config: {

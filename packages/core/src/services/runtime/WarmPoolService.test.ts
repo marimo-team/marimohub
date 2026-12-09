@@ -99,6 +99,19 @@ function setup(overrides: Partial<WarmPoolConfig> = {}, referenceFor?: (id: Sand
 	};
 }
 
+function setupImagePools() {
+	const profiles = ['image-a:v1', 'image-b:v1'].map((image) => ({
+		key: image,
+		name: 'small',
+		resources: {},
+		image,
+	}));
+	const w = setup({ profiles });
+	const reserve = (image: string, service = w.service) =>
+		service.reserve({ ...w.request(), profile: 'small', image });
+	return { ...w, profiles, reserve };
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 describe('warm sandbox pools', () => {
@@ -371,17 +384,12 @@ describe('warm sandbox pools', () => {
 	});
 
 	it('fills and claims separate images for the same profile', async () => {
-		const images = ['image-a:v1', 'image-b:v1'];
-		const w = setup({
-			profiles: images.map((image) => ({ key: image, name: 'small', resources: {}, image })),
-		});
+		const w = setupImagePools();
 		const create = vi.spyOn(w.compute, 'create');
 		await w.service.sweep();
-		const reserve = (image: string) =>
-			w.service.reserve({ ...w.request(), profile: 'small', image });
-		expect(await reserve('other')).toBeUndefined();
-		for (const image of images) {
-			const claim = await reserve(image);
+		expect(await w.reserve('other')).toBeUndefined();
+		for (const { image } of w.profiles) {
+			const claim = await w.reserve(image);
 			expect(claim).toBeDefined();
 			expect(create).toHaveBeenCalledWith(
 				claim!.member.sandbox_id,
@@ -391,13 +399,8 @@ describe('warm sandbox pools', () => {
 	});
 
 	it('backs off a failed image pull while the sibling image remains claimable', async () => {
-		const [a, b] = ['image-a:v1', 'image-b:v1'].map((image) => ({
-			key: image,
-			image,
-			name: 'small',
-			resources: {},
-		}));
-		const w = setup({ profiles: [a, b] });
+		const w = setupImagePools();
+		const [a, b] = w.profiles;
 		const create = w.compute.create.bind(w.compute);
 		let pulls = 0;
 		vi.spyOn(w.compute, 'create').mockImplementation((id, options) => {
@@ -412,40 +415,31 @@ describe('warm sandbox pools', () => {
 			}
 			return sandbox;
 		});
-		const reserve = (image: string) =>
-			w.service.reserve({ ...w.request(), profile: 'small', image });
 		await w.service.sweep();
-		expect(await reserve(b.image)).toBeUndefined();
-		expect(await reserve(a.image)).toBeDefined();
+		expect(await w.reserve(b.image)).toBeUndefined();
+		expect(await w.reserve(a.image)).toBeDefined();
 		await w.service.sweep();
 		expect(pulls).toBe(1);
-		expect(await reserve(a.image)).toBeDefined();
+		expect(await w.reserve(a.image)).toBeDefined();
 		w.advance(5000);
 		await w.service.sweep();
 		expect(pulls).toBe(2);
-		expect(await reserve(b.image)).toBeDefined();
+		expect(await w.reserve(b.image)).toBeDefined();
 	});
 
 	it.each(['remove', 'zero'])(
 		'drains only the affected image when targets change: %s',
 		async (change) => {
-			const [a, b] = ['image-a:v1', 'image-b:v1'].map((image) => ({
-				key: image,
-				image,
-				name: 'small',
-				resources: {},
-			}));
-			const w = setup({ profiles: [a, b] });
+			const w = setupImagePools();
+			const [a, b] = w.profiles;
 			await w.service.sweep();
 			const pools = (await w.service.store.read()).pools;
 			const id = (key: string) => pools.find((pool) => pool.key === key)!.members[0].sandbox_id;
 			const replica = w.replica({ profiles: change === 'remove' ? [a] : [a, { ...b, size: 0 }] });
-			const reserve = (image: string) =>
-				replica.reserve({ ...w.request(), profile: 'small', image });
-			expect(await reserve(b.image)).toBeUndefined();
+			expect(await w.reserve(b.image, replica)).toBeUndefined();
 			await replica.sweep();
 			expect(w.destroyed).toEqual([id(b.key)]);
-			expect((await reserve(a.image))?.member.sandbox_id).toBe(id(a.key));
+			expect((await w.reserve(a.image, replica))?.member.sandbox_id).toBe(id(a.key));
 		},
 	);
 
