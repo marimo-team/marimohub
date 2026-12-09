@@ -1,34 +1,33 @@
 # Warm sandbox pools
 
-Warm pools reduce provider startup time for CoreWeave and Kubernetes editor and app sessions. They are disabled by default.
-
-These are the initial built-in backends. External compute adapters can opt into the same provider contract.
-
-A warm sandbox runs the default image and passes a command check. Notebook files, credentials, dependencies, and kernels load after assignment. Warm pools do not eliminate notebook setup time.
+CoreWeave, Kubernetes, and external adapters that support warm pools can keep idle sandboxes ready for editor and app sessions. Each sandbox passes a command check before assignment. Notebook files, credentials, dependencies, and kernels load afterward.
 
 ## Configuration
 
-Set the same warm-pool configuration on API and maintenance replicas. For example, to keep three idle sandboxes for a selected profile named `app` and start other profiles cold:
+Warm pools are off by default. Set the same variables on API and maintenance replicas. This example keeps one `small` sandbox on `image-a:v1` and three on `image-b:v1`.
 
 ```sh
+MARIMOHUB_COMPUTE_IMAGE=image-a:v1,image-b:v1
+MARIMOHUB_COMPUTE_PROFILES=small:cpu=1
 MARIMOHUB_COMPUTE_WARM_POOL_ENABLED=true
-MARIMOHUB_COMPUTE_WARM_POOL_SIZE=0
-MARIMOHUB_COMPUTE_WARM_POOL_SIZES=app:3
+MARIMOHUB_COMPUTE_WARM_POOL_SIZES=small:1,small@image-b:v1:3
 ```
 
-`MARIMOHUB_COMPUTE_WARM_POOL_PROFILES=default` selects the first editing and app profiles. Use `all` to select both lists in full. Matching names and resources share a pool. If resources differ, each pool gets the target for that name.
+`MARIMOHUB_COMPUTE_WARM_POOL_PROFILES` selects the first profile from each editor and app list by default. Set it to `all` to select both lists in full. Profiles with the same name and resources share capacity. If their resources differ, each gets its own target for that image.
 
-Each selected pool inherits `MARIMOHUB_COMPUTE_WARM_POOL_SIZE` (default `1`) unless its name appears in `MARIMOHUB_COMPUTE_WARM_POOL_SIZES`. With no editing profiles, the unnamed editor pool always inherits the default. Use each name once in the override list. When warming is enabled, duplicate or unselected names and invalid counts fail startup. Counts must be nonnegative integers.
+Each selected profile keeps one sandbox on the first offered image by default. Set `MARIMOHUB_COMPUTE_WARM_POOL_SIZE=0` to warm only the pairs listed in `MARIMOHUB_COMPUTE_WARM_POOL_SIZES`. Use `@image:count` for the unnamed profile when no editor profiles are configured. The final colon separates the count, so image references can include registry ports, tags, and digests.
 
-Idle sandboxes consume compute. One maintenance replica (`MARIMOHUB_RUN_MAINTENANCE=true`) replenishes idle capacity as sessions claim it and drains excess capacity when targets shrink. Assigned sessions continue running.
+When warming is enabled, startup rejects duplicate pairs, unselected profiles, unlisted images, and counts outside the nonnegative safe integer range.
+
+Idle sandboxes consume compute. Enable maintenance on one replica (`MARIMOHUB_RUN_MAINTENANCE=true`) to replenish claimed sandboxes and drain excess idle capacity.
 
 With Helm, set the variables under `config` and keep `maintenance.enabled: true`. See the [configuration reference](./configuration.md#compute) for all warm-pool settings and [Compute](./compute.md#warm-pool-transport-preconnection) for CoreWeave preconnection.
 
 ## Assignment and cleanup
 
-Editor and app sessions, including MCP launches, can claim warm sandboxes. Existing session reuse and capacity limits apply first.
+After session reuse and capacity checks, editor and app launches (including MCP) can claim a sandbox with matching profile, resources, and image.
 
-Jobs, diagnostics, personal-home mounts, snapshot restores, and non-default images use cold creation. An empty, unhealthy, or unavailable pool also uses cold creation.
+Jobs, diagnostics, personal-home mounts, and snapshot restores use cold creation. An empty, unhealthy, or unavailable pool also uses cold creation.
 
 Each claim has one owner. If cap or editor admission rejects a session before workspace writes, an untouched claim can return to the pool after the starting session relinquishes teardown ownership by CAS. Concurrent stop, assignment, or expiry prevents the return. Assigned sandboxes never return; session teardown destroys them.
 

@@ -574,7 +574,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_COMPUTE_WARM_POOL_ENABLED',
 						name: 'Warm sandbox pools',
 						description:
-							'Keep unassigned CoreWeave or Kubernetes sandboxes ready for editor and app sessions. Requires a maintenance replica. Jobs, sandbox startup diagnostics, personal-home mounts, snapshot restores, and non-default images use cold creation. Idle sandboxes consume compute.',
+							'Keep unassigned CoreWeave or Kubernetes sandboxes ready for editor and app sessions. Requires a maintenance replica. Jobs, sandbox startup diagnostics, personal-home mounts, and snapshot restores use cold creation. Idle sandboxes consume compute.',
 						default: 'false',
 						optIn: true,
 					},
@@ -582,7 +582,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_COMPUTE_WARM_POOL_SIZE',
 						name: 'Warm sandboxes per profile',
 						description:
-							'Default number of idle sandboxes per selected pool, shared across replicas.',
+							'Deployment-wide idle target for each selected profile on the first offered image.',
 						default: '1',
 						optIn: true,
 					},
@@ -590,15 +590,15 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_COMPUTE_WARM_POOL_SIZES',
 						name: 'Warm pool size overrides',
 						description:
-							'Comma-separated `name:count` overrides. Each selected pool with that profile name gets the specified nonnegative integer target.',
-						example: 'app:3,editing:1',
+							'Comma-separated idle targets. Use `profile:count` for the default image, `profile@image:count` for an offered image, or `@image:count` for the unnamed profile. Counts must be nonnegative integers.',
+						example: 'small:1,small@image-b:v1:3',
 						optIn: true,
 					},
 					{
 						id: 'MARIMOHUB_COMPUTE_WARM_POOL_PROFILES',
 						name: 'Warm pool profiles',
 						description:
-							'`default` warms the first profile in each editing and app list; `all` warms every profile in both lists. Identical names and resources share a pool. Both selections include an adapter-default editing pool when no editing profiles are configured, even if app profiles are configured. Each pool uses only the default image.',
+							'`default` selects the first editor and app profiles. `all` selects both lists in full. Matching names and resources share capacity. An empty editor list selects the unnamed profile.',
 						default: 'default',
 						optIn: true,
 					},
