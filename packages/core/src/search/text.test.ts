@@ -15,10 +15,12 @@ it('extracts visible text while excluding scripts, styles, attributes, and hidde
 it('indexes saved data outputs without logs, source cells, or binary output', () => {
 	const session = {
 		cells: [
+			null,
 			{
 				code: 'private code',
 				console: 'private log',
 				outputs: [
+					null,
 					{ type: 'data', data: { 'text/plain': 'Revenue 42', 'text/html': '<b>duplicate</b>' } },
 					{
 						type: 'data',

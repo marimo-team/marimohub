@@ -12,6 +12,7 @@ import {
 import type { AuthSubject, AuthzPolicy } from '../../authz';
 import { withDeadline } from '../../async';
 import type { PromiseMemo } from '../../async';
+import { isRecord } from '../../internal/validation';
 import { logEvent } from '../../logs';
 import type { AuthenticatedPrincipal } from '../../ports/auth';
 import type {
@@ -98,6 +99,21 @@ export type AuthorizationResource =
 	| ({ kind: 'project'; project: Project } & NotebookLabelOverride)
 	| ({ kind: 'session'; project: Project; session: SessionAdmissionRecord } & NotebookLabelOverride)
 	| ({ kind: 'session-start'; project: Project; mode: SessionMode } & NotebookLabelOverride);
+
+type ScopedRequest = {
+	[A in AuthorizationAction]: Extract<
+		AuthorizationResource,
+		{ kind: (typeof ACTION_RULES)[A]['scope'] }
+	> & { action: A };
+}[AuthorizationAction];
+
+function assertActionScope(
+	request: AuthorizationResource & { action: AuthorizationAction },
+): asserts request is ScopedRequest {
+	const scope = ACTION_RULES[request.action].scope;
+	if (request.kind !== scope)
+		throw new Error(`Action ${request.action} requires a ${scope} resource, got ${request.kind}`);
+}
 
 /**
  * Bounded denial categories. `lifecycle` and `visibility` present the resource
@@ -195,12 +211,6 @@ const SECURITY_EVENTS = {
 	constraintInvalid: 'authz_constraint_invalid',
 } as const;
 
-const CONSTRAINT_DENIAL_REASONS: ReadonlySet<string> = new Set([
-	'missing-context',
-	'constraint',
-	'unavailable',
-]);
-
 interface ParsedConstraintDecision {
 	decision: ConstraintDecision;
 	invalidEvidence: boolean;
@@ -214,15 +224,11 @@ interface IndexedConstraintEvidence extends ConstraintEvidence {
  * Evidence is diagnostic only: drop malformed evidence, but preserve a valid
  * adapter verdict. A malformed verdict still fails closed.
  */
-function parseConstraintDecision(value: unknown): ParsedConstraintDecision | null {
-	if (typeof value !== 'object' || value === null) return null;
-	const decision = value as { satisfied?: unknown; reason?: unknown; evidence?: unknown };
+function parseConstraintDecision(decision: unknown): ParsedConstraintDecision | null {
+	if (!isRecord(decision)) return null;
 	if (decision.satisfied === true) {
 		const evidence = parseConstraintEvidence(decision.evidence);
-		const validEvidence =
-			evidence?.classificationSatisfied === true && evidence.missingCompartments.length === 0
-				? (evidence as SatisfiedConstraintEvidence)
-				: null;
+		const validEvidence = isSatisfiedEvidence(evidence) ? evidence : null;
 		return {
 			decision: { satisfied: true, ...(validEvidence ? { evidence: validEvidence } : {}) },
 			invalidEvidence: decision.evidence !== undefined && validEvidence === null,
@@ -230,17 +236,14 @@ function parseConstraintDecision(value: unknown): ParsedConstraintDecision | nul
 	}
 	if (
 		decision.satisfied === false &&
-		typeof decision.reason === 'string' &&
-		CONSTRAINT_DENIAL_REASONS.has(decision.reason)
+		(decision.reason === 'constraint' ||
+			decision.reason === 'unavailable' ||
+			decision.reason === 'missing-context')
 	) {
-		const reason = decision.reason as ConstraintDenialReason;
+		const reason = decision.reason;
 		const evidence = parseConstraintEvidence(decision.evidence);
 		const validEvidence =
-			reason === 'constraint' &&
-			evidence !== null &&
-			(!evidence.classificationSatisfied || evidence.missingCompartments.length > 0)
-				? (evidence as UnsatisfiedConstraintEvidence)
-				: null;
+			reason === 'constraint' && isUnsatisfiedEvidence(evidence) ? evidence : null;
 		return {
 			decision:
 				reason === 'constraint'
@@ -252,10 +255,23 @@ function parseConstraintDecision(value: unknown): ParsedConstraintDecision | nul
 	return null;
 }
 
-function parseConstraintEvidence(value: unknown): ConstraintEvidence | null {
-	if (value === undefined) return null;
-	if (typeof value !== 'object' || value === null) return null;
-	const evidence = value as Record<string, unknown>;
+function isSatisfiedEvidence(
+	evidence: ConstraintEvidence | null,
+): evidence is SatisfiedConstraintEvidence {
+	return evidence?.classificationSatisfied === true && evidence.missingCompartments.length === 0;
+}
+
+function isUnsatisfiedEvidence(
+	evidence: ConstraintEvidence | null,
+): evidence is UnsatisfiedConstraintEvidence {
+	return (
+		evidence !== null &&
+		(!evidence.classificationSatisfied || evidence.missingCompartments.length > 0)
+	);
+}
+
+function parseConstraintEvidence(evidence: unknown): ConstraintEvidence | null {
+	if (!isRecord(evidence)) return null;
 	const keys = new Set([
 		'heldClassification',
 		'requiredClassification',
@@ -272,8 +288,8 @@ function parseConstraintEvidence(value: unknown): ConstraintEvidence | null {
 		typeof evidence.classificationSatisfied !== 'boolean' ||
 		!Array.isArray(evidence.missingCompartments) ||
 		evidence.missingCompartments.length > MAX_SECURITY_COMPARTMENTS ||
-		evidence.missingCompartments.some(
-			(item) => typeof item !== 'string' || !SECURITY_LABEL_TOKEN.test(item),
+		!evidence.missingCompartments.every(
+			(item): item is string => typeof item === 'string' && SECURITY_LABEL_TOKEN.test(item),
 		)
 	) {
 		return null;
@@ -282,7 +298,7 @@ function parseConstraintEvidence(value: unknown): ConstraintEvidence | null {
 		heldClassification: evidence.heldClassification,
 		requiredClassification: evidence.requiredClassification,
 		classificationSatisfied: evidence.classificationSatisfied,
-		missingCompartments: evidence.missingCompartments as string[],
+		missingCompartments: evidence.missingCompartments,
 	};
 }
 
@@ -515,13 +531,12 @@ export class AuthorizationService {
 	private decideBaseline(
 		subject: AuthorizationSubject,
 		action: AuthorizationAction,
-		resource: AuthorizationResource,
+		target: AuthorizationResource,
 		trace?: AuthorizationTraceStep[],
 	): { decision: AuthorizationDecision; labelSets: readonly ResourceSecurityLabels[] } {
+		const resource = { ...target, action };
+		assertActionScope(resource);
 		const rule = ACTION_RULES[action];
-		if (resource.kind !== rule.scope) {
-			throw new Error(`Action ${action} requires a ${rule.scope} resource, got ${resource.kind}`);
-		}
 		trace?.push({
 			stage: 'action',
 			status: 'passed',
@@ -554,7 +569,7 @@ export class AuthorizationService {
 			return { decision: this.decideCredential(subject, action, resource, null), labelSets: [] };
 		}
 		if (resource.kind === 'deployment') {
-			const decision = this.decideDeployment(subject, action as DeploymentAction, resource.appOnly);
+			const decision = this.decideDeployment(subject, resource.action, resource.appOnly);
 			trace?.push({
 				stage: 'standing',
 				status: decision.allowed ? 'passed' : 'failed',
@@ -584,7 +599,7 @@ export class AuthorizationService {
 		const decision = ((): AuthorizationDecision => {
 			switch (resource.kind) {
 				case 'project': {
-					const projectRule = ACTION_RULES[action as ProjectAction];
+					const projectRule = ACTION_RULES[resource.action];
 					if (projectRule.requiresSuperAdmin && !isSuperAdmin(subject, this.policy?.superAdmins)) {
 						trace?.push({
 							stage: 'standing',
@@ -608,7 +623,7 @@ export class AuthorizationService {
 					};
 				}
 				case 'session': {
-					const sessionAction = SESSION_ACTION_FOR[action as SessionScopedAction];
+					const sessionAction = SESSION_ACTION_FOR[resource.action];
 					const allowed = sessionCan(
 						sessionAction,
 						this.sessionActor(subject, role),
@@ -679,11 +694,7 @@ export class AuthorizationService {
 		action: AuthorizationAction,
 		resource: AuthorizationResource,
 	): AuthorizationDecision {
-		if (ACTION_RULES[action].scope !== resource.kind) {
-			throw new Error(
-				`Action ${action} requires a ${ACTION_RULES[action].scope} resource, got ${resource.kind}`,
-			);
-		}
+		assertActionScope({ ...resource, action });
 		return this.decideCredential(subject, action, resource, null);
 	}
 

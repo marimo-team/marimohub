@@ -31,8 +31,14 @@ import type {
 	SourceControlChange,
 	SourceControlCommitIdentity,
 } from '../../ports/sourceControl';
-import { ProjectSchema, ProposalChangeSchema, VersionSchema, readStored } from '../../schema';
-import type { GitSource, NotebookMeta, Session } from '../../schema';
+import {
+	GitSourceConfigSchema,
+	ProjectSchema,
+	ProposalChangeSchema,
+	VersionSchema,
+	readStored,
+} from '../../schema';
+import type { GitSourceConfig, GitSource, NotebookMeta, Session } from '../../schema';
 import type { NotebookService } from './NotebookService';
 import type { SessionService } from '../runtime/SessionService';
 import { sessionPersistsEdits } from '../runtime/sessionState';
@@ -118,6 +124,12 @@ export interface SaveWorkingBranchInput {
 	workdir: string;
 	getSandbox: (session: Session) => SandboxInstance;
 	authorize?: () => Promise<void>;
+}
+
+const sourceFields = GitSourceConfigSchema.keyof().options;
+
+function matchesSource(actual: GitSourceConfig, expected: GitSourceConfig): boolean {
+	return sourceFields.every((key) => actual[key] === expected[key]);
 }
 
 export class WorkingBranchService {
@@ -350,7 +362,7 @@ export class WorkingBranchService {
 		if (
 			record.state === 'deleted' ||
 			source.working_branch.id !== record.id ||
-			Object.entries(record.source).some(([key, value]) => source[key as keyof GitSource] !== value)
+			!matchesSource(source, record.source)
 		) {
 			throw new ConflictError('Working branch source no longer matches its claim');
 		}
@@ -562,10 +574,7 @@ export class WorkingBranchService {
 				if (
 					!version.commit ||
 					!version.git_source ||
-					Object.entries(record.source).some(
-						([key, value]) =>
-							version.git_source?.[key as keyof typeof version.git_source] !== value,
-					)
+					!matchesSource(version.git_source, record.source)
 				) {
 					throw new ConflictError('Session baseline belongs to another source');
 				}

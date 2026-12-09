@@ -173,6 +173,21 @@ describe('kernel execution', () => {
 		});
 	});
 
+	it('continues past malformed events and omits an incomplete output', async () => {
+		const fetchImpl = mockKernelEvents(
+			{ event: 'stdout', data: null },
+			{ event: 'stdout', data: { data: 'ok' } },
+			{ event: 'done', data: { success: true, output: { mimetype: 'text/plain' } } },
+		);
+		const result = await executeInKernel(
+			'https://kernel',
+			{ sessionId: 'one', code: 'print()' },
+			{ fetchImpl },
+		);
+		expect(result).toMatchObject({ stdout: 'ok', completed: true, success: true });
+		expect(result.output).toBeUndefined();
+	});
+
 	it('reports truncation and an incomplete stream', async () => {
 		const fetchImpl = mockKernelEvents({ event: 'stdout', data: { data: 'abcdef' } });
 		await expect(

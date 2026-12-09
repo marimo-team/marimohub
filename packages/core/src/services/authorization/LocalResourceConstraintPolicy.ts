@@ -50,22 +50,28 @@ export class LocalResourceConstraintPolicy implements ResourceConstraintPolicy {
 			classificationSatisfied,
 			missingCompartments,
 		};
-		if (classificationSatisfied && missingCompartments.length === 0) {
+		if (!classificationSatisfied) {
 			return {
-				satisfied: true,
-				evidence: { ...evidence, classificationSatisfied: true, missingCompartments: [] },
+				satisfied: false,
+				reason: 'constraint',
+				evidence: { ...evidence, classificationSatisfied: false },
+			};
+		}
+		const [firstMissing, ...others] = missingCompartments;
+		if (firstMissing !== undefined) {
+			return {
+				satisfied: false,
+				reason: 'constraint',
+				evidence: {
+					...evidence,
+					classificationSatisfied: true,
+					missingCompartments: [firstMissing, ...others],
+				},
 			};
 		}
 		return {
-			satisfied: false,
-			reason: 'constraint',
-			evidence: classificationSatisfied
-				? {
-						...evidence,
-						classificationSatisfied: true,
-						missingCompartments: missingCompartments as [string, ...string[]],
-					}
-				: { ...evidence, classificationSatisfied: false },
+			satisfied: true,
+			evidence: { ...evidence, classificationSatisfied: true, missingCompartments: [] },
 		};
 	}
 

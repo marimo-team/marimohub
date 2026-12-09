@@ -126,9 +126,7 @@ const project = (min: Role, deniedAs: 'not-found' | 'forbidden'): ProjectActionR
 	deniedAs,
 });
 
-export const ACTION_RULES: {
-	[A in AuthorizationAction]: A extends ProjectAction ? ProjectActionRule : NonProjectActionRule;
-} = {
+export const ACTION_RULES = {
 	'support.request': { scope: 'deployment' },
 	'project.create': { scope: 'deployment' },
 	'admin.access': { scope: 'deployment' },
@@ -173,6 +171,8 @@ export const ACTION_RULES: {
 	'session.proxy': { scope: 'session' },
 
 	'session.start': { scope: 'session-start' },
+} as const satisfies {
+	[A in AuthorizationAction]: A extends ProjectAction ? ProjectActionRule : NonProjectActionRule;
 };
 
 /** The baseline minimum role for a project-scoped action (guards' 403 message). */

@@ -1,4 +1,5 @@
 import { fromBase64Url, toBase64Url, utf8ToBase64Url } from './base64url';
+import { asRecord } from './validation';
 import { hmacSha256, timingSafeEqual } from './hmac';
 
 export async function signHs256Token(
@@ -27,9 +28,7 @@ export async function verifyHs256Token(
 	if (!timingSafeEqual(expected, provided)) return null;
 	try {
 		const parsed: unknown = JSON.parse(new TextDecoder().decode(fromBase64Url(payload)));
-		return typeof parsed === 'object' && parsed !== null
-			? (parsed as Record<string, unknown>)
-			: null;
+		return asRecord(parsed) ?? null;
 	} catch {
 		return null;
 	}

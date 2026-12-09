@@ -143,10 +143,15 @@ function higherRole(a: Role, b: Role): Role {
 	return roleAtLeast(a, b) ? a : b;
 }
 
+function inviteEmail(email: string | undefined): string {
+	if (email === undefined) throw new ValidationError('Expected an email invitation.');
+	return email;
+}
+
 function selectorAfterClaims(member: ProjectMember, claimed: ClaimedInviteRows): MemberSelector {
 	if (member.group !== undefined) return { group: member.group };
 	if (member.user_id !== undefined) return member.user_id;
-	const email = member.email as string;
+	const email = inviteEmail(member.email);
 	return claimed.userIdsByEmail.get(normalizeEmail(email)) ?? email;
 }
 
@@ -199,7 +204,7 @@ async function resolveInviteRows(
 			continue;
 		}
 
-		const email = normalizeEmail(member.email as string);
+		const email = normalizeEmail(inviteEmail(member.email));
 		const userId = userIdsByEmail.get(email);
 		if (userId === undefined) {
 			output.push(member);
@@ -696,7 +701,7 @@ export class ProjectService {
 					throw new ConflictError(`${userId ?? email} is already a member of project ${id}`);
 				}
 				const row: ProjectMember =
-					userId !== undefined ? { user_id: userId, role } : { email: email as string, role };
+					userId !== undefined ? { user_id: userId, role } : { email: inviteEmail(email), role };
 				return [...claimed.members, row];
 			},
 			actor,

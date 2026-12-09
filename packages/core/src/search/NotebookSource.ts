@@ -1,3 +1,4 @@
+import { asRecord, isRecord } from '../internal/validation';
 import { publicationArtifactKey } from '../services/content/localPublication';
 import { MAX_SEARCH_TEXT_LENGTH } from './limits';
 import { NotFoundError } from '../errors';
@@ -318,17 +319,16 @@ function boundedHtmlText(value: string, truncated: () => void): string {
 }
 
 export function savedOutputText(text: string, truncated: () => void = () => {}): string {
-	const session = JSON.parse(text) as {
-		cells?: { outputs?: { type?: string; data?: Record<string, unknown> }[] }[];
-	};
-	if (!Array.isArray(session.cells)) return '';
+	const session = asRecord(JSON.parse(text));
+	if (!Array.isArray(session?.cells)) return '';
 	const out: string[] = [];
 	let remaining = MAX_HTML_LENGTH;
-	for (const cell of session.cells)
-		for (const output of Array.isArray(cell.outputs) ? cell.outputs : []) {
-			if (output?.type !== 'data') continue;
-			const plain = output.data?.['text/plain'];
-			const html = output.data?.['text/html'];
+	for (const cell of session.cells) {
+		if (!isRecord(cell) || !Array.isArray(cell.outputs)) continue;
+		for (const output of cell.outputs) {
+			if (!isRecord(output) || output.type !== 'data' || !isRecord(output.data)) continue;
+			const plain = output.data['text/plain'];
+			const html = output.data['text/html'];
 			const value = typeof plain === 'string' ? plain : html;
 			if (typeof value !== 'string') continue;
 			if (value.length > remaining) truncated();
@@ -337,5 +337,6 @@ export function savedOutputText(text: string, truncated: () => void = () => {}):
 			out.push(typeof plain === 'string' ? bounded : htmlText(bounded));
 			remaining -= bounded.length;
 		}
+	}
 	return out.join('\n');
 }

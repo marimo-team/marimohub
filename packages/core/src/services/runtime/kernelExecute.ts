@@ -1,3 +1,4 @@
+import { asRecord, isRecord } from '../../internal/validation';
 import { utf8HeadBytes, utf8Tail } from '../../text';
 import { z } from 'zod';
 import { withAbortSignal } from '../../async';
@@ -73,8 +74,8 @@ function kernelRequestHeaders(headers: Record<string, string>, kernelAuthToken?:
 
 async function responseDetail(response: Response): Promise<string> {
 	try {
-		const json = (await response.clone().json()) as Record<string, unknown>;
-		const detail = json.detail ?? json.message ?? json.error;
+		const json = asRecord(await response.clone().json());
+		const detail = json?.detail ?? json?.message ?? json?.error;
 		if (typeof detail === 'string') return detail;
 	} catch {
 		// Fall through to the response text.
@@ -245,13 +246,13 @@ export async function executeInKernel(
 		await withAbortSignal(assertKernelResponse(response, 'text/event-stream'), controller.signal);
 		if (!response.body) throw new KernelHttpError(response.status, 'Kernel response had no body');
 		for await (const message of parseSseStream(response.body, controller.signal)) {
-			let payload: unknown;
+			let value: unknown;
 			try {
-				payload = JSON.parse(message.data);
+				value = JSON.parse(message.data);
 			} catch {
 				continue;
 			}
-			const value = payload as { data?: unknown; success?: unknown; output?: unknown };
+			if (!isRecord(value)) continue;
 			if (message.event === 'stdout' && typeof value.data === 'string') {
 				const appended = appendCapped(stdout, value.data, input.maxStdoutBytes ?? 256 * 1024);
 				stdout = appended[0];
@@ -269,18 +270,16 @@ export async function executeInKernel(
 			} else if (message.event === 'done') {
 				completed = true;
 				success = value.success === true;
-				if (typeof value.output === 'object' && value.output !== null) {
-					const candidate = value.output as KernelOutput;
-					if (typeof candidate.mimetype === 'string') {
-						const serialized =
-							typeof candidate.data === 'string' ? candidate.data : JSON.stringify(candidate.data);
-						const capped = appendCapped('', serialized, input.maxOutputBytes ?? 1024 * 1024);
-						truncated ||= capped[1];
-						output = {
-							mimetype: candidate.mimetype,
-							data: capped[1] ? capped[0] : candidate.data,
-						};
-					}
+				const candidate = asRecord(value.output);
+				if (typeof candidate?.mimetype === 'string' && 'data' in candidate) {
+					const serialized =
+						typeof candidate.data === 'string' ? candidate.data : JSON.stringify(candidate.data);
+					const capped = appendCapped('', serialized, input.maxOutputBytes ?? 1024 * 1024);
+					truncated ||= capped[1];
+					output = {
+						mimetype: candidate.mimetype,
+						data: capped[1] ? capped[0] : candidate.data,
+					};
 				}
 			}
 		}
