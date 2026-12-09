@@ -890,6 +890,53 @@ describe('session warm sandbox assignment', () => {
 		expect((await w.warmPool.store.read()).pools).toEqual([]);
 	});
 
+	it('starts an app cold on its override image and leaves the warm base image for an editor', async () => {
+		const w = await setup();
+		const images = ['image-a:v1', 'image-b:v1'];
+		await w.services.notebooks.updateNotebook(
+			w.project.id,
+			w.notebook.id,
+			{
+				base_image: images[0],
+				app_base_image: images[1],
+			},
+			ACTOR,
+		);
+		const warmPool = new WarmPoolService(w.warmPool.store, w.compute, w.services.sessions, {
+			...w.warmPool.config,
+			profiles: [{ key: 'base', image: images[0], resources: {} }],
+		});
+		const api = createTestApi({
+			bucket: w.bucket,
+			compute: w.compute,
+			deps: {
+				warmPool,
+				sandbox: {
+					bucket: { name: 'test', endpoint: '' },
+					hostname: 'localhost',
+					workdir: '/workspace',
+					persistWorkspace: 'source',
+					images,
+				},
+			},
+		});
+		await warmPool.sweep();
+		const warmId = (await warmPool.store.read()).pools[0].members[0].sandbox_id;
+		w.create.mockClear();
+		const app = await expectCreatedSession(await api.request('POST', w.path, { mode: 'app' }));
+		const cold = await w.services.sessions.getSession(w.project.id, app.session_id);
+		expect(cold.sandbox_id).not.toBe(warmId);
+		expect(w.create).toHaveBeenCalledExactlyOnceWith(
+			cold.sandbox_id,
+			expect.objectContaining({ image: images[1] }),
+		);
+		const editor = await expectCreatedSession(await api.request('POST', w.path, { mode: 'edit' }));
+		expect(await w.services.sessions.getSession(w.project.id, editor.session_id)).toMatchObject({
+			sandbox_id: warmId,
+		});
+		expect(w.create).toHaveBeenCalledOnce();
+	});
+
 	it('falls back to cold creation when only the warm ownership record is unavailable', async () => {
 		const w = await setup();
 		const get = w.bucket.get.bind(w.bucket);

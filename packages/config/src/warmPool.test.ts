@@ -160,6 +160,32 @@ describe('warm pool configuration', () => {
 		).toThrow('MARIMOHUB_COMPUTE_WARM_POOL_SIZES');
 	});
 
+	it.each([
+		['small@image-b:v1:', 'expected profile[@image]:nonnegative-integer'],
+		['small@image-b:v1:-1', 'expected profile[@image]:nonnegative-integer'],
+		['small@image-b:v1:1.5', 'expected profile[@image]:nonnegative-integer'],
+		['small@image-b:v1:9007199254740992', 'expected profile[@image]:nonnegative-integer'],
+		['small:0,small@image-a:v1:1', 'duplicate pool target'],
+		['small@image-b:v2:0', '"image-b:v2" is not an offered image'],
+	])('reports the cause of an invalid tagged-image target %s', (sizes, reason) => {
+		expect(() =>
+			parseWarmPoolConfig(
+				{ ...enabled, MARIMOHUB_COMPUTE_WARM_POOL_SIZES: sizes },
+				{ ...options, images: ['image-a:v1', 'image-b:v1'] },
+			),
+		).toThrow(reason);
+	});
+
+	it('allows an implicit adapter image but rejects an explicit target with no offered images', () => {
+		const config = { ...options, images: [] };
+		const parse = (sizes: string) =>
+			parseWarmPoolConfig({ ...enabled, MARIMOHUB_COMPUTE_WARM_POOL_SIZES: sizes }, config);
+		expect(parse('small:2')!.config.profiles).toMatchObject([
+			{ name: 'small', image: undefined, size: 2 },
+		]);
+		expect(() => parse('small@image-b:v1:2')).toThrow('"image-b:v1" is not an offered image');
+	});
+
 	it('accepts an external provider through capabilities without a backend allowlist', () => {
 		const sandbox = makeFakeSandbox().instance;
 		const compute: SandboxProvider = {
