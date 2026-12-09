@@ -62,7 +62,9 @@ MARIMOHUB_COMPUTE_IMAGE=image-a:v1,image-b:v1
   sessions. For example, set `base_image` to `image-a:v1` for editors and jobs
   and `app_base_image` to `image-b:v1` for apps. Select **Use notebook base image**
   or PATCH `app_base_image` to `null` to clear it. If the app image is removed
-  from the offered list, apps use the resolved notebook base image.
+  from the offered list, apps use the resolved notebook base image. Each unavailable
+  choice emits a `stored_config_fallback` warning naming the metadata field. If
+  the list is empty, the compute adapter supplies its default.
 - **Changes apply on the next session start.** A running kernel keeps the image
   it booted from; stop and restart the session to switch.
 - **Removing an image from the list is safe.** A notebook still pointing at it

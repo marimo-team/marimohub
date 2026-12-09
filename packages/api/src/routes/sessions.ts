@@ -1931,7 +1931,10 @@ async function startNotebookSessionOnce(
 			: Promise.resolve(undefined);
 	const offeredImages = sandbox.images ?? [];
 	const appChoice = mode === 'app' ? notebook.meta.app_base_image : undefined;
-	const appImage = appChoice && offeredImages.includes(appChoice) ? appChoice : undefined;
+	const appImage =
+		appChoice && appChoice !== 'default' && offeredImages.includes(appChoice)
+			? appChoice
+			: undefined;
 	const readRestoreSnapshot = () =>
 		// A restored filesystem boots the captured editor image.
 		!appImage && !ephemeral && workspacePolicy.restoreFilesystemSnapshot
@@ -2113,8 +2116,7 @@ async function startNotebookSessionOnce(
 			appBaseUrl,
 		});
 	};
-	if (appChoice && appChoice !== 'default' && !appImage && offeredImages.length > 0)
-		logStoredConfigFallback('app_base_image');
+	if (appChoice && appChoice !== 'default' && !appImage) logStoredConfigFallback('app_base_image');
 	const image =
 		appImage ??
 		resolveBaseImage(notebook.meta.base_image, offeredImages, () =>

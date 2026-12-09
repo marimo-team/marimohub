@@ -14,9 +14,12 @@ export function resolveBaseImage(
 	images: readonly string[],
 	warn: (message: string) => void = console.warn,
 ): string | undefined {
-	if (images.length === 0) return undefined;
 	if (!baseImage || baseImage === 'default') return images[0];
 	if (images.includes(baseImage)) return baseImage;
+	if (images.length === 0) {
+		warn('No configured images remain; falling back to the compute adapter default');
+		return undefined;
+	}
 	warn(
 		`base image "${baseImage}" is no longer in the configured image list; ` +
 			`falling back to the default "${images[0]}"`,

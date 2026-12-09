@@ -5,8 +5,11 @@ const IMAGES = ['img-a', 'img-b', 'img-c'];
 
 describe('resolveBaseImage', () => {
 	it('returns undefined when no images are configured', () => {
-		expect(resolveBaseImage(undefined, [])).toBeUndefined();
-		expect(resolveBaseImage('img-a', [])).toBeUndefined();
+		const warn = vi.fn();
+		expect(resolveBaseImage(undefined, [], warn)).toBeUndefined();
+		expect(warn).not.toHaveBeenCalled();
+		expect(resolveBaseImage('img-a', [], warn)).toBeUndefined();
+		expect(warn).toHaveBeenCalledOnce();
 	});
 
 	it('resolves absent and "default" to the first image', () => {

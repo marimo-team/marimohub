@@ -2887,15 +2887,13 @@ describe('Session routes', () => {
 	);
 
 	describe('base image resolution', () => {
-		function imageApi(compute: ReturnType<typeof makeFakeCompute>) {
+		function imageApi(compute: ReturnType<typeof makeFakeCompute>, images = ['img-a', 'img-b']) {
 			return createTestApi({
 				bucket,
 				userId: ACTOR,
 				compute,
 				deps: {
-					sandbox: sandboxConfig({
-						images: ['img-a', 'img-b'],
-					}),
+					sandbox: sandboxConfig({ images }),
 				},
 			}).request;
 		}
@@ -2950,32 +2948,92 @@ describe('Session routes', () => {
 			expect(compute.createFromSnapshot).not.toHaveBeenCalled();
 		});
 
-		it('falls back to the default image and logs without the stored value', async () => {
-			const meta = await createServices(bucket).notebooks.getNotebook(pid, nid);
-			await bucket.put(
-				`projects/${pid}/notebooks/${nid}/meta.json`,
-				JSON.stringify({ ...meta.meta, base_image: 'img-gone' }),
-			);
-
-			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-			try {
-				const compute = makeFakeCompute();
-				await expectOk<ApiSession>(await imageApi(compute)('POST', sessionsPath()));
-				expect(compute.lastCreateOptions).toMatchObject({ image: 'img-a' });
-				const line = log.mock.calls.find((c) =>
-					String(c[0]).includes('stored_config_fallback'),
-				)?.[0] as string;
-				expect(JSON.parse(line)).toMatchObject({
-					level: 'warn',
-					config: 'base_image',
-					reason: 'selection_unavailable',
-					recovered: true,
-				});
-				expect(line).not.toContain('img-gone');
-			} finally {
-				log.mockRestore();
-			}
-		});
+		it.each([
+			{
+				mode: 'edit',
+				base: 'retired-base',
+				app: 'retired-app',
+				images: ['img-a'],
+				expected: 'img-a',
+				warnings: ['base_image'],
+			},
+			{
+				mode: 'app',
+				base: 'img-b',
+				app: 'retired-app',
+				images: ['img-a', 'img-b'],
+				expected: 'img-b',
+				warnings: ['app_base_image'],
+			},
+			{
+				mode: 'app',
+				base: 'retired-base',
+				app: 'retired-app',
+				images: ['img-a'],
+				expected: 'img-a',
+				warnings: ['app_base_image', 'base_image'],
+			},
+			{
+				mode: 'app',
+				base: 'retired-base',
+				app: 'retired-app',
+				images: [],
+				expected: undefined,
+				warnings: ['app_base_image', 'base_image'],
+			},
+			{
+				mode: 'app',
+				base: 'retired-base',
+				app: 'img-b',
+				images: ['img-a', 'img-b'],
+				expected: 'img-b',
+				warnings: [],
+			},
+			{
+				mode: 'app',
+				base: undefined,
+				app: undefined,
+				images: [],
+				expected: undefined,
+				warnings: [],
+			},
+		])(
+			'logs only unavailable choices used by $mode with base $base, app $app and images $images',
+			async ({ mode, base, app, images, expected, warnings }) => {
+				await createServices(bucket).notebooks.updateNotebook(
+					pid,
+					nid,
+					{ base_image: base, app_base_image: app },
+					ACTOR,
+				);
+				const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+				try {
+					const compute = makeFakeCompute();
+					await expectOk<ApiSession>(
+						await imageApi(compute, images)('POST', sessionsPath(), { mode }),
+					);
+					expect(compute.lastCreateOptions?.image).toBe(expected);
+					const events = log.mock.calls
+						.map(([line]) => String(line))
+						.filter((line) => line.includes('stored_config_fallback'));
+					expect(events.map((line) => JSON.parse(line))).toEqual(
+						warnings.map((config) =>
+							expect.objectContaining({
+								level: 'warn',
+								config,
+								reason: 'selection_unavailable',
+								recovered: true,
+								project_id: pid,
+								notebook_id: nid,
+							}),
+						),
+					);
+					expect(events.join('')).not.toContain('retired-');
+				} finally {
+					log.mockRestore();
+				}
+			},
+		);
 
 		it('passes no image when the deployment configures none', async () => {
 			const compute = makeFakeCompute();
