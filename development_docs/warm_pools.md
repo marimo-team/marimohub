@@ -1,6 +1,6 @@
 # Warm pools
 
-Warm pools keep booted, unassigned sandboxes ready for editor and app sessions. Capacity is deployment-wide, per compute profile, and opt-in.
+Warm pools keep booted, unassigned sandboxes ready for editor and app sessions. Capacity is deployment-wide, per compute profile and image, and opt-in.
 Notebook files, credentials, and kernels load after assignment.
 
 ## Ownership and lifecycle
@@ -42,7 +42,7 @@ Disabling pooling drains unassigned members. Unreadable ownership blocks orphan 
 Configuration fingerprints include the image, profile, provider inputs, and deployment configuration.
 CoreWeave and Kubernetes are the initial built-ins. Shared lifecycle code has no backend allowlist. See the [provider contract](./ports.md#warm-pool-support).
 
-Jobs, diagnostics, non-default images, home mounts, and snapshot restores bypass pooling. Empty or unhealthy pools fall back to cold creation.
+Jobs, diagnostics, home mounts, and snapshot restores bypass pooling. Empty or unhealthy pools fall back to cold creation.
 For [app pools](./app_pools.md), `bindWarmSandbox()` changes the unstarted reservation under its existing operation token.
 
 ## Reconnect references

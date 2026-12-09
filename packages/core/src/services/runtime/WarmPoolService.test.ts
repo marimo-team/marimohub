@@ -370,6 +370,26 @@ describe('warm sandbox pools', () => {
 		);
 	});
 
+	it('fills and claims separate images for the same profile', async () => {
+		const images = ['image-a:v1', 'image-b:v1'];
+		const w = setup({
+			profiles: images.map((image) => ({ key: image, name: 'small', resources: {}, image })),
+		});
+		const create = vi.spyOn(w.compute, 'create');
+		await w.service.sweep();
+		const reserve = (image: string) =>
+			w.service.reserve({ ...w.request(), profile: 'small', image });
+		expect(await reserve('other')).toBeUndefined();
+		for (const image of images) {
+			const claim = await reserve(image);
+			expect(claim).toBeDefined();
+			expect(create).toHaveBeenCalledWith(
+				claim!.member.sandbox_id,
+				expect.objectContaining({ image }),
+			);
+		}
+	});
+
 	it('claims the resources requested when two profiles share a name', async () => {
 		const w = setup({
 			profiles: [

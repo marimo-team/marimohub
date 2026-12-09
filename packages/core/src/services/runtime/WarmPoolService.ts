@@ -363,6 +363,7 @@ export class WarmPoolService {
 				logEvent({
 					event: 'warm_pool_capacity',
 					profile: profile.name ?? 'default',
+					image: profile.image,
 					ready: members.filter((member) => member.state === 'ready').length,
 					creating: members.filter((member) => member.state === 'creating').length,
 					target: this.targetSize(profile),

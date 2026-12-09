@@ -78,6 +78,44 @@ describe('warm pool configuration', () => {
 		]);
 	});
 
+	it('preserves default keys and assigns independent counts per image and resource variant', () => {
+		const images = ['image-a:v1', `registry:5000/image-b@sha256:${'a'.repeat(64)}`];
+		const config = {
+			...options,
+			images,
+			appProfiles: parseComputeProfiles('small:cpu=2').profiles,
+		};
+		const pools = (sizes?: string) =>
+			parseWarmPoolConfig({ ...enabled, MARIMOHUB_COMPUTE_WARM_POOL_SIZES: sizes }, config)!.config
+				.profiles;
+		const original = pools();
+		const targets = pools(`small@${images[1]}:3, small@${images[0]}:1`);
+		expect(targets.map(({ resources, image, size }) => [resources.cpu, image, size])).toEqual([
+			[1, images[0], 1],
+			[1, images[1], 3],
+			[2, images[0], 1],
+			[2, images[1], 3],
+		]);
+		expect(new Set(targets.map((p) => p.key)).size).toBe(4);
+		expect(targets.filter((p) => p.image === images[0]).map((p) => p.key)).toEqual(
+			original.map((p) => p.key),
+		);
+		expect(pools(`small:2,small@${images[1]}:0`).map((p) => p.key)).toEqual(
+			targets.map((p) => p.key),
+		);
+	});
+
+	it('adds an image target for the unnamed profile', () => {
+		const { config } = parseWarmPoolConfig(
+			{ ...enabled, MARIMOHUB_COMPUTE_WARM_POOL_SIZES: '@other-image:2' },
+			{ ...options, profiles: parseComputeProfiles(undefined) },
+		)!;
+		expect(config.profiles.map(({ name, image, size }) => [name, image, size])).toEqual([
+			[undefined, 'default-image', undefined],
+			[undefined, 'other-image', 2],
+		]);
+	});
+
 	it('warms only the named app profile with a zero default', () => {
 		const parsed = parseWarmPoolConfig(
 			{
@@ -99,6 +137,12 @@ describe('warm pool configuration', () => {
 	});
 
 	it.each([
+		'small@missing:1',
+		'small@:1',
+		'@other-image:1',
+		'small@default-image:2,small:1',
+		'small@other-image:0,small@other-image:1',
+		'large@other-image:1',
 		'unknown:2',
 		'large:1',
 		'small:1,small:0',

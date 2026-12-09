@@ -4,21 +4,24 @@ Warm pools reduce provider startup time for CoreWeave and Kubernetes editor and 
 
 These are the initial built-in backends. External compute adapters can opt into the same provider contract.
 
-A warm sandbox runs the default image and passes a command check. Notebook files, credentials, dependencies, and kernels load after assignment. Warm pools do not eliminate notebook setup time.
+A warm sandbox runs its configured image and passes a command check. Notebook files, credentials, dependencies, and kernels load after assignment. Warm pools do not eliminate notebook setup time.
 
 ## Configuration
 
-Set the same warm-pool configuration on API and maintenance replicas. For example, to keep three idle sandboxes for a selected profile named `app` and start other profiles cold:
+Set the same warm-pool configuration on API and maintenance replicas. This example keeps one `small` sandbox with `image-a:v1` and three with `image-b:v1`. An editor or app can claim either when its requested profile, resources, and image match.
 
 ```sh
+MARIMOHUB_COMPUTE_IMAGE=image-a:v1,image-b:v1
+MARIMOHUB_COMPUTE_PROFILES=small:cpu=1
 MARIMOHUB_COMPUTE_WARM_POOL_ENABLED=true
-MARIMOHUB_COMPUTE_WARM_POOL_SIZE=0
-MARIMOHUB_COMPUTE_WARM_POOL_SIZES=app:3
+MARIMOHUB_COMPUTE_WARM_POOL_SIZES=small:1,small@image-b:v1:3
 ```
 
-`MARIMOHUB_COMPUTE_WARM_POOL_PROFILES=default` selects the first editing and app profiles. Use `all` to select both lists in full. Matching names and resources share a pool. If resources differ, each pool gets the target for that name.
+`MARIMOHUB_COMPUTE_WARM_POOL_PROFILES=default` selects the first editing and app profiles. Use `all` to select both lists in full. Matching names and resources share a pool. If resources differ, each variant gets the target for that name and image.
 
-Each selected pool inherits `MARIMOHUB_COMPUTE_WARM_POOL_SIZE` (default `1`) unless its name appears in `MARIMOHUB_COMPUTE_WARM_POOL_SIZES`. With no editing profiles, the unnamed editor pool always inherits the default. Use each name once in the override list. When warming is enabled, duplicate or unselected names and invalid counts fail startup. Counts must be nonnegative integers.
+Each selected profile warms the first offered image at `MARIMOHUB_COMPUTE_WARM_POOL_SIZE` (default `1`). In `MARIMOHUB_COMPUTE_WARM_POOL_SIZES`, use `profile:count` to override that target or `profile@image:count` to set a target for a specific offered image. Other images start cold unless listed. With no editing profiles, use `@image:count` for the unnamed profile. Set the global size to zero to warm only explicitly targeted pairs.
+
+The final colon separates the count from the image, so registry ports, tags, and digests are supported. When warming is enabled, duplicate profile/image pairs, unselected profiles, unlisted images, and invalid counts fail startup. Counts must be nonnegative integers.
 
 Idle sandboxes consume compute. One maintenance replica (`MARIMOHUB_RUN_MAINTENANCE=true`) replenishes idle capacity as sessions claim it and drains excess capacity when targets shrink. Assigned sessions continue running.
 
@@ -28,7 +31,7 @@ With Helm, set the variables under `config` and keep `maintenance.enabled: true`
 
 Editor and app sessions, including MCP launches, can claim warm sandboxes. Existing session reuse and capacity limits apply first.
 
-Jobs, diagnostics, personal-home mounts, snapshot restores, and non-default images use cold creation. An empty, unhealthy, or unavailable pool also uses cold creation.
+Jobs, diagnostics, personal-home mounts, and snapshot restores use cold creation. An empty, unhealthy, or unavailable pool also uses cold creation.
 
 Each claim has one owner. If cap or editor admission rejects a session before workspace writes, an untouched claim can return to the pool after the starting session relinquishes teardown ownership by CAS. Concurrent stop, assignment, or expiry prevents the return. Assigned sandboxes never return; session teardown destroys them.
 
