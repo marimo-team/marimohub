@@ -2,10 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AuthCredential, AuthenticatedPrincipal } from '@marimo-hub/core';
 import { createNotebookId } from '@marimo-hub/core';
 import { ACTOR, makeFakeCompute } from '@marimo-hub/core/testing';
-import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
+import {
+	createInitializedBucket,
+	createTestApi,
+	expectError,
+	expectCreatedSession,
+} from '../testing';
 import { captureLogEvents } from '../testing/logs';
 import { connectMcpClient } from '../testing/mcp';
-import type { SessionCreateResult } from './sessionStart';
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -70,7 +74,7 @@ describe('Session provision client telemetry', () => {
 		{ kind: 'external-access-token', client: 'cli' },
 	] as const)('groups REST requests using $kind as $client', async ({ kind, client }) => {
 		const env = await setup({ kind });
-		const session = await expectOk<SessionCreateResult>(await env.start());
+		const session = await expectCreatedSession(await env.start());
 		env.expectProvision({
 			client,
 			session_id: session.session_id,
@@ -118,8 +122,8 @@ describe('Session provision client telemetry', () => {
 
 	it('does not count a reused session as another provision', async () => {
 		const env = await setup({ kind: 'personal-access-token' });
-		const created = await expectOk<SessionCreateResult>(await env.start());
-		const reused = await expectOk<SessionCreateResult>(await env.start());
+		const created = await expectCreatedSession(await env.start());
+		const reused = await expectCreatedSession(await env.start());
 		expect(reused).toMatchObject({ session_id: created.session_id, reused: true });
 		env.expectProvision({ client: 'cli', session_id: created.session_id });
 	});

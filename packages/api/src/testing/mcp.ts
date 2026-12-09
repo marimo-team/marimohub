@@ -60,16 +60,20 @@ export async function readMcpMessages(response: Response): Promise<JSONRPCMessag
 	return frames.map((frame) => JSONRPCMessageSchema.parse(JSON.parse(frame)));
 }
 
-export function findMcpResult<T = Record<string, any>>(messages: JSONRPCMessage[]): T {
+export function findMcpResult(messages: JSONRPCMessage[]): unknown {
 	const message = messages.find((item) => 'result' in item);
-	if (!message || !('result' in message)) {
+	if (!message || !('result' in message))
 		throw new Error(`Missing MCP result: ${JSON.stringify(messages)}`);
-	}
-	return message.result as T;
+	return message.result;
 }
-
-export async function readMcpResult<T = Record<string, any>>(response: Response): Promise<T> {
-	return findMcpResult<T>(await readMcpMessages(response));
+export function readMcpResult(response: Response): Promise<unknown>;
+export function readMcpResult<T>(response: Response, decode: (value: unknown) => T): Promise<T>;
+export async function readMcpResult(
+	response: Response,
+	decode?: (value: unknown) => unknown,
+): Promise<unknown> {
+	const value = findMcpResult(await readMcpMessages(response));
+	return decode ? decode(value) : value;
 }
 
 export const mcpPrincipal: AuthenticatedPrincipal = {

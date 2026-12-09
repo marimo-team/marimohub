@@ -8,7 +8,7 @@ import {
 	paths,
 	signProxyToken,
 } from '@marimo-hub/core';
-import type { AppPoolPolicy, AppVisit, SessionId } from '@marimo-hub/core';
+import type { AppPoolPolicy } from '@marimo-hub/core';
 import type { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
 import {
 	ACTOR,
@@ -17,7 +17,7 @@ import {
 	makeSubjectContext,
 } from '@marimo-hub/core/testing';
 import { authorizeProxyRequest } from '../sandboxProxy';
-import { createTestApi, expectOk } from './index';
+import { createTestApi, expectAppAdmission } from './index';
 
 const SECRET = 'app-performance-test-secret-at-least-32-bytes';
 
@@ -66,9 +66,7 @@ export async function createAppSessionFixture<T extends MemoryBucket>(
 	const client = newClient();
 	const path = `/projects/${project.id}/notebooks/${notebook.id}/sessions`;
 	const admit = () => client.request('POST', path, { mode: 'app', app_visit_id: 'tab' });
-	const admission = await expectOk<{ session_id: SessionId; app_assignment: AppVisit }>(
-		await admit(),
-	);
+	const admission = await expectAppAdmission(await admit());
 	const session = await services.sessions.getSession(project.id, admission.session_id);
 	if (labeled)
 		await services.projects.setSecurityLabels(

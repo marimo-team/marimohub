@@ -48,7 +48,7 @@ describe('service account API', () => {
 		expect(await expectPage(await request('GET', '/org/integrations', undefined, headers))).toEqual(
 			[],
 		);
-		const created = await expectOk<{ id: string }>(
+		const created = await expectOk(
 			await request(
 				'POST',
 				'/org/integrations',
@@ -59,10 +59,12 @@ describe('service account API', () => {
 				},
 				headers,
 			),
+			'integrations.org.create',
 			201,
 		);
-		const entries = await expectPage<{ id: string; name: string }>(
+		const entries = await expectPage(
 			await request('GET', '/org/integrations', undefined, headers),
+			'integrations.org.list',
 		);
 		expect(entries).toMatchObject([{ id: created.id, name: 'warehouse' }]);
 		const path = `/org/integrations/${created.id}`;
@@ -76,8 +78,9 @@ describe('service account API', () => {
 			await request('PATCH', path, { enabled: true }, { ...headers, 'If-Match': etag }),
 			412,
 		);
-		const versions = await expectPage<{ created_by: string }>(
+		const versions = await expectPage(
 			await request('GET', `${path}/versions`, undefined, headers),
+			'integrations.org.versions',
 		);
 		expect(versions.length).toBeGreaterThan(0);
 		const identity = await services.identities.get(UserId.parse('service-account:deploy'));
@@ -107,9 +110,7 @@ describe('service account API', () => {
 
 		const userId = UserId.parse('human-owner');
 		const human = createTestApi({ bucket, userId });
-		const projects = await expectPage<{ id: string; name: string }>(
-			await human.request('GET', '/projects'),
-		);
+		const projects = await expectPage(await human.request('GET', '/projects'), 'projects.list');
 		expect(projects).toMatchObject([{ name: 'My Project' }]);
 		const projectPath = `/projects/${projects[0].id}`;
 		expect(await expectOk(await human.request('GET', projectPath))).toMatchObject({
@@ -127,8 +128,9 @@ describe('service account API', () => {
 	it('denies unrelated admin actions, project creation, and personal token management', async () => {
 		const { request, bucket } = await setup();
 		const human = createTestApi({ bucket });
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await human.request('POST', '/projects', { name: 'private', description: '' }),
+			'projects.create',
 			201,
 		);
 		await expectError(await request('GET', `/projects/${project.id}`, undefined, headers), 404);
@@ -214,8 +216,9 @@ describe('service account API', () => {
 			name: 'warehouse',
 			config: { host: 'db.internal', database: 'analytics', username: 'ci', password: 'test' },
 		};
-		const { id } = await expectOk<{ id: string }>(
+		const { id } = await expectOk(
 			await request('POST', '/org/integrations', body, headers),
+			'integrations.org.create',
 			201,
 		);
 		const path = `/org/integrations/${id}`;

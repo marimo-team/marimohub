@@ -1,6 +1,9 @@
+import { assert, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ProposalId } from '@marimo-hub/core/ids';
+import { publishRequestReceipt } from '../testing/publishRequestReceipt';
 import { z } from 'zod';
 import { sha256Hex } from '@marimo-hub/core/sha256';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
 import {
 	createProposalId,
 	createVersionId,
@@ -11,12 +14,7 @@ import {
 	paths,
 	UnavailableError,
 } from '@marimo-hub/core';
-import type {
-	ProposalId,
-	SourceControlPublisher,
-	SourceControlRegistry,
-	VersionId,
-} from '@marimo-hub/core';
+import type { SourceControlPublisher, SourceControlRegistry, VersionId } from '@marimo-hub/core';
 import {
 	ACTOR,
 	fakeComputeFrom,
@@ -168,10 +166,14 @@ describe('change request routes', () => {
 	it('hands off the sandbox draft to an authorized reviewer and publishes once with their edits', async () => {
 		const api = reviewApi();
 		await expectError(await submitDraft(api, 'mhub_review_wrong'), 401);
-		const { id, review_url } = await expectOk(await submitDraft(api), 201);
+		const { id, review_url } = await expectOk(
+			await submitDraft(api),
+			publishRequestReceipt.parse,
+			201,
+		);
 		expect(new URL(review_url).pathname).toBe(`${sessionPath()}/publish/${id}`);
 		const path = reviewPath(id);
-		const review = await expectOk(await api.request('GET', path));
+		const review = await expectOk(await api.request('GET', path), 'notebooks.publish-requests.get');
 		expect(review).toMatchObject({
 			title: 'Agent title',
 			body: 'Agent description',
@@ -180,7 +182,7 @@ describe('change request routes', () => {
 		expect(openChangeRequest).not.toHaveBeenCalled();
 		const edits = { title: 'Reviewed title', body: 'Reviewed body' };
 		const confirm = () => confirmDraft(api, id, edits);
-		const published = await expectOk(await confirm());
+		const published = await expectOk(await confirm(), 'notebooks.publish-requests.confirm');
 		expect(await expectOk(await confirm())).toEqual(published);
 		expect(
 			await expectOk(await confirmDraft(api, id, { ...edits, title: 'Different PR' })),
@@ -189,7 +191,7 @@ describe('change request routes', () => {
 			state: 'published',
 			...published,
 		});
-		const current = await expectOk(await api.request('GET', sessionPath()));
+		const current = await expectOk(await api.request('GET', sessionPath()), 'sessions.get');
 		expect(current.pending_publish_request_id).toBeUndefined();
 		expect(openChangeRequest).toHaveBeenCalledOnce();
 		expect(openChangeRequest.mock.calls[0][0]).toMatchObject(edits);
@@ -211,7 +213,7 @@ describe('change request routes', () => {
 		['oversize description', JSON.stringify({ title: 'ok', body: 'x'.repeat(65537) })],
 	])('preserves the pending review after %s', async (_label, body) => {
 		const api = reviewApi();
-		const { id } = await expectOk(await submitDraft(api), 201);
+		const { id } = await expectOk(await submitDraft(api), publishRequestReceipt.parse, 201);
 		await expectError(await submitDraft(api, 'mhub_review_test', body), 400);
 		expect(
 			(await api.deps.services.sessions.getSession(projectId, sessionId)).publish_draft?.id,
@@ -224,6 +226,7 @@ describe('change request routes', () => {
 		const body = '長'.repeat(65536);
 		const { id } = await expectOk(
 			await submitDraft(api, undefined, JSON.stringify({ title: 'Large draft', body })),
+			publishRequestReceipt.parse,
 			201,
 		);
 		const sessionKey = paths.session(projectId, sessionId);
@@ -239,7 +242,7 @@ describe('change request routes', () => {
 
 	it('removes PR text from a confirmation that races with dismissal', async () => {
 		const api = reviewApi();
-		const { id } = await expectOk(await submitDraft(api), 201);
+		const { id } = await expectOk(await submitDraft(api), publishRequestReceipt.parse, 201);
 		const prefix = paths.project(projectId).notebook(notebookId).publishRequestPrefix(id);
 		const put = setup.bucket.put.bind(setup.bucket);
 		vi.spyOn(setup.bucket, 'put').mockImplementation(async (key, value, options) => {
@@ -254,7 +257,7 @@ describe('change request routes', () => {
 	it('hashes changes in the sandbox and omits oversized diff bodies', async () => {
 		const api = reviewApi();
 		workspaceFiles.set('dashboard.py', new Uint8Array(300_000).fill(65));
-		const { id } = await expectOk(await submitDraft(api), 201);
+		const { id } = await expectOk(await submitDraft(api), publishRequestReceipt.parse, 201);
 		const isRead = (command: string) => command.includes('allow_missing =');
 		expect(sandboxCalls.exec.some(isRead)).toBe(false);
 		expect(sandboxCalls.exec.some((cmd) => cmd.includes('hashlib.sha256'))).toBe(true);
@@ -269,7 +272,7 @@ describe('change request routes', () => {
 		const manager = uid('second-manager');
 		await api.deps.services.projects.addMember(projectId, { user_id: manager }, 'manager', ACTOR);
 		const other = reviewApi(manager);
-		const { id } = await expectOk(await submitDraft(api), 201);
+		const { id } = await expectOk(await submitDraft(api), publishRequestReceipt.parse, 201);
 		openChangeRequest.mockRejectedValueOnce(
 			markSourceControlPublishFailure(new UnavailableError('GitHub denied the push'), {
 				provider: 'github',
@@ -291,7 +294,7 @@ describe('change request routes', () => {
 
 	it('shares verified commits across reviewers only for the same publish request', async () => {
 		const first = reviewApi();
-		const { id } = await expectOk(await submitDraft(first), 201);
+		const { id } = await expectOk(await submitDraft(first), publishRequestReceipt.parse, 201);
 		const head = 'a'.repeat(40);
 		const prepared = 'b'.repeat(40);
 		for (const [actor, commit] of [
@@ -321,7 +324,7 @@ describe('change request routes', () => {
 			return { ...(await publish(input)), headCommit: head };
 		});
 		await expectOk(await confirmDraft(reviewer, id));
-		const { id: next } = await expectOk(await submitDraft(first), 201);
+		const { id: next } = await expectOk(await submitDraft(first), publishRequestReceipt.parse, 201);
 		openChangeRequest.mockImplementationOnce(async (input) => {
 			expect(await input.verifiedCommits!.has(head)).toBe(false);
 			return publish(input);
@@ -331,7 +334,7 @@ describe('change request routes', () => {
 
 	it('fences an abandoned attempt after another reviewer takes over', async () => {
 		const api = reviewApi();
-		const { id } = await expectOk(await submitDraft(api), 201);
+		const { id } = await expectOk(await submitDraft(api), publishRequestReceipt.parse, 201);
 		const sessions = api.deps.services.sessions;
 		const text = { title: 'Review', body: '' };
 		const a = await sessions.claimPublishRequest(projectId, sessionId, id, ACTOR, text);
@@ -348,8 +351,8 @@ describe('change request routes', () => {
 
 	it('ignores late dismissal of a replaced draft and rejects confirmation after dismissal', async () => {
 		const api = reviewApi();
-		const { id: first } = await expectOk(await submitDraft(api), 201);
-		const { id: second } = await expectOk(await submitDraft(api), 201);
+		const { id: first } = await expectOk(await submitDraft(api), publishRequestReceipt.parse, 201);
+		const { id: second } = await expectOk(await submitDraft(api), publishRequestReceipt.parse, 201);
 		await expectOk(await api.request('DELETE', reviewPath(first)));
 		await expectOk(await api.request('GET', reviewPath(second)));
 		await expectError(await confirmDraft(api, first), 404);
@@ -360,14 +363,17 @@ describe('change request routes', () => {
 
 	it('rejects replacement and dismissal during dispatch and preserves the published receipt', async () => {
 		const api = reviewApi();
-		const { id } = await expectOk(await submitDraft(api), 201);
+		const { id } = await expectOk(await submitDraft(api), publishRequestReceipt.parse, 201);
 		const open = openChangeRequest.getMockImplementation()!;
 		openChangeRequest.mockImplementationOnce(async (input) => {
 			await expectError(await submitDraft(api), 409);
 			await expectError(await api.request('DELETE', reviewPath(id)), 409);
 			return open(input);
 		});
-		const published = await expectOk(await confirmDraft(api, id));
+		const published = await expectOk(
+			await confirmDraft(api, id),
+			'notebooks.publish-requests.confirm',
+		);
 		expect(await expectOk(await api.request('GET', reviewPath(id)))).toEqual({
 			state: 'published',
 			...published,
@@ -377,7 +383,7 @@ describe('change request routes', () => {
 
 	it('rejects a submission captured before a confirmation started or advanced the working baseline', async () => {
 		const api = reviewApi();
-		const { id } = await expectOk(await submitDraft(api), 201);
+		const { id } = await expectOk(await submitDraft(api), publishRequestReceipt.parse, 201);
 		const sessions = api.deps.services.sessions;
 		const before = await sessions.getSession(projectId, sessionId);
 		const replacement = {
@@ -418,7 +424,7 @@ describe('change request routes', () => {
 
 	it('renews the current attempt before a slow step', async () => {
 		const api = reviewApi();
-		const { id } = await expectOk(await submitDraft(api), 201);
+		const { id } = await expectOk(await submitDraft(api), publishRequestReceipt.parse, 201);
 		const sessions = api.deps.services.sessions;
 		const text = { title: 'PR', body: '' };
 		const draft = await sessions.claimPublishRequest(projectId, sessionId, id, ACTOR, text);
@@ -434,16 +440,24 @@ describe('change request routes', () => {
 
 	it('requires a fresh review when the workspace changes after opening the diff', async () => {
 		const api = reviewApi();
-		const { id } = await expectOk(await submitDraft(api), 201);
+		const { id } = await expectOk(await submitDraft(api), publishRequestReceipt.parse, 201);
 		const path = reviewPath(id);
 		await expectOk(await api.request('GET', path));
 		workspaceFiles.set('dashboard.py', encode('print("later")'));
 		await expectError(await api.request('GET', path), 409);
 		await expectError(await confirmDraft(api, id), 409);
 		expect(openChangeRequest).not.toHaveBeenCalled();
-		const { id: replacement } = await expectOk(await submitDraft(api), 201);
-		const refreshed = await expectOk(await api.request('GET', reviewPath(replacement)));
+		const { id: replacement } = await expectOk(
+			await submitDraft(api),
+			publishRequestReceipt.parse,
+			201,
+		);
+		const refreshed = await expectOk(
+			await api.request('GET', reviewPath(replacement)),
+			'notebooks.publish-requests.get',
+		);
 		expect(replacement).not.toBe(id);
+		assert(refreshed.state !== 'published');
 		expect(refreshed.files).toMatchObject([{ after: 'print("later")' }]);
 	});
 
@@ -459,7 +473,7 @@ describe('change request routes', () => {
 
 	it('requires publish permission to dismiss a draft in a shared editor', async () => {
 		const api = reviewApi();
-		const { id } = await expectOk(await submitDraft(api), 201);
+		const { id } = await expectOk(await submitDraft(api), publishRequestReceipt.parse, 201);
 		const editor = uid('editor');
 		await api.deps.services.projects.addMember(projectId, { user_id: editor }, 'editor', ACTOR);
 		const other = createTestApi({
@@ -482,7 +496,7 @@ describe('change request routes', () => {
 
 	it('rejects sandbox submission and editor confirmation after the session ends', async () => {
 		const api = reviewApi();
-		const { id } = await expectOk(await submitDraft(api), 201);
+		const { id } = await expectOk(await submitDraft(api), publishRequestReceipt.parse, 201);
 		await expectOk(await api.request('GET', reviewPath(id)));
 		await api.deps.services.sessions.markTerminated(projectId, sessionId);
 		await expectError(await submitDraft(api), 409);
@@ -493,7 +507,7 @@ describe('change request routes', () => {
 
 	it('keeps a confirmed review available to the winner of concurrent reviewer claims', async () => {
 		const api = reviewApi();
-		const { id } = await expectOk(await submitDraft(api), 201);
+		const { id } = await expectOk(await submitDraft(api), publishRequestReceipt.parse, 201);
 		const path = reviewPath(id);
 		await expectOk(await api.request('GET', path));
 		const sessions = api.deps.services.sessions;
@@ -520,16 +534,14 @@ describe('change request routes', () => {
 
 	it('opens a draft change request from the exact session revision', async () => {
 		const resolveSourceRevision = vi.spyOn(setup.deps.services.proposals, 'resolveSourceRevision');
-		const data = await expectOk<{
-			proposal_id: string;
-			change_request: { provider: string; number: number; url: string };
-		}>(
+		const data = await expectOk(
 			await setup.request(
 				'POST',
 				`/projects/${projectId}/notebooks/${notebookId}/sessions/${sessionId}/change-requests`,
 				{},
 				{ 'Idempotency-Key': 'open-dashboard-pr' },
 			),
+			'notebooks.change-requests.open',
 			201,
 		);
 
@@ -592,7 +604,11 @@ describe('change request routes', () => {
 
 	it('replays a recorded response after the publisher is disabled', async () => {
 		const headers = { 'Idempotency-Key': 'disabled-after-publish' };
-		const first = await expectOk(await setup.request('POST', route(), {}, headers), 201);
+		const first = await expectOk(
+			await setup.request('POST', route(), {}, headers),
+			'notebooks.change-requests.open',
+			201,
+		);
 		const getPublisher = vi.fn<SourceControlRegistry['getPublisher']>();
 		const withoutPublisher = createTestApi({
 			bucket: setup.bucket,
@@ -602,6 +618,7 @@ describe('change request routes', () => {
 
 		const replay = await expectOk(
 			await withoutPublisher.request('POST', route(), {}, headers),
+			'notebooks.change-requests.open',
 			201,
 		);
 
@@ -611,14 +628,15 @@ describe('change request routes', () => {
 	});
 
 	it('rejects a reusable proposal owned by another idempotency key', async () => {
-		const first = await expectOk<{ proposal_id: ProposalId }>(
+		const first = await expectOk(
 			await setup.request('POST', route(), {}, { 'Idempotency-Key': 'first-owner' }),
+			'notebooks.change-requests.open',
 			201,
 		);
 		const record = await setup.deps.services.proposals.getReusableProposal(
 			projectId,
 			notebookId,
-			first.proposal_id,
+			ProposalId.parse(first.proposal_id),
 		);
 		if (!record) throw new Error('Expected a reusable proposal');
 		vi.spyOn(setup.deps.services.proposals, 'getReusableProposal').mockResolvedValue(record);
@@ -645,23 +663,19 @@ describe('change request routes', () => {
 	});
 
 	it('updates an existing change request or explicitly creates a new one', async () => {
-		const initial = await expectOk<{
-			proposal_id: string;
-			change_request: { number: number; url: string; head_branch: string };
-		}>(
+		const initial = await expectOk(
 			await setup.request('POST', route(), {}, { 'Idempotency-Key': 'initial-change-request' }),
+			'notebooks.change-requests.open',
 			201,
 		);
-		const updated = await expectOk<{
-			proposal_id: string;
-			change_request: { number: number; url: string; head_branch: string };
-		}>(
+		const updated = await expectOk(
 			await setup.request(
 				'POST',
 				route(),
 				{ target_proposal_id: initial.proposal_id },
 				{ 'Idempotency-Key': 'update-change-request' },
 			),
+			'notebooks.change-requests.open',
 			201,
 		);
 
@@ -687,16 +701,14 @@ describe('change request routes', () => {
 		);
 		expect(storedUpdate.proposal.target_proposal_id).toBe(initial.proposal_id);
 
-		const created = await expectOk<{
-			proposal_id: string;
-			change_request: { number: number; url: string; head_branch: string };
-		}>(
+		const created = await expectOk(
 			await setup.request(
 				'POST',
 				route(),
 				{},
 				{ 'Idempotency-Key': 'create-another-change-request' },
 			),
+			'notebooks.change-requests.open',
 			201,
 		);
 		expect(created.change_request.number).toBe(18);
@@ -718,13 +730,14 @@ describe('change request routes', () => {
 	});
 
 	it('recovers a published update when response recording fails and the publisher is disabled', async () => {
-		const initial = await expectOk<{ proposal_id: string }>(
+		const initial = await expectOk(
 			await setup.request(
 				'POST',
 				route(),
 				{},
 				{ 'Idempotency-Key': 'initial-before-update-recovery' },
 			),
+			'notebooks.change-requests.open',
 			201,
 		);
 		vi.spyOn(setup.deps.services.idempotency, 'record').mockRejectedValueOnce(
@@ -741,8 +754,9 @@ describe('change request routes', () => {
 			compute: setup.deps.compute,
 			deps: { sourceControl: { ...stubSourceControl(), getPublisher } },
 		});
-		const replay = await expectOk<{ proposal_id: string; change_request: { number: number } }>(
+		const replay = await expectOk(
 			await withoutPublisher.request('POST', route(), body, headers),
+			'notebooks.change-requests.open',
 			201,
 		);
 
@@ -810,10 +824,11 @@ describe('change request routes', () => {
 			deps: { sourceControl: { ...stubSourceControl(), getPublisher } },
 		});
 
-		const replay = await expectOk<{
-			proposal_id: string;
-			change_request: { provider: string; number: number; url: string };
-		}>(await withoutPublisher.request('POST', route(), {}, headers), 201);
+		const replay = await expectOk(
+			await withoutPublisher.request('POST', route(), {}, headers),
+			'notebooks.change-requests.open',
+			201,
+		);
 
 		expect(replay.change_request).toMatchObject({
 			provider: 'github',
@@ -834,7 +849,11 @@ describe('change request routes', () => {
 
 	it('replays a recorded response after its source version is pruned', async () => {
 		const headers = { 'Idempotency-Key': 'version-pruned-after-publish' };
-		const first = await expectOk(await setup.request('POST', route(), {}, headers), 201);
+		const first = await expectOk(
+			await setup.request('POST', route(), {}, headers),
+			'notebooks.change-requests.open',
+			201,
+		);
 		await setup.deps.services.sessions.markFailed(projectId, sessionId, {
 			code: 'TEST_COMPLETE',
 			message: 'The original edit session ended',
@@ -849,7 +868,11 @@ describe('change request routes', () => {
 			});
 		}
 
-		const replay = await expectOk(await setup.request('POST', route(), {}, headers), 201);
+		const replay = await expectOk(
+			await setup.request('POST', route(), {}, headers),
+			'notebooks.change-requests.open',
+			201,
+		);
 		expect(replay).toEqual(first);
 		expect(openChangeRequest).toHaveBeenCalledOnce();
 		await expectError(
@@ -1257,10 +1280,7 @@ describe('change request routes', () => {
 
 	it('rejects changed text or update targets under the same idempotency key', async () => {
 		const headers = { 'Idempotency-Key': 'same-operation' };
-		await expectOk<{ change_request: { number: number } }>(
-			await setup.request('POST', route(), { title: 'First title' }, headers),
-			201,
-		);
+		await expectOk(await setup.request('POST', route(), { title: 'First title' }, headers), 201);
 		await expectError(
 			await setup.request(
 				'POST',

@@ -21,6 +21,7 @@ import {
 	expectOk,
 	makeTestDeps,
 	makeTestWif,
+	expectCreatedSession,
 } from '../testing';
 import { readSandboxContexts } from '../testing/sandboxContext';
 import type { SandboxConfig, WifConfig } from '../context';
@@ -280,7 +281,7 @@ describe('Session provisioning with integrations', () => {
 						},
 					},
 				});
-				const session = await expectOk(
+				const session = await expectCreatedSession(
 					await request(
 						'POST',
 						`/projects/${pid}/notebooks/${nid}/sessions`,
@@ -317,14 +318,14 @@ describe('Session provisioning with integrations', () => {
 			sandbox: { personalOAuth: { profiles: '*' as const, ownerIngress: true } },
 		};
 		const url = `/projects/${pid}/notebooks/${nid}/sessions`;
-		const { session_id } = await expectOk(
+		const { session_id } = await expectCreatedSession(
 			await api(store, options).request('POST', url, { mode: 'edit' }),
 		);
 		const token = api(store, { ...options, pat: true });
 		await expectError(await token.request('POST', url, { mode: 'edit' }), 403);
-		const view = await expectOk(await token.request('GET', `${url}/${session_id}`));
+		const view = await expectOk(await token.request('GET', `${url}/${session_id}`), 'sessions.get');
 		expect(view.can.attach).toBe(false);
-		expect(view.can.surfaces.vscode).toBe(false);
+		expect(view.can.surfaces?.vscode).toBe(false);
 		expect(view.sandbox_url).toBeUndefined();
 		const surface = `${url}/${session_id}/surfaces/opencode`;
 		await expectError(await token.request('POST', surface, {}), 403);
@@ -351,7 +352,7 @@ describe('Session provisioning with integrations', () => {
 			ACTOR,
 		);
 		const { request, calls } = api(store);
-		const session = await expectOk<Record<string, unknown>>(
+		const session = await expectCreatedSession(
 			await request('POST', `/projects/${pid}/notebooks/${nid}/sessions`),
 		);
 
@@ -421,7 +422,7 @@ describe('Session provisioning with integrations', () => {
 		await store.update(pid, created.id, { enabled: false }, ACTOR);
 
 		const { request, calls } = api(store);
-		const session = await expectOk<Record<string, unknown>>(
+		const session = await expectCreatedSession(
 			await request('POST', `/projects/${pid}/notebooks/${nid}/sessions`),
 		);
 		expect(session.integrations).toBeUndefined();
@@ -440,7 +441,7 @@ describe('Session provisioning with integrations', () => {
 			userId: uid('user_ephemeral_integration_viewer'),
 			ephemeralViewer: true,
 		});
-		const session = await expectOk<Record<string, unknown>>(
+		const session = await expectCreatedSession(
 			await request('POST', `/projects/${pid}/notebooks/${nid}/sessions`),
 		);
 
@@ -467,7 +468,7 @@ describe('Session provisioning with integrations', () => {
 			userId: uid('user_temporary_integration_editor'),
 			exclusiveEditor: true,
 		});
-		const session = await expectOk<Record<string, unknown>>(
+		const session = await expectCreatedSession(
 			await request('POST', `/projects/${pid}/notebooks/${nid}/sessions`, {
 				edit_intent: 'temporary',
 			}),
@@ -559,7 +560,7 @@ describe('Session provisioning with integrations', () => {
 		);
 		await projectStore.update(pid, override.id, { enabled: false }, ACTOR);
 		const optedOut = api(makeStore(false));
-		const session = await expectOk<Record<string, unknown>>(
+		const session = await expectCreatedSession(
 			await optedOut.request('POST', `/projects/${pid}/notebooks/${nid}/sessions`),
 		);
 		expect(session.integrations).toBeUndefined();
@@ -580,7 +581,7 @@ describe('Session provisioning with integrations', () => {
 		);
 
 		const { request, calls } = api(store);
-		const session = await expectOk<Record<string, unknown>>(
+		const session = await expectCreatedSession(
 			await request('POST', `/projects/${pid}/notebooks/${nid}/sessions`),
 		);
 		expect(session.integrations).toEqual([
@@ -607,7 +608,7 @@ describe('Session provisioning with integrations', () => {
 		);
 
 		const { request, calls } = api(store);
-		const session = await expectOk<Record<string, unknown>>(
+		const session = await expectCreatedSession(
 			await request('POST', `/projects/${pid}/notebooks/${nid}/sessions`),
 		);
 		expect(session.integrations).toHaveLength(1);

@@ -20,7 +20,7 @@ export const context: SessionRenderContext = {
 };
 
 export function fixture(kind: string): Record<string, unknown> {
-	return SAMPLE_CONFIGS[kind] as Record<string, unknown>;
+	return SAMPLE_CONFIGS[kind];
 }
 
 /**

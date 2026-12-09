@@ -1,5 +1,5 @@
 import { setImmediate } from 'node:timers';
-import { isNotModified } from '@marimo-hub/core/ports/bucket';
+import { isRecord } from '@marimo-hub/core/validation';
 import type {
 	Bucket,
 	BucketGetOptions,
@@ -132,7 +132,7 @@ export class RoundTripBucket implements Bucket {
 			}
 		});
 		const result = await action();
-		if (kind === 'get' && isNotModified(result as BucketGetResult)) op.kind = 'get304';
+		if (kind === 'get' && isRecord(result) && result.notModified === true) op.kind = 'get304';
 		return result;
 	}
 

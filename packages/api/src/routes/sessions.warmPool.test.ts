@@ -16,7 +16,13 @@ import type { SandboxProvider, Session } from '@marimo-hub/core';
 import { ACTOR, makeFakeSandbox, makeSession } from '@marimo-hub/core/testing';
 import type { SandboxConfig } from '../context';
 import type { FakeSandboxOptions } from '@marimo-hub/core/testing';
-import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
+import {
+	createInitializedBucket,
+	createTestApi,
+	expectError,
+	expectOk,
+	expectCreatedSession,
+} from '../testing';
 import { captureLogEvents } from '../testing/logs';
 import { failSandboxContextPublication } from '../testing/sandboxContext';
 
@@ -144,7 +150,7 @@ describe('session warm sandbox assignment', () => {
 			w.fake.instance.setNotebookIdentity = setIdentity;
 			vi.useFakeTimers();
 			try {
-				const response = await expectOk<Session>(await api.request('POST', w.path));
+				const response = await expectCreatedSession(await api.request('POST', w.path));
 				expect(setIdentity).toHaveBeenCalledExactlyOnceWith(
 					{ projectId: w.project.id, notebookId: w.notebook.id, title: 'Notebook' },
 					expect.any(AbortSignal),
@@ -182,7 +188,7 @@ describe('session warm sandbox assignment', () => {
 		const w = await setup({}, undefined, mode);
 		await w.warmPool.sweep();
 		const claim = vi.spyOn(w.warmPool, 'reserve');
-		const response = await expectOk<Session>(await w.api.request('POST', w.path, { mode }));
+		const response = await expectCreatedSession(await w.api.request('POST', w.path, { mode }));
 		expect(claim).toHaveBeenCalledWith(
 			expect.objectContaining({ profile: mode, resources: { cpu: mode === 'edit' ? 2 : 1 } }),
 		);
@@ -216,7 +222,7 @@ describe('session warm sandbox assignment', () => {
 				now += 2 * 60_000;
 				return start(...args);
 			});
-			const response = await expectOk<Session>(await w.api.request('POST', w.path));
+			const response = await expectCreatedSession(await w.api.request('POST', w.path));
 			const stored = await w.services.sessions.getSession(w.project.id, response.session_id);
 			expect(stored.sandbox_deadline_at).toBe(
 				new Date(
@@ -299,7 +305,7 @@ describe('session warm sandbox assignment', () => {
 					policy: { editorSandboxSharing: 'exclusive' },
 				},
 			});
-			const started = await expectOk<Session>(
+			const started = await expectCreatedSession(
 				await api.request(
 					'POST',
 					w.path,
@@ -330,7 +336,7 @@ describe('session warm sandbox assignment', () => {
 				await expectError(response, 409, 'EDIT_SESSION_RETIRING');
 				expect(claim).not.toHaveBeenCalled();
 			} else {
-				const started = await expectOk<Session>(response);
+				const started = await expectCreatedSession(response);
 				expect(started.status).toBe('running');
 				expect(started.session_id).not.toBe(holder.session_id);
 				expect(claim).toHaveBeenCalledOnce();
@@ -472,7 +478,7 @@ describe('session warm sandbox assignment', () => {
 		await w.warmPool.sweep();
 		const holder = await seedEditorClaim(w);
 		await w.bucket.delete(paths.session(w.project.id, holder.session_id));
-		const started = await expectOk<Session>(await w.api.request('POST', w.path));
+		const started = await expectCreatedSession(await w.api.request('POST', w.path));
 		expect(started.status).toBe('running');
 		expect(started.session_id).not.toBe(holder.session_id);
 		expect(
@@ -482,7 +488,7 @@ describe('session warm sandbox assignment', () => {
 
 	it('does not allocate when the holder cannot be read', async () => {
 		const w = await setup();
-		const started = await expectOk<Session>(await w.api.request('POST', w.path));
+		const started = await expectCreatedSession(await w.api.request('POST', w.path));
 		await w.services.sessions.markTerminated(w.project.id, started.session_id);
 		vi.spyOn(w.api.deps.services.sessions, 'getSession').mockRejectedValueOnce(
 			new Error('storage unavailable'),
@@ -500,7 +506,7 @@ describe('session warm sandbox assignment', () => {
 			const w = await setup();
 			await w.warmPool.sweep();
 			const member = (await w.warmPool.store.read()).pools[0].members[0];
-			const response = await expectOk<Session>(await w.api.request('POST', w.path, { mode }));
+			const response = await expectCreatedSession(await w.api.request('POST', w.path, { mode }));
 			const session = await w.services.sessions.getSession(w.project.id, response.session_id);
 			expect(session.sandbox_id).toBe(member.sandbox_id);
 			expect(w.create).toHaveBeenCalledOnce();
@@ -513,9 +519,7 @@ describe('session warm sandbox assignment', () => {
 			}
 			await w.warmPool.sweep();
 			const claim = vi.spyOn(w.warmPool, 'reserve');
-			const reused = await expectOk<Session & { reused: boolean }>(
-				await w.api.request('POST', w.path, { mode }),
-			);
+			const reused = await expectCreatedSession(await w.api.request('POST', w.path, { mode }));
 			expect(reused.session_id).toBe(session.session_id);
 			expect(reused.reused).toBe(true);
 			expect(claim).not.toHaveBeenCalled();
@@ -539,7 +543,7 @@ describe('session warm sandbox assignment', () => {
 				}).sweep();
 				return result;
 			});
-			const response = await expectOk<Session>(await w.api.request('POST', w.path, { mode }));
+			const response = await expectCreatedSession(await w.api.request('POST', w.path, { mode }));
 			const session = await w.services.sessions.getSession(w.project.id, response.session_id);
 			expect(session.sandbox_id).not.toBe(oldId);
 			expect(session.status).toBe('running');
@@ -561,7 +565,9 @@ describe('session warm sandbox assignment', () => {
 		const { oldId, cold } = w;
 		vi.spyOn(w.warmPool, 'handoff').mockRejectedValueOnce(new WarmPoolClaimExpiredError());
 		vi.spyOn(w.fake.instance, 'destroy').mockRejectedValueOnce(new Error('delete unavailable'));
-		const response = await expectOk<Session>(await w.api.request('POST', w.path, { mode: 'edit' }));
+		const response = await expectCreatedSession(
+			await w.api.request('POST', w.path, { mode: 'edit' }),
+		);
 		const session = await w.services.sessions.getSession(w.project.id, response.session_id);
 		expect(session.sandbox_id).not.toBe(oldId);
 		expect((await w.warmPool.store.read()).pools[0].members[0].state).toBe('retiring');
@@ -589,7 +595,7 @@ describe('session warm sandbox assignment', () => {
 			await vi.waitFor(() => expect(published).toHaveBeenCalledOnce());
 			expect(w.fake.calls.writeFiles).toEqual([]);
 			probe.reject(new Error('unhealthy sandbox'));
-			const response = await expectOk<Session>(await request);
+			const response = await expectCreatedSession(await request);
 			const session = await w.services.sessions.getSession(w.project.id, response.session_id);
 			expect(replace).toHaveBeenCalledWith(
 				w.project.id,
@@ -674,7 +680,7 @@ describe('session warm sandbox assignment', () => {
 			await probe(claim);
 			now += 75;
 		});
-		const response = await expectOk<Session>(await w.api.request('POST', w.path));
+		const response = await expectCreatedSession(await w.api.request('POST', w.path));
 		expect(handoff).toHaveBeenCalledExactlyOnceWith(expect.anything());
 		expect(get).toHaveBeenCalledExactlyOnceWith(w.project.id, response.session_id);
 		const events = log.events();
@@ -699,7 +705,7 @@ describe('session warm sandbox assignment', () => {
 		expect(w.fake.calls.writeFiles).toEqual([]);
 		expect(w.fake.calls.setEnvVars).toEqual([]);
 		handoff.reject(new WarmPoolClaimExpiredError());
-		const response = await expectOk<Session>(await request);
+		const response = await expectCreatedSession(await request);
 		const session = await w.services.sessions.getSession(w.project.id, response.session_id);
 		expect(session.sandbox_id).not.toBe(oldId);
 		expect(prepare.mock.calls[1][0].sandboxId).toBe(session.sandbox_id);

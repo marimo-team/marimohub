@@ -138,8 +138,9 @@ describe('change requests from a subtree pull source', () => {
 				entry_notebook: 'dashboard.py',
 			}),
 		);
-		const staged = await expectOk<{ source: { root_path: string; pending_config?: unknown } }>(
+		const staged = await expectOk(
 			await setup.request('GET', `/projects/${projectId}/notebooks/${notebookId}`),
+			'notebooks.get',
 		);
 		expect(staged.source).toMatchObject({
 			root_path: 'python',

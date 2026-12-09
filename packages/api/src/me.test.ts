@@ -43,12 +43,14 @@ describe('GET /api/v1/me', () => {
 
 	it('flags a configured super admin', async () => {
 		const { request } = createTestApi({ deps: { policy: { superAdmins: [ACTOR] } } });
-		expect((await expectOk(await request('GET', '/me'))).is_super_admin).toBe(true);
+		expect((await expectOk(await request('GET', '/me'), 'me')).is_super_admin).toBe(true);
 	});
 
 	it('reports the effective project-creation capability', async () => {
 		const denied = createTestApi({ deps: { policy: { projectCreationRestricted: true } } });
-		expect((await expectOk(await denied.request('GET', '/me'))).can_create_projects).toBe(false);
+		expect((await expectOk(await denied.request('GET', '/me'), 'me')).can_create_projects).toBe(
+			false,
+		);
 
 		const authenticator: Authenticator = {
 			authenticate: async () => ({
@@ -61,7 +63,9 @@ describe('GET /api/v1/me', () => {
 		const allowed = createTestApi({
 			deps: { authenticator, policy: { projectCreationRestricted: true } },
 		});
-		expect((await expectOk(await allowed.request('GET', '/me'))).can_create_projects).toBe(true);
+		expect((await expectOk(await allowed.request('GET', '/me'), 'me')).can_create_projects).toBe(
+			true,
+		);
 	});
 
 	it('surfaces the authenticator logout URL when one is provided', async () => {
@@ -75,7 +79,7 @@ describe('GET /api/v1/me', () => {
 		};
 		const { request } = createTestApi({ deps: { authenticator } });
 		const res = await request('GET', '/me');
-		expect((await expectOk(res)).logout_url).toBe('https://idp.example/logout');
+		expect((await expectOk(res, 'me')).logout_url).toBe('https://idp.example/logout');
 	});
 
 	it('requires authentication', async () => {

@@ -103,7 +103,7 @@ describe('GET /admin/runtime', () => {
 		const compute = vi.spyOn(deps.compute, 'create');
 		const res = await request('GET', '/admin/runtime');
 		expect(res.headers.get('cache-control')).toBe('no-store');
-		const data = await expectOk(res);
+		const data = await expectOk(res, 'admin.runtime.inspect');
 		const snapshot = RuntimeInspectionSchema.parse(data);
 		expect(data).toMatchObject({
 			limits: { max_users_per_session: 4, max_sessions_per_version: 3 },
@@ -164,7 +164,7 @@ describe('GET /admin/runtime', () => {
 		vi.spyOn(deps.services.catalog, 'getCurrentSnapshot').mockRejectedValueOnce(
 			new Error('catalog unavailable'),
 		);
-		const data = await expectOk(await request('GET', '/admin/runtime'));
+		const data = await expectOk(await request('GET', '/admin/runtime'), 'admin.runtime.inspect');
 		expect(data).toMatchObject({ apps: [], editors: [], incomplete: true });
 	});
 });

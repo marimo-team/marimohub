@@ -1,13 +1,14 @@
+import { RunId } from '@marimo-hub/core/ids';
+import { runPage } from '../testing/runPage';
 import { z } from 'zod';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServices, paths } from '@marimo-hub/core';
-import type { JobDefinition, JobRun, UserId } from '@marimo-hub/core';
+import type { JobDefinition, UserId } from '@marimo-hub/core';
 import { ACTOR, uid, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
 
 const VIEWER = uid('viewer');
-type Page = { items: JobRun[]; next_cursor: string | null };
 describe('project run history routes', () => {
 	let bucket: MemoryBucket;
 	let services: ReturnType<typeof createServices>;
@@ -17,8 +18,19 @@ describe('project run history routes', () => {
 	const base = () => `/projects/${job.project_id}/runs`;
 	const jobBase = (target = job) =>
 		`/projects/${target.project_id}/notebooks/${target.notebook_id}/jobs/${target.id}`;
-	const trigger = async (tags?: Record<string, string>, target = job) =>
-		expectOk<JobRun>(await request()('POST', `${jobBase(target)}/runs`, { tags }), 201);
+	const trigger = async (tags?: Record<string, string>, target = job) => {
+		const run = await expectOk(
+			await request()('POST', `${jobBase(target)}/runs`, { tags }),
+			'jobs.runs.trigger',
+			201,
+		);
+		return services.jobRuns.getRun(
+			target.project_id,
+			target.notebook_id,
+			target.id,
+			RunId.parse(run.run_id),
+		);
+	};
 	beforeEach(async () => {
 		bucket = await createInitializedBucket();
 		services = createServices(bucket);
@@ -54,9 +66,9 @@ describe('project run history routes', () => {
 			const tag = kind === 'project' ? '&tag_key=app&tag_value=reconnect' : '';
 			const query = `status=active&triggered_by_me=true${tag}`;
 			const reader = request(VIEWER);
-			const all = await expectOk<Page>(await reader('GET', `${url()}?${query}`));
+			const all = await expectOk(await reader('GET', `${url()}?${query}`), runPage.parse);
 			expect(all.items.map((r) => r.run_id)).toEqual([newer.run_id, older.run_id]);
-			const first = await expectOk<Page>(await reader('GET', `${url()}?${query}&limit=1`));
+			const first = await expectOk(await reader('GET', `${url()}?${query}&limit=1`), runPage.parse);
 			expect(first.items).toEqual([]);
 			expect(first.next_cursor).not.toBeNull();
 			const cursor = encodeURIComponent(first.next_cursor!);
@@ -73,24 +85,27 @@ describe('project run history routes', () => {
 			await expectError(await reader('GET', `${url()}?status=invalid`), 422);
 			await services.jobRuns.transition(newer, 'fail');
 			await enqueue(VIEWER);
-			const second = await expectOk<Page>(
+			const second = await expectOk(
 				await reader('GET', `${url()}?${query}&limit=1&cursor=${cursor}`),
+				runPage.parse,
 			);
 			expect(second.items).toEqual([]);
 			expect(second.next_cursor).not.toBeNull();
-			const last = await expectOk<Page>(
+			const last = await expectOk(
 				await reader(
 					'GET',
 					`${url()}?${query}&limit=1&cursor=${encodeURIComponent(second.next_cursor!)}`,
 				),
+				runPage.parse,
 			);
 			expect(last.items.map((r) => r.run_id)).toEqual([older.run_id]);
 			expect(last.next_cursor).toBeNull();
-			const explicit = await expectOk<Page>(
+			const explicit = await expectOk(
 				await request()(
 					'GET',
 					`${url()}?status=queued&triggered_by=${encodeURIComponent(ACTOR)}${tag}`,
 				),
+				runPage.parse,
 			);
 			expect(explicit.items.map((r) => r.run_id)).toEqual([other.run_id]);
 			await services.projects.removeMember(job.project_id, VIEWER, ACTOR);
@@ -105,7 +120,7 @@ describe('project run history routes', () => {
 			await trigger();
 			const url = kind === 'project' ? base() : `${jobBase()}/runs`;
 			const query = 'status=active&triggered_by_me=true';
-			const page = await expectOk<Page>(await request()('GET', `${url}?${query}&limit=1`));
+			const page = await expectOk(await request()('GET', `${url}?${query}&limit=1`), runPage.parse);
 			const [scope, id] = JSON.parse(atob(page.next_cursor!)) as [string, string];
 			for (const value of [
 				null,
@@ -157,8 +172,9 @@ describe('project run history routes', () => {
 			await services.jobRuns.transition(succeeded, 'start');
 			await services.jobRuns.transition(succeeded, 'succeed');
 			const url = kind === 'project' ? base() : `${jobBase()}/runs`;
-			const page = await expectOk<Page>(
+			const page = await expectOk(
 				await request()('GET', `${url}?status=active&triggered_by_me=true`),
+				runPage.parse,
 			);
 			expect(page.items.map((r) => r.run_id)).toEqual([
 				running.run_id,
@@ -171,10 +187,16 @@ describe('project run history routes', () => {
 				['running', running],
 				['succeeded', succeeded],
 			] as const) {
-				const exact = await expectOk<Page>(await request()('GET', `${url}?status=${status}`));
+				const exact = await expectOk(
+					await request()('GET', `${url}?status=${status}`),
+					runPage.parse,
+				);
 				expect(exact.items.map((r) => r.run_id)).toEqual([run.run_id]);
 			}
-			const absent = await expectOk<Page>(await request()('GET', `${url}?triggered_by=nobody`));
+			const absent = await expectOk(
+				await request()('GET', `${url}?triggered_by=nobody`),
+				runPage.parse,
+			);
 			expect(absent).toEqual({ items: [], next_cursor: null });
 		},
 	);
@@ -193,7 +215,10 @@ describe('project run history routes', () => {
 			const url = kind === 'project' ? base() : `${jobBase()}/runs`;
 			const tag = kind === 'project' ? '&tag_key=app&tag_value=private' : '';
 			const reader = request(VIEWER);
-			const first = await expectOk<Page>(await reader('GET', `${url}?status=active&limit=1${tag}`));
+			const first = await expectOk(
+				await reader('GET', `${url}?status=active&limit=1${tag}`),
+				runPage.parse,
+			);
 			expect(first.items.map((r) => r.run_id)).toEqual([own.run_id]);
 			await services.jobs.updateJob(
 				job.project_id,
@@ -202,19 +227,22 @@ describe('project run history routes', () => {
 				{ consumer_history: 'private' },
 				ACTOR,
 			);
-			const next = await expectOk<Page>(
+			const next = await expectOk(
 				await reader(
 					'GET',
 					`${url}?status=active&limit=1${tag}&cursor=${encodeURIComponent(first.next_cursor!)}`,
 				),
+				runPage.parse,
 			);
 			expect(next).toEqual({ items: [], next_cursor: null });
-			const other = await expectOk<Page>(
+			const other = await expectOk(
 				await reader('GET', `${url}?status=active&triggered_by=${encodeURIComponent(ACTOR)}${tag}`),
+				runPage.parse,
 			);
 			expect(other.items).toEqual([]);
-			const mine = await expectOk<Page>(
+			const mine = await expectOk(
 				await reader('GET', `${url}?status=active&triggered_by_me=true${tag}`),
+				runPage.parse,
 			);
 			expect(mine.items.map((r) => r.run_id)).toEqual([own.run_id]);
 		},
@@ -231,16 +259,18 @@ describe('project run history routes', () => {
 				timeoutSeconds: 60,
 			});
 			const url = kind === 'project' ? base() : `${jobBase()}/runs`;
-			const exact = await expectOk<Page>(await request()('GET', `${url}?triggered_by=me`));
+			const exact = await expectOk(await request()('GET', `${url}?triggered_by=me`), runPage.parse);
 			expect(exact.items.map((r) => r.run_id)).toEqual([literal.run_id]);
-			const mine = await expectOk<Page>(
+			const mine = await expectOk(
 				await request()('GET', `${url}?triggered_by_me=true&limit=1`),
+				runPage.parse,
 			);
 			expect(mine.items).toEqual([]);
 			expect(mine.next_cursor).not.toBeNull();
 			const cursor = encodeURIComponent(mine.next_cursor!);
-			const equivalent = await expectOk<Page>(
+			const equivalent = await expectOk(
 				await request()('GET', `${url}?triggered_by=${encodeURIComponent(ACTOR)}&cursor=${cursor}`),
+				runPage.parse,
 			);
 			expect(equivalent.items.map((r) => r.run_id)).toEqual([own.run_id]);
 			await expectError(await request()('GET', `${url}?triggered_by=me&cursor=${cursor}`), 400);
@@ -267,14 +297,18 @@ describe('project run history routes', () => {
 			const url = kind === 'project' ? base() : `${jobBase()}/runs`;
 			const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 			try {
-				const first = await expectOk<Page>(await request()('GET', `${url}?status=queued&limit=1`));
+				const first = await expectOk(
+					await request()('GET', `${url}?status=queued&limit=1`),
+					runPage.parse,
+				);
 				expect(first.items).toEqual([]);
 				expect(first.next_cursor).not.toBeNull();
-				const last = await expectOk<Page>(
+				const last = await expectOk(
 					await request()(
 						'GET',
 						`${url}?status=queued&limit=1&cursor=${encodeURIComponent(first.next_cursor!)}`,
 					),
+					runPage.parse,
 				);
 				expect(last.items.map((r) => r.run_id)).toEqual([good.run_id]);
 				expect(last.next_cursor).toBeNull();
@@ -302,11 +336,12 @@ describe('project run history routes', () => {
 			timeoutSeconds: 60,
 			tags: { app: 'reconnect' },
 		});
-		const page = await expectOk<Page>(
+		const page = await expectOk(
 			await request()(
 				'GET',
 				`${base()}?tag_key=app&tag_value=reconnect&status=active&triggered_by_me=true`,
 			),
+			'projects.runs.list',
 		);
 		expect(page.items.map((r) => r.run_id)).toEqual([second.run_id, first.run_id]);
 		expect(first.source_version_id).not.toBe(second.source_version_id);
@@ -330,8 +365,9 @@ describe('project run history routes', () => {
 		const collision = await trigger({ app: 'calibration' }, other);
 		await trigger({ app: 'distinct' });
 		await trigger();
-		const page = await expectOk<Page>(
+		const page = await expectOk(
 			await request(VIEWER)('GET', `${base()}?tag_key=app&tag_value=calibration`),
+			'projects.runs.list',
 		);
 		expect(page.items.map((r) => r.run_id)).toEqual([
 			collision.run_id,
@@ -340,7 +376,9 @@ describe('project run history routes', () => {
 		]);
 		expect(first.source_version_id).not.toBe(second.source_version_id);
 		expect(first.tags).toEqual({ app: 'calibration', app_version: 'v1' });
-		expect((await expectOk<Page>(await request()('GET', base()))).items).toHaveLength(5);
+		expect(
+			(await expectOk(await request()('GET', base()), 'projects.runs.list')).items,
+		).toHaveLength(5);
 		await expectOk(await request(VIEWER)('GET', `${jobBase()}/runs/${first.run_id}`));
 	});
 
@@ -377,7 +415,7 @@ describe('project run history routes', () => {
 			const head = paths.project(job.project_id).notebook(job.notebook_id).job(job.id).head;
 			const otherHead = paths.project(job.project_id).notebook(job.notebook_id).job(other.id).head;
 			const reader = request(VIEWER);
-			const page = await expectOk<Page>(await reader('GET', base()));
+			const page = await expectOk(await reader('GET', base()), 'projects.runs.list');
 			expect(get.mock.calls.filter(([key]) => key === head)).toHaveLength(1);
 			expect(get.mock.calls.filter(([key]) => key === otherHead)).toHaveLength(1);
 			expect(page.items.find((run) => run.run_id === own.run_id)?.parameters).toEqual({
@@ -401,7 +439,7 @@ describe('project run history routes', () => {
 				ACTOR,
 			);
 			get.mockClear();
-			const next = await expectOk<Page>(await reader('GET', base()));
+			const next = await expectOk(await reader('GET', base()), 'projects.runs.list');
 			expect(next.items).toHaveLength(history === 'shared' ? 1 : 3);
 			expect(get.mock.calls.filter(([key]) => key === head)).toHaveLength(1);
 			get.mockRestore();
@@ -414,7 +452,7 @@ describe('project run history routes', () => {
 		const head = paths.project(job.project_id).notebook(job.notebook_id).job(job.id).head;
 		await bucket.delete(head);
 		const get = vi.spyOn(bucket, 'get');
-		const page = await expectOk<Page>(await request(VIEWER)('GET', base()));
+		const page = await expectOk(await request(VIEWER)('GET', base()), 'projects.runs.list');
 		expect(page.items).toEqual([]);
 		expect(get.mock.calls.filter(([key]) => key === head)).toHaveLength(1);
 		get.mockRestore();
@@ -423,12 +461,16 @@ describe('project run history routes', () => {
 		const first = await trigger({ app: '🚀' });
 		await trigger({ app: 'other' });
 		const query = `tag_key=app&tag_value=${encodeURIComponent('🚀')}`;
-		const page = await expectOk<Page>(await request()('GET', `${base()}?limit=1&${query}`));
+		const page = await expectOk(
+			await request()('GET', `${base()}?limit=1&${query}`),
+			'projects.runs.list',
+		);
 		expect(page.items).toEqual([]);
 		expect(page.next_cursor).not.toBeNull();
 		const cursor = encodeURIComponent(page.next_cursor!);
-		const last = await expectOk<Page>(
+		const last = await expectOk(
 			await request()('GET', `${base()}?limit=1&${query}&cursor=${cursor}`),
+			'projects.runs.list',
 		);
 		expect(last.items.map((r) => r.run_id)).toEqual([first.run_id]);
 		expect(last.next_cursor).toBeNull();
@@ -489,8 +531,9 @@ describe('project run history routes', () => {
 				),
 			},
 		}).request;
-		const page = await expectOk<Page>(
+		const page = await expectOk(
 			await constrained('GET', `${base()}?tag_key=app&tag_value=shared`),
+			'projects.runs.list',
 		);
 		expect(page.items.map((r) => r.run_id)).toEqual([allowed.run_id]);
 		const p = await services.projects.createProject({ name: 'other', description: '' }, ACTOR);
@@ -507,19 +550,25 @@ describe('project run history routes', () => {
 		);
 		await trigger({ app: 'shared' }, otherJob);
 		expect(
-			(await expectOk<Page>(await request()('GET', base()))).items.map((run) => run.run_id),
+			(await expectOk(await request()('GET', base()), 'projects.runs.list')).items.map(
+				(run) => run.run_id,
+			),
 		).toEqual([allowed.run_id]);
 		await services.projects.removeMember(job.project_id, VIEWER, ACTOR);
 		await expectError(await request(VIEWER)('GET', base()), 404);
 		await bucket.delete(paths.project(job.project_id).notebook(job.notebook_id).meta);
-		expect((await expectOk<Page>(await constrained('GET', base()))).items).toEqual([]);
+		expect((await expectOk(await constrained('GET', base()), 'projects.runs.list')).items).toEqual(
+			[],
+		);
 	});
 	it('does not resurrect deleted jobs', async () => {
 		const run = await trigger();
 		await services.jobRuns.cancel(run, ACTOR);
 		await expectOk(await request()('DELETE', jobBase(), undefined, { 'if-match': job.updated_at }));
 		await services.jobRuns.publishProjectRun(run);
-		expect((await expectOk<Page>(await request()('GET', base()))).items).toEqual([]);
+		expect((await expectOk(await request()('GET', base()), 'projects.runs.list')).items).toEqual(
+			[],
+		);
 	});
 	it.each([false, true])(
 		'acknowledges an accepted run when index publication fails afterWrite=%s',
@@ -537,18 +586,26 @@ describe('project run history routes', () => {
 					{ tags: { app: 'calibration' } },
 					{ 'idempotency-key': 'accepted-run' },
 				);
-			const first = await expectOk<JobRun>(await send(), 201);
-			const replay = await expectOk<JobRun>(await send(), 201);
+			const first = await expectOk(await send(), 'jobs.runs.trigger', 201);
+			const replay = await expectOk(await send(), 'jobs.runs.trigger', 201);
 			expect(replay.run_id).toBe(first.run_id);
 			expect(await services.jobRuns.listRuns(job.project_id, job.notebook_id, job.id)).toHaveLength(
 				1,
 			);
-			expect(await services.jobRuns.getMarker(first)).not.toBeNull();
+			const stored = await services.jobRuns.getRun(
+				job.project_id,
+				job.notebook_id,
+				job.id,
+				RunId.parse(first.run_id),
+			);
+			expect(await services.jobRuns.getMarker(stored)).not.toBeNull();
 			fault.mockRestore();
-			await services.jobRuns.cancel(first, ACTOR);
-			await services.jobRuns.deleteMarker(first);
+			await services.jobRuns.cancel(stored, ACTOR);
+			await services.jobRuns.deleteMarker(stored);
 			expect(
-				(await expectOk<Page>(await request()('GET', base()))).items.map((run) => run.run_id),
+				(await expectOk(await request()('GET', base()), 'projects.runs.list')).items.map(
+					(run) => run.run_id,
+				),
 			).toEqual([first.run_id]);
 		},
 	);

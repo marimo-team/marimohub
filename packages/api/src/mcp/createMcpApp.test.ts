@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeComputeFrom, makeFakeSandbox, MemoryBucket } from '@marimo-hub/core/testing';
 import {
@@ -255,7 +257,7 @@ describe('MCP OAuth app', () => {
 
 		const tools = await postMcp(app, { id: 2, method: 'tools/list' }, auth);
 		expect(tools.status).toBe(200);
-		const toolList = await readMcpResult<{ tools: { name: string }[] }>(tools);
+		const toolList = await readMcpResult(tools, ListToolsResultSchema.parse);
 		expect(toolList.tools.map((tool) => tool.name)).toEqual([
 			'list_catalog',
 			'create_notebook',
@@ -303,9 +305,11 @@ describe('MCP OAuth app', () => {
 			auth,
 		);
 		expect(launched.status).toBe(200);
-		const launchResult = await readMcpResult<{
-			structuredContent: { session_id: string; status: string };
-		}>(launched);
+		const launchResult = await readMcpResult(
+			launched,
+			z.object({ structuredContent: z.object({ session_id: z.string(), status: z.string() }) })
+				.parse,
+		);
 		expect(launchResult.structuredContent.status).toBe('running');
 		expect(calls.exposePort).toContainEqual({
 			port: 2718,

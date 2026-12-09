@@ -8,17 +8,17 @@ import {
 	paths,
 	UnavailableError,
 } from '@marimo-hub/core';
-import type {
-	GitHubTokenCredentialClaims,
-	NotebookId,
-	ProjectId,
-	Session,
-	SessionId,
-} from '@marimo-hub/core';
+import type { GitHubTokenCredentialClaims, NotebookId, ProjectId } from '@marimo-hub/core';
 import { ACTOR, fakeComputeFrom, makeFakeSandbox, uid } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import type { ApiDeps } from '../context';
-import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
+import {
+	createInitializedBucket,
+	createTestApi,
+	expectError,
+	expectOk,
+	expectCreatedSession,
+} from '../testing';
 
 beforeEach(mockRuntimeCapture);
 
@@ -83,7 +83,7 @@ describe('GitHub token endpoint', () => {
 				...((options.enabled ?? true) ? { githubTokenEndpoint: { keyMaterial: KEY } } : {}),
 			} as Partial<ApiDeps>,
 		});
-		const session = await expectOk<Session>(
+		const session = await expectCreatedSession(
 			await api.request('POST', sessionsPath(), {
 				mode: options.mode,
 				edit_intent: options.editIntent,
@@ -168,7 +168,7 @@ describe('GitHub token endpoint', () => {
 		const { fetchToken, session } = await start();
 		await createServices(bucket).sessions.markSandboxReclaimed(
 			pid,
-			session.session_id as SessionId,
+			session.session_id,
 			new Date().toISOString(),
 		);
 		await expectError(await fetchToken(), 403, 'FORBIDDEN');
@@ -191,7 +191,7 @@ describe('GitHub token endpoint', () => {
 
 	it('rejects a session that became shared', async () => {
 		const { fetchToken, session } = await start();
-		const key = paths.session(pid, session.session_id as SessionId);
+		const key = paths.session(pid, session.session_id);
 		const stored = JSON.parse(await (await bucket.get(key))!.text()) as Record<string, unknown>;
 		await bucket.put(key, JSON.stringify({ ...stored, editor_sandbox_sharing: 'shared' }));
 		await expectError(await fetchToken(), 403, 'FORBIDDEN');
@@ -206,7 +206,7 @@ describe('GitHub token endpoint', () => {
 			user_token_delivery: 'endpoint',
 			account: null,
 		});
-		const stored = await deps.services.sessions.getSession(pid, session.session_id as SessionId);
+		const stored = await deps.services.sessions.getSession(pid, session.session_id);
 		const deadline = Date.parse(stored.authorization_expires_at!);
 		expect(deadline).toBeGreaterThanOrEqual(beforeStart + 7 * 86_400_000 - 1000);
 		expect(deadline).toBeLessThanOrEqual(Date.now() + 7 * 86_400_000);

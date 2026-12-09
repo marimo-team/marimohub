@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	AppPoolService,
+	PreviewId,
 	createSandboxId,
 	createSessionId,
 	Millis,
@@ -10,13 +11,7 @@ import {
 	WarmPoolService,
 	WarmPoolStore,
 } from '@marimo-hub/core';
-import type {
-	NotebookId,
-	NotebookPreview,
-	PreviewId,
-	ProjectId,
-	SourceControlReader,
-} from '@marimo-hub/core';
+import type { NotebookId, NotebookPreview, ProjectId, SourceControlReader } from '@marimo-hub/core';
 import { ACTOR, fakeComputeFrom, makeFakeSandbox } from '@marimo-hub/core/testing';
 import { createInitializedBucket, createTestApi, expectOk, stubSourceControl } from './testing';
 import { cleanupPreview, sweepPreviews } from './previews';
@@ -146,8 +141,17 @@ describe('preview priority hints', () => {
 								event_at: new Date().toISOString(),
 								policy: { mode: 'sticky', keep: 5, eager: true },
 							});
-			const result = await expectOk<{ id: PreviewId; items: { id: PreviewId }[] }>(response, 202);
-			const id = action === 'reconcile' ? result.items[0].id : result.id;
+			const id = PreviewId.parse(
+				action === 'reconcile'
+					? (await expectOk(response, 'notebooks.previews.reconcile', 202)).items[0].id
+					: (
+							await expectOk(
+								response,
+								action === 'prepare' ? 'notebooks.previews.prepare' : 'notebooks.previews.create',
+								202,
+							)
+						).id,
+			);
 			expect(await service.get(pid, nid, id)).toMatchObject({
 				state: 'active',
 				preparation: 'pending',

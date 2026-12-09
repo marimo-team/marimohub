@@ -1,18 +1,15 @@
+import { ConversationSchema, messageText } from '@marimo-hub/core/chat';
 import { describe, expect, it, vi } from 'vitest';
 import { simulateReadableStream } from 'ai';
 import type { LanguageModelV3StreamPart, LanguageModelV3StreamResult } from '@ai-sdk/provider';
 import { UserId } from '@marimo-hub/core';
-import { messageText } from '@marimo-hub/core/chat';
+
 import type { Conversation, ConversationPermission } from '@marimo-hub/core/chat';
 import type { ApiDeps } from '../context';
 import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
 import { chatAi, chatModel, hangingStream, textStream, toolCallStream } from '../testing/chat';
 import { makeFakeCompute } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
-
-interface ConversationResult {
-	conversation: Conversation;
-}
 
 async function fixture(
 	responses: LanguageModelV3StreamResult | LanguageModelV3StreamResult[],
@@ -35,8 +32,9 @@ async function fixture(
 }
 
 async function createProject(request: ReturnType<typeof createTestApi>['request']) {
-	const project = await expectOk<{ id: string }>(
+	const project = await expectOk(
 		await request('POST', '/projects', { name: 'Sales', description: 'Sales analysis' }),
+		'projects.create',
 		201,
 	);
 	return project.id;
@@ -46,8 +44,9 @@ async function startConversation(
 	request: ReturnType<typeof createTestApi>['request'],
 	pid: string,
 ) {
-	const { conversation } = await expectOk<ConversationResult>(
+	const { conversation } = await expectOk(
 		await request('POST', `/projects/${pid}/conversations`, {}),
+		'conversations.create',
 	);
 	return `/projects/${pid}/conversations/${conversation.id}`;
 }
@@ -70,8 +69,9 @@ async function waitForRecord(
 	predicate: (conversation: Conversation) => boolean,
 ): Promise<Conversation> {
 	for (let attempt = 0; attempt < 100; attempt++) {
-		const { conversation } = await expectOk<ConversationResult>(await request('GET', path));
-		if (predicate(conversation)) return conversation;
+		const { conversation } = await expectOk(await request('GET', path), 'conversations.get');
+		const record = ConversationSchema.parse(conversation);
+		if (predicate(record)) return record;
 		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
 	throw new Error('The conversation never reached the expected state');
@@ -94,9 +94,7 @@ describe('project conversations', () => {
 		const api = createTestApi({ bucket });
 		const pid = await createProject(api.request);
 		await expectError(await api.request('GET', `/projects/${pid}/conversations`), 404);
-		const capabilities = await expectOk<{ chat: { available: boolean } }>(
-			await api.request('GET', '/capabilities'),
-		);
+		const capabilities = await expectOk(await api.request('GET', '/capabilities'), 'capabilities');
 		expect(capabilities.chat).toEqual({ available: false });
 	});
 
@@ -120,8 +118,9 @@ describe('project conversations', () => {
 		await expectError(await viewer.request('POST', `${path}/messages`, { content: 'hello' }), 404);
 		expect(
 			(
-				await expectOk<{ conversations: unknown[] }>(
+				await expectOk(
 					await viewer.request('GET', `/projects/${pid}/conversations`),
+					'conversations.list',
 				)
 			).conversations,
 		).toEqual([]);
@@ -159,7 +158,7 @@ describe('project conversations', () => {
 		await expectError(await other.request('DELETE', path), 404);
 		// The owner's turn is untouched by all of that.
 		expect(
-			(await expectOk<ConversationResult>(await request('GET', path))).conversation.pending,
+			(await expectOk(await request('GET', path), 'conversations.get')).conversation.pending,
 		).toBeDefined();
 		await expectOk(await request('POST', `${path}/stop`));
 		await readChunks(await streaming);
@@ -198,7 +197,7 @@ describe('project conversations', () => {
 			'finish-step',
 			'finish',
 		]);
-		const saved = await expectOk<ConversationResult>(await request('GET', path));
+		const saved = await expectOk(await request('GET', path), 'conversations.get');
 		expect(saved.conversation.messages.map(messageText)).toEqual([
 			'What is this project?',
 			'Project overview',
@@ -214,8 +213,9 @@ describe('project conversations', () => {
 		expect(prompt).toContain('What is this project?');
 		expect(prompt).not.toContain('provider-secret');
 		expect(call.tools?.map((tool) => tool.name)).toContain('list_catalog');
-		const list = await expectOk<{ conversations: { message_count: number }[] }>(
+		const list = await expectOk(
 			await request('GET', `/projects/${pid}/conversations`),
+			'conversations.list',
 		);
 		expect(list.conversations[0]).toMatchObject({ message_count: 2 });
 		expect(list.conversations[0]).not.toHaveProperty('messages');
@@ -225,8 +225,9 @@ describe('project conversations', () => {
 		const { request } = await fixture([textStream('First'), hangingStream(), textStream('Second')]);
 		const pid = await createProject(request);
 		const path = await startConversation(request, pid);
-		const result = await expectOk<ConversationResult>(
+		const result = await expectOk(
 			await request('POST', `${path}/messages`, { content: 'hello' }),
+			'conversations.send',
 		);
 		expect(messageText(result.conversation.messages.at(-1)!)).toBe('First');
 		// Nothing was interrupted, so there is nothing to resume.
@@ -236,8 +237,9 @@ describe('project conversations', () => {
 		await expectError(await request('POST', `${path}/messages`, { content: 'overlap' }), 409);
 		await expectOk(await request('POST', `${path}/stop`));
 		await readChunks(await streaming);
-		const again = await expectOk<ConversationResult>(
+		const again = await expectOk(
 			await request('POST', `${path}/messages`, { content: 'again' }),
+			'conversations.send',
 		);
 		expect(messageText(again.conversation.messages.at(-1)!)).toBe('Second');
 	});
@@ -254,7 +256,7 @@ describe('project conversations', () => {
 		expect(types).toContain('tool-input-available');
 		expect(types).toContain('tool-output-available');
 		expect(types).not.toContain('data-permission');
-		const saved = await expectOk<ConversationResult>(await request('GET', path));
+		const saved = await expectOk(await request('GET', path), 'conversations.get');
 		const assistant = saved.conversation.messages.at(-1)!;
 		expect(assistant.parts.map((part) => part.type)).toEqual(['dynamic-tool', 'text']);
 		const tool = assistant.parts[0];
@@ -302,15 +304,16 @@ describe('project conversations', () => {
 				'allowed',
 			]);
 			expect(chunks.some((chunk) => chunk.type === 'data-working-notebook')).toBe(launch);
-			const saved = await expectOk<ConversationResult>(await request('GET', path));
+			const saved = await expectOk(await request('GET', path), 'conversations.get');
 			expect(Boolean(saved.conversation.working_notebook)).toBe(launch);
 			expect(saved.conversation.messages.at(-1)?.parts.map((part) => part.type)).toEqual([
 				'dynamic-tool',
 				'data-permission',
 				'text',
 			]);
-			const notebooks = await expectOk<{ items: { title: string }[] }>(
+			const notebooks = await expectOk(
 				await request('GET', `/projects/${pid}/notebooks`),
+				'notebooks.list',
 			);
 			expect(notebooks.items.map((item) => item.title)).toContain('Revenue');
 			expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('notebook_id');
@@ -335,14 +338,17 @@ describe('project conversations', () => {
 		await expectOk(await request('POST', `${path}/stop`));
 		const chunks = await readChunks(await streaming);
 		expect(permissionChunks(chunks).at(-1)?.status).toBe('cancelled');
-		const stopped = await expectOk<ConversationResult>(await request('GET', path));
+		const stopped = await expectOk(await request('GET', path), 'conversations.get');
 		// The call never ran, so nothing is uncertain: a plain pause, no acknowledgement needed.
 		expect(stopped.conversation.continuation).toMatchObject({
 			status: 'paused',
 			reason: 'stopped',
 			unresolved_calls: [],
 		});
-		const resumed = await expectOk<ConversationResult>(await request('POST', `${path}/resume`, {}));
+		const resumed = await expectOk(
+			await request('POST', `${path}/resume`, {}),
+			'conversations.resume',
+		);
 		expect(messageText(resumed.conversation.messages.at(-1)!)).toBe('Resumed after the stop.');
 	});
 
@@ -359,8 +365,9 @@ describe('project conversations', () => {
 		const rid = openCard(await waitForRecord(request, path, (c) => Boolean(openCard(c))))!.id;
 		await expectOk(await request('POST', `${path}/permissions/${rid}`, { decision: 'always' }));
 		expect(permissionChunks(await readChunks(await first)).at(-1)?.status).toBe('remembered');
-		const grants = await expectOk<{ grants: { id: string; scope_key: string }[] }>(
+		const grants = await expectOk(
 			await request('GET', `/projects/${pid}/chat-permissions`),
+			'chat-permissions.list',
 		);
 		expect(grants.grants.map((grant) => grant.scope_key)).toEqual(['tool:create_notebook']);
 		const second = await readChunks(await request('POST', `${path}/stream`, { content: 'two' }));
@@ -372,8 +379,9 @@ describe('project conversations', () => {
 		).toEqual({ removed: true });
 		expect(
 			(
-				await expectOk<{ grants: unknown[] }>(
+				await expectOk(
 					await request('GET', `/projects/${pid}/chat-permissions`),
+					'chat-permissions.list',
 				)
 			).grants,
 		).toEqual([]);
@@ -386,16 +394,18 @@ describe('project conversations', () => {
 		]);
 		const pid = await createProject(request);
 		const path = await startConversation(request, pid);
-		const result = await expectOk<ConversationResult>(
+		const result = await expectOk(
 			await request('POST', `${path}/messages`, { content: 'make it' }),
+			'conversations.send',
 		);
 		const parts = result.conversation.messages.at(-1)!.parts;
 		expect(parts.find((part) => part.type === 'data-permission')).toMatchObject({
 			data: { status: 'unavailable' },
 		});
 		expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('cannot ask for permission');
-		const notebooks = await expectOk<{ items: unknown[] }>(
+		const notebooks = await expectOk(
 			await request('GET', `/projects/${pid}/notebooks`),
+			'notebooks.list',
 		);
 		expect(notebooks.items).toEqual([]);
 	});
@@ -414,7 +424,7 @@ describe('project conversations', () => {
 		expect(permissionChunks(chunks).at(-1)?.status).toBe('denied');
 		const output = chunks.find((chunk) => chunk.type === 'tool-output-available');
 		expect(String(output?.output)).toContain('denied');
-		const saved = await expectOk<ConversationResult>(await request('GET', path));
+		const saved = await expectOk(await request('GET', path), 'conversations.get');
 		expect(messageText(saved.conversation.messages.at(-1)!)).toBe('Understood, not creating it.');
 		expect(saved.conversation.continuation).toBeUndefined();
 	});
@@ -433,7 +443,7 @@ describe('project conversations', () => {
 		expect(await expectOk(await request('POST', `${path}/stop`))).toEqual({ stopped: true });
 		const chunks = await readChunks(await streaming);
 		expect(chunks.at(-1)).toEqual({ type: 'error', errorText: 'The response was stopped.' });
-		const stopped = await expectOk<ConversationResult>(await request('GET', path));
+		const stopped = await expectOk(await request('GET', path), 'conversations.get');
 		expect(stopped.conversation.pending).toBeUndefined();
 		expect(stopped.conversation.last_error).toBeUndefined();
 		expect(stopped.conversation.continuation).toMatchObject({
@@ -442,7 +452,10 @@ describe('project conversations', () => {
 		});
 		expect(messageText(stopped.conversation.messages.at(-1)!)).toBe('Working');
 		expect(await expectOk(await request('POST', `${path}/stop`))).toEqual({ stopped: false });
-		const resumed = await expectOk<ConversationResult>(await request('POST', `${path}/resume`, {}));
+		const resumed = await expectOk(
+			await request('POST', `${path}/resume`, {}),
+			'conversations.resume',
+		);
 		expect(resumed.conversation.continuation).toBeUndefined();
 		expect(messageText(resumed.conversation.messages.at(-1)!)).toBe('Resumed.');
 		expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain(
@@ -491,12 +504,13 @@ describe('project conversations', () => {
 			503,
 		);
 		expect(JSON.stringify(failure)).not.toContain('secret-provider-key');
-		const failed = await expectOk<ConversationResult>(await request('GET', path));
+		const failed = await expectOk(await request('GET', path), 'conversations.get');
 		expect(failed.conversation.pending).toBeUndefined();
 		expect(failed.conversation.last_error).toBeDefined();
 		expect(failed.conversation.messages.map(messageText)).toEqual(['hello']);
-		const result = await expectOk<ConversationResult>(
+		const result = await expectOk(
 			await request('POST', `${path}/messages`, { content: 'retry' }),
+			'conversations.send',
 		);
 		expect(messageText(result.conversation.messages.at(-1)!)).toBe('Recovered');
 		expect(result.conversation.last_error).toBeUndefined();
@@ -517,7 +531,7 @@ describe('project conversations', () => {
 		await waitForRecord(request, path, (c) => Boolean(c.pending));
 		controller.abort();
 		await expectError(await pending, 503);
-		const saved = await expectOk<ConversationResult>(await request('GET', path));
+		const saved = await expectOk(await request('GET', path), 'conversations.get');
 		expect(saved.conversation.pending).toBeUndefined();
 		expect(saved.conversation.continuation).toMatchObject({
 			status: 'paused',
@@ -533,20 +547,23 @@ describe('project conversations', () => {
 			await request('PATCH', path, { working_notebook: 'nb-0123456789abcdef' }),
 			404,
 		);
-		const notebook = await expectOk<{ id: string }>(
+		const notebook = await expectOk(
 			await request('POST', `/projects/${pid}/notebooks`, {
 				title: 'Pane',
 				description: 'Pane notebook',
 				code: 'import marimo as mo',
 			}),
+			'notebooks.create',
 			201,
 		);
-		const updated = await expectOk<ConversationResult>(
+		const updated = await expectOk(
 			await request('PATCH', path, { working_notebook: notebook.id }),
+			'conversations.update',
 		);
 		expect(updated.conversation.working_notebook).toBe(notebook.id);
-		const cleared = await expectOk<ConversationResult>(
+		const cleared = await expectOk(
 			await request('PATCH', path, { working_notebook: null }),
+			'conversations.update',
 		);
 		expect(cleared.conversation.working_notebook).toBeUndefined();
 		const streaming = request('POST', `${path}/stream`, { content: 'task' });
@@ -554,8 +571,9 @@ describe('project conversations', () => {
 		await expectError(await request('POST', `${path}/continuation/dismiss`), 409);
 		await expectOk(await request('POST', `${path}/stop`));
 		await readChunks(await streaming);
-		const dismissed = await expectOk<ConversationResult>(
+		const dismissed = await expectOk(
 			await request('POST', `${path}/continuation/dismiss`),
+			'conversations.dismiss',
 		);
 		expect(dismissed.conversation.continuation).toBeUndefined();
 		await expectOk(await request('DELETE', path));

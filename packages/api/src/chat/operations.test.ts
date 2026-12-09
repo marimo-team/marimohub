@@ -1,10 +1,15 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { CHAT_LIMITS, ChatPermissionStore } from '@marimo-hub/core/chat';
-import { defaultRegistry, OrgIntegrationsStore, ProjectIntegrationsStore } from '@marimo-hub/core';
+import {
+	ProjectId,
+	defaultRegistry,
+	OrgIntegrationsStore,
+	ProjectIntegrationsStore,
+} from '@marimo-hub/core';
 import { describe, expect, it, vi } from 'vitest';
 import { MockLanguageModelV3 } from 'ai/test';
 import { ACTOR, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
-import type { AuthenticatedPrincipal, ProjectId } from '@marimo-hub/core';
+import type { AuthenticatedPrincipal } from '@marimo-hub/core';
 import { NotFoundError } from '@marimo-hub/core/errors';
 import { withRequestMemo } from '../requestMemo';
 import { createInitializedBucket, createTestApi, expectOk } from '../testing';
@@ -43,10 +48,12 @@ describe('executeTurn', () => {
 			bucket: await createInitializedBucket(),
 			deps: { ...chatAi(model), resourceSecurity: security },
 		});
-		const { id } = await expectOk<{ id: ProjectId }>(
+		const project = await expectOk(
 			await api.request('POST', '/projects', { name: 'Sales', description: 'd' }),
+			'projects.create',
 			201,
 		);
+		const id = ProjectId.parse(project.id);
 		await api.deps.services.projects.setSecurityLabels(
 			id,
 			{ classification: 'SECRET', compartments: [] },
@@ -223,10 +230,12 @@ async function contextFixture(model = chatModel(textStream('Done'))) {
 	const integrations = new ProjectIntegrationsStore(options);
 	const org = new OrgIntegrationsStore(options);
 	const api = createTestApi({ bucket, deps: { ...chatAi(model), integrations } });
-	const { id: pid } = await expectOk<{ id: ProjectId }>(
+	const project = await expectOk(
 		await api.request('POST', '/projects', { name: 'Context', description: '' }),
+		'projects.create',
 		201,
 	);
+	const pid = ProjectId.parse(project.id);
 	const context = { deps: withRequestMemo(api.deps), principal, pid };
 	const { conversation } = await createConversation(context);
 	return {

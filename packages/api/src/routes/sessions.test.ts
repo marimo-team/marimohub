@@ -62,6 +62,7 @@ import {
 	expectPage,
 	stubSourceControl,
 	makeTestWif,
+	expectCreatedSession,
 } from '../testing';
 import { captureLogEvents } from '../testing/logs';
 import type { TestApiOptions, TestWifOptions } from '../testing';
@@ -69,20 +70,6 @@ import { makeFakeSnapshotCompute } from '../testing/snapshotCompute';
 
 const STRANGER = uid('user_stranger');
 const MANAGER = uid('user_manager');
-type ApiSession = Session & {
-	can: { attach: boolean; stop: boolean; surfaces?: { vscode: boolean; opencode: boolean } };
-	reused?: boolean;
-};
-
-type EditorState = {
-	sharing: 'shared' | 'exclusive';
-	holder: null | {
-		session_id: string;
-		user_id: string;
-		activity: { state: 'active' | 'idle' | 'unknown' | 'starting' };
-	};
-	can_take_over: boolean;
-};
 
 describe('Session routes', () => {
 	let bucket: MemoryBucket;
@@ -234,7 +221,7 @@ describe('Session routes', () => {
 		}).request;
 
 	async function startSession(): Promise<string> {
-		const data = await expectOk<ApiSession>(await owner('POST', sessionsPath()));
+		const data = await expectCreatedSession(await owner('POST', sessionsPath()));
 		return data.session_id as string;
 	}
 
@@ -279,7 +266,7 @@ describe('Session routes', () => {
 					persistWorkspace,
 				}),
 			});
-			const data = await expectOk<ApiSession>(
+			const data = await expectCreatedSession(
 				await request('POST', sessionsPath(), {
 					mode,
 					...(temporary ? { edit_intent: 'temporary' } : {}),
@@ -375,11 +362,11 @@ describe('Session routes', () => {
 				await pending;
 				await background.runAll();
 			}
-			const response = await expectOk<ApiSession>(await pending);
+			const response = await expectCreatedSession(await pending);
 			expect(response.status).toBe('running');
 			const contextWrites = calls.exec.filter(isSandboxContextCommand);
 			expect(contextWrites).toHaveLength(1);
-			const reused = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+			const reused = await expectCreatedSession(await request('POST', sessionsPath()));
 			expect(reused.session_id).toBe(response.session_id);
 			expect(reused.reused).toBe(true);
 			expect(calls.exec.filter(isSandboxContextCommand)).toEqual(contextWrites);
@@ -401,7 +388,7 @@ describe('Session routes', () => {
 			const request = exclusiveApi(ACTOR, fakeComputeFrom(instance), {
 				backgroundWork: background.work,
 			});
-			const response = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+			const response = await expectCreatedSession(await request('POST', sessionsPath()));
 			expect(response.status).toBe('running');
 			expect(background.labels).toContain('session.context_publication');
 			published.resolve();
@@ -446,7 +433,7 @@ describe('Session routes', () => {
 		});
 		expect(sessions[0].sandbox_url).toBeUndefined();
 		writeSpy.mockRestore();
-		const retried = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+		const retried = await expectCreatedSession(await request('POST', sessionsPath()));
 		expect(retried.status).toBe('running');
 		expect(retried.session_id).not.toBe(sessions[0].session_id);
 	});
@@ -459,7 +446,7 @@ describe('Session routes', () => {
 			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 			try {
 				const request = exclusiveApi(ACTOR, fakeComputeFrom(instance));
-				const response = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+				const response = await expectCreatedSession(await request('POST', sessionsPath()));
 				expect(response.status).toBe('running');
 				const stored = await createServices(bucket).sessions.getSession(pid, response.session_id);
 				expect(stored.sandbox_reclaimed_at).toBeUndefined();
@@ -481,7 +468,7 @@ describe('Session routes', () => {
 					String(call[0]).includes('"session_provision"'),
 				)?.[0];
 				expect(JSON.parse(String(provision))).toMatchObject({ sandbox_context: 'unavailable' });
-				const reused = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+				const reused = await expectCreatedSession(await request('POST', sessionsPath()));
 				expect(reused.session_id).toBe(response.session_id);
 				expect(reused.reused).toBe(true);
 			} finally {
@@ -516,7 +503,7 @@ describe('Session routes', () => {
 				},
 			}).request;
 
-			const session = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+			const session = await expectCreatedSession(await request('POST', sessionsPath()));
 			const line = log.mock.calls.find((call) =>
 				String(call[0]).includes('session_provision'),
 			)?.[0];
@@ -560,10 +547,10 @@ describe('Session routes', () => {
 		} finally {
 			releaseRender.resolve();
 		}
-		const session = await expectOk<ApiSession>(await pending);
+		const session = await expectCreatedSession(await pending);
 		expect(session.status).toBe('running');
 
-		const reused = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+		const reused = await expectCreatedSession(await api.request('POST', sessionsPath()));
 		expect(reused.session_id).toBe(session.session_id);
 		expect(reused.reused).toBe(true);
 		expect(resolveForSession).toHaveBeenCalledOnce();
@@ -630,7 +617,7 @@ describe('Session routes', () => {
 			} finally {
 				release.resolve();
 			}
-			const session = await expectOk<ApiSession>(await pending);
+			const session = await expectCreatedSession(await pending);
 			expect(session.status).toBe('running');
 		},
 	);
@@ -1187,7 +1174,7 @@ describe('Session routes', () => {
 		const api = createTestApi({ bucket, compute: makeFakeCompute() });
 		const readClaim = vi.spyOn(api.deps.services.sessions, 'getEditorClaim');
 
-		const session = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+		const session = await expectCreatedSession(await api.request('POST', sessionsPath()));
 
 		expect(session.status).toBe('running');
 		expect(readClaim).toHaveBeenCalledTimes(2);
@@ -1292,7 +1279,7 @@ describe('Session routes', () => {
 		}
 		const response = await pending;
 		if (failure === 'none') {
-			expect(await expectOk<ApiSession>(response)).toMatchObject({ status: 'running' });
+			expect(await expectOk(response)).toMatchObject({ status: 'running' });
 			expect(calls.destroy).toBe(0);
 		} else if (failure.endsWith('read')) {
 			await expectError(response, 500);
@@ -1382,7 +1369,7 @@ describe('Session routes', () => {
 			releaseAudit.resolve();
 			await Promise.all(tasks);
 		}
-		const session = await expectOk<ApiSession>(await pending);
+		const session = await expectCreatedSession(await pending);
 		expect(session.status).toBe('running');
 		const days = [...new Set([startedOn, new Date().toISOString().slice(0, 10)])];
 		const starts = (await Promise.all(days.map((day) => events.getEvents(day))))
@@ -1565,7 +1552,7 @@ describe('Session routes', () => {
 		it('omits sandbox publish credentials when personal GitHub publishing is disabled', async () => {
 			const synced = await createSyncedNotebook(INLINE_CODE);
 			const { sb, post } = await startSessionApi(synced);
-			const { session_id } = await expectOk<ApiSession>(await post());
+			const { session_id } = await expectCreatedSession(await post());
 			expect(
 				(await createServices(bucket).sessions.getSession(pid, session_id))
 					.publish_request_key_hash,
@@ -1578,7 +1565,7 @@ describe('Session routes', () => {
 		it('installs PEP 723 pins for a git-synced entry notebook that declares them', async () => {
 			const synced = await createSyncedNotebook(INLINE_CODE);
 			const { sb, post } = await startSessionApi(synced);
-			await expectOk<ApiSession>(await post());
+			await expectOk(await post());
 			const cmd = sb.calls.exec.find((command) => command.includes('uv sync --inexact'))!;
 			expect(cmd).toContain("uv export --script 'apps/dash.py'");
 			expect(cmd).toContain('uv pip install');
@@ -1593,7 +1580,7 @@ describe('Session routes', () => {
 			const synced = await createSyncedNotebook('import marimo', 'pull');
 			const get = vi.spyOn(bucket, 'get');
 			const { sb, post } = await startSessionApi(synced);
-			await expectOk<ApiSession>(await post());
+			await expectOk(await post());
 			const extract = sb.calls.exec.find(
 				(command) =>
 					command.startsWith('python3 ') &&
@@ -1610,7 +1597,7 @@ describe('Session routes', () => {
 		it('runs a subtree pull source from the subtree under a sparse checkout', async () => {
 			const synced = await createSyncedNotebook('import marimo', 'pull', 'python');
 			const { sb, post } = await startSessionApi(synced);
-			await expectOk<ApiSession>(await post());
+			await expectOk(await post());
 			const extract = sb.calls.exec.find(
 				(command) =>
 					command.startsWith('python3 ') &&
@@ -1656,9 +1643,7 @@ describe('Session routes', () => {
 				},
 			}).request;
 
-			await expectOk<ApiSession>(
-				await request('POST', `/projects/${pid}/notebooks/${synced}/sessions`),
-			);
+			await expectOk(await request('POST', `/projects/${pid}/notebooks/${synced}/sessions`));
 
 			await vi.waitFor(() => {
 				const surface = sb.calls.startProcess.find(({ cmd }) => cmd.includes('code-server'));
@@ -1685,7 +1670,7 @@ describe('Session routes', () => {
 				ACTOR,
 			);
 			const { sb, post } = await startSessionApi(local.id as NotebookId);
-			await expectOk<ApiSession>(await post());
+			await expectOk(await post());
 			const setup = sb.calls.exec.find((command) => command.includes('uv export'))!;
 			expect(setup).toContain("uv export --script 'notebook.py'");
 			expect(setup).toContain('uv pip install');
@@ -1694,7 +1679,7 @@ describe('Session routes', () => {
 
 		it('uses the project-managed environment for a local notebook without inline metadata', async () => {
 			const { sb, post } = await startSessionApi(nid);
-			await expectOk<ApiSession>(await post());
+			await expectOk(await post());
 			expect(
 				sb.calls.exec.some(
 					(command) => command.includes('uv sync --inexact') || command.includes('uv export'),
@@ -1718,7 +1703,7 @@ describe('Session routes', () => {
 					userId: ACTOR,
 					compute: fakeComputeFrom(sb.instance),
 				}).request;
-				await expectOk<ApiSession>(await api('POST', sessionsPath(), { mode: 'app' }));
+				await expectOk(await api('POST', sessionsPath(), { mode: 'app' }));
 				const setup = sb.calls.exec.join('\n');
 				expect(setup.includes("uv export --script 'notebook.py'")).toBe(inline);
 				const writes = sb.calls.writeFile.filter((file) => file.path === '/workspace/notebook.py');
@@ -1764,9 +1749,9 @@ describe('Session routes', () => {
 		it('does not re-read the entry file when reusing an existing session', async () => {
 			const synced = await createSyncedNotebook(INLINE_CODE);
 			const { post } = await startSessionApi(synced);
-			await expectOk<ApiSession>(await post());
+			await expectOk(await post());
 			const get = vi.spyOn(bucket, 'get');
-			const reused = await expectOk<ApiSession>(await post());
+			const reused = await expectCreatedSession(await post());
 			expect(reused.reused).toBe(true);
 			expect(entryReads(get)).toBe(0);
 		});
@@ -1778,7 +1763,7 @@ describe('Session routes', () => {
 			const entryKey = objects.find((o) => o.key.endsWith(ENTRY))!.key;
 			await bucket.delete(entryKey);
 			const { sb, post } = await startSessionApi(synced);
-			await expectOk<ApiSession>(await post());
+			await expectOk(await post());
 			const setup = sb.calls.exec.find((command) => command.includes('uv sync --inexact'))!;
 			expect(setup).not.toContain('uv export');
 		});
@@ -1807,7 +1792,7 @@ describe('Session routes', () => {
 	});
 
 	it('POST /sessions as the owner (editor) creates a running session', async () => {
-		const data = await expectOk<ApiSession>(await owner('POST', sessionsPath()));
+		const data = await expectCreatedSession(await owner('POST', sessionsPath()));
 		expect(data.session_id).toMatch(/^sess-/);
 		expect(data.status).toBe('running');
 		expect(data.project_id).toBe(pid);
@@ -1825,11 +1810,8 @@ describe('Session routes', () => {
 			const { calls, requestFor } = authWorld();
 			const request = requestFor('on');
 
-			const data = await expectOk<ApiSession>(await request('POST', sessionsPath(), { mode }));
-			const stored = await createServices(bucket).sessions.getSession(
-				pid,
-				data.session_id as SessionId,
-			);
+			const data = await expectCreatedSession(await request('POST', sessionsPath(), { mode }));
+			const stored = await createServices(bucket).sessions.getSession(pid, data.session_id);
 			expect(stored.kernel_auth_token).toMatch(KERNEL_AUTH_TOKEN_PATTERN);
 			expect(data).not.toHaveProperty('kernel_auth_token');
 
@@ -1857,11 +1839,8 @@ describe('Session routes', () => {
 	] as const)('auth $auth: starts a tokenless $mode kernel', async ({ mode, auth }) => {
 		const { calls, requestFor } = authWorld();
 		const request = requestFor(auth);
-		const data = await expectOk<ApiSession>(await request('POST', sessionsPath(), { mode }));
-		const stored = await createServices(bucket).sessions.getSession(
-			pid,
-			data.session_id as SessionId,
-		);
+		const data = await expectCreatedSession(await request('POST', sessionsPath(), { mode }));
+		const stored = await createServices(bucket).sessions.getSession(pid, data.session_id);
 		expect(stored.kernel_auth_token).toBeUndefined();
 		expect(new URL(data.sandbox_url!).searchParams.has('access_token')).toBe(false);
 		expect(calls.writeFile.some((file) => file.path === KERNEL_AUTH_TOKEN_FILE)).toBe(false);
@@ -1879,21 +1858,20 @@ describe('Session routes', () => {
 		'preserves a running $mode session with auth $auth after configuration changes',
 		async ({ mode, auth }) => {
 			const { calls, requestFor } = authWorld();
-			const created = await expectOk<ApiSession>(
+			const created = await expectCreatedSession(
 				await requestFor(auth)('POST', sessionsPath(), { mode }),
 			);
 			const services = createServices(bucket);
-			const before = await services.sessions.getSession(pid, created.session_id as SessionId);
-			const reused = await expectOk<ApiSession>(
+			const before = await services.sessions.getSession(pid, created.session_id);
+			const reused = await expectCreatedSession(
 				await requestFor(auth === 'on' ? 'off' : 'on')('POST', sessionsPath(), { mode }),
 			);
 			expect(reused.session_id).toBe(created.session_id);
 			expect(reused.sandbox_url).toBe(created.sandbox_url);
 			expect(reused.reused).toBe(true);
-			expect(
-				(await services.sessions.getSession(pid, created.session_id as SessionId))
-					.kernel_auth_token,
-			).toBe(before.kernel_auth_token);
+			expect((await services.sessions.getSession(pid, created.session_id)).kernel_auth_token).toBe(
+				before.kernel_auth_token,
+			);
 			expect(calls.startProcess).toHaveLength(1);
 		},
 	);
@@ -1909,17 +1887,17 @@ describe('Session routes', () => {
 		'uses auth $after for a new $mode session after stopping auth $before',
 		async ({ mode, before, after }) => {
 			const { calls, requestFor } = authWorld();
-			const original = await expectOk<ApiSession>(
+			const original = await expectCreatedSession(
 				await requestFor(before)('POST', sessionsPath(), { mode }),
 			);
 			const services = createServices(bucket);
-			const oldSession = await services.sessions.getSession(pid, original.session_id as SessionId);
+			const oldSession = await services.sessions.getSession(pid, original.session_id);
 			const request = requestFor(after);
 			await expectOk(await request('DELETE', sessionsPath(`/${original.session_id}`)), 202);
-			const next = await expectOk<ApiSession>(await request('POST', sessionsPath(), { mode }));
+			const next = await expectCreatedSession(await request('POST', sessionsPath(), { mode }));
 			expect(next.session_id).not.toBe(original.session_id);
 			expect(next.reused).toBe(false);
-			const stored = await services.sessions.getSession(pid, next.session_id as SessionId);
+			const stored = await services.sessions.getSession(pid, next.session_id);
 			const launch = calls.startProcess.at(-1)!.cmd;
 			if (after === 'on') {
 				expect(stored.kernel_auth_token).toMatch(KERNEL_AUTH_TOKEN_PATTERN);
@@ -1944,7 +1922,7 @@ describe('Session routes', () => {
 			compute: fakeComputeFrom(sb.instance),
 			deps: { sandbox: sandboxConfig({ startupTimeoutMs: Millis.seconds(300) }) },
 		}).request;
-		await expectOk<ApiSession>(await api('POST', sessionsPath()));
+		await expectOk(await api('POST', sessionsPath()));
 		expect(sb.calls.waitForPortOptions).toHaveLength(1);
 		const timeout = sb.calls.waitForPortOptions[0]!.timeout;
 		expect(timeout).toBeGreaterThan(299_000);
@@ -1977,9 +1955,7 @@ describe('Session routes', () => {
 	});
 
 	it('serves the sandbox startup timeout on /capabilities', async () => {
-		const defaults = await expectOk<{ sandbox_startup_timeout_seconds: number }>(
-			await owner('GET', '/capabilities'),
-		);
+		const defaults = await expectOk(await owner('GET', '/capabilities'), 'capabilities');
 		expect(defaults.sandbox_startup_timeout_seconds).toBe(120);
 
 		const configured = createTestApi({
@@ -1988,21 +1964,19 @@ describe('Session routes', () => {
 			compute: makeFakeCompute(),
 			deps: { sandbox: sandboxConfig({ startupTimeoutMs: Millis.seconds(300) }) },
 		}).request;
-		const overridden = await expectOk<{ sandbox_startup_timeout_seconds: number }>(
-			await configured('GET', '/capabilities'),
-		);
+		const overridden = await expectOk(await configured('GET', '/capabilities'), 'capabilities');
 		expect(overridden.sandbox_startup_timeout_seconds).toBe(300);
 	});
 
 	it('defaults to one shared edit sandbox across users', async () => {
-		const first = await expectOk<ApiSession>(await owner('POST', sessionsPath()));
+		const first = await expectCreatedSession(await owner('POST', sessionsPath()));
 		const sharedOther = createTestApi({
 			bucket,
 			userId: STRANGER,
 			compute: makeFakeCompute(),
 			deps: { policy: { defaultRole: 'editor' } },
 		}).request;
-		const second = await expectOk<ApiSession>(await sharedOther('POST', sessionsPath()));
+		const second = await expectCreatedSession(await sharedOther('POST', sessionsPath()));
 		expect(second.session_id).toBe(first.session_id);
 		expect(second.reused).toBe(true);
 		expect(second.editor_sandbox_sharing).toBe('shared');
@@ -2010,7 +1984,7 @@ describe('Session routes', () => {
 	});
 
 	it('uses the configured sharing mode after the previous claim is released', async () => {
-		const shared = await expectOk<ApiSession>(await owner('POST', sessionsPath()));
+		const shared = await expectCreatedSession(await owner('POST', sessionsPath()));
 		await expectOk(await owner('DELETE', sessionsPath(`/${shared.session_id}`)), 202);
 
 		const services = createServices(bucket);
@@ -2020,10 +1994,13 @@ describe('Session routes', () => {
 		});
 
 		const exclusive = exclusiveApi(STRANGER);
-		const state = await expectOk<EditorState>(await exclusive('GET', editorSessionPath()));
+		const state = await expectOk(
+			await exclusive('GET', editorSessionPath()),
+			'sessions.editor.get',
+		);
 		expect(state).toMatchObject({ sharing: 'exclusive', holder: null });
 
-		const replacement = await expectOk<ApiSession>(await exclusive('POST', sessionsPath()));
+		const replacement = await expectCreatedSession(await exclusive('POST', sessionsPath()));
 		expect(replacement.editor_sandbox_sharing).toBe('exclusive');
 		expect(await services.sessions.getEditorClaim(pid, nid)).toMatchObject({
 			session_id: replacement.session_id,
@@ -2034,9 +2011,9 @@ describe('Session routes', () => {
 	it('requires an explicit temporary choice when an exclusive session has another owner', async () => {
 		const exclusiveOwner = exclusiveApi(ACTOR);
 		const exclusiveOther = exclusiveApi(STRANGER);
-		const persistent = await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
+		const persistent = await expectCreatedSession(await exclusiveOwner('POST', sessionsPath()));
 		await expectError(await exclusiveOther('POST', sessionsPath()), 409, 'EDIT_SESSION_OWNED');
-		const temporary = await expectOk<ApiSession>(
+		const temporary = await expectCreatedSession(
 			await exclusiveOther('POST', sessionsPath(), { edit_intent: 'temporary' }),
 		);
 		expect(temporary.ephemeral).toBe(true);
@@ -2048,7 +2025,7 @@ describe('Session routes', () => {
 		const key = paths.project(pid).notebook(nid).agentHistory(ACTOR);
 		await bucket.put(key, '{invalid');
 		const request = exclusiveApi(ACTOR);
-		const session = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+		const session = await expectCreatedSession(await request('POST', sessionsPath()));
 		expect(session.status).toBe('running');
 		expect(await (await bucket.get(key))!.json()).toMatchObject({
 			session: session.session_id,
@@ -2068,7 +2045,7 @@ describe('Session routes', () => {
 				key,
 				JSON.stringify({ session: oldSession, workdir: '/workspace', entries }),
 			);
-			const session = await expectOk<ApiSession>(
+			const session = await expectCreatedSession(
 				await request('POST', sessionsPath(), { edit_intent: intent }),
 			);
 			const stored = await (await bucket.get(key))!.json();
@@ -2103,15 +2080,13 @@ describe('Session routes', () => {
 			sandbox: sandboxConfig({ userHome: home }),
 		});
 
-		await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
+		await expectOk(await exclusiveOwner('POST', sessionsPath()));
 		expect(ownerCompute.lastCreateOptions?.userHome).toEqual({
 			key: `${ACTOR}@example.com`,
 			path: `/mnt/${ACTOR}@example.com`,
 		});
 
-		await expectOk<ApiSession>(
-			await exclusiveOther('POST', sessionsPath(), { edit_intent: 'temporary' }),
-		);
+		await expectOk(await exclusiveOther('POST', sessionsPath(), { edit_intent: 'temporary' }));
 		expect(otherCompute.lastCreateOptions?.userHome).toEqual({
 			key: `${STRANGER}@example.com`,
 			path: `/mnt/${STRANGER}@example.com`,
@@ -2138,7 +2113,7 @@ describe('Session routes', () => {
 			sandbox: sandboxConfig({ userHome: { resolve } }),
 		});
 
-		await expectOk<ApiSession>(await request('POST', sessionsPath(), { mode: 'app' }));
+		await expectOk(await request('POST', sessionsPath(), { mode: 'app' }));
 		expect(compute.lastCreateOptions?.userHome).toBeUndefined();
 		expect(resolve).not.toHaveBeenCalled();
 	});
@@ -2164,7 +2139,7 @@ describe('Session routes', () => {
 
 	it('does not restore a filesystem snapshot into a temporary editor sandbox', async () => {
 		const exclusiveOwner = exclusiveApi(ACTOR);
-		await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
+		await expectOk(await exclusiveOwner('POST', sessionsPath()));
 		await createServices(bucket).notebooks.setFsSnapshot(pid, nid, {
 			snapshot_id: 'snap-other-editor',
 			captured_at: '2026-07-01T00:00:00.000Z',
@@ -2173,7 +2148,7 @@ describe('Session routes', () => {
 		const compute = makeFakeSnapshotCompute();
 		const exclusiveOther = exclusiveApi(STRANGER, compute);
 
-		const data = await expectOk<ApiSession>(
+		const data = await expectCreatedSession(
 			await exclusiveOther('POST', sessionsPath(), { edit_intent: 'temporary' }),
 		);
 		expect(data.ephemeral).toBe(true);
@@ -2185,7 +2160,7 @@ describe('Session routes', () => {
 		'allows startup when a requested takeover expires during the scan of a %s holder',
 		async (holderState) => {
 			const request = exclusiveApi(ACTOR);
-			const persistent = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+			const persistent = await expectCreatedSession(await request('POST', sessionsPath()));
 			const { sessions } = createServices(bucket);
 			const claim = await sessions.reserveTakeover(pid, nid, {
 				takeoverId: 'scan-expiry',
@@ -2207,7 +2182,7 @@ describe('Session routes', () => {
 			});
 			try {
 				vi.setSystemTime(Date.parse(claim.transfer!.requested_at) + Millis.minutes(5) - 1);
-				const result = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+				const result = await expectCreatedSession(await request('POST', sessionsPath()));
 				expect(result.status).toBe('running');
 				if (holderState === 'running') expect(result.session_id).toBe(persistent.session_id);
 				else expect(result.session_id).not.toBe(persistent.session_id);
@@ -2225,11 +2200,14 @@ describe('Session routes', () => {
 		const exclusiveOther = exclusiveApi(STRANGER, makeFakeCompute(), {
 			backgroundWork: background.work,
 		});
-		const persistent = await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
-		const temporary = await expectOk<ApiSession>(
+		const persistent = await expectCreatedSession(await exclusiveOwner('POST', sessionsPath()));
+		const temporary = await expectCreatedSession(
 			await exclusiveOther('POST', sessionsPath(), { edit_intent: 'temporary' }),
 		);
-		const state = await expectOk<EditorState>(await exclusiveOther('GET', editorSessionPath()));
+		const state = await expectOk(
+			await exclusiveOther('GET', editorSessionPath()),
+			'sessions.editor.get',
+		);
 		await expectOk(
 			await exclusiveOther('POST', editorSessionPath('/takeover'), {
 				takeover_id: 'deferred-temporary',
@@ -2238,7 +2216,7 @@ describe('Session routes', () => {
 				acknowledge_disruption: true,
 			}),
 		);
-		const replacement = await expectOk<ApiSession>(await exclusiveOther('POST', sessionsPath()));
+		const replacement = await expectCreatedSession(await exclusiveOther('POST', sessionsPath()));
 		const sessions = createServices(bucket).sessions;
 		expect((await sessions.getSession(pid, temporary.session_id)).status).toBe('terminating');
 		expect(
@@ -2263,11 +2241,14 @@ describe('Session routes', () => {
 			policy: { maxConcurrentSessionsPerUser: 1 },
 			notifier,
 		});
-		const persistent = await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
-		const temporary = await expectOk<ApiSession>(
+		const persistent = await expectCreatedSession(await exclusiveOwner('POST', sessionsPath()));
+		const temporary = await expectCreatedSession(
 			await exclusiveOther('POST', sessionsPath(), { edit_intent: 'temporary' }),
 		);
-		const state = await expectOk<EditorState>(await exclusiveOther('GET', editorSessionPath()));
+		const state = await expectOk(
+			await exclusiveOther('GET', editorSessionPath()),
+			'sessions.editor.get',
+		);
 		expect(state.holder?.user_id).toBe(ACTOR);
 		expect(state.can_take_over).toBe(true);
 		const takeoverRequest = {
@@ -2281,7 +2262,7 @@ describe('Session routes', () => {
 		await expectOk(await exclusiveOther('POST', editorSessionPath('/takeover'), takeoverRequest));
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(notifier.attempts).toBe(2);
-		const replacement = await expectOk<ApiSession>(await exclusiveOther('POST', sessionsPath()));
+		const replacement = await expectCreatedSession(await exclusiveOther('POST', sessionsPath()));
 		expect(replacement.user_id).toBe(STRANGER);
 		expect(replacement.session_id).not.toBe(persistent.session_id);
 		const old = await createServices(bucket).sessions.getSession(pid, persistent.session_id);
@@ -2309,7 +2290,7 @@ describe('Session routes', () => {
 	it('checks the displaced recipient after atomically reserving a takeover', async () => {
 		const notifier = new MemoryNotifier();
 		const holderApi = exclusiveApi(STRANGER);
-		const persistent = await expectOk<ApiSession>(await holderApi('POST', sessionsPath()));
+		const persistent = await expectCreatedSession(await holderApi('POST', sessionsPath()));
 		const services = createServices(bucket);
 		const other = createTestApi({
 			bucket,
@@ -2357,10 +2338,10 @@ describe('Session routes', () => {
 	it('persists the reference privately and reconnects editor activity on another replica', async () => {
 		const { instance } = makeFakeSandbox();
 		Object.defineProperty(instance, 'reconnectReference', { value: 'provider-reference' });
-		const started = await expectOk<ApiSession>(
+		const started = await expectCreatedSession(
 			await exclusiveApi(ACTOR, fakeComputeFrom(instance))('POST', sessionsPath()),
 		);
-		expect(started.reconnect_reference).toBeUndefined();
+		expect(started).not.toHaveProperty('reconnect_reference');
 		const stored = await createServices(bucket).sessions.getSession(pid, started.session_id);
 		expect(stored.reconnect_reference).toBe('provider-reference');
 		const activity = makeFakeSandbox();
@@ -2368,8 +2349,9 @@ describe('Session routes', () => {
 		const replica = fakeComputeFrom(activity.instance);
 		const connect = vi.spyOn(replica, 'connectExisting');
 		const create = vi.spyOn(replica, 'create');
-		const state = await expectOk<EditorState>(
+		const state = await expectOk(
 			await exclusiveApi(STRANGER, replica)('GET', editorSessionPath()),
+			'sessions.editor.get',
 		);
 		expect(state.holder?.activity).toMatchObject({ state: 'active', active_connections: 2 });
 		expect(connect).toHaveBeenCalledExactlyOnceWith(stored.sandbox_id, {
@@ -2383,8 +2365,8 @@ describe('Session routes', () => {
 		const otherCompute = makeFakeCompute();
 		const exclusiveOwner = exclusiveApi(ACTOR);
 		const exclusiveOther = exclusiveApi(STRANGER, otherCompute);
-		await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
-		await expectOk<EditorState>(await exclusiveOther('GET', editorSessionPath()));
+		await expectOk(await exclusiveOwner('POST', sessionsPath()));
+		await expectOk(await exclusiveOther('GET', editorSessionPath()));
 		expect(otherCompute.lastCreateOptions?.owner).toEqual({ projectId: pid, userId: ACTOR });
 	});
 
@@ -2394,7 +2376,7 @@ describe('Session routes', () => {
 	])(
 		'reuses editor activity at age $age ms without compute or writes',
 		async ({ age, connections }) => {
-			const persistent = await expectOk<ApiSession>(
+			const persistent = await expectCreatedSession(
 				await exclusiveApi(ACTOR)('POST', sessionsPath()),
 			);
 			const now = Date.now();
@@ -2414,7 +2396,10 @@ describe('Session routes', () => {
 			try {
 				const request = exclusiveApi(STRANGER, compute);
 				for (let i = 0; i < 2; i++) {
-					const state = await expectOk<EditorState>(await request('GET', editorSessionPath()));
+					const state = await expectOk(
+						await request('GET', editorSessionPath()),
+						'sessions.editor.get',
+					);
 					expect(state.holder?.activity).toEqual({
 						state: connections > 0 ? 'active' : 'idle',
 						active_connections: connections,
@@ -2432,7 +2417,7 @@ describe('Session routes', () => {
 	);
 
 	it.each([30_000, 30_001, -1])('refreshes editor activity at age %i ms', async (age) => {
-		const persistent = await expectOk<ApiSession>(
+		const persistent = await expectCreatedSession(
 			await exclusiveApi(ACTOR)('POST', sessionsPath()),
 		);
 		const now = Date.now();
@@ -2447,7 +2432,10 @@ describe('Session routes', () => {
 		const request = exclusiveApi(STRANGER, fakeComputeFrom(activity.instance));
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
 		try {
-			const state = await expectOk<EditorState>(await request('GET', editorSessionPath()));
+			const state = await expectOk(
+				await request('GET', editorSessionPath()),
+				'sessions.editor.get',
+			);
 			expect(state.holder?.activity).toMatchObject({ state: 'active', active_connections: 2 });
 			expect(activity.instance.exec).toHaveBeenCalledOnce();
 			const stored = await createServices(bucket).sessions.getSession(pid, persistent.session_id);
@@ -2459,7 +2447,7 @@ describe('Session routes', () => {
 	});
 
 	it('checks live activity on takeover even when the displayed idle count is fresh', async () => {
-		const persistent = await expectOk<ApiSession>(
+		const persistent = await expectCreatedSession(
 			await exclusiveApi(ACTOR)('POST', sessionsPath()),
 		);
 		const services = createServices(bucket);
@@ -2472,7 +2460,7 @@ describe('Session routes', () => {
 		const activity = makeFakeSandbox();
 		activity.instance.exec = vi.fn().mockResolvedValue({ success: true, stdout: '1', stderr: '' });
 		const request = exclusiveApi(STRANGER, fakeComputeFrom(activity.instance));
-		const state = await expectOk<EditorState>(await request('GET', editorSessionPath()));
+		const state = await expectOk(await request('GET', editorSessionPath()), 'sessions.editor.get');
 		expect(state.holder?.activity.state).toBe('idle');
 		expect(activity.instance.exec).not.toHaveBeenCalled();
 		await expectError(
@@ -2498,8 +2486,11 @@ describe('Session routes', () => {
 		};
 		const exclusiveOwner = exclusiveApi(ACTOR);
 		const exclusiveOther = exclusiveApi(STRANGER, fakeComputeFrom(gone.instance));
-		const session = await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
-		const state = await expectOk<EditorState>(await exclusiveOther('GET', editorSessionPath()));
+		const session = await expectCreatedSession(await exclusiveOwner('POST', sessionsPath()));
+		const state = await expectOk(
+			await exclusiveOther('GET', editorSessionPath()),
+			'sessions.editor.get',
+		);
 		expect(state.holder).toMatchObject({
 			session_id: session.session_id,
 			activity: { state: 'unknown' },
@@ -2510,11 +2501,14 @@ describe('Session routes', () => {
 		const { instance } = makeFakeSandbox();
 		const compute = fakeComputeFrom(instance);
 		const exclusiveOwner = exclusiveApi(ACTOR, compute);
-		const session = await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
+		const session = await expectCreatedSession(await exclusiveOwner('POST', sessionsPath()));
 		const create = vi.spyOn(compute, 'create').mockImplementation(() => {
 			throw new Error('Compute unavailable');
 		});
-		const state = await expectOk<EditorState>(await exclusiveOwner('GET', editorSessionPath()));
+		const state = await expectOk(
+			await exclusiveOwner('GET', editorSessionPath()),
+			'sessions.editor.get',
+		);
 		expect(state).toMatchObject({
 			holder: { session_id: session.session_id, activity: { state: 'unknown' } },
 			can_take_over: false,
@@ -2531,8 +2525,11 @@ describe('Session routes', () => {
 			makeFakeCompute({ files: { '/workspace/notebook.py': 'import marimo as mo' } }),
 			{ notifier },
 		);
-		const persistent = await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
-		const state = await expectOk<EditorState>(await exclusiveOther('GET', editorSessionPath()));
+		const persistent = await expectCreatedSession(await exclusiveOwner('POST', sessionsPath()));
+		const state = await expectOk(
+			await exclusiveOther('GET', editorSessionPath()),
+			'sessions.editor.get',
+		);
 
 		await expectOk(
 			await exclusiveOther('POST', editorSessionPath('/takeover'), {
@@ -2573,8 +2570,11 @@ describe('Session routes', () => {
 				},
 			},
 		);
-		const persistent = await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
-		const state = await expectOk<EditorState>(await exclusiveOther('GET', editorSessionPath()));
+		const persistent = await expectCreatedSession(await exclusiveOwner('POST', sessionsPath()));
+		const state = await expectOk(
+			await exclusiveOther('GET', editorSessionPath()),
+			'sessions.editor.get',
+		);
 
 		await expectOk(
 			await exclusiveOther('POST', editorSessionPath('/takeover'), {
@@ -2601,10 +2601,13 @@ describe('Session routes', () => {
 		const services = createServices(bucket);
 		const exclusiveOwner = exclusiveApi(ACTOR);
 		const exclusiveOther = exclusiveApi(STRANGER);
-		const persistent = await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
-		await services.sessions.terminate(pid, persistent.session_id as SessionId);
+		const persistent = await expectCreatedSession(await exclusiveOwner('POST', sessionsPath()));
+		await services.sessions.terminate(pid, persistent.session_id);
 
-		const state = await expectOk<EditorState>(await exclusiveOther('GET', editorSessionPath()));
+		const state = await expectOk(
+			await exclusiveOther('GET', editorSessionPath()),
+			'sessions.editor.get',
+		);
 
 		expect(state.holder).toBeNull();
 		expect(state.can_take_over).toBe(false);
@@ -2617,8 +2620,11 @@ describe('Session routes', () => {
 			throw new Error('notebook unavailable');
 		};
 		const exclusiveOther = exclusiveApi(STRANGER, fakeComputeFrom(failing.instance));
-		const persistent = await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
-		const state = await expectOk<EditorState>(await exclusiveOther('GET', editorSessionPath()));
+		const persistent = await expectCreatedSession(await exclusiveOwner('POST', sessionsPath()));
+		const state = await expectOk(
+			await exclusiveOther('GET', editorSessionPath()),
+			'sessions.editor.get',
+		);
 		await expectError(
 			await exclusiveOther('POST', editorSessionPath('/takeover'), {
 				takeover_id: 'takeover-save-failure',
@@ -2645,8 +2651,11 @@ describe('Session routes', () => {
 			throw new Error('destroy unavailable');
 		};
 		const exclusiveOther = exclusiveApi(STRANGER, fakeComputeFrom(failing.instance));
-		const persistent = await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
-		const state = await expectOk<EditorState>(await exclusiveOther('GET', editorSessionPath()));
+		const persistent = await expectCreatedSession(await exclusiveOwner('POST', sessionsPath()));
+		const state = await expectOk(
+			await exclusiveOther('GET', editorSessionPath()),
+			'sessions.editor.get',
+		);
 		await expectError(
 			await exclusiveOther('POST', editorSessionPath('/takeover'), {
 				takeover_id: 'takeover-destroy-failure',
@@ -2679,11 +2688,12 @@ describe('Session routes', () => {
 			compute: fakeComputeFrom(takeoverSandbox.instance),
 			deps: { policy: { editorSandboxSharing: 'exclusive', defaultRole: 'editor' } },
 		});
-		const persistent = await expectOk<ApiSession>(
+		const persistent = await expectCreatedSession(
 			await exclusiveOwner.request('POST', sessionsPath()),
 		);
-		const state = await expectOk<EditorState>(
+		const state = await expectOk(
 			await exclusiveOther.request('GET', editorSessionPath()),
+			'sessions.editor.get',
 		);
 		const normalStopServices = createServices(bucket);
 		vi.spyOn(exclusiveOther.deps.services.sessions, 'beginTerminating').mockImplementation(
@@ -2715,7 +2725,7 @@ describe('Session routes', () => {
 		const exclusiveOwner = exclusiveApi(ACTOR);
 		const activitySandbox = makeFakeSandbox();
 		const exclusiveOther = exclusiveApi(STRANGER, fakeComputeFrom(activitySandbox.instance));
-		const persistent = await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
+		const persistent = await expectCreatedSession(await exclusiveOwner('POST', sessionsPath()));
 		await expectError(
 			await exclusiveOther('POST', editorSessionPath('/takeover'), {
 				takeover_id: 'takeover-unknown-change',
@@ -2749,7 +2759,7 @@ describe('Session routes', () => {
 		async (target) => {
 			const exclusiveOwner = exclusiveApi(ACTOR);
 			const exclusiveOther = exclusiveApi(STRANGER);
-			const persistent = await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
+			const persistent = await expectCreatedSession(await exclusiveOwner('POST', sessionsPath()));
 			const services = createServices(bucket);
 			if (target === 'notebook') await services.notebooks.deleteNotebook(pid, nid, ACTOR);
 			else await services.projects.deleteProject(pid, ACTOR);
@@ -2784,7 +2794,7 @@ describe('Session routes', () => {
 		const exclusiveOther = exclusiveApi(STRANGER, fakeComputeFrom(activity.instance), {
 			policy: { defaultRole: undefined },
 		});
-		const persistent = await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
+		const persistent = await expectCreatedSession(await exclusiveOwner('POST', sessionsPath()));
 
 		await expectError(
 			await exclusiveOther('POST', editorSessionPath('/takeover'), {
@@ -2806,7 +2816,7 @@ describe('Session routes', () => {
 		const services = createServices(bucket);
 		const exclusiveOwner = exclusiveApi(ACTOR);
 		const activity = makeFakeSandbox();
-		const persistent = await expectOk<ApiSession>(await exclusiveOwner('POST', sessionsPath()));
+		const persistent = await expectCreatedSession(await exclusiveOwner('POST', sessionsPath()));
 		activity.instance.exec = async () => {
 			await services.sessions.markSandboxReclaimed(
 				pid,
@@ -2846,7 +2856,7 @@ describe('Session routes', () => {
 			compute: fakeComputeFrom(instance),
 		}).request;
 
-		await expectOk<any>(await request('POST', sessionsPath()));
+		await expectOk(await request('POST', sessionsPath()));
 
 		const config = calls.writeFiles
 			.flat()
@@ -2877,7 +2887,7 @@ describe('Session routes', () => {
 			await createServices(bucket).notebooks.updateNotebook(pid, nid, { title }, ACTOR);
 			const compute = makeFakeCompute();
 			const request = createTestApi({ bucket, userId: ACTOR, compute }).request;
-			await expectOk<ApiSession>(await request('POST', sessionsPath(), { mode }));
+			await expectOk(await request('POST', sessionsPath(), { mode }));
 			expect(compute.lastCreateOptions?.notebook).toEqual({
 				projectId: pid,
 				notebookId: nid,
@@ -2902,7 +2912,7 @@ describe('Session routes', () => {
 
 		it('provisions with the default (first) image when the notebook stores no choice', async () => {
 			const compute = makeFakeCompute();
-			await expectOk<ApiSession>(await imageApi(compute)('POST', sessionsPath()));
+			await expectOk(await imageApi(compute)('POST', sessionsPath()));
 			expect(compute.lastCreateOptions).toMatchObject({ image: 'img-a' });
 		});
 
@@ -2911,7 +2921,7 @@ describe('Session routes', () => {
 			await services.notebooks.updateNotebook(pid, nid, { base_image: 'img-b' }, ACTOR);
 
 			const compute = makeFakeCompute();
-			await expectOk<ApiSession>(await imageApi(compute)('POST', sessionsPath()));
+			await expectOk(await imageApi(compute)('POST', sessionsPath()));
 			expect(compute.lastCreateOptions).toMatchObject({ image: 'img-b' });
 		});
 
@@ -2925,7 +2935,7 @@ describe('Session routes', () => {
 			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 			try {
 				const compute = makeFakeCompute();
-				await expectOk<ApiSession>(await imageApi(compute)('POST', sessionsPath()));
+				await expectOk(await imageApi(compute)('POST', sessionsPath()));
 				expect(compute.lastCreateOptions).toMatchObject({ image: 'img-a' });
 				const line = log.mock.calls.find((c) =>
 					String(c[0]).includes('stored_config_fallback'),
@@ -2945,7 +2955,7 @@ describe('Session routes', () => {
 		it('passes no image when the deployment configures none', async () => {
 			const compute = makeFakeCompute();
 			const req = createTestApi({ bucket, userId: ACTOR, compute }).request;
-			await expectOk<ApiSession>(await req('POST', sessionsPath()));
+			await expectOk(await req('POST', sessionsPath()));
 			expect(compute.lastCreateOptions?.image).toBeUndefined();
 		});
 	});
@@ -2964,7 +2974,7 @@ describe('Session routes', () => {
 			},
 		}).request;
 
-		const data = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+		const data = await expectCreatedSession(await request('POST', sessionsPath()));
 		expect(compute.lastCreateOptions?.resources).toEqual({
 			cpu: 0.5,
 			memoryBytes: 512 * 1024 ** 2,
@@ -3027,7 +3037,7 @@ describe('Session routes', () => {
 					}),
 				},
 			}).request;
-			const data = await expectOk<ApiSession>(await request('POST', sessionsPath(), { mode }));
+			const data = await expectCreatedSession(await request('POST', sessionsPath(), { mode }));
 			expect(data.compute_profile).toBe(expected);
 			expect(compute.lastCreateOptions?.resources).toEqual({
 				cpu: expected === 'editing' ? 2 : 1,
@@ -3072,7 +3082,7 @@ describe('Session routes', () => {
 					}),
 				},
 			}).request;
-			const data = await expectOk<ApiSession>(
+			const data = await expectCreatedSession(
 				await request('POST', sessionsPath(), { mode: 'app' }),
 			);
 			expect(data.compute_profile).toBe(expected);
@@ -3103,7 +3113,7 @@ describe('Session routes', () => {
 			},
 		}).request;
 
-		const data = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+		const data = await expectCreatedSession(await request('POST', sessionsPath()));
 		expect(data.compute_profile).toBe('large');
 		expect(compute.lastCreateOptions?.resources).toEqual({
 			cpu: 8,
@@ -3130,7 +3140,7 @@ describe('Session routes', () => {
 			},
 		}).request;
 
-		const data = await expectOk<ApiSession>(
+		const data = await expectCreatedSession(
 			await request('POST', sessionsPath(), { compute_profile: 'default' }),
 		);
 		expect(data.compute_profile).toBe('small');
@@ -3157,7 +3167,7 @@ describe('Session routes', () => {
 			},
 		}).request;
 
-		const data = await expectOk<ApiSession>(
+		const data = await expectCreatedSession(
 			await request('POST', sessionsPath(), {
 				mode: 'app',
 				compute_profile: 'default',
@@ -3184,10 +3194,10 @@ describe('Session routes', () => {
 				compute,
 				deps: { kernelProbe: async () => 'dead' },
 			});
-			const first = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+			const first = await expectCreatedSession(await api.request('POST', sessionsPath()));
 			compute.createFromSnapshot.mockClear();
 
-			const replacement = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+			const replacement = await expectCreatedSession(await api.request('POST', sessionsPath()));
 			const stored = await services.sessions.getSession(pid, replacement.session_id);
 
 			expect(replacement.session_id).not.toBe(first.session_id);
@@ -3234,7 +3244,7 @@ describe('Session routes', () => {
 				},
 			}).request;
 
-			const data = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+			const data = await expectCreatedSession(await request('POST', sessionsPath()));
 			expect(compute.createFromSnapshot).toHaveBeenCalledExactlyOnceWith(
 				expect.any(String),
 				'snap-old',
@@ -3273,7 +3283,7 @@ describe('Session routes', () => {
 				},
 			}).request;
 
-			const data = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+			const data = await expectCreatedSession(await request('POST', sessionsPath()));
 			expect(data.compute_profile).toBe('small');
 			expect(compute.lastCreateOptions?.resources).toEqual({ cpu: 1 });
 			const line = log.mock.calls.find((call) =>
@@ -3315,7 +3325,7 @@ describe('Session routes', () => {
 			},
 		}).request;
 
-		const data = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+		const data = await expectCreatedSession(await request('POST', sessionsPath()));
 		expect(data.compute_profile).toBe('small');
 		expect(compute.lastCreateOptions?.resources).toEqual({ cpu: 1 });
 	});
@@ -3346,7 +3356,7 @@ describe('Session routes', () => {
 
 		// The shared app is the notebook's app: it must run the author's profile even
 		// though a viewer started it (unlike a viewer's own ephemeral edit kernel).
-		const data = await expectOk<ApiSession>(await request('POST', sessionsPath(), { mode: 'app' }));
+		const data = await expectCreatedSession(await request('POST', sessionsPath(), { mode: 'app' }));
 		expect(data.compute_profile).toBe('large');
 		expect(compute.lastCreateOptions?.resources).toEqual({
 			cpu: 8,
@@ -3379,16 +3389,16 @@ describe('Session routes', () => {
 		}).request;
 
 		const before = Date.now();
-		const data = await expectOk<ApiSession>(await withLifetime('POST', sessionsPath()));
+		const data = await expectCreatedSession(await withLifetime('POST', sessionsPath()));
 		// Internal field: not in the response, but stamped on the stored record.
-		expect(data.expires_at).toBeUndefined();
+		expect(data).not.toHaveProperty('expires_at');
 		const stored = await createServices(bucket).sessions.getSession(pid, data.session_id);
 		const expiresAt = Date.parse(stored.expires_at!);
 		expect(expiresAt).toBeGreaterThanOrEqual(before + 4 * 60 * 60 * 1000);
 		expect(expiresAt).toBeLessThan(before + 5 * 60 * 60 * 1000);
 		expect(compute.lastCreateOptions?.sessionIdleTimeoutMs).toBe(Millis.minutes(30));
 
-		await expectOk<ApiSession>(await withLifetime('POST', sessionsPath(), { mode: 'app' }));
+		await expectOk(await withLifetime('POST', sessionsPath(), { mode: 'app' }));
 		expect(compute.lastCreateOptions?.sessionIdleTimeoutMs).toBe(Millis.hours(2));
 	});
 
@@ -3427,7 +3437,7 @@ describe('Session routes', () => {
 			},
 		}).request;
 
-		const data = await expectOk<ApiSession>(await groupEditor('POST', sessionsPath()));
+		const data = await expectCreatedSession(await groupEditor('POST', sessionsPath()));
 		const stored = await createServices(bucket).sessions.getSession(pid, data.session_id);
 
 		expect(stored.authorization_expires_at).toBe(authorizationExpiresAt);
@@ -3457,7 +3467,7 @@ describe('Session routes', () => {
 				const error = await expectError(response, 403, 'FORBIDDEN');
 				expect(error.message).toContain('no credential expiry');
 			} else {
-				const data = await expectOk<ApiSession>(response);
+				const data = await expectCreatedSession(response);
 				const stored = await createServices(bucket).sessions.getSession(pid, data.session_id);
 				expect(stored.authorization_expires_at).toBe(expiry);
 			}
@@ -3641,7 +3651,7 @@ describe('Session routes', () => {
 		}).request;
 
 		const sid = await startSession(); // started by ACTOR
-		const session = await expectOk<ApiSession>(await god('GET', sessionsPath(`/${sid}`)));
+		const session = await expectOk(await god('GET', sessionsPath(`/${sid}`)), 'sessions.get');
 		expect(session.can).toEqual({
 			attach: true,
 			stop: true,
@@ -3655,10 +3665,11 @@ describe('Session routes', () => {
 		await createServices(bucket).projects.addMember(pid, { user_id: MANAGER }, 'manager', ACTOR);
 		const ownerExclusive = exclusiveApi(ACTOR);
 		const manager = exclusiveApi(MANAGER);
-		const session = await expectOk<ApiSession>(await ownerExclusive('POST', sessionsPath()));
+		const session = await expectCreatedSession(await ownerExclusive('POST', sessionsPath()));
 
-		const visible = await expectOk<ApiSession>(
+		const visible = await expectOk(
 			await manager('GET', sessionsPath(`/${session.session_id}`)),
+			'sessions.get',
 		);
 		expect(visible.can).toEqual({
 			attach: false,
@@ -3689,7 +3700,7 @@ describe('Session routes', () => {
 			},
 		}).request;
 
-		const session = await expectOk<ApiSession>(await scoped('GET', sessionsPath(`/${sid}`)));
+		const session = await expectOk(await scoped('GET', sessionsPath(`/${sid}`)), 'sessions.get');
 		expect(session.can).toEqual({
 			attach: true,
 			stop: false,
@@ -3731,7 +3742,7 @@ describe('Session routes', () => {
 				},
 			},
 		}).request;
-		const data = await expectOk<ApiSession>(await god('POST', sessionsPath()));
+		const data = await expectCreatedSession(await god('POST', sessionsPath()));
 		expect(data.status).toBe('running');
 		expect(data.ephemeral).toBeUndefined();
 		const stored = await createServices(bucket).sessions.getSession(pid, data.session_id);
@@ -3821,7 +3832,7 @@ describe('Session routes', () => {
 		async (resource) => {
 			const reader = createTestApi({ bucket, compute: makeFakeCompute() });
 			const writer = createTestApi({ bucket, compute: reader.deps.compute });
-			const session = await expectOk<ApiSession>(await reader.request('POST', sessionsPath()));
+			const session = await expectCreatedSession(await reader.request('POST', sessionsPath()));
 			await expectOk(
 				await reader.request('POST', sessionsPath(`/${session.session_id}/heartbeat`)),
 			);
@@ -3879,7 +3890,7 @@ describe('Session routes', () => {
 		async (writer) => {
 			const api = createTestApi({ bucket, userId: STRANGER, compute: makeFakeCompute() });
 			await api.deps.services.projects.addMember(pid, { user_id: STRANGER }, 'editor', ACTOR);
-			const session = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+			const session = await expectCreatedSession(await api.request('POST', sessionsPath()));
 			const heartbeat = sessionsPath(`/${session.session_id}/heartbeat`);
 			await expectOk(await api.request('POST', heartbeat));
 			await (writer === 'local' ? api.deps.services : createServices(bucket)).projects.removeMember(
@@ -3900,7 +3911,10 @@ describe('Session routes', () => {
 
 	it('POST /sessions/{sid}/heartbeat happy path as the owner returns 200', async () => {
 		const sid = await startSession();
-		const data = await expectOk<ApiSession>(await owner('POST', sessionsPath(`/${sid}/heartbeat`)));
+		const data = await expectOk(
+			await owner('POST', sessionsPath(`/${sid}/heartbeat`)),
+			'sessions.heartbeat',
+		);
 		expect(data.session_id).toBe(sid);
 		expect(data.status).toBe('running');
 	});
@@ -3933,7 +3947,7 @@ describe('Session routes', () => {
 					teardownInline,
 				},
 			});
-			const started = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+			const started = await expectCreatedSession(await api.request('POST', sessionsPath()));
 			let responded = false;
 			const response = Promise.resolve(
 				api.request('DELETE', sessionsPath(`/${started.session_id}${wait ? '?wait=true' : ''}`)),
@@ -3973,7 +3987,7 @@ describe('Session routes', () => {
 				compute: makeFakeCompute(),
 				deps: { metrics, teardownInline, ...(teardownInline ? { backgroundWork: { defer } } : {}) },
 			});
-			const started = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+			const started = await expectCreatedSession(await api.request('POST', sessionsPath()));
 			defer.mockClear();
 			const release = vi
 				.spyOn(api.deps.services.sessions, 'releaseEditorFor')
@@ -4015,7 +4029,7 @@ describe('Session routes', () => {
 					backgroundWork: background.work,
 				},
 			});
-			const started = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+			const started = await expectCreatedSession(await api.request('POST', sessionsPath()));
 			await background.runAll();
 			const replies = await Promise.all(
 				[1, 2].map(async () => api.request('DELETE', sessionsPath(`/${started.session_id}`))),
@@ -4050,7 +4064,7 @@ describe('Session routes', () => {
 					backgroundWork: background.work,
 				},
 			});
-			const started = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+			const started = await expectCreatedSession(await api.request('POST', sessionsPath()));
 			await background.runAll();
 			await expectOk(await api.request('DELETE', sessionsPath(`/${started.session_id}`)), 202);
 			await background.runAll();
@@ -4126,7 +4140,7 @@ describe('Session routes', () => {
 			});
 			const prepare = vi.spyOn(api.deps.services.notebooks.thumbnails, 'prepare');
 			const claim = vi.spyOn(api.deps.services.notebooks.thumbnails, 'claimAttempt');
-			const first = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+			const first = await expectCreatedSession(await api.request('POST', sessionsPath()));
 			await background.runAll();
 			expect(prepare).not.toHaveBeenCalled();
 			await expectOk(await api.request('DELETE', sessionsPath(`/${first.session_id}?wait=true`)));
@@ -4134,7 +4148,7 @@ describe('Session routes', () => {
 			expect(await api.deps.services.notebooks.getNotebookContent(pid, nid)).toBe(
 				'import marimo as mo # saved',
 			);
-			const replacement = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+			const replacement = await expectCreatedSession(await api.request('POST', sessionsPath()));
 			expect(replacement.status).toBe('running');
 			expect(prepare).not.toHaveBeenCalled();
 			await background.runAll();
@@ -4164,7 +4178,7 @@ describe('Session routes', () => {
 			}),
 		}).request;
 
-		const start = await expectOk<ApiSession>(await editing('POST', sessionsPath()));
+		const start = await expectCreatedSession(await editing('POST', sessionsPath()));
 		await expectOk(await editing('DELETE', sessionsPath(`/${start.session_id}`)), 202);
 
 		// Teardown cut a new version carrying the edit, plus the HTML + session snapshots.
@@ -4183,10 +4197,13 @@ describe('Session routes', () => {
 
 	it('GET /projects/{pid}/sessions lists active sessions and drops terminated ones', async () => {
 		// No active sessions initially.
-		expect(await expectPage<any>(await owner('GET', `/projects/${pid}/sessions`))).toEqual([]);
+		expect(await expectPage(await owner('GET', `/projects/${pid}/sessions`))).toEqual([]);
 
 		const sid = await startSession();
-		const active = await expectPage<any>(await owner('GET', `/projects/${pid}/sessions`));
+		const active = await expectPage(
+			await owner('GET', `/projects/${pid}/sessions`),
+			'sessions.list',
+		);
 		expect(active).toHaveLength(1);
 		expect(active[0].session_id).toBe(sid);
 		expect(active[0].notebook_id).toBe(nid);
@@ -4194,7 +4211,7 @@ describe('Session routes', () => {
 
 		// After shutdown the session is terminal and excluded from the active list.
 		await expectOk(await owner('DELETE', sessionsPath(`/${sid}`)), 202);
-		expect(await expectPage<any>(await owner('GET', `/projects/${pid}/sessions`))).toEqual([]);
+		expect(await expectPage(await owner('GET', `/projects/${pid}/sessions`))).toEqual([]);
 	});
 
 	it('launches with a reserved ingress URL and reports publication time before responding', async () => {
@@ -4283,7 +4300,7 @@ describe('Session routes', () => {
 			const compute = makeFakeSnapshotCompute();
 			compute.captureSnapshot.mockResolvedValue({ snapshotId: 'interactive-stop-snapshot' });
 			const api = createTestApi({ bucket, compute, deps: { backgroundWork: background.work } });
-			const started = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+			const started = await expectCreatedSession(await api.request('POST', sessionsPath()));
 			await background.runAll();
 			const capture = vi.spyOn(SandboxProvisioner.prototype, 'captureSessionResult');
 			const thumbnail = vi.spyOn(api.deps.services.notebooks.thumbnails, 'prepare');
@@ -4497,7 +4514,7 @@ describe('Session routes', () => {
 			expect(rejected[0].status).toBe('failed');
 			expect(rejected[0].sandbox_reclaimed_at).toEqual(expect.any(String));
 			expect(await sessions.listActiveAppsForProject(pid)).toEqual([]);
-			const retry = await expectOk<ApiSession>(
+			const retry = await expectCreatedSession(
 				await api.request('POST', sessionsPath(), { mode: 'app' }),
 			);
 			expect(retry.status).toBe('running');
@@ -4577,8 +4594,8 @@ describe('Session routes', () => {
 	);
 
 	it('POST /sessions reuses an existing running session instead of provisioning anew', async () => {
-		const first = await expectOk<ApiSession>(await owner('POST', sessionsPath()));
-		const second = await expectOk<ApiSession>(await owner('POST', sessionsPath()));
+		const first = await expectCreatedSession(await owner('POST', sessionsPath()));
+		const second = await expectCreatedSession(await owner('POST', sessionsPath()));
 
 		expect(second.session_id).toBe(first.session_id);
 		expect(second.sandbox_url).toBe(first.sandbox_url);
@@ -4612,11 +4629,11 @@ describe('Session routes', () => {
 		}).request;
 
 		try {
-			const first = await expectOk<ApiSession>(await groupEditor('POST', sessionsPath()));
+			const first = await expectCreatedSession(await groupEditor('POST', sessionsPath()));
 			credentialDeadline = now + Millis.hours(2);
 			nowSpy.mockReturnValue(now + Millis.minutes(1));
 
-			const second = await expectOk<ApiSession>(await groupEditor('POST', sessionsPath()));
+			const second = await expectCreatedSession(await groupEditor('POST', sessionsPath()));
 
 			expect(second.reused).toBe(false);
 			expect(second.session_id).not.toBe(first.session_id);
@@ -4653,10 +4670,10 @@ describe('Session routes', () => {
 			},
 		}).request;
 
-		const first = await expectOk<ApiSession>(await groupEditor('POST', sessionsPath()));
+		const first = await expectCreatedSession(await groupEditor('POST', sessionsPath()));
 		const shorter = new Date(Date.now() + Millis.minutes(30)).toISOString();
 		credentialDeadline = shorter;
-		const second = await expectOk<ApiSession>(await groupEditor('POST', sessionsPath()));
+		const second = await expectCreatedSession(await groupEditor('POST', sessionsPath()));
 
 		expect(second.session_id).toBe(first.session_id);
 		expect(second.reused).toBe(true);
@@ -4666,7 +4683,7 @@ describe('Session routes', () => {
 		).toBe(shorter);
 
 		credentialDeadline = new Date(Date.now() + Millis.hours(3)).toISOString();
-		await expectOk<ApiSession>(await groupEditor('POST', sessionsPath()));
+		await expectOk(await groupEditor('POST', sessionsPath()));
 		expect(
 			(await createServices(bucket).sessions.getSession(pid, first.session_id))
 				.authorization_expires_at,
@@ -4715,7 +4732,7 @@ describe('Session routes', () => {
 		});
 		const groupEditor = groupApi.request;
 
-		const attached = await expectOk<ApiSession>(await groupEditor('POST', sessionsPath()));
+		const attached = await expectCreatedSession(await groupEditor('POST', sessionsPath()));
 
 		expect(attached.session_id).toBe(winner.session_id);
 		expect(attached.reused).toBe(true);
@@ -4723,7 +4740,7 @@ describe('Session routes', () => {
 		expect(
 			increment.mock.calls.filter(([name]) => name === 'sessions.editor_claim.lost'),
 		).toHaveLength(1);
-		await expectOk<ApiSession>(await groupEditor('POST', sessionsPath()));
+		await expectOk(await groupEditor('POST', sessionsPath()));
 		expect(
 			increment.mock.calls.filter(([name]) => name === 'sessions.editor_claim.lost'),
 		).toHaveLength(1);
@@ -4743,7 +4760,7 @@ describe('Session routes', () => {
 				compute: makeFakeCompute(),
 				deps: { kernelProbe },
 			});
-			const first = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+			const first = await expectCreatedSession(await api.request('POST', sessionsPath()));
 			const { sessions } = api.deps.services;
 			const stop = () => sessions.beginTerminating(pid, first.session_id);
 
@@ -4860,7 +4877,7 @@ describe('Session routes', () => {
 			await expectOk(await admin.request('POST', path, { save }));
 			expect(calls.destroy).toBe(1);
 			expect((await sessions.getEditorClaim(pid, nid))?.session_id).toBeNull();
-			expect((await expectOk<ApiSession>(await owner('POST', sessionsPath()))).session_id).not.toBe(
+			expect((await expectCreatedSession(await owner('POST', sessionsPath()))).session_id).not.toBe(
 				holder.session_id,
 			);
 		},
@@ -4903,8 +4920,9 @@ describe('Session routes', () => {
 				await api.deps.services.projects.addMember(pid, { user_id: actor }, role, ACTOR);
 			const { request } = createTestApi({ bucket, userId: actor, compute });
 			await expectError(await request('POST', sessionsPath()), 409, 'EDIT_SESSION_RETIRING');
-			const editor = await expectOk<{ recoverable_session_id: string }>(
+			const editor = await expectOk(
 				await request('GET', editorSessionPath()),
+				'sessions.editor.get',
 			);
 			expect(editor).toMatchObject({
 				recoverable_session_id: holder.session_id,
@@ -4913,7 +4931,7 @@ describe('Session routes', () => {
 			});
 			const path = sessionsPath(`/${editor.recoverable_session_id}`);
 			if (!force) read.mockRestore();
-			const direct = await expectOk<ApiSession>(await request('GET', path));
+			const direct = await expectOk(await request('GET', path), 'sessions.get');
 			if (sharing === 'exclusive' && role !== 'owner') {
 				expect(direct.can).toMatchObject({ stop: true, attach: false });
 				expect(direct.sandbox_url).toBeUndefined();
@@ -4934,7 +4952,7 @@ describe('Session routes', () => {
 				expect((await notebooks.getVersion(pid, nid, source.current_version_id!)).code).toBe(code);
 			}
 			expect(
-				(await expectOk<ApiSession>(await request('POST', sessionsPath()))).session_id,
+				(await expectCreatedSession(await request('POST', sessionsPath()))).session_id,
 			).not.toBe(holder.session_id);
 		},
 	);
@@ -5040,7 +5058,7 @@ describe('Session routes', () => {
 			const source = await notebooks.getNotebookSource(pid, nid);
 			const version = await notebooks.getVersion(pid, nid, source.current_version_id!);
 			expect(version.code).toBe(code);
-			const replacement = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+			const replacement = await expectCreatedSession(await api.request('POST', sessionsPath()));
 			expect(replacement.session_id).not.toBe(holder.session_id);
 		} finally {
 			skipped.restore();
@@ -5069,7 +5087,7 @@ describe('Session routes', () => {
 			snapshot_id: 'before-stop',
 			captured_at: new Date().toISOString(),
 		});
-		const first = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+		const first = await expectCreatedSession(await api.request('POST', sessionsPath()));
 		await background.runAll();
 		compute.createFromSnapshot.mockClear();
 		await expectOk(await api.request('DELETE', sessionsPath(`/${first.session_id}`)), 202);
@@ -5093,7 +5111,7 @@ describe('Session routes', () => {
 			capture.resolve({ snapshotId: 'captured-during-stop' });
 			await teardown;
 			await vi.advanceTimersByTimeAsync(500);
-			const replacement = await expectOk<ApiSession>(await pending);
+			const replacement = await expectCreatedSession(await pending);
 			expect(replacement.session_id).not.toBe(first.session_id);
 			const event = log.events().find((event) => event.session_id === replacement.session_id);
 			expect(event).toMatchObject({
@@ -5142,7 +5160,7 @@ describe('Session routes', () => {
 					return result;
 				});
 			try {
-				const replacement = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+				const replacement = await expectCreatedSession(await api.request('POST', sessionsPath()));
 				expect(replacement.session_id).not.toBe(holder.session_id);
 				expect(retiring).toHaveBeenCalledTimes(2);
 				expect(compute.createFromSnapshot).toHaveBeenCalledExactlyOnceWith(
@@ -5169,7 +5187,7 @@ describe('Session routes', () => {
 				return result;
 			});
 		try {
-			const replacement = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+			const replacement = await expectCreatedSession(await api.request('POST', sessionsPath()));
 			expect(replacement.session_id).not.toBe(holder.session_id);
 			expect(retiring).toHaveBeenCalledTimes(2);
 		} finally {
@@ -5444,7 +5462,7 @@ describe('Session routes', () => {
 	});
 
 	it('does not probe or retire a reused editor when tightening authorization fails', async () => {
-		const first = await expectOk<ApiSession>(await owner('POST', sessionsPath()));
+		const first = await expectCreatedSession(await owner('POST', sessionsPath()));
 		const { instance, calls } = makeFakeSandbox();
 		const probe = vi.fn(async () => 'dead' as const);
 		const api = createTestApi({
@@ -5476,7 +5494,7 @@ describe('Session routes', () => {
 			compute: makeFakeCompute(),
 			deps: { services, kernelProbe },
 		});
-		const first = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+		const first = await expectCreatedSession(await api.request('POST', sessionsPath()));
 		kernelProbe.mockImplementationOnce(async () => {
 			await services.sessions.tightenAuthorizationDeadline(
 				pid,
@@ -5523,7 +5541,7 @@ describe('Session routes', () => {
 		expect((await services.sessions.getEditorClaim(pid, nid))?.session_id).toBeNull();
 		await expectOk(await post('DELETE', sessionsPath(`/${stale.session_id}`)), 202);
 
-		const started = await expectOk<ApiSession>(await post('POST', sessionsPath()));
+		const started = await expectCreatedSession(await post('POST', sessionsPath()));
 		expect(started.session_id).not.toBe(stale.session_id);
 		expect(started.reused).not.toBe(true);
 		expect((await services.sessions.getEditorClaim(pid, nid))?.session_id).toBe(started.session_id);
@@ -5617,7 +5635,7 @@ describe('Session routes', () => {
 
 		const ids = new Set<string>();
 		for (let i = 0; i < 10; i++) {
-			const data = await expectOk<ApiSession>(await capped('POST', sessionsPath()));
+			const data = await expectCreatedSession(await capped('POST', sessionsPath()));
 			ids.add(data.session_id);
 		}
 		expect(ids.size).toBe(1); // every refresh resolved to the same session
@@ -5635,13 +5653,13 @@ describe('Session routes', () => {
 			}).request;
 
 			// First open provisions a sandbox and goes running.
-			const first = await expectOk<ApiSession>(await app('POST', sessionsPath()));
+			const first = await expectCreatedSession(await app('POST', sessionsPath()));
 			expect(first.status).toBe('running');
 			const startProcesses = calls.startProcess.length;
 
 			// Reconnect: the kernel probes `dead`, so the wedged session is retired and a
 			// NEW sandbox is provisioned (a new session id) instead of serving a 502.
-			const second = await expectOk<ApiSession>(await app('POST', sessionsPath()));
+			const second = await expectCreatedSession(await app('POST', sessionsPath()));
 			expect(second.status).toBe('running');
 			expect(second.session_id).not.toBe(first.session_id);
 
@@ -5680,8 +5698,8 @@ describe('Session routes', () => {
 				},
 			}).request;
 
-			const first = await expectOk<ApiSession>(await scoped('POST', sessionsPath()));
-			const second = await expectOk<ApiSession>(await scoped('POST', sessionsPath()));
+			const first = await expectCreatedSession(await scoped('POST', sessionsPath()));
+			const second = await expectCreatedSession(await scoped('POST', sessionsPath()));
 
 			expect(second.session_id).toBe(first.session_id);
 			expect(second.reused).toBe(true);
@@ -5698,9 +5716,9 @@ describe('Session routes', () => {
 				deps: { kernelProbe: async () => 'alive' as const },
 			}).request;
 
-			const first = await expectOk<ApiSession>(await app('POST', sessionsPath()));
+			const first = await expectCreatedSession(await app('POST', sessionsPath()));
 			const startProcesses = calls.startProcess.length;
-			const second = await expectOk<ApiSession>(await app('POST', sessionsPath()));
+			const second = await expectCreatedSession(await app('POST', sessionsPath()));
 
 			expect(second.session_id).toBe(first.session_id);
 			expect(calls.startProcess).toHaveLength(startProcesses); // no reprovision
@@ -5717,9 +5735,9 @@ describe('Session routes', () => {
 				deps: { kernelProbe: probe },
 			}).request;
 
-			const first = await expectOk<ApiSession>(await app('POST', sessionsPath()));
+			const first = await expectCreatedSession(await app('POST', sessionsPath()));
 			const startProcesses = calls.startProcess.length;
-			const second = await expectOk<ApiSession>(await app('POST', sessionsPath()));
+			const second = await expectCreatedSession(await app('POST', sessionsPath()));
 
 			expect(probe).toHaveBeenCalled();
 			expect(second.session_id).toBe(first.session_id);
@@ -5744,7 +5762,7 @@ describe('Session routes', () => {
 				user_id: ACTOR,
 			});
 
-			const data = await expectOk<ApiSession>(await app('POST', sessionsPath()));
+			const data = await expectCreatedSession(await app('POST', sessionsPath()));
 			expect(data.status).toBe('starting');
 			expect(probe).not.toHaveBeenCalled();
 		});
@@ -5753,7 +5771,7 @@ describe('Session routes', () => {
 	it('GET /sessions/{sid} returns status; DELETE drives it to terminated', async () => {
 		const sid = await startSession();
 
-		const running = await expectOk<ApiSession>(await owner('GET', sessionsPath(`/${sid}`)));
+		const running = await expectOk(await owner('GET', sessionsPath(`/${sid}`)), 'sessions.get');
 		expect(running.status).toBe('running');
 
 		await expectOk(await owner('DELETE', sessionsPath(`/${sid}`)), 202);
@@ -5762,7 +5780,7 @@ describe('Session routes', () => {
 		expect((await createServices(bucket).sessions.getSession(pid, sid as never)).status).toBe(
 			'terminated',
 		);
-		const after = await expectOk<ApiSession>(await owner('GET', sessionsPath(`/${sid}`)));
+		const after = await expectOk(await owner('GET', sessionsPath(`/${sid}`)), 'sessions.get');
 		expect(after.status).toBe('terminated');
 	});
 
@@ -5895,7 +5913,7 @@ describe('Session routes', () => {
 
 		it('ephemeral-sandbox: a viewer gets a running session stamped ephemeral', async () => {
 			const viewer = viewerModeApi(VIEWER, 'ephemeral-sandbox');
-			const data = await expectOk<ApiSession>(await viewer('POST', sessionsPath()));
+			const data = await expectCreatedSession(await viewer('POST', sessionsPath()));
 			expect(data.status).toBe('running');
 			expect(data.ephemeral).toBe(true);
 			expect(data.user_id).toBe(VIEWER);
@@ -5906,13 +5924,13 @@ describe('Session routes', () => {
 
 		it('an editor session stays persisting even in ephemeral-sandbox mode', async () => {
 			const editor = viewerModeApi(ACTOR, 'ephemeral-sandbox');
-			const data = await expectOk<ApiSession>(await editor('POST', sessionsPath()));
+			const data = await expectCreatedSession(await editor('POST', sessionsPath()));
 			expect(data.ephemeral).toBeUndefined();
 		});
 
 		it('a viewer can heartbeat and stop their OWN ephemeral session; another viewer cannot', async () => {
 			const viewer = viewerModeApi(VIEWER, 'ephemeral-sandbox');
-			const { session_id: sid } = await expectOk<ApiSession>(await viewer('POST', sessionsPath()));
+			const { session_id: sid } = await expectCreatedSession(await viewer('POST', sessionsPath()));
 
 			await expectOk(await viewer('POST', sessionsPath(`/${sid}/heartbeat`)));
 
@@ -5929,7 +5947,7 @@ describe('Session routes', () => {
 			const { instance, calls } = makeFakeSandbox();
 			const viewer = viewerModeApi(VIEWER, 'ephemeral-sandbox', fakeComputeFrom(instance));
 
-			const data = await expectOk<ApiSession>(await viewer('POST', sessionsPath()));
+			const data = await expectCreatedSession(await viewer('POST', sessionsPath()));
 			expect(data.ephemeral).toBe(true);
 			expect(calls.mountBucket).toHaveLength(0);
 			// Copy-only: the workspace is written in (batched), never mounted.
@@ -5938,7 +5956,7 @@ describe('Session routes', () => {
 
 		it('revoking the viewer role cuts heartbeat/stop of a live ephemeral session', async () => {
 			const viewer = viewerModeApi(VIEWER, 'ephemeral-sandbox');
-			const { session_id: sid } = await expectOk<ApiSession>(await viewer('POST', sessionsPath()));
+			const { session_id: sid } = await expectCreatedSession(await viewer('POST', sessionsPath()));
 
 			// Same user, but the deployment no longer grants them any role (e.g. the
 			// default role was dropped / membership revoked): ownership alone must
@@ -5956,7 +5974,7 @@ describe('Session routes', () => {
 
 		it('a role change retires the old-class session instead of reusing it', async () => {
 			const viewer = viewerModeApi(VIEWER, 'ephemeral-sandbox');
-			const first = await expectOk<ApiSession>(await viewer('POST', sessionsPath()));
+			const first = await expectCreatedSession(await viewer('POST', sessionsPath()));
 			expect(first.ephemeral).toBe(true);
 
 			// Promoted to editor (default role now editor): the ephemeral session must
@@ -5967,7 +5985,7 @@ describe('Session routes', () => {
 				compute: makeFakeCompute(),
 				deps: { policy: { defaultRole: 'editor', viewerMode: 'ephemeral-sandbox' } },
 			}).request;
-			const second = await expectOk<ApiSession>(await editor('POST', sessionsPath()));
+			const second = await expectCreatedSession(await editor('POST', sessionsPath()));
 			expect(second.reused).toBe(false);
 			expect(second.session_id).not.toBe(first.session_id);
 			expect(second.ephemeral).toBeUndefined();
@@ -5991,7 +6009,7 @@ describe('Session routes', () => {
 				},
 			});
 			const viewer = viewerModeApi(VIEWER, 'ephemeral-sandbox', compute);
-			const { session_id: sid } = await expectOk<ApiSession>(await viewer('POST', sessionsPath()));
+			const { session_id: sid } = await expectCreatedSession(await viewer('POST', sessionsPath()));
 
 			await expectOk(await viewer('DELETE', sessionsPath(`/${sid}`)), 202);
 
@@ -6033,7 +6051,7 @@ describe('Session routes', () => {
 				deps: wifDeps(goodExchange),
 			}).request;
 
-			const data = await expectOk<ApiSession>(await req('POST', sessionsPath()));
+			const data = await expectCreatedSession(await req('POST', sessionsPath()));
 			expect(data.status).toBe('running');
 			expect(calls.setEnvVars.filter((vars) => 'AWS_ACCESS_KEY_ID' in vars)).toHaveLength(1);
 			expect(calls.setEnvVars[0]).toMatchObject({
@@ -6062,7 +6080,7 @@ describe('Session routes', () => {
 					compute: fakeComputeFrom(instance),
 					deps,
 				}).request;
-				const data = await expectOk<ApiSession>(await req('POST', sessionsPath()));
+				const data = await expectCreatedSession(await req('POST', sessionsPath()));
 				expect(data.status).toBe('running');
 				expect(calls.setEnvVars.some((vars) => vars.AWS_ACCESS_KEY_ID === 'CWAK')).toBe(
 					enabled === undefined,
@@ -6079,7 +6097,7 @@ describe('Session routes', () => {
 				deps: wifDeps(goodExchange),
 			}).request;
 
-			await expectOk<ApiSession>(await req('POST', sessionsPath()));
+			await expectOk(await req('POST', sessionsPath()));
 			expect(calls.setEnvVars.flatMap(Object.keys)).not.toContain('AWS_ACCESS_KEY_ID');
 		});
 
@@ -6095,7 +6113,7 @@ describe('Session routes', () => {
 				}),
 			}).request;
 
-			const data = await expectOk<ApiSession>(await req('POST', sessionsPath()));
+			const data = await expectCreatedSession(await req('POST', sessionsPath()));
 			expect(data.status).toBe('running');
 			expect(calls.setEnvVars.flatMap(Object.keys)).not.toContain('AWS_ACCESS_KEY_ID');
 		});
@@ -6113,7 +6131,7 @@ describe('Session routes', () => {
 				},
 			}).request;
 
-			const data = await expectOk<ApiSession>(await req('POST', sessionsPath()));
+			const data = await expectCreatedSession(await req('POST', sessionsPath()));
 			expect(data.ephemeral).toBe(true);
 			expect(calls.setEnvVars.flatMap(Object.keys)).not.toContain('AWS_ACCESS_KEY_ID');
 		});
@@ -6146,7 +6164,7 @@ describe('Session routes', () => {
 						}),
 					},
 				});
-				const session = await expectOk<ApiSession>(await api.request('POST', sessionsPath()));
+				const session = await expectCreatedSession(await api.request('POST', sessionsPath()));
 				// Let the launch prime settle so each test counts only its own exchanges.
 				await vi.waitFor(() => expect(exchange).toHaveBeenCalled());
 				await new Promise((resolve) => setTimeout(resolve, 0));
@@ -6221,7 +6239,7 @@ describe('Session routes', () => {
 
 			it('serves a session that is still starting', async () => {
 				const { fetchCreds, session } = await endpointApi();
-				const key = paths.session(pid, session.session_id as SessionId);
+				const key = paths.session(pid, session.session_id);
 				const stored = JSON.parse(await (await bucket.get(key))!.text()) as Record<string, unknown>;
 				await bucket.put(key, JSON.stringify({ ...stored, status: 'starting' }));
 				expect((await fetchCreds()).status).toBe(200);
@@ -6231,7 +6249,7 @@ describe('Session routes', () => {
 				const { fetchCreds, session } = await endpointApi();
 				await createServices(bucket).sessions.markSandboxReclaimed(
 					pid,
-					session.session_id as SessionId,
+					session.session_id,
 					new Date().toISOString(),
 				);
 				await expectError(await fetchCreds(), 403, 'FORBIDDEN');
@@ -6312,7 +6330,7 @@ describe('Session routes', () => {
 					new Date((claims.exp + 3600) * 1000).toISOString(),
 				);
 				expect(extended.authorization_expires_at).toBe(stored.authorization_expires_at);
-				await expectOk<ApiSession>(await request('POST', sessionsPath()));
+				await expectOk(await request('POST', sessionsPath()));
 				expect(
 					(await services.sessions.getSession(pid, session.session_id)).authorization_expires_at,
 				).toBe(stored.authorization_expires_at);
@@ -6453,7 +6471,7 @@ describe('Session routes', () => {
 				},
 			}).request;
 
-			const data = await expectOk<ApiSession>(await req('POST', sessionsPath()));
+			const data = await expectCreatedSession(await req('POST', sessionsPath()));
 			expect(data.ephemeral).toBe(true);
 			expect(
 				calls.setEnvVars.flatMap(Object.keys).filter((name) => name.startsWith('AWS_')),
@@ -6470,7 +6488,7 @@ describe('Session routes', () => {
 				compute: fakeComputeFrom(instance),
 			}).request;
 
-			await expectOk<ApiSession>(await req('POST', sessionsPath()));
+			await expectOk(await req('POST', sessionsPath()));
 			expect(calls.setEnvVars.flatMap(Object.keys)).not.toContain('AWS_ACCESS_KEY_ID');
 		});
 	});

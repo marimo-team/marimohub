@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AesGcmSecretCodec, defaultRegistry, ProjectIntegrationsStore } from '@marimo-hub/core';
-import type { IntegrationReconciliationPlan } from '@marimo-hub/core';
+
 import { ACTOR, uid } from '@marimo-hub/core/testing';
 import { createInitializedBucket, createTestApi, expectOk } from '../testing';
 
@@ -22,8 +22,9 @@ async function setup(userId = ACTOR) {
 		codec: new AesGcmSecretCodec({ kek: 'sFjp5R6eWYvc9SGtfeYEsQQlMKB8MfP4FdFAD7JAjsw=' }),
 	});
 	const { request } = createTestApi({ bucket, userId, deps: { integrations } });
-	const project = await expectOk<{ id: string }>(
+	const project = await expectOk(
 		await request('POST', '/projects', { name: 'P', description: '' }),
+		'projects.create',
 		201,
 	);
 	return {
@@ -38,20 +39,23 @@ async function setup(userId = ACTOR) {
 describe('integration reconciliation routes', () => {
 	it('previews, applies and rejects stale state using safe envelopes', async () => {
 		const { request, path, pid } = await setup();
-		const plan = await expectOk<IntegrationReconciliationPlan>(
+		const plan = await expectOk(
 			await request('POST', `${path}plan`, desired),
+			'integrations.reconcile.plan',
 		);
 		expect(plan.action).toBe('create');
 		expect(JSON.stringify(plan)).not.toContain('private-value');
 		const result = await expectOk(
 			await request('POST', `${path}apply`, { desired, expected: plan.precondition }),
+			'integrations.reconcile.apply',
 		);
 		expect(result).toMatchObject({ action: 'created', current_version: 1 });
 		expect(
 			(await request('POST', `${path}apply`, { desired, expected: plan.precondition })).status,
 		).toBe(412);
-		const next = await expectOk<IntegrationReconciliationPlan>(
+		const next = await expectOk(
 			await request('POST', `${path}plan`, desired),
+			'integrations.reconcile.plan',
 		);
 		expect(next.action).toBe('unchanged');
 		expect(
@@ -59,8 +63,9 @@ describe('integration reconciliation routes', () => {
 				await request('POST', `${path}apply`, { desired, expected: next.precondition }),
 			),
 		).toMatchObject({ action: 'unchanged' });
-		const events = await expectOk<{ event: string }[]>(
+		const events = await expectOk(
 			await request('GET', `/projects/${pid}/events`),
+			'projects.audit.list',
 		);
 		expect(events.filter((event) => event.event === 'integration.create')).toHaveLength(1);
 		expect(events.filter((event) => event.event === 'integration.update')).toHaveLength(0);
@@ -138,12 +143,14 @@ it.each([
 });
 it('rejects a stale existing revision without writing or auditing an update', async () => {
 	const { request, path, pid, integrations } = await setup();
-	const plan = await expectOk<IntegrationReconciliationPlan>(
+	const plan = await expectOk(
 		await request('POST', `${path}plan`, desired),
+		'integrations.reconcile.plan',
 	);
 	await expectOk(await request('POST', `${path}apply`, { desired, expected: plan.precondition }));
-	const stale = await expectOk<IntegrationReconciliationPlan>(
+	const stale = await expectOk(
 		await request('POST', `${path}plan`, desired),
+		'integrations.reconcile.plan',
 	);
 	const changed = { ...desired, enabled: false };
 	await expectOk(
@@ -154,8 +161,9 @@ it('rejects a stale existing revision without writing or auditing an update', as
 		(await request('POST', `${path}apply`, { desired, expected: stale.precondition })).status,
 	).toBe(412);
 	expect(update).not.toHaveBeenCalled();
-	const events = await expectOk<{ event: string }[]>(
+	const events = await expectOk(
 		await request('GET', `/projects/${pid}/events`),
+		'projects.audit.list',
 	);
 	expect(events.filter((event) => event.event === 'integration.update')).toHaveLength(1);
 });
