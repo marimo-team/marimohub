@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 /**
  * Publishes each kernel at its public hostname with a Kubernetes Ingress.
  *
@@ -146,16 +147,27 @@ export function createKernelIngressPublisher(
 			if (res.status !== 200) {
 				throw new Error(`listing sandbox Services failed (HTTP ${res.status}): ${res.body}`);
 			}
-			const list = JSON.parse(res.body) as {
-				items: { metadata: { name: string; uid: string } }[];
-			};
+			const list: unknown = JSON.parse(res.body);
+			if (!isRecord(list) || !Array.isArray(list.items))
+				throw new Error('Invalid Kubernetes Service list');
 			if (list.items.length > 1) {
 				throw new Error(
 					`expected one Service for sandbox ${sandboxId} in ${ns}, found ${list.items.length}`,
 				);
 			}
-			const svc = list.items[0];
-			if (svc) return { name: svc.metadata.name, uid: svc.metadata.uid };
+			if (list.items.length === 1) {
+				const svc: unknown = list.items[0];
+				const metadata = isRecord(svc) ? svc.metadata : undefined;
+				if (
+					!isRecord(metadata) ||
+					typeof metadata.name !== 'string' ||
+					!metadata.name ||
+					typeof metadata.uid !== 'string' ||
+					!metadata.uid
+				)
+					throw new Error('Invalid Kubernetes Service metadata');
+				return { name: metadata.name, uid: metadata.uid };
+			}
 			if (attempt >= retries) {
 				throw new Error(`no Service for sandbox ${sandboxId} in ${ns} after ${retries} retries`);
 			}

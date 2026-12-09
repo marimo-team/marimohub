@@ -23,6 +23,7 @@ import type {
 	V1Service,
 	V1Status,
 } from '@kubernetes/client-node';
+import { isRecord } from '@marimo-hub/core/validation';
 import { NotFoundError } from '@marimo-hub/core/errors';
 import { SandboxId } from '@marimo-hub/core/ids';
 import {
@@ -76,11 +77,10 @@ function addExecSocketListener(
 
 function execSocketError(value: unknown): Error {
 	if (value instanceof Error) return value;
-	if (typeof value === 'object' && value !== null) {
-		const event = value as { error?: unknown; message?: unknown };
-		if (event.error instanceof Error) return event.error;
-		if (typeof event.message === 'string' && event.message) return new Error(event.message);
-		if (typeof event.error === 'string' && event.error) return new Error(event.error);
+	if (isRecord(value)) {
+		if (value.error instanceof Error) return value.error;
+		if (typeof value.message === 'string' && value.message) return new Error(value.message);
+		if (typeof value.error === 'string' && value.error) return new Error(value.error);
 		return new Error('exec WebSocket error');
 	}
 	return new Error(String(value));
@@ -88,7 +88,7 @@ function execSocketError(value: unknown): Error {
 
 /** True when an error is a k8s API error with the given HTTP status code. */
 function hasCode(err: unknown, code: number): boolean {
-	return typeof err === 'object' && (err as { code?: unknown })?.code === code;
+	return isRecord(err) && err.code === code;
 }
 
 function buildResources(r: EnsureSandboxOptions['resources']): V1Container['resources'] {
@@ -231,6 +231,20 @@ function collector(accept: (bytes: number) => boolean): { stream: Writable; text
 	return { stream, text: () => Buffer.concat(chunks).toString('utf-8') };
 }
 
+const sdkExports = [
+	'KubeConfig',
+	'CoreV1Api',
+	'NetworkingV1Api',
+	'Exec',
+	'Observable',
+	'setHeaderOptions',
+] as const;
+type KubernetesSdk = Pick<typeof K8s, (typeof sdkExports)[number]>;
+
+function isKubernetesSdk(value: unknown): value is KubernetesSdk {
+	return isRecord(value) && sdkExports.every((key) => typeof value[key] === 'function');
+}
+
 /**
  * Load `@kubernetes/client-node` at runtime (never bundled) and build the API
  * handles. The variable specifier + the optional-dependency contract keep it out
@@ -238,15 +252,16 @@ function collector(accept: (bytes: number) => boolean): { stream: Writable; text
  */
 async function loadApis() {
 	const moduleName = ['@kubernetes', 'client-node'].join('/');
-	let k8s: typeof K8s;
+	let k8s: unknown;
 	try {
-		k8s = (await import(/* @vite-ignore */ moduleName)) as typeof K8s;
+		k8s = await import(/* @vite-ignore */ moduleName);
 	} catch {
 		throw new Error(
 			"MARIMOHUB_COMPUTE_BACKEND=kubernetes requires the '@kubernetes/client-node' package. " +
 				'Run `pnpm add @kubernetes/client-node` and bake it into the server image to use this backend.',
 		);
 	}
+	if (!isKubernetesSdk(k8s)) throw new Error('Incompatible @kubernetes/client-node SDK exports');
 	const kc = new k8s.KubeConfig();
 	// Prefer the in-cluster service account (production); fall back to the local
 	// kubeconfig (dev). loadFromCluster throws off-cluster, so guard it.

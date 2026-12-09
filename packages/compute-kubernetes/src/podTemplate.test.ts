@@ -51,6 +51,14 @@ describe('parsePodTemplate', () => {
 		['empty object', {}],
 		['empty spec', { spec: {} }],
 		[
+			'topology spread',
+			withSpec({
+				topologySpreadConstraints: [
+					{ maxSkew: 1, topologyKey: 'zone', whenUnsatisfiable: 'ScheduleAnyway', minDomains: 2 },
+				],
+			}),
+		],
+		[
 			'metadata only',
 			{ metadata: { labels: { team: 'data' }, annotations: { 'example.com/id': '123' } } },
 		],
@@ -314,6 +322,10 @@ describe('validatePodTemplate', () => {
 		['serviceAccount alias', withSpec({ serviceAccount: 'kernel' })],
 		['restart policy', withSpec({ restartPolicy: 'Always' })],
 		['string boolean', withSpec({ automountServiceAccountToken: 'false' })],
+		[
+			'incomplete topology spread',
+			withSpec({ topologySpreadConstraints: [{ topologyKey: 'zone' }] }),
+		],
 		['negative grace', withSpec({ terminationGracePeriodSeconds: -1 })],
 		['fractional UID', withSpec({ securityContext: { runAsUser: 1.5 } })],
 		['string UID', withSpec({ securityContext: { runAsUser: '1000' } })],

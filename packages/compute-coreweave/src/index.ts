@@ -628,6 +628,16 @@ function reconnectSandboxId(reference: string, hubId: SandboxId): string | undef
 	return undefined;
 }
 
+const emptyCounters = {
+	reconnect_by_reference: 0,
+	reconnect_by_lookup: 0,
+	file_writes: 0,
+	file_write_waves: 0,
+	env_writes: 0,
+	stream_execs: 0,
+	status_polls: 0,
+};
+
 class CoreWeaveSandboxInstance implements SandboxInstance {
 	readonly supportsBucketMount = false;
 	readonly supportsLaunchSetupOutput = true;
@@ -642,15 +652,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 	private packedWritesAvailable = true;
 	/** Blocking commands sent to this sandbox — one wide-event field per provision. */
 	private execCount = 0;
-	private counters = {
-		reconnect_by_reference: 0,
-		reconnect_by_lookup: 0,
-		file_writes: 0,
-		file_write_waves: 0,
-		env_writes: 0,
-		stream_execs: 0,
-		status_polls: 0,
-	};
+	private counters = { ...emptyCounters };
 	private firstDataplaneStarted = false;
 	private dataplaneTimings: Timings = {};
 	private readonly exposures = new Map<string, Promise<void>>();
@@ -846,8 +848,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 
 	drainCounters(): Record<string, number> {
 		const counters = { execs: this.execCount, ...this.counters };
-		for (const key of Object.keys(this.counters) as (keyof typeof this.counters)[])
-			this.counters[key] = 0;
+		this.counters = { ...emptyCounters };
 		this.execCount = 0;
 		return counters;
 	}
@@ -1767,15 +1768,11 @@ export class CoreWeaveCompute implements SandboxProvider {
 			const apiKey = this.config.apiKey.trim();
 			if (!apiKey) throw new CWSandboxConfigurationError('CWSandbox API key is required.');
 			const baseUrl = this.config.baseUrl?.trim().replace(/\/+$/, '') || DEFAULT_BASE_URL;
-			// The real SDK client exposes the CoreWeaveClient surface at runtime; one
-			// controlled cast at the construction boundary avoids overload-variance
-			// friction between the SDK's broad signatures and our narrow seam.
-			// oxlint-disable-next-line quality/no-chained-type-assertions
 			const sdk = createSandboxClient({
 				apiKey,
 				baseUrl,
 				dataPlaneMode: this.config.dataPlaneMode ?? 'auto',
-			}) as unknown as CoreWeaveClient;
+			});
 			this.client = instrumentCoreWeaveClient(sdk, baseUrl);
 		}
 		return this.client;
