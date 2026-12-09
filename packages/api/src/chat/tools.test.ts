@@ -34,8 +34,9 @@ async function session(
 ) {
 	const bucket = await createInitializedBucket();
 	const api = createTestApi({ bucket, deps: overrides });
-	const created = await expectOk<{ id: string }>(
+	const created = await expectOk(
 		await api.request('POST', '/projects', { name: 'Sales', description: 'd' }),
+		'projects.create',
 		201,
 	);
 	const project = await api.deps.services.projects.getProject(created.id as never);

@@ -686,12 +686,16 @@ function mountDocumentedRoutes(app: ReturnType<typeof createApp>) {
 	});
 }
 
-export function generateOpenApiDocument(): Record<string, unknown> {
+export function createDocumentedApi() {
 	const app = createApp();
 	app.route(API_PREFIX, themeApp);
 	app.route('/', webManifestApp);
 	app.route('/api/sync/git/v1', gitSyncApp);
 	app.route('/api/cli/v1', cliTokenApp);
 	mountDocumentedRoutes(app);
-	return { ...app.getOpenAPI31Document(OPENAPI_DOC) };
+	return app;
+}
+
+export function generateOpenApiDocument(): Record<string, unknown> {
+	return { ...createDocumentedApi().getOpenAPI31Document(OPENAPI_DOC) };
 }

@@ -8,8 +8,8 @@ import {
 	expectError,
 	expectOk,
 	expectPage,
+	expectCreatedSession,
 } from '../testing';
-import type { SessionCreateResult } from './sessions';
 
 const theme = {
 	...DEFAULT_THEME_CONFIG,
@@ -68,7 +68,10 @@ describe('configured session links', () => {
 				},
 			},
 		});
-		const data = await expectOk(await request('GET', `${path}/${session.session_id}`));
+		const data = await expectOk(
+			await request('GET', `${path}/${session.session_id}`),
+			'sessions.get',
+		);
 		expect(data.links).toEqual([
 			{ id: 'logs', label: 'Logs', href: `https://logs.example/${session.session_id}` },
 		]);
@@ -81,10 +84,12 @@ describe('configured session links', () => {
 		const session = await seedSession();
 		const { request } = createTestApi({ bucket, userId: user, deps: { theme } });
 		const sessionPath = `${path}/${session.session_id}`;
-		expect((await expectOk(await request('GET', sessionPath))).links).toHaveLength(1);
+		expect((await expectOk(await request('GET', sessionPath), 'sessions.get')).links).toHaveLength(
+			1,
+		);
 
 		await deps.services.projects.updateMemberRole(pid, user, 'viewer', ACTOR);
-		const downgraded = await expectOk(await request('GET', sessionPath));
+		const downgraded = await expectOk(await request('GET', sessionPath), 'sessions.get');
 		expect(downgraded.can.attach).toBe(false);
 		expect(downgraded).not.toHaveProperty('links');
 		await expectError(await request('POST', `${sessionPath}/heartbeat`), 403, 'FORBIDDEN');
@@ -138,8 +143,8 @@ describe('configured session links', () => {
 			replacement.request('GET', sessionPath),
 			disabled.request('GET', sessionPath),
 		]);
-		expect((await expectOk(original)).links[0].id).toBe('lookout');
-		expect((await expectOk(changed)).links).toEqual([
+		expect((await expectOk(original, 'sessions.get')).links?.[0].id).toBe('lookout');
+		expect((await expectOk(changed, 'sessions.get')).links).toEqual([
 			{ id: 'new', label: 'New console', href: `https://new.example/${session.session_id}` },
 		]);
 		expect(await expectOk(removed)).not.toHaveProperty('links');
@@ -147,7 +152,7 @@ describe('configured session links', () => {
 
 	it('resolves links on create, reuse, get, list, and heartbeat without storing them', async () => {
 		const { request, deps, pid, nid, path } = await setup();
-		const created = await expectOk<SessionCreateResult>(await request('POST', path));
+		const created = await expectCreatedSession(await request('POST', path));
 		const stored = await deps.services.sessions.getSession(
 			pid,
 			SessionId.parse(created.session_id),
@@ -161,9 +166,12 @@ describe('configured session links', () => {
 		];
 		expect(created.links).toEqual(links);
 		expect(stored).not.toHaveProperty('links');
-		const reused = await expectOk(await request('POST', path));
+		const reused = await expectCreatedSession(await request('POST', path));
 		expect(reused).toMatchObject({ reused: true, links });
-		const fetched = await expectOk(await request('GET', `${path}/${created.session_id}`));
+		const fetched = await expectOk(
+			await request('GET', `${path}/${created.session_id}`),
+			'sessions.get',
+		);
 		expect(fetched.links).toEqual(links);
 		expect(fetched).not.toHaveProperty('sandbox_id');
 		expect(fetched).not.toHaveProperty('href_template');
@@ -172,6 +180,7 @@ describe('configured session links', () => {
 		]);
 		const heartbeat = await expectOk(
 			await request('POST', `${path}/${created.session_id}/heartbeat`),
+			'sessions.heartbeat',
 		);
 		expect(heartbeat.links).toEqual(links);
 	});
@@ -179,14 +188,20 @@ describe('configured session links', () => {
 	it('keeps links available before readiness and after failure', async () => {
 		const { request, deps, pid, path, seedSession } = await setup();
 		const session = await seedSession();
-		const starting = await expectOk(await request('GET', `${path}/${session.session_id}`));
+		const starting = await expectOk(
+			await request('GET', `${path}/${session.session_id}`),
+			'sessions.get',
+		);
 		expect(starting.status).toBe('starting');
 		expect(starting.links).toHaveLength(1);
 		await deps.services.sessions.markFailed(pid, session.session_id, {
 			code: 'PROVISION_FAILED',
 			message: 'Could not schedule the kernel',
 		});
-		const failed = await expectOk(await request('GET', `${path}/${session.session_id}`));
+		const failed = await expectOk(
+			await request('GET', `${path}/${session.session_id}`),
+			'sessions.get',
+		);
 		expect(failed.status).toBe('failed');
 		expect(failed.links).toEqual(starting.links);
 	});
@@ -199,10 +214,16 @@ describe('configured session links', () => {
 			userId: uid('another-editor'),
 			deps: { theme, policy: { defaultRole: 'editor' } },
 		});
-		const fetched = await expectOk(await request('GET', `${path}/${session.session_id}`));
+		const fetched = await expectOk(
+			await request('GET', `${path}/${session.session_id}`),
+			'sessions.get',
+		);
 		expect(fetched.can.attach).toBe(false);
 		expect(fetched).not.toHaveProperty('links');
-		const listed = await expectPage(await request('GET', `/projects/${pid}/sessions`));
+		const listed = await expectPage(
+			await request('GET', `/projects/${pid}/sessions`),
+			'sessions.list',
+		);
 		expect(listed).toHaveLength(1);
 		expect(listed[0]).not.toHaveProperty('links');
 	});

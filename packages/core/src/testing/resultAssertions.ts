@@ -6,6 +6,10 @@ import type {
 	SandboxLaunchResult,
 } from '../ports/sandbox';
 
+function expectFields(received: Record<string, unknown>, expected: Record<string, unknown>) {
+	for (const [key, value] of Object.entries(expected)) expect(received[key], key).toEqual(value);
+}
+
 export function expectExecResult(received: ExecResult, expected: Partial<ExecResult> = {}): void {
 	expect(typeof received.success).toBe('boolean');
 	expect(typeof received.stdout).toBe('string');
@@ -13,9 +17,7 @@ export function expectExecResult(received: ExecResult, expected: Partial<ExecRes
 	if (!received.success) {
 		expect(['COMMAND_FAILED', 'SPAWN_FAILED', 'BACKEND_ERROR']).toContain(received.error.code);
 	}
-	for (const key of Object.keys(expected) as (keyof ExecResult)[]) {
-		expect(received[key], key).toEqual(expected[key]);
-	}
+	expectFields(received, expected);
 }
 
 export function expectFileResult(
@@ -27,9 +29,7 @@ export function expectFileResult(
 	if (!received.success) {
 		expect(['NOT_FOUND', 'READ_FAILED', 'BACKEND_ERROR']).toContain(received.error.code);
 	}
-	for (const key of Object.keys(expected) as (keyof ReadFileResult)[]) {
-		expect(received[key], key).toEqual(expected[key]);
-	}
+	expectFields(received, expected);
 }
 
 export function expectLaunchResult(
@@ -52,9 +52,7 @@ export function expectLaunchResult(
 		expect(typeof received.stderr).toBe('string');
 		if (received.exitCode !== undefined) expect(typeof received.exitCode).toBe('number');
 	}
-	for (const key of Object.keys(expected) as (keyof SandboxLaunchResult)[]) {
-		expect(received[key], key).toEqual(expected[key]);
-	}
+	expectFields(received, expected);
 }
 
 export function expectListFilesResult(
@@ -73,7 +71,5 @@ export function expectListFilesResult(
 		expect(['file', 'directory', 'symlink', 'other']).toContain(file.type);
 		expect(typeof file.size).toBe('number');
 	}
-	for (const key of Object.keys(expected) as (keyof ListFilesResult)[]) {
-		expect(received[key], key).toEqual(expected[key]);
-	}
+	expectFields(received, expected);
 }

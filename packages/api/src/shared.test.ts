@@ -479,19 +479,21 @@ describe('createApp defaultHook', () => {
 describe('retireLiveSessions lifecycle filter', () => {
 	it('destroys a running editor session without capture when its notebook is deleted', async () => {
 		const { request, deps } = createTestApi();
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await request('POST', '/projects', { name: 'EditorProj', description: 'd' }),
+			'projects.create',
 			201,
 		);
 		const create = async () =>
 			NotebookId.parse(
 				(
-					await expectOk<{ id: string }>(
+					await expectOk(
 						await request('POST', `/projects/${project.id}/notebooks`, {
 							title: 'N',
 							description: '',
 							code: '',
 						}),
+						'notebooks.create',
 						201,
 					)
 				).id,
@@ -598,16 +600,18 @@ describe('retireLiveSessions lifecycle filter', () => {
 
 	it('retires an app session that is still starting when the project is deleted', async () => {
 		const { request, deps } = createTestApi();
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await request('POST', '/projects', { name: 'AppProj', description: 'd' }),
+			'projects.create',
 			201,
 		);
-		const notebook = await expectOk<{ id: string }>(
+		const notebook = await expectOk(
 			await request('POST', `/projects/${project.id}/notebooks`, {
 				title: 'N',
 				description: '',
 				code: '',
 			}),
+			'notebooks.create',
 			201,
 		);
 		const pid = ProjectId.parse(project.id);

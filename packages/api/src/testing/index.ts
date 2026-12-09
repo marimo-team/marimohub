@@ -1,5 +1,9 @@
+import { z } from 'zod';
+import { ErrorResponseSchema } from '../shared';
+import { validateResponse } from './responseData';
+import type { DefaultOperation, Operation, ResponseData, SuccessStatus } from './responseData';
 import { expect } from 'vitest';
-import { CatalogService, createServices } from '@marimo-hub/core';
+import { CatalogService, createServices, SessionId } from '@marimo-hub/core';
 import type {
 	AuthenticatedPrincipal,
 	Authenticator,
@@ -58,7 +62,7 @@ export interface TestWifOptions {
 	defaultEnabled?: boolean;
 	exchange?: CredentialBroker['exchange'];
 	mint?: () => Promise<string>;
-	jwks?: () => Promise<unknown>;
+	jwks?: WorkloadIdentityIssuer['jwks'];
 	issuerUrl?: string;
 	audience?: string;
 	storage?: FederationTarget['storage'];
@@ -75,7 +79,7 @@ export function makeTestWif(options: TestWifOptions = {}): WifConfig {
 		issuer: {
 			mint: options.mint ?? (async () => 'jwt'),
 			jwks: options.jwks ?? (async () => ({ keys: [] })),
-		} as unknown as WorkloadIdentityIssuer,
+		},
 		issuerUrl: options.issuerUrl ?? 'https://hub.example.com',
 		target: {
 			broker: {
@@ -169,36 +173,75 @@ export function createTestApi(options: TestApiOptions = {}) {
 	return { app, bucket, deps, request };
 }
 
-/**
- * Assert a `{ success: true, data }` envelope at `status` (default 200) and
- * return `data`.
- */
-export async function expectOk<T = any>(res: Response, status = 200): Promise<T> {
-	expect(res.status).toBe(status);
-	const json = (await res.json()) as { success: boolean; data: T };
-	expect(json.success).toBe(true);
-	return json.data;
+type Decoder<T> = (value: unknown) => T;
+type Expected = number | Operation | Decoder<unknown>;
+const successEnvelope = z.looseObject({ success: z.literal(true) });
+const page = z.object({ items: z.array(z.unknown()), next_cursor: z.string().nullable() });
+
+export function expectOk(res: Response, status?: number): Promise<unknown>;
+export function expectOk<T>(res: Response, decode: Decoder<T>, status?: number): Promise<T>;
+export function expectOk<K extends DefaultOperation>(
+	res: Response,
+	operation: K,
+): Promise<ResponseData<K, 200>>;
+export function expectOk<K extends Operation, S extends SuccessStatus<K>>(
+	res: Response,
+	operation: K,
+	status: S,
+): Promise<ResponseData<K, S>>;
+export function expectOk(res: Response, expected: Expected = 200, status = 200): Promise<unknown> {
+	return readOk(res, expected, status);
+}
+async function readOk(res: Response, expected: Expected, status: number): Promise<unknown> {
+	const code = typeof expected === 'number' ? expected : status;
+	expect(res.status).toBe(code);
+	const envelope: unknown = await res.json();
+	const { data } = successEnvelope.parse(envelope);
+	// Preserve extra wire fields so tests can detect leaked data.
+	if (typeof expected === 'string') validateResponse(expected, code, envelope);
+	return typeof expected === 'function' ? expected(data) : data;
+}
+export async function expectCreatedSession(response: Response) {
+	const session = await expectOk(response, 'sessions.create');
+	return { ...session, session_id: SessionId.parse(session.session_id) };
 }
 
-/**
- * Assert a paginated `{ success, data: { items, next_cursor } }` envelope and
- * return the `items` array.
- */
-export async function expectPage<T = any>(res: Response, status = 200): Promise<T[]> {
-	const data = await expectOk<{ items: T[]; next_cursor: string | null }>(res, status);
-	return data.items;
+export async function expectAppAdmission(response: Response) {
+	const session = await expectCreatedSession(response);
+	if (!session.app_assignment) throw new Error('Missing app assignment');
+	return { ...session, app_assignment: session.app_assignment };
 }
 
-/**
- * Assert a `{ success: false, error }` envelope at `status`, optionally checking
- * `error.code`. Returns the error object.
- */
-export async function expectError(res: Response, status: number, code?: string): Promise<any> {
+type Items<T> = T extends { items: (infer I)[] } ? I[] : never;
+export function expectPage(res: Response, status?: number): Promise<unknown[]>;
+export function expectPage<T>(res: Response, decodeItem: Decoder<T>, status?: number): Promise<T[]>;
+export function expectPage<K extends DefaultOperation>(
+	res: Response,
+	operation: K,
+): Promise<Items<ResponseData<K, 200>>>;
+export function expectPage<K extends Operation, S extends SuccessStatus<K>>(
+	res: Response,
+	operation: K,
+	status: S,
+): Promise<Items<ResponseData<K, S>>>;
+export async function expectPage(
+	res: Response,
+	expected: Expected = 200,
+	status = 200,
+): Promise<unknown[]> {
+	const { items } = page.parse(
+		await readOk(res, typeof expected === 'function' ? status : expected, status),
+	);
+	return typeof expected === 'function' ? items.map((item) => expected(item)) : items;
+}
+const errorEnvelope = ErrorResponseSchema.extend({
+	error: ErrorResponseSchema.shape.error.loose(),
+});
+export async function expectError(res: Response, status: number, code?: string) {
 	expect(res.status).toBe(status);
-	const json = (await res.json()) as { success: boolean; error: { code: string } };
-	expect(json.success).toBe(false);
-	if (code) expect(json.error.code).toBe(code);
-	return json.error;
+	const { error } = errorEnvelope.parse(await res.json());
+	if (code) expect(error.code).toBe(code);
+	return error;
 }
 
 interface RequestableApp {

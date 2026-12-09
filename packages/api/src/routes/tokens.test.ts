@@ -12,15 +12,6 @@ import {
 	makeTestDeps,
 } from '../testing';
 
-interface TokenMeta {
-	id: string;
-	name: string;
-	created_at: string;
-	expires_at?: string;
-	last_used_at?: string;
-	grant?: { actions: string[] | '*'; projects: string[] | '*' };
-}
-
 const FULL_GRANT = { actions: '*' as const, projects: '*' as const };
 
 describe('Token routes', () => {
@@ -36,8 +27,9 @@ describe('Token routes', () => {
 	});
 
 	it('POST /me/tokens returns the plaintext exactly once, with metadata', async () => {
-		const data = await expectOk<TokenMeta & { token: string }>(
+		const data = await expectOk(
 			await request('POST', '/me/tokens', { name: 'ci' }),
+			'auth.tokens.create',
 			201,
 		);
 
@@ -46,14 +38,15 @@ describe('Token routes', () => {
 		expect(data.token).toMatch(/^mhub_pat_[0-9A-Z]{26}_[0-9a-z]{32}$/);
 
 		// The list never carries the token or hash again.
-		const listed = await expectOk<TokenMeta[]>(await request('GET', '/me/tokens'));
+		const listed = await expectOk(await request('GET', '/me/tokens'), 'auth.tokens.list');
 		expect(listed).toHaveLength(1);
 		expect(Object.keys(listed[0]).sort()).toEqual(['created_at', 'id', 'name']);
 	});
 
 	it('POST /me/tokens stamps expires_at from expires_in_days', async () => {
-		const data = await expectOk<TokenMeta>(
+		const data = await expectOk(
 			await request('POST', '/me/tokens', { name: 'short', expires_in_days: 30 }),
+			'auth.tokens.create',
 			201,
 		);
 		expect(data.expires_at).toBeTruthy();
@@ -70,19 +63,21 @@ describe('Token routes', () => {
 	});
 
 	it('creates and lists a v2 token with an explicit grant', async () => {
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await request('POST', '/projects', { name: 'Scoped', description: 'd' }),
+			'projects.create',
 			201,
 		);
 		const grant = { actions: ['project.read'], projects: [project.id] };
-		const created = await expectOk<TokenMeta & { token: string }>(
+		const created = await expectOk(
 			await request('POST', '/me/tokens/scoped', { name: 'read-only', grant }),
+			'auth.tokens.createScoped',
 			201,
 		);
 		expect(created.grant).toEqual(grant);
-		expect((await expectOk<TokenMeta[]>(await request('GET', '/me/tokens')))[0].grant).toEqual(
-			grant,
-		);
+		expect(
+			(await expectOk(await request('GET', '/me/tokens'), 'auth.tokens.list'))[0].grant,
+		).toEqual(grant);
 	});
 
 	it.each([
@@ -124,8 +119,9 @@ describe('Token routes', () => {
 	it('does not disclose an inaccessible selected project', async () => {
 		const other = createTestApi({ bucket, userId: uid('sub-other') });
 		await other.request('GET', '/me');
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await other.request('POST', '/projects', { name: 'Other', description: 'd' }),
+			'projects.create',
 			201,
 		);
 		await expectError(
@@ -151,8 +147,9 @@ describe('Token routes', () => {
 	});
 
 	it('trims surrounding whitespace from the name', async () => {
-		const data = await expectOk<TokenMeta>(
+		const data = await expectOk(
 			await request('POST', '/me/tokens', { name: '  ci-deploy  ' }),
+			'auth.tokens.create',
 			201,
 		);
 		expect(data.name).toBe('ci-deploy');
@@ -168,8 +165,9 @@ describe('Token routes', () => {
 	});
 
 	it('accepts the max expiry (3650 days)', async () => {
-		const data = await expectOk<TokenMeta>(
+		const data = await expectOk(
 			await request('POST', '/me/tokens', { name: 'long', expires_in_days: 3650 }),
+			'auth.tokens.create',
 			201,
 		);
 		expect(data.expires_at).toBeTruthy();
@@ -214,13 +212,14 @@ describe('Token routes', () => {
 		await other('GET', '/me');
 		await other('POST', '/me/tokens', { name: 'theirs' });
 
-		const mine = await expectOk<TokenMeta[]>(await request('GET', '/me/tokens'));
+		const mine = await expectOk(await request('GET', '/me/tokens'), 'auth.tokens.list');
 		expect(mine.map((t) => t.name)).toEqual(['mine']);
 	});
 
 	it('DELETE /me/tokens/{tokenId} revokes own tokens; 404 for others', async () => {
-		const created = await expectOk<TokenMeta>(
+		const created = await expectOk(
 			await request('POST', '/me/tokens', { name: 'doomed' }),
+			'auth.tokens.create',
 			201,
 		);
 
@@ -228,7 +227,7 @@ describe('Token routes', () => {
 		await expectError(await other('DELETE', `/me/tokens/${created.id}`), 404, 'NOT_FOUND');
 
 		expect((await request('DELETE', `/me/tokens/${created.id}`)).status).toBe(200);
-		expect(await expectOk<TokenMeta[]>(await request('GET', '/me/tokens'))).toEqual([]);
+		expect(await expectOk(await request('GET', '/me/tokens'))).toEqual([]);
 	});
 
 	it('enforces one per-user cap across legacy and scoped tokens', async () => {
@@ -258,8 +257,9 @@ describe('Token routes', () => {
 	it('emits token.create / token.revoke audit events', async () => {
 		const { deps, request: req } = createTestApi({ bucket, userId: ACTOR });
 		await req('GET', '/me');
-		const created = await expectOk<TokenMeta>(
+		const created = await expectOk(
 			await req('POST', '/me/tokens', { name: 'audited' }),
+			'auth.tokens.create',
 			201,
 		);
 		await req('DELETE', `/me/tokens/${created.id}`);
@@ -299,8 +299,9 @@ describe('Token routes', () => {
 				}),
 			});
 			await session.request('GET', '/me');
-			({ token } = await expectOk<{ token: string }>(
+			({ token } = await expectOk(
 				await session.request('POST', '/me/tokens', { name: 'ci' }),
+				'auth.tokens.create',
 				201,
 			));
 			patRequestWith = (scheme) => async (method, path, body) =>
@@ -316,7 +317,7 @@ describe('Token routes', () => {
 		});
 
 		it('a PAT authenticates as the issuing user', async () => {
-			const me = await expectOk<{ id: string; email: string }>(await patRequest('GET', '/me'));
+			const me = await expectOk(await patRequest('GET', '/me'), 'me');
 			expect(me.id).toBe(ACTOR);
 			expect(me.email).toBe(`${ACTOR}@example.com`);
 		});
@@ -379,7 +380,7 @@ describe('Token routes', () => {
 
 		it('a revoked PAT stops working', async () => {
 			const session = createTestApi({ bucket, userId: ACTOR }).request;
-			const [{ id }] = await expectOk<TokenMeta[]>(await session('GET', '/me/tokens'));
+			const [{ id }] = await expectOk(await session('GET', '/me/tokens'), 'auth.tokens.list');
 			await session('DELETE', `/me/tokens/${id}`);
 			await expectError(await patRequest('GET', '/me'), 401, 'UNAUTHORIZED');
 		});
@@ -403,7 +404,7 @@ describe('Token routes', () => {
 			const res = await composedGod.request(`/api/v1/projects/${foreign.id}`, {
 				headers: { authorization: `Bearer ${token}` },
 			});
-			expect((await expectOk<{ your_role: string }>(res)).your_role).toBe('admin');
+			expect((await expectOk(res, 'projects.get')).your_role).toBe('admin');
 		});
 
 		it('a scoped PAT filters projects before pagination and limits a super admin', async () => {
@@ -412,19 +413,22 @@ describe('Token routes', () => {
 				userId: ACTOR,
 				deps: { policy: { superAdmins: [ACTOR] } },
 			});
-			const allowed = await expectOk<{ id: string }>(
+			const allowed = await expectOk(
 				await session.request('POST', '/projects', { name: 'Allowed', description: 'd' }),
+				'projects.create',
 				201,
 			);
-			const hidden = await expectOk<{ id: string }>(
+			const hidden = await expectOk(
 				await session.request('POST', '/projects', { name: 'Hidden', description: 'd' }),
+				'projects.create',
 				201,
 			);
-			const scoped = await expectOk<{ token: string }>(
+			const scoped = await expectOk(
 				await session.request('POST', '/me/tokens/scoped', {
 					name: 'one-project-reader',
 					grant: { actions: ['project.read'], projects: [allowed.id] },
 				}),
+				'auth.tokens.createScoped',
 				201,
 			);
 			const app = createApi({
@@ -444,7 +448,7 @@ describe('Token routes', () => {
 				});
 
 			expect(
-				(await expectPage<{ id: string }>(await scopedRequest('GET', '/projects?limit=1'))).map(
+				(await expectPage(await scopedRequest('GET', '/projects?limit=1'), 'projects.list')).map(
 					(project) => project.id,
 				),
 			).toEqual([allowed.id]);
@@ -460,11 +464,12 @@ describe('Token routes', () => {
 
 		it('a scoped PAT without project.read cannot list projects', async () => {
 			const session = createTestApi({ bucket, userId: ACTOR });
-			const scoped = await expectOk<{ token: string }>(
+			const scoped = await expectOk(
 				await session.request('POST', '/me/tokens/scoped', {
 					name: 'no-read',
 					grant: { actions: [], projects: '*' },
 				}),
+				'auth.tokens.createScoped',
 				201,
 			);
 			const app = createApi({

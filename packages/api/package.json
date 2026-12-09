@@ -35,6 +35,7 @@
 	},
 	"devDependencies": {
 		"@ai-sdk/provider": "catalog:",
+		"@marimo-hub/client": "workspace:*",
 		"@marimo-hub/tsconfig": "workspace:*",
 		"@marimo-hub/vite-config": "workspace:*",
 		"@types/node": "catalog:",

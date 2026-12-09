@@ -1,12 +1,13 @@
+import { RunId } from '@marimo-hub/core/ids';
+import { runPage } from '../testing/runPage';
+import { JobRunResponseSchema } from './schemas';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { signAppJobCredential, UnavailableError } from '@marimo-hub/core';
-import type { PublicJobRun } from '@marimo-hub/core';
+
 import { ACTOR, uid } from '@marimo-hub/core/testing';
 import { expectOk } from '../testing';
-import type { Page } from '../pagination';
-import { createAppJobsFixture } from '../testing/appJobs';
 
-type RunPage = Page<PublicJobRun>;
+import { createAppJobsFixture } from '../testing/appJobs';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -76,18 +77,20 @@ describe('app history failure boundaries', () => {
 		await expectOk(await f.call('trigger'));
 		await expectOk(await f.call('trigger'));
 		const scan = vi.spyOn(f.client.deps.services.jobRuns, 'listProjectRunsPage');
-		const first = await expectOk<RunPage>(
+		const first = await expectOk(
 			await f.call('list_project_runs', { status: 'succeeded', limit: 1 }),
+			runPage.parse,
 		);
 		expect(first.items).toEqual([]);
 		expect(first.next_cursor).not.toBeNull();
 		expect(scan).toHaveBeenCalledOnce();
-		const last = await expectOk<RunPage>(
+		const last = await expectOk(
 			await f.call('list_project_runs', {
 				status: 'succeeded',
 				limit: 1,
 				cursor: first.next_cursor,
 			}),
+			runPage.parse,
 		);
 		expect(last).toEqual({ items: [], next_cursor: null });
 		expect(scan).toHaveBeenCalledTimes(2);
@@ -124,15 +127,16 @@ describe('app history failure boundaries', () => {
 		const setSharing = (consumer_history: 'shared' | 'private') =>
 			f.services.jobs.updateJob(f.project.id, f.notebook.id, f.job.id, { consumer_history }, ACTOR);
 		await setSharing('shared');
-		const older = await expectOk<PublicJobRun>(await bob.call('trigger'));
+		const older = await expectOk(await bob.call('trigger'), JobRunResponseSchema.loose().parse);
 		await expectOk(await bob.call('trigger'));
 		await expectOk(await bob.call('trigger'));
 		const filter = { status: 'active', triggered_by: bob.user, limit: 1 };
-		const first = await expectOk<RunPage>(await f.call('list_project_runs', filter));
+		const first = await expectOk(await f.call('list_project_runs', filter), runPage.parse);
 		expect(first.items).toHaveLength(1);
 		await setSharing('private');
-		const second = await expectOk<RunPage>(
+		const second = await expectOk(
 			await f.call('list_project_runs', { ...filter, cursor: first.next_cursor }),
+			runPage.parse,
 		);
 		expect(second.items).toEqual([]);
 		expect(second.next_cursor).not.toBeNull();
@@ -141,11 +145,12 @@ describe('app history failure boundaries', () => {
 			f.project.id,
 			f.notebook.id,
 			f.job.id,
-			older.run_id,
+			RunId.parse(older.run_id),
 		);
 		await f.services.jobRuns.transition(run, 'fail');
-		const last = await expectOk<RunPage>(
+		const last = await expectOk(
 			await f.call('list_project_runs', { ...filter, cursor: second.next_cursor }),
+			runPage.parse,
 		);
 		expect(last).toEqual({ items: [], next_cursor: null });
 	});

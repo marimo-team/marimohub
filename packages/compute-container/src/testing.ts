@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { SandboxId } from '@marimo-hub/core/ids';
+import { SandboxId } from '@marimo-hub/core/ids';
 import type { SandboxProvider } from '@marimo-hub/core/ports/sandbox';
 import { scriptContractLaunch } from '@marimo-hub/core/testing/compute-contract';
 import type { ContractLaunchScript } from '@marimo-hub/core/testing/compute-contract';
@@ -7,7 +7,7 @@ import { containerResourceArgs } from './index';
 import { KILL_PROCESS } from './process';
 import type { ContainerConfig, ContainerRunner, ContainerRunResult } from './index';
 
-const SANDBOX_ID = 'sb-aaaaaaaaaaaaaaaa' as SandboxId;
+const SANDBOX_ID = SandboxId.parse('sb-aaaaaaaaaaaaaaaa');
 const CONTAINER_NAME = 'marimohub-sbx-sb-aaaaaaaaaaaaaaaa';
 
 export interface ContainerCliCall {
@@ -561,7 +561,7 @@ export function containerCliContract(
 				}
 				return defaultContainerCliHandler(args);
 			});
-			const otherId = 'sb-bbbbbbbbbbbbbbbb' as SandboxId;
+			const otherId = SandboxId.parse('sb-bbbbbbbbbbbbbbbb');
 			await makeProvider({ ownerTag: 'hub-a' }, runner).create(SANDBOX_ID).exec('true');
 			await makeProvider({ ownerTag: 'hub-b' }, runner).create(otherId).exec('true');
 

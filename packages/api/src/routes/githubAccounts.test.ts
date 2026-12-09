@@ -13,7 +13,7 @@ async function setup(mode: 'app' | 'user' = 'user') {
 	});
 	const startConnection = async () => {
 		const response = await api.request('POST', '/me/github/connect');
-		const { url } = await expectOk<{ url: string }>(response);
+		const { url } = await expectOk(response, 'auth.github.connect');
 		const cookie = response.headers.get('set-cookie')!;
 		return {
 			response,
@@ -37,7 +37,7 @@ describe('GitHub account routes', () => {
 		expect(callback.status).toBe(302);
 		expect(callback.headers.get('location')).toBe('/account/github');
 		expect(callback.headers.get('referrer-policy')).toBe('no-referrer');
-		const status = await expectOk(await f.request('GET', '/me/github'));
+		const status = await expectOk(await f.request('GET', '/me/github'), 'auth.github.status');
 		expect(status).toEqual({
 			enabled: true,
 			user_token_delivery: 'off',
@@ -58,7 +58,9 @@ describe('GitHub account routes', () => {
 		const f = await setup('app');
 		const state = new URL(await f.accounts.begin(ACTOR, 'browser')).searchParams.get('state')!;
 		await f.accounts.complete(ACTOR, 'browser', state, 'code');
-		expect((await expectOk(await f.request('GET', '/me/github'))).enabled).toBe(false);
+		expect(
+			(await expectOk(await f.request('GET', '/me/github'), 'auth.github.status')).enabled,
+		).toBe(false);
 		expect((await f.request('POST', '/me/github/connect')).status).toBe(404);
 		expect(await expectOk(await f.request('DELETE', '/me/github'))).toEqual({
 			remote_revocation_confirmed: true,

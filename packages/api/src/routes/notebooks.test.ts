@@ -1,5 +1,7 @@
+import { NotebookId } from '@marimo-hub/core/ids';
+import { z } from 'zod';
 import { UPLOAD_PART_BYTES } from '@marimo-hub/core/uploads';
-import type { NotebookId, ProjectId, UserId } from '@marimo-hub/core';
+import type { ProjectId, UserId } from '@marimo-hub/core';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { strFromU8, unzipSync, zipSync } from 'fflate';
 import {
@@ -73,19 +75,21 @@ describe('Notebook routes', () => {
 	});
 
 	it('stages upload parts during an editor session and retains them on completion conflict', async () => {
-		const created = await expectOk<{ id: NotebookId }>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'Upload', description: '', code: 'print(1)' }),
+			'notebooks.create',
 			201,
 		);
 		await services.sessions.createSession({
 			project_id: projectId,
-			notebook_id: created.id,
+			notebook_id: NotebookId.parse(created.id),
 			user_id: ACTOR,
 			mode: 'edit',
 		});
 		const base = nb(`/${created.id}/workspace/uploads`);
-		const upload = await expectOk<{ id: string }>(
+		const upload = await expectOk(
 			await request('POST', base, { path: 'data.bin', size: 3 }),
+			'startWorkspaceUpload',
 			201,
 		);
 		await expectOk(
@@ -116,13 +120,15 @@ describe('Notebook routes', () => {
 		await expectError(await request('GET', `${base}/${upload.id}`), 404, 'NOT_FOUND');
 	});
 	it('publishes a resumed upload through the workspace API', async () => {
-		const created = await expectOk<{ id: NotebookId }>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'Upload', description: '', code: 'print(1)' }),
+			'notebooks.create',
 			201,
 		);
 		const base = nb(`/${created.id}/workspace/uploads`);
-		const upload = await expectOk<{ id: string }>(
+		const upload = await expectOk(
 			await request('POST', base, { path: 'data.bin', size: 3 }),
+			'startWorkspaceUpload',
 			201,
 		);
 		await expectError(await request('POST', `${base}/${upload.id}/complete`), 409, 'CONFLICT');
@@ -173,34 +179,45 @@ describe('Notebook routes', () => {
 			request('POST', nb(''), { title, description, tags, code: 'import marimo' });
 
 		it('filters by status, exact tag, and case-insensitive title or description text', async () => {
-			const finance = await expectOk<any>(
+			const finance = await expectOk(
 				await create('Revenue Review', 'Monthly totals', ['finance']),
+				'notebooks.create',
 				201,
 			);
-			const operations = await expectOk<any>(
+			const operations = await expectOk(
 				await create('Capacity', 'Quarterly PIPELINE forecast', ['finance-archive']),
+				'notebooks.create',
 				201,
 			);
-			const deleted = await expectOk<any>(
+			const deleted = await expectOk(
 				await create('Retired Revenue', 'Historical totals', ['retired']),
+				'notebooks.create',
 				201,
 			);
 			await expectOk(await request('DELETE', nb(`/${deleted.id}`)));
 
 			expect(
-				(await expectPage<any>(await request('GET', nb('?status=deleted')))).map((n) => n.id),
+				(await expectPage(await request('GET', nb('?status=deleted')), 'notebooks.list')).map(
+					(n) => n.id,
+				),
 			).toEqual([deleted.id]);
 			expect(
-				(await expectPage<any>(await request('GET', nb('?tag=finance')))).map((n) => n.id),
+				(await expectPage(await request('GET', nb('?tag=finance')), 'notebooks.list')).map(
+					(n) => n.id,
+				),
 			).toEqual([finance.id]);
 			expect(
-				(await expectPage<any>(await request('GET', nb('?q=pipeline')))).map((n) => n.id),
+				(await expectPage(await request('GET', nb('?q=pipeline')), 'notebooks.list')).map(
+					(n) => n.id,
+				),
 			).toEqual([operations.id]);
 			expect(
-				(await expectPage<any>(await request('GET', nb('?q=REVENUE')))).map((n) => n.id),
+				(await expectPage(await request('GET', nb('?q=REVENUE')), 'notebooks.list')).map(
+					(n) => n.id,
+				),
 			).toEqual([finance.id]);
 			expect(
-				(await expectPage<any>(await request('GET', nb(''))))
+				(await expectPage(await request('GET', nb('')), 'notebooks.list'))
 					.map((n) => n.id)
 					.sort((a, b) => a.localeCompare(b)),
 			).toEqual([finance.id, operations.id].sort((a, b) => a.localeCompare(b)));
@@ -209,8 +226,9 @@ describe('Notebook routes', () => {
 		it('ANDs filters and paginates the filtered set', async () => {
 			const matching: string[] = [];
 			for (let i = 0; i < 3; i++) {
-				const notebook = await expectOk<any>(
+				const notebook = await expectOk(
 					await create(`Match ${i}`, `Search target ${i}`, ['selected']),
+					'notebooks.create',
 					201,
 				);
 				matching.push(notebook.id);
@@ -218,19 +236,21 @@ describe('Notebook routes', () => {
 			await create('Wrong tag', 'Search target', ['other']);
 			await create('Wrong text', 'Unrelated', ['selected']);
 
-			const first = await expectOk<any>(
+			const first = await expectOk(
 				await request('GET', nb('?status=active&tag=selected&q=TARGET&limit=2')),
+				'notebooks.list',
 			);
 			expect(first.items).toHaveLength(2);
 			expect(first.next_cursor).toBeTruthy();
 
-			const second = await expectOk<any>(
+			const second = await expectOk(
 				await request(
 					'GET',
 					nb(
-						`?status=active&tag=selected&q=TARGET&limit=2&cursor=${encodeURIComponent(first.next_cursor)}`,
+						`?status=active&tag=selected&q=TARGET&limit=2&cursor=${encodeURIComponent(z.string().parse(first.next_cursor))}`,
 					),
 				),
+				'notebooks.list',
 			);
 			expect(second.items).toHaveLength(1);
 			expect(second.next_cursor).toBeNull();
@@ -244,29 +264,32 @@ describe('Notebook routes', () => {
 			await create('Revenue', 'Monthly totals', ['finance']);
 			await create('Capacity', 'Quarterly forecast', ['operations']);
 
-			const unfiltered = await expectOk<any>(await request('GET', nb('')));
-			const emptySearch = await expectOk<any>(await request('GET', nb('?q=')));
+			const unfiltered = await expectOk(await request('GET', nb('')), 'notebooks.list');
+			const emptySearch = await expectOk(await request('GET', nb('?q=')), 'notebooks.list');
 			expect(emptySearch).toEqual(unfiltered);
 
 			for (const query of ['tag=Finance', 'q=missing']) {
-				const page = await expectOk<any>(await request('GET', nb(`?${query}`)));
+				const page = await expectOk(await request('GET', nb(`?${query}`)), 'notebooks.list');
 				expect(page).toEqual({ items: [], next_cursor: null });
 			}
 		});
 
 		it('can combine status, tag, and text filters for deleted notebooks', async () => {
-			const live = await expectOk<any>(
+			const live = await expectOk(
 				await create('Live audit', 'Compliance records', ['audit']),
+				'notebooks.create',
 				201,
 			);
-			const deleted = await expectOk<any>(
+			const deleted = await expectOk(
 				await create('Retired audit', 'Compliance records', ['audit']),
+				'notebooks.create',
 				201,
 			);
 			await expectOk(await request('DELETE', nb(`/${deleted.id}`)));
 
-			const page = await expectOk<any>(
+			const page = await expectOk(
 				await request('GET', nb('?status=deleted&tag=audit&q=COMPLIANCE')),
+				'notebooks.list',
 			);
 			expect(page).toEqual({
 				items: [expect.objectContaining({ id: deleted.id })],
@@ -292,12 +315,13 @@ describe('Notebook routes', () => {
 	});
 
 	it('POST creates a notebook', async () => {
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('POST', nb(''), {
 				title: 'Revenue',
 				description: 'Monthly',
 				code: 'import marimo',
 			}),
+			'notebooks.create',
 			201,
 		);
 		expect(data.title).toBe('Revenue');
@@ -326,10 +350,10 @@ describe('Notebook routes', () => {
 			req('POST', nb(''), { title: 'NB', description: 'D', code: 'x = 1', base_image });
 
 		it('POST persists a listed image and normalizes "default" to no choice', async () => {
-			const chosen = await expectOk<any>(await create('img-b'), 201);
+			const chosen = await expectOk(await create('img-b'), 'notebooks.create', 201);
 			expect(chosen.base_image).toBe('img-b');
 
-			const defaulted = await expectOk<any>(await create('default'), 201);
+			const defaulted = await expectOk(await create('default'), 'notebooks.create', 201);
 			expect(defaulted.base_image).toBeUndefined();
 		});
 
@@ -350,31 +374,47 @@ describe('Notebook routes', () => {
 		});
 
 		it('PATCH sets, re-defaults, and clears the choice', async () => {
-			const created = await expectOk<any>(await create(), 201);
+			const created = await expectOk(await create(), 'notebooks.create', 201);
 			const path = nb(`/${created.id}`);
 
-			const set = await expectOk<any>(await req('PATCH', path, { base_image: 'img-b' }));
+			const set = await expectOk(
+				await req('PATCH', path, { base_image: 'img-b' }),
+				'notebooks.update',
+			);
 			expect(set.base_image).toBe('img-b');
 
-			const redefaulted = await expectOk<any>(await req('PATCH', path, { base_image: 'default' }));
+			const redefaulted = await expectOk(
+				await req('PATCH', path, { base_image: 'default' }),
+				'notebooks.update',
+			);
 			expect(redefaulted.base_image).toBeUndefined();
 
-			const setAgain = await expectOk<any>(await req('PATCH', path, { base_image: 'img-a' }));
+			const setAgain = await expectOk(
+				await req('PATCH', path, { base_image: 'img-a' }),
+				'notebooks.update',
+			);
 			expect(setAgain.base_image).toBe('img-a');
 
-			const cleared = await expectOk<any>(await req('PATCH', path, { base_image: null }));
+			const cleared = await expectOk(
+				await req('PATCH', path, { base_image: null }),
+				'notebooks.update',
+			);
 			expect(cleared.base_image).toBeUndefined();
 		});
 
 		it('PATCH rejects an unlisted image', async () => {
-			const created = await expectOk<any>(await create(), 201);
+			const created = await expectOk(await create(), 'notebooks.create', 201);
 			await expectError(await req('PATCH', nb(`/${created.id}`), { base_image: 'nope' }), 400);
 		});
 
 		it('an idempotent replay returns the recorded create even after the image left the list', async () => {
 			const body = { title: 'NB', description: 'D', code: 'x = 1', base_image: 'img-b' };
 			const headers = { 'Idempotency-Key': 'idem-base-image' };
-			const first = await expectOk<any>(await req('POST', nb(''), body, headers), 201);
+			const first = await expectOk(
+				await req('POST', nb(''), body, headers),
+				'notebooks.create',
+				201,
+			);
 			expect(first.base_image).toBe('img-b');
 
 			// Same bucket (shared idempotency records), img-b no longer offered.
@@ -391,7 +431,11 @@ describe('Notebook routes', () => {
 				},
 			}).request;
 
-			const replay = await expectOk<any>(await narrowed('POST', nb(''), body, headers), 201);
+			const replay = await expectOk(
+				await narrowed('POST', nb(''), body, headers),
+				'notebooks.create',
+				201,
+			);
 			expect(replay.id).toBe(first.id);
 		});
 	});
@@ -427,18 +471,19 @@ describe('Notebook routes', () => {
 
 		it('persists non-default choices and exposes them in notebook lists', async () => {
 			const req = profileApi();
-			const chosen = await expectOk<any>(
+			const chosen = await expectOk(
 				await req('POST', nb(''), {
 					title: 'Large',
 					description: 'D',
 					code: 'x = 1',
 					compute_profile: 'large',
 				}),
+				'notebooks.create',
 				201,
 			);
 			expect(chosen.compute_profile).toBe('large');
 
-			const listed = await expectPage<any>(await req('GET', nb('')));
+			const listed = await expectPage(await req('GET', nb('')), 'notebooks.list');
 			expect(listed.find((item) => item.id === chosen.id)?.compute_profile).toBe('large');
 		});
 
@@ -447,7 +492,7 @@ describe('Notebook routes', () => {
 				{ name: 'app-default', resources: { cpu: 1 } },
 				{ name: 'app-only', resources: { cpu: 2 } },
 			]);
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await req('POST', nb(''), {
 					title: 'App',
 					description: '',
@@ -455,6 +500,7 @@ describe('Notebook routes', () => {
 					compute_profile: 'large',
 					app_compute_profile: 'app-only',
 				}),
+				'notebooks.create',
 				201,
 			);
 			expect(created).toMatchObject({ compute_profile: 'large', app_compute_profile: 'app-only' });
@@ -470,7 +516,7 @@ describe('Notebook routes', () => {
 
 		it('persists and clears each mode independently, including the first profile', async () => {
 			const req = profileApi();
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await req('POST', nb(''), {
 					title: 'Modes',
 					description: '',
@@ -478,6 +524,7 @@ describe('Notebook routes', () => {
 					compute_profile: 'large',
 					app_compute_profile: 'small',
 				}),
+				'notebooks.create',
 				201,
 			);
 			expect(created).toMatchObject({
@@ -485,10 +532,13 @@ describe('Notebook routes', () => {
 				app_compute_profile: 'small',
 			});
 			const path = nb(`/${created.id}`);
-			const cleared = await expectOk<any>(await req('PATCH', path, { app_compute_profile: null }));
+			const cleared = await expectOk(
+				await req('PATCH', path, { app_compute_profile: null }),
+				'notebooks.update',
+			);
 			expect(cleared.compute_profile).toBe('large');
 			expect(cleared.app_compute_profile).toBeUndefined();
-			const listed = await expectPage<any>(await req('GET', nb('')));
+			const listed = await expectPage(await req('GET', nb('')), 'notebooks.list');
 			expect(listed.find((item) => item.id === created.id)?.app_compute_profile).toBeUndefined();
 			await expectError(await req('PATCH', path, { app_compute_profile: 'missing' }), 400);
 			await expectError(
@@ -512,8 +562,9 @@ describe('Notebook routes', () => {
 				[shared, 'small', 'small'],
 				[shared, 'default', undefined],
 			] as const) {
-				const created = await expectOk<any>(
+				const created = await expectOk(
 					await req('POST', nb(''), { ...body, app_compute_profile: first }),
+					'notebooks.create',
 					201,
 				);
 				expect(created.app_compute_profile).toBe(expected);
@@ -521,8 +572,9 @@ describe('Notebook routes', () => {
 		});
 
 		it('rejects app profile changes from viewers', async () => {
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await profileApi()('POST', nb(''), { title: 'NB', description: '', code: 'x = 1' }),
+				'notebooks.create',
 				201,
 			);
 			const viewer = profileApi('editors', undefined, uid('user_viewer'));
@@ -535,7 +587,7 @@ describe('Notebook routes', () => {
 
 		it('duplicates both profile selections', async () => {
 			const req = profileApi();
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await req('POST', nb(''), {
 					title: 'NB',
 					description: '',
@@ -543,9 +595,14 @@ describe('Notebook routes', () => {
 					compute_profile: 'large',
 					app_compute_profile: 'large',
 				}),
+				'notebooks.create',
 				201,
 			);
-			const copy = await expectOk<any>(await req('POST', nb(`/${created.id}/duplicate`), {}), 201);
+			const copy = await expectOk(
+				await req('POST', nb(`/${created.id}/duplicate`), {}),
+				'notebooks.duplicate',
+				201,
+			);
 			expect(copy).toMatchObject({ compute_profile: 'large', app_compute_profile: 'large' });
 		});
 
@@ -570,19 +627,23 @@ describe('Notebook routes', () => {
 				403,
 				'FORBIDDEN',
 			);
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await req('POST', nb('/git'), {
 					...body,
 					compute_profile: 'large',
 					app_compute_profile: 'app-large',
 				}),
+				'notebooks.create-git',
 				201,
 			);
 			expect(created.notebook).toMatchObject({
 				compute_profile: 'large',
 				app_compute_profile: 'app-large',
 			});
-			const detail = await expectOk<any>(await req('GET', nb(`/${created.notebook.id}`)));
+			const detail = await expectOk(
+				await req('GET', nb(`/${created.notebook.id}`)),
+				'notebooks.get',
+			);
 			expect(detail.meta).toMatchObject({
 				compute_profile: 'large',
 				app_compute_profile: 'app-large',
@@ -591,21 +652,28 @@ describe('Notebook routes', () => {
 
 		it('normalizes the default profile and supports set and clear', async () => {
 			const req = profileApi();
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await req('POST', nb(''), {
 					title: 'Default',
 					description: 'D',
 					code: 'x = 1',
 					compute_profile: 'small',
 				}),
+				'notebooks.create',
 				201,
 			);
 			expect(created.compute_profile).toBeUndefined();
 
 			const path = nb(`/${created.id}`);
-			const set = await expectOk<any>(await req('PATCH', path, { compute_profile: 'large' }));
+			const set = await expectOk(
+				await req('PATCH', path, { compute_profile: 'large' }),
+				'notebooks.update',
+			);
 			expect(set.compute_profile).toBe('large');
-			const cleared = await expectOk<any>(await req('PATCH', path, { compute_profile: 'default' }));
+			const cleared = await expectOk(
+				await req('PATCH', path, { compute_profile: 'default' }),
+				'notebooks.update',
+			);
 			expect(cleared.compute_profile).toBeUndefined();
 		});
 
@@ -652,13 +720,14 @@ describe('Notebook routes', () => {
 				},
 			}).request;
 
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await req('POST', nb(''), {
 					title: 'NB',
 					description: 'D',
 					code: 'x = 1',
 					compute_profile: 'default',
 				}),
+				'notebooks.create',
 				201,
 			);
 			expect(created.compute_profile).toBe('default');
@@ -666,7 +735,7 @@ describe('Notebook routes', () => {
 	});
 
 	it('POST /git creates a git-synced draft notebook with sync credentials', async () => {
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('POST', nb('/git'), {
 				title: 'GitHub app',
 				description: 'Synced',
@@ -675,16 +744,20 @@ describe('Notebook routes', () => {
 				root_path: 'apps',
 				entry_notebook: 'my_app.py',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 
 		expect(data.notebook.status).toBe('draft');
 		// The create response carries the public meta shape, not the internal schema_version.
-		expect(data.notebook.schema_version).toBeUndefined();
+		expect(data.notebook).not.toHaveProperty('schema_version');
 		expect(data.sync_url).toContain(`/api/sync/git/v1/projects/${projectId}/notebooks/`);
 		expect(data.sync_token).toMatch(/^mhsync_/);
 
-		const detail = await expectOk<any>(await request('GET', nb(`/${data.notebook.id}`)));
+		const detail = await expectOk(
+			await request('GET', nb(`/${data.notebook.id}`)),
+			'notebooks.get',
+		);
 		expect(detail.source).toMatchObject({
 			type: 'git',
 			provider: 'github',
@@ -698,7 +771,7 @@ describe('Notebook routes', () => {
 	});
 
 	it('PATCH /{nid}/source updates a draft git source directly', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb('/git'), {
 				title: 'GitHub app',
 				description: 'Synced',
@@ -706,16 +779,18 @@ describe('Notebook routes', () => {
 				branch: 'main',
 				entry_notebook: 'app.py',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('PATCH', nb(`/${created.notebook.id}/source`), {
 				repo: 'new/repo',
 				branch: 'release',
 				root_path: 'apps',
 				entry_notebook: 'dashboard.py',
 			}),
+			'notebooks.update-source',
 		);
 
 		expect(data.source).toMatchObject({
@@ -730,7 +805,7 @@ describe('Notebook routes', () => {
 	});
 
 	it('requires a manager to select or change a server-side repository', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb('/git'), {
 				title: 'GitHub app',
 				description: 'Synced',
@@ -738,6 +813,7 @@ describe('Notebook routes', () => {
 				branch: 'main',
 				entry_notebook: 'app.py',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 		const editor = uid('git-source-editor');
@@ -773,7 +849,7 @@ describe('Notebook routes', () => {
 	});
 
 	it('PATCH /{nid}/source stages changes after the first sync', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb('/git'), {
 				title: 'GitHub app',
 				description: 'Synced',
@@ -781,6 +857,7 @@ describe('Notebook routes', () => {
 				branch: 'main',
 				entry_notebook: 'app.py',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 		await expectOk(
@@ -797,22 +874,29 @@ describe('Notebook routes', () => {
 			}),
 		);
 
-		const sourceKey = paths.project(projectId).notebook(created.notebook.id).source;
-		const stored = await services.notebooks.getNotebookSource(projectId, created.notebook.id);
+		const sourceKey = paths
+			.project(projectId)
+			.notebook(NotebookId.parse(created.notebook.id)).source;
+		const stored = await services.notebooks.getNotebookSource(
+			projectId,
+			NotebookId.parse(created.notebook.id),
+		);
 		await bucket.put(sourceKey, JSON.stringify({ ...stored, prune_cutoff: createVersionId() }));
 
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('PATCH', nb(`/${created.notebook.id}/source`), {
 				repo: 'new/repo',
 				branch: 'release',
 				root_path: 'apps',
 				entry_notebook: 'dashboard.py',
 			}),
+			'notebooks.update-source',
 		);
 
 		expect(data.source).not.toHaveProperty('prune_cutoff');
-		const detail = await expectOk<{ source: unknown }>(
+		const detail = await expectOk(
 			await request('GET', nb(`/${created.notebook.id}`)),
+			'notebooks.get',
 		);
 		expect(detail.source).toEqual(data.source);
 		expect(data.source.repo).toBe('org/repo');
@@ -822,15 +906,17 @@ describe('Notebook routes', () => {
 			root_path: 'apps',
 			entry_notebook: 'dashboard.py',
 		});
-		const content = await expectOk<any>(
+		const content = await expectOk(
 			await request('GET', nb(`/${created.notebook.id}/content`)),
+			'notebooks.content',
 		);
 		expect(content.code).toBe('print("old")');
 	});
 
 	it('PATCH /{nid}/source rejects local notebooks and viewers', async () => {
-		const local = await expectOk<any>(
+		const local = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'x = 1' }),
+			'notebooks.create',
 			201,
 		);
 		const body = {
@@ -841,12 +927,13 @@ describe('Notebook routes', () => {
 		};
 		await expectError(await request('PATCH', nb(`/${local.id}/source`), body), 409, 'CONFLICT');
 
-		const synced = await expectOk<any>(
+		const synced = await expectOk(
 			await request('POST', nb('/git'), {
 				title: 'GitHub app',
 				description: 'Synced',
 				...body,
 			}),
+			'notebooks.create-git',
 			201,
 		);
 		const viewer = createTestApi({
@@ -862,7 +949,7 @@ describe('Notebook routes', () => {
 	});
 
 	it('POST sync endpoint accepts a zip archive and updates GitHub content', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb('/git'), {
 				title: 'GitHub app',
 				description: 'Synced',
@@ -870,6 +957,7 @@ describe('Notebook routes', () => {
 				branch: 'main',
 				entry_notebook: 'apps/my_app.py',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 		const archive = zipSync({
@@ -891,13 +979,17 @@ describe('Notebook routes', () => {
 				},
 			},
 		);
-		const syncData = await expectOk<any>(sync);
+		const syncData = await expectOk(
+			sync,
+			z.object({ notebook: z.looseObject({ status: z.string() }) }).parse,
+		);
 		expect(syncData.notebook.status).toBe('active');
 		// Sync returns the public meta shape — no internal schema_version leaks out.
 		expect(syncData.notebook.schema_version).toBeUndefined();
 
-		const content = await expectOk<any>(
+		const content = await expectOk(
 			await request('GET', nb(`/${created.notebook.id}/content`)),
+			'notebooks.content',
 		);
 		expect(content.code).toBe('print("from GitHub")');
 		expect(
@@ -906,7 +998,7 @@ describe('Notebook routes', () => {
 	});
 
 	it('POST sync endpoint accepts a tar archive for a configured repo subdirectory', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb('/git'), {
 				title: 'GitHub app',
 				description: 'Synced',
@@ -915,6 +1007,7 @@ describe('Notebook routes', () => {
 				root_path: 'apps',
 				entry_notebook: 'my_app.py',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 		const archive = tarArchive({
@@ -922,7 +1015,7 @@ describe('Notebook routes', () => {
 			'data/cars.csv': 'a,b\n1,2\n',
 		});
 
-		await expectOk<any>(
+		await expectOk(
 			await app.request(`/api/sync/git/v1/projects/${projectId}/notebooks/${created.notebook.id}`, {
 				method: 'POST',
 				body: archive,
@@ -937,14 +1030,15 @@ describe('Notebook routes', () => {
 			}),
 		);
 
-		const content = await expectOk<any>(
+		const content = await expectOk(
 			await request('GET', nb(`/${created.notebook.id}/content`)),
+			'notebooks.content',
 		);
 		expect(content.code).toBe('print("from tar")');
 	});
 
 	it('POST sync endpoint rejects missing or stale tokens', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb('/git'), {
 				title: 'GitHub app',
 				description: 'Synced',
@@ -952,6 +1046,7 @@ describe('Notebook routes', () => {
 				branch: 'main',
 				entry_notebook: 'app.py',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 		const archive = zipSync({ 'app.py': new TextEncoder().encode('print(1)') });
@@ -971,8 +1066,9 @@ describe('Notebook routes', () => {
 			'UNAUTHORIZED',
 		);
 
-		const rotated = await expectOk<any>(
+		const rotated = await expectOk(
 			await request('POST', nb(`/${created.notebook.id}/sync-token/rotate`)),
+			'notebooks.rotate-sync-token',
 		);
 		await expectError(
 			await app.request(`/api/sync/git/v1/projects/${projectId}/notebooks/${created.notebook.id}`, {
@@ -993,7 +1089,7 @@ describe('Notebook routes', () => {
 	});
 
 	it('POST sync endpoint rejects malformed bearer headers', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb('/git'), {
 				title: 'GitHub app',
 				description: 'Synced',
@@ -1001,6 +1097,7 @@ describe('Notebook routes', () => {
 				branch: 'main',
 				entry_notebook: 'app.py',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 
@@ -1018,7 +1115,7 @@ describe('Notebook routes', () => {
 	});
 
 	it('POST sync endpoint rejects unsafe archive paths', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb('/git'), {
 				title: 'GitHub app',
 				description: 'Synced',
@@ -1026,6 +1123,7 @@ describe('Notebook routes', () => {
 				branch: 'main',
 				entry_notebook: 'app.py',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 		const archive = zipSync({ '../app.py': new TextEncoder().encode('print(1)') });
@@ -1048,7 +1146,7 @@ describe('Notebook routes', () => {
 	});
 
 	it('POST sync endpoint rejects source mismatch and unsupported archive formats', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb('/git'), {
 				title: 'GitHub app',
 				description: 'Synced',
@@ -1057,6 +1155,7 @@ describe('Notebook routes', () => {
 				root_path: 'apps',
 				entry_notebook: 'app.py',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 
@@ -1100,45 +1199,53 @@ describe('Notebook routes', () => {
 	});
 
 	it('GET /{nid} returns notebook detail', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'c' }),
+			'notebooks.create',
 			201,
 		);
 
-		const data = await expectOk<any>(await request('GET', nb(`/${created.id}`)));
+		const data = await expectOk(await request('GET', nb(`/${created.id}`)), 'notebooks.get');
 		expect(data.meta.title).toBe('NB');
 		expect(data.source.type).toBe('local');
 	});
 
 	it('GET /{nid}/content returns code', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'print(42)' }),
+			'notebooks.create',
 			201,
 		);
 
-		const data = await expectOk<any>(await request('GET', nb(`/${created.id}/content`)));
+		const data = await expectOk(
+			await request('GET', nb(`/${created.id}/content`)),
+			'notebooks.content',
+		);
 		expect(data.code).toBe('print(42)');
 	});
 
 	it('PUT /{nid} updates notebook', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'Old', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('PATCH', nb(`/${created.id}`), {
 				title: 'New',
 				code: 'v2',
 				message: 'updated',
 			}),
+			'notebooks.update',
 		);
 		expect(data.title).toBe('New');
 	});
 
 	it('DELETE /{nid} soft-deletes notebook', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'c' }),
+			'notebooks.create',
 			201,
 		);
 
@@ -1148,8 +1255,9 @@ describe('Notebook routes', () => {
 	});
 
 	it('GET /{nid}/versions lists versions', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 
@@ -1159,13 +1267,14 @@ describe('Notebook routes', () => {
 	});
 
 	it('GET /{nid}/workspace.zip returns the workspace as a zip', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), {
 				title: 'NB',
 				description: 'D',
 				code: 'import marimo',
 				deps: '[project]\nname = "x"\n',
 			}),
+			'notebooks.create',
 			201,
 		);
 
@@ -1181,17 +1290,21 @@ describe('Notebook routes', () => {
 
 	describe('workspace browser', () => {
 		it('supports binary file CRUD, search, copy, move, and source-file versions', async () => {
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await request('POST', nb(''), {
 					title: 'NB',
 					description: 'D',
 					code: 'print(1)',
 				}),
+				'notebooks.create',
 				201,
 			);
 			const workspace = nb(`/${created.id}/workspace`);
 
-			const access = await expectOk<any>(await request('GET', `${workspace}/access`));
+			const access = await expectOk(
+				await request('GET', `${workspace}/access`),
+				'notebooks.workspace.access',
+			);
 			expect(access).toMatchObject({ writable: true, read_only_reason: null });
 			expect(access.protected_paths.map((rule: any) => rule.path)).toEqual([
 				'/notebook.py',
@@ -1212,12 +1325,16 @@ describe('Notebook routes', () => {
 			expect(file.headers.get('x-content-type-options')).toBe('nosniff');
 			expect(new Uint8Array(await file.arrayBuffer())).toEqual(new Uint8Array([0, 1, 2, 255]));
 
-			const root = await expectOk<any>(await request('GET', `${workspace}/entries?path=/`));
+			const root = await expectOk(
+				await request('GET', `${workspace}/entries?path=/`),
+				'notebooks.workspace.list',
+			);
 			expect(root.items).toContainEqual(
 				expect.objectContaining({ path: '/data', kind: 'directory' }),
 			);
-			const search = await expectOk<any>(
+			const search = await expectOk(
 				await request('GET', `${workspace}/search?path=/&query=raw`),
+				'notebooks.workspace.search',
 			);
 			expect(search.items[0].path).toBe('/data/raw.bin');
 
@@ -1269,14 +1386,16 @@ describe('Notebook routes', () => {
 			await expectOk(
 				await request('DELETE', `${workspace}/entries?path=${encodeURIComponent('/notebook.py ')}`),
 			);
-			expect((await expectOk<any>(await request('GET', nb(`/${created.id}/content`)))).code).toBe(
-				'print(1)',
-			);
+			expect(
+				(await expectOk(await request('GET', nb(`/${created.id}/content`)), 'notebooks.content'))
+					.code,
+			).toBe('print(1)');
 		});
 
 		it('paginates directory listings with an explicit limit', async () => {
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await request('POST', nb(''), { title: 'NB', description: 'D', code: 'print(1)' }),
+				'notebooks.create',
 				201,
 			);
 			const workspace = nb(`/${created.id}/workspace`);
@@ -1289,16 +1408,18 @@ describe('Notebook routes', () => {
 				);
 			}
 
-			const first = await expectOk<any>(
+			const first = await expectOk(
 				await request('GET', `${workspace}/entries?path=/&limit=2`),
+				'notebooks.workspace.list',
 			);
 			expect(first.items).toHaveLength(2);
 			expect(first.cursor).toBeTruthy();
-			const rest = await expectOk<any>(
+			const rest = await expectOk(
 				await request(
 					'GET',
-					`${workspace}/entries?path=/&limit=2&cursor=${encodeURIComponent(first.cursor)}`,
+					`${workspace}/entries?path=/&limit=2&cursor=${encodeURIComponent(z.string().parse(first.cursor))}`,
 				),
+				'notebooks.workspace.list',
 			);
 			expect(rest.items).toHaveLength(2);
 			expect(rest.cursor).toBeUndefined();
@@ -1317,8 +1438,9 @@ describe('Notebook routes', () => {
 		});
 
 		it('refuses protected source paths as copy and directory targets', async () => {
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await request('POST', nb(''), { title: 'NB', description: 'D', code: 'print(1)' }),
+				'notebooks.create',
 				201,
 			);
 			const workspace = nb(`/${created.id}/workspace`);
@@ -1339,15 +1461,17 @@ describe('Notebook routes', () => {
 				403,
 				'FORBIDDEN',
 			);
-			expect((await expectOk<any>(await request('GET', nb(`/${created.id}/content`)))).code).toBe(
-				'print(1)',
-			);
+			expect(
+				(await expectOk(await request('GET', nb(`/${created.id}/content`)), 'notebooks.content'))
+					.code,
+			).toBe('print(1)');
 			expect(await expectPage(await request('GET', nb(`/${created.id}/versions`)))).toHaveLength(1);
 		});
 
 		it('rejects a mutation when an edit session starts after the pre-flight check', async () => {
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await request('POST', nb(''), { title: 'NB', description: 'D', code: 'print(1)' }),
+				'notebooks.create',
 				201,
 			);
 			const workspace = nb(`/${created.id}/workspace`);
@@ -1360,7 +1484,7 @@ describe('Notebook routes', () => {
 					raced = true;
 					await sessions.createSession({
 						project_id: projectId,
-						notebook_id: created.id,
+						notebook_id: NotebookId.parse(created.id),
 						user_id: ACTOR,
 						mode: 'edit',
 					});
@@ -1374,13 +1498,17 @@ describe('Notebook routes', () => {
 				'CONFLICT',
 			);
 			expect(raced).toBe(true);
-			const root = await expectOk<any>(await request('GET', `${workspace}/entries?path=/`));
+			const root = await expectOk(
+				await request('GET', `${workspace}/entries?path=/`),
+				'notebooks.workspace.list',
+			);
 			expect(root.items.map((item: any) => item.path)).not.toContain('/raced');
 		});
 
 		it('returns stable errors for collisions, traversal, and oversized uploads', async () => {
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await request('POST', nb(''), { title: 'NB', description: 'D', code: 'print(1)' }),
+				'notebooks.create',
 				201,
 			);
 			const workspace = nb(`/${created.id}/workspace`);
@@ -1420,8 +1548,9 @@ describe('Notebook routes', () => {
 		});
 
 		it('rejects ambiguous, control-character, and malformed workspace inputs', async () => {
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await request('POST', nb(''), { title: 'NB', description: 'D', code: 'print(1)' }),
+				'notebooks.create',
 				201,
 			);
 			const workspace = nb(`/${created.id}/workspace`);
@@ -1463,15 +1592,17 @@ describe('Notebook routes', () => {
 				400,
 				'BAD_REQUEST',
 			);
-			expect((await expectOk<any>(await request('GET', nb(`/${created.id}/content`)))).code).toBe(
-				'print(1)',
-			);
+			expect(
+				(await expectOk(await request('GET', nb(`/${created.id}/content`)), 'notebooks.content'))
+					.code,
+			).toBe('print(1)');
 			expect(await expectPage(await request('GET', nb(`/${created.id}/versions`)))).toHaveLength(1);
 		});
 
 		it('forces browser-executable files to download instead of rendering inline', async () => {
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await request('POST', nb(''), { title: 'NB', description: 'D', code: 'print(1)' }),
+				'notebooks.create',
 				201,
 			);
 			const workspace = nb(`/${created.id}/workspace`);
@@ -1490,7 +1621,7 @@ describe('Notebook routes', () => {
 		});
 
 		it('exposes git workspaces as read-only', async () => {
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await request('POST', nb('/git'), {
 					title: 'Git',
 					description: 'D',
@@ -1498,10 +1629,11 @@ describe('Notebook routes', () => {
 					branch: 'main',
 					entry_notebook: 'app.py',
 				}),
+				'notebooks.create-git',
 				201,
 			);
 			const workspace = nb(`/${created.notebook.id}/workspace`);
-			expect(await expectOk<any>(await request('GET', `${workspace}/access`))).toMatchObject({
+			expect(await expectOk(await request('GET', `${workspace}/access`))).toMatchObject({
 				writable: false,
 				read_only_reason: 'git_source',
 			});
@@ -1524,20 +1656,21 @@ describe('Notebook routes', () => {
 		});
 
 		it('blocks local mutations during edit sessions but not app sessions', async () => {
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await request('POST', nb(''), { title: 'NB', description: 'D', code: 'print(1)' }),
+				'notebooks.create',
 				201,
 			);
 			const workspace = nb(`/${created.id}/workspace`);
 			const sessions = services.sessions;
 			const appSession = await sessions.createSession({
 				project_id: projectId,
-				notebook_id: created.id,
+				notebook_id: NotebookId.parse(created.id),
 				user_id: ACTOR,
 				mode: 'app',
 			});
 
-			expect(await expectOk<any>(await request('GET', `${workspace}/access`))).toMatchObject({
+			expect(await expectOk(await request('GET', `${workspace}/access`))).toMatchObject({
 				writable: true,
 				read_only_reason: null,
 			});
@@ -1554,12 +1687,12 @@ describe('Notebook routes', () => {
 			await sessions.terminate(projectId, appSession.session_id);
 			await sessions.createSession({
 				project_id: projectId,
-				notebook_id: created.id,
+				notebook_id: NotebookId.parse(created.id),
 				user_id: ACTOR,
 				mode: 'edit',
 			});
 
-			expect(await expectOk<any>(await request('GET', `${workspace}/access`))).toMatchObject({
+			expect(await expectOk(await request('GET', `${workspace}/access`))).toMatchObject({
 				writable: false,
 				read_only_reason: 'active_session',
 			});
@@ -1601,8 +1734,9 @@ describe('Notebook routes', () => {
 		});
 
 		it('allows viewers to browse and download but rejects mutations', async () => {
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await request('POST', nb(''), { title: 'NB', description: 'D', code: 'print(1)' }),
+				'notebooks.create',
 				201,
 			);
 			const viewer = uid('workspace-viewer');
@@ -1615,9 +1749,10 @@ describe('Notebook routes', () => {
 			const viewerApi = createTestApi({ bucket, userId: viewer });
 			const workspace = nb(`/${created.id}/workspace`);
 
-			expect(
-				await expectOk<any>(await viewerApi.request('GET', `${workspace}/access`)),
-			).toMatchObject({ writable: false, read_only_reason: 'viewer' });
+			expect(await expectOk(await viewerApi.request('GET', `${workspace}/access`))).toMatchObject({
+				writable: false,
+				read_only_reason: 'viewer',
+			});
 			const source = await viewerApi.app.request(
 				`/api/v1${workspace}/files?path=${encodeURIComponent('/notebook.py')}`,
 			);
@@ -1646,8 +1781,9 @@ describe('Notebook routes', () => {
 		});
 
 		it('reports an editor workspace as read-only when the PAT omits notebook.write', async () => {
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await request('POST', nb(''), { title: 'NB', description: 'D', code: 'print(1)' }),
+				'notebooks.create',
 				201,
 			);
 			const scopedApi = createTestApi({
@@ -1667,9 +1803,10 @@ describe('Notebook routes', () => {
 			});
 			const workspace = nb(`/${created.id}/workspace`);
 
-			expect(
-				await expectOk<any>(await scopedApi.request('GET', `${workspace}/access`)),
-			).toMatchObject({ writable: false, read_only_reason: 'viewer' });
+			expect(await expectOk(await scopedApi.request('GET', `${workspace}/access`))).toMatchObject({
+				writable: false,
+				read_only_reason: 'viewer',
+			});
 			await expectError(
 				await scopedApi.request('POST', `${workspace}/directories`, { path: '/blocked' }),
 				403,
@@ -1678,8 +1815,9 @@ describe('Notebook routes', () => {
 		});
 
 		it('does not reveal workspace contents to project non-members', async () => {
-			const created = await expectOk<any>(
+			const created = await expectOk(
 				await request('POST', nb(''), { title: 'NB', description: 'D', code: 'secret = 1' }),
+				'notebooks.create',
 				201,
 			);
 			const outsider = createTestApi({ bucket, userId: uid('workspace-outsider') });
@@ -1718,8 +1856,9 @@ describe('Notebook routes', () => {
 
 	it('GET /{nid} (and /content, /html) 404s for a notebook in a DIFFERENT project', async () => {
 		// Notebook lives in `projectId`; a second project the caller also owns does not.
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 		const other = await createServices(bucket).projects.createProject(
@@ -1734,47 +1873,61 @@ describe('Notebook routes', () => {
 	});
 
 	it('GET /{nid}/versions/{vid} returns specific version', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 
-		const versions = await expectPage<any>(await request('GET', nb(`/${created.id}/versions`)));
+		const versions = await expectPage(
+			await request('GET', nb(`/${created.id}/versions`)),
+			'notebooks.versions.list',
+		);
 
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('GET', nb(`/${created.id}/versions/${versions[0].version_id}`)),
+			'notebooks.versions.get',
 		);
 		expect(data.code).toBe('v1');
 		expect(data.version.version_id).toBe(versions[0].version_id);
 	});
 
 	it('POST /{nid}/versions/{vid}/restore restores a prior version as a new save', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 		await request('PATCH', nb(`/${created.id}`), { code: 'v2', message: 'update' });
 
-		const versions = await expectPage<any>(await request('GET', nb(`/${created.id}/versions`)));
+		const versions = await expectPage(
+			await request('GET', nb(`/${created.id}/versions`)),
+			'notebooks.versions.list',
+		);
 		expect(versions).toHaveLength(2);
 		// Newest-first ordering: the initial version (code 'v1') is last.
 		const initial = versions[versions.length - 1];
 
-		const restored = await expectOk<any>(
+		const restored = await expectOk(
 			await request('POST', nb(`/${created.id}/versions/${initial.version_id}/restore`)),
+			'notebooks.versions.restore',
 			201,
 		);
 		expect(restored.id).toBe(created.id);
 
 		// Current content is back to 'v1', cut as a NEW version (history preserved).
-		const content = await expectOk<any>(await request('GET', nb(`/${created.id}/content`)));
+		const content = await expectOk(
+			await request('GET', nb(`/${created.id}/content`)),
+			'notebooks.content',
+		);
 		expect(content.code).toBe('v1');
 		expect(await expectPage(await request('GET', nb(`/${created.id}/versions`)))).toHaveLength(3);
 	});
 
 	it('POST restore returns 404 for an unknown version', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 		await expectError(
@@ -1784,8 +1937,9 @@ describe('Notebook routes', () => {
 	});
 
 	it('a non-member super admin can read and edit notebooks', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 		const god = createTestApi({
@@ -1793,16 +1947,22 @@ describe('Notebook routes', () => {
 			userId: uid('user_god'),
 			deps: { policy: { superAdmins: [uid('user_god')] } },
 		}).request;
-		expect((await expectOk<any>(await god('GET', nb(`/${created.id}`)))).meta.title).toBe('NB');
+		expect(
+			(await expectOk(await god('GET', nb(`/${created.id}`)), 'notebooks.get')).meta.title,
+		).toBe('NB');
 		await expectOk(await god('PATCH', nb(`/${created.id}`), { title: 'Edited' }));
 	});
 
 	it('POST restore requires editor (403 for a non-member)', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
-		const versions = await expectPage<any>(await request('GET', nb(`/${created.id}/versions`)));
+		const versions = await expectPage(
+			await request('GET', nb(`/${created.id}/versions`)),
+			'notebooks.versions.list',
+		);
 		const stranger = createTestApi({ bucket, userId: uid('user_z') }).request;
 		await expectError(
 			await stranger('POST', nb(`/${created.id}/versions/${versions[0].version_id}/restore`)),
@@ -1811,22 +1971,24 @@ describe('Notebook routes', () => {
 	});
 
 	it('GET /{nid}/html returns 404 NO_HTML_SNAPSHOT when no version has one', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 		await expectError(await request('GET', nb(`/${created.id}/html`)), 404, 'NO_HTML_SNAPSHOT');
 	});
 
 	it('hides retained snapshots and skips new HTML while snapshots are disabled', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 		const enabled = createServices(bucket).notebooks;
 		const first = await enabled.commitSession(
 			projectId,
-			created.id,
+			NotebookId.parse(created.id),
 			{ code: 'v1', html: '<p>old</p>' },
 			ACTOR,
 		);
@@ -1841,7 +2003,7 @@ describe('Notebook routes', () => {
 		}
 		const second = await services.notebooks.commitSession(
 			projectId,
-			created.id,
+			NotebookId.parse(created.id),
 			{
 				code: 'v2',
 				html: '<p>new</p>',
@@ -1850,7 +2012,11 @@ describe('Notebook routes', () => {
 			ACTOR,
 		);
 		expect(second?.capturedHtml).toBe(false);
-		const version = await enabled.getVersion(projectId, created.id, second!.versionId);
+		const version = await enabled.getVersion(
+			projectId,
+			NotebookId.parse(created.id),
+			second!.versionId,
+		);
 		expect(version.version.session_snapshot).toBeDefined();
 		expect(version.version.html_snapshot).toBeUndefined();
 		expect(await (await request('GET', latest)).text()).toBe('<p>old</p>');
@@ -1892,7 +2058,10 @@ describe('Notebook routes', () => {
 			`${workspace}/entries?path=/${directory}`,
 			`${workspace}/search?query=.html`,
 		]) {
-			const result = await expectOk<any>(await disabled('GET', url));
+			const result = await expectOk(
+				await disabled('GET', url),
+				z.object({ items: z.array(z.object({ path: z.string() })) }).parse,
+			);
 			expect(result.items.map((item: { path: string }) => item.path)).toEqual([`/${sibling}`]);
 		}
 		await expectError(
@@ -1926,13 +2095,14 @@ describe('Notebook routes', () => {
 	});
 
 	it('GET /{nid}/html serves the latest snapshot raw, sandboxed by CSP', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 		const committed = await createServices(bucket).notebooks.commitSession(
 			projectId,
-			created.id,
+			NotebookId.parse(created.id),
 			{ code: 'v2', html: '<html><body>outputs</body></html>' },
 			ACTOR,
 		);
@@ -1951,20 +2121,21 @@ describe('Notebook routes', () => {
 	});
 
 	it('GET /{nid}/versions/{vid}/html serves that version’s snapshot with the same containment headers', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 		const services = createServices(bucket);
 		const first = await services.notebooks.commitSession(
 			projectId,
-			created.id,
+			NotebookId.parse(created.id),
 			{ code: 'v2', html: '<html>first</html>' },
 			ACTOR,
 		);
 		await services.notebooks.commitSession(
 			projectId,
-			created.id,
+			NotebookId.parse(created.id),
 			{ code: 'v3', html: '<html>second</html>' },
 			ACTOR,
 		);
@@ -1979,12 +2150,16 @@ describe('Notebook routes', () => {
 	});
 
 	it('GET /{nid}/versions/{vid}/html 404s: NO_HTML_SNAPSHOT for a snapshot-less version, NOT_FOUND for an unknown one', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 		// The initial save captured no HTML.
-		const versions = await expectOk<any>(await request('GET', nb(`/${created.id}/versions`)));
+		const versions = await expectOk(
+			await request('GET', nb(`/${created.id}/versions`)),
+			'notebooks.versions.list',
+		);
 		const vid = versions.items[0].version_id;
 		await expectError(
 			await request('GET', nb(`/${created.id}/versions/${vid}/html`)),
@@ -1999,13 +2174,14 @@ describe('Notebook routes', () => {
 	});
 
 	it('GET /{nid}/versions/{vid}/html is visibility-gated like the latest-snapshot route', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 		const committed = await createServices(bucket).notebooks.commitSession(
 			projectId,
-			created.id,
+			NotebookId.parse(created.id),
 			{ code: 'v2', html: '<html>x</html>' },
 			ACTOR,
 		);
@@ -2024,13 +2200,14 @@ describe('Notebook routes', () => {
 	});
 
 	it('GET /{nid}/html is visibility-gated: 404 for a non-member, 200 for a default-role viewer', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 		await createServices(bucket).notebooks.commitSession(
 			projectId,
-			created.id,
+			NotebookId.parse(created.id),
 			{ code: 'v2', html: '<html>x</html>' },
 			ACTOR,
 		);
@@ -2048,35 +2225,42 @@ describe('Notebook routes', () => {
 	});
 
 	it('POST /{nid}/duplicate copies a notebook into a new one', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), {
 				title: 'Original',
 				description: 'D',
 				code: 'x = 1',
 				tags: ['finance'],
 			}),
+			'notebooks.create',
 			201,
 		);
 
-		const copy = await expectOk<any>(
+		const copy = await expectOk(
 			await request('POST', nb(`/${created.id}/duplicate`), {}),
+			'notebooks.duplicate',
 			201,
 		);
 		expect(copy.id).not.toBe(created.id);
 		expect(copy.title).toBe('Original (copy)');
 		expect(copy.tags).toEqual(['finance']);
 
-		const content = await expectOk<any>(await request('GET', nb(`/${copy.id}/content`)));
+		const content = await expectOk(
+			await request('GET', nb(`/${copy.id}/content`)),
+			'notebooks.content',
+		);
 		expect(content.code).toBe('x = 1');
 	});
 
 	it('POST /{nid}/duplicate honors an explicit title', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'c' }),
+			'notebooks.create',
 			201,
 		);
-		const copy = await expectOk<any>(
+		const copy = await expectOk(
 			await request('POST', nb(`/${created.id}/duplicate`), { title: 'My Fork' }),
+			'notebooks.duplicate',
 			201,
 		);
 		expect(copy.title).toBe('My Fork');
@@ -2087,8 +2271,9 @@ describe('Notebook routes', () => {
 	});
 
 	it('POST /{nid}/duplicate requires editor (403 for a non-member)', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'c' }),
+			'notebooks.create',
 			201,
 		);
 		const stranger = createTestApi({ bucket, userId: uid('user_z') }).request;
@@ -2103,8 +2288,9 @@ describe('Notebook routes', () => {
 		let read: ReturnType<typeof createTestApi>['request'];
 
 		beforeEach(async () => {
-			created = await expectOk<any>(
+			created = await expectOk(
 				await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+				'notebooks.create',
 				201,
 			);
 			await expectOk(await request('DELETE', `/projects/${projectId}`));
@@ -2128,8 +2314,9 @@ describe('Notebook routes', () => {
 	});
 
 	it('GET exposes an ETag; PUT/DELETE honor If-Match', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', nb(''), { title: 'NB', description: 'D', code: 'v1' }),
+			'notebooks.create',
 			201,
 		);
 
@@ -2143,8 +2330,9 @@ describe('Notebook routes', () => {
 			'PRECONDITION_FAILED',
 		);
 
-		const ok = await expectOk<any>(
+		const ok = await expectOk(
 			await request('PATCH', nb(`/${created.id}`), { title: 'New' }, { 'If-Match': etag! }),
+			'notebooks.update',
 		);
 		expect(ok.title).toBe('New');
 
@@ -2159,14 +2347,16 @@ describe('Notebook routes', () => {
 		const pidB = (await services.projects.createProject({ name: 'B', description: '' }, ACTOR)).id;
 		const headers = { 'Idempotency-Key': 'nb-create-1' };
 		const body = { title: 'NB', description: '', code: 'x = 1' };
-		const first = await expectOk<any>(
+		const first = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks`, body, headers),
+			'notebooks.create',
 			201,
 		);
 		expect(first.project_id).toBe(projectId);
 
-		const second = await expectOk<any>(
+		const second = await expectOk(
 			await request('POST', `/projects/${pidB}/notebooks`, body, headers),
+			'notebooks.create',
 			201,
 		);
 		expect(second.project_id).toBe(pidB);
@@ -2187,14 +2377,16 @@ describe('Notebook routes', () => {
 			ACTOR,
 		);
 		const headers = { 'Idempotency-Key': 'dup-1' };
-		const copyOfOne = await expectOk<any>(
+		const copyOfOne = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/${one.id}/duplicate`, {}, headers),
+			'notebooks.duplicate',
 			201,
 		);
 		expect(copyOfOne.title).toBe('One (copy)');
 
-		const copyOfTwo = await expectOk<any>(
+		const copyOfTwo = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/${two.id}/duplicate`, {}, headers),
+			'notebooks.duplicate',
 			201,
 		);
 		expect(copyOfTwo.id).not.toBe(copyOfOne.id);

@@ -1,5 +1,7 @@
 import {
 	CatalogService,
+	ProjectSchema,
+	SnapshotProjectEntrySchema,
 	NotebookId,
 	ProjectId,
 	SessionId,
@@ -7,7 +9,7 @@ import {
 	createServices,
 	paths,
 } from '@marimo-hub/core';
-import type { Project, Session, SnapshotProjectEntry, UserId } from '@marimo-hub/core';
+import type { Session, SnapshotProjectEntry, UserId } from '@marimo-hub/core';
 import { ACTOR, uid } from '@marimo-hub/core/testing';
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
 
@@ -106,11 +108,11 @@ export async function seed(
 			const key = rewrite(obj.key);
 			let body = rewrite(obj.body);
 			if (obj.key === paths.project(tpl.id).meta) {
-				body = JSON.stringify({ ...(JSON.parse(body) as Project), name, members });
+				body = JSON.stringify({ ...ProjectSchema.parse(JSON.parse(body)), name, members });
 			}
 			await bucket.put(key, body);
 		}
-		const entry = JSON.parse(rewrite(JSON.stringify(tplEntry))) as SnapshotProjectEntry;
+		const entry = SnapshotProjectEntrySchema.parse(JSON.parse(rewrite(JSON.stringify(tplEntry))));
 		entries.push({ ...entry, access: undefined, name, member_ids: members.map((m) => m.user_id) });
 		projects.push({ id: pid, notebooks: nids });
 	}

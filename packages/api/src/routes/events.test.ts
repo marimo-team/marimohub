@@ -21,8 +21,9 @@ describe('Event routes', () => {
 	});
 
 	async function createProject(name = 'Audited') {
-		const data = await expectOk<{ id: string }>(
+		const data = await expectOk(
 			await request('POST', '/projects', { name, description: 'd' }),
+			'projects.create',
 			201,
 		);
 		return data.id;
@@ -51,10 +52,7 @@ describe('Event routes', () => {
 			project_id: 'proj-one',
 		});
 
-		const page = await expectOk<{
-			items: Record<string, any>[];
-			next_cursor: string | null;
-		}>(await adminRequest('GET', '/events?limit=10'));
+		const page = await expectOk(await adminRequest('GET', '/events?limit=10'), 'audit.list');
 		expect(page.next_cursor).toBeNull();
 		expect(page.items.map((event) => event.event)).toEqual([
 			'project.update',
@@ -93,23 +91,23 @@ describe('Event routes', () => {
 			project_id: 'proj-two',
 		});
 
-		const filtered = await expectOk<{ items: any[]; next_cursor: string | null }>(
+		const filtered = await expectOk(
 			await adminRequest(
 				'GET',
 				`/events?event=notebook.update&actor=${ACTOR}&project_id=proj-one&limit=1`,
 			),
+			'audit.list',
 		);
 		expect(filtered.items).toHaveLength(1);
 		expect(filtered.items[0].metadata.project_id).toBe('proj-one');
 		expect(filtered.next_cursor).toBeNull();
 
-		const first = await expectOk<{ items: any[]; next_cursor: string | null }>(
-			await adminRequest('GET', '/events?limit=2'),
-		);
+		const first = await expectOk(await adminRequest('GET', '/events?limit=2'), 'audit.list');
 		expect(first.items).toHaveLength(2);
 		expect(first.next_cursor).toBeTruthy();
-		const second = await expectOk<{ items: any[]; next_cursor: string | null }>(
+		const second = await expectOk(
 			await adminRequest('GET', `/events?limit=2&cursor=${encodeURIComponent(first.next_cursor!)}`),
+			'audit.list',
 		);
 		expect(second.items).toHaveLength(2);
 		expect(new Set([...first.items, ...second.items].map((event) => event.id)).size).toBe(4);
@@ -125,8 +123,9 @@ describe('Event routes', () => {
 	it('accepts a PAT issued by a super admin', async () => {
 		const session = superAdminApi();
 		await session.request('GET', '/me');
-		const { token } = await expectOk<{ token: string }>(
+		const { token } = await expectOk(
 			await session.request('POST', '/me/tokens', { name: 'audit-reader' }),
+			'auth.tokens.create',
 			201,
 		);
 		const app = createApi({
@@ -135,10 +134,11 @@ describe('Event routes', () => {
 				authenticate: async () => null,
 			}),
 		});
-		const page = await expectOk<{ items: any[] }>(
+		const page = await expectOk(
 			await app.request('/api/v1/events', {
 				headers: { authorization: `Bearer ${token}` },
 			}),
+			'audit.list',
 		);
 		expect(page.items.some((event) => event.event === 'token.create')).toBe(true);
 	});
@@ -157,12 +157,13 @@ describe('Event routes', () => {
 		});
 		const sessionApp = createApi(deps);
 		expect((await sessionApp.request('/api/v1/events')).status).toBe(200);
-		const { token } = await expectOk<{ token: string }>(
+		const { token } = await expectOk(
 			await sessionApp.request('/api/v1/me/tokens', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ name: 'must-not-escalate' }),
 			}),
+			'auth.tokens.create',
 			201,
 		);
 		const patApp = createApi({
@@ -194,7 +195,10 @@ describe('Event routes', () => {
 		const pid = await createProject();
 		await expectOk(await request('PATCH', `/projects/${pid}`, { name: 'Renamed' }));
 
-		const events = await expectOk<any[]>(await request('GET', `/projects/${pid}/events`));
+		const events = await expectOk(
+			await request('GET', `/projects/${pid}/events`),
+			'projects.audit.list',
+		);
 		expect(events.map((e) => e.event)).toEqual(['project.create', 'project.update']);
 		for (const e of events) {
 			expect(e.project_id).toBe(pid);
@@ -208,7 +212,10 @@ describe('Event routes', () => {
 		const other = await createProject('Other');
 		await expectOk(await request('PATCH', `/projects/${other}`, { name: 'Elsewhere' }));
 
-		const events = await expectOk<any[]>(await request('GET', `/projects/${pid}/events`));
+		const events = await expectOk(
+			await request('GET', `/projects/${pid}/events`),
+			'projects.audit.list',
+		);
 		expect(events.map((e) => e.event)).toEqual(['project.create']);
 		expect(events[0].project_id).toBe(pid);
 	});
@@ -240,7 +247,10 @@ describe('Event routes', () => {
 			userId: god,
 			deps: { policy: { superAdmins: [god] } },
 		}).request;
-		const events = await expectOk<any[]>(await godRequest('GET', `/projects/${pid}/events`));
+		const events = await expectOk(
+			await godRequest('GET', `/projects/${pid}/events`),
+			'projects.audit.list',
+		);
 		expect(events.map((e) => e.event)).toEqual(['project.create']);
 	});
 

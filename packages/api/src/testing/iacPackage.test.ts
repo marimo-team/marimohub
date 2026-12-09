@@ -20,8 +20,9 @@ describe.skipIf(!process.env.MARIMOHUB_IAC_SMOKE)('packed IaC package', () => {
 		const bucket = await createInitializedBucket();
 		const integrations = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry() });
 		const { app, request } = createTestApi({ bucket, deps: { integrations } });
-		const { id } = await expectOk<{ id: string }>(
+		const { id } = await expectOk(
 			await request('POST', '/projects', { name: 'IaC', description: '' }),
+			'projects.create',
 			201,
 		);
 		const hub = createServer(async (req, res) => {

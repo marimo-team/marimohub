@@ -1,3 +1,4 @@
+import { ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
 import { ACTOR, MemoryBucket } from '@marimo-hub/core/testing';
 import type { AuthenticatedPrincipal } from '@marimo-hub/core';
@@ -33,8 +34,9 @@ describe('project_conversations MCP tool', () => {
 		const client = await connectMcpClient(deps, principal);
 		const { tools } = await client.listTools();
 		expect(tools.map((tool) => tool.name)).not.toContain('project_conversations');
-		const listed = await readMcpResult<{ tools: { name: string }[] }>(
+		const listed = await readMcpResult(
 			await postMcp(createApi(deps), { method: 'tools/list' }, { Authorization: 'Bearer t' }),
+			ListToolsResultSchema.parse,
 		);
 		expect(listed.tools.map((tool) => tool.name)).toContain('project_conversations');
 		const off = makeTestDeps(new MemoryBucket(), {
@@ -42,8 +44,9 @@ describe('project_conversations MCP tool', () => {
 			mcp: { publicBaseUrl: mcpRequest.appBaseUrl },
 			authenticator: { authenticate: async () => principal },
 		});
-		const withoutChat = await readMcpResult<{ tools: { name: string }[] }>(
+		const withoutChat = await readMcpResult(
 			await postMcp(createApi(off), { method: 'tools/list' }, { Authorization: 'Bearer t' }),
+			ListToolsResultSchema.parse,
 		);
 		expect(withoutChat.tools.map((tool) => tool.name)).not.toContain('project_conversations');
 	});
@@ -54,8 +57,9 @@ describe('project_conversations MCP tool', () => {
 			bucket,
 			deps: chatAi(chatModel(textStream('Three notebooks.'))),
 		});
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await api.request('POST', '/projects', { name: 'Sales', description: 'd' }),
+			'projects.create',
 			201,
 		);
 		const issued = await api.deps.services.tokens.create({ name: 'chat' }, ACTOR);
@@ -79,8 +83,9 @@ describe('project_conversations MCP tool', () => {
 		const listed = await call({ action: 'list' });
 		expect(listed.total_conversations).toBe(1);
 		// The HTTP API sees the same private record.
-		const viaHttp = await expectOk<{ conversation: { messages: unknown[] } }>(
+		const viaHttp = await expectOk(
 			await api.request('GET', `/projects/${project.id}/conversations/${conversation.id}`),
+			'conversations.get',
 		);
 		expect(viaHttp.conversation.messages).toHaveLength(2);
 		expect(await call({ action: 'permissions' })).toEqual({ grants: [], has_more: false });
