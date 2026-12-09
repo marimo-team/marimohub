@@ -41,7 +41,7 @@ export class RuntimeCaptureClient {
 
 	constructor(
 		private readonly sandbox: SandboxInstance,
-		sandboxId: SandboxId,
+		readonly sandboxId: SandboxId,
 		private readonly telemetry = new CaptureTelemetry(),
 	) {
 		this.bridgeDirectory = notebookBridgePaths(sandboxId, 'marimo-bridge.py').directory;

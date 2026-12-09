@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServices, ProxyExposure } from '@marimo-hub/core';
-import type { NotebookId, ProjectId, Session } from '@marimo-hub/core';
+import type { NotebookId, ProjectId } from '@marimo-hub/core';
 import {
 	ACTOR,
 	fakeComputeFrom,
@@ -11,17 +11,18 @@ import {
 } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import type { ApiDeps } from '../context';
-import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
+import {
+	createInitializedBucket,
+	createTestApi,
+	expectError,
+	expectOk,
+	expectCreatedSession,
+} from '../testing';
 
 const STRANGER = uid('user_stranger');
 const MANAGER = uid('user_manager');
 
 type SurfacesConfig = NonNullable<ApiDeps['sandbox']['surfaces']>;
-
-type ApiSession = Session & {
-	can: { attach: boolean; stop: boolean; surfaces?: { vscode: boolean; opencode: boolean } };
-	reused?: boolean;
-};
 
 describe('Session surface routes', () => {
 	let bucket: MemoryBucket;
@@ -90,11 +91,12 @@ describe('Session surface routes', () => {
 				}),
 			},
 		}).request;
-		const session = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+		const session = await expectCreatedSession(await request('POST', sessionsPath()));
 		const path = sessionsPath(`/${session.session_id}/surfaces/vscode`);
 
-		const surface = await expectOk<{ status: string; url?: string }>(
+		const surface = await expectOk(
 			await request('POST', path, { open: 'notebook.py' }),
+			'sessions.surfaces.ensure',
 			202,
 		);
 		expect(surface).toMatchObject({ status: 'starting' });
@@ -147,7 +149,7 @@ describe('Session surface routes', () => {
 				}),
 			},
 		}).request;
-		const session = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+		const session = await expectCreatedSession(await request('POST', sessionsPath()));
 		// Session start defers its sandbox context publication.
 		await host.runAll();
 		instance.startProcess = vi.fn(async () => ({
@@ -159,7 +161,7 @@ describe('Session surface routes', () => {
 		}));
 		const path = sessionsPath(`/${session.session_id}/surfaces/vscode`);
 
-		const starting = await expectOk<{ status: string }>(await request('POST', path), 202);
+		const starting = await expectOk(await request('POST', path), 'sessions.surfaces.ensure', 202);
 
 		expect(starting.status).toBe('starting');
 		expect(host.pending()).toBe(1);
@@ -185,7 +187,7 @@ describe('Session surface routes', () => {
 				}),
 			},
 		}).request;
-		const session = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+		const session = await expectCreatedSession(await request('POST', sessionsPath()));
 		instance.startProcess = vi.fn(async () => ({
 			id: 'surface-vscode',
 			command: 'code-server',
@@ -223,7 +225,7 @@ describe('Session surface routes', () => {
 				}),
 			},
 		}).request;
-		const session = await expectOk<ApiSession>(await ownerRequest('POST', sessionsPath()));
+		const session = await expectCreatedSession(await ownerRequest('POST', sessionsPath()));
 		const path = sessionsPath(`/${session.session_id}/surfaces/vscode`);
 		await expectOk(await ownerRequest('POST', path), 202);
 		await vi.waitFor(async () => {
@@ -255,7 +257,7 @@ describe('Session surface routes', () => {
 			compute: fakeComputeFrom(instance),
 			deps: { sandbox: sandboxConfig({ surfaces: { vscode: vscodeSurfaceConfig() } }) },
 		}).request;
-		const session = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+		const session = await expectCreatedSession(await request('POST', sessionsPath()));
 		const processCount = calls.startProcess.length;
 
 		await expectError(
@@ -279,7 +281,7 @@ describe('Session surface routes', () => {
 				sandbox: sandboxConfig({ hostname: '', surfaces: { vscode: vscodeSurfaceConfig() } }),
 			},
 		}).request;
-		const session = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+		const session = await expectCreatedSession(await request('POST', sessionsPath()));
 		const path = sessionsPath(`/${session.session_id}/surfaces/vscode`);
 
 		await expectOk(await request('POST', path), 202);
@@ -300,7 +302,7 @@ describe('Session surface routes', () => {
 			userId: ACTOR,
 			compute: fakeComputeFrom(plain.instance, multiPort),
 		}).request;
-		await expectOk<ApiSession>(await plainRequest('POST', sessionsPath()));
+		await expectOk(await plainRequest('POST', sessionsPath()));
 		expect(marimoCommand(plain.calls)).not.toContain('--watch');
 
 		const watched = await createServices(bucket).notebooks.createNotebook(
@@ -315,7 +317,7 @@ describe('Session surface routes', () => {
 			compute: fakeComputeFrom(surfaced.instance, multiPort),
 			deps: { sandbox: sandboxConfig({ surfaces: { opencode: opencodeSurfaceConfig() } }) },
 		}).request;
-		await expectOk<ApiSession>(
+		await expectOk(
 			await surfacedRequest('POST', `/projects/${pid}/notebooks/${watched.id}/sessions`),
 		);
 		expect(marimoCommand(surfaced.calls)).toContain('--watch');
@@ -358,7 +360,7 @@ describe('Session surface routes', () => {
 				{ title: 'Other', description: 'd', code: 'import marimo as mo' },
 				ACTOR,
 			);
-			const session = await expectOk<ApiSession>(await owner('POST', sessionsPath()));
+			const session = await expectCreatedSession(await owner('POST', sessionsPath()));
 			const wrongPath = `/projects/${pid}/notebooks/${other.id}/sessions/${session.session_id}/surfaces/vscode`;
 
 			await expectError(await owner(method, wrongPath), 404, 'NOT_FOUND');
@@ -381,7 +383,7 @@ describe('Session surface routes', () => {
 				}),
 			},
 		}).request;
-		const session = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+		const session = await expectCreatedSession(await request('POST', sessionsPath()));
 		const processCount = calls.startProcess.length;
 
 		await expectError(
@@ -418,7 +420,7 @@ describe('Session surface routes', () => {
 			},
 		}).request;
 
-		const session = await expectOk<ApiSession>(
+		const session = await expectCreatedSession(
 			await request('POST', sessionsPath(), { surfaces: ['opencode'] }),
 		);
 		await vi.waitFor(async () => {
@@ -491,7 +493,7 @@ describe('Session surface routes', () => {
 				},
 			}).request;
 
-			const session = await expectOk<ApiSession>(
+			const session = await expectCreatedSession(
 				await request('POST', sessionsPath(), { surfaces: ['opencode'] }),
 			);
 			await vi.waitFor(async () => {
@@ -535,7 +537,7 @@ describe('Session surface routes', () => {
 			},
 		}).request;
 
-		const session = await expectOk<ApiSession>(
+		const session = await expectCreatedSession(
 			await request('POST', sessionsPath(), { surfaces: ['vscode', 'opencode'] }),
 		);
 		await vi.waitFor(async () => {
@@ -565,7 +567,7 @@ describe('Session surface routes', () => {
 				}),
 			},
 		}).request;
-		const session = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+		const session = await expectCreatedSession(await request('POST', sessionsPath()));
 		const processCount = calls.startProcess.length;
 
 		await expectError(
@@ -599,7 +601,7 @@ describe('Session surface routes', () => {
 			},
 		}).request;
 
-		const session = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+		const session = await expectCreatedSession(await request('POST', sessionsPath()));
 		expect(session.ephemeral).toBe(true);
 		expect(session.can.surfaces?.vscode).toBe(false);
 		expect(session.can.surfaces?.opencode).toBe(false);
@@ -640,7 +642,7 @@ describe('Session surface routes', () => {
 				},
 			}).request;
 
-			const session = await expectOk<ApiSession>(await request('POST', sessionsPath()));
+			const session = await expectCreatedSession(await request('POST', sessionsPath()));
 
 			expect(session.status).toBe('running');
 			expect(session.surfaces?.vscode).toBeUndefined();

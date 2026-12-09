@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bearerToken, composeAuthenticators, UserId, UnavailableError } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal } from '@marimo-hub/core';
@@ -42,7 +43,13 @@ function mcp(method = 'tools/list', params: unknown = {}, token = 'external') {
 }
 async function toolResult(response: Response) {
 	expect(response.status).toBe(200);
-	return readMcpResult<{ isError?: boolean; structuredContent: Record<string, unknown> }>(response);
+	return readMcpResult(
+		response,
+		z.object({
+			isError: z.boolean().optional(),
+			structuredContent: z.record(z.string(), z.unknown()),
+		}).parse,
+	);
 }
 
 beforeEach(async () => {

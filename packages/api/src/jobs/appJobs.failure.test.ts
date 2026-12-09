@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { signAppJobCredential, verifyAppJobCredential, UnavailableError } from '@marimo-hub/core';
 import { MAX_ACTIVE_CONSUMER_RUNS_PER_JOB } from '@marimo-hub/core/jobs';
@@ -48,7 +49,10 @@ describe('app job failure boundaries', () => {
 		const f = await fixture();
 		const expired = await signAppJobCredential(f.claims, f.secret, Date.now() - 300001);
 		expect((await f.call('trigger', undefined, expired)).status).toBe(401);
-		const renewed = await expectOk<{ credential: string }>(await f.call('refresh', {}, expired));
+		const renewed = await expectOk(
+			await f.call('refresh', {}, expired),
+			z.object({ credential: z.string() }).parse,
+		);
 		expect(
 			(await verifyAppJobCredential(renewed.credential, f.secret, endpoint))?.refreshUntil,
 		).toBe(f.claims.refreshUntil);

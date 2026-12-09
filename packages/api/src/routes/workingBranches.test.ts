@@ -1,6 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { assert, describe, expect, it, vi } from 'vitest';
+import { NotebookId } from '@marimo-hub/core/ids';
+import { publishRequestReceipt } from '../testing/publishRequestReceipt';
+
 import { unzipSync } from 'fflate';
-import { createPreviewId, NotebookId, UserId, UnavailableError } from '@marimo-hub/core';
+import { createPreviewId, UserId, UnavailableError } from '@marimo-hub/core';
 import { ACTOR, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
 import { createTestApi, expectError, expectOk } from '../testing';
 import { workingBranchFixture } from '../testing/workingBranches';
@@ -11,6 +15,7 @@ async function setup() {
 	const path = `/projects/${env.project.id}/notebooks`;
 	const created = await expectOk(
 		await env.request('POST', `${path}/git`, env.createBody, { 'Idempotency-Key': 'create' }),
+		'notebooks.create-git',
 		201,
 	);
 	const nid = NotebookId.parse(created.notebook.id);
@@ -43,10 +48,11 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		const base = `/projects/${env.project.id}/notebooks`;
 		const { notebook } = await expectOk(
 			await env.request('POST', `${base}/git`, env.createBody, { 'Idempotency-Key': 'create' }),
+			'notebooks.create-git',
 			201,
 		);
 		const key = 'mhub_review_test';
-		const sid = await env.session(notebook.id, key);
+		const sid = await env.session(NotebookId.parse(notebook.id), key);
 		const sessionPath = `${base}/${notebook.id}/sessions/${sid}`;
 		env.edit('review me');
 		const submit = () =>
@@ -55,10 +61,12 @@ describe('working branch routes', { timeout: 30000 }, () => {
 				headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
 				body: JSON.stringify({ title: 'PR', body: 'changes' }),
 			});
-		const { id } = await expectOk(await submit(), 201);
+		const { id } = await expectOk(await submit(), publishRequestReceipt.parse, 201);
 		const review = await expectOk(
 			await api.request('GET', `${sessionPath}/publish-requests/${id}`),
+			'notebooks.publish-requests.get',
 		);
+		assert(review.state !== 'published');
 		expect(review.files).toMatchObject([{ before: 'base', after: 'review me' }]);
 		env.edit('later edits');
 		await expectError(await api.request('GET', `${sessionPath}/publish-requests/${id}`), 409);
@@ -72,13 +80,17 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		expect(env.writer.prepareCommit).not.toHaveBeenCalled();
 		expect(env.writer.advanceBranch).not.toHaveBeenCalled();
 		const branchPath = `${base}/${notebook.id}/working-branch`;
-		const { last_save } = await expectOk(await api.request('GET', branchPath));
+		const { last_save } = await expectOk(
+			await api.request('GET', branchPath),
+			'notebooks.working-branch.get',
+		);
+		assert(last_save);
 		expect(last_save.state).toBe('conflict');
 		const recovery = await api.request('GET', `${branchPath}/saves/${last_save.id}/recovery`);
 		expect(recovery.status).toBe(200);
 		const files = unzipSync(new Uint8Array(await recovery.arrayBuffer()));
 		expect(new TextDecoder().decode(files['files/app.py'])).toBe('later edits');
-		const { id: nextId } = await expectOk(await submit(), 201);
+		const { id: nextId } = await expectOk(await submit(), publishRequestReceipt.parse, 201);
 		vi.mocked(env.reader.fetchWorkspace)
 			.mockRejectedValueOnce(new UnavailableError('Failed to import the remote commit'))
 			.mockRejectedValueOnce(new UnavailableError('Import failed again during takeover'));
@@ -121,7 +133,7 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		expect(
 			await expectOk(await second.request('GET', `${sessionPath}/publish-requests/${nextId}`)),
 		).toMatchObject({ files: [{ before: 'base', after: 'later edits' }] });
-		const published = await expectOk(await confirm(nextId));
+		const published = await expectOk(await confirm(nextId), 'notebooks.publish-requests.confirm');
 		expect(published.pull_request_url).toBe('https://github.com/owner/repo/pull/42');
 		expect(await expectOk(await confirm(nextId))).toEqual(published);
 		expect(resume).toHaveBeenCalledTimes(2);
@@ -152,12 +164,14 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		});
 		const created = await expectOk(
 			await api.request('POST', path, env.createBody, { 'Idempotency-Key': 'one' }),
+			'notebooks.create-git',
 			201,
 		);
 		expect(
 			(
 				await expectOk(
 					await api.request('POST', path, env.createBody, { 'Idempotency-Key': 'one' }),
+					'notebooks.create-git',
 					201,
 				)
 			).notebook.id,
@@ -208,7 +222,7 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		const path = `/projects/${env.project.id}/notebooks`;
 		const create = () =>
 			api.request('POST', `${path}/git`, env.createBody, { 'Idempotency-Key': 'create' });
-		const created = await expectOk(await create(), 201);
+		const created = await expectOk(await create(), 'notebooks.create-git', 201);
 		const nid = NotebookId.parse(created.notebook.id);
 		await env.deps.services.notebooks.setSecurityLabels(
 			env.project.id,
@@ -287,6 +301,7 @@ describe('working branch routes', { timeout: 30000 }, () => {
 				{ message: 'Update app' },
 				{ 'Idempotency-Key': 'save' },
 			),
+			'notebooks.working-branch.saves.create',
 		);
 		expect(receipt.state).toBe('complete');
 		for (const [method, suffix] of [
@@ -295,6 +310,7 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		]) {
 			const session = await expectOk(
 				await env.request(method, `${env.path}/sessions/${env.sid}${suffix}`),
+				suffix ? 'sessions.heartbeat' : 'sessions.get',
 			);
 			expect(session.source_version_id).toBe(launched.source_version_id);
 			expect(session.working_branch_version_id).toBe(receipt.version_id);
@@ -330,11 +346,20 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		expect(receipt).not.toHaveProperty('fingerprint');
 		expect(receipt).not.toHaveProperty('co_author');
 		expect(
-			(await expectOk(await env.request('GET', `${env.path}/working-branch`))).last_save.id,
+			(
+				await expectOk(
+					await env.request('GET', `${env.path}/working-branch`),
+					'notebooks.working-branch.get',
+				)
+			).last_save?.id,
 		).toBe(receipt.id);
 		expect(
-			(await expectOk(await env.request('GET', `${env.path}/working-branch/saves/${receipt.id}`)))
-				.commit,
+			(
+				await expectOk(
+					await env.request('GET', `${env.path}/working-branch/saves/${receipt.id}`),
+					'notebooks.working-branch.saves.get',
+				)
+			).commit,
 		).toBe(receipt.commit);
 		const archive = await env.request(
 			'GET',
@@ -357,7 +382,7 @@ describe('working branch routes', { timeout: 30000 }, () => {
 			await env.request('POST', `${env.path}/working-branch/change-request`, {}),
 			422,
 		);
-		const pr = await expectOk(await openPr(), 201);
+		const pr = await expectOk(await openPr(), 'notebooks.working-branch.change-request.open', 201);
 		expect(await expectOk(await openPr(), 201)).toEqual(pr);
 		expect(pr).toMatchObject({
 			number: 42,
@@ -366,7 +391,10 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		});
 		expect(pr).not.toHaveProperty('headBranch');
 		expect(pr).not.toHaveProperty('baseBranch');
-		const status = await expectOk(await env.request('GET', `${env.path}/working-branch`));
+		const status = await expectOk(
+			await env.request('GET', `${env.path}/working-branch`),
+			'notebooks.working-branch.get',
+		);
 		expect(status.change_request).toEqual(pr);
 		expect(env.writer.openBranchChangeRequest).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({ draft: true, baseBranch: 'main' }),
@@ -382,6 +410,7 @@ describe('working branch routes', { timeout: 30000 }, () => {
 				{},
 				{ 'Idempotency-Key': 'save' },
 			),
+			'notebooks.working-branch.saves.create',
 		);
 		const as = async (id: string, role: 'editor' | 'manager') => {
 			const user = UserId.parse(id);
@@ -397,7 +426,10 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		await expectError(await editor.request('GET', savePath), 403, 'FORBIDDEN');
 		await expectError(await editor.request('GET', `${savePath}/recovery`), 403, 'FORBIDDEN');
 		const manager = await as('manager', 'manager');
-		expect((await expectOk(await manager.request('GET', savePath))).id).toBe(receipt.id);
+		expect(
+			(await expectOk(await manager.request('GET', savePath), 'notebooks.working-branch.saves.get'))
+				.id,
+		).toBe(receipt.id);
 		const archive = await manager.request('GET', `${savePath}/recovery`);
 		expect(archive.status).toBe(200);
 		expect(archive.headers.get('content-type')).toBe('application/zip');
@@ -428,6 +460,7 @@ describe('working branch routes', { timeout: 30000 }, () => {
 				{},
 				{ 'Idempotency-Key': 'dispatched' },
 			),
+			'notebooks.working-branch.saves.create',
 		);
 		expect(dispatched.state).toBe('ref_dispatched');
 		await expectError(
@@ -437,10 +470,12 @@ describe('working branch routes', { timeout: 30000 }, () => {
 		vi.mocked(env.reader.fetchWorkspace).mockRejectedValueOnce(new Error('unavailable'));
 		const committed = await expectOk(
 			await env.request('POST', `${env.path}/working-branch/saves/${dispatched.id}/retry`),
+			'notebooks.working-branch.saves.retry',
 		);
 		expect(committed.state).toBe('remote_committed');
 		const done = await expectOk(
 			await api.request('POST', `${env.path}/working-branch/saves/${committed.id}/retry`),
+			'notebooks.working-branch.saves.retry',
 		);
 		expect(done.state).toBe('complete');
 	});
@@ -458,18 +493,20 @@ describe('working branch routes', { timeout: 30000 }, () => {
 				{},
 				{ 'Idempotency-Key': 'save' },
 			),
+			'notebooks.working-branch.saves.create',
 		);
 		expect(pending.state).toBe('ref_dispatched');
 		env.edit('later');
 		const done = await expectOk(
 			await env.request('POST', `${env.path}/working-branch/saves/${pending.id}/retry`),
+			'notebooks.working-branch.saves.retry',
 		);
 		expect(done.state).toBe('complete');
 		expect(env.writer.prepareCommit).toHaveBeenCalledOnce();
 		expect(env.writer.advanceBranch).toHaveBeenCalledOnce();
-		expect(new TextDecoder().decode(env.snapshots.get(done.commit)!.get('app.py'))).toBe(
-			'captured',
-		);
+		expect(
+			new TextDecoder().decode(env.snapshots.get(z.string().parse(done.commit))!.get('app.py')),
+		).toBe('captured');
 	});
 	it('requires the new token grant and rejects the legacy proposal path', async () => {
 		const env = await setup();

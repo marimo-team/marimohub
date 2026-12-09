@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { assert, describe, it, expect, beforeEach, vi } from 'vitest';
+import { NotebookId } from '@marimo-hub/core/ids';
+import { z } from 'zod';
+
 import { zipSync } from 'fflate';
 import { createServices } from '@marimo-hub/core';
 import type { ProjectAlertDispatcher, ProjectId } from '@marimo-hub/core';
@@ -27,7 +30,7 @@ describe('Git sync routes', () => {
 	const archive = () => zipSync({ 'app.py': new TextEncoder().encode('print("synced")') });
 
 	async function createSyncedNotebook() {
-		const data = await expectOk<{ notebook: { id: string }; sync_token: string }>(
+		const data = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/git`, {
 				title: 'GitHub app',
 				description: 'Synced',
@@ -35,9 +38,11 @@ describe('Git sync routes', () => {
 				branch: 'main',
 				entry_notebook: 'app.py',
 			}),
+			'notebooks.create-git',
 			201,
 		);
-		return { notebookId: data.notebook.id, syncToken: data.sync_token };
+		if (!data.sync_token) throw new Error('Missing sync token');
+		return { notebookId: NotebookId.parse(data.notebook.id), syncToken: data.sync_token };
 	}
 
 	function syncRequest(options: {
@@ -124,35 +129,37 @@ describe('Git sync routes', () => {
 	it('syncs an archive with a valid token and records content + commit', async () => {
 		const { notebookId, syncToken } = await createSyncedNotebook();
 
-		const data = await expectOk<{ notebook: Record<string, unknown> }>(
+		const data = await expectOk(
 			await syncRequest({ notebookId, headers: requiredHeaders(syncToken) }),
+			z.object({ notebook: z.looseObject({ status: z.string() }) }).parse,
 		);
 		expect(data.notebook).toMatchObject({ id: notebookId, status: 'active' });
 		// Public meta shape — no internal schema_version leaks out.
 		expect(data.notebook.schema_version).toBeUndefined();
 
-		const detail = await expectOk<{ source: { commit: string } }>(
+		const detail = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${notebookId}`),
+			'notebooks.get',
 		);
+		assert(detail.source.type === 'git');
 		expect(detail.source.commit).toBe('abc123');
-		const content = await expectOk<{ code: string }>(
+		const content = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${notebookId}/content`),
+			'notebooks.content',
 		);
 		expect(content.code).toBe('print("synced")');
 
 		// The cut version exposes the commit it mirrors (for the UI's GitHub links).
-		const versions = await expectOk<{ items: { commit?: string; message: string }[] }>(
+		const versions = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${notebookId}/versions`),
+			'notebooks.versions.list',
 		);
 		expect(versions.items[0]?.commit).toBe('abc123');
 	});
 
 	it('syncs a markdown entry notebook end to end', async () => {
 		const markdown = '# Report\n\n```python {.marimo}\nx = 1\n```\n';
-		const { notebook, sync_token } = await expectOk<{
-			notebook: { id: string };
-			sync_token: string;
-		}>(
+		const { notebook, sync_token } = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/git`, {
 				title: 'Markdown app',
 				description: 'Synced',
@@ -160,6 +167,7 @@ describe('Git sync routes', () => {
 				branch: 'main',
 				entry_notebook: 'docs/page.md',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 
@@ -168,13 +176,17 @@ describe('Git sync routes', () => {
 			{
 				method: 'POST',
 				body: zipSync({ 'docs/page.md': new TextEncoder().encode(markdown) }),
-				headers: { 'Content-Type': 'application/zip', ...requiredHeaders(sync_token) },
+				headers: {
+					'Content-Type': 'application/zip',
+					...requiredHeaders(z.string().parse(sync_token)),
+				},
 			},
 		);
 		await expectOk(response);
 
-		const content = await expectOk<{ code: string }>(
+		const content = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${notebook.id}/content`),
+			'notebooks.content',
 		);
 		expect(content.code).toBe(markdown);
 	});
@@ -201,10 +213,7 @@ describe('Git sync routes', () => {
 		// marimo compiles prose into mo.md cells, so a page with zero code fences is
 		// still a real notebook — the sync path must not gate on "has Python".
 		const prose = '# Quarterly report\n\nAll numbers are up and to the right.\n';
-		const { notebook, sync_token } = await expectOk<{
-			notebook: { id: string };
-			sync_token: string;
-		}>(
+		const { notebook, sync_token } = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/git`, {
 				title: 'Prose page',
 				description: 'Synced',
@@ -212,6 +221,7 @@ describe('Git sync routes', () => {
 				branch: 'main',
 				entry_notebook: 'report.md',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 
@@ -219,21 +229,22 @@ describe('Git sync routes', () => {
 			await app.request(`/api/sync/git/v1/projects/${projectId}/notebooks/${notebook.id}`, {
 				method: 'POST',
 				body: zipSync({ 'report.md': new TextEncoder().encode(prose) }),
-				headers: { 'Content-Type': 'application/zip', ...requiredHeaders(sync_token) },
+				headers: {
+					'Content-Type': 'application/zip',
+					...requiredHeaders(z.string().parse(sync_token)),
+				},
 			}),
 		);
 
-		const content = await expectOk<{ code: string }>(
+		const content = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${notebook.id}/content`),
+			'notebooks.content',
 		);
 		expect(content.code).toBe(prose);
 	});
 
 	it('rejects a sync whose archive is missing the markdown entry notebook (422)', async () => {
-		const { notebook, sync_token } = await expectOk<{
-			notebook: { id: string };
-			sync_token: string;
-		}>(
+		const { notebook, sync_token } = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/git`, {
 				title: 'Markdown app',
 				description: 'Synced',
@@ -241,6 +252,7 @@ describe('Git sync routes', () => {
 				branch: 'main',
 				entry_notebook: 'page.md',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 
@@ -248,7 +260,10 @@ describe('Git sync routes', () => {
 			await app.request(`/api/sync/git/v1/projects/${projectId}/notebooks/${notebook.id}`, {
 				method: 'POST',
 				body: zipSync({ 'other.md': new TextEncoder().encode('# not the entry') }),
-				headers: { 'Content-Type': 'application/zip', ...requiredHeaders(sync_token) },
+				headers: {
+					'Content-Type': 'application/zip',
+					...requiredHeaders(z.string().parse(sync_token)),
+				},
 			}),
 			422,
 			'VALIDATION_ERROR',
@@ -261,13 +276,14 @@ describe('Git sync routes', () => {
 		await expectOk(await syncRequest({ notebookId, headers: requiredHeaders(syncToken) }));
 
 		// Staged (not applied) until an archive matching the new config arrives.
-		const patched = await expectOk<{ source: { entry_notebook: string } }>(
+		const patched = await expectOk(
 			await request('PATCH', `/projects/${projectId}/notebooks/${notebookId}/source`, {
 				repo: 'org/repo',
 				branch: 'main',
 				root_path: '',
 				entry_notebook: 'page.md',
 			}),
+			'notebooks.update-source',
 		);
 		expect(patched.source.entry_notebook).toBe('app.py');
 
@@ -280,12 +296,14 @@ describe('Git sync routes', () => {
 			}),
 		);
 
-		const detail = await expectOk<{ source: { entry_notebook: string } }>(
+		const detail = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${notebookId}`),
+			'notebooks.get',
 		);
 		expect(detail.source.entry_notebook).toBe('page.md');
-		const content = await expectOk<{ code: string }>(
+		const content = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${notebookId}/content`),
+			'notebooks.content',
 		);
 		expect(content.code).toBe(markdown);
 	});

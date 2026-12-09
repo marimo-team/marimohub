@@ -262,7 +262,7 @@ describe('heartbeat dependency failures', () => {
 			await expectError(await f.heartbeat(), 503, 'SERVICE_UNAVAILABLE');
 			expect(put).not.toHaveBeenCalled();
 			failure.mockRestore();
-			expect((await expectOk(await f.heartbeat())).status).toBe('running');
+			expect((await expectOk(await f.heartbeat(), 'sessions.heartbeat')).status).toBe('running');
 			expect(put.mock.calls.map(([key]) => key)).toEqual(
 				record === 'due session' ? [f.sessionKey] : [],
 			);
@@ -291,7 +291,7 @@ describe('heartbeat dependency failures', () => {
 			} else expect(await (await f.bucket.get(f.poolKey))!.text()).not.toBe(beforePool);
 			failure.mockRestore();
 			const retryWrites = vi.spyOn(f.bucket, 'put');
-			const retried = await expectOk(await f.heartbeat());
+			const retried = await expectOk(await f.heartbeat(), 'sessions.heartbeat');
 			expect(retried.status).toBe('running');
 			expect(retried.last_heartbeat).toBe(new Date().toISOString());
 			expect(retryWrites.mock.calls.map(([key]) => key)).toEqual(
@@ -360,10 +360,10 @@ describe('fresh heartbeat races', () => {
 			} finally {
 				release.resolve();
 			}
-			expect((await expectOk(await pending)).status).toBe('running');
+			expect((await expectOk(await pending, 'sessions.heartbeat')).status).toBe('running');
 			if (race === 'delete') await expectError(await f.heartbeat(), 404, 'NOT_FOUND');
 			else {
-				const response = await expectOk(await f.heartbeat());
+				const response = await expectOk(await f.heartbeat(), 'sessions.heartbeat');
 				expect(response.status).toBe('terminated');
 				expect(response.sandbox_url).toBeUndefined();
 				expect(response.can.attach).toBe(false);
@@ -415,7 +415,7 @@ describe('due heartbeat races', () => {
 				);
 				expect(pool!.assignments.every((assignment) => assignment.visits.length === 0)).toBe(true);
 			} else {
-				const response = await expectOk(await pending);
+				const response = await expectOk(await pending, 'sessions.heartbeat');
 				expect(response.status).toBe('terminated');
 				expect(response.sandbox_url).toBeUndefined();
 				expect(response.can.attach).toBe(false);
@@ -446,7 +446,7 @@ describe('app heartbeat freshness', () => {
 			});
 			const source = vi.spyOn(f.client.deps.services.notebooks, 'getNotebookSource');
 			const editor = vi.spyOn(f.client.deps.services.sessions, 'getEditorClaim');
-			const response = await expectOk(await f.heartbeat());
+			const response = await expectOk(await f.heartbeat(), 'sessions.heartbeat');
 			expect(response.can.attach).toBe(true);
 			if (projectRead) {
 				expect(response).toHaveProperty('source_version_id');
@@ -492,7 +492,7 @@ describe('app heartbeat freshness', () => {
 		await f.services.sessions.terminate(f.project.id, f.session.session_id);
 		const source = vi.spyOn(f.client.deps.services.notebooks, 'getNotebookSource');
 		const editor = vi.spyOn(f.client.deps.services.sessions, 'getEditorClaim');
-		const response = await expectOk(await f.heartbeat());
+		const response = await expectOk(await f.heartbeat(), 'sessions.heartbeat');
 		expect(response.status).toBe('terminated');
 		expect(response).not.toHaveProperty('head_version_id');
 		expect(response).not.toHaveProperty('edit_active');
@@ -560,7 +560,7 @@ describe('heartbeat metadata cache', () => {
 			await expectError(await f.heartbeat(), 503, 'SERVICE_UNAVAILABLE');
 			read.mockRestore();
 			if (failure === 'corrupt') await f.bucket.put(key, original);
-			expect((await expectOk(await f.heartbeat())).status).toBe('running');
+			expect((await expectOk(await f.heartbeat(), 'sessions.heartbeat')).status).toBe('running');
 		},
 	);
 

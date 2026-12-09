@@ -1,3 +1,4 @@
+import { expectOk } from '@marimo-hub/api/testing';
 import {
 	CreateBucketCommand,
 	DeleteBucketCommand,
@@ -92,11 +93,12 @@ if (endpoint) {
 							}),
 				});
 
-			const project = await expectOk<{ id: string }>(
+			const project = await expectOk(
 				await request('POST', '/projects', { name: 'MinIO smoke', description: '' }),
+				'projects.create',
 				201,
 			);
-			const integration = await expectOk<{ id: string }>(
+			const integration = await expectOk(
 				await request('POST', `/projects/${project.id}/integrations`, {
 					kind: 's3',
 					name: 'minio-smoke',
@@ -114,6 +116,7 @@ if (endpoint) {
 						},
 					},
 				}),
+				'integrations.project.create',
 				201,
 			);
 			const base = `/projects/${project.id}/integrations/${integration.id}/browse`;
@@ -121,11 +124,12 @@ if (endpoint) {
 			expect(await expectOk(await request('GET', base))).toMatchObject({
 				surfaces: { objects: { available: true, preview: true, download: true } },
 			});
-			const listed = await expectOk<{ items: { kind: string; key: string }[] }>(
+			const listed = await expectOk(
 				await request(
 					'GET',
 					`${base}/objects?bucket=${encodeURIComponent(bucket)}&prefix=${encodeURIComponent('smoke/')}`,
 				),
+				'integrations.project.browse.objects',
 			);
 			expect(listed.items).toEqual(
 				expect.arrayContaining([expect.objectContaining({ kind: 'object', key })]),
@@ -147,11 +151,4 @@ if (endpoint) {
 	describe.skip('MinIO object browser vertical smoke', () => {
 		it('requires MARIMOHUB_TEST_S3_ENDPOINT', () => {});
 	});
-}
-
-async function expectOk<T>(response: Response, status = 200): Promise<T> {
-	expect(response.status).toBe(status);
-	const envelope = (await response.json()) as { success: boolean; data: T };
-	expect(envelope.success).toBe(true);
-	return envelope.data;
 }

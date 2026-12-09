@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { assert, afterEach, describe, expect, it, vi } from 'vitest';
+
 import { createNotebookId, SandboxId, UserId } from '@marimo-hub/core';
 import {
 	ACTOR,
@@ -7,7 +8,7 @@ import {
 	makeFakeCompute,
 } from '@marimo-hub/core/testing';
 import { DEFAULT_THEME_CONFIG } from '@marimo-hub/core/theme';
-import { createTestApi, expectError, expectOk } from '../testing';
+import { createTestApi, expectError, expectOk, expectCreatedSession } from '../testing';
 import type { TestApiOptions } from '../testing';
 
 const CONTEXT = {
@@ -93,7 +94,7 @@ describe('support reports', () => {
 			},
 		});
 		expect(response.headers.get('cache-control')).toBe('no-store');
-		const data = await expectOk(response);
+		const data = await expectOk(response, 'support.diagnostics.preview');
 		expect(data).toMatchObject({
 			reporter: { id: ACTOR, email: `${ACTOR}@example.com` },
 			hub_version: '1.2.3',
@@ -112,7 +113,10 @@ describe('support reports', () => {
 	it('delivers a broadcast, records an audit event, and excludes project alerts', async () => {
 		const api = setup();
 		const append = vi.spyOn(api.deps.services.events, 'append');
-		const result = await expectOk(await api.request('POST', '/support/requests', REPORT));
+		const result = await expectOk(
+			await api.request('POST', '/support/requests', REPORT),
+			'support.requests.create',
+		);
 		expect(result).toMatchObject({ delivery: 'delivered', request_id: expect.any(String) });
 		expect(api.notifier.deliveries).toHaveLength(1);
 		expect(api.notifier.deliveries[0]).toMatchObject({
@@ -183,8 +187,12 @@ describe('support reports', () => {
 			userId,
 			deps: appUser ? {} : { policy: { defaultRole: 'viewer' } },
 		});
-		const data = await expectOk(await caller.request('POST', '/support/diagnostics', context));
+		const data = await expectOk(
+			await caller.request('POST', '/support/diagnostics', context),
+			'support.diagnostics.preview',
+		);
 		expect(data.session).toMatchObject(context.session);
+		assert(data.session);
 		expect(data.session.sandbox_id).toBeUndefined();
 		if (scenario.error) expect(data.session.error).toMatchObject(scenario.error);
 		else expect(data.session.error).toBeUndefined();
@@ -198,6 +206,7 @@ describe('support reports', () => {
 		await api.deps.services.projects.addMember(project.id, { user_id: manager }, 'manager', ACTOR);
 		const data = await expectOk(
 			await as(api, { userId: manager }).request('POST', '/support/diagnostics', context),
+			'support.diagnostics.preview',
 		);
 		expect(data.session).toMatchObject({
 			sandbox_id: 'sb-0123456789abcdef',
@@ -216,7 +225,7 @@ describe('support reports', () => {
 			{ title: 'App', description: '', code: 'x = 1' },
 			ACTOR,
 		);
-		const started = await expectOk<any>(
+		const started = await expectCreatedSession(
 			await owner.request('POST', `/projects/${project.id}/notebooks/${notebook.id}/sessions`, {
 				mode: 'app',
 				app_visit_id: 'tab',
@@ -230,14 +239,21 @@ describe('support reports', () => {
 			...CONTEXT,
 			session: { project_id: project.id, notebook_id: notebook.id, id: started.session_id },
 		};
-		const member = await expectOk(await owner.request('POST', '/support/diagnostics', context));
+		const member = await expectOk(
+			await owner.request('POST', '/support/diagnostics', context),
+			'support.diagnostics.preview',
+		);
 		expect(member.session).toMatchObject({
 			sandbox_id: expect.any(String),
 			error: { code: 'START_FAILED' },
 		});
 		const outsider = createTestApi({ bucket: owner.bucket, userId: UserId.parse('bob'), deps });
-		const data = await expectOk(await outsider.request('POST', '/support/diagnostics', context));
+		const data = await expectOk(
+			await outsider.request('POST', '/support/diagnostics', context),
+			'support.diagnostics.preview',
+		);
 		expect(data.session).toMatchObject(context.session);
+		assert(data.session);
 		expect(data.session.sandbox_id).toBeUndefined();
 		expect(data.session.error).toBeUndefined();
 	});
@@ -382,7 +398,10 @@ describe('support reports', () => {
 		const deliver = vi.fn(async () => 'partial' as const);
 		const api = createTestApi({ deps: { supportReports: true, notifier: { deliver } } });
 		const append = vi.spyOn(api.deps.services.events, 'append');
-		const result = await expectOk(await api.request('POST', '/support/requests', REPORT));
+		const result = await expectOk(
+			await api.request('POST', '/support/requests', REPORT),
+			'support.requests.create',
+		);
 		expect(result.delivery).toBe('partial');
 		expect(deliver).toHaveBeenCalledOnce();
 		expect(append).toHaveBeenCalledWith({

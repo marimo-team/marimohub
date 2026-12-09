@@ -1,11 +1,11 @@
+import { JobRunResponseSchema } from './schemas';
+import { runPage } from '../testing/runPage';
 import { describe, expect, it } from 'vitest';
-import type { PublicJobRun } from '@marimo-hub/core';
+
 import { ACTOR, uid } from '@marimo-hub/core/testing';
 import { expectOk } from '../testing';
-import type { Page } from '../pagination';
-import { createAppJobsFixture } from '../testing/appJobs';
 
-type RunPage = Page<PublicJobRun>;
+import { createAppJobsFixture } from '../testing/appJobs';
 const tags = { app: 'immutable-demo' };
 const query = { tag_key: 'app', tag_value: tags.app };
 
@@ -42,7 +42,8 @@ describe('app project history', () => {
 		const newer = await enqueue();
 		expect(newer.source_version_id).not.toBe(older.source_version_id);
 		const privateRun = await enqueue(f.job);
-		const history = () => f.call('list_project_runs', query).then(expectOk<RunPage>);
+		const history = () =>
+			f.call('list_project_runs', query).then((response) => expectOk(response, runPage.parse));
 		const page = await history();
 		expect(page.items.map((r) => r.run_id)).toEqual([newer.run_id, older.run_id]);
 		expect(page.items[0]).not.toHaveProperty('parameters');
@@ -89,29 +90,33 @@ describe('app project history', () => {
 			{ consumer_history: 'shared' },
 			ACTOR,
 		);
-		const own = await expectOk<PublicJobRun>(await f.call('trigger'));
-		const other = await expectOk<PublicJobRun>(await bob.call('trigger'));
+		const own = await expectOk(await f.call('trigger'), JobRunResponseSchema.loose().parse);
+		const other = await expectOk(await bob.call('trigger'), JobRunResponseSchema.loose().parse);
 		const filter = { status: 'active', triggered_by_me: true, limit: 1 };
-		const json = await expectOk<RunPage>(await f.call('list_project_runs', filter));
-		const rest = await expectOk<RunPage>(
+		const json = await expectOk(await f.call('list_project_runs', filter), runPage.parse);
+		const rest = await expectOk(
 			await f.client.request(
 				'GET',
 				`/projects/${f.project.id}/runs?status=active&triggered_by_me=true&limit=1`,
 			),
+			'projects.runs.list',
 		);
 		expect(json).toEqual(rest);
 		expect(json.items).toEqual([]);
 		expect(json.next_cursor).not.toBeNull();
-		const next = await expectOk<RunPage>(
+		const next = await expectOk(
 			await f.call('list_project_runs', { ...filter, cursor: rest.next_cursor }),
+			runPage.parse,
 		);
 		expect(next.items.map((run) => run.run_id)).toEqual([own.run_id]);
-		const all = await expectOk<RunPage>(
+		const all = await expectOk(
 			await f.call('list_project_runs', { triggered_by_me: false }),
+			runPage.parse,
 		);
 		expect(all.items.map((run) => run.run_id)).toEqual([other.run_id, own.run_id]);
-		const explicit = await expectOk<RunPage>(
+		const explicit = await expectOk(
 			await f.call('list_project_runs', { triggered_by_me: false, triggered_by: bob.user }),
+			runPage.parse,
 		);
 		expect(explicit.items.map((run) => run.run_id)).toEqual([other.run_id]);
 		expect((await f.call('get_run', { job_id: f.job.id, run_id: other.run_id })).status).toBe(403);
@@ -123,11 +128,14 @@ describe('app project history', () => {
 		for (let i = 0; i < 2; i++) {
 			await expectOk(await other.call('trigger', { job_id: other.job.id, input: { tags } }));
 		}
-		const foreign = await expectOk<RunPage>(
+		const foreign = await expectOk(
 			await other.call('list_project_runs', { ...query, limit: 1 }),
+			runPage.parse,
 		);
 		expect(foreign.next_cursor).not.toBeNull();
-		expect((await expectOk<RunPage>(await f.call('list_project_runs', query))).items).toEqual([]);
+		expect((await expectOk(await f.call('list_project_runs', query), runPage.parse)).items).toEqual(
+			[],
+		);
 		expect(
 			(await f.call('list_project_runs', { ...query, cursor: foreign.next_cursor })).status,
 		).toBe(400);
@@ -135,8 +143,12 @@ describe('app project history', () => {
 		const [scope, position] = JSON.parse(atob(foreign.next_cursor!)) as [string, string];
 		const forged = btoa(JSON.stringify([scope.replace(other.project.id, f.project.id), position]));
 		expect(
-			(await expectOk<RunPage>(await f.call('list_project_runs', { ...query, cursor: forged })))
-				.items,
+			(
+				await expectOk(
+					await f.call('list_project_runs', { ...query, cursor: forged }),
+					runPage.parse,
+				)
+			).items,
 		).toEqual([]);
 		await f.services.projects.removeMember(f.project.id, f.user, ACTOR);
 		expect((await f.call('list_project_runs', query)).status).not.toBe(200);
@@ -145,16 +157,18 @@ describe('app project history', () => {
 	it('preserves empty-page continuation and rejects scope injection and reused filter cursors', async () => {
 		const f = await createAppJobsFixture();
 		const bob = await f.visitAs(uid('bob'));
-		const own = await expectOk<PublicJobRun>(
+		const own = await expectOk(
 			await f.call('trigger', { job_id: f.job.id, input: { tags } }),
+			JobRunResponseSchema.loose().parse,
 		);
 		await expectOk(await bob.call('trigger', { job_id: f.job.id, input: { tags } }));
 		const filter = { ...query, status: 'active', triggered_by_me: true, limit: 1 };
-		const first = await expectOk<RunPage>(await f.call('list_project_runs', filter));
+		const first = await expectOk(await f.call('list_project_runs', filter), runPage.parse);
 		expect(first.items).toEqual([]);
 		expect(first.next_cursor).not.toBeNull();
-		const next = await expectOk<RunPage>(
+		const next = await expectOk(
 			await f.call('list_project_runs', { ...filter, cursor: first.next_cursor }),
+			runPage.parse,
 		);
 		expect(next.items.map((r) => r.run_id)).toEqual([own.run_id]);
 		expect(next.next_cursor).toBeNull();

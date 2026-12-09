@@ -1,5 +1,7 @@
+import { RunId } from '@marimo-hub/core/ids';
+import { JobRunResponseSchema } from './schemas';
 import { describe, expect, it } from 'vitest';
-import type { PublicJobRun } from '@marimo-hub/core';
+
 import { uid, ACTOR } from '@marimo-hub/core/testing';
 import { expectOk } from '../testing';
 import { createAppJobsFixture } from '../testing/appJobs';
@@ -8,13 +10,15 @@ describe('app jobs', () => {
 	it('allows the triggerer to stop but rejects other consumers and revoked visits', async () => {
 		const f = await createAppJobsFixture();
 		const other = await f.visitAs(uid('other-consumer'));
-		const run = await expectOk<PublicJobRun>(
+		const run = await expectOk(
 			await f.call('trigger', { job_id: f.job.id, input: { metadata: { report: 'initial' } } }),
+			JobRunResponseSchema.loose().parse,
 		);
 		expect(run.metadata).toEqual({ report: 'initial' });
 		expect((await other.call('stop', { job_id: f.job.id, run_id: run.run_id })).status).toBe(403);
-		const stopped = await expectOk<PublicJobRun>(
+		const stopped = await expectOk(
 			await f.call('stop', { job_id: f.job.id, run_id: run.run_id, input: { grace_seconds: 10 } }),
+			JobRunResponseSchema.loose().parse,
 		);
 		expect(stopped.status).toBe('cancelled');
 		expect(stopped.stop_request).toBeUndefined();
@@ -27,8 +31,10 @@ describe('app jobs', () => {
 		const second = await f.visitAs(uid('another-visitor'));
 		expect(second.visit.session_id).toBe(f.visit.session_id);
 		const [run, secondRun] = await Promise.all([
-			f.call('trigger').then((response) => expectOk<PublicJobRun>(response)),
-			second.call('trigger').then((response) => expectOk<PublicJobRun>(response)),
+			f.call('trigger').then((response) => expectOk(response, JobRunResponseSchema.loose().parse)),
+			second
+				.call('trigger')
+				.then((response) => expectOk(response, JobRunResponseSchema.loose().parse)),
 		]);
 		expect(run.triggered_by).toBe(ACTOR);
 		expect(secondRun.triggered_by).toBe(second.user);
@@ -41,7 +47,14 @@ describe('app jobs', () => {
 		await expectOk(await f.leave());
 		expect((await f.call('refresh')).status).toBe(403);
 		expect(
-			(await f.services.jobRuns.getRun(f.project.id, f.notebook.id, f.job.id, run.run_id)).status,
+			(
+				await f.services.jobRuns.getRun(
+					f.project.id,
+					f.notebook.id,
+					f.job.id,
+					RunId.parse(run.run_id),
+				)
+			).status,
 		).toBe('queued');
 		const reconnected = await f.visitAs(ACTOR);
 		expect(await expectOk(await reconnected.call('list_active_runs'))).toEqual([run]);

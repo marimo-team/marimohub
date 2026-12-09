@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { z } from 'zod';
+import { assert, describe, it, expect, beforeEach, vi } from 'vitest';
+import { NotebookId } from '@marimo-hub/core/ids';
+
 import { zipSync } from 'fflate';
 import {
 	BadRequestError,
@@ -9,7 +12,6 @@ import {
 	UnavailableError,
 } from '@marimo-hub/core';
 import type {
-	NotebookId,
 	ProjectId,
 	SourceControlReader,
 	SourceWorkspaceFile,
@@ -62,7 +64,7 @@ describe('Source drift and sync-now routes', () => {
 		request: ReturnType<typeof createTestApi>['request'],
 		repo = 'org/repo',
 	) {
-		const data = await expectOk<{ notebook: { id: string } }>(
+		const data = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/git`, {
 				title: 'GitHub app',
 				description: 'Synced',
@@ -70,13 +72,14 @@ describe('Source drift and sync-now routes', () => {
 				branch: 'main',
 				entry_notebook: 'app.py',
 			}),
+			'notebooks.create-git',
 			201,
 		);
-		return data.notebook.id;
+		return NotebookId.parse(data.notebook.id);
 	}
 
 	async function createPullNotebook(request: ReturnType<typeof createTestApi>['request']) {
-		const data = await expectOk<{ notebook: { id: string } }>(
+		const data = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/git`, {
 				title: 'Connected app',
 				description: 'Pulled by the server',
@@ -85,9 +88,10 @@ describe('Source drift and sync-now routes', () => {
 				entry_notebook: 'app.py',
 				sync_mode: 'pull',
 			}),
+			'notebooks.create-git',
 			201,
 		);
-		return data.notebook.id;
+		return NotebookId.parse(data.notebook.id);
 	}
 
 	async function createEnterpriseNotebook() {
@@ -106,7 +110,7 @@ describe('Source drift and sync-now routes', () => {
 				sourceControl: { ...stubSourceControl({ reader }), repositoryHosts },
 			},
 		});
-		const created = await expectOk<{ notebook: { id: NotebookId }; sync_error?: unknown }>(
+		const created = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/git`, {
 				title: 'Enterprise notebook',
 				description: '',
@@ -115,10 +119,11 @@ describe('Source drift and sync-now routes', () => {
 				entry_notebook: 'app.py',
 				sync_mode: 'pull',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 		expect(created.sync_error).toBeUndefined();
-		return { request, services, reader, nid: created.notebook.id, repository };
+		return { request, services, reader, nid: NotebookId.parse(created.notebook.id), repository };
 	}
 
 	it.each([
@@ -150,10 +155,7 @@ describe('Source drift and sync-now routes', () => {
 					},
 				},
 			});
-			const created = await expectOk<{
-				notebook: { id: NotebookId };
-				sync_error?: unknown;
-			}>(
+			const created = await expectOk(
 				await request('POST', `/projects/${projectId}/notebooks/git`, {
 					title: 'Git notebook',
 					description: '',
@@ -162,13 +164,15 @@ describe('Source drift and sync-now routes', () => {
 					entry_notebook: 'app.py',
 					sync_mode: 'pull',
 				}),
+				'notebooks.create-git',
 				201,
 			);
 			expect(created.sync_error).toBeUndefined();
 			expect(
-				(await services.notebooks.getNotebook(projectId, created.notebook.id)).source,
+				(await services.notebooks.getNotebook(projectId, NotebookId.parse(created.notebook.id)))
+					.source,
 			).toMatchObject({ provider, repo: repository });
-			const nid = created.notebook.id;
+			const nid = NotebookId.parse(created.notebook.id);
 			vi.mocked(reader.getBranchHead).mockResolvedValue({ commit: 'b'.repeat(40) });
 			await expectOk(await request('POST', `/projects/${projectId}/notebooks/${nid}/source/sync`));
 			const notebook = await services.notebooks.getNotebook(projectId, nid);
@@ -190,8 +194,9 @@ describe('Source drift and sync-now routes', () => {
 		});
 		const head = 'b'.repeat(40);
 		vi.mocked(reader.getBranchHead).mockResolvedValue({ commit: head });
-		const drift = await expectOk<{ in_sync: boolean; remote_commit: string }>(
+		const drift = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${nid}/source/drift`),
+			'notebooks.source.drift',
 		);
 		expect(drift).toMatchObject({ in_sync: false, remote_commit: head });
 		await expectOk(await request('POST', `/projects/${projectId}/notebooks/${nid}/source/sync`));
@@ -247,11 +252,7 @@ describe('Source drift and sync-now routes', () => {
 			],
 		});
 		const { request, deps } = api(reader);
-		const created = await expectOk<{
-			notebook: { id: string; status: string };
-			sync_url?: string;
-			sync_token?: string;
-		}>(
+		const created = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/git`, {
 				title: 'Connected app',
 				description: 'Pulled by the server',
@@ -261,6 +262,7 @@ describe('Source drift and sync-now routes', () => {
 				entry_notebook: 'app.py',
 				sync_mode: 'pull',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 		expect(created.notebook.status).toBe('active');
@@ -301,10 +303,7 @@ describe('Source drift and sync-now routes', () => {
 			.mockImplementationOnce(getNotebook)
 			.mockRejectedValueOnce(new UnavailableError('Notebook refetch failed'));
 
-		const created = await expectOk<{
-			notebook: { id: string; status: string };
-			sync_error?: unknown;
-		}>(
+		const created = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/git`, {
 				title: 'Connected app',
 				description: 'Pulled by the server',
@@ -313,6 +312,7 @@ describe('Source drift and sync-now routes', () => {
 				entry_notebook: 'app.py',
 				sync_mode: 'pull',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 
@@ -349,7 +349,7 @@ describe('Source drift and sync-now routes', () => {
 				fetchGitDirectory: async () => [{ path: 'HEAD', bytes: encode('HEAD') }],
 			}),
 		);
-		const created = await expectOk<{ notebook: { id: string; status: string } }>(
+		const created = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/git`, {
 				title: 'Connected app',
 				description: 'Pulled by the server',
@@ -359,12 +359,14 @@ describe('Source drift and sync-now routes', () => {
 				entry_notebook: 'app.py',
 				sync_mode: 'pull',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 		expect(created.notebook.status).toBe('active');
 		expect(fetchWorkspace).toHaveBeenCalledWith('org/repo', HEAD, 'python/apps', expect.anything());
-		const detail = await expectOk<{ source: { sync_mode: string; root_path: string } }>(
+		const detail = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${created.notebook.id}`),
+			'notebooks.get',
 		);
 		expect(detail.source).toMatchObject({ sync_mode: 'pull', root_path: 'python/apps' });
 	});
@@ -387,8 +389,9 @@ describe('Source drift and sync-now routes', () => {
 				400,
 			);
 		}
-		const listed = await expectOk<{ items: unknown[] }>(
+		const listed = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks`),
+			'notebooks.list',
 		);
 		expect(listed.items).toHaveLength(0);
 	});
@@ -401,10 +404,7 @@ describe('Source drift and sync-now routes', () => {
 				fetchGitDirectory: async () => [{ path: 'HEAD', bytes: encode('HEAD') }],
 			}),
 		);
-		const created = await expectOk<{
-			notebook: { id: string; status: string };
-			sync_error: { code: string; message: string };
-		}>(
+		const created = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/git`, {
 				title: 'Connected app',
 				description: 'Pulled by the server',
@@ -414,6 +414,7 @@ describe('Source drift and sync-now routes', () => {
 				entry_notebook: 'app.py',
 				sync_mode: 'pull',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 		expect(fetchWorkspace).toHaveBeenCalledWith('org/repo', HEAD, 'python', expect.anything());
@@ -432,10 +433,7 @@ describe('Source drift and sync-now routes', () => {
 			fetchGitDirectory: async () => [{ path: 'HEAD', bytes: encode('HEAD') }],
 		});
 		const { request } = api(reader);
-		const created = await expectOk<{
-			notebook: { id: string; status: string };
-			sync_error: { code: string; message: string };
-		}>(
+		const created = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/git`, {
 				title: 'Connected app',
 				description: 'Pulled by the server',
@@ -444,6 +442,7 @@ describe('Source drift and sync-now routes', () => {
 				entry_notebook: 'app.py',
 				sync_mode: 'pull',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 		expect(created.notebook.status).toBe('draft');
@@ -453,8 +452,9 @@ describe('Source drift and sync-now routes', () => {
 		});
 		expect(
 			(
-				await expectOk<any>(
+				await expectOk(
 					await request('GET', `/projects/${projectId}/notebooks/${created.notebook.id}`),
+					'notebooks.get',
 				)
 			).source,
 		).toMatchObject({ sync_mode: 'pull', current_version_id: null });
@@ -469,10 +469,7 @@ describe('Source drift and sync-now routes', () => {
 				})),
 		});
 		const { request, deps } = api(reader);
-		const created = await expectOk<{
-			notebook: { id: string; status: string };
-			sync_error: { code: string; message: string };
-		}>(
+		const created = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/git`, {
 				title: 'Connected app',
 				description: 'Pulled by the server',
@@ -481,12 +478,13 @@ describe('Source drift and sync-now routes', () => {
 				entry_notebook: 'app.py',
 				sync_mode: 'pull',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 
 		expect(created.notebook.status).toBe('draft');
 		expect(created.sync_error).toMatchObject({ code: 'BAD_REQUEST' });
-		expect(created.sync_error.message).toMatch(`${MAX_GIT_DIRECTORY_FILES}-file limit`);
+		expect(created.sync_error?.message).toMatch(`${MAX_GIT_DIRECTORY_FILES}-file limit`);
 		expect(
 			await deps.services.notebooks.listVersions(projectId, created.notebook.id as NotebookId),
 		).toHaveLength(0);
@@ -511,9 +509,11 @@ describe('Source drift and sync-now routes', () => {
 			}),
 			400,
 		);
-		const detail = await expectOk<{ source: { sync_mode: string } }>(
+		const detail = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${notebookId}`),
+			'notebooks.get',
 		);
+		assert(detail.source.type === 'git');
 		expect(detail.source.sync_mode).toBe('pull');
 	});
 
@@ -536,18 +536,21 @@ describe('Source drift and sync-now routes', () => {
 				entry_notebook: 'app.py',
 			}),
 		);
-		const staged = await expectOk<{
-			source: { root_path: string; pending_config?: { root_path: string } };
-		}>(await request('GET', `/projects/${projectId}/notebooks/${notebookId}`));
+		const staged = await expectOk(
+			await request('GET', `/projects/${projectId}/notebooks/${notebookId}`),
+			'notebooks.get',
+		);
 		expect(staged.source).toMatchObject({ root_path: '', pending_config: { root_path: 'apps' } });
 
 		fetchWorkspace.mockClear();
 		await expectOk(await request('POST', `${path}/sync`));
 		expect(fetchWorkspace).toHaveBeenCalledWith('org/repo', HEAD, 'apps', expect.anything());
-		const promoted = await expectOk<{ source: { root_path: string; pending_config?: unknown } }>(
+		const promoted = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${notebookId}`),
+			'notebooks.get',
 		);
 		expect(promoted.source).toMatchObject({ root_path: 'apps' });
+		assert(promoted.source.type === 'git');
 		expect(promoted.source.pending_config).toBeUndefined();
 	});
 
@@ -581,10 +584,12 @@ describe('Source drift and sync-now routes', () => {
 			409,
 			'SYNC_NOT_CONFIGURED',
 		);
-		const detail = await expectOk<{
-			source: { repo: string; branch: string; pending_config?: unknown };
-		}>(await request('GET', `/projects/${projectId}/notebooks/${notebookId}`));
+		const detail = await expectOk(
+			await request('GET', `/projects/${projectId}/notebooks/${notebookId}`),
+			'notebooks.get',
+		);
 		expect(detail.source).toMatchObject({ repo: 'org/repo', branch: 'main' });
+		assert(detail.source.type === 'git');
 		expect(detail.source.pending_config).toBeUndefined();
 	});
 
@@ -613,9 +618,11 @@ describe('Source drift and sync-now routes', () => {
 			'SYNC_NOT_CONFIGURED',
 		);
 
-		const detail = await expectOk<{
-			source: { pending_config?: { repo: string; branch: string } };
-		}>(await request('GET', `/projects/${projectId}/notebooks/${notebookId}`));
+		const detail = await expectOk(
+			await request('GET', `/projects/${projectId}/notebooks/${notebookId}`),
+			'notebooks.get',
+		);
+		assert(detail.source.type === 'git');
 		expect(detail.source.pending_config).toMatchObject({
 			repo: 'other/repo',
 			branch: 'release',
@@ -639,9 +646,11 @@ describe('Source drift and sync-now routes', () => {
 			409,
 			'SYNC_NOT_CONFIGURED',
 		);
-		const detail = await expectOk<{ source: { repo: string; pending_config?: unknown } }>(
+		const detail = await expectOk(
 			await disconnected.request('GET', `/projects/${projectId}/notebooks/${notebookId}`),
+			'notebooks.get',
 		);
+		assert(detail.source.type === 'git');
 		expect(detail.source.repo).toBe('org/repo');
 		expect(detail.source.pending_config).toBeUndefined();
 	});
@@ -732,7 +741,7 @@ describe('Source drift and sync-now routes', () => {
 		const { request, deps } = api(stubReader());
 		const nid = await createSyncedNotebook(request, 'https://gitlab.com/org/repo');
 		// Seed the first version the way CI would: a push against the GitLab source.
-		await deps.services.notebooks.synced.sync(projectId, nid as NotebookId, {
+		await deps.services.notebooks.synced.sync(projectId, nid, {
 			repo: 'https://gitlab.com/org/repo',
 			branch: 'main',
 			root_path: '',
@@ -750,18 +759,21 @@ describe('Source drift and sync-now routes', () => {
 				entry_notebook: 'app.py',
 			}),
 		);
-		const outcome = await expectOk<{ synced: boolean; commit: string }>(
+		const outcome = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/${nid}/source/sync`),
+			'notebooks.source.sync',
 		);
 		expect(outcome).toMatchObject({ synced: true, commit: HEAD });
 
-		const detail = await expectOk<{
-			source: { repo: string; provider: string | null; pending_config?: unknown };
-		}>(await request('GET', `/projects/${projectId}/notebooks/${nid}`));
+		const detail = await expectOk(
+			await request('GET', `/projects/${projectId}/notebooks/${nid}`),
+			'notebooks.get',
+		);
 		expect(detail.source).toMatchObject({
 			repo: 'https://github.com/org/repo',
 			provider: 'github',
 		});
+		assert(detail.source.type === 'git');
 		expect(detail.source.pending_config).toBeUndefined();
 	});
 
@@ -818,12 +830,13 @@ describe('Source drift and sync-now routes', () => {
 
 	it('rejects drift and sync for a non-git notebook (404)', async () => {
 		const { request } = api(stubReader());
-		const data = await expectOk<{ id: string }>(
+		const data = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks`, {
 				title: 'Local',
 				description: 'd',
 				code: 'import marimo',
 			}),
+			'notebooks.create',
 			201,
 		);
 		await expectError(
@@ -862,12 +875,10 @@ describe('Source drift and sync-now routes', () => {
 		const { request } = api(stubReader());
 		const nid = await createSyncedNotebook(request);
 
-		const before = await expectOk<{
-			current_commit: string | null;
-			remote_commit: string;
-			in_sync: boolean;
-			pending_config: boolean;
-		}>(await request('GET', `/projects/${projectId}/notebooks/${nid}/source/drift`));
+		const before = await expectOk(
+			await request('GET', `/projects/${projectId}/notebooks/${nid}/source/drift`),
+			'notebooks.source.drift',
+		);
 		expect(before).toMatchObject({
 			current_commit: null,
 			remote_commit: HEAD,
@@ -876,8 +887,9 @@ describe('Source drift and sync-now routes', () => {
 		});
 
 		await expectOk(await request('POST', `/projects/${projectId}/notebooks/${nid}/source/sync`));
-		const after = await expectOk<{ in_sync: boolean; current_commit: string }>(
+		const after = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${nid}/source/drift`),
+			'notebooks.source.drift',
 		);
 		expect(after).toMatchObject({ current_commit: HEAD, remote_commit: HEAD, in_sync: true });
 	});
@@ -886,21 +898,25 @@ describe('Source drift and sync-now routes', () => {
 		const { request, deps } = api(stubReader());
 		const nid = await createSyncedNotebook(request);
 
-		const first = await expectOk<{ synced: boolean; commit: string; version_id: string | null }>(
+		const first = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/${nid}/source/sync`),
+			'notebooks.source.sync',
 		);
 		expect(first.synced).toBe(true);
 		expect(first.commit).toBe(HEAD);
 		expect(first.version_id).not.toBeNull();
 
-		const detail = await expectOk<{ source: { commit: string; current_version_id: string } }>(
+		const detail = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${nid}`),
+			'notebooks.get',
 		);
+		assert(detail.source.type === 'git');
 		expect(detail.source.commit).toBe(HEAD);
 		expect(detail.source.current_version_id).toBe(first.version_id);
 
-		const again = await expectOk<{ synced: boolean; commit: string; version_id: string | null }>(
+		const again = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/${nid}/source/sync`),
+			'notebooks.source.sync',
 		);
 		expect(again).toEqual({ synced: false, commit: HEAD, version_id: null });
 
@@ -939,16 +955,19 @@ describe('Source drift and sync-now routes', () => {
 				entry_notebook: 'main.py',
 			}),
 		);
-		const drift = await expectOk<{ pending_config: boolean; in_sync: boolean }>(
+		const drift = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${nid}/source/drift`),
+			'notebooks.source.drift',
 		);
 		expect(drift).toMatchObject({ pending_config: true, in_sync: false });
 
 		await expectOk(await request('POST', `/projects/${projectId}/notebooks/${nid}/source/sync`));
-		const detail = await expectOk<{
-			source: { entry_notebook: string; pending_config?: unknown; commit: string };
-		}>(await request('GET', `/projects/${projectId}/notebooks/${nid}`));
+		const detail = await expectOk(
+			await request('GET', `/projects/${projectId}/notebooks/${nid}`),
+			'notebooks.get',
+		);
 		expect(detail.source.entry_notebook).toBe('main.py');
+		assert(detail.source.type === 'git');
 		expect(detail.source.pending_config).toBeUndefined();
 		expect(detail.source.commit).toBe(HEAD);
 	});
@@ -965,7 +984,7 @@ describe('Source drift and sync-now routes', () => {
 		const { request, deps } = api(reader);
 		const nid = await createSyncedNotebook(request);
 		midDownload.advance = () =>
-			deps.services.notebooks.synced.sync(projectId, nid as NotebookId, {
+			deps.services.notebooks.synced.sync(projectId, nid, {
 				repo: 'org/repo',
 				branch: 'main',
 				root_path: '',
@@ -978,9 +997,11 @@ describe('Source drift and sync-now routes', () => {
 			409,
 			'CONFLICT',
 		);
-		const detail = await expectOk<{ source: { commit: string } }>(
+		const detail = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${nid}`),
+			'notebooks.get',
 		);
+		assert(detail.source.type === 'git');
 		expect(detail.source.commit).toBe(NEWER);
 	});
 
@@ -1017,9 +1038,11 @@ describe('Source drift and sync-now routes', () => {
 			409,
 			'CONFLICT',
 		);
-		const detail = await expectOk<{ source: { commit: string } }>(
+		const detail = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${nid}`),
+			'notebooks.get',
 		);
+		assert(detail.source.type === 'git');
 		expect(detail.source.commit).toBe(C0);
 	});
 
@@ -1034,7 +1057,7 @@ describe('Source drift and sync-now routes', () => {
 		const { request, deps } = api(reader);
 		const nid = await createSyncedNotebook(request);
 		midDownload.advance = () =>
-			deps.services.notebooks.synced.sync(projectId, nid as NotebookId, {
+			deps.services.notebooks.synced.sync(projectId, nid, {
 				repo: 'org/repo',
 				branch: 'main',
 				root_path: '',
@@ -1042,8 +1065,9 @@ describe('Source drift and sync-now routes', () => {
 				files: [{ path: 'app.py', bytes: encode('print("synced")') }],
 			});
 
-		const outcome = await expectOk<{ synced: boolean; version_id: string | null }>(
+		const outcome = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/${nid}/source/sync`),
+			'notebooks.source.sync',
 		);
 		expect(outcome).toEqual({ synced: false, commit: HEAD, version_id: null });
 
@@ -1090,10 +1114,12 @@ describe('Source drift and sync-now routes', () => {
 			['1111111111111111111111111111111111111111', ''],
 			[HEAD, 'apps'],
 		]);
-		const detail = await expectOk<{
-			source: { branch: string; root_path: string; pending_config?: unknown };
-		}>(await request('GET', `/projects/${projectId}/notebooks/${nid}`));
+		const detail = await expectOk(
+			await request('GET', `/projects/${projectId}/notebooks/${nid}`),
+			'notebooks.get',
+		);
 		expect(detail.source).toMatchObject({ branch: 'release', root_path: 'apps' });
+		assert(detail.source.type === 'git');
 		expect(detail.source.pending_config).toBeUndefined();
 	});
 
@@ -1122,7 +1148,7 @@ describe('Source drift and sync-now routes', () => {
 			stubReader({ fetchWorkspace: async () => [{ path: 'app.py', bytes: encode(content) }] }),
 		);
 
-		const pushed = await expectOk<{ notebook: { id: string }; sync_token: string }>(
+		const pushed = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/git`, {
 				title: 'Pushed',
 				description: 'Synced',
@@ -1130,6 +1156,7 @@ describe('Source drift and sync-now routes', () => {
 				branch: 'main',
 				entry_notebook: 'app.py',
 			}),
+			'notebooks.create-git',
 			201,
 		);
 		const pushRes = await app.request(
@@ -1149,8 +1176,9 @@ describe('Source drift and sync-now routes', () => {
 		expect(pushRes.status).toBe(200);
 
 		const pulledId = await createSyncedNotebook(request);
-		const pull = await expectOk<{ version_id: string }>(
+		const pull = await expectOk(
 			await request('POST', `/projects/${projectId}/notebooks/${pulledId}/source/sync`),
+			'notebooks.source.sync',
 		);
 
 		async function versionRecord(nid: string, vid: string) {
@@ -1166,14 +1194,15 @@ describe('Source drift and sync-now routes', () => {
 			return { meta, workspace };
 		}
 
-		const pushedDetail = await expectOk<{ source: { current_version_id: string } }>(
+		const pushedDetail = await expectOk(
 			await request('GET', `/projects/${projectId}/notebooks/${pushed.notebook.id}`),
+			'notebooks.get',
 		);
 		const pushVersion = await versionRecord(
 			pushed.notebook.id,
-			pushedDetail.source.current_version_id,
+			z.string().parse(pushedDetail.source.current_version_id),
 		);
-		const pullVersion = await versionRecord(pulledId, pull.version_id);
+		const pullVersion = await versionRecord(pulledId, z.string().parse(pull.version_id));
 
 		expect(pullVersion.workspace).toBe(pushVersion.workspace);
 		expect(Object.keys(pullVersion.meta).sort()).toEqual(Object.keys(pushVersion.meta).sort());

@@ -10,7 +10,12 @@ import {
 	RecordingBucket,
 	uid,
 } from '@marimo-hub/core/testing';
-import { createInitializedBucket, createTestApi, expectOk, expectError } from '../testing';
+import {
+	createInitializedBucket,
+	createTestApi,
+	expectError,
+	expectCreatedSession,
+} from '../testing';
 import type { SessionCreateResult } from './sessionStart';
 
 async function fixture(
@@ -139,7 +144,7 @@ it.each(['edit', 'app'] as const)(
 			);
 			const result = streaming
 				? resultFrom(await response.text())
-				: await expectOk<SessionCreateResult>(response);
+				: await expectCreatedSession(response);
 			expect(result.status).toBe('running');
 			counts.push(
 				Object.fromEntries(
@@ -159,7 +164,7 @@ it('returns a normal authorization error before opening a stream', async () => {
 
 it('returns reused sessions immediately without inventing progress', async () => {
 	const env = await fixture();
-	const first = await expectOk<SessionCreateResult>(await env.request('POST', env.path));
+	const first = await expectCreatedSession(await env.request('POST', env.path));
 	const response = await env.request('POST', env.path, undefined, headers);
 	const body = await response.text();
 	expect(body).not.toContain('event: progress');

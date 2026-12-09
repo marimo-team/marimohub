@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { vi } from 'vitest';
 
 export function captureLogEvents(event: string) {
@@ -6,7 +7,8 @@ export function captureLogEvents(event: string) {
 		events: () =>
 			log.mock.calls
 				.filter(([line]) => typeof line === 'string' && line.startsWith('{'))
-				.map(([line]) => JSON.parse(line) as Record<string, unknown>)
+				.map(([line]): unknown => JSON.parse(line))
+				.filter(isRecord)
 				.filter((entry) => entry.event === event),
 		restore: () => log.mockRestore(),
 	};

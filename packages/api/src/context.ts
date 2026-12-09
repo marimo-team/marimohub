@@ -58,7 +58,7 @@ export type Services = ReturnType<typeof createServices>;
  */
 export interface WifConfig {
 	defaultEnabled: boolean;
-	issuer: WorkloadIdentityIssuer;
+	issuer: Pick<WorkloadIdentityIssuer, 'mint' | 'jwks'>;
 	/** Public issuer URL: the token `iss` and the OIDC discovery `issuer`. */
 	issuerUrl: string;
 	/** The federation target (broker + audience + object store) sessions exchange against. */
