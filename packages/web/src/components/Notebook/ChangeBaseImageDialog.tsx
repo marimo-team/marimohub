@@ -10,6 +10,11 @@ interface ChangeBaseImageDialogProps {
 	notebook: { id: string; title: string };
 }
 
+function imagePatchValue(current: string, selected: string): string | null | undefined {
+	if (selected === current) return undefined;
+	return selected === DEFAULT_BASE_IMAGE ? null : selected;
+}
+
 export function ChangeBaseImageDialog({
 	isOpen,
 	onClose,
@@ -18,25 +23,19 @@ export function ChangeBaseImageDialog({
 }: ChangeBaseImageDialogProps) {
 	const images = useSandboxImages();
 	const detail = useNotebookQuery(projectId, notebook.id);
-	const current = detail.data?.meta.base_image ?? DEFAULT_BASE_IMAGE;
-	const appCurrent = detail.data?.meta.app_base_image ?? DEFAULT_BASE_IMAGE;
+	const defaultValues = {
+		baseImage: detail.data?.meta.base_image ?? DEFAULT_BASE_IMAGE,
+		appBaseImage: detail.data?.meta.app_base_image ?? DEFAULT_BASE_IMAGE,
+	};
 	const updateNotebook = useUpdateNotebook(projectId);
 	const form = useAppForm({
-		defaultValues: { baseImage: current, appBaseImage: appCurrent },
+		defaultValues,
 		onSubmit: async ({ value }) => {
-			const choice = value.baseImage;
 			try {
 				await updateNotebook.mutateAsync({
 					notebookId: notebook.id,
-					...(choice !== current
-						? { base_image: choice === DEFAULT_BASE_IMAGE ? null : choice }
-						: {}),
-					...(value.appBaseImage !== appCurrent
-						? {
-								app_base_image:
-									value.appBaseImage === DEFAULT_BASE_IMAGE ? null : value.appBaseImage,
-							}
-						: {}),
+					base_image: imagePatchValue(defaultValues.baseImage, value.baseImage),
+					app_base_image: imagePatchValue(defaultValues.appBaseImage, value.appBaseImage),
 				});
 				toast.success('Sandbox images saved');
 				onClose();
@@ -45,10 +44,8 @@ export function ChangeBaseImageDialog({
 			}
 		},
 	});
-	// Seed once the current choice is KNOWN. Gating on success (not just
-	// !isLoading) keeps a failed detail fetch from seeding "Default" — saving
-	// that would silently clear a stored choice the user never saw.
-	useSeedOnOpen(form, isOpen && detail.isSuccess, { baseImage: current, appBaseImage: appCurrent });
+	// A failed detail fetch must not seed defaults over unknown stored choices.
+	useSeedOnOpen(form, isOpen && detail.isSuccess, defaultValues);
 
 	return (
 		<FormDialog

@@ -388,7 +388,7 @@ export { effectivePersistenceMode } from './runtime/sessionPersistence';
 export type { PersistenceMode } from './runtime/sessionPersistence';
 export * from './runtime/sandboxEnvironment';
 export { kernelBasePathFromUrl, localKernelBasePath } from './runtime/sandboxExposure';
-export { resolveBaseImage } from './runtime/resolveBaseImage';
+export { resolveBaseImage, resolveImageOverride } from './runtime/resolveBaseImage';
 export {
 	resolveComputeProfile,
 	storedComputeProfile,

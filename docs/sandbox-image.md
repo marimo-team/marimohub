@@ -45,41 +45,26 @@ A notebook that changes DuckDB versions also needs matching extensions.
 
 ## Multiple images
 
-To offer more than one image — say a lean default plus a GPU or heavy-ML
-variant — set `MARIMOHUB_COMPUTE_IMAGE` to a comma-separated list:
+List the offered images in default-first order:
 
 ```bash
 MARIMOHUB_COMPUTE_IMAGE=image-a:v1,image-b:v1
 ```
 
-- **The first image is the default.** Every notebook uses it unless it chooses
-  otherwise.
-- **Notebooks pick per-notebook.** The create-notebook dialog and the notebook
-  menu's **Change base image** action offer "Default" plus each listed image.
-  Only a non-default choice is stored (in the notebook's metadata); "Default"
-  always follows the first image, even if you later reorder the list.
-- In **Change base image**, choose an **App image** to override the base for app
-  sessions. For example, set `base_image` to `image-a:v1` for editors and jobs
-  and `app_base_image` to `image-b:v1` for apps. Select **Use notebook base image**
-  or PATCH `app_base_image` to `null` to clear it. If the app image is removed
-  from the offered list, apps use the resolved notebook base image. Each unavailable
-  choice emits a `stored_config_fallback` warning naming the metadata field. If
-  the list is empty, the compute adapter supplies its default.
-- **Changes apply on the next session start.** A running kernel keeps the image
-  it booted from; stop and restart the session to switch.
-- **Removing an image from the list is safe.** A notebook still pointing at it
-  falls back to the default at session start (with a server-side warning), and
-  its stored choice can be updated to any currently-listed image.
-- The full list is served to clients via `GET /api/v1/capabilities`
-  (`sandbox_images`); `GET /api/v1/version` reports only the default.
+Choose a base image when you create a notebook or use **Change base image** later.
+The **Default** choice follows the first offered image. Editors and jobs use `base_image`.
+Apps inherit it unless you set `app_base_image`.
+To clear the app override, select **Use notebook base image** or PATCH `app_base_image` to `null`.
 
-For the `e2b` backend the same applies to `MARIMOHUB_COMPUTE_E2B_TEMPLATE`,
-which takes a comma-separated list of template ids.
+New sandboxes skip unavailable choices in this order: app override (apps only), notebook base,
+first offered image, then the compute adapter default. Each unavailable stored choice logs a
+`stored_config_fallback` warning. Running sandboxes keep their image.
 
-> With CoreWeave filesystem snapshots enabled, a notebook restoring from a
-> snapshot boots the snapshot's image — a base-image change takes effect once no
-> restore pointer exists (e.g. after the snapshot is dropped). Apps with an offered
-> app image override skip filesystem restore so they can boot their selected image.
+CoreWeave filesystem snapshots restore their captured image. Apps with an offered override skip
+filesystem restore. For E2B, list template IDs in `MARIMOHUB_COMPUTE_E2B_TEMPLATE`.
+
+`GET /api/v1/capabilities` returns the offered list in `sandbox_images`.
+`GET /api/v1/version` reports the default.
 
 ## The contract
 

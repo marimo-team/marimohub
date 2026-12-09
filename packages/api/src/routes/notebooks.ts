@@ -75,7 +75,7 @@ import {
 	resolveSyncTarget,
 	syncSourceManually,
 } from './sourcePullSync';
-import type { HonoEnv } from '../context';
+import type { HonoEnv, SandboxConfig } from '../context';
 import { NotebookListQuery, pageSchema, paginate, PaginationQuery } from '../pagination';
 import { deleteNotebookAndRetire } from './notebookDelete';
 import { TagsBodySchema } from '../tagNamespace';
@@ -207,12 +207,6 @@ const WorkspaceAccessSchema = z
 	.openapi('WorkspaceAccess');
 const WorkspaceFileBinary = z.string().openapi({ format: 'binary' });
 
-/**
- * Validate a requested base image against the deployment's configured list,
- * normalizing the literal `'default'` to `null` (= cleared choice, so it is
- * never persisted). Strict 400 here on the write path; session start is
- * deliberately lenient about already-stored values that fell off the list.
- */
 function checkBaseImage(
 	images: string[] | undefined,
 	value: string | null | undefined,
@@ -227,6 +221,21 @@ function checkBaseImage(
 		);
 	}
 	return value;
+}
+
+function createSandboxSettings(
+	sandbox: SandboxConfig,
+	body: Pick<
+		z.infer<typeof CreateNotebookBody>,
+		'base_image' | 'app_base_image' | 'compute_profile' | 'app_compute_profile'
+	>,
+) {
+	return {
+		base_image: checkBaseImage(sandbox.images, body.base_image) ?? undefined,
+		app_base_image: checkBaseImage(sandbox.images, body.app_base_image) ?? undefined,
+		compute_profile: checkComputeProfile(sandbox, body.compute_profile) ?? undefined,
+		app_compute_profile: checkComputeProfile(sandbox, body.app_compute_profile, 'app') ?? undefined,
+	};
 }
 
 const VersionIdParam = NotebookIdParam.extend({
@@ -1334,22 +1343,8 @@ app.openapi(publishImport, async (c) => {
 	const user = c.get('user');
 	await assertProjectRole(deps.services.projects, pid, user, 'notebook.write', deps);
 	const body = c.req.valid('json');
-	const meta = await deps.services.notebooks.imports.publish(
-		pid,
-		import_id,
-		{
-			entry_notebook: body.entry_notebook,
-			title: body.title,
-			base_image: body.base_image,
-			app_base_image: body.app_base_image,
-			compute_profile: body.compute_profile,
-		},
-		user.id,
-		() => ({
-			base_image: checkBaseImage(deps.sandbox.images, body.base_image) ?? undefined,
-			app_base_image: checkBaseImage(deps.sandbox.images, body.app_base_image) ?? undefined,
-			compute_profile: checkComputeProfile(deps.sandbox, body.compute_profile) ?? undefined,
-		}),
+	const meta = await deps.services.notebooks.imports.publish(pid, import_id, body, user.id, () =>
+		createSandboxSettings(deps.sandbox, body),
 	);
 	return c.json({ success: true, data: toPublicNotebookMeta(meta) }, 201);
 });
@@ -1389,14 +1384,9 @@ app.openapi(createNotebook, async (c) => {
 		async () => {
 			// Validated inside the idempotency wrapper: a replay of a recorded create
 			// returns the cached notebook even if the image list changed since.
-			const base_image = checkBaseImage(deps.sandbox.images, body.base_image) ?? undefined;
-			const app_base_image = checkBaseImage(deps.sandbox.images, body.app_base_image) ?? undefined;
-			const compute_profile = checkComputeProfile(deps.sandbox, body.compute_profile) ?? undefined;
-			const app_compute_profile =
-				checkComputeProfile(deps.sandbox, body.app_compute_profile, 'app') ?? undefined;
 			const meta = await notebooks.createNotebook(
 				pid,
-				{ ...body, base_image, app_base_image, compute_profile, app_compute_profile },
+				{ ...body, ...createSandboxSettings(deps.sandbox, body) },
 				user.id,
 			);
 			return toPublicNotebookMeta(meta);
@@ -1421,20 +1411,13 @@ app.openapi(createGitNotebook, async (c) => {
 		body.fork ? 'working-branch.write' : 'notebook.manage',
 		deps,
 	);
-	const base_image = checkBaseImage(deps.sandbox.images, body.base_image) ?? undefined;
-	const app_base_image = checkBaseImage(deps.sandbox.images, body.app_base_image) ?? undefined;
-	const compute_profile = checkComputeProfile(deps.sandbox, body.compute_profile) ?? undefined;
-	const app_compute_profile =
-		checkComputeProfile(deps.sandbox, body.app_compute_profile, 'app') ?? undefined;
+	const sandboxSettings = createSandboxSettings(deps.sandbox, body);
 	const { fork, ...settings } = body;
 	if (!fork && !body.branch) throw new BadRequestError('A branch is required');
 	const input = {
 		...settings,
 		branch: body.branch ?? fork!.base_branch,
-		base_image,
-		app_base_image,
-		compute_profile,
-		app_compute_profile,
+		...sandboxSettings,
 	};
 	if (fork) {
 		const key = c.req.valid('header')['idempotency-key'];
