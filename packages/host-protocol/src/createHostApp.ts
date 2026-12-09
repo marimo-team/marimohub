@@ -17,6 +17,7 @@ import type {
 	HostRuntimeHandle,
 } from './platform';
 import {
+	isRecord,
 	acceptsEvent,
 	CATALOG_KINDS,
 	errorResponse,
@@ -169,7 +170,10 @@ function upstreamEventsPath(types: EventKinds, runId: string | undefined): strin
 }
 
 function recordId(event: HostEvent, kind: string): string {
-	return (event.data[kind] as { id: string }).id;
+	const value = event.data[kind];
+	if (!isRecord(value) || typeof value.id !== 'string')
+		throw new TypeError(`Invalid ${kind} record`);
+	return value.id;
 }
 
 function splitDecisions(decisions: Record<string, string> | undefined, prefix: string | undefined) {
@@ -197,7 +201,10 @@ export function createHostApp<
 	const toResponse = (error: unknown) => errorResponse(error, platform.errorStatus?.bind(platform));
 	let retries: HostRetries | undefined;
 	const runtimeRefreshes = new RuntimeCatalogRefreshes();
-	const attachments = new Map<string, HostEvent>();
+	const attachments = new Map<
+		string,
+		HostEvent & { data: { attachment: { notebook_id: string } } }
+	>();
 	const attachmentListeners = new Set<(event: HostEvent, notebookId: string) => void>();
 	function publishAttachment(event: HostEvent, notebookId: string) {
 		const live = { ...event, id: 'live', data: { ...event.data, time: new Date().toISOString() } };
@@ -424,8 +431,7 @@ export function createHostApp<
 							appendRuntimes(current, discovered, principal, fresh);
 						}
 						for (const attachment of attachments.values()) {
-							if (ids.has((attachment.data.attachment as { notebook_id: string }).notebook_id))
-								current.push(attachment);
+							if (ids.has(attachment.data.attachment.notebook_id)) current.push(attachment);
 						}
 						for (const event of current) {
 							if (event.event !== 'notebook') continue;
@@ -599,7 +605,7 @@ export function createHostApp<
 			created_at: createdAt,
 			since: createdAt,
 		};
-		const attachmentEvent: HostEvent = { event: 'attachment', data: { attachment } };
+		const attachmentEvent = { event: 'attachment', data: { attachment } };
 		return eventStream(
 			c.req.raw,
 			async (send, signal) => {
@@ -620,7 +626,7 @@ export function createHostApp<
 				let latestNotebook: HostNotebookRecord = record;
 				const emitSnapshot = async () => {
 					const snapshotAttachments = [...attachments.values()].filter(
-						(event) => (event.data.attachment as { notebook_id: string }).notebook_id === record.id,
+						(event) => event.data.attachment.notebook_id === record.id,
 					);
 					// The snapshot includes earlier changes; queue only changes after this boundary.
 					pendingAttachments.length = 0;

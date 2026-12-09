@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { defaultProvider } from '@aws-sdk/credential-provider-node';
 import { isValidS3Bucket } from '@marimo-hub/core';
 import type { IntegrationQueryGate } from '@marimo-hub/core';
@@ -89,24 +90,24 @@ export function ambientS3QueryGate(env: Env): IntegrationQueryGate {
 	const enabled = parseBool(env, 'MARIMOHUB_DATA_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS');
 	return ({ kind, config }) => {
 		if (kind !== 'iceberg_rest') return;
-		const storage = (
-			config as {
-				storage?: {
-					scheme?: string;
-					endpoint?: string;
-					anonymous?: boolean;
-					credentials?: { method?: string };
-					broker_read_locations?: { bucket: string }[];
-				};
-			} | null
-		)?.storage;
-		if (storage?.scheme !== 's3' || storage.anonymous || storage.credentials?.method !== 'ambient')
+		const storage = asRecord(asRecord(config)?.storage);
+		if (
+			storage?.scheme !== 's3' ||
+			storage.anonymous ||
+			asRecord(storage.credentials)?.method !== 'ambient'
+		)
 			return;
+		const locations = storage.broker_read_locations ?? [];
 		const blocker = ambientS3Blocker(
 			enabled,
 			env.MARIMOHUB_STORAGE_S3_BUCKET,
-			storage.broker_read_locations ?? [],
-			storage.endpoint,
+			Array.isArray(locations)
+				? locations.map((location) => {
+						const bucket = asRecord(location)?.bucket;
+						return { bucket: typeof bucket === 'string' ? bucket : '' };
+					})
+				: [{ bucket: '' }],
+			typeof storage.endpoint === 'string' ? storage.endpoint : undefined,
 		);
 		if (blocker)
 			return {

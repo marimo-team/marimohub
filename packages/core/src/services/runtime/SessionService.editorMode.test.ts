@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNotebookId, createProjectId, createSandboxId } from '../../ids';
 import type { UserId } from '../../ids';
@@ -367,7 +368,7 @@ describe('SessionService editor claims', () => {
 		await bucket.put(
 			key,
 			JSON.stringify({
-				...(await stored!.json<Record<string, unknown>>()),
+				...(await stored!.json().then(z.record(z.string(), z.unknown()).parse)),
 				future_claim_field: 'kept',
 			}),
 		);

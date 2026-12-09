@@ -39,6 +39,7 @@ import {
 	previewExpired,
 	PREVIEW_POLL_MS,
 	PreviewRecordSchema,
+	previewRecordReads,
 	PreviewIntentSchema,
 	initialPreviewRecord,
 	previewGeneration,
@@ -189,7 +190,7 @@ export class NotebookPreviewService {
 			if (!object) throw new NotFoundError('Preview not found');
 			return readStored(PreviewRecordSchema, object, key);
 		};
-		const record = await (memo ? memo.read([this.bucket, key], read) : read());
+		const record = await (memo ? previewRecordReads(memo).read([this.bucket, key], read) : read());
 		if (!intent.automation) return record;
 		return applyAutomationIntent(record, intent) ?? record;
 	}

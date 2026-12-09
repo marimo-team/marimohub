@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 type JsonObject = Record<string, unknown>;
 
 export interface CliParameter {
@@ -48,15 +49,15 @@ export interface CliManifest {
 const HTTP_METHODS = ['delete', 'get', 'head', 'options', 'patch', 'post', 'put', 'trace'];
 
 function object(value: unknown, context: string): JsonObject {
-	if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+	if (!isRecord(value)) {
 		throw new Error(`Expected ${context} to be an object`);
 	}
-	return value as JsonObject;
+	return value;
 }
 
 function optionalObject(value: unknown): JsonObject | undefined {
-	if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
-	return value as JsonObject;
+	if (!isRecord(value)) return undefined;
+	return value;
 }
 
 function resolve(document: JsonObject, value: unknown, seen = new Set<string>()): JsonObject {

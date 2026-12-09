@@ -2,7 +2,6 @@ import { jsonLanguage } from '@codemirror/lang-json';
 import { snippetCompletion } from '@codemirror/autocomplete';
 import type { CompletionSource } from '@codemirror/autocomplete';
 import { getLanguageService, TextDocument } from 'vscode-json-languageservice';
-import type { JSONSchema } from 'vscode-json-languageservice';
 import { configurationSchemas } from './configurationSchemas';
 import type { ConfigurationSchema } from './configurationSchemas';
 
@@ -23,7 +22,6 @@ export function schemaCompletion(schema: ConfigurationSchema) {
 			{
 				uri: configurationSchemas[schema].$id,
 				fileMatch: ['*'],
-				schema: configurationSchemas[schema] as JSONSchema,
 			},
 		],
 	});

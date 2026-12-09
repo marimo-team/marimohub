@@ -29,8 +29,11 @@ export class WifCredentialCache {
 		this.entries.delete(key);
 	}
 
-	get(key: string, exchange: () => Promise<TempS3Creds>): Promise<DatedCreds> {
-		return this.load(key, exchange) as Promise<DatedCreds>;
+	async get(key: string, exchange: () => Promise<TempS3Creds>): Promise<DatedCreds> {
+		const creds = await this.load(key, exchange);
+		if (creds.expiration === undefined)
+			throw new UnavailableError('WIF credentials require a valid future expiration');
+		return { ...creds, expiration: creds.expiration };
 	}
 
 	getShared(

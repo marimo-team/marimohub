@@ -1,3 +1,4 @@
+import { asRecord, isRecord, isStringRecord } from '@marimo-hub/core/validation';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChevronRight, Plus, RotateCcw, Trash2 } from 'lucide-react';
@@ -304,7 +305,8 @@ function UnionField(props: SchemaFieldProps & { label: string }) {
 	const branches = unionBranches(node) ?? [];
 	const active = branchForValue(node, value) ?? branches[0];
 	const discriminator = branchDiscriminator(active);
-	const record = (value as Record<string, unknown>) ?? {};
+	const record = asRecord(value) ?? {};
+	const selected = discriminator && record[discriminator.key];
 
 	return (
 		<div className="flex flex-col gap-2">
@@ -312,13 +314,7 @@ function UnionField(props: SchemaFieldProps & { label: string }) {
 				label={label}
 				description={node.description}
 				options={branches.map((b) => branchDiscriminator(b)?.value ?? '?')}
-				value={
-					discriminator
-						? typeof record[discriminator.key] === 'string'
-							? (record[discriminator.key] as string)
-							: discriminator.value
-						: ''
-				}
+				value={typeof selected === 'string' ? selected : (discriminator?.value ?? '')}
 				onChange={(selected) => {
 					const branch = branches.find((b) => branchDiscriminator(b)?.value === selected);
 					// Switching branches resets to that branch's defaults — stale fields
@@ -345,7 +341,7 @@ function UnionField(props: SchemaFieldProps & { label: string }) {
 
 function NestedObjectField(props: SchemaFieldProps & { label: string }) {
 	const { path, node, hints, value, onChange, errors, editing, secretSources, label } = props;
-	const record = (value as Record<string, unknown>) ?? {};
+	const record = asRecord(value) ?? {};
 	return (
 		<div className="flex flex-col gap-2">
 			<span className="text-xs font-medium text-muted-foreground">{label}</span>
@@ -596,7 +592,7 @@ function KvPairsField({
 	label,
 }: SchemaFieldProps & { error?: string; label: string }) {
 	const [rows, setRows] = useState<{ id: number; k: string; v: string }[]>(() =>
-		Object.entries((value as Record<string, string>) ?? {}).map(([k, v]) => ({
+		Object.entries(isStringRecord(value) ? value : {}).map(([k, v]) => ({
 			id: rowId(),
 			k,
 			v,
@@ -680,7 +676,7 @@ function ObjectListField(props: SchemaFieldProps & { label: string }) {
 		(key) => hintFor(hints, `${path}[0].${key}`)?.widget === 'textarea',
 	);
 	const [rows, setRows] = useState<{ id: number; item: Record<string, unknown> }[]>(() =>
-		((value as Record<string, unknown>[]) ?? []).map((item) => ({ id: rowId(), item })),
+		(Array.isArray(value) ? value.filter(isRecord) : []).map((item) => ({ id: rowId(), item })),
 	);
 	const commit = (next: { id: number; item: Record<string, unknown> }[]) => {
 		setRows(next);
@@ -737,10 +733,7 @@ function ObjectListField(props: SchemaFieldProps & { label: string }) {
 					variant="ghost"
 					size="sm"
 					onPress={() =>
-						commit([
-							...rows,
-							{ id: rowId(), item: buildDefaults(itemSchema) as Record<string, unknown> },
-						])
+						commit([...rows, { id: rowId(), item: asRecord(buildDefaults(itemSchema)) ?? {} }])
 					}
 				>
 					<Plus className="size-4" />

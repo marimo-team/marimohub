@@ -936,14 +936,13 @@ function quoteSqlIdentifier(value: string): string {
 const QUERY_SCHEMA_CACHE_TTL_MS = 300_000;
 const QUERY_SCHEMA_CACHE_MAX_ENTRIES = 128;
 
-const querySchemaCache = new StaleWhileRevalidateCache<string, unknown>({
+const querySchemaCache = new StaleWhileRevalidateCache<
+	string,
+	Awaited<ReturnType<typeof collectQuerySchema>>
+>({
 	ttl: () => ({ freshForMs: QUERY_SCHEMA_CACHE_TTL_MS, staleForMs: 0 }),
 	maxSize: QUERY_SCHEMA_CACHE_MAX_ENTRIES,
 });
-
-async function cachedQuerySchema<T>(key: string, load: () => Promise<T>): Promise<T> {
-	return (await querySchemaCache.get(key, load)) as T;
-}
 
 export function clearIntegrationBrowseStateForTests(): void {
 	clearBrowseStateForTests();
@@ -1343,7 +1342,7 @@ app.openapi(getDataQuerySchema, async (c) => {
 		focus.focus_namespace ?? null,
 		focus.focus_table ?? null,
 	]);
-	const data = await cachedQuerySchema(schemaKey, () =>
+	const data = await querySchemaCache.get(schemaKey, () =>
 		collectQuerySchema(integrations, pid, iid, user.email, focus, () =>
 			consumeIntegrationBudget(deps, 'querySchemaWork', user.id),
 		),
@@ -1378,7 +1377,7 @@ app.openapi(generateDataQuerySql, async (c) => {
 		null,
 		null,
 	]);
-	const snapshot = await cachedQuerySchema(schemaKey, () =>
+	const snapshot = await querySchemaCache.get(schemaKey, () =>
 		collectQuerySchema(integrations, pid, iid, user.email, {}, () =>
 			consumeIntegrationBudget(deps, 'querySchemaWork', user.id),
 		),

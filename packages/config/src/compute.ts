@@ -685,7 +685,12 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 					},
 				);
 			}
-			if (pullPolicy && !['Always', 'IfNotPresent', 'Never'].includes(pullPolicy)) {
+			if (
+				pullPolicy !== undefined &&
+				pullPolicy !== 'Always' &&
+				pullPolicy !== 'IfNotPresent' &&
+				pullPolicy !== 'Never'
+			) {
 				throw new ConfigError(
 					`Invalid MARIMOHUB_COMPUTE_KUBERNETES_IMAGE_PULL_POLICY: ${pullPolicy}`,
 					{
@@ -712,7 +717,7 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 				tlsSecretName: proxyExposure ? undefined : env.MARIMOHUB_COMPUTE_KUBERNETES_TLS_SECRET,
 				serviceAccountName: env.MARIMOHUB_COMPUTE_KUBERNETES_SERVICE_ACCOUNT,
 				imagePullSecret: env.MARIMOHUB_COMPUTE_KUBERNETES_IMAGE_PULL_SECRET,
-				imagePullPolicy: pullPolicy as 'Always' | 'IfNotPresent' | 'Never' | undefined,
+				imagePullPolicy: pullPolicy,
 				resources: hasResources ? resources : undefined,
 				extraLabels: parseLabels(env, 'MARIMOHUB_COMPUTE_KUBERNETES_POD_LABELS'),
 				runAsUser: parseRunAsUser(env, 'MARIMOHUB_COMPUTE_KUBERNETES_RUN_AS_USER'),

@@ -1,3 +1,4 @@
+import { asRecord } from '../internal/validation';
 import { MetadataTransferError } from '../errors';
 import { WarmPoolRecordSchema } from '../services/runtime/WarmPoolStore';
 import { AppPoolSchema } from '../services/runtime/AppPoolRouter';
@@ -41,7 +42,7 @@ import {
 } from '../schema';
 import { paths } from '../paths';
 import { utcTimestamp } from '../stringFormats';
-import type { ProjectId, NotebookId } from '../ids';
+import { ProjectId, NotebookId } from '../ids';
 
 const additional: [RegExp, z.ZodType][] = [
 	[
@@ -145,7 +146,7 @@ export async function auditMetadataReferences(bucket: Bucket): Promise<void> {
 			if (!object) throw new MetadataTransferError('Metadata changed during reference audit');
 			await validateMetadataRecord(object);
 			if (object.size > 0 && !item.key.startsWith('_system/job-deletions/')) {
-				const doc = await object.json<Record<string, unknown>>();
+				const doc = asRecord(await object.json()) ?? {};
 				const blocked =
 					(item.key.startsWith('_system/notebook-moves/') && doc.phase !== 'complete') ||
 					(/\/(?:object-uploads|uploads)\/[^/]+\.json$/.test(item.key) &&
@@ -247,7 +248,9 @@ export async function auditMetadataReferences(bucket: Bucket): Promise<void> {
 			if (match) {
 				const source = SourceSchema.parse(await object.json());
 				if (source.type !== 'local') continue;
-				const notebook = paths.project(match[1] as ProjectId).notebook(match[2] as NotebookId);
+				const notebook = paths
+					.project(ProjectId.parse(match[1]))
+					.notebook(NotebookId.parse(match[2]));
 				for (const entry of source.publication?.versions ?? [
 					{ version_id: source.current_version_id },
 				]) {

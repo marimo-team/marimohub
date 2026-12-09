@@ -7,12 +7,13 @@ import type { ApiDeps, HonoEnv } from './context';
 export async function idempotentCreate<T>(
 	c: Context<HonoEnv>,
 	routeId: string,
-	produce: () => Promise<T>,
+	parse: (value: unknown) => T,
+	produce: () => Promise<NoInfer<T>>,
 ): Promise<T> {
 	const key = c.req.header('Idempotency-Key');
 	if (!key) return produce();
 	const scope = requestScope(c, routeId);
-	return idempotentOperation(c.get('deps'), scope, key, produce, {
+	return idempotentOperation(c.get('deps'), scope, key, parse, produce, {
 		fingerprint: await requestFingerprint(await c.req.text(), c.req.raw),
 		legacyScope: `${c.get('user').id}:${routeId}`,
 	});
@@ -41,7 +42,8 @@ export async function idempotentOperation<T>(
 	deps: ApiDeps,
 	scope: string,
 	key: string | undefined,
-	produce: () => Promise<T>,
+	parse: (value: unknown) => T,
+	produce: () => Promise<NoInfer<T>>,
 	{ fingerprint, legacyScope }: { fingerprint?: string; legacyScope?: string } = {},
 ): Promise<T> {
 	if (!key) return produce();
@@ -57,7 +59,7 @@ export async function idempotentOperation<T>(
 				);
 			}
 		}
-		return hit.data as T;
+		return parse(hit.data);
 	}
 	if (legacyScope && legacyScope !== scope && (await idempotency.lookup(legacyScope, key))) {
 		throw legacyKeyError();

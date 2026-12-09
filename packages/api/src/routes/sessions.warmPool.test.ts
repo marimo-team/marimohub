@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	AppPoolService,
@@ -505,9 +506,9 @@ describe('session warm sandbox assignment', () => {
 			expect(w.create).toHaveBeenCalledOnce();
 			expect(w.fake.calls.startProcess).toHaveLength(1);
 			if (mode === 'app') {
-				const record = await (await w.bucket.get(
-					paths.appPool(w.project.id, w.notebook.id),
-				))!.json<{ members: { sandbox_id: string }[] }>();
+				const record = await (await w.bucket.get(paths.appPool(w.project.id, w.notebook.id)))!
+					.json()
+					.then(z.object({ members: z.array(z.object({ sandbox_id: z.string() })) }).parse);
 				expect(record.members[0].sandbox_id).toBe(member.sandbox_id);
 			}
 			await w.warmPool.sweep();

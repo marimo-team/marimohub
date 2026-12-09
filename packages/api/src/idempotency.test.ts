@@ -27,7 +27,12 @@ describe('idempotentCreate replay', () => {
 					credential: { kind: 'development' },
 				});
 				if (previouslyParsed) await c.req.json();
-				const data = await idempotentCreate(c, 'POST /create', () => c.req.json());
+				const data = await idempotentCreate(
+					c,
+					'POST /create',
+					(value: unknown) => value,
+					() => c.req.json(),
+				);
 				return c.json(data);
 			});
 			const response = await app.request('/create', {

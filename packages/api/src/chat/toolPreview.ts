@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { z } from 'zod';
 import { CHAT_LIMITS } from '@marimo-hub/core/chat';
 
@@ -124,8 +125,8 @@ function redactTableRows(columns: unknown[], rows: unknown[]): unknown[] {
 export function redactSecrets(value: unknown): unknown {
 	if (typeof value === 'string') return redactSecretText(value);
 	if (Array.isArray(value)) return value.map(redactSecrets);
-	if (value !== null && typeof value === 'object') {
-		const record = value as Record<string, unknown>;
+	if (isRecord(value)) {
+		const record = value;
 		const table =
 			Array.isArray(record.columns) && Array.isArray(record.rows)
 				? { ...record, rows: redactTableRows(record.columns, record.rows) }

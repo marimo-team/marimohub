@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import {
 	createSandboxId,
@@ -963,7 +964,11 @@ describe('SessionService', () => {
 			});
 			await sessions.setRunning(projectId, session.session_id, 'https://sandbox.example');
 			const key = paths.session(projectId, session.session_id);
-			const raw = await (await bucket.get(key))?.json<Record<string, unknown>>();
+			const raw = await (
+				await bucket.get(key)
+			)
+				?.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			const pin = [{ id: 'intg-0000000000000000', name: 'prod', kind: 'postgres', version: 3 }];
 			const futureSurface = {
 				status: 'starting',
@@ -988,7 +993,11 @@ describe('SessionService', () => {
 			await sessions.heartbeat(projectId, session.session_id);
 			restoreClock();
 
-			const rewritten = await (await bucket.get(key))?.json<Record<string, unknown>>();
+			const rewritten = await (
+				await bucket.get(key)
+			)
+				?.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			const rewrittenSurfaces = rewritten?.surfaces as Record<string, unknown> | undefined;
 			expect(rewritten?.status).toBe('running');
 			expect(rewritten?.integrations).toEqual(pin);

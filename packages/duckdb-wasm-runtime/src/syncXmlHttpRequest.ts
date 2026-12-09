@@ -126,10 +126,7 @@ export function createSyncXmlHttpRequest(
 		}
 
 		private setResponse(bytes: Uint8Array): void {
-			this.response = bytes.buffer.slice(
-				bytes.byteOffset,
-				bytes.byteOffset + bytes.byteLength,
-			) as ArrayBuffer;
+			this.response = new Uint8Array(bytes).buffer;
 			this.responseText = new TextDecoder().decode(bytes);
 		}
 	};

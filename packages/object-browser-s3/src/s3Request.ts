@@ -1,6 +1,5 @@
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import type { ServiceInputTypes, ServiceOutputTypes } from '@aws-sdk/client-s3';
-import type { CommandIO } from '@smithy/types';
 import type {
 	ObjectBrowseContext,
 	ObjectIdentity,
@@ -8,18 +7,17 @@ import type {
 } from '@marimo-hub/core/ports/object-browser';
 import { ObjectBrowseError } from '@marimo-hub/core/ports/object-browser';
 export { withOperationDeadline } from '@marimo-hub/object-browser-commons';
-import type { S3ClientFactory, S3ClientLike } from './client';
+import type { S3ClientFactory, S3ClientLike, S3Command } from './client';
 import { mapS3Error } from './errors';
 import { readBoundedBody } from './streams';
 
 export async function sendS3<Input extends ServiceInputTypes, Output extends ServiceOutputTypes>(
 	client: S3ClientLike,
-	command: CommandIO<Input, Output>,
+	command: S3Command<Input, Output>,
 	signal?: AbortSignal,
 ): Promise<Output> {
 	try {
-		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The injected client erases the SDK's per-command response types.
-		return (await client.send(command, { abortSignal: signal })) as Output;
+		return await client.send(command, { abortSignal: signal });
 	} catch (error) {
 		throw mapS3Error(error);
 	}

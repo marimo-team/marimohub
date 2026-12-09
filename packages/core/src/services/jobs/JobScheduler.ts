@@ -24,6 +24,11 @@ import type { IndexedJob, JobsService } from './JobsService';
 import type { JobRunService } from './JobRunService';
 import { isSandboxHoldingRunStatus, isTerminalRunStatus } from './runState';
 
+const projectReads = PromiseMemo.namespace<Awaited<ReturnType<ProjectService['getProject']>>>();
+const notebookReads =
+	PromiseMemo.namespace<Awaited<ReturnType<NotebookService['getNotebookMeta']>>>();
+const jobReads = PromiseMemo.namespace<JobDefinition>();
+
 const IDLE_RECOVERY_BATCH = 25;
 
 export interface JobSchedulerConfig {
@@ -541,15 +546,15 @@ export class JobScheduler {
 		cache = new PromiseMemo(),
 	): Promise<JobDefinition | null> {
 		try {
-			const project = await cache.read(['project', projectId], () =>
+			const project = await projectReads(cache).read([projectId], () =>
 				this.deps.projects.getProject(projectId),
 			);
 			if (project.status === 'deleted') return null;
-			const notebook = await cache.read(['notebook', projectId, notebookId], () =>
+			const notebook = await notebookReads(cache).read([projectId, notebookId], () =>
 				this.deps.notebooks.getNotebookMeta(projectId, notebookId),
 			);
 			if (notebook.status === 'deleted') return null;
-			return await cache.read(['job', projectId, notebookId, jobId], () =>
+			return await jobReads(cache).read([projectId, notebookId, jobId], () =>
 				this.deps.jobs.getJob(projectId, notebookId, jobId),
 			);
 		} catch (err) {

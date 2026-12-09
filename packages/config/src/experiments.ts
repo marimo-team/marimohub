@@ -6,13 +6,17 @@ export const EXPERIMENTS = {} as const satisfies Record<string, { description: s
 
 export type Experiment = keyof typeof EXPERIMENTS;
 
+function isExperiment(id: string): id is Experiment {
+	return Object.hasOwn(EXPERIMENTS, id);
+}
+
 export function parseExperiments(env: Env): ReadonlySet<Experiment> {
 	const enabled = new Set<Experiment>();
 	const known = Object.keys(EXPERIMENTS);
 	for (const raw of env.MARIMOHUB_EXPERIMENTS?.split(',') ?? []) {
 		const id = raw.trim().toLowerCase();
 		if (!id) continue;
-		if (!Object.hasOwn(EXPERIMENTS, id)) {
+		if (!isExperiment(id)) {
 			console.warn(
 				JSON.stringify({
 					ts: new Date().toISOString(),
@@ -23,7 +27,7 @@ export function parseExperiments(env: Env): ReadonlySet<Experiment> {
 			);
 			continue;
 		}
-		enabled.add(id as Experiment);
+		enabled.add(id);
 	}
 	return enabled;
 }

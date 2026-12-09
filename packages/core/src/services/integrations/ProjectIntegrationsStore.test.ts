@@ -161,9 +161,9 @@ describe('ProjectIntegrationsStore', () => {
 			{ kind: 'echo', name: 'template', config: { token: 't' } },
 			ACTOR,
 		);
-		const head = await (await bucket.get(paths.project(pid).integration(template.id).head))!.json<
-			Record<string, unknown>
-		>();
+		const head = await (await bucket.get(paths.project(pid).integration(template.id).head))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		for (let index = 1; index < MAX_INTEGRATIONS_PER_SCOPE - 1; index++) {
 			const id = createIntegrationId();
 			await bucket.put(
@@ -300,7 +300,9 @@ describe('ProjectIntegrationsStore', () => {
 		);
 		const deletedKey = paths.project(pid).integration(deleted.id).head;
 		const tombstoneKey = paths.project(pid).integration(tombstoned.id).head;
-		const tombstone = await (await bucket.get(tombstoneKey))!.json<Record<string, unknown>>();
+		const tombstone = await (await bucket.get(tombstoneKey))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(
 			tombstoneKey,
 			JSON.stringify({ ...tombstone, deleted_at: new Date().toISOString() }),
@@ -336,7 +338,9 @@ describe('ProjectIntegrationsStore', () => {
 			ACTOR,
 		);
 		const key = paths.project(pid).integration(created.id).head;
-		const head = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const head = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...head, current_version: 0 }));
 
 		await expect(makeStore(bucket).list(pid)).rejects.toThrow(
@@ -1207,7 +1211,9 @@ describe('ProjectIntegrationsStore', () => {
 					ACTOR,
 				);
 				const key = paths.project(pid).integration(created.id).version(1);
-				const record = await (await bucket.get(key))!.json<Record<string, unknown>>();
+				const record = await (await bucket.get(key))!
+					.json()
+					.then(z.record(z.string(), z.unknown()).parse);
 				const config = record.config as Record<string, unknown>;
 				await bucket.put(
 					key,
@@ -1259,7 +1265,11 @@ describe('ProjectIntegrationsStore', () => {
 				ACTOR,
 			);
 			const key = paths.project(pid).integration(created.id).version(1);
-			const record = await (await bucket.get(key))?.json<Record<string, unknown>>();
+			const record = await (
+				await bucket.get(key)
+			)
+				?.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			await bucket.put(key, JSON.stringify({ ...record, kind_schema_version: 99 }));
 
 			const store = makeStore(bucket);
@@ -1563,7 +1573,11 @@ describe('ProjectIntegrationsStore', () => {
 						if (headCasWrites === 2) {
 							// The rename is committed and readable here: whatever a concurrent
 							// reader sees now, it can echo back as an If-Match token.
-							exposed = await (await bucket.get(key))?.json<{ name: string; updated_at: string }>();
+							exposed = await (
+								await bucket.get(key)
+							)
+								?.json()
+								.then(z.object({ name: z.string(), updated_at: z.string() }).parse);
 							throw new Error('final head commit failed');
 						}
 					}
@@ -1893,11 +1907,17 @@ describe('ProjectIntegrationsStore', () => {
 			const integrationPaths = paths.project(pid).integration(created.id);
 			const first = await (
 				await bucket.get(integrationPaths.version(1))
-			)?.json<Record<string, unknown>>();
+			)
+				?.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			for (let version = 2; version <= total; version++) {
 				await bucket.put(integrationPaths.version(version), JSON.stringify({ ...first, version }));
 			}
-			const head = await (await bucket.get(integrationPaths.head))?.json<Record<string, unknown>>();
+			const head = await (
+				await bucket.get(integrationPaths.head)
+			)
+				?.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			await bucket.put(integrationPaths.head, JSON.stringify({ ...head, current_version: total }));
 			return { id: created.id, integrationPaths };
 		}
@@ -2046,7 +2066,11 @@ describe('ProjectIntegrationsStore', () => {
 			ACTOR,
 		);
 		const key = paths.project(pid).integration(created.id).head;
-		const head = await (await bucket.get(key))?.json<Record<string, unknown>>();
+		const head = await (
+			await bucket.get(key)
+		)
+			?.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...head, project_id: createProjectId() }));
 
 		await expect(store.get(pid, created.id)).rejects.toThrow(ValidationError);
@@ -2060,7 +2084,11 @@ describe('ProjectIntegrationsStore', () => {
 			ACTOR,
 		);
 		const key = paths.project(pid).integration(created.id).version(1);
-		const version = await (await bucket.get(key))?.json<Record<string, unknown>>();
+		const version = await (
+			await bucket.get(key)
+		)
+			?.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...version, version: 99, kind: 'other' }));
 
 		await expect(store.resolveForSession(pid, renderContext(createSessionId()))).rejects.toThrow(
@@ -2076,7 +2104,11 @@ describe('ProjectIntegrationsStore', () => {
 			ACTOR,
 		);
 		const key = paths.project(pid).integration(created.id).version(1);
-		const record = await (await bucket.get(key))?.json<Record<string, unknown>>();
+		const record = await (
+			await bucket.get(key)
+		)
+			?.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...record, schema_version: 99 }));
 
 		await expect(store.get(pid, created.id)).rejects.toThrow(/newer deployment/);
@@ -2093,7 +2125,11 @@ describe('ProjectIntegrationsStore', () => {
 			ACTOR,
 		);
 		const key = paths.project(pid).integration(created.id).version(1);
-		const record = await (await bucket.get(key))?.json<{ config: Record<string, unknown> }>();
+		const record = await (
+			await bucket.get(key)
+		)
+			?.json()
+			.then(z.looseObject({ config: z.record(z.string(), z.unknown()) }).parse);
 		record!.config.legacy_password = {
 			$secret: {
 				kind: 'managed',
@@ -2116,7 +2152,11 @@ describe('ProjectIntegrationsStore', () => {
 			ACTOR,
 		);
 		const key = paths.project(pid).integration(created.id).version(1);
-		const record = await (await bucket.get(key))?.json<{ config: Record<string, unknown> }>();
+		const record = await (
+			await bucket.get(key)
+		)
+			?.json()
+			.then(z.looseObject({ config: z.record(z.string(), z.unknown()) }).parse);
 		record!.config.token = {
 			$secret: { kind: 'managed', envelope: { kek_id: 'k' } },
 		};
@@ -2144,14 +2184,14 @@ describe('ProjectIntegrationsStore', () => {
 		const secondKey = paths.project(pid).integration(second.id).version(1);
 		const firstVersion = await (
 			await bucket.get(firstKey)
-		)?.json<{
-			config: Record<string, unknown>;
-		}>();
+		)
+			?.json()
+			.then(z.looseObject({ config: z.record(z.string(), z.unknown()) }).parse);
 		const secondVersion = await (
 			await bucket.get(secondKey)
-		)?.json<{
-			config: Record<string, unknown>;
-		}>();
+		)
+			?.json()
+			.then(z.looseObject({ config: z.record(z.string(), z.unknown()) }).parse);
 		secondVersion!.config.token = firstVersion!.config.token;
 		await bucket.put(secondKey, JSON.stringify(secondVersion));
 

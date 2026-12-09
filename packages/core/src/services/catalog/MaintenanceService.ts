@@ -1,3 +1,4 @@
+import { isRecord } from '../../internal/validation';
 import { z } from 'zod';
 import { mapWithConcurrency } from '../../concurrency';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
@@ -132,8 +133,10 @@ export class MaintenanceService {
 					const body = await this.bucket.get(candidate.key);
 					if (!body) return candidate;
 					try {
-						const snapshot = await body.json<{ parent_snapshot_id?: string } | null>();
-						return snapshot?.parent_snapshot_id === catalog.current_snapshot_id ? null : candidate;
+						const snapshot = await body.json();
+						return isRecord(snapshot) && snapshot.parent_snapshot_id === catalog.current_snapshot_id
+							? null
+							: candidate;
 					} catch (error) {
 						if (!(error instanceof SyntaxError)) throw error;
 						return candidate;

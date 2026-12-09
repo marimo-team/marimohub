@@ -212,21 +212,25 @@ export async function requireAuthorizedObjectAccess(
  * does not re-spend probe budget on every expansion. The LRU bound and
  * superseded-pending semantics live in core's LazyMap.
  */
-type BrowseCache = LazyMap<string, { expiresAt: number; value: unknown }>;
-
-function createBrowseCache(): BrowseCache {
-	return new LazyMap({ maxSize: BROWSE_CACHE_MAX_ENTRIES });
+interface BrowseResults {
+	namespaces: Awaited<ReturnType<ProjectIntegrationsService['browseNamespaces']>>;
+	tables: Awaited<ReturnType<ProjectIntegrationsService['browseTables']>>;
+	schema: Awaited<ReturnType<ProjectIntegrationsService['browseTableSchema']>>;
+	'object-buckets': Awaited<ReturnType<ProjectIntegrationsService['browseObjectBuckets']>>;
+	objects: Awaited<ReturnType<ProjectIntegrationsService['browseObjects']>>;
 }
+type BrowseCache = LazyMap<string, { expiresAt: number; values: Partial<BrowseResults> }>;
 
-async function cachedBrowse<T>(
+async function cachedBrowse<K extends keyof BrowseResults>(
 	cache: BrowseCache,
+	operation: K,
 	key: string,
 	ttlMs: number,
 	fresh: boolean,
 	charge: () => void,
-	load: () => Promise<T>,
+	load: () => Promise<BrowseResults[K]>,
 	observation?: { metrics: ApiDeps['metrics']; operation: string },
-): Promise<T> {
+): Promise<BrowseResults[K]> {
 	const record = (outcome: 'hit' | 'miss' | 'coalesced' | 'refresh') =>
 		observation?.metrics?.increment('object_browser.cache.requests', 1, {
 			operation: observation.operation,
@@ -234,9 +238,10 @@ async function cachedBrowse<T>(
 		});
 	const now = Date.now();
 	const hit = fresh ? undefined : cache.getIfPresent(key);
-	if (hit && hit.expiresAt > now) {
+	const value = hit?.values[operation];
+	if (value !== undefined && hit && hit.expiresAt > now) {
 		record('hit');
-		return hit.value as T;
+		return value;
 	}
 	if (hit) cache.delete(key);
 	// Every consumer of a miss pays its own budget BEFORE creating or joining
@@ -247,34 +252,41 @@ async function cachedBrowse<T>(
 	record(coalesced ? 'coalesced' : fresh ? 'refresh' : 'miss');
 	const loaded = await cache.getOrLoad(
 		key,
-		async () => ({ expiresAt: Date.now() + ttlMs, value: await load() }),
+		async () => {
+			const expiresAt = Date.now() + ttlMs;
+			const values: Partial<BrowseResults> = {};
+			values[operation] = await load();
+			return { expiresAt, values };
+		},
 		{ force: fresh },
 	);
-	return loaded.value as T;
+	const result = loaded.values[operation];
+	if (result === undefined) throw new Error('Mismatched browse cache operation');
+	return result;
 }
 
-interface BrowseCacheOptions {
-	operation: string;
+interface BrowseCacheOptions<K extends keyof BrowseResults> {
+	operation: K;
 	key: unknown[];
 	ttlMs: number;
 	fresh?: boolean;
 }
 
-function browseEndpoint<T>(
-	options: BrowseCacheOptions & {
+function browseEndpoint<K extends keyof BrowseResults>(
+	options: BrowseCacheOptions<K> & {
 		deps: ApiDeps;
 		pid: ProjectId;
 		iid: IntegrationId;
 		user: AuthUser;
 		stateToken: string;
 		budget?: IntegrationBudgetName;
-		load: () => Promise<T>;
+		load: () => Promise<BrowseResults[K]>;
 		observation?: { metrics: ApiDeps['metrics']; operation: string };
 	},
-): Promise<T> {
-	const state = integrationBrowseState(options.deps);
+): Promise<BrowseResults[K]> {
 	return cachedBrowse(
-		state.cache,
+		integrationBrowseState(options.deps).cache,
+		options.operation,
 		JSON.stringify([
 			options.pid,
 			options.iid,
@@ -305,15 +317,20 @@ const integrationBudgetDefinitions = {
 type IntegrationBudgetName = keyof typeof integrationBudgetDefinitions;
 
 function createIntegrationBudgets(): Record<IntegrationBudgetName, SlidingWindowBudget<string>> {
-	return Object.fromEntries(
-		Object.entries(integrationBudgetDefinitions).map(([name, definition]) => [
-			name,
-			createSlidingWindowBudget<string>({
-				limit: definition.limit,
-				windowMs: BUDGET_WINDOW_MS,
-			}),
-		]),
-	) as Record<IntegrationBudgetName, SlidingWindowBudget<string>>;
+	const budget = (name: IntegrationBudgetName) =>
+		createSlidingWindowBudget<string>({
+			limit: integrationBudgetDefinitions[name].limit,
+			windowMs: BUDGET_WINDOW_MS,
+		});
+	return {
+		browse: budget('browse'),
+		objectSearch: budget('objectSearch'),
+		tableSearch: budget('tableSearch'),
+		objectPreview: budget('objectPreview'),
+		dataQuery: budget('dataQuery'),
+		aiQuery: budget('aiQuery'),
+		querySchemaWork: budget('querySchemaWork'),
+	};
 }
 
 interface IntegrationBrowseState {
@@ -323,7 +340,7 @@ interface IntegrationBrowseState {
 
 const integrationBrowseState = deploymentState(
 	(): IntegrationBrowseState => ({
-		cache: createBrowseCache(),
+		cache: new LazyMap({ maxSize: BROWSE_CACHE_MAX_ENTRIES }),
 		budgets: createIntegrationBudgets(),
 	}),
 );
@@ -367,9 +384,11 @@ interface BrowsePage {
 }
 const OBJECT_METADATA_TTL_MS = 15_000;
 
-async function browseCatalogMetadata<T>(
+async function browseCatalogMetadata<K extends keyof BrowseResults>(
 	context: IntegrationBrowseContext,
-	options: BrowseCacheOptions & { load: (integrations: ProjectIntegrationsService) => Promise<T> },
+	options: BrowseCacheOptions<K> & {
+		load: (integrations: ProjectIntegrationsService) => Promise<BrowseResults[K]>;
+	},
 ) {
 	const { integrations } = requireDataBrowser(context.deps);
 	const stateToken =

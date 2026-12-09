@@ -1,9 +1,14 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { existsSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { BadRequestError, UnavailableError, ValidationError } from '@marimo-hub/core/errors';
-import { DataQueryUserError } from '@marimo-hub/core/data-query-contracts';
+import {
+	isDataQueryResult,
+	isTablePreview,
+	DataQueryUserError,
+} from '@marimo-hub/core/data-query-contracts';
 import { noopMetrics } from '@marimo-hub/core/ports/metrics';
 import type {
 	BrowseNamespacesRequest,
@@ -22,7 +27,6 @@ import type {
 import type {
 	DataQueryExecution,
 	DataQueryExecutorFactory,
-	DataQueryResult,
 } from '@marimo-hub/core/data-query-contracts';
 import type { Metrics } from '@marimo-hub/core/ports/metrics';
 import type {
@@ -32,7 +36,6 @@ import type {
 	PostgresWorkerFailure,
 	PostgresWorkerRequest,
 	PostgresWorkerResponse,
-	PostgresWorkerValue,
 } from './protocol';
 import { postgresQuery, PostgresStatementTypeError } from './query';
 
@@ -95,7 +98,13 @@ export class PostgresDatabaseBrowser implements DatabaseBrowser {
 		if (request.parent !== undefined && request.parent.length > 0) {
 			return { items: [], next_cursor: null };
 		}
-		return this.run<BrowsePage<string[]>>(
+		return this.run(
+			(value) =>
+				readPage(
+					value,
+					(item): item is string[] =>
+						Array.isArray(item) && item.every((part: unknown) => typeof part === 'string'),
+				),
 			source,
 			{ type: 'namespaces', after: decodeNameCursor(request.cursor), limit: request.limit },
 			'metadata',
@@ -106,7 +115,15 @@ export class PostgresDatabaseBrowser implements DatabaseBrowser {
 	async testConnection(source: DatabaseSource, options: DatabaseTestOptions = {}) {
 		const started = performance.now();
 		try {
-			await this.run<{ connected: true }>(source, { type: 'test' }, 'test', options.signal);
+			await this.run(
+				(value) => {
+					if (!isRecord(value) || value.connected !== true) throw mappedFailure('malformed_result');
+				},
+				source,
+				{ type: 'test' },
+				'test',
+				options.signal,
+			);
 			return {
 				ok: true,
 				latency_ms: Math.round(performance.now() - started),
@@ -126,7 +143,8 @@ export class PostgresDatabaseBrowser implements DatabaseBrowser {
 		namespace: string[],
 		request: BrowsePageRequest,
 	): Promise<BrowsePage<string>> {
-		return this.run<BrowsePage<string>>(
+		return this.run(
+			(value) => readPage(value, (item) => typeof item === 'string'),
 			source,
 			{
 				type: 'tables',
@@ -145,7 +163,8 @@ export class PostgresDatabaseBrowser implements DatabaseBrowser {
 		table: string,
 		request?: Pick<TablePreviewRequest, 'signal'>,
 	): Promise<TableSchema> {
-		return this.run<TableSchema>(
+		return this.run(
+			readSchema,
 			source,
 			{ type: 'schema', schema: oneNamespace(namespace), table },
 			'metadata',
@@ -160,7 +179,11 @@ export class PostgresDatabaseBrowser implements DatabaseBrowser {
 		request: TablePreviewRequest,
 	): Promise<TablePreview> {
 		if (!this.preview) throw new ValidationError('Row preview requires full data-browser mode.');
-		return this.run<TablePreview>(
+		return this.run(
+			(value) => {
+				if (!isTablePreview(value)) throw mappedFailure('malformed_result');
+				return value;
+			},
 			source,
 			{
 				type: 'preview',
@@ -174,7 +197,8 @@ export class PostgresDatabaseBrowser implements DatabaseBrowser {
 		);
 	}
 
-	private async run<T extends PostgresWorkerValue>(
+	private async run<T>(
+		parse: (value: unknown) => T,
 		source: DatabaseSource,
 		operation: PostgresOperation,
 		kind: 'test' | 'metadata' | 'preview',
@@ -187,7 +211,7 @@ export class PostgresDatabaseBrowser implements DatabaseBrowser {
 		try {
 			const pinned = await resolvePinned(this.options.resolveHost, source.host, deadline, signal);
 			const timeoutMs = remainingTimeoutMs(deadline);
-			return await runWorker<T>({ connection: source, pinned, operation }, timeoutMs, signal);
+			return await runWorker(parse, { connection: source, pinned, operation }, timeoutMs, signal);
 		} catch (error) {
 			outcome = failureOutcome(error);
 			throw error;
@@ -241,7 +265,11 @@ export function createPostgresDataQueryExecutorFactory(options: {
 							executionSignal,
 						);
 						const timeoutMs = remainingTimeoutMs(deadline);
-						const result = await runWorker<DataQueryResult>(
+						const result = await runWorker(
+							(value) => {
+								if (!isDataQueryResult(value)) throw mappedFailure('malformed_result');
+								return value;
+							},
 							{
 								connection: plan.connection,
 								pinned,
@@ -284,7 +312,41 @@ export function createPostgresDataQueryExecutorFactory(options: {
 	};
 }
 
-async function runWorker<T extends PostgresWorkerValue>(
+function readPage<T>(value: unknown, isItem: (item: unknown) => item is T): BrowsePage<T> {
+	if (
+		!isRecord(value) ||
+		(value.next_cursor !== null && typeof value.next_cursor !== 'string') ||
+		!Array.isArray(value.items) ||
+		!value.items.every(isItem)
+	)
+		throw mappedFailure('malformed_result');
+	return { items: value.items, next_cursor: value.next_cursor };
+}
+
+function readSchema(value: unknown): TableSchema {
+	if (!isRecord(value) || !Array.isArray(value.columns)) throw mappedFailure('malformed_result');
+	return {
+		columns: value.columns.map((column: unknown) => {
+			if (
+				!isRecord(column) ||
+				typeof column.name !== 'string' ||
+				typeof column.type !== 'string' ||
+				typeof column.nullable !== 'boolean' ||
+				(column.comment !== undefined && typeof column.comment !== 'string')
+			)
+				throw mappedFailure('malformed_result');
+			return {
+				name: column.name,
+				type: column.type,
+				nullable: column.nullable,
+				...(column.comment !== undefined ? { comment: column.comment } : {}),
+			};
+		}),
+	};
+}
+
+async function runWorker<T>(
+	parse: (value: unknown) => T,
 	input: Omit<PostgresWorkerRequest, 'id'>,
 	timeoutMs: number,
 	signal?: AbortSignal,
@@ -318,7 +380,13 @@ async function runWorker<T extends PostgresWorkerValue>(
 		worker.on('message', (message: PostgresWorkerResponse) => {
 			if (message.id !== 1) return;
 			if (!message.ok) finish(mappedFailure(message));
-			else finish(undefined, message.value as T);
+			else {
+				try {
+					finish(undefined, parse(message.value));
+				} catch {
+					finish(mappedFailure('malformed_result'));
+				}
+			}
 		});
 		worker.postMessage({ ...input, id: 1 } satisfies PostgresWorkerRequest);
 	});

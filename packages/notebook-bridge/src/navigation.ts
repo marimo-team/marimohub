@@ -35,6 +35,8 @@ export function observeAppLinks(
 	includePath = false,
 ) {
 	const doc = win.document;
+	const realm = doc.defaultView;
+	if (!realm) throw new Error('Notebook window is detached');
 	const originals = new WeakMap<HTMLAnchorElement, { original: string; rewritten: string }>();
 	const restoreAnchor = (anchor: HTMLAnchorElement) => {
 		const previous = originals.get(anchor);
@@ -67,7 +69,7 @@ export function observeAppLinks(
 		for (const element of root.querySelectorAll('*')) visit(element);
 	};
 	const visit = (element: Element) => {
-		if (element.localName === 'a') rewrite(element as HTMLAnchorElement);
+		if (element instanceof realm.HTMLAnchorElement) rewrite(element);
 		if (element.shadowRoot) observe(element.shadowRoot);
 	};
 	const observe = (root: Document | ShadowRoot) => {
@@ -75,17 +77,20 @@ export function observeAppLinks(
 		const observer = new MutationObserver((records) => {
 			for (const record of records) {
 				for (const node of record.removedNodes) {
-					if (node.nodeType !== 1 || node.isConnected) continue;
-					const element = node as Element;
-					if (element.localName === 'a') restoreAnchor(element as HTMLAnchorElement);
-					restore(element);
+					if (!(node instanceof realm.Element) || node.isConnected) continue;
+					if (node instanceof realm.HTMLAnchorElement) restoreAnchor(node);
+					restore(node);
 				}
-				if (record.type === 'attributes' && record.target.isConnected)
-					rewrite(record.target as HTMLAnchorElement);
+				if (
+					record.type === 'attributes' &&
+					record.target.isConnected &&
+					record.target instanceof realm.HTMLAnchorElement
+				)
+					rewrite(record.target);
 				for (const node of record.addedNodes) {
-					if (node.nodeType !== 1 || !node.isConnected) continue;
-					visit(node as Element);
-					scan(node as Element);
+					if (!(node instanceof realm.Element) || !node.isConnected) continue;
+					visit(node);
+					scan(node);
 				}
 			}
 			for (const [observed, subscription] of observers) {
@@ -105,7 +110,7 @@ export function observeAppLinks(
 		});
 	};
 	// marimo plugins attach open shadow roots, sometimes after their hosts enter the document.
-	const prototype = (win as Window & typeof globalThis).Element.prototype;
+	const prototype = realm.Element.prototype;
 	const originalAttach = prototype.attachShadow;
 	const attach: Element['attachShadow'] = function (this: Element, options) {
 		const root = originalAttach.call(this, options);
@@ -116,11 +121,7 @@ export function observeAppLinks(
 	const onClick = (event: MouseEvent) => {
 		const anchor = event
 			.composedPath()
-			.find(
-				(node): node is HTMLAnchorElement =>
-					(node as Element).localName === 'a' &&
-					(node as Element).namespaceURI === 'http://www.w3.org/1999/xhtml',
-			);
+			.find((node): node is HTMLAnchorElement => node instanceof realm.HTMLAnchorElement);
 		if (!anchor || anchor.hasAttribute('download')) return;
 		rewrite(anchor);
 		if (

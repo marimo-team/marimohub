@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import type { IntegrationKind } from '@/types';
 
 /** Mirrors core's JSON Schema keyword for secret-bearing fields. */
@@ -45,13 +46,13 @@ export function needsSecretSource(node: JsonSchemaNode, value: unknown, required
 	if (branch) return needsSecretSource(branch, value, required);
 	if (isSecretNode(node)) return true;
 	if (node.type === 'object') {
-		const record = (value as Record<string, unknown>) ?? {};
+		const record = asRecord(value) ?? {};
 		return Object.entries(node.properties ?? {}).some(([key, child]) =>
 			needsSecretSource(child, record[key], isRequired(node, key)),
 		);
 	}
 	if (node.type === 'array') {
-		return ((value as unknown[]) ?? []).some((item) =>
+		return (Array.isArray(value) ? value : []).some((item) =>
 			needsSecretSource(node.items ?? {}, item, true),
 		);
 	}
@@ -60,9 +61,8 @@ export function needsSecretSource(node: JsonSchemaNode, value: unknown, required
 
 export function isKeepMarker(value: unknown): boolean {
 	if (typeof value !== 'object' || value === null || !('$secret' in value)) return false;
-	const inner = (value as { $secret?: unknown }).$secret;
-	if (typeof inner !== 'object' || inner === null) return false;
-	const record = inner as Record<string, unknown>;
+	const record = asRecord(value.$secret);
+	if (!record) return false;
 	return record.set === true && (record.kind === undefined || record.kind === 'managed');
 }
 
@@ -70,9 +70,8 @@ export function referenceSecret(
 	value: unknown,
 ): { $secret: { kind: 'reference'; backend: string; locator: string } } | undefined {
 	if (typeof value !== 'object' || value === null || !('$secret' in value)) return undefined;
-	const inner = (value as { $secret?: unknown }).$secret;
-	if (typeof inner !== 'object' || inner === null) return undefined;
-	const record = inner as Record<string, unknown>;
+	const record = asRecord(value.$secret);
+	if (!record) return undefined;
 	if (record.kind !== 'reference') return undefined;
 	return {
 		$secret: {
@@ -101,7 +100,7 @@ export function branchForValue(node: JsonSchemaNode, value: unknown): JsonSchema
 	if (!branches) return undefined;
 	for (const branch of branches) {
 		const d = branchDiscriminator(branch);
-		if (d && (value as Record<string, unknown> | undefined)?.[d.key] === d.value) return branch;
+		if (d && asRecord(value)?.[d.key] === d.value) return branch;
 	}
 	return branches[0];
 }
@@ -163,12 +162,12 @@ export function pruneForSubmit(node: JsonSchemaNode, value: unknown): unknown {
 	if (node.type === 'object') {
 		if (isRecordNode(node)) {
 			const out: Record<string, unknown> = {};
-			for (const [k, v] of Object.entries((value as Record<string, unknown>) ?? {})) {
+			for (const [k, v] of Object.entries(asRecord(value) ?? {})) {
 				if (k !== '') out[k] = v;
 			}
 			return out;
 		}
-		const record = (value as Record<string, unknown>) ?? {};
+		const record = asRecord(value) ?? {};
 		const out: Record<string, unknown> = {};
 		for (const [key, child] of Object.entries(node.properties ?? {})) {
 			const pruned = pruneForSubmit(child, record[key]);
@@ -185,7 +184,9 @@ export function pruneForSubmit(node: JsonSchemaNode, value: unknown): unknown {
 		return out;
 	}
 	if (node.type === 'array') {
-		return ((value as unknown[]) ?? []).map((item) => pruneForSubmit(node.items ?? {}, item));
+		return (Array.isArray(value) ? value : []).map((item) =>
+			pruneForSubmit(node.items ?? {}, item),
+		);
 	}
 	return value;
 }
@@ -207,8 +208,8 @@ export function redactSecretsForRequest(
 			return null;
 		}
 		if (value === undefined && rawValue === undefined) return undefined;
-		const rawRecord = (rawValue as Record<string, unknown>) ?? {};
-		const record = (value as Record<string, unknown>) ?? {};
+		const rawRecord = asRecord(rawValue) ?? {};
+		const record = asRecord(value) ?? {};
 		if (isRecordNode(node)) {
 			return Object.fromEntries(Object.keys(record).map((key) => [key, '']));
 		}
@@ -226,8 +227,8 @@ export function redactSecretsForRequest(
 	if (node.type === 'array') {
 		if (rawValue !== undefined && !Array.isArray(rawValue)) return null;
 		if (value === undefined) return undefined;
-		const rawItems = (rawValue as unknown[]) ?? [];
-		return ((value as unknown[]) ?? []).map((item, index) =>
+		const rawItems = Array.isArray(rawValue) ? rawValue : [];
+		return (Array.isArray(value) ? value : []).map((item, index) =>
 			redactSecretsForRequest(node.items ?? {}, item, rawItems[index]),
 		);
 	}
@@ -283,14 +284,14 @@ export function validateValue(
 		case 'object': {
 			if (isRecordNode(node)) {
 				const pattern = node.propertyNames?.pattern;
-				for (const key of Object.keys((value as Record<string, unknown>) ?? {})) {
+				for (const key of Object.keys(asRecord(value) ?? {})) {
 					if (key !== '' && pattern && !new RegExp(pattern).test(key)) {
 						at(`${path}${path ? '.' : ''}${key}`, `Invalid name "${key}"`);
 					}
 				}
 				return errors;
 			}
-			const record = (value as Record<string, unknown>) ?? {};
+			const record = asRecord(value) ?? {};
 			for (const [key, child] of Object.entries(node.properties ?? {})) {
 				const childPath = path ? `${path}.${key}` : key;
 				Object.assign(
@@ -301,7 +302,7 @@ export function validateValue(
 			return errors;
 		}
 		case 'array': {
-			((value as unknown[]) ?? []).forEach((item, i) => {
+			(Array.isArray(value) ? value : []).forEach((item, i) => {
 				Object.assign(
 					errors,
 					validateValue(node.items ?? {}, item, `${path}[${i}]`, true, secretSources),
@@ -371,12 +372,11 @@ export function groupFields(schema: JsonSchemaNode, hints: UiHints): FieldGroup[
 	entries.sort((a, b) => a.order - b.order);
 	const groups: FieldGroup[] = [];
 	for (const entry of entries) {
-		const last = groups.at(-1);
-		const target =
-			last && last.title === entry.group && last.advanced === entry.advanced
-				? last
-				: (groups.push({ title: entry.group, advanced: entry.advanced, fields: [] }),
-					groups.at(-1) as FieldGroup);
+		let target = groups.at(-1);
+		if (!target || target.title !== entry.group || target.advanced !== entry.advanced) {
+			target = { title: entry.group, advanced: entry.advanced, fields: [] };
+			groups.push(target);
+		}
 		target.fields.push({ key: entry.key, node: entry.node });
 	}
 	// Advanced groups render last without disturbing order within either partition.

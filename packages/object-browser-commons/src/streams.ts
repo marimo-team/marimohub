@@ -27,8 +27,9 @@ export function toWebStream(body: unknown): ReadableStream<unknown> {
 	if (body instanceof ReadableStream) return body as ReadableStream<unknown>;
 	if (hasStreamTransform(body)) return body.transformToWebStream();
 	if (body instanceof Readable) {
-		// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Node and lib.dom declare incompatible BYOB reader types for the same stream.
-		return Readable.toWeb(body) as ReadableStream<unknown>;
+		const stream: unknown = Readable.toWeb(body);
+		if (stream instanceof ReadableStream) return stream as ReadableStream<unknown>;
+		throw new TypeError('Expected a Web ReadableStream from Node');
 	}
 	if (!isAsyncIterable(body)) {
 		throw new ObjectBrowseError('unavailable', 'The object store returned an invalid body.');

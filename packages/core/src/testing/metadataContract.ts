@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { describe, expect, it, vi } from 'vitest';
 import type { HubStorage } from '../ports/metadata';
 import { createServices } from '../services';
@@ -260,7 +261,9 @@ export function metadataCompositionContract(
 			const deleted = await storage.metadata.get(
 				paths.project(destination.id).notebook(notebook.id).meta,
 			);
-			expect((await deleted!.json<{ status: string }>()).status).toBe('deleted');
+			expect((await deleted!.json().then(z.object({ status: z.string() }).parse)).status).toBe(
+				'deleted',
+			);
 		});
 		it('enforces private conversation ownership after reopening services', async () => {
 			const { storage, project } = await fixture();

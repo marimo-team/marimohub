@@ -1376,20 +1376,25 @@ app.openapi(createNotebook, async (c) => {
 	const { pid } = c.req.valid('param');
 	await assertProjectRole(projects, pid, user, 'notebook.write', deps);
 	const body = c.req.valid('json');
-	const data = await idempotentCreate(c, 'POST /projects/{pid}/notebooks', async () => {
-		// Validated inside the idempotency wrapper: a replay of a recorded create
-		// returns the cached notebook even if the image list changed since.
-		const base_image = checkBaseImage(deps.sandbox.images, body.base_image) ?? undefined;
-		const compute_profile = checkComputeProfile(deps.sandbox, body.compute_profile) ?? undefined;
-		const app_compute_profile =
-			checkComputeProfile(deps.sandbox, body.app_compute_profile, 'app') ?? undefined;
-		const meta = await notebooks.createNotebook(
-			pid,
-			{ ...body, base_image, compute_profile, app_compute_profile },
-			user.id,
-		);
-		return toPublicNotebookMeta(meta);
-	});
+	const data = await idempotentCreate(
+		c,
+		'POST /projects/{pid}/notebooks',
+		NotebookMetaResponseSchema.parse,
+		async () => {
+			// Validated inside the idempotency wrapper: a replay of a recorded create
+			// returns the cached notebook even if the image list changed since.
+			const base_image = checkBaseImage(deps.sandbox.images, body.base_image) ?? undefined;
+			const compute_profile = checkComputeProfile(deps.sandbox, body.compute_profile) ?? undefined;
+			const app_compute_profile =
+				checkComputeProfile(deps.sandbox, body.app_compute_profile, 'app') ?? undefined;
+			const meta = await notebooks.createNotebook(
+				pid,
+				{ ...body, base_image, compute_profile, app_compute_profile },
+				user.id,
+			);
+			return toPublicNotebookMeta(meta);
+		},
+	);
 	return c.json({ success: true, data }, 201);
 });
 
@@ -1781,6 +1786,7 @@ app.openapi(duplicateNotebook, async (c) => {
 	const data = await idempotentCreate(
 		c,
 		'POST /projects/{pid}/notebooks/{nid}/duplicate',
+		NotebookMetaResponseSchema.parse,
 		async () => {
 			const meta = await notebooks.duplicateNotebook(pid, nid, user.id, body.title);
 			return toPublicNotebookMeta(meta);

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { SessionCaptureCoordinator } from './SessionCaptureCoordinator';
 import { RuntimeCaptureClient } from './runtimeCapture';
 import { WarmPoolStore } from './WarmPoolStore';
@@ -1281,9 +1282,9 @@ describe('ReconciliationService', () => {
 		// Not reaped on sight, but the marker is rewritten to a non-future time so a
 		// later sweep will reap it within one grace window.
 		expect(result.orphansReaped).toBe(0);
-		const marker = await (await bucket.get(paths.reconcileOrphan(inflightId)))!.json<{
-			first_seen: number;
-		}>();
+		const marker = await (await bucket.get(paths.reconcileOrphan(inflightId)))!
+			.json()
+			.then(z.object({ first_seen: z.number() }).parse);
 		expect(marker.first_seen).toBeLessThanOrEqual(Date.now());
 	});
 
@@ -1295,9 +1296,9 @@ describe('ReconciliationService', () => {
 		const result = await reconciler.reconcile({ orphanGraceMs: 1_000 });
 
 		expect(result.orphansReaped).toBe(0);
-		const marker = await (await bucket.get(paths.reconcileOrphan(inflightId)))!.json<{
-			first_seen: number;
-		}>();
+		const marker = await (await bucket.get(paths.reconcileOrphan(inflightId)))!
+			.json()
+			.then(z.object({ first_seen: z.number() }).parse);
 		expect(marker.first_seen).toBeLessThanOrEqual(Date.now());
 		const line = log.mock.calls.find((call) =>
 			String(call[0]).includes('corrupt_orphan_marker_replaced'),

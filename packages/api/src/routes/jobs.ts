@@ -8,6 +8,7 @@ import { createRoute, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import {
 	JobId,
+	JobRunSchema,
 	ForbiddenError,
 	NotFoundError,
 	RunId,
@@ -362,10 +363,15 @@ app.openapi(createJob, async (c) => {
 	const { pid, nid } = c.req.valid('param');
 	const target = await authorizeJobNotebook(deps, user, pid, nid, 'notebook.write');
 	const body = c.req.valid('json');
-	const data = await idempotentCreate(c, 'POST /projects/{pid}/notebooks/{nid}/jobs', async () => {
-		const job = await createNotebookJob(deps, target, body);
-		return toPublicJobDefinition(job);
-	});
+	const data = await idempotentCreate(
+		c,
+		'POST /projects/{pid}/notebooks/{nid}/jobs',
+		JobResponseSchema.parse,
+		async () => {
+			const job = await createNotebookJob(deps, target, body);
+			return toPublicJobDefinition(job);
+		},
+	);
 	c.header('ETag', etagFor(data.updated_at));
 	return c.json({ success: true, data }, 201);
 });
@@ -479,7 +485,12 @@ app.openapi(triggerRun, async (c) => {
 			{ requestId: c.get('requestId'), method: c.req.method, path: c.req.path },
 			undefined,
 			(enqueue) =>
-				idempotentCreate(c, 'POST /projects/{pid}/notebooks/{nid}/jobs/{jid}/runs', enqueue),
+				idempotentCreate(
+					c,
+					'POST /projects/{pid}/notebooks/{nid}/jobs/{jid}/runs',
+					JobRunSchema.parse,
+					enqueue,
+				),
 		),
 	);
 	return c.json({ success: true, data }, 201);

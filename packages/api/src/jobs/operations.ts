@@ -6,6 +6,7 @@ import {
 } from '@marimo-hub/core/jobs';
 import type { JobCapabilities } from '@marimo-hub/core/jobs';
 import {
+	RunIdSchema,
 	BadRequestError,
 	ForbiddenError,
 	toPublicJobRun,
@@ -237,10 +238,16 @@ export async function triggerJobRun(
 		if (typeof replay === 'function') return replay(enqueue);
 		if (!replay?.key) return enqueue();
 		let created: JobRun | undefined;
-		const runId = await idempotentOperation(deps, replay.scope, replay.key, async () => {
-			created = await enqueue();
-			return created.run_id;
-		});
+		const runId = await idempotentOperation(
+			deps,
+			replay.scope,
+			replay.key,
+			RunIdSchema.parse,
+			async () => {
+				created = await enqueue();
+				return created.run_id;
+			},
+		);
 		return created ?? withAbortSignal(loadJobRun(deps, job, runId), signal);
 	});
 }

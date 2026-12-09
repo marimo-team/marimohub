@@ -1,3 +1,4 @@
+import { isRecord } from '../../internal/validation';
 import { deferOrAwait } from '../../ports/backgroundWork';
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import type { Bucket, BucketListResult } from '../../ports/bucket';
@@ -411,7 +412,8 @@ export class CatalogService {
 					};
 
 					// Serialize before the first yield: callback-owned entries may change during publication.
-					const body = JSON.stringify(newSnapshot);
+					const published = structuredClone(newSnapshot);
+					const body = JSON.stringify(published);
 					await this.bucket.put(paths.snapshot(newSnapshotId), body, { onlyIfNotExists: true });
 
 					const newCatalog: Catalog = {
@@ -427,7 +429,6 @@ export class CatalogService {
 						await cas.put(paths.catalog, JSON.stringify(newCatalog), {
 							onlyIfEtagMatches: catalogObj.etag,
 						});
-						const published = JSON.parse(body) as Snapshot;
 						this.cache.set(newCatalog.current_snapshot_key, published, body);
 						return { snapshot: published, committed: true };
 					} catch (err) {
@@ -612,9 +613,10 @@ export class CatalogService {
 }
 
 function patchChangesEntry<T extends object>(entry: T, patch: Partial<T>): boolean {
-	return (Object.keys(patch) as (keyof T)[]).some(
-		(key) => !equalJsonValues(entry[key], patch[key]),
-	);
+	for (const key in patch) {
+		if (Object.hasOwn(patch, key) && !equalJsonValues(entry[key], patch[key])) return true;
+	}
+	return false;
 }
 
 function equalJsonValues(left: unknown, right: unknown): boolean {
@@ -626,18 +628,11 @@ function equalJsonValues(left: unknown, right: unknown): boolean {
 		}
 		return true;
 	}
-	if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object')
-		return false;
-	const leftObject = left as Record<string, unknown>;
-	const rightObject = right as Record<string, unknown>;
+	if (!isRecord(left) || !isRecord(right)) return false;
 	// JSON omits undefined object properties, including optional projection fields.
-	const keys = Object.keys(leftObject).filter((key) => leftObject[key] !== undefined);
+	const keys = Object.keys(left).filter((key) => left[key] !== undefined);
 	return (
-		keys.length ===
-			Object.keys(rightObject).filter((key) => rightObject[key] !== undefined).length &&
-		keys.every(
-			(key) =>
-				Object.hasOwn(rightObject, key) && equalJsonValues(leftObject[key], rightObject[key]),
-		)
+		keys.length === Object.keys(right).filter((key) => right[key] !== undefined).length &&
+		keys.every((key) => Object.hasOwn(right, key) && equalJsonValues(left[key], right[key]))
 	);
 }

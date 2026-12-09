@@ -139,7 +139,8 @@ function validateManifest(value: unknown, kind: AdapterKind, specifier: string):
 			`"${specifier}" declares adapter apiVersion ${value.apiVersion}; this server supports ${supportedApiVersion}`,
 		);
 	}
-	return { create: value.create.bind(value) as LibraryManifest['create'] };
+	const create = value.create;
+	return { create: (context) => Reflect.apply(create, value, [context]) as unknown };
 }
 
 async function importLibraryManifest(
@@ -183,19 +184,18 @@ function nonCallableProperties<T extends object>(
 	value: T,
 	properties: readonly (readonly [PropertyKey, string])[],
 ): string[] {
-	const shape = value as Record<PropertyKey, unknown>;
 	return properties.flatMap(([property, name]) => {
-		const implementation = shape[property];
+		const implementation: unknown = Reflect.get(value, property);
 		return implementation !== undefined && typeof implementation !== 'function' ? [name] : [];
 	});
 }
 
-function validateRequiredMethods<T>(
+function validateRequiredMethods(
 	value: unknown,
 	kind: AdapterKind,
 	specifier: string,
 	shape: RequiredShape,
-): T {
+): asserts value is Record<PropertyKey, unknown> {
 	const missing = shape.missing(value);
 	if (missing.length > 0) {
 		throw adapterConfigError(
@@ -206,20 +206,27 @@ function validateRequiredMethods<T>(
 			},
 		);
 	}
-	return value as T;
 }
 
 function validateStorage(value: unknown, specifier: string): ExternalStorageAdapter {
-	const bucket = validateRequiredMethods<Bucket>(value, 'storage', specifier, {
+	assertStorage(value, specifier);
+	return value;
+}
+
+function assertStorage(
+	bucket: unknown,
+	specifier: string,
+): asserts bucket is ExternalStorageAdapter {
+	validateRequiredMethods(bucket, 'storage', specifier, {
 		subject: 'Storage adapter',
 		contract: 'Bucket',
 		missing: missingBucketMethods,
 	});
 	const invalid: string[] = [];
-	if (typeof (bucket as Partial<ExternalStorageAdapter>).verifyConditionalWrites !== 'function') {
+	if (typeof bucket.verifyConditionalWrites !== 'function') {
 		invalid.push('verifyConditionalWrites must be a function');
 	}
-	const casScope = (bucket as Partial<ExternalStorageAdapter>).casScope;
+	const casScope = bucket.casScope;
 	if (casScope !== 'global' && casScope !== 'process') {
 		invalid.push('casScope must be "global" or "process"');
 	}
@@ -233,11 +240,15 @@ function validateStorage(value: unknown, specifier: string): ExternalStorageAdap
 			},
 		);
 	}
-	return bucket as ExternalStorageAdapter;
 }
 
 function validateCompute(value: unknown, specifier: string): SandboxProvider {
-	const provider = validateRequiredMethods<SandboxProvider>(value, 'compute', specifier, {
+	assertProvider(value, specifier);
+	return validateFirstSandbox(value, specifier);
+}
+
+function assertProvider(provider: unknown, specifier: string): asserts provider is SandboxProvider {
+	validateRequiredMethods(provider, 'compute', specifier, {
 		subject: 'Compute adapter',
 		contract: 'SandboxProvider',
 		missing: missingSandboxProviderMethods,
@@ -253,12 +264,14 @@ function validateCompute(value: unknown, specifier: string): SandboxProvider {
 		);
 	}
 	validateProviderCapabilities(provider, specifier);
-	return validateFirstSandbox(provider, specifier);
 }
 
 const PROVIDER_CAPABILITY_FLAGS = ['multiPort', 'computeProfiles', 'gpuProfiles'] as const;
 
-function validateProviderCapabilities(provider: SandboxProvider, specifier: string): void {
+function validateProviderCapabilities(
+	provider: Record<PropertyKey, unknown>,
+	specifier: string,
+): void {
 	const capabilities: unknown = provider.capabilities;
 	if (capabilities === undefined) return;
 	if (typeof capabilities !== 'object' || capabilities === null || Array.isArray(capabilities)) {
@@ -304,7 +317,8 @@ function validateSandboxInstance(
 	instance: unknown,
 	specifier: string,
 ): asserts instance is SandboxInstance {
-	const sandbox = validateRequiredMethods<SandboxInstance>(instance, 'compute', specifier, {
+	const sandbox = instance;
+	validateRequiredMethods(sandbox, 'compute', specifier, {
 		subject: 'Sandbox instance from compute adapter',
 		contract: 'SandboxInstance',
 		missing: missingSandboxInstanceMethods,

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { readFileSync } from 'node:fs';
@@ -411,7 +412,9 @@ describe('App link routes', () => {
 	it('enforces notebook security labels for resolution and management', async () => {
 		await createLink();
 		const key = paths.project(target.project_id).notebook(target.notebook_id).meta;
-		const meta = await (await api.bucket.get(key))!.json<Record<string, unknown>>();
+		const meta = await (await api.bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await api.bucket.put(
 			key,
 			JSON.stringify({

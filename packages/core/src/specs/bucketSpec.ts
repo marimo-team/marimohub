@@ -53,7 +53,7 @@ import {
 	NotebookMoveSchema,
 } from '../services/content/notebookMoveRecord';
 import { jsonSchema } from './jsonSchema';
-import type {
+import {
 	ImportId,
 	IntegrationId,
 	JobId,
@@ -104,20 +104,38 @@ import {
 	WorkspaceMutationClaimSchema,
 } from '../schema';
 
-// Placeholder ids threaded through the real `paths` builders, so the templates
-// cannot drift from paths.ts. The brands are compile-time only; the casts are safe.
-const PID = '{pid}' as ProjectId;
-const NID = '{nid}' as NotebookId;
-const VID = '{vid}' as VersionId;
-const PROPOSAL_ID = '{proposal_id}' as ProposalId;
-const SID = '{sid}' as SessionId;
-const IID = '{iid}' as IntegrationId;
-const TID = '{tid}' as TokenId;
-const UID = '{uid}' as UserId;
-const SNAPSHOT_ID = '{snapshot_id}' as SnapshotId;
-const JOB_ID = '{job_id}' as JobId;
-const RUN_ID = '{run_id}' as RunId;
-const IMPORT_ID = '{import_id}' as ImportId;
+// Valid IDs keep the path builders type-checked; substitute placeholders after building each key.
+const PID = ProjectId.parse('proj-1111111111111100');
+const NID = NotebookId.parse('nb-1111111111111101');
+const VID = VersionId.parse('ver_11111111111111111111111102');
+const PROPOSAL_ID = ProposalId.parse('prop-1111111111111103');
+const SID = SessionId.parse('sess-1111111111111104');
+const IID = IntegrationId.parse('intg-1111111111111105');
+const TID = TokenId.parse('11111111111111111111111106');
+const UID = UserId.parse('1111111111111107');
+const SNAPSHOT_ID = SnapshotId.parse('snap-1111111111111108');
+const JOB_ID = JobId.parse('job-1111111111111109');
+const RUN_ID = RunId.parse('run_11111111111111111111111110');
+const IMPORT_ID = ImportId.parse('imp-1111111111111111');
+const templateIds = [
+	[PID, '{pid}'],
+	[NID, '{nid}'],
+	[VID, '{vid}'],
+	[PROPOSAL_ID, '{proposal_id}'],
+	[SID, '{sid}'],
+	[IID, '{iid}'],
+	[TID, '{tid}'],
+	[UID, '{uid}'],
+	[SNAPSHOT_ID, '{snapshot_id}'],
+	[JOB_ID, '{job_id}'],
+	[RUN_ID, '{run_id}'],
+	[IMPORT_ID, '{import_id}'],
+] as const;
+function withTemplateKey<T extends { key: string }>(item: T): T {
+	let key = item.key;
+	for (const [id, label] of templateIds) key = key.replaceAll(id, label);
+	return { ...item, key };
+}
 
 // Some path builders encodeURIComponent their segment, which mangles the
 // placeholder braces; restore them.
@@ -160,7 +178,7 @@ const orgIntegration = paths.orgIntegration(IID);
 // `version(n)` zero-pads to 6 digits; widen the padded 0 back into a template.
 const integrationVersionTemplate = (key: string) => key.replace('000000', '{n}');
 
-export const STORED_OBJECTS: BucketObject[] = [
+const objects: BucketObject[] = [
 	{
 		name: 'NotebookMove',
 		key: paths.notebookMove(NID),
@@ -818,7 +836,8 @@ export const STORED_OBJECTS: BucketObject[] = [
 	},
 ];
 
-const ARTIFACTS: BucketArtifact[] = [
+export const STORED_OBJECTS = objects.map(withTemplateKey);
+const artifactDefinitions: BucketArtifact[] = [
 	{
 		name: 'WorkspaceUploadPart',
 		key: `${notebook.base}/uploads/{upload_id}/parts/{part}`,
@@ -907,6 +926,7 @@ const ARTIFACTS: BucketArtifact[] = [
 		tag: 'notebook',
 	},
 ];
+const ARTIFACTS = artifactDefinitions.map(withTemplateKey);
 
 const pathParams = (key: string) =>
 	[...key.matchAll(/\{([a-z_]+)\}/g)].map(([, name]) => ({

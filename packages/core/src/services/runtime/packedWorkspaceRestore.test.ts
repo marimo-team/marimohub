@@ -81,7 +81,7 @@ function bucketObject(bytes: Uint8Array, size = bytes.byteLength): BucketObjectB
 		size,
 		uploaded: new Date(0),
 		text: async () => '',
-		json: async <T>() => ({}) as T,
+		json: async () => ({}),
 		bytes: async () => bytes,
 	};
 }

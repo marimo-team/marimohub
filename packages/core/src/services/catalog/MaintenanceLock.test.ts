@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { MemoryBucket, useFakeClock } from '../../testing';
 import { PreconditionFailedError } from '../../errors';
@@ -154,7 +155,7 @@ describe('MaintenanceLock', () => {
 
 		expect(await lock.acquire('A', 1000)).toBe(true);
 		const stored = await bucket.get(paths.maintenanceLock);
-		expect((await stored!.json<{ holder: string }>()).holder).toBe('A');
+		expect((await stored!.json().then(z.object({ holder: z.string() }).parse)).holder).toBe('A');
 		const line = log.mock.calls[0]?.[0] as string;
 		expect(line).toContain('corrupt_maintenance_lock_ignored');
 		expect(line).not.toContain('not-json-do-not-log');
@@ -223,7 +224,7 @@ describe('MaintenanceLock', () => {
 
 		const stored = await bucket.get(paths.maintenanceLock);
 		expect(stored).not.toBeNull();
-		expect((await stored!.json<{ holder: string }>()).holder).toBe('B');
+		expect((await stored!.json().then(z.object({ holder: z.string() }).parse)).holder).toBe('B');
 	});
 
 	it('reports retained and renewed ownership, including a lost renewal CAS', async () => {

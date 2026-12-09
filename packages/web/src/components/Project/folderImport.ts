@@ -103,20 +103,19 @@ export function folderProblems(files: FolderFile[]): string[] {
 }
 
 export async function packFolder(files: FolderFile[]): Promise<Uint8Array<ArrayBuffer>> {
-	const entries = Object.create(null) as Record<string, Uint8Array>;
-	await mapWithConcurrency(
+	const entries = await mapWithConcurrency(
 		files.filter((file) => file.included),
 		8,
 		async ({ path, file }) => {
 			try {
-				entries[path] = new Uint8Array(await file.arrayBuffer());
+				return [path, new Uint8Array(await file.arrayBuffer())] as const;
 			} catch {
 				throw new Error(`Could not read ${path}. Choose the folder again.`);
 			}
 		},
 	);
 	return new Promise((resolve, reject) => {
-		zip(entries, { level: 0 }, (error, bytes) => {
+		zip(Object.fromEntries(entries), { level: 0 }, (error, bytes) => {
 			if (error) reject(error);
 			else resolve(new Uint8Array(bytes));
 		});

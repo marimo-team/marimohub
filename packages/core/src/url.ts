@@ -51,8 +51,8 @@ export function parseHttpUrl(value: string, options: ParseHttpUrlOptions = {}): 
 	} catch {
 		return { ok: false, issue: 'invalid' };
 	}
-	const protocols = options.protocols ?? ['http:', 'https:'];
-	if (!protocols.includes(url.protocol as HttpUrlProtocol)) {
+	const protocols: readonly string[] = options.protocols ?? ['http:', 'https:'];
+	if (!protocols.includes(url.protocol)) {
 		return { ok: false, issue: 'protocol' };
 	}
 	if (!url.hostname) return { ok: false, issue: 'hostname' };

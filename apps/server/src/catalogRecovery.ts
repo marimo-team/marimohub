@@ -1,7 +1,8 @@
+import { asRecord, isRecord } from '@marimo-hub/core/validation';
 // Catalog recovery command implementation; the bundled entrypoint is catalog-recovery.ts.
 import { parseArgs } from 'node:util';
 import { CatalogService, EventService, SnapshotId, UserId } from '@marimo-hub/core';
-import type { Bucket, CatalogRecoveryReport, CatalogRecoverySource } from '@marimo-hub/core';
+import type { Bucket, CatalogRecoverySource } from '@marimo-hub/core';
 
 export const CATALOG_RECOVERY_HELP = `Usage: catalog-recovery --rebuild | --snapshot <snapshot-id>
 
@@ -65,12 +66,14 @@ export const CATALOG_RECOVERY_BLOCKED_EXIT_CODE = 2;
 
 /** Explains why a dry-run report cannot be applied, or returns undefined when it can. */
 export function blockedRecoveryMessage(result: unknown): string | undefined {
-	const issues = (result as Partial<CatalogRecoveryReport> | null)?.issues;
-	const errors = Array.isArray(issues) ? issues.filter((issue) => issue.severity === 'error') : [];
+	const issues = asRecord(result)?.issues;
+	const errors = Array.isArray(issues)
+		? issues.filter(isRecord).filter((issue) => issue.severity === 'error')
+		: [];
 	if (errors.length === 0) return undefined;
 	return [
 		`Recovery is blocked by ${errors.length} error issue(s); fix them and inspect again:`,
-		...errors.map((issue) => `  ${issue.key}: ${issue.message}`),
+		...errors.map((issue) => `  ${String(issue.key)}: ${String(issue.message)}`),
 	].join('\n');
 }
 

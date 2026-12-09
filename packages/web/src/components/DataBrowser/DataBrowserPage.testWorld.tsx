@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { afterEach, vi } from 'vitest';
 import type { QueryClient } from '@tanstack/react-query';
 import { Route, Routes } from 'react-router-dom';
@@ -171,8 +172,8 @@ function makeFetch({
 		if (method === 'POST' && url.includes(`/api/v1/projects/${PID}/notebooks`)) {
 			await notebookGate;
 			if (notebookFailure) return failed(notebookFailure);
-			const body = JSON.parse(String(init?.body)) as { title: string };
-			return ok({ id: 'nb_1', project_id: PID, title: body.title });
+			const body = asRecord(JSON.parse(String(init?.body)));
+			return ok({ id: 'nb_1', project_id: PID, title: body?.title });
 		}
 		if (method === 'POST' && url.endsWith('/browse/objects/preview')) {
 			if (objectFailures.preview) return failed(objectFailures.preview);

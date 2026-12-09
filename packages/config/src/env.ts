@@ -153,7 +153,8 @@ export function parseEnum<T extends string>(
 	const value = readFolded(env, key);
 	if (value === undefined) return opts.fallback;
 	if (opts.offValues?.includes(value)) return undefined;
-	if ((opts.allowed as readonly string[]).includes(value)) return value as T;
+	const match = opts.allowed.find((candidate) => candidate === value);
+	if (match !== undefined) return match;
 	const accepted = [...opts.allowed, ...(opts.offValues ?? [])].join(', ');
 	throw new ConfigError(`Invalid ${key}: ${env[key]} (expected ${accepted})`, {
 		variable: key,
@@ -173,7 +174,5 @@ export function parseEnumOr<T extends string>(
 	fallback: T,
 	opts: Pick<EnumOptions<T>, 'docs' | 'remediation'> = {},
 ): T {
-	// Safe: a fallback is provided and no offValues are given, so parseEnum
-	// never returns undefined here.
-	return parseEnum(env, key, { allowed, fallback, ...opts }) as T;
+	return parseEnum(env, key, { allowed, fallback, ...opts }) ?? fallback;
 }

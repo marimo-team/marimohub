@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { APP_HEARTBEAT_INTERVAL_MS } from '@marimo-hub/core/constants';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -39,13 +40,20 @@ function isEndedSession(session: { status: string; sandbox_url?: string } | unde
 
 function readRuntime(key: string, userId: string): Runtime | null {
 	try {
-		const value = JSON.parse(sessionStorage.getItem(key) ?? 'null') as Runtime | null;
-		return value &&
+		const value: unknown = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+		return isRecord(value) &&
 			typeof value.nid === 'string' &&
 			typeof value.sid === 'string' &&
 			value.userId === userId &&
 			value.mode === 'edit'
-			? { ...value, startedAt: Date.now() }
+			? {
+					userId,
+					mode: value.mode,
+					sid: value.sid,
+					nid: value.nid,
+					version: typeof value.version === 'string' ? value.version : undefined,
+					startedAt: Date.now(),
+				}
 			: null;
 	} catch {
 		return null;

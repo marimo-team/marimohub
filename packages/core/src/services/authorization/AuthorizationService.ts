@@ -10,8 +10,7 @@ import {
 	subjectDefaultRole,
 } from '../../authz';
 import type { AuthSubject, AuthzPolicy } from '../../authz';
-import { withDeadline } from '../../async';
-import type { PromiseMemo } from '../../async';
+import { withDeadline, PromiseMemo } from '../../async';
 import { isRecord } from '../../internal/validation';
 import { logEvent } from '../../logs';
 import type { AuthenticatedPrincipal } from '../../ports/auth';
@@ -40,12 +39,15 @@ import {
 import { canStartSessionMode, sessionCan } from '../runtime/sessionAuthz';
 import type { SessionAction } from '../runtime/sessionAuthz';
 import { ACTION_RULES } from './actions';
+
 import type {
 	AuthorizationAction,
 	DeploymentAction,
 	ProjectAction,
 	SessionScopedAction,
 } from './actions';
+
+const contextReads = PromiseMemo.namespace<SubjectSecurityContext | null>();
 
 /**
  * Resource-security wiring: the deny-only constraint adapter, the subject
@@ -833,7 +835,7 @@ export class AuthorizationService {
 		let resolved: Promise<SubjectSecurityContext | null> | undefined;
 		return () =>
 			(resolved ??= this.reads
-				? this.reads.read(
+				? contextReads(this.reads).read(
 						[this.resolveSubjectContext, this.security, subject],
 						() => this.resolveSubjectContext(subject),
 						{

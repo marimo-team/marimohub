@@ -1,5 +1,5 @@
 import { Readable } from 'node:stream';
-import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
+import { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import {
 	AzureAuthorityHosts,
 	ClientSecretCredential,
@@ -136,9 +136,11 @@ export function guardedHttpClient(
 				const headers = compatHeaders(response.headers);
 				const stream = request.streamResponseStatusCodes?.has(response.status);
 				if (stream && response.body) {
+					const body: unknown = response.body;
+					if (!(body instanceof NodeReadableStream))
+						throw new TypeError('Expected a Web ReadableStream from fetch');
+					const readable = Readable.fromWeb(body);
 					streaming = true;
-					// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Node and lib.dom disagree on the BYOB reader type of the same fetch stream.
-					const readable = Readable.fromWeb(response.body as NodeReadableStream);
 					readable.once('close', cleanup);
 					return { request, status: response.status, headers, readableStreamBody: readable };
 				}

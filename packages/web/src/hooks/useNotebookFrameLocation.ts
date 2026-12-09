@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { useCallback, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { randomIdentifier } from '@marimo-hub/notebook-bridge/protocol';
@@ -36,8 +37,7 @@ export function useNotebookFrameLocation(
 	} else if (frame.locationKey !== location.key) {
 		// Consume each bridge echo once so history navigation cannot reuse it.
 		const mirrored =
-			frame.echo !== '' &&
-			(location.state as { notebookBridgeEcho?: string } | null)?.notebookBridgeEcho === frame.echo;
+			frame.echo !== '' && asRecord(location.state)?.notebookBridgeEcho === frame.echo;
 		const queryNavigation =
 			!mirrored &&
 			sandboxUrl !== undefined &&
@@ -70,7 +70,7 @@ export function useNotebookFrameLocation(
 				{
 					replace: true,
 					state: {
-						...(location.state as Record<string, unknown> | null),
+						...asRecord(location.state),
 						notebookBridgeEcho: echo,
 					},
 				},

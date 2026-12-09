@@ -35,7 +35,12 @@ import {
 	WorkingBranchSaveSchema,
 	WorkingBranchRecordSchema,
 } from './workingBranchRecords';
-import { previewAvailable, previewKey, PreviewRecordSchema } from './notebookPreviews';
+import {
+	previewAvailable,
+	previewKey,
+	PreviewRecordSchema,
+	previewRecordReads,
+} from './notebookPreviews';
 import type { GitProviderHosts } from '../../integrations/gitRepo';
 import { ThumbnailService } from './ThumbnailService';
 import type { Bucket } from '../../ports/bucket';
@@ -559,7 +564,7 @@ export class NotebookService {
 		};
 		const [parent, record] = await Promise.all([
 			this.getNotebookMeta(projectId, meta.preview.notebook_id, { readMemo: memo }),
-			memo ? memo.read([this.bucket, recordKey], readRecord) : readRecord(),
+			memo ? previewRecordReads(memo).read([this.bucket, recordKey], readRecord) : readRecord(),
 		]);
 		if (parent.preview || parent.status === 'deleted') throw new NotFoundError('Preview not found');
 		if (

@@ -1,4 +1,4 @@
-import type { PromiseMemo } from '../../cache';
+import { PromiseMemo } from '../../cache';
 import { utcTimestamp } from '../../stringFormats';
 import { z } from 'zod';
 import type { Bucket } from '../../ports/bucket';
@@ -19,6 +19,8 @@ import {
 	retireAutomationGroup,
 } from './previewAutomation';
 import type { PreviewAutomationGroup, PreviewReconcile } from './previewAutomation';
+
+const projectReads = PromiseMemo.namespace<PreviewProject>();
 
 export const PREVIEW_LIMITS = {
 	projectsPerTick: 4,
@@ -498,7 +500,7 @@ export class PreviewStore {
 			const object = await this.bucket.get(key);
 			return object ? readStored(PreviewProjectSchema, object, key) : { entries: [] };
 		};
-		return memo ? memo.read([this.bucket, key], read) : read();
+		return memo ? projectReads(memo).read([this.bucket, key], read) : read();
 	}
 
 	async receipt(pid: ProjectId, key: string, fingerprint: string) {

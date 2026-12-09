@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { CHAT_NOTEBOOK_FRAME } from '@/lib/chatNotebookView';
 import { ReportProblemAction } from '@/components/Support/ReportProblemDialog';
 import { HelpMenu } from '@/components/Header/HelpMenu';
@@ -118,8 +119,9 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	const location = useLocation();
 	const isApp = variant === 'app';
 
+	const locationTitle = asRecord(location.state)?.title;
 	const notebookTitle =
-		(location.state as { title?: string } | null)?.title ?? target?.title ?? 'Notebook';
+		(typeof locationTitle === 'string' ? locationTitle : undefined) ?? target?.title ?? 'Notebook';
 	const renameModal = useDisclosure();
 	const thumbnailModal = useDisclosure();
 	// Stop/Restart disconnect everyone using the shared app, so both confirm first.

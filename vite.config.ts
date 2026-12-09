@@ -410,19 +410,9 @@ export default defineConfig({
 				},
 			},
 			{
-				files: [
-					'packages/{storage-*,notify-*,auth-*,object-browser-*,embeddings-http}/src/**/*.{ts,tsx,mts,cts}',
-					'packages/{credentials-*,secrets-*,source-control-*,database-browser-*,search-*,metadata-*}/src/**/*.{ts,tsx,mts,cts}',
-					'packages/compute-*/src/**/*.{ts,tsx,mts,cts}',
-					'packages/core/src/{integrations,internal,search}/**/*.{ts,tsx,mts,cts}',
-					'packages/core/src/services/{ai,authorization,chat,content,identity,integrations,notifications,oauth,secrets,tokens}/**/*.{ts,tsx,mts,cts}',
-					'packages/core/src/services/runtime/kernelExecute.ts',
-				],
-				rules: { 'typescript/no-unsafe-type-assertion': 'error' },
-			},
-			{
 				files: [`${typeSafeSources}/**/*.{ts,tsx,mts,cts}`],
 				rules: {
+					'typescript/no-unsafe-type-assertion': 'error',
 					'typescript/no-unsafe-argument': 'error',
 					'typescript/no-unsafe-assignment': 'error',
 					'typescript/no-unsafe-call': 'error',

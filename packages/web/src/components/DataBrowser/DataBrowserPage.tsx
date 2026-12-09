@@ -1143,7 +1143,9 @@ function TableDetailTabs({
 	return (
 		<Tabs
 			selectedKey={tab}
-			onSelectionChange={(key) => setTab(key as 'schema' | 'preview')}
+			onSelectionChange={(key) => {
+				if (key === 'schema' || key === 'preview') setTab(key);
+			}}
 			className="flex flex-col gap-4"
 		>
 			<TabList aria-label="Table details" className="flex border-b border-input">
