@@ -82,7 +82,7 @@ export function ChatComposer({
 								{
 									id: 'notebook',
 									label: notebookOpen ? 'Hide notebook pane' : 'Open notebook beside chat',
-									icon: <Notebook className="size-4" aria-hidden />,
+									icon: Notebook,
 								},
 							]}
 							onAction={onToggleNotebook}

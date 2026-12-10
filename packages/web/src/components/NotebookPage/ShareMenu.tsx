@@ -37,15 +37,8 @@ export function ShareUrlMenu({
 					? 'border border-input'
 					: 'h-[26px] w-7 rounded-md border border-input hover:border-primary hover:bg-transparent hover:text-primary max-md:h-11 max-md:w-11'
 			}
-			options={[
-				...options,
-				{
-					id: 'copy-url',
-					label: 'Copy URL',
-					icon: <Copy className="size-3.5" />,
-					separatorBefore: options.length > 0,
-				},
-			]}
+			itemIconClassName="size-3.5"
+			groups={[options, [{ id: 'copy-url', label: 'Copy URL', icon: Copy }]]}
 			onAction={(action) => {
 				if (action !== 'copy-url') {
 					onAction?.(action);
@@ -81,7 +74,7 @@ export function ShareMenu({
 				showLabel
 				label={isApp ? 'Share app' : 'Share notebook'}
 				successMessage={isApp ? 'App URL copied' : 'Notebook URL copied'}
-				options={[{ id: 'app-links', label: 'App links', icon: <Link className="size-3.5" /> }]}
+				options={[{ id: 'app-links', label: 'App links', icon: Link }]}
 				onAction={(action) => {
 					if (action === 'app-links') links.open();
 				}}
