@@ -4,6 +4,7 @@ import type { ChatUIMessage } from '@/api/conversations';
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
 import { formatAbsolute } from '@/lib/time';
 import { cn } from '@/lib/utils';
+import { AttachmentPreview } from './AttachmentPreview';
 import { AssistantMessage } from './AssistantMessage';
 import { ToolActivity } from './ToolActivity';
 import { messageBlocks } from './toolActivityModel';
@@ -130,6 +131,22 @@ function Message({
 		>
 			{user ? (
 				<div className="max-w-[90%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-3xl rounded-br-lg bg-blue-50 px-4 py-2.5 text-sm leading-6 text-blue-950 dark:bg-blue-400/15 dark:text-blue-100 sm:max-w-[85%]">
+					{message.parts.some((part) => part.type === 'file') && (
+						<div className="flex flex-wrap gap-2">
+							{message.parts.map(
+								(part, index) =>
+									part.type === 'file' && (
+										<AttachmentPreview
+											key={message.metadata?.attachments?.[index]?.id ?? part.url}
+											name={part.filename ?? 'Attachment'}
+											mediaType={part.mediaType}
+											url={part.url}
+											size={message.metadata?.attachments?.[index]?.size}
+										/>
+									),
+							)}
+						</div>
+					)}
 					{text}
 				</div>
 			) : (

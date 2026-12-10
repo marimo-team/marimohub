@@ -21,6 +21,10 @@ function ProjectChat({ pid }: { pid: string }) {
 	const composerElement = (
 		<ChatComposer
 			home={c.home}
+			attachments={c.attachments}
+			reading={c.reading}
+			addFiles={(files) => void c.addFiles(files)}
+			removeFile={c.removeFile}
 			onToggleNotebook={() => void c.openPane()}
 			notebookOpen={c.paneOpen && !c.inspect}
 			notebookDisabled={c.creating || Boolean(c.cid && (c.detail.isPending || c.detail.isError))}
@@ -173,7 +177,14 @@ function ProjectChat({ pid }: { pid: string }) {
 												{c.queue.map((item, index) => (
 													<li key={item.id} className="flex items-start justify-between gap-3">
 														<span className="min-w-0 whitespace-pre-wrap break-words">
-															{item.text}
+															{item.draft.text}
+															{item.draft.attachments.length > 0 && (
+																<small className="block text-muted-foreground">
+																	{item.draft.attachments
+																		.map((file) => file.upload.name)
+																		.join(', ')}
+																</small>
+															)}
 														</span>
 														<Button
 															variant="ghost"

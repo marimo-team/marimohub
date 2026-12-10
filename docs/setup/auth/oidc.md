@@ -371,8 +371,7 @@ Missing group claims grant no group entitlements and cannot satisfy a group allo
 
 The Hub maps `sub` directly to the existing user ID. The issuer must supply
 the same subject across browser login and external clients. The Hub does not
-link accounts by email or translate pairwise subjects. This feature supports
-user identities, not machine identities or client-credentials grants.
+link accounts by email or translate pairwise subjects. Gateways can use client credentials for [MCP tool discovery](/mcp#gateway-tool-discovery).
 
 #### Scope grants
 
@@ -383,9 +382,9 @@ user identities, not machine identities or client-credentials grants.
 | `marimohub:edit` | Run, edit notebooks, save working branches, and publish change requests |
 | `marimohub:full` | All actions available to a bearer credential                            |
 
-Clients must request at least one grant scope. Multiple grant scopes combine
+User tokens require at least one grant scope. Multiple grant scopes combine
 their actions. The Hub ignores unrelated scopes and rejects tokens without a
-recognized grant scope. MCP also requires `mcp:tools`.
+recognized grant scope. Calling MCP tools also requires `mcp:tools`.
 
 If the issuer cannot issue scopes with these names, map its own scopes to a
 preset with `MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_SCOPE_GRANTS`. The value is a
@@ -401,15 +400,14 @@ Startup rejects malformed pairs, unknown presets, invalid scope names, and
 duplicate scopes. It also rejects these reserved scopes:
 
 - any scope that starts with `marimohub:`
-- `mcp:tools`
+- `mcp:tools` and `mcp:discover`
 - the identity scopes `openid`, `profile`, `email`, and `offline_access`
 
 Use dedicated Hub scopes. A mapping applies to every otherwise-valid token with
 that scope, from any OAuth client.
 
 Discovery metadata and MCP challenges advertise only built-in scopes; clients
-must request custom scopes explicitly. MCP still requires `mcp:tools`.
-If the issuer cannot issue it, mapped tokens work only with the API.
+must request custom scopes explicitly.
 
 These scopes belong in the access token. `MARIMOHUB_AUTH_OIDC_SCOPES` controls
 browser login and does not request scopes for external clients.

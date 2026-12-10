@@ -466,6 +466,8 @@ export const paths = {
 		`projects/${projectId}/conversations/${encodeURIComponent(owner)}/_index.json`,
 	conversation: (projectId: ProjectId, owner: UserId, conversationId: string) =>
 		`projects/${projectId}/conversations/${encodeURIComponent(owner)}/${conversationId}.json`,
+	conversationAttachments: (projectId: ProjectId, owner: UserId, conversationId: string) =>
+		`projects/${projectId}/conversations/${encodeURIComponent(owner)}/${conversationId}/attachments/`,
 	chatPermissions: (projectId: ProjectId, owner: UserId) =>
 		`projects/${projectId}/chat-permissions/${encodeURIComponent(owner)}.json`,
 	project: projectPaths,

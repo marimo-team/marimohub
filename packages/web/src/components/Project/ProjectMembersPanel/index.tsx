@@ -2,7 +2,7 @@ import { useId } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
-import { Button, ConfirmDialog, displayName } from '@/components/ui';
+import { Protect, Button, ConfirmDialog, displayName } from '@/components/ui';
 import {
 	projectQueryOptions,
 	useAddMember,
@@ -194,7 +194,7 @@ export function ProjectMembersPanel({ project }: { project: ProjectDetail }) {
 						</ul>
 					)}
 
-					{canManage && (
+					<Protect can={canManage}>
 						<AddMemberForm
 							key={project.id}
 							members={visibleMembers}
@@ -205,7 +205,7 @@ export function ProjectMembersPanel({ project }: { project: ProjectDetail }) {
 							onAdd={handleAdd}
 							isPending={isLoading || isError || addMember.isPending || changingMember}
 						/>
-					)}
+					</Protect>
 				</section>
 
 				<ProjectDefaultAccess project={project} capabilities={capabilities} />

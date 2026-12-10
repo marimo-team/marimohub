@@ -165,7 +165,7 @@ Read regardless of the selected compute backend.
 | Variable | Description | Required | Default | Example |
 | --- | --- | --- | --- | --- |
 | `MARIMOHUB_COMPUTE_IMAGE` | Image containing marimo, uv, and Python, or a comma-separated list (first is the default). Remaining images are selectable per notebook. Required for `modal`, which also accepts `modal://<name>[:<tag>]` for named images (tag defaults to `latest`). Other backends that pull container images reject `modal://` entries at startup. Recommended for `coreweave`. | — | — | `ghcr.io/orgname/marimo-sandbox:latest` |
-| `MARIMOHUB_COMPUTE_PROFILES` | Ordered named CPU, memory, and optional GPU profiles. Use `name:cpu=<cores>;mem=<Mi\|Gi\|Ti>;gpu=<type>[:<count>]`. The maximum GPU count is 8. The first profile is the default. Supported backends apply the selected profile when overrides are enabled. The Modal backend, and library adapters that declare `gpuProfiles`, apply GPU requests. Other backends ignore GPU values and log a startup warning. | — | — | `small:cpu=1;mem=2Gi,gpu-large:cpu=8;mem=32Gi;gpu=A100` |
+| `MARIMOHUB_COMPUTE_PROFILES` | Ordered named CPU, memory, and optional GPU profiles. Use `name:cpu=<cores>;mem=<Mi\|Gi\|Ti>;gpu=<type>[:<count>]`. The maximum GPU count is 8. The first profile is the default. Supported backends apply the selected profile when overrides are enabled. CoreWeave, Modal, and library adapters that declare `gpuProfiles` apply GPU requests. Other backends ignore GPU values and log a startup warning. | — | — | `small:cpu=1;mem=2Gi,gpu-large:cpu=8;mem=32Gi;gpu=A100` |
 | `MARIMOHUB_COMPUTE_APP_PROFILES` | Optional ordered app profiles, using the same format as MARIMOHUB_COMPUTE_PROFILES. Backends that support compute profiles use the first as the app default. Unset uses the shared profiles and notebook compute_profile. Notebook app overrides require MARIMOHUB_COMPUTE_PROFILE_OVERRIDE=editors. | — | — | — |
 | `MARIMOHUB_COMPUTE_WARM_POOL_ENABLED` | Keep unassigned CoreWeave or Kubernetes sandboxes ready for editor and app sessions. Requires a maintenance replica. Jobs, sandbox startup diagnostics, personal-home mounts, and snapshot restores use cold creation. Idle sandboxes consume compute. | — | `false` | — |
 | `MARIMOHUB_COMPUTE_WARM_POOL_SIZE` | Deployment-wide idle target for each selected profile on the first offered image. | — | `1` | — |
@@ -543,6 +543,7 @@ The built-in OAuth 2.1 server exposes notebooks to MCP clients. MCP is off by de
 | Variable | Description | Required | Default | Example |
 | --- | --- | --- | --- | --- |
 | `MARIMOHUB_MCP` | Enables the MCP endpoint and OAuth server. Requires an HTTPS `MARIMOHUB_APP_BASE_URL` (plain http is accepted only for localhost and 127.0.0.1). Values: `on`, `off`. | — | `off` | `on` |
+| `MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS` | Comma-separated OIDC client IDs permitted to list MCP tools with the mcp:discover scope. Requires MCP and external OIDC access tokens. | — | — | — |
 | `MARIMOHUB_MCP_MANUAL_TOKENS` | Enable manual MCP token creation and bearer-header MCP access. Manual tokens cannot call the REST API. Requires `MARIMOHUB_MCP=on`; `on` without it fails startup. Disabling blocks existing manual tokens without revoking them. Values: `on`, `off`. | — | `off` | `on` |
 
 ## Jobs

@@ -559,7 +559,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_COMPUTE_PROFILES',
 						name: 'Compute profiles',
 						description:
-							'Ordered named CPU, memory, and optional GPU profiles. Use `name:cpu=<cores>;mem=<Mi|Gi|Ti>;gpu=<type>[:<count>]`. The maximum GPU count is 8. The first profile is the default. Supported backends apply the selected profile when overrides are enabled. The Modal backend, and library adapters that declare `gpuProfiles`, apply GPU requests. Other backends ignore GPU values and log a startup warning.',
+							'Ordered named CPU, memory, and optional GPU profiles. Use `name:cpu=<cores>;mem=<Mi|Gi|Ti>;gpu=<type>[:<count>]`. The maximum GPU count is 8. The first profile is the default. Supported backends apply the selected profile when overrides are enabled. CoreWeave, Modal, and library adapters that declare `gpuProfiles` apply GPU requests. Other backends ignore GPU values and log a startup warning.',
 						example: 'small:cpu=1;mem=2Gi,gpu-large:cpu=8;mem=32Gi;gpu=A100',
 						optIn: true,
 					},
@@ -738,6 +738,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 				name: 'CoreWeave Sandbox',
 				selectorValue: 'coreweave',
 				supportsComputeProfiles: true,
+				supportsGpuProfiles: true,
 				description: 'CoreWeave Sandboxes via the `@coreweave/cwsandbox` SDK (Sandbox v1).',
 				vars: [
 					{
@@ -2067,6 +2068,13 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 							'Enables the MCP endpoint and OAuth server. Requires an HTTPS `MARIMOHUB_APP_BASE_URL` (plain http is accepted only for localhost and 127.0.0.1). Values: `on`, `off`.',
 						default: 'off',
 						example: 'on',
+					},
+					{
+						id: 'MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS',
+						name: 'MCP discovery clients',
+						description:
+							'Comma-separated OIDC client IDs permitted to list MCP tools with the mcp:discover scope. Requires MCP and external OIDC access tokens.',
+						optIn: true,
 					},
 					{
 						id: 'MARIMOHUB_MCP_MANUAL_TOKENS',

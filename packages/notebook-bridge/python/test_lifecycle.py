@@ -453,6 +453,73 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.gate.closed)
         self.assertFalse(self.gate.notifications_closed)
 
+    async def test_background_capture_releases_queued_requests_once(self):
+        replies = []
+        entered = []
+
+        async def app(scope, receive, send):
+            entered.append(scope['method'])
+
+        async def send(message):
+            replies.append(message)
+
+        middleware = DrainMiddleware(app, self.gate)
+        await self.control(action='drain', generation=1, background=True)
+        read, edit = [asyncio.create_task(middleware({'type': 'http', 'method': method}, None, send))
+                      for method in ('GET', 'POST')]
+        await asyncio.sleep(0)
+        self.assertFalse(read.done())
+        self.assertFalse(edit.done())
+        self.assertFalse(self.gate.active)
+        self.assertFalse(entered)
+        await self.control(action='resume', generation=1)
+        await asyncio.gather(read, edit)
+        self.assertCountEqual(entered, ['GET', 'POST'])
+        self.assertFalse(replies)
+
+    async def test_terminal_capture_rejects_waiter_woken_by_background_resume(self):
+        async def app(scope, receive, send):
+            self.fail('admitted during terminal capture')
+
+        replies = []
+        async def send(message):
+            replies.append(message)
+
+        await self.control(action='drain', generation=1, background=True)
+        waiting = asyncio.create_task(DrainMiddleware(app, self.gate)(
+            {'type': 'http', 'method': 'POST'}, None, send))
+        await asyncio.sleep(0)
+        self.assertEqual(self.gate.waiters, 1)
+        await self.control(action='resume', generation=1)
+        await self.control(action='drain', generation=2)
+        await waiting
+        self.assertEqual(replies[0]['status'], 503)
+        self.assertEqual(self.gate.waiters, 0)
+
+    async def test_background_capture_bounds_wait_and_frees_cancelled_slots(self):
+        async def app(scope, receive, send):
+            self.fail('admitted before resume')
+
+        replies = []
+        async def send(message):
+            replies.append(message)
+        def request():
+            return DrainMiddleware(app, self.gate)({'type': 'http', 'method': 'POST'}, None, send)
+        await self.control(action='drain', generation=1, background=True)
+        with patch('lifecycle.MAX_CAPTURE_WAITERS', 1):
+            waiting = asyncio.create_task(request())
+            await asyncio.sleep(0)
+            await request()
+            self.assertEqual(replies[0]['status'], 503)
+            waiting.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await waiting
+            self.assertEqual(self.gate.waiters, 0)
+            with patch('lifecycle.CAPTURE_WAIT_SECONDS', 0):
+                await request()
+            self.assertEqual(self.gate.waiters, 0)
+            self.assertEqual(replies[-2]['status'], 503)
+
     async def test_drains_admitted_http_and_rejects_new_mutations(self):
         entered = asyncio.Event()
         finish = asyncio.Event()

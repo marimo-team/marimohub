@@ -449,12 +449,27 @@ function parseJobsConfig(env: Env): JobsConfig | undefined {
 	};
 }
 
-function parseMcpConfig(env: Env, externalIssuer?: string): McpConfig | undefined {
+function parseMcpConfig(
+	env: Env,
+	externalIssuer?: string,
+	external?: ReturnType<typeof makeAuth>['externalAuthenticator'],
+): McpConfig | undefined {
+	const enabled = parseOnOff(env, 'MARIMOHUB_MCP', { fallback: false, docs: 'docs/mcp.md' });
+	const clientIds = parseList(env.MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS);
+	if (
+		env.MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS !== undefined &&
+		(!clientIds || !external || !enabled)
+	) {
+		throw new ConfigError(
+			'MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS requires client IDs, MCP, and external OIDC access tokens.',
+			{ variable: 'MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS' },
+		);
+	}
 	const manualTokens = parseOnOff(env, 'MARIMOHUB_MCP_MANUAL_TOKENS', {
 		fallback: false,
 		docs: 'docs/mcp.md',
 	});
-	if (!parseOnOff(env, 'MARIMOHUB_MCP', { fallback: false, docs: 'docs/mcp.md' })) {
+	if (!enabled) {
 		if (manualTokens) {
 			throw new ConfigError('MARIMOHUB_MCP_MANUAL_TOKENS=on requires MARIMOHUB_MCP=on', {
 				variable: 'MARIMOHUB_MCP_MANUAL_TOKENS',
@@ -502,6 +517,12 @@ function parseMcpConfig(env: Env, externalIssuer?: string): McpConfig | undefine
 	return {
 		publicBaseUrl,
 		manualTokens,
+		...(clientIds && external
+			? {
+					authenticateDiscovery: (request: Request, resource: string) =>
+						external.authenticateDiscovery(request, resource, clientIds),
+				}
+			: {}),
 		...(externalIssuer ? { externalAuthorizationServer: externalIssuer } : {}),
 	};
 }
@@ -681,7 +702,7 @@ export function createFromEnv(
 		env,
 		options?.libraries,
 	);
-	const mcp = parseMcpConfig(env, externalIssuer);
+	const mcp = parseMcpConfig(env, externalIssuer, externalAuthenticator);
 	const configuredLoginPolicy =
 		authBackend(env) === 'oidc' && oidcLoginPolicySelected(env)
 			? options?.libraries?.oidcLoginPolicy

@@ -92,6 +92,7 @@ import {
 	WRITE_BATCH_COMMAND,
 	WRITE_BATCH_CONCURRENCY,
 	readBoundedFile,
+	readBoundedFiles,
 	collectBoundedOutput,
 	LAUNCH_MARKER_GRACE_MS,
 	launchTimeoutResult,
@@ -122,6 +123,7 @@ import type { Seconds } from '@marimo-hub/core/duration';
 import type { Timings } from '@marimo-hub/core/timing';
 import { logEvent } from '@marimo-hub/core/logs';
 import type {
+	BoundedBatchReadOptions,
 	BoundedReadOptions,
 	ComputeResources,
 	SandboxUserHome,
@@ -324,30 +326,27 @@ const AWS_CONFIG_BOOTSTRAP =
 
 export function coreWeaveProfileResources(
 	resources: ComputeResources | undefined,
+	base?: ResourceOptions,
 ): ResourceOptions | undefined {
-	if (!resources || (resources.cpu === undefined && resources.memoryBytes === undefined)) {
-		return undefined;
+	if (!resources) return base;
+	const { cpu, memoryBytes, gpu } = resources;
+	const [type, count = '1'] = gpu?.split(':') ?? [];
+	const allocation = type
+		? { gpu: { count: Number(count), ...(type === 'ANY' ? {} : { type }) } }
+		: {};
+	if (cpu === undefined && memoryBytes === undefined) {
+		return type ? { ...base, ...allocation } : base;
 	}
 	const values = {
-		...(resources.cpu !== undefined ? { cpu: String(resources.cpu) } : {}),
-		...(resources.memoryBytes !== undefined
-			? { memory: `${Math.ceil(resources.memoryBytes / 1024 ** 2)}Mi` }
-			: {}),
+		...(cpu !== undefined && { cpu: String(cpu) }),
+		...(memoryBytes !== undefined && { memory: `${Math.ceil(memoryBytes / 1024 ** 2)}Mi` }),
 	};
-	return { requests: { ...values }, limits: { ...values } };
-}
-
-function mergeCoreWeaveResources(
-	base: ResourceOptions | undefined,
-	profile: ResourceOptions,
-): ResourceOptions {
-	const baseRequests = base && 'requests' in base ? base.requests : (base ?? {});
-	const baseLimits = base && 'limits' in base ? base.limits : (base ?? {});
-	const profileRequests = 'requests' in profile ? profile.requests : profile;
-	const profileLimits = 'limits' in profile ? profile.limits : profile;
+	const { gpu: baseGpu, ...prior } = base ?? {};
 	return {
-		requests: { ...baseRequests, ...profileRequests },
-		limits: { ...baseLimits, ...profileLimits },
+		requests: { ...('requests' in prior ? prior.requests : prior), ...values },
+		limits: { ...('limits' in prior ? prior.limits : prior), ...values },
+		...(baseGpu && { gpu: baseGpu }),
+		...allocation,
 	};
 }
 
@@ -398,6 +397,8 @@ export interface CoreWeaveConfig {
 	 * default policy.
 	 */
 	templateId?: string;
+	/** Image-owned bootstrap for template-created sandboxes. It must keep the container alive. */
+	templateCommand?: readonly [string, ...string[]];
 	/**
 	 * Sandbox template mounting the per-user volume at `USER_HOME_MOUNT_PATH`
 	 * (`subPathExpr` on the injected `MARIMOHUB_USER_HOME_KEY` env var). Used
@@ -926,7 +927,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 			// depends on the overlay: `subPathExpr` needs MARIMOHUB_USER_HOME_KEY on
 			// the container, which only a container overlay delivers.
 			containerImage: this.config.image ?? DEFAULT_CONTAINER_IMAGE,
-			command: DEFAULT_KEEP_ALIVE_COMMAND,
+			command: this.config.templateCommand ?? DEFAULT_KEEP_ALIVE_COMMAND,
 			...(this.config.resources ? { resources: this.config.resources } : {}),
 			services: this.kernelServices(),
 			tags: [this.config.ownerTag ?? DEFAULT_OWNER_TAG, this.idTag],
@@ -1105,6 +1106,13 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 
 	async readFileBounded(path: string, options: BoundedReadOptions): Promise<ReadFileResult> {
 		return readBoundedFile(path, options, (command, limits) => this.exec(command, limits));
+	}
+
+	async readFilesBounded(
+		paths: readonly string[],
+		options: BoundedBatchReadOptions,
+	): Promise<ReadFileResult[]> {
+		return readBoundedFiles(paths, options, (command, limits) => this.exec(command, limits));
 	}
 
 	async readFile(path: string): Promise<ReadFileResult> {
@@ -1797,16 +1805,14 @@ export class CoreWeaveCompute implements SandboxProvider {
 			// bootstrap would abort in-sandbox, after the boot wait.
 			throw new Error('A CoreWeave user-home template is required for personal storage');
 		}
-		const resources = coreWeaveProfileResources(options?.resources);
+		const resources = coreWeaveProfileResources(options?.resources, this.config.resources);
 		const config =
-			options?.image || resources || options?.userHome
+			options?.image || resources !== this.config.resources || options?.userHome
 				? {
 						...this.config,
 						...(options?.image ? { image: options.image } : {}),
 						...(options?.userHome ? { templateId: this.config.userHomeTemplateId } : {}),
-						...(resources
-							? { resources: mergeCoreWeaveResources(this.config.resources, resources) }
-							: {}),
+						resources,
 					}
 				: this.config;
 		return new CoreWeaveSandboxInstance(

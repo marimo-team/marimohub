@@ -571,7 +571,9 @@ export async function forwardHttp(
 			status: upstream.status,
 		});
 	}
-	return new Response(upstream.body, {
+	// Lock the body before the upstream Response can be collected and Undici cancels it.
+	const body = upstream.body?.pipeThrough(new TransformStream()) ?? null;
+	return new Response(body, {
 		status: upstream.status,
 		statusText: upstream.statusText,
 		headers: responseHeaders(upstream.headers),

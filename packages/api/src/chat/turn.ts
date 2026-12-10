@@ -21,6 +21,7 @@ import type {
 	UIMessageChunk,
 } from 'ai';
 import {
+	CHAT_FILE_COUNT,
 	CHAT_LIMITS,
 	ChatTurnStoppedError,
 	ConversationPermissionSchema as PermissionSchema,
@@ -65,6 +66,7 @@ export interface RunTurnInput {
 	model: LanguageModel;
 	context: string;
 	agentContext?: Awaited<ReturnType<ProjectIntegrationsService['resolveAgentContext']>>;
+	readAttachment?(id: string): Promise<{ bytes: Uint8Array }>;
 	messages: Conversation['messages'];
 	turn: TurnContext;
 	session: ToolSession;
@@ -231,11 +233,20 @@ class PartsPersister {
 	}
 }
 
-function historyMessages(messages: Conversation['messages']): ModelMessage[] {
+async function historyMessages(
+	messages: Conversation['messages'],
+	read: RunTurnInput['readAttachment'],
+): Promise<ModelMessage[]> {
+	let remainingImages: number = CHAT_FILE_COUNT;
 	const recent: ModelMessage[] = [];
 	let budget = HISTORY_CHARACTERS;
 	for (const message of messages.slice(-HISTORY_MESSAGES).toReversed()) {
-		const text = messageText(message).trim();
+		const files = message.metadata.attachments ?? [];
+		const details = files.map(({ name, mediaType, id }) => ({ name, mediaType, id }));
+		const text = [
+			messageText(message).trim(),
+			...(files.length > 0 ? [`Attached files: ${JSON.stringify(details)}`] : []),
+		].join('\n');
 		if (!text) continue;
 		if (text.length > budget) {
 			if (budget > 400)
@@ -246,7 +257,20 @@ function historyMessages(messages: Conversation['messages']): ModelMessage[] {
 			break;
 		}
 		budget -= text.length;
-		recent.unshift({ role: message.role, content: text });
+		const images = files
+			.filter((file) => file.mediaType.startsWith('image/'))
+			.slice(0, remainingImages);
+		if (message.role === 'user' && read && images.length > 0) {
+			remainingImages -= images.length;
+			const parts = await Promise.all(
+				images.map(async (image) => ({
+					type: 'file' as const,
+					data: (await read(image.id)).bytes,
+					mediaType: image.mediaType,
+				})),
+			);
+			recent.unshift({ role: 'user', content: [{ type: 'text', text }, ...parts] });
+		} else recent.unshift({ role: message.role, content: text });
 	}
 	// Providers reject a transcript that does not start with the user.
 	while (recent.length > 0 && recent[0].role !== 'user') recent.shift();
@@ -403,16 +427,23 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 			});
 		}
 		const history = [
-			...historyMessages(input.messages),
+			...(await historyMessages(input.messages, input.readAttachment)),
 			...savedTaskMessages(turn.continuation, turn.review),
 		];
 		if (history.length === 0)
 			history.push({ role: 'user', content: 'Continue the interrupted task.' });
 		let contextLimit = false;
+		const historySize = textSize(
+			history.map((message) =>
+				Array.isArray(message.content)
+					? message.content.filter((part) => part.type !== 'file')
+					: message.content,
+			),
+		);
 		const contextSize = (steps: readonly StepResult<ToolSet>[]) =>
+			historySize +
 			textSize({
 				instructions,
-				history,
 				tools: session.definitions,
 				steps: steps.map((s) => s.response.messages),
 			});

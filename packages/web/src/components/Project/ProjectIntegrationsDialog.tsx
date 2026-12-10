@@ -30,6 +30,7 @@ import {
 	Zap,
 } from 'lucide-react';
 import {
+	Protect,
 	Button,
 	ComboBox,
 	ConfirmDialog,
@@ -437,12 +438,12 @@ function ListView({
 							: 'Connections, tools, and shared configuration for this project. Changes apply to new ' +
 								'sessions. Running sessions keep their current configuration.'}
 					</p>
-					{canManage && (
+					<Protect can={canManage}>
 						<Button variant="primary" onPress={onAdd} className="shrink-0">
 							<Plus className="size-4" aria-hidden />
 							Add integration
 						</Button>
-					)}
+					</Protect>
 				</div>
 				{entries.length > 0 && (
 					<div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -548,7 +549,7 @@ function ListView({
 										</span>
 									</span>
 								</span>
-								{canManage && !isInherited(entry) && (
+								<Protect can={canManage && !isInherited(entry)}>
 									<span className="flex shrink-0 items-center justify-end gap-1 border-t pt-2 sm:border-0 sm:pt-0">
 										<Button variant="ghost" size="sm" onPress={() => toggleEnabled(entry)}>
 											{entry.enabled ? 'Disable' : 'Enable'}
@@ -569,7 +570,7 @@ function ListView({
 											<Trash2 className="size-4" aria-hidden />
 										</IconButton>
 									</span>
-								)}
+								</Protect>
 							</li>
 						);
 					})}

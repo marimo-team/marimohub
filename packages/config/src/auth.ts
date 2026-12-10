@@ -547,7 +547,7 @@ function externalTokensEnabled(env: Env, backend: string | undefined): boolean {
 	return enabled;
 }
 
-function makeExternalAuthenticator(env: Env, config: OidcConfig): Authenticator {
+function makeExternalAuthenticator(env: Env, config: OidcConfig) {
 	const audience = requiredVar(env, 'MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE', {
 		docs: 'docs/auth.md#external-access-tokens',
 	}).trim();
@@ -588,7 +588,7 @@ export function makeAuth(
 ): {
 	authenticator: Authenticator;
 	authRoutes?: Hono;
-	externalAuthenticator?: Authenticator;
+	externalAuthenticator?: ReturnType<typeof makeExternalAuthenticator>;
 	externalIssuer?: string;
 } {
 	const backend = authBackend(env);

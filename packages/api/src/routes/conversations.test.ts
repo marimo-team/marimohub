@@ -1,4 +1,4 @@
-import { ConversationSchema, messageText } from '@marimo-hub/core/chat';
+import { CHAT_FILE_BYTES, ConversationSchema, messageText } from '@marimo-hub/core/chat';
 import { describe, expect, it, vi } from 'vitest';
 import { simulateReadableStream } from 'ai';
 import type { LanguageModelV3StreamPart, LanguageModelV3StreamResult } from '@ai-sdk/provider';
@@ -178,6 +178,111 @@ describe('project conversations', () => {
 			await request('POST', `${path}/permissions/${crypto.randomUUID()}`, { decision: 'maybe' }),
 			422,
 		);
+	});
+
+	it('accepts four same-named files, including one at the exact size limit', async () => {
+		const { request } = await fixture(textStream('Ready'));
+		const path = await startConversation(request, await createProject(request));
+		const contents = [
+			new Uint8Array(CHAT_FILE_BYTES).fill(42),
+			Uint8Array.of(0),
+			Uint8Array.of(128),
+			Uint8Array.of(255),
+		];
+		const attachments = contents.map((bytes) => ({
+			name: 'sample.csv',
+			mediaType: 'text/csv',
+			data: Buffer.from(bytes).toString('base64'),
+		}));
+		const { conversation } = await expectOk(
+			await request('POST', `${path}/messages`, { content: '', attachments }),
+			'conversations.send',
+		);
+		const files = conversation.messages[0].metadata.attachments!;
+		expect(new Set(files.map((file) => file.id)).size).toBe(4);
+		for (const [index, file] of files.entries()) {
+			const response = await request('GET', `${path}/attachments/${file.id}`);
+			expect(file.size).toBe(contents[index].byteLength);
+			expect(Buffer.from(await response.arrayBuffer()).equals(contents[index])).toBe(true);
+		}
+	});
+
+	it('rejects invalid batches before writing files or starting a model turn', async () => {
+		const { request, model, bucket } = await fixture(textStream('Ready'));
+		const pid = await createProject(request);
+		const path = await startConversation(request, pid);
+		const valid = { name: 'sample.csv', mediaType: 'text/csv', data: 'YQ==' };
+		const invalid = [
+			[valid, valid, valid, valid, valid],
+			[valid, { ...valid, data: '' }],
+			[{ ...valid, data: '%%%=' }],
+			[{ ...valid, data: Buffer.alloc(CHAT_FILE_BYTES + 1).toString('base64') }],
+			[{ ...valid, mediaType: 'application/pdf' }],
+			[{ ...valid, name: '   ' }],
+			[{ ...valid, name: 'bad/file.csv' }],
+			[{ ...valid, name: 'sales.csv\n' }],
+			[{ ...valid, name: 'a'.repeat(181) }],
+			[valid, { ...valid, name: 'plot.webp', mediaType: 'image/webp' }],
+		];
+		for (const attachments of invalid) {
+			await expectError(await request('POST', `${path}/stream`, { content: '', attachments }), 422);
+		}
+		expect(model.doStreamCalls).toHaveLength(0);
+		const { conversation } = await expectOk(await request('GET', path), 'conversations.get');
+		expect(conversation.messages).toEqual([]);
+		expect(conversation.pending).toBeUndefined();
+		expect(
+			(await bucket.list({ prefix: `projects/${pid}/conversations/` })).objects.filter((file) =>
+				file.key.includes('/attachments/'),
+			),
+		).toEqual([]);
+	});
+
+	it('sends images to the model and keeps the original attachments private until deletion', async () => {
+		const { request, model, bucket } = await fixture(textStream('Got the files'));
+		const pid = await createProject(request);
+		const path = await startConversation(request, pid);
+		const image = {
+			name: 'plot.png',
+			mediaType: 'image/png',
+			data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/t5kAAAAASUVORK5CYII=',
+		};
+		const csv = { name: 'data.csv', mediaType: 'text/csv', data: btoa('sales\n42') };
+		await expectError(
+			await request('POST', `${path}/messages`, {
+				content: '',
+				attachments: [{ ...image, data: csv.data }],
+			}),
+			422,
+		);
+		await readChunks(
+			await request('POST', `${path}/stream`, { content: '', attachments: [csv, image] }),
+		);
+		const { conversation } = await expectOk(await request('GET', path), 'conversations.get');
+		const files = conversation.messages[0].metadata.attachments!;
+		expect(files.map((file) => file.name)).toEqual(['data.csv', 'plot.png']);
+		expect(JSON.stringify(conversation)).not.toContain(image.data);
+		const call = model.doStreamCalls[0];
+		expect(call.prompt.find((message) => message.role === 'user')?.content).toEqual(
+			expect.arrayContaining([expect.objectContaining({ type: 'file', mediaType: 'image/png' })]),
+		);
+		expect(call.tools?.map((tool) => tool.name)).toContain('load_chat_attachment');
+		const url = `${path}/attachments/${files[0].id}`;
+		const response = await request('GET', url);
+		expect(await response.text()).toBe('sales\n42');
+		const other = createTestApi({
+			bucket,
+			userId: UserId.parse('other'),
+			deps: { ...chatAi(chatModel()), policy: { defaultRole: 'editor' } },
+		});
+		await expectError(await other.request('GET', url), 404);
+		await expectOk(await request('DELETE', path));
+		await expectError(await request('GET', url), 404);
+		expect(
+			(await bucket.list({ prefix: `projects/${pid}/conversations/` })).objects.some((file) =>
+				file.key.includes('/attachments/'),
+			),
+		).toBe(false);
 	});
 
 	it('streams the reply, persists it, and never exposes provider credentials', async () => {

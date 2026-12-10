@@ -15,7 +15,15 @@ import {
 	useTriggerJobRun,
 	useUpdateJob,
 } from '@/api/hooks';
-import { Button, ConfirmDialog, EmptyState, IconLink, Page, Skeleton } from '@/components/ui';
+import {
+	Protect,
+	Button,
+	ConfirmDialog,
+	EmptyState,
+	IconLink,
+	Page,
+	Skeleton,
+} from '@/components/ui';
 import { useDialogTarget } from '@/hooks/useDialogTarget';
 import { useDisclosure } from '@/hooks/useDisclosure';
 import { toastError } from '@/lib/errors';
@@ -273,7 +281,7 @@ export function JobsPage() {
 												` · ${selectedJob.retry.max_retries} retries`}
 										</p>
 									</div>
-									{m.canEdit && (
+									<Protect can={m.canEdit}>
 										<div className="flex flex-wrap items-center gap-1.5">
 											<Button
 												variant="primary"
@@ -308,7 +316,7 @@ export function JobsPage() {
 												Delete
 											</Button>
 										</div>
-									)}
+									</Protect>
 								</div>
 
 								<section aria-label="Run history" className="flex flex-col gap-2">

@@ -5,7 +5,7 @@ import {
 	ChatTurnStoppedError,
 	ConversationService,
 } from '@marimo-hub/core/chat';
-import type { Conversation, PermissionDecision } from '@marimo-hub/core/chat';
+import type { ChatUpload, Conversation, PermissionDecision } from '@marimo-hub/core/chat';
 import type { NotebookId } from '@marimo-hub/core';
 import { DomainError, UnavailableError } from '@marimo-hub/core/errors';
 import { DEFAULT_CHAT_CONFIG } from '../context';
@@ -44,6 +44,18 @@ export async function getConversation(input: ConversationOperationContext & { ci
 	return {
 		conversation: await conversations(input.deps).get(input.pid, input.principal.id, input.cid),
 	};
+}
+
+export async function getChatAttachment(
+	input: ConversationOperationContext & { cid: string; fileId: string },
+) {
+	await authorizeConversation(input);
+	return conversations(input.deps).attachment(
+		input.pid,
+		input.principal.id,
+		input.cid,
+		input.fileId,
+	);
 }
 
 export async function createConversation(input: ConversationOperationContext & { title?: string }) {
@@ -162,6 +174,7 @@ export async function revokeChatPermission(
 export interface TurnInput extends ConversationOperationContext {
 	cid: string;
 	content?: string;
+	attachments?: ChatUpload[];
 	resume?: boolean;
 	acknowledgeUncertain?: boolean;
 	/** Whether the caller can show consent cards and wait for answers. */
@@ -193,6 +206,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 	const service = conversations(deps, Math.min(960_000, Math.max(60_000, taskTimeoutMs + 60_000)));
 	const controller = new AbortController();
 	const request: StartRequestContext = {
+		attachmentContext: { pid, cid },
 		method: 'POST',
 		path: `/projects/${pid}/conversations/${cid}/messages`,
 		hostname: input.appBaseUrl ? new URL(input.appBaseUrl).hostname : 'localhost',
@@ -255,6 +269,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 						model,
 						context,
 						agentContext: await deps.integrations?.resolveAgentContext(pid),
+						readAttachment: (id) => service.attachment(pid, principal.id, cid, id),
 						messages,
 						turn,
 						session,
@@ -322,6 +337,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 					readOnlyToolNames: session.readOnlyToolNames,
 				})
 			: await service.send(pid, principal.id, cid, input.content ?? '', complete, {
+					attachments: input.attachments,
 					readOnlyToolNames: session.readOnlyToolNames,
 				});
 		trace?.turnOutput(conversation.messages.at(-1));

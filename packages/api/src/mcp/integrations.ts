@@ -75,7 +75,7 @@ const READ_UPSTREAM = { ...READ_HUB, openWorldHint: true } as const;
 export function registerIntegrationTools(
 	server: McpServer,
 	deps: ApiDeps,
-	principal: AuthenticatedPrincipal,
+	getPrincipal: () => AuthenticatedPrincipal,
 	request: StartRequestContext,
 ): void {
 	function register<Input extends z.infer<typeof ProjectSelector>>(
@@ -93,6 +93,7 @@ export function registerIntegrationTools(
 				annotations: action === 'integration.read' ? READ_HUB : READ_UPSTREAM,
 			},
 			async (input, extra) => {
+				const principal = getPrincipal();
 				const signal = request.signal
 					? AbortSignal.any([request.signal, extra.signal])
 					: extra.signal;
@@ -126,8 +127,8 @@ export function registerIntegrationTools(
 		'List project and inherited organization integrations without credentials or configuration. Disabled and shadowed entries are included and marked; they cannot be browsed. Requires integration.read.',
 		ProjectSelector.extend(page({ default: DEFAULT_PAGE_SIZE, max: MAX_PAGE_SIZE })),
 		'integration.read',
-		async (input, { pid, signal }) => {
-			await assertProjectRole(deps.services.projects, pid, principal, 'integration.read', deps);
+		async (input, { pid, signal, user }) => {
+			await assertProjectRole(deps.services.projects, pid, user, 'integration.read', deps);
 			const entries = await requireIntegrations(deps).list(pid, { signal, ...LIST_HEADS });
 			return paginate(entries.map(entryResponse), input, {
 				key: (entry) => entry.updated_at,
@@ -197,7 +198,7 @@ export function registerIntegrationTools(
 				await getIntegrationTableSchema(context, input);
 				const data = await searchWorkspace(
 					deps,
-					principal,
+					getPrincipal(),
 					{ project_id: context.pid, q: input.table, kinds: ['code'], limit: input.limit },
 					context.signal,
 				);

@@ -33,7 +33,7 @@ export async function connectMcpClient(
 	request: StartRequestContext = mcpRequest,
 	configure?: (server: ReturnType<typeof createMcpServer>) => void,
 ) {
-	const server = createMcpServer(deps, principal, request);
+	const server = createMcpServer(deps, () => principal, request);
 	configure?.(server);
 	const client = new Client({ name: 'test', version: '1' });
 	onTestFinished(async () => {
