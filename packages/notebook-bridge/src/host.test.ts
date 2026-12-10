@@ -18,12 +18,16 @@ function fixture({
 	peerNavigation = navigation,
 	paths = false,
 	peerPaths = paths,
+	views = false,
+	peerViews = views,
 	sandboxUrl = 'https://notebook.example/hub/proxy/token/?provider=secret',
 }: {
 	navigation?: boolean;
 	peerNavigation?: boolean;
 	paths?: boolean;
 	peerPaths?: boolean;
+	views?: boolean;
+	peerViews?: boolean;
 	sandboxUrl?: string;
 } = {}) {
 	const parent = new EventTarget();
@@ -40,6 +44,7 @@ function fixture({
 		...(paths ? { sandboxUrl } : {}),
 		excludedKeys: ['provider'],
 		onQuery,
+		...(views ? { onView: vi.fn() } : {}),
 		onStatus,
 		...(navigation ? { appBaseUrl: 'https://hub.example/prefix/app/', onNavigateApp } : {}),
 	});
@@ -59,6 +64,7 @@ function fixture({
 					'optional.future',
 					...(peerNavigation ? ['app-navigation.v1'] : []),
 					...(peerPaths ? ['location-path.v1'] : []),
+					...(peerViews ? ['editor-view.v1'] : []),
 				],
 				future: true,
 				...overrides,
@@ -92,7 +98,7 @@ describe('host lifecycle and frozen v1 peer', () => {
 		ready({}, 'https://evil.example');
 		ready({}, 'https://notebook.example', {});
 		ready({ documentId: 1 });
-		expect(peer.postMessage).toHaveBeenCalledTimes(1);
+		expect(peer.postMessage).toHaveBeenCalledOnce();
 		expect(bridge.status).toBe('connecting');
 	});
 	it.each([{ version: { major: 2, minor: 0 } }, { capabilities: ['future.v2'] }])(
@@ -101,7 +107,7 @@ describe('host lifecycle and frozen v1 peer', () => {
 			const { ready, peer, bridge } = fixture();
 			ready(overrides);
 			expect(bridge.status).toBe('unavailable');
-			expect(peer.postMessage).toHaveBeenCalledTimes(1);
+			expect(peer.postMessage).toHaveBeenCalledOnce();
 		},
 	);
 	it('bounds retries and restarts only on a new iframe load', () => {
@@ -177,10 +183,10 @@ describe('host lifecycle and frozen v1 peer', () => {
 			],
 		});
 		await expect(update(1)).resolves.toEqual({ applied: false });
-		expect(onQuery).toHaveBeenCalledTimes(1);
+		expect(onQuery).toHaveBeenCalledOnce();
 		bridge.dispose();
 		send({ t: 'q', i: 'late', m: 'replaceQuery', a: [{ revision: 100, entries: [] }] });
-		expect(onQuery).toHaveBeenCalledTimes(1);
+		expect(onQuery).toHaveBeenCalledOnce();
 	});
 	it('enforces the rate boundary and suppresses equal filtered snapshots, including clear', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
@@ -608,4 +614,32 @@ it('rejects malformed path types without poisoning revision tracking', async () 
 		remote.call('replaceQuery', { revision: 1, entries: [], path: '' }),
 	).resolves.toEqual({ applied: true });
 	expect(onQuery).toHaveBeenCalledExactlyOnceWith({ revision: 1, entries: [], path: '' });
+});
+
+it.each([
+	{ views: true, peerViews: false },
+	{ views: false, peerViews: true },
+])('requires both peers to opt into editor switching (%o)', async (options) => {
+	const { bridge, negotiate } = fixture(options);
+	const remote = await negotiate();
+	await expect(bridge.setView('edit')).resolves.toBe(false);
+	expect(remote.requests).toHaveLength(0);
+	await expect(remote.call('reportView', 'edit')).resolves.toEqual({ applied: false });
+});
+
+it('rejects the wrong acknowledgement and ignores a late reply after a frame reload', async () => {
+	const { bridge, negotiate, frame } = fixture({ views: true });
+	const remote = await negotiate();
+	const malformed = bridge.setView('edit');
+	remote.reply(await remote.nextRequest(), { ready: true });
+	await expect(malformed).resolves.toBe(false);
+	const pending = bridge.setView('edit');
+	const request = await remote.nextRequest();
+	frame.dispatchEvent(new Event('load'));
+	remote.reply(request, { applied: true });
+	await expect(pending).resolves.toBe(false);
+	const replacement = await negotiate('replacement');
+	const retry = bridge.setView('edit');
+	replacement.reply(await replacement.nextRequest(), { applied: true });
+	await expect(retry).resolves.toBe(true);
 });

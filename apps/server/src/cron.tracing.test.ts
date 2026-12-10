@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { context, SpanStatusCode, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
@@ -12,7 +13,9 @@ import { BackgroundLoops } from './backgroundLoops';
 import { flushRun, makeSessionLifetime, useLoopHarness } from './test/loopHarness';
 
 async function storedLease(deps: ApiDeps, key: string) {
-	const lease = await (await deps.bucket.get(key))!.json<{ expires_at: string }>();
+	const lease = await (await deps.bucket.get(key))!
+		.json()
+		.then(z.object({ expires_at: z.string() }).parse);
 	return Date.parse(lease.expires_at);
 }
 

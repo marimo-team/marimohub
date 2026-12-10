@@ -2,7 +2,7 @@ export function imageDimensions(bytes: Uint8Array): { width: number; height: num
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const text = (offset: number, size: number) =>
 		String.fromCharCode(...bytes.subarray(offset, offset + size));
-	if (bytes.length >= 24 && text(0, 8) === '\x89PNG\r\n\x1a\n' && text(12, 4) === 'IHDR') {
+	if (bytes.length >= 24 && text(0, 8) === '\u0089PNG\r\n\u001a\n' && text(12, 4) === 'IHDR') {
 		return { width: view.getUint32(16), height: view.getUint32(20) };
 	}
 	if (bytes.length >= 12 && text(0, 4) === 'RIFF' && text(8, 4) === 'WEBP') {
@@ -25,7 +25,7 @@ export function imageDimensions(bytes: Uint8Array): { width: number; height: num
 					height: Math.max(dimensions?.height ?? 0, ((bits >>> 14) & 0x3fff) + 1),
 				};
 			}
-			if (kind === 'VP8 ' && size >= 10 && text(start + 3, 3) === '\x9d\x01\x2a') {
+			if (kind === 'VP8 ' && size >= 10 && text(start + 3, 3) === '\u009d\u0001\u002a') {
 				return {
 					width: Math.max(dimensions?.width ?? 0, view.getUint16(start + 6, true) & 0x3fff),
 					height: Math.max(dimensions?.height ?? 0, view.getUint16(start + 8, true) & 0x3fff),

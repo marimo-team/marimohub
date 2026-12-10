@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import {
 	readResponseBytes as readBoundedResponse,
 	ResponseBodyError,
@@ -58,9 +59,8 @@ export function providerHttpError(
 
 export function responseFields(provider: string) {
 	function record(value: unknown): Record<string, unknown> {
-		if (!value || typeof value !== 'object' || Array.isArray(value))
-			throw new UnavailableError(`Invalid ${provider} response`);
-		return value as Record<string, unknown>;
+		if (!isRecord(value)) throw new UnavailableError(`Invalid ${provider} response`);
+		return value;
 	}
 	function stringField(value: unknown, key: string): string {
 		const field = record(value)[key];

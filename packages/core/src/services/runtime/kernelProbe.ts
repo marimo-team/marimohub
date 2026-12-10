@@ -45,6 +45,7 @@ async function probeOnce(
 			redirect: 'manual',
 			signal: controller.signal,
 		});
+		void res.body?.cancel().catch(() => {});
 		return GATEWAY_DOWN.has(res.status) ? 'dead' : 'alive';
 	} catch {
 		return controller.signal.aborted ? 'unresponsive' : 'dead';

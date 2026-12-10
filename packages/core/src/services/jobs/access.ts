@@ -8,6 +8,7 @@ export const MAX_ACTIVE_CONSUMER_RUNS_PER_JOB = 3;
 export interface JobCapabilities {
 	editor: boolean;
 	canTrigger: boolean;
+	canStop?: boolean;
 	history: 'none' | 'summary' | 'full';
 	canReadHtml: boolean;
 	canReadLogs: boolean;
@@ -30,6 +31,7 @@ export function jobCapabilities({
 	const full = run !== undefined && (editor || run.triggered_by === userId);
 	return {
 		editor,
+		canStop: run !== undefined && (editor || (run.triggered_by === userId && triggerAllowed)),
 		canTrigger: editor || (job.consumer_execution === true && triggerAllowed),
 		history: full ? 'full' : run && job.consumer_history === 'shared' ? 'summary' : 'none',
 		canReadHtml: full,

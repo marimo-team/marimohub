@@ -1,14 +1,15 @@
 # syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
 
 # --- build stage: install workspace, build the SPA and the server bundle ---
-FROM node:24.22.1-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c AS build
+FROM node:26.14.0-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS node-base
+FROM node-base AS build
 # CI=true keeps pnpm non-interactive (no TTY prompts) during the image build.
 ENV CI=true
 # git: required by the root `prepare` script (vp config).
 # ca-certificates: vite-plus needs system CA certs to initialize its HTTP client.
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/*
-RUN corepack enable
+RUN npm install -g corepack@0.36.0 && corepack enable
 WORKDIR /repo
 COPY . .
 RUN pnpm install --frozen-lockfile
@@ -16,7 +17,7 @@ RUN pnpm install --frozen-lockfile
 RUN pnpm exec vp run --filter @marimo-hub/web --filter @marimo-hub/server build
 
 # --- runtime: self-contained server bundle + prebuilt static SPA ---
-FROM node:24.22.1-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c AS runtime
+FROM node-base AS runtime
 WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \

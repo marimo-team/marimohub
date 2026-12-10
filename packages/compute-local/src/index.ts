@@ -21,6 +21,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
+import { asRecord } from '@marimo-hub/core/validation';
 import { requestLifecycle } from './lifecycleTransport';
 import os from 'node:os';
 import path from 'node:path';
@@ -78,7 +79,7 @@ function captureOutput(child: ChildProcess) {
 	return { stdout, stderr };
 }
 
-function killProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+function killProcessGroup(child: ChildProcess, signal: NodeJS.Signals | number): void {
 	if (!child.pid) {
 		child.kill(signal);
 		return;
@@ -143,7 +144,12 @@ function bindPort(port: number, host: string): Promise<ReservedPort> {
 		server.unref();
 		server.once('error', reject);
 		server.listen(port, host, () => {
-			const address = server.address() as net.AddressInfo;
+			const address = server.address();
+			if (!address || typeof address === 'string') {
+				server.close();
+				reject(new Error('Expected a TCP listening address'));
+				return;
+			}
 			let releasing: Promise<void> | undefined;
 			resolve({
 				port: address.port,
@@ -236,7 +242,7 @@ export function prepareMarimoCommand(command: string, bindHost: string): string 
 		MARIMO_VERSION_COMMAND,
 		MARIMO_VERSION_COMMAND.replace('uv run ', 'uv run --with marimo '),
 	);
-	const uvRunPrefix = /(^|&&\s*)uv run (?=[^&]*\bmarimo\b)/;
+	const uvRunPrefix = /(^|(?:&&|;)\s*)uv run (?=[^&]*\bmarimo\b)/;
 	const match = uvRunPrefix.exec(cmd);
 	if (!match) return cmd;
 	// Localize edits to the launch segment (`uv run … marimo …`), which runs from
@@ -487,7 +493,9 @@ class LocalSandboxInstance implements SandboxInstance {
 		stdout.once('close', () => {
 			if (stdout.readableAborted) killProcessGroup(child, 'SIGKILL');
 		});
-		return Readable.toWeb(stdout) as ReadableStream;
+		const stream = Readable.toWeb(stdout);
+		if (!(stream instanceof ReadableStream)) throw new Error('Expected a Web ReadableStream');
+		return stream;
 	}
 
 	async readFileBounded(p: string, options: BoundedReadOptions): Promise<ReadFileResult> {
@@ -509,7 +517,7 @@ class LocalSandboxInstance implements SandboxInstance {
 			const content = await readFile(this.mapPath(p), 'utf-8');
 			return { success: true, content, encoding: 'utf-8' };
 		} catch (err) {
-			const code = (err as NodeJS.ErrnoException).code;
+			const code = asRecord(err)?.code;
 			return readFileFailure(code === 'ENOENT' || code === 'ENOTDIR' ? 'NOT_FOUND' : 'READ_FAILED');
 		}
 	}
@@ -554,7 +562,7 @@ class LocalSandboxInstance implements SandboxInstance {
 			return { success: true, files };
 		} catch (error) {
 			return listFilesFailure(
-				(error as NodeJS.ErrnoException).code === 'ENOTDIR' ? 'NOT_A_DIRECTORY' : 'LIST_FAILED',
+				asRecord(error)?.code === 'ENOTDIR' ? 'NOT_A_DIRECTORY' : 'LIST_FAILED',
 			);
 		}
 	}
@@ -667,7 +675,11 @@ class LocalSandboxInstance implements SandboxInstance {
 			id,
 			command,
 			async kill(signal?: string) {
-				killProcessGroup(child, (signal as NodeJS.Signals) ?? 'SIGTERM');
+				const name = signal?.toUpperCase() ?? 'SIGTERM';
+				const signals: Readonly<Record<string, number | undefined>> = os.constants.signals;
+				const signalNumber = signals[name];
+				if (typeof signalNumber !== 'number') throw new Error(`Unknown signal: ${name}`);
+				killProcessGroup(child, signalNumber);
 			},
 			async waitForPort(port: number, opts?: WaitForPortOptions) {
 				const real = portMap.get(port) ?? port;

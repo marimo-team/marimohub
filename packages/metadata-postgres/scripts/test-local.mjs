@@ -3,7 +3,6 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 function pgBin() {
 	if (process.env.PG_BINDIR) return process.env.PG_BINDIR;
@@ -117,7 +116,7 @@ try {
 	url.searchParams.set('port', '5432');
 	process.stdout.write(`Running metadata tests with ${version} in a temporary local cluster.\n`);
 	child = spawn('pnpm', ['test', ...process.argv.slice(2)], {
-		cwd: dirname(dirname(fileURLToPath(import.meta.url))),
+		cwd: dirname(import.meta.dirname),
 		stdio: 'inherit',
 		detached: true,
 		env: {

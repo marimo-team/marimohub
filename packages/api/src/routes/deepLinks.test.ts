@@ -1,9 +1,10 @@
+import { z } from 'zod';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { createServices, paths } from '@marimo-hub/core';
-import type { DeepLink, DeepLinkTarget, ProjectAction } from '@marimo-hub/core';
+import type { DeepLinkTarget, ProjectAction } from '@marimo-hub/core';
 import { ACTOR, uid, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
 import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
 
@@ -27,7 +28,7 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 async function createLink() {
-	return expectOk<DeepLink>(await api.request('POST', base, { slug: 'sales' }));
+	return expectOk(await api.request('POST', base, { slug: 'sales' }), 'deep-links.register');
 }
 
 describe('App link routes', () => {
@@ -40,15 +41,16 @@ describe('App link routes', () => {
 			...doc,
 			$ref: '#/paths/~1api~1v1~1deep-links~1{slug}/get/responses/200/content/application~1json/schema',
 		});
-		const data = await expectOk<DeepLink & { app?: unknown }>(
+		const data = await expectOk(
 			await api.request('GET', '/deep-links/sales'),
+			'deep-links.resolve',
 		);
 		const body = { success: true, data };
 		expect(body.data.app).toBeDefined();
 		const result = validate(body);
 		expect(result.valid, result.errorMessage).toBe(true);
-		const withoutApp = structuredClone(body);
-		delete withoutApp.data.app;
+		const { app: _app, ...link } = data;
+		const withoutApp = { ...body, data: link };
 		expect(validate(withoutApp)).toMatchObject({ valid: false });
 		expect(validate({ ...body, data: { ...body.data, unexpected: true } })).toMatchObject({
 			valid: false,
@@ -62,8 +64,11 @@ describe('App link routes', () => {
 		['team/overview/details', 'team/overview/details'],
 		['team/overview/details', 'team/overview%2fdetails'],
 	])('registers, resolves and releases %s via %s', async (slug, requestSlug) => {
-		const parent = await expectOk<DeepLink>(await api.request('POST', base, { slug: 'team' }));
-		const link = await expectOk<DeepLink>(await api.request('POST', base, { slug }));
+		const parent = await expectOk(
+			await api.request('POST', base, { slug: 'team' }),
+			'deep-links.register',
+		);
+		const link = await expectOk(await api.request('POST', base, { slug }), 'deep-links.register');
 		expect(await expectOk(await api.request('GET', base))).toEqual([parent, link]);
 		const response = await api.request('GET', `/deep-links/${requestSlug}`);
 		expect(response.headers.get('cache-control')).toBe('no-store');
@@ -97,7 +102,10 @@ describe('App link routes', () => {
 		);
 		await expectError(await api.request('GET', `/deep-links/${requestSlug}`), 404);
 		expect(await expectOk(await api.request('GET', '/deep-links/team'))).toMatchObject(parent);
-		const replacement = await expectOk<DeepLink>(await api.request('POST', base, { slug }));
+		const replacement = await expectOk(
+			await api.request('POST', base, { slug }),
+			'deep-links.register',
+		);
 		await expectOk(
 			await api.request('DELETE', `${base}/${requestSlug}?registration_id=${link.registration_id}`),
 		);
@@ -168,9 +176,13 @@ describe('App link routes', () => {
 	])(
 		'rejects invalid multi-segment API paths %j without changing a registered alias',
 		async (slug) => {
-			const parent = await expectOk<DeepLink>(await api.request('POST', base, { slug: 'team' }));
-			const child = await expectOk<DeepLink>(
+			const parent = await expectOk(
+				await api.request('POST', base, { slug: 'team' }),
+				'deep-links.register',
+			);
+			const child = await expectOk(
 				await api.request('POST', base, { slug: 'team/overview' }),
+				'deep-links.register',
 			);
 			const path = slug.split('/').map(encodeURIComponent).join('/');
 			await expectError(await api.request('GET', `/deep-links/${path}`), 422);
@@ -187,7 +199,7 @@ describe('App link routes', () => {
 
 	it('resolves and releases links after a prefix proxy decodes the request path', async () => {
 		const slug = 'team/overview';
-		const link = await expectOk<DeepLink>(await api.request('POST', base, { slug }));
+		const link = await expectOk(await api.request('POST', base, { slug }), 'deep-links.register');
 		const upstreamPaths: string[] = [];
 		const proxyRequest = async (method: string, publicPath: string) => {
 			const url = new URL(publicPath, 'https://hub.example.com');
@@ -411,7 +423,9 @@ describe('App link routes', () => {
 	it('enforces notebook security labels for resolution and management', async () => {
 		await createLink();
 		const key = paths.project(target.project_id).notebook(target.notebook_id).meta;
-		const meta = await (await api.bucket.get(key))!.json<Record<string, unknown>>();
+		const meta = await (await api.bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await api.bucket.put(
 			key,
 			JSON.stringify({

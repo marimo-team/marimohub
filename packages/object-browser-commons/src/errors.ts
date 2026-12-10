@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { ObjectBrowseError } from '@marimo-hub/core/ports/object-browser';
 
 /**
@@ -5,7 +6,7 @@ import { ObjectBrowseError } from '@marimo-hub/core/ports/object-browser';
  * a DOMException named `TimeoutError`, so cancellation checks must accept both.
  */
 export function isAbortError(error: unknown): boolean {
-	const name = (error as { name?: unknown } | null)?.name;
+	const name = asRecord(error)?.name;
 	return name === 'AbortError' || name === 'TimeoutError';
 }
 

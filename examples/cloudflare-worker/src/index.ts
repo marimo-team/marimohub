@@ -1,5 +1,6 @@
 import { assertBucketMetadataBackend } from '@marimo-hub/core/storage/backend-marker';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { parseHtmlSnapshots } from '@marimo-hub/config/session-defaults';
 import { parseTheme } from '@marimo-hub/config/theme';
 // Reference deployment: the shared API with R2 storage, Cloudflare Containers, and Access auth.
 import { hostsOverlap, normalizeHostname } from '@marimo-hub/core/host-isolation';
@@ -39,7 +40,7 @@ import {
 	unsupportedBackendNotice,
 } from '@marimo-hub/config/compute-profiles';
 import { R2BucketAdapter } from '@marimo-hub/storage-r2';
-import { parseSandboxAuth } from '@marimo-hub/config/sandbox-auth';
+import { parsePersonalOAuthConfig, parseSandboxAuth } from '@marimo-hub/config/sandbox-auth';
 import { notebookBridgeRuntime } from '@marimo-hub/notebook-bridge/runtime';
 
 // Re-export the Sandbox Durable Object so wrangler can discover it, and
@@ -69,7 +70,10 @@ const deploymentResources = weakMemo((env: Env) => {
 	const bucket = new R2BucketAdapter(env.NOTEBOOKS_BUCKET);
 	return {
 		bucket,
-		services: createServices(bucket, undefined, { backgroundWork }),
+		services: createServices(bucket, undefined, {
+			backgroundWork,
+			htmlSnapshots: parseHtmlSnapshots(env),
+		}),
 		compute: new CloudflareSandboxProvider(env.SANDBOX, {
 			useTunnel: !env.SANDBOX_HOSTNAME?.trim(),
 		}),
@@ -197,7 +201,7 @@ function createDeploymentDeps(env: Env): ApiDeps {
 			ctx.waitUntil(
 				Promise.resolve()
 					.then(() => services.migrations.tick(AbortSignal.timeout(20_000)))
-					.catch((error) =>
+					.catch((error: unknown) =>
 						logOperationalError(
 							'migration_attempt_failed',
 							{ operation: 'migration.attempt' },
@@ -238,6 +242,10 @@ function createDeploymentDeps(env: Env): ApiDeps {
 			// subdomain exposure on a dedicated isolated domain.
 			hostname: sandboxHostname ?? '',
 			auth: parseSandboxAuth(env.MARIMOHUB_SANDBOX_AUTH),
+			personalOAuth: parsePersonalOAuthConfig(
+				env.MARIMOHUB_PERSONAL_OAUTH_PROFILES,
+				env.MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS,
+			),
 			workdir: env.SANDBOX_WORKDIR || '/workspace',
 			notebookBridge,
 			computeProfiles: [],
@@ -281,7 +289,7 @@ export default {
 			const refresh = deps.services.migrations.refreshCompleted();
 			if (refresh)
 				ctx.waitUntil(
-					refresh.catch((error) => {
+					refresh.catch((error: unknown) => {
 						logOperationalError(
 							'migration_refresh_failed',
 							{ operation: 'migration.refresh' },
@@ -291,9 +299,9 @@ export default {
 				);
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
-			return new Response(
-				JSON.stringify({ success: false, error: { code: 'CONFIG_ERROR', message } }),
-				{ status: 500, headers: { 'content-type': 'application/json' } },
+			return Response.json(
+				{ success: false, error: { code: 'CONFIG_ERROR', message } },
+				{ status: 500 },
 			);
 		}
 		return executionContext.run(ctx, () => api.fetch(request, env, ctx));

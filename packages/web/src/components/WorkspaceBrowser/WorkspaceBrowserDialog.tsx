@@ -31,13 +31,14 @@ import {
 	TableProperties,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ReactElement, RefObject } from 'react';
 import { Button as AriaButton, Input, Link, Size, ToggleButton } from 'react-aria-components';
 import { ConfirmDialog, DialogModal, Tooltip } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { fetchWorkspaceAccess, workspaceAdapter } from './workspaceAdapter';
 import type { WorkspaceUploadLimits } from './workspaceAdapter';
 import { WorkspaceFilePreview } from './WorkspaceFilePreview';
+import type { WorkspaceFilePreviewHandle } from './WorkspaceFilePreview';
 import {
 	canApplyWorkspaceOperation,
 	isWorkspacePathProtected,
@@ -508,12 +509,12 @@ function Explorer({
 	projectId,
 	notebookId,
 	access,
-	onDirtyChange,
+	previewRef,
 }: {
 	projectId: string;
 	notebookId: string;
 	access: WorkspaceAccess;
-	onDirtyChange: (dirty: boolean) => void;
+	previewRef: RefObject<WorkspaceFilePreviewHandle | null>;
 	limits?: WorkspaceUploadLimits;
 }) {
 	const [uploads, setUploads] = useState<Record<string, UploadProgress>>({});
@@ -545,7 +546,6 @@ function Explorer({
 		if (paths.length > 0) setDeleteRequest(paths);
 	}, []);
 	const clearDeleteRequest = useCallback(() => setDeleteRequest(null), []);
-	const dirty = useRef(false);
 	const [error, setError] = useState<FinderError | null>(null);
 	const activeCollection = useRef<'tree' | 'content'>('content');
 	const [store] = useState(() =>
@@ -556,22 +556,17 @@ function Explorer({
 		}),
 	);
 	useEffect(() => () => store.destroy(), [store]);
-	const setDirtyState = useCallback(
-		(next: boolean) => {
-			dirty.current = next;
-			onDirtyChange(next);
-		},
-		[onDirtyChange],
-	);
 	const open = useCallback(
 		(item: FileItem) => {
 			if (item.kind !== 'file') return;
-			if (dirty.current && !window.confirm('Discard unsaved changes and open another file?'))
+			if (
+				previewRef.current?.dirty &&
+				!window.confirm('Discard unsaved changes and open another file?')
+			)
 				return;
-			setDirtyState(false);
 			setOpenPath(item.path);
 		},
-		[setDirtyState],
+		[previewRef],
 	);
 	const navigateFromTreeSelection = useCallback(
 		(items: FileItem[]) => {
@@ -726,7 +721,7 @@ function Explorer({
 				</Finder.State>
 			</section>
 			<section className="min-h-0 min-w-0 overflow-hidden bg-card">
-				<WorkspaceFilePreview path={openPath} access={access} onDirtyChange={setDirtyState} />
+				<WorkspaceFilePreview path={openPath} access={access} ref={previewRef} />
 			</section>
 			<ContextMenu access={access} onDelete={requestDelete} />
 			<DeleteShortcut access={access} onDelete={requestDelete} />
@@ -750,10 +745,7 @@ export default function WorkspaceBrowserDialog({
 	isOpen,
 	onClose,
 }: WorkspaceBrowserDialogProps): ReactElement {
-	const dirty = useRef(false);
-	const setDirty = useCallback((next: boolean) => {
-		dirty.current = next;
-	}, []);
+	const previewRef = useRef<WorkspaceFilePreviewHandle>(null);
 	const capabilities = useCapabilitiesQuery(isOpen);
 	const access = useQuery({
 		queryKey: ['workspace-access', projectId, notebookId],
@@ -762,8 +754,7 @@ export default function WorkspaceBrowserDialog({
 		staleTime: 0,
 	});
 	const close = () => {
-		if (dirty.current && !window.confirm('Discard unsaved workspace changes?')) return;
-		dirty.current = false;
+		if (previewRef.current?.dirty && !window.confirm('Discard unsaved workspace changes?')) return;
 		onClose();
 	};
 
@@ -790,7 +781,7 @@ export default function WorkspaceBrowserDialog({
 						projectId={projectId}
 						notebookId={notebookId}
 						access={access.data}
-						onDirtyChange={setDirty}
+						previewRef={previewRef}
 					/>
 				</div>
 			)}

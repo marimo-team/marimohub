@@ -88,11 +88,14 @@ jobs:
           for uid in 1000 2000; do
             helm template test charts/marimohub \
               -f charts/marimohub/ci/sandbox-prepuller-values.yaml \
+              --set-string sandboxImagePrepuller.revision=build-42 \
               --set podSecurityContext.runAsUser="$uid" | ruby -ryaml -e '
               documents = YAML.load_stream(STDIN.read).compact
               daemon = documents.find { |document| document["kind"] == "DaemonSet" }
               abort "missing pre-puller" unless daemon
-              pod = daemon.fetch("spec").fetch("template").fetch("spec")
+              template = daemon.fetch("spec").fetch("template")
+              abort "missing pre-puller revision" unless template.dig("metadata", "annotations", "hub.marimo.io/image-revision") == "build-42"
+              pod = template.fetch("spec")
               context = pod.fetch("securityContext")
               abort "pod security context override ignored" unless context["runAsUser"] == ARGV[0].to_i
               (pod.fetch("initContainers") + pod.fetch("containers")).each do |container|

@@ -28,16 +28,16 @@ export type ThemeEnv = Partial<
 > & { MARIMOHUB_APP_BASE_URL?: string };
 
 export function parseTheme(env: ThemeEnv): DeploymentThemeConfig {
-	const values: Partial<Record<keyof DeploymentThemeConfig, unknown>> = { ...DEFAULT_THEME_CONFIG };
-	for (const key of Object.keys(THEME_VARIABLES) as (keyof DeploymentThemeConfig)[]) {
-		const value = env[THEME_VARIABLES[key]]?.trim();
+	const values: Record<string, unknown> = { ...DEFAULT_THEME_CONFIG };
+	for (const [key, variable] of Object.entries(THEME_VARIABLES)) {
+		const value = env[variable]?.trim();
 		if (!value) continue;
 		if (key === 'nav_links' || key === 'announcement' || key === 'session_links') {
 			try {
 				values[key] = JSON.parse(value);
 			} catch {
-				throw new ConfigError(`Invalid ${THEME_VARIABLES[key]}: expected JSON`, {
-					variable: THEME_VARIABLES[key],
+				throw new ConfigError(`Invalid ${variable}: expected JSON`, {
+					variable,
 					remediation: 'Use valid JSON matching the theming guide.',
 					docs: 'docs/theming.md',
 				});
@@ -47,7 +47,7 @@ export function parseTheme(env: ThemeEnv): DeploymentThemeConfig {
 	const result = DeploymentThemeConfigSchema.safeParse(values);
 	if (!result.success) {
 		const issue = result.error.issues[0];
-		const variable = THEME_VARIABLES[issue.path[0] as keyof DeploymentThemeConfig];
+		const variable = Object.entries(THEME_VARIABLES).find(([key]) => key === issue.path[0])?.[1];
 		throw new ConfigError(`Invalid ${variable}: ${issue.message}`, {
 			variable,
 			remediation:

@@ -96,6 +96,7 @@ const KNOWN_SERVER_ERROR_CODES = {
 	RESOURCE_EXHAUSTED: true,
 	NOT_INITIALIZED: true,
 	NO_HTML_SNAPSHOT: true,
+	HTML_SNAPSHOTS_DISABLED: true,
 	NO_RUN_OUTPUT: true,
 	RUN_NOT_FOLLOWABLE: true,
 	SERVICE_UNAVAILABLE: true,
@@ -111,10 +112,11 @@ const KNOWN_SERVER_ERROR_CODES = {
 	INTERNAL_ERROR: true,
 } satisfies Record<ServerErrorCode, true>;
 
+function isServerErrorCode(value: unknown): value is ServerErrorCode {
+	return typeof value === 'string' && Object.hasOwn(KNOWN_SERVER_ERROR_CODES, value);
+}
 function knownServerErrorCode(value: unknown): ApiRequestErrorCode {
-	return typeof value === 'string' && Object.hasOwn(KNOWN_SERVER_ERROR_CODES, value)
-		? (value as ServerErrorCode)
-		: 'UNKNOWN';
+	return isServerErrorCode(value) ? value : 'UNKNOWN';
 }
 
 export interface ApiResponse<T> {
@@ -284,7 +286,8 @@ function retryAfterMs(response: Response): number | undefined {
 	return Number.isFinite(delay) && delay >= 0 ? delay : undefined;
 }
 
-function unwrapEnvelope<T>(value: T, response: Response): ApiData<T> {
+function unwrapEnvelope<T>(value: T, response: Response): ApiData<T>;
+function unwrapEnvelope(value: unknown, response: Response): unknown {
 	const { status } = response;
 	if (!isRecord(value) || typeof value.success !== 'boolean') {
 		throw malformedResponse(status);
@@ -312,7 +315,7 @@ function unwrapEnvelope<T>(value: T, response: Response): ApiData<T> {
 		);
 	}
 
-	return value.data as ApiData<T>;
+	return value.data;
 }
 
 export async function apiDataWithResponse<T>(

@@ -1,23 +1,27 @@
+import { sessionResponseSchemas } from '@marimo-hub/core/session-response';
 import { createParser } from 'eventsource-parser';
 import { z } from 'zod';
-import {
-	SANDBOX_STARTUP_PHASES,
-	SESSION_STATUSES,
-	STARTUP_DETAIL_MAX_LENGTH,
-} from '@marimo-hub/core/constants';
+import { SANDBOX_STARTUP_PHASES, STARTUP_DETAIL_MAX_LENGTH } from '@marimo-hub/core/constants';
 import type { SandboxStartupSnapshot } from '@marimo-hub/core/ports/sandbox';
-import type { components } from '@marimo-hub/client';
 import { apiData } from './client';
 
-type SessionResult = { success: true; data: components['schemas']['SessionCreateResult'] };
 const ResultEnvelope = z.object({
 	success: z.literal(true),
-	data: z.object({ session_id: z.string().min(1), status: z.enum(SESSION_STATUSES) }),
+	data: sessionResponseSchemas().SessionResponseSchema.extend({
+		reused: z.boolean().optional(),
+		editor_session: z
+			.object({
+				sharing: z.enum(['shared', 'exclusive']),
+				access: z.enum(['owner', 'shared', 'temporary']),
+			})
+			.optional(),
+	}),
 });
 
-function readResult(value: unknown): SessionResult {
-	if (!ResultEnvelope.safeParse(value).success) throw new SyntaxError('Invalid session result');
-	return value as SessionResult;
+function readResult(value: unknown) {
+	const result = ResultEnvelope.safeParse(value);
+	if (!result.success) throw new SyntaxError('Invalid session result');
+	return result.data;
 }
 
 const Progress = z.object({

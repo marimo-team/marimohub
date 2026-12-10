@@ -39,7 +39,7 @@ describe('project access cache', () => {
 				toaster: false,
 				reactStrictMode,
 			});
-			await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+			await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
 			expect(signal?.aborted).toBe(false);
 			gate.unmount();
 			expect(signal?.aborted).toBe(true);
@@ -62,7 +62,7 @@ describe('project access cache', () => {
 			toaster: false,
 			client: first.client,
 		});
-		await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
 		first.unmount();
 		expect(signal?.aborted).toBe(false);
 		await act(async () => pending.resolve(jsonOk(page)));

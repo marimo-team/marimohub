@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { vi } from 'vitest';
 import { NotFoundError } from '../errors';
 import type { SandboxId } from '../ids';
@@ -123,6 +124,16 @@ export function makeFakeSandbox(opts: FakeSandboxOptions = {}): {
 			if (opts.failExec !== undefined && cmd === opts.failExec) {
 				throw new Error('sandbox unreachable');
 			}
+			if (!opts.execResult && cmd.startsWith("python3 -I -c '# marimohub-agent-history"))
+				return execResult(
+					true,
+					cmd.includes("' 'checkpoint' ")
+						? '{"changed":{},"fingerprints":{}}'
+						: cmd.includes("' 'capture' ")
+							? '{}'
+							: '[]',
+					'',
+				);
 			return opts.execResult ?? { success: true, stdout: '', stderr: '' };
 		},
 		execStream: async () => new ReadableStream(),
@@ -430,7 +441,7 @@ export function makeGitWorkingTreeSandbox(options: GitWorkingTreeSandboxOptions)
 		if (command.includes('hashlib.sha256')) {
 			const [, gitRoot, batch, limit] = PYTHON_FILE_ARGS.exec(command)!;
 			const digests: Record<string, unknown>[] = [];
-			for (const path of JSON.parse(fsUnquote(batch)) as string[]) {
+			for (const path of z.array(z.string()).parse(JSON.parse(fsUnquote(batch)))) {
 				const key = keyOf(fsUnquote(gitRoot), path);
 				if (key !== undefined && options.secureReadFailures?.includes(key)) {
 					return execResult(false, '', 'not a regular file');
@@ -542,6 +553,7 @@ export class RecordingCompute implements SandboxProvider {
 		// before destroying it; the fake reports no files so `commitSession` runs
 		// with empty artifacts. `destroy()` records the teardown.
 		return {
+			...makeFakeSandbox().instance,
 			async exec(command: string) {
 				return command.includes('/api/status/connections')
 					? execResult(true, '0', '')
@@ -556,7 +568,7 @@ export class RecordingCompute implements SandboxProvider {
 			async destroy() {
 				destroyed.push(id);
 			},
-		} as unknown as SandboxInstance;
+		};
 	}
 
 	async proxy(): Promise<Response | null> {

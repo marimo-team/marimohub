@@ -14,6 +14,28 @@ describe('NotebookPage git-synced editor', () => {
 	const gitEditSession = (overrides: Partial<Session> = {}) =>
 		runningSession({ source_version_id: 'ver-2', ...overrides });
 
+	it.each([
+		['editor', false, false],
+		['manager', false, true],
+		['editor', true, true],
+	] as const)(
+		'shows the review link for %s on a working branch=%s: %s',
+		async (role, workingBranch, visible) => {
+			makeFetch({
+				role,
+				sourceType: 'git',
+				workingBranch,
+				sourceControlProviders: ['github'],
+				session: gitEditSession({
+					pending_publish_request_id: '00000000-0000-4000-8000-000000000001',
+				}),
+			});
+			const { container } = renderPage();
+			await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull());
+			expect(!!screen.queryByRole('link', { name: 'Review pull request' })).toBe(visible);
+		},
+	);
+
 	it('shows the updated-on-GitHub banner when the session trails the head', async () => {
 		makeFetch({
 			role: 'editor',
@@ -442,8 +464,7 @@ describe('NotebookPage git-synced editor', () => {
 
 		await user.click(await screen.findByRole('button', { name: 'Open PR' }));
 		await waitFor(() => expect(assign).toHaveBeenCalledWith('https://github.com/org/repo/pull/17'));
-		expect(open).toHaveBeenCalledOnce();
-		expect(open).toHaveBeenCalledWith('about:blank', '_blank');
+		expect(open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank');
 	});
 
 	it('reuses the idempotency key when a manager retries a failed publication', async () => {

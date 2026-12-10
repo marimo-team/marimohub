@@ -22,15 +22,16 @@ Dockerfile). Tag the image with the Python + marimo version so it's traceable an
 never upgrades unexpectedly:
 
 ```sh
-docker build --build-arg MARIMO_VERSION=0.26.0 \
-  -t ghcr.io/<you>/marimo-sandbox:py3.13-marimo0.26.0 examples/sandbox-image
-docker push ghcr.io/<you>/marimo-sandbox:py3.13-marimo0.26.0
+MARIMO_VERSION=$(node scripts/marimo-version.mjs)
+docker build --build-arg MARIMO_VERSION="$MARIMO_VERSION" \
+  -t ghcr.io/my-org/marimo-sandbox:py3.13-marimo${MARIMO_VERSION} examples/sandbox-image
+docker push ghcr.io/my-org/marimo-sandbox:py3.13-marimo${MARIMO_VERSION}
 ```
 
 Then point the deployment at that exact tag:
 
 ```sh
-MARIMOHUB_COMPUTE_IMAGE=ghcr.io/<you>/marimo-sandbox:py3.13-marimo0.26.0
+MARIMOHUB_COMPUTE_IMAGE=ghcr.io/my-org/marimo-sandbox:py3.13-marimo${MARIMO_VERSION}
 ```
 
 To **upgrade marimo**, bump `MARIMO_VERSION`, rebuild, and retag — it's a

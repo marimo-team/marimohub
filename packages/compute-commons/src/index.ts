@@ -1,5 +1,6 @@
 export {
 	ANNOTATION_NAME,
+	remainingAnnotationBytes,
 	validateAnnotationKey,
 	validateIngressAnnotations,
 	parseIngressAnnotations,
@@ -41,10 +42,9 @@ function sleep(ms: number): Promise<void> {
 export function removeUndefined<V>(
 	obj: Readonly<Record<string, V | undefined>>,
 ): Record<string, V> {
-	return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as Record<
-		string,
-		V
-	>;
+	return Object.fromEntries(
+		Object.entries(obj).filter((entry): entry is [string, V] => entry[1] !== undefined),
+	);
 }
 
 export interface GitCloneOptions {
@@ -155,17 +155,19 @@ export function parseFindFilesOutput(
  * exhausted, forwards errors to the stream, and calls the iterator's `return()`
  * on cancel so the upstream can clean up.
  */
-export function iterableToStream(iterable: AsyncIterable<string>): ReadableStream {
+export function iterableToStream(
+	iterable: AsyncIterable<string, unknown>,
+): ReadableStream<Uint8Array> {
 	const iterator = iterable[Symbol.asyncIterator]();
 	const encoder = new TextEncoder();
 	return new ReadableStream({
 		async pull(controller) {
 			try {
-				const { value, done } = await iterator.next();
-				if (done) {
+				const next = await iterator.next();
+				if (next.done) {
 					controller.close();
 				} else {
-					controller.enqueue(encoder.encode(value));
+					controller.enqueue(encoder.encode(next.value));
 				}
 			} catch (err) {
 				controller.error(err);

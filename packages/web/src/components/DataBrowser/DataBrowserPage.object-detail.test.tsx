@@ -85,6 +85,37 @@ describe('DataBrowserPage object detail', () => {
 		expect(await navigator.clipboard.readText()).toBe('s3://lake/second.csv\ns3://lake/third.csv');
 	});
 
+	it('invalidates the loaded preview when refresh observes a new object ETag', async () => {
+		const user = setupUser();
+		const objectDetail = { etag: 'first-version' };
+		const objectPreview = {
+			kind: 'text',
+			format: 'text',
+			text: 'first value',
+			truncated: false,
+			bytes_read: 11,
+			total_bytes: 11,
+			warnings: [],
+		};
+		setup(`/projects/${PID}/data/${IID}?surface=objects&bucket=lake&key=events.jsonl`, {
+			kind: objectKind,
+			entry: { ...lakeEntry, kind: 's3' },
+			objectDetail,
+			objectPreview,
+		});
+		await user.click(await screen.findByRole('tab', { name: 'Preview' }));
+		await user.click(screen.getByRole('button', { name: 'Load preview' }));
+		await screen.findByText('first value');
+
+		objectDetail.etag = 'replacement-version';
+		objectPreview.text = 'other value';
+		await user.click(screen.getByRole('button', { name: 'Refresh' }));
+		await user.click(screen.getByRole('tab', { name: 'Metadata' }));
+		await screen.findByText('replacement-version');
+		await user.click(screen.getByRole('tab', { name: 'Preview' }));
+		expect(screen.queryByText('first value')).not.toBeInTheDocument();
+	});
+
 	it('does not carry a loaded preview into another object detail', async () => {
 		const user = setupUser();
 		setup(`/projects/${PID}/data/${IID}?surface=objects&bucket=lake&key=first.csv`, {

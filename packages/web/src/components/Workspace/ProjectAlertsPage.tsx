@@ -1,3 +1,4 @@
+import { PageFallback } from '@/components/ui/PageFallback';
 import { Bell } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import { useCapabilitiesQuery, useProjectQuery } from '@/api/hooks';
@@ -19,9 +20,7 @@ export function ProjectAlertsPage() {
 					description="Only project managers and admins can manage alert destinations."
 				/>
 			) : capabilities.isPending ? (
-				<output className="block text-sm text-muted-foreground">
-					Checking alert availability…
-				</output>
+				<PageFallback />
 			) : capabilities.isError ? (
 				<div role="alert" className="space-y-3 text-sm">
 					<p>Could not check alert availability.</p>

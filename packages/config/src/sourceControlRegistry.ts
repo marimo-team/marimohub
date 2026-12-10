@@ -42,7 +42,8 @@ export class ConfiguredSourceControlRegistry implements SourceControlRegistry {
 		registrations: readonly SourceControlRegistration[],
 		options: { workingBranchesEnabled?: boolean } = {},
 	) {
-		const hosts: Record<string, GitProvider> = Object.create(null);
+		const hosts: Record<string, GitProvider> = {};
+		Object.setPrototypeOf(hosts, null);
 		for (const registration of registrations) {
 			const { reader, publisher } = registration;
 			if (reader) {
@@ -183,6 +184,9 @@ export class ConfiguredSourceControlRegistry implements SourceControlRegistry {
 		projectId?: ProjectId,
 	): WorkingBranchWriter {
 		return {
+			...(writer.browse
+				? { browse: this.guard(writer.browse.bind(writer), authorize, projectId) }
+				: {}),
 			createBranch: this.guard(writer.createBranch.bind(writer), authorize, projectId),
 			prepareCommit: this.guard(writer.prepareCommit.bind(writer), authorize, projectId),
 			advanceBranch: this.guard(writer.advanceBranch.bind(writer), authorize, projectId),

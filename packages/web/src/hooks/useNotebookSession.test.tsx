@@ -3,8 +3,8 @@ import { act, waitFor } from '@testing-library/react';
 import type { Session } from '@/types';
 import { deferred } from '@/test/deferred';
 import { eventStreamResponse } from '@/test/eventStream';
-import { createTestQueryClient, jsonError, jsonOk, renderHookWithClient } from '@/test/render';
-import { userKeys } from '@/api/queryKeys';
+import { jsonError, jsonOk, renderHookWithClient } from '@/test/render';
+import * as sessionStartup from '@/api/sessionStartupStream';
 import {
 	SESSION_START_POLL_INTERVAL_MS,
 	SESSION_START_SLOW_POLL_AFTER_MS,
@@ -22,17 +22,13 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 		notebook_id: NID,
 		project_id: PID,
 		status: 'running',
+		mode: 'edit',
+		can: { attach: !('sandbox_url' in overrides) || !!overrides.sandbox_url, stop: true },
 		started_at: '2025-03-05T14:00:00Z',
 		last_heartbeat: '2025-03-05T14:00:00Z',
 		sandbox_url: 'https://sandbox.example/kernel',
 		...overrides,
-	} as Session;
-}
-
-function clientAs(userId: string) {
-	const client = createTestQueryClient();
-	client.setQueryData(userKeys.me(), { id: userId, email: `${userId}@example.com`, name: userId });
-	return client;
+	};
 }
 
 async function settleHook(): Promise<void> {
@@ -251,15 +247,14 @@ describe('useNotebookSession', () => {
 
 	it('cancels a scheduled app admission retry on unmount', async () => {
 		vi.useFakeTimers();
-		const fetch = vi.fn(
-			async () =>
-				new Response(
-					JSON.stringify({
-						success: false,
-						error: { code: 'SERVICE_UNAVAILABLE', message: 'Busy' },
-					}),
-					{ status: 503, headers: { 'Content-Type': 'application/json', 'Retry-After': '2' } },
-				),
+		const fetch = vi.fn(async () =>
+			Response.json(
+				{
+					success: false,
+					error: { code: 'SERVICE_UNAVAILABLE', message: 'Busy' },
+				},
+				{ status: 503, headers: { 'Content-Type': 'application/json', 'Retry-After': '2' } },
+			),
 		);
 		vi.stubGlobal('fetch', fetch);
 		const { unmount } = renderHookWithClient(() => useNotebookSession(PID, NID, { mode: 'app' }), {
@@ -320,11 +315,11 @@ describe('useNotebookSession', () => {
 				jsonOk(makeSession()),
 			);
 			fetch.mockResolvedValueOnce(
-				new Response(
-					JSON.stringify({
+				Response.json(
+					{
 						success: false,
 						error: { code: 'SERVICE_UNAVAILABLE', message: 'Busy' },
-					}),
+					},
 					{ status: 503, headers: { 'Content-Type': 'application/json', 'Retry-After': '2' } },
 				),
 			);
@@ -433,7 +428,7 @@ describe('useNotebookSession', () => {
 		const { unmount } = renderHookWithClient(() => useNotebookSession(PID, NID, { mode: 'app' }), {
 			toaster: false,
 		});
-		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
 		unmount();
 		await act(async () =>
 			pending.resolve(
@@ -526,12 +521,12 @@ describe('useNotebookSession', () => {
 
 		rerender({ enabled: true });
 		await waitFor(() => expect(result.current.session).not.toBeNull());
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 
 		rerender({ enabled: false });
 		rerender({ enabled: true });
 		await act(async () => {});
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 
 	it('reports a provisioning session as not running until it has a preview URL', async () => {
@@ -766,6 +761,14 @@ describe('useNotebookSession', () => {
 		await waitFor(() => expect(result.current.error?.message).toBe('sandbox unavailable'));
 		expect(result.current.session).toBeNull();
 		expect(result.current.isRunning).toBe(false);
+	});
+
+	it('surfaces a string rejection during session startup', async () => {
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonOk(makeSession())));
+		vi.spyOn(sessionStartup, 'readSessionStart').mockRejectedValueOnce('connection lost');
+		const { result } = renderHookWithClient(() => useNotebookSession(PID, NID), { toaster: false });
+
+		await waitFor(() => expect(result.current.error?.message).toBe('connection lost'));
 	});
 
 	it('keeps temporary intent and provisioning visible during the one-shot Default retry', async () => {
@@ -2405,6 +2408,7 @@ describe('retained stop recovery', () => {
 				runtime_state: 'paused' as const,
 			};
 			const retained = makeSession({
+				can: { attach: true, stop: true },
 				stop: {
 					...stop,
 					outcome: 'retained',
@@ -2451,12 +2455,21 @@ describe('retained stop recovery', () => {
 		},
 	);
 
-	it('recovers a retained stop after reload when admission is still terminating', async () => {
+	it.each([
+		['keep', 'running', true],
+		['keep', 'running', false],
+		['keep', 'expired', true],
+		['retry', 'expired', true],
+		['leave', 'expired', true],
+		['leavePending', 'expired', true],
+		['force', 'expired', true],
+	] as const)('recovers on reload (%s, %s, attach=%s)', async (choice, status, attach) => {
 		const { currentStopDecision, decideStop } = await import('@/api/sessionStop');
 		const retained = makeSession({
 			notebook_id: NID,
+			status,
 			user_id: 'me',
-			can: { attach: true, stop: true },
+			can: { attach, stop: true },
 			stop: {
 				id: crypto.randomUUID(),
 				outcome: 'retained',
@@ -2467,50 +2480,76 @@ describe('retained stop recovery', () => {
 				updated_at: new Date().toISOString(),
 			},
 		});
+		const deletes: URL[] = [];
+		const read = deferred<Response>();
+		const stopped = deferred<Response>();
+		let readSignal: AbortSignal | null | undefined;
 		vi.stubGlobal(
 			'fetch',
 			vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
 				if (init?.method === 'POST') return jsonError('EDIT_SESSION_RETIRING', 'Pending stop', 409);
-				if (init?.method === 'DELETE')
-					return jsonError('CONFLICT', 'Acknowledge prior attempt', 409);
-				if (String(url).endsWith(`/projects/${PID}/sessions`)) return jsonOk({ items: [retained] });
-				return jsonOk(retained);
+				if (init?.method === 'DELETE') {
+					deletes.push(new URL(String(url), 'http://localhost'));
+					return stopped.promise;
+				}
+				if (String(url).endsWith('/editor-session'))
+					return jsonOk({ recoverable_session_id: retained.session_id });
+				readSignal = init?.signal;
+				return read.promise;
 			}),
 		);
-		const { result } = renderHookWithClient(() => useNotebookSession(PID, NID), {
-			client: clientAs('me'),
+		const { result, unmount } = renderHookWithClient(() => useNotebookSession(PID, NID), {
 			toaster: false,
 		});
+		await waitFor(() => expect(readSignal).toBeDefined());
+		expect(result.current.isRecoveringStop).toBe(true);
+		if (choice === 'leavePending') unmount();
+		await act(async () => read.resolve(jsonOk(retained)));
+		if (choice === 'leavePending') {
+			expect(readSignal?.aborted).toBe(true);
+			expect(currentStopDecision()).toBeUndefined();
+			expect(deletes).toHaveLength(0);
+			return;
+		}
 		await waitFor(() => expect(currentStopDecision()?.session.session_id).toBe('sess-1'));
-		act(() => decideStop('keep'));
+		expect(deletes).toHaveLength(0);
+		if (choice === 'leave') {
+			unmount();
+			await waitFor(() => expect(currentStopDecision()).toBeUndefined());
+			expect(deletes).toHaveLength(0);
+			return;
+		}
+		act(() => decideStop(choice));
+		if (choice !== 'keep') {
+			await waitFor(() => expect(deletes).toHaveLength(1));
+			expect(result.current.isRecoveringStop).toBe(true);
+			await act(async () => stopped.resolve(jsonOk({})));
+			await waitFor(() => expect(result.current.ended).toBe('terminated'));
+			expect(result.current.isRecoveringStop).toBe(false);
+			expect(deletes).toHaveLength(1);
+			expect(deletes[0].searchParams.get('force')).toBe(String(choice === 'force'));
+			expect(deletes[0].searchParams.get('previous_attempt_id')).toBe(retained.stop!.id);
+			return;
+		}
+		if (status === 'expired' || !attach) {
+			await waitFor(() => expect(result.current.error?.message).toContain('unsaved changes'));
+			expect(result.current.isRunning).toBe(false);
+			return;
+		}
 		await waitFor(() => expect(result.current.isRunning).toBe(true));
 		expect(result.current.session?.session_id).toBe('sess-1');
 		expect(result.current.error).toBeNull();
 	});
 
-	it("does not stop another user's retained session on a conflict", async () => {
-		const retained = makeSession({
-			notebook_id: NID,
-			user_id: 'owner',
-			can: { attach: true, stop: true },
-			stop: {
-				id: crypto.randomUUID(),
-				outcome: 'retained',
-				force: false,
-				trigger: 'interactive',
-				runtime_state: 'running',
-				requested_at: new Date().toISOString(),
-				updated_at: new Date().toISOString(),
-			},
-		});
+	it('does not offer recovery when the server returns only a holder', async () => {
 		const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
 			if (init?.method === 'POST') return jsonError('CONFLICT', 'Editor in use', 409);
-			if (String(url).endsWith(`/projects/${PID}/sessions`)) return jsonOk({ items: [retained] });
-			return jsonOk(retained);
+			if (String(url).endsWith('/editor-session'))
+				return jsonOk({ holder: { session_id: 'someone-else' } });
+			throw new Error('Unexpected session lookup');
 		});
 		vi.stubGlobal('fetch', fetchMock);
 		const { result } = renderHookWithClient(() => useNotebookSession(PID, NID), {
-			client: clientAs('manager'),
 			toaster: false,
 		});
 		await waitFor(() => expect(result.current.error).toMatchObject({ code: 'CONFLICT' }));

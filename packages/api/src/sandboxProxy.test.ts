@@ -15,7 +15,13 @@ import {
 	SubdomainExposure,
 	UnavailableError,
 } from '@marimo-hub/core';
-import type { Authenticator, SessionId, TokenGrant, UserId } from '@marimo-hub/core';
+import type {
+	AuthCredential,
+	Authenticator,
+	SessionId,
+	TokenGrant,
+	UserId,
+} from '@marimo-hub/core';
 import {
 	ACTOR,
 	localResourceSecurity,
@@ -28,6 +34,7 @@ import {
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import { createApi } from './createApi';
 import { createInitializedBucket, makeTestDeps } from './testing';
+import { mcpTokenBindings } from './testing/mcp';
 import { authorizeProxyRequest, forwardHttp, sandboxProxyMiddleware } from './sandboxProxy';
 
 const SECRET = 'a-test-signing-secret-at-least-32-bytes-long!!';
@@ -47,12 +54,15 @@ function authAs(userId: UserId | null): Authenticator {
 	};
 }
 
-function authWithGrant(grant: TokenGrant): Authenticator {
+function authWithGrant(
+	grant: TokenGrant,
+	binding: Pick<AuthCredential, 'oauth' | 'mcpResource'> = {},
+): Authenticator {
 	return {
 		authenticate: async () => ({
 			id: ACTOR,
 			email: `${ACTOR}@example.com`,
-			credential: { kind: 'personal-access-token', grant },
+			credential: { kind: 'personal-access-token', grant, ...binding },
 		}),
 	};
 }
@@ -141,7 +151,7 @@ describe('authorizeProxyRequest', () => {
 			const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
 			const decision = authorizeProxyRequest(proxyRequest(), d);
 			try {
-				await vi.waitFor(() => expect(sessionRead).toHaveBeenCalledTimes(1));
+				await vi.waitFor(() => expect(sessionRead).toHaveBeenCalledOnce());
 				await createServices(bucket).sessions.terminate(pid, sessionId);
 				clock.mockReturnValue(startedAt + delay);
 				suspension.resolve(false);
@@ -170,7 +180,7 @@ describe('authorizeProxyRequest', () => {
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
 		const decision = authorizeProxyRequest(proxyRequest(), d);
 		try {
-			await vi.waitFor(() => expect(sessionRead).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(sessionRead).toHaveBeenCalledOnce());
 			clock.mockReturnValue(startedAt + 5_000);
 			suspension.resolve(false);
 			expect(await decision).toMatchObject({ kind: 'reject', status: 404 });
@@ -207,8 +217,8 @@ describe('authorizeProxyRequest', () => {
 				});
 			}
 			expect(sessionReads()).toBe(1);
-			expect(projectRead).toHaveBeenCalledTimes(1);
-			expect(labelsRead).toHaveBeenCalledTimes(1);
+			expect(projectRead).toHaveBeenCalledOnce();
+			expect(labelsRead).toHaveBeenCalledOnce();
 			clock.mockReturnValue(Date.now() + 5_000);
 			expect(await authorizeProxyRequest(proxyRequest(), d)).toMatchObject({
 				kind: 'forward',
@@ -327,7 +337,7 @@ describe('authorizeProxyRequest', () => {
 							: { kind: 'forward', targetUrl: `${ORIGIN}/proxy/${token}${paths[index]}` },
 					);
 				}
-				expect(projectSpy).toHaveBeenCalledTimes(1);
+				expect(projectSpy).toHaveBeenCalledOnce();
 				expect(await authorizeProxyRequest(proxyRequest('/retry'), d)).toMatchObject({
 					kind: 'forward',
 				});
@@ -350,14 +360,14 @@ describe('authorizeProxyRequest', () => {
 		const first = authorizeProxyRequest(proxyRequest('/one'), d);
 		let second: Promise<unknown> | undefined;
 		try {
-			await vi.waitFor(() => expect(projectSpy).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(projectSpy).toHaveBeenCalledOnce());
 			second = authorizeProxyRequest(proxyRequest('/two'), d);
 			await vi.waitFor(() => expect(suspensionSpy).toHaveBeenCalledTimes(2));
 			projectRead.resolve(project);
 			expect(await first).toMatchObject({ kind: 'forward' });
 			expect(await second).toMatchObject({ kind: 'forward' });
 			expect(sessionReads()).toBe(1);
-			expect(projectSpy).toHaveBeenCalledTimes(1);
+			expect(projectSpy).toHaveBeenCalledOnce();
 		} finally {
 			projectRead.resolve(project);
 			await Promise.all([first, second]);
@@ -375,7 +385,7 @@ describe('authorizeProxyRequest', () => {
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
 		const decision = authorizeProxyRequest(proxyRequest(), d);
 		try {
-			await vi.waitFor(() => expect(projectSpy).toHaveBeenCalledTimes(1));
+			await vi.waitFor(() => expect(projectSpy).toHaveBeenCalledOnce());
 			clock.mockReturnValue(startedAt + 4_000);
 			projectRead.resolve(project);
 			expect(await decision).toMatchObject({ kind: 'forward' });
@@ -401,7 +411,7 @@ describe('authorizeProxyRequest', () => {
 			kind: 'reject',
 			status: 403,
 		});
-		expect(authenticate).toHaveBeenCalledTimes(1);
+		expect(authenticate).toHaveBeenCalledOnce();
 		expect(sessionReads()).toBe(1);
 	});
 
@@ -446,24 +456,17 @@ describe('authorizeProxyRequest', () => {
 		},
 	);
 
-	it('rejects manual MCP tokens even when their grant covers the project', async () => {
-		const { d } = recordedDeps();
-		d.authenticator = {
-			authenticate: async () => ({
-				id: ACTOR,
-				email: `${ACTOR}@example.com`,
-				credential: {
-					kind: 'personal-access-token',
-					grant: { actions: '*', projects: '*' },
-					mcpResource: 'https://hub.example.com/mcp',
-				},
-			}),
-		};
-		expect(await authorizeProxyRequest(proxyRequest(), d)).toMatchObject({
-			kind: 'reject',
-			status: 401,
-		});
-	});
+	it.each(mcpTokenBindings('https://hub.example.com/mcp'))(
+		'rejects %s MCP tokens even when their grant covers the project',
+		async (_kind, binding) => {
+			const { d } = recordedDeps();
+			d.authenticator = authWithGrant({ actions: '*', projects: '*' }, binding);
+			expect(await authorizeProxyRequest(proxyRequest(), d)).toMatchObject({
+				kind: 'reject',
+				status: 401,
+			});
+		},
+	);
 
 	it.each(['email', 'credential', 'groups', 'entitlements', 'entitlementsExpiresAt'] as const)(
 		'partitions admissions when the principal %s changes',
@@ -591,7 +594,7 @@ describe('authorizeProxyRequest', () => {
 				kind: 'reject',
 				status: 410,
 			});
-			expect(d.services.sessions.getSession).toHaveBeenCalledTimes(1);
+			expect(d.services.sessions.getSession).toHaveBeenCalledOnce();
 			expect(sessionReads()).toBe(1);
 		} finally {
 			clock.mockRestore();
@@ -975,6 +978,31 @@ describe('authorizeProxyRequest', () => {
 		expect((d as { authorizationDeadline?: number }).authorizationDeadline).toBe(
 			Date.parse(contextExpiry),
 		);
+	});
+
+	it('denies the owner’s PAT at the kernel and surface proxy of a personal OAuth session', async () => {
+		const d = deps(ACTOR);
+		await d.services.sessions.setSurfaceState(pid, sessionId, 'vscode', {
+			status: 'ready',
+			origin_url: 'http://vscode.internal:8443',
+			proxy_path: 'strip-prefix',
+		});
+		const session = await d.services.sessions.getSession(pid, sessionId);
+		vi.spyOn(d.services.sessions, 'getSession').mockResolvedValue({
+			...session,
+			personal_oauth: true,
+			editor_sandbox_sharing: 'exclusive',
+		});
+		const requests = [proxyRequest(), req(`/surface-proxy/${token}/vscode/`)];
+		for (const request of requests)
+			expect(await authorizeProxyRequest(request, d)).toMatchObject({ kind: 'forward' });
+		d.authenticator = authWithGrant({ actions: '*', projects: [pid] });
+		for (const request of requests) {
+			expect(await authorizeProxyRequest(request, d)).toMatchObject({
+				kind: 'reject',
+				status: 403,
+			});
+		}
 	});
 
 	it('rejects a non-owner editor from an exclusive editor kernel', async () => {
@@ -1422,6 +1450,22 @@ describe('forwardHttp', () => {
 
 	afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
+	it('keeps the kernel save reply readable until the proxy sends it', async () => {
+		const upstream = new Response('saved');
+		const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(upstream);
+		try {
+			const reply = await forwardHttp(
+				new Request('https://hub/proxy/token/api/kernel/save', { method: 'POST' }),
+				`${origin}/api/kernel/save`,
+			);
+			// Undici cancels an unlocked body when it collects the upstream response.
+			if (upstream.body && !upstream.body.locked) await upstream.body.cancel();
+			expect(await reply.text()).toBe('saved');
+		} finally {
+			fetch.mockRestore();
+		}
+	});
+
 	it('decodes a gzipped kernel response without leaving a stale content-encoding', async () => {
 		const res = await forwardHttp(new Request('https://hub/x'), `${origin}/gzip`);
 		// The body must be readable (not a double-decode failure), and the dropped
@@ -1481,7 +1525,7 @@ describe('forwardHttp', () => {
 				// precise-code property is pinned in log.test.ts instead)…
 				const error = e.error as { error_name: string; cause?: { error_code?: unknown } };
 				expect(error.error_name).toBe('TypeError');
-				expect(typeof error.cause?.error_code).toBe('string');
+				expect(error.cause?.error_code).toBeTypeOf('string');
 				// …but never free-form error text: no message/stack that could quote
 				// the token-bearing target URL, and no token.
 				const line = JSON.stringify(e);

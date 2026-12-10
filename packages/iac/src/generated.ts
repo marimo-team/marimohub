@@ -435,6 +435,24 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	'/kinds/mcp_server/config': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		/** Stored mcp_server config */
+		get: operations['read_mcp_server_config'];
+		/** Input mcp_server config */
+		put: operations['write_mcp_server_config'];
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	'/kinds/mongodb/config': {
 		parameters: {
 			query?: never;
@@ -500,6 +518,24 @@ export interface paths {
 		get: operations['read_otlp_logs_config'];
 		/** Input otlp_logs config */
 		put: operations['write_otlp_logs_config'];
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
+	'/kinds/otlp_traces/config': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		/** Stored otlp_traces config */
+		get: operations['read_otlp_traces_config'];
+		/** Input otlp_traces config */
+		put: operations['write_otlp_traces_config'];
 		post?: never;
 		delete?: never;
 		options?: never;
@@ -1966,6 +2002,18 @@ export interface components {
 				  }
 				| {
 						/** @constant */
+						method: 'oauth2_device_code';
+						/** Format: uri */
+						device_authorization_endpoint: string & (unknown & unknown);
+						/** Format: uri */
+						token_endpoint: string & (unknown & unknown);
+						client_id: string;
+						scope?: string;
+						resource?: string;
+						audience?: string;
+				  }
+				| {
+						/** @constant */
 						method: 'bearer_token';
 						token: SecretInput;
 				  }
@@ -2084,6 +2132,18 @@ export interface components {
 				| {
 						/** @constant */
 						method: 'none';
+				  }
+				| {
+						/** @constant */
+						method: 'oauth2_device_code';
+						/** Format: uri */
+						device_authorization_endpoint: string & (unknown & unknown);
+						/** Format: uri */
+						token_endpoint: string & (unknown & unknown);
+						client_id: string;
+						scope?: string;
+						resource?: string;
+						audience?: string;
 				  }
 				| {
 						/** @constant */
@@ -2307,6 +2367,36 @@ export interface components {
 			 * @default false
 			 */
 			typst: boolean;
+		};
+		mcp_server: {
+			/**
+			 * Format: uri
+			 * @description Streamable HTTP endpoint
+			 */
+			url: string & (unknown & unknown);
+			/** @description Exact tool names available in project chat. An empty list exposes no tools. */
+			allowed_tools?: {
+				name: string;
+			}[];
+			/** @description Shared server credential */
+			bearer_token?: SecretInput;
+			/** @description Send a signed user and project assertion with approved tool calls */
+			send_user_identity?: boolean;
+		};
+		mcp_server_stored: {
+			/**
+			 * Format: uri
+			 * @description Streamable HTTP endpoint
+			 */
+			url: string & (unknown & unknown);
+			/** @description Exact tool names available in project chat. An empty list exposes no tools. */
+			allowed_tools?: {
+				name: string;
+			}[];
+			/** @description Shared server credential */
+			bearer_token?: SecretInput;
+			/** @description Send a signed user and project assertion with approved tool calls */
+			send_user_identity?: boolean;
 		};
 		mongodb: {
 			/**
@@ -2620,6 +2710,82 @@ export interface components {
 			 */
 			service_name: string;
 		};
+		otlp_traces: {
+			destination:
+				| {
+						/** @constant */
+						type: 'weave';
+						/** @description W&B team or user name */
+						entity: string;
+						/** @description W&B project for these traces */
+						project: string;
+						/** @description Forge API key for the destination project */
+						api_key: SecretInput;
+						/**
+						 * Format: uri
+						 * @description Weave Agents OTLP traces endpoint
+						 * @default https://trace.wandb.ai/agents/otel/v1/traces
+						 */
+						url?: string & (unknown & unknown);
+				  }
+				| {
+						/** @constant */
+						type: 'otlp';
+						/**
+						 * Format: uri
+						 * @description Full OTLP/HTTP protobuf traces endpoint
+						 */
+						url: string & (unknown & unknown);
+						headers?: {
+							/** @description HTTP header name */
+							name: string;
+							/** @description Header value, stored as a secret */
+							value: SecretInput;
+						}[];
+						/** @description Resource attributes attached to each trace */
+						resource_attributes?: {
+							[key: string]: string;
+						};
+				  };
+		};
+		otlp_traces_stored: {
+			destination:
+				| {
+						/** @constant */
+						type: 'weave';
+						/** @description W&B team or user name */
+						entity: string;
+						/** @description W&B project for these traces */
+						project: string;
+						/** @description Forge API key for the destination project */
+						api_key: SecretInput;
+						/**
+						 * Format: uri
+						 * @description Weave Agents OTLP traces endpoint
+						 * @default https://trace.wandb.ai/agents/otel/v1/traces
+						 */
+						url: string & (unknown & unknown);
+				  }
+				| {
+						/** @constant */
+						type: 'otlp';
+						/**
+						 * Format: uri
+						 * @description Full OTLP/HTTP protobuf traces endpoint
+						 */
+						url: string & (unknown & unknown);
+						headers?: {
+							/** @description HTTP header name */
+							name: string;
+							/** @description Header value, stored as a secret */
+							value: SecretInput;
+						}[];
+						/** @description Resource attributes attached to each trace */
+						resource_attributes?: {
+							[key: string]: string;
+						};
+				  };
+		};
 		postgres: {
 			/** @description Server hostname, e.g. db.internal */
 			host: string;
@@ -2738,6 +2904,18 @@ export interface components {
 				  }
 				| {
 						/** @constant */
+						method: 'oauth2_device_code';
+						/** Format: uri */
+						device_authorization_endpoint: string & (unknown & unknown);
+						/** Format: uri */
+						token_endpoint: string & (unknown & unknown);
+						client_id: string;
+						scope?: string;
+						resource?: string;
+						audience?: string;
+				  }
+				| {
+						/** @constant */
 						method: 'token';
 						token: SecretInput;
 				  };
@@ -2797,6 +2975,18 @@ export interface components {
 				| {
 						/** @constant */
 						method: 'none';
+				  }
+				| {
+						/** @constant */
+						method: 'oauth2_device_code';
+						/** Format: uri */
+						device_authorization_endpoint: string & (unknown & unknown);
+						/** Format: uri */
+						token_endpoint: string & (unknown & unknown);
+						client_id: string;
+						scope?: string;
+						resource?: string;
+						audience?: string;
 				  }
 				| {
 						/** @constant */
@@ -5335,6 +5525,48 @@ export interface operations {
 			};
 		};
 	};
+	read_mcp_server_config: {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		requestBody?: never;
+		responses: {
+			/** @description A stored config every reader and migration must accept. */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['mcp_server_stored'];
+				};
+			};
+		};
+	};
+	write_mcp_server_config: {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		requestBody: {
+			content: {
+				'application/json': components['schemas']['mcp_server'];
+			};
+		};
+		responses: {
+			/** @description Accepted. */
+			204: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content?: never;
+			};
+		};
+	};
 	read_mongodb_config: {
 		parameters: {
 			query?: never;
@@ -5491,6 +5723,48 @@ export interface operations {
 		requestBody: {
 			content: {
 				'application/json': components['schemas']['otlp_logs'];
+			};
+		};
+		responses: {
+			/** @description Accepted. */
+			204: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content?: never;
+			};
+		};
+	};
+	read_otlp_traces_config: {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		requestBody?: never;
+		responses: {
+			/** @description A stored config every reader and migration must accept. */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['otlp_traces_stored'];
+				};
+			};
+		};
+	};
+	write_otlp_traces_config: {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		requestBody: {
+			content: {
+				'application/json': components['schemas']['otlp_traces'];
 			};
 		};
 		responses: {
@@ -5950,10 +6224,12 @@ export type IntegrationConfigMap = {
 	iceberg_sql: components['schemas']['iceberg_sql'];
 	jfrog_artifactory: components['schemas']['jfrog_artifactory'];
 	marimo_studio: components['schemas']['marimo_studio'];
+	mcp_server: components['schemas']['mcp_server'];
 	mongodb: components['schemas']['mongodb'];
 	motherduck: components['schemas']['motherduck'];
 	mysql: components['schemas']['mysql'];
 	otlp_logs: components['schemas']['otlp_logs'];
+	otlp_traces: components['schemas']['otlp_traces'];
 	postgres: components['schemas']['postgres'];
 	pyspark: components['schemas']['pyspark'];
 	python_package_index: components['schemas']['python_package_index'];

@@ -53,9 +53,9 @@ export async function sweepAppPools(
 		return pending;
 	};
 	const sweepSessions = new Proxy(sessions, {
-		get(target, property) {
+		get(target, property): unknown {
 			if (property === 'listActiveByProject') return readSessions;
-			const value = Reflect.get(target, property);
+			const value: unknown = Reflect.get(target, property);
 			return typeof value === 'function' ? value.bind(target) : value;
 		},
 	});
@@ -115,7 +115,7 @@ export async function sweepAppPools(
 							isRuntime ? PreviewRuntimeMetaSchema : NotebookMetaSchema,
 							metaObject,
 							metaKey,
-						).catch((error) => {
+						).catch((error: unknown) => {
 							if (!(error instanceof StoredObjectError)) throw error;
 							logOperationalError(
 								'app_pool_metadata_unreadable',
@@ -173,10 +173,12 @@ export async function sweepAppPools(
 				const pool = new AppPoolService(deps.bucket, sweepSessions, policy, metrics);
 				await pool.reconcile(pid, nid, {
 					probe: async (member) => {
-						const session = await sessions.getSession(pid, member.session_id).catch((error) => {
-							if (error instanceof NotFoundError) return null;
-							throw error;
-						});
+						const session = await sessions
+							.getSession(pid, member.session_id)
+							.catch((error: unknown) => {
+								if (error instanceof NotFoundError) return null;
+								throw error;
+							});
 						if (!session) return 0;
 						if (
 							session.authorization_expires_at &&

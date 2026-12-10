@@ -13,7 +13,7 @@
  * `@marimo-hub/core/testing/compute-contract` subpath so it never reaches runtime.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { SandboxId } from '../ids';
+import { SandboxId } from '../ids';
 import type { SandboxInstance, SandboxProvider } from '../ports/sandbox';
 import {
 	SANDBOX_INSTANCE_CAPABILITY_FLAGS,
@@ -27,7 +27,7 @@ import {
 	expectListFilesResult,
 } from './resultAssertions';
 
-export const CONTRACT_SANDBOX_ID = 'sb-aaaaaaaaaaaaaaaa' as SandboxId;
+export const CONTRACT_SANDBOX_ID = SandboxId.parse('sb-aaaaaaaaaaaaaaaa');
 export const CONTRACT_VISIBLE_FILE = 'contract-visible.txt';
 export const CONTRACT_HIDDEN_FILE = '.contract-hidden';
 export const CONTRACT_NON_DIRECTORY_PATH = '/workspace/contract-file.txt';

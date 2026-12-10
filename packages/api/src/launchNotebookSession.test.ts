@@ -1,0 +1,323 @@
+import { expect, it, vi } from 'vitest';
+import { createServices, Millis, paths, SessionId } from '@marimo-hub/core';
+import { ACTOR, fakeComputeFrom, makeFakeSandbox, uid } from '@marimo-hub/core/testing';
+import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
+import { createInitializedBucket, makeTestDeps } from './testing';
+import { launchNotebookSession } from './launchNotebookSession';
+import { startNotebookSession } from './routes/sessionStart';
+
+async function fixture() {
+	const { instance } = makeFakeSandbox();
+	const deps = makeTestDeps(await createInitializedBucket(), {
+		compute: fakeComputeFrom(instance),
+	});
+	deps.sandbox.auth = 'on';
+	deps.sandbox.sessionLifetime = {
+		maxLifetimeMs: Millis.hours(1),
+		idleTimeoutMsByMode: { edit: Millis.hours(1), app: Millis.hours(1) },
+		connectionAware: false,
+		extensionMs: Millis.of(0),
+		snapshotIntervalMs: Millis.of(0),
+		sweepIntervalMs: Millis.minutes(1),
+	};
+	const project = await deps.services.projects.createProject(
+		{ name: 'Project', description: '' },
+		ACTOR,
+	);
+	const notebook = await deps.services.notebooks.createNotebook(
+		project.id,
+		{ title: 'Notebook', description: '', code: 'import marimo' },
+		ACTOR,
+	);
+	const input = {
+		deps,
+		pid: project.id,
+		nid: notebook.id,
+		body: undefined,
+		user: { id: ACTOR, email: 'actor@example.com', credential: { kind: 'development' as const } },
+		request: {
+			method: 'POST',
+			path: '/launch',
+			hostname: 'localhost',
+			appBaseUrl: 'http://localhost',
+		},
+		lifetime: { maxLifetimeMs: Millis.minutes(5), idleTimeoutMs: Millis.minutes(1) },
+	};
+	const duringExposure = (work: () => unknown) => {
+		const exposure = deps.sandbox.exposure;
+		const prepare = exposure.prepare.bind(exposure);
+		vi.spyOn(exposure, 'prepare').mockImplementation(async (context) => {
+			await work();
+			return prepare(context);
+		});
+	};
+	return { input, instance, sessions: deps.services.sessions, duringExposure };
+}
+
+it.each(['edit', 'app'] as const)(
+	'returns the committed %s admission while readiness is pending',
+	async (mode) => {
+		const { input, instance, sessions } = await fixture();
+		const gate = Promise.withResolvers<void>();
+		instance.ready = () => gate.promise;
+		const launch = (actor: string) =>
+			launchNotebookSession({ ...input, initiatorId: uid(actor), body: { mode } });
+		const before = Date.now();
+		const first = await launch('first');
+		try {
+			const stored = await sessions.getSession(input.pid, first.session_id);
+			expect(stored).toMatchObject({
+				status: 'starting',
+				initiator_id: uid('first'),
+				admitted_at: expect.any(String),
+				idle_timeout_ms: input.lifetime.idleTimeoutMs,
+			});
+			expect(first.kernel_auth_token).toBeTruthy();
+			expect(first.kernel_auth_token).toBe(stored.kernel_auth_token);
+			const second = await launch('second');
+			expect(second).toMatchObject({ session_id: first.session_id, reused: true });
+			await second.completion;
+		} finally {
+			gate.resolve();
+		}
+		expect(await first.completion).toMatchObject({
+			session_id: first.session_id,
+			status: 'running',
+		});
+		const running = await sessions.getSession(input.pid, first.session_id);
+		expect(running.initiator_id).toBe(uid('first'));
+		expect(Date.parse(running.expires_at!)).toBeGreaterThanOrEqual(
+			before + input.lifetime.maxLifetimeMs,
+		);
+		expect(Date.parse(running.expires_at!)).toBeLessThanOrEqual(
+			Date.now() + input.lifetime.maxLifetimeMs,
+		);
+	},
+);
+
+it.each(['edit', 'app'] as const)(
+	'provisions the host-selected %s profile from its allowlist',
+	async (mode) => {
+		const { input, sessions } = await fixture();
+		const standard = { name: 'cpu', resources: { cpu: 4 } };
+		const resources = { cpu: 8 };
+		const name = `${mode}-large`;
+		input.deps.sandbox.computeProfiles = [standard, { name: 'edit-large', resources }];
+		input.deps.sandbox.appComputeProfiles = [standard, { name: 'app-large', resources }];
+		for (const invalid of ['', mode === 'edit' ? 'app-large' : 'edit-large']) {
+			await expect(
+				launchNotebookSession({ ...input, body: { mode }, hostComputeProfile: invalid }),
+			).rejects.toMatchObject({ status: 400, message: 'Unknown host compute profile' });
+		}
+		const accepted = await launchNotebookSession({
+			...input,
+			body: { mode },
+			hostComputeProfile: name,
+		});
+		await accepted.completion;
+		expect(await sessions.getSession(input.pid, accepted.session_id)).toMatchObject({
+			compute_profile: name,
+			compute_resources: { cpu: 8 },
+		});
+	},
+);
+
+it('allows an editor to launch with the default profile and reserves host selection for the owner', async () => {
+	const { input, sessions } = await fixture();
+	const user = { ...input.user, id: uid('editor') };
+	await input.deps.services.projects.addMember(input.pid, { user_id: user.id }, 'editor', ACTOR);
+	input.deps.sandbox.computeProfiles = [{ name: 'cpu', resources: { cpu: 2 } }];
+	await expect(
+		launchNotebookSession({ ...input, user, hostComputeProfile: 'cpu' }),
+	).rejects.toMatchObject({ status: 403 });
+	expect(await sessions.listSessions()).toHaveLength(0);
+	const launch = await launchNotebookSession({ ...input, user });
+	await launch.completion;
+	expect(await sessions.getSession(input.pid, launch.session_id)).toMatchObject({
+		compute_profile: 'cpu',
+	});
+});
+
+it('rejects unauthorized starts before returning a session', async () => {
+	const { input, sessions } = await fixture();
+	await expect(
+		launchNotebookSession({ ...input, user: { ...input.user, id: uid('outsider') } }),
+	).rejects.toThrow();
+	expect(await sessions.listSessions()).toHaveLength(0);
+});
+
+it.each([
+	{ kind: 'personal-access-token' as const, mcpResource: 'https://hub.test/mcp' },
+	{ kind: 'development' as const, expiresAt: '2020-01-01T00:00:00Z' },
+])('rejects ineligible credentials before allocating a session', async (credential) => {
+	const { input, sessions } = await fixture();
+	await expect(
+		launchNotebookSession({ ...input, user: { ...input.user, credential } }),
+	).rejects.toThrow();
+	expect(await sessions.listSessions()).toHaveLength(0);
+});
+
+it('leaves catalog initialization to a human when a service account attempts a launch', async () => {
+	const { input } = await fixture();
+	const bucket = new MemoryBucket();
+	await expect(
+		launchNotebookSession({
+			...input,
+			deps: makeTestDeps(bucket),
+			lifetime: undefined,
+			user: { ...input.user, credential: { kind: 'service-account' } },
+		}),
+	).rejects.toThrow();
+	expect(await bucket.head(paths.catalog)).toBeNull();
+});
+
+it('rejects a suspended owner before allocating a session', async () => {
+	const { input, sessions } = await fixture();
+	await input.deps.services.identities.upsert(input.user);
+	await input.deps.services.identities.setSuspension(input.user.id, true);
+	await expect(launchNotebookSession(input)).rejects.toThrow('suspended');
+	expect(await sessions.listSessions()).toHaveLength(0);
+});
+
+it('rechecks project membership before handing off a prepared session', async () => {
+	const { input, duringExposure } = await fixture();
+	const editor = { ...input.user, id: uid('member'), email: 'member@example.com' };
+	const projects = createServices(input.deps.bucket).projects;
+	await projects.addMember(input.pid, { user_id: editor.id }, 'editor', ACTOR);
+	duringExposure(() => projects.removeMember(input.pid, editor.id, ACTOR));
+	await expect(launchNotebookSession({ ...input, user: editor })).rejects.toThrow();
+});
+
+it('rejects a PAT revoked while preparing exposure', async () => {
+	const { input, duringExposure } = await fixture();
+	const { tokens } = input.deps.services;
+	const { record } = await tokens.create({ name: 'launch' }, ACTOR);
+	duringExposure(() => tokens.revoke(ACTOR, record.id));
+	await expect(
+		launchNotebookSession({
+			...input,
+			user: { ...input.user, credential: { kind: 'personal-access-token', id: record.id } },
+		}),
+	).rejects.toThrow('revoked');
+});
+
+it('finishes provisioning after the host disconnects during a launch', async () => {
+	const { input, duringExposure } = await fixture();
+	const controller = new AbortController();
+	duringExposure(() => controller.abort());
+	const accepted = await launchNotebookSession({
+		...input,
+		request: { ...input.request, signal: controller.signal },
+	});
+	await expect(accepted.completion).resolves.toMatchObject({ status: 'running' });
+});
+
+it('withholds credentials from a concurrent caller until exposure preparation succeeds', async () => {
+	const { input } = await fixture();
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	vi.spyOn(input.deps.sandbox.exposure, 'prepare').mockImplementation(async () => {
+		entered.resolve();
+		await release.promise;
+		throw new Error('exposure failed');
+	});
+	const first = launchNotebookSession(input);
+	await entered.promise;
+	try {
+		await expect(launchNotebookSession(input)).rejects.toThrow('admission is still in progress');
+	} finally {
+		release.resolve();
+	}
+	await expect(first).rejects.toThrow('exposure failed');
+});
+
+it('reports provisioning failure on the accepted session', async () => {
+	const { input, sessions, instance } = await fixture();
+	const gate = Promise.withResolvers<void>();
+	instance.ready = () => gate.promise;
+	const accepted = await launchNotebookSession(input);
+	gate.reject(new Error('readiness failed'));
+	await expect(accepted.completion).rejects.toThrow();
+	expect(await sessions.getSession(input.pid, accepted.session_id)).toMatchObject({
+		status: 'failed',
+	});
+});
+
+it('rejects lifetimes the deployment cannot enforce', async () => {
+	const { input, sessions } = await fixture();
+	const launchWith = (maxLifetimeMs: number) =>
+		launchNotebookSession({
+			...input,
+			lifetime: { ...input.lifetime, maxLifetimeMs: Millis.of(maxLifetimeMs) },
+		});
+	await expect(launchWith(Number.NaN)).rejects.toThrow('whole milliseconds');
+	await expect(launchWith(Millis.hours(2))).rejects.toThrow('deployment limit');
+	input.deps.sandbox.sessionLifetime!.connectionAware = true;
+	await expect(launchNotebookSession(input)).rejects.toThrow('connection-aware');
+	expect(await sessions.listSessions()).toHaveLength(0);
+});
+
+it('reuses a running session started by the HTTP path without an admission receipt', async () => {
+	const { input, sessions } = await fixture();
+	const first = await startNotebookSession(input);
+	const original = await sessions.getSession(input.pid, SessionId.parse(first.session_id));
+	const accepted = await launchNotebookSession({
+		...input,
+		lifetime: { ...input.lifetime, maxLifetimeMs: Millis.minutes(2) },
+	});
+	expect(accepted).toMatchObject({ session_id: first.session_id, reused: true });
+	const session = await sessions.getSession(input.pid, accepted.session_id);
+	expect(session.admitted_at).toBeUndefined();
+	await accepted.completion;
+	expect(original.expires_at).toBeTruthy();
+	expect(session.expires_at).toBe(original.expires_at);
+});
+
+it.each(['session.attach', 'session.proxy'] as const)(
+	'withholds the kernel token without %s',
+	async (excluded) => {
+		const { input, sessions } = await fixture();
+		const actions = (
+			['session.start', 'project.read', 'session.proxy', 'session.attach'] as const
+		).filter((action) => action !== excluded);
+		const { record } = await input.deps.services.tokens.create(
+			{ name: 'launch', grant: { projects: [input.pid], actions } },
+			ACTOR,
+		);
+		const accepted = await launchNotebookSession({
+			...input,
+			user: {
+				...input.user,
+				credential: {
+					kind: 'personal-access-token',
+					id: record.id,
+					grant: { projects: [input.pid], actions },
+				},
+			},
+		});
+		expect(accepted.kernel_auth_token).toBeUndefined();
+		expect(
+			(await sessions.getSession(input.pid, accepted.session_id)).kernel_auth_token,
+		).toBeTruthy();
+		await accepted.completion;
+	},
+);
+
+it('recovers the original deadline after the launch owner loses the completion write', async () => {
+	const { input, sessions } = await fixture();
+	vi.spyOn(sessions, 'completeStartup').mockRejectedValueOnce(new Error('owner unavailable'));
+	const accepted = await launchNotebookSession(input);
+	await expect(accepted.completion).rejects.toThrow('owner unavailable');
+	const { startup_completion } = await sessions.getSession(input.pid, accepted.session_id);
+	expect(startup_completion?.expires_at).toBeTruthy();
+
+	const replica = { ...input.deps, services: createServices(input.deps.bucket) };
+	const resumed = await launchNotebookSession({ ...input, deps: replica, lifetime: undefined });
+	await resumed.completion;
+	expect(resumed).toMatchObject({ session_id: accepted.session_id, reused: true });
+	expect(await replica.services.sessions.getSession(input.pid, resumed.session_id)).toMatchObject({
+		status: 'running',
+		expires_at: startup_completion!.expires_at,
+		idle_timeout_ms: input.lifetime.idleTimeoutMs,
+	});
+});

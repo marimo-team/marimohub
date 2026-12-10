@@ -3,6 +3,8 @@ import { ValidationError } from '../../../errors';
 import { isRecord } from '../../../internal/validation';
 import { defineIntegration } from '../sdk';
 import { boundedText } from '../text';
+import { AGENT_SKILL_NAME, MAX_AGENT_SKILL_BYTES, addAgentSkill } from '../agentSkill';
+import type { AgentSkill } from '../agentSkill';
 
 export function parseAgentJson(value: string): Record<string, unknown> {
 	let parsed: unknown;
@@ -31,8 +33,11 @@ export const agentContextConfig = z.strictObject({
 	skills: z
 		.array(
 			z.strictObject({
-				name: z.string().regex(/^[a-z0-9-]{1,64}$/),
-				content: boundedText(64 * 1024, 'Complete SKILL.md, including YAML frontmatter'),
+				name: z.string().regex(AGENT_SKILL_NAME),
+				content: boundedText(
+					MAX_AGENT_SKILL_BYTES,
+					'Complete SKILL.md, including YAML frontmatter',
+				),
 			}),
 		)
 		.max(16)
@@ -47,14 +52,16 @@ export const agentContextConfig = z.strictObject({
 
 export type AgentContextConfig = z.infer<typeof agentContextConfig>;
 
-export function validateAgentSkills(config: AgentContextConfig, names = new Set<string>()): void {
+export function collectAgentSkills(
+	config: AgentContextConfig,
+	skills = new Map<string, AgentSkill>(),
+): void {
 	for (const skill of config.skills ?? []) {
 		if (skill.name === 'marimo-pair')
 			throw new ValidationError(
 				'The marimo-pair skill is supplied by the sandbox image and cannot be replaced.',
 			);
-		if (names.has(skill.name)) throw new ValidationError(`Duplicate agent skill "${skill.name}".`);
-		names.add(skill.name);
+		addAgentSkill(skills, skill);
 	}
 }
 
@@ -70,12 +77,24 @@ export const agentContext = defineIntegration({
 		instructions: { order: 1, widget: 'textarea' },
 		skills: { order: 2 },
 		'skills.*.content': { widget: 'textarea' },
-		opencode_json: { order: 3, widget: 'textarea' },
-		claude_settings_json: { order: 4, widget: 'textarea' },
+		opencode_json: {
+			order: 3,
+			widget: 'textarea',
+			code_language: 'json',
+			code_schema: 'opencode',
+			file_accept: ['.json'],
+		},
+		claude_settings_json: {
+			order: 4,
+			widget: 'textarea',
+			code_language: 'json',
+			code_schema: 'claude-settings',
+			file_accept: ['.json'],
+		},
 	},
-	validate: validateAgentSkills,
+	validate: collectAgentSkills,
 	render({ config }) {
-		validateAgentSkills(config);
+		collectAgentSkills(config);
 		return { agentContext: config };
 	},
 });

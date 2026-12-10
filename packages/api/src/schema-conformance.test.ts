@@ -100,24 +100,22 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 		expect(CoreProjectMemberSchema.safeParse(member).success).toBe(false);
 	});
 
-	// Response shapes that omit exactly `schema_version` (internal persistence field).
-	const omitsSchemaVersion: [string, unknown, unknown][] = [
-		['NotebookVersion', NotebookVersionResponseSchema, CoreVersionSchema],
-		['LocalSource', LocalSourceResponseSchema, CoreLocalSourceSchema],
-		['GitSource', GitSourceResponseSchema, CoreGitSourceSchema],
+	const internalLocalSource = ['schema_version', 'publication', 'creation'];
+	const internalGitSource = ['schema_version', 'prune_cutoff'];
+	const storedResponses: [string, unknown, unknown, string[]][] = [
+		['NotebookVersion', NotebookVersionResponseSchema, CoreVersionSchema, ['schema_version']],
+		['LocalSource', LocalSourceResponseSchema, CoreLocalSourceSchema, internalLocalSource],
+		['GitSource', GitSourceResponseSchema, CoreGitSourceSchema, internalGitSource],
 	];
-
-	it.each(omitsSchemaVersion)('%s omits exactly `schema_version`', (_name, api, core) => {
+	it.each(storedResponses)('%s omits its storage fields', (_name, api, core, internal) => {
 		const coreKeys = shapeKeys(core);
-		expect(coreKeys.filter((k) => !['schema_version', 'publication'].includes(k))).toEqual(
-			shapeKeys(api),
-		);
-		expect(coreKeys).toContain('schema_version');
+		expect(coreKeys).toEqual(expect.arrayContaining(internal));
+		expect(coreKeys.filter((key) => !internal.includes(key))).toEqual(shapeKeys(api));
 	});
 
-	it('NotebookMeta omits storage version, preview ownership, and the move fence', () => {
+	it('NotebookMeta omits its internal storage and move fields', () => {
 		const coreKeys = shapeKeys(CoreNotebookMetaSchema);
-		const internal = ['schema_version', 'preview', 'move_id'];
+		const internal = ['schema_version', 'preview', 'move_id', 'workspace_generation'];
 		expect(coreKeys).toEqual(expect.arrayContaining(internal));
 		expect(coreKeys.filter((key) => !internal.includes(key))).toEqual(
 			shapeKeys(NotebookMetaResponseSchema),
@@ -129,7 +127,7 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 	it('Project omits `schema_version` and adds `your_role` + `federation_effective`', () => {
 		const coreKeys = shapeKeys(CoreProjectSchema);
 		const expected = [
-			...coreKeys.filter((k) => !['schema_version', 'publication'].includes(k)),
+			...coreKeys.filter((k) => k !== 'schema_version'),
 			'your_role',
 			'federation_effective',
 		].sort();
@@ -190,6 +188,8 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 		// `takeover_capture_completed_at`) stays internal until the UI surfaces the
 		// deadline.
 		const internalSessionFields = [
+			'initiator_id',
+			'admitted_at',
 			'startup',
 			'startup_completion',
 			'status_changed_at',
@@ -198,11 +198,15 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 			'last_capture_attempt_at',
 			'idle_timeout_ms',
 			'restricted_viewer_credentials',
+			'personal_oauth',
 			'app_pool',
 			'runtime',
 			'sandbox_id',
 			'kernel_auth_token',
+			'publish_request_key_hash',
+			'publish_draft',
 			'reconnect_reference',
+			'reclaim_probe_failed_since',
 			'sandbox_origin_url',
 			'used_fallback',
 			'expires_at',
@@ -215,6 +219,7 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 		];
 		// These fields are resolved per request, never stored on the session.
 		const responseOnlyFields = [
+			'pending_publish_request_id',
 			'app_assignment',
 			'app_pool',
 			'can',
@@ -232,15 +237,10 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 		for (const f of responseOnlyFields) expect(apiKeys).toContain(f);
 	});
 
-	// The Source discriminated union members must each match their core member
-	// (minus the omitted `schema_version`).
-	it('Source union members match the core source members', () => {
-		const apiOptions = (SourceResponseSchema as { _def: { options: unknown[] } })._def.options;
-		const stripSchemaVersion = (keys: string[]) =>
-			keys.filter((k) => !['schema_version', 'publication'].includes(k));
-		expect(apiOptions.map(shapeKeys)).toEqual([
-			stripSchemaVersion(shapeKeys(CoreLocalSourceSchema)),
-			stripSchemaVersion(shapeKeys(CoreGitSourceSchema)),
+	it('Source union members match the public source variants', () => {
+		expect(SourceResponseSchema.options.map(shapeKeys)).toEqual([
+			shapeKeys(LocalSourceResponseSchema),
+			shapeKeys(GitSourceResponseSchema),
 		]);
 	});
 });

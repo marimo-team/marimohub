@@ -1,9 +1,12 @@
+import { ChatUploadsSchema, decodeChatFile } from './attachments';
+import type { ChatUpload } from './attachments';
 import { ulid } from 'ulidx';
 import { z } from 'zod';
 import type { Bucket } from '../../ports/bucket';
 import type { NotebookId, ProjectId, UserId } from '../../ids';
 import { paths } from '../../paths';
 import { readStored } from '../../schema';
+import { deleteByPrefix } from '../catalog/storage';
 import { withCasRetry } from '../catalog/cas';
 import {
 	ConflictError,
@@ -218,8 +221,8 @@ export class ConversationService {
 		return ConversationSchema.parse((await this.read(pid, owner, id)).conversation);
 	}
 
-	async create(pid: ProjectId, owner: UserId, title = DEFAULT_TITLE): Promise<Conversation> {
-		const trimmed = title.trim();
+	async create(pid: ProjectId, owner: UserId, title?: string): Promise<Conversation> {
+		const trimmed = (title ?? DEFAULT_TITLE).trim();
 		if (trimmed.length === 0 || trimmed.length > 120)
 			throw new ValidationError('Title must contain 1–120 characters');
 		const timestamp = new Date(this.now()).toISOString();
@@ -234,7 +237,11 @@ export class ConversationService {
 		const key = this.key(pid, owner, conversation.id);
 		const indexKey = this.indexKey(pid, owner);
 		try {
-			await this.bucket.put(key, JSON.stringify(conversation), { onlyIfNotExists: true });
+			await this.bucket.put(
+				key,
+				JSON.stringify({ ...conversation, auto_title: title === undefined }),
+				{ onlyIfNotExists: true },
+			);
 			await this.mutateIndex(pid, owner, async (stale) => {
 				const ids = await this.liveIds(pid, owner, stale);
 				if (ids.length >= CHAT_LIMITS.conversationsPerProject)
@@ -287,7 +294,19 @@ export class ConversationService {
 		await this.mutateIndex(pid, owner, (ids) =>
 			ids.includes(id) ? ids.filter((entry) => entry !== id) : null,
 		);
+		await deleteByPrefix(this.bucket, paths.conversationAttachments(pid, owner, id));
 		await this.bucket.delete(key);
+	}
+
+	async attachment(pid: ProjectId, owner: UserId, id: string, fileId: string) {
+		const { conversation } = await this.read(pid, owner, id);
+		const file = conversation.messages
+			.flatMap((message) => message.metadata.attachments ?? [])
+			.find((item) => item.id === fileId);
+		if (!file) throw new NotFoundError('Attachment not found');
+		const body = await this.bucket.get(paths.conversationAttachments(pid, owner, id) + file.id);
+		if (!body) throw new NotFoundError('Attachment not found');
+		return { file, bytes: await body.bytes() };
 	}
 
 	async setWorkingNotebook(
@@ -452,12 +471,14 @@ export class ConversationService {
 		content: string,
 		complete: CompleteTurn,
 		options: {
+			attachments?: ChatUpload[];
 			resume?: boolean;
 			acknowledgeUncertain?: boolean;
 			readOnlyToolNames?: ReadonlySet<string>;
 		} = {},
 	): Promise<Conversation> {
-		const text = content.trim();
+		const uploads = ChatUploadsSchema.parse(options.attachments ?? []);
+		const text = content.trim() || uploads.map((file) => file.name).join(', ');
 		if (!text || text.length > CHAT_LIMITS.messageCharacters)
 			throw new ValidationError(
 				`Message must contain 1–${CHAT_LIMITS.messageCharacters} characters`,
@@ -501,10 +522,26 @@ export class ConversationService {
 			id: ulid(),
 			expires_at: new Date(this.now() + this.leaseDurationMs).toISOString(),
 		};
+		const files = uploads.map((upload) => {
+			const bytes = decodeChatFile(upload);
+			return {
+				bytes,
+				metadata: {
+					id: crypto.randomUUID(),
+					name: upload.name,
+					mediaType: upload.mediaType,
+					size: bytes.length,
+				},
+			};
+		});
 		const assistantId = ulid();
 		const claimed: StoredConversation = StoredConversationSchema.parse({
 			...previous,
-			title: previous.messages.length > 0 ? previous.title : text.slice(0, 120),
+			title:
+				previous.messages.length === 0 && (previous.auto_title ?? previous.title === DEFAULT_TITLE)
+					? text.slice(0, 120)
+					: previous.title,
+			auto_title: undefined,
 			updated_at: timestamp,
 			pending,
 			permission_decisions: undefined,
@@ -521,17 +558,35 @@ export class ConversationService {
 				{
 					id: ulid(),
 					role: 'user',
-					metadata: { created_at: timestamp },
-					parts: [{ type: 'text', text }],
+					metadata: {
+						created_at: timestamp,
+						...(files.length > 0 && { attachments: files.map((file) => file.metadata) }),
+					},
+					parts: content.trim() ? [{ type: 'text', text }] : [],
 				},
 				{ id: assistantId, role: 'assistant', metadata: { created_at: timestamp }, parts: [] },
 			],
 		} satisfies StoredConversation);
+		const staged: string[] = [];
+		try {
+			for (const file of files) {
+				const fileKey = paths.conversationAttachments(pid, owner, id) + file.metadata.id;
+				staged.push(fileKey);
+				await this.bucket.put(fileKey, file.bytes, { onlyIfNotExists: true });
+			}
+		} catch (error) {
+			// A failed acknowledgement may follow a successful write. Only a collision proves the key belongs to another upload.
+			if (error instanceof PreconditionFailedError) staged.pop();
+			if (staged.length > 0) await this.bucket.delete(staged);
+			throw error;
+		}
 		try {
 			await this.bucket.put(key, JSON.stringify(claimed), { onlyIfEtagMatches: body.etag });
 		} catch (error) {
-			if (error instanceof PreconditionFailedError)
+			if (error instanceof PreconditionFailedError) {
+				if (staged.length > 0) await this.bucket.delete(staged);
 				throw new ConflictError('Conversation changed; refresh and retry');
+			}
 			throw error;
 		}
 

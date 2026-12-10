@@ -8,24 +8,54 @@ describe('consent policies', () => {
 		expect(isGated({ name: 'create_notebook' })).toBe(true);
 		expect(
 			permissionRequest({ name: 'get_notebook', annotations: { readOnlyHint: true } }, {}),
-		).toBe(undefined);
+		).toBeUndefined();
+	});
+
+	it('keeps nested external arguments visible while masking credentials at every depth', () => {
+		const tool = {
+			name: 'mcp__publish__draft',
+			external: {
+				server: 'publish',
+				key: 'revision',
+				tool: 'draft',
+				endpoint: 'https://publish.example/mcp',
+			},
+		};
+		const args = Array.from({ length: 16 }).reduce<Record<string, unknown>>(
+			(child) => ({ nested: child }),
+			{ message: 'Keep this visible', api_key: 'private' },
+		);
+		const card = permissionRequest(tool, args)!;
+		const display = card.details.find(({ label }) => label === 'Arguments')!.value;
+		expect(display).toContain('Keep this visible');
+		expect(display).toContain('[Redacted]');
+		expect(display).not.toContain('private');
+		const expanded = { items: Array.from({ length: 570 }, () => ({ api_key: '' })) };
+		expect(JSON.stringify(expanded, null, 2).length).toBeLessThan(
+			CHAT_LIMITS.consentDetailCharacters,
+		);
+		expect(oversizedDetail(tool, expanded)).toEqual({
+			label: 'Arguments',
+			limit: CHAT_LIMITS.consentDetailCharacters,
+		});
 	});
 
 	it('shows the code a user is asked to approve, in full up to the cap', () => {
 		const code = 'x'.repeat(CHAT_LIMITS.consentDetailCharacters);
-		const request = permissionRequest(
-			{ name: 'execute_code' },
-			{ session_id: 'sess-1', code, project: 'p' },
-		)!;
+		const tool = { name: 'execute_code' };
+		const input = { session_id: 'sess-1', code, project: 'p' };
+		const request = permissionRequest(tool, input)!;
 		expect(request.action).toBe('Run code in a notebook session');
 		expect(request.details).toEqual([
 			{ label: 'Session', value: 'sess-1' },
 			{ label: 'Code', value: code },
 		]);
-		expect(request.can_remember).toBe(false);
-		expect(
-			oversizedDetail({ name: 'execute_code' }, { session_id: 'sess-1', code }),
-		).toBeUndefined();
+		expect(request.can_remember).toBe(true);
+		expect(request.scope).toEqual({
+			key: 'tool:execute_code',
+			label: 'running code in this project',
+		});
+		expect(oversizedDetail(tool, input)).toBeUndefined();
 	});
 
 	it('refuses code that exceeds the card limit rather than showing part of it', () => {
@@ -159,7 +189,7 @@ describe('consent policies', () => {
 		expect(request.scope.key.length).toBeLessThanOrEqual(200);
 		expect(request.scope.label.length).toBeLessThanOrEqual(120);
 		expect(request.details[0].label.length).toBeLessThanOrEqual(40);
-		expect(request.details[0].value.length).toBe(2000);
+		expect(request.details[0].value).toHaveLength(2000);
 		expect(request.details[0].value.endsWith('[truncated]')).toBe(true);
 	});
 });

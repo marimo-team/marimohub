@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BucketGetOptions } from '@marimo-hub/core/ports/bucket';
 import {
@@ -11,13 +12,7 @@ import {
 	SECONDARY_SURFACE_IDS,
 	paths,
 } from '@marimo-hub/core';
-import type {
-	NotebookId,
-	ProjectId,
-	SessionId,
-	TokenGrant,
-	SandboxProvider,
-} from '@marimo-hub/core';
+import type { NotebookId, ProjectId, TokenGrant, SandboxProvider } from '@marimo-hub/core';
 import {
 	ACTOR,
 	localResourceSecurity,
@@ -33,10 +28,9 @@ import {
 	expectError,
 	expectOk,
 	expectPage,
+	expectCreatedSession,
 } from '../testing';
 import { encodeCursor, paginate } from '../pagination';
-import type { Page } from '../pagination';
-import type { appSummary } from './apps';
 
 const STAKEHOLDER = uid('user_stakeholder');
 let api: ReturnType<typeof createTestApi>;
@@ -85,7 +79,7 @@ beforeEach(async () => {
 
 describe('app-user access', () => {
 	it('discovers apps without project or notebook detail', async () => {
-		const items = await expectPage(await api.request('GET', '/apps'));
+		const items = await expectPage(await api.request('GET', '/apps'), 'apps.list');
 		expect(items).toEqual([
 			{
 				project_id: pid,
@@ -139,7 +133,7 @@ describe('app-user access', () => {
 				app_only: false,
 				can_create_projects: true,
 			});
-			const projects = await expectPage<{ id: string }>(await invited.request('GET', '/projects'));
+			const projects = await expectPage(await invited.request('GET', '/projects'), 'projects.list');
 			expect(projects.map((project) => project.id)).toEqual([pid]);
 			expect(await expectOk(await invited.request('GET', `${base}/app`))).toMatchObject({
 				your_role: role,
@@ -166,11 +160,9 @@ describe('app-user access', () => {
 			compute: makeFakeCompute(),
 			deps: { policy: { viewerMode } },
 		});
-		const session = await expectOk<{
-			session_id: SessionId;
-			sandbox_url: string;
-			can: { attach: boolean; stop: boolean };
-		}>(await client.request('POST', `${base}/sessions`, { mode: 'app' }));
+		const session = await expectCreatedSession(
+			await client.request('POST', `${base}/sessions`, { mode: 'app' }),
+		);
 		expect(session.can).toMatchObject({ attach: true, stop: false });
 		expect(session.sandbox_url).toBeTruthy();
 		for (const suffix of ['', '/heartbeat']) {
@@ -179,6 +171,7 @@ describe('app-user access', () => {
 					suffix ? 'POST' : 'GET',
 					`${base}/sessions/${session.session_id}${suffix}`,
 				),
+				suffix ? 'sessions.heartbeat' : 'sessions.get',
 			);
 			expect(response).toMatchObject({ session_id: session.session_id });
 			for (const field of ['source_version_id', 'integrations', 'compute_profile', 'surfaces'])
@@ -239,7 +232,7 @@ describe('app-user access', () => {
 			app_only: false,
 			can_create_projects: true,
 		});
-		const items = await expectPage<{ id: string }>(await api.request('GET', '/projects'));
+		const items = await expectPage(await api.request('GET', '/projects'), 'projects.list');
 		expect(items.map((item) => item.id)).toEqual([other.id]);
 	});
 
@@ -358,9 +351,7 @@ describe('app-user boundaries', () => {
 					return projects;
 				},
 			);
-			const page = await expectOk<{ items: { notebook_id: string }[]; next_cursor: null }>(
-				await api.request('GET', '/apps'),
-			);
+			const page = await expectOk(await api.request('GET', '/apps'), 'apps.list');
 			expect(page.items).toEqual([expect.objectContaining({ notebook_id: notebook.id })]);
 			expect(page.next_cursor).toBeNull();
 		},
@@ -484,11 +475,13 @@ describe('app-user boundaries', () => {
 			{ title: 'Second app', description: '', code: 'pass' },
 			ACTOR,
 		);
-		const first = await expectOk<{ items: { title: string }[]; next_cursor: string }>(
-			await api.request('GET', '/apps?limit=1'),
-		);
-		const second = await expectOk<{ items: { title: string }[]; next_cursor: null }>(
-			await api.request('GET', `/apps?limit=1&cursor=${encodeURIComponent(first.next_cursor)}`),
+		const first = await expectOk(await api.request('GET', '/apps?limit=1'), 'apps.list');
+		const second = await expectOk(
+			await api.request(
+				'GET',
+				`/apps?limit=1&cursor=${encodeURIComponent(z.string().parse(first.next_cursor))}`,
+			),
+			'apps.list',
 		);
 		expect([...first.items, ...second.items].map((item) => item.title).sort()).toEqual([
 			'Sales',
@@ -500,8 +493,6 @@ describe('app-user boundaries', () => {
 });
 
 describe('app listing pagination and reads', () => {
-	type AppPage = Page<Awaited<ReturnType<typeof appSummary>>>;
-
 	async function createNotebooks(count: number, projectId = pid): Promise<NotebookId[]> {
 		const ids: NotebookId[] = [];
 		for (let i = 0; i < count; i++) {
@@ -535,25 +526,27 @@ describe('app listing pagination and reads', () => {
 
 	it('caps large limits and distinguishes a full final page from a page with lookahead', async () => {
 		const notebooks = [nid, ...(await createNotebooks(500))].sort((a, b) => b.localeCompare(a));
-		const defaultPage = await expectOk<AppPage>(await api.request('GET', '/apps'));
+		const defaultPage = await expectOk(await api.request('GET', '/apps'), 'apps.list');
 		expect(defaultPage.items).toHaveLength(100);
 		expect(defaultPage.next_cursor).toEqual(expect.any(String));
-		const capped = await expectOk<AppPage>(await api.request('GET', '/apps?limit=1000'));
+		const capped = await expectOk(await api.request('GET', '/apps?limit=1000'), 'apps.list');
 		expect(capped.items.map((item) => item.notebook_id)).toEqual(notebooks.slice(0, 500));
 		expect(capped.next_cursor).toBe(encodeCursor(pid, capped.items[499].notebook_id));
-		const last = await expectOk<AppPage>(
+		const last = await expectOk(
 			await api.request(
 				'GET',
 				`/apps?limit=1000&cursor=${encodeURIComponent(capped.next_cursor!)}`,
 			),
+			'apps.list',
 		);
 		expect(last.items.map((item) => item.notebook_id)).toEqual(notebooks.slice(500));
 		expect(last.next_cursor).toBeNull();
-		const fullFinal = await expectOk<AppPage>(
+		const fullFinal = await expectOk(
 			await api.request(
 				'GET',
 				`/apps?limit=500&cursor=${encodeURIComponent(encodeCursor(pid, capped.items[0].notebook_id))}`,
 			),
+			'apps.list',
 		);
 		expect(fullFinal.items).toHaveLength(500);
 		expect(fullFinal.next_cursor).toBeNull();
@@ -561,7 +554,7 @@ describe('app listing pagination and reads', () => {
 
 	it('keeps the cursor boundary across notebook deletion and insertion', async () => {
 		const notebooks = [nid, ...(await createNotebooks(3))].sort((a, b) => b.localeCompare(a));
-		const first = await expectOk<AppPage>(await api.request('GET', '/apps?limit=2'));
+		const first = await expectOk(await api.request('GET', '/apps?limit=2'), 'apps.list');
 		expect(first.items.map((item) => item.notebook_id)).toEqual(notebooks.slice(0, 2));
 		await services.notebooks.deleteNotebook(pid, notebooks[1], ACTOR);
 		const inserted = await services.notebooks.createNotebook(
@@ -569,8 +562,9 @@ describe('app listing pagination and reads', () => {
 			{ title: 'Inserted after the first request', description: '', code: 'pass' },
 			ACTOR,
 		);
-		const last = await expectOk<AppPage>(
+		const last = await expectOk(
 			await api.request('GET', `/apps?cursor=${encodeURIComponent(first.next_cursor!)}`),
+			'apps.list',
 		);
 		const remaining = [...notebooks.slice(2), inserted.id]
 			.filter((id) => id.localeCompare(notebooks[1]) < 0)
@@ -651,7 +645,7 @@ describe('app listing pagination and reads', () => {
 				userId: STAKEHOLDER,
 				deps: { resourceSecurity: security },
 			});
-			const page = await expectOk<AppPage>(await client.request('GET', '/apps?limit=1'));
+			const page = await expectOk(await client.request('GET', '/apps?limit=1'), 'apps.list');
 			expect(page.items.map((item) => item.notebook_id)).toEqual(notebooks.slice(2));
 			expect(page.next_cursor).toBeNull();
 			expect(decisions).toHaveBeenCalledOnce();
@@ -679,7 +673,7 @@ describe('app listing pagination and reads', () => {
 			}
 			await expectPage(await api.request('GET', url));
 			const { response, keys } = await recordGets(() => api.request('GET', url));
-			const page = await expectOk<AppPage>(response);
+			const page = await expectOk(response, 'apps.list');
 			expect(page.items).toHaveLength(5);
 			expect(page.items.every((item) => item.your_role === 'app-user')).toBe(true);
 			expect(page.next_cursor).toEqual(expect.any(String));
@@ -687,6 +681,7 @@ describe('app listing pagination and reads', () => {
 			expect(metadata).toHaveLength(6);
 			expect(new Set(metadata).size).toBe(6);
 			expect(keys.filter((key) => key.endsWith('/project.json'))).toHaveLength(scoped ? 1 : 2);
+			expect(keys.filter((key) => key === paths.identity(STAKEHOLDER))).toHaveLength(1);
 			counts.push(keys.length);
 
 			const next = await recordGets(() =>
@@ -698,7 +693,7 @@ describe('app listing pagination and reads', () => {
 				expect(metadata.slice(0, 5)).not.toContain(key);
 			}
 		}
-		expect(counts).toEqual(scoped ? [8, 8] : [10, 10]);
+		expect(counts).toEqual(scoped ? [9, 9] : [11, 11]);
 	});
 
 	it.each([false, true])(
@@ -724,11 +719,12 @@ describe('app listing pagination and reads', () => {
 			// Keep a stale snapshot while metadata records deletion and label changes.
 			vi.spyOn(api.deps.services.catalog, 'getCurrentSnapshot').mockResolvedValue(snapshot);
 			const url = `/apps?limit=2${scoped ? `&project_id=${pid}` : ''}`;
-			const first = await expectOk<AppPage>(await api.request('GET', url));
+			const first = await expectOk(await api.request('GET', url), 'apps.list');
 			expect(first.items.map((item) => item.notebook_id)).toEqual([notebooks[4], notebooks[6]]);
 			expect(first.next_cursor).toBe(encodeCursor(pid, notebooks[6]));
-			const last = await expectOk<AppPage>(
+			const last = await expectOk(
 				await api.request('GET', `${url}&cursor=${encodeURIComponent(first.next_cursor!)}`),
+				'apps.list',
 			);
 			expect(last.items.map((item) => item.notebook_id)).toEqual([notebooks[7]]);
 			expect(last.next_cursor).toBeNull();
@@ -760,11 +756,12 @@ describe('app listing pagination and reads', () => {
 				key: (item) => item.project_id,
 				tiebreak: (item) => item.notebook_id,
 			});
-			const actual = await expectOk<AppPage>(
+			const actual = await expectOk(
 				await api.request(
 					'GET',
 					`/apps?q=sAlEs&limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
 				),
+				'apps.list',
 			);
 			expect(
 				actual.items.map(({ project_id, notebook_id }) => ({ project_id, notebook_id })),
@@ -783,11 +780,11 @@ describe('app listing pagination and reads', () => {
 				return project;
 			}),
 		);
-		const unscoped = await expectPage<{ project_id: string }>(await api.request('GET', '/apps'));
+		const unscoped = await expectPage(await api.request('GET', '/apps'), 'apps.list');
 		const { response, keys, reads, catalogEtag } = await recordGets(() =>
 			api.request('GET', `/apps?project_id=${pid}`),
 		);
-		const page = await expectOk<{ items: unknown[]; project: unknown }>(response);
+		const page = await expectOk(response, 'apps.list');
 		expect(page.items).toEqual(unscoped.filter((item) => item.project_id === pid));
 		expect(page.project).toEqual({ id: pid, name: 'Analytics', your_role: 'app-user' });
 		for (const other of others) expect(keys).not.toContain(paths.project(other.id).meta);
@@ -834,9 +831,7 @@ describe('app listing pagination and reads', () => {
 		await services.catalog.updateProjectEntry('test.tombstone', ACTOR, pid, () => ({
 			status: 'deleted',
 		}));
-		const page = await expectOk<{ items: unknown[]; project: unknown }>(
-			await api.request('GET', `/apps?project_id=${pid}`),
-		);
+		const page = await expectOk(await api.request('GET', `/apps?project_id=${pid}`), 'apps.list');
 		expect(page.items).toEqual([]);
 		expect(page.project).toEqual({ id: pid, name: 'Analytics', your_role: 'app-user' });
 		await services.projects.deleteProject(pid, ACTOR);
@@ -880,6 +875,7 @@ it.each(['app-user', 'viewer', 'editor'] as const)(
 		const [session] = await services.sessions.listSessions(nid);
 		const response = await expectOk(
 			await client.request('GET', `${base}/sessions/${session.session_id}`),
+			'sessions.get',
 		);
 		expect(response.error).toEqual({
 			code: 'APP_FAILED',
@@ -938,7 +934,7 @@ it('preserves existing project-read token access to labeled viewer app sessions'
 			},
 		},
 	});
-	const session = await expectOk<{ session_id: string }>(
+	const session = await expectCreatedSession(
 		await client.request('POST', `${base}/sessions`, { mode: 'app' }),
 	);
 	await expectOk(await client.request('GET', `${base}/sessions/${session.session_id}`));
@@ -950,7 +946,7 @@ describe('app access after authorization changes', () => {
 		'revokes discovery, links, and live session reads after changing %s',
 		async (change) => {
 			await expectOk(await owner.request('POST', `${base}/deep-links`, { slug: 'revoked-app' }));
-			const session = await expectOk<{ session_id: SessionId }>(
+			const session = await expectCreatedSession(
 				await api.request('POST', `${base}/sessions`, { mode: 'app' }),
 			);
 			if (change === 'membership') await services.projects.removeMember(pid, STAKEHOLDER, ACTOR);
@@ -993,7 +989,7 @@ describe('app access after authorization changes', () => {
 					policy: { viewerMode: 'ephemeral-sandbox' },
 				},
 			});
-			const editor = await expectOk<{ session_id: SessionId }>(
+			const editor = await expectCreatedSession(
 				await client.request('POST', `${base}/sessions`, { mode: 'edit' }),
 			);
 			await services.projects.updateMemberRole(pid, STAKEHOLDER, 'app-user', ACTOR);
@@ -1003,7 +999,7 @@ describe('app access after authorization changes', () => {
 			await expectError(await client.request('POST', `${sessionPath}/heartbeat`), 404);
 			for (const surface of SECONDARY_SURFACE_IDS)
 				await expectError(await client.request('POST', `${sessionPath}/surfaces/${surface}`), 404);
-			const app = await expectOk<{ session_id: SessionId; mode: string }>(
+			const app = await expectCreatedSession(
 				await client.request('POST', `${base}/sessions`, { mode: 'app' }),
 			);
 			expect(app.mode).toBe('app');
@@ -1013,7 +1009,7 @@ describe('app access after authorization changes', () => {
 	);
 
 	it('does not treat an app session ID as authority for another notebook or project', async () => {
-		const started = await expectOk<{ session_id: SessionId }>(
+		const started = await expectCreatedSession(
 			await api.request('POST', `${base}/sessions`, { mode: 'app' }),
 		);
 		const otherProject = await services.projects.createProject(
@@ -1084,7 +1080,7 @@ describe('app session credential boundaries', () => {
 		'requires project reads for editor-session metadata and heartbeats with an app-scoped %s token',
 		async (role) => {
 			await services.projects.updateMemberRole(pid, STAKEHOLDER, role, ACTOR);
-			const session = await expectOk<{ session_id: SessionId }>(
+			const session = await expectCreatedSession(
 				await owner.request('POST', `${base}/sessions`, { mode: 'edit' }),
 			);
 			const client = stakeholderToken({
@@ -1103,7 +1099,7 @@ describe('app session credential boundaries', () => {
 		async (role) => {
 			await services.projects.updateMemberRole(pid, STAKEHOLDER, role, ACTOR);
 			const client = stakeholderToken({ projects: [pid], actions: ['app.read', 'session.start'] });
-			const session = await expectOk<{ session_id: SessionId }>(
+			const session = await expectCreatedSession(
 				await client.request('POST', `${base}/sessions`, { mode: 'app' }),
 			);
 			expect(session).toMatchObject({ can: { attach: false, stop: false } });
@@ -1122,7 +1118,7 @@ describe('app session credential boundaries', () => {
 			if (role === 'app-user') {
 				await expectError(read, 403);
 			} else {
-				const response = await expectOk(read);
+				const response = await expectOk(read, 'sessions.get');
 				expect(response).toMatchObject({ can: { attach: false } });
 				expect(response).not.toHaveProperty('sandbox_url');
 				expect(response).not.toHaveProperty('source_version_id');
@@ -1136,7 +1132,7 @@ describe('app session credential boundaries', () => {
 	);
 
 	it('permits attach-only tokens to keep an existing app alive but not to provision one', async () => {
-		const session = await expectOk<{ session_id: SessionId }>(
+		const session = await expectCreatedSession(
 			await api.request('POST', `${base}/sessions`, { mode: 'app' }),
 		);
 		const client = stakeholderToken({ projects: [pid], actions: ['app.read', 'session.attach'] });
@@ -1148,7 +1144,7 @@ describe('app session credential boundaries', () => {
 	});
 
 	it('rejects out-of-scope session IDs on both reads and mutations', async () => {
-		const session = await expectOk<{ session_id: SessionId }>(
+		const session = await expectCreatedSession(
 			await api.request('POST', `${base}/sessions`, { mode: 'app' }),
 		);
 		const client = stakeholderToken({
@@ -1214,6 +1210,7 @@ describe('app session credential boundaries', () => {
 			await pool.complete(pid, nid, session.session_id, admission.member.operation_token);
 			const author = await expectOk(
 				await owner.request('GET', `${base}/sessions/${session.session_id}`),
+				'sessions.get',
 			);
 			expect(author).toHaveProperty('user_id', ACTOR);
 			expect(author).toHaveProperty('source_version_id');
@@ -1224,7 +1221,14 @@ describe('app session credential boundaries', () => {
 				['GET', `${base}/sessions/${session.session_id}`, undefined],
 				['POST', `${base}/sessions/${session.session_id}/heartbeat`, undefined],
 			] as const) {
-				const response = await expectOk(await client.request(method, path, body));
+				const response = await expectOk(
+					await client.request(method, path, body),
+					method === 'GET'
+						? 'sessions.get'
+						: path.endsWith('/heartbeat')
+							? 'sessions.heartbeat'
+							: 'sessions.create',
+				);
 				expect(response).toMatchObject({
 					session_id: session.session_id,
 					sandbox_url: 'https://app.example.com/',
@@ -1259,14 +1263,18 @@ it.each([
 			projects: [pid],
 			actions: actions === '*' ? '*' : [...actions],
 		});
-		const session = await expectOk<{ session_id: SessionId }>(
+		const session = await expectCreatedSession(
 			await client.request('POST', `${base}/sessions`, { mode: 'app' }),
 		);
 		for (const response of [
 			session,
-			await expectOk(await client.request('GET', `${base}/sessions/${session.session_id}`)),
+			await expectOk(
+				await client.request('GET', `${base}/sessions/${session.session_id}`),
+				'sessions.get',
+			),
 			await expectOk(
 				await client.request('POST', `${base}/sessions/${session.session_id}/heartbeat`),
+				'sessions.heartbeat',
 			),
 		]) {
 			expect(response).toHaveProperty('user_id', STAKEHOLDER);

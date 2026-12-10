@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { uid, ACTOR, localResourceSecurity, makeSubjectContext, setupTestEnv } from '../../testing';
@@ -341,6 +342,30 @@ describe('ProjectService', () => {
 			expect(snap.projects[0].notebook_count).toBe(0);
 			// The owner is seeded into the denormalized roster on the snapshot entry.
 			expect(snap.projects[0].member_ids).toEqual([ACTOR]);
+		});
+
+		it('recovers only the original host project and publishes it once across concurrent retries', async () => {
+			const id = createProjectId();
+			const input = { name: 'Host project', description: 'Requested' };
+			vi.spyOn(catalog, 'mutateSnapshot').mockRejectedValueOnce(new Error('interrupted'));
+			await expect(projects.createProject(input, ACTOR, id)).rejects.toThrow('interrupted');
+			const restarted = new ProjectService(bucket, catalog);
+			const original = await restarted.getProject(id);
+			await expect(restarted.createProject(input, uid('different-owner'), id)).rejects.toThrow(
+				ConflictError,
+			);
+			await expect(restarted.createProject({ ...input, name: 'Other' }, ACTOR, id)).rejects.toThrow(
+				ConflictError,
+			);
+			const retry = () => restarted.createProject(input, ACTOR, id);
+			const attempts = await Promise.allSettled([retry(), retry()]);
+			expect(attempts.filter((r) => r.status === 'fulfilled')).toEqual([
+				{ status: 'fulfilled', value: original },
+			]);
+			expect(attempts.find((r) => r.status === 'rejected')?.reason).toBeInstanceOf(ConflictError);
+			expect((await catalog.getCurrentSnapshot()).projects).toMatchObject([
+				{ id, created_at: original.created_at },
+			]);
 		});
 
 		it('uses provided tags', async () => {
@@ -961,8 +986,7 @@ describe('ProjectService', () => {
 			const resolve = vi.spyOn(identities, 'getUniqueByEmails');
 
 			expect(await projects.claimPendingInvites()).toBe(1);
-			expect(resolve).toHaveBeenCalledOnce();
-			expect(resolve).toHaveBeenCalledWith(['known@example.com', 'unknown@example.com']);
+			expect(resolve).toHaveBeenCalledExactlyOnceWith(['known@example.com', 'unknown@example.com']);
 			const snapshotAfterClaim = await catalog.getCurrentSnapshot();
 			expect(await projects.claimPendingInvites()).toBe(0);
 			expect((await catalog.getCurrentSnapshot()).snapshot_id).toBe(snapshotAfterClaim.snapshot_id);
@@ -1165,7 +1189,9 @@ describe('ProjectService', () => {
 			vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
 				if (!raced && key === metaKey && options?.onlyIfEtagMatches) {
 					raced = true;
-					const current = await (await bucket.get(metaKey))!.json<any>();
+					const current = await (await bucket.get(metaKey))!
+						.json()
+						.then(z.record(z.string(), z.unknown()).parse);
 					await realPut(
 						metaKey,
 						JSON.stringify({ ...current, name: 'Racer', updated_at: '2099-01-01T00:00:00.000Z' }),
@@ -1402,6 +1428,67 @@ describe('ProjectService', () => {
 	});
 
 	describe('hardDeleteProject', () => {
+		it.each(['{', '{}'])(
+			'purges a project with a malformed snapshot pointer (%s)',
+			async (body) => {
+				const project = await projects.createProject({ name: 'Doomed', description: '' }, ACTOR);
+				const scope = paths.project(project.id);
+				const bad = scope.notebook(createNotebookId()).fsSnapshot;
+				const good = scope.notebook(createNotebookId()).fsSnapshot;
+				await bucket.put(bad, body);
+				await bucket.put(
+					good,
+					JSON.stringify({ snapshot_id: 'valid', captured_at: project.created_at }),
+				);
+				await projects.deleteProject(project.id, ACTOR);
+				const remove = vi.fn(async () => {});
+				const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+				expect(await projects.sweepDeletedProjects(0, remove)).toBe(1);
+				expect(remove).toHaveBeenCalledExactlyOnceWith('valid');
+				expect((await catalog.getCurrentSnapshot()).projects).toEqual([]);
+				expect(await listAllKeys(bucket, `projects/${project.id}/`)).toEqual([]);
+				expect(log).toHaveBeenCalledOnce();
+				expect(JSON.parse(log.mock.calls[0][0] as string)).toMatchObject({
+					event: 'stored_object_skipped',
+					object: bad,
+				});
+			},
+		);
+
+		it.each(['body', 'provider'])(
+			'retries snapshot reclamation after a %s failure',
+			async (failure) => {
+				const project = await projects.createProject({ name: 'Doomed', description: '' }, ACTOR);
+				const pointer = paths.project(project.id).notebook(createNotebookId()).fsSnapshot;
+				await bucket.put(
+					pointer,
+					JSON.stringify({ snapshot_id: 'valid', captured_at: project.created_at }),
+				);
+				await projects.deleteProject(project.id, ACTOR);
+				const remove = vi.fn(async (_snapshotId: string) => {});
+				if (failure === 'body') {
+					const get = bucket.get.bind(bucket);
+					const read = vi.spyOn(bucket, 'get').mockImplementation(async (key, options) => {
+						const object = await get(key, options);
+						if (key !== pointer || !object || !('json' in object)) return object;
+						read.mockRestore();
+						const unavailable = async () => {
+							throw new Error('unavailable');
+						};
+						return { ...object, json: unavailable, text: unavailable, bytes: unavailable };
+					});
+				} else {
+					remove.mockRejectedValueOnce(new Error('unavailable'));
+				}
+
+				await expect(projects.hardDeleteProject(project.id, Infinity, remove)).rejects.toThrow();
+				expect(await bucket.get(pointer)).not.toBeNull();
+				expect(await projects.sweepDeletedProjects(0, remove)).toBe(1);
+				expect(remove).toHaveBeenLastCalledWith('valid');
+			},
+		);
+
 		it('rotates past a full batch of failed project deletions', async () => {
 			const ids: ProjectId[] = [];
 			for (let i = 0; i < 26; i++) {
@@ -1421,7 +1508,7 @@ describe('ProjectService', () => {
 			expect(remove).toHaveBeenCalledTimes(25);
 			remove.mockClear();
 			expect(await projects.sweepDeletedProjects(0)).toBe(1);
-			expect(remove).toHaveBeenCalledExactlyOnceWith(ids[25], 5);
+			expect(remove).toHaveBeenCalledExactlyOnceWith(ids[25], 5, undefined);
 		});
 
 		it('bounds project object deletion and resumes from objects remaining in storage', async () => {

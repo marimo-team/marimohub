@@ -474,10 +474,17 @@ app.openapi(createProject, async (c) => {
 		'Project creation is restricted to authorized users',
 	);
 	const body = c.req.valid('json');
-	const data = await idempotentCreate(c, 'POST /projects', async () => {
-		const project = await deps.services.projects.createProject(body, user.id);
-		return projectResponse(project, user, deps);
-	});
+	const requestedId = deps.creationIds?.project?.(user.id);
+	const data = await idempotentCreate(
+		c,
+		'POST /projects',
+		ProjectResponseSchema.parse,
+		async () => {
+			const project = await deps.services.projects.createProject(body, user.id, requestedId);
+			return projectResponse(project, user, deps);
+		},
+		requestedId,
+	);
 	return c.json({ success: true, data }, 201);
 });
 

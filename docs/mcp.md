@@ -72,7 +72,6 @@ Authorization: Bearer mhub_pat_…
 ```
 
 Creation requires a browser session. The token appears once and is bound to the deployment's exact MCP URL.
-It works only on MCP: the REST API rejects it with `401`. Ordinary API tokens cannot access MCP.
 Manage and revoke tokens in **API tokens**.
 
 Setting `MARIMOHUB_MCP_MANUAL_TOKENS=off` blocks creation and MCP access without revoking tokens or changing OAuth.
@@ -97,6 +96,7 @@ Use `project_tag_namespace` to filter [project namespaces](./organizing-projects
 | `delete_notebook`      | Soft-delete a notebook, end its live sessions, and cancel job runs.               |
 | `start_session`        | Start or reuse an edit or app session.                                            |
 | `execute_code`         | Run Python in an edit session's live scratchpad.                                  |
+| `execute_shell`        | Run a Bash command or skill script in an edit session’s live kernel.              |
 | `stop_session`         | Stop a session and destroy its sandbox, with a save attempt for persistent edits. |
 
 When profile selection is enabled, both tools accept an optional `compute_profile`:
@@ -453,12 +453,25 @@ retry rules, and capture retention.
 
 | Tool                     | Purpose                                                                          |
 | ------------------------ | -------------------------------------------------------------------------------- |
+| `browse_repository`      | Find a base branch, notebook path, and dependency metadata before import.        |
 | `create_branch_notebook` | Create a working branch from a base branch and import an entry notebook.         |
 | `save_to_branch`         | Commit eligible source files from a running edit session to the branch.          |
 | `open_change_request`    | Open or return the branch's PR, draft by default. Does not commit unsaved edits. |
 | `get_working_branch`     | Read the remote branch, PR state, and latest save stage.                         |
 | `get_branch_save`        | Read your save receipt and its recovery ZIP URL. Managers can read any receipt.  |
 | `retry_branch_save`      | Resume a save by ID without a new capture.                                       |
+
+`browse_repository` takes `project`, `repo`, and `selection.operation`. In user publish mode,
+it reads with the connected GitHub account.
+
+- `branches` lists branch names and commit SHAs.
+- `directory` returns one `path` and its children’s names and types. For the next page,
+  pass `next_page` as `page` with the returned `commit` and the same path. Pages hold 30
+  entries. Directories cap at 1,000 and report `truncated` for incomplete listings.
+- `dependencies` checks the root’s `pyproject.toml` and the entry’s PEP 723 metadata
+  at a commit, up to 256 KiB per file. For `apps/sales/report.py` beside its own
+  `pyproject.toml`, use `root_path: "apps/sales"` and `entry_notebook: "report.py"`.
+  Git dependencies may need sandbox credentials at launch.
 
 `create_branch_notebook` and `save_to_branch` require `idempotency_key`. After a lost
 response, reuse the key. In project chat, the four tools that write to GitHub need consent.
@@ -473,7 +486,7 @@ client registration, and PKCE flow that each MCP client requires.
 Configure the issuer to accept the exact public MCP URL as an OAuth resource,
 including any deployment path prefix.
 
-Clients must request `mcp:tools` and at least one
+To call tools, clients must request `mcp:tools` and at least one
 [Hub grant scope](./auth.md#scope-grants), such as `marimohub:read` or
 `marimohub:edit`. The issuer controls which clients can request these scopes
 and what the user approves.
@@ -490,11 +503,20 @@ They cannot increase user permissions or permit session-only administration.
 Existing Hub-issued MCP tokens continue to work. Hub OAuth endpoints remain
 available, but protected-resource metadata advertises only the external issuer.
 External tokens expire within one hour, or sooner under the configured group-session limit.
-The Hub cannot revoke or refresh them.
+The Hub cannot revoke or refresh them. When using a gateway, verify that it requests a token
+for the Hub’s resource URL and scopes, even if both share an issuer.
 
-A gateway needs an access token for the Hub with the required audience and scopes.
-A shared issuer alone does not guarantee one authorization step.
-Test discovery, client registration, resource requests, and scope requests with your gateway before deployment.
+### Gateway tool discovery
+
+Enable MCP and external OIDC access tokens. Set `MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS` to the
+comma-separated client IDs of your gateways. Configure the issuer's client-credentials flow
+to issue a signed token with `mcp:discover` as its only scope and the public MCP URL as its
+only audience. Email and group claims are optional.
+
+POST `initialize`, `notifications/initialized`, then `tools/list` to `/mcp`. Include the bearer
+token on each request and send one JSON-RPC message at a time. Discovery returns the deployment's
+tool schemas without creating a Hub user or granting REST access. Use the user's token for
+`tools/call`.
 
 ## OAuth and security
 
@@ -506,8 +528,11 @@ PKCE S256. Redirect URIs must use HTTPS, loopback HTTP, or a private-use
 application scheme. Marimohub supports `cursor:` and reverse-domain,
 single-slash application schemes. Authorization codes expire after ten minutes
 and can be used once. Authorization requests, token exchanges, and issued tokens
-must target the configured MCP URL. Each token also stores the registered client
-ID. [Manual MCP tokens](#header-only-clients) use a separate resource binding. Other PATs cannot access `/mcp`.
+must target the configured MCP URL. Each OAuth token stores the registered client ID.
+
+Hub-issued OAuth and [manual MCP tokens](#header-only-clients) authenticate only at that MCP URL.
+The REST API, host API, deep health check, and sandbox proxy reject both with `401`.
+Ordinary API tokens cannot access `/mcp`.
 
 The `mcp:tools` OAuth scope permits MCP access. The consent grant restricts Hub
 actions and projects for each tool call.

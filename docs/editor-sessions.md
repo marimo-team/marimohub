@@ -73,6 +73,20 @@ temporary editor sandboxes then expose the authenticated user's directory at
 workspace lifecycle. Apps and viewer sandboxes are never created from that
 template.
 
+## Personal agent history
+
+In a persistent exclusive editor, open Claude Code, Codex CLI, or OpenCode from the notebook
+directory and use its resume picker. Workspaces mounted at `/` lack the private staging
+directory required for chat history.
+
+Hub saves chats from the agents’ default locations and the OpenCode surface on notebook saves,
+OpenCode surface stops, and normal editor stops. Each user can store up to 16 MiB and 1,024
+entries per notebook, outside its workspace and versions. This includes source-only deployments.
+
+A failed chat save preserves the previous history and lets the notebook save continue.
+If one chat fails to restore, Hub retains it for the next session and restores the others.
+A force stop or sandbox loss can discard turns since the last save.
+
 ## Browse and edit workspace files
 
 **Browse files** on a notebook page opens the workspace mirror that the
@@ -189,25 +203,25 @@ An unused `requested` reservation expires after five minutes. A `draining` or
 second persistent writer after the old sandbox is destroyed. If replacement
 provisioning fails, the requester can start it again from the `ready` state.
 
-Provider filesystem snapshots are owner-scoped in exclusive mode. A new owner
-does not restore the previous owner's snapshot. Exclusive mode also ignores
-legacy snapshots that do not identify an owner. Shared mode can restore the
-latest snapshot regardless of who created it.
+Exclusive editors restore provider filesystem snapshots only for the same owner.
+Hub keeps one filesystem snapshot per notebook. When it belongs to a private editor, apps and shared editors start from the base image and reinstall dependencies.
 
 ### Save failures and stopping
 
-A normal stop saves the notebook source, dependencies, and native outputs before
-stopping the editor. If saving fails, choose one of these actions:
+Stopping a persistent editor saves its notebook source, dependencies, and native outputs.
+If the save fails, the sandbox keeps its editor claim and capacity slot. Reopen the
+notebook to recover it, even after expiry. In shared mode, any project editor or
+higher can recover the session. In exclusive mode, the session owner, a project
+manager, or an administrator can recover it. Stopping someone else's exclusive
+session does not grant access to its kernel. While a save is in progress, wait
+for it to finish.
 
-- **Retry save** tries a new capture. Use this after storage recovers or after fixing
-  a missing or oversized source file.
-- **Keep running** closes the decision dialog and leaves the editor attached.
-- **Force stop** opens a separate confirmation. It discards changes that were not
-  captured successfully.
+- **Retry save** captures the changes again and stops the editor if the save succeeds.
+- **Keep running** leaves a running editor attached. **Leave session retained** keeps
+  the sandbox for later recovery.
+- **Force stop** asks for confirmation before discarding changes since the last durable save.
 
-Restart starts a replacement only after the previous editor stops successfully.
-A retained editor keeps its editor claim and its capacity slot.
-The session list shows pending and retained outcomes after a page reload.
+Restart waits for the previous editor to stop before starting its replacement.
 
 Each capture pauses the marimo process tree, including running cells.
 Periodic and explicit saves resume it after the checkpoint read. Stops keep it paused until commit.
@@ -221,17 +235,14 @@ Safe capture does not protect against provider kills or loss of unsaved browser 
 
 ### Session cleanup
 
-Pending cleanup blocks a new persistent editor until the compute provider confirms
-reclamation. Maintenance reconciles interrupted stops. A failed capture keeps the editor
-claim. Stale heartbeats alone cannot release it.
-Automatic idle and lifetime stops back off after failures; see
-[session stop and recovery](./operations.md#session-stop-and-recovery).
-Authorization expiry can require teardown even when the save fails.
+A persistent editor holds its claim until the provider confirms sandbox removal.
+If connection probes fail for five minutes after session expiry, maintenance tries to
+save the edits and stop the sandbox. A probe that finds connected editors resets the timer.
+A failed save keeps the claim. Authorization expiry can still require teardown.
 
-The lifecycle sweep releases the editor claim and capacity only after it confirms the
-sandbox is gone: through the connection probe when `MARIMOHUB_SESSION_CONNECTION_AWARE`
-is on, or through the runtime status or resume call for a stop with an unknown runtime
-state. A confirmed absence also finishes retained stops as `stopped`. See
+Maintenance retries interrupted stops and backs off after failed idle or lifetime stops.
+When a connection probe or runtime check confirms sandbox removal, maintenance releases capacity and marks retained stops as `stopped`.
+See [session stop and recovery](./operations.md#session-stop-and-recovery) and
 [sandbox absence](https://github.com/marimo-team/marimohub/blob/main/development_docs/safe-session-stops.md#sandbox-absence).
 
 ## Changing the sharing mode

@@ -37,6 +37,7 @@ import {
 	AppPoolStore,
 	WarmPoolService,
 	Millis,
+	mcpResourceUrl,
 	normalizeBaseUrl,
 	parseHttpUrl,
 	MAX_TIMER_DELAY_MS,
@@ -105,14 +106,18 @@ import { makeSourceControlAccounts } from './sourceControlAccounts';
 import { makeStorage, makeSandboxBucketConfig, storageBackend } from './storage';
 import { loadAdapterLibraries } from './library';
 import type { LoadedAdapterLibraries } from './library';
-import { parseSessionIdleTimeouts, DEFAULT_SESSION_MAX_LIFETIME_S } from './sessionDefaults';
+import {
+	parseHtmlSnapshots,
+	parseSessionIdleTimeouts,
+	DEFAULT_SESSION_MAX_LIFETIME_S,
+} from './sessionDefaults';
 import { parseAppPoolPolicy } from './appPool';
 import { makeWif } from './wif';
 import { makeSandboxUserHome } from './userHome';
 import { parseWarmPoolConfig } from './warmPool';
 
 import type { Env } from './env';
-import { parseSandboxAuth } from './sandboxAuth';
+import { parsePersonalOAuthConfig, parseSandboxAuth } from './sandboxAuth';
 import { ConfigError } from './errors';
 import {
 	checkSandboxHostIsolation,
@@ -461,12 +466,27 @@ function parseJobsConfig(env: Env): JobsConfig | undefined {
 	};
 }
 
-function parseMcpConfig(env: Env, externalIssuer?: string): McpConfig | undefined {
+function parseMcpConfig(
+	env: Env,
+	externalIssuer?: string,
+	external?: ReturnType<typeof makeAuth>['externalAuthenticator'],
+): McpConfig | undefined {
+	const enabled = parseOnOff(env, 'MARIMOHUB_MCP', { fallback: false, docs: 'docs/mcp.md' });
+	const clientIds = parseList(env.MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS);
+	if (
+		env.MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS !== undefined &&
+		(!clientIds || !external || !enabled)
+	) {
+		throw new ConfigError(
+			'MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS requires client IDs, MCP, and external OIDC access tokens.',
+			{ variable: 'MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS' },
+		);
+	}
 	const manualTokens = parseOnOff(env, 'MARIMOHUB_MCP_MANUAL_TOKENS', {
 		fallback: false,
 		docs: 'docs/mcp.md',
 	});
-	if (!parseOnOff(env, 'MARIMOHUB_MCP', { fallback: false, docs: 'docs/mcp.md' })) {
+	if (!enabled) {
 		if (manualTokens) {
 			throw new ConfigError('MARIMOHUB_MCP_MANUAL_TOKENS=on requires MARIMOHUB_MCP=on', {
 				variable: 'MARIMOHUB_MCP_MANUAL_TOKENS',
@@ -505,17 +525,21 @@ function parseMcpConfig(env: Env, externalIssuer?: string): McpConfig | undefine
 		});
 	}
 	const publicBaseUrl = normalizeBaseUrl(parsed.url);
-	if (
-		externalIssuer &&
-		env.MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE?.trim() !== `${publicBaseUrl}/mcp`
-	) {
-		throw new ConfigError('OIDC access-token audience must equal the public MCP URL.', {
-			variable: 'MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE',
+	if (externalIssuer && env.MARIMOHUB_AUTH_OIDC_CLIENT_ID === mcpResourceUrl(publicBaseUrl)) {
+		throw new ConfigError('The browser client ID must differ from the public MCP URL.', {
+			variable: 'MARIMOHUB_AUTH_OIDC_CLIENT_ID',
+			remediation: 'Use a distinct OIDC client ID for browser login.',
 		});
 	}
 	return {
 		publicBaseUrl,
 		manualTokens,
+		...(clientIds && external
+			? {
+					authenticateDiscovery: (request: Request, resource: string) =>
+						external.authenticateDiscovery(request, resource, clientIds),
+				}
+			: {}),
 		...(externalIssuer ? { externalAuthorizationServer: externalIssuer } : {}),
 	};
 }
@@ -695,7 +719,7 @@ export function createFromEnv(
 		env,
 		options?.libraries,
 	);
-	const mcp = parseMcpConfig(env, externalIssuer);
+	const mcp = parseMcpConfig(env, externalIssuer, externalAuthenticator);
 	const configuredLoginPolicy =
 		authBackend(env) === 'oidc' && oidcLoginPolicySelected(env)
 			? options?.libraries?.oidcLoginPolicy
@@ -764,7 +788,7 @@ export function createFromEnv(
 		if (appProfileNotice) console.warn(appProfileNotice);
 		warnedUnsupportedProfileBackends.add(computeBackendValue);
 	}
-	const sourceControlAccounts = makeSourceControlAccounts(env, bucket);
+	const sourceControlAccounts = makeSourceControlAccounts(env, bucket, editorSandboxSharing);
 	const sourceControlConfig = makeSourceControl(env, sourceControlAccounts.githubAccounts, bucket);
 	const workspaceLimits = parseWorkspaceLimits(env);
 	const services = createServices(
@@ -780,6 +804,7 @@ export function createFromEnv(
 		metrics,
 		{
 			workspaceLimits,
+			htmlSnapshots: parseHtmlSnapshots(env),
 			backgroundWork: options?.backgroundWork,
 			tracing: options?.tracing,
 			repositoryHosts: sourceControlConfig.sourceControl?.repositoryHosts,
@@ -888,6 +913,10 @@ export function createFromEnv(
 			startupTimeoutMs: parseSecondsEnv(env, 'MARIMOHUB_SANDBOX_STARTUP_TIMEOUT_SECONDS'),
 			exposure,
 			auth: parseSandboxAuth(env.MARIMOHUB_SANDBOX_AUTH),
+			personalOAuth: parsePersonalOAuthConfig(
+				env.MARIMOHUB_PERSONAL_OAUTH_PROFILES,
+				env.MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS,
+			),
 			appBaseUrl: env.MARIMOHUB_APP_BASE_URL,
 			persistWorkspace: parsePersistWorkspace(env),
 			automaticThumbnails: parseBool(env, 'MARIMOHUB_AUTOMATIC_THUMBNAILS', true),
@@ -915,6 +944,9 @@ export function createFromEnv(
 			defaultRole: parseDefaultRole(env),
 			viewerMode: parseViewerMode(env),
 			editorSandboxSharing,
+			chatTraceCaptureContent: parseBool(env, 'MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT', true),
+			chatTraceEndpoints: parseList(env.MARIMOHUB_CHAT_TRACE_ENDPOINTS),
+			chatMcpEndpoints: parseList(env.MARIMOHUB_CHAT_MCP_ENDPOINTS),
 			allowedOrigins: parseList(env.MARIMOHUB_ALLOWED_ORIGINS),
 			superAdmins: parseList(env.MARIMOHUB_SUPER_ADMINS),
 			...(projectCreationRestricted(env) ? { projectCreationRestricted: true } : {}),

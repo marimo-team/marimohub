@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   catalog-conformance:
-    runs-on: ${{ vars.CI_RUNNER_SMALL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER_LARGE || vars.CI_RUNNER_SMALL || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -35,6 +35,11 @@ jobs:
 
       - name: Start catalog servers
         run: |
+          docker run -d --name trino -p 18080:8080 trinodb/trino:483 &
+          trino_pid=$!
+          docker run -d --name clickhouse -p 18123:8123 \
+            -e CLICKHOUSE_SKIP_USER_SETUP=1 clickhouse/clickhouse-server:26.2 &
+          clickhouse_pid=$!
           docker compose -f scripts/dev-services/compose.yaml up -d
           set +e
           docker compose -f scripts/dev-services/compose.yaml wait iceberg-seed
@@ -46,9 +51,6 @@ jobs:
             docker logs "$iceberg_seed_container"
             exit 1
           fi
-          docker run -d --name trino -p 18080:8080 trinodb/trino:483
-          docker run -d --name clickhouse -p 18123:8123 \
-            -e CLICKHOUSE_SKIP_USER_SETUP=1 clickhouse/clickhouse-server:26.2
           mkdir -p "$RUNNER_TEMP/postgres-certs"
           openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
             -keyout "$RUNNER_TEMP/postgres-certs/ca.key" \
@@ -78,6 +80,8 @@ jobs:
           docker run -d --name postgres-plain -p 15433:5432 \
             -e POSTGRES_PASSWORD=adminpass -e POSTGRES_DB=hubtest \
             postgres:18.6-alpine3.23
+          wait "$trino_pid"
+          wait "$clickhouse_pid"
 
       - name: Wait for catalog servers
         run: |

@@ -1,45 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
-import {
-	SourceControlAccountService,
-	AesGcmSecretCodec,
-	OAUTH_RATE_LIMITS,
-} from '@marimo-hub/core';
+import { OAUTH_RATE_LIMITS } from '@marimo-hub/core';
 import { ACTOR, uid } from '@marimo-hub/core/testing';
-import type { SourceControlAccountProvider } from '@marimo-hub/core/ports/source-control-account';
+import { makeTestGitHubAccount } from '../testing/githubAccount';
 import { createInitializedBucket, createTestApi, expectOk } from '../testing';
 
 async function setup(mode: 'app' | 'user' = 'user') {
 	const bucket = await createInitializedBucket();
-	const provider: SourceControlAccountProvider = {
-		provider: 'github',
-		origin: 'https://github.com',
-		clientId: 'test',
-		authorizationUrl: ({ state }) => `https://github.com/login/oauth/authorize?state=${state}`,
-		exchange: vi.fn(async () => ({
-			accessToken: 'secret-access',
-			refreshToken: 'secret-refresh',
-			expiresAt: Date.now() + 3600000,
-			refreshExpiresAt: Date.now() + 86400000,
-		})),
-		refresh: vi.fn(),
-		identity: vi.fn(async () => ({ id: '123', login: 'alice' })),
-		revoke: vi.fn(async () => {}),
-	};
-	const accounts = new SourceControlAccountService(
-		bucket,
-		new AesGcmSecretCodec({
-			kek: '0123456789abcdef1032547698badcfeffeeddccbbaa99887766554433221100',
-		}),
-		provider,
-		'https://hub.example/api/v1/me/github/callback',
-	);
+	const { accounts, provider } = makeTestGitHubAccount(bucket);
 	const api = createTestApi({
 		bucket,
 		deps: { githubPublishActor: mode, githubAccounts: accounts },
 	});
 	const startConnection = async () => {
 		const response = await api.request('POST', '/me/github/connect');
-		const { url } = await expectOk<{ url: string }>(response);
+		const { url } = await expectOk(response, 'auth.github.connect');
 		const cookie = response.headers.get('set-cookie')!;
 		return {
 			response,
@@ -63,9 +37,10 @@ describe('GitHub account routes', () => {
 		expect(callback.status).toBe(302);
 		expect(callback.headers.get('location')).toBe('/account/github');
 		expect(callback.headers.get('referrer-policy')).toBe('no-referrer');
-		const status = await expectOk(await f.request('GET', '/me/github'));
+		const status = await expectOk(await f.request('GET', '/me/github'), 'auth.github.status');
 		expect(status).toEqual({
 			enabled: true,
+			user_token_delivery: 'off',
 			account: { login: 'alice', account_id: '123', connected: true },
 		});
 		expect(JSON.stringify(status)).not.toContain('secret');
@@ -83,7 +58,9 @@ describe('GitHub account routes', () => {
 		const f = await setup('app');
 		const state = new URL(await f.accounts.begin(ACTOR, 'browser')).searchParams.get('state')!;
 		await f.accounts.complete(ACTOR, 'browser', state, 'code');
-		expect((await expectOk(await f.request('GET', '/me/github'))).enabled).toBe(false);
+		expect(
+			(await expectOk(await f.request('GET', '/me/github'), 'auth.github.status')).enabled,
+		).toBe(false);
 		expect((await f.request('POST', '/me/github/connect')).status).toBe(404);
 		expect(await expectOk(await f.request('DELETE', '/me/github'))).toEqual({
 			remote_revocation_confirmed: true,
@@ -139,6 +116,7 @@ it('does not link or disconnect another hub user through a shared browser cookie
 	);
 	expect(await expectOk(await other.request('GET', '/me/github'))).toEqual({
 		enabled: true,
+		user_token_delivery: 'off',
 		account: null,
 	});
 	await expectOk(await other.request('DELETE', '/me/github'));

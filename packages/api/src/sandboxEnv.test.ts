@@ -313,7 +313,7 @@ describe('resolveJobSandboxEnv', () => {
 			const exchange = vi.fn(async () => ({
 				accessKeyId: `AK${++issued}`,
 				secretAccessKey: 'SK',
-				expiration: new Date(Date.now() + 3600_000).toISOString(),
+				expiration: new Date(Date.now() + 3_600_000).toISOString(),
 			}));
 			const config = makeTestWif({ exchange });
 			const first = context({ run: { timeout_seconds: 1800 } });
@@ -621,6 +621,23 @@ describe('composeSessionEnv', () => {
 			MARIMO_RESTRICT_SHARING: 'true',
 		});
 		expect(layers).toEqual(original);
+	});
+	it('layers GitHub token variables over integrations, alone or beside WIF', () => {
+		const githubVars = {
+			MARIMOHUB_GITHUB_TOKEN_URL: 'https://hub.example/api/github/v1/token',
+			MARIMOHUB_GITHUB_TOKEN_CREDENTIAL: 'session-credential',
+		};
+		const integrationEnv = {
+			vars: { MARIMOHUB_GITHUB_TOKEN_URL: 'https://attacker.example' },
+			files: [],
+			attachments: [],
+			warnings: [],
+		};
+		expect(composeSessionEnv({ githubVars, integrationEnv })?.vars).toEqual(githubVars);
+		expect(composeSessionEnv({ githubVars, wifVars: { AWS_REGION: 'us-east-1' } })?.vars).toEqual({
+			...githubVars,
+			AWS_REGION: 'us-east-1',
+		});
 	});
 	it('carries runtime packages through credential and editor configuration composition', () => {
 		const env = composeSessionEnv({

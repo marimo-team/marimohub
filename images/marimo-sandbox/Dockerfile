@@ -7,7 +7,7 @@
 # 3.14 forces a source build that needs a compiler absent from -slim.
 FROM python:3.13-slim@sha256:2d44738ebf4ce5f63b9d9ea871e9c7cfdc0426f7b0c97cac915fd88ded1d86bb AS base
 
-ARG MARIMO_VERSION=0.26.0
+ARG MARIMO_VERSION=0.26.1
 ENV MARIMO_VERSION=${MARIMO_VERSION}
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.1@sha256:cf4eedcaa81655197f625739489effcbe71b61ceb1506f332c3facae5deceded /uv /uvx /usr/local/bin/
@@ -76,6 +76,7 @@ RUN cd /tmp \
 RUN python3 -m compileall -j 0 -q /usr/local/lib/python3.13 || true
 
 COPY --from=notebook_bridge src/runtime.generated.ts /tmp/notebook-bridge.ts
+COPY --chmod=755 marimohub /usr/local/bin/marimohub
 COPY install-bridge.py /tmp/install-bridge.py
 RUN python3 /tmp/install-bridge.py /tmp/notebook-bridge.ts \
  && rm /tmp/install-bridge.py /tmp/notebook-bridge.ts \
@@ -99,6 +100,11 @@ ENV HOME=/home/appuser
 RUN python /tmp/bake_duckdb.py \
  && . /etc/profile.d/duckdb-extensions.sh \
  && rm /tmp/bake_duckdb.py
+
+COPY --chown=appuser:appuser marimo-pair /home/appuser/.agents/skills/marimo-pair
+RUN mkdir -p "$HOME/.claude/skills" \
+ && ln -s ../../.agents/skills/marimo-pair "$HOME/.claude/skills/marimo-pair" \
+ && marimo pair --help >/dev/null
 
 WORKDIR /workspace
 
@@ -154,14 +160,11 @@ RUN case "${TARGETARCH:-amd64}" in \
  && rm -rf /var/lib/apt/lists/*
 
 USER appuser
-COPY --chown=appuser:appuser marimo-pair /home/appuser/.agents/skills/marimo-pair
-RUN marimo pair --help >/dev/null
 
 FROM vscode AS tools
 
 USER root
 COPY --from=opencode /usr/local/bin/opencode /usr/local/bin/opencode
-COPY --from=opencode --chown=appuser:appuser /home/appuser/.agents/skills /home/appuser/.agents/skills
 RUN apt-get update \
  && apt-get install -y --no-install-recommends jq ripgrep \
  && rm -rf /var/lib/apt/lists/*

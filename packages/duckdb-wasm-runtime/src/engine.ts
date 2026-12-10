@@ -1,5 +1,8 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { fileURLToPath } from 'node:url';
 import * as duckdb from '@duckdb/duckdb-wasm/blocking';
+import type { Field, Schema } from 'apache-arrow';
+import { DataType } from 'apache-arrow';
 import type { DataQueryExecution, DataQueryResult } from '@marimo-hub/core/data-query-contracts';
 import type { DuckDBPreviewProgram } from '@marimo-hub/core/data-preview-programs';
 import type { TablePreview } from '@marimo-hub/core/ports/integrations';
@@ -133,7 +136,7 @@ export class BlockingDuckDBEngine {
 				connection.query('BEGIN TRANSACTION READ ONLY');
 				transactionOpen = true;
 				userStatementStarted = true;
-				const result = await connection.send(
+				const result = await connection.send<Record<string, DataType>>(
 					`SELECT * FROM (${statement}\n) AS "__marimohub_query" LIMIT ${maxRows + 1}`,
 					true,
 				);
@@ -233,10 +236,16 @@ function closeReadOnlyConnection(
 	return cleanupError;
 }
 
+interface PreviewTable {
+	schema: Schema<Record<string, DataType>>;
+	numRows: number;
+	getChildAt(index: number): { get(index: number): unknown } | null;
+}
+
 function runStatement(
 	connection: Connection,
 	statement: DuckDBPreviewProgram['query'],
-): ReturnType<Connection['query']> {
+): PreviewTable {
 	if (!statement.params || statement.params.length === 0) return connection.query(statement.text);
 	const prepared = connection.prepare(statement.text);
 	try {
@@ -283,15 +292,19 @@ function classifyUserStatementError(error: unknown): unknown {
 	return error;
 }
 
-function normalizeResult(
-	result: ReturnType<ReturnType<Database['connect']>['query']>,
-): TablePreview {
+function* tableRows(table: PreviewTable): Generator<unknown[]> {
+	const fields = table.schema.fields.map((field, index) => ({
+		type: field.type,
+		column: table.getChildAt(index)!,
+	}));
+	for (let index = 0; index < table.numRows; index++) {
+		yield fields.map(({ type, column }) => jsonValue(column.get(index), type));
+	}
+}
+
+function normalizeResult(result: PreviewTable): TablePreview {
 	const columns = result.schema.fields.map((field) => field.name);
-	const dateColumns = result.schema.fields.map((field) => field.type.typeId === 8);
-	const rows = result.toArray().map((row) => {
-		const record = row.toJSON() as Record<string, unknown>;
-		return columns.map((column, index) => jsonValue(record[column], dateColumns[index]));
-	});
+	const rows = [...tableRows(result)];
 	const preview = { columns, rows };
 	if (new TextEncoder().encode(JSON.stringify(preview)).byteLength > MAX_RESULT_BYTES) {
 		throw new Error('DuckDB-Wasm result exceeded the response limit.');
@@ -305,7 +318,6 @@ function normalizeQueryResultStream(
 	maxBytes: number,
 ): DataQueryResult {
 	const columns = result.schema.fields.map((field) => field.name);
-	const dateColumns = result.schema.fields.map((field) => field.type.typeId === 8);
 	const rows: unknown[][] = [];
 	let truncated = false;
 	let stopped = false;
@@ -317,16 +329,12 @@ function normalizeQueryResultStream(
 		);
 	}
 	for (const batch of result) {
-		for (const row of batch) {
+		for (const normalized of tableRows(batch)) {
 			if (rows.length === maxRows) {
 				truncated = true;
 				stopped = true;
 				break;
 			}
-			const record = row.toJSON() as Record<string, unknown>;
-			const normalized = columns.map((column, index) =>
-				jsonValue(record[column], dateColumns[index]),
-			);
 			const rowBytes = new TextEncoder().encode(JSON.stringify(normalized)).byteLength;
 			const separatorBytes = rows.length === 0 ? 0 : 1;
 			if (responseBytes + separatorBytes + rowBytes > maxBytes) {
@@ -353,22 +361,42 @@ function queryResponseBaseBytes(columns: string[]): number {
 	return new TextEncoder().encode(serialized).byteLength;
 }
 
-function jsonValue(value: unknown, dateValue = false): unknown {
+function jsonValue(value: unknown, type?: DataType): unknown {
+	if (type && DataType.isDecimal(type) && value instanceof Uint32Array) {
+		const scale = type.scale;
+		const integer = value.toString();
+		if (scale === 0) return integer;
+		if (scale < 0) return integer + '0'.repeat(-scale);
+		const negative = integer.startsWith('-');
+		const digits = (negative ? integer.slice(1) : integer).padStart(scale + 1, '0');
+		return `${negative ? '-' : ''}${digits.slice(0, -scale)}.${digits.slice(-scale)}`;
+	}
 	if (typeof value === 'bigint') return value.toString();
-	if (typeof value === 'number' && dateValue) {
+	if (typeof value === 'number' && type && DataType.isDate(type)) {
 		return new Date(value).toISOString();
 	}
 	if (typeof value === 'number') return Number.isFinite(value) ? value : null;
 	if (value instanceof Date) return value.toISOString();
 	if (value instanceof Uint8Array) return Buffer.from(value).toString('base64');
-	if (Array.isArray(value)) return value.map((item) => jsonValue(item));
-	if (value && typeof value === 'object' && isIterable(value)) {
-		return Array.from(value, (item) => jsonValue(item));
-	}
-	if (value && typeof value === 'object') {
+	if (type && DataType.isStruct(type) && isRecord(value)) {
+		const row = value;
 		return Object.fromEntries(
-			Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, jsonValue(item)]),
+			type.children.map((field: Field<DataType>) => [
+				field.name,
+				jsonValue(row[field.name], field.type),
+			]),
 		);
+	}
+	const child: Field<DataType> | undefined =
+		type && (DataType.isList(type) || DataType.isFixedSizeList(type))
+			? type.children[0]
+			: undefined;
+	if (Array.isArray(value)) return value.map((item) => jsonValue(item, child?.type));
+	if (value && typeof value === 'object' && isIterable(value)) {
+		return Array.from(value, (item) => jsonValue(item, child?.type));
+	}
+	if (isRecord(value)) {
+		return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, jsonValue(item)]));
 	}
 	return value;
 }

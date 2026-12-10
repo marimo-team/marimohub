@@ -1,3 +1,4 @@
+import { browseGitHubRepository } from './githubBrowse';
 import type { GitHubUserCredential } from './githubSignedCommit';
 import { ConflictError, UnavailableError, ValidationError } from '@marimo-hub/core/errors';
 import type {
@@ -22,7 +23,9 @@ import {
 	validateCommitIdentity,
 } from './githubValidation';
 
-type Input<M extends keyof WorkingBranchWriter> = Parameters<WorkingBranchWriter[M]>[0];
+type Input<M extends keyof WorkingBranchWriter> = Parameters<
+	NonNullable<WorkingBranchWriter[M]>
+>[0];
 type Pull = NonNullable<WorkingBranchInspection['changeRequest']> & { headCommit: string };
 
 function workingBranch(branch: string): void {
@@ -47,11 +50,15 @@ export class GitHubWorkingBranches implements WorkingBranchWriter {
 		private readonly user?: GitHubUserCredential,
 	) {}
 
-	private async context(coordinate: string, access: 'preview' | 'write' = 'write') {
+	private async context(
+		coordinate: string,
+		access: 'preview' | 'write' | 'read' = 'write',
+		signal?: AbortSignal,
+	) {
 		const { owner, repo } = parseRepository(coordinate, this.client.origin);
 		const token = this.user
 			? await this.user.token()
-			: await this.client.installationToken(owner, repo, access);
+			: await this.client.installationToken(owner, repo, access, signal);
 		return {
 			owner,
 			repo,
@@ -59,6 +66,11 @@ export class GitHubWorkingBranches implements WorkingBranchWriter {
 			base: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
 			repository: new GitHubRepositoryWriter(this.client, owner, repo, token, this.user),
 		};
+	}
+
+	async browse(input: Input<'browse'>) {
+		const { base, token } = await this.context(input.repository, 'read', input.signal);
+		return browseGitHubRepository(this.client, base, token, input.selection, input.signal);
 	}
 
 	async createBranch(input: Input<'createBranch'>): Promise<{ commit: string }> {
@@ -219,14 +231,9 @@ export class GitHubWorkingBranches implements WorkingBranchWriter {
 			if (pull.number !== input.changeRequestNumber || pull.headBranch !== input.branch) {
 				throw new ConflictError('The pull request no longer tracks this working branch');
 			}
-			const { headCommit: _headCommit, ...metadata } = pull;
-			changeRequest = metadata;
+			changeRequest = pull;
 		} else {
-			const pull = await this.findPull(ctx, input.branch);
-			if (pull) {
-				const { headCommit: _headCommit, ...metadata } = pull;
-				changeRequest = metadata;
-			}
+			changeRequest = await this.findPull(ctx, input.branch);
 		}
 		return { headCommit, containsCommit, ...(changeRequest ? { changeRequest } : {}) };
 	}
@@ -247,17 +254,26 @@ export class GitHubWorkingBranches implements WorkingBranchWriter {
 		}
 		const ctx = await this.context(input.repository);
 		const findExisting = () => this.findPull(ctx, input.headBranch, input.baseBranch);
-		const result = (pull: Pull): OpenChangeRequestResult => ({
-			number: pull.number,
-			url: pull.url,
-			headBranch: pull.headBranch,
-			headCommit: pull.headCommit,
-		});
+		const assertReviewedHead = (head: string) => {
+			if (input.expectedHeadCommit !== undefined && head !== input.expectedHeadCommit)
+				throw new ConflictError('The branch changed while opening its pull request');
+		};
+		const result = (pull: Pull): OpenChangeRequestResult => {
+			assertReviewedHead(pull.headCommit);
+			return {
+				number: pull.number,
+				url: pull.url,
+				headBranch: pull.headBranch,
+				headCommit: pull.headCommit,
+			};
+		};
 		const existing = await findExisting();
 		if (existing) return result(existing);
-		if (!(await ctx.repository.getRef(input.headBranch))) {
+		const head = await ctx.repository.getRef(input.headBranch);
+		if (!head) {
 			throw new ConflictError('The working branch was deleted');
 		}
+		assertReviewedHead(head);
 		const response = await this.client.request(
 			`${ctx.base}/pulls`,
 			this.user ? await this.user.token() : ctx.token,

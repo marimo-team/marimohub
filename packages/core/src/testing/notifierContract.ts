@@ -38,15 +38,14 @@ export function notifierContract(
 			await expect(notifier.deliver(notification)).resolves.toBe(expected.broadcast);
 		});
 
-		it.each(Object.entries(CONTRACT_SEED))(
+		it.each(['personal', 'broadcast'] as const)(
 			'delivers a schema-valid %s seed with the documented outcome',
-			async (audience, notification) => {
+			async (audience) => {
+				const notification = CONTRACT_SEED[audience];
 				expect(NotificationSchema.safeParse(notification).success).toBe(true);
 				const snapshot = structuredClone(notification);
 				notifier = makeNotifier();
-				await expect(notifier.deliver(notification)).resolves.toBe(
-					expected[audience as keyof typeof CONTRACT_SEED],
-				);
+				await expect(notifier.deliver(notification)).resolves.toBe(expected[audience]);
 				expect(notification).toEqual(snapshot);
 			},
 		);

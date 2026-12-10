@@ -205,6 +205,22 @@ describe('GitHub working branches', () => {
 		]);
 	});
 
+	it.each([undefined, 17])(
+		'reports both observed heads when PR %s advances after the ref read',
+		async (changeRequestNumber) => {
+			const { writer } = setup((url) => {
+				if (url.pathname.includes('/git/ref/')) return response({ object: { sha: base } });
+				return response(changeRequestNumber === undefined ? [pull()] : pull());
+			});
+			expect(
+				await writer.inspectBranch({ repository: coordinate, branch, changeRequestNumber }),
+			).toMatchObject({
+				headCommit: base,
+				changeRequest: { headCommit: commit },
+			});
+		},
+	);
+
 	it('finds the pull request after its head branch is deleted', async () => {
 		const { writer } = setup((url) =>
 			url.pathname.endsWith('/pulls') ? response([pull({ state: 'closed' })]) : response({}, 404),
@@ -249,7 +265,7 @@ describe('GitHub working branches', () => {
 		);
 		const permissions = () =>
 			fetcher.mock.calls
-				.filter(([url]) => String(url).endsWith('/access_tokens'))
+				.filter(([url]) => url.endsWith('/access_tokens'))
 				.map(
 					([, init]) => (JSON.parse(String(init?.body)) as { permissions: unknown }).permissions,
 				);

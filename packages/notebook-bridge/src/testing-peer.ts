@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { NAMESPACE } from './protocol';
 
 export interface WireRequest {
@@ -42,10 +43,16 @@ export function wirePeer(port: MessagePort, connectionId: string, timeoutMs = 1_
 		if (closed) throw new Error('Wire peer is disposed');
 		port.postMessage(JSON.stringify({ namespace: NAMESPACE, connectionId, packet }));
 	};
-	port.onmessage = (event) => {
-		const { packet } = JSON.parse(event.data) as {
-			packet: WireRequest | { t: 's'; i: string; r: unknown };
-		};
+	port.onmessage = (event: MessageEvent<unknown>) => {
+		if (typeof event.data !== 'string') return;
+		const { packet } = z
+			.object({
+				packet: z.discriminatedUnion('t', [
+					z.object({ t: z.literal('q'), i: z.string(), m: z.string(), a: z.array(z.unknown()) }),
+					z.object({ t: z.literal('s'), i: z.string(), r: z.unknown().optional() }),
+				]),
+			})
+			.parse(JSON.parse(event.data));
 		if (packet.t === 'q') {
 			const pending = waiting.values().next().value;
 			if (pending) pending.resolve(packet);
@@ -72,7 +79,7 @@ export function wirePeer(port: MessagePort, connectionId: string, timeoutMs = 1_
 			try {
 				send({ t: 'q', i: key, m: method, a: args });
 			} catch (error) {
-				responses.get(key)?.reject(error as Error);
+				responses.get(key)?.reject(error instanceof Error ? error : new Error(String(error)));
 			}
 			return result;
 		},

@@ -124,6 +124,11 @@ export const serviceUrlField = () =>
 				'A valid http(s) base URL with an authority, no userinfo, query, fragment, or port 0',
 		});
 
+export const httpsEndpointField = () =>
+	serviceUrlField()
+		.max(2048)
+		.regex(/^https:\/\//, 'Use an HTTPS endpoint');
+
 /** Appends a path to a configured base URL, tolerating a trailing slash. */
 export function serviceUrl(base: string, path: string): string {
 	const url = new URL(base);
@@ -407,7 +412,7 @@ export interface ConnectionRender {
  */
 export function renderConnection(spec: ConnectionRender): RenderOutput {
 	const prefix = `MARIMOHUB_${spec.tool}_${envSegment(spec.instanceName)}`;
-	const secret = new Set(spec.secretFields ?? []);
+	const secret = new Set(spec.secretFields);
 	const env: Record<string, string> = {};
 	const descriptor: Record<string, unknown> = {};
 

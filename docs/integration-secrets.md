@@ -152,7 +152,7 @@ A locator uses `namespace/secret-name#data-key`. The namespace and Secret name
 must match one policy rule. For example, use
 `connections/provider-a#access-key-id` with `backend: k8s`.
 
-Each referenced Secret must opt in with this label:
+Set the integration opt-in label on each referenced Secret and its source manifest.
 
 ```yaml
 apiVersion: v1
@@ -161,15 +161,15 @@ metadata:
   name: provider-a
   namespace: connections
   labels:
-    marimohub.io/integration-secret: 'true'
+    hub.marimo.io/integration-secret: 'true'
 type: Opaque
 stringData:
   access-key-id: example
   secret-access-key: example
 ```
 
-The resolver denies a Secret with a missing or different label. Project access
-exists only in the deployment policy, not in Secret metadata.
+During mixed-version rollouts, retain `marimohub.io/integration-secret: 'true'`
+alongside the required label for replicas that still read it.
 
 In Kubernetes, the resolver uses the pod ServiceAccount. Outside Kubernetes, it
 uses the default kubeconfig. It needs only `get` access to allowed Secrets.

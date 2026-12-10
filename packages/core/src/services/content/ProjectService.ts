@@ -3,7 +3,9 @@ import {
 	writeRetentionCursor,
 	retentionBatch,
 } from '../catalog/retentionCursor';
+import { canonicalJson } from '../../internal/canonicalJson';
 import { WorkingBranchStore } from './workingBranchRecords';
+import { readFsSnapshot } from './filesystemSnapshots';
 import { PROJECT_ACCESS_VERSION } from './projectAccess';
 import type { MigrationBatch, MigrationContext } from '../catalog/MigrationService';
 import { ResumableUploads } from './ResumableUploads';
@@ -41,8 +43,8 @@ import {
 	PreconditionFailedError,
 	ValidationError,
 } from '../../errors';
-import { createProjectId, createSnapshotId, NotebookId, SYSTEM_ACTOR } from '../../ids';
-import type { ProjectId, SnapshotId, UserId } from '../../ids';
+import { createProjectId, createSnapshotId, NotebookId, ProjectId, SYSTEM_ACTOR } from '../../ids';
+import type { SnapshotId, UserId } from '../../ids';
 import { noopMetrics } from '../../ports/metrics';
 import type { Metrics } from '../../ports/metrics';
 import { paths } from '../../paths';
@@ -142,10 +144,15 @@ function higherRole(a: Role, b: Role): Role {
 	return roleAtLeast(a, b) ? a : b;
 }
 
+function inviteEmail(email: string | undefined): string {
+	if (email === undefined) throw new ValidationError('Expected an email invitation.');
+	return email;
+}
+
 function selectorAfterClaims(member: ProjectMember, claimed: ClaimedInviteRows): MemberSelector {
 	if (member.group !== undefined) return { group: member.group };
 	if (member.user_id !== undefined) return member.user_id;
-	const email = member.email as string;
+	const email = inviteEmail(member.email);
 	return claimed.userIdsByEmail.get(normalizeEmail(email)) ?? email;
 }
 
@@ -198,7 +205,7 @@ async function resolveInviteRows(
 			continue;
 		}
 
-		const email = normalizeEmail(member.email as string);
+		const email = normalizeEmail(inviteEmail(member.email));
 		const userId = userIdsByEmail.get(email);
 		if (userId === undefined) {
 			output.push(member);
@@ -243,11 +250,11 @@ export class ProjectService {
 	private readonly projectCache: MetadataCache<Project>;
 
 	constructor(
-		private bucket: Bucket,
-		private catalog: CatalogService,
-		private metrics: Metrics = noopMetrics,
-		private resolveIdentitiesByEmail: InviteIdentityResolver = async () => new Map(),
-		private deepLinks = new DeepLinkService(bucket, metrics),
+		private readonly bucket: Bucket,
+		private readonly catalog: CatalogService,
+		private readonly metrics: Metrics = noopMetrics,
+		private readonly resolveIdentitiesByEmail: InviteIdentityResolver = async () => new Map(),
+		private readonly deepLinks = new DeepLinkService(bucket, metrics),
 	) {
 		this.projectCache = new MetadataCache(bucket, METADATA_CACHE_MAX_ENTRIES, undefined, metrics, {
 			cache: 'project',
@@ -410,12 +417,20 @@ export class ProjectService {
 		);
 	}
 
-	async createProject(input: CreateProjectInput, actor: UserId): Promise<Project> {
-		const id = createProjectId();
+	async createProject(
+		input: CreateProjectInput,
+		actor: UserId,
+		requestedId?: ProjectId,
+	): Promise<Project> {
+		const id = requestedId === undefined ? createProjectId() : ProjectId.parse(requestedId);
+		const key = paths.project(id).meta;
+		if (requestedId && (await this.catalog.getCurrentSnapshotEntry()).byProjectId.has(id))
+			throw new ConflictError('Project already exists');
+		let preparedEtag: string | undefined;
 		const now = new Date().toISOString();
 		const name = normalizeProjectName(input.name);
 
-		const project: Project = {
+		let project: Project = {
 			schema_version: 1,
 			id,
 			name,
@@ -429,32 +444,59 @@ export class ProjectService {
 			federation: input.federation,
 		};
 
-		// Write the project meta blob, then record it in the catalog. If the catalog
-		// write fails the project is unreferenced, so the saga compensates by deleting
-		// the orphaned blob.
+		// Keep host-selected metadata after an interrupted create so the same owner can resume.
 		await saga(metricsObserver(this.metrics, 'saga.project_create'))
 			.step('write_meta', {
-				do: () => this.bucket.put(paths.project(id).meta, JSON.stringify(project)),
-				compensate: () => this.bucket.delete(paths.project(id).meta),
+				do: async () => {
+					try {
+						const written = await this.bucket.put(key, JSON.stringify(project), {
+							onlyIfNotExists: true,
+						});
+						preparedEtag = written.etag;
+					} catch (error) {
+						if (!(error instanceof PreconditionFailedError)) throw error;
+						const existing = requestedId && (await this.bucket.get(key));
+						if (!existing) throw new ConflictError('Project already exists');
+						const stored = await readStored(ProjectSchema, existing, key);
+						if (
+							canonicalJson(stored) !==
+							canonicalJson({
+								...project,
+								created_at: stored.created_at,
+								updated_at: stored.created_at,
+							})
+						)
+							throw new ConflictError('Project already exists');
+						project = stored;
+						preparedEtag = existing.etag;
+					}
+				},
+				compensate: requestedId ? undefined : () => this.bucket.delete(key),
 			})
 			.step('catalog', () =>
 				this.catalog.mutateSnapshot(
 					'project.create',
 					actor,
-					(snap: Snapshot) => ({
-						...snap,
-						projects: [
-							...snap.projects,
-							{
-								...projectCatalogPatch(project, project),
-								id,
-								owner: actor,
-								created_at: now,
-								notebook_count: 0,
-								notebooks: [],
-							},
-						],
-					}),
+					async (snap: Snapshot) => {
+						if (snap.projects.some((entry) => entry.id === id))
+							throw new ConflictError('Project already exists');
+						if (requestedId && (await this.bucket.head(key))?.etag !== preparedEtag)
+							throw new ConflictError('Project changed during creation');
+						return {
+							...snap,
+							projects: [
+								...snap.projects,
+								{
+									...projectCatalogPatch(project, project),
+									id,
+									owner: actor,
+									created_at: project.created_at,
+									notebook_count: 0,
+									notebooks: [],
+								},
+							],
+						};
+					},
 					{ project_id: id },
 				),
 			)
@@ -695,7 +737,7 @@ export class ProjectService {
 					throw new ConflictError(`${userId ?? email} is already a member of project ${id}`);
 				}
 				const row: ProjectMember =
-					userId !== undefined ? { user_id: userId, role } : { email: email as string, role };
+					userId !== undefined ? { user_id: userId, role } : { email: inviteEmail(email), role };
 				return [...claimed.members, row];
 			},
 			actor,
@@ -1013,7 +1055,7 @@ export class ProjectService {
 					(await this.catalog.getCurrentSnapshot()).projects.find((p) => p.id === id)?.notebooks ??
 					[];
 				await mapWithConcurrency(notebooks, BUCKET_SCAN_CONCURRENCY, (nb) =>
-					ThumbnailService.retire(this.bucket, id, nb.id).catch((error) => {
+					ThumbnailService.retire(this.bucket, id, nb.id).catch((error: unknown) => {
 						logOperationalError(
 							'thumbnails.cleanup_failed',
 							{ operation: 'retire', project_id: id, notebook_id: nb.id },
@@ -1043,7 +1085,7 @@ export class ProjectService {
 		await this.retireAppPoolsForDeletion(id);
 		await new WorkingBranchStore(this.bucket).retireProject(id);
 		await retireThumbnails();
-		await this.deepLinks.releaseProject(id).catch((error) => {
+		await this.deepLinks.releaseProject(id).catch((error: unknown) => {
 			logOperationalError('deep_links.cleanup_failed', { operation: 'releaseProject' }, error);
 		});
 		return snapshot ? { project: updated, mutationId: snapshot.snapshot_id } : null;
@@ -1075,7 +1117,11 @@ export class ProjectService {
 	 * mistake. Remove the snapshot entry only after cleanup succeeds so failures
 	 * remain discoverable by the GC sweep.
 	 */
-	async hardDeleteProject(id: ProjectId, maxDeletePages = Infinity): Promise<boolean> {
+	async hardDeleteProject(
+		id: ProjectId,
+		maxDeletePages = Infinity,
+		deleteSnapshot?: (snapshotId: string) => Promise<void>,
+	): Promise<boolean> {
 		const key = paths.project(id).meta;
 		const obj = await this.bucket.get(key);
 		const project = obj ? await readStored(ProjectSchema, obj, key) : null;
@@ -1105,6 +1151,20 @@ export class ProjectService {
 			const remaining = await this.bucket.list({ prefix, limit: 200 });
 			if (remaining.objects.length === 0) break;
 			if (page >= maxDeletePages) return false;
+			if (deleteSnapshot) {
+				for (const { key } of remaining.objects) {
+					const [folder, nid, file, ...rest] = key.slice(prefix.length).split('/');
+					if (
+						folder !== 'notebooks' ||
+						!NotebookId.is(nid) ||
+						file !== 'fs_snapshot.json' ||
+						rest.length > 0
+					)
+						continue;
+					const snapshot = await readFsSnapshot(this.bucket, key);
+					if (snapshot) await deleteSnapshot(snapshot.snapshot_id);
+				}
+			}
 			await this.bucket.delete(remaining.objects.map((object) => object.key));
 		}
 		await this.catalog.mutateSnapshot(
@@ -1125,6 +1185,7 @@ export class ProjectService {
 	 */
 	async sweepDeletedProjects(
 		retentionMs: number = DEFAULT_DELETED_PROJECT_RETENTION_MS,
+		deleteSnapshot?: (snapshotId: string) => Promise<void>,
 	): Promise<number> {
 		const snapshot = await this.catalog.getCurrentSnapshot();
 		const now = Date.now();
@@ -1163,7 +1224,7 @@ export class ProjectService {
 		)) {
 			if (Date.now() >= deadline) break;
 			try {
-				if (await this.hardDeleteProject(p.id, 5)) purged++;
+				if (await this.hardDeleteProject(p.id, 5, deleteSnapshot)) purged++;
 			} catch (error) {
 				logOperationalError(
 					'projects.cleanup_failed',

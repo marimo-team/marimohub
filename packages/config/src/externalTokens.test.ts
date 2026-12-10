@@ -1,6 +1,7 @@
 import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApi } from '@marimo-hub/api';
+import { postMcp } from '@marimo-hub/api/testing';
 import { generateServiceAccountToken, UserId } from '@marimo-hub/core';
 import { groupsExceedingBytes, groupsExceedingCount } from '@marimo-hub/core/testing/auth-groups';
 import { createFromEnv } from './index';
@@ -29,11 +30,23 @@ const env = {
 	MARIMOHUB_MCP: 'on',
 	MARIMOHUB_APP_BASE_URL: 'https://hub.example.com/hub/',
 };
+const gateway = {
+	sub: 'gateway',
+	client_id: 'gateway',
+	scope: 'mcp:discover',
+	email: undefined,
+	email_verified: undefined,
+	groups: undefined,
+};
 const mappedEnv = {
 	...env,
 	MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_SCOPE_GRANTS: 'hub-read=read,hub-edit=edit,hub-full=full',
 	MARIMOHUB_DEFAULT_ROLE: 'none',
 };
+const discoveryEnv = { ...env, MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS: 'first, gateway' };
+function gatewayHeaders(overrides: Record<string, unknown> = {}) {
+	return { Authorization: `Bearer ${accessToken({ ...gateway, ...overrides })}` };
+}
 function mappedTokenFixture() {
 	const deps = createFromEnv(mappedEnv);
 	const app = createApi(deps);
@@ -89,6 +102,134 @@ afterEach(() => {
 });
 
 describe('signed external tokens through the composition root', () => {
+	it('serves the deployed MCP catalog to a gateway without initializing the hub', async () => {
+		const deps = createFromEnv(discoveryEnv);
+		const app = createApi(deps);
+
+		const headers = gatewayHeaders();
+		const rpc = (body: unknown) =>
+			app.request('/mcp', {
+				method: 'POST',
+				headers: {
+					...headers,
+					'Content-Type': 'application/json',
+					Accept: 'application/json, text/event-stream',
+				},
+				body: JSON.stringify(body),
+			});
+		const meta = await app.request('/.well-known/oauth-protected-resource/mcp');
+		expect(await meta.json()).toMatchObject({
+			scopes_supported: expect.arrayContaining(['mcp:discover']),
+		});
+		const init = await postMcp(
+			app,
+			{
+				method: 'initialize',
+				params: {
+					protocolVersion: '2025-03-26',
+					capabilities: {},
+					clientInfo: { name: 'gateway', version: '1' },
+				},
+			},
+			headers,
+		);
+		expect(await init.text()).toContain('"serverInfo"');
+		expect((await rpc({ jsonrpc: '2.0', method: 'notifications/initialized' })).status).toBe(202);
+		const list = { method: 'tools/list' };
+		const result = await postMcp(app, list, headers);
+		expect(result.status).toBe(200);
+		const catalog = await result.text();
+		expect(catalog).toContain('"list_catalog"');
+		const call = {
+			jsonrpc: '2.0',
+			id: 2,
+			method: 'tools/call',
+			params: { name: 'list_catalog', arguments: {} },
+		};
+		expect((await rpc(call)).status).toBe(403);
+		expect((await rpc([{ jsonrpc: '2.0', id: 1, ...list }, call])).status).toBe(403);
+		expect((await app.request('/api/v1/projects', { headers })).status).toBe(401);
+		expect((await deps.bucket.list({})).objects).toEqual([]);
+		const userList = await postMcp(app, list, { Authorization: `Bearer ${accessToken()}` });
+		expect(await userList.text()).toBe(catalog);
+	});
+
+	it.each([
+		{ method: 'GET', status: 403 },
+		{ method: 'DELETE', status: 403 },
+		{ method: 'POST', body: '{', status: 400 },
+		{ method: 'POST', body: 'null', status: 403 },
+		{ method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 42 }), status: 403 },
+		{
+			method: 'POST',
+			body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'resources/list' }),
+			status: 403,
+		},
+		{
+			method: 'POST',
+			body: JSON.stringify({
+				jsonrpc: '2.0',
+				method: 'tools/call',
+				params: { name: 'list_catalog', arguments: {} },
+			}),
+			status: 403,
+		},
+	])('denies discovery request $method $body with $status', async ({ method, body, status }) => {
+		const deps = createFromEnv(discoveryEnv);
+		const app = createApi(deps);
+		const response = await app.request('/mcp', {
+			method,
+			body,
+			headers: {
+				...gatewayHeaders(),
+				Cookie: sessionCookie(),
+				'Content-Type': 'application/json',
+				Accept: 'application/json, text/event-stream',
+			},
+		});
+		expect(response.status).toBe(status);
+		expect((await deps.bucket.list()).objects).toEqual([]);
+	});
+
+	it('accepts a single audience and scope in array form for the second allowlisted client', async () => {
+		const app = createApi(createFromEnv(discoveryEnv));
+		const headers = gatewayHeaders({ aud: [audience], scope: ['mcp:discover'] });
+		expect((await postMcp(app, { method: 'tools/list' }, headers)).status).toBe(200);
+	});
+
+	it.each([
+		{ client_id: 'other' },
+		{ client_id: 'Gateway' },
+		{ client_id: undefined },
+		{ sub: undefined },
+		{ scope: 'MCP:DISCOVER' },
+		{ scope: ['mcp:discover', 'hub-full'] },
+		{ scope: [] },
+		{ aud: 'https://hub.example.com/mcp' },
+		{ scope: 'mcp:discover mcp:tools marimohub:full' },
+		{ aud: [audience, 'other-api'] },
+		{ aud: 'other-api' },
+		{ iss: 'other' },
+		{ exp: 1 },
+		{ cnf: {} },
+	])('rejects invalid gateway credentials %j on both surfaces', async (override) => {
+		const app = createApi(
+			createFromEnv({ ...mappedEnv, MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS: 'gateway' }),
+		);
+		const headers = {
+			Authorization: `Bearer ${accessToken({ client_id: 'gateway', scope: 'mcp:discover', ...override })}`,
+			Cookie: sessionCookie(),
+		};
+		expect((await postMcp(app, { method: 'tools/list' }, headers)).status).toBe(401);
+		expect((await app.request('/api/v1/me', { headers })).status).toBe(401);
+	});
+
+	it('requires an explicit discovery client allowlist', async () => {
+		const app = createApi(createFromEnv(env));
+		const headers = { Authorization: `Bearer ${accessToken({ scope: 'mcp:discover' })}` };
+		expect((await postMcp(app, { method: 'tools/list' }, headers)).status).toBe(401);
+	});
+
 	it('keeps service accounts, signed OIDC tokens, PATs, and browser sessions isolated', async () => {
 		const machine = await generateServiceAccountToken('deploy', 'key');
 		const deps = createFromEnv({
@@ -143,18 +284,29 @@ describe('signed external tokens through the composition root', () => {
 		const response = await app.request('/api/v1/me', { headers });
 		expect(response.status).toBe(200);
 		expect(await response.json()).toMatchObject({ success: true, data: { id: 'user-one' } });
-		const mcp = await app.request('/mcp', {
-			method: 'POST',
-			headers: {
-				...headers,
-				'Content-Type': 'application/json',
-				Accept: 'application/json, text/event-stream',
-			},
-			body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-		});
+		const mcp = await postMcp(app, { method: 'tools/list' }, headers);
 		expect(mcp.status).toBe(200);
 		expect(create).not.toHaveBeenCalled();
 		expect(verify).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ aud: 'hub-api', api: 200, mcp: 401 },
+		{ aud: audience, api: 401, mcp: 200 },
+		{ aud: [audience, 'hub-api'], api: 200, mcp: 200 },
+		{ aud: ['other', 'hub-api'], api: 200, mcp: 401 },
+		{ aud: ['hub-api', 'browser', audience], api: 401, mcp: 401 },
+		{ aud: 'https://hub.example.com/mcp', api: 401, mcp: 401 },
+		{ aud: [], api: 401, mcp: 401 },
+		{ aud: [audience, 42, 'hub-api'], api: 401, mcp: 401 },
+	])('checks the endpoint audience for $aud', async ({ aud, api, mcp }) => {
+		const app = createApi(
+			createFromEnv({ ...env, MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE: 'hub-api' }),
+		);
+		const headers = { Authorization: `Bearer ${accessToken({ aud })}`, Cookie: sessionCookie() };
+		expect((await app.request('/api/v1/me', { headers })).status).toBe(api);
+		const response = await postMcp(app, { method: 'tools/list' }, headers);
+		expect(response.status).toBe(mcp);
 	});
 
 	it.each([
@@ -233,22 +385,17 @@ describe('signed external tokens through the composition root', () => {
 	);
 
 	it('requires mcp:tools even when a mapped scope grants full access', async () => {
-		const { request } = mappedTokenFixture();
+		const app = createApi(createFromEnv(mappedEnv));
 		for (const [scope, status] of [
 			[['hub-full'], 401],
 			[['hub-full', 'mcp:tools'], 200],
 			[['mcp:tools'], 401],
 		] as const) {
-			const response = await request(
-				'/mcp',
-				{ scope },
+			const response = await postMcp(
+				app,
+				{ method: 'tools/list' },
 				{
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-						Accept: 'application/json, text/event-stream',
-					},
-					body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+					Authorization: `Bearer ${accessToken({ scope })}`,
 				},
 			);
 			expect(response.status).toBe(status);
@@ -303,7 +450,8 @@ it.each([
 		const deps = createFromEnv({
 			...env,
 			MARIMOHUB_AUTH_OIDC_ALLOWED_GROUPS: undefined,
-			MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS: '3600',
+			MARIMOHUB_AUTH_SESSION_TTL_SECONDS: '2592000',
+			MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS: '2592000',
 			...selection,
 		});
 		const app = createApi(deps);

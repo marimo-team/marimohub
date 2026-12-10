@@ -1,7 +1,8 @@
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { build } from 'vite-plus';
-import type { BridgeHandle } from '../src/protocol';
+import type { EditorView } from '../src/protocol';
+import type { createHostBridge } from '../src/host';
 import { NOTEBOOK_IFRAME_SANDBOX } from '../src/host';
 import { notebookPath, resolveNotebookPath } from '../src/path';
 import { notebookQueryParams } from '../src/query';
@@ -10,7 +11,8 @@ const excludedKeys = ['provider'];
 
 declare global {
 	interface Window {
-		bridge: BridgeHandle;
+		bridge: ReturnType<typeof createHostBridge>;
+		editorView?: EditorView;
 		connect: () => void;
 		navigateNotebook: (query: string) => void;
 		navigationBehavior: 'accept' | 'reject' | 'throw';
@@ -120,6 +122,7 @@ export async function harness(options: { sandboxBasePath?: string } = {}) {
    window.navigationBehavior = 'accept'; window.navigationRequests = 0;
    frame.addEventListener('load', () => window.loads++);
    window.connect = () => { window.bridge?.dispose(); window.bridge = createHostBridge({iframe: frame, origin: ${JSON.stringify(new URL(source).origin)}, sandboxUrl: ${JSON.stringify(sandboxUrl)}, excludedKeys,
+   ...(new URL(frame.src).searchParams.has('show-chrome') ? {onView: view => window.editorView = view} : {}),
    ...(navigationEnabled ? {
     appBaseUrl: location.origin + '/prefix/app/',
     onNavigateApp({slug, entries, hash}) {

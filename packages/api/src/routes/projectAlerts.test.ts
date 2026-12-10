@@ -47,8 +47,9 @@ describe('project alert destination routes', () => {
 			bucket,
 			deps: { projectAlerts: { store, dispatcher, maxDestinations: 10 } },
 		}).request;
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await request('POST', '/projects', { name: 'Alerts', description: '' }),
+			'projects.create',
 			201,
 		);
 		pid = project.id;
@@ -63,28 +64,31 @@ describe('project alert destination routes', () => {
 			userId,
 			deps: { projectAlerts: { store, dispatcher: localDispatcher, maxDestinations: 10 } },
 		});
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await api.request('POST', '/projects', { name: `Alerts ${userId}`, description: '' }),
+			'projects.create',
 			201,
 		);
-		const destination = await expectOk<any>(
+		const destination = await expectOk(
 			await api.request('POST', `/projects/${project.id}/alert-destinations`, {
 				name: 'Slack',
 				type: 'slack',
 				webhook_url: 'https://hooks.slack.com/services/local',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
 		return { ...api, pid: project.id, destination };
 	}
 
 	it('creates disabled redacted destinations with all kinds selected by default', async () => {
-		const destination = await expectOk<any>(
+		const destination = await expectOk(
 			await request('POST', `/projects/${pid}/alert-destinations`, {
 				name: 'Slack',
 				type: 'slack',
 				webhook_url: 'https://hooks.slack.com/services/secret',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
 
@@ -99,21 +103,21 @@ describe('project alert destination routes', () => {
 		expect(destination.kinds).toContain('member.group_added');
 		expect(destination.kinds).toContain('project.default_access_changed');
 		expect(destination).not.toHaveProperty('webhook_url');
-		expect(
-			await expectOk<{ items: any[]; next_cursor: string | null }>(
-				await request('GET', `/projects/${pid}/alert-destinations`),
-			),
-		).toEqual({ items: [destination], next_cursor: null });
+		expect(await expectOk(await request('GET', `/projects/${pid}/alert-destinations`))).toEqual({
+			items: [destination],
+			next_cursor: null,
+		});
 	});
 
 	it('requires a successful test before enabling', async () => {
-		const destination = await expectOk<any>(
+		const destination = await expectOk(
 			await request('POST', `/projects/${pid}/alert-destinations`, {
 				name: 'Slack',
 				type: 'slack',
 				kinds: ['project.deleted'],
 				webhook_url: 'https://hooks.slack.com/services/secret',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
 		await expectError(
@@ -127,44 +131,48 @@ describe('project alert destination routes', () => {
 			'CONFLICT',
 		);
 
-		const verified = await expectOk<any>(
+		const verified = await expectOk(
 			await request(
 				'POST',
 				`/projects/${pid}/alert-destinations/${destination.id}/test`,
 				undefined,
 				alertTestHeaders(destination.updated_at),
 			),
+			'alerts.destinations.test',
 		);
 		expect(verified.verified_at).not.toBeNull();
 		expect(dispatcher.test).toHaveBeenCalledOnce();
-		const enabled = await expectOk<any>(
+		const enabled = await expectOk(
 			await request(
 				'PATCH',
 				`/projects/${pid}/alert-destinations/${destination.id}`,
 				{ type: 'slack', enabled: true },
 				{ 'if-match': verified.updated_at },
 			),
+			'alerts.destinations.update',
 		);
 		expect(enabled.enabled).toBe(true);
 	});
 
 	it('tests without an If-Match precondition', async () => {
-		const destination = await expectOk<any>(
+		const destination = await expectOk(
 			await request('POST', `/projects/${pid}/alert-destinations`, {
 				name: 'Slack',
 				type: 'slack',
 				webhook_url: 'https://hooks.slack.com/services/secret',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
 
-		const verified = await expectOk<any>(
+		const verified = await expectOk(
 			await request(
 				'POST',
 				`/projects/${pid}/alert-destinations/${destination.id}/test`,
 				undefined,
 				alertTestHeaders(),
 			),
+			'alerts.destinations.test',
 		);
 		expect(verified.verified_at).not.toBeNull();
 		expect(dispatcher.test).toHaveBeenCalledWith(
@@ -176,12 +184,13 @@ describe('project alert destination routes', () => {
 	});
 
 	it('requires an idempotency key for a test delivery', async () => {
-		const destination = await expectOk<any>(
+		const destination = await expectOk(
 			await request('POST', `/projects/${pid}/alert-destinations`, {
 				name: 'Slack',
 				type: 'slack',
 				webhook_url: 'https://hooks.slack.com/services/secret',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
 
@@ -194,21 +203,22 @@ describe('project alert destination routes', () => {
 	});
 
 	it('replays a successful test without sending another external message', async () => {
-		const destination = await expectOk<any>(
+		const destination = await expectOk(
 			await request('POST', `/projects/${pid}/alert-destinations`, {
 				name: 'Slack',
 				type: 'slack',
 				webhook_url: 'https://hooks.slack.com/services/secret',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
 		const headers = alertTestHeaders(destination.updated_at, 'replay-test-delivery');
 		const path = `/projects/${pid}/alert-destinations/${destination.id}/test`;
 
 		const firstResponse = await request('POST', path, undefined, headers);
-		const first = await expectOk<any>(firstResponse);
+		const first = await expectOk(firstResponse, 'alerts.destinations.test');
 		const replayResponse = await request('POST', path, undefined, headers);
-		const replay = await expectOk<any>(replayResponse);
+		const replay = await expectOk(replayResponse, 'alerts.destinations.test');
 
 		expect(replay).toEqual(first);
 		expect(replayResponse.headers.get('etag')).toBe(firstResponse.headers.get('etag'));
@@ -243,8 +253,11 @@ describe('project alert destination routes', () => {
 			await expectError(await local.request('POST', path, undefined, headers), 409, 'CONFLICT');
 		}
 		releaseTest();
-		const first = await expectOk<any>(await firstResponse);
-		const replay = await expectOk<any>(await local.request('POST', path, undefined, headers));
+		const first = await expectOk(await firstResponse, 'alerts.destinations.test');
+		const replay = await expectOk(
+			await local.request('POST', path, undefined, headers),
+			'alerts.destinations.test',
+		);
 		await expectOk(
 			await local.request(
 				'POST',
@@ -281,8 +294,14 @@ describe('project alert destination routes', () => {
 		const path = `/projects/${local.pid}/alert-destinations/${local.destination.id}/test`;
 		const headers = alertTestHeaders(local.destination.updated_at, 'success-audit-failure');
 
-		const first = await expectOk<any>(await local.request('POST', path, undefined, headers));
-		const replay = await expectOk<any>(await local.request('POST', path, undefined, headers));
+		const first = await expectOk(
+			await local.request('POST', path, undefined, headers),
+			'alerts.destinations.test',
+		);
+		const replay = await expectOk(
+			await local.request('POST', path, undefined, headers),
+			'alerts.destinations.test',
+		);
 
 		expect(replay).toEqual(first);
 		expect(append).toHaveBeenCalledOnce();
@@ -296,43 +315,48 @@ describe('project alert destination routes', () => {
 			userId: resourceUser,
 			deps: { projectAlerts: { store, dispatcher, maxDestinations: 10 } },
 		}).request;
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await local('POST', '/projects', { name: 'Resource scope', description: '' }),
+			'projects.create',
 			201,
 		);
-		const first = await expectOk<any>(
+		const first = await expectOk(
 			await local('POST', `/projects/${project.id}/alert-destinations`, {
 				name: 'First',
 				type: 'slack',
 				webhook_url: 'https://hooks.slack.com/services/first',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
-		const second = await expectOk<any>(
+		const second = await expectOk(
 			await local('POST', `/projects/${project.id}/alert-destinations`, {
 				name: 'Second',
 				type: 'slack',
 				webhook_url: 'https://hooks.slack.com/services/second',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
 		const idempotencyKey = 'same-key-for-two-destinations';
 
-		const testedFirst = await expectOk<any>(
+		const testedFirst = await expectOk(
 			await local(
 				'POST',
 				`/projects/${project.id}/alert-destinations/${first.id}/test`,
 				undefined,
 				alertTestHeaders(first.updated_at, idempotencyKey),
 			),
+			'alerts.destinations.test',
 		);
-		const testedSecond = await expectOk<any>(
+		const testedSecond = await expectOk(
 			await local(
 				'POST',
 				`/projects/${project.id}/alert-destinations/${second.id}/test`,
 				undefined,
 				alertTestHeaders(second.updated_at, idempotencyKey),
 			),
+			'alerts.destinations.test',
 		);
 
 		expect(testedFirst.id).toBe(first.id);
@@ -353,8 +377,9 @@ describe('project alert destination routes', () => {
 			userId: secondUser,
 			deps: { projectAlerts: { store, dispatcher, maxDestinations: 10 } },
 		}).request;
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await firstManager('POST', '/projects', { name: 'User scope', description: '' }),
+			'projects.create',
 			201,
 		);
 		await expectOk(
@@ -364,22 +389,24 @@ describe('project alert destination routes', () => {
 			}),
 			201,
 		);
-		const destination = await expectOk<any>(
+		const destination = await expectOk(
 			await firstManager('POST', `/projects/${project.id}/alert-destinations`, {
 				name: 'Shared',
 				type: 'slack',
 				webhook_url: 'https://hooks.slack.com/services/shared',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
 		const idempotencyKey = 'same-key-for-two-users';
-		const tested = await expectOk<any>(
+		const tested = await expectOk(
 			await firstManager(
 				'POST',
 				`/projects/${project.id}/alert-destinations/${destination.id}/test`,
 				undefined,
 				alertTestHeaders(destination.updated_at, idempotencyKey),
 			),
+			'alerts.destinations.test',
 		);
 		await expectOk(
 			await secondManager(
@@ -396,21 +423,23 @@ describe('project alert destination routes', () => {
 	});
 
 	it('rejects a stale test precondition without consuming the idempotency key', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', `/projects/${pid}/alert-destinations`, {
 				name: 'Slack',
 				type: 'slack',
 				webhook_url: 'https://hooks.slack.com/services/secret',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
-		const updated = await expectOk<any>(
+		const updated = await expectOk(
 			await request(
 				'PATCH',
 				`/projects/${pid}/alert-destinations/${created.id}`,
 				{ type: 'slack', name: 'Renamed' },
 				{ 'if-match': created.updated_at },
 			),
+			'alerts.destinations.update',
 		);
 		const idempotencyKey = 'retry-after-stale-precondition';
 		const path = `/projects/${pid}/alert-destinations/${created.id}/test`;
@@ -420,8 +449,9 @@ describe('project alert destination routes', () => {
 			412,
 			'PRECONDITION_FAILED',
 		);
-		const verified = await expectOk<any>(
+		const verified = await expectOk(
 			await request('POST', path, undefined, alertTestHeaders(updated.updated_at, idempotencyKey)),
+			'alerts.destinations.test',
 		);
 
 		expect(verified.verified_at).not.toBeNull();
@@ -462,11 +492,10 @@ describe('project alert destination routes', () => {
 			422,
 			'VALIDATION_ERROR',
 		);
-		expect(
-			await expectOk<{ items: any[]; next_cursor: string | null }>(
-				await request('GET', `/projects/${pid}/alert-destinations`),
-			),
-		).toEqual({ items: [], next_cursor: null });
+		expect(await expectOk(await request('GET', `/projects/${pid}/alert-destinations`))).toEqual({
+			items: [],
+			next_cursor: null,
+		});
 	});
 
 	it('rejects destination fields that do not match the discriminated type', async () => {
@@ -480,12 +509,13 @@ describe('project alert destination routes', () => {
 			422,
 			'VALIDATION_ERROR',
 		);
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', `/projects/${pid}/alert-destinations`, {
 				name: 'Slack',
 				type: 'slack',
 				webhook_url: 'https://hooks.slack.com/services/secret',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
 		await expectError(
@@ -501,21 +531,23 @@ describe('project alert destination routes', () => {
 	});
 
 	it('rejects stale updates and deletes while preserving the latest value', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', `/projects/${pid}/alert-destinations`, {
 				name: 'Original',
 				type: 'slack',
 				webhook_url: 'https://hooks.slack.com/services/secret',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
-		const current = await expectOk<any>(
+		const current = await expectOk(
 			await request(
 				'PATCH',
 				`/projects/${pid}/alert-destinations/${created.id}`,
 				{ type: 'slack', name: 'Current' },
 				{ 'if-match': created.updated_at },
 			),
+			'alerts.destinations.update',
 		);
 
 		await expectError(
@@ -535,20 +567,20 @@ describe('project alert destination routes', () => {
 			412,
 			'PRECONDITION_FAILED',
 		);
-		expect(
-			await expectOk<{ items: any[]; next_cursor: string | null }>(
-				await request('GET', `/projects/${pid}/alert-destinations`),
-			),
-		).toEqual({ items: [current], next_cursor: null });
+		expect(await expectOk(await request('GET', `/projects/${pid}/alert-destinations`))).toEqual({
+			items: [current],
+			next_cursor: null,
+		});
 	});
 
 	it('rejects an empty update without advancing the destination version', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', `/projects/${pid}/alert-destinations`, {
 				name: 'Slack',
 				type: 'slack',
 				webhook_url: 'https://hooks.slack.com/services/secret',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
 
@@ -566,29 +598,32 @@ describe('project alert destination routes', () => {
 	});
 
 	it('endpoint replacement atomically disables and clears verification', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', `/projects/${pid}/alert-destinations`, {
 				name: 'Slack',
 				type: 'slack',
 				webhook_url: 'https://hooks.slack.com/services/first',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
-		const verified = await expectOk<any>(
+		const verified = await expectOk(
 			await request(
 				'POST',
 				`/projects/${pid}/alert-destinations/${created.id}/test`,
 				undefined,
 				alertTestHeaders(created.updated_at),
 			),
+			'alerts.destinations.test',
 		);
-		const enabled = await expectOk<any>(
+		const enabled = await expectOk(
 			await request(
 				'PATCH',
 				`/projects/${pid}/alert-destinations/${created.id}`,
 				{ type: 'slack', enabled: true },
 				{ 'if-match': verified.updated_at },
 			),
+			'alerts.destinations.update',
 		);
 
 		await expectError(
@@ -605,13 +640,14 @@ describe('project alert destination routes', () => {
 			409,
 			'CONFLICT',
 		);
-		const replaced = await expectOk<any>(
+		const replaced = await expectOk(
 			await request(
 				'PATCH',
 				`/projects/${pid}/alert-destinations/${created.id}`,
 				{ type: 'slack', webhook_url: 'https://hooks.example.com/services/replacement' },
 				{ 'if-match': enabled.updated_at },
 			),
+			'alerts.destinations.update',
 		);
 		expect(replaced).toMatchObject({
 			enabled: false,
@@ -636,13 +672,14 @@ describe('project alert destination routes', () => {
 		const endpoint = 'https://events.example.com/hooks/private-path';
 		const secret = 'audit-secret-must-not-leak';
 		const idempotencyKey = 'retry-key-must-not-leak';
-		const destination = await expectOk<any>(
+		const destination = await expectOk(
 			await local('POST', `/projects/${pid}/alert-destinations`, {
 				name: 'Webhook',
 				type: 'webhook',
 				url: endpoint,
 				signing_secret: secret,
 			}),
+			'alerts.destinations.create',
 			201,
 		);
 
@@ -685,8 +722,9 @@ describe('project alert destination routes', () => {
 			verified_at: null,
 			enabled: false,
 		});
-		const events = await expectOk<Record<string, unknown>[]>(
+		const events = await expectOk(
 			await local('GET', `/projects/${pid}/events`),
+			'projects.audit.list',
 		);
 		expect(events).toEqual(
 			expect.arrayContaining([
@@ -724,16 +762,18 @@ describe('project alert destination routes', () => {
 			},
 		});
 		const limiter = limiterApi.request;
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await limiter('POST', '/projects', { name: 'Rate limit', description: '' }),
+			'projects.create',
 			201,
 		);
-		const destination = await expectOk<any>(
+		const destination = await expectOk(
 			await limiter('POST', `/projects/${project.id}/alert-destinations`, {
 				name: 'Slack',
 				type: 'slack',
 				webhook_url: 'https://hooks.slack.com/services/rate-limit',
 			}),
+			'alerts.destinations.create',
 			201,
 		);
 		const reserve = vi

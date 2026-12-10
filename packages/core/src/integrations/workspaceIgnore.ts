@@ -1,9 +1,7 @@
 import { BadRequestError } from '../errors';
 import { normalizeWorkspaceFilePath, WORKSPACE_LIMITS } from './remoteWorkspace';
 
-// S3, R2 and GCS cap object keys at 1024 bytes. The longest key an imported path
-// lands under is a version workspace,
-// `projects/{pid}/notebooks/{nid}/versions/{vid}/workspace/` (111 bytes).
+// Leave room in the 1024-byte object key for both version and move-generation prefixes.
 export const MAX_FOLDER_IMPORT_PATH_BYTES = 896;
 // storage-fs maps each key segment to a file name, and NAME_MAX is 255 bytes.
 export const MAX_FOLDER_IMPORT_SEGMENT_BYTES = 255;

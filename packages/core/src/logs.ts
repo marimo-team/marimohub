@@ -1,7 +1,25 @@
 /** Without a LoggerProvider, the OpenTelemetry facade exports no logs. */
 import type { AnyValue, AnyValueMap } from '@opentelemetry/api-logs';
 import { logs, SeverityNumber } from '@opentelemetry/api-logs';
+import { isRecord } from './internal/validation';
 import { traceContext } from './tracing';
+
+function logValue(value: unknown): AnyValue {
+	if (
+		value == null ||
+		typeof value === 'string' ||
+		typeof value === 'number' ||
+		typeof value === 'boolean' ||
+		value instanceof Uint8Array
+	)
+		return value;
+	if (Array.isArray(value)) return value.map(logValue);
+	if (isRecord(value)) return logAttributes(value);
+	return undefined;
+}
+function logAttributes(fields: Record<string, unknown>): AnyValueMap {
+	return Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, logValue(value)]));
+}
 
 const SEVERITY = new Map<string, SeverityNumber>([
 	['debug', SeverityNumber.DEBUG],
@@ -68,8 +86,8 @@ export function emitLogRecord(fields: Record<string, unknown>): void {
 		cachedLogger.emit({
 			severityNumber: SEVERITY.get(level ?? '') ?? SeverityNumber.UNSPECIFIED,
 			severityText: level,
-			body: (fields.message ?? fields.event ?? level ?? 'log') as AnyValue,
-			attributes: fields as AnyValueMap,
+			body: logValue(fields.message ?? fields.event ?? level ?? 'log'),
+			attributes: logAttributes(fields),
 		});
 	} catch {}
 }

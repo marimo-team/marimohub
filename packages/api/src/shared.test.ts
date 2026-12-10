@@ -479,19 +479,21 @@ describe('createApp defaultHook', () => {
 describe('retireLiveSessions lifecycle filter', () => {
 	it('destroys a running editor session without capture when its notebook is deleted', async () => {
 		const { request, deps } = createTestApi();
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await request('POST', '/projects', { name: 'EditorProj', description: 'd' }),
+			'projects.create',
 			201,
 		);
 		const create = async () =>
 			NotebookId.parse(
 				(
-					await expectOk<{ id: string }>(
+					await expectOk(
 						await request('POST', `/projects/${project.id}/notebooks`, {
 							title: 'N',
 							description: '',
 							code: '',
 						}),
+						'notebooks.create',
 						201,
 					)
 				).id,
@@ -577,7 +579,7 @@ describe('retireLiveSessions lifecycle filter', () => {
 					: `/projects/${project.id}/notebooks/${notebook.id}`;
 			expect((await request('DELETE', url)).status).toBe(200);
 			const retry = await sessions.getSession(project.id, editor.session_id);
-			expect(destroy).toHaveBeenCalledTimes(1);
+			expect(destroy).toHaveBeenCalledOnce();
 			expect(retry.stop).toMatchObject({
 				force: true,
 				previous_id: requested.stop!.id,
@@ -598,16 +600,18 @@ describe('retireLiveSessions lifecycle filter', () => {
 
 	it('retires an app session that is still starting when the project is deleted', async () => {
 		const { request, deps } = createTestApi();
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await request('POST', '/projects', { name: 'AppProj', description: 'd' }),
+			'projects.create',
 			201,
 		);
-		const notebook = await expectOk<{ id: string }>(
+		const notebook = await expectOk(
 			await request('POST', `/projects/${project.id}/notebooks`, {
 				title: 'N',
 				description: '',
 				code: '',
 			}),
+			'notebooks.create',
 			201,
 		);
 		const pid = ProjectId.parse(project.id);
@@ -676,7 +680,7 @@ describe('notebook metadata authorization', () => {
 				if (state === 'allowed') await expect(result).resolves.toBeDefined();
 				else await expect(result).rejects.toBeInstanceOf(NotFoundError);
 			}
-			expect(full).toHaveBeenCalledTimes(1);
+			expect(full).toHaveBeenCalledOnce();
 			expect(meta).toHaveBeenCalledWith(project.id, notebook.id, { consistency: 'validated' });
 			const keys = [...get.mock.calls, ...head.mock.calls].map(([key]) => key);
 			expect(keys).toContain(state === 'preview' ? nb.previewMeta : nb.meta);

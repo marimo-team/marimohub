@@ -159,12 +159,12 @@ export function parseImagePullMs(message: string | undefined): number | undefine
 	if (message.includes('already present')) return 0;
 	const duration = message.match(/ in ([0-9.hms]+)/)?.[1];
 	if (!duration) return undefined;
+	const unitMs: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
 	let ms = 0;
 	let matched = false;
 	for (const [, value, unit] of duration.matchAll(/([\d.]+)(ms|s|m|h)/g)) {
 		matched = true;
-		ms +=
-			Number(value) * { ms: 1, s: 1000, m: 60_000, h: 3_600_000 }[unit as 'ms' | 's' | 'm' | 'h'];
+		ms += Number(value) * unitMs[unit];
 	}
 	return matched && Number.isFinite(ms) ? Math.round(ms) : undefined;
 }
@@ -258,7 +258,7 @@ function assertDistinctPortRouting(config: KubernetesConfig): void {
 	}
 }
 
-let PROC_SEQ = 0;
+const emptyCounters = { file_write_waves: 0, env_writes: 0, stream_execs: 0, status_polls: 0 };
 
 class KubernetesSandboxInstance implements SandboxInstance {
 	readonly supportsBucketMount = false;
@@ -272,7 +272,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 	private resolved = false;
 	private ensuring?: Promise<void>;
 	private execCount = 0;
-	private counters = { file_write_waves: 0, env_writes: 0, stream_execs: 0, status_polls: 0 };
+	private counters = { ...emptyCounters };
 	private firstDataplaneStarted = false;
 	private dataplaneTimings: Timings = {};
 	private lastEnsureTimings?: Timings;
@@ -285,6 +285,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 		private readonly client: K8sClient,
 		private readonly existingOnly = false,
 		private readonly notebook?: SandboxNotebook,
+		private readonly computeProfile?: string,
 	) {
 		this.name = resourceName(id);
 		this.namespace = config.namespace ?? 'default';
@@ -343,6 +344,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 		this.environment.invalidate();
 		const options: EnsureSandboxOptions = {
 			notebook: this.notebook,
+			computeProfile: this.computeProfile,
 			podTemplate: this.config.podTemplate,
 			name: this.name,
 			sandboxId: this.id,
@@ -367,6 +369,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 			if (pod.uid !== confirmed.uid) {
 				throw new NotFoundError(`Kubernetes sandbox ${this.id} was replaced during reconnect`);
 			}
+			this.bootInfo = confirmed;
 			this.resolved = true;
 			return;
 		}
@@ -474,10 +477,15 @@ class KubernetesSandboxInstance implements SandboxInstance {
 
 	drainCounters(): Record<string, number> {
 		const counters = { execs: this.execCount, ...this.counters };
-		for (const key of Object.keys(this.counters) as (keyof typeof this.counters)[])
-			this.counters[key] = 0;
+		this.counters = { ...emptyCounters };
 		this.execCount = 0;
 		return counters;
+	}
+
+	async setNotebookIdentity(notebook: SandboxNotebook, signal: AbortSignal): Promise<void> {
+		const uid = this.bootInfo?.uid;
+		if (!uid) throw new Error(`Missing Pod UID for sandbox ${this.id}`);
+		await this.client.setNotebookIdentity(this.name, this.id, uid, notebook, signal);
 	}
 
 	async ready(): Promise<void> {
@@ -680,24 +688,26 @@ class KubernetesSandboxInstance implements SandboxInstance {
 	async startProcess(cmd: string, options?: StartProcessOptions): Promise<SandboxProcess> {
 		await this.ensure();
 		// Separate launches from different hub replicas must not share completion markers.
-		const logFile = `/tmp/mh-proc-${++PROC_SEQ}-${crypto.randomUUID()}.log`;
-		const cwd = options?.cwd ? `cd ${shellQuote(options.cwd)}; ` : '';
+		const logFile = `/tmp/mh-proc-${crypto.randomUUID()}.log`;
+		const cwd = options?.cwd ? `cd ${shellQuote(options.cwd)} || exit 1; ` : '';
 		const processCommand = await this.environment.command(cmd, removeUndefined(options?.env ?? {}));
 		// Only the command uses a login shell: profile output stays in local logs,
 		// while the supervisor reports its PID over the non-login exec transport.
 		const launch = `${cwd}${detachedLaunch(processCommand, logFile)}`;
 		const started = await this.execInPod(launch);
 		const pid = started.stdout.trim();
+		if (started.exitCode !== 0 || !/^[1-9][0-9]*$/.test(pid)) {
+			throw new Error(`Failed to start process on pod ${this.name}: no valid process ID returned`);
+		}
 
 		const execIn = (c: string) => this.execInPod(c);
 		const execLogin = (c: string) => this.execInPod(c, { login: true });
 		const readLog = async () => (await execIn(processLogCommand(logFile))).stdout;
 		const name = this.name;
 		return {
-			id: options?.processId ?? `k8s-proc-${pid || PROC_SEQ}`,
+			id: options?.processId ?? `k8s-proc-${pid}`,
 			command: cmd,
 			async kill(signal?: string): Promise<void> {
-				if (!pid) return;
 				const sig = signal ? `-${signal}` : '-TERM';
 				try {
 					await execIn(`kill ${sig} ${pid} 2>/dev/null || true`);
@@ -729,7 +739,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 					// The chunk elapsed with the port closed. A dead kernel never opens
 					// it, so check liveness before spending another chunk — and word the
 					// error so the provisioner classifies it as a crash, not a timeout.
-					if (pid && (await execIn(`kill -0 ${pid} 2>/dev/null`)).exitCode !== 0) {
+					if ((await execIn(`kill -0 ${pid} 2>/dev/null`)).exitCode !== 0) {
 						throw new Error(
 							`process exited before port ${port} opened.\n${await readLog()}`.trim(),
 						);
@@ -843,6 +853,7 @@ export class KubernetesCompute implements SandboxProvider {
 			this.getClient(),
 			existingOnly,
 			options?.notebook,
+			options?.computeProfile,
 		);
 	}
 

@@ -1,3 +1,4 @@
+import { ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
 import { ACTOR, MemoryBucket } from '@marimo-hub/core/testing';
 import type { AuthenticatedPrincipal } from '@marimo-hub/core';
@@ -17,9 +18,9 @@ const principal: AuthenticatedPrincipal = {
 	},
 };
 
-function connectWithChat(deps: ReturnType<typeof makeTestDeps>, who = principal) {
+function connectWithChat(deps: ReturnType<typeof makeTestDeps>, who: AuthenticatedPrincipal) {
 	return connectMcpClient(deps, who, mcpRequest, (server) =>
-		registerConversationTools(server, deps, who, mcpRequest),
+		registerConversationTools(server, deps, () => who, mcpRequest),
 	);
 }
 
@@ -33,8 +34,9 @@ describe('project_conversations MCP tool', () => {
 		const client = await connectMcpClient(deps, principal);
 		const { tools } = await client.listTools();
 		expect(tools.map((tool) => tool.name)).not.toContain('project_conversations');
-		const listed = await readMcpResult<{ tools: { name: string }[] }>(
+		const listed = await readMcpResult(
 			await postMcp(createApi(deps), { method: 'tools/list' }, { Authorization: 'Bearer t' }),
+			ListToolsResultSchema.parse,
 		);
 		expect(listed.tools.map((tool) => tool.name)).toContain('project_conversations');
 		const off = makeTestDeps(new MemoryBucket(), {
@@ -42,8 +44,9 @@ describe('project_conversations MCP tool', () => {
 			mcp: { publicBaseUrl: mcpRequest.appBaseUrl },
 			authenticator: { authenticate: async () => principal },
 		});
-		const withoutChat = await readMcpResult<{ tools: { name: string }[] }>(
+		const withoutChat = await readMcpResult(
 			await postMcp(createApi(off), { method: 'tools/list' }, { Authorization: 'Bearer t' }),
+			ListToolsResultSchema.parse,
 		);
 		expect(withoutChat.tools.map((tool) => tool.name)).not.toContain('project_conversations');
 	});
@@ -54,11 +57,15 @@ describe('project_conversations MCP tool', () => {
 			bucket,
 			deps: chatAi(chatModel(textStream('Three notebooks.'))),
 		});
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await api.request('POST', '/projects', { name: 'Sales', description: 'd' }),
+			'projects.create',
 			201,
 		);
-		const client = await connectWithChat(api.deps);
+		const issued = await api.deps.services.tokens.create({ name: 'chat' }, ACTOR);
+		const caller = await api.deps.services.tokens.verify(issued.token);
+		if (!caller) throw new Error('Expected active PAT');
+		const client = await connectWithChat(api.deps, caller);
 		const call = async (action: Record<string, unknown>) => {
 			const reply = await client.callTool({
 				name: 'project_conversations',
@@ -72,12 +79,13 @@ describe('project_conversations MCP tool', () => {
 		const sent = await call({ action: 'send', conversation: conversation.id, content: 'count' });
 		expect(sent.message).toMatchObject({ role: 'assistant', text: 'Three notebooks.' });
 		const read = await call({ action: 'get', conversation: conversation.id });
-		expect((read.messages as unknown[]).length).toBe(2);
+		expect(read.messages).toHaveLength(2);
 		const listed = await call({ action: 'list' });
 		expect(listed.total_conversations).toBe(1);
 		// The HTTP API sees the same private record.
-		const viaHttp = await expectOk<{ conversation: { messages: unknown[] } }>(
+		const viaHttp = await expectOk(
 			await api.request('GET', `/projects/${project.id}/conversations/${conversation.id}`),
+			'conversations.get',
 		);
 		expect(viaHttp.conversation.messages).toHaveLength(2);
 		expect(await call({ action: 'permissions' })).toEqual({ grants: [], has_more: false });

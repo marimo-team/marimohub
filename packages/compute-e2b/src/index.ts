@@ -17,6 +17,7 @@
  * validate against the live E2B SDK (versions shift method shapes); the
  * fake-injected path is fully covered by tests.
  */
+import { asRecord } from '@marimo-hub/core/validation';
 import {
 	validateOutputBudget,
 	readBoundedFile,
@@ -121,16 +122,13 @@ export interface E2bSandboxHandle {
 }
 
 /**
- * E2B's SDK takes an `ArrayBuffer`, not a `Uint8Array`. Slice to the view's own
+ * E2B's SDK takes an `ArrayBuffer`, not a `Uint8Array`. Copy the view's own
  * range — passing `.buffer` straight through would send the whole backing buffer
  * whenever the caller handed us a subarray.
  */
 function toE2bData(content: string | Uint8Array): string | ArrayBuffer {
 	if (typeof content === 'string') return content;
-	return content.buffer.slice(
-		content.byteOffset,
-		content.byteOffset + content.byteLength,
-	) as ArrayBuffer;
+	return new Uint8Array(content).buffer;
 }
 
 export interface E2bSandboxInfo {
@@ -578,12 +576,52 @@ export class E2bCompute implements SandboxProvider {
 	}
 }
 
-/* oxlint-disable typescript/no-explicit-any -- the `e2b` SDK is an untyped, optional
-   bring-your-own dependency loaded via runtime import(); `any` is the integration seam. */
+interface SdkCommandHandle {
+	pid: number;
+	wait(): Promise<E2bExecResult>;
+	disconnect(): Promise<void>;
+	kill(): Promise<unknown>;
+}
 
-/** The slice of the `e2b` SDK this client needs — just the `Sandbox` class. */
+type RunOptions = NonNullable<Parameters<E2bSandboxHandle['commands']['run']>[1]>;
+interface SdkSandbox {
+	sandboxId: string;
+	commands: {
+		run(command: string, options: RunOptions): Promise<Partial<E2bExecResult>>;
+		run(
+			command: string,
+			options: RunOptions & {
+				background: true;
+				onStdout?: (chunk: string) => void;
+				onStderr?: (chunk: string) => void;
+			},
+		): Promise<SdkCommandHandle>;
+		kill?(pid: number): Promise<unknown>;
+	};
+	files: {
+		write(path: string, data: string | ArrayBuffer): Promise<unknown>;
+		write(files: { path: string; data: string | ArrayBuffer }[]): Promise<unknown>;
+		read(path: string): Promise<string>;
+	};
+	getHost(port: number): string;
+	kill(): Promise<unknown>;
+}
+type SdkSandboxInfo = Omit<E2bSandboxInfo, 'startedAt'> & { startedAt?: string | Date };
+interface SandboxPaginator {
+	readonly hasNext: boolean;
+	nextItems(): Promise<SdkSandboxInfo[]>;
+}
+type SdkList = SandboxPaginator | SdkSandboxInfo[] | Promise<SdkSandboxInfo[] | null> | null;
+type ConnectionOptions = Pick<E2bConfig, 'apiKey' | 'domain'>;
+type CreateOptions = ConnectionOptions & Parameters<E2bClient['create']>[0];
+
 export interface E2bSdk {
-	Sandbox: any;
+	Sandbox: {
+		create(options: CreateOptions): Promise<SdkSandbox>;
+		create(template: string, options: CreateOptions): Promise<SdkSandbox>;
+		connect(id: string, options: ConnectionOptions): Promise<SdkSandbox>;
+		list(options: ConnectionOptions): SdkList;
+	};
 }
 
 /**
@@ -608,7 +646,7 @@ export function createE2bClient(
 ): E2bClient {
 	const common = { apiKey: config.apiKey, ...(config.domain ? { domain: config.domain } : {}) };
 
-	const wrap = (sbx: any): E2bSandboxHandle => ({
+	const wrap = (sbx: SdkSandbox): E2bSandboxHandle => ({
 		sandboxId: sbx.sandboxId,
 		commands: {
 			async run(cmd, options) {
@@ -616,7 +654,7 @@ export function createE2bClient(
 					const maxOutputBytes = options.maxOutputBytes;
 					validateOutputBudget(maxOutputBytes);
 					let bytes = 0;
-					let handle: any;
+					let handle: SdkCommandHandle | undefined;
 					const abort = new AbortController();
 					const cancel = () => {
 						abort.abort(new Error('Sandbox read cancelled'));
@@ -693,13 +731,17 @@ export function createE2bClient(
 	return {
 		async create(options) {
 			const { Sandbox } = await loadSdk();
-			const sbx = await Sandbox.create(config.template, {
+			const sdkOptions = {
 				...common,
 				...(options.metadata ? { metadata: options.metadata } : {}),
 				...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
 				...(options.envs ? { envs: options.envs } : {}),
-			});
-			return wrap(sbx);
+			};
+			return wrap(
+				config.template === undefined
+					? await Sandbox.create(sdkOptions)
+					: await Sandbox.create(config.template, sdkOptions),
+			);
 		},
 		async connect(sandboxId) {
 			const { Sandbox } = await loadSdk();
@@ -708,7 +750,7 @@ export function createE2bClient(
 		async list() {
 			const { Sandbox } = await loadSdk();
 			const infos = await drainSandboxList(Sandbox.list(common));
-			return infos.map((i: any) => ({
+			return infos.map((i) => ({
 				sandboxId: i.sandboxId,
 				startedAt: i.startedAt instanceof Date ? i.startedAt.toISOString() : i.startedAt,
 				metadata: i.metadata,
@@ -719,10 +761,28 @@ export function createE2bClient(
 
 function commandExitResult(error: unknown): E2bExecResult {
 	// Nonzero exits carry their output on CommandExitError; transport faults do not.
-	const result = error as Partial<E2bExecResult> | null;
-	if (result && typeof result.exitCode === 'number')
-		return { stdout: result.stdout ?? '', stderr: result.stderr ?? '', exitCode: result.exitCode };
-	throw error;
+	const result = asRecord(error);
+	if (
+		typeof result?.exitCode !== 'number' ||
+		(result.stdout != null && typeof result.stdout !== 'string') ||
+		(result.stderr != null && typeof result.stderr !== 'string')
+	)
+		throw error;
+	return { stdout: result.stdout ?? '', stderr: result.stderr ?? '', exitCode: result.exitCode };
+}
+
+function isE2bSdk(module: unknown): module is E2bSdk {
+	if (!module || typeof module !== 'object' || !('Sandbox' in module)) return false;
+	const { Sandbox } = module;
+	return (
+		typeof Sandbox === 'function' &&
+		'create' in Sandbox &&
+		typeof Sandbox.create === 'function' &&
+		'connect' in Sandbox &&
+		typeof Sandbox.connect === 'function' &&
+		'list' in Sandbox &&
+		typeof Sandbox.list === 'function'
+	);
 }
 
 /** Default SDK loader: a runtime `import('e2b')`, left unbundled for the Node image. */
@@ -730,7 +790,10 @@ async function defaultLoadSdk(): Promise<E2bSdk> {
 	// Computed specifier + @vite-ignore so the bundler leaves this as a runtime import.
 	const moduleName = 'e2b';
 	try {
-		return (await import(/* @vite-ignore */ moduleName)) as E2bSdk;
+		const sdk: unknown = await import(/* @vite-ignore */ moduleName);
+		if (!isE2bSdk(sdk))
+			throw new TypeError('Expected Sandbox.create, Sandbox.connect and Sandbox.list');
+		return sdk;
 	} catch (err) {
 		throw new Error(
 			"MARIMOHUB_COMPUTE_BACKEND=e2b requires the 'e2b' SDK. Run `pnpm add e2b` and bake it into " +
@@ -745,12 +808,11 @@ async function defaultLoadSdk(): Promise<E2bSdk> {
  * (`hasNext`/`nextItems`); older versions returned a promise of an array — support
  * both so the client isn't pinned to one SDK major.
  */
-async function drainSandboxList(result: any): Promise<any[]> {
-	if (result && typeof result.nextItems === 'function') {
-		const items: any[] = [];
+async function drainSandboxList(result: SdkList): Promise<SdkSandboxInfo[]> {
+	if (result && 'nextItems' in result) {
+		const items: SdkSandboxInfo[] = [];
 		while (result.hasNext) items.push(...(await result.nextItems()));
 		return items;
 	}
 	return (await result) ?? [];
 }
-/* oxlint-enable typescript/no-explicit-any */

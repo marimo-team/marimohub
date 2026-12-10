@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { SessionCaptureCoordinator, createSandboxId } from '@marimo-hub/core';
-import type { Session } from '@marimo-hub/core';
+
 import { ACTOR, fakeComputeFrom, makeFakeSandbox, uid } from '@marimo-hub/core/testing';
 import { createInitializedBucket, createTestApi, expectOk, expectError } from '../testing';
 
@@ -55,7 +55,7 @@ async function fixture() {
 it('returns a sanitized retained outcome, replays the header key, and requires a deliberate predecessor for force', async () => {
 	const env = await fixture();
 	await expectError(await env.stop('first'), 409, 'SESSION_PERSISTENCE_REQUIRED');
-	const retained = await expectOk<Session>(await env.api.request('GET', env.path));
+	const retained = await expectOk(await env.api.request('GET', env.path), 'sessions.get');
 	expect(retained).toMatchObject({
 		status: 'running',
 		stop: {

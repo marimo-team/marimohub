@@ -227,7 +227,7 @@ describe('kind renders (golden)', () => {
 		// byte-identical to what a v1 boolean config rendered.
 		for (const mode of ['disable', 'prefer', 'require'] as const) {
 			expect(params(parse({ mode })).get('sslmode'), mode).toBe(mode);
-			expect(params(parse({ mode })).get('sslrootcert'), mode).toBe(null);
+			expect(params(parse({ mode })).get('sslrootcert'), mode).toBeNull();
 		}
 
 		const defaultDescriptor = JSON.parse(
@@ -323,7 +323,7 @@ describe('kind renders (golden)', () => {
 			expect(url.searchParams.get('sslmode'), String(stored)).toBe(
 				stored === false ? 'prefer' : 'require',
 			);
-			expect(url.searchParams.get('sslrootcert'), String(stored)).toBe(null);
+			expect(url.searchParams.get('sslrootcert'), String(stored)).toBeNull();
 		}
 	});
 
@@ -1768,14 +1768,14 @@ describe('kind renders (golden)', () => {
 
 	it('iceberg_rest: rejects empty extra-property keys', () => {
 		const config = icebergRest.configSchema.parse({
-			...(FIXTURES.iceberg_rest as Record<string, unknown>),
+			...FIXTURES.iceberg_rest,
 			extra_properties: { '': 'x' },
 		});
 		expect(() => icebergRest.validate?.(config)).toThrow(ValidationError);
 	});
 
 	it('iceberg_rest: the extra-properties escape hatch cannot smuggle credentials', () => {
-		const base = FIXTURES.iceberg_rest as Record<string, unknown>;
+		const base = FIXTURES.iceberg_rest;
 		const withExtra = (extra_properties: Record<string, string>) =>
 			icebergRest.configSchema.parse({ ...base, extra_properties });
 		// Extra properties are stored/displayed as plain text, so credential-shaped
@@ -1793,7 +1793,7 @@ describe('kind renders (golden)', () => {
 	});
 
 	it('iceberg_rest rejects additional credential-shaped property aliases', () => {
-		const base = FIXTURES.iceberg_rest as Record<string, unknown>;
+		const base = FIXTURES.iceberg_rest;
 		const withExtra = (extra_properties: Record<string, string>) =>
 			icebergRest.configSchema.parse({ ...base, extra_properties });
 		for (const key of ['header.authorization', 'tls.private-key', 'oauth.client-auth']) {
@@ -1868,7 +1868,7 @@ describe('kind renders (golden)', () => {
 	it('iceberg_rest migrates the v1 delegation and obsolete S3 path-style fields', () => {
 		const v2 = icebergRest.migrate?.(
 			{
-				...(FIXTURES.iceberg_rest as Record<string, unknown>),
+				...FIXTURES.iceberg_rest,
 				vended_credentials: false,
 				storage: {
 					scheme: 's3',
@@ -1901,7 +1901,7 @@ describe('kind renders (golden)', () => {
 		(_case, credentials) => {
 			const migrated = icebergRest.migrate?.(
 				{
-					...(FIXTURES.iceberg_rest as Record<string, unknown>),
+					...FIXTURES.iceberg_rest,
 					access_delegation: 'none',
 					storage: {
 						scheme: 's3',
@@ -1927,7 +1927,7 @@ describe('kind renders (golden)', () => {
 		(_case, endpoint, anonymous) => {
 			const migrated = icebergRest.migrate?.(
 				{
-					...(FIXTURES.iceberg_rest as Record<string, unknown>),
+					...FIXTURES.iceberg_rest,
 					storage: { scheme: 's3', endpoint, anonymous },
 				},
 				2,
@@ -2060,7 +2060,7 @@ describe('kind renders (golden)', () => {
 	] as const)(
 		'%s renders shared client AWS credentials for the catalog and S3 FileIO',
 		(_kind, def) => {
-			const fixture = FIXTURES[def.kind] as Record<string, unknown>;
+			const fixture = FIXTURES[def.kind];
 			const config = def.configSchema.parse({
 				...fixture,
 				unified_credentials: {
@@ -2168,7 +2168,7 @@ describe('kind renders (golden)', () => {
 
 	it('iceberg_bigquery rejects disabling its required legacy snapshot compatibility', () => {
 		const config = icebergBigQuery.configSchema.parse({
-			...(FIXTURES.iceberg_bigquery as Record<string, unknown>),
+			...FIXTURES.iceberg_bigquery,
 			runtime: { legacy_current_snapshot_id: false },
 		});
 		expect(() => icebergBigQuery.validate?.(config)).toThrow(/BigQuery requires/);
@@ -2633,7 +2633,7 @@ describe('kind renders (golden)', () => {
 	])('s3 preserves a legacy authenticated HTTP endpoint for %s auth', (_case, auth) => {
 		const migrated = s3.migrate?.(
 			{
-				...(FIXTURES.s3 as Record<string, unknown>),
+				...FIXTURES.s3,
 				endpoint_url: 'http://objects.example.com',
 				auth,
 			},
@@ -2649,10 +2649,10 @@ describe('kind renders (golden)', () => {
 		['HTTPS authentication', 'https://objects.example.com', { method: 'ambient' as const }],
 		['anonymous HTTP', 'http://objects.example.com', { method: 'anonymous' as const }],
 	] as const)('s3 does not add an insecure override for legacy %s', (_case, endpoint_url, auth) => {
-		const migrated = s3.migrate?.(
-			{ ...(FIXTURES.s3 as Record<string, unknown>), endpoint_url, auth },
-			1,
-		) as Record<string, unknown>;
+		const migrated = s3.migrate?.({ ...FIXTURES.s3, endpoint_url, auth }, 1) as Record<
+			string,
+			unknown
+		>;
 
 		expect(migrated.allow_insecure_transport).not.toBe(true);
 	});
@@ -3736,9 +3736,10 @@ describe('schema dialect', () => {
 				const additional = node.additionalProperties as Node | undefined;
 				if (additional && typeof additional === 'object') {
 					expect(additional.type, `${kind}:${path} record values must be strings`).toBe('string');
-					expect(additional[SECRET_MARK], `${kind}:${path} record values must not be secret`).toBe(
-						undefined,
-					);
+					expect(
+						additional[SECRET_MARK],
+						`${kind}:${path} record values must not be secret`,
+					).toBeUndefined();
 				}
 				break;
 			}
@@ -3896,6 +3897,25 @@ describe('testConnection goes through the injected probe only', () => {
 		}
 	});
 
+	it.each([
+		['trino', { nodeVersion: { version: 42 } }, 'reachable'],
+		['clickhouse', { data: [{ version: {} }] }, 'reachable'],
+		['wandb', { data: { viewer: { username: [] } } }, 'reachable'],
+		['huggingface', { name: true }, 'authenticated'],
+	] as const)(
+		'uses the fallback description for a malformed %s probe response',
+		async (kind, body, details) => {
+			const def = defaultRegistry().get(kind);
+			const { probe } = recordingProbe(() => body);
+			const config = def.configSchema.parse(FIXTURES[kind]);
+			expect(
+				await def.testConnection?.(config, probe, {
+					packageRegistryCredentials: REGISTRY_CREDENTIALS,
+				}),
+			).toMatchObject({ ok: true, details });
+		},
+	);
+
 	it('trino: probes /v1/info with UTF-8-safe basic auth', async () => {
 		const { probe, calls } = recordingProbe(() => ({ nodeVersion: { version: '444' } }));
 		const config = trino.configSchema.parse({
@@ -4027,7 +4047,7 @@ describe('testConnection goes through the injected probe only', () => {
 			});
 			// A kind that reported no detail at all would pass the check below for
 			// the wrong reason.
-			expect(typeof result.details, def.kind).toBe('string');
+			expect(result.details, def.kind).toBeTypeOf('string');
 			for (const value of secrets) {
 				expect(result.details, def.kind).not.toContain(value);
 			}

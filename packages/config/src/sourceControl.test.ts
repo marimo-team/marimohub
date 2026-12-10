@@ -9,9 +9,10 @@ import { makeSourceControl } from './sourceControl';
 import { CONFIG_SPEC } from './spec';
 
 function privateKey(): string {
-	return generateKeyPairSync('rsa', { modulusLength: 2048 })
-		.privateKey.export({ type: 'pkcs8', format: 'pem' })
-		.toString();
+	return generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+		type: 'pkcs8',
+		format: 'pem',
+	});
 }
 
 describe('makeSourceControl', () => {
@@ -516,7 +517,7 @@ describe('personal GitHub publisher credential', () => {
 			});
 		await Promise.all(Array.from({ length: 25 }, (_, index) => create(index)));
 		expect(fetcher).toHaveBeenCalledTimes(25);
-		expect(accessToken).toHaveBeenCalledTimes(1);
+		expect(accessToken).toHaveBeenCalledOnce();
 
 		vi.setSystemTime(Date.now() + 31_000);
 		fail = true;

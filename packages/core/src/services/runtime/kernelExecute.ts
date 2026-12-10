@@ -1,4 +1,5 @@
-import { utf8HeadBytes } from '../../text';
+import { asRecord, isRecord } from '../../internal/validation';
+import { utf8HeadBytes, utf8Tail } from '../../text';
 import { z } from 'zod';
 import { withAbortSignal } from '../../async';
 import type { Session } from '../../schema';
@@ -31,6 +32,7 @@ export interface KernelExecuteResult {
 	success: boolean;
 	stdout: string;
 	stderr: string;
+	stderrTail?: string;
 	output?: KernelOutput;
 	truncated: boolean;
 	timedOut: boolean;
@@ -72,8 +74,8 @@ function kernelRequestHeaders(headers: Record<string, string>, kernelAuthToken?:
 
 async function responseDetail(response: Response): Promise<string> {
 	try {
-		const json = (await response.clone().json()) as Record<string, unknown>;
-		const detail = json.detail ?? json.message ?? json.error;
+		const json = asRecord(await response.clone().json());
+		const detail = json?.detail ?? json?.message ?? json?.error;
 		if (typeof detail === 'string') return detail;
 	} catch {
 		// Fall through to the response text.
@@ -202,6 +204,7 @@ export async function executeInKernel(
 		code: string;
 		maxStdoutBytes?: number;
 		maxStderrBytes?: number;
+		maxFailureStderrTailBytes?: number;
 		maxOutputBytes?: number;
 	},
 	options: KernelRequestOptions & { timeoutMs?: number } = {},
@@ -217,6 +220,7 @@ export async function executeInKernel(
 	}, options.timeoutMs ?? 60_000);
 	let stdout = '';
 	let stderr = '';
+	let stderrTail: string | undefined;
 	let output: KernelOutput | undefined;
 	let truncated = false;
 	let completed = false;
@@ -242,36 +246,40 @@ export async function executeInKernel(
 		await withAbortSignal(assertKernelResponse(response, 'text/event-stream'), controller.signal);
 		if (!response.body) throw new KernelHttpError(response.status, 'Kernel response had no body');
 		for await (const message of parseSseStream(response.body, controller.signal)) {
-			let payload: unknown;
+			let value: unknown;
 			try {
-				payload = JSON.parse(message.data);
+				value = JSON.parse(message.data);
 			} catch {
 				continue;
 			}
-			const value = payload as { data?: unknown; success?: unknown; output?: unknown };
+			if (!isRecord(value)) continue;
 			if (message.event === 'stdout' && typeof value.data === 'string') {
 				const appended = appendCapped(stdout, value.data, input.maxStdoutBytes ?? 256 * 1024);
 				stdout = appended[0];
 				truncated ||= appended[1];
 			} else if (message.event === 'stderr' && typeof value.data === 'string') {
 				const appended = appendCapped(stderr, value.data, input.maxStderrBytes ?? 256 * 1024);
+				if (input.maxFailureStderrTailBytes && (appended[1] || stderrTail !== undefined)) {
+					stderrTail = utf8Tail(
+						(stderrTail ?? stderr) + value.data,
+						input.maxFailureStderrTailBytes,
+					);
+				}
 				stderr = appended[0];
 				truncated ||= appended[1];
 			} else if (message.event === 'done') {
 				completed = true;
 				success = value.success === true;
-				if (typeof value.output === 'object' && value.output !== null) {
-					const candidate = value.output as KernelOutput;
-					if (typeof candidate.mimetype === 'string') {
-						const serialized =
-							typeof candidate.data === 'string' ? candidate.data : JSON.stringify(candidate.data);
-						const capped = appendCapped('', serialized, input.maxOutputBytes ?? 1024 * 1024);
-						truncated ||= capped[1];
-						output = {
-							mimetype: candidate.mimetype,
-							data: capped[1] ? capped[0] : candidate.data,
-						};
-					}
+				const candidate = asRecord(value.output);
+				if (typeof candidate?.mimetype === 'string' && 'data' in candidate) {
+					const serialized =
+						typeof candidate.data === 'string' ? candidate.data : JSON.stringify(candidate.data);
+					const capped = appendCapped('', serialized, input.maxOutputBytes ?? 1024 * 1024);
+					truncated ||= capped[1];
+					output = {
+						mimetype: candidate.mimetype,
+						data: capped[1] ? capped[0] : candidate.data,
+					};
 				}
 			}
 		}
@@ -281,5 +289,14 @@ export async function executeInKernel(
 		clearTimeout(timer);
 		options.signal?.removeEventListener('abort', onAbort);
 	}
-	return { completed, success, stdout, stderr, ...(output ? { output } : {}), truncated, timedOut };
+	return {
+		completed,
+		success,
+		stdout,
+		stderr,
+		...((!success || timedOut) && stderrTail !== undefined ? { stderrTail } : {}),
+		...(output ? { output } : {}),
+		truncated,
+		timedOut,
+	};
 }

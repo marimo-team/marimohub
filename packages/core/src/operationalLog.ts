@@ -1,3 +1,4 @@
+import { isRecord } from './internal/validation';
 import { emitLogRecord } from './logs';
 import { traceContext } from './tracing';
 
@@ -75,6 +76,7 @@ export function logOperationalError(
 	} catch {}
 	try {
 		// Export the same sanitized payload, including the serialization fallback.
-		emitLogRecord(JSON.parse(line) as Record<string, unknown>);
+		const record: unknown = JSON.parse(line);
+		if (isRecord(record)) emitLogRecord(record);
 	} catch {}
 }

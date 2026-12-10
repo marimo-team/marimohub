@@ -1,4 +1,4 @@
-import type { Context } from 'hono';
+import { Context } from 'hono';
 import type { OAuthServerProvider } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import type {
@@ -11,8 +11,8 @@ import {
 	InvalidScopeError,
 	InvalidTargetError,
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
-import { BadRequestError, TokenId } from '@marimo-hub/core';
-import type { ApiDeps, HonoEnv } from '../context';
+import { mcpResourceUrl, BadRequestError, TokenId } from '@marimo-hub/core';
+import type { ApiDeps } from '../context';
 import { logEvent } from '../log';
 import { authenticateBearer } from './auth';
 import { MCP_SCOPE, MCP_SCOPES } from './constants';
@@ -27,13 +27,9 @@ function requireSupportedScopes(scopes: string[]): void {
 	}
 }
 
-function honoContext(value: unknown): Context<HonoEnv> {
-	return value as Context<HonoEnv>;
-}
-
 export function createOAuthProvider(deps: ApiDeps): OAuthServerProvider {
 	if (!deps.mcp) throw new Error('MCP is not configured');
-	const canonicalResource = `${deps.mcp.publicBaseUrl}/mcp`;
+	const canonicalResource = mcpResourceUrl(deps.mcp.publicBaseUrl);
 	return {
 		clientsStore: {
 			getClient: async (clientId) => {
@@ -87,7 +83,8 @@ export function createOAuthProvider(deps: ApiDeps): OAuthServerProvider {
 				...(params.state !== undefined ? { state: params.state } : {}),
 				...(params.resource ? { resource: params.resource.href } : {}),
 			});
-			const c = honoContext(response);
+			const c: unknown = response;
+			if (!(c instanceof Context)) throw new TypeError('Expected a Hono request context');
 			c.res = c.redirect(`${deps.mcp?.publicBaseUrl}/oauth/consent?id=${pending.id}`);
 		},
 		async challengeForAuthorizationCode(client, authorizationCode) {
@@ -122,7 +119,7 @@ export function createOAuthProvider(deps: ApiDeps): OAuthServerProvider {
 						grant: credential.record.grant,
 						source: 'mcp',
 					})
-					.catch((error) => {
+					.catch((error: unknown) => {
 						logEvent({
 							level: 'error',
 							event: 'audit_append_failed',

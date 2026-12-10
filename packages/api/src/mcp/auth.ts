@@ -18,7 +18,10 @@ export async function authenticateBearer(
 	requirements: BearerRequirements = {},
 ): Promise<AuthenticatedPrincipal | null> {
 	if (!bearerToken(request)) return null;
-	const principal = await deps.authenticator.authenticate(request);
+	const principal = await deps.authenticator.authenticate(
+		request,
+		requirements.allowExternal ? requirements.resource : undefined,
+	);
 	if (
 		!principal ||
 		(principal.credential.kind !== 'personal-access-token' &&
@@ -49,8 +52,8 @@ export async function authenticateBearer(
 export async function authenticateMcpRequest(
 	c: Context<HonoEnv>,
 	deps: ApiDeps,
-): Promise<AuthenticatedPrincipal | Response> {
-	const resource = `${deps.mcp?.publicBaseUrl ?? new URL(c.req.url).origin}/mcp`;
+	resource: string,
+): Promise<AuthenticatedPrincipal | 'discovery' | Response> {
 	const principal = await authenticateBearer(deps, c.req.raw, {
 		resource,
 		scope: MCP_SCOPE,
@@ -61,7 +64,13 @@ export async function authenticateMcpRequest(
 		await refreshIdentity(c, deps, principal);
 		return principal;
 	}
-	const resourceMetadata = `${deps.mcp?.publicBaseUrl ?? new URL(c.req.url).origin}/.well-known/oauth-protected-resource/mcp`;
+	if (
+		deps.mcp?.externalAuthorizationServer &&
+		(await deps.mcp.authenticateDiscovery?.(c.req.raw, resource))
+	)
+		return 'discovery';
+	const publicBaseUrl = deps.mcp?.publicBaseUrl ?? new URL(c.req.url).origin;
+	const resourceMetadata = `${publicBaseUrl}/.well-known/oauth-protected-resource/mcp`;
 	// Clients prefer the challenge scope over the complete supported-scope list.
 	const scope = deps.mcp?.externalAuthorizationServer
 		? `, scope="${MCP_EXTERNAL_INITIAL_SCOPES.join(' ')}"`

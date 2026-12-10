@@ -1,8 +1,8 @@
+import { SessionSchema } from '../../schema';
 import { describe, expect, it, vi } from 'vitest';
 import { ProjectId, NotebookId, UserId } from '../../ids';
 import { MemoryBucket } from '../../testing/MemoryBucket';
 import type { IndexedSessionRecords } from '../../ports/metadata';
-import type { Session } from '../../schema';
 import { SessionService } from './SessionService';
 
 function queryPort(bucket: MemoryBucket): IndexedSessionRecords {
@@ -13,7 +13,7 @@ function queryPort(bucket: MemoryBucket): IndexedSessionRecords {
 			const candidates = [];
 			for (const body of bodies) {
 				if (!body) continue;
-				const record = await body.json<Session>();
+				const record = await body.json().then(SessionSchema.parse);
 				if (query.projectId && query.projectId !== record.project_id) continue;
 				if (query.userId && query.userId !== record.user_id) continue;
 				candidates.push(body);

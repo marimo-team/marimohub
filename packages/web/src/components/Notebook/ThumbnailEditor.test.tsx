@@ -184,7 +184,7 @@ describe('thumbnail editor', () => {
 				.mockReturnValueOnce(first.promise)
 				.mockReturnValueOnce(second.promise);
 			pasteImage();
-			await waitFor(() => expect(createImageBitmap).toHaveBeenCalledTimes(1));
+			await waitFor(() => expect(createImageBitmap).toHaveBeenCalledOnce());
 			pasteImage();
 			await waitFor(() => expect(createImageBitmap).toHaveBeenCalledTimes(2));
 			await act(async () => {

@@ -7,10 +7,7 @@ import { createTestQueryClient, jsonError, renderWithClient, setupUser } from '@
 import { AppLinksDialog } from './AppLinksDialog';
 
 const saved = { slug: 'sales', registration_id: '01ARZ3NDEKTSV4RRFFQ69G5FAV' };
-const ok = (data: unknown) =>
-	new Response(JSON.stringify({ success: true, data }), {
-		headers: { 'content-type': 'application/json' },
-	});
+const ok = (data: unknown) => Response.json({ success: true, data });
 
 function setup(
 	canManage = true,
@@ -22,12 +19,12 @@ function setup(
 	const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 		if (init?.method === 'POST') {
 			if (conflict)
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: { code: 'CONFLICT', message: 'This app slug is already registered' },
-					}),
-					{ status: 409, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: 409 },
 				);
 			const { slug } = JSON.parse(String(init.body)) as { slug: string };
 			const link = { slug, registration_id: '01ARZ3NDEKTSV4RRFFQ69G5FAW' };
@@ -37,12 +34,12 @@ function setup(
 		if (init?.method === 'DELETE') {
 			if (failures.release) {
 				failures.release = false;
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: { code: 'SERVICE_UNAVAILABLE', message: 'Removal unavailable' },
-					}),
-					{ status: 503, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: 503 },
 				);
 			}
 			const url = new URL(
@@ -56,12 +53,12 @@ function setup(
 		}
 		if (failures.list) {
 			failures.list = false;
-			return new Response(
-				JSON.stringify({
+			return Response.json(
+				{
 					success: false,
 					error: { code: 'FORBIDDEN', message: 'Cannot load app links' },
-				}),
-				{ status: 403, headers: { 'content-type': 'application/json' } },
+				},
+				{ status: 403 },
 			);
 		}
 		return ok(links);

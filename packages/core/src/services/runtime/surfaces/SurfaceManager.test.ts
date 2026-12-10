@@ -8,6 +8,7 @@ import {
 	createSandboxId,
 } from '../../../ids';
 import { MemoryBucket, ACTOR, fakeComputeFrom, makeFakeSandbox } from '../../../testing';
+import { sandboxContextPath } from '../sandboxContext';
 import { SessionService } from '../SessionService';
 import { createKernelAuthToken, KERNEL_AUTH_TOKEN_FILE } from '../kernelAuth';
 import { marimoSurface } from './marimo';
@@ -40,12 +41,15 @@ async function setup(
 	);
 	const { instance, calls } = makeFakeSandbox({ failWaitForPort });
 	const compute = fakeComputeFrom(instance);
+	const agentHistory = { save: vi.fn(async () => {}) };
 	const manager = new SurfaceManager(
 		compute,
 		sessions,
 		new SurfaceRegistry([marimoSurface, vscode, opencode]),
+		undefined,
+		agentHistory,
 	);
-	return { calls, instance, compute, manager, session, sessions };
+	return { calls, instance, compute, manager, session, sessions, agentHistory };
 }
 
 function options() {
@@ -130,6 +134,21 @@ describe('SurfaceManager', () => {
 		});
 	});
 
+	it('keeps OpenCode stopped even when its chat save fails', async () => {
+		const { manager, sessions, session, agentHistory, instance } = await setup();
+		await manager.ensure(session, 'opencode', { ...options(), open: undefined });
+		agentHistory.save.mockRejectedValueOnce(new Error('storage unavailable'));
+		await manager.stop(session, 'opencode');
+		const current = () => sessions.getSession(session.project_id, session.session_id);
+		expect(agentHistory.save).toHaveBeenCalledOnce();
+		expect(agentHistory.save).toHaveBeenLastCalledWith(
+			expect.objectContaining({ session_id: session.session_id }),
+			instance,
+			'checkpoint',
+		);
+		expect((await current()).surfaces?.opencode?.status).toBe('stopped');
+	});
+
 	it('does not write prefetched files after a surface start is cancelled', async () => {
 		const files = Promise.withResolvers<SandboxFileWrite[]>();
 		const loadFiles = vi.fn(() => files.promise);
@@ -195,6 +214,7 @@ describe('SurfaceManager', () => {
 				},
 			);
 			expect(calls.startProcess[0].options?.env).toEqual({
+				MARIMOHUB_CONTEXT_FILE: sandboxContextPath(session.sandbox_id!),
 				MARIMOHUB_KERNEL_URL:
 					exposure === 'proxy'
 						? 'http://127.0.0.1:2718/prefix/proxy/routing-token/'
@@ -202,6 +222,23 @@ describe('SurfaceManager', () => {
 				MARIMOHUB_KERNEL_TOKEN_FILE: auth ? KERNEL_AUTH_TOKEN_FILE : '',
 			});
 			if (token) expect(JSON.stringify(calls.startProcess)).not.toContain(token);
+		},
+	);
+
+	it.each(['vscode', 'opencode'] as const)(
+		'gives a reconnected %s process its session publication files',
+		async (id) => {
+			const { calls, instance, manager, session } = await setup();
+			instance.resolveProcessPath = (path) => `/sandbox${path}`;
+			await manager.ensure({ ...session, publish_request_key_hash: 'a'.repeat(64) }, id, {
+				...options(),
+				open: undefined,
+			});
+			const contextFile = `/sandbox${sandboxContextPath(session.sandbox_id!)}`;
+			expect(calls.startProcess[0].options?.env).toMatchObject({
+				MARIMOHUB_CONTEXT_FILE: contextFile,
+				MARIMOHUB_PUBLISH_REQUEST_FILE: `/sandbox/tmp/marimohub-publish/${session.sandbox_id}.json`,
+			});
 		},
 	);
 
@@ -218,6 +255,7 @@ describe('SurfaceManager', () => {
 		});
 		expect(calls.startProcess[0].options?.env).toEqual({
 			SURFACE_SETTING: 'enabled',
+			MARIMOHUB_CONTEXT_FILE: `/local-sandbox${sandboxContextPath(session.sandbox_id!)}`,
 			MARIMOHUB_KERNEL_URL: 'http://127.0.0.1:43210/',
 			MARIMOHUB_KERNEL_TOKEN_FILE: `/local-sandbox${KERNEL_AUTH_TOKEN_FILE}`,
 		});
@@ -236,6 +274,7 @@ describe('SurfaceManager', () => {
 		});
 		await manager.ensure(session, 'vscode', { ...options(), open: undefined });
 		expect(calls.startProcess[0].options?.env).toEqual({
+			MARIMOHUB_CONTEXT_FILE: sandboxContextPath(session.sandbox_id!),
 			MARIMOHUB_KERNEL_URL: 'http://127.0.0.1:2718/',
 			MARIMOHUB_KERNEL_TOKEN_FILE: '',
 		});

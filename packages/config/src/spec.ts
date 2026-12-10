@@ -53,6 +53,8 @@ export interface ConfigGroup {
 	backends: ConfigBackend[];
 }
 
+const OIDC_SESSION_TTL_RANGE = '300 to 2592000 seconds (30 days)';
+
 const AUTH_ALLOWED_EMAIL_DOMAINS: ConfigVar = {
 	id: 'MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS',
 	name: 'Allowed email domains',
@@ -85,7 +87,8 @@ const AI_ALLOWED_MODELS: ConfigVar = {
 const AI_MAX_TOKENS: ConfigVar = {
 	id: 'MARIMOHUB_AI_MAX_TOKENS',
 	name: 'Max tokens',
-	description: 'Optional `[ai] max_tokens` written into the injected notebook config.',
+	description:
+		'Output token budget for project chat, SQL generation, and the notebook assistant. Project chat defaults to 8,192 tokens per model call and caps the budget at 65,536.',
 	example: '4096',
 };
 
@@ -556,7 +559,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_COMPUTE_PROFILES',
 						name: 'Compute profiles',
 						description:
-							'Ordered named CPU, memory, and optional GPU profiles. Use `name:cpu=<cores>;mem=<Mi|Gi|Ti>;gpu=<type>[:<count>]`. The maximum GPU count is 8. The first profile is the default. Supported backends apply the selected profile when overrides are enabled. The Modal backend, and library adapters that declare `gpuProfiles`, apply GPU requests. Other backends ignore GPU values and log a startup warning.',
+							'Ordered named CPU, memory, and optional GPU profiles. Use `name:cpu=<cores>;mem=<Mi|Gi|Ti>;gpu=<type>[:<count>]`. The maximum GPU count is 8. The first profile is the default. Supported backends apply the selected profile when overrides are enabled. CoreWeave, Modal, and library adapters that declare `gpuProfiles` apply GPU requests. Other backends ignore GPU values and log a startup warning.',
 						example: 'small:cpu=1;mem=2Gi,gpu-large:cpu=8;mem=32Gi;gpu=A100',
 						optIn: true,
 					},
@@ -571,7 +574,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_COMPUTE_WARM_POOL_ENABLED',
 						name: 'Warm sandbox pools',
 						description:
-							'Keep unassigned CoreWeave or Kubernetes sandboxes ready for editor and app sessions. Requires a maintenance replica. Jobs, sandbox startup diagnostics, personal-home mounts, snapshot restores, and non-default images use cold creation. Idle sandboxes consume compute.',
+							'Keep unassigned CoreWeave or Kubernetes sandboxes ready for editor and app sessions. Requires a maintenance replica. Jobs, sandbox startup diagnostics, personal-home mounts, and snapshot restores use cold creation. Idle sandboxes consume compute.',
 						default: 'false',
 						optIn: true,
 					},
@@ -579,15 +582,23 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_COMPUTE_WARM_POOL_SIZE',
 						name: 'Warm sandboxes per profile',
 						description:
-							'Positive integer target of idle sandboxes per selected profile, shared across all server replicas. Used only when warm pools are enabled.',
+							'Deployment-wide idle target for each selected profile on the first offered image.',
 						default: '1',
+						optIn: true,
+					},
+					{
+						id: 'MARIMOHUB_COMPUTE_WARM_POOL_SIZES',
+						name: 'Warm pool size overrides',
+						description:
+							'Comma-separated idle targets. Use `profile:count` for the default image, `profile@image:count` for an offered image, or `@image:count` for the unnamed profile. Counts must be nonnegative integers.',
+						example: 'small:1,small@image-b:v1:3',
 						optIn: true,
 					},
 					{
 						id: 'MARIMOHUB_COMPUTE_WARM_POOL_PROFILES',
 						name: 'Warm pool profiles',
 						description:
-							'`default` warms the first profile in each editing and app list; `all` warms every profile in both lists. Identical names and resources share a pool. Both selections include an adapter-default editing pool when no editing profiles are configured, even if app profiles are configured. Each pool uses only the default image.',
+							'`default` selects the first editor and app profiles. `all` selects both lists in full. Matching names and resources share capacity. An empty editor list selects the unnamed profile.',
 						default: 'default',
 						optIn: true,
 					},
@@ -727,6 +738,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 				name: 'CoreWeave Sandbox',
 				selectorValue: 'coreweave',
 				supportsComputeProfiles: true,
+				supportsGpuProfiles: true,
 				description: 'CoreWeave Sandboxes via the `@coreweave/cwsandbox` SDK (Sandbox v1).',
 				vars: [
 					{
@@ -1340,6 +1352,19 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 				name: 'Native kernel authentication',
 				vars: [
 					{
+						id: 'MARIMOHUB_PERSONAL_OAUTH_PROFILES',
+						name: 'Trusted personal OAuth profiles',
+						description:
+							'Personal OAuth for Iceberg REST and Spark Connect in exclusive editors. Unset or empty disables it. A JSON array pins approved profiles. `*` trusts project managers to choose the OAuth provider, client, scopes and destination.',
+					},
+					{
+						id: 'MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS',
+						name: 'Owner-only sandbox ingress',
+						description:
+							'Set true only if ingress restricts direct kernel and secondary surface access to the owner. Required for personal OAuth on HTTPS subdomains when native kernel authentication is off or a secondary surface is enabled.',
+						default: 'false',
+					},
+					{
 						id: 'MARIMOHUB_SANDBOX_AUTH',
 						name: 'Sandbox authentication',
 						description:
@@ -1441,8 +1466,8 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE',
 						name: 'External access-token audience',
 						description:
-							'Required when external access tokens are on. Must differ from the browser client ID and equal the public MCP URL when MCP is on.',
-						example: 'https://hub.example.com/mcp',
+							'Required REST audience when external tokens are on. Must differ from the browser client ID. MCP uses its public URL.',
+						example: 'https://hub.example.com/api',
 						optIn: true,
 					},
 					{
@@ -1495,7 +1520,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 					{
 						id: 'MARIMOHUB_AUTH_SESSION_TTL_SECONDS',
 						name: 'Auth session lifetime',
-						description: 'Signed browser-session lifetime, from 300 to 86400 seconds.',
+						description: `Signed browser-session lifetime, from ${OIDC_SESSION_TTL_RANGE}.`,
 						default: '28800',
 						optIn: true,
 					},
@@ -1570,8 +1595,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 					{
 						id: 'MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS',
 						name: 'Group authorization lifetime',
-						description:
-							'Maximum group-session age, from 300 to 3600 seconds. This value limits the deprovisioning delay.',
+						description: `Maximum group-session age, from ${OIDC_SESSION_TTL_RANGE}. This value limits the deprovisioning delay.`,
 						default: '3600',
 						optIn: true,
 					},
@@ -1602,8 +1626,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 					{
 						id: 'MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_SESSION_TTL_SECONDS',
 						name: 'Login-policy session lifetime',
-						description:
-							'Maximum age of a session created through the login policy, from 300 to 3600 seconds. This value limits the deprovisioning delay after a policy or attribute change.',
+						description: `Maximum age of a session created through the login policy, from ${OIDC_SESSION_TTL_RANGE}. This value limits the deprovisioning delay after a policy or attribute change.`,
 						default: '3600',
 						optIn: true,
 					},
@@ -1752,6 +1775,13 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						example: 'app',
 					},
 					{
+						id: 'MARIMOHUB_SKILLS_DIR',
+						name: 'Deployment skills directory',
+						description:
+							'Absolute path to the deployment skill tree shared by the Node server and sandbox images.',
+						example: '/opt/marimohub/skills',
+					},
+					{
 						id: 'MARIMOHUB_STATIC_ROOT',
 						name: 'Static root',
 						description: "Directory containing the web UI's static files.",
@@ -1827,6 +1857,13 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						default: 'false',
 					},
 					{
+						id: 'MARIMOHUB_HTML_SNAPSHOTS',
+						name: 'Notebook HTML snapshots',
+						description:
+							'Set false to disable editor HTML snapshot capture, snapshot viewing, and automatic thumbnail rendering.',
+						default: 'true',
+					},
+					{
 						id: 'MARIMOHUB_AUTOMATIC_THUMBNAILS',
 						name: 'Automatic notebook thumbnails',
 						description:
@@ -1859,6 +1896,27 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						name: 'Session sweep interval (seconds)',
 						description: 'How often the session-lifecycle sweep runs (on the maintenance replica).',
 						default: '60',
+					},
+					{
+						id: 'MARIMOHUB_CHAT_TRACE_ENDPOINTS',
+						name: 'Project chat trace endpoints',
+						description:
+							'Comma-separated list of exact HTTPS URLs permitted for project chat OTLP traces on the Node server. Empty disables export.',
+						example: 'https://trace.wandb.ai/agents/otel/v1/traces',
+					},
+					{
+						id: 'MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT',
+						name: 'Capture project chat trace content',
+						description:
+							'Include messages, system instructions, and tool inputs and outputs in project chat traces. Set to false for metadata only.',
+						default: 'true',
+					},
+					{
+						id: 'MARIMOHUB_CHAT_MCP_ENDPOINTS',
+						name: 'Project chat MCP endpoints',
+						description:
+							'Comma-separated list of exact HTTPS endpoint URLs permitted for external MCP server integrations. Empty disables external connections.',
+						example: 'https://wandb.example.com/mcp,https://publish.example.com/mcp',
 					},
 					{
 						id: 'MARIMOHUB_ALLOWED_ORIGINS',
@@ -2019,6 +2077,13 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						example: 'on',
 					},
 					{
+						id: 'MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS',
+						name: 'MCP discovery clients',
+						description:
+							'Comma-separated OIDC client IDs permitted to list MCP tools with the mcp:discover scope. Requires MCP and external OIDC access tokens.',
+						optIn: true,
+					},
+					{
 						id: 'MARIMOHUB_MCP_MANUAL_TOKENS',
 						name: 'Manual MCP tokens',
 						description:
@@ -2177,8 +2242,16 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_SOURCE_CONTROL_GITHUB_CLIENT_SECRET',
 						name: 'GitHub OAuth client secret',
 						description:
-							'Server-only OAuth client secret from the same App. User tokens remain encrypted in hub storage, outside sandboxes. See [Security](security.md#personal-github-publishing).',
+							'Server-only OAuth client secret from the same App. The hub encrypts stored user tokens. See [Security](security.md#personal-github-publishing).',
 						secret: true,
+					},
+					{
+						id: 'MARIMOHUB_SOURCE_CONTROL_GITHUB_USER_TOKEN_DELIVERY',
+						name: 'GitHub tokens in editor sandboxes',
+						description:
+							'Set to `endpoint` for [GitHub tokens in editors](security.md#github-tokens-in-editors). Requires `user` publishing, exclusive editor sandboxes, an HTTPS hub URL, and `MARIMOHUB_AUTH_SESSION_SECRET`.',
+						default: 'off',
+						example: 'endpoint',
 					},
 					{
 						id: 'MARIMOHUB_SOURCE_CONTROL_GITHUB_SERVER_URL',
@@ -3014,7 +3087,7 @@ export const CONFIG_VAR_IDS: ReadonlySet<string> = new Set(
 
 /** The `*_BACKEND` selector ids the registry declares. */
 export const CONFIG_SELECTOR_IDS: ReadonlySet<string> = new Set(
-	CONFIG_SPEC.map((g) => g.selector).filter((s): s is string => Boolean(s)),
+	CONFIG_SPEC.map((g) => g.selector).filter(Boolean),
 );
 
 /**

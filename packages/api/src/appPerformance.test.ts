@@ -6,10 +6,10 @@ import {
 	PreconditionFailedError,
 	paths,
 } from '@marimo-hub/core';
-import type { AppVisit, Bucket, SessionId } from '@marimo-hub/core';
+import type { Bucket } from '@marimo-hub/core';
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
 import { ACTOR } from '@marimo-hub/core/testing';
-import { expectOk } from './testing';
+import { expectOk, expectAppAdmission } from './testing';
 import { createAppSessionFixture, makeHeartbeatDue } from './testing/appSession';
 import type { AppSessionFixtureOptions } from './testing/appSession';
 
@@ -78,7 +78,7 @@ async function fixture(options: AppSessionFixtureOptions = {}) {
 	return {
 		...f,
 		admitVisit: async (visitId: string) =>
-			expectOk<{ session_id: SessionId; app_assignment: AppVisit }>(
+			expectAppAdmission(
 				await f.client.request('POST', base, { mode: 'app', app_visit_id: visitId }),
 			),
 		poolWrites: () =>
@@ -220,7 +220,7 @@ describe('app pool failure recovery', () => {
 			expect((await first).status).toBe(failFirst ? 'rejected' : 'fulfilled');
 			await vi.advanceTimersByTimeAsync(999);
 			expect(secondSettled).toBe(false);
-			expect(writes).toHaveBeenCalledTimes(1);
+			expect(writes).toHaveBeenCalledOnce();
 			await vi.advanceTimersByTimeAsync(1);
 			expect(await second).toBe(initialExpiry + (failFirst ? 10 : 20));
 			expect(writes).toHaveBeenCalledTimes(2);
@@ -374,7 +374,7 @@ describe('app operation budgets', () => {
 		const now = Date.now();
 		vi.useFakeTimers({ toFake: ['Date'] });
 		vi.setSystemTime(now + 180_000);
-		expect((await expectOk(await f.heartbeat())).status).toBe('running');
+		expect((await expectOk(await f.heartbeat(), 'sessions.heartbeat')).status).toBe('running');
 	});
 
 	it('overlaps the post-admission source fence with the session read', async () => {
@@ -564,7 +564,8 @@ describe('app operation budgets', () => {
 				f.client.request('POST', `${base}/${f.admission.session_id}/heartbeat`, visit),
 			),
 		);
-		for (const response of responses) expect((await expectOk(response)).status).toBe('running');
+		for (const response of responses)
+			expect((await expectOk(response, 'sessions.heartbeat')).status).toBe('running');
 		expect(poolWrites()).toHaveLength(1);
 		const after = await new AppPoolService(f.bucket, f.services.sessions).store.read(
 			f.project.id,
@@ -722,7 +723,8 @@ describe('app operation budgets', () => {
 		makeHeartbeatDue();
 		f.bucket.operations = [];
 		const responses = await Promise.all(clients.map((client) => f.heartbeat(client)));
-		for (const response of responses) expect((await expectOk(response)).status).toBe('running');
+		for (const response of responses)
+			expect((await expectOk(response, 'sessions.heartbeat')).status).toBe('running');
 		const puts = f.bucket.operations.filter(
 			(op) => op.method === 'put' && !op.key.startsWith('_system/identities/'),
 		);

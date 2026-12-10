@@ -102,7 +102,7 @@ it('rechecks capability after a runtime restart', async () => {
 	expect(await requestLifecycle(directory, { action: 'status' })).toBe('{"ok":true}');
 	await writeFile(path.join(directory, 'capability.json'), '{"supported":false,"protocol":1}');
 	expect(await requestLifecycle(directory, { action: 'prepare' })).toBeUndefined();
-	expect(connected).toHaveBeenCalledTimes(1);
+	expect(connected).toHaveBeenCalledOnce();
 });
 
 it.each(['x'.repeat(64 * 1024), 'é'.repeat(32 * 1024)])(

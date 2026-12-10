@@ -26,9 +26,7 @@ describe('User routes', () => {
 	});
 
 	it('GET /users resolves a known id to its display identity', async () => {
-		const data = await expectOk<
-			Record<string, { id: string; email: string; name: string; picture_url: string | null }>
-		>(await request('GET', `/users?ids=${ACTOR}`));
+		const data = await expectOk(await request('GET', `/users?ids=${ACTOR}`), 'users.resolve');
 		expect(data[ACTOR]).toEqual({
 			id: ACTOR,
 			email: `${ACTOR}@example.com`,
@@ -48,15 +46,14 @@ describe('User routes', () => {
 		};
 		const pictured = createTestApi({ bucket, deps: { authenticator } }).request;
 		await pictured('GET', '/me');
-		const data = await expectOk<Record<string, { picture_url: string | null }>>(
-			await pictured('GET', `/users?ids=${ACTOR}`),
-		);
+		const data = await expectOk(await pictured('GET', `/users?ids=${ACTOR}`), 'users.resolve');
 		expect(data[ACTOR]?.picture_url).toBe('https://images.example.com/ada.png');
 	});
 
 	it('GET /users omits ids with no recorded identity', async () => {
-		const data = await expectOk<Record<string, unknown>>(
+		const data = await expectOk(
 			await request('GET', `/users?ids=${ACTOR},sub-unknown`),
+			'users.resolve',
 		);
 		expect(Object.keys(data)).toEqual([ACTOR]);
 		expect(data['sub-unknown']).toBeUndefined();
@@ -87,8 +84,9 @@ describe('User routes', () => {
 			}
 			const api = createTestApi({ bucket, deps: { authenticator } });
 			const catalog = vi.spyOn(api.deps.services.catalog, 'hasProjectInvolvement');
-			const data = await expectOk<Record<string, { name: string; email: string }>>(
+			const data = await expectOk(
 				await api.request('GET', '/users?ids=reader,author,member,session-owner,missing'),
+				'users.resolve',
 			);
 			for (const id of ['reader', 'author', 'member', 'session-owner']) {
 				expect(data[id]).toMatchObject({ name: id, email: `${id}@example.com` });
@@ -160,8 +158,9 @@ describe('User routes', () => {
 		const member = uid('member');
 		const other = createTestApi({ bucket, userId: member }).request;
 		await other('GET', '/me');
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await request('POST', '/projects', { name: 'Standing', description: '' }),
+			'projects.create',
 			201,
 		);
 		await expectOk(
@@ -178,8 +177,9 @@ describe('User routes', () => {
 		const member = uid('member');
 		const owner = createTestApi({ bucket, userId: ACTOR });
 		const other = createTestApi({ bucket, userId: member }).request;
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await owner.request('POST', '/projects', { name: 'Standing', description: '' }),
+			'projects.create',
 			201,
 		);
 		await expectOk(
@@ -216,8 +216,9 @@ describe('User routes', () => {
 	);
 
 	it('masks arbitrary lookup with a selected-project token', async () => {
-		const project = await expectOk<{ id: string }>(
+		const project = await expectOk(
 			await request('POST', '/projects', { name: 'P', description: '' }),
+			'projects.create',
 			201,
 		);
 		const restricted = withGrant({ actions: '*', projects: [ProjectId.parse(project.id)] });
@@ -240,12 +241,15 @@ describe('User routes', () => {
 		});
 
 		it('matches email/name/id substrings case-insensitively', async () => {
-			const data = await expectOk<{ id: string }[]>(await request('GET', '/users/search?q=ADA'));
+			const data = await expectOk(await request('GET', '/users/search?q=ADA'), 'users.search');
 			expect(data.map((u) => u.id).sort()).toEqual(['ada', 'adam']);
 		});
 
 		it('respects the limit', async () => {
-			const data = await expectOk<unknown[]>(await request('GET', '/users/search?q=ada&limit=1'));
+			const data = await expectOk(
+				await request('GET', '/users/search?q=ada&limit=1'),
+				'users.search',
+			);
 			expect(data).toHaveLength(1);
 		});
 
@@ -271,8 +275,9 @@ describe('User routes', () => {
 		});
 
 		it('a project member may search under members-only', async () => {
-			const project = await expectOk<any>(
+			const project = await expectOk(
 				await request('POST', '/projects', { name: 'P', description: 'd' }),
+				'projects.create',
 				201,
 			);
 			await expectOk(
@@ -321,8 +326,9 @@ describe('User routes', () => {
 		});
 
 		it('masks deployment search from a selected-project PAT', async () => {
-			const project = await expectOk<{ id: string }>(
+			const project = await expectOk(
 				await request('POST', '/projects', { name: 'Selected', description: 'd' }),
+				'projects.create',
 				201,
 			);
 			const authenticator: Authenticator = {
@@ -398,7 +404,7 @@ describe('GET /users batch size', () => {
 		if (count > 100) {
 			await expectError(response, 422, 'VALIDATION_ERROR');
 		} else {
-			const data = await expectOk<Record<string, unknown>>(response);
+			const data = await expectOk(response, 'users.resolve');
 			expect(Object.keys(data)).toEqual([ACTOR]);
 		}
 	});

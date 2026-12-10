@@ -17,6 +17,7 @@
  * permission policies allow (S3, Athena, …); their lifetime is the STS default
  * (1h) capped by the role's MaxSessionDuration — matching the hub's ~1h JWT.
  */
+import { asRecord } from '@marimo-hub/core/validation';
 import { FetchError, ofetch } from 'ofetch';
 import { z } from 'zod';
 import type { CredentialBroker, TempS3Creds } from '@marimo-hub/core/ports/credential-broker';
@@ -102,7 +103,7 @@ function sessionNameFromJwt(jwt: string): string {
 		const payload = jwt.split('.')[1] ?? '';
 		const b64 = payload.replaceAll('-', '+').replaceAll('_', '/');
 		const claims: unknown = JSON.parse(atob(b64));
-		const sub = (claims as { sub?: unknown }).sub;
+		const sub = asRecord(claims)?.sub;
 		if (typeof sub !== 'string') return FALLBACK_SESSION_NAME;
 		// STS session-name charset: [\w+=,.@-], 2-64 chars.
 		const sanitized = sub.replaceAll(/[^\w+=,.@-]/g, '-').slice(0, 64);

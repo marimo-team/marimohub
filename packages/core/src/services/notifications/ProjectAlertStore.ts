@@ -373,10 +373,8 @@ export class ProjectAlertStore {
 	}
 
 	private redact(destination: StoredProjectAlertDestination): ProjectAlertDestination {
-		const kinds = destination.kinds.map((kind) =>
-			PROJECT_ALERT_KINDS.includes(kind as ProjectAlertKind)
-				? (kind as ProjectAlertKind)
-				: 'unknown',
+		const kinds = destination.kinds.map(
+			(kind) => PROJECT_ALERT_KINDS.find((known) => known === kind) ?? ('unknown' as const),
 		);
 		if (destination.type === 'slack') {
 			const { webhook_url: _secret, ...rest } = destination;

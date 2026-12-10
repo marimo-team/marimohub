@@ -1,5 +1,9 @@
+import cloudflare from '@cloudflare/oxlint-config/vite-plus';
 import { vitestTaskCache } from '@marimo-hub/vite-config';
 import { defineConfig } from 'vite-plus';
+
+const postgresImports = ['@marimo-hub/postgres-runtime', '@marimo-hub/postgres-runtime/*'];
+const typeSafeSources = '{apps,packages,examples}/*/src';
 
 // Root Vite+ workspace config. Per-package configs live in each package and
 // inherit/override these defaults. See https://viteplus.dev/guide/
@@ -20,11 +24,15 @@ export default defineConfig({
 		singleQuote: true,
 	},
 	lint: {
-		jsPlugins: [{ name: 'anti-slop', specifier: './tools/oxlint/anti-slop/index.ts' }],
+		jsPlugins: cloudflare.jsPlugins?.filter(
+			(plugin) =>
+				typeof plugin === 'object' &&
+				(plugin.name === 'quality' || plugin.name === 'no-only-tests'),
+		),
 		plugins: [
 			'react',
-			'react-hooks',
 			'react-perf',
+			'promise',
 			'typescript',
 			'unicorn',
 			'oxc',
@@ -47,27 +55,56 @@ export default defineConfig({
 			'dist',
 			'node_modules',
 			'vendor',
-			'tools/oxlint/anti-slop',
 			'**/ts-reset.d.ts',
 			'packages/client/src/schema.ts',
 			'packages/iac/src/generated.ts',
 		],
 		rules: {
-			// The broader anti-slop rules reject legitimate boundary parsing, dynamic JSON,
-			// optional-property construction, and vendor-owned names in this codebase.
-			'anti-slop/no-chained-type-assertions': 'error',
-			'anti-slop/no-object-parameters': 'error',
-			'anti-slop/no-unknown-type-aliases': 'error',
-			'anti-slop/no-widen-then-assert': 'error',
+			// Boundary parsers and dynamic JSON rely on patterns flagged by the broader preset.
+			'quality/no-chained-type-assertions': 'error',
+			'quality/no-object-parameters': 'error',
+			'quality/no-reduce-accumulator-copy': 'error',
+			'quality/no-unknown-type-aliases': 'error',
+			'quality/no-widen-then-assert': 'error',
 			'eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
 			'react/react-in-jsx-scope': 'off',
+			'no-only-tests/no-only-tests': 'error',
+			'eslint/no-warning-comments': ['error', { terms: ['@nocommit'] }],
+			'react/display-name': 'error',
+			'react/require-render-return': 'error',
+			'unicorn/prefer-native-coercion-functions': 'error',
 
 			// --- consistency + bug-catchers ---
 			'eslint/eqeqeq': ['error', 'always', { null: 'ignore' }],
+			'eslint/no-extend-native': 'error',
+			'eslint/no-useless-computed-key': 'error',
+			'eslint/operator-assignment': 'error',
+			'eslint/prefer-exponentiation-operator': 'error',
+			'eslint/prefer-numeric-literals': 'error',
 			'eslint/prefer-const': 'error',
 			'eslint/prefer-template': 'error',
+			'eslint/prefer-object-has-own': 'error',
+			'oxc/no-accumulating-spread': 'error',
+			'react/button-has-type': 'error',
+			'unicorn/consistent-date-clone': 'error',
+			'unicorn/no-length-as-slice-end': 'error',
+			'unicorn/no-new-buffer': 'error',
+			'unicorn/no-unnecessary-array-splice-count': 'error',
+			'unicorn/no-useless-collection-argument': 'error',
+			'unicorn/no-useless-error-capture-stack-trace': 'error',
+			'unicorn/no-useless-iterator-to-array': 'error',
+			'unicorn/prefer-negative-index': 'error',
+			'unicorn/prefer-response-static-json': 'error',
+			'unicorn/prefer-string-trim-start-end': 'error',
+			'unicorn/no-unnecessary-slice-end': 'error',
+			'unicorn/prefer-array-flat-map': 'error',
+			'unicorn/prefer-import-meta-properties': 'error',
 			'eslint/no-console': ['error', { allow: ['warn', 'error'] }],
 
+			'typescript/ban-ts-comment': 'error',
+			'typescript/no-non-null-asserted-nullish-coalescing': 'error',
+			'typescript/no-unsafe-function-type': 'error',
+			'typescript/no-empty-object-type': ['error', { allowInterfaces: 'with-single-extends' }],
 			'typescript/no-explicit-any': 'error',
 			'typescript/array-type': ['error', { default: 'array' }],
 
@@ -75,9 +112,24 @@ export default defineConfig({
 			'typescript/no-floating-promises': 'error',
 			'typescript/no-misused-promises': 'error',
 			'typescript/await-thenable': 'error',
+			// Node callback adapters must report the result of asynchronous work.
+			'promise/no-callback-in-promise': 'off',
+			'promise/no-return-wrap': 'error',
+			'promise/no-return-in-finally': 'error',
 			'typescript/return-await': ['error', 'in-try-catch'],
 
+			'typescript/adjacent-overload-signatures': 'error',
+			'typescript/consistent-generic-constructors': 'error',
+			'typescript/unified-signatures': 'error',
 			'typescript/consistent-type-imports': 'error',
+			'typescript/consistent-type-exports': 'error',
+			'typescript/no-mixed-enums': 'error',
+			'typescript/no-unnecessary-qualifier': 'error',
+			'typescript/no-unnecessary-type-conversion': 'error',
+			'typescript/no-unsafe-enum-comparison': 'error',
+			'typescript/prefer-readonly': 'error',
+			'typescript/related-getter-setter-pairs': 'error',
+			'typescript/restrict-plus-operands': 'error',
 			'typescript/no-import-type-side-effects': 'error',
 			'typescript/only-throw-error': 'error',
 			'typescript/switch-exhaustiveness-check': 'error',
@@ -85,6 +137,15 @@ export default defineConfig({
 			'typescript/require-array-sort-compare': ['error', { ignoreStringArrays: true }],
 			'typescript/no-deprecated': 'error',
 
+			'unicorn/consistent-empty-array-spread': 'error',
+			'unicorn/no-abusive-eslint-disable': 'error',
+			'unicorn/no-hex-escape': 'error',
+			'unicorn/no-magic-array-flat-depth': 'error',
+			'unicorn/no-typeof-undefined': 'error',
+			'unicorn/numeric-separators-style': [
+				'error',
+				{ onlyIfContainsSeparator: true, number: { minimumDigits: 4, groupLength: 3 } },
+			],
 			'unicorn/prefer-node-protocol': 'error',
 			'unicorn/throw-new-error': 'error',
 			'unicorn/prefer-string-replace-all': 'error',
@@ -121,6 +182,12 @@ export default defineConfig({
 			'unicorn/explicit-length-check': 'error',
 			'unicorn/no-instanceof-array': 'error',
 			'react/jsx-no-useless-fragment': 'error',
+			'react/checked-requires-onchange-or-readonly': 'error',
+			'react/jsx-no-comment-textnodes': 'error',
+			'react/jsx-no-script-url': 'error',
+			'react/jsx-no-target-blank': 'error',
+			'react/no-unknown-property': 'error',
+			'react/no-unescaped-entities': 'error',
 			'react/no-array-index-key': 'error',
 
 			// --- autofixable style cleanups ---
@@ -184,6 +251,20 @@ export default defineConfig({
 			// loops are intentionally sequential (CAS retries, ordered writes).
 
 			// --- correctness + foot-guns ---
+			'eslint/array-callback-return': 'error',
+			'eslint/no-array-constructor': 'error',
+			'eslint/no-empty': ['error', { allowEmptyCatch: true }],
+			'eslint/no-case-declarations': 'error',
+			'eslint/no-extra-bind': 'error',
+			'eslint/no-fallthrough': 'error',
+			'eslint/no-new-wrappers': 'error',
+			'eslint/no-prototype-builtins': 'error',
+			'eslint/no-regex-spaces': 'error',
+			'eslint/no-unexpected-multiline': 'error',
+			'eslint/no-var': 'error',
+			'oxc/approx-constant': 'error',
+			'oxc/bad-bitwise-operator': 'error',
+			'oxc/misrefactored-assign-op': 'error',
 			'eslint/no-self-compare': 'error',
 			'eslint/no-unmodified-loop-condition': 'error',
 			'eslint/no-constructor-return': 'error',
@@ -251,9 +332,11 @@ export default defineConfig({
 			// --- react hooks correctness (packages/web) ---
 			'react-hooks/rules-of-hooks': 'error',
 			'react-hooks/exhaustive-deps': 'warn',
+			'react/no-object-type-as-default-prop': 'error',
 			'react/no-unstable-nested-components': 'error',
 
 			// --- imports / architecture ---
+			'import/export': 'error',
 			'import/no-cycle': 'error',
 			'import/no-duplicates': 'error',
 			'import/no-self-import': 'error',
@@ -286,6 +369,85 @@ export default defineConfig({
 		},
 		overrides: [
 			{
+				files: ['**/*.test.{ts,tsx}', 'packages/web/scripts/**/*.test.mjs'],
+				plugins: ['vitest'],
+				rules: {
+					'vitest/consistent-vitest-vi': 'error',
+					'vitest/no-alias-methods': 'error',
+					'vitest/no-commented-out-tests': 'error',
+					'vitest/no-duplicate-hooks': 'error',
+					'vitest/no-identical-title': 'error',
+					'vitest/no-import-node-test': 'error',
+					'vitest/no-interpolation-in-snapshots': 'error',
+					'vitest/no-mocks-import': 'error',
+					'vitest/no-test-prefixes': 'error',
+					'vitest/no-unneeded-async-expect-function': 'error',
+					'vitest/prefer-called-once': 'error',
+					'vitest/prefer-called-exactly-once-with': 'error',
+					'vitest/prefer-to-be': 'error',
+					'vitest/prefer-equality-matcher': 'error',
+					'vitest/prefer-to-be-object': 'error',
+					'vitest/prefer-expect-type-of': 'error',
+					'vitest/prefer-mock-promise-shorthand': 'error',
+					'vitest/prefer-to-contain': 'error',
+					'vitest/prefer-to-have-length': 'error',
+					'vitest/require-awaited-expect-poll': 'error',
+					'vitest/require-local-test-context-for-concurrent-snapshots': 'error',
+					'vitest/valid-describe-callback': 'error',
+					'vitest/valid-expect-in-promise': 'error',
+					'vitest/valid-title': ['error', { ignoreTypeOfDescribeName: true }],
+					// Live suites are environment-gated and contract helpers share assertions.
+					'vitest/expect-expect': 'off',
+					'vitest/no-conditional-expect': 'off',
+					'vitest/no-conditional-tests': 'off',
+					'vitest/no-disabled-tests': 'off',
+					'vitest/no-standalone-expect': 'off',
+					'vitest/prefer-snapshot-hint': 'off',
+					'vitest/require-mock-type-parameters': 'off',
+					'vitest/require-to-throw-message': 'off',
+					// Race tests attach rejection assertions before advancing timers and await them later.
+					'vitest/valid-expect': 'off',
+				},
+			},
+			{
+				files: [`${typeSafeSources}/**/*.{ts,tsx,mts,cts}`],
+				rules: {
+					'typescript/no-unsafe-type-assertion': 'error',
+					'typescript/no-unsafe-argument': 'error',
+					'typescript/no-unsafe-assignment': 'error',
+					'typescript/no-unsafe-call': 'error',
+					'typescript/no-unsafe-member-access': 'error',
+					'typescript/no-unsafe-return': 'error',
+				},
+			},
+			{
+				files: [
+					`${typeSafeSources}/**/*.{test,spec}.{ts,tsx,mts,cts}`,
+					`${typeSafeSources}/testing/**`,
+					`${typeSafeSources}/testing.ts`,
+					`${typeSafeSources}/testWorld.ts`,
+					`${typeSafeSources}/**/*Testkit.ts`,
+				],
+				rules: {
+					'typescript/no-unsafe-argument': 'off',
+					'typescript/no-unsafe-assignment': 'off',
+					'typescript/no-unsafe-call': 'off',
+					'typescript/no-unsafe-member-access': 'off',
+					'typescript/no-unsafe-return': 'off',
+				},
+			},
+			{
+				files: [`${typeSafeSources}/**/*.{test,spec}.{ts,tsx,mts,cts}`],
+				rules: { 'typescript/no-unsafe-type-assertion': 'off' },
+			},
+			{
+				files: ['**/*.{ts,tsx,mts,cts}'],
+				rules: {
+					'typescript/use-unknown-in-catch-callback-variable': 'error',
+					'typescript/no-require-imports': 'error',
+				},
+			},
+			{
 				// Tests and test helpers may use `any`, log freely, and stringify/spread
 				// mock objects (URLs, fake records) where these type-aware rules would
 				// otherwise false-positive.
@@ -297,9 +459,10 @@ export default defineConfig({
 					'**/testWorld.ts',
 				],
 				rules: {
-					'anti-slop/no-chained-type-assertions': 'off',
-					'anti-slop/no-object-parameters': 'off',
+					'quality/no-chained-type-assertions': 'off',
+					'quality/no-object-parameters': 'off',
 					'typescript/no-explicit-any': 'off',
+					'eslint/no-empty': 'off',
 					'eslint/no-console': 'off',
 					'typescript/no-base-to-string': 'off',
 					'typescript/no-misused-spread': 'off',
@@ -329,6 +492,16 @@ export default defineConfig({
 				},
 			},
 			{
+				files: ['packages/**', 'apps/**', 'examples/**'],
+				rules: {
+					'no-restricted-imports': ['error', { patterns: postgresImports }],
+				},
+			},
+			{
+				files: ['packages/config/**', 'apps/server/src/postgresWorker.ts'],
+				rules: { 'no-restricted-imports': 'off' },
+			},
+			{
 				files: ['packages/core/**', 'packages/api/**'],
 				rules: {
 					'no-restricted-imports': [
@@ -348,27 +521,12 @@ export default defineConfig({
 								'@marimo-hub/search-*',
 								'@marimo-hub/embeddings-*',
 								'@marimo-hub/duckdb-wasm-runtime',
-								'@marimo-hub/postgres-runtime',
+								'@marimo-hub/duckdb-wasm-runtime/*',
+								...postgresImports,
 								'@marimo-hub/notebook-bridge',
 								'@marimo-hub/notebook-bridge/*',
 							],
 						},
-					],
-				},
-			},
-			{
-				files: ['packages/**', 'apps/**', 'examples/**'],
-				excludeFiles: [
-					'packages/config/**',
-					'packages/core/**',
-					'packages/api/**',
-					'packages/postgres-runtime/**',
-					'apps/server/src/postgresWorker.ts',
-				],
-				rules: {
-					'no-restricted-imports': [
-						'error',
-						{ patterns: ['@marimo-hub/postgres-runtime', '@marimo-hub/postgres-runtime/*'] },
 					],
 				},
 			},
@@ -412,7 +570,7 @@ export default defineConfig({
 									message: 'Import the specific search subpath, such as contracts or paths.',
 								},
 							],
-							patterns: ['@marimo-hub/postgres-runtime', '@marimo-hub/postgres-runtime/*'],
+							patterns: postgresImports,
 						},
 					],
 				},
@@ -436,8 +594,11 @@ export default defineConfig({
 			'apps/e2e/**',
 			// These suites run with Playwright via test:browser.
 			'packages/notebook-bridge/browser/**',
-			// This dependency-free example uses node:test (test:external-adapter).
+			// These suites use node:test and have separate package.json commands.
+			'actions/preview/preview.test.mjs',
 			'examples/external-adapter/oidc-login-policy.test.mjs',
+			'scripts/kubernetes-metadata.test.mjs',
+			'scripts/prepare-release.test.mjs',
 		],
 		// Bound both Vitest file workers and the WASM runtimes spawned by concurrent tests.
 		maxWorkers: 2,
@@ -460,7 +621,7 @@ export default defineConfig({
 		tasks: {
 			'test:root:vitest': {
 				command:
-					'vp test tools/oxlint/anti-slop/index.test.ts scripts/sea/launcher.test.ts scripts/sea/payload.test.ts scripts/iac-release.test.ts --silent=passed-only --hideSkippedTests',
+					'vp test scripts/audit-production.test.ts scripts/sea/launcher.test.ts scripts/sea/payload.test.ts scripts/iac-release.test.ts --silent=passed-only --hideSkippedTests',
 				cache: {
 					...vitestTaskCache,
 					// Launcher fixtures must live outside world-writable temp directories.

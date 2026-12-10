@@ -78,6 +78,48 @@ paths:
       responses:
         '204':
           description: Stored.
+  /projects/{pid}/cancelled-notebook-moves/{nid}.json:
+    summary: Identifies uncommitted destination writes that arrive after a move is
+      cancelled.
+    parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: nid
+        in: path
+        required: true
+        schema:
+          type: string
+    x-mutability: last-writer-wins
+    x-owner: NotebookMoveService
+    get:
+      operationId: read_projects_cancelled_notebook_moves_json
+      summary: Read CancelledNotebookMove
+      tags:
+        - notebook
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CancelledNotebookMove'
+    put:
+      operationId: write_projects_cancelled_notebook_moves_json
+      summary: Write CancelledNotebookMove
+      tags:
+        - notebook
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelledNotebookMove'
+      responses:
+        '204':
+          description: Stored.
   /_system/search/projects/{pid}/{source}/head.json:
     summary: Current search snapshot or retained deletion tombstone.
     parameters:
@@ -1446,6 +1488,52 @@ paths:
       responses:
         '204':
           description: Stored.
+  /projects/{pid}/notebooks/{nid}/agent-history/{uid}.json:
+    summary: Native agent conversations private to one notebook and user.
+    parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: nid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: uid
+        in: path
+        required: true
+        schema:
+          type: string
+    x-mutability: cas
+    x-owner: NotebookAgentHistory
+    get:
+      operationId: read_projects_notebooks_agent_history_json
+      summary: Read AgentHistory
+      tags:
+        - notebook
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentHistory'
+    put:
+      operationId: write_projects_notebooks_agent_history_json
+      summary: Write AgentHistory
+      tags:
+        - notebook
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentHistory'
+      responses:
+        '204':
+          description: Stored.
   /projects/{pid}/notebooks/{nid}/fs_snapshot.json:
     summary: Pointer to the notebook’s current provider-native filesystem snapshot.
     parameters:
@@ -1760,6 +1848,42 @@ paths:
       responses:
         '204':
           description: Stored.
+  /projects/{pid}/integrations/_admissions.json:
+    summary: Reservations for concurrent integration creates in this scope.
+    parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+    x-mutability: cas
+    x-owner: ProjectIntegrationsStore
+    get:
+      operationId: read_projects_integrations_admissions_json
+      summary: Read IntegrationAdmissions
+      tags:
+        - integration
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationAdmissions'
+    put:
+      operationId: write_projects_integrations_admissions_json
+      summary: Write IntegrationAdmissions
+      tags:
+        - integration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IntegrationAdmissions'
+      responses:
+        '204':
+          description: Stored.
   /projects/{pid}/integrations/{iid}/integration.json:
     summary: 'Project integration head: kind, name, enabled, current_version pointer.'
     parameters:
@@ -1844,6 +1968,37 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/IntegrationVersionRecord'
+      responses:
+        '204':
+          description: Stored.
+  /_system/integrations/_admissions.json:
+    summary: Reservations for concurrent integration creates in this scope.
+    parameters: []
+    x-mutability: cas
+    x-owner: OrgIntegrationsStore
+    get:
+      operationId: read_system_integrations_admissions_json
+      summary: Read IntegrationAdmissions
+      tags:
+        - integration
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationAdmissions'
+    put:
+      operationId: write_system_integrations_admissions_json
+      summary: Write IntegrationAdmissions
+      tags:
+        - integration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IntegrationAdmissions'
       responses:
         '204':
           description: Stored.
@@ -2677,7 +2832,7 @@ paths:
         '204':
           description: Stored.
   /_system/host-retry-cleanup.json:
-    summary: Shared progress for bounded host receipt compaction.
+    summary: Backfill cursor and completion record for the host retry expiry index.
     parameters: []
     x-mutability: cas
     x-owner: HostRetryStore
@@ -2707,9 +2862,50 @@ paths:
       responses:
         '204':
           description: Stored.
+  /_system/host-retry-expiry/{expires}_{id}.json:
+    summary: Expiry-ordered work item for host receipt compaction.
+    parameters:
+      - name: expires
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    x-mutability: immutable
+    x-owner: HostRetryStore
+    get:
+      operationId: read_system_host_retry_expiry_json
+      summary: Read HostRetryExpiry
+      tags:
+        - ops
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostRetryExpiry'
+    put:
+      operationId: write_system_host_retry_expiry_json
+      summary: Write HostRetryExpiry
+      tags:
+        - ops
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HostRetryExpiry'
+      responses:
+        '204':
+          description: Stored.
   /_system/host-retries/{digest}.json:
-    summary: Shared host mutation claim, runtime binding, and retry receipt.
-      Compacted receipts are deleted after 24 h.
+    summary: Shared host mutation claim, runtime binding, and retry receipt. Expired
+      receipts retain a compact CAS head.
     parameters:
       - name: digest
         in: path
@@ -3363,8 +3559,17 @@ components:
           enum:
             - preparing
             - copying
+            - cancelling
+            - releasing
             - published
             - complete
+        cleanup:
+          type: string
+          enum:
+            - destination
+            - cancellation
+            - source
+            - release
         lease:
           anyOf:
             - type: object
@@ -3410,6 +3615,9 @@ components:
                 additionalProperties: {}
               owner_user_id:
                 type: string
+              private_editor:
+                type: boolean
+                const: true
             required:
               - snapshot_id
               - captured_at
@@ -3474,6 +3682,8 @@ components:
                   type: string
             base_image:
               type: string
+            app_base_image:
+              type: string
             compute_profile:
               type: string
             app_compute_profile:
@@ -3496,6 +3706,10 @@ components:
               additionalProperties: false
             move_id:
               type: string
+            workspace_generation:
+              type: string
+              format: ulid
+              pattern: ^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$
           required:
             - schema_version
             - id
@@ -3538,6 +3752,10 @@ components:
                         properties:
                           version_id:
                             type: string
+                          content_updated_at:
+                            type: string
+                            format: date-time
+                            pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z))$
                           html_snapshot:
                             type: object
                             properties:
@@ -3606,6 +3824,18 @@ components:
                   required:
                     - generation
                     - versions
+                creation:
+                  type: object
+                  properties:
+                    fingerprint:
+                      type: string
+                    created_at:
+                      type: string
+                      format: date-time
+                      pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z))$
+                  required:
+                    - fingerprint
+                    - created_at
               required:
                 - schema_version
                 - type
@@ -3657,6 +3887,8 @@ components:
                   anyOf:
                     - type: string
                     - type: 'null'
+                prune_cutoff:
+                  type: string
                 commit:
                   anyOf:
                     - type: string
@@ -3712,6 +3944,13 @@ components:
         - snapshots
         - meta
         - source_record
+    CancelledNotebookMove:
+      type: object
+      properties:
+        move_id:
+          type: string
+      required:
+        - move_id
     SearchHead:
       type: object
       properties:
@@ -4929,6 +5168,8 @@ components:
     Snapshot:
       type: object
       properties:
+        parent_snapshot_id:
+          type: string
         snapshot_id:
           type: string
         schema_version:
@@ -5527,6 +5768,40 @@ components:
               metadata:
                 type: object
                 properties:
+                  attachments:
+                    maxItems: 4
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 180
+                        mediaType:
+                          type: string
+                          enum:
+                            - image/png
+                            - image/jpeg
+                            - image/webp
+                            - text/csv
+                            - application/json
+                            - application/vnd.apache.parquet
+                            - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+                            - application/vnd.ms-excel
+                        id:
+                          type: string
+                          format: uuid
+                          pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                        size:
+                          type: integer
+                          exclusiveMinimum: 0
+                          maximum: 1572864
+                      required:
+                        - name
+                        - mediaType
+                        - id
+                        - size
                   created_at:
                     type: string
                     format: date-time
@@ -5758,7 +6033,9 @@ components:
             - unresolved_calls
         working_notebook:
           type: string
-          pattern: ^nb-[0-9a-z]{16}$
+          pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
+        auto_title:
+          type: boolean
         permission_decisions:
           maxItems: 24
           type: array
@@ -5913,6 +6190,8 @@ components:
               type: string
         base_image:
           type: string
+        app_base_image:
+          type: string
         compute_profile:
           type: string
         app_compute_profile:
@@ -5935,6 +6214,10 @@ components:
           additionalProperties: false
         move_id:
           type: string
+        workspace_generation:
+          type: string
+          format: ulid
+          pattern: ^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$
       required:
         - schema_version
         - id
@@ -6008,6 +6291,8 @@ components:
               type: string
         base_image:
           type: string
+        app_base_image:
+          type: string
         compute_profile:
           type: string
         app_compute_profile:
@@ -6030,6 +6315,10 @@ components:
           additionalProperties: false
         move_id:
           type: string
+        workspace_generation:
+          type: string
+          format: ulid
+          pattern: ^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$
       required:
         - preview
         - schema_version
@@ -6073,6 +6362,10 @@ components:
                     properties:
                       version_id:
                         type: string
+                      content_updated_at:
+                        type: string
+                        format: date-time
+                        pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z))$
                       html_snapshot:
                         type: object
                         properties:
@@ -6141,6 +6434,18 @@ components:
               required:
                 - generation
                 - versions
+            creation:
+              type: object
+              properties:
+                fingerprint:
+                  type: string
+                created_at:
+                  type: string
+                  format: date-time
+                  pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z))$
+              required:
+                - fingerprint
+                - created_at
           required:
             - schema_version
             - type
@@ -6192,6 +6497,8 @@ components:
               anyOf:
                 - type: string
                 - type: 'null'
+            prune_cutoff:
+              type: string
             commit:
               anyOf:
                 - type: string
@@ -6390,6 +6697,8 @@ components:
             - entry_notebook
             - commit
         target_proposal_id:
+          type: string
+        branch_proposal_id:
           type: string
         changes:
           minItems: 1
@@ -6674,6 +6983,8 @@ components:
                 - url
                 - head_branch
                 - head_commit
+            previous_root_head:
+              type: string
           required:
             - state
             - updated_at
@@ -6984,6 +7295,8 @@ components:
           type: string
         fingerprint:
           type: string
+        review_digest:
+          type: string
         message:
           type: string
         co_author:
@@ -7233,6 +7546,46 @@ components:
         - notebook_id
         - expires_at
         - change_indexes
+    AgentHistory:
+      type: object
+      properties:
+        captured_at:
+          description: Time of the last durable history capture.
+          type: string
+          format: date-time
+          pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+        snapshot_id:
+          description: Filesystem snapshot used to start the editor that owns this record.
+          type: string
+        session:
+          description: Editor session allowed to save, or null after its final capture.
+          anyOf:
+            - type: string
+            - type: 'null'
+        checkpoint:
+          description: Revision that fences saves already in progress.
+          type: string
+        workdir:
+          type: string
+          description: Notebook directory in the current editor sandbox.
+        entries:
+          type: object
+          propertyNames:
+            type: string
+            minLength: 1
+            maxLength: 512
+          additionalProperties:
+            type: string
+        deferred:
+          description: Entries that could not be restored. Keep their stored contents
+            until the next restore.
+          type: array
+          items:
+            type: string
+      required:
+        - session
+        - workdir
+        - entries
     FsSnapshot:
       type: object
       properties:
@@ -7260,6 +7613,9 @@ components:
           additionalProperties: {}
         owner_user_id:
           type: string
+        private_editor:
+          type: boolean
+          const: true
       required:
         - snapshot_id
         - captured_at
@@ -7648,6 +8004,19 @@ components:
         - notebook_id
         - project_id
         - created_at
+    IntegrationAdmissions:
+      maxItems: 500
+      type: array
+      items:
+        type: object
+        properties:
+          id:
+            type: string
+          staged_etag:
+            type: string
+        required:
+          - id
+          - staged_etag
     IntegrationRecord:
       type: object
       properties:
@@ -7751,6 +8120,10 @@ components:
     Session:
       type: object
       properties:
+        admitted_at:
+          type: string
+          format: date-time
+          pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z))$
         startup_completion:
           type: object
           properties:
@@ -8147,6 +8520,8 @@ components:
           type: string
         user_id:
           type: string
+        initiator_id:
+          type: string
         status:
           type: string
           enum:
@@ -8194,6 +8569,9 @@ components:
           pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z))$
         ephemeral:
           type: boolean
+        personal_oauth:
+          type: boolean
+          const: true
         restricted_viewer_credentials:
           type: boolean
         editor_sandbox_sharing:
@@ -8223,6 +8601,10 @@ components:
           type: integer
           minimum: 0
           maximum: 9007199254740991
+        reclaim_probe_failed_since:
+          type: string
+          format: date-time
+          pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z))$
         connections_checked_at:
           type: string
           format: date-time
@@ -8243,6 +8625,47 @@ components:
         kernel_auth_token:
           type: string
           pattern: ^mhub_kernel_[A-Za-z0-9_-]{43}$
+        publish_request_key_hash:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+        publish_draft:
+          type: object
+          properties:
+            text_hash:
+              type: string
+              pattern: ^[0-9a-f]{64}$
+            attempt:
+              type: object
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                  pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                until:
+                  type: number
+              required:
+                - id
+                - until
+            saved_commit:
+              type: string
+            save_reviewer:
+              type: string
+            id:
+              type: string
+              format: uuid
+              pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+            reviewer:
+              type: string
+            pull_request_url:
+              type: string
+              format: uri
+            digest:
+              type: string
+              pattern: ^[0-9a-f]{64}$
+          required:
+            - text_hash
+            - id
+            - digest
         sandbox_url:
           type: string
         compute_profile:
@@ -8666,6 +9089,8 @@ components:
               minLength: 1
             base_image:
               type: string
+            app_base_image:
+              type: string
             compute_profile:
               type: string
           required:
@@ -8684,6 +9109,9 @@ components:
             - publishing
             - complete
             - expired
+        purge_publication:
+          type: boolean
+          const: true
         notebook:
           type: object
           properties:
@@ -8745,6 +9173,8 @@ components:
                   type: string
             base_image:
               type: string
+            app_base_image:
+              type: string
             compute_profile:
               type: string
             app_compute_profile:
@@ -8767,6 +9197,10 @@ components:
               additionalProperties: false
             move_id:
               type: string
+            workspace_generation:
+              type: string
+              format: ulid
+              pattern: ^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$
           required:
             - schema_version
             - id
@@ -9465,6 +9899,18 @@ components:
       properties:
         after:
           type: string
+        indexed:
+          type: boolean
+    HostRetryExpiry:
+      type: object
+      properties:
+        digest:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        source_etag:
+          type: string
+      required:
+        - digest
     HostRetryRecord:
       anyOf:
         - type: object
@@ -9501,6 +9947,10 @@ components:
               required:
                 - status
                 - body
+            cleanup_id:
+              type: string
+              format: uuid
+              pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
           required:
             - schema_version
             - fingerprint
@@ -9542,6 +9992,10 @@ components:
               required:
                 - status
                 - body
+            cleanup_id:
+              type: string
+              format: uuid
+              pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
           required:
             - schema_version
             - fingerprint

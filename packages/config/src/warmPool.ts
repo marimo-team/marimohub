@@ -6,6 +6,34 @@ import type { Env } from './env';
 import { parseBool, parseEnum, parseIntEnv } from './env';
 import { ConfigError } from './errors';
 
+function parsePoolTargets(
+	raw: string | undefined,
+	selected: readonly { name?: string }[],
+	images: readonly string[],
+) {
+	type ImageTargets = Map<string | undefined, number | undefined>;
+	const targets = new Map<string | undefined, ImageTargets>();
+	for (const { name } of selected) targets.set(name, new Map([[images[0], undefined]]));
+	if (!raw?.trim()) return targets;
+	const variable = 'MARIMOHUB_COMPUTE_WARM_POOL_SIZES';
+	const invalid = (message: string) => new ConfigError(`${variable}: ${message}`, { variable });
+	for (const entry of raw.split(',')) {
+		const match = /^([^@:\s]*)(?:@([^\s]+))?\s*:\s*(\d+)$/.exec(entry.trim());
+		if (!match || (!match[1] && !match[2]) || !Number.isSafeInteger(Number(match[3]))) {
+			throw invalid(`invalid entry "${entry}": expected profile[@image]:nonnegative-integer`);
+		}
+		const [, name, imageRef, count] = match;
+		const sizes = targets.get(name || undefined);
+		if (!sizes) throw invalid(`"${name || '(unnamed)'}" is not a selected warm pool profile`);
+		if (imageRef && !images.includes(imageRef))
+			throw invalid(`"${imageRef}" is not an offered image`);
+		const image = imageRef ?? images[0];
+		if (sizes.get(image) !== undefined) throw invalid(`duplicate pool target "${entry}"`);
+		sizes.set(image, Number(count));
+	}
+	return targets;
+}
+
 export function parseWarmPoolConfig(
 	env: Env,
 	options: {
@@ -28,8 +56,8 @@ export function parseWarmPoolConfig(
 		return;
 	}
 	const size = enabled ? (parseIntEnv(env, 'MARIMOHUB_COMPUTE_WARM_POOL_SIZE') ?? 1) : 1;
-	if (!Number.isSafeInteger(size) || size < 1) {
-		throw new ConfigError('MARIMOHUB_COMPUTE_WARM_POOL_SIZE must be a positive safe integer', {
+	if (!Number.isSafeInteger(size) || size < 0) {
+		throw new ConfigError('MARIMOHUB_COMPUTE_WARM_POOL_SIZE must be a nonnegative safe integer', {
 			variable: 'MARIMOHUB_COMPUTE_WARM_POOL_SIZE',
 		});
 	}
@@ -55,7 +83,7 @@ export function parseWarmPoolConfig(
 			{ variable: 'MARIMOHUB_COMPUTE_WARM_POOL_ENABLED' },
 		);
 	}
-	const configuration = JSON.stringify({
+	const configuration = {
 		version: 1,
 		backend: options.backend,
 		image: options.images[0],
@@ -76,7 +104,7 @@ export function parseWarmPoolConfig(
 		minimumRemainingMs,
 		// Keep the deployed hash format stable; idle policy changes do not change sandbox identity.
 		maxIdleMs: 30 * 60_000,
-	});
+	};
 	const configured: readonly { name?: string; resources: ComputeResources }[] =
 		options.profiles.profiles.length > 0
 			? options.profiles.profiles
@@ -94,6 +122,22 @@ export function parseWarmPoolConfig(
 					sameComputeResources(candidate.resources, profile.resources),
 			) === index,
 	);
+	const targets = parsePoolTargets(
+		enabled ? env.MARIMOHUB_COMPUTE_WARM_POOL_SIZES : undefined,
+		selected,
+		options.images,
+	);
+	const profiles = selected.flatMap((profile) =>
+		Array.from(targets.get(profile.name)!, ([image, size]) => ({
+			...profile,
+			image,
+			size,
+			key: createHash('sha256')
+				.update(JSON.stringify({ ...configuration, image }))
+				.update(JSON.stringify(profile))
+				.digest('hex'),
+		})),
+	);
 	return {
 		backend: options.backend,
 		config: {
@@ -103,14 +147,7 @@ export function parseWarmPoolConfig(
 			creationTimeoutMs,
 			minimumRemainingMs,
 			providerLifetimeMs,
-			profiles: selected.map((profile) => ({
-				...profile,
-				image: options.images[0],
-				key: createHash('sha256')
-					.update(configuration)
-					.update(JSON.stringify(profile))
-					.digest('hex'),
-			})),
+			profiles,
 		},
 	};
 }

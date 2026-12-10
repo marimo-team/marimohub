@@ -9,6 +9,7 @@ import {
 	isAccessTokenScope,
 	MAX_MEMBERSHIP_GROUP_PREFIXES,
 	MAX_MEMBERSHIP_GROUPS,
+	OIDC_SESSION_TTL_SECONDS,
 	normalizeEmailDomains,
 } from '@marimo-hub/auth-oidc';
 import type {
@@ -30,7 +31,7 @@ const AUTH_BACKEND_VALUES = (
 	CONFIG_SPEC.find((g) => g.selector === 'MARIMOHUB_AUTH_BACKEND')?.backends ?? []
 )
 	.map((b) => b.selectorValue)
-	.filter((v): v is string => Boolean(v));
+	.filter(Boolean);
 
 export function authBackend(env: Env): string | undefined {
 	return parseEnum(env, 'MARIMOHUB_AUTH_BACKEND', {
@@ -148,9 +149,6 @@ function proxyJwksUrl(raw: string | undefined): string | undefined {
 	});
 }
 
-const DEFAULT_SESSION_TTL_SECONDS = 8 * 60 * 60;
-/** Default lifetime for sessions carrying group- or policy-derived authorization. */
-const DEFAULT_DERIVED_SESSION_TTL_SECONDS = 60 * 60;
 const DEFAULT_LOGIN_POLICY_TIMEOUT_SECONDS = 5;
 
 const LOGIN_POLICY_VARS = [
@@ -549,7 +547,7 @@ function externalTokensEnabled(env: Env, backend: string | undefined): boolean {
 	return enabled;
 }
 
-function makeExternalAuthenticator(env: Env, config: OidcConfig): Authenticator {
+function makeExternalAuthenticator(env: Env, config: OidcConfig) {
 	const audience = requiredVar(env, 'MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE', {
 		docs: 'docs/auth.md#external-access-tokens',
 	}).trim();
@@ -590,7 +588,7 @@ export function makeAuth(
 ): {
 	authenticator: Authenticator;
 	authRoutes?: Hono;
-	externalAuthenticator?: Authenticator;
+	externalAuthenticator?: ReturnType<typeof makeExternalAuthenticator>;
 	externalIssuer?: string;
 } {
 	const backend = authBackend(env);
@@ -618,22 +616,20 @@ export function makeAuth(
 			const allowedGroups = parseLoginAllowedGroups(env);
 			const loginPolicy = parseLoginPolicy(env, libraries);
 			const groups = loginPolicy ? undefined : parseGroupPolicy(env, allowedGroups);
-			const sessionTtlSeconds = parseSeconds(
-				env,
+			const { min, max, default: ordinaryDefault, derivedDefault } = OIDC_SESSION_TTL_SECONDS;
+			const readSessionTtl = (key: string, fallback: number) =>
+				parseSeconds(env, key, fallback, min, max);
+			const sessionTtlSeconds = readSessionTtl(
 				'MARIMOHUB_AUTH_SESSION_TTL_SECONDS',
-				DEFAULT_SESSION_TTL_SECONDS,
-				300,
-				86_400,
+				ordinaryDefault,
 			);
-			// Group- and policy-derived sessions share the 1h deprovisioning bound;
-			// the mechanisms are mutually exclusive, so at most one TTL var applies.
 			const derivedTtlVar = groups
 				? 'MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS'
 				: loginPolicy
 					? 'MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_SESSION_TTL_SECONDS'
 					: undefined;
 			const derivedSessionTtlSeconds = derivedTtlVar
-				? parseSeconds(env, derivedTtlVar, DEFAULT_DERIVED_SESSION_TTL_SECONDS, 300, 3600)
+				? readSessionTtl(derivedTtlVar, derivedDefault)
 				: sessionTtlSeconds;
 			const config: OidcConfig = {
 				issuer: oidc('MARIMOHUB_AUTH_OIDC_ISSUER'),

@@ -3,7 +3,7 @@ import { ObjectUploadButton } from './ObjectUploadButton';
 import { formatBytes } from '@/lib/formatBytes';
 import { useEffect, useMemo, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
-import { useNavigationType, useSearchParams } from 'react-router-dom';
+import { NavigationType, useNavigationType, useSearchParams } from 'react-router-dom';
 import { Button as AriaButton, Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { toast } from 'sonner';
 import {
@@ -117,7 +117,7 @@ function useObjectBrowserState({
 		bucketParam || (bucketItems.length === 1 && !buckets.hasNextPage ? bucketItems[0].name : '');
 	const selectionLocation = objectSelectionLocation(bucket, prefix, key);
 	const selectedKeys =
-		selection.location === selectionLocation && navigationType !== 'POP'
+		selection.location === selectionLocation && navigationType !== NavigationType.Pop
 			? selection.keys
 			: new Set(key ? [key] : []);
 	const listing = useObjectsQuery(
@@ -195,7 +195,7 @@ function useObjectBrowserState({
 					return { location, keys: new Set([entry.key]) };
 				}
 				const next = new Set(
-					current.location === selectionLocation && navigationType !== 'POP'
+					current.location === selectionLocation && navigationType !== NavigationType.Pop
 						? current.keys
 						: key
 							? [key]
@@ -239,7 +239,10 @@ function useObjectBrowserState({
 		];
 		if (rows.length === 0) return;
 		event.preventDefault();
-		const current = rows.indexOf(document.activeElement as HTMLButtonElement);
+		const current =
+			document.activeElement instanceof HTMLButtonElement
+				? rows.indexOf(document.activeElement)
+				: -1;
 		const next =
 			event.key === 'ArrowDown' ? Math.min(current + 1, rows.length - 1) : Math.max(current - 1, 0);
 		rows[next].focus();
@@ -852,7 +855,7 @@ function ObjectDetail({
 		objectKey,
 		versionsAvailable,
 	);
-	const preview = useObjectPreview(projectId, integration.id);
+	const preview = useObjectPreview(projectId, integration.id, detail.data?.etag);
 	if (!detail.data) {
 		return detail.error ? (
 			<p className="text-destructive">

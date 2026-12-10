@@ -1,11 +1,12 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { ChatTrace } from './tracing';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { dynamicTool, jsonSchema } from 'ai';
 import type { ToolSet, UIMessageChunk } from 'ai';
 import { z } from 'zod';
 import { CHAT_LIMITS } from '@marimo-hub/core/chat';
 import type { ConversationPermission, TurnContext } from '@marimo-hub/core/chat';
-import { NotebookId } from '@marimo-hub/core';
+import { deadlineSignal, NotebookId } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, Project } from '@marimo-hub/core';
 import { ForbiddenError } from '@marimo-hub/core/errors';
 import type { ResolvedApiDeps } from '../context';
@@ -13,17 +14,26 @@ import { DEFAULT_CHAT_CONFIG } from '../context';
 import { createMcpServer } from '../mcp/server';
 import type { StartRequestContext } from '../mcp/server';
 import { withRequestMemo } from '../requestMemo';
-import { loadVisibleProject } from '../shared';
-import { assertChatPrincipalCurrent } from './access';
+import { loadAuthorizedChatProject } from './access';
 import { checkPermission } from './permissions/gate';
 import { oversizedDetail } from './permissions/policies';
 import { workingBranchConsentInput } from '../mcp/workingBranches';
 import type { GatedTool } from './permissions/policies';
-import { boundedOutput, MODEL_OUTPUT_ITEMS, redactSecrets } from './toolPreview';
+import { boundedOutput, MODEL_OUTPUT_ITEMS, redactSecrets, redactSecretText } from './toolPreview';
+import { createChatMcpClient, describeMcpTool } from './mcpClient';
+import { discoverChatServers } from './externalServers';
 
-const TOOL_LIMIT_MESSAGE = 'The tool call budget for this turn is exhausted. Stop and summarize.';
+interface ToolConnection {
+	client: Client;
+	disconnect(): Promise<void>;
+	checkReply?(reply: unknown): void;
+}
 
 export interface ToolDefinition extends GatedTool {
+	connectRemote?(
+		signal: AbortSignal,
+		authorizeCall: ToolSession['authorizeCall'],
+	): Promise<ToolConnection>;
 	description: string;
 	inputSchema: Record<string, unknown>;
 	readOnly: boolean;
@@ -36,7 +46,21 @@ export interface ToolSessionState {
 	toolLimit: boolean;
 }
 
+export function reserveToolCall(state: ToolSessionState) {
+	if (state.calls >= CHAT_LIMITS.toolCallsPerTurn) {
+		state.toolLimit = true;
+		return {
+			code: 'TOOL_LIMIT',
+			message: 'The tool call budget for this turn is exhausted. Stop and summarize.',
+		};
+	}
+	// Reserve before awaiting so parallel calls cannot exceed the budget.
+	state.calls++;
+	return null;
+}
+
 export interface BuildToolsInput {
+	telemetry?: ChatTrace;
 	turn: TurnContext;
 	conversationId: string;
 	canPrompt: boolean;
@@ -51,6 +75,8 @@ export interface ToolSession {
 	definitions: readonly ToolDefinition[];
 	readOnlyToolNames: ReadonlySet<string>;
 	state: ToolSessionState;
+	discoverExternal(signal: AbortSignal, hasSkills: boolean): Promise<string[]>;
+	authorizeCall(signal: AbortSignal): Promise<ResolvedApiDeps>;
 	buildTools(input: BuildToolsInput): ToolSet;
 	close(): Promise<void>;
 }
@@ -103,17 +129,39 @@ function modelSchema(schema: Record<string, unknown>): Record<string, unknown> {
 	};
 }
 
-function toolFailure(data: Record<string, unknown>): Error {
+const MAX_DIAGNOSTIC_CHARACTERS = 3000;
+
+function toolFailure(data: Record<string, unknown>, stderr: unknown): Error {
 	const code = typeof data.code === 'string' ? data.code : 'TOOL_FAILED';
 	const message = typeof data.message === 'string' ? data.message : 'The tool failed.';
-	return new Error(`${code}: ${message}`);
+	const detail =
+		typeof stderr === 'string' && stderr.trim()
+			? stderr
+			: Array.isArray(data.content)
+				? data.content.filter((text) => typeof text === 'string').join('\n')
+				: '';
+	const diagnostic = redactSecretText(detail.trimEnd());
+	const tail =
+		diagnostic.length > MAX_DIAGNOSTIC_CHARACTERS
+			? `[Earlier output omitted]\n${diagnostic.slice(-MAX_DIAGNOSTIC_CHARACTERS)}`
+			: diagnostic;
+	return new Error([`${code}: ${redactSecretText(message)}`, tail].filter(Boolean).join('\n'));
 }
 
-/**
- * Connect an in-process MCP server for the principal. Chat gets exactly the
- * tools the hub exposes to any MCP client, under the same authorization, with
- * consent cards added in front of every mutating call.
- */
+function executionFailureObservation(output: Record<string, unknown>, failure: Error): string {
+	const metadata = redactSecrets({
+		project_id: output.project_id,
+		notebook_id: output.notebook_id,
+		session_id: output.session_id,
+		kernel_session_id: output.kernel_session_id,
+		completed: output.completed,
+		success: output.success,
+		timedOut: output.timedOut,
+		truncated: output.truncated,
+	});
+	return `${JSON.stringify(metadata)}\n${failure.message}`;
+}
+
 export async function openToolSession(
 	deps: ResolvedApiDeps,
 	principal: AuthenticatedPrincipal,
@@ -122,8 +170,8 @@ export async function openToolSession(
 ): Promise<ToolSession> {
 	const open = new Set<() => Promise<void>>();
 	const connect = async (scope: ResolvedApiDeps) => {
-		const server = createMcpServer(scope, principal, request);
-		const client = new Client({ name: 'marimohub-chat', version: '1' });
+		const server = createMcpServer(scope, () => principal, request);
+		const client = createChatMcpClient();
 		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 		const disconnect = async () => {
 			open.delete(disconnect);
@@ -155,29 +203,41 @@ export async function openToolSession(
 			await listing.disconnect();
 		}
 		const definitions: ToolDefinition[] = exposed.map((tool) => ({
-			name: tool.name,
+			...describeMcpTool(tool),
 			consentInput: workingBranchConsentInput(deps, principal, project.id, tool.name),
-			description: tool.description ?? tool.name,
-			inputSchema: modelSchema(tool.inputSchema as Record<string, unknown>),
-			annotations: tool.annotations,
-			readOnly: tool.annotations?.readOnlyHint === true,
-			pageLimit: pageLimitOf(tool.inputSchema as Record<string, unknown>),
+			inputSchema: modelSchema(tool.inputSchema),
+			pageLimit: pageLimitOf(tool.inputSchema),
 		}));
 		const scopeFields = new Map(
-			exposed.map((tool) => [
-				tool.name,
-				scopeFieldsOf(tool.inputSchema as Record<string, unknown>),
-			]),
+			exposed.map((tool) => [tool.name, scopeFieldsOf(tool.inputSchema)]),
 		);
+		const authorizeCall = async (signal: AbortSignal) => {
+			const callDeps = withRequestMemo(deps);
+			await loadAuthorizedChatProject({ deps: callDeps, principal, pid: project.id, signal });
+			return callDeps;
+		};
 		const state: ToolSessionState = { calls: 0, toolLimit: false };
 		const timeoutMs =
 			(deps.ai?.chat?.taskTimeoutSeconds ?? DEFAULT_CHAT_CONFIG.taskTimeoutSeconds) * 1000;
 		return {
 			definitions,
+			async discoverExternal(signal, hasSkills) {
+				const remote = await discoverChatServers(
+					deps,
+					project.id,
+					principal,
+					signal,
+					definitions,
+					hasSkills,
+				);
+				definitions.push(...remote.definitions);
+				return remote.warnings;
+			},
 			readOnlyToolNames: new Set(definitions.filter((d) => d.readOnly).map((d) => d.name)),
 			state,
+			authorizeCall,
 			close,
-			buildTools({ turn, conversationId, canPrompt, signal, emit, onNotebookCreated }) {
+			buildTools({ telemetry, turn, conversationId, canPrompt, signal, emit, onNotebookCreated }) {
 				// Mutating tools run one at a time; read-only tools may overlap.
 				let mutations: Promise<unknown> = Promise.resolve();
 				const serialize = <T>(task: () => Promise<T>): Promise<T> => {
@@ -191,13 +251,8 @@ export async function openToolSession(
 					rawInput: unknown,
 				): Promise<Record<string, unknown>> => {
 					signal.throwIfAborted();
-					if (state.calls >= CHAT_LIMITS.toolCallsPerTurn) {
-						state.toolLimit = true;
-						return { code: 'TOOL_LIMIT', message: TOOL_LIMIT_MESSAGE };
-					}
-					// Reserve the slot before the first await so parallel calls cannot all
-					// pass the check; a refused call hands it back.
-					state.calls++;
+					const limit = reserveToolCall(state);
+					if (limit) return limit;
 					const parsed = z.record(z.string(), z.unknown()).safeParse(rawInput ?? {});
 					if (!parsed.success) {
 						state.calls--;
@@ -258,28 +313,29 @@ export async function openToolSession(
 						await complete(JSON.stringify(output), 'known');
 						return output;
 					}
-					signal.throwIfAborted();
-					// A turn outlives its request; each call must observe revocation.
-					const callDeps = withRequestMemo(deps);
-					await assertChatPrincipalCurrent(callDeps, principal, signal);
-					await loadVisibleProject(callDeps.services.projects, project.id, principal, callDeps);
-					let connection: Awaited<ReturnType<typeof connect>>;
+					const callDeps = await authorizeCall(signal);
+					let connection: ToolConnection;
 					try {
-						connection = await connect(callDeps);
+						connection = definition.connectRemote
+							? await definition.connectRemote(deadlineSignal(timeoutMs, signal), authorizeCall)
+							: await connect(callDeps);
 					} catch (error) {
 						if (signal.aborted) throw error;
-						// Nothing was sent to the server, so the call is known not to have run.
+						// Connection setup failed before tools/call.
 						await complete('The tool server could not be started.', 'known');
 						throw new Error('TOOL_FAILED: The tool could not start. Nothing changed.');
 					}
 					let reply: Awaited<ReturnType<Client['callTool']>>;
+					const finishTool = telemetry?.tool(definition.name, toolCallId, scoped);
 					try {
 						reply = await connection.client.callTool(
-							{ name: definition.name, arguments: scoped },
+							{ name: definition.external?.tool ?? definition.name, arguments: scoped },
 							undefined,
 							{ signal, timeout: timeoutMs },
 						);
+						connection.checkReply?.(reply);
 					} catch (error) {
+						finishTool?.(definition.readOnly ? 'error' : 'uncertain');
 						if (signal.aborted) throw error;
 						// The call may have reached the server; only the server's answer is known.
 						await complete(
@@ -303,9 +359,22 @@ export async function openToolSession(
 									.map((block) => (typeof block.text === 'string' ? block.text : '')),
 							};
 					const output = boundedOutput(data);
+					finishTool?.(reply.isError ? 'error' : 'complete', output);
+					if (reply.isError) {
+						const stderr = data.stderrTail ?? data.stderr;
+						const failure = toolFailure(output, stderr);
+						const observation = stderr
+							? executionFailureObservation(output, failure)
+							: JSON.stringify(redactSecrets(output));
+						await complete(observation, 'known');
+						throw failure;
+					}
 					await complete(JSON.stringify(redactSecrets(output)), 'known');
-					if (reply.isError) throw toolFailure(output);
-					if (definition.name === 'create_notebook' && onNotebookCreated) {
+					if (
+						definition.name === 'create_notebook' &&
+						output.launched === true &&
+						onNotebookCreated
+					) {
 						const created = z.object({ notebook_id: z.string() }).safeParse(output);
 						if (created.success && NotebookId.is(created.data.notebook_id))
 							await onNotebookCreated(NotebookId.parse(created.data.notebook_id));

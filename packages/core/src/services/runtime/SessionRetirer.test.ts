@@ -471,6 +471,60 @@ describe('SessionRetirer', () => {
 		);
 	});
 
+	it.each(['retained', 'uncertain'] as const)(
+		'only explicit admin reclaim can discard an expired %s stop',
+		async (outcome) => {
+			const stop = {
+				id: crypto.randomUUID(),
+				outcome,
+				force: false,
+				trigger: 'idle' as const,
+				requested_at: new Date().toISOString(),
+				updated_at: new Date().toISOString(),
+				runtime_state: 'running' as const,
+			};
+			const session = await expiredEditor({ stop, terminating_at: stop.updated_at });
+			const { instance, calls } = makeFakeSandbox();
+			const service = retirer({ create: () => instance, proxy: async () => null });
+			expect(await service.reclaim(session)).toEqual({
+				reclaimed: false,
+				reason: 'persistence_required',
+			});
+			expect(await service.reclaim(session, { requestedBy: ACTOR, save: true })).toEqual({
+				reclaimed: false,
+				reason: 'attachment_unsupported',
+			});
+			expect((await sessions.getSession(projectId, session.session_id)).stop?.id).toBe(stop.id);
+			expect(calls.destroy).toBe(0);
+			expect(await service.reclaim(session, { requestedBy: ACTOR, save: false })).toEqual({
+				reclaimed: true,
+				saved: false,
+			});
+			expect(calls.destroy).toBe(1);
+		},
+	);
+
+	it('does not replace a save in progress with an admin discard', async () => {
+		const session = await expiredEditor();
+		const requested = await sessions.requestStop(projectId, session.session_id);
+		const leaseId = crypto.randomUUID();
+		const leased = (await sessions.claimStop(requested, leaseId))!;
+		await sessions.updateStop(leased, leaseId, { outcome: 'capturing' });
+		const { instance, calls } = makeFakeSandbox();
+		const service = retirer(fakeComputeFrom(instance));
+		expect(await service.reclaim(session, { save: false, requestedBy: ACTOR })).toEqual({
+			reclaimed: false,
+			reason: 'teardown_grace',
+		});
+		expect((await sessions.getSession(projectId, session.session_id)).stop).toMatchObject({
+			id: requested.stop!.id,
+			force: false,
+			outcome: 'capturing',
+			lease_id: leaseId,
+		});
+		expect(calls.destroy).toBe(0);
+	});
+
 	it('waits for a fresh Stop even if the stale reaper expires its record', async () => {
 		vi.useFakeTimers();
 		const { instance, calls } = makeFakeSandbox();
@@ -783,20 +837,27 @@ describe('SessionRetirer', () => {
 		expect(calls.destroy).toBe(1);
 	});
 
-	it('retains after a capture failure without publishing a saved-artifact snapshot', async () => {
-		const session = await expiredEditor();
-		const { instance, calls } = makeFakeSandbox();
-		const provider = { ...snapshotProvider(instance), connectExisting: () => instance };
-		const capture = vi.spyOn(provider, 'captureSnapshot');
-		vi.spyOn(notebooks, 'commitSession').mockRejectedValueOnce(new Error('commit unavailable'));
-		expect(await retirer(provider).reclaim(session)).toMatchObject({ reclaimed: false });
-		expect(notebooks.commitSession).toHaveBeenCalledOnce();
-		expect(capture).not.toHaveBeenCalled();
-		expect(calls.destroy).toBe(0);
-		expect((await sessions.getEditorClaim(projectId, notebookId))?.session_id).toBe(
-			session.session_id,
-		);
-	});
+	it.each([false, true])(
+		'retains after a capture failure (unreachable editor: %s)',
+		async (requireIdle) => {
+			const session = await expiredEditor({
+				reclaim_probe_failed_since: new Date(Date.now() - 300_000).toISOString(),
+			});
+			const { instance, calls } = makeFakeSandbox();
+			const provider = { ...snapshotProvider(instance), connectExisting: () => instance };
+			const capture = vi.spyOn(provider, 'captureSnapshot');
+			vi.spyOn(notebooks, 'commitSession').mockRejectedValueOnce(new Error('commit unavailable'));
+			expect(await retirer(provider).reclaim(session, { requireIdle })).toMatchObject({
+				reclaimed: false,
+			});
+			expect(notebooks.commitSession).toHaveBeenCalledOnce();
+			expect(capture).not.toHaveBeenCalled();
+			expect(calls.destroy).toBe(0);
+			expect((await sessions.getEditorClaim(projectId, notebookId))?.session_id).toBe(
+				session.session_id,
+			);
+		},
+	);
 
 	it('can destroy immediately without capturing after an authorization deadline', async () => {
 		const { instance, calls } = makeFakeSandbox();
@@ -1304,7 +1365,7 @@ describe('SessionRetirer', () => {
 			true,
 		);
 
-		expect(capture).toHaveBeenCalledTimes(1);
+		expect(capture).toHaveBeenCalledOnce();
 		expect(calls.destroy).toBe(1);
 		expect((await sessions.getSession(projectId, session.session_id)).status).toBe('terminated');
 	});
@@ -1369,7 +1430,7 @@ describe('SessionRetirer', () => {
 			service.completeTakeoverDrain(session, 'destroy-marker-retry', 'lease-second'),
 		).resolves.toBe(true);
 
-		expect(capture).toHaveBeenCalledTimes(1);
+		expect(capture).toHaveBeenCalledOnce();
 		expect(calls.destroy).toBe(2);
 	});
 
@@ -1407,7 +1468,7 @@ describe('SessionRetirer', () => {
 		releaseCapture();
 		await expect(first).resolves.toBe(true);
 
-		expect(capture).toHaveBeenCalledTimes(1);
+		expect(capture).toHaveBeenCalledOnce();
 		expect(calls.destroy).toBe(1);
 	});
 
@@ -1450,7 +1511,7 @@ describe('SessionRetirer', () => {
 		await expect(first).resolves.toBe(true);
 
 		expect(renew).toHaveBeenCalled();
-		expect(capture).toHaveBeenCalledTimes(1);
+		expect(capture).toHaveBeenCalledOnce();
 		expect(calls.destroy).toBe(1);
 		expect((await sessions.getEditorClaim(projectId, notebookId))?.transfer?.phase).toBe('ready');
 	});
@@ -1491,7 +1552,7 @@ describe('SessionRetirer', () => {
 		releaseDestroy();
 		await expect(first).resolves.toBe(true);
 
-		expect(notebooks.commitSession).toHaveBeenCalledTimes(1);
+		expect(notebooks.commitSession).toHaveBeenCalledOnce();
 		expect(calls.destroy).toBe(1);
 	});
 

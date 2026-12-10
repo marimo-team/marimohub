@@ -42,8 +42,7 @@ type PoolUpdate<T> = (
 ) => { pool: AppPool; value: T } | Promise<{ pool: AppPool; value: T }>;
 
 type PendingUpdate = {
-	update: PoolUpdate<unknown>;
-	resolve: (value: unknown) => void;
+	update: PoolUpdate<() => void>;
 	reject: (reason: unknown) => void;
 };
 
@@ -103,8 +102,8 @@ export class AppPoolStore {
 	}
 
 	constructor(
-		private bucket: Bucket,
-		private metrics: Metrics = noopMetrics,
+		private readonly bucket: Bucket,
+		private readonly metrics: Metrics = noopMetrics,
 	) {}
 
 	async read(projectId: ProjectId, notebookId: NotebookId): Promise<AppPool | null> {
@@ -170,8 +169,10 @@ export class AppPoolStore {
 		const flushes = batchFlushes(this.bucket);
 		const result = Promise.withResolvers<T>();
 		const entry: PendingUpdate = {
-			update,
-			resolve: (value) => result.resolve(value as T),
+			async update(pool) {
+				const next = await update(pool);
+				return { pool: next.pool, value: () => result.resolve(next.value) };
+			},
 			reject: result.reject,
 		};
 		const existing = pending.get(key);
@@ -197,15 +198,15 @@ export class AppPoolStore {
 							notebookId,
 							async (pool) => {
 								let current = pool;
-								const outcomes: PromiseSettledResult<unknown>[] = [];
+								const outcomes: (() => void)[] = [];
 								for (const item of batch) {
 									try {
 										// A rejected admission must not leak changes into another caller's commit.
 										const next = await item.update(structuredClone(current));
 										current = next.pool;
-										outcomes.push({ status: 'fulfilled', value: next.value });
+										outcomes.push(next.value);
 									} catch (reason) {
-										outcomes.push({ status: 'rejected', reason });
+										outcomes.push(() => item.reject(reason));
 									}
 								}
 								return { pool: current, value: outcomes };
@@ -213,10 +214,7 @@ export class AppPoolStore {
 							initial,
 							serialize ? { intervalMs, deadline: Date.now() + 5000 } : undefined,
 						);
-						for (const [index, outcome] of outcomes.entries()) {
-							if (outcome.status === 'fulfilled') batch[index].resolve(outcome.value);
-							else batch[index].reject(outcome.reason);
-						}
+						for (const settle of outcomes) settle();
 					} catch (error) {
 						for (const item of batch) item.reject(error);
 					} finally {

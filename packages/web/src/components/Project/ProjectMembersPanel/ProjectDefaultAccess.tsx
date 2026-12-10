@@ -1,10 +1,11 @@
+import { Protect } from '@/components/ui/Protect';
 import { useId } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useUpdateProject } from '@/api/hooks';
 import { projectKeys } from '@/api/queryKeys';
-import { canManageProject, defaultAccessSummary } from '@/lib/roles';
-import type { Capabilities, ProjectDefaultRole, ProjectDetail } from '@/types';
+import { ASSIGNABLE_ROLES, canManageProject, defaultAccessSummary } from '@/lib/roles';
+import type { Capabilities, ProjectDetail } from '@/types';
 import { assignableRoleOptions } from './roleOptions';
 
 export function ProjectDefaultAccess({
@@ -31,16 +32,22 @@ export function ProjectDefaultAccess({
 			<h3 id={headingId} className="mb-1 text-xs font-semibold">
 				Default access for signed-in users
 			</h3>
-			{canManage && (
+			<Protect can={canManage}>
 				<select
 					aria-label="Default access for signed-in users"
 					value={defaultRole}
 					disabled={updateProject.isPending}
-					onChange={(event) =>
+					onChange={(event) => {
+						const selection = event.target.value;
+						const role =
+							selection === 'inherit' || selection === 'none'
+								? selection
+								: ASSIGNABLE_ROLES.find((role) => role === selection);
+						if (!role) return;
 						updateProject.mutate(
 							{
 								projectId: project.id,
-								default_role: event.target.value as ProjectDefaultRole,
+								default_role: role,
 							},
 							{
 								onSuccess: (updated) => {
@@ -49,15 +56,15 @@ export function ProjectDefaultAccess({
 									toast.success('Default access updated');
 								},
 							},
-						)
-					}
+						);
+					}}
 					className="mb-2 h-9 max-sm:h-11 w-full rounded-md border border-input bg-background px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
 				>
 					<option value="inherit">Inherit deployment and sign-in defaults</option>
 					<option value="none">Members only</option>
 					{assignableRoleOptions}
 				</select>
-			)}
+			</Protect>
 			{accessSummary && (
 				<p className="text-xs leading-relaxed text-muted-foreground">{accessSummary}</p>
 			)}

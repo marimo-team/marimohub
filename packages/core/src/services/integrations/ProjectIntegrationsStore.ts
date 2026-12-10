@@ -1,3 +1,7 @@
+import { chatTraceConfig, traceDestination } from './kinds/chatTraces';
+import { mcpServerConfig } from './kinds/mcpServer';
+import { resolveAgentContext } from './agentContext';
+import type { AgentContextSource } from './agentContext';
 import { changedConfigPaths } from './reconciliation';
 import { BoundedLruMap } from '../../cache';
 import {
@@ -18,6 +22,7 @@ import type {
 	ObjectBrowseContext,
 	ObjectBrowser,
 	ObjectBrowserRegistry,
+	ObjectStoreProvider,
 	ObjectBucket,
 	ObjectDetail,
 	ObjectEntry,
@@ -43,12 +48,13 @@ import { all } from 'better-all';
 import { mapWithConcurrency } from '../../concurrency';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 
-import type { IntegrationId, ProjectId, SessionId, UserId } from '../../ids';
-import { createIntegrationId } from '../../ids';
+import type { ProjectId, SessionId, UserId } from '../../ids';
+import { asRecord, isRecord } from '../../internal/validation';
+import { IntegrationId, createIntegrationId } from '../../ids';
 import { paths } from '../../paths';
 import type { IntegrationPaths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
-import type { Bucket } from '../../ports/bucket';
+import type { Bucket, BucketObjectBody } from '../../ports/bucket';
 import { createSlidingWindowBudget } from '../../rateLimit';
 import type { SlidingWindowBudget } from '../../rateLimit';
 import { noopMetrics } from '../../ports/metrics';
@@ -114,6 +120,8 @@ import type {
 import { metricsObserver, saga } from '../../saga';
 import {
 	CURRENT_INTEGRATION_CONFIG_VERSION,
+	IntegrationAdmissionsSchema,
+	MAX_INTEGRATIONS_PER_SCOPE,
 	IntegrationRecordSchema,
 	IntegrationVersionRecordSchema,
 	parseStored,
@@ -180,7 +188,8 @@ const DATABASE_BROWSE_PROBE: IntegrationProbe = {
 };
 
 /** Bounds list scans and session rendering for one integration tier. */
-export const MAX_INTEGRATIONS_PER_SCOPE = 500;
+export { MAX_INTEGRATIONS_PER_SCOPE } from '../../schema';
+const ADMISSION_LEASE_MS = 60_000;
 
 /**
  * Version numbers a page may probe beyond its `limit` before it stops short and
@@ -199,6 +208,7 @@ const VERSION_PROBE_SLACK = 32;
 interface IntegrationScope {
 	integration: (id: IntegrationId) => IntegrationPaths;
 	prefix: string;
+	admissions: string;
 	nameClaim: (name: string) => string;
 	/** Stamped on and required of every head in the scope; absent for org. */
 	projectId?: ProjectId;
@@ -211,6 +221,7 @@ function projectScope(projectId: ProjectId): IntegrationScope {
 	return {
 		integration: project.integration,
 		prefix: project.integrationsPrefix,
+		admissions: project.integrationAdmissions,
 		nameClaim: project.integrationNameClaim,
 		projectId,
 		where: 'in this project',
@@ -220,6 +231,7 @@ function projectScope(projectId: ProjectId): IntegrationScope {
 const ORG_SCOPE: IntegrationScope = {
 	integration: paths.orgIntegration,
 	prefix: paths.orgIntegrationsPrefix,
+	admissions: paths.orgIntegrationAdmissions,
 	nameClaim: paths.orgIntegrationNameClaim,
 	where: 'at the org level',
 };
@@ -232,8 +244,8 @@ const ORG_SCOPE: IntegrationScope = {
  * interrupted before its sweep leaves the integration gone rather than
  * half-visible, and the next delete resumes it.
  */
-function isTombstoned(raw: unknown): boolean {
-	return typeof (raw as { deleted_at?: unknown } | null)?.deleted_at === 'string';
+function isTombstoned(raw: unknown): raw is Record<string, unknown> & { deleted_at: string } {
+	return isRecord(raw) && typeof raw.deleted_at === 'string';
 }
 
 function availabilityForPrograms(programs: PreviewPrograms): PreviewProgramAvailability {
@@ -469,10 +481,8 @@ class ScopedIntegrationsStore {
 	}
 
 	private hasAmbientSwitch(kind: string): boolean {
-		const properties = this.registry.jsonSchema(kind).properties as
-			| Record<string, unknown>
-			| undefined;
-		return properties !== undefined && 'ambient_env' in properties;
+		const properties = this.registry.jsonSchema(kind).properties;
+		return isRecord(properties) && 'ambient_env' in properties;
 	}
 
 	/** The head's copy of the config's `ambient_env`, so listing reads no version. */
@@ -524,14 +534,14 @@ class ScopedIntegrationsStore {
 			);
 			if (holder) {
 				try {
-					const head = await this.getHead(scope, holder as IntegrationId);
+					const head = await this.getHead(scope, holder);
 					if (head.name === name) return head;
 				} catch (error) {
 					if (!(error instanceof NotFoundError)) throw error;
 				}
 			}
 		}
-		// A create or rename publishes its head before it claims the name.
+		// A rename can publish its provisional head before acquiring the new name.
 		if ((await this.listHeads(scope)).some((head) => head.name === name)) {
 			throw new ConflictError('Integration name publication is in progress. Retry the operation.');
 		}
@@ -669,6 +679,43 @@ class ScopedIntegrationsStore {
 		};
 	}
 
+	private async reserveCreate(scope: IntegrationScope, id: IntegrationId, stagedEtag: string) {
+		const key = scope.admissions;
+		await withCasRetry(this.bucket, async (cas) => {
+			const record = await this.bucket.get(key);
+			const reservations = record ? await readStored(IntegrationAdmissionsSchema, record, key) : [];
+			const occupied = new Set(
+				(await this.listHeads(scope, undefined, true)).map((head) => head.id),
+			);
+			const pending: typeof reservations = [];
+
+			for (const reservation of reservations) {
+				if (occupied.has(reservation.id)) continue;
+				const location = scope.integration(reservation.id);
+				const head = await this.bucket.get(location.head);
+				if (!head) continue;
+				if (head.etag !== reservation.staged_etag) {
+					// It may have become visible after listHeads read this directory.
+					if (!isTombstoned(await readStoredJson(head, location.head)))
+						occupied.add(reservation.id);
+					continue;
+				}
+				pending.push(reservation);
+			}
+			if (occupied.size + pending.length >= MAX_INTEGRATIONS_PER_SCOPE) {
+				throw new ResourceExhaustedError(
+					`Integration limit reached ${scope.where} (${MAX_INTEGRATIONS_PER_SCOPE}).`,
+				);
+			}
+			pending.push({ id, staged_etag: stagedEtag });
+			await cas.put(
+				key,
+				JSON.stringify(pending),
+				record ? { onlyIfEtagMatches: record.etag } : { onlyIfNotExists: true },
+			);
+		});
+	}
+
 	async create(
 		scope: IntegrationScope,
 		input: CreateIntegrationInput,
@@ -678,11 +725,6 @@ class ScopedIntegrationsStore {
 		const def = this.registry.get(input.kind);
 		assertValidIntegrationName(input.name);
 		await this.assertNameFree(scope, input.name, options.reconciliation);
-		if ((await this.listHeads(scope)).length >= MAX_INTEGRATIONS_PER_SCOPE) {
-			throw new ResourceExhaustedError(
-				`Integration limit reached ${scope.where} (${MAX_INTEGRATIONS_PER_SCOPE}).`,
-			);
-		}
 
 		const id = createIntegrationId();
 		const config = await this.seal(scope, id, def, input.config);
@@ -711,25 +753,61 @@ class ScopedIntegrationsStore {
 		};
 		const integrationPaths = scope.integration(id);
 		const versionPath = integrationPaths.version(1);
-		// Claimed AFTER the head exists so a rival's `isHolderLive` probe can see it;
-		// the claim key is the atomic arbiter two concurrent creates race on. The
-		// loser removes its own just-written objects.
+		const expiresAt = Date.parse(timestamp) + ADMISSION_LEASE_MS;
+		let stagedEtag: string;
+		let canRemoveCreate = true;
 		await saga(metricsObserver(this.metrics, 'saga.integration_create'))
 			.step('write_version', {
 				do: () =>
 					this.bucket.put(versionPath, JSON.stringify(version), {
 						onlyIfNotExists: true,
 					}),
-				compensate: () => this.bucket.delete(versionPath),
+				compensate: async () => {
+					if (canRemoveCreate) await this.bucket.delete(versionPath);
+				},
 			})
-			.step('write_head', {
-				do: () =>
-					this.bucket.put(integrationPaths.head, JSON.stringify(head), {
-						onlyIfNotExists: true,
-					}),
-				compensate: () => this.bucket.delete(integrationPaths.head),
+			.step('stage_head', {
+				do: async () => {
+					const stage = await this.bucket.put(
+						integrationPaths.head,
+						JSON.stringify({ ...head, deleted_at: timestamp, admission_expires_at: expiresAt }),
+						{ onlyIfNotExists: true },
+					);
+					stagedEtag = stage.etag;
+				},
+				compensate: async () => {
+					if (!canRemoveCreate) return;
+					canRemoveCreate = false;
+					await this.bucket.delete(integrationPaths.head);
+					canRemoveCreate = true;
+					await this.releaseName(scope, input.name, id);
+				},
 			})
-			.step('claim_name', () => this.claimName(scope, input.name, id, options.reconciliation))
+			.step('reserve_slot', () => this.reserveCreate(scope, id, stagedEtag))
+			.step('claim_name', async () => {
+				try {
+					await this.claimName(scope, input.name, id, options.reconciliation);
+				} catch (error) {
+					if (error instanceof ValidationError || error instanceof ConflictError) throw error;
+					const claim = this.nameClaimConfig(scope, input.name);
+					const body = await this.bucket.get(claim.key);
+					const holder = body && claim.parseHolder(await readStoredJson(body, claim.key));
+					if (holder !== id) throw error;
+				}
+			})
+			.step('write_head', async () => {
+				try {
+					await this.bucket.put(integrationPaths.head, JSON.stringify(head), {
+						onlyIfEtagMatches: stagedEtag,
+					});
+				} catch (error) {
+					if (error instanceof PreconditionFailedError) throw error;
+					// A delayed publish may still win its CAS. Only expiry can fence the
+					// staged head before reclaiming its name and config.
+					canRemoveCreate = false;
+					if (!(await this.findHead(scope, id))) throw error;
+				}
+			})
 			.run();
 		return this.toDetail(scope, head, version, config);
 	}
@@ -773,6 +851,9 @@ class ScopedIntegrationsStore {
 
 		let appended: number | undefined;
 		let updated: IntegrationRecord | undefined;
+		let attempted: IntegrationRecord | undefined;
+		let previousRevision: string | undefined;
+		let canRollback = true;
 		// The version each head CAS must still observe. The early check above only
 		// covers the read; a CAS attempt (including a retry after a lost race) can
 		// see a newer head, and applying its mutation there would silently overwrite
@@ -801,11 +882,15 @@ class ScopedIntegrationsStore {
 						// ordinary PATCH's later CAS into a 412 on any concurrent write.
 						if (expected !== undefined) expected = renamed.updated_at;
 					},
-					compensate: () => this.revertRename(scope, id, newName, head.name),
+					compensate: async () => {
+						if (canRollback) await this.revertRename(scope, id, newName, head.name);
+					},
 				})
 				.step('claim_name', {
 					do: () => this.claimName(scope, newName, id),
-					compensate: () => this.releaseName(scope, newName, id),
+					compensate: async () => {
+						if (canRollback) await this.releaseName(scope, newName, id);
+					},
 				});
 		}
 		if (sealed) {
@@ -822,36 +907,84 @@ class ScopedIntegrationsStore {
 					});
 				},
 				compensate: async () => {
-					if (appended !== undefined) {
+					if (canRollback && appended !== undefined) {
 						await this.bucket.delete(scope.integration(id).version(appended));
 					}
 				},
 			});
 		}
 		transaction.step('commit_head', async () => {
-			updated = await mutateObject(
-				this.bucket,
-				headPath,
-				parseHead,
-				(current) => {
-					assertVersionMatch(current.updated_at, expected);
-					return {
-						...current,
-						...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
-						// Two concurrent config edits both land in history; the higher version
-						// number wins the pointer regardless of head-commit order, and the
-						// denormalised `ambient_env` follows the pointer.
-						...(appended !== undefined && appended >= current.current_version
-							? {
-									current_version: appended,
-									...this.ambientEnvField(sealed!.def.kind, sealed!.config),
-								}
-							: {}),
-						updated_at: nextIsoTimestamp(current.updated_at, this.now()),
-					};
-				},
-				headNotFound,
-			);
+			try {
+				updated = await mutateObject(
+					this.bucket,
+					headPath,
+					parseHead,
+					(current) => {
+						assertVersionMatch(current.updated_at, expected);
+						previousRevision = current.updated_at;
+						attempted = {
+							...current,
+							...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+							// Two concurrent config edits both land in history; the higher version
+							// number wins the pointer regardless of head-commit order, and the
+							// denormalised `ambient_env` follows the pointer.
+							...(appended !== undefined && appended >= current.current_version
+								? {
+										current_version: appended,
+										...this.ambientEnvField(sealed!.def.kind, sealed!.config),
+									}
+								: {}),
+							updated_at: nextIsoTimestamp(current.updated_at, this.now()),
+						};
+						return attempted;
+					},
+					headNotFound,
+				);
+			} catch (error) {
+				if (
+					!attempted ||
+					error instanceof PreconditionFailedError ||
+					error instanceof NotFoundError ||
+					error instanceof ConflictError
+				)
+					throw error;
+				// A failed readback leaves the outcome unknown. Retain all dependencies
+				// until a matching head or a fence proves which side committed.
+				canRollback = false;
+				const desired = attempted;
+				await withCasRetry(this.bucket, async (cas) => {
+					const body = await this.bucket.get(headPath);
+					if (!body) {
+						canRollback = true;
+						return;
+					}
+					const raw = await readStoredJson(body, headPath);
+					if (isTombstoned(raw)) {
+						canRollback = true;
+						return;
+					}
+					const current = parseHead(raw);
+					if (JSON.stringify(current) === JSON.stringify(parseHead(desired))) {
+						updated = current;
+						return;
+					}
+					if (current.updated_at === previousRevision) {
+						await cas.put(
+							headPath,
+							JSON.stringify({
+								...current,
+								updated_at: nextIsoTimestamp(desired.updated_at, this.now()),
+							}),
+							{ onlyIfEtagMatches: body.etag },
+						);
+						canRollback = true;
+					} else if (appended !== undefined && current.current_version < appended) {
+						canRollback = true;
+					}
+				});
+				if (updated) return;
+				throw error;
+			}
 		});
 		await transaction.run();
 		if (newName !== undefined) await this.releaseName(scope, head.name, id);
@@ -1173,7 +1306,7 @@ class ScopedIntegrationsStore {
 		}
 		const objectBrowse = def.objectBrowse!;
 		const source = objectBrowse.source(parsed.data);
-		const browser = this.browserFor(source);
+		const browser = this.browserFor(source.provider);
 		if (!browser) {
 			throw new ValidationError(
 				'Object-store connection testing is not enabled on this deployment.',
@@ -1280,7 +1413,8 @@ class ScopedIntegrationsStore {
 			...state,
 			...(reason ? { reason } : {}),
 		});
-		if (!def.browse && !def.databaseBrowse && !def.objectBrowse && !def.query) {
+		const supportsBrowse = def.browse || def.databaseBrowse || def.objectBrowse || def.query;
+		if (!supportsBrowse && !def.usesPersonalOAuth) {
 			return compatibility(`Integration kind "${head.kind}" does not support browsing.`);
 		}
 		if (!head.enabled) {
@@ -1311,6 +1445,10 @@ class ScopedIntegrationsStore {
 			}
 			return compatibility(reason);
 		}
+		if (def.usesPersonalOAuth?.(parsed)) surfaces.personal_sign_in = true;
+		if (!supportsBrowse) {
+			return compatibility(`Integration kind "${head.kind}" does not support browsing.`);
+		}
 		if (def.browse && this.browseProbe) {
 			const verdict = def.browse.available(parsed);
 			const previewVerdict = def.preview?.available(parsed);
@@ -1335,7 +1473,7 @@ class ScopedIntegrationsStore {
 		}
 		if (def.objectBrowse && objectContext) {
 			const source = def.objectBrowse.source(parsed);
-			const browser = this.browserFor(source);
+			const browser = this.browserFor(source.provider);
 			if (browser) {
 				surfaces.objects = await this.guardObjectBrowse(() =>
 					browser.capability(source, objectContext),
@@ -1637,7 +1775,7 @@ class ScopedIntegrationsStore {
 			);
 		}
 		const source = objectBrowse.source(config);
-		const browser = this.browserFor(source);
+		const browser = this.browserFor(source.provider);
 		if (!browser) throw new ValidationError('Object browsing is not enabled on this deployment.');
 		return this.guardObjectBrowse(async () => {
 			const capability = await browser.capability(source, context);
@@ -1650,9 +1788,9 @@ class ScopedIntegrationsStore {
 		});
 	}
 
-	private browserFor(source: ObjectStoreSource): ObjectBrowser | undefined {
-		const browser = this.objectBrowsers[source.provider];
-		return browser?.provider === source.provider ? (browser as ObjectBrowser) : undefined;
+	private browserFor<P extends ObjectStoreProvider>(provider: P): ObjectBrowser<P> | undefined {
+		const browser = this.objectBrowsers[provider];
+		return browser?.provider === provider ? browser : undefined;
 	}
 
 	private databaseBrowserFor(source: DatabaseSource): DatabaseBrowser | undefined {
@@ -1756,6 +1894,61 @@ class ScopedIntegrationsStore {
 		return { head, def, version, browse: def.browse, config: parsed, probe };
 	}
 
+	async assertChatIntegrationCurrent(
+		scope: IntegrationScope,
+		expected: IntegrationRecord,
+		kind: 'mcp_server' | 'otlp_traces',
+	) {
+		const head = await this.getHead(scope, expected.id);
+		if (
+			head.kind !== kind ||
+			!head.enabled ||
+			head.updated_at !== expected.updated_at ||
+			head.current_version !== expected.current_version
+		) {
+			throw new ValidationError(
+				kind === 'mcp_server'
+					? 'The MCP server configuration changed.'
+					: 'The trace destination changed.',
+			);
+		}
+	}
+
+	async openChatTrace(
+		scope: IntegrationScope,
+		head: IntegrationRecord,
+		endpoints: readonly string[],
+	) {
+		await this.assertChatIntegrationCurrent(scope, head, 'otlp_traces');
+		const current = await this.loadCurrent(scope, head);
+		const settings = parseStoredWithPlaceholders({
+			schema: chatTraceConfig,
+			paths: this.registry.secretPathsOf(head.kind),
+			stored: current.config,
+		});
+		if (!settings) throw new ValidationError('Invalid stored trace destination.');
+		if (!endpoints.includes(settings.destination.url))
+			throw new ValidationError('Trace endpoint is unavailable.');
+		return traceDestination(
+			chatTraceConfig.parse(await this.open(scope, head.id, current.def, current.config)),
+		);
+	}
+
+	async openChatServer(
+		scope: IntegrationScope,
+		head: IntegrationRecord,
+		allowedEndpoints: readonly string[],
+	) {
+		await this.assertChatIntegrationCurrent(scope, head, 'mcp_server');
+		const current = await this.loadCurrent(scope, head);
+		const settings = mcpServerConfig.parse({ ...current.config, bearer_token: undefined });
+		if (!settings.allowed_tools?.length) return settings;
+		if (!allowedEndpoints.includes(settings.url))
+			throw new ValidationError('MCP endpoint is unavailable.');
+		const config = await this.open(scope, head.id, current.def, current.config);
+		return mcpServerConfig.parse(config);
+	}
+
 	private async openResolvedBrowse(scope: IntegrationScope, id: IntegrationId) {
 		const head = await this.getHead(scope, id);
 		if (!head.enabled) throw new ValidationError(`Integration "${head.name}" is disabled.`);
@@ -1822,6 +2015,7 @@ class ScopedIntegrationsStore {
 				projectId: renderProjectId,
 				principal: context.principal,
 				workload: context.workload,
+				personalOAuth: context.workload.kind === 'session' ? context.personalOAuth : undefined,
 			});
 		} catch {
 			throw new ValidationError(`Integration "${head.name}" could not be rendered.`);
@@ -1888,6 +2082,7 @@ class ScopedIntegrationsStore {
 	async listHeads(
 		scope: IntegrationScope,
 		options?: IntegrationListOptions,
+		reapExpiredStages = false,
 	): Promise<IntegrationRecord[]> {
 		if (
 			options?.maxHeads !== undefined &&
@@ -1922,11 +2117,13 @@ class ScopedIntegrationsStore {
 			const body = await this.bucket.get(`${dir}integration.json`);
 			if (!body) return null; // deleted between list and get — skip
 			const raw = await readStoredJson(body, `${dir}integration.json`);
-			if (isTombstoned(raw)) return null; // a committed delete, sweep pending
-			const head = parseStored(IntegrationRecordSchema, raw, `${dir}integration.json`);
 			const rawId = dir.slice(prefix.length, -1);
-			if (!rawId) throw new ValidationError(`Invalid integration path "${dir}".`);
-			this.assertHeadIdentity(scope, rawId as IntegrationId, head);
+			if (!IntegrationId.is(rawId)) throw new ValidationError(`Invalid integration path "${dir}".`);
+			if (isTombstoned(raw)) {
+				return reapExpiredStages ? this.reapExpiredStage(scope, rawId, body, raw) : null;
+			}
+			const head = parseStored(IntegrationRecordSchema, raw, body.key);
+			this.assertHeadIdentity(scope, rawId, head);
 			return head;
 		});
 		const liveHeads = heads.filter((h) => h !== null);
@@ -1936,6 +2133,32 @@ class ScopedIntegrationsStore {
 			);
 		}
 		return liveHeads;
+	}
+
+	private async reapExpiredStage(
+		scope: IntegrationScope,
+		id: IntegrationId,
+		body: BucketObjectBody,
+		raw: unknown,
+	) {
+		const expiry = asRecord(raw)?.admission_expires_at;
+		if (typeof expiry !== 'number' || expiry > Date.parse(this.now())) return null;
+		const stage = parseStored(IntegrationRecordSchema, raw, body.key);
+		this.assertHeadIdentity(scope, id, stage);
+		if (stage.admission_expired !== true) {
+			try {
+				await this.bucket.put(body.key, JSON.stringify({ ...stage, admission_expired: true }), {
+					onlyIfEtagMatches: body.etag,
+				});
+			} catch (error) {
+				if (!(error instanceof PreconditionFailedError)) throw error;
+				// Publication may have won the fence after this scan read the stage.
+				return (await this.findHead(scope, id)) ?? null;
+			}
+		}
+		await this.bucket.delete(scope.integration(id).version(1));
+		await this.bucket.delete(body.key);
+		return null;
 	}
 
 	private async getHead(scope: IntegrationScope, id: IntegrationId): Promise<IntegrationRecord> {
@@ -2051,9 +2274,9 @@ class ScopedIntegrationsStore {
 			key: scope.nameClaim(name),
 			serialize: (holder: string | null) =>
 				JSON.stringify({ integration_id: holder, claimed_at: this.now() }),
-			parseHolder: (raw: unknown): string | null => {
-				const holder = (raw as { integration_id?: unknown }).integration_id;
-				return typeof holder === 'string' ? holder : null;
+			parseHolder: (raw: unknown): IntegrationId | null => {
+				const holder = asRecord(raw)?.integration_id;
+				return IntegrationId.is(holder) ? holder : null;
 			},
 		};
 	}
@@ -2069,11 +2292,20 @@ class ScopedIntegrationsStore {
 			{
 				...this.nameClaimConfig(scope, name),
 				isHolderLive: async (holder) => {
-					try {
-						return (await this.getHead(scope, holder as IntegrationId)).name === name;
-					} catch {
+					const holderId = IntegrationId.parse(holder);
+					const key = scope.integration(holderId).head;
+					const body = await this.bucket.get(key);
+					if (!body) return false;
+					const raw = await readStoredJson(body, key);
+					// Wall-clock expiry alone cannot stop a pending publication CAS.
+					if (
+						isTombstoned(raw) &&
+						(typeof raw.admission_expires_at !== 'number' || raw.admission_expired)
+					)
 						return false;
-					}
+					const head = parseStored(IntegrationRecordSchema, raw, key);
+					this.assertHeadIdentity(scope, holderId, head);
+					return head.name === name;
 				},
 			},
 			id,
@@ -2157,7 +2389,9 @@ class ScopedIntegrationsStore {
 		for (let from = record.kind_schema_version; from < def.schemaVersion; from++) {
 			config = def.migrate(config, from);
 		}
-		return config as Record<string, unknown>;
+		if (!isRecord(config))
+			throw new ValidationError('Stored integration config must be an object.');
+		return config;
 	}
 
 	private async seal(
@@ -2634,10 +2868,7 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		throw new NotFoundError(`Integration ${id} not found`);
 	}
 
-	async resolveForSession(
-		projectId: ProjectId,
-		context: SessionRenderContext,
-	): Promise<SessionRender | undefined> {
+	private async activeIntegrations(projectId: ProjectId) {
 		const scope = projectScope(projectId);
 		const [project, org] = await Promise.all([
 			this.store.listHeads(scope),
@@ -2647,12 +2878,82 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		// instance still suppresses the org one (that is the opt-out), and it keeps
 		// the active set free of cross-scope name collisions.
 		const projectNames = new Set(project.map((h) => h.name));
-		const active = [
+		return [
 			...org
 				.filter((h) => h.enabled && !projectNames.has(h.name))
 				.map((head) => ({ scope: ORG_SCOPE, head })),
 			...project.filter((h) => h.enabled).map((head) => ({ scope, head })),
 		].sort((a, b) => a.head.name.localeCompare(b.head.name));
+	}
+
+	async listChatTraceDestinations(projectId: ProjectId) {
+		const active = await this.activeIntegrations(projectId);
+		return active
+			.filter(({ head }) => head.kind === 'otlp_traces')
+			.map(({ head }) => ({
+				id: head.id,
+				revision: head.updated_at,
+				open: async (endpoints: readonly string[]) => {
+					const destination = await this.withBrowseScope(projectId, head.id, (scope) =>
+						this.store.openChatTrace(scope, head, endpoints),
+					);
+					// Resolving an external secret may outlive an override or credential rotation.
+					await this.withBrowseScope(projectId, head.id, (scope) =>
+						this.store.assertChatIntegrationCurrent(scope, head, 'otlp_traces'),
+					);
+					return destination;
+				},
+			}));
+	}
+
+	async listChatServers(projectId: ProjectId) {
+		const active = await this.activeIntegrations(projectId);
+		return active
+			.filter(({ head }) => head.kind === 'mcp_server')
+			.map(({ head }) => {
+				const assertCurrent = () =>
+					this.withBrowseScope(projectId, head.id, (scope) =>
+						this.store.assertChatIntegrationCurrent(scope, head, 'mcp_server'),
+					);
+				return {
+					id: head.id,
+					name: head.name,
+					revision: head.updated_at,
+					assertCurrent,
+					open: async (allowedEndpoints: readonly string[]) => {
+						const settings = await this.withBrowseScope(projectId, head.id, (scope) =>
+							this.store.openChatServer(scope, head, allowedEndpoints),
+						);
+						await assertCurrent();
+						return settings;
+					},
+				};
+			});
+	}
+
+	async resolveAgentContext(projectId: ProjectId) {
+		const active = await this.activeIntegrations(projectId);
+		const sources = await mapWithConcurrency(
+			active.filter(({ head }) => head.kind === 'agent_context'),
+			BUCKET_SCAN_CONCURRENCY,
+			async ({ scope, head }): Promise<AgentContextSource> => ({
+				name: head.name,
+				kind: head.kind,
+				scope: scope.projectId ? 'project' : 'org',
+				config: (await this.store.get(scope, head.id)).config,
+			}),
+		);
+		const { instructions, skills } = resolveAgentContext(sources);
+		return { instructions, skills };
+	}
+
+	async resolveForSession(
+		projectId: ProjectId,
+		context: SessionRenderContext,
+	): Promise<SessionRender | undefined> {
+		const active = (await this.activeIntegrations(projectId)).filter(
+			({ head }) => head.kind !== 'mcp_server' && head.kind !== 'otlp_traces',
+		);
 		if (active.length === 0) return undefined;
 
 		const resolutionOperation = {};
@@ -2747,7 +3048,7 @@ function objectTestFailure(error: unknown, rootKind: 'bucket' | 'container'): st
 }
 
 function hasAmbientEnv(config: unknown): boolean {
-	return typeof (config as { ambient_env?: unknown }).ambient_env === 'boolean';
+	return typeof asRecord(config)?.ambient_env === 'boolean';
 }
 
 function toEntry(scope: IntegrationScope, head: IntegrationRecord): IntegrationEntry {

@@ -17,6 +17,7 @@ import {
 	ProjectId,
 	sourceDrift,
 	isMonotonicRestrictionIncrease,
+	toPublicGitSource,
 	toPublicNotebookMeta,
 	ValidationError,
 	toPublicSource,
@@ -27,6 +28,7 @@ import type { SessionService, WorkspaceFileItem, WorkspaceMutationOptions } from
 import {
 	authorizationService,
 	BaseImageField,
+	AppBaseImageField,
 	ComputeProfileField,
 	assertProjectActionOn,
 	assertSessionAuthenticated,
@@ -54,6 +56,7 @@ import {
 	NotebookMetaResponseSchema,
 	ImportIdParam,
 	ImportNotebookBody,
+	notebookListAccess,
 	ProjectIdParam,
 	resolvePublicBaseUrl,
 	RuntimeResponseSchema,
@@ -72,7 +75,7 @@ import {
 	resolveSyncTarget,
 	syncSourceManually,
 } from './sourcePullSync';
-import type { HonoEnv } from '../context';
+import type { HonoEnv, SandboxConfig } from '../context';
 import { NotebookListQuery, pageSchema, paginate, PaginationQuery } from '../pagination';
 import { deleteNotebookAndRetire } from './notebookDelete';
 import { TagsBodySchema } from '../tagNamespace';
@@ -89,6 +92,7 @@ const CreateNotebookBody = z.object({
 	deps: z.string().optional(),
 	runtime: RuntimeResponseSchema.optional(),
 	base_image: BaseImageField.optional(),
+	app_base_image: AppBaseImageField.optional(),
 	compute_profile: ComputeProfileField.optional(),
 	app_compute_profile: ComputeProfileField.optional(),
 });
@@ -112,6 +116,7 @@ const CreateGitNotebookBody = z.object({
 	readme: z.string().optional(),
 	runtime: RuntimeResponseSchema.optional(),
 	base_image: z.string().min(1).optional(),
+	app_base_image: AppBaseImageField.optional(),
 	compute_profile: ComputeProfileField.optional(),
 	app_compute_profile: ComputeProfileField.optional(),
 	sync_mode: z.enum(['push', 'pull']).optional().default('push'),
@@ -154,6 +159,7 @@ const UpdateNotebookBody = z.object({
 	message: z.string().optional().openapi({ example: 'Add regional breakdown' }),
 	// null clears the choice back to the deployment default.
 	base_image: z.string().min(1).nullable().optional(),
+	app_base_image: AppBaseImageField.nullable().optional(),
 	// null clears the choice back to the deployment default.
 	compute_profile: z.string().min(1).nullable().optional(),
 	app_compute_profile: ComputeProfileField.nullable().optional(),
@@ -201,12 +207,6 @@ const WorkspaceAccessSchema = z
 	.openapi('WorkspaceAccess');
 const WorkspaceFileBinary = z.string().openapi({ format: 'binary' });
 
-/**
- * Validate a requested base image against the deployment's configured list,
- * normalizing the literal `'default'` to `null` (= cleared choice, so it is
- * never persisted). Strict 400 here on the write path; session start is
- * deliberately lenient about already-stored values that fell off the list.
- */
 function checkBaseImage(
 	images: string[] | undefined,
 	value: string | null | undefined,
@@ -221,6 +221,21 @@ function checkBaseImage(
 		);
 	}
 	return value;
+}
+
+function createSandboxSettings(
+	sandbox: SandboxConfig,
+	body: Pick<
+		z.infer<typeof CreateNotebookBody>,
+		'base_image' | 'app_base_image' | 'compute_profile' | 'app_compute_profile'
+	>,
+) {
+	return {
+		base_image: checkBaseImage(sandbox.images, body.base_image) ?? undefined,
+		app_base_image: checkBaseImage(sandbox.images, body.app_base_image) ?? undefined,
+		compute_profile: checkComputeProfile(sandbox, body.compute_profile) ?? undefined,
+		app_compute_profile: checkComputeProfile(sandbox, body.app_compute_profile, 'app') ?? undefined,
+	};
 }
 
 const VersionIdParam = NotebookIdParam.extend({
@@ -644,26 +659,26 @@ const getVersion = createRoute({
 	},
 });
 
+const htmlSnapshotErrors =
+	'Returns `HTML_SNAPSHOTS_DISABLED` (403) when disabled and `NO_HTML_SNAPSHOT` (404) when no snapshot is available.';
+const htmlSnapshotResponses = {
+	200: {
+		content: { 'text/html': { schema: z.string() } },
+		description: 'The HTML snapshot, served sandboxed (CSP forces an opaque origin)',
+	},
+	...commonErrors(),
+	...errorResponses(404),
+};
+
 const getNotebookHtml = createRoute({
 	method: 'get',
 	path: '/projects/{pid}/notebooks/{nid}/html',
 	operationId: 'notebooks.html',
 	tags: ['Notebooks'],
 	summary: "Latest HTML snapshot of the notebook's outputs",
-	description:
-		"Serves the newest version's HTML snapshot (captured best-effort at session teardown) " +
-		'raw — the static outputs shown to viewers under MARIMOHUB_VIEWER_MODE=static. ' +
-		'`X-Marimohub-Version-Id` / `X-Marimohub-Captured-At` identify the snapshot. ' +
-		'404 with code `NO_HTML_SNAPSHOT` when no version has one.',
+	description: `Returns the latest available snapshot as HTML. The X-Marimohub-Version-Id and X-Marimohub-Captured-At headers identify its version and capture time. ${htmlSnapshotErrors}`,
 	request: { params: NotebookIdParam },
-	responses: {
-		200: {
-			content: { 'text/html': { schema: z.string() } },
-			description: 'The HTML snapshot, served sandboxed (CSP forces an opaque origin)',
-		},
-		...commonErrors(),
-		...errorResponses(404),
-	},
+	responses: htmlSnapshotResponses,
 });
 
 const getVersionHtml = createRoute({
@@ -672,18 +687,9 @@ const getVersionHtml = createRoute({
 	operationId: 'notebooks.versions.html',
 	tags: ['Notebooks'],
 	summary: "One version's HTML snapshot of the notebook's outputs",
-	description:
-		'Serves the HTML snapshot captured for this specific version, raw. ' +
-		'404 with code `NO_HTML_SNAPSHOT` when the version captured none.',
+	description: `Returns the requested version’s snapshot as HTML. ${htmlSnapshotErrors}`,
 	request: { params: VersionIdParam },
-	responses: {
-		200: {
-			content: { 'text/html': { schema: z.string() } },
-			description: 'The HTML snapshot, served sandboxed (CSP forces an opaque origin)',
-		},
-		...commonErrors(),
-		...errorResponses(404),
-	},
+	responses: htmlSnapshotResponses,
 });
 
 const restoreVersion = createRoute({
@@ -1307,9 +1313,7 @@ app.openapi(listNotebooks, async (c) => {
 		status: query.status,
 		tag: query.tag,
 		q: query.q,
-		subject: user,
-		policy: deps.policy,
-		resourceSecurity: deps.resourceSecurity,
+		...notebookListAccess(deps, user),
 	});
 	const data = paginate(all, query, {
 		key: (n) => n.created_at,
@@ -1339,20 +1343,8 @@ app.openapi(publishImport, async (c) => {
 	const user = c.get('user');
 	await assertProjectRole(deps.services.projects, pid, user, 'notebook.write', deps);
 	const body = c.req.valid('json');
-	const meta = await deps.services.notebooks.imports.publish(
-		pid,
-		import_id,
-		{
-			entry_notebook: body.entry_notebook,
-			title: body.title,
-			base_image: body.base_image,
-			compute_profile: body.compute_profile,
-		},
-		user.id,
-		() => ({
-			base_image: checkBaseImage(deps.sandbox.images, body.base_image) ?? undefined,
-			compute_profile: checkComputeProfile(deps.sandbox, body.compute_profile) ?? undefined,
-		}),
+	const meta = await deps.services.notebooks.imports.publish(pid, import_id, body, user.id, () =>
+		createSandboxSettings(deps.sandbox, body),
 	);
 	return c.json({ success: true, data: toPublicNotebookMeta(meta) }, 201);
 });
@@ -1385,20 +1377,24 @@ app.openapi(createNotebook, async (c) => {
 	const { pid } = c.req.valid('param');
 	await assertProjectRole(projects, pid, user, 'notebook.write', deps);
 	const body = c.req.valid('json');
-	const data = await idempotentCreate(c, 'POST /projects/{pid}/notebooks', async () => {
-		// Validated inside the idempotency wrapper: a replay of a recorded create
-		// returns the cached notebook even if the image list changed since.
-		const base_image = checkBaseImage(deps.sandbox.images, body.base_image) ?? undefined;
-		const compute_profile = checkComputeProfile(deps.sandbox, body.compute_profile) ?? undefined;
-		const app_compute_profile =
-			checkComputeProfile(deps.sandbox, body.app_compute_profile, 'app') ?? undefined;
-		const meta = await notebooks.createNotebook(
-			pid,
-			{ ...body, base_image, compute_profile, app_compute_profile },
-			user.id,
-		);
-		return toPublicNotebookMeta(meta);
-	});
+	const requestedId = deps.creationIds?.notebook?.(c.req.raw);
+	const data = await idempotentCreate(
+		c,
+		'POST /projects/{pid}/notebooks',
+		NotebookMetaResponseSchema.parse,
+		async () => {
+			// Validated inside the idempotency wrapper: a replay of a recorded create
+			// returns the cached notebook even if the image list changed since.
+			const meta = await notebooks.createNotebook(
+				pid,
+				{ ...body, ...createSandboxSettings(deps.sandbox, body) },
+				user.id,
+				requestedId,
+			);
+			return toPublicNotebookMeta(meta);
+		},
+		requestedId,
+	);
 	return c.json({ success: true, data }, 201);
 });
 
@@ -1418,18 +1414,13 @@ app.openapi(createGitNotebook, async (c) => {
 		body.fork ? 'working-branch.write' : 'notebook.manage',
 		deps,
 	);
-	const base_image = checkBaseImage(deps.sandbox.images, body.base_image) ?? undefined;
-	const compute_profile = checkComputeProfile(deps.sandbox, body.compute_profile) ?? undefined;
-	const app_compute_profile =
-		checkComputeProfile(deps.sandbox, body.app_compute_profile, 'app') ?? undefined;
+	const sandboxSettings = createSandboxSettings(deps.sandbox, body);
 	const { fork, ...settings } = body;
 	if (!fork && !body.branch) throw new BadRequestError('A branch is required');
 	const input = {
 		...settings,
 		branch: body.branch ?? fork!.base_branch,
-		base_image,
-		compute_profile,
-		app_compute_profile,
+		...sandboxSettings,
 	};
 	if (fork) {
 		const key = c.req.valid('header')['idempotency-key'];
@@ -1541,8 +1532,7 @@ app.openapi(updateGitSource, async (c) => {
 		applyGitSourceUpdate(current, input, deps.sourceControl?.repositoryHosts) ?? current;
 	if (current.sync_mode === 'pull') assertPullSourceSupported(deps, prospective, pid);
 	const source = await notebooks.synced.updateSource(pid, nid, input, user.id);
-	const { schema_version: _schemaVersion, ...publicSource } = source;
-	return c.json({ success: true, data: { source: publicSource } }, 200);
+	return c.json({ success: true, data: { source: toPublicGitSource(source) } }, 200);
 });
 
 app.openapi(getSourceDrift, async (c) => {
@@ -1667,6 +1657,7 @@ app.openapi(updateNotebook, async (c) => {
 	await loadAuthorizedNotebookMeta(deps, project, nid, user, 'notebook.write');
 	const body = c.req.valid('json');
 	const base_image = checkBaseImage(deps.sandbox.images, body.base_image);
+	const app_base_image = checkBaseImage(deps.sandbox.images, body.app_base_image);
 	const compute_profile = checkComputeProfile(deps.sandbox, body.compute_profile);
 	const meta = await notebooks.updateNotebook(
 		pid,
@@ -1674,6 +1665,7 @@ app.openapi(updateNotebook, async (c) => {
 		{
 			...body,
 			base_image,
+			app_base_image,
 			compute_profile,
 			app_compute_profile: checkComputeProfile(deps.sandbox, body.app_compute_profile, 'app'),
 		},
@@ -1791,6 +1783,7 @@ app.openapi(duplicateNotebook, async (c) => {
 	const data = await idempotentCreate(
 		c,
 		'POST /projects/{pid}/notebooks/{nid}/duplicate',
+		NotebookMetaResponseSchema.parse,
 		async () => {
 			const meta = await notebooks.duplicateNotebook(pid, nid, user.id, body.title);
 			return toPublicNotebookMeta(meta);

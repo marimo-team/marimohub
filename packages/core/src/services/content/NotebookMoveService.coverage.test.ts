@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
-import { createNotebookId, createProjectId } from '../../ids';
+import { createNotebookId, createPreviewId, createProjectId } from '../../ids';
+import { makeLocalSource, makeNotebookMeta } from '../../testing';
 import { paths } from '../../paths';
 import { buildBucketSpec } from '../../specs/bucketSpec';
 import { createServices } from '../index';
@@ -11,6 +12,7 @@ import { createServices } from '../index';
  * owner, so a new notebook-scoped record must be classified here before a move may copy it.
  */
 const TRANSFERRED: Record<string, string> = {
+	'agent-history/{uid}.json': 'NotebookAgentHistory.copyForMove',
 	'meta.json': 'NotebookService.copyForMove',
 	'preview-runtime.json': 'NotebookService.copyForMove',
 	'source.json': 'NotebookService.copyForMove',
@@ -62,26 +64,51 @@ describe('notebook move coverage', () => {
 		).toEqual([]);
 	});
 
-	it('copies only the records NotebookService owns in its generic notebook copy', async () => {
-		const bucket = new MemoryBucket();
-		const services = createServices(bucket);
-		const source = createProjectId();
-		const destination = createProjectId();
-		const nid = createNotebookId();
-		const from = paths.project(source).notebook(nid).base;
-		const to = paths.project(destination).notebook(nid).base;
-		const templates = notebookTemplates();
-		for (const template of templates)
-			await bucket.put(`${from}/${concrete(template)}`, template.endsWith('.json') ? '{}' : 'x');
-		await services.notebooks.copyForMove(source, destination, nid, new Date().toISOString(), 'm');
-		const copied = (await bucket.list({ prefix: `${to}/` })).objects.map((object) =>
-			object.key.slice(to.length + 1),
-		);
-		expect(copied.sort()).toEqual(
-			templates
-				.filter((key) => TRANSFERRED[key] === 'NotebookService.copyForMove')
-				.map(concrete)
-				.sort(),
-		);
-	});
+	it.each(['meta.json', 'preview-runtime.json'])(
+		'copies only NotebookService records with %s',
+		async (metaFile) => {
+			const bucket = new MemoryBucket();
+			const services = createServices(bucket);
+			const source = createProjectId();
+			const destination = createProjectId();
+			const nid = createNotebookId();
+			const from = paths.project(source).notebook(nid).base;
+			const to = paths.project(destination).notebook(nid).base;
+			const templates = notebookTemplates().filter(
+				(key) => !['meta.json', 'preview-runtime.json'].includes(key) || key === metaFile,
+			);
+			const moveId = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+			const preview =
+				metaFile === 'preview-runtime.json'
+					? { notebook_id: createNotebookId(), preview_id: createPreviewId() }
+					: undefined;
+			const records: Record<string, string> = {
+				[metaFile]: JSON.stringify(
+					makeNotebookMeta({ id: nid, project_id: source, move_id: moveId, preview }),
+				),
+				'source.json': JSON.stringify(makeLocalSource()),
+			};
+			for (const template of templates)
+				await bucket.put(
+					`${from}/${concrete(template)}`,
+					records[template] ?? (template.endsWith('.json') ? '{}' : 'x'),
+				);
+			await services.notebooks.copyForMove(
+				source,
+				destination,
+				nid,
+				new Date().toISOString(),
+				moveId,
+			);
+			const copied = (await bucket.list({ prefix: `${to}/` })).objects.map((object) =>
+				object.key.slice(to.length + 1),
+			);
+			expect(copied.sort()).toEqual(
+				templates
+					.filter((key) => TRANSFERRED[key] === 'NotebookService.copyForMove')
+					.map(concrete)
+					.sort(),
+			);
+		},
+	);
 });

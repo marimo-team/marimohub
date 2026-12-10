@@ -1,3 +1,4 @@
+import { asRecord, isRecord } from '../internal/validation';
 import { publicationArtifactKey } from '../services/content/localPublication';
 import { MAX_SEARCH_TEXT_LENGTH } from './limits';
 import { NotFoundError } from '../errors';
@@ -12,7 +13,7 @@ import type { Project } from '../schema';
 import type { ResourceSecurityLabels } from '../securityLabels';
 import { NotebookMetaSchema, SourceSchema } from '../schema';
 import { paths } from '../paths';
-import { remoteWorkspaceEntry, workspaceSourcePolicy } from '../integrations/remoteWorkspace';
+import { resolveNotebookWorkspace } from '../integrations/workspaceFiles';
 import { sha256Hex } from '../internal/sha256';
 import { mapWithConcurrency } from '../concurrency';
 import type { SearchDocument, SearchSnapshot, SearchSource } from './contracts';
@@ -20,7 +21,7 @@ import type { SearchDocument, SearchSnapshot, SearchSource } from './contracts';
 const MAX_ARTIFACT_BYTES = 2 * 1024 * 1024;
 const MAX_HTML_LENGTH = 32 * 1024;
 export class NotebookSource implements SearchSource {
-	readonly revision = 4;
+	readonly revision = 5;
 	readonly id = 'notebooks';
 	readonly embeddable = true;
 	readonly incremental = true;
@@ -28,7 +29,7 @@ export class NotebookSource implements SearchSource {
 	constructor(
 		private readonly bucket: Bucket,
 		private readonly catalog: CatalogService,
-		_notebooks: NotebookService,
+		private readonly notebooks: NotebookService,
 		private readonly authz: AuthorizationService,
 	) {}
 	private async source(
@@ -53,14 +54,7 @@ export class NotebookSource implements SearchSource {
 		if (!sourceObject || sourceObject.size > MAX_ARTIFACT_BYTES)
 			throw new Error('Notebook source is missing or exceeds the read budget');
 		const source = SourceSchema.parse(await sourceObject.json());
-		const remote = remoteWorkspaceEntry(source);
-		const codeKey = remote
-			? source.current_version_id
-				? nb.version(source.current_version_id).workspaceFile(remote)
-				: undefined
-			: source.type === 'local' && source.publication
-				? nb.version(source.current_version_id).code
-				: nb.workspaceFile(workspaceSourcePolicy(source).entryNotebook);
+		const { codeKey } = resolveNotebookWorkspace(nb, source, meta.workspace_generation);
 		const publication =
 			source.type === 'local'
 				? source.publication?.versions.find(
@@ -84,7 +78,8 @@ export class NotebookSource implements SearchSource {
 		]);
 		const output =
 			session ??
-			(source.current_version_id &&
+			(this.notebooks.htmlSnapshots &&
+			source.current_version_id &&
 			(!(source.type === 'local' && source.publication) || publication?.html_snapshot)
 				? await this.bucket.head(
 						publicationArtifactKey(
@@ -103,6 +98,7 @@ export class NotebookSource implements SearchSource {
 			reusable: [metaObject, sourceObject, code, output].every((object) => !object || object.etag),
 			fingerprint: await sha256Hex(
 				JSON.stringify([
+					this.revision,
 					metaObject.etag,
 					source.type === 'local' && source.publication
 						? { ...source, publication: undefined }
@@ -166,15 +162,14 @@ export class NotebookSource implements SearchSource {
 					title: source.meta.title.slice(0, 256),
 					fingerprint: source.fingerprint,
 				};
+				const notebookText = `${source.meta.title}\n${boundedHtmlText(source.meta.description, truncated)}`;
+				incomplete ||= notebookText.length > MAX_SEARCH_TEXT_LENGTH;
 				const docs: SearchDocument[] = [
 					{
 						...base,
 						id: `${entry.id}:notebook`,
 						kind: 'notebook',
-						text: `${source.meta.title}\n${boundedHtmlText(source.meta.description, truncated)}`.slice(
-							0,
-							MAX_SEARCH_TEXT_LENGTH,
-						),
+						text: notebookText.slice(0, MAX_SEARCH_TEXT_LENGTH),
 					},
 				];
 				for (const kind of ['code', 'output'] as const) {
@@ -324,17 +319,16 @@ function boundedHtmlText(value: string, truncated: () => void): string {
 }
 
 export function savedOutputText(text: string, truncated: () => void = () => {}): string {
-	const session = JSON.parse(text) as {
-		cells?: { outputs?: { type?: string; data?: Record<string, unknown> }[] }[];
-	};
-	if (!Array.isArray(session.cells)) return '';
+	const session = asRecord(JSON.parse(text));
+	if (!Array.isArray(session?.cells)) return '';
 	const out: string[] = [];
 	let remaining = MAX_HTML_LENGTH;
-	for (const cell of session.cells)
-		for (const output of Array.isArray(cell.outputs) ? cell.outputs : []) {
-			if (output?.type !== 'data') continue;
-			const plain = output.data?.['text/plain'];
-			const html = output.data?.['text/html'];
+	for (const cell of session.cells) {
+		if (!isRecord(cell) || !Array.isArray(cell.outputs)) continue;
+		for (const output of cell.outputs) {
+			if (!isRecord(output) || output.type !== 'data' || !isRecord(output.data)) continue;
+			const plain = output.data['text/plain'];
+			const html = output.data['text/html'];
 			const value = typeof plain === 'string' ? plain : html;
 			if (typeof value !== 'string') continue;
 			if (value.length > remaining) truncated();
@@ -343,5 +337,6 @@ export function savedOutputText(text: string, truncated: () => void = () => {}):
 			out.push(typeof plain === 'string' ? bounded : htmlText(bounded));
 			remaining -= bounded.length;
 		}
+	}
 	return out.join('\n');
 }

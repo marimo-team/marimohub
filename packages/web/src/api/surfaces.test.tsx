@@ -13,10 +13,7 @@ function stubFetch(handler: (url: RequestInfo | URL, init?: RequestInit) => Prom
 }
 
 function jsonError(code: string, message: string, status: number) {
-	return new Response(JSON.stringify({ success: false, error: { code, message } }), {
-		status,
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json({ success: false, error: { code, message } }, { status });
 }
 
 afterEach(() => {

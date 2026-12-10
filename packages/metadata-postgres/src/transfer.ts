@@ -1,7 +1,12 @@
 import { MetadataTransferError } from '@marimo-hub/core/errors';
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import type { Bucket, BucketObjectBody } from '@marimo-hub/core/ports/bucket';
+import type {
+	Bucket,
+	BucketGetOptions,
+	BucketGetResult,
+	BucketObjectBody,
+} from '@marimo-hub/core/ports/bucket';
 import { MetadataBackendMarkerSchema } from '@marimo-hub/core/storage/backend-marker';
 import type { MetadataBackendMarker } from '@marimo-hub/core/storage/backend-marker';
 import {
@@ -117,11 +122,11 @@ export class MetadataTransfer {
 			await checkSchema(client);
 			await this.lockDeployment(client);
 			const existing = (
-				await client.query('SELECT * FROM hub_metadata.transfers WHERE namespace=$1 AND id=$2', [
+				await client.query('SELECT 1 FROM hub_metadata.transfers WHERE namespace=$1 AND id=$2', [
 					this.options.namespace,
 					this.options.id,
 				])
-			).rows[0];
+			).rowCount;
 			if (existing) {
 				if (fresh)
 					throw new MetadataTransferError('Fresh initialization requires an empty deployment');
@@ -215,9 +220,13 @@ export class MetadataTransfer {
 	}
 	private view(client: PoolClient, epoch: number): Bucket {
 		const namespace = this.options.namespace;
+		function get(key: string): Promise<BucketObjectBody | null>;
+		function get(key: string, options?: BucketGetOptions): Promise<BucketGetResult>;
+		function get(key: string, options?: BucketGetOptions): Promise<BucketGetResult> {
+			return getRecord(client, namespace, key, options);
+		}
 		const readOnly = {
-			get: ((key: string, options?: Parameters<Bucket['get']>[1]) =>
-				getRecord(client, namespace, key, options)) as Bucket['get'],
+			get,
 			head: (key: string) => headRecord(client, namespace, key),
 			list: (options?: Parameters<Bucket['list']>[0]) =>
 				listRecords(client, namespace, epoch, options),
@@ -242,7 +251,7 @@ export class MetadataTransfer {
 						"SELECT 1 FROM hub_metadata.deployments WHERE namespace=$1 AND backend_epoch=$2 AND state='importing' AND artifact_store_id=$3 FOR UPDATE",
 						[this.options.namespace, row.target_epoch, marker.marker.artifact_store_id],
 					)
-				).rows[0];
+				).rowCount;
 				if (!deployment) throw new MetadataTransferError('Importing deployment mismatch');
 				const page = await this.bucket.list({
 					startAfter: row.cursor?.after,

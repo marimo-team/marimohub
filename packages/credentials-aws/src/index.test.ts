@@ -18,10 +18,7 @@ function stubFetch(impl: (url: string, init?: RequestInit) => Response) {
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
-	return new Response(JSON.stringify(body), {
-		status,
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json(body, { status });
 }
 
 function stsSuccess(expiration: number | string | undefined = 1768600000) {
@@ -202,7 +199,7 @@ describe('AwsStsWifBroker', () => {
 		const fetchFn = stubFetch(() => jsonResponse({ Error: { Code: 'InternalError' } }, status));
 		const broker = new AwsStsWifBroker({ roleArn: ROLE_ARN });
 		await exchangeError(broker, fakeJwt({ sub: 'proj-x1' }));
-		expect(fetchFn).toHaveBeenCalledTimes(1);
+		expect(fetchFn).toHaveBeenCalledOnce();
 	});
 
 	it.each([429, 503])('retries a %d then exhausts to an error', async (status) => {

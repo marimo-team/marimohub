@@ -1,3 +1,4 @@
+import { LocalSourceSchema } from '../../schema';
 import { SessionRetirer } from './SessionRetirer';
 import { SessionService } from './SessionService';
 import { RuntimeCaptureClient } from './runtimeCapture';
@@ -425,6 +426,29 @@ describe('SandboxProvisioner', () => {
 		expect(calls.destroy).toBe(1);
 	});
 
+	it('maps integration descriptors into the local process filesystem', async () => {
+		const { instance, calls } = makeFakeSandbox();
+		instance.resolveProcessPath = (path) => `/local${path}`;
+		const dir = '/tmp/marimohub-integrations';
+		const descriptor = `${dir}/personal-oauth/iceberg_rest/private.json`;
+		await new SandboxProvisioner(fakeComputeFrom(instance)).provision({
+			...startupOptions,
+			sessionEnv: {
+				vars: {
+					MARIMOHUB_INTEGRATIONS_DIR: dir,
+					MARIMOHUB_ICEBERG_REST_PRIVATE_PERSONAL_OAUTH: descriptor,
+				},
+				files: [{ path: descriptor, content: '{}' }],
+			},
+		});
+		expect(calls.setEnvVars).toContainEqual(
+			expect.objectContaining({
+				MARIMOHUB_INTEGRATIONS_DIR: `/local${dir}`,
+				MARIMOHUB_ICEBERG_REST_PRIVATE_PERSONAL_OAUTH: `/local${descriptor}`,
+			}),
+		);
+	});
+
 	it('injects mapped presentation configuration before launching an app', async () => {
 		const { instance, calls } = makeFakeSandbox();
 		instance.resolveProcessPath = (path) => `/local${path}`;
@@ -666,6 +690,30 @@ describe('SandboxProvisioner', () => {
 		},
 	);
 
+	it.each([
+		['pyproject_layer', 'workspace pyproject.toml'],
+		['install_script_pins', 'entry notebook PEP 723 dependencies'],
+	])(
+		'identifies Git authentication failures during %s without disclosing stderr',
+		async (step, layer) => {
+			const { instance } = makeFakeSandbox();
+			stubStartupExec(instance, {
+				success: false,
+				error: { code: 'COMMAND_FAILED' },
+				stdout: '',
+				stderr: `__MARIMOHUB_SETUP__ step ${step} 1000000000\nfatal: could not read Username for https://secret@example.test`,
+			});
+			await expect(
+				new SandboxProvisioner(fakeComputeFrom(instance)).provision({
+					...startupOptions,
+					sessionEnv: { startupScripts: ['/tmp/setup.sh'] },
+				}),
+			).rejects.toMatchObject({
+				code: 'PYTHON_ENV_SETUP_FAILED',
+				message: `Failed to prepare the notebook Python environment (${layer}): Git dependency authentication failed. Check the repository access configured inside the sandbox`,
+			});
+		},
+	);
 	it('keeps dependency failures distinct from successful startup hooks', async () => {
 		const { instance } = makeFakeSandbox();
 		stubStartupExec(instance, {
@@ -848,9 +896,19 @@ describe('SandboxProvisioner', () => {
 			hostname: 'localhost',
 			bucket: bucketConfig,
 			contextFile: { path: contextFile },
+			publishRequest: { url: 'https://hub/submit', key: 'mhub_review_test' },
 			sessionEnv: { vars: { MARIMOHUB_CONTEXT_FILE: '/wrong.json' } },
 		});
-		expect(calls.setEnvVars).toEqual([{ MARIMOHUB_CONTEXT_FILE: `/sandbox-root${contextFile}` }]);
+		expect(calls.setEnvVars).toEqual([
+			{
+				MARIMOHUB_CONTEXT_FILE: `/sandbox-root${contextFile}`,
+				MARIMOHUB_PUBLISH_REQUEST_FILE: `/sandbox-root/tmp/marimohub-publish/${sandboxId}.json`,
+			},
+		]);
+		expect(calls.writeFiles.flat()).toContainEqual({
+			path: `/tmp/marimohub-publish/${sandboxId}.json`,
+			content: JSON.stringify({ url: 'https://hub/submit', key: 'mhub_review_test' }),
+		});
 		expect(calls.sequence.indexOf('setEnvVars')).toBeLessThan(
 			calls.sequence.indexOf('startProcess'),
 		);
@@ -1347,7 +1405,7 @@ describe('SandboxProvisioner', () => {
 				expect(calls.exec).toHaveLength(0);
 				expect(calls.startProcess).toHaveLength(0);
 				expect(calls.destroy).toBe(1);
-				expect(get).toHaveBeenCalledTimes(1);
+				expect(get).toHaveBeenCalledOnce();
 			},
 		);
 	});
@@ -2713,6 +2771,24 @@ describe('SandboxProvisioner', () => {
 			expect(result.counters.execs).toBe(calls.exec.length - claimExecs);
 		});
 
+		it('installs the HTML auto-export policy for editors without the notebook bridge', async () => {
+			const { instance, calls } = makeFakeSandbox();
+			await new SandboxProvisioner(fakeComputeFrom(instance)).provision({
+				sandboxId,
+				projectId,
+				notebookId,
+				hostname: 'localhost',
+				bucket: bucketConfig,
+				htmlSnapshots: false,
+			});
+			expect(calls.startProcess[0].cmd).toContain(
+				"python3 -I '/tmp/marimohub-html-snapshot-policy'",
+			);
+			expect(calls.writeFiles.flat().map((file) => file.path)).toContain(
+				'/tmp/marimohub-html-snapshot-policy/__main__.py',
+			);
+		});
+
 		it('passes --asset-url when assetUrl is set', async () => {
 			const { instance, calls } = makeFakeSandbox();
 			const provisioner = new SandboxProvisioner(fakeComputeFrom(instance));
@@ -2863,7 +2939,7 @@ describe('SandboxProvisioner', () => {
 					// port" attribution keeps this from reading as a timeout.
 					startupTimeoutMs: Millis.of(0),
 				})
-				.catch((err: Error) => err);
+				.catch((err: unknown) => err);
 			expect((failure as Error).message).not.toContain('startup timeout');
 			expect((failure as Error).message).toContain('boom');
 		});
@@ -2883,7 +2959,7 @@ describe('SandboxProvisioner', () => {
 					hostname: 'localhost',
 					bucket: bucketConfig,
 				})
-				.catch((err: Error) => err);
+				.catch((err: unknown) => err);
 			expect(failure).toBeInstanceOf(Error);
 			expect((failure as Error).message).toContain('starting the marimo kernel');
 			expect((failure as Error).message).toContain('ModuleNotFoundError');
@@ -2908,7 +2984,7 @@ describe('SandboxProvisioner', () => {
 					bucket: bucketConfig,
 					kernelAuthToken: TEST_KERNEL_AUTH_TOKEN,
 				})
-				.catch((error: Error) => error);
+				.catch((error: unknown) => error);
 
 			expect(failure).toBeInstanceOf(Error);
 			expect((failure as Error).message).toContain('access_token=[REDACTED]&mode=edit');
@@ -3009,7 +3085,7 @@ describe('SandboxProvisioner', () => {
 					kernelAuthToken: TEST_KERNEL_AUTH_TOKEN,
 					sessionEnv: { files: [{ path: '/creds', content: 'credential' }] },
 				})
-				.catch((error: Error) => error);
+				.catch((error: unknown) => error);
 			expect(failure).toBeInstanceOf(Error);
 			expect((failure as Error).message).toContain('injecting session credentials');
 			expect((failure as Error).message).not.toContain(TEST_KERNEL_AUTH_TOKEN);
@@ -3562,8 +3638,7 @@ describe('SandboxProvisioner', () => {
 			});
 
 			expect(list).not.toHaveBeenCalled();
-			expect(get).toHaveBeenCalledTimes(1);
-			expect(get).toHaveBeenCalledWith(version.workspaceArchive);
+			expect(get).toHaveBeenCalledExactlyOnceWith(version.workspaceArchive);
 			expect(calls.writeFiles).toHaveLength(1);
 			expect(calls.writeFiles[0]).toHaveLength(2);
 			expect(
@@ -4419,27 +4494,27 @@ describe('SandboxProvisioner', () => {
 
 			// A new version was cut (initial + this one) and source points at it.
 			expect(await env.notebooks.listVersions(project.id, created.id)).toHaveLength(2);
-			const source = await (await env.bucket.get(nb.source))!.json<any>();
+			const source = await (await env.bucket.get(nb.source))!.json().then(LocalSourceSchema.parse);
 			const ver = nb.version(source.current_version_id);
 
 			// HTML + session snapshots landed in that version's folder, with descriptors.
 			expect(
 				await (
 					await env.bucket.get(
-						ver.capture(source.publication.versions[0].html_snapshot.capture_id).html,
+						ver.capture(source.publication!.versions[0].html_snapshot!.capture_id!).html,
 					)
 				)?.text(),
 			).toBe('<html>output</html>');
 			expect(
 				await (
 					await env.bucket.get(
-						ver.capture(source.publication.versions[0].session_snapshot.capture_id).session,
+						ver.capture(source.publication!.versions[0].session_snapshot!.capture_id!).session,
 					)
 				)?.text(),
 			).toBe('{"version":"1"}');
-			const verMeta = source.publication.versions[0];
-			expect(verMeta.html_snapshot.size_bytes).toBeGreaterThan(0);
-			expect(verMeta.session_snapshot.size_bytes).toBeGreaterThan(0);
+			const verMeta = source.publication!.versions[0];
+			expect(verMeta.html_snapshot!.size_bytes).toBeGreaterThan(0);
+			expect(verMeta.session_snapshot!.size_bytes).toBeGreaterThan(0);
 
 			expect(calls.destroy).toBe(1);
 		});
@@ -4749,7 +4824,7 @@ describe('SandboxProvisioner', () => {
 					mode,
 				);
 
-				expect(listFiles).toHaveBeenCalledTimes(1);
+				expect(listFiles).toHaveBeenCalledOnce();
 				expect(await env.notebooks.getNotebookContent(project.id, created.id)).toBe('print(2)');
 				expect(await env.bucket.get(nb.workspaceFile('stale.csv'))).toBeNull();
 				expect(await env.bucket.get(nb.workspaceFile('data.csv'))).toEqual(
@@ -4880,7 +4955,7 @@ describe('SandboxProvisioner', () => {
 			const provisioner = new SandboxProvisioner(fakeComputeFrom(instance));
 			const failingNotebooks = {
 				workspace: { limits: WORKSPACE_LIMITS },
-				getNotebook: async () => ({ source: makeLocalSource() }),
+				getNotebook: async () => ({ meta: {}, source: makeLocalSource() }),
 				beginSessionCapture: async () => ({}),
 				commitSession: async () => {
 					throw new Error('commit boom');
@@ -4941,7 +5016,7 @@ describe('SandboxProvisioner', () => {
 			const provisioner = new SandboxProvisioner(fakeComputeFrom(instance));
 			const failingNotebooks = {
 				workspace: { limits: WORKSPACE_LIMITS },
-				getNotebook: async () => ({ source: makeLocalSource() }),
+				getNotebook: async () => ({ meta: {}, source: makeLocalSource() }),
 				beginSessionCapture: async () => ({}),
 				commitSession: async () => {
 					throw new Error('commit boom');

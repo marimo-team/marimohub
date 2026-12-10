@@ -1,3 +1,4 @@
+import { PageFallback } from '@/components/ui/PageFallback';
 import { SessionStopDialog } from '@/components/ui/SessionStopDialog';
 import type { InitialRoutes } from '@/lib/initialRoute';
 import { useSearchAccess } from '@/hooks/useSearchAccess';
@@ -5,7 +6,7 @@ import { SEARCH_ROUTE, PROJECT_SEARCH_ROUTE } from '@/lib/workspaceSearch';
 import { useWorkspaceSearchShortcut } from '@/hooks/useWorkspaceSearchShortcut';
 import { Suspense } from 'react';
 import { lazyRoute } from '@/lib/lazyRoute';
-import { BrowserRouter, Routes, Route, Navigate, matchRoutes } from 'react-router-dom';
+import { Routes, Route, Navigate, matchRoutes } from 'react-router-dom';
 import { QueryErrorResetBoundary } from '@tanstack/react-query';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
@@ -102,7 +103,13 @@ const OAuthConsentPage = lazyRoute(async () => {
 });
 
 // Pages rendered outside StandardLayout; every other path renders inside WorkspaceLayout.
+const PublishReviewPage = lazyRoute(() => import('@/components/NotebookPage/PublishReviewPage'));
+
 const fullScreenRoutes = [
+	{
+		path: '/projects/:pid/notebooks/:nid/sessions/:sid/publish/:publishRequestId',
+		element: <PublishReviewPage />,
+	},
 	{ path: '/app/*', element: <AppLinkPage /> },
 	{ path: '/cli/login', element: <CliLoginPage /> },
 	{ path: '/cli/device', element: <CliDeviceLoginPage /> },
@@ -198,14 +205,6 @@ function AuthGate({ children }: { children: React.ReactNode }) {
 	return children;
 }
 
-function PageFallback() {
-	return (
-		<div className="flex flex-1 flex-col items-center justify-center gap-3 text-muted-foreground">
-			<div className="size-8 animate-spin rounded-full border-[3px] border-border border-t-primary" />
-		</div>
-	);
-}
-
 function StandardLayout({ initialRoutes }: { initialRoutes: InitialRoutes }) {
 	const Layout = initialRoutes.Layout ?? WorkspaceLayout;
 	const Home = initialRoutes.Home ?? WorkspaceHome;
@@ -289,18 +288,18 @@ function AppContent({ initialRoutes }: { initialRoutes: InitialRoutes }) {
 	);
 }
 
-function App({ initialRoutes = {} }: { initialRoutes?: InitialRoutes }) {
+const defaultRoutes: InitialRoutes = {};
+
+function App({ initialRoutes = defaultRoutes }: { initialRoutes?: InitialRoutes }) {
 	return (
 		<AppErrorBoundary>
-			<BrowserRouter basename={appBasePath()}>
-				<ThemeProvider>
-					<AuthProvider>
-						<AuthGate>
-							<AppContent initialRoutes={initialRoutes} />
-						</AuthGate>
-					</AuthProvider>
-				</ThemeProvider>
-			</BrowserRouter>
+			<ThemeProvider>
+				<AuthProvider>
+					<AuthGate>
+						<AppContent initialRoutes={initialRoutes} />
+					</AuthGate>
+				</AuthProvider>
+			</ThemeProvider>
 		</AppErrorBoundary>
 	);
 }

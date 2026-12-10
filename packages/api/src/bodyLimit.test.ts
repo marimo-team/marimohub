@@ -83,7 +83,7 @@ describe('request body limit', () => {
 			description: 'ML notebooks',
 		});
 
-		const data = await expectOk<{ name: string }>(res, 201);
+		const data = await expectOk(res, 'projects.create', 201);
 		expect(data.name).toBe('ML Pipeline');
 	});
 });

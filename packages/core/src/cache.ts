@@ -31,13 +31,14 @@ export interface WeakMemo<K extends object, V> {
  * budgets that live as long as a dependency bundle, bucket, or config object does.
  */
 export function weakMemo<K extends object, V>(create: (key: K) => V): WeakMemo<K, V> {
-	let values = new WeakMap<K, V>();
-	const memo = ((key: K): V => {
-		if (values.has(key)) return values.get(key) as V;
+	let values = new WeakMap<K, { value: V }>();
+	const memo = (key: K): V => {
+		const existing = values.get(key);
+		if (existing) return existing.value;
 		const value = create(key);
-		values.set(key, value);
+		values.set(key, { value });
 		return value;
-	}) as WeakMemo<K, V>;
+	};
 	memo.clear = () => {
 		values = new WeakMap();
 	};
@@ -69,7 +70,7 @@ export interface LruWeight<V> {
  * least recently used on insert. A value heavier than `maxWeight` is not retained.
  */
 export class BoundedLruMap<K, V> {
-	private readonly values = new Map<K, V>();
+	private readonly values = new Map<K, { value: V }>();
 	private readonly weights = new Map<K, number>();
 	private totalWeight = 0;
 
@@ -93,16 +94,20 @@ export class BoundedLruMap<K, V> {
 
 	/** Returns the value and marks it most recently used. */
 	get(key: K): V | undefined {
-		if (!this.values.has(key)) return undefined;
-		const value = this.values.get(key) as V;
+		return this.getEntry(key)?.value;
+	}
+
+	getEntry(key: K): Readonly<{ value: V }> | undefined {
+		const entry = this.values.get(key);
+		if (!entry) return undefined;
 		this.values.delete(key);
-		this.values.set(key, value);
-		return value;
+		this.values.set(key, entry);
+		return entry;
 	}
 
 	/** Returns the value without changing eviction order. */
 	peek(key: K): V | undefined {
-		return this.values.get(key);
+		return this.values.get(key)?.value;
 	}
 
 	set(key: K, value: V): void {
@@ -110,7 +115,7 @@ export class BoundedLruMap<K, V> {
 		const weight = this.weight?.weigh(value);
 		if (weight !== undefined) assertWeight(weight, 'weight');
 		this.delete(key);
-		this.values.set(key, value);
+		this.values.set(key, { value });
 		if (weight !== undefined) {
 			this.weights.set(key, weight);
 			this.totalWeight += weight;
@@ -177,22 +182,25 @@ export class SingleFlight<K, V> {
 	}
 }
 
-interface MemoEntry<T = unknown> {
+interface MemoEntry<T> {
 	promise: Promise<T>;
-	settled: boolean;
-	value?: T;
+	settled?: { value: T };
 }
 
-interface MemoNode {
-	children: Map<unknown, MemoNode>;
-	entry?: MemoEntry;
+interface MemoNode<T> {
+	children: Map<unknown, MemoNode<T>>;
+	entry?: MemoEntry<T>;
 }
 
 /** One request or operation owns a memo. Key elements use Map equality (SameValueZero). */
-export class PromiseMemo {
-	private readonly root: MemoNode = { children: new Map() };
+export class PromiseMemo<T = unknown> {
+	static namespace<V>() {
+		return weakMemo((_scope: PromiseMemo) => new PromiseMemo<V>());
+	}
 
-	read<T>(
+	private readonly root: MemoNode<T> = { children: new Map() };
+
+	read(
 		key: readonly unknown[],
 		load: () => T | PromiseLike<T>,
 		options: { isValid?: (value: T) => boolean } = {},
@@ -210,19 +218,18 @@ export class PromiseMemo {
 		try {
 			if (
 				existing &&
-				(!existing.settled || !options.isValid || options.isValid(existing.value as T))
+				(!existing.settled || !options.isValid || options.isValid(existing.settled.value))
 			) {
-				return existing.promise as Promise<T>;
+				return existing.promise;
 			}
 		} catch (error) {
 			if (node.entry === existing) delete node.entry;
 			return Promise.reject(error instanceof Error ? error : new Error(String(error)));
 		}
-		const entry: MemoEntry<T> = { promise: Promise.resolve().then(load), settled: false };
+		const entry: MemoEntry<T> = { promise: Promise.resolve().then(load) };
 		entry.promise = entry.promise
 			.then((value) => {
-				entry.value = value;
-				entry.settled = true;
+				entry.settled = { value };
 				if (options.isValid && !options.isValid(value) && node.entry === entry) delete node.entry;
 				return value;
 			})
@@ -259,8 +266,8 @@ export class LazyMap<K, V> {
 	}
 
 	async get(key: K): Promise<V> {
-		if (!this.values.has(key)) return this.reload(key);
-		return this.getIfPresent(key) as V;
+		const entry = this.values.getEntry(key);
+		return entry ? entry.value : this.reload(key);
 	}
 
 	reload(key: K, options: { force?: boolean; load?: (key: K) => Promise<V> } = {}): Promise<V> {
@@ -280,7 +287,8 @@ export class LazyMap<K, V> {
 					this.values.set(key, loaded);
 					return loaded;
 				}
-				return this.values.has(key) ? (this.getIfPresent(key) as V) : loaded;
+				const entry = this.values.getEntry(key);
+				return entry ? entry.value : loaded;
 			})
 			.finally(() => {
 				if (this.pending.get(key)?.state === state) this.pending.delete(key);
@@ -290,7 +298,8 @@ export class LazyMap<K, V> {
 	}
 
 	getOrLoad(key: K, load: (key: K) => Promise<V>, options: { force?: boolean } = {}): Promise<V> {
-		if (!options.force && this.values.has(key)) return Promise.resolve(this.getIfPresent(key) as V);
+		const entry = options.force ? undefined : this.values.getEntry(key);
+		if (entry) return Promise.resolve(entry.value);
 		return this.reload(key, { ...options, load });
 	}
 
@@ -411,7 +420,7 @@ export class StaleWhileRevalidateCache<K, V> {
 		this.entries.set(key, { ...cached, nextRefreshAt: now + this.backgroundRetryMs });
 		void this.entries
 			.reload(key, load ? { load } : {})
-			.catch((error) => this.options.onBackgroundError?.(error, key))
+			.catch((error: unknown) => this.options.onBackgroundError?.(error, key))
 			.finally(() => this.refreshing.delete(key));
 	}
 }

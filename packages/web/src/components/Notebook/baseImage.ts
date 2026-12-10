@@ -57,7 +57,10 @@ export function imageLabel(ref: string): string {
 	return name;
 }
 
-export function baseImageOptions(images: string[]): RadioGroupFieldOption[] {
+export function baseImageOptions(
+	images: string[],
+	inheritNotebook = false,
+): RadioGroupFieldOption[] {
 	const describe = (image: string) => {
 		const label = imageLabel(image);
 		// Suppress a description that would just repeat the label (unparseable refs).
@@ -67,8 +70,12 @@ export function baseImageOptions(images: string[]): RadioGroupFieldOption[] {
 	return [
 		{
 			value: DEFAULT_BASE_IMAGE,
-			label: fallback ? `Default (${imageLabel(fallback)})` : 'Default',
-			description: fallback,
+			label: inheritNotebook
+				? 'Use notebook base image'
+				: fallback
+					? `Default (${imageLabel(fallback)})`
+					: 'Default',
+			description: inheritNotebook ? undefined : fallback,
 		},
 		...images.map(describe),
 	];

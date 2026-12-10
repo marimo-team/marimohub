@@ -11,7 +11,13 @@ import {
 	serializedEditorPage,
 	uid,
 } from '@marimo-hub/core/testing';
-import { createInitializedBucket, createTestApi, expectOk, expectError } from '../testing';
+import {
+	createInitializedBucket,
+	createTestApi,
+	expectError,
+	expectCreatedSession,
+	expectOk,
+} from '../testing';
 import type { SessionCreateResult } from './sessionStart';
 
 async function fixture(
@@ -140,7 +146,7 @@ it.each(['edit', 'app'] as const)(
 			);
 			const result = streaming
 				? resultFrom(await response.text())
-				: await expectOk<SessionCreateResult>(response);
+				: await expectCreatedSession(response);
 			expect(result.status).toBe('running');
 			counts.push(
 				Object.fromEntries(
@@ -160,7 +166,7 @@ it('returns a normal authorization error before opening a stream', async () => {
 
 it('returns reused sessions immediately without inventing progress', async () => {
 	const env = await fixture();
-	const first = await expectOk<SessionCreateResult>(await env.request('POST', env.path));
+	const first = await expectCreatedSession(await env.request('POST', env.path));
 	const response = await env.request('POST', env.path, undefined, headers);
 	const body = await response.text();
 	expect(body).not.toContain('event: progress');
@@ -531,8 +537,9 @@ it('announces the URL only to the caller that starts the session', async () => {
 	const env = await fastRenderFixture({ page: true });
 	try {
 		await env.announcedUrl();
-		const sessions = await expectOk<{ items: { status: string; sandbox_url?: string }[] }>(
+		const sessions = await expectOk(
 			await env.api.request('GET', `/projects/${env.project.id}/sessions`),
+			'sessions.list',
 		);
 		// A starting session still has no connection URL in the regular API.
 		expect(sessions.items).toMatchObject([{ status: 'starting' }]);

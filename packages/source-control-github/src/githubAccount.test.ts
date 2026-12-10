@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SourceControlRateLimitError } from '@marimo-hub/core/ports/source-control-account';
 import { GitHubAccountProvider } from './githubAccount';
 const tokens = {
 	access_token: 'access-secret',
@@ -30,6 +31,26 @@ describe('GitHub App user authorization', () => {
 			expect(fetcher.mock.calls[0][1]?.redirect).toBe('error');
 		},
 	);
+
+	it.each([
+		[403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1060' }, 60],
+		[403, { 'retry-after': '30' }, 30],
+		[429, { 'retry-after': '120' }, 120],
+		[403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': 'invalid' }, undefined],
+	] as const)('classifies HTTP %s with %j as temporary', async (status, headers, delay) => {
+		const provider = new GitHubAccountProvider(
+			'app',
+			'secret',
+			async () => new Response(null, { status, headers: new Headers(Object.entries(headers)) }),
+			() => 1_000_000,
+		);
+		const request = provider.refresh('refresh-secret');
+		await expect(request).rejects.toBeInstanceOf(SourceControlRateLimitError);
+		await expect(request).rejects.toMatchObject({
+			code: 'SERVICE_UNAVAILABLE',
+			...(delay === undefined ? {} : { retryAfterSeconds: delay }),
+		});
+	});
 
 	it('cancels an oversized streamed authorization response', async () => {
 		const cancel = vi.fn();

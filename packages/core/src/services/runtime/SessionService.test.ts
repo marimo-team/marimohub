@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import {
 	createSandboxId,
@@ -72,7 +73,7 @@ describe('SessionService', () => {
 		expect(await sessions.heartbeat(projectId, created.value.session_id, known)).toEqual(
 			known.value,
 		);
-		expect(get).toHaveBeenCalledTimes(1);
+		expect(get).toHaveBeenCalledOnce();
 		expect(put).not.toHaveBeenCalled();
 	});
 
@@ -665,7 +666,7 @@ describe('SessionService', () => {
 
 			advanceTime(61 * 1000);
 			await sessions.heartbeat(projectId, created.session_id);
-			expect(putSpy).toHaveBeenCalledTimes(1);
+			expect(putSpy).toHaveBeenCalledOnce();
 			restoreClock();
 
 			putSpy.mockRestore();
@@ -963,7 +964,11 @@ describe('SessionService', () => {
 			});
 			await sessions.setRunning(projectId, session.session_id, 'https://sandbox.example');
 			const key = paths.session(projectId, session.session_id);
-			const raw = await (await bucket.get(key))?.json<Record<string, unknown>>();
+			const raw = await (
+				await bucket.get(key)
+			)
+				?.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			const pin = [{ id: 'intg-0000000000000000', name: 'prod', kind: 'postgres', version: 3 }];
 			const futureSurface = {
 				status: 'starting',
@@ -988,7 +993,11 @@ describe('SessionService', () => {
 			await sessions.heartbeat(projectId, session.session_id);
 			restoreClock();
 
-			const rewritten = await (await bucket.get(key))?.json<Record<string, unknown>>();
+			const rewritten = await (
+				await bucket.get(key)
+			)
+				?.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			const rewrittenSurfaces = rewritten?.surfaces as Record<string, unknown> | undefined;
 			expect(rewritten?.status).toBe('running');
 			expect(rewritten?.integrations).toEqual(pin);
@@ -1929,6 +1938,57 @@ describe('SessionService', () => {
 			expect(await sessions.listSessions()).toEqual([]);
 
 			restoreClock();
+		});
+
+		it('reaps all draft text and commit markers before deleting the session, retrying partial cleanup', async () => {
+			const created = await sessions.createSession({
+				project_id: projectId,
+				notebook_id: notebookId,
+				user_id: ACTOR,
+				sandbox_id: createSandboxId(),
+			});
+			const sid = created.session_id;
+			const session = await sessions.setRunning(projectId, sid, 'https://sandbox.example');
+			const id = crypto.randomUUID();
+			await sessions.replacePublishRequest(session, {
+				id,
+				digest: 'a'.repeat(64),
+				title: 'Original',
+				body: 'Original text',
+			});
+			const claimed = await sessions.claimPublishRequest(projectId, sid, id, ACTOR, {
+				title: 'Edited',
+				body: 'Edited text',
+			});
+			await sessions.verifiedPublishCommits(session, id).add('a'.repeat(40));
+			await sessions.updatePublishAttempt(projectId, sid, claimed.attempt!.id, {
+				pull_request_url: 'https://github.com/o/r/pull/1',
+			});
+			const notebook = paths.project(projectId).notebook(notebookId);
+			const prefix = notebook.publishRequestPrefix(id);
+			const sibling = `${notebook.publishRequestPrefix(crypto.randomUUID())}other`;
+			await bucket.put(sibling, 'keep');
+			await sessions.markTerminated(projectId, sid);
+			await sessions.markSandboxReclaimed(projectId, sid, new Date().toISOString());
+			expect(await sessions.reapTerminated()).toBe(0);
+			const { objects } = await bucket.list({ prefix });
+			expect(objects).toHaveLength(3);
+			advanceTime(25 * 60 * 60 * 1000);
+			try {
+				const remove = bucket.delete.bind(bucket);
+				vi.spyOn(bucket, 'delete').mockImplementationOnce(async () => {
+					await remove(objects[0].key);
+					throw new Error('Partial deletion');
+				});
+				await expect(sessions.reapTerminated()).rejects.toThrow('Partial deletion');
+				expect((await sessions.getSession(projectId, sid)).publish_draft?.id).toBe(id);
+				expect(await sessions.reapTerminated()).toBe(1);
+				expect((await bucket.list({ prefix })).objects).toHaveLength(0);
+				expect(await sessions.listSessions()).toHaveLength(0);
+				expect(await bucket.head(sibling)).toBeTruthy();
+			} finally {
+				restoreClock();
+			}
 		});
 
 		it('keeps terminal records inside the retention window', async () => {

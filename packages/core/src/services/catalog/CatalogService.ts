@@ -1,3 +1,4 @@
+import { isRecord } from '../../internal/validation';
 import { deferOrAwait } from '../../ports/backgroundWork';
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import type { Bucket, BucketListResult } from '../../ports/bucket';
@@ -69,14 +70,14 @@ export class CatalogService {
 	private readonly mutations = new Semaphore(1);
 
 	constructor(
-		private bucket: Bucket,
-		private metrics: Metrics = noopMetrics,
-		private events?: EventService,
+		private readonly bucket: Bucket,
+		private readonly metrics: Metrics = noopMetrics,
+		private readonly events?: EventService,
 		/** Retry timing override; metrics hooks remain owned by this service. */
-		private casRetry?: Pick<CasRetryOptions, 'retries' | 'backoffMs'>,
-		private initializeRecheckMs = INITIALIZE_RECHECK_MS,
+		private readonly casRetry?: Pick<CasRetryOptions, 'retries' | 'backoffMs'>,
+		private readonly initializeRecheckMs = INITIALIZE_RECHECK_MS,
 		cacheBucket: Bucket = bucket,
-		private backgroundWork?: BackgroundWork,
+		private readonly backgroundWork?: BackgroundWork,
 	) {
 		this.cache = snapshotCache(cacheBucket);
 		this.pointer = new MetadataCache(bucket, 1, this.cache.pointer, metrics, {
@@ -401,6 +402,7 @@ export class CatalogService {
 					const newSnapshot: Snapshot = {
 						...result,
 						snapshot_id: newSnapshotId,
+						parent_snapshot_id: catalog.current_snapshot_id,
 						// Preserve newer schema versions during rolling deploys.
 						// SnapshotSchema retains unknown fields; see development_docs/migrations.md.
 						schema_version: Math.max(CURRENT_SNAPSHOT_VERSION, currentSnapshot.schema_version),
@@ -410,7 +412,8 @@ export class CatalogService {
 					};
 
 					// Serialize before the first yield: callback-owned entries may change during publication.
-					const body = JSON.stringify(newSnapshot);
+					const published = structuredClone(newSnapshot);
+					const body = JSON.stringify(published);
 					await this.bucket.put(paths.snapshot(newSnapshotId), body, { onlyIfNotExists: true });
 
 					const newCatalog: Catalog = {
@@ -426,7 +429,6 @@ export class CatalogService {
 						await cas.put(paths.catalog, JSON.stringify(newCatalog), {
 							onlyIfEtagMatches: catalogObj.etag,
 						});
-						const published = JSON.parse(body) as Snapshot;
 						this.cache.set(newCatalog.current_snapshot_key, published, body);
 						return { snapshot: published, committed: true };
 					} catch (err) {
@@ -514,21 +516,25 @@ export class CatalogService {
 		actor: UserId,
 		projectId: ProjectId,
 		entry: SnapshotNotebookEntry,
-		options: { ifAbsent?: boolean } = {},
+		options: { ifAbsent?: boolean | 'conflict'; beforeAppend?: () => Promise<void> } = {},
 	): Promise<Snapshot> {
 		try {
 			return await this.mutateSnapshot(
 				operation,
 				actor,
-				(snap) => {
+				async (snap) => {
 					const project = projectsById(snap).get(projectId);
 					if (options.ifAbsent) {
 						if (!project || project.status === 'deleted')
 							throw new NotFoundError('Project not found');
-						if (project.notebooks.some((notebook) => notebook.id === entry.id))
+						if (project.notebooks.some((notebook) => notebook.id === entry.id)) {
+							if (options.ifAbsent === 'conflict')
+								throw new ConflictError('Notebook already exists');
 							throw new NotebookEntryExistsError(snap);
+						}
 					}
 					if (project === undefined) return snap;
+					await options.beforeAppend?.();
 					return {
 						...snap,
 						projects: snap.projects.map((p) =>
@@ -610,9 +616,10 @@ export class CatalogService {
 }
 
 function patchChangesEntry<T extends object>(entry: T, patch: Partial<T>): boolean {
-	return (Object.keys(patch) as (keyof T)[]).some(
-		(key) => !equalJsonValues(entry[key], patch[key]),
-	);
+	for (const key in patch) {
+		if (Object.hasOwn(patch, key) && !equalJsonValues(entry[key], patch[key])) return true;
+	}
+	return false;
 }
 
 function equalJsonValues(left: unknown, right: unknown): boolean {
@@ -624,18 +631,11 @@ function equalJsonValues(left: unknown, right: unknown): boolean {
 		}
 		return true;
 	}
-	if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object')
-		return false;
-	const leftObject = left as Record<string, unknown>;
-	const rightObject = right as Record<string, unknown>;
+	if (!isRecord(left) || !isRecord(right)) return false;
 	// JSON omits undefined object properties, including optional projection fields.
-	const keys = Object.keys(leftObject).filter((key) => leftObject[key] !== undefined);
+	const keys = Object.keys(left).filter((key) => left[key] !== undefined);
 	return (
-		keys.length ===
-			Object.keys(rightObject).filter((key) => rightObject[key] !== undefined).length &&
-		keys.every(
-			(key) =>
-				Object.hasOwn(rightObject, key) && equalJsonValues(leftObject[key], rightObject[key]),
-		)
+		keys.length === Object.keys(right).filter((key) => right[key] !== undefined).length &&
+		keys.every((key) => Object.hasOwn(right, key) && equalJsonValues(left[key], right[key]))
 	);
 }

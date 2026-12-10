@@ -31,8 +31,9 @@ describe('GET /api/v1/capabilities', () => {
 
 	it('exposes app heartbeat cadence without internal presence or retirement timers', async () => {
 		const deps = makeTestDeps(new MemoryBucket(), { authenticator: authed });
-		const data = await expectOk<{ app_pool: unknown }>(
+		const data = await expectOk(
 			await createApi(deps).request('/api/v1/capabilities'),
+			'capabilities',
 		);
 		expect(data.app_pool).toEqual({ heartbeat_interval_seconds: 30 });
 	});
@@ -167,7 +168,10 @@ describe('GET /api/v1/capabilities', () => {
 				workingBranchProviders: () => ['github'],
 			},
 		});
-		const data = await expectOk(await createApi(deps).request('/api/v1/capabilities'));
+		const data = await expectOk(
+			await createApi(deps).request('/api/v1/capabilities'),
+			'capabilities',
+		);
 		if (enabled) expect(data.source_control.working_branch_providers).toEqual(['github']);
 		else expect(data.source_control).not.toHaveProperty('working_branch_providers');
 	});
@@ -254,8 +258,9 @@ describe('GET /api/v1/capabilities', () => {
 			authenticator: authed,
 			policy: { maxConcurrentSessionsPerUser: 3, maxAppsPerProject: 5 },
 		});
-		const data = await expectOk<{ limits: Record<string, number | null> }>(
+		const data = await expectOk(
 			await createApi(deps).request('/api/v1/capabilities'),
+			'capabilities',
 		);
 		expect(data.limits).toEqual({
 			max_concurrent_sessions_per_user: 3,
@@ -269,8 +274,9 @@ describe('GET /api/v1/capabilities', () => {
 
 	it('reports an unlimited session cap as null', async () => {
 		const deps = makeTestDeps(new MemoryBucket(), { authenticator: authed });
-		const data = await expectOk<{ limits: { max_concurrent_sessions_per_user: number | null } }>(
+		const data = await expectOk(
 			await createApi(deps).request('/api/v1/capabilities'),
+			'capabilities',
 		);
 		expect(data.limits.max_concurrent_sessions_per_user).toBeNull();
 	});

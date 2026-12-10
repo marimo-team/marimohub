@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { ulid } from 'ulidx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
@@ -326,7 +327,7 @@ describe('JobRunService', () => {
 		const first = await runs.scanRunsPage(pid, nid, job.id, 1, undefined);
 		expect(first.items).toEqual([]);
 		expect(first.nextRunId).toBe(newer.run_id);
-		expect(list).toHaveBeenCalledTimes(1);
+		expect(list).toHaveBeenCalledOnce();
 		const last = await runs.scanRunsPage(pid, nid, job.id, 1, first.nextRunId!);
 		expect(last.items.map((r) => r.run_id)).toEqual([older.run_id]);
 		expect(last.nextRunId).toBeNull();
@@ -517,10 +518,14 @@ describe('JobRunService', () => {
 		const mutation = runs.withJobMutation(job, () => blocked);
 		await vi.advanceTimersByTimeAsync(0);
 		const key = paths.jobOperationClaim(pid, nid, job.id);
-		const first = await (await env.bucket.get(key))!.json<{ holder: string }>();
+		const first = await (await env.bucket.get(key))!
+			.json()
+			.then(z.object({ holder: z.string() }).parse);
 
 		await vi.advanceTimersByTimeAsync(10_001);
-		const renewed = await (await env.bucket.get(key))!.json<{ holder: string }>();
+		const renewed = await (await env.bucket.get(key))!
+			.json()
+			.then(z.object({ holder: z.string() }).parse);
 		expect(Number(renewed.holder.split(':')[0])).toBeGreaterThan(
 			Number(first.holder.split(':')[0]),
 		);
@@ -906,9 +911,12 @@ describe('JobRunService', () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		const now = Date.now();
 		const jobPaths = paths.project(pid).notebook(nid).job(job.id);
+		const retained: string[] = [];
 		for (let i = 0; i < 505; i++) {
 			const at = now - 10_000 - i;
-			await finalizedRun(at);
+			const expired = i === 0 || i === 504;
+			const run = await finalizedRun(at, expired ? at : now);
+			if (!expired) retained.push(jobPaths.runIndex(run.run_id));
 		}
 		const missing = runIdAt(now - 11_000);
 		const corrupt = runIdAt(now - 12_000);
@@ -916,10 +924,10 @@ describe('JobRunService', () => {
 		await env.bucket.put(jobPaths.runIndex(corrupt), '');
 		await env.bucket.put(jobPaths.run(corrupt).record, 'invalid');
 
-		expect(await runs.pruneJob(job, 1000, now)).toBe(505);
+		expect(await runs.pruneJob(job, 1000, now)).toBe(2);
 		expect(
 			(await env.bucket.list({ prefix: jobPaths.runIndexPrefix })).objects.map((o) => o.key),
-		).toEqual([jobPaths.runIndex(missing), jobPaths.runIndex(corrupt)]);
+		).toEqual([...retained, jobPaths.runIndex(missing), jobPaths.runIndex(corrupt)]);
 	});
 
 	it('uses a strict cutoff and retains older runs that finished recently', async () => {

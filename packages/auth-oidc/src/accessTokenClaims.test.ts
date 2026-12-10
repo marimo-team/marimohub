@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { principalFromVerifiedAccessToken, parseAccessTokenScopes } from './accessTokenClaims';
+import {
+	principalFromVerifiedAccessToken,
+	verifiedAccessTokenClaims,
+	parseAccessTokenScopes,
+} from './accessTokenClaims';
+import type { AccessTokenPolicy } from './accessTokenClaims';
 import { createAdmissionPolicy } from './admission';
 import { MAX_AUTH_GROUPS } from '@marimo-hub/core/ports/auth';
 import { expandTokenGrantPreset } from '@marimo-hub/core/token-grants';
@@ -22,8 +27,16 @@ const claims = {
 	exp: now + 300,
 	scope: 'marimohub:read',
 };
-const parse = (overrides: Record<string, unknown> = {}, typ: unknown = 'at+jwt') =>
-	principalFromVerifiedAccessToken({ ...claims, ...overrides }, typ, policy, now);
+function parse(
+	overrides: Record<string, unknown> = {},
+	typ: unknown = 'at+jwt',
+	tokenPolicy: AccessTokenPolicy = policy,
+) {
+	const verified = verifiedAccessTokenClaims({ ...claims, ...overrides }, typ, tokenPolicy, now);
+	return verified
+		? principalFromVerifiedAccessToken(verified, tokenPolicy)
+		: { error: 'invalid_claims' };
+}
 
 describe('access-token claim boundaries', () => {
 	it('accepts the maximum lifetime and rejects one extra second', () => {
@@ -58,9 +71,7 @@ describe('access-token claim boundaries', () => {
 	it.each([undefined, 'JWT', 'jwt', 'at+JWT', 'application/AT+JWT'])(
 		'accepts the supported token type %j',
 		(typ) => {
-			expect(principalFromVerifiedAccessToken(claims, typ, policy, now)).toHaveProperty(
-				'principal',
-			);
+			expect(parse({}, typ)).toHaveProperty('principal');
 		},
 	);
 
@@ -130,7 +141,7 @@ describe('access-token claim boundaries', () => {
 			] as const),
 		};
 		const grantFor = (scope: unknown) => {
-			const result = principalFromVerifiedAccessToken({ ...claims, scope }, 'at+jwt', mapped, now);
+			const result = parse({ scope }, 'at+jwt', mapped);
 			return 'principal' in result ? result.principal.credential.grant : result;
 		};
 		expect(grantFor(['marimohub-prod', 'openid'])).toEqual({
@@ -221,28 +232,20 @@ it('carries selected access-token groups until token expiry and denies overflow'
 		}),
 	};
 	expect(
-		principalFromVerifiedAccessToken(
-			{ ...claims, groups: ['team-z', 'team-a', 'private'] },
-			'at+jwt',
-			membershipPolicy,
-			now,
-		),
+		parse({ groups: ['team-z', 'team-a', 'private'] }, 'at+jwt', membershipPolicy),
 	).toMatchObject({
 		principal: {
 			groups: ['team-a', 'team-z'],
 			entitlementsExpiresAt: new Date(claims.exp * 1000).toISOString(),
 		},
 	});
-	expect(
-		principalFromVerifiedAccessToken(
-			{ ...claims, groups: groupsExceedingCount('team-') },
-			'at+jwt',
-			membershipPolicy,
-			now,
-		),
-	).toEqual({ error: 'membership_groups_exceeded', retained: MAX_AUTH_GROUPS + 1 });
+	expect(parse({ groups: groupsExceedingCount('team-') }, 'at+jwt', membershipPolicy)).toEqual({
+		error: 'membership_groups_exceeded',
+		retained: MAX_AUTH_GROUPS + 1,
+	});
 	const bytes = groupsExceedingBytes('team-');
-	expect(
-		principalFromVerifiedAccessToken({ ...claims, groups: bytes }, 'at+jwt', membershipPolicy, now),
-	).toEqual({ error: 'membership_groups_exceeded', retained: bytes.length });
+	expect(parse({ groups: bytes }, 'at+jwt', membershipPolicy)).toEqual({
+		error: 'membership_groups_exceeded',
+		retained: bytes.length,
+	});
 });

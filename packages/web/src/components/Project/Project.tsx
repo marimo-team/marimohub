@@ -51,6 +51,7 @@ import {
 	ListFilters,
 	ListResults,
 	Page,
+	Protect,
 	SessionStatusDot,
 	TagField,
 } from '@/components/ui';
@@ -118,41 +119,17 @@ const MAX_UPLOAD_BYTES = 1_000_000;
 
 function notebookHistoryActions(jobsAvailable: boolean): DropdownMenuOption[] {
 	return [
-		{ id: 'view-snapshot', label: 'View static outputs', icon: <Camera className="size-4" /> },
-		{ id: 'history', label: 'Version history', icon: <History className="size-4" /> },
-		...(jobsAvailable
-			? [{ id: 'jobs', label: 'Jobs & schedules', icon: <CalendarClock className="size-4" /> }]
-			: []),
+		{ id: 'view-snapshot', label: 'View static outputs', icon: Camera },
+		{ id: 'history', label: 'Version history', icon: History },
+		{ id: 'jobs', can: jobsAvailable, label: 'Jobs & schedules', icon: CalendarClock },
 	];
 }
 
 const NOTEBOOK_EXPORT_ACTIONS: DropdownMenuOption[] = [
-	{
-		id: 'download-file',
-		label: 'Download notebook file',
-		icon: <Download className="size-4" />,
-	},
-	{
-		id: 'download-outputs',
-		label: 'Download outputs (HTML)',
-		icon: <FileDown className="size-4" />,
-	},
-	{
-		id: 'download-workspace',
-		label: 'Download workspace',
-		icon: <FolderArchive className="size-4" />,
-	},
+	{ id: 'download-file', label: 'Download notebook file', icon: Download },
+	{ id: 'download-outputs', label: 'Download outputs (HTML)', icon: FileDown },
+	{ id: 'download-workspace', label: 'Download workspace', icon: FolderArchive },
 ];
-
-function groupedMenuOptions(groups: DropdownMenuOption[][]): DropdownMenuOption[] {
-	const options: DropdownMenuOption[] = [];
-	for (const group of groups) {
-		if (group.length === 0) continue;
-		if (options.length === 0) options.push(...group);
-		else options.push({ ...group[0], separatorBefore: true }, ...group.slice(1));
-	}
-	return options;
-}
 
 const projectSchema = z.object({
 	// Resolve the live binding at validation time: production chunks can evaluate cyclically.
@@ -542,111 +519,71 @@ function useProjectContent() {
 		else if (key === 'delete') deleteModal.open(nb);
 	};
 
-	const notebookActions = (nb: NotebookEntry): DropdownMenuOption[] => {
+	const notebookActions = (nb: NotebookEntry): DropdownMenuOption[][] => {
 		const live = sessionByNotebook.get(nb.id);
 		const app = live?.app;
 		// Session polling can leave these actions about five seconds stale. Starting
 		// an app is idempotent, while a raced stop is surfaced by the existing toast.
-		const runtimeActions: DropdownMenuOption[] = [
-			...(live?.edit?.can?.stop
-				? [
-						{
-							id: 'stop-kernel',
-							label: 'Shut down kernel',
-							icon: <Power className="size-4" />,
-							danger: true,
-						},
-					]
-				: []),
-			...(!app
-				? canStartApps
-					? [{ id: 'run-app', label: 'Run as app', icon: <Play className="size-4" /> }]
-					: []
-				: [
-						...(canStartApps
-							? [{ id: 'open-app', label: 'Open app', icon: <AppWindow className="size-4" /> }]
-							: []),
-						...(live?.apps?.length === 1 && app.can?.stop
-							? [
-									{
-										id: 'stop-app',
-										label: 'Stop app',
-										icon: <Power className="size-4" />,
-										danger: true,
-									},
-								]
-							: []),
-					]),
-		];
-
-		const groups: DropdownMenuOption[][] = [
+		return [
 			[
-				{ id: 'rename', label: 'Rename', icon: <Pencil className="size-4" /> },
-				...(canEdit
-					? [{ id: 'thumbnail', label: 'Edit thumbnail', icon: <FileText className="size-4" /> }]
-					: []),
-				{ id: 'duplicate', label: 'Duplicate', icon: <Copy className="size-4" /> },
-				...(!canManage
-					? []
-					: nb.moving
-						? [
-								{
-									id: 'resume-move',
-									label: 'Resume move',
-									icon: <FolderInput className="size-4" />,
-									// A second resume while the first holds the lease fails with a misleading 409.
-									isDisabled: resumeMove.isPending && resumeMove.variables?.notebookId === nb.id,
-								},
-								{ id: 'cancel-move', label: 'Cancel move', icon: <X className="size-4" /> },
-							]
-						: [
-								{
-									id: 'move',
-									label: 'Move to project…',
-									icon: <FolderInput className="size-4" />,
-								},
-							]),
+				{ id: 'rename', can: canEdit, label: 'Rename', icon: Pencil },
+				{ id: 'thumbnail', can: canEdit, label: 'Edit thumbnail', icon: FileText },
+				{ id: 'duplicate', can: canEdit, label: 'Duplicate', icon: Copy },
+				{
+					id: 'resume-move',
+					can: canManage && !!nb.moving,
+					label: 'Resume move',
+					icon: FolderInput,
+					// A second resume while the first holds the lease fails with a misleading 409.
+					isDisabled: resumeMove.isPending && resumeMove.variables?.notebookId === nb.id,
+				},
+				{ id: 'cancel-move', can: canManage && !!nb.moving, label: 'Cancel move', icon: X },
+				{ id: 'move', can: canManage && !nb.moving, label: 'Move to project…', icon: FolderInput },
 			],
-			runtimeActions,
 			[
-				{ id: 'browse-files', label: 'Browse files', icon: <FolderSearch className="size-4" /> },
-				...(offersImageChoice
-					? [
-							{
-								id: 'change-image',
-								label: 'Change base image',
-								icon: <Container className="size-4" />,
-							},
-						]
-					: []),
-				...(offersComputeChoice
-					? [
-							{
-								id: 'change-compute',
-								label: 'Change compute…',
-								icon: <Cpu className="size-4" />,
-							},
-						]
-					: []),
-				...(nb.source_type === 'git'
-					? [
-							{
-								id: 'sync-settings',
-								label: 'Sync settings',
-								icon: <RefreshCw className="size-4" />,
-							},
-						]
-					: []),
+				{
+					id: 'stop-kernel',
+					can: !!live?.edit?.can?.stop,
+					label: 'Shut down kernel',
+					icon: Power,
+					danger: true,
+				},
+				{ id: 'run-app', can: canStartApps && !app, label: 'Run as app', icon: Play },
+				{ id: 'open-app', can: canStartApps && !!app, label: 'Open app', icon: AppWindow },
+				{
+					id: 'stop-app',
+					can: live?.apps?.length === 1 && !!app?.can?.stop,
+					label: 'Stop app',
+					icon: Power,
+					danger: true,
+				},
+			],
+			[
+				{ id: 'browse-files', label: 'Browse files', icon: FolderSearch },
+				{
+					id: 'change-image',
+					can: canEdit && sandboxImages.length > 0,
+					label: 'Change base image',
+					icon: Container,
+				},
+				{ id: 'change-compute', can: offersComputeChoice, label: 'Change compute…', icon: Cpu },
+				{
+					id: 'sync-settings',
+					can: nb.source_type === 'git',
+					label: 'Sync settings',
+					icon: RefreshCw,
+				},
 				...notebookHistoryActions(jobsAvailable),
-				...(nb.source_type === 'git' && hasNotebookPreviews(capabilities)
-					? [{ id: 'previews', label: 'Previews', icon: <GitBranch className="size-4" /> }]
-					: []),
+				{
+					id: 'previews',
+					can: nb.source_type === 'git' && hasNotebookPreviews(capabilities),
+					label: 'Previews',
+					icon: GitBranch,
+				},
 			],
 			NOTEBOOK_EXPORT_ACTIONS,
-			[{ id: 'delete', label: 'Delete', icon: <Trash2 className="size-4" />, danger: true }],
+			[{ id: 'delete', can: canEdit, label: 'Delete', icon: Trash2, danger: true }],
 		];
-
-		return groupedMenuOptions(groups);
 	};
 
 	return (
@@ -655,7 +592,7 @@ function useProjectContent() {
 			title={project.name}
 			subtitle={project.description !== project.name ? project.description : undefined}
 			titleActions={
-				<>
+				<Protect can={canManage}>
 					<IconButton label="Edit project" tooltip="Edit project" onPress={editProjectModal.open}>
 						<Pencil className="size-4" />
 					</IconButton>
@@ -667,7 +604,7 @@ function useProjectContent() {
 					>
 						<Trash2 className="size-4" />
 					</IconButton>
-				</>
+				</Protect>
 			}
 			actions={
 				<div className="flex items-center gap-1.5">
@@ -677,39 +614,30 @@ function useProjectContent() {
 							<span className="max-sm:hidden">Browse data</span>
 						</LinkButton>
 					)}
-					{canEdit && (
+					<Protect can={canEdit}>
 						<Button variant="primary" onPress={uploadModal.open}>
 							<Plus className="size-4" />
 							New Notebook
 						</Button>
-					)}
-					{canEdit ? (
 						<DropdownMenu
 							label="More create options"
 							icon={<ChevronDown className="size-4" />}
 							triggerClassName="size-9 rounded-md border border-input bg-background hover:border-primary hover:text-primary"
 							options={[
+								{ id: 'import', label: 'Import notebooks', icon: Upload },
 								{
-									id: 'import',
-									label: 'Import notebooks',
-									icon: <Upload className="size-4" />,
+									id: 'synced',
+									can: canManage || canCreateWorkingBranch,
+									label: canManage ? 'Sync from git repo' : 'New working branch',
+									icon: GitBranch,
 								},
-								...(canManage || canCreateWorkingBranch
-									? [
-											{
-												id: 'synced',
-												label: canManage ? 'Sync from git repo' : 'New working branch',
-												icon: <GitBranch className="size-4" />,
-											},
-										]
-									: []),
 							]}
 							onAction={(key) => {
 								if (key === 'import') importModal.open();
 								if (key === 'synced') syncedCreateModal.open();
 							}}
 						/>
-					) : null}
+					</Protect>
 				</div>
 			}
 		>
@@ -841,7 +769,7 @@ function useProjectContent() {
 											<AppSessionIndicator
 												key={appSession.session_id}
 												session={appSession}
-												canControl={!!appSession.can?.stop}
+												canControl={appSession.can?.stop ?? false}
 												editActive={!!live.persistentEdit}
 												profiles={modeComputeProfiles(capabilities, 'app')}
 												appProfilesConfigured={hasSeparateAppProfiles(capabilities)}
@@ -874,10 +802,7 @@ function useProjectContent() {
 									<DropdownMenu
 										label={`Historical actions for ${nb.title}`}
 										icon={<MoreHorizontal className="size-4" />}
-										options={groupedMenuOptions([
-											notebookHistoryActions(false),
-											NOTEBOOK_EXPORT_ACTIONS,
-										])}
+										groups={[notebookHistoryActions(false), NOTEBOOK_EXPORT_ACTIONS]}
 										onAction={(key) => handleNotebookAction(nb, key)}
 									/>
 								) : (
@@ -909,7 +834,7 @@ function useProjectContent() {
 										<DropdownMenu
 											label={`Notebook actions for ${nb.title}`}
 											icon={<MoreHorizontal className="size-4" />}
-											options={notebookActions(nb)}
+											groups={notebookActions(nb)}
 											onAction={(key) => handleNotebookAction(nb, key, stoppableEdit)}
 										/>
 									</>
@@ -1015,6 +940,7 @@ function useProjectContent() {
 
 			{baseImageModal.target && (
 				<ChangeBaseImageDialog
+					key={baseImageModal.target.id}
 					isOpen={baseImageModal.isOpen}
 					onClose={baseImageModal.close}
 					projectId={pid!}

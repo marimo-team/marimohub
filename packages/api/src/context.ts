@@ -1,3 +1,6 @@
+import { Millis } from '@marimo-hub/core/duration';
+import type { PersonalOAuthProfiles } from '@marimo-hub/core/ports/integrations';
+import type { ChatTraceBatch } from './chat/tracing';
 import { DEFAULT_MAX_QUEUED_RUNS_PER_JOB } from '@marimo-hub/core';
 import type { PromiseMemo } from '@marimo-hub/core/cache';
 import type { SearchService, SearchIndexer } from '@marimo-hub/core/search';
@@ -7,6 +10,7 @@ import type { NotebookBridgeRuntime } from '@marimo-hub/core/ports/notebook-brid
 import type { Hono, MiddlewareHandler } from 'hono';
 import type { LanguageModel, ToolLoopAgentSettings } from 'ai';
 import type {
+	DeploymentSkill,
 	SourceControlAccountService,
 	BackgroundWork,
 	AppPoolPolicy,
@@ -24,8 +28,8 @@ import type {
 	EditorSandboxSharing,
 	FederationTarget,
 	ProjectIntegrationsService,
+	ChatTraceDestination,
 	KernelProbe,
-	Millis,
 	Metrics,
 	Notifier,
 	OrgIntegrationsService,
@@ -40,6 +44,8 @@ import type {
 	SourceControlRegistry,
 	ViewerMode,
 	WorkloadIdentityIssuer,
+	NotebookId,
+	ProjectId,
 	UserId,
 } from '@marimo-hub/core';
 
@@ -54,7 +60,7 @@ export type Services = ReturnType<typeof createServices>;
  */
 export interface WifConfig {
 	defaultEnabled: boolean;
-	issuer: WorkloadIdentityIssuer;
+	issuer: Pick<WorkloadIdentityIssuer, 'mint' | 'jwks'>;
 	/** Public issuer URL: the token `iss` and the OIDC discovery `issuer`. */
 	issuerUrl: string;
 	/** The federation target (broker + audience + object store) sessions exchange against. */
@@ -114,15 +120,15 @@ export interface JobsConfig {
 }
 
 export const DEFAULT_JOBS_CONFIG: JobsConfig = {
-	tickMs: 60_000 as Millis,
+	tickMs: Millis.minutes(1),
 	maxConcurrentRuns: 5,
 	maxConcurrentRunsPerProject: 2,
 	maxQueuedRunsPerJob: DEFAULT_MAX_QUEUED_RUNS_PER_JOB,
 	maxPerNotebook: 5,
-	defaultTimeoutMs: 1_800_000 as Millis,
-	maxTimeoutMs: 14_400_000 as Millis,
-	runRetentionMs: (30 * 24 * 3_600_000) as Millis,
-	catchupWindowMs: 600_000 as Millis,
+	defaultTimeoutMs: Millis.minutes(30),
+	maxTimeoutMs: Millis.hours(4),
+	runRetentionMs: Millis.days(30),
+	catchupWindowMs: Millis.minutes(10),
 };
 
 export interface SandboxComputeProfile {
@@ -136,6 +142,10 @@ export interface SandboxUserHomeResolver {
 
 /** Everything about how a notebook sandbox is mounted, exposed, and persisted. */
 export interface SandboxConfig {
+	personalOAuth?: {
+		profiles: PersonalOAuthProfiles;
+		ownerIngress: boolean;
+	};
 	gitIdentity?: 'none' | 'user';
 	/** Ingress identity headers stripped before HTTP and WebSocket kernel forwarding. */
 	credentialHeaders?: readonly string[];
@@ -341,6 +351,9 @@ export interface PolicyConfig {
 	 * clients — are not blocked). CSRF defense-in-depth for the cookie session.
 	 */
 	allowedOrigins?: string[];
+	chatTraceEndpoints?: string[];
+	chatTraceCaptureContent?: boolean;
+	chatMcpEndpoints?: string[];
 	/**
 	 * Max concurrent non-terminal sessions a single user may hold. A cost-DoS
 	 * guard (each session is billable compute); the create-session route rejects
@@ -429,6 +442,7 @@ export interface McpConfig {
 	publicBaseUrl: string;
 	manualTokens?: boolean;
 	externalAuthorizationServer?: string;
+	authenticateDiscovery?: (request: Request, resource: string) => Promise<boolean>;
 }
 
 export interface LoopHealth {
@@ -459,6 +473,12 @@ export interface LoopHealthReport {
  * context (`c.get('deps')`) instead of instantiating adapters from `c.env`.
  */
 export interface ApiDeps {
+	/** Optional host-selected identities, evaluated after create authorization. */
+	creationIds?: {
+		project?(actor: UserId): ProjectId | undefined;
+		notebook?(request: Request): NotebookId | undefined;
+	};
+	exportChatTrace?(destination: ChatTraceDestination, batch: ChatTraceBatch): Promise<void>;
 	storageLifecycle?: { ready(): Promise<void>; close(): Promise<void> };
 	/** Resolves after host registration, without waiting for migration work. */
 	requestMigrationTick?: () => Promise<void>;
@@ -485,6 +505,7 @@ export interface ApiDeps {
 	sourceControl?: SourceControlRegistry;
 	githubPublishActor?: 'app' | 'user';
 	githubAccounts?: SourceControlAccountService;
+	githubTokenEndpoint?: { keyMaterial: string };
 	authenticator: Authenticator;
 	/** Outbound notification channel. `createApi` supplies a no-op when absent. */
 	notifier?: Notifier;
@@ -571,6 +592,7 @@ export interface ApiDeps {
 	configSummary?: ConfigSummary;
 	/** Optional project integration service; absence disables its routes and injection. */
 	integrations?: ProjectIntegrationsService;
+	deploymentSkills?: DeploymentSkill[];
 	/**
 	 * Org-scoped (deployment-wide) integrations, inherited by every project and
 	 * managed by super admins only. Wired alongside `integrations` — present iff

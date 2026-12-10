@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import {
 	ConflictError,
 	ForbiddenError,
@@ -57,17 +58,47 @@ async function moveRecord(bucket: Bucket, nid: NotebookId) {
 	return object ? NotebookMoveSchema.parse(await object.json()) : null;
 }
 
-/** Interrupts the first copy of the binary workspace file, leaving the move in `copying`. */
-function interruptCopy(bucket: MemoryBucket, key: string, error = new Error('copy interrupted')) {
+function movedBinaryFile(pid: ProjectId, nid: NotebookId) {
+	const prefix = `${paths.project(pid).notebook(nid).base}/`;
+	return (key: string) => key.startsWith(prefix) && key.endsWith('/data.bin');
+}
+
+function pauseWorkspaceWrite(bucket: MemoryBucket, pid: ProjectId, nid: NotebookId) {
+	const matches = movedBinaryFile(pid, nid);
+	const entered = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
 	const put = bucket.put.bind(bucket);
-	let failed = false;
-	vi.spyOn(bucket, 'put').mockImplementation(async (target, bytes, options) => {
-		if (!failed && target === key) {
-			failed = true;
-			throw error;
+	const spy = vi.spyOn(bucket, 'put').mockImplementation(async (key, ...args) => {
+		if (matches(key)) {
+			spy.mockRestore();
+			entered.resolve();
+			await resume.promise;
 		}
-		return put(target, bytes, options);
+		return put(key, ...args);
 	});
+	return { entered: entered.promise, resume: resume.resolve };
+}
+
+function interruptCopy(bucket: MemoryBucket, targetKey: string | ((key: string) => boolean)) {
+	const put = bucket.put.bind(bucket);
+	const spy = vi.spyOn(bucket, 'put').mockImplementation(async (target, ...args) => {
+		if (typeof targetKey === 'string' ? target === targetKey : targetKey(target)) {
+			spy.mockRestore();
+			throw new Error('copy interrupted');
+		}
+		return put(target, ...args);
+	});
+}
+
+async function expireMoveLease(bucket: Bucket, nid: NotebookId) {
+	const record = (await moveRecord(bucket, nid))!;
+	await bucket.put(
+		paths.notebookMove(nid),
+		JSON.stringify({
+			...record,
+			lease: { ...record.lease, expires_at: 0 },
+		}),
+	);
 }
 
 type Services = Awaited<ReturnType<typeof setup>>['services'];
@@ -118,7 +149,9 @@ describe('NotebookMoveService', () => {
 	it('rejects working-branch notebooks before claiming or changing a move', async () => {
 		const { bucket, services, from, to, notebook, input } = await setup();
 		const key = paths.project(from.id).notebook(notebook.id).source;
-		const source = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const source = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(
 			key,
 			JSON.stringify({
@@ -270,7 +303,9 @@ describe('NotebookMoveService', () => {
 		const moving = services.moves.move(input);
 		await paused.entered;
 		const key = paths.project(from.id).notebook(notebook.id).meta;
-		const fenced = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const fenced = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...fenced, title: 'Bypassed' }));
 		paused.resume();
 		await expect(moving).rejects.toThrow('Notebook changed');
@@ -298,7 +333,9 @@ describe('NotebookMoveService', () => {
 		const moving = services.moves.move(input);
 		await paused.entered;
 		const key = paths.project(from.id).notebook(notebook.id).source;
-		const source = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const source = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...source, entry_notebook: 'other.py' }));
 		paused.resume();
 		await expect(moving).rejects.toThrow('Notebook changed');
@@ -407,11 +444,7 @@ describe('NotebookMoveService', () => {
 			});
 		const paused = services.moves.move(input);
 		await entered.promise;
-		const record = (await moveRecord(bucket, notebook.id))!;
-		await bucket.put(
-			paths.notebookMove(notebook.id),
-			JSON.stringify({ ...record, lease: { ...record.lease, expires_at: Date.now() - 1 } }),
-		);
+		await expireMoveLease(bucket, notebook.id);
 		await expect(services.moves.move(input)).resolves.toMatchObject({ project_id: to.id });
 		resume.resolve();
 		await expect(paused).rejects.toMatchObject({ code: 'CONFLICT' });
@@ -452,7 +485,7 @@ describe('NotebookMoveService', () => {
 
 	it('authorizes cancellation against the fenced notebook before changing anything', async () => {
 		const { bucket, services, from, to, notebook, input } = await setup();
-		interruptCopy(bucket, paths.project(to.id).notebook(notebook.id).workspaceFile('data.bin'));
+		interruptCopy(bucket, movedBinaryFile(to.id, notebook.id));
 		await expect(services.moves.move(input)).rejects.toThrow('copy interrupted');
 		const record = (await moveRecord(bucket, notebook.id))!;
 		const deny = vi.fn(async () => {
@@ -525,9 +558,9 @@ describe('NotebookMoveService', () => {
 			});
 			await expect(services.moves.move(input)).rejects.toThrow('phase response lost');
 			expect(await moveRecord(bucket, notebook.id)).toBeNull();
-			expect((await services.notebooks.getNotebook(from.id, notebook.id)).meta.move_id).toBe(
-				undefined,
-			);
+			expect(
+				(await services.notebooks.getNotebook(from.id, notebook.id)).meta.move_id,
+			).toBeUndefined();
 			if (lateWrite)
 				await expect(lateWrite()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
 			await expect(services.moves.move(input)).resolves.toMatchObject({ project_id: to.id });
@@ -548,7 +581,7 @@ describe('NotebookMoveService', () => {
 	it('refuses a second destination while a move is pending', async () => {
 		const { bucket, services, to, notebook, input } = await setup();
 		const third = await services.projects.createProject({ name: 'Third', description: '' }, ACTOR);
-		interruptCopy(bucket, paths.project(to.id).notebook(notebook.id).workspaceFile('data.bin'));
+		interruptCopy(bucket, movedBinaryFile(to.id, notebook.id));
 		await expect(services.moves.move(input)).rejects.toThrow('copy interrupted');
 		await expect(services.moves.move({ ...input, destination: third.id })).rejects.toThrow(
 			'in progress',
@@ -559,18 +592,9 @@ describe('NotebookMoveService', () => {
 
 	it('hides the notebook from readers and writers in both projects while copying', async () => {
 		const { services, from, to, notebook, input } = await setup();
-		const entered = Promise.withResolvers<void>();
-		const resume = Promise.withResolvers<void>();
-		const copy = services.notebooks.thumbnails.copyForMove.bind(services.notebooks.thumbnails);
-		vi.spyOn(services.notebooks.thumbnails, 'copyForMove').mockImplementationOnce(
-			async (...args) => {
-				entered.resolve();
-				await resume.promise;
-				return copy(...args);
-			},
-		);
+		const paused = pauseCopy(services);
 		const moving = services.moves.move(input);
-		await entered.promise;
+		await paused.entered;
 		try {
 			await expect(services.moves.move(input)).rejects.toThrow('already running');
 			for (const project of [from, to]) {
@@ -588,7 +612,7 @@ describe('NotebookMoveService', () => {
 			expect(listed).not.toHaveProperty('moving.move_id');
 			expect(await services.notebooks.listNotebooks(to.id)).toEqual([]);
 		} finally {
-			resume.resolve();
+			paused.resume();
 			await moving;
 		}
 		const [arrived] = await services.notebooks.listNotebooks(to.id);
@@ -664,7 +688,8 @@ describe('NotebookMoveService', () => {
 
 	it('refuses mismatched bytes when resuming a partially copied notebook', async () => {
 		const { bucket, services, from, to, notebook, input } = await setup();
-		const key = paths.project(to.id).notebook(notebook.id).workspaceFile('data.bin');
+		const [version] = await services.notebooks.listVersions(from.id, notebook.id);
+		const key = paths.project(to.id).notebook(notebook.id).version(version.version_id).code;
 		const put = bucket.put.bind(bucket);
 		vi.spyOn(bucket, 'put').mockImplementation(async (target, bytes, options) => {
 			if (target === key && !(await bucket.get(key))) {
@@ -678,9 +703,9 @@ describe('NotebookMoveService', () => {
 		expect(await (await bucket.get(key))!.text()).toBe('different bytes');
 		expect(
 			await (await bucket.get(
-				paths.project(from.id).notebook(notebook.id).workspaceFile('data.bin'),
-			))!.bytes(),
-		).toEqual(new Uint8Array([0, 255, 42]));
+				paths.project(from.id).notebook(notebook.id).version(version.version_id).code,
+			))!.text(),
+		).toBe('print(1)');
 		expect(
 			(await services.catalog.getCurrentSnapshot()).projects.find((p) => p.id === from.id)
 				?.notebook_count,
@@ -688,7 +713,7 @@ describe('NotebookMoveService', () => {
 	});
 
 	it('preserves identity, binary files, history, jobs and app slugs, and updates both catalog entries', async () => {
-		const { bucket, services, from, to, notebook, input } = await setup();
+		const { services, from, to, notebook, input } = await setup();
 		await services.notebooks.updateNotebook(from.id, notebook.id, { code: 'print(2)' }, ACTOR);
 		const before = await services.notebooks.getNotebook(from.id, notebook.id);
 		const versions = await services.notebooks.listVersions(from.id, notebook.id);
@@ -728,11 +753,9 @@ describe('NotebookMoveService', () => {
 		expect(await services.notebooks.getNotebookContent(to.id, notebook.id)).toBe('print(2)');
 		expect((await services.notebooks.getNotebook(to.id, notebook.id)).readme).toBe('# Read me');
 		expect(await services.notebooks.listVersions(to.id, notebook.id)).toEqual(versions);
-		expect(
-			await (await bucket.get(
-				paths.project(to.id).notebook(notebook.id).workspaceFile('data.bin'),
-			))!.bytes(),
-		).toEqual(new Uint8Array([0, 255, 42]));
+		expect((await services.notebooks.workspace.read(to.id, notebook.id, 'data.bin')).bytes).toEqual(
+			new Uint8Array([0, 255, 42]),
+		);
 		expect(await services.jobs.getJob(to.id, notebook.id, job.id)).toMatchObject({
 			id: job.id,
 			project_id: to.id,
@@ -770,6 +793,33 @@ describe('NotebookMoveService', () => {
 		});
 		expect(await services.notebooks.getNotebookContent(from.id, notebook.id)).toBe('print(1)');
 		expect(await services.notebooks.listNotebooks(to.id)).toEqual([]);
+	});
+
+	it('moves past an abandoned workspace and copies only live files on the return move', async () => {
+		const { bucket, services, from, to, notebook, input } = await setup();
+		const orphan = paths
+			.project(to.id)
+			.notebook(notebook.id)
+			.workspaceAt('01ARZ3NDEKTSV4RRFFQ69G5FAV')
+			.workspaceFile('orphan.bin');
+		await bucket.put(orphan, 'abandoned');
+		const moved = await services.moves.move(input);
+		await expect(
+			services.notebooks.workspace.read(to.id, notebook.id, 'orphan.bin'),
+		).rejects.toMatchObject({
+			code: 'NOT_FOUND',
+		});
+		await services.moves.move({
+			...input,
+			source: to.id,
+			destination: from.id,
+			expectedVersion: moved.updated_at,
+		});
+		const files = await services.notebooks.listWorkspaceFiles(from.id, notebook.id);
+		expect(files.map((file) => file.path)).not.toContain('orphan.bin');
+		expect(
+			(await services.notebooks.workspace.read(from.id, notebook.id, 'data.bin')).bytes,
+		).toEqual(new Uint8Array([0, 255, 42]));
 	});
 
 	it('refuses a destination collision without overwriting its objects', async () => {
@@ -815,7 +865,7 @@ describe('NotebookMoveService', () => {
 
 	it('resumes an interrupted copy while keeping both locations hidden', async () => {
 		const { bucket, services, from, to, notebook, input } = await setup();
-		interruptCopy(bucket, paths.project(to.id).notebook(notebook.id).workspaceFile('data.bin'));
+		interruptCopy(bucket, movedBinaryFile(to.id, notebook.id));
 		await expect(services.moves.move(input)).rejects.toThrow('copy interrupted');
 		await expect(services.notebooks.getNotebook(from.id, notebook.id)).rejects.toMatchObject({
 			code: 'MOVE_IN_PROGRESS',
@@ -854,7 +904,7 @@ describe('NotebookMoveService', () => {
 
 	it('takes over a crashed executor once its lease expires', async () => {
 		const { bucket, services, from, to, notebook, input } = await setup();
-		interruptCopy(bucket, paths.project(to.id).notebook(notebook.id).workspaceFile('data.bin'));
+		interruptCopy(bucket, movedBinaryFile(to.id, notebook.id));
 		await expect(services.moves.move(input)).rejects.toThrow('copy interrupted');
 		const key = paths.notebookMove(notebook.id);
 		const record = (await moveRecord(bucket, notebook.id))!;
@@ -884,7 +934,7 @@ describe('NotebookMoveService', () => {
 		await expect(
 			services.moves.cancel({ source: from.id, notebookId: notebook.id }, allowCancel),
 		).rejects.toMatchObject({ code: 'NOT_FOUND' });
-		interruptCopy(bucket, paths.project(to.id).notebook(notebook.id).workspaceFile('data.bin'));
+		interruptCopy(bucket, movedBinaryFile(to.id, notebook.id));
 		await expect(services.moves.move(input)).rejects.toThrow('copy interrupted');
 		const record = (await moveRecord(bucket, notebook.id))!;
 		await bucket.put(
@@ -1012,11 +1062,7 @@ describe('NotebookMoveService', () => {
 
 	it('waits for an admitted workspace mutation before copying', async () => {
 		const { bucket, services, from, to, notebook, input } = await setup();
-		const file = (pid: string) =>
-			paths
-				.project(pid as typeof from.id)
-				.notebook(notebook.id)
-				.workspaceFile('data.bin');
+		const file = paths.project(from.id).notebook(notebook.id).workspaceFile('data.bin');
 		const entered = Promise.withResolvers<void>();
 		const finish = Promise.withResolvers<void>();
 		// An admitted writer that has passed its checks but not yet written its bytes.
@@ -1027,7 +1073,7 @@ describe('NotebookMoveService', () => {
 			async () => {
 				entered.resolve();
 				await finish.promise;
-				await bucket.put(file(from.id), new Uint8Array([7]));
+				await bucket.put(file, new Uint8Array([7]));
 			},
 		);
 		await entered.promise;
@@ -1040,31 +1086,353 @@ describe('NotebookMoveService', () => {
 		finish.resolve();
 		await mutation;
 		await moving;
-		expect(await (await bucket.get(file(to.id)))!.bytes()).toEqual(new Uint8Array([7]));
+		expect((await services.notebooks.workspace.read(to.id, notebook.id, 'data.bin')).bytes).toEqual(
+			new Uint8Array([7]),
+		);
+	});
+
+	it.each([
+		{
+			title: 'can move again after a cancelled executor finishes an outstanding destination write',
+			arrival: 'before retry',
+		},
+		{
+			title: 'preserves the retried move when the cancelled executor finishes its write later',
+			arrival: 'after retry',
+		},
+	])('$title', async ({ arrival }) => {
+		const { bucket, services, from, to, notebook, input } = await setup();
+		const paused = pauseWorkspaceWrite(bucket, to.id, notebook.id);
+		const moving = services.moves.move(input);
+		await paused.entered;
+		try {
+			await expireMoveLease(bucket, notebook.id);
+			await services.moves.cancel({ source: from.id, notebookId: notebook.id }, allowCancel);
+			if (arrival === 'before retry') {
+				paused.resume();
+				await expect(moving).rejects.toThrow();
+				const plan = await services.catalog.planRecovery({ mode: 'rebuild' });
+				expect(plan.issues.filter((issue) => issue.severity === 'error')).toEqual([]);
+				expect(plan.projects.find((p) => p.id === to.id)?.notebooks).toEqual([]);
+			}
+			await services.notebooks.workspace.write(
+				from.id,
+				notebook.id,
+				'data.bin',
+				new Uint8Array([7]),
+				ACTOR,
+			);
+			await expect(services.moves.move(input)).resolves.toMatchObject({ project_id: to.id });
+		} finally {
+			paused.resume();
+			await Promise.allSettled([moving]);
+		}
+		expect((await services.notebooks.workspace.read(to.id, notebook.id, 'data.bin')).bytes).toEqual(
+			new Uint8Array([7]),
+		);
+		expect(await services.notebooks.getNotebookContent(to.id, notebook.id)).toBe('print(1)');
+	});
+
+	it.each(['cancel and retry', 'take over'] as const)(
+		'keeps a deleted file absent when a late workspace write follows %s',
+		async (operation) => {
+			const { bucket, services, from, to, notebook, input } = await setup();
+			const paused = pauseWorkspaceWrite(bucket, to.id, notebook.id);
+			const stale = services.moves.move(input);
+			await paused.entered;
+			try {
+				await expireMoveLease(bucket, notebook.id);
+				const replica = createServices(bucket);
+				if (operation === 'cancel and retry') {
+					await replica.moves.cancel({ source: from.id, notebookId: notebook.id }, allowCancel);
+					await replica.notebooks.workspace.delete(from.id, notebook.id, 'data.bin');
+				}
+				await replica.moves.move({ ...input, expectedVersion: undefined });
+				if (operation === 'take over') {
+					expect(
+						(await replica.notebooks.workspace.read(to.id, notebook.id, 'data.bin')).bytes,
+					).toEqual(new Uint8Array([0, 255, 42]));
+					await replica.notebooks.workspace.delete(to.id, notebook.id, 'data.bin');
+				}
+			} finally {
+				paused.resume();
+				await Promise.allSettled([stale]);
+			}
+
+			const live = createServices(bucket).notebooks;
+			await expect(live.workspace.read(to.id, notebook.id, 'data.bin')).rejects.toThrow(
+				'not found',
+			);
+			expect(
+				(await live.workspace.list(to.id, notebook.id)).items.map((item) => item.path),
+			).not.toContain('data.bin');
+			expect(
+				(await live.listWorkspaceFiles(to.id, notebook.id)).map((file) => file.path),
+			).not.toContain('data.bin');
+			expect(await live.getNotebookContent(to.id, notebook.id)).toBe('print(1)');
+		},
+	);
+
+	it('keeps a published notebook when an earlier retry resumes after checking its cancelled destination', async () => {
+		const { bucket, services, to, notebook, input } = await setup();
+		const dest = paths.project(to.id).notebook(notebook.id);
+		await bucket.put(
+			paths.project(to.id).cancelledNotebookMove(notebook.id),
+			JSON.stringify({ move_id: 'cancelled' }),
+		);
+		await bucket.put(dest.workspaceFile('data.bin'), 'old data');
+		const entered = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const snapshot = services.catalog.getCurrentSnapshot.bind(services.catalog);
+		vi.spyOn(services.catalog, 'getCurrentSnapshot').mockImplementationOnce(async (...args) => {
+			const observed = await snapshot(...args);
+			entered.resolve();
+			await resume.promise;
+			return observed;
+		});
+		const stale = services.moves.move(input);
+		await entered.promise;
+		try {
+			await expireMoveLease(bucket, notebook.id);
+			await expect(services.moves.move(input)).resolves.toMatchObject({ project_id: to.id });
+		} finally {
+			resume.resolve();
+			await Promise.allSettled([stale]);
+		}
+		expect((await services.notebooks.workspace.read(to.id, notebook.id, 'data.bin')).bytes).toEqual(
+			new Uint8Array([0, 255, 42]),
+		);
+		expect(await services.notebooks.getNotebookContent(to.id, notebook.id)).toBe('print(1)');
+	});
+
+	it.each(['retry', 'cancellation'] as const)(
+		'fences takeover with a dispatched %s destination delete',
+		async (operation) => {
+			const { bucket, services, from, to, notebook, input } = await setup();
+			const dest = paths.project(to.id).notebook(notebook.id);
+			const cancel = () =>
+				services.moves.cancel({ source: from.id, notebookId: notebook.id }, allowCancel);
+			if (operation === 'retry') {
+				await bucket.put(
+					paths.project(to.id).cancelledNotebookMove(notebook.id),
+					JSON.stringify({ move_id: 'cancelled' }),
+				);
+				await bucket.put(dest.workspaceFile('data.bin'), 'old data');
+			} else {
+				interruptCopy(bucket, dest.meta);
+				await expect(services.moves.move(input)).rejects.toThrow('copy interrupted');
+			}
+			const deletingFile =
+				operation === 'retry'
+					? (key: string) => key === dest.workspaceFile('data.bin')
+					: movedBinaryFile(to.id, notebook.id);
+			const entered = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			const del = bucket.delete.bind(bucket);
+			let paused = false;
+			vi.spyOn(bucket, 'delete').mockImplementation(async (keys) => {
+				if (!paused && [keys].flat().some(deletingFile)) {
+					paused = true;
+					entered.resolve();
+					await resume.promise;
+				}
+				await del(keys);
+			});
+			const pending = operation === 'retry' ? services.moves.move(input) : cancel();
+			await entered.promise;
+			try {
+				await expireMoveLease(bucket, notebook.id);
+				await expect(services.moves.move(input)).rejects.toMatchObject({ code: 'CONFLICT' });
+				await expect(cancel()).rejects.toMatchObject({ code: 'CONFLICT' });
+			} finally {
+				resume.resolve();
+				await pending;
+			}
+			if (operation === 'cancellation') await services.moves.move(input);
+			expect(await services.notebooks.getNotebookContent(to.id, notebook.id)).toBe('print(1)');
+			expect(
+				(await services.notebooks.workspace.read(to.id, notebook.id, 'data.bin')).bytes,
+			).toEqual(new Uint8Array([0, 255, 42]));
+		},
+	);
+
+	it('cancels before a paused catalog publication can commit', async () => {
+		const { bucket, services, from, to, notebook, input } = await setup();
+		const entered = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const mutate = services.catalog.mutateSnapshot.bind(services.catalog);
+		vi.spyOn(services.catalog, 'mutateSnapshot').mockImplementation(async (...args) => {
+			if (args[0] === 'notebook.move') {
+				entered.resolve();
+				await resume.promise;
+			}
+			return mutate(...args);
+		});
+		const stale = services.moves.move(input);
+		await entered.promise;
+		try {
+			await expireMoveLease(bucket, notebook.id);
+			await services.moves.cancel({ source: from.id, notebookId: notebook.id }, allowCancel);
+		} finally {
+			resume.resolve();
+			await Promise.allSettled([stale]);
+		}
+		expect((await services.notebooks.listNotebooks(from.id)).map((entry) => entry.id)).toContain(
+			notebook.id,
+		);
+		expect(await services.notebooks.listNotebooks(to.id)).toEqual([]);
+	});
+
+	it('keeps the returning notebook safe while the previous source deletion is in flight', async () => {
+		const { bucket, services, from, to, notebook, input } = await setup();
+		const file = paths.project(from.id).notebook(notebook.id).workspaceFile('data.bin');
+		const entered = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const del = bucket.delete.bind(bucket);
+		vi.spyOn(bucket, 'delete').mockImplementation(async (keys) => {
+			if ([keys].flat().includes(file)) {
+				entered.resolve();
+				await resume.promise;
+			}
+			await del(keys);
+		});
+		const moving = services.moves.move(input);
+		await entered.promise;
+		try {
+			await expireMoveLease(bucket, notebook.id);
+			await expect(services.moves.move(input)).rejects.toMatchObject({ code: 'CONFLICT' });
+		} finally {
+			resume.resolve();
+			await moving;
+		}
+		const reverse = { ...input, source: to.id, destination: from.id, expectedVersion: undefined };
+		await services.moves.move(reverse);
+		expect(
+			(await services.notebooks.workspace.read(from.id, notebook.id, 'data.bin')).bytes,
+		).toEqual(new Uint8Array([0, 255, 42]));
+	});
+
+	it('resumes published cleanup after cancellation races a committed publication', async () => {
+		const { bucket, services, from, to, notebook, input } = await setup();
+		const publish = services.catalog.mutateSnapshot.bind(services.catalog);
+		vi.spyOn(services.catalog, 'mutateSnapshot').mockImplementation(async (...args) => {
+			const result = await publish(...args);
+			if (args[0] === 'notebook.move') throw new Error('lost response');
+			return result;
+		});
+		await expect(services.moves.move(input)).rejects.toThrow('lost response');
+		const record = (await moveRecord(bucket, notebook.id))!;
+		await bucket.put(
+			paths.notebookMove(notebook.id),
+			JSON.stringify({ ...record, phase: 'cancelling' }),
+		);
+		await expect(
+			services.moves.cancel({ source: from.id, notebookId: notebook.id }, allowCancel),
+		).rejects.toThrow('published');
+		expect(await moveRecord(bucket, notebook.id)).toMatchObject({
+			phase: 'published',
+			lease: null,
+		});
+		await services.moves.move(input);
+		expect(await services.notebooks.getNotebookContent(to.id, notebook.id)).toBe('print(1)');
+	});
+
+	it('keeps cancellation retryable after a cleanup list fails before dispatch', async () => {
+		const { bucket, services, from, to, notebook, input } = await setup();
+		interruptCopy(bucket, paths.project(to.id).notebook(notebook.id).meta);
+		await expect(services.moves.move(input)).rejects.toThrow('copy interrupted');
+		const list = bucket.list.bind(bucket);
+		let failed = false;
+		vi.spyOn(bucket, 'list').mockImplementation(async (options) => {
+			if (!failed && options?.prefix === paths.project(to.id).notebook(notebook.id).jobsPrefix) {
+				failed = true;
+				throw new Error('list unavailable');
+			}
+			return list(options);
+		});
+		const cancel = () =>
+			services.moves.cancel({ source: from.id, notebookId: notebook.id }, allowCancel);
+		await expect(cancel()).rejects.toThrow('list unavailable');
+		expect(await moveRecord(bucket, notebook.id)).toMatchObject({
+			phase: 'cancelling',
+			lease: null,
+		});
+		await cancel();
+		expect(await services.notebooks.getNotebookContent(from.id, notebook.id)).toBe('print(1)');
+	});
+
+	it('keeps an unacknowledged destination delete fenced across service restarts', async () => {
+		const { bucket, services, from, to, notebook, input } = await setup();
+		const dest = paths.project(to.id).notebook(notebook.id);
+		interruptCopy(bucket, dest.meta);
+		await expect(services.moves.move(input)).rejects.toThrow('copy interrupted');
+		const del = bucket.delete.bind(bucket);
+		let dispatched: string | string[] | undefined;
+		const deletingFile = movedBinaryFile(to.id, notebook.id);
+		vi.spyOn(bucket, 'delete').mockImplementation(async (keys) => {
+			if ([keys].flat().some(deletingFile)) {
+				dispatched = keys;
+				throw new Error('delete acknowledgement lost');
+			}
+			return del(keys);
+		});
+		const cancellation = { source: from.id, notebookId: notebook.id };
+		await expect(services.moves.cancel(cancellation, allowCancel)).rejects.toThrow(
+			'delete acknowledgement lost',
+		);
+		await expireMoveLease(bucket, notebook.id);
+		const restarted = createServices(bucket);
+		await expect(restarted.moves.cancel(cancellation, allowCancel)).rejects.toThrow(
+			'cleanup is in flight',
+		);
+		expect(await moveRecord(bucket, notebook.id)).toMatchObject({
+			phase: 'cancelling',
+			cleanup: 'destination',
+		});
+		expect(dispatched).toBeDefined();
+		await del(dispatched!);
+	});
+
+	it('retries a cancellation whose cleanup claim committed but lost its acknowledgement', async () => {
+		const { bucket, services, from, to, notebook, input } = await setup();
+		const dest = paths.project(to.id).notebook(notebook.id);
+		interruptCopy(bucket, dest.meta);
+		await expect(services.moves.move(input)).rejects.toThrow('copy interrupted');
+		const put = bucket.put.bind(bucket);
+		let failed = false;
+		vi.spyOn(bucket, 'put').mockImplementation(async (key, value, opts) => {
+			const result = await put(key, value, opts);
+			if (
+				!failed &&
+				key === paths.notebookMove(notebook.id) &&
+				typeof value === 'string' &&
+				NotebookMoveSchema.parse(JSON.parse(value)).cleanup === 'destination'
+			) {
+				failed = true;
+				throw new Error('claim acknowledgement lost');
+			}
+			return result;
+		});
+		const cancel = () =>
+			services.moves.cancel({ source: from.id, notebookId: notebook.id }, allowCancel);
+		await expect(cancel()).rejects.toThrow('claim acknowledgement lost');
+		const staged = await bucket.list({ prefix: `${dest.base}/workspace-generations/` });
+		expect(
+			staged.objects.map((object) => object.key).some(movedBinaryFile(to.id, notebook.id)),
+		).toBe(true);
+		await cancel();
+		expect(await services.notebooks.getNotebookContent(from.id, notebook.id)).toBe('print(1)');
 	});
 
 	it('stops a stale executor from publishing after its lease was taken over and cancelled', async () => {
 		const { bucket, services, from, to, notebook, input } = await setup();
 		const before = await services.catalog.getCurrentSnapshot();
-		const entered = Promise.withResolvers<void>();
-		const resume = Promise.withResolvers<void>();
-		const copy = services.notebooks.thumbnails.copyForMove.bind(services.notebooks.thumbnails);
-		vi.spyOn(services.notebooks.thumbnails, 'copyForMove').mockImplementationOnce(
-			async (...args) => {
-				entered.resolve();
-				await resume.promise;
-				return copy(...args);
-			},
-		);
+		const paused = pauseCopy(services);
 		const stale = services.moves.move(input);
-		await entered.promise;
-		const record = (await moveRecord(bucket, notebook.id))!;
-		await bucket.put(
-			paths.notebookMove(notebook.id),
-			JSON.stringify({ ...record, lease: { ...record.lease, expires_at: Date.now() - 1 } }),
-		);
+		await paused.entered;
+		await expireMoveLease(bucket, notebook.id);
 		await services.moves.cancel({ source: from.id, notebookId: notebook.id }, allowCancel);
-		resume.resolve();
+		paused.resume();
 		await expect(stale).rejects.toThrow('ownership changed');
 		expect((await services.catalog.getCurrentSnapshot()).projects).toEqual(before.projects);
 		expect(await services.notebooks.getNotebookContent(from.id, notebook.id)).toBe('print(1)');
@@ -1110,7 +1478,9 @@ describe('NotebookMoveService', () => {
 			'cleanup unavailable',
 		);
 		const key = paths.appPool(to.id, notebook.id);
-		const pool = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const pool = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		expect(pool).not.toHaveProperty('deleted_at');
 		const member = {
 			session_id: SessionId.create(),
@@ -1168,7 +1538,7 @@ describe('NotebookMoveService', () => {
 
 	it('lets a different actor resume with the original precondition only', async () => {
 		const { bucket, services, to, notebook, input } = await setup();
-		interruptCopy(bucket, paths.project(to.id).notebook(notebook.id).workspaceFile('data.bin'));
+		interruptCopy(bucket, movedBinaryFile(to.id, notebook.id));
 		await expect(services.moves.move(input)).rejects.toThrow('copy interrupted');
 		const other = { ...input, actor: 'someone-else' as typeof ACTOR };
 		await expect(services.moves.move({ ...other, expectedVersion: 'stale' })).rejects.toMatchObject(
@@ -1193,11 +1563,7 @@ describe('NotebookMoveService', () => {
 		});
 		const paused = services.moves.move(input);
 		await entered.promise;
-		const record = (await moveRecord(bucket, notebook.id))!;
-		await bucket.put(
-			paths.notebookMove(notebook.id),
-			JSON.stringify({ ...record, lease: { ...record.lease, expires_at: Date.now() - 1 } }),
-		);
+		await expireMoveLease(bucket, notebook.id);
 		await expect(services.moves.move(input)).resolves.toMatchObject({ project_id: to.id });
 		resume.resolve();
 		// The stale executor notices the source is gone or that its save lost ownership.
@@ -1237,7 +1603,9 @@ describe('NotebookMoveService', () => {
 			services.moves.cancel({ source: to.id, notebookId: notebook.id }, allowCancel),
 		).rejects.toMatchObject({ code: 'NOT_FOUND' });
 		const key = paths.project(from.id).notebook(notebook.id).meta;
-		const meta = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const meta = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...meta, move_id: 'lost-move' }));
 		await expect(services.notebooks.getNotebook(from.id, notebook.id)).rejects.toMatchObject({
 			code: 'MOVE_IN_PROGRESS',
@@ -1283,7 +1651,7 @@ describe('NotebookMoveService', () => {
 			thumbnailPng(),
 		);
 		const current = await services.notebooks.getNotebook(from.id, notebook.id);
-		interruptCopy(bucket, paths.project(to.id).notebook(notebook.id).workspaceFile('data.bin'));
+		interruptCopy(bucket, movedBinaryFile(to.id, notebook.id));
 		await expect(
 			services.moves.move({ ...input, expectedVersion: current.meta.updated_at }),
 		).rejects.toThrow('copy interrupted');
@@ -1296,27 +1664,18 @@ describe('NotebookMoveService', () => {
 		).toEqual([]);
 		expect(await bucket.get(paths.appPool(from.id, notebook.id))).not.toBeNull();
 		expect(
-			await (await bucket.get(paths.appPool(from.id, notebook.id)))!.json<{
-				deleted_at?: number;
-			}>(),
+			await (await bucket.get(paths.appPool(from.id, notebook.id)))!
+				.json()
+				.then(z.object({ deleted_at: z.number().optional() }).parse),
 		).not.toHaveProperty('deleted_at');
 	});
 
 	it('stops copying when another executor holds the lease, then resumes once it is free', async () => {
 		const { bucket, services, from, to, notebook, input } = await setup();
 		const before = await services.catalog.getCurrentSnapshot();
-		const entered = Promise.withResolvers<void>();
-		const resume = Promise.withResolvers<void>();
-		const copy = services.notebooks.thumbnails.copyForMove.bind(services.notebooks.thumbnails);
-		vi.spyOn(services.notebooks.thumbnails, 'copyForMove').mockImplementationOnce(
-			async (...args) => {
-				entered.resolve();
-				await resume.promise;
-				return copy(...args);
-			},
-		);
+		const paused = pauseCopy(services);
 		const stale = services.moves.move(input);
-		await entered.promise;
+		await paused.entered;
 		const record = (await moveRecord(bucket, notebook.id))!;
 		const key = paths.notebookMove(notebook.id);
 		await bucket.put(
@@ -1326,7 +1685,7 @@ describe('NotebookMoveService', () => {
 				lease: { executor: 'other', expires_at: Date.now() + 60_000 },
 			}),
 		);
-		resume.resolve();
+		paused.resume();
 		await expect(stale).rejects.toThrow('ownership changed');
 		expect(await unstampedProjects(services)).toEqual(before.projects);
 		expect(await moveRecord(bucket, notebook.id)).toMatchObject({

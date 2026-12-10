@@ -1,5 +1,6 @@
 import { CHAT_LIMITS } from '@marimo-hub/core/chat';
 import type { ConversationPermission } from '@marimo-hub/core/chat';
+import { redactSecrets } from '../toolPreview';
 
 export type PermissionRequest = Pick<
 	ConversationPermission,
@@ -7,6 +8,7 @@ export type PermissionRequest = Pick<
 >;
 
 export interface GatedTool {
+	external?: { server: string; endpoint: string; key: string; tool: string };
 	name: string;
 	consentInput?: (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
 	annotations?: {
@@ -29,9 +31,12 @@ const DATA_PREVIEW_TOOLS: ReadonlySet<string> = new Set([
 	'profile_table',
 ]);
 
-/** Every tool that can change something or send previewed data asks first; other reads run freely. */
+export function isReadOnlyTool(tool: Pick<GatedTool, 'annotations'>): boolean {
+	return tool.annotations?.readOnlyHint === true && tool.annotations.destructiveHint !== true;
+}
+
 export function isGated(tool: GatedTool): boolean {
-	return tool.annotations?.readOnlyHint !== true || DATA_PREVIEW_TOOLS.has(tool.name);
+	return !!tool.external || !isReadOnlyTool(tool) || DATA_PREVIEW_TOOLS.has(tool.name);
 }
 
 /** Code the user is asked to approve must be readable in full; other fields stay short. */
@@ -174,6 +179,22 @@ const ACTIONS: Record<
 		label: 'stopping sessions',
 		fields: [['Session', 'session_id']],
 	},
+	execute_shell: {
+		action: 'Run a shell command in a notebook session',
+		label: 'running shell commands',
+		fields: [
+			['Session', 'session_id'],
+			['Command', 'command', DETAIL_LIMITS.code],
+		],
+	},
+	load_chat_attachment: {
+		action: 'Copy a chat attachment into a notebook session',
+		label: 'copying chat attachments',
+		fields: [
+			['Session', 'session_id'],
+			['Attachment', 'attachment_id'],
+		],
+	},
 	execute_code: {
 		action: 'Run code in a notebook session',
 		label: 'running code',
@@ -181,8 +202,6 @@ const ACTIONS: Record<
 			['Session', 'session_id'],
 			['Code', 'code', DETAIL_LIMITS.code],
 		],
-		// Arbitrary code is never a standing grant.
-		remember: false,
 	},
 	create_job: {
 		action: 'Create a job',
@@ -255,6 +274,10 @@ const ACTIONS: Record<
 	},
 };
 
+function externalArguments(input: Record<string, unknown>): string {
+	return JSON.stringify(redactSecrets(input), null, 2);
+}
+
 /**
  * A code-like field too long for its card. Approval covers the whole input, so
  * such a call is refused before it reaches the gate instead of shown truncated.
@@ -264,6 +287,12 @@ export function oversizedDetail(
 	input: Record<string, unknown>,
 ): { label: string; limit: number } | undefined {
 	if (!isGated(tool)) return undefined;
+	if (
+		tool.external &&
+		(JSON.stringify(input, null, 2).length > DETAIL_LIMITS.code ||
+			externalArguments(input).length > DETAIL_LIMITS.code)
+	)
+		return { label: 'Arguments', limit: DETAIL_LIMITS.code };
 	for (const [label, key, limit] of ACTIONS[tool.name]?.fields ?? []) {
 		if (limit === undefined) continue;
 		const text = render(input[key]);
@@ -278,6 +307,27 @@ export function permissionRequest(
 	input: Record<string, unknown>,
 ): PermissionRequest | undefined {
 	if (!isGated(tool)) return undefined;
+	const canRemember = tool.annotations?.destructiveHint !== true;
+	if (tool.external) {
+		const { server, endpoint, key, tool: remoteName } = tool.external;
+		const readOnly = isReadOnlyTool(tool);
+		return {
+			kind: 'tool',
+			action: `Run a tool on ${server}`,
+			details: [
+				{ label: 'Tool', value: remoteName },
+				{ label: 'Destination', value: endpoint },
+				{ label: 'Arguments', value: externalArguments(input) },
+			],
+			scope: {
+				key: readOnly ? `mcp:${key}:reads` : `mcp:${key}:tool:${remoteName}`,
+				label: readOnly
+					? `read-only calls to ${server}`
+					: `${server} tool ${remoteName}`.slice(0, 120),
+			},
+			can_remember: canRemember,
+		};
+	}
 	const known = ACTIONS[tool.name];
 	const fields = known
 		? known.fields.map(([label, key, limit]) => detail(label, input[key], limit))
@@ -293,7 +343,6 @@ export function permissionRequest(
 			key: `tool:${tool.name}`.slice(0, 200),
 			label: `${known?.label ?? humanize(tool.name)} in this project`.slice(0, 120),
 		},
-		// Irreversible actions and arbitrary code ask every time; a remembered grant would hide them.
-		can_remember: tool.annotations?.destructiveHint !== true && known?.remember !== false,
+		can_remember: canRemember && known?.remember !== false,
 	};
 }

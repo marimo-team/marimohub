@@ -13,6 +13,22 @@ export const samples = {
 			],
 		},
 	},
+	otlp_traces: {
+		destination: {
+			type: 'weave',
+			entity: 'example',
+			project: 'chat',
+			api_key: 'sample-key',
+		},
+	},
+	mcp_server: {
+		url: 'https://mcp.example.test/mcp',
+		allowed_tools: [
+			{
+				name: 'list_items',
+			},
+		],
+	},
 	agent_context: {
 		instructions: 'Use polars for data analysis.',
 	},

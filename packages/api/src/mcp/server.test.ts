@@ -14,7 +14,7 @@ const PRINCIPAL: AuthenticatedPrincipal = {
 };
 
 async function connect(deps: ReturnType<typeof makeTestDeps>, principal = PRINCIPAL) {
-	const server = createMcpServer(deps, principal, {
+	const server = createMcpServer(deps, () => principal, {
 		requestId: 'request-123',
 		method: 'POST',
 		path: '/mcp',
@@ -144,6 +144,10 @@ describe('MCP tool boundaries', () => {
 						session_id: sessionId,
 						code: 'print(open("notebook.py").read())',
 					},
+				},
+				{
+					name: 'execute_shell',
+					arguments: { project: project.id, session_id: sessionId, command: 'pwd' },
 				},
 				{
 					name: 'create_notebook',
@@ -414,17 +418,20 @@ describe('MCP tool boundaries', () => {
 		expect(JSON.stringify(event)).not.toContain('secret-routing-token');
 	});
 
-	it('rejects execute_code input over its UTF-8 byte limit before loading a project', async () => {
+	it.each([
+		['execute_code', 'code'],
+		['execute_shell', 'command'],
+	])('rejects %s input over its UTF-8 byte limit before loading a project', async (tool, field) => {
 		const deps = makeTestDeps(new MemoryBucket());
 		const listProjects = vi.spyOn(deps.services.projects, 'listProjects');
 		const { client, server } = await connect(deps);
 
 		const response = await client.callTool({
-			name: 'execute_code',
+			name: tool,
 			arguments: {
 				project: 'My Project',
 				session_id: 'sess-00000000000000000000000000',
-				code: '😀'.repeat(MAX_EXECUTE_CODE_BYTES / 4 + 1),
+				[field]: '😀'.repeat(MAX_EXECUTE_CODE_BYTES / 4 + 1),
 			},
 		});
 		await client.close();

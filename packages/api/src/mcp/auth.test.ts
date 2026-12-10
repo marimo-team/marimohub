@@ -39,7 +39,7 @@ describe('authenticateBearer', () => {
 		});
 
 		await expect(authenticateBearer(deps, request)).resolves.toBeNull();
-		expect(authenticate).toHaveBeenCalledWith(request);
+		expect(authenticate).toHaveBeenCalledWith(request, undefined);
 	});
 
 	it('rejects a bearer request that falls through to an SSO principal', async () => {

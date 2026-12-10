@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { asRecord, isRecord, isStringRecord } from '@marimo-hub/core/validation';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChevronRight, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { TextField as AriaTextField, FieldError, Label, TextArea } from 'react-aria-components';
+import type { ConfigurationEditorProps } from './ConfigurationEditor';
 import { TextFileImport } from './TextFileImport';
 import { Button, IconButton, TextField } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -23,6 +25,21 @@ import {
 } from './model';
 import type { FieldHint, JsonSchemaNode, SecretSources, UiHints } from './model';
 
+const ConfigurationEditor = lazy(() =>
+	import('./ConfigurationEditor').catch(() => ({ default: ConfigurationEditorFallback })),
+);
+
+function ConfigurationEditorFallback({ label, value, onChange, error }: ConfigurationEditorProps) {
+	return (
+		<>
+			<p role="alert" className="text-xs text-muted-foreground">
+				The code editor could not load. You can still edit and save as plain text.
+			</p>
+			<TextAreaField label={label} value={value} onChange={onChange} error={error} />
+		</>
+	);
+}
+
 // Stable ids for editable rows (kv pairs, list items): keying by index would
 // remount inputs on removal and lose focus; keying by content remounts per
 // keystroke. Rows live in field-local state with a synthetic id and sync out.
@@ -41,6 +58,8 @@ export interface SchemaFormProps {
 	secretSources?: SecretSources;
 }
 
+const defaultSecretSources: SecretSources = { inline: true, references: [] };
+
 /** Controlled form for the integration JSON Schema dialect. */
 export function SchemaForm({
 	schema,
@@ -49,7 +68,7 @@ export function SchemaForm({
 	onChange,
 	errors,
 	editing,
-	secretSources = { inline: true, references: [] },
+	secretSources = defaultSecretSources,
 }: SchemaFormProps) {
 	const groups = groupFields(schema, hints);
 	const requiredFields = new Set(schema.required);
@@ -197,19 +216,26 @@ function SchemaFieldControl(props: SchemaFieldProps) {
 					/>
 				);
 			}
-			if (hint?.widget === 'textarea') {
+			if (hint?.code_language || hint?.widget === 'textarea') {
+				const text = typeof value === 'string' ? value : '';
+				const fieldProps = { label, value: text, onChange, error };
+				const textArea = <TextAreaField {...fieldProps} placeholder={placeholderFor(node, hint)} />;
 				return (
 					<FieldShell description={node.description}>
-						<TextAreaField
-							label={label}
-							placeholder={placeholderFor(node, hint)}
-							value={typeof value === 'string' ? value : ''}
-							onChange={onChange}
-							error={error}
-						/>
+						{hint.code_language ? (
+							<Suspense fallback={textArea}>
+								<ConfigurationEditor
+									{...fieldProps}
+									language={hint.code_language}
+									schema={hint.code_schema}
+								/>
+							</Suspense>
+						) : (
+							textArea
+						)}
 						{hint.file_accept && (
 							<TextFileImport
-								key={typeof value === 'string' ? value : ''}
+								key={text}
 								label={label}
 								accept={hint.file_accept}
 								maxBytes={node['x-max-utf8-bytes']}
@@ -279,7 +305,8 @@ function UnionField(props: SchemaFieldProps & { label: string }) {
 	const branches = unionBranches(node) ?? [];
 	const active = branchForValue(node, value) ?? branches[0];
 	const discriminator = branchDiscriminator(active);
-	const record = (value as Record<string, unknown>) ?? {};
+	const record = asRecord(value) ?? {};
+	const selected = discriminator && record[discriminator.key];
 
 	return (
 		<div className="flex flex-col gap-2">
@@ -287,13 +314,7 @@ function UnionField(props: SchemaFieldProps & { label: string }) {
 				label={label}
 				description={node.description}
 				options={branches.map((b) => branchDiscriminator(b)?.value ?? '?')}
-				value={
-					discriminator
-						? typeof record[discriminator.key] === 'string'
-							? (record[discriminator.key] as string)
-							: discriminator.value
-						: ''
-				}
+				value={typeof selected === 'string' ? selected : (discriminator?.value ?? '')}
 				onChange={(selected) => {
 					const branch = branches.find((b) => branchDiscriminator(b)?.value === selected);
 					// Switching branches resets to that branch's defaults — stale fields
@@ -320,7 +341,7 @@ function UnionField(props: SchemaFieldProps & { label: string }) {
 
 function NestedObjectField(props: SchemaFieldProps & { label: string }) {
 	const { path, node, hints, value, onChange, errors, editing, secretSources, label } = props;
-	const record = (value as Record<string, unknown>) ?? {};
+	const record = asRecord(value) ?? {};
 	return (
 		<div className="flex flex-col gap-2">
 			<span className="text-xs font-medium text-muted-foreground">{label}</span>
@@ -571,7 +592,7 @@ function KvPairsField({
 	label,
 }: SchemaFieldProps & { error?: string; label: string }) {
 	const [rows, setRows] = useState<{ id: number; k: string; v: string }[]>(() =>
-		Object.entries((value as Record<string, string>) ?? {}).map(([k, v]) => ({
+		Object.entries(isStringRecord(value) ? value : {}).map(([k, v]) => ({
 			id: rowId(),
 			k,
 			v,
@@ -655,7 +676,7 @@ function ObjectListField(props: SchemaFieldProps & { label: string }) {
 		(key) => hintFor(hints, `${path}[0].${key}`)?.widget === 'textarea',
 	);
 	const [rows, setRows] = useState<{ id: number; item: Record<string, unknown> }[]>(() =>
-		((value as Record<string, unknown>[]) ?? []).map((item) => ({ id: rowId(), item })),
+		(Array.isArray(value) ? value.filter(isRecord) : []).map((item) => ({ id: rowId(), item })),
 	);
 	const commit = (next: { id: number; item: Record<string, unknown> }[]) => {
 		setRows(next);
@@ -712,10 +733,7 @@ function ObjectListField(props: SchemaFieldProps & { label: string }) {
 					variant="ghost"
 					size="sm"
 					onPress={() =>
-						commit([
-							...rows,
-							{ id: rowId(), item: buildDefaults(itemSchema) as Record<string, unknown> },
-						])
+						commit([...rows, { id: rowId(), item: asRecord(buildDefaults(itemSchema)) ?? {} }])
 					}
 				>
 					<Plus className="size-4" />

@@ -9,10 +9,13 @@ function setup(onAction = vi.fn()) {
 		<DropdownMenu
 			label="Notebook actions"
 			icon={<MoreHorizontal />}
-			options={[
-				{ id: 'download-file', label: 'Download notebook file' },
-				{ id: 'disabled', label: 'Unavailable action', isDisabled: true },
-				{ id: 'delete', label: 'Delete', danger: true, separatorBefore: true },
+			groups={[
+				[
+					{ id: 'download-file', label: 'Download notebook file' },
+					{ id: 'disabled', label: 'Unavailable action', isDisabled: true },
+				],
+				[{ id: 'hidden', label: 'Hidden', can: false }],
+				[{ id: 'delete', label: 'Delete', danger: true }],
 			]}
 			onAction={onAction}
 		/>,
@@ -34,8 +37,7 @@ describe('DropdownMenu', () => {
 		await user.click(screen.getByRole('button', { name: 'Notebook actions' }));
 		await user.click(screen.getByRole('menuitem', { name: 'Download notebook file' }));
 
-		expect(onAction).toHaveBeenCalledTimes(1);
-		expect(onAction).toHaveBeenCalledWith('download-file');
+		expect(onAction).toHaveBeenCalledExactlyOnceWith('download-file');
 	});
 
 	it('renders separators before grouped options', async () => {
@@ -44,9 +46,30 @@ describe('DropdownMenu', () => {
 
 		await user.click(screen.getByRole('button', { name: 'Notebook actions' }));
 
+		expect(screen.queryByRole('menuitem', { name: 'Hidden' })).toBeNull();
 		const separator = screen.getByRole('separator');
 		const deleteItem = screen.getByRole('menuitem', { name: 'Delete' });
 		expect(separator.nextElementSibling).toBe(deleteItem);
+	});
+
+	it('replaces an open menu with its fallback when access is withdrawn', async () => {
+		const user = setupUser();
+		const menu = (can: boolean | undefined) => (
+			<DropdownMenu
+				label="Notebook actions"
+				options={[{ id: 'rename', label: 'Rename', can }]}
+				emptyFallback={<span>Forecast</span>}
+				onAction={vi.fn()}
+			/>
+		);
+		const { rerender } = render(menu(true));
+		await user.click(screen.getByRole('button', { name: 'Notebook actions' }));
+		expect(screen.getByRole('menuitem', { name: 'Rename' })).toBeVisible();
+
+		rerender(menu(undefined));
+		expect(screen.getByText('Forecast')).toBeVisible();
+		expect(screen.queryByRole('button', { name: 'Notebook actions' })).toBeNull();
+		expect(screen.queryByRole('menu')).toBeNull();
 	});
 
 	it('does not fire actions for disabled items', async () => {

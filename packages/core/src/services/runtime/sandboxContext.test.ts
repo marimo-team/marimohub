@@ -74,6 +74,22 @@ describe('buildSandboxContext', () => {
 		expect(Object.keys(document)[0]).toBe('schema_version');
 	});
 
+	it.each([
+		['https://kernel.example', 'sid'],
+		['http://kernel.example', undefined],
+	])('binds eligible descriptors to the live secure kernel at %s', (publicUrl, expected) => {
+		const built = buildSandboxContext({
+			session: session as never,
+			sessionMode: 'edit',
+			publicUrl,
+			appBaseUrl: 'https://hub.example',
+			exposureMode: 'subdomain',
+			persistence: 'source',
+			personalOAuthSession: 'sid',
+		});
+		expect(built.personal_oauth_session).toBe(expected);
+	});
+
 	it('points a preview session at its preview resource', () => {
 		const built = buildSandboxContext({
 			session: { ...session, origin: { notebook_id: 'n', preview_id: 'pv' } } as never,
@@ -179,8 +195,8 @@ describe('writeSandboxContext', () => {
 		await writeFile(join(workspace, 'base64.py'), 'raise SystemExit("shadowed")\n');
 		const { instance, run, id, path } = await filesystemSandbox(onTestFinished, { cwd: workspace });
 		await writeSandboxContext(instance, id, context);
-		expect(String(run.mock.calls[0]?.[0])).toMatch(/^python3 -I -c /);
-		expect(String(run.mock.calls[0]?.[0])).toContain(SANDBOX_CONTEXT_COMMAND_MARKER);
+		expect(run.mock.calls[0]?.[0]).toMatch(/^python3 -I -c /);
+		expect(run.mock.calls[0]?.[0]).toContain(SANDBOX_CONTEXT_COMMAND_MARKER);
 		expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ schema_version: 1 });
 	});
 

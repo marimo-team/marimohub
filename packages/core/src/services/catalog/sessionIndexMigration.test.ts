@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ACTOR, uid } from '../../testing';
 import { legacySessions } from '../../testing/legacy-sessions';
@@ -71,7 +72,7 @@ it('bounds history traversal, keeps partial indexes untrusted, and resumes after
 	const cold = createServices(bucket);
 	expect(await cold.migrations.tick()).toBe(false);
 	expect(cold.migrations.isComplete(SESSION_INDEX_MIGRATION)).toBe(true);
-	expect(list).toHaveBeenCalledTimes(1);
+	expect(list).toHaveBeenCalledOnce();
 	expect((await index.read(ACTOR))?.entries).toHaveLength(105);
 	expect(await cold.sessions.countActiveForUser(ACTOR)).toBe(105);
 });
@@ -281,10 +282,9 @@ it.each(['list', 'read', 'corrupt', 'wrong-source', 'write'] as const)(
 		await index.update(ACTOR, async () => []);
 		await services.migrations.tick();
 		await services.migrations.tick();
-		const checkpoint = await (await bucket.get(receipt))!.json<{
-			cursor: string;
-			progress: unknown;
-		}>();
+		const checkpoint = await (await bucket.get(receipt))!
+			.json()
+			.then(z.object({ cursor: z.string(), progress: z.unknown() }).parse);
 		const indexKey = paths.sessionIndexForUser(ACTOR);
 		await bucket.delete(indexKey);
 		const first = [...records].sort((a, b) => a.session_id.localeCompare(b.session_id))[0];

@@ -200,6 +200,7 @@ export interface SetEnvVarsOptions {
 }
 
 export interface SandboxInstance {
+	setNotebookIdentity?(notebook: SandboxNotebook, signal: AbortSignal): Promise<void>;
 	/**
 	 * Return undefined only before dispatch to permit exec fallback.
 	 * Reject after dispatch to prevent mutation replay. Bound response size and duration.
@@ -384,6 +385,8 @@ export interface CreateSandboxOptions {
 	image?: string;
 	/** Resources resolved by the control plane for this sandbox. */
 	resources?: ComputeResources;
+	/** Name of the compute profile `resources` came from; adapters may record it for diagnostics. */
+	computeProfile?: string;
 	/** Optional personal directory for an owner-isolated editor sandbox. */
 	userHome?: SandboxUserHome;
 	/**
@@ -483,11 +486,18 @@ export interface FilesystemSnapshots {
  * which never implement these methods — silently skip capture/restore/GC.
  */
 export function asFilesystemSnapshots(p: SandboxProvider): FilesystemSnapshots | undefined {
-	const c = p as Partial<FilesystemSnapshots>;
-	return c.filesystemSnapshotsEnabled &&
-		typeof c.createFromSnapshot === 'function' &&
-		typeof c.captureSnapshot === 'function' &&
-		typeof c.deleteSnapshot === 'function'
-		? (c as FilesystemSnapshots)
-		: undefined;
+	return hasFilesystemSnapshots(p) ? p : undefined;
+}
+
+function hasFilesystemSnapshots(p: SandboxProvider): p is SandboxProvider & FilesystemSnapshots {
+	return (
+		'filesystemSnapshotsEnabled' in p &&
+		p.filesystemSnapshotsEnabled === true &&
+		'createFromSnapshot' in p &&
+		typeof p.createFromSnapshot === 'function' &&
+		'captureSnapshot' in p &&
+		typeof p.captureSnapshot === 'function' &&
+		'deleteSnapshot' in p &&
+		typeof p.deleteSnapshot === 'function'
+	);
 }

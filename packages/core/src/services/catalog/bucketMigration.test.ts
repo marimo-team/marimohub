@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MemoryBucket } from '../../testing/MemoryBucket';
 import { paths } from '../../paths';
@@ -52,11 +53,9 @@ it('retains the preceding checkpoint when a later page fails and replays partial
 		if (key === 'records/3') throw new Error('write failed');
 	});
 	const key = paths.migration(definition.id);
-	const checkpoint = await (await bucket.get(key))!.json<{
-		status: string;
-		cursor: string;
-		progress: unknown;
-	}>();
+	const checkpoint = await (await bucket.get(key))!
+		.json()
+		.then(z.object({ status: z.string(), cursor: z.string(), progress: z.unknown() }).parse);
 	await expect(runner.tick()).rejects.toThrow('write failed');
 	expect(await (await bucket.get(key))!.json()).toMatchObject({
 		status: checkpoint.status,
@@ -152,7 +151,7 @@ it('learns completion once after restart and runs only the appended migration', 
 	expect(restarted.isComplete('records-v2')).toBe(true);
 	expect(restarted.isComplete('unknown')).toBe(false);
 	expect(migrate).not.toHaveBeenCalled();
-	expect(next).toHaveBeenCalledTimes(1);
+	expect(next).toHaveBeenCalledOnce();
 	get.mockClear();
 	expect(await restarted.tick()).toBe(true);
 	expect(get).not.toHaveBeenCalled();

@@ -22,10 +22,7 @@ const access: WorkspaceAccess = {
 };
 
 function jsonOk(data: unknown): Response {
-	return new Response(JSON.stringify({ success: true, data }), {
-		status: 200,
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json({ success: true, data });
 }
 
 afterEach(() => {
@@ -127,10 +124,10 @@ describe('WorkspaceAdapter', () => {
 			.mockResolvedValueOnce(jsonOk({ path: '/data.bin', name: 'data.bin', kind: 'file', size: 3 }))
 			.mockResolvedValueOnce(new Response(new Uint8Array([0, 1, 2])))
 			.mockResolvedValueOnce(
-				new Response(JSON.stringify({ success: false, error: { message: 'destination exists' } }), {
-					status: 409,
-					headers: { 'content-type': 'application/json' },
-				}),
+				Response.json(
+					{ success: false, error: { message: 'destination exists' } },
+					{ status: 409 },
+				),
 			);
 		vi.stubGlobal('fetch', fetch);
 		const adapter = new WorkspaceAdapter('project-1', 'notebook-1', access);
@@ -217,9 +214,9 @@ describe('WorkspaceAdapter', () => {
 			vi
 				.fn()
 				.mockResolvedValue(
-					new Response(
-						JSON.stringify({ success: false, error: { code: 'FAILED', message: 'failed' } }),
-						{ status, headers: { 'content-type': 'application/json' } },
+					Response.json(
+						{ success: false, error: { code: 'FAILED', message: 'failed' } },
+						{ status },
 					),
 				),
 		);
@@ -230,20 +227,8 @@ describe('WorkspaceAdapter', () => {
 
 	it.each([
 		['invalid JSON', new Response('not-json', { status: 200 })],
-		[
-			'missing data',
-			new Response(JSON.stringify({ success: true }), {
-				status: 200,
-				headers: { 'content-type': 'application/json' },
-			}),
-		],
-		[
-			'invalid item',
-			new Response(JSON.stringify({ success: true, data: { path: 42 } }), {
-				status: 200,
-				headers: { 'content-type': 'application/json' },
-			}),
-		],
+		['missing data', Response.json({ success: true })],
+		['invalid item', Response.json({ success: true, data: { path: 42 } })],
 	])('rejects a successful raw write with %s', async (_label, response) => {
 		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
 		const adapter = new WorkspaceAdapter('project-1', 'notebook-1', access);
@@ -319,7 +304,7 @@ it('offers an explicit restart after a resumable conflict without retrying autom
 	await expect(adapter.createFile('/data', { content: 'ab' })).rejects.toMatchObject({
 		code: 'exists',
 	});
-	expect(resumableUpload).toHaveBeenCalledTimes(1);
+	expect(resumableUpload).toHaveBeenCalledOnce();
 	expect(conflict).toHaveBeenCalledWith('/data', expect.any(Function));
 	vi.mocked(resumableUpload).mockResolvedValueOnce(
 		jsonOk({ path: '/data', name: 'data', kind: 'file' }),

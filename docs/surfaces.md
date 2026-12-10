@@ -114,12 +114,15 @@ provider uses its own credential.
 
 ## Shared instructions and skills
 
+For skills shipped as folders with scripts and references, see [Ship deployment skills with your images](./ai.md#ship-deployment-skills-with-your-images).
+
 Create an **Agent context** integration (`agent_context`) at org scope for all
-projects, or at project scope for one project. Changes apply to new sessions.
+projects, or at project scope for one project. Changes apply to new sandbox sessions
+and the next [project chat](./ai.md#project-chat) turn.
 
 | Field                  | Limit                                        | Content                                              |
 | ---------------------- | -------------------------------------------- | ---------------------------------------------------- |
-| `instructions`         | 32 KiB                                       | Markdown for Claude Code and OpenCode                |
+| `instructions`         | 32 KiB                                       | Markdown for project chat, Claude Code, and OpenCode |
 | `skills`               | 16 entries per integration, 64 KiB per entry | Names and complete `SKILL.md` files with frontmatter |
 | `opencode_json`        | 16 KiB                                       | OpenCode configuration as a JSON object string       |
 | `claude_settings_json` | 16 KiB                                       | Claude Code settings as a JSON object string         |
@@ -128,11 +131,13 @@ All fields are optional. Limits count UTF-8 bytes. Skill names must match
 `[a-z0-9-]{1,64}`. Duplicate names across active integrations and the reserved
 `marimo-pair` name are rejected.
 
-Org instructions come first; project instructions follow under `## Project`.
-Org JSON values take precedence, replacing entire MCP server entries and plugin
-lists with the same key. Within each scope, later integration names take
-precedence in alphabetical order. A project integration with the same name
-replaces the whole org integration; disabling it opts out of that org integration.
+Org instructions come first, followed by project instructions under `## Project`.
+Skills combine across active integrations. A same-name project integration replaces
+the entire org integration. Disabling it opts out of that org integration.
+
+For agent JSON settings, org values take precedence over project values.
+MCP server entries and plugin lists replace same-key values as a whole.
+Within each scope, later integration names take precedence alphabetically.
 
 | Content               | Destination                                                                             |
 | --------------------- | --------------------------------------------------------------------------------------- |
@@ -179,7 +184,7 @@ full list. Surfaces also get two kernel variables:
 - `MARIMOHUB_KERNEL_TOKEN_FILE`: the token file path, or an empty string with native authentication disabled.
 
 The local compute adapter maps both values to the host process.
-OpenCode images include a `marimo-pair` skill that passes these values to
+All published sandbox image variants include a `marimo-pair` skill that passes these values to
 the built-in `uv run --no-sync marimo pair` CLI through `--url` and `--token-file`.
 Because the skill passes the URL explicitly, it does not depend on marimo's server
 registry, so it works regardless of authentication or `XDG_STATE_HOME`.

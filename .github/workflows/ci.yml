@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [backend, web]
+        suite: [backend, api-config, core-server, web]
     runs-on: ${{ vars.CI_RUNNER_LARGE || vars.CI_RUNNER_SMALL || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
@@ -49,11 +49,29 @@ jobs:
       # @marimo-hub/vite-config, which excludes Vitest's own on-disk caches from
       # Vite Task tracking so unchanged packages replay from the restored cache.
       # Vitest's module cache is not persisted between runs, so skip writing it.
-      - name: Test backend
+      - name: Test API and config
+        if: matrix.suite == 'api-config'
+        run: >-
+          vp run --filter '@marimo-hub/api' --filter '@marimo-hub/config'
+          --concurrency-limit 1 --verbose test --configLoader=runner --pool=threads --no-fsModuleCache
+
+      - name: Test core and server
+        if: matrix.suite == 'core-server'
+        run: >-
+          vp run --filter '@marimo-hub/core' --filter '@marimo-hub/server'
+          --concurrency-limit 1 --verbose test --configLoader=runner --pool=threads --no-fsModuleCache
+
+      - name: Test repository root
         if: matrix.suite == 'backend'
-        run: |
-          vp run --verbose test:root --configLoader=runner --pool=threads --no-fsModuleCache
-          vp run --filter '@marimo-hub/*' --filter '!@marimo-hub/web' --concurrency-limit 1 --verbose test --configLoader=runner --pool=threads --no-fsModuleCache
+        run: vp run --verbose test:root --configLoader=runner --pool=threads --no-fsModuleCache
+
+      - name: Test remaining backend packages
+        if: matrix.suite == 'backend'
+        run: >-
+          vp run --filter '@marimo-hub/*' --filter '!@marimo-hub/web'
+          --filter '!@marimo-hub/api' --filter '!@marimo-hub/config'
+          --filter '!@marimo-hub/core' --filter '!@marimo-hub/server'
+          --concurrency-limit 1 --verbose test --configLoader=runner --pool=threads --no-fsModuleCache
 
       - name: Test web
         if: matrix.suite == 'web'
@@ -141,12 +159,8 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/thumbnail-browsers
         run: |
           python3 -m venv "$RUNNER_TEMP/thumbnail-python"
-          MARIMO_INTEGRATION_VERSION="$(sed -n 's/^ARG MARIMO_VERSION=//p' images/marimo-sandbox/Dockerfile)"
-          if [[ ! "$MARIMO_INTEGRATION_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Missing or invalid sandbox marimo version"
-            exit 1
-          fi
-          "$RUNNER_TEMP/thumbnail-python/bin/pip" install "marimo==$MARIMO_INTEGRATION_VERSION" playwright==1.58.0 opentelemetry-sdk==1.40.0 opentelemetry-exporter-otlp-proto-http==1.40.0
+          MARIMO_INTEGRATION_VERSION="$(node scripts/marimo-version.mjs)"
+          "$RUNNER_TEMP/uv-python/bin/uv" pip install --python "$RUNNER_TEMP/thumbnail-python" "marimo==$MARIMO_INTEGRATION_VERSION" playwright==1.58.0 opentelemetry-sdk==1.40.0 opentelemetry-exporter-otlp-proto-http==1.40.0
           # The Azure mirror can trickle data indefinitely without hitting apt's timeout.
           if [ -f /etc/apt/apt-mirrors.txt ]; then
             sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
@@ -157,7 +171,6 @@ jobs:
           Acquire::http::Timeout "30";
           Acquire::https::Timeout "30";
           EOF
-          sudo apt-get update
           "$RUNNER_TEMP/thumbnail-python/bin/python" -m playwright install-deps chromium
           "$RUNNER_TEMP/thumbnail-python/bin/python" -m playwright install chromium
 
@@ -166,7 +179,7 @@ jobs:
       - name: Prepare logging integration environments
         timeout-minutes: 8
         run: |
-          MARIMO_INTEGRATION_VERSION="$(sed -n 's/^ARG MARIMO_VERSION=//p' images/marimo-sandbox/Dockerfile)"
+          MARIMO_INTEGRATION_VERSION="$(node scripts/marimo-version.mjs)"
           LOGGING_FIXTURES=packages/core/src/services/runtime/fixtures
           UV="$RUNNER_TEMP/uv-python/bin/uv"
           "$UV" venv --python "$RUNNER_TEMP/thumbnail-python/bin/python" "$RUNNER_TEMP/logging-env-missing"
@@ -339,7 +352,7 @@ jobs:
         run: docker logs marimohub-ci
 
   dependency-review:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !github.event.repository.fork && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ vars.CI_RUNNER_SMALL || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:

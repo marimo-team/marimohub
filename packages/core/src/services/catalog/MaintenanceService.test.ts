@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { MemoryBucket, makeSnapshot, makeCatalog, useFakeClock } from '../../testing';
+import { ACTOR, MemoryBucket, makeSnapshot, makeCatalog, useFakeClock } from '../../testing';
 import { createSnapshotId } from '../../ids';
 import type { SnapshotId } from '../../ids';
 import { paths } from '../../paths';
 import type { BucketObjectBody } from '../../ports/bucket';
+import { CatalogService } from './CatalogService';
 import { MaintenanceService } from './MaintenanceService';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -44,6 +45,24 @@ describe('MaintenanceService', () => {
 			await expect(maintenance.expireSnapshots(options)).rejects.toThrow(RangeError);
 			expect(get).not.toHaveBeenCalled();
 			expect(list).not.toHaveBeenCalled();
+		});
+
+		it('preserves a staged snapshot when expiry overlaps its catalog commit', async () => {
+			const catalog = new CatalogService(bucket);
+			await catalog.initialize(ACTOR);
+			const put = bucket.put.bind(bucket);
+			vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				if (key === paths.catalog) {
+					clock.set(Date.now() + 1);
+					await maintenance.expireSnapshots({ retentionMs: 0, keepLast: 0 });
+				}
+				return put(key, value, options);
+			});
+
+			const published = await catalog.mutateSnapshot('test.publish', ACTOR, (snapshot) => ({
+				...snapshot,
+			}));
+			expect(await bucket.head(paths.snapshot(published.snapshot_id))).not.toBeNull();
 		});
 
 		it('retains the exact 90-day boundary and expires it on the next scan', async () => {
@@ -123,7 +142,7 @@ describe('MaintenanceService', () => {
 			expect(
 				await new MaintenanceService(bucket, metrics).expireSnapshots({ pageSize: 2, keepLast: 0 }),
 			).toBe(2);
-			expect(list).toHaveBeenCalledTimes(1);
+			expect(list).toHaveBeenCalledOnce();
 			expect(await (await bucket.get(cursorKey))!.text()).toBe(winner);
 			expect(metrics.gauge).not.toHaveBeenCalled();
 		});
@@ -274,7 +293,7 @@ describe('MaintenanceService', () => {
 					maxPages: 1,
 					keepLast: 3,
 				});
-				expect(list).toHaveBeenCalledTimes(1);
+				expect(list).toHaveBeenCalledOnce();
 				expect(list.mock.calls[0][0]).toMatchObject({ limit: 3, prefix: paths.snapshotsPrefix });
 				if (page > 0)
 					expect(list.mock.calls[0][0]?.startAfter).toBe(paths.snapshot(ids[page * 3 - 1]));

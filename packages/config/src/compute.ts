@@ -29,7 +29,7 @@ import { surfacePorts } from './surfaces';
 const COMPUTE_BACKEND_VALUES = [
 	...(CONFIG_SPEC.find((g) => g.selector === 'MARIMOHUB_COMPUTE_BACKEND')?.backends ?? [])
 		.map((b) => b.selectorValue)
-		.filter((v): v is string => Boolean(v)),
+		.filter(Boolean),
 	// Wiring-level aliases the registry does not list as first-class backends.
 	'noop',
 	'cloudflare',
@@ -327,7 +327,7 @@ function parseLabels(env: Env, key: string): Record<string, string> | undefined 
 }
 
 // Linux uids are unsigned 32-bit; Kubernetes rejects negatives at admission.
-const MAX_UID = 0xffff_ffff;
+const MAX_UID = 0xff_ff_ff_ff;
 
 function parseRunAsUser(env: Env, key: string): number | undefined {
 	const uid = parseIntEnv(env, key);
@@ -685,7 +685,12 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 					},
 				);
 			}
-			if (pullPolicy && !['Always', 'IfNotPresent', 'Never'].includes(pullPolicy)) {
+			if (
+				pullPolicy !== undefined &&
+				pullPolicy !== 'Always' &&
+				pullPolicy !== 'IfNotPresent' &&
+				pullPolicy !== 'Never'
+			) {
 				throw new ConfigError(
 					`Invalid MARIMOHUB_COMPUTE_KUBERNETES_IMAGE_PULL_POLICY: ${pullPolicy}`,
 					{
@@ -712,7 +717,7 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 				tlsSecretName: proxyExposure ? undefined : env.MARIMOHUB_COMPUTE_KUBERNETES_TLS_SECRET,
 				serviceAccountName: env.MARIMOHUB_COMPUTE_KUBERNETES_SERVICE_ACCOUNT,
 				imagePullSecret: env.MARIMOHUB_COMPUTE_KUBERNETES_IMAGE_PULL_SECRET,
-				imagePullPolicy: pullPolicy as 'Always' | 'IfNotPresent' | 'Never' | undefined,
+				imagePullPolicy: pullPolicy,
 				resources: hasResources ? resources : undefined,
 				extraLabels: parseLabels(env, 'MARIMOHUB_COMPUTE_KUBERNETES_POD_LABELS'),
 				runAsUser: parseRunAsUser(env, 'MARIMOHUB_COMPUTE_KUBERNETES_RUN_AS_USER'),

@@ -2,6 +2,7 @@ import { PreconditionFailedError } from '@marimo-hub/core/errors';
 import {
 	assertValidBucketListLimit,
 	bucketMetadataFingerprint,
+	parseBucketJson,
 } from '@marimo-hub/core/ports/bucket';
 import type {
 	BucketGetOptions,
@@ -41,7 +42,7 @@ export function body(row: RecordRow): BucketObjectBody {
 	return {
 		...object(row),
 		text: async () => row.body.toString('utf8'),
-		json: async <T>() => JSON.parse(row.body.toString('utf8')) as T,
+		json: async () => parseBucketJson(row.body.toString('utf8')),
 		bytes: async () => Uint8Array.from(row.body),
 	};
 }

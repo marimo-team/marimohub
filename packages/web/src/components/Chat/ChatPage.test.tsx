@@ -73,6 +73,71 @@ describe('ChatPage', () => {
 		expect(screen.getByRole('complementary', { name: 'Your conversations' })).toBeVisible();
 	});
 
+	it('previews, removes and sends files from the empty composer', async () => {
+		const { user, writes } = setup();
+		await screen.findByRole('heading', { name: 'What should we build, Ada?' });
+		const file = new File(['city,pop'], 'cities.csv', { type: 'text/csv' });
+		await user.upload(screen.getByLabelText('Choose attachments'), file);
+		await user.click(await screen.findByRole('button', { name: 'Preview cities.csv' }));
+		await screen.findByRole('columnheader', { name: 'city' });
+		await user.click(screen.getByRole('button', { name: 'Close' }));
+		await user.click(screen.getByRole('button', { name: 'Remove cities.csv' }));
+		expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+		fireEvent.drop(textbox(), { dataTransfer: { files: [file] } });
+		await screen.findByRole('button', { name: 'Preview cities.csv' });
+		await user.click(screen.getByRole('button', { name: 'Send message' }));
+		await screen.findByText('Live project answer');
+		expect(writes[1]?.body).toEqual({
+			content: '',
+			attachments: [{ name: 'cities.csv', mediaType: 'text/csv', data: btoa('city,pop') }],
+		});
+	});
+
+	it('keeps an image pasted into the composer when another attachment is rejected', async () => {
+		const { user } = setup();
+		await screen.findByRole('heading', { name: 'What should we build, Ada?' });
+		const file = new File(['image'], 'clipboard.png', { type: 'image/png' });
+		fireEvent.paste(textbox(), { clipboardData: { files: [file] } });
+		await user.click(await screen.findByRole('button', { name: 'Preview clipboard.png' }));
+		expect(within(screen.getByRole('dialog')).getByAltText('clipboard.png')).toHaveAttribute(
+			'src',
+			expect.stringContaining('data:image/png;base64,'),
+		);
+		await user.click(screen.getByRole('button', { name: 'Close' }));
+		fireEvent.drop(textbox(), {
+			dataTransfer: { files: [new File(['test'], 'other.pdf', { type: 'application/pdf' })] },
+		});
+		expect(await screen.findByRole('alert')).toHaveTextContent('Choose a PNG');
+		expect(screen.getByRole('button', { name: 'Remove clipboard.png' })).toBeVisible();
+	});
+
+	it('keeps the current draft and accepts a retry after a file reader fails', async () => {
+		const { user, writes } = setup();
+		await screen.findByRole('heading', { name: 'What should we build, Ada?' });
+		await user.type(textbox(), 'Explore both');
+		const first = new File(['a'], 'first.csv', { type: 'text/csv' });
+		const second = new File(['b'], 'second.csv', { type: 'text/csv' });
+		await user.upload(screen.getByLabelText('Choose attachments'), first);
+		await screen.findByRole('button', { name: 'Remove first.csv' });
+		const reader = vi
+			.spyOn(FileReader.prototype, 'readAsDataURL')
+			.mockImplementationOnce(function (this: FileReader) {
+				this.dispatchEvent(new ProgressEvent('error'));
+			});
+		try {
+			fireEvent.drop(textbox(), { dataTransfer: { files: [second] } });
+			expect(await screen.findByRole('alert')).toHaveTextContent('Could not read second.csv');
+			expect(screen.queryByRole('button', { name: 'Remove second.csv' })).not.toBeInTheDocument();
+			expect(screen.getByRole('button', { name: 'Remove first.csv' })).toBeVisible();
+			expect(textbox()).toHaveValue('Explore both');
+			expect(writes).toHaveLength(0);
+		} finally {
+			reader.mockRestore();
+		}
+		fireEvent.drop(textbox(), { dataTransfer: { files: [second] } });
+		expect(await screen.findByRole('button', { name: 'Remove second.csv' })).toBeVisible();
+		expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+	});
 	it('starts a conversation from the empty state, streams the reply, and refreshes project data', async () => {
 		const { user, writes, client } = setup();
 		client.setQueryData(notebookKeys.detail('sales', 'existing'), { title: 'Cached notebook' });
@@ -208,7 +273,7 @@ describe('ChatPage', () => {
 		fireEvent.scroll(history);
 		update('More output near the bottom');
 		await screen.findByText('More output near the bottom');
-		expect(scroll).toHaveBeenCalledWith({ top: 2000 });
+		await waitFor(() => expect(scroll).toHaveBeenCalledWith({ top: 2000 }));
 	});
 
 	it('opens saved conversations through accessible history and confirms deletion', async () => {
@@ -291,6 +356,9 @@ describe('ChatPage', () => {
 			const pending = deferred<Response>();
 			const { user, writes } = setup({ route: saved, streamResponse: pending.promise });
 			await screen.findByText('Persisted project findings');
+			const file = new File(['a,b'], 'first.csv', { type: 'text/csv' });
+			await user.upload(screen.getByLabelText('Choose attachments'), file);
+			await screen.findByRole('button', { name: 'Remove first.csv' });
 			await user.type(textbox(), 'First request{Enter}');
 			expect(textbox()).toHaveValue('');
 			await waitFor(() => expect(writes).toHaveLength(1));
@@ -301,6 +369,9 @@ describe('ChatPage', () => {
 			expect(await screen.findByRole('alert')).toHaveTextContent('Provider unavailable');
 			expect(screen.getByRole('alert')).not.toHaveTextContent('SERVICE_UNAVAILABLE');
 			expect(textbox()).toHaveValue(nextDraft || 'First request');
+			const restored = screen.queryByRole('button', { name: 'Remove first.csv' });
+			if (nextDraft) expect(restored).not.toBeInTheDocument();
+			else expect(restored).toBeVisible();
 		},
 	);
 
@@ -312,6 +383,44 @@ describe('ChatPage', () => {
 		expect(screen.queryByText('Select a conversation first')).not.toBeInTheDocument();
 		await user.type(textbox(), 'Ready');
 		expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
+	});
+
+	it('keeps the selected conversation open when an earlier creation finishes', async () => {
+		const pending = deferred<Response>();
+		const { user, writes } = setup({
+			createResponse: pending.promise,
+			detailResponse: (cid) => jsonOk({ conversation: { ...record, id: cid } }),
+		});
+		await user.type(
+			await screen.findByRole('textbox', { name: 'Message the project assistant' }),
+			'Start a new investigation{Enter}',
+		);
+		await waitFor(() => expect(writes).toHaveLength(1));
+		await user.click(screen.getByRole('button', { name: 'Switch conversation' }));
+		await screen.findByText('Persisted project findings');
+		expect(screen.getByTestId('location')).toHaveTextContent('conversation=conversation-2');
+
+		await act(async () => pending.resolve(jsonOk({ conversation: record })));
+		expect(screen.getByTestId('location')).toHaveTextContent('conversation=conversation-2');
+	});
+
+	it('keeps an unsent draft out of another conversation after route navigation', async () => {
+		const { user } = setup({
+			route: saved,
+			detailResponse: (cid) =>
+				jsonOk({
+					conversation: {
+						...record,
+						id: cid,
+						messages: [textMessage('reply', 'assistant', `Answer for ${cid}`)],
+					},
+				}),
+		});
+		await screen.findByText('Answer for conversation-1');
+		await user.type(textbox(), 'Follow up on the first investigation');
+		await user.click(screen.getByRole('button', { name: 'Switch conversation' }));
+		await screen.findByText('Answer for conversation-2');
+		expect(textbox()).toHaveValue('');
 	});
 
 	it('does not send a message into another project when creation finishes late', async () => {

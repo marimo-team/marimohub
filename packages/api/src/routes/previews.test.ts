@@ -1,3 +1,5 @@
+import { SessionId } from '@marimo-hub/core/ids';
+import { z } from 'zod';
 import { PromiseMemo } from '@marimo-hub/core/cache';
 import { thumbnailPng } from '@marimo-hub/core/testing/thumbnail';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,7 +26,6 @@ import type {
 	NotebookId,
 	NotebookPreview,
 	ProjectId,
-	Session,
 	AuthorizationAction,
 } from '@marimo-hub/core';
 import {
@@ -126,7 +127,11 @@ async function prepareDue(
 	return api.deps.services.previews.prepare(current, api.deps.sourceControl, signal);
 }
 async function create(input = body) {
-	const result = await expectOk<{ id: string }>(await api.request('POST', base, input), 202);
+	const result = await expectOk(
+		await api.request('POST', base, input),
+		'notebooks.previews.create',
+		202,
+	);
 	return prepare(result.id);
 }
 async function userApi(role: 'app-user' | 'viewer' | 'editor' | 'manager', name: string = role) {
@@ -222,8 +227,9 @@ describe('Notebook previews', () => {
 
 	it.each(['app', 'edit'] as const)('bounds %s preview heartbeat reads', async (mode) => {
 		const record = await create();
-		const session = await expectOk<Session>(
+		const session = await expectOk(
 			await api.request('POST', `${base}/${record.id}/sessions`, { mode }),
+			'notebooks.previews.sessions.create',
 		);
 		const get = vi.spyOn(api.bucket, 'get');
 		await expectOk(
@@ -232,9 +238,12 @@ describe('Notebook previews', () => {
 				`/projects/${pid}/notebooks/${session.notebook_id}/sessions/${session.session_id}/heartbeat`,
 			),
 		);
-		expect(get).toHaveBeenCalledTimes(mode === 'app' ? 6 : 5);
+		expect(get.mock.calls.filter(([key]) => key === paths.identity(ACTOR))).toHaveLength(1);
+		expect(get).toHaveBeenCalledTimes(mode === 'app' ? 7 : 6);
 		expect(
-			get.mock.calls.filter(([key]) => key === paths.session(pid, session.session_id)),
+			get.mock.calls.filter(
+				([key]) => key === paths.session(pid, SessionId.parse(session.session_id)),
+			),
 		).toHaveLength(1);
 		const projectKey = paths.previewProject(pid);
 		const recordKey = paths.preview(pid, nid, record.id);
@@ -457,8 +466,9 @@ describe('Notebook previews', () => {
 					},
 				},
 			});
-			const record = await expectOk<{ id: string; url: string }>(
+			const record = await expectOk(
 				await api.request('POST', base, body),
+				'notebooks.previews.create',
 				202,
 			);
 			const url = `https://hub.example.com/marimohub/projects/${pid}/notebooks/${nid}/previews/${record.id}`;
@@ -471,8 +481,9 @@ describe('Notebook previews', () => {
 				next_cursor: null,
 			});
 			await prepare(record.id);
-			const session = await expectOk<Session>(
+			const session = await expectOk(
 				await api.request('POST', `${base}/${record.id}/sessions`, { mode: 'app' }),
+				'notebooks.previews.sessions.create',
 			);
 			expect(session.sandbox_url).toMatch(/^https:\/\/hub\.example\.com\/marimohub\/proxy\//);
 			expect(calls.startProcess.some(({ cmd }) => cmd.includes('/marimohub/proxy/'))).toBe(true);
@@ -490,21 +501,25 @@ describe('Notebook previews', () => {
 		const record = await create();
 		const appUser = await userApi('app-user');
 		const launch = () => appUser.request('POST', `${base}/${record.id}/sessions`, { mode: 'app' });
-		const first = await expectOk<Session>(await launch());
+		const first = await expectOk(await launch(), 'notebooks.previews.sessions.create');
 		expect(first.origin!.revision_id).toBe(record.current!.version_id);
 		for (const field of ['source_version_id', 'user_id', 'integrations', 'compute_profile'])
 			expect(first).not.toHaveProperty(field);
 
 		head = NEXT;
 		const latest = await prepareDue(record);
-		const publicPreview = await expectOk<{ version_id: string }>(
+		const publicPreview = await expectOk(
 			await appUser.request('GET', `${base}/${record.id}`),
+			'notebooks.previews.get',
 		);
 		expect(publicPreview.version_id).toBe(latest.current!.version_id);
 		expect(publicPreview.version_id).not.toBe(first.origin!.revision_id);
-		const running = await api.deps.services.sessions.getSession(pid, first.session_id);
+		const running = await api.deps.services.sessions.getSession(
+			pid,
+			SessionId.parse(first.session_id),
+		);
 		expect(running.source_version_id).toBe(first.origin!.revision_id);
-		const second = await expectOk<Session>(await launch());
+		const second = await expectOk(await launch(), 'notebooks.previews.sessions.create');
 		expect(second.origin!.revision_id).toBe(latest.current!.version_id);
 	});
 
@@ -552,8 +567,9 @@ describe('Notebook previews', () => {
 				await other.request('GET', `/projects/${pid}/notebooks/${nid}/source/refs?type=branch`),
 				403,
 			);
-			const publicRecord = await expectOk<Record<string, unknown>>(
+			const publicRecord = await expectOk(
 				await other.request('GET', `${base}/${record.id}`),
+				'notebooks.previews.get',
 			);
 			expect(publicRecord).not.toHaveProperty('source');
 			expect(publicRecord).not.toHaveProperty('repository');
@@ -563,16 +579,18 @@ describe('Notebook previews', () => {
 
 	it('keeps editors personal and discard-only, while app-users only start apps', async () => {
 		const record = await create();
-		const first = await expectOk<Session>(
+		const first = await expectOk(
 			await api.request('POST', `${base}/${record.id}/sessions`, { mode: 'edit' }),
+			'notebooks.previews.sessions.create',
 		);
 		expect(first.ephemeral).toBe(true);
 		expect(first.editor_sandbox_sharing).toBe('exclusive');
 		expect(sessionPersistsEdits(first)).toBe(false);
 		expect(await api.deps.services.sessions.getEditorClaim(pid, nid)).toBeUndefined();
 		const editor = await userApi('editor');
-		const second = await expectOk<Session>(
+		const second = await expectOk(
 			await editor.request('POST', `${base}/${record.id}/sessions`, { mode: 'edit' }),
+			'notebooks.previews.sessions.create',
 		);
 		expect(first.session_id).not.toBe(second.session_id);
 		const appUser = await userApi('app-user');
@@ -580,14 +598,16 @@ describe('Notebook previews', () => {
 			await appUser.request('POST', `${base}/${record.id}/sessions`, { mode: 'edit' }),
 			403,
 		);
-		const app = await expectOk<Session>(
+		const app = await expectOk(
 			await appUser.request('POST', `${base}/${record.id}/sessions`, { mode: 'app' }),
+			'notebooks.previews.sessions.create',
 		);
 		expect(app.ephemeral).toBeUndefined();
 		expect(app.session_id).not.toBe(first.session_id);
 		const other = await create();
-		const otherApp = await expectOk<Session>(
+		const otherApp = await expectOk(
 			await appUser.request('POST', `${base}/${other.id}/sessions`, { mode: 'app' }),
+			'notebooks.previews.sessions.create',
 		);
 		expect(otherApp.notebook_id).toBe(app.notebook_id);
 		expect(otherApp.origin!.preview_id).not.toBe(app.origin!.preview_id);
@@ -632,18 +652,24 @@ describe('Notebook previews', () => {
 			});
 			const launch = () =>
 				editor.request('POST', `${base}/${record.id}/sessions`, { mode: 'edit' });
-			const first = await expectOk<Session>(await launch());
+			const first = await expectOk(await launch(), 'notebooks.previews.sessions.create');
 			expect(Object.assign({}, ...calls.setEnvVars).EDITOR_ONLY).toBe('secret');
-			const stored = await editor.deps.services.sessions.getSession(pid, first.session_id);
+			const stored = await editor.deps.services.sessions.getSession(
+				pid,
+				SessionId.parse(first.session_id),
+			);
 			expect(stored.restricted_viewer_credentials).toBe(false);
 			if (storedRestriction === undefined) {
 				delete stored.restricted_viewer_credentials;
-				await api.bucket.put(paths.session(pid, first.session_id), JSON.stringify(stored));
+				await api.bucket.put(
+					paths.session(pid, SessionId.parse(first.session_id)),
+					JSON.stringify(stored),
+				);
 			}
 			await api.deps.services.projects.updateMemberRole(pid, uid('editor'), 'viewer', ACTOR);
 			const sessionPath = `/projects/${pid}/notebooks/${nid}/sessions/${first.session_id}`;
 			await expectError(await editor.request('POST', `${sessionPath}/heartbeat`), 403);
-			const detail = await expectOk<Session>(await editor.request('GET', sessionPath));
+			const detail = await expectOk(await editor.request('GET', sessionPath), 'sessions.get');
 			expect(detail.sandbox_url).toBeUndefined();
 			expect(
 				await authorizeProxyRequest(new Request(first.sandbox_url!), editor.deps),
@@ -652,19 +678,25 @@ describe('Notebook previews', () => {
 				status: 403,
 			});
 			calls.setEnvVars.length = 0;
-			const restricted = await expectOk<Session & { reused: boolean }>(await launch());
+			const restricted = await expectOk(await launch(), 'notebooks.previews.sessions.create');
 			expect(restricted.session_id).not.toBe(first.session_id);
 			expect(restricted.reused).toBe(false);
 			expect(Object.assign({}, ...calls.setEnvVars).EDITOR_ONLY).toBeUndefined();
 			expect(
-				(await editor.deps.services.sessions.getSession(pid, restricted.session_id))
-					.restricted_viewer_credentials,
+				(
+					await editor.deps.services.sessions.getSession(
+						pid,
+						SessionId.parse(restricted.session_id),
+					)
+				).restricted_viewer_credentials,
 			).toBe(true);
 			expect(
-				(await editor.deps.services.sessions.getSession(pid, first.session_id))
+				(await editor.deps.services.sessions.getSession(pid, SessionId.parse(first.session_id)))
 					.sandbox_reclaimed_at,
 			).toBeDefined();
-			expect((await expectOk<Session>(await launch())).session_id).toBe(restricted.session_id);
+			expect(
+				(await expectOk(await launch(), 'notebooks.previews.sessions.create')).session_id,
+			).toBe(restricted.session_id);
 			await expectOk(
 				await editor.request(
 					'POST',
@@ -672,7 +704,7 @@ describe('Notebook previews', () => {
 				),
 			);
 			await api.deps.services.projects.updateMemberRole(pid, uid('editor'), 'editor', ACTOR);
-			const promoted = await expectOk<Session>(await launch());
+			const promoted = await expectOk(await launch(), 'notebooks.previews.sessions.create');
 			expect(promoted.session_id).not.toBe(restricted.session_id);
 			expect(Object.assign({}, ...calls.setEnvVars).EDITOR_ONLY).toBe('secret');
 		},
@@ -680,13 +712,15 @@ describe('Notebook previews', () => {
 
 	it('compares preview app runtimes with the published revision in runtime inspection', async () => {
 		const record = await create();
-		const first = await expectOk<Session>(
+		const first = await expectOk(
 			await api.request('POST', `${base}/${record.id}/sessions`, { mode: 'app' }),
+			'notebooks.previews.sessions.create',
 		);
 		head = NEXT;
 		const latest = await prepareDue(record);
-		const second = await expectOk<Session>(
+		const second = await expectOk(
 			await api.request('POST', `${base}/${record.id}/sessions`, { mode: 'app' }),
+			'notebooks.previews.sessions.create',
 		);
 		const data = await api.deps.services.runtimeInspection.inspect();
 		const old = data.apps.find((app) =>
@@ -733,7 +767,7 @@ describe('Notebook previews', () => {
 		expect(updated.current?.notebook_id).not.toBe(moving.current?.notebook_id);
 		const unchanged = await prepareDue(pinned);
 		expect(unchanged.current).toEqual(pinned.current);
-		expect(reader.resolveCommit).toHaveBeenCalledTimes(1);
+		expect(reader.resolveCommit).toHaveBeenCalledOnce();
 		head = SHA;
 		expect((await prepareDue(updated)).current?.commit).toBe(SHA);
 		expect(
@@ -775,14 +809,16 @@ describe('Notebook previews', () => {
 	it('replays Idempotency-Key creates over HTTP and rejects a changed body', async () => {
 		const headers = { 'Idempotency-Key': 'ci-run-42' };
 		const tracked = { ...body, pull_request: 1 };
-		const first = await expectOk<{ id: string }>(
+		const first = await expectOk(
 			await api.request('POST', base, tracked, headers),
+			'notebooks.previews.create',
 			202,
 		);
 		expect(first).toMatchObject({ pull_request: 1, created_by: ACTOR });
 		expect(first).not.toHaveProperty('state');
-		const replay = await expectOk<{ id: string }>(
+		const replay = await expectOk(
 			await api.request('POST', base, tracked, headers),
+			'notebooks.previews.create',
 			202,
 		);
 		expect(replay.id).toBe(first.id);
@@ -982,14 +1018,18 @@ describe('Notebook previews', () => {
 			compute,
 			deps: { sourceControl: api.deps.sourceControl, policy: baseViewer.deps.policy, sandbox },
 		});
-		const session = await expectOk<Session>(
+		const session = await expectOk(
 			await viewer.request('POST', `${base}/${record.id}/sessions`, { mode: 'edit' }),
+			'notebooks.previews.sessions.create',
 		);
 		expect(session.compute_profile).toBe('preview');
 		expect(compute.lastCreateOptions?.resources?.cpu).toBe(1);
 		expect(compute.lastCreateOptions?.userHome).toBeUndefined();
 		expect(resolve).not.toHaveBeenCalled();
-		const stored = await viewer.deps.services.sessions.getSession(pid, session.session_id);
+		const stored = await viewer.deps.services.sessions.getSession(
+			pid,
+			SessionId.parse(session.session_id),
+		);
 		expect(stored.idle_timeout_ms).toBe(300_000);
 		expect(stored.authorization_expires_at).toBe(record.expires_at);
 	});
@@ -1145,7 +1185,7 @@ describe('Notebook previews', () => {
 describe('Preview failure recovery and boundaries', () => {
 	describe('deferred preparation requests', () => {
 		async function managedLazy() {
-			const result = await expectOk<{ items: { id: string }[] }>(
+			const result = await expectOk(
 				await api.request('POST', `${base}/reconcile`, {
 					repository: 'owner/repo',
 					pull_request: 1,
@@ -1157,6 +1197,7 @@ describe('Preview failure recovery and boundaries', () => {
 					event_at: new Date().toISOString(),
 					policy: { mode: 'sticky', keep: 5, eager: false },
 				}),
+				'notebooks.previews.reconcile',
 				202,
 			);
 			return result.items[0];
@@ -1166,10 +1207,7 @@ describe('Preview failure recovery and boundaries', () => {
 			const preview = await managedLazy();
 			const appUser = await userApi('app-user');
 			expect(
-				await expectOk<{ preparation: string }>(
-					await appUser.request('POST', `${base}/${preview.id}/prepare`),
-					202,
-				),
+				await expectOk(await appUser.request('POST', `${base}/${preview.id}/prepare`), 202),
 			).toMatchObject({ preparation: 'pending' });
 		});
 
@@ -1197,12 +1235,15 @@ describe('Preview failure recovery and boundaries', () => {
 		it.each(['expired', 'deleted'] as const)(
 			'returns 404 for a %s manual lazy preview',
 			async (reason) => {
-				const preview = await expectOk<{ id: string; expires_at: string }>(
+				const preview = await expectOk(
 					await api.request('POST', base, { ...body, eager: false }),
+					'notebooks.previews.create',
 					202,
 				);
 				if (reason === 'expired')
-					vi.spyOn(Date, 'now').mockReturnValue(Date.parse(preview.expires_at) + 1);
+					vi.spyOn(Date, 'now').mockReturnValue(
+						Date.parse(z.string().parse(preview.expires_at)) + 1,
+					);
 				else await expectOk(await api.request('DELETE', `${base}/${preview.id}`), 202);
 				await expectError(await api.request('POST', `${base}/${preview.id}/prepare`), 404);
 				expect(reader.fetchWorkspace).not.toHaveBeenCalled();
@@ -1228,8 +1269,9 @@ describe('Preview failure recovery and boundaries', () => {
 			vi.useFakeTimers({ toFake: ['Date'] });
 			vi.setSystemTime(Date.now() + 61_000);
 			vi.mocked(reader.getBranchHead).mockClear();
-			const shown = await expectOk<{ can: { app: boolean; edit: boolean } }>(
+			const shown = await expectOk(
 				await viewer.request('GET', `${base}/${record.id}`),
+				'notebooks.previews.get',
 			);
 			expect(shown.can[mode]).toBe(false);
 			await expectError(
@@ -1243,15 +1285,17 @@ describe('Preview failure recovery and boundaries', () => {
 
 	it('retires preview compute when its parent project is deleted', async () => {
 		const record = await create();
-		const session = await expectOk<Session>(
+		const session = await expectOk(
 			await api.request('POST', `${base}/${record.id}/sessions`, { mode: 'app' }),
+			'notebooks.previews.sessions.create',
 		);
 		expect((await api.request('DELETE', `/projects/${pid}`)).status).toBe(200);
 		await sweepPreviews(api.deps);
 		await expectError(await api.request('GET', `${base}/${record.id}`), 404);
 		expect((await api.deps.services.previews.get(pid, nid, record.id)).state).toBe('deleted');
 		expect(
-			(await api.deps.services.sessions.getSession(pid, session.session_id)).sandbox_reclaimed_at,
+			(await api.deps.services.sessions.getSession(pid, SessionId.parse(session.session_id)))
+				.sandbox_reclaimed_at,
 		).toBeDefined();
 		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 901_000);
 		await sweepPreviews(api.deps);
@@ -1336,7 +1380,10 @@ describe('Preview failure recovery and boundaries', () => {
 		expect(record.preparation).toBe('failed');
 		expect(record.current).toBeUndefined();
 		expect(record.lease).toBeUndefined();
-		const shown = await expectOk(await api.request('GET', `${base}/${record.id}`));
+		const shown = await expectOk(
+			await api.request('GET', `${base}/${record.id}`),
+			'notebooks.previews.get',
+		);
 		expect(JSON.stringify(shown)).not.toContain('must-not-leak');
 		await expectError(
 			await api.request('POST', `${base}/${record.id}/sessions`, { mode: 'app' }),
@@ -1359,8 +1406,9 @@ describe('Preview failure recovery and boundaries', () => {
 		expect(failed.state).toBe('active');
 		expect(failed.preparation).toBe('failed');
 		expect(failed.current).toEqual(record.current);
-		const session = await expectOk<Session>(
+		const session = await expectOk(
 			await api.request('POST', `${base}/${record.id}/sessions`, { mode: 'app' }),
+			'notebooks.previews.sessions.create',
 		);
 		expect(session.origin!.revision_id).toBe(record.current!.version_id);
 	});
@@ -1428,11 +1476,12 @@ describe('Preview failure recovery and boundaries', () => {
 				await api.bucket.put(key, JSON.stringify({ ...initial, expires_at: expiresAt }));
 				return discovered;
 			});
-			const session = await expectOk<Session>(
+			const session = await expectOk(
 				await api.request('POST', `${base}/${record.id}/sessions`, { mode: 'edit' }),
+				'notebooks.previews.sessions.create',
 			);
 			expect(
-				(await api.deps.services.sessions.getSession(pid, session.session_id))
+				(await api.deps.services.sessions.getSession(pid, SessionId.parse(session.session_id)))
 					.authorization_expires_at,
 			).toBe(expiresAt);
 		},
@@ -1451,13 +1500,15 @@ describe('Preview failure recovery and boundaries', () => {
 	it('accepts the maximum lifetime but denies access at the exact expiry before cleanup runs', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		const expires = Date.now() + 30 * 24 * 60 * 60_000;
-		const created = await expectOk<{ id: string }>(
+		const created = await expectOk(
 			await api.request('POST', base, { ...body, expires_at: new Date(expires).toISOString() }),
+			'notebooks.previews.create',
 			202,
 		);
 		await prepare(created.id);
-		const session = await expectOk<Session>(
+		const session = await expectOk(
 			await api.request('POST', `${base}/${created.id}/sessions`, { mode: 'edit' }),
+			'notebooks.previews.sessions.create',
 		);
 		vi.setSystemTime(expires);
 		expect(await expectOk(await api.request('GET', base))).toEqual({
@@ -1481,15 +1532,17 @@ describe('Preview failure recovery and boundaries', () => {
 			(await api.deps.services.previews.get(pid, nid, PreviewId.parse(created.id))).state,
 		).toBe('deleted');
 		expect(
-			(await api.deps.services.sessions.getSession(pid, session.session_id)).sandbox_reclaimed_at,
+			(await api.deps.services.sessions.getSession(pid, SessionId.parse(session.session_id)))
+				.sandbox_reclaimed_at,
 		).toBeDefined();
 	});
 
 	it('revokes preview and live session access when project membership is removed', async () => {
 		const record = await create();
 		const member = await userApi('editor');
-		const session = await expectOk<Session>(
+		const session = await expectOk(
 			await member.request('POST', `${base}/${record.id}/sessions`, { mode: 'edit' }),
+			'notebooks.previews.sessions.create',
 		);
 		await api.deps.services.projects.removeMember(pid, uid('editor'), ACTOR);
 		await expectError(await member.request('GET', `${base}/${record.id}`), 404);
@@ -1568,8 +1621,9 @@ describe('Preview failure recovery and boundaries', () => {
 
 	it('retains an old revision until its running editor is stopped and reclaimed', async () => {
 		const record = await create();
-		const session = await expectOk<Session>(
+		const session = await expectOk(
 			await api.request('POST', `${base}/${record.id}/sessions`, { mode: 'edit' }),
+			'notebooks.previews.sessions.create',
 		);
 		head = NEXT;
 		const updated = await prepareDue(record);
@@ -1580,8 +1634,9 @@ describe('Preview failure recovery and boundaries', () => {
 			),
 		).toContain(record.current!.notebook_id);
 		const sessionPath = `/projects/${pid}/notebooks/${session.notebook_id}/sessions/${session.session_id}`;
-		const stillRunning = await expectOk<Session>(
+		const stillRunning = await expectOk(
 			await api.request('POST', `${sessionPath}/heartbeat`),
+			'sessions.heartbeat',
 		);
 		expect(stillRunning.status).toBe('running');
 		expect(stillRunning.origin!.revision_id).toBe(record.current!.version_id);
@@ -1601,12 +1656,13 @@ describe('Preview failure recovery and boundaries', () => {
 describe('Preview admission fencing', () => {
 	it('enforces the preview-wide limit through launches and reuses reclaimed capacity', async () => {
 		const record = await create();
-		const sessions: Session[] = [];
+		const sessions: { notebook_id: string; session_id: string }[] = [];
 		for (let i = 0; i < 10; i++) {
 			const reviewer = await userApi('editor', `reviewer-${i}`);
 			sessions.push(
-				await expectOk<Session>(
+				await expectOk(
 					await reviewer.request('POST', `${base}/${record.id}/sessions`, { mode: 'edit' }),
+					'notebooks.previews.sessions.create',
 				),
 			);
 		}
@@ -1636,8 +1692,9 @@ describe('Preview admission fencing', () => {
 			},
 		});
 		const record = await create();
-		const first = await expectOk<Session>(
+		const first = await expectOk(
 			await api.request('POST', `${base}/${record.id}/sessions`, { mode: 'app' }),
+			'notebooks.previews.sessions.create',
 		);
 		head = NEXT;
 		await prepareDue(record);
@@ -1814,11 +1871,12 @@ describe('Preview source and compute boundaries', () => {
 	it.each(['branch', 'workspace', 'pull request'] as const)(
 		'retains the last revision after a provider NotFoundError for %s and retries later',
 		async (operation) => {
-			const result = await expectOk<{ id: string }>(
+			const result = await expectOk(
 				await api.request('POST', base, {
 					...body,
 					...(operation === 'pull request' ? { pull_request: 1 } : {}),
 				}),
+				'notebooks.previews.create',
 				202,
 			);
 			const record = await prepare(result.id);
@@ -1837,8 +1895,9 @@ describe('Preview source and compute boundaries', () => {
 				current: record.current,
 			});
 			expect(failed.lease).toBeUndefined();
-			const session = await expectOk<Session>(
+			const session = await expectOk(
 				await api.request('POST', `${base}/${record.id}/sessions`, { mode: 'app' }),
+				'notebooks.previews.sessions.create',
 			);
 			expect(session.origin!.revision_id).toBe(record.current!.version_id);
 			const recovered = await prepareDue(failed);
@@ -1852,11 +1911,12 @@ describe('Preview source and compute boundaries', () => {
 
 	it('keeps a pinned preview retryable when its initial commit lookup returns NotFoundError', async () => {
 		vi.mocked(reader.resolveCommit!).mockRejectedValueOnce(new NotFoundError('Commit unavailable'));
-		const result = await expectOk<{ id: string }>(
+		const result = await expectOk(
 			await api.request('POST', base, {
 				...body,
 				source: { type: 'commit', commit: SHA },
 			}),
+			'notebooks.previews.create',
 			202,
 		);
 		const record = await prepare(result.id);
@@ -1926,18 +1986,20 @@ describe('Preview source and compute boundaries', () => {
 					},
 				},
 			});
-			const result = await expectOk<{ id: string }>(
+			const result = await expectOk(
 				await api.request('POST', base, {
 					...body,
 					...(requested ? { compute_profile: requested } : {}),
 				}),
+				'notebooks.previews.create',
 				202,
 			);
 			const record = await prepare(result.id);
 			expect(record.compute_profile).toBe(stored);
 			for (const mode of ['edit', 'app'] as const) {
-				const session = await expectOk<Session>(
+				const session = await expectOk(
 					await api.request('POST', `${base}/${record.id}/sessions`, { mode }),
+					'notebooks.previews.sessions.create',
 				);
 				expect(session.compute_profile).toBe(expected);
 			}
@@ -1986,7 +2048,11 @@ describe('asynchronous preview preparation', () => {
 		vi.spyOn(service.store, 'projectPage').mockResolvedValue({ projects: [], cursor: undefined });
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		const queued = async () =>
-			(await (await api.bucket.get(paths.previewWork))!.json<{ pending?: string[] }>()).pending;
+			(
+				await (await api.bucket.get(paths.previewWork))!
+					.json()
+					.then(z.object({ pending: z.array(z.string()).optional() }).parse)
+			).pending;
 		await service.preparePending(api.deps.sourceControl!);
 		expect(await queued()).toEqual([pid]);
 		await service.preparePending(api.deps.sourceControl!);
@@ -2008,7 +2074,11 @@ describe('asynchronous preview preparation', () => {
 			.mockRejectedValueOnce(new Error('storage temporarily unavailable'));
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		const queued = async () =>
-			(await (await api.bucket.get(paths.previewWork))!.json<{ pending?: string[] }>()).pending;
+			(
+				await (await api.bucket.get(paths.previewWork))!
+					.json()
+					.then(z.object({ pending: z.array(z.string()).optional() }).parse)
+			).pending;
 		await service.preparePending(api.deps.sourceControl!);
 		expect(await queued()).toEqual([]);
 		await service.preparePending(api.deps.sourceControl!);
@@ -2099,9 +2169,15 @@ describe('asynchronous preview preparation', () => {
 		const first = await createPending();
 		for (let i = 1; i < 25; i++) await createPending();
 		await expect(createPending('retry-capacity')).rejects.toThrow(ResourceExhaustedError);
-		const receipt = await (await api.bucket.get(`_system/preview-receipts/${pid}.json`))!.json<{
-			entries: { id: string; created_at: string; expires_at: number }[];
-		}>();
+		const receipt = await (await api.bucket.get(`_system/preview-receipts/${pid}.json`))!
+			.json()
+			.then(
+				z.object({
+					entries: z.array(
+						z.object({ id: z.string(), created_at: z.string(), expires_at: z.number() }),
+					),
+				}).parse,
+			);
 		await expect(createPending('retry-capacity', { ...body, name: 'Different' })).rejects.toThrow(
 			'Idempotency',
 		);
@@ -2153,8 +2229,9 @@ describe('asynchronous preview preparation', () => {
 
 	it('creates pending intent without GitHub and returns a stable share URL', async () => {
 		vi.mocked(reader.getBranchHead).mockImplementation(() => new Promise(() => {}));
-		const pending = await expectOk<{ id: string; preparation: string; url: string }>(
+		const pending = await expectOk(
 			await api.request('POST', base, body),
+			'notebooks.previews.create',
 			202,
 		);
 		expect(pending.preparation).toBe('pending');
@@ -2178,8 +2255,9 @@ describe('asynchronous preview preparation', () => {
 		const preparing = prepareDue(ready, {}, controller.signal);
 		await started.promise;
 		try {
-			const session = await expectOk<Session>(
+			const session = await expectOk(
 				await api.request('POST', `${base}/${ready.id}/sessions`, { mode: 'app' }),
+				'notebooks.previews.sessions.create',
 			);
 			expect(session.origin!.revision_id).toBe(ready.current!.version_id);
 			await sweepPreviews(api.deps);
@@ -2220,7 +2298,7 @@ describe('asynchronous preview preparation', () => {
 		expect(failed.next_attempt_at).toBeGreaterThan(Date.now());
 		expect(failed.preparation_failures).toBe(1);
 		await api.deps.services.previews.preparePending(api.deps.sourceControl!);
-		expect(reader.fetchWorkspace).toHaveBeenCalledTimes(1);
+		expect(reader.fetchWorkspace).toHaveBeenCalledOnce();
 		archive.resolve([{ path: 'notebook.py', bytes: new TextEncoder().encode('late') }]);
 		await vi.advanceTimersByTimeAsync(0);
 		expect((await api.deps.services.previews.get(pid, nid, pending.id)).current).toBeUndefined();
@@ -2263,11 +2341,16 @@ describe('asynchronous preview preparation', () => {
 				'invalid historical record',
 			);
 		const lists = vi.spyOn(api.bucket, 'list');
-		const page = await expectOk<{ items: { id: string }[]; next_cursor: string }>(
+		const page = await expectOk(
 			await api.request('GET', `${base}?limit=1`),
+			'notebooks.previews.list',
 		);
-		const next = await expectOk<{ items: { id: string }[]; next_cursor: null }>(
-			await api.request('GET', `${base}?limit=1&cursor=${encodeURIComponent(page.next_cursor)}`),
+		const next = await expectOk(
+			await api.request(
+				'GET',
+				`${base}?limit=1&cursor=${encodeURIComponent(z.string().parse(page.next_cursor))}`,
+			),
+			'notebooks.previews.list',
 		);
 		expect([...page.items, ...next.items].map((item) => item.id).sort()).toEqual(
 			[first.id, second.id].sort(),
@@ -2421,7 +2504,7 @@ describe('preview worker recovery', () => {
 		vi.setSystemTime(Date.now() + 3_600_000);
 		await service.preparePending(api.deps.sourceControl!);
 		expect(writes).not.toHaveBeenCalled();
-		expect(errors).toHaveBeenCalledTimes(1);
+		expect(errors).toHaveBeenCalledOnce();
 		expect(JSON.parse(errors.mock.calls[0][0])).toMatchObject({
 			event: 'preview_preparation_exhausted',
 			preview_id: pending.id,
@@ -2458,7 +2541,7 @@ describe('preview worker recovery', () => {
 			await service.prepare(preview, api.deps.sourceControl);
 			expect(writes).not.toHaveBeenCalled();
 			expect(reader.fetchWorkspace).toHaveBeenCalledTimes(5);
-			expect(errors).toHaveBeenCalledTimes(1);
+			expect(errors).toHaveBeenCalledOnce();
 			await vi.advanceTimersByTimeAsync(901_000);
 			await sweepPreviews(api.deps);
 			vi.mocked(reader.fetchWorkspace).mockResolvedValue([
@@ -2552,8 +2635,9 @@ describe('preview session resource identity', () => {
 		'persists immutable %s provenance and exposes only the parent identity',
 		async (mode) => {
 			const record = await create();
-			const started = await expectOk<Session & { resource_path: string }>(
+			const started = await expectOk(
 				await api.request('POST', `${base}/${record.id}/sessions`, { mode }),
+				'notebooks.previews.sessions.create',
 			);
 			const expectedOrigin = {
 				type: 'preview',
@@ -2567,17 +2651,21 @@ describe('preview session resource identity', () => {
 			expect(started.origin).toEqual(expectedOrigin);
 			expect(started.resource_path).toBe(`${base}/${record.id}`);
 			expect(JSON.stringify(started)).not.toContain(record.current!.notebook_id);
-			const stored = await api.deps.services.sessions.getSession(pid, started.session_id);
+			const stored = await api.deps.services.sessions.getSession(
+				pid,
+				SessionId.parse(started.session_id),
+			);
 			expect(stored.notebook_id).toBe(record.current!.notebook_id);
 			expect(stored.origin).toEqual(expectedOrigin);
 			head = NEXT;
 			await prepareDue(record);
 			const path = `/projects/${pid}/notebooks/${nid}/sessions/${started.session_id}`;
-			expect((await expectOk<Session>(await api.request('GET', path))).origin).toEqual(
+			expect((await expectOk(await api.request('GET', path), 'sessions.get')).origin).toEqual(
 				expectedOrigin,
 			);
 			expect(
-				(await expectOk<Session>(await api.request('POST', `${path}/heartbeat`))).origin,
+				(await expectOk(await api.request('POST', `${path}/heartbeat`), 'sessions.heartbeat'))
+					.origin,
 			).toEqual(expectedOrigin);
 			await expectError(
 				await api.request(
@@ -2600,8 +2688,8 @@ describe('preview session resource identity', () => {
 	it('preserves provenance when an app allocation is reused', async () => {
 		const record = await create();
 		const launch = () => api.request('POST', `${base}/${record.id}/sessions`, { mode: 'app' });
-		const first = await expectOk<Session>(await launch());
-		const reused = await expectOk<Session & { reused: boolean }>(await launch());
+		const first = await expectOk(await launch(), 'notebooks.previews.sessions.create');
+		const reused = await expectOk(await launch(), 'notebooks.previews.sessions.create');
 		expect(reused.reused).toBe(true);
 		expect(reused.session_id).toBe(first.session_id);
 		expect(reused.origin).toEqual(first.origin);
@@ -2612,7 +2700,7 @@ describe('preview session resource identity', () => {
 		async (state) => {
 			const record = await create();
 			const launch = () => api.request('POST', `${base}/${record.id}/sessions`, { mode: 'app' });
-			await expectOk<Session>(await launch());
+			await expectOk(await launch());
 			const notebooks = api.deps.services.notebooks;
 			const getNotebook = notebooks.getNotebook.bind(notebooks);
 			vi.spyOn(notebooks, 'getNotebook').mockImplementation(async (projectId, notebookId) => {
@@ -2630,14 +2718,20 @@ describe('preview session resource identity', () => {
 
 	it('serves preview surfaces through the parent route and revokes them on deletion', async () => {
 		const record = await create();
-		const session = await expectOk<Session>(
+		const session = await expectOk(
 			await api.request('POST', `${base}/${record.id}/sessions`, { mode: 'edit' }),
+			'notebooks.previews.sessions.create',
 		);
-		await api.deps.services.sessions.setSurfaceState(pid, session.session_id, 'vscode', {
-			status: 'ready',
-			port: 8443,
-			started_at: new Date().toISOString(),
-		});
+		await api.deps.services.sessions.setSurfaceState(
+			pid,
+			SessionId.parse(session.session_id),
+			'vscode',
+			{
+				status: 'ready',
+				port: 8443,
+				started_at: new Date().toISOString(),
+			},
+		);
 		const suffix = `/sessions/${session.session_id}/surfaces/vscode`;
 		const path = `/projects/${pid}/notebooks/${nid}${suffix}`;
 		expect(await expectOk(await api.request('GET', path))).toMatchObject({ status: 'ready' });
@@ -2654,24 +2748,22 @@ describe('preview session resource identity', () => {
 
 	it('retains readable history and audit attribution after preview and runtime cleanup', async () => {
 		const record = await create();
-		const started = await expectOk<Session>(
+		const started = await expectOk(
 			await api.request('POST', `${base}/${record.id}/sessions`, { mode: 'app' }),
+			'notebooks.previews.sessions.create',
 		);
 		const path = `/projects/${pid}/notebooks/${nid}/sessions/${started.session_id}`;
 		await expectOk(await api.request('DELETE', `${base}/${record.id}`), 202);
 		const poolView = vi
 			.spyOn(AppPoolService.prototype, 'view')
 			.mockRejectedValue(new Error('Unavailable pool'));
-		const revoked = await expectOk<{
-			origin: Session['origin'];
-			can: { attach: boolean };
-			sandbox_url?: string;
-		}>(await api.request('GET', path));
+		const revoked = await expectOk(await api.request('GET', path), 'sessions.get');
 		expect(revoked.origin).toEqual(started.origin);
 		expect(revoked.can.attach).toBe(false);
 		expect(revoked.sandbox_url).toBeUndefined();
-		const listed = await expectOk<{ items: Session[] }>(
+		const listed = await expectOk(
 			await api.request('GET', `/projects/${pid}/sessions`),
+			'sessions.list',
 		);
 		expect(listed.items.find((session) => session.session_id === started.session_id)).toMatchObject(
 			{
@@ -2688,7 +2780,7 @@ describe('preview session resource identity', () => {
 		expect(
 			await api.bucket.get(paths.project(pid).notebook(record.current!.notebook_id).previewMeta),
 		).toBeNull();
-		const history = await expectOk<Session>(await api.request('GET', path));
+		const history = await expectOk(await api.request('GET', path), 'sessions.get');
 		expect(history.origin).toEqual(started.origin);
 		expect(history.notebook_id).toBe(nid);
 		expect(history.status).toBe('terminated');
@@ -2703,8 +2795,9 @@ describe('preview session resource identity', () => {
 	it('uses current parent permissions for history after runtime cleanup', async () => {
 		const record = await create();
 		const member = await userApi('editor');
-		const started = await expectOk<Session>(
+		const started = await expectOk(
 			await member.request('POST', `${base}/${record.id}/sessions`, { mode: 'edit' }),
+			'notebooks.previews.sessions.create',
 		);
 		await api.deps.services.previews.retire(record);
 		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 901_000);
@@ -2732,8 +2825,9 @@ it.each(['app', 'edit'] as const)(
 			},
 		});
 		const record = await create();
-		const started = await expectOk<Session>(
+		const started = await expectOk(
 			await api.request('POST', `${base}/${record.id}/sessions`, { mode }),
+			'notebooks.previews.sessions.create',
 		);
 		const request = new Request(started.sandbox_url!);
 		expect((await authorizeProxyRequest(request, api.deps)).kind).toBe('forward');
@@ -2769,7 +2863,7 @@ it('pins session provenance to the loaded runtime when the branch advances durin
 	} finally {
 		proceed.resolve();
 	}
-	const session = await expectOk<Session>(await launching);
+	const session = await expectOk(await launching, 'notebooks.previews.sessions.create');
 	expect(session.origin).toMatchObject({ revision_id: record.current!.version_id, commit: SHA });
 });
 
@@ -2872,8 +2966,9 @@ it('fences hidden runtimes during a move and restores them when the move is canc
 });
 
 it('moves prepared previews and hidden runtimes with their parent notebook', async () => {
-	const created = await expectOk<{ id: string }>(
+	const created = await expectOk(
 		await api.request('POST', base, body, { 'Idempotency-Key': 'preview' }),
+		'notebooks.previews.create',
 		202,
 	);
 	const record = await prepare(created.id);
@@ -2895,10 +2990,11 @@ it('moves prepared previews and hidden runtimes with their parent notebook', asy
 			{ 'If-Match': `"${meta.updated_at}"` },
 		),
 	);
-	const replay = await expectOk<{ id: string }>(
+	const replay = await expectOk(
 		await api.request('POST', `/projects/${destination.id}/notebooks/${nid}/previews`, body, {
 			'Idempotency-Key': 'preview',
 		}),
+		'notebooks.previews.create',
 		202,
 	);
 	expect(replay.id).toBe(record.id);

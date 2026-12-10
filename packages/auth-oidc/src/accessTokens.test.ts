@@ -25,6 +25,16 @@ let rotatedKey: JWK;
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
 const now = () => Math.floor(Date.now() / 1000);
 
+function logEvents() {
+	return vi
+		.mocked(console.log)
+		.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
+}
+
+function outageLogs() {
+	return logEvents().filter(({ event }) => event === 'oidc_access_token_keys_unavailable');
+}
+
 function claims(overrides: JWTPayload = {}): JWTPayload {
 	return {
 		iss: issuer,
@@ -102,7 +112,7 @@ describe('external OIDC access tokens', () => {
 	it('uses an explicit JWKS URL without discovery', async () => {
 		const auth = createOidcAccessTokenAuthenticator({ ...config, jwksUrl });
 		expect(await auth.authenticate(request(await sign()))).not.toBeNull();
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 		expect(String(fetchMock.mock.calls[0][0])).toBe(jwksUrl);
 	});
 
@@ -185,6 +195,41 @@ describe('external OIDC access tokens', () => {
 		},
 	);
 
+	it('rejects gateway discovery when the signature or key service cannot be trusted', async () => {
+		const auth = createOidcAccessTokenAuthenticator({ ...config, jwksUrl });
+		const payload = claims({ client_id: 'gateway', scope: 'mcp:discover', email: undefined });
+		const discover = (token: string) =>
+			auth.authenticateDiscovery(request(token), audience, ['gateway']);
+		const signed = await sign(payload);
+		fetchMock.mockRejectedValueOnce(new Error('JWKS unavailable'));
+		expect(await discover(signed)).toBe(false);
+		expect(await discover(await sign(payload, nextKey))).toBe(false);
+		expect(await discover(signed)).toBe(true);
+	});
+	it('enforces the configured lifetime and not-before boundary for gateway discovery', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		const auth = createOidcAccessTokenAuthenticator({
+			...config,
+			jwksUrl,
+			maxLifetimeSeconds: 300,
+		});
+		const issued = now();
+		const payload = claims({
+			client_id: 'gateway',
+			scope: 'mcp:discover',
+			iat: issued,
+			exp: issued + 300,
+		});
+		const discover = async (overrides: JWTPayload = {}) =>
+			auth.authenticateDiscovery(request(await sign({ ...payload, ...overrides })), audience, [
+				'gateway',
+			]);
+		expect(await discover()).toBe(true);
+		expect(await discover({ exp: issued + 301 })).toBe(false);
+		expect(await discover({ nbf: issued + 1 })).toBe(false);
+		vi.setSystemTime((issued + 300) * 1000);
+		expect(await discover()).toBe(false);
+	});
 	it('rejects signatures from untrusted keys and symmetric tokens', async () => {
 		const auth = createOidcAccessTokenAuthenticator(config);
 		expect(await auth.authenticate(request(await sign(claims(), nextKey)))).toBeNull();
@@ -200,9 +245,9 @@ describe('external OIDC access tokens', () => {
 			expect(
 				await createOidcAccessTokenAuthenticator(config).authenticate(request(token)),
 			).toBeNull();
-			for (const [entry] of vi.mocked(console.log).mock.calls) {
-				expect(JSON.parse(entry as string)).toMatchObject({ event: 'oidc_access_token_rejected' });
-				expect(JSON.parse(entry as string)).not.toHaveProperty('token');
+			for (const entry of logEvents()) {
+				expect(entry).toMatchObject({ event: 'oidc_access_token_rejected' });
+				expect(entry).not.toHaveProperty('token');
 			}
 		},
 	);
@@ -232,12 +277,31 @@ describe('external OIDC access tokens', () => {
 		expect(fetchMock).toHaveBeenCalledTimes(3);
 	});
 
-	it('recovers after a discovery failure', async () => {
-		fetchMock.mockRejectedValueOnce(new Error('unavailable'));
-		const auth = createOidcAccessTokenAuthenticator(config);
+	it.each(['discovery', 'jwks'])('logs each %s outage once and retries', async (stage) => {
+		const auth = createOidcAccessTokenAuthenticator({
+			...config,
+			...(stage === 'jwks' ? { jwksUrl } : {}),
+		});
 		const token = await sign();
+		fetchMock
+			.mockRejectedValueOnce(new Error('unavailable'))
+			.mockRejectedValueOnce(new Error('unavailable'));
 		expect(await auth.authenticate(request(token))).toBeNull();
+		expect(await auth.authenticate(request(token))).toBeNull();
+		expect(outageLogs()).toEqual([
+			{
+				ts: expect.any(String),
+				level: 'error',
+				issuer,
+				event: 'oidc_access_token_keys_unavailable',
+			},
+		]);
 		expect(await auth.authenticate(request(token))).not.toBeNull();
+		expect(await auth.authenticate(request(await sign(claims({ aud: 'foreign' }))))).toBeNull();
+		expect(outageLogs()).toHaveLength(1);
+		expect(console.log).toHaveBeenCalledWith(
+			expect.stringContaining('"reason":"invalid_audience"'),
+		);
 	});
 
 	it('denies authentication while JWKS is unavailable', async () => {
@@ -256,7 +320,7 @@ describe('external OIDC access tokens', () => {
 		expect(
 			await createOidcAccessTokenAuthenticator(config).authenticate(request(await sign())),
 		).toBeNull();
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 
 	it.each(['required', 'trusted-issuer'] as const)(
@@ -436,7 +500,7 @@ describe('external token verification failures', () => {
 		const token = await sign();
 		const requests = Array.from({ length: 5 }, () => auth.authenticate(request(token)));
 		await started.promise;
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 		discovery.resolve(Response.json({ issuer, jwks_uri: jwksUrl }));
 		const users = await Promise.all(requests);
 		expect(users.every((user) => user?.id === 'user-one')).toBe(true);
@@ -508,7 +572,7 @@ describe('external token verification failures', () => {
 			const auth = createOidcAccessTokenAuthenticator(config);
 			const token = await sign();
 			expect(await auth.authenticate(request(token))).toBeNull();
-			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(fetchMock).toHaveBeenCalledOnce();
 			expect(await auth.authenticate(request(token))).not.toBeNull();
 			expect(fetchMock).toHaveBeenCalledTimes(3);
 		},
@@ -535,6 +599,27 @@ describe('external token verification failures', () => {
 		},
 	);
 
+	it('logs a JWKS outage once across cache hits and rearms after a refresh', async () => {
+		vi.useFakeTimers();
+		const auth = createOidcAccessTokenAuthenticator({ ...config, jwksUrl });
+		const known = request(await sign());
+		const rotated = request(await sign(claims(), nextKey, 'second'));
+		expect(await auth.authenticate(known)).not.toBeNull();
+		vi.setSystemTime(Date.now() + 31000);
+		for (let attempt = 0; attempt < 2; attempt++) {
+			fetchMock.mockRejectedValueOnce(new Error('JWKS unavailable'));
+			expect(await auth.authenticate(rotated)).toBeNull();
+			expect(await auth.authenticate(known)).not.toBeNull();
+		}
+		expect(outageLogs()).toHaveLength(1);
+		// A successful refresh can still leave the requested key unknown.
+		expect(await auth.authenticate(rotated)).toBeNull();
+		vi.setSystemTime(Date.now() + 31000);
+		fetchMock.mockRejectedValueOnce(new Error('JWKS unavailable'));
+		expect(await auth.authenticate(rotated)).toBeNull();
+		expect(outageLogs()).toHaveLength(2);
+	});
+
 	it('denies unknown keys during cooldown without refetching on every token', async () => {
 		vi.useFakeTimers();
 		const auth = createOidcAccessTokenAuthenticator(config);
@@ -559,13 +644,12 @@ describe('external token verification failures', () => {
 			await createOidcAccessTokenAuthenticator(config).authenticate(request(token)),
 		).toBeNull();
 		const lines = vi.mocked(console.log).mock.calls.map(([line]) => String(line));
-		expect(lines).toHaveLength(1);
-		expect(lines[0]).not.toContain(sensitive);
-		expect(lines[0]).not.toContain(token);
-		expect(JSON.parse(lines[0])).toMatchObject({
-			event: 'oidc_access_token_rejected',
-			reason: 'verification_failed',
-		});
+		expect(lines.join(' ')).not.toContain(sensitive);
+		expect(lines.join(' ')).not.toContain(token);
+		expect(lines.map((line) => JSON.parse(line))).toMatchObject([
+			{ event: 'oidc_access_token_keys_unavailable', level: 'error' },
+			{ event: 'oidc_access_token_rejected', reason: 'verification_failed' },
+		]);
 	});
 
 	it.each([
@@ -619,7 +703,7 @@ it.each([
 		groups: { claim: '/groups', membership: { prefixes: ['team-'] } },
 	});
 	expect(await auth.authenticate(request(await sign(claims({ groups }))))).toBeNull();
-	const events = vi.mocked(console.log).mock.calls.map(([line]) => JSON.parse(String(line)));
+	const events = logEvents();
 	expect(events).toContainEqual(
 		expect.objectContaining({
 			level: 'error',

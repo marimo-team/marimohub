@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import type { PostgresTlsCapability } from '@marimo-hub/core/ports/database-browser';
 
 const MAX_CA_BYTES = 1024 * 1024;
@@ -23,7 +24,7 @@ export function postgresSslOptions(
 }
 
 export function postgresTlsUnavailable(error: unknown): boolean {
-	if ((error as { marimohubTlsUnavailable?: unknown } | null)?.marimohubTlsUnavailable === true) {
+	if (asRecord(error)?.marimohubTlsUnavailable === true) {
 		return true;
 	}
 	return (

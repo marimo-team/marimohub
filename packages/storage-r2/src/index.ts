@@ -27,13 +27,13 @@ function toObjectBody(r2obj: R2ObjectBody): BucketObjectBody {
 	return {
 		...toObject(r2obj),
 		text: () => r2obj.text(),
-		json: <T>() => r2obj.json<T>(),
+		json: () => r2obj.json<unknown>(),
 		bytes: async () => new Uint8Array(await r2obj.arrayBuffer()),
 	};
 }
 
 export class R2BucketAdapter implements Bucket {
-	constructor(private r2: R2Bucket) {}
+	constructor(private readonly r2: R2Bucket) {}
 
 	readonly multipart: BucketMultipart = {
 		isolatedSessions: true,

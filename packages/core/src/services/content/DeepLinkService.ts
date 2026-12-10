@@ -19,16 +19,17 @@ function sameTarget(a: DeepLinkTarget, b: DeepLinkTarget): boolean {
 }
 
 export class DeepLinkService {
-	async moveNotebook(source: ProjectId, destination: ProjectId, nid: NotebookId): Promise<void> {
+	async moveNotebook(
+		source: ProjectId,
+		destination: ProjectId,
+		nid: NotebookId,
+		bucket = this.bucket,
+	): Promise<void> {
 		const prefix = paths.project(source).notebook(nid).deepLinksPrefix;
-		for (const key of await listAllKeys(this.bucket, prefix)) {
+		for (const key of await listAllKeys(bucket, prefix)) {
 			const slug = key.slice(prefix.length).replace(/\.json$/, '');
-			await putIfAbsent(
-				this.bucket,
-				paths.project(destination).notebook(nid).deepLinkIndex(slug),
-				'',
-			);
-			await withCasRetry(this.bucket, async (cas) => {
+			await putIfAbsent(bucket, paths.project(destination).notebook(nid).deepLinkIndex(slug), '');
+			await withCasRetry(bucket, async (cas) => {
 				const current = await this.read(slug);
 				if (
 					!current ||
@@ -50,8 +51,8 @@ export class DeepLinkService {
 	}
 
 	constructor(
-		private bucket: Bucket,
-		private metrics: Metrics = noopMetrics,
+		private readonly bucket: Bucket,
+		private readonly metrics: Metrics = noopMetrics,
 	) {}
 
 	private slug(value: string): string {

@@ -5,6 +5,7 @@ import type { Session } from '@/types';
 
 const retained = {
 	session_id: 'session',
+	can: { attach: true, stop: true },
 	status: 'running',
 	stop: {
 		id: 'prior',
@@ -87,6 +88,24 @@ describe('safe session stop decisions', () => {
 			expect(decision).not.toHaveBeenCalled();
 		},
 	);
+
+	it('ends recovery if stop permission was revoked before the session read', async () => {
+		const stop = vi.spyOn(apiClient, 'DELETE');
+		vi.spyOn(apiClient, 'GET').mockResolvedValue(
+			state({ ...retained, can: { ...retained.can, stop: false } }),
+		);
+		const decision = vi.fn();
+		await expect(
+			stopSessionSafely(
+				'p',
+				'n',
+				{ recoverSessionId: 's', signal: new AbortController().signal },
+				decision,
+			),
+		).rejects.toMatchObject({ code: 'FORBIDDEN' });
+		expect(stop).not.toHaveBeenCalled();
+		expect(decision).not.toHaveBeenCalled();
+	});
 
 	it('treats a missing session during reconciliation as stopped', async () => {
 		vi.spyOn(apiClient, 'DELETE').mockResolvedValue(success(202));

@@ -60,8 +60,13 @@ Setting the variable implies <code>MARIMOHUB_PROJECT_CREATION=restricted</code>,
 works without group mapping; combining it with <code>MARIMOHUB_PROJECT_CREATION=open</code>
 is rejected at startup.</p>
 <p>An empty value does not require <code>GROUPS_CLAIM</code>. A non-empty value requires the claim and creates a group-derived session entitlement.</p>
-<p>Group sessions last at most one hour by default. This limit bounds the delay
-after an IdP removes a user from a group. Kernels inherit the session JWT expiry
+<p>Group sessions default to one hour. For a 12-hour session, set both limits:</p>
+<pre><code class="language-bash">MARIMOHUB_AUTH_SESSION_TTL_SECONDS=43200
+MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS=43200
+</code></pre>
+<p>The shorter limit applies. Both accept up to 2592000 seconds (30 days). A user
+removed from an IdP group can retain access until the issued session expires.
+The new limits apply on the next sign-in. Kernels inherit the session JWT expiry
 as a fixed authorization deadline. Active editors cannot extend it. Session
 reuse keeps the earliest caller credential deadline. At expiry, the lifecycle
 destroys the kernel and the proxy closes WebSockets. This teardown skips the
@@ -122,7 +127,7 @@ browser login and external access tokens. It records the <code>retained</code> c
 External tokens also log <code>oidc_access_token_rejected</code> with reason
 <code>membership_groups_exceeded</code>.</p>
 <p>Group changes at the IdP take effect when the authenticated groups refresh.
-Existing browser sessions can retain groups until the credential expires, within one hour.
+Existing browser sessions can retain groups until the credential expires.
 External OIDC access tokens use the same selection rules and retain groups until token expiry.
 Personal access tokens, service accounts, background work, and non-OIDC backends have no group source. Their <code>/me</code> response contains <code>groups: []</code>.</p>
 <p>A matching <a href="/auth#idp-groups">project group membership</a> grants its assigned role.
@@ -138,7 +143,7 @@ trusted login-policy module instead:</p>
 <pre><code class="language-bash">MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_BACKEND=library
 MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_LIBRARY=/etc/marimohub/oidc-login-policy.mjs
 # MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_TIMEOUT_SECONDS=5        # 1–30; a timeout denies login
-# MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_SESSION_TTL_SECONDS=3600 # 300–3600
+# MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_SESSION_TTL_SECONDS=3600 # 300–2592000
 </code></pre>
 <p>The built-in adapter still completes all OIDC protocol work: discovery, PKCE,
 state and nonce, ID-token verification, UserInfo subject binding, email
@@ -172,8 +177,8 @@ Its login stage evaluates modules only, not environment-based group mappings.</p
 <p>The optional field keeps login-policy API version <code>1</code>, but older hosts reject
 <code>groups</code> as <code>unknown_result_field</code>. Deploy a host version that supports groups
 on every replica before a module returns them.</p>
-<p>Policy sessions last at most one hour, like group sessions, which bounds the
-delay after an attribute or policy change. A module change requires a server
+<p>Policy sessions default to one hour. Their lifetime is the shorter of the general
+browser-session TTL and the login-policy TTL. Both accept up to 30 days. A module change requires a server
 restart and takes effect on the next login.</p>
 <p>The module controls login eligibility and deployment roles. It cannot see
 projects or notebooks, and entitlements never bypass project-role checks.
@@ -244,16 +249,15 @@ This optional feature supports the API and the Node MCP server. Browser login
 and existing Hub tokens continue to work.</p>
 <p>After you configure OIDC browser login, add these variables:</p>
 <pre><code class="language-dotenv">MARIMOHUB_AUTH_OIDC_ACCESS_TOKENS=on
-MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE=https://hub.example.com/mcp
+MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE=https://hub.example.com/api
 # Optional. Otherwise, the Hub discovers JWKS from the configured OIDC issuer.
 # MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_JWKS_URL=https://accounts.example.com/jwks
 # Optional. Lets issuer-specific scopes grant a preset. See &quot;Scope grants&quot;.
 # MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_SCOPE_GRANTS=marimohub-prod=edit
 </code></pre>
-<p>If MCP is enabled, set the audience to the exact public MCP URL.
-For example, a base URL of <code>https://hub.example.com/hub</code> requires
-<code>https://hub.example.com/hub/mcp</code>. The API accepts this same audience.
-For API-only deployments, choose a Hub resource audience that differs from the browser client ID.</p>
+<p>REST clients use the configured audience. MCP clients use the public MCP URL, including
+any base path (e.g. <code>https://hub.example.com/hub/mcp</code>). For isolation, issue separate
+tokens for each audience. For a shared audience, set the REST audience to the MCP URL.</p>
 <p>The issuer and JWKS endpoint must use HTTPS without embedded credentials.
 Startup fails for incomplete configuration, non-OIDC backends, or custom OIDC login-policy modules.
 The audience, JWKS, and scope-grant variables require <code>MARIMOHUB_AUTH_OIDC_ACCESS_TOKENS=on</code>.</p>
@@ -273,7 +277,7 @@ The audience, JWKS, and scope-grant variables require <code>MARIMOHUB_AUTH_OIDC_
 </tr>
 <tr>
 <td><code>aud</code></td>
-<td>Configured access-token audience. Must not include the browser client ID.</td>
+<td>Includes the endpoint audience. Excludes the browser client ID.</td>
 </tr>
 <tr>
 <td><code>sub</code></td>
@@ -320,8 +324,7 @@ It does not fetch UserInfo or reuse stored group claims for external authenticat
 Missing group claims grant no group entitlements and cannot satisfy a group allowlist.</p>
 <p>The Hub maps <code>sub</code> directly to the existing user ID. The issuer must supply
 the same subject across browser login and external clients. The Hub does not
-link accounts by email or translate pairwise subjects. This feature supports
-user identities, not machine identities or client-credentials grants.</p>
+link accounts by email or translate pairwise subjects. Gateways can use client credentials for <a href="/mcp#gateway-tool-discovery">MCP tool discovery</a>.</p>
 <h4>Scope grants</h4>
 <table>
 <thead>
@@ -349,9 +352,9 @@ user identities, not machine identities or client-credentials grants.</p>
 </tr>
 </tbody>
 </table>
-<p>Clients must request at least one grant scope. Multiple grant scopes combine
+<p>User tokens require at least one grant scope. Multiple grant scopes combine
 their actions. The Hub ignores unrelated scopes and rejects tokens without a
-recognized grant scope. MCP also requires <code>mcp:tools</code>.</p>
+recognized grant scope. Calling MCP tools also requires <code>mcp:tools</code>.</p>
 <p>If the issuer cannot issue scopes with these names, map its own scopes to a
 preset with <code>MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_SCOPE_GRANTS</code>. The value is a
 comma-separated list of <code>scope=preset</code> pairs, where the preset is <code>read</code>, <code>run</code>,
@@ -363,14 +366,13 @@ Startup rejects malformed pairs, unknown presets, invalid scope names, and
 duplicate scopes. It also rejects these reserved scopes:</p>
 <ul>
 <li>any scope that starts with <code>marimohub:</code></li>
-<li><code>mcp:tools</code></li>
+<li><code>mcp:tools</code> and <code>mcp:discover</code></li>
 <li>the identity scopes <code>openid</code>, <code>profile</code>, <code>email</code>, and <code>offline_access</code></li>
 </ul>
 <p>Use dedicated Hub scopes. A mapping applies to every otherwise-valid token with
 that scope, from any OAuth client.</p>
 <p>Discovery metadata and MCP challenges advertise only built-in scopes; clients
-must request custom scopes explicitly. MCP still requires <code>mcp:tools</code>.
-If the issuer cannot issue it, mapped tokens work only with the API.</p>
+must request custom scopes explicitly.</p>
 <p>These scopes belong in the access token. <code>MARIMOHUB_AUTH_OIDC_SCOPES</code> controls
 browser login and does not request scopes for external clients.</p>
 <p>Grants apply to all projects that the user can already access. They cannot

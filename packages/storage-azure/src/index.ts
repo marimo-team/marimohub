@@ -1,3 +1,4 @@
+import { asRecord, isRecord, isStringRecord } from '@marimo-hub/core/validation';
 import { randomUUID } from 'node:crypto';
 import { DefaultAzureCredential } from '@azure/identity';
 import { BlobServiceClient } from '@azure/storage-blob';
@@ -9,7 +10,11 @@ import type {
 } from '@azure/storage-blob';
 import type { TokenCredential } from '@azure/core-auth';
 import { PreconditionFailedError } from '@marimo-hub/core/errors';
-import { assertValidBucketListLimit, compareBucketKeys } from '@marimo-hub/core/ports/bucket';
+import {
+	parseBucketJson,
+	assertValidBucketListLimit,
+	compareBucketKeys,
+} from '@marimo-hub/core/ports/bucket';
 import type {
 	BucketMultipart,
 	Bucket,
@@ -27,13 +32,9 @@ export type AzureStorageConfig =
 	| { container: string; connectionString: string }
 	| { container: string; accountUrl: string; credential?: TokenCredential };
 
-type AzureError = {
-	statusCode?: number;
-	code?: string;
-};
-
 function statusCode(err: unknown): number | undefined {
-	return (err as AzureError)?.statusCode;
+	const status = asRecord(err)?.statusCode;
+	return typeof status === 'number' ? status : undefined;
 }
 
 function isNotFound(err: unknown): boolean {
@@ -46,7 +47,31 @@ function isPreconditionFailed(err: unknown): boolean {
 
 // Create-style conditional uploads can report the collision as BlobAlreadyExists.
 function isAlreadyExists(err: unknown): boolean {
-	return (err as AzureError)?.code === 'BlobAlreadyExists';
+	return asRecord(err)?.code === 'BlobAlreadyExists';
+}
+
+function isUploadOptions(
+	value: unknown,
+): value is Pick<BucketPutOptions, 'httpMetadata' | 'customMetadata'> {
+	return (
+		isRecord(value) &&
+		(value.httpMetadata === undefined ||
+			(isRecord(value.httpMetadata) &&
+				(value.httpMetadata.contentType === undefined ||
+					typeof value.httpMetadata.contentType === 'string'))) &&
+		(value.customMetadata === undefined || isStringRecord(value.customMetadata))
+	);
+}
+
+function parseUploadId(uploadId: string) {
+	const value: unknown = JSON.parse(uploadId);
+	if (
+		!isRecord(value) ||
+		typeof value.id !== 'string' ||
+		(value.options !== undefined && !isUploadOptions(value.options))
+	)
+		throw new Error('Invalid Azure upload ID');
+	return { id: value.id, options: value.options };
 }
 
 function normalizeETag(etag: string | undefined): string {
@@ -152,13 +177,13 @@ export class AzureStorage implements Bucket {
 			return { uploadId: JSON.stringify({ id: crypto.randomUUID(), options }) };
 		},
 		putPart: async (key, uploadId, partNumber, bytes) => {
-			const { id } = JSON.parse(uploadId) as { id: string };
+			const { id } = parseUploadId(uploadId);
 			const etag = btoa(`${id}:${String(partNumber).padStart(6, '0')}`);
 			await this.client.getBlockBlobClient(key).stageBlock(etag, bytes, bytes.byteLength);
 			return { partNumber, etag };
 		},
 		complete: async (key, uploadId, parts) => {
-			const { options } = JSON.parse(uploadId) as { options?: BucketPutOptions };
+			const { options } = parseUploadId(uploadId);
 			await this.client.getBlockBlobClient(key).commitBlockList(
 				parts.map((part) => part.etag),
 				{
@@ -194,7 +219,7 @@ export class AzureStorage implements Bucket {
 				httpMetadata: { contentType: response.contentType },
 				customMetadata: response.metadata,
 				text: async () => decode(),
-				json: async <T = unknown>() => JSON.parse(decode()) as T,
+				json: async () => parseBucketJson(decode()),
 				bytes: async () => bodyBytes,
 			};
 		} catch (err) {

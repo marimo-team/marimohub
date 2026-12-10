@@ -285,11 +285,11 @@ async function grants(
 		notebookLabels: notebook.security_labels,
 	});
 	const [app, edit] = await Promise.all(
-		['app', 'edit'].map((mode) =>
+		(['app', 'edit'] as const).map((mode) =>
 			authorizationService(deps).authorize(user, 'session.start', {
 				kind: 'session-start',
 				project,
-				mode: mode as 'app' | 'edit',
+				mode,
 				notebookLabels: notebook.security_labels,
 			}),
 		),

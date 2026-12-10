@@ -61,6 +61,10 @@ jobs:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         id: buildx
 
+      - name: Test terminal publication requests
+        if: matrix.variant.target == 'release'
+        run: python3 images/marimo-sandbox/test-publish.py
+
       - name: Test OpenCode verification deadlines
         if: matrix.variant.target == 'release'
         run: python3 images/marimo-sandbox/test-opencode-check.py
@@ -129,14 +133,20 @@ jobs:
             done
           '
 
+      - name: Verify bundled marimo-pair skill
+        run: |
+          docker run --rm marimo-sandbox:ci sh -ec '
+            test -L "$HOME/.claude/skills/marimo-pair"
+            test "$HOME/.claude/skills/marimo-pair/SKILL.md" -ef "$HOME/.agents/skills/marimo-pair/SKILL.md"
+          '
+          docker run --rm -v "$PWD/images/marimo-sandbox/test-marimo-pair.py:/tmp/test-marimo-pair.py:ro" marimo-sandbox:ci python /tmp/test-marimo-pair.py
+
       - name: Verify OpenCode variant
         if: matrix.variant.target == 'opencode' || matrix.variant.target == 'tools'
         timeout-minutes: 3
         run: |
           docker run --rm marimo-sandbox:ci opencode --version | grep -F '1.18.17'
           docker run --rm marimo-sandbox:ci jq --version
-          docker run --rm marimo-sandbox:ci test -f /home/appuser/.agents/skills/marimo-pair/SKILL.md
-          docker run --rm -v "$PWD/images/marimo-sandbox/test-marimo-pair.py:/tmp/test-marimo-pair.py:ro" marimo-sandbox:ci python /tmp/test-marimo-pair.py
           docker run --rm \
             --mount "type=bind,src=${PWD}/images/marimo-sandbox/check-opencode.sh,dst=/tmp/check-opencode.sh,readonly" \
             marimo-sandbox:ci timeout --kill-after=5s 120s bash /tmp/check-opencode.sh
@@ -209,11 +219,7 @@ jobs:
       - name: Read marimo version
         id: version
         run: |
-          VERSION="$(sed -n 's/^ARG MARIMO_VERSION=//p' images/marimo-sandbox/Dockerfile)"
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Invalid MARIMO_VERSION: $VERSION"
-            exit 1
-          fi
+          VERSION="$(node scripts/marimo-version.mjs)"
           echo "marimo=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Publish manifests

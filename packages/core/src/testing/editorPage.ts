@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { z } from 'zod';
 import { sha256Hex } from '../internal/sha256';
 import { buildEditorPage } from '../services/runtime/editorPage';
 
@@ -44,7 +45,7 @@ export function editorPageMountConfig(html: string): Record<string, unknown> {
 		} else if (char === '"') quoted = true;
 		else if (char === '{') depth++;
 		else if (char === '}' && --depth === 0)
-			return JSON.parse(html.slice(start, index + 1)) as Record<string, unknown>;
+			return z.record(z.string(), z.unknown()).parse(JSON.parse(html.slice(start, index + 1)));
 	}
 	throw new Error('No mount configuration');
 }

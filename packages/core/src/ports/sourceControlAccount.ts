@@ -1,3 +1,15 @@
+import { UnavailableError } from '../errors';
+
+/** The provider rejected the request before issuing or rotating credentials. */
+export class SourceControlRateLimitError extends UnavailableError {
+	constructor(retryAfterSeconds?: number) {
+		super('Source control authorization is unavailable due to rate limiting', {
+			retryAfterSeconds,
+		});
+		this.name = 'SourceControlRateLimitError';
+	}
+}
+
 export interface SourceControlUserTokens {
 	accessToken: string;
 	refreshToken: string;

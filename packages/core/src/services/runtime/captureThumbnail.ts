@@ -34,6 +34,7 @@ export async function captureThumbnail(
 	workdir = '/workspace',
 	deadlineAt = Date.now() + 10_000,
 ): Promise<void> {
+	if (!notebooks.htmlSnapshots) return;
 	const started = Date.now();
 	const deadline = Math.min(deadlineAt, started + 10_000);
 	const workDeadline = deadline - 500;

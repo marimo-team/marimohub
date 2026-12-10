@@ -21,6 +21,7 @@ import {
 	SECONDARY_SURFACE_IDS,
 	signProxyToken,
 	SurfaceManager,
+	SurfaceForbiddenError,
 	SurfaceNotEnabledError,
 	SurfaceRegistry,
 	SurfaceUnsupportedProviderError,
@@ -176,6 +177,8 @@ async function createSurfaceManager(context: SurfaceFactoryContext): Promise<Sur
 		deps.services.sessions,
 		new SurfaceRegistry(specs),
 		deps.metrics,
+		deps.services.notebooks.agentHistory,
+		deps.backgroundWork,
 	);
 }
 
@@ -188,6 +191,8 @@ export function surfaceStopManager(deps: ApiDeps): SurfaceManager {
 			...SECONDARY_SURFACE_IDS.map((id) => SURFACE_FACTORIES[id].stopSpec()),
 		]),
 		deps.metrics,
+		deps.services.notebooks.agentHistory,
+		deps.backgroundWork,
 	);
 }
 
@@ -216,7 +221,7 @@ function deferSurfaceCompletion(
 	context: SurfaceStartContext,
 ): void {
 	if (!completion) return;
-	const task = completion.catch((error) => logSurfaceStartFailure(context, error));
+	const task = completion.catch((error: unknown) => logSurfaceStartFailure(context, error));
 	void deferOrAwait(deps.backgroundWork, 'surface.start', () => task, deps.metrics, {
 		project_id: context.projectId,
 		notebook_id: context.notebookId,
@@ -239,6 +244,13 @@ interface BeginSurfaceInput {
 
 export async function beginSessionSurface(input: BeginSurfaceInput) {
 	const { deps, session, user, id, workspaceDir, exposure, hostname, appBaseUrl, open } = input;
+	if (
+		session.personal_oauth &&
+		exposure.mode === 'subdomain' &&
+		!deps.sandbox.personalOAuth?.ownerIngress
+	) {
+		throw new SurfaceForbiddenError();
+	}
 	const config = surfaceConfig(deps, id);
 	let basePath: string | undefined;
 	let clientBaseUrl: string | undefined;

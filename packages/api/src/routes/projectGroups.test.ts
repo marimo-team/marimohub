@@ -22,7 +22,11 @@ describe('project group member routes', () => {
 		bucket = await createInitializedBucket();
 		owner = createTestApi({ bucket, deps: { policy: { groupsCarried: true } } }).request;
 		pid = (
-			await expectOk(await owner('POST', '/projects', { name: 'Groups', description: '' }), 201)
+			await expectOk(
+				await owner('POST', '/projects', { name: 'Groups', description: '' }),
+				'projects.create',
+				201,
+			)
 		).id;
 	});
 	function caller(groups: string[] = [GROUP], kind: 'sso' | 'external-access-token' = 'sso') {
@@ -66,21 +70,23 @@ describe('project group member routes', () => {
 				201,
 			);
 			const { request } = caller([GROUP], kind);
-			const detail = await expectOk(await request('GET', `/projects/${pid}`));
+			const detail = await expectOk(await request('GET', `/projects/${pid}`), 'projects.get');
 			expect(detail.your_role).toBe('viewer');
 			expect(detail.members).toContainEqual({ group: GROUP, role: 'viewer' });
 			expect(detail.members.some((m: { email?: string }) => m.email)).toBe(false);
 			expect(await expectOk(await request('GET', `/projects/${pid}/members`))).toEqual(
 				detail.members,
 			);
-			expect((await expectPage(await request('GET', '/projects'))).map((p) => p.id)).toContain(pid);
+			expect(
+				(await expectPage(await request('GET', '/projects'), 'projects.list')).map((p) => p.id),
+			).toContain(pid);
 			await expectOk(await request('GET', '/users/search?q=group'));
 			const removed = caller([]).request;
 			await expectError(await removed('GET', `/projects/${pid}`), 404);
 			await expectError(await removed('GET', '/users/search?q=group'), 403);
-			expect((await expectPage(await removed('GET', '/projects'))).map((p) => p.id)).not.toContain(
-				pid,
-			);
+			expect(
+				(await expectPage(await removed('GET', '/projects'), 'projects.list')).map((p) => p.id),
+			).not.toContain(pid);
 		},
 	);
 	it('carries group roles through app listings, deep links, and notebook guards', async () => {
@@ -148,6 +154,7 @@ describe('project group member routes', () => {
 		);
 		const updated = await expectOk(
 			await owner('PUT', `/projects/${pid}/group-members${groupQuery}`, { role: 'editor' }),
+			'projects.members.groups.update',
 		);
 		expect(updated.members).toContainEqual({ group: GROUP, role: 'editor' });
 		await expectOk(await owner('DELETE', `/projects/${pid}/group-members${groupQuery}`));
@@ -166,7 +173,9 @@ describe('project group member routes', () => {
 					method === 'PUT' ? { role: 'viewer' } : undefined,
 				),
 			);
-			expect((await expectOk(await request('GET', `/projects/${pid}`))).your_role).toBe('editor');
+			expect(
+				(await expectOk(await request('GET', `/projects/${pid}`), 'projects.get')).your_role,
+			).toBe('editor');
 			const before = await bucket.head(paths.project(ProjectId.parse(pid)).meta);
 			await expectError(
 				await request('PUT', `/projects/${pid}/group-members?group=other`, { role: 'manager' }),
@@ -203,6 +212,7 @@ describe('project group member routes', () => {
 		await expectOk(await add('manager'), 201);
 		const other = await expectOk(
 			await owner('POST', '/projects', { name: 'Other', description: '' }),
+			'projects.create',
 			201,
 		);
 		await expectOk(
@@ -210,9 +220,9 @@ describe('project group member routes', () => {
 			201,
 		);
 		const { request } = caller();
-		expect((await expectOk(await request('GET', `/projects/${other.id}`))).your_role).toBe(
-			'viewer',
-		);
+		expect(
+			(await expectOk(await request('GET', `/projects/${other.id}`), 'projects.get')).your_role,
+		).toBe('viewer');
 		const before = await bucket.head(paths.project(ProjectId.parse(other.id)).meta);
 		await expectError(
 			await request('PUT', `/projects/${other.id}/group-members${groupQuery}`, { role: 'manager' }),
@@ -221,7 +231,9 @@ describe('project group member routes', () => {
 		expect((await bucket.head(paths.project(ProjectId.parse(other.id)).meta))?.etag).toBe(
 			before?.etag,
 		);
-		expect((await expectOk(await request('GET', `/projects/${pid}`))).your_role).toBe('manager');
+		expect(
+			(await expectOk(await request('GET', `/projects/${pid}`), 'projects.get')).your_role,
+		).toBe('manager');
 	});
 	it.each(['/team/A&B?C#D+E%2F', '工程/分析', '💡'.repeat(128)])(
 		'round-trips exact group selectors through add, update, and remove: %s',
@@ -230,7 +242,9 @@ describe('project group member routes', () => {
 			const route = `/projects/${pid}/group-members?group=${encodeURIComponent(group)}`;
 			const { request } = caller([group]);
 			await expectOk(await owner('PUT', route, { role: 'editor' }));
-			expect((await expectOk(await request('GET', `/projects/${pid}`))).your_role).toBe('editor');
+			expect(
+				(await expectOk(await request('GET', `/projects/${pid}`), 'projects.get')).your_role,
+			).toBe('editor');
 			await expectOk(await owner('DELETE', route));
 			await expectError(await request('GET', `/projects/${pid}`), 404);
 		},
@@ -239,13 +253,15 @@ describe('project group member routes', () => {
 		await expectOk(await add('manager', 'Team'), 201);
 		await expectOk(await add('viewer', 'team'), 201);
 		expect(
-			(await expectOk(await caller(['team']).request('GET', `/projects/${pid}`))).your_role,
+			(await expectOk(await caller(['team']).request('GET', `/projects/${pid}`), 'projects.get'))
+				.your_role,
 		).toBe('viewer');
 		await expectError(await caller(['TEAM']).request('GET', `/projects/${pid}`), 404);
 		await expectOk(await owner('DELETE', `/projects/${pid}/group-members?group=Team`));
 		await expectError(await caller(['Team']).request('GET', `/projects/${pid}`), 404);
 		expect(
-			(await expectOk(await caller(['team']).request('GET', `/projects/${pid}`))).your_role,
+			(await expectOk(await caller(['team']).request('GET', `/projects/${pid}`), 'projects.get'))
+				.your_role,
 		).toBe('viewer');
 	});
 	it.each(['app-user', 'viewer', 'editor'])(
@@ -285,10 +301,14 @@ describe('project group member routes', () => {
 	});
 	it('rejects unsupported group creation but allows removal after support is disabled', async () => {
 		const disabled = createTestApi({ bucket }).request;
-		expect((await expectOk(await disabled('GET', '/capabilities'))).project_groups).toEqual({
+		expect(
+			(await expectOk(await disabled('GET', '/capabilities'), 'capabilities')).project_groups,
+		).toEqual({
 			available: false,
 		});
-		expect((await expectOk(await owner('GET', '/capabilities'))).project_groups).toEqual({
+		expect(
+			(await expectOk(await owner('GET', '/capabilities'), 'capabilities')).project_groups,
+		).toEqual({
 			available: true,
 		});
 		await expectError(
@@ -336,7 +356,9 @@ describe('project group member routes', () => {
 			201,
 		);
 		await expectOk(await owner('DELETE', `/projects/${pid}/members/other`));
-		expect((await expectOk(await owner('GET', `/projects/${pid}`))).members).toContainEqual({
+		expect(
+			(await expectOk(await owner('GET', `/projects/${pid}`), 'projects.get')).members,
+		).toContainEqual({
 			group: 'other',
 			role: 'viewer',
 		});
@@ -417,9 +439,9 @@ describe('project group member routes', () => {
 		);
 		await drain();
 		expect(deliver).not.toHaveBeenCalled();
-		expect((await expectOk(await caller().request('GET', `/projects/${pid}`))).your_role).toBe(
-			'viewer',
-		);
+		expect(
+			(await expectOk(await caller().request('GET', `/projects/${pid}`), 'projects.get')).your_role,
+		).toBe('viewer');
 	});
 	it('keeps a committed removal revoked when alert delivery fails', async () => {
 		await expectOk(await add(), 201);
@@ -427,7 +449,7 @@ describe('project group member routes', () => {
 		deliver.mockRejectedValueOnce(new Error('webhook unavailable'));
 		await expectOk(await request('DELETE', `/projects/${pid}/group-members${groupQuery}`));
 		await drain();
-		expect(deliver).toHaveBeenCalledTimes(1);
+		expect(deliver).toHaveBeenCalledOnce();
 		await expectError(await caller().request('GET', `/projects/${pid}`), 404);
 	});
 });

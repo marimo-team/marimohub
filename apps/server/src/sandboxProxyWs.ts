@@ -1,11 +1,4 @@
-/**
- * WebSocket forwarding for `proxy` sandbox-exposure mode (Node only).
- *
- * marimo's kernel connection is a WebSocket, which `app.fetch` can't proxy on
- * Node, so we hook the raw server's `upgrade` event. The authorization decision is
- * shared with the HTTP path (`authorizeProxyRequest`); the relay is transparent
- * socket piping. Workers proxy WS natively, so this has no counterpart there.
- */
+import { MAX_TIMER_DELAY_MS } from '@marimo-hub/core/async';
 import http from 'node:http';
 import https from 'node:https';
 import type { Duplex } from 'node:stream';
@@ -18,15 +11,16 @@ import type { ApiDeps } from '@marimo-hub/api';
 import { logEvent } from './log';
 
 type UpgradeServer = { on(event: 'upgrade', listener: UpgradeListener): unknown };
-type UpgradeListener = (req: http.IncomingMessage, socket: Duplex, head: Buffer) => void;
+export type UpgradeListener = (req: http.IncomingMessage, socket: Duplex, head: Buffer) => void;
+export type UnmatchedUpgradeHandler = (
+	...args: Parameters<UpgradeListener>
+) => void | Promise<void>;
 
-/** Reject an upgrade with a minimal HTTP status line, then close the socket. */
 function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
 	socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\n\r\n`);
 	socket.destroy();
 }
 
-/** Build a web `Request` from a Node upgrade request so it can be authorized. */
 function toWebRequest(req: http.IncomingMessage): Request {
 	const host = req.headers.host ?? 'localhost';
 	const headers = new Headers();
@@ -45,13 +39,11 @@ export interface SandboxProxyHandle {
 	readonly size: number;
 }
 
-/**
- * Attach the `/proxy/<token>/…` WebSocket forwarder. A no-op unless proxy exposure
- * is configured; non-proxy upgrade paths are left for any other WS handling.
- */
+/** Node dispatches WebSocket upgrades outside the HTTP request handler. */
 export function attachSandboxProxyUpgrade(
 	server: UpgradeServer,
 	deps: ApiDeps,
+	onUnmatched?: UnmatchedUpgradeHandler,
 ): SandboxProxyHandle {
 	const sockets = new Set<Duplex>();
 	const handle: SandboxProxyHandle = {
@@ -65,13 +57,16 @@ export function attachSandboxProxyUpgrade(
 	};
 	const track = (socket: Duplex) => {
 		sockets.add(socket);
-		socket.once('close', () => sockets.delete(socket));
+		const untrack = () => sockets.delete(socket);
+		socket.once('close', untrack);
+		return untrack;
 	};
 	if (deps.sandbox.exposure?.mode !== 'proxy') return handle;
 
 	server.on('upgrade', (req, clientSocket, head) => {
-		clientSocket.on('error', () => clientSocket.destroy());
-		track(clientSocket);
+		const onError = () => clientSocket.destroy();
+		clientSocket.on('error', onError);
+		const untrack = track(clientSocket);
 
 		let request: Request;
 		try {
@@ -81,18 +76,20 @@ export function attachSandboxProxyUpgrade(
 			return;
 		}
 		authorizeProxyRequest(request, deps)
-			.then((decision) => {
-				// `pass` means this isn't a kernel route — leave it for any other handler.
-				if (decision.kind === 'pass') return;
+			.then(async (decision) => {
+				if (decision.kind === 'pass') {
+					await onUnmatched?.(req, clientSocket, head);
+					clientSocket.off('close', untrack);
+					untrack();
+					clientSocket.off('error', onError);
+					return;
+				}
 				if (decision.kind === 'reject') {
 					rejectUpgrade(clientSocket, decision.status, decision.code);
 					return;
 				}
-				const remainingAuthorizationMs =
-					decision.authorizationDeadline === undefined
-						? undefined
-						: decision.authorizationDeadline - Date.now();
-				if (remainingAuthorizationMs !== undefined && remainingAuthorizationMs <= 0) {
+				const deadline = decision.authorizationDeadline;
+				if (deadline !== undefined && deadline <= Date.now()) {
 					rejectUpgrade(clientSocket, 410, 'GONE');
 					return;
 				}
@@ -147,15 +144,24 @@ export function attachSandboxProxyUpgrade(
 				};
 				clientSocket.on('close', handleClientClose);
 				if (clientSocket.destroyed) handleClientClose();
-				if (remainingAuthorizationMs !== undefined) {
-					authorizationTimer = setTimeout(() => {
+				if (deadline !== undefined && !clientClosed) {
+					const enforceDeadline = () => {
+						const remaining = deadline - Date.now();
+						if (remaining > 0) {
+							authorizationTimer = setTimeout(
+								enforceDeadline,
+								Math.min(remaining, MAX_TIMER_DELAY_MS),
+							);
+							authorizationTimer.unref();
+							return;
+						}
 						authorizationExpired = true;
 						authorizationTimer = undefined;
 						proxyReq.destroy();
 						kernelSocket?.destroy();
 						clientSocket.destroy();
-					}, remainingAuthorizationMs);
-					authorizationTimer.unref();
+					};
+					enforceDeadline();
 				}
 
 				// Kernel answered without upgrading (e.g. 4xx) — relay the status, close.
@@ -205,13 +211,13 @@ export function attachSandboxProxyUpgrade(
 				});
 				proxyReq.end();
 			})
-			.catch((err) => {
+			.catch((err: unknown) => {
 				logEvent({
 					level: 'error',
 					event: 'sandbox_proxy_ws_error',
 					error: err instanceof Error ? err.message : String(err),
 				});
-				rejectUpgrade(clientSocket, 500, 'Internal Server Error');
+				if (!clientSocket.destroyed) rejectUpgrade(clientSocket, 500, 'Internal Server Error');
 			});
 	});
 	return handle;

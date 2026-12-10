@@ -1,4 +1,4 @@
-import { externalTokenGrant } from '@marimo-hub/core/token-grants';
+import { MCP_DISCOVERY_SCOPE, externalTokenGrant } from '@marimo-hub/core/token-grants';
 import type { TokenGrantPreset } from '@marimo-hub/core/token-grants';
 import type { AuthenticatedPrincipal } from '@marimo-hub/core/ports/auth';
 import { admitOidcIdentity } from './admission';
@@ -7,8 +7,8 @@ import { validSubject } from './claims';
 
 const TOKEN_TYPES = new Set(['jwt', 'at+jwt', 'application/at+jwt']);
 const MAX_SCOPE_LENGTH = 8192;
-const SCOPE_TOKEN = /^[\x21\x23-\x5b\x5d-\x7e]+$/;
-const SCOPE_LIST = /^[\x21\x23-\x5b\x5d-\x7e]+(?: [\x21\x23-\x5b\x5d-\x7e]+)*$/;
+const SCOPE_TOKEN = /^[\u0021\u0023-\u005b\u005d-\u007e]+$/;
+const SCOPE_LIST = /^[\u0021\u0023-\u005b\u005d-\u007e]+(?: [\u0021\u0023-\u005b\u005d-\u007e]+)*$/;
 
 export interface AccessTokenPolicy {
 	audience: string;
@@ -19,6 +19,7 @@ export interface AccessTokenPolicy {
 }
 export type AccessTokenRejection =
 	| 'invalid_token'
+	| 'invalid_audience'
 	| 'verification_failed'
 	| 'invalid_claims'
 	| 'admission_denied'
@@ -71,26 +72,39 @@ export function parseAccessTokenScopes(value: unknown): string[] | null {
 	return [...new Set(value.split(' '))];
 }
 
-/** Signature, issuer, audience, and nbf must be verified before mapping claims to a principal. */
-export function principalFromVerifiedAccessToken(
+export function verifiedAccessTokenClaims(
 	payload: Record<string, unknown>,
 	typ: unknown,
-	policy: AccessTokenPolicy,
+	policy: Pick<AccessTokenPolicy, 'browserClientId' | 'maxLifetimeSeconds'>,
 	now: number,
-): PrincipalResult {
+) {
 	if (
 		payload.cnf !== undefined ||
 		(typ !== undefined && (typeof typ !== 'string' || !TOKEN_TYPES.has(typ.toLowerCase()))) ||
+		!validSubject(payload.sub) ||
 		!validSubject(payload.client_id)
 	) {
-		return { error: 'invalid_claims' };
+		return null;
 	}
 	// ID tokens target OAuth clients; access tokens target the Hub resource.
 	const audiences = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
-	if (audiences.includes(policy.browserClientId)) return { error: 'invalid_claims' };
+	if (
+		audiences.includes(policy.browserClientId) ||
+		!audiences.every((value) => typeof value === 'string' && value.length > 0)
+	)
+		return null;
 	const expiresAt = tokenExpiry(payload.iat, payload.exp, now, policy.maxLifetimeSeconds);
 	const scopes = parseAccessTokenScopes(payload.scope);
-	if (!expiresAt || !scopes) return { error: 'invalid_claims' };
+	if (!expiresAt || !scopes) return null;
+	return { payload, scopes, expiresAt, clientId: payload.client_id, audiences };
+}
+
+export function principalFromVerifiedAccessToken(
+	claims: NonNullable<ReturnType<typeof verifiedAccessTokenClaims>>,
+	policy: AccessTokenPolicy,
+): PrincipalResult {
+	const { payload, scopes, expiresAt, clientId } = claims;
+	if (scopes.includes(MCP_DISCOVERY_SCOPE)) return { error: 'invalid_claims' };
 	const admission = admitOidcIdentity(payload, policy.admission);
 	if ('error' in admission) {
 		if (admission.error === 'too_many_groups')
@@ -107,7 +121,7 @@ export function principalFromVerifiedAccessToken(
 				kind: 'external-access-token',
 				expiresAt,
 				grant,
-				oauth: { clientId: payload.client_id, resource: policy.audience, scopes },
+				oauth: { clientId, resource: policy.audience, scopes },
 			},
 		},
 	};

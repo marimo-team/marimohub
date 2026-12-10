@@ -100,9 +100,8 @@ MARIMOHUB_COMPUTE_PROFILE_OVERRIDE="editors"
   in capacity and namespace quota planning.
 
 - Use `<type>[:<count>]` for GPU values. Examples include `A100`, `T4:2`, and
-  `A100-80GB:4`. The maximum count is 8. The Modal backend applies GPU values
-  when it creates a sandbox. Other backends ignore GPU values and log a startup
-  warning. They continue to apply supported CPU and memory values.
+  `A100-80GB:4`. The maximum count is 8. CoreWeave and Modal apply GPU requests at sandbox creation.
+  On CoreWeave, `ANY:2` requests two GPUs of any available type.
 - Profile names are stable identifiers. Renaming is remove-and-add; CPU, memory,
   and GPU values under an existing name can be changed freely.
 - Changes apply on the next session start. Running kernels keep their current
@@ -212,7 +211,7 @@ and [Sandbox image](./sandbox-image.md).
 
 ## Warm sandbox pools
 
-CoreWeave and Kubernetes support opt-in [warm sandbox pools](./warm-pools.md). Pools keep the default image running for faster editor and app startup.
+CoreWeave and Kubernetes support opt-in [warm sandbox pools](./warm-pools.md). Pools keep configured profile and image pairs ready for faster editor and app startup.
 
 ### Warm pool transport preconnection
 

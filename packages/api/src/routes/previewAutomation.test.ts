@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	createServices,
@@ -34,19 +35,6 @@ const SHA = 'a'.repeat(40);
 const NEXT = 'b'.repeat(40);
 const THIRD = 'c'.repeat(40);
 const FOURTH = 'd'.repeat(40);
-type Result = {
-	state: string;
-	pending: boolean;
-	items: {
-		id: string;
-		name: string;
-		target_commit: string;
-		eager: boolean;
-		expires_at: string | null;
-		preparation: string;
-		commit?: string;
-	}[];
-};
 
 beforeEach(async () => {
 	const bucket = await createInitializedBucket();
@@ -121,8 +109,9 @@ async function reconcile(
 	policy = {},
 	action: 'opened' | 'synchronize' | 'reopened' | 'closed' = 'synchronize',
 ) {
-	return expectOk<Result>(
+	return expectOk(
 		await api.request('POST', `${base}/reconcile`, event(order, commit, policy, action)),
+		'notebooks.previews.reconcile',
 		202,
 	);
 }
@@ -148,12 +137,13 @@ function headWrites() {
 }
 
 async function createLazyBranch() {
-	return expectOk<{ id: string }>(
+	return expectOk(
 		await api.request('POST', base, {
 			name: 'Lazy branch',
 			source: { type: 'branch', branch: 'feature/chart' },
 			eager: false,
 		}),
+		'notebooks.previews.create',
 		202,
 	);
 }
@@ -254,10 +244,16 @@ describe('PR preview automation', () => {
 		const first = await reconcile(1, SHA, policy);
 		await reconcile(3, THIRD, policy);
 		const result = await reconcile(2, NEXT, policy);
-		expect(result.items.map((item) => item.target_commit).sort()).toEqual([NEXT, THIRD]);
+		expect(
+			result.items
+				.map((item) => z.string().parse(item.target_commit))
+				.sort((a, b) => a.localeCompare(b)),
+		).toEqual([NEXT, THIRD]);
 		expect((await record(first.items[0].id)).state).toBe('deleting');
 		expect(
-			(await reconcile(1, SHA, policy)).items.map((item) => item.target_commit).sort(),
+			(await reconcile(1, SHA, policy)).items
+				.map((item) => z.string().parse(item.target_commit))
+				.sort((a, b) => a.localeCompare(b)),
 		).toEqual([NEXT, THIRD]);
 		expect((await reconcile(2, NEXT, policy)).items).toHaveLength(2);
 	});
@@ -307,11 +303,11 @@ describe('PR preview automation', () => {
 		expect(reader.fetchWorkspace).not.toHaveBeenCalled();
 		await expectOk(await api.request('POST', `${base}/${first.id}/prepare`), 202);
 		await prepare(first.id);
-		expect(reader.fetchWorkspace).toHaveBeenCalledTimes(1);
+		expect(reader.fetchWorkspace).toHaveBeenCalledOnce();
 		head = NEXT;
 		await reconcile(2, NEXT, { eager: false });
 		await prepare(first.id);
-		expect(reader.fetchWorkspace).toHaveBeenCalledTimes(1);
+		expect(reader.fetchWorkspace).toHaveBeenCalledOnce();
 		expect((await record(first.id)).preparation).toBe('deferred');
 		expect((await record(first.id)).current?.commit).toBe(SHA);
 		await expectOk(await api.request('POST', `${base}/${first.id}/prepare`), 202);
@@ -380,8 +376,9 @@ describe('PR preview automation', () => {
 	});
 
 	it('switches policy without touching manual previews', async () => {
-		const manual = await expectOk<{ id: string }>(
+		const manual = await expectOk(
 			await api.request('POST', base, { name: 'manual', source: { type: 'commit', commit: SHA } }),
+			'notebooks.previews.create',
 			202,
 		);
 		const sticky = (await reconcile(1)).items[0];
@@ -658,7 +655,7 @@ describe('PR preview automation', () => {
 		await expectOk(await api.request('POST', `${base}/${first.id}/prepare`), 202);
 		expect((await record(first.id)).next_attempt_at).toBe(failed.next_attempt_at);
 		await api.deps.services.previews.preparePending(api.deps.sourceControl!);
-		expect(reader.fetchWorkspace).toHaveBeenCalledTimes(1);
+		expect(reader.fetchWorkspace).toHaveBeenCalledOnce();
 		vi.spyOn(Date, 'now').mockReturnValue(failed.next_attempt_at! + 1);
 		await expectOk(await api.request('POST', `${base}/${first.id}/prepare`), 202);
 		expect((await record(first.id)).next_attempt_at).toBe(0);
@@ -699,6 +696,21 @@ describe('PR preview automation', () => {
 		expect((await groups())[0].checked_at).toBe(now + 61 * 60_000);
 	});
 
+	it('keeps an open preview when maintenance is cancelled during an overdue PR check', async () => {
+		const first = (await reconcile(1)).items[0];
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 8 * 86_400_000);
+		const controller = new AbortController();
+		vi.mocked(reader.getPullRequest!).mockImplementationOnce(async (_repo, _number, options) => {
+			controller.abort();
+			options?.signal?.throwIfAborted();
+			return { number: 1, state, branch: 'feature/chart', commit: head, sameRepository: true };
+		});
+
+		await api.deps.services.previews.preparePending(api.deps.sourceControl!, controller.signal);
+		expect(controller.signal.aborted).toBe(true);
+		expect((await record(first.id)).state).toBe('active');
+	});
+
 	it('closes a group that was never verified for seven days', async () => {
 		const first = (await reconcile(1)).items[0];
 		vi.mocked(reader.getPullRequest!).mockRejectedValue(new NotFoundError('PR unavailable'));
@@ -732,11 +744,12 @@ describe('PR preview automation', () => {
 		'reads the project head once per maintenance pass with %s previews',
 		async (kind) => {
 			if (kind === 'manual') {
-				const manual = await expectOk<{ id: string }>(
+				const manual = await expectOk(
 					await api.request('POST', base, {
 						name: 'manual',
 						source: { type: 'commit', commit: SHA },
 					}),
+					'notebooks.previews.create',
 					202,
 				);
 				await prepare(manual.id);
@@ -822,9 +835,9 @@ describe('PR preview automation', () => {
 			await preparing;
 		}
 		expect((await record(first.id)).current?.commit).toBe(SHA);
-		expect(reader.fetchWorkspace).toHaveBeenCalledTimes(1);
+		expect(reader.fetchWorkspace).toHaveBeenCalledOnce();
 		await prepare(first.id);
-		expect(reader.fetchWorkspace).toHaveBeenCalledTimes(1);
+		expect(reader.fetchWorkspace).toHaveBeenCalledOnce();
 	});
 
 	it('reads project membership once per list and rechecks once per materialization batch', async () => {
@@ -833,7 +846,7 @@ describe('PR preview automation', () => {
 		await reconcile(3, THIRD, { mode: 'commits' });
 		const project = vi.spyOn(api.deps.services.previews.store, 'project');
 		expect(await api.deps.services.previews.list(pid, nid)).toHaveLength(3);
-		expect(project).toHaveBeenCalledTimes(1);
+		expect(project).toHaveBeenCalledOnce();
 		project.mockClear();
 		expect(await api.deps.services.previews.projectRecords(pid, nid)).toHaveLength(3);
 		expect(project).toHaveBeenCalledTimes(2);
@@ -879,12 +892,13 @@ describe('PR preview automation', () => {
 	});
 
 	it('does not carry duplicate demand from an active download into the next branch head', async () => {
-		const first = await expectOk<{ id: string }>(
+		const first = await expectOk(
 			await api.request('POST', base, {
 				name: 'Lazy branch',
 				source: { type: 'branch', branch: 'feature/chart' },
 				eager: false,
 			}),
+			'notebooks.previews.create',
 			202,
 		);
 		await expectOk(await api.request('POST', `${base}/${first.id}/prepare`), 202);
@@ -908,7 +922,7 @@ describe('PR preview automation', () => {
 			preparation: 'deferred',
 			current: { commit: SHA },
 		});
-		expect(reader.fetchWorkspace).toHaveBeenCalledTimes(1);
+		expect(reader.fetchWorkspace).toHaveBeenCalledOnce();
 	});
 	it('persists a closure observed during the final membership check before cleanup', async () => {
 		const first = (await reconcile(1)).items[0];

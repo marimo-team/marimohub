@@ -284,9 +284,10 @@ describe('GCS object uploads', () => {
 	});
 
 	it('publishes bounded resumable ranges with explicit service-account credentials', async () => {
-		const privateKey = generateKeyPairSync('rsa', { modulusLength: 2048 })
-			.privateKey.export({ format: 'pem', type: 'pkcs8' })
-			.toString();
+		const privateKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+			format: 'pem',
+			type: 'pkcs8',
+		});
 		const requests: RequestInit[] = [];
 		const target = browser((async (url, init) => {
 			if (String(url) === 'https://oauth2.googleapis.com/token')

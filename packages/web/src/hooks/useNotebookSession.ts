@@ -1,31 +1,27 @@
 import { SessionKeptRunningError } from '@/api/sessionStop';
+import { errorMessage } from '@/lib/errors';
 import { prefetchMarimoAssets } from '@/lib/marimoAssets';
 import { useSandboxPreconnect } from './useSandboxPreconnect';
 import { leaveAppVisit } from '@/api/sessionVisits';
 import { MAX_TIMER_DELAY_MS } from '@marimo-hub/core/async';
 import { APP_HEARTBEAT_INTERVAL_MS } from '@marimo-hub/core/constants';
-import { heartbeatRetryDelay } from '@/api/sessionRetryPolicy';
+import { useSessionHeartbeat } from './useSessionHeartbeat';
 import { useAsyncLoop } from './useAsyncLoop';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { RetainedEditorContext } from '@/context/RetainedEditorContext';
 import { apiClient, apiData, ApiRequestError } from '@/api/client';
 import {
+	getEditorSessionState,
 	useRestartApp,
 	useStartSession,
 	useStartSessionWithDefault,
 	useStopSession,
 } from '@/api/hooks';
-import { userKeys } from '@/api/queryKeys';
 import { isNotFoundError } from '@/api/request';
 import { useGeneration } from '@/hooks/useGeneration';
-import type { Session, User } from '@/types';
+import type { Session } from '@/types';
 import type { SandboxStartupSnapshot } from '@marimo-hub/core/ports/sandbox';
-import {
-	EDITOR_HEARTBEAT_INTERVAL_MS,
-	sessionStartPollDelayMs,
-	sessionStartupDeadlineMs,
-} from '@/lib/sessions';
+import { sessionStartPollDelayMs, sessionStartupDeadlineMs } from '@/lib/sessions';
 
 const DEFAULT_APP_HEARTBEAT_INTERVAL_SECONDS = APP_HEARTBEAT_INTERVAL_MS / 1000;
 
@@ -40,9 +36,9 @@ export interface SessionError {
 	generic?: boolean;
 }
 
-function toSessionError(err: Error): SessionError {
+function toSessionError(err: unknown): SessionError {
 	return {
-		message: err.message,
+		message: errorMessage(err),
 		code: err instanceof ApiRequestError ? err.code : undefined,
 		kind: 'request',
 	};
@@ -61,6 +57,7 @@ export interface NotebookSession {
 	error: SessionError | null;
 	/** Provisioning: the start request is in flight, or the kernel is booting. */
 	isProvisioning: boolean;
+	isRecoveringStop: boolean;
 	/** Running with a usable preview URL. */
 	isRunning: boolean;
 	/** The sandbox iframe URL once running, or while the saved notebook shows during startup. */
@@ -115,7 +112,6 @@ export function useNotebookSession(
 	// Stop/restart failures render inline (session panel), never as a toast.
 	const stopSession = useStopSession(projectId, notebookId, { suppressErrorToast: true });
 	const restartApp = useRestartApp(projectId, notebookId, { suppressErrorToast: true });
-	const queryClient = useQueryClient();
 
 	const [session, setSession] = useState<Session | null>(null);
 	useSandboxPreconnect(session?.sandbox_url);
@@ -126,7 +122,7 @@ export function useNotebookSession(
 	const [defaultRetryAttempted, setDefaultRetryAttempted] = useState(false);
 	// StrictMode can orphan the mutation observer during its mount/remount cycle,
 	// leaving `startSession.isPending` stuck. Track this request independently.
-	const [starting, setStarting] = useState(false);
+	const [admissionPhase, setAdmissionPhase] = useState<'starting' | 'recovering' | null>(null);
 	const [startup, setStartup] = useState<StartupProgressView>();
 	const [savedNotebookUrl, setSavedNotebookUrl] = useState<string>();
 	// Keep the loading panel visible while teardown or replacement precedes admission.
@@ -195,6 +191,25 @@ export function useNotebookSession(
 		[mode, commitSession, invalidateSession],
 	);
 
+	const handleStopError = useCallback(
+		(error: unknown) => {
+			if (!(error instanceof SessionKeptRunningError)) {
+				setError(toSessionError(error));
+			} else if (error.session.status === 'expired' || !error.session.can.attach) {
+				commitSession(null);
+				setError({
+					kind: 'request',
+					message:
+						'The editor still holds unsaved changes. Select Retry to review the save options.',
+				});
+			} else {
+				commitSession(error.session);
+				setError(null);
+			}
+		},
+		[commitSession],
+	);
+
 	const startWithMutation = useCallback(
 		(mutation: typeof startSession) => {
 			setDiagnosticSession(null);
@@ -204,7 +219,7 @@ export function useNotebookSession(
 			setError(null);
 			setEnded(null);
 			setEndedByUserId(null);
-			setStarting(true);
+			setAdmissionPhase('starting');
 			setStartup(undefined);
 			setSavedNotebookUrl(undefined);
 			void prefetchMarimoAssets(marimoAssetUrl);
@@ -235,65 +250,60 @@ export function useNotebookSession(
 							leaveAppVisit(projectId, notebookId, data);
 							return;
 						}
-						setStarting(false);
+						setAdmissionPhase(null);
 						if (data.status === 'running' && !data.sandbox_url) {
 							concludeAccessLost(data.can?.attach ?? false);
 							return;
 						}
 						commitSession(data);
 					},
-					async (err) => {
+					async (err: unknown) => {
 						if (!mountedRef.current || controller.signal.aborted || !generation.isCurrent(gen))
 							return;
-						setStarting(false);
+
 						if (
 							mode === 'edit' &&
 							err instanceof ApiRequestError &&
 							['CONFLICT', 'EDIT_SESSION_RETIRING'].includes(err.code)
 						) {
-							const page = await apiData(
-								apiClient.GET('/api/v1/projects/{pid}/sessions', {
-									params: { path: { pid: projectId } },
-								}),
+							setAdmissionPhase('recovering');
+							const state = await getEditorSessionState(
+								projectId,
+								notebookId,
+								controller.signal,
 							).catch(() => null);
 							if (!mountedRef.current || !generation.isCurrent(gen)) return;
-							// `can.stop` also covers managers; never resume a stop of someone else's session.
-							const userId = queryClient.getQueryData<User | null>(userKeys.me())?.id;
-							const retained = page?.items.find(
-								(item) =>
-									item.notebook_id === notebookId &&
-									item.stop &&
-									item.stop.outcome !== 'stopped' &&
-									item.can.stop &&
-									!!userId &&
-									item.user_id === userId,
-							);
-							if (retained) {
-								commitSession(retained);
-								stopSession.mutate(retained.session_id, {
-									onSuccess: () => {
-										if (generation.isCurrent(gen)) commitSession(null);
-									},
-									onError: (error) => {
-										if (!generation.isCurrent(gen)) return;
-										if (error instanceof SessionKeptRunningError) commitSession(error.session);
-										else setError(toSessionError(error));
-									},
-								});
+							if (state?.recoverable_session_id) {
+								try {
+									await stopSession.mutateAsync({
+										recoverSessionId: state.recoverable_session_id,
+										signal: controller.signal,
+									});
+									if (controller.signal.aborted || !generation.isCurrent(gen)) return;
+									commitSession(null);
+									setEnded('terminated');
+								} catch (error) {
+									if (controller.signal.aborted || !generation.isCurrent(gen)) return;
+									handleStopError(error);
+								} finally {
+									if (!controller.signal.aborted && generation.isCurrent(gen))
+										setAdmissionPhase(null);
+								}
 								return;
 							}
 						}
+						setAdmissionPhase(null);
 						setError(toSessionError(err));
 					},
 				);
 		},
 		[
 			concludeAccessLost,
+			handleStopError,
 			commitSession,
 			generation,
 			invalidateSession,
 			stopSession,
-			queryClient,
 			projectId,
 			notebookId,
 			mode,
@@ -317,7 +327,7 @@ export function useNotebookSession(
 	const stop = useCallback(async (): Promise<boolean> => {
 		const s = sessionRef.current;
 		const gen = invalidateSession();
-		setStarting(false);
+		setAdmissionPhase(null);
 		setRestarting(false);
 		if (restarting) {
 			commitSession(null);
@@ -335,15 +345,10 @@ export function useNotebookSession(
 				commitSession(null);
 				return true;
 			}
-			if (err instanceof SessionKeptRunningError) {
-				commitSession(err.session);
-				setError(null);
-				return false;
-			}
-			setError(toSessionError(err as Error));
+			handleStopError(err);
 			return false;
 		}
-	}, [stopSession, commitSession, generation, invalidateSession, restarting]);
+	}, [stopSession, handleStopError, commitSession, generation, invalidateSession, restarting]);
 
 	const restart = useCallback(() => {
 		const s = sessionRef.current;
@@ -370,18 +375,22 @@ export function useNotebookSession(
 						start();
 						return;
 					}
-					if (err instanceof SessionKeptRunningError) {
-						commitSession(err.session);
-						setError(null);
-						return;
-					}
-					setError(toSessionError(err));
+					handleStopError(err);
 				},
 			});
 		} else {
 			start();
 		}
-	}, [stopSession, restartApp, mode, start, commitSession, generation, invalidateSession]);
+	}, [
+		stopSession,
+		restartApp,
+		mode,
+		start,
+		handleStopError,
+		commitSession,
+		generation,
+		invalidateSession,
+	]);
 
 	// Start once, on the first enabled render (guarded so strict-mode's
 	// double-invoke doesn't provision two sandboxes).
@@ -555,49 +564,15 @@ export function useNotebookSession(
 		(!!session?.stop && session.stop.outcome !== 'stopped') ||
 		(mode === 'app' && session?.status === 'starting');
 
-	const sendHeartbeat = async (signal: AbortSignal): Promise<number | null> => {
-		const current = sessionRef.current;
-		if (!current || !heartbeatActive) return null;
-		const gen = generation.current();
-		try {
-			const next = await apiData(
-				apiClient.POST('/api/v1/projects/{pid}/notebooks/{nid}/sessions/{sid}/heartbeat', {
-					signal,
-					timeout: 10_000,
-					...(mode === 'app' && current.app_assignment ? { body: current.app_assignment } : {}),
-					params: { path: { pid: projectId, nid: notebookId, sid: current.session_id } },
-				}),
-			);
-			if (!signal.aborted && generation.isCurrent(gen)) updateRunningSession(next);
-		} catch (error) {
-			if (signal.aborted || !generation.isCurrent(gen)) return null;
-			if (isNotFoundError(error)) concludeSession('gone');
-			else if (error instanceof ApiRequestError && error.status === 403) concludeAccessLost();
-			else if (error instanceof ApiRequestError && error.code === 'APP_ASSIGNMENT_EXPIRED')
-				concludeSession('expired');
-			else return error instanceof ApiRequestError ? (error.retryAfterMs ?? 0) : 0;
-		}
-		return null;
-	};
-	const heartbeatSessionId = heartbeatActive ? session?.session_id : undefined;
-	const heartbeatKey = useMemo(
-		() => (heartbeatSessionId ? { heartbeatSessionId, mode, appHeartbeatIntervalSeconds } : null),
-		[heartbeatSessionId, mode, appHeartbeatIntervalSeconds],
-	);
-	useAsyncLoop({
-		key: heartbeatKey,
-		initial: { failures: 0, retryAfter: 0 },
-		delay: ({ failures, retryAfter }) => {
-			const interval =
-				mode === 'app'
-					? appHeartbeatIntervalSeconds * 1000 * (0.8 + Math.random() * 0.2)
-					: EDITOR_HEARTBEAT_INTERVAL_MS;
-			return heartbeatRetryDelay(failures, interval, retryAfter, Math.random());
-		},
-		step: async ({ failures }, signal) => {
-			const failureDelay = await sendHeartbeat(signal);
-			return { failures: failureDelay === null ? 0 : failures + 1, retryAfter: failureDelay ?? 0 };
-		},
+	useSessionHeartbeat({
+		pid: projectId,
+		nid: notebookId,
+		sid: heartbeatActive ? session?.session_id : undefined,
+		appIntervalSeconds: mode === 'app' ? appHeartbeatIntervalSeconds : undefined,
+		assignment: mode === 'app' ? session?.app_assignment : undefined,
+		generation,
+		onSession: updateRunningSession,
+		onEnded: (reason) => (reason === 'forbidden' ? concludeAccessLost() : concludeSession(reason)),
 		onError: onLoopError,
 	});
 
@@ -633,7 +608,7 @@ export function useNotebookSession(
 		[commitSession],
 	);
 
-	const isProvisioning = restarting || starting || session?.status === 'starting';
+	const isProvisioning = restarting || admissionPhase !== null || session?.status === 'starting';
 	useEffect(() => {
 		if (isProvisioning) void prefetchMarimoAssets(marimoAssetUrl);
 	}, [isProvisioning, marimoAssetUrl]);
@@ -641,7 +616,8 @@ export function useNotebookSession(
 		(session?.status === 'running' || (!!session?.stop && session.stop.outcome !== 'stopped')) &&
 		!!session?.sandbox_url;
 	// Only this client's own start request announces the page, so it never outlives that request.
-	const showsSavedNotebook = !isRunning && starting && !error && !!savedNotebookUrl;
+	const showsSavedNotebook =
+		!isRunning && admissionPhase === 'starting' && !error && !!savedNotebookUrl;
 	const reportRetentionReady = useContext(RetainedEditorContext);
 	useEffect(
 		() => reportRetentionReady?.(isRunning ? session?.session_id : undefined),
@@ -650,7 +626,8 @@ export function useNotebookSession(
 
 	return {
 		acknowledgeWorkingBranchSave,
-		startup: starting ? startup : undefined,
+		startup: admissionPhase === 'starting' ? startup : undefined,
+		isRecoveringStop: admissionPhase === 'recovering',
 		session,
 		diagnosticSession,
 		error,

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { NotFoundError, UnavailableError, ValidationError } from '../../../errors';
-import { asRecord } from '../../../internal/validation';
+import { asRecord, isRecord } from '../../../internal/validation';
 import type {
 	BrowsePageRequest,
 	IntegrationProbe,
@@ -11,6 +11,7 @@ import type {
 import { INTEGRATIONS_DIR } from '../bundle';
 import type { DuckDBHttpAccess } from '../data-preview/programs';
 import { sqlIdentifier, sqlLiteral } from '../data-preview/sql';
+import type { RenderInput } from '../sdk';
 import { basicAuthHeader, defineIntegration, probeErrorDetails } from '../sdk';
 import { zSecret } from '../secretFields';
 import {
@@ -42,11 +43,18 @@ import {
 	readinessCheck,
 	s3EndpointReadiness,
 } from './duckdbS3';
+import {
+	deviceAuthorization,
+	PERSONAL_HTTPS_ENDPOINT,
+	PERSONAL_SIGN_IN_REASON,
+	renderPersonalConnection,
+} from './deviceAuthorization';
 
 const httpUrl = httpUrlField;
 
 const authSchema = z.discriminatedUnion('method', [
 	z.strictObject({ method: z.literal('none') }),
+	deviceAuthorization,
 	z.strictObject({ method: z.literal('bearer_token'), token: zSecret() }),
 	z.strictObject({
 		method: z.literal('basic'),
@@ -209,7 +217,24 @@ export const icebergRest = defineIntegration({
 		extra_properties: { group: 'Advanced', order: 41, advanced: true, widget: 'kv-pairs' },
 	},
 
+	usesPersonalOAuth: (config) => config.auth.method === 'oauth2_device_code',
+
 	validate(config) {
+		if (
+			config.auth.method === 'oauth2_device_code' &&
+			(!PERSONAL_HTTPS_ENDPOINT.test(config.uri) ||
+				config.allow_insecure_transport ||
+				config.storage.scheme !== 'catalog' ||
+				config.access_delegation !== 'vended_credentials' ||
+				Object.keys(config.tls).length > 0 ||
+				Object.keys(config.headers).length > 0 ||
+				Object.keys(config.extra_properties).length > 0 ||
+				Object.keys(runtimeRootProperties(config.runtime)).length > 0)
+		) {
+			throw new ValidationError(
+				'Personal Iceberg sign-in requires an HTTPS catalog with vended storage credentials, system TLS, and no header, extra property, or root runtime overrides.',
+			);
+		}
 		if ((config.tls.client_certificate === undefined) !== (config.tls.client_key === undefined)) {
 			throw new ValidationError('TLS client certificate and client key must be provided together.');
 		}
@@ -271,42 +296,40 @@ export const icebergRest = defineIntegration({
 	},
 
 	migrate(stored, fromVersion) {
-		if ((fromVersion !== 1 && fromVersion !== 2) || typeof stored !== 'object' || stored === null) {
+		if ((fromVersion !== 1 && fromVersion !== 2) || !isRecord(stored)) {
 			return stored;
 		}
-		const next = structuredClone(stored) as Record<string, unknown>;
+		const next = structuredClone(stored);
 		if (fromVersion === 1) {
 			if (typeof next.vended_credentials === 'boolean' && next.access_delegation === undefined) {
 				next.access_delegation = next.vended_credentials ? 'vended_credentials' : 'none';
 			}
 			delete next.vended_credentials;
 			const storage = next.storage;
-			if (typeof storage === 'object' && storage !== null) {
-				delete (storage as Record<string, unknown>).path_style_access;
+			if (isRecord(storage)) {
+				delete storage.path_style_access;
 			}
 			return next;
 		}
 		const storage = next.storage;
-		if (typeof storage === 'object' && storage !== null) {
-			const fields = storage as Record<string, unknown>;
-			if (
-				fields.scheme === 's3' &&
-				fields.anonymous !== true &&
-				typeof fields.endpoint === 'string' &&
-				isInsecureHttpUrl(fields.endpoint)
-			) {
-				next.allow_insecure_transport = true;
-			}
+		if (
+			isRecord(storage) &&
+			storage.scheme === 's3' &&
+			storage.anonymous !== true &&
+			typeof storage.endpoint === 'string' &&
+			isInsecureHttpUrl(storage.endpoint)
+		) {
+			next.allow_insecure_transport = true;
 		}
 		return next;
 	},
 
-	render({ config, instanceName }) {
-		return renderIcebergRest(config, instanceName);
-	},
+	render: renderIcebergRest,
 
 	preview: {
 		available(config) {
+			if (config.auth.method === 'oauth2_device_code')
+				return { ok: false, reason: PERSONAL_SIGN_IN_REASON };
 			return {
 				ok: true,
 				programs: {
@@ -319,7 +342,10 @@ export const icebergRest = defineIntegration({
 		},
 
 		programs(input) {
-			const render = renderIcebergRest(input.config, input.integration.name);
+			const render = renderIcebergRest({
+				config: input.config,
+				instanceName: input.integration.name,
+			});
 			const python = {
 				script: PYICEBERG_PREVIEW_SCRIPT,
 				maxRows: input.limit,
@@ -502,13 +528,18 @@ export const icebergRest = defineIntegration({
 
 type IcebergRestConfig = z.infer<typeof icebergRestConfig>;
 
-function renderIcebergRest(config: IcebergRestConfig, instanceName: string) {
+function renderIcebergRest(
+	input: RenderInput<IcebergRestConfig> | { config: IcebergRestConfig; instanceName: string },
+) {
+	const { config, instanceName } = input;
 	assertSafeHeaders(config.headers);
 	const files: { path: string; content: string }[] = [];
 	const properties: Record<string, unknown> = {
 		uri: config.uri,
 		...(config.warehouse ? { warehouse: config.warehouse } : {}),
-		...authProperties(config.auth, instanceName, files),
+		...(config.auth.method === 'oauth2_device_code'
+			? {}
+			: authProperties(config.auth, instanceName, files)),
 		...storageProperties(config.storage),
 		...runtimeCatalogProperties(config.runtime),
 		...delegationProperties(config.access_delegation),
@@ -525,6 +556,10 @@ function renderIcebergRest(config: IcebergRestConfig, instanceName: string) {
 		),
 		...config.extra_properties,
 	};
+	if (config.auth.method === 'oauth2_device_code') {
+		if (!('workload' in input)) throw new ValidationError(PERSONAL_SIGN_IN_REASON);
+		return renderPersonalConnection('iceberg_rest', input, config.auth, config.uri, properties);
+	}
 	const ssl: Record<string, unknown> = {};
 	if (config.tls.ca_bundle) {
 		const path = `${INTEGRATIONS_DIR}/iceberg/${instanceName}-ca.pem`;
@@ -755,7 +790,9 @@ function duckdbPreviewReadiness(value: IcebergRestConfig): QueryReadinessCheck[]
 						authMethod === 'bearer_token' ||
 						authMethod === 'oauth2_client_credentials',
 			'auth',
-			`${String(authMethod)} authentication is not supported by DuckDB-Wasm preview`,
+			authMethod === 'oauth2_device_code'
+				? PERSONAL_SIGN_IN_REASON
+				: `${String(authMethod)} authentication is not supported by DuckDB-Wasm preview`,
 		),
 		readinessCheck(
 			'vended-catalog-https',
@@ -944,6 +981,8 @@ function duckdbAuthOptions(
 		case 'oauth2_client_credentials':
 			params.push('marimohub-parent-broker');
 			return ['TOKEN ?'];
+		case 'oauth2_device_code':
+			throw new ValidationError(PERSONAL_SIGN_IN_REASON);
 		case 'basic':
 		case 'entra':
 		case 'google':
@@ -977,6 +1016,8 @@ function duckdbS3Secret(config: IcebergRestConfig, suffix: string) {
 }
 
 export function duckdbHttpAccess(config: IcebergRestConfig): DuckDBHttpAccess {
+	if (config.auth.method === 'oauth2_device_code')
+		throw new ValidationError(PERSONAL_SIGN_IN_REASON);
 	const r2Catalog = r2CatalogAccess(config);
 	if (r2Catalog) {
 		return {
@@ -1117,6 +1158,7 @@ function duckdbWarehouse(config: IcebergRestConfig, fallback: string): string {
  * different (hub-trusted) connection than the sandbox will make.
  */
 function hubProbeBlocker(config: IcebergRestConfig): string | undefined {
+	if (config.auth.method === 'oauth2_device_code') return PERSONAL_SIGN_IN_REASON;
 	if (
 		config.auth.method === 'sigv4' ||
 		config.auth.method === 'google' ||
@@ -1150,6 +1192,8 @@ async function openCatalog(
 	probe: IntegrationProbe,
 	signal?: AbortSignal,
 ): Promise<OpenedCatalog> {
+	if (config.auth.method === 'oauth2_device_code')
+		throw new ValidationError(PERSONAL_SIGN_IN_REASON);
 	assertSafeHeaders(config.headers);
 	const headers: Record<string, string> = { ...config.headers };
 	if (config.auth.method === 'bearer_token') {
@@ -1479,7 +1523,7 @@ function configEndpoint(uri: string, warehouse?: string): string {
 }
 
 function authProperties(
-	auth: z.infer<typeof authSchema>,
+	auth: Exclude<z.infer<typeof authSchema>, { method: 'oauth2_device_code' }>,
 	instanceName: string,
 	files: { path: string; content: string }[],
 ): Record<string, unknown> {
@@ -1597,8 +1641,8 @@ async function oauth2Token(
 		signal,
 	});
 	if (!res.ok) return { ok: false, details: `token endpoint: HTTP ${res.status}` };
-	const body = (await res.json()) as { access_token?: string } | undefined;
-	return body?.access_token
-		? { ok: true, value: body.access_token }
+	const token = asRecord(await res.json())?.access_token;
+	return typeof token === 'string' && token.length > 0
+		? { ok: true, value: token }
 		: { ok: false, details: 'token endpoint returned no access_token' };
 }

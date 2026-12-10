@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import { connectMcpClient, createMcpSession, mcpPrincipal as principal } from '../testing/mcp';
 import { executeMcpCode } from './kernelExecution';
@@ -18,6 +19,11 @@ async function setup(proxy: (request: Request) => Promise<Response>, expiresAt?:
 		create,
 		deps,
 		session,
+		runShell: (command: string) =>
+			client.callTool({
+				name: 'execute_shell',
+				arguments: { project: project.id, session_id: session.session_id, command },
+			}),
 		run: () =>
 			client.callTool({
 				name: 'execute_code',
@@ -27,6 +33,52 @@ async function setup(proxy: (request: Request) => Promise<Response>, expiresAt?:
 }
 
 describe('MCP execution kernel discovery', () => {
+	it('retains the final traceback when stderr exceeds the capture limit', async () => {
+		const warning = 'w'.repeat(256 * 1024);
+		const trace = 'ValueError: invalid input';
+		const { run } = await setup(async (request) => {
+			if (request.method === 'GET') return Response.json({ kernel: {} });
+			const events = [warning, 'more warnings', trace].map(
+				(data) => `event: stderr\ndata: ${JSON.stringify({ data })}\n\n`,
+			);
+			return new Response(`${events.join('')}event: done\ndata: {"success":false}\n\n`, {
+				headers: { 'content-type': 'text/event-stream' },
+			});
+		});
+		const reply = await run();
+		expect(reply.structuredContent).toMatchObject({
+			stderr: warning,
+			truncated: true,
+			stderrTail: `${warning}more warnings${trace}`.slice(-16 * 1024),
+		});
+	});
+
+	it('keeps a failing shell script’s final diagnostic in the MCP stderr tail', async () => {
+		const { runShell } = await setup(async (request) => {
+			if (request.method === 'GET') return Response.json({ kernel: {} });
+			const { code } = (await request.json()) as { code: string };
+			const run = spawnSync('python3', ['-'], { input: code, encoding: 'utf8', timeout: 5_000 });
+			expect(run.status).toBe(1);
+			return new Response(
+				`event: stderr\ndata: ${JSON.stringify({ data: run.stderr })}\n\nevent: done\ndata: {"success":false}\n\n`,
+				{
+					headers: { 'content-type': 'text/event-stream' },
+				},
+			);
+		});
+		const reply = await runShell(
+			"head -c 300000 /dev/zero >&2; echo 'invalid sample ID' >&2; exit 1",
+		);
+		expect(reply).toMatchObject({
+			isError: true,
+			structuredContent: {
+				truncated: true,
+				stderr: '\0'.repeat(256 * 1024),
+				stderrTail: expect.stringContaining('invalid sample ID'),
+			},
+		});
+	});
+
 	it('reports a timeout as an error after a successful done event without stream closure', async () => {
 		const cancel = vi.fn();
 		const proxy = vi.fn(async (request: Request) => {
@@ -34,6 +86,9 @@ describe('MCP execution kernel discovery', () => {
 			return new Response(
 				new ReadableStream<Uint8Array>({
 					start(controller) {
+						controller.enqueue(
+							new TextEncoder().encode('event: stdout\ndata: {"data":"started"}\n\n'),
+						);
 						controller.enqueue(new TextEncoder().encode('event: done\ndata: {"success":true}\n\n'));
 					},
 					cancel,
@@ -54,8 +109,8 @@ describe('MCP execution kernel discovery', () => {
 			await vi.advanceTimersByTimeAsync(1_000);
 			expect(await response).toMatchObject({
 				isError: true,
-				structuredContent: { completed: true, success: true, timedOut: true },
-				content: [{ type: 'text', text: 'TIMED OUT' }],
+				structuredContent: { completed: true, success: true, timedOut: true, stdout: 'started' },
+				content: [{ type: 'text', text: 'started\n\nTIMED OUT' }],
 			});
 			expect(proxy).toHaveBeenCalledTimes(2);
 			expect(create).not.toHaveBeenCalled();

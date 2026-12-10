@@ -24,13 +24,28 @@ export const currentStopDecision = () => queue[0];
 const notify = () => {
 	for (const listener of listeners) listener();
 };
-export function decideStop(decision: StopDecision) {
+export function decideStop(decision: StopDecision, request = queue[0]) {
+	if (!request || queue[0] !== request) return;
 	queue.shift()?.resolve(decision);
 	notify();
 }
-function ask(session: Session): Promise<StopDecision> {
-	return new Promise((resolve) => {
-		queue.push({ session, resolve });
+function ask(session: Session, signal?: AbortSignal): Promise<StopDecision> {
+	return new Promise((resolve, reject) => {
+		signal?.throwIfAborted();
+		const abort = () => {
+			queue.splice(queue.indexOf(request), 1);
+			reject(new DOMException('Stop decision cancelled', 'AbortError'));
+			notify();
+		};
+		const request: DecisionRequest = {
+			session,
+			resolve: (choice) => {
+				signal?.removeEventListener('abort', abort);
+				resolve(choice);
+			},
+		};
+		signal?.addEventListener('abort', abort, { once: true });
+		queue.push(request);
 		notify();
 	});
 }
@@ -45,53 +60,62 @@ export function subscribeSessionStopped(listener: (session: StoppedSession) => v
 	};
 }
 
+export type StopTarget = string | { recoverSessionId: string; signal: AbortSignal };
+
 export async function stopSessionSafely(
 	projectId: string,
 	notebookId: string,
-	sessionId: string,
+	target: StopTarget,
 	decision = ask,
 	signal?: AbortSignal,
 ): Promise<void> {
-	await stopSessionRequest(projectId, notebookId, sessionId, decision, signal);
+	const sessionId = typeof target === 'string' ? target : target.recoverSessionId;
+	await stopSessionRequest(
+		{ pid: projectId, nid: notebookId, sid: sessionId },
+		typeof target === 'string',
+		decision,
+		typeof target === 'string' ? signal : target.signal,
+	);
 	for (const listener of stoppedListeners) listener({ projectId, notebookId, sessionId });
 }
 
 async function stopSessionRequest(
-	projectId: string,
-	notebookId: string,
-	sessionId: string,
-	decision = ask,
+	path: { pid: string; nid: string; sid: string },
+	requestInitialStop: boolean,
+	decision: (session: Session, signal?: AbortSignal) => Promise<StopDecision>,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const path = { pid: projectId, nid: notebookId, sid: sessionId };
 	let previousId: string | undefined;
 	let force = false;
 	for (;;) {
-		const key = crypto.randomUUID();
+		signal?.throwIfAborted();
 		let error: unknown;
-		try {
-			const result = await apiClient.DELETE(
-				'/api/v1/projects/{pid}/notebooks/{nid}/sessions/{sid}',
-				{
-					params: {
-						path,
-						query: {
-							wait: 'true',
-							force: force ? 'true' : 'false',
-							previous_attempt_id: previousId,
+		if (requestInitialStop || previousId) {
+			const key = crypto.randomUUID();
+			try {
+				const result = await apiClient.DELETE(
+					'/api/v1/projects/{pid}/notebooks/{nid}/sessions/{sid}',
+					{
+						params: {
+							path,
+							query: {
+								wait: 'true',
+								force: force ? 'true' : 'false',
+								previous_attempt_id: previousId,
+							},
+							header: { 'idempotency-key': key },
 						},
-						header: { 'idempotency-key': key },
+						timeout: 120_000,
+						signal,
 					},
-					timeout: 120_000,
-					signal,
-				},
-			);
-			await apiData(Promise.resolve(result));
-			if (result.response.status === 200) return;
-		} catch (cause) {
-			signal?.throwIfAborted();
-			if (isNotFoundError(cause)) return;
-			error = cause;
+				);
+				await apiData(Promise.resolve(result));
+				if (result.response.status === 200) return;
+			} catch (cause) {
+				signal?.throwIfAborted();
+				if (isNotFoundError(cause)) return;
+				error = cause;
+			}
 		}
 		// A lost HTTP reply is reconciled against the durable attempt before another mutation.
 		let retained: Session | undefined;
@@ -116,6 +140,12 @@ async function stopSessionRequest(
 			if (session.stop?.outcome === 'stopped' || (session.status === 'terminated' && !session.stop))
 				return;
 			if (session.stop && ['retained', 'uncertain'].includes(session.stop.outcome)) {
+				if (!session.can.stop)
+					throw new ApiRequestError(
+						'FORBIDDEN',
+						'You no longer have permission to stop this session.',
+						{ status: 403 },
+					);
 				retained = session;
 				break;
 			}
@@ -127,7 +157,9 @@ async function stopSessionRequest(
 			throw new Error(
 				'The stop is still in progress. The session status will update when it finishes.',
 			);
-		const action = await decision(retained);
+		signal?.throwIfAborted();
+		const action = await decision(retained, signal);
+		signal?.throwIfAborted();
 		if (action === 'keep') throw new SessionKeptRunningError(retained);
 		previousId = retained.stop!.id;
 		force = action === 'force';

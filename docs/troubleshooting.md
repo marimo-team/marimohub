@@ -138,6 +138,10 @@ whole environment to change Python versions.
 If the error identifies permissions, make the sandbox user own the parent of
 `UV_PROJECT_ENVIRONMENT`.
 
+For Git authentication failures, give the sandbox read access to the dependency
+repository. The error identifies the workspace `pyproject.toml` or entry notebook’s
+PEP 723 metadata when the setup step is known.
+
 ### Session fails with a uv resolver error
 
 Unresolved dependencies fail session or job startup with `PYTHON_ENV_SETUP_FAILED`.

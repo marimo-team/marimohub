@@ -40,11 +40,8 @@ describe('RenameNotebookDialog', () => {
 
 	it('PATCHes the new title and closes on success', async () => {
 		const user = setupUser();
-		const fetchImpl = vi.fn(
-			async (_input: RequestInfo | URL, _init: RequestInit) =>
-				new Response(JSON.stringify({ success: true, data: { title: 'New Name' } }), {
-					headers: { 'content-type': 'application/json' },
-				}),
+		const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init: RequestInit) =>
+			Response.json({ success: true, data: { title: 'New Name' } }),
 		);
 		const { onClose } = renderDialog(fetchImpl);
 
@@ -53,7 +50,7 @@ describe('RenameNotebookDialog', () => {
 		await user.type(field, 'New Name');
 		await user.click(screen.getByRole('button', { name: 'Save' }));
 
-		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		expect(fetchImpl).toHaveBeenCalledOnce();
 		const [url, init] = fetchImpl.mock.calls[0];
 		expect(String(url)).toBe('/api/v1/projects/proj-x/notebooks/nb-1');
 		expect(init).toMatchObject({ method: 'PATCH' });

@@ -142,8 +142,8 @@ export function spawnContainerRunner(bin: string): ContainerRunner {
 					if (output === 'stdout') stdout += chunk.toString();
 					else stderr += chunk.toString();
 				};
-				child.stdout?.on('data', (d) => append(d, 'stdout'));
-				child.stderr?.on('data', (d) => append(d, 'stderr'));
+				child.stdout?.on('data', (chunk: Buffer) => append(chunk, 'stdout'));
+				child.stderr?.on('data', (chunk: Buffer) => append(chunk, 'stderr'));
 				child.on('error', (err) => {
 					clearTimeout(timer);
 					resolve({ stdout, stderr: stderr + String(err), exitCode: 127 });
@@ -588,9 +588,7 @@ export class ContainerCompute implements SandboxProvider {
 		config: ContainerConfig = {},
 		private readonly runner: ContainerRunner = spawnContainerRunner(engine),
 	) {
-		const surfacePorts = [...new Set(config.surfacePorts ?? [])].filter(
-			(port) => port !== KERNEL_PORT,
-		);
+		const surfacePorts = [...new Set(config.surfacePorts)].filter((port) => port !== KERNEL_PORT);
 		for (const port of surfacePorts) {
 			if (!isTcpPort(port)) {
 				throw new Error(`Invalid ${engine} surface port: ${port}`);

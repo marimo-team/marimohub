@@ -1,3 +1,5 @@
+import { ConversationService } from '@marimo-hub/core/chat';
+import { shellProgram } from './shellProgram';
 import { SearchRequestSchema } from '@marimo-hub/core/search';
 import { searchWorkspace } from '../search/operations';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -8,13 +10,14 @@ import {
 	tagsInNamespace,
 	NOTEBOOK_STATUSES,
 	NotFoundError,
+	sessionSandbox,
 	SessionId,
 	sessionMode,
 	toPublicJobDefinition,
 	toPublicNotebookMeta,
 	toPublicSource,
 } from '@marimo-hub/core';
-import type { AuthenticatedPrincipal } from '@marimo-hub/core';
+import type { ProjectId, AuthenticatedPrincipal } from '@marimo-hub/core';
 import { checkComputeProfile } from '../computeProfile';
 import {
 	OptionalTagNamespaceSchema,
@@ -47,6 +50,7 @@ import {
 import { authorizeSessionStart } from '../routes/sessionStart';
 
 export interface StartRequestContext {
+	attachmentContext?: { pid: ProjectId; cid: string };
 	requestId?: string;
 	method: string;
 	path: string;
@@ -77,12 +81,12 @@ const EXPECTED_UPDATED_AT_DESCRIPTION =
 
 export function createMcpServer(
 	deps: ResolvedApiDeps,
-	principal: AuthenticatedPrincipal,
+	getPrincipal: () => AuthenticatedPrincipal,
 	request: StartRequestContext,
 ): McpServer {
 	const server = new McpServer({ name: 'marimohub', version: deps.version?.version ?? 'dev' });
 	const errorResult = (tool: string, error: unknown, signal = request.signal) =>
-		toolError(error, { ...request, signal, userId: principal.id, tool });
+		toolError(error, { ...request, signal, userId: getPrincipal().id, tool });
 	const requestSignal = (signal: AbortSignal) =>
 		request.signal ? AbortSignal.any([request.signal, signal]) : signal;
 
@@ -109,6 +113,7 @@ export function createMcpServer(
 			}),
 		},
 		async ({ project, project_tag_namespace, status, tag, q, include_sessions }) => {
+			const principal = getPrincipal();
 			try {
 				const projects = project
 					? [await resolveProject(deps, principal, project)].filter(
@@ -198,6 +203,7 @@ export function createMcpServer(
 			}),
 		},
 		async ({ project: projectRef, launch, ...notebookInput }, extra) => {
+			const principal = getPrincipal();
 			const signal = requestSignal(extra.signal);
 			try {
 				signal.throwIfAborted();
@@ -246,6 +252,7 @@ export function createMcpServer(
 			inputSchema: SyncNotebookSourceInputSchema,
 		},
 		async ({ project, notebook }, extra) => {
+			const principal = getPrincipal();
 			const signal = requestSignal(extra.signal);
 			try {
 				signal.throwIfAborted();
@@ -270,6 +277,7 @@ export function createMcpServer(
 			}),
 		},
 		async ({ project: projectRef, notebook: notebookRef }) => {
+			const principal = getPrincipal();
 			try {
 				const project = await resolveProject(deps, principal, projectRef);
 				const notebook = await resolveNotebook(deps, principal, project, notebookRef);
@@ -333,6 +341,7 @@ export function createMcpServer(
 			}),
 		},
 		async ({ project: projectRef, notebook: notebookRef, expected_updated_at, ...input }) => {
+			const principal = getPrincipal();
 			try {
 				const { project, notebook, detail } = await resolveAuthorizedNotebook(
 					deps,
@@ -381,6 +390,7 @@ export function createMcpServer(
 			}),
 		},
 		async ({ project: projectRef, notebook: notebookRef, expected_updated_at }) => {
+			const principal = getPrincipal();
 			try {
 				const { project, notebook } = await resolveAuthorizedNotebook(
 					deps,
@@ -431,6 +441,7 @@ export function createMcpServer(
 			{ project: projectRef, notebook: notebookRef, mode, compute_profile, wait_seconds },
 			extra,
 		) => {
+			const principal = getPrincipal();
 			const signal = requestSignal(extra.signal);
 			try {
 				signal.throwIfAborted();
@@ -481,6 +492,7 @@ export function createMcpServer(
 			previous_attempt_id,
 			force,
 		}) => {
+			const principal = getPrincipal();
 			try {
 				const project = await resolveProject(deps, principal, projectRef);
 				if (!SessionId.is(sessionId)) throw new NotFoundError('Session not found');
@@ -510,58 +522,133 @@ export function createMcpServer(
 		},
 	);
 
+	const executionFields = {
+		project: z.string().describe(PROJECT_REFERENCE_DESCRIPTION),
+		session_id: z.string().describe('Edit session ID returned by start_session or list_catalog.'),
+		timeout_seconds: z.number().int().min(1).max(300).default(60),
+	};
+	const executionText = z
+		.string()
+		.refine(
+			(text) => new TextEncoder().encode(text).byteLength <= MAX_EXECUTE_CODE_BYTES,
+			`Code exceeds the ${MAX_EXECUTE_CODE_BYTES}-byte limit`,
+		);
+	async function runInKernel(
+		tool: string,
+		input: { project: string; session_id: string; code: string; timeout_seconds: number },
+		signal: AbortSignal,
+	) {
+		const principal = getPrincipal();
+		const requestAbortSignal = requestSignal(signal);
+		const startedAt = Date.now();
+		const deadlineAt = startedAt + input.timeout_seconds * 1000;
+		try {
+			requestAbortSignal.throwIfAborted();
+			const project = await resolveProject(deps, principal, input.project);
+			if (!SessionId.is(input.session_id)) throw new NotFoundError('Session not found');
+			const session = await deps.services.sessions.getSession(project.id, input.session_id);
+			if (session.status !== 'running') throw new BadRequestError('Session is not running');
+			if (sessionMode(session) !== 'edit') {
+				throw new BadRequestError('Code execution requires an edit session');
+			}
+			return await withMcpSessionActivity(
+				deps,
+				principal,
+				project,
+				session,
+				(signal, authorizationDeadline) =>
+					executeMcpCode(deps, session, input.code, {
+						deadlineAt: Math.min(deadlineAt, authorizationDeadline),
+						signal,
+						timeoutSeconds: input.timeout_seconds,
+						startedAt,
+						appBaseUrl: request.appBaseUrl,
+					}),
+				requestAbortSignal,
+			);
+		} catch (error) {
+			return errorResult(tool, error, requestAbortSignal);
+		}
+	}
+
+	const attachmentContext = request.attachmentContext;
+	if (attachmentContext)
+		server.registerTool(
+			'load_chat_attachment',
+			{
+				description:
+					'Copy an attached file from this conversation to a running notebook edit session. Use the returned absolute path to read it in Python.',
+				inputSchema: z.object({ session_id: executionFields.session_id, attachment_id: z.uuid() }),
+			},
+			async ({ session_id, attachment_id }, extra) => {
+				const signal = requestSignal(extra.signal);
+				try {
+					const project = await resolveProject(deps, principal, attachmentContext.pid);
+					if (!SessionId.is(session_id)) throw new NotFoundError('Session not found');
+					const session = await deps.services.sessions.getSession(project.id, session_id);
+					if (session.status !== 'running' || sessionMode(session) !== 'edit')
+						throw new BadRequestError('Choose a running edit session');
+					return await withMcpSessionActivity(
+						deps,
+						principal,
+						project,
+						session,
+						async (activeSignal) => {
+							const { file, bytes } = await new ConversationService(deps.bucket).attachment(
+								project.id,
+								principal.id,
+								attachmentContext.cid,
+								attachment_id,
+							);
+							const path = `/tmp/chat-${crypto.randomUUID()}-${file.name.replaceAll(
+								/[^a-zA-Z0-9._-]/g,
+								'_',
+							)}`;
+							activeSignal.throwIfAborted();
+							const sandbox = sessionSandbox(deps.compute, session);
+							await sandbox.writeFiles([{ path, content: bytes }]);
+							return result({
+								path: sandbox.resolveProcessPath?.(path) ?? path,
+								name: file.name,
+								size: file.size,
+							});
+						},
+						signal,
+					);
+				} catch (error) {
+					return errorResult('load_chat_attachment', error, signal);
+				}
+			},
+		);
+
 	server.registerTool(
 		'execute_code',
 		{
 			description:
 				'Run Python in a live edit kernel initialized by start_session or a browser. Notebook variables stay live; scratchpad execution does not save notebook cells. For persistent cell edits, inspect `import marimo._code_mode as cm; help(cm)`.',
 			inputSchema: z.object({
-				project: z.string().describe(PROJECT_REFERENCE_DESCRIPTION),
-				session_id: z
-					.string()
-					.describe('Edit session ID returned by start_session or list_catalog.'),
-				code: z
-					.string()
-					.describe('Python statements to execute in the live scratchpad.')
-					.refine(
-						(code) => new TextEncoder().encode(code).byteLength <= MAX_EXECUTE_CODE_BYTES,
-						`Code exceeds the ${MAX_EXECUTE_CODE_BYTES}-byte limit`,
-					),
-				timeout_seconds: z.number().int().min(1).max(300).default(60),
+				...executionFields,
+				code: executionText.describe('Python statements to execute in the live scratchpad.'),
 			}),
 		},
-		async (input, extra) => {
-			const requestAbortSignal = requestSignal(extra.signal);
-			const startedAt = Date.now();
-			const deadlineAt = startedAt + input.timeout_seconds * 1000;
-			try {
-				requestAbortSignal.throwIfAborted();
-				const project = await resolveProject(deps, principal, input.project);
-				if (!SessionId.is(input.session_id)) throw new NotFoundError('Session not found');
-				const session = await deps.services.sessions.getSession(project.id, input.session_id);
-				if (session.status !== 'running') throw new BadRequestError('Session is not running');
-				if (sessionMode(session) !== 'edit') {
-					throw new BadRequestError('Code execution requires an edit session');
-				}
-				return await withMcpSessionActivity(
-					deps,
-					principal,
-					project,
-					session,
-					(signal, authorizationDeadline) =>
-						executeMcpCode(deps, session, input.code, {
-							deadlineAt: Math.min(deadlineAt, authorizationDeadline),
-							signal,
-							timeoutSeconds: input.timeout_seconds,
-							startedAt,
-							appBaseUrl: request.appBaseUrl,
-						}),
-					requestAbortSignal,
-				);
-			} catch (error) {
-				return errorResult('execute_code', error, requestAbortSignal);
-			}
+		(input, extra) => runInKernel('execute_code', input, extra.signal),
+	);
+	server.registerTool(
+		'execute_shell',
+		{
+			description:
+				'Run a Bash command or skill script in the working directory of a live notebook edit kernel.',
+			inputSchema: z.object({
+				...executionFields,
+				command: executionText.describe('Bash command to run in the sandbox.'),
+			}),
 		},
+		(input, extra) =>
+			runInKernel(
+				'execute_shell',
+				{ ...input, code: shellProgram(input.command, input.timeout_seconds) },
+				extra.signal,
+			),
 	);
 
 	if (deps.search) {
@@ -574,6 +661,7 @@ export function createMcpServer(
 				inputSchema: SearchWorkspaceInputSchema,
 			},
 			async (input, extra) => {
+				const principal = getPrincipal();
 				const signal = requestSignal(extra.signal);
 				try {
 					const response = await searchWorkspace(deps, principal, input, signal);
@@ -590,9 +678,9 @@ export function createMcpServer(
 			},
 		);
 	}
-	if (deps.jobs) registerJobTools(server, deps, principal, request);
-	if (deps.integrations) registerIntegrationTools(server, deps, principal, request);
+	if (deps.jobs) registerJobTools(server, deps, getPrincipal, request);
+	if (deps.integrations) registerIntegrationTools(server, deps, getPrincipal, request);
 	if (deps.sourceControl?.workingBranchesEnabled)
-		registerWorkingBranchTools(server, deps, principal, request);
+		registerWorkingBranchTools(server, deps, getPrincipal, request);
 	return server;
 }

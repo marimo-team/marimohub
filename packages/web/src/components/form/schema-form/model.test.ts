@@ -527,3 +527,20 @@ describe('groupFields', () => {
 		expect(groups[0].fields.map((f) => f.key)).toEqual(['x', 'y', 'z']);
 	});
 });
+
+describe('text size boundaries', () => {
+	it('checks UTF-8 bytes rather than character count', () => {
+		const node = { type: 'string', 'x-max-utf8-bytes': 4 };
+		expect(validateValue(node, 'éé')).toEqual({});
+		expect(validateValue(node, 'ééa')).toEqual({ '': 'Must be at most 4 UTF-8 bytes' });
+		expect(validateValue(node, '😀')).toEqual({});
+		expect(validateValue(node, '😀a')).toEqual({ '': 'Must be at most 4 UTF-8 bytes' });
+	});
+	it('accepts length boundaries and rejects values outside them', () => {
+		const node = { type: 'string', minLength: 2, maxLength: 3 };
+		expect(validateValue(node, 'ab')).toEqual({});
+		expect(validateValue(node, 'abc')).toEqual({});
+		expect(validateValue(node, 'a')).toEqual({ '': 'Must be at least 2 characters' });
+		expect(validateValue(node, 'abcd')).toEqual({ '': 'Must be at most 3 characters' });
+	});
+});

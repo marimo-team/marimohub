@@ -17,7 +17,7 @@ function unscopedDeps(deps: ApiDeps): ApiDeps {
  */
 export function deploymentState<T>(create: () => T): WeakMemo<ApiDeps, T> {
 	const memo = weakMemo<ApiDeps, T>(create);
-	const scoped = ((deps: ApiDeps) => memo(unscopedDeps(deps))) as WeakMemo<ApiDeps, T>;
+	const scoped = (deps: ApiDeps) => memo(unscopedDeps(deps));
 	scoped.clear = memo.clear;
 	return scoped;
 }

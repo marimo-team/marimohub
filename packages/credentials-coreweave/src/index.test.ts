@@ -18,10 +18,7 @@ function stubFetch(impl: (url: string, init?: RequestInit) => Response) {
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
-	return new Response(JSON.stringify(body), {
-		status,
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json(body, { status });
 }
 
 /** Run an exchange expected to fail and return the thrown error message. */
@@ -114,7 +111,7 @@ describe('CoreWeaveWifBroker', () => {
 		const fetchFn = stubFetch(() => jsonResponse({ message: 'internal' }, status));
 		const broker = new CoreWeaveWifBroker({ exchangeUrl: EXCHANGE_URL });
 		await exchangeError(broker, 'jwt');
-		expect(fetchFn).toHaveBeenCalledTimes(1);
+		expect(fetchFn).toHaveBeenCalledOnce();
 	});
 
 	it.each([429, 503])('retries a %d then exhausts to an error', async (status) => {

@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
+import { parseEvents, streamEventSchema } from './testFixtures';
 import { createHostApp } from './createHostApp';
 import type { HostEvent, HostReply } from './events';
 import { MemoryHostRetryStore } from './memoryRetryStore';
@@ -10,7 +11,13 @@ import type {
 	HostPlatform,
 	HostRuntimeHandle,
 } from './platform';
-import { HostProblemError, OPERATIONS, RUNTIME_OPERATIONS, RUNTIME_ROUTES } from './protocol';
+import {
+	HostProblemError,
+	MAX_BODY_BYTES,
+	OPERATIONS,
+	RUNTIME_OPERATIONS,
+	RUNTIME_ROUTES,
+} from './protocol';
 
 interface Principal {
 	id: string;
@@ -33,7 +40,10 @@ const DECISION_PREFIX = 'fake:';
 function fakePlatform() {
 	const projects = new Map([['p1', { id: 'p1', name: 'Project' }]]);
 	const notebooks = new Map([
-		['p1/n1', { id: 'p1/n1', project_id: 'p1', name: 'Notebook', modified_at: '2026-01-01' }],
+		[
+			'p1/n1',
+			{ id: 'p1/n1', project_id: 'p1', name: 'Notebook', modified_at: '2026-01-01T00:00:00Z' },
+		],
 	]);
 	const writers = new Set(['alice']);
 	const running = new Map<string, Runtime>();
@@ -46,7 +56,7 @@ function fakePlatform() {
 		notebook: { id: 'local', operations: [] },
 	});
 	type Platform = HostPlatform<Principal, Notebook, Runtime, Snapshot>;
-	const ready: HostEvent = { event: 'ready', data: {} };
+	const ready: HostEvent = { event: 'ready', id: '1', data: {} };
 	const callRuntime = vi.fn<Platform['callRuntime']>(async (_principal, _runtime, request) =>
 		request.method === 'GET' ? reply(200, undefined, [ready]) : reply(200, {}),
 	);
@@ -232,32 +242,23 @@ function streamText(response: Response) {
 async function readUntilReady(response: Response): Promise<HostEvent[]> {
 	expect(response.status).toBe(200);
 	expect(response.headers.get('content-type')).toContain('text/event-stream');
-	const reader = response.body!.getReader();
-	const decoder = new TextDecoder();
-	let text = '';
-	while (!text.includes('event: ready\n')) {
-		const chunk = await reader.read();
-		if (chunk.done) break;
-		text += decoder.decode(chunk.value, { stream: true });
+	const stream = streamText(response);
+	try {
+		await stream.until('event: ready\n');
+		return parseEvents(stream.text);
+	} finally {
+		await stream.cancel();
 	}
-	await reader.cancel();
-	return text
-		.split('\n\n')
-		.filter((block) => block.startsWith('event:') || block.startsWith('id:'))
-		.map((block) => {
-			const fields = Object.fromEntries(
-				block.split('\n').map((line) => {
-					const [name, ...rest] = line.split(': ');
-					return [name, rest.join(': ')];
-				}),
-			);
-			return {
-				event: fields.event,
-				id: fields.id,
-				data: JSON.parse(fields.data ?? '{}') as Record<string, unknown>,
-			};
-		});
 }
+
+function snapshotAttachment(events: HostEvent[], schema: ReturnType<typeof streamEventSchema>) {
+	for (const event of events) schema.parse(event);
+	expect(events.at(-1)?.event).toBe('ready');
+	return events.find((event) => event.event === 'attachment')?.data.attachment;
+}
+
+const notebookEvent = streamEventSchema('NotebookStreamEvent');
+const catalogEvent = streamEventSchema('CatalogStreamEvent');
 
 describe('generic host app', () => {
 	it('executes scratch code, interrupts without a body, and replays the acknowledgement', async () => {
@@ -287,7 +288,7 @@ describe('generic host app', () => {
 			(await request('POST', '/notebooks/p1%2Fn1/runtime/interrupt', { key: 'interrupt' })).status,
 		).toBe(202);
 		expect(callRuntime).toHaveBeenCalledTimes(calls);
-		expect(ensureRuntime).toHaveBeenCalledTimes(1);
+		expect(ensureRuntime).toHaveBeenCalledOnce();
 	});
 
 	it.each([
@@ -374,6 +375,37 @@ describe('generic host app', () => {
 		expect(ensureRuntime).not.toHaveBeenCalled();
 	});
 
+	it.each([null, 'Bearer invalid'])(
+		'rejects %s credentials before reading the body',
+		async (authorization) => {
+			const { app } = fakePlatform();
+			const pull = vi.fn(() => {
+				throw new Error('Unauthenticated request body was read');
+			});
+			const headers = new Headers({ 'Transfer-Encoding': 'chunked' });
+			if (authorization) headers.set('Authorization', authorization);
+			const init = {
+				method: 'POST',
+				headers,
+				body: new ReadableStream<Uint8Array>({ pull }, { highWaterMark: 0 }),
+				duplex: 'half',
+			};
+			const response = await app.request(`${PREFIX}/notebooks`, init);
+			expect(pull).not.toHaveBeenCalled();
+			expect(response.status).toBe(401);
+			expect(response.headers.get('WWW-Authenticate')).toBe('Bearer realm="fake"');
+		},
+	);
+
+	it('enforces the body limit on authenticated chunked requests', async () => {
+		const { request } = fakePlatform();
+		const response = await request('POST', '/notebooks', {
+			body: 'a'.repeat(MAX_BODY_BYTES + 1),
+			headers: { 'Transfer-Encoding': 'chunked' },
+		});
+		expect(response.status).toBe(413);
+	});
+
 	it('answers the route table independently of the mount prefix', async () => {
 		const { request } = fakePlatform();
 		const unauthorized = await request('GET', '/events', { as: null });
@@ -382,7 +414,12 @@ describe('generic host app', () => {
 		expect(await unauthorized.json()).toMatchObject({
 			type: 'urn:marimo:problem:unauthorized',
 		});
-		expect((await request('HEAD', '/events')).status).toBe(405);
+		for (const path of ['/events', '/notebooks/p1%2Fn1/events']) {
+			const response = await request('HEAD', path);
+			expect(response.status).toBe(405);
+			expect(response.headers.get('Allow')).toBe('GET');
+		}
+		expect((await request('HEAD', '/unknown/events')).status).toBe(404);
 		expect((await request('GET', '/nope')).status).toBe(404);
 		const wrongMethod = await request('GET', '/notebooks');
 		expect(wrongMethod.status).toBe(405);
@@ -413,7 +450,11 @@ describe('generic host app', () => {
 		const { request, writers } = fakePlatform();
 		const body = { project_id: 'p1', name: 'Fresh' };
 		expect((await request('POST', '/notebooks', { body })).status).toBe(400);
-		const created = await request('POST', '/notebooks', { body, key: 'k1' });
+		const created = await request('POST', '/notebooks', {
+			body,
+			key: 'k1',
+			headers: { 'Transfer-Encoding': 'chunked' },
+		});
 		expect(created.status).toBe(201);
 		const record = (await created.json()) as HostNotebookRecord;
 		expect(record).toMatchObject({ id: 'p1/n2', name: 'Fresh', path: null });
@@ -459,21 +500,21 @@ describe('generic host app', () => {
 		const replay = await run();
 		expect(replay.status).toBe(403);
 		expect(await replay.json()).toMatchObject({ type: 'urn:marimo:problem:forbidden' });
-		expect(callRuntime.mock.calls.length).toBe(calls);
+		expect(callRuntime.mock.calls).toHaveLength(calls);
 	});
 
 	it('reports host failures but not requests the client abandoned', async () => {
 		const { request, platform, onError } = fakePlatform();
 		const catalog = vi.spyOn(platform, 'catalog').mockRejectedValue(new Error('storage down'));
 		expect((await request('GET', '/events')).status).toBe(500);
-		expect(onError).toHaveBeenCalledTimes(1);
+		expect(onError).toHaveBeenCalledOnce();
 		const controller = new AbortController();
 		catalog.mockImplementation(async () => {
 			controller.abort();
 			throw new Error('cancelled read');
 		});
 		expect((await request('GET', '/events', { signal: controller.signal })).status).toBe(500);
-		expect(onError).toHaveBeenCalledTimes(1);
+		expect(onError).toHaveBeenCalledOnce();
 	});
 
 	it('forwards runtime operations with mapped identifiers and scoped retry keys', async () => {
@@ -566,7 +607,13 @@ describe('generic host app', () => {
 			'cell',
 			'ready',
 		]);
-		expect(events[1].data.attachment).toMatchObject({ notebook_id: 'p1/n1', name: 'Tests' });
+		expect(events[1].data.attachment).toMatchObject({
+			notebook_id: 'p1/n1',
+			name: 'Tests',
+			identity: null,
+			kind: 'client',
+			created_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+		});
 		expect(events[2].data.runtime).toEqual({ id: 'rt-1:kernel', notebook_id: 'p1/n1' });
 		expect(events[3].data).toEqual({
 			cell: { id: 'c1', notebook_id: 'p1/n1' },
@@ -626,7 +673,7 @@ describe('generic host app', () => {
 			await request('GET', '/events?kinds=runtime', { as: 'bob' }),
 		);
 		expect(hidden.map((event) => event.event)).toEqual(['ready']);
-		expect(callRuntime.mock.calls.length).toBe(probes);
+		expect(callRuntime.mock.calls).toHaveLength(probes);
 	});
 
 	it('discovers runtimes when the catalog is recomputed, not on every tick', async () => {
@@ -636,7 +683,7 @@ describe('generic host app', () => {
 		try {
 			await stream.until('event: ready\n');
 			await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS * 5));
-			expect(runtimes).toHaveBeenCalledTimes(1);
+			expect(runtimes).toHaveBeenCalledOnce();
 			// A catalog move recomputes the snapshot and its runtime discovery.
 			await request('PATCH', '/notebooks/p1%2Fn1', { body: { name: 'Moved' }, key: 'rename' });
 			await vi.waitFor(() => expect(runtimes).toHaveBeenCalledTimes(2), { timeout: 2_000 });
@@ -653,7 +700,7 @@ describe('generic host app', () => {
 			const resolved = resolveNotebook.mock.calls.length;
 			const polls = callRuntime.mock.calls.length;
 			await vi.waitFor(() => expect(callRuntime.mock.calls.length).toBeGreaterThan(polls + 2));
-			expect(resolveNotebook.mock.calls.length).toBe(resolved);
+			expect(resolveNotebook.mock.calls).toHaveLength(resolved);
 			await request('PATCH', '/notebooks/p1%2Fn1', { body: { name: 'Renamed' }, key: 'rename' });
 			await stream.until('"name":"Renamed"');
 			expect(resolveNotebook.mock.calls.length).toBeGreaterThan(resolved);
@@ -661,6 +708,28 @@ describe('generic host app', () => {
 			await stream.cancel();
 		}
 	});
+
+	it.each([null, 'editor-1'])(
+		'decodes notebook and catalog snapshots through ready with attachment identity %s',
+		async (identity) => {
+			const { request } = fakePlatform();
+			const notebook = streamText(
+				await request('GET', '/notebooks/p1%2Fn1/events', {
+					headers: identity === null ? {} : { 'Marimo-Attachment-Identity': identity },
+				}),
+			);
+			try {
+				await notebook.until('event: ready\n');
+				const notebookEvents = parseEvents(notebook.text);
+				const catalogEvents = await readUntilReady(await request('GET', '/events'));
+				const attachment = snapshotAttachment(notebookEvents, notebookEvent);
+				expect(attachment).toMatchObject({ identity, notebook_id: 'p1/n1' });
+				expect(snapshotAttachment(catalogEvents, catalogEvent)).toEqual(attachment);
+			} finally {
+				await notebook.cancel();
+			}
+		},
+	);
 
 	it('removes the attachment when the notebook stream fails before its first poll', async () => {
 		const { request, platform } = fakePlatform();

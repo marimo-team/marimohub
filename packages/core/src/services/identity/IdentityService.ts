@@ -6,6 +6,8 @@ import {
 	readStored,
 } from '../../schema';
 import type { Bucket } from '../../ports/bucket';
+import { isNotModified } from '../../ports/bucket';
+import { EtagRecordCache } from '../../etagRecordCache';
 import { StaleWhileRevalidateCache } from '../../cache';
 import { mapWithConcurrency } from '../../concurrency';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
@@ -24,9 +26,8 @@ import { listAllObjects } from '../catalog/storage';
  * ETag CAS so profile refreshes cannot overwrite suspension state.
  */
 export class IdentityService {
-	// Avoid repeated profile writes within this process. Restarts force one refresh per user.
-	private readonly written = new Map<string, string>();
-	private readonly writes = new Map<UserId, Promise<void>>();
+	private readonly profiles = new EtagRecordCache<string>();
+	private readonly writes = new Map<UserId, { signature: string; work: Promise<void> }>();
 	private inviteDirectory = new Map<string, { etag: string; identity: Identity | null }>();
 
 	static readonly ACTIVE_SUSPENSION_FRESH_MS = 10_000;
@@ -39,7 +40,7 @@ export class IdentityService {
 	private readonly directory: StaleWhileRevalidateCache<string, Identity[]>;
 	private readonly suspensions: StaleWhileRevalidateCache<UserId, boolean>;
 
-	constructor(private bucket: Bucket) {
+	constructor(private readonly bucket: Bucket) {
 		this.directory = new StaleWhileRevalidateCache({
 			load: () => this.scanDirectory('search'),
 			maxSize: 1,
@@ -79,29 +80,33 @@ export class IdentityService {
 	}
 
 	/**
-	 * Record (or refresh) a user's identity. No-op when the identity is unchanged
-	 * since this process last wrote it. Best-effort: callers run this off the auth
-	 * path and must not let a failure block the request.
+	 * Refresh the stored profile without letting a cached value mask another replica's edit.
 	 */
 	async upsert(user: AuthUser): Promise<void> {
 		const email = EmailAddressSchema.parse(user.email);
 		const name = IdentityService.displayName(user);
 		const sig = IdentityService.signature(email, name, user.pictureUrl);
-		if (!this.writes.has(user.id) && this.written.get(user.id) === sig) return;
 
 		const previous = this.writes.get(user.id);
+		if (previous?.signature === sig) return previous.work;
 		const pending = (async () => {
-			await previous?.catch(() => {});
-			if (this.written.get(user.id) === sig) return;
+			await previous?.work.catch(() => {});
 			const key = paths.identity(user.id);
 			const record = await withCasRetry(this.bucket, async (cas) => {
-				const obj = await this.bucket.get(key);
+				const cached = this.profiles.peek(key);
+				const obj = await this.bucket.get(
+					key,
+					cached?.value === sig ? { ifNoneMatch: cached.etag } : undefined,
+				);
+				if (isNotModified(obj)) return;
 				const existing = obj ? await readStored(IdentitySchema, obj, key) : null;
 				if (
 					existing &&
 					IdentityService.signature(existing.email, existing.name, existing.picture_url) === sig
-				)
+				) {
+					this.profiles.set(key, obj!.etag, sig);
 					return;
+				}
 				const next = IdentitySchema.parse({
 					id: user.id,
 					email,
@@ -110,21 +115,21 @@ export class IdentityService {
 					...(existing?.suspended_at ? { suspended_at: existing.suspended_at } : {}),
 					updated_at: new Date().toISOString(),
 				});
-				await cas.put(
+				const written = await cas.put(
 					key,
 					JSON.stringify(next),
 					obj ? { onlyIfEtagMatches: obj.etag } : { onlyIfNotExists: true },
 				);
+				this.profiles.set(key, written.etag, sig);
 				return next;
 			});
-			this.written.set(user.id, sig);
 			if (record) this.updateDirectory(record);
 		})();
-		this.writes.set(user.id, pending);
+		this.writes.set(user.id, { signature: sig, work: pending });
 		try {
 			await pending;
 		} finally {
-			if (this.writes.get(user.id) === pending) this.writes.delete(user.id);
+			if (this.writes.get(user.id)?.work === pending) this.writes.delete(user.id);
 		}
 	}
 

@@ -1,3 +1,4 @@
+import { pullSourceRootPath, sandboxWorkspaceLayout } from '../runtime/workspaceLayout';
 import type { PreparationCheckpoint } from '../../sourceControlPublication';
 import { copyMovePrefix, moveJson } from './moveObjects';
 import { forEachConcurrentUntilFailure } from '../../async';
@@ -13,11 +14,13 @@ import {
 import { createProposalId } from '../../ids';
 import type { NotebookId, ProjectId, ProposalId, UserId, VersionId } from '../../ids';
 import { paths } from '../../paths';
+import type { ProposalPaths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
 import type { Bucket } from '../../ports/bucket';
 import { noopMetrics } from '../../ports/metrics';
 import type { Metrics } from '../../ports/metrics';
 import type {
+	VerifiedCommitStore,
 	OpenChangeRequestResult,
 	SourceControlChange,
 	SourceControlCommitIdentity,
@@ -39,6 +42,8 @@ import {
 	VersionSchema,
 } from '../../schema';
 import type {
+	GitSource,
+	ProposalChange,
 	GitSourceRevision,
 	NotebookProposal,
 	ProposalPayloadMarker,
@@ -73,6 +78,7 @@ export interface CaptureProposalInput {
 	gitRoot?: string;
 	author: UserId;
 	targetProposalId?: ProposalId;
+	branchProposalId?: ProposalId;
 	resolvedSourceRevision?: NotebookProposal['source'];
 	legacySourceRevision?: GitSourceRevision;
 }
@@ -84,6 +90,7 @@ export interface CaptureProposalResult {
 }
 
 export interface PublishProposalChangeRequestInput {
+	verifiedCommits?: VerifiedCommitStore;
 	actor?: UserId;
 	authorize?: () => Promise<void>;
 	projectId: ProjectId;
@@ -107,14 +114,15 @@ export interface PruneExpiredProposalPayloadsOptions {
 }
 
 interface PublishedChangeRequestTarget {
+	rootHeadCommit: string;
 	rootProposalId: ProposalId;
 	changeRequest: OpenChangeRequestResult;
 	observedHeadCommits: ReadonlySet<string>;
 }
 
 export class NotebookProposalService {
-	async finishMove(source: ProjectId, nid: NotebookId): Promise<void> {
-		await deleteByPrefix(this.bucket, paths.proposalPayloadMarkersForNotebook(source, nid));
+	async finishMove(source: ProjectId, nid: NotebookId, bucket = this.bucket): Promise<void> {
+		await deleteByPrefix(bucket, paths.proposalPayloadMarkersForNotebook(source, nid));
 	}
 
 	async copyForMove(source: ProjectId, destination: ProjectId, nid: NotebookId): Promise<void> {
@@ -135,9 +143,9 @@ export class NotebookProposalService {
 	}
 
 	constructor(
-		private bucket: Bucket,
-		private metrics: Metrics = noopMetrics,
-		private sourceControl?: SourceControlRegistry,
+		private readonly bucket: Bucket,
+		private readonly metrics: Metrics = noopMetrics,
+		private readonly sourceControl?: SourceControlRegistry,
 	) {}
 
 	async resolveSourceRevision(
@@ -166,6 +174,30 @@ export class NotebookProposalService {
 			);
 		}
 		return { ...source, provider };
+	}
+
+	async resolveWorkspace(
+		workdir: string,
+		pid: ProjectId,
+		nid: NotebookId,
+		version: VersionId,
+		source: GitSource,
+	) {
+		const { provider, repo, branch, root_path, entry_notebook, commit } = source;
+		const revision = await this.resolveSourceRevision(
+			pid,
+			nid,
+			version,
+			version === source.current_version_id && provider && commit
+				? { provider, repo, branch, root_path, entry_notebook, commit }
+				: undefined,
+		);
+		// The sandbox follows the captured revision, even after a root-path settings change.
+		const layout = sandboxWorkspaceLayout(
+			workdir,
+			pullSourceRootPath({ sync_mode: source.sync_mode, root_path: revision.root_path }),
+		);
+		return { revision, layout };
 	}
 
 	async captureProposal(input: CaptureProposalInput): Promise<NotebookProposal> {
@@ -244,6 +276,7 @@ export class NotebookProposalService {
 			capture_strategy: capturedChanges.strategy,
 			source,
 			target_proposal_id: input.targetProposalId,
+			branch_proposal_id: input.branchProposalId,
 			changes,
 		};
 		const proposalPaths = notebook.proposal(proposalId);
@@ -516,6 +549,23 @@ export class NotebookProposalService {
 		return { proposal, publication };
 	}
 
+	async readChangeContent(
+		proposal: ProposalPaths,
+		index: number,
+		change: Exclude<ProposalChange, { operation: 'delete' }>,
+	) {
+		const object = await this.bucket.get(proposal.change(index));
+		if (!object) throw new NotFoundError(`Proposal change ${index} not found`);
+		const content = await object.bytes();
+		if (
+			content.byteLength !== change.size_bytes ||
+			(await proposalSha256(content)) !== change.sha256
+		) {
+			throw new UnavailableError(`Proposal change ${index} failed its integrity check`);
+		}
+		return content;
+	}
+
 	async getReusableProposal(
 		projectId: ProjectId,
 		notebookId: NotebookId,
@@ -678,6 +728,7 @@ export class NotebookProposalService {
 						target.observedHeadCommits,
 						proposal.created_at,
 						'replay',
+						publication.previous_root_head,
 					);
 				} catch (error) {
 					logOperationalError(
@@ -717,15 +768,7 @@ export class NotebookProposalService {
 						operation: 'delete',
 					};
 				}
-				const object = await this.bucket.get(proposalPaths.change(index));
-				if (!object) throw new NotFoundError(`Proposal change ${index} not found`);
-				const content = await object.bytes();
-				if (
-					content.byteLength !== change.size_bytes ||
-					(await proposalSha256(content)) !== change.sha256
-				) {
-					throw new UnavailableError(`Proposal change ${index} failed its integrity check`);
-				}
+				const content = await this.readChangeContent(proposalPaths, index, change);
 				return {
 					path: proposalRepositoryPath(proposal.source.root_path, change.path),
 					operation: change.operation,
@@ -737,6 +780,7 @@ export class NotebookProposalService {
 		let result: OpenChangeRequestResult;
 		let expectedChangeRequest: OpenChangeRequestResult | undefined;
 		let rootProposalId: ProposalId | undefined;
+		let previousRootHead: string | undefined;
 		let observedHeadCommits: ReadonlySet<string> | undefined;
 		let publishStartedAt: number;
 		if (proposal.target_proposal_id) {
@@ -752,6 +796,7 @@ export class NotebookProposalService {
 				);
 			}
 			rootProposalId = target.rootProposalId;
+			previousRootHead = target.rootHeadCommit;
 			expectedChangeRequest = target.changeRequest;
 			observedHeadCommits = target.observedHeadCommits;
 			headBranch = expectedChangeRequest.headBranch;
@@ -773,11 +818,12 @@ export class NotebookProposalService {
 				throw this.recordPublishFailure(error, publisher.provider, publishStartedAt);
 			}
 		} else {
-			headBranch = `marimohub/${proposal.notebook_id}/${proposal.proposal_id}`;
+			headBranch = `marimohub/${proposal.notebook_id}/${proposal.branch_proposal_id ?? proposal.proposal_id}`;
 			publishStartedAt = Date.now();
 			try {
 				await input.checkPublication?.();
 				result = await publisher.openChangeRequest({
+					verifiedCommits: input.verifiedCommits,
 					preparation: input.preparation,
 					repository: proposal.source.repo,
 					baseBranch: proposal.source.branch,
@@ -823,6 +869,7 @@ export class NotebookProposalService {
 				return {
 					...current,
 					state: 'published' as const,
+					previous_root_head: previousRootHead,
 					updated_at: new Date().toISOString(),
 					change_request: {
 						provider: publisher.provider,
@@ -899,6 +946,7 @@ export class NotebookProposalService {
 		provider: string,
 	): Promise<PublishedChangeRequestTarget> {
 		let child = proposal;
+		let rootHeadCommit: string | undefined;
 		let targetId = proposal.target_proposal_id;
 		const visited = new Set<ProposalId>([proposal.proposal_id]);
 		let rootProposalId: ProposalId | undefined;
@@ -941,14 +989,15 @@ export class NotebookProposalService {
 				newestUpdatedAt = target.publication.updated_at;
 			}
 			rootProposalId = targetId;
+			rootHeadCommit = published.head_commit;
 			child = target.proposal;
 			targetId = target.proposal.target_proposal_id;
 		}
 
-		if (!rootProposalId || !changeRequest) {
+		if (!rootProposalId || !rootHeadCommit || !changeRequest) {
 			throw new ConflictError('The proposal has no target change request');
 		}
-		return { rootProposalId, changeRequest, observedHeadCommits };
+		return { rootProposalId, rootHeadCommit, changeRequest, observedHeadCommits };
 	}
 
 	private async advanceChangeRequestHead(
@@ -960,6 +1009,7 @@ export class NotebookProposalService {
 		observedHeadCommits: ReadonlySet<string>,
 		sourceProposalCreatedAt: string,
 		mode: 'publish' | 'replay',
+		previousRootHead?: string,
 	): Promise<void> {
 		const publicationPath = paths
 			.project(projectId)
@@ -985,7 +1035,10 @@ export class NotebookProposalService {
 				if (changeRequest.head_commit === result.headCommit) return null;
 				if (
 					!observedHeadCommits.has(changeRequest.head_commit) ||
-					(mode === 'replay' && current.updated_at > sourceProposalCreatedAt)
+					(mode === 'replay' &&
+						(previousRootHead
+							? changeRequest.head_commit !== previousRootHead
+							: current.updated_at > sourceProposalCreatedAt))
 				) {
 					return null;
 				}

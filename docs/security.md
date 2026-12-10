@@ -134,10 +134,10 @@ setting changes this rule. With an HTTP kernel URL, marimo sets its usual sessio
 cookie. Browsers do not store `Secure` cookies over HTTP.
 
 The Hub sets `MARIMO_SERVER_SESSION_COOKIE_PARTITIONED` in the marimo launch
-command. The marimo image must support this variable.
-[marimo PR #11785](https://github.com/marimo-team/marimo/pull/11785) adds the
-support, and no marimo release includes it yet. Marimo versions without the
-support ignore the variable. After you update the image, restart existing sessions.
+command. This requires marimo 0.26.0 or later, which includes
+[CHIPS support](https://github.com/marimo-team/marimo/pull/11785).
+Earlier marimo versions ignore the
+variable. After you update the image, restart existing sessions.
 
 With an HTTPS kernel URL, marimo sets `HttpOnly; SameSite=None; Secure; Partitioned`.
 To authenticate in a separate kernel tab, open the URL with its access token. TLS proxies must preserve
@@ -186,8 +186,7 @@ API key. Project configuration and bring-your-own-key providers can override it.
   results deny login. The host accepts only allow/deny decisions, built-in
   entitlements, and optional selected groups. It keeps raw claims out of storage,
   logs, and client errors; selected groups enter the signed cookie. Review module
-  code to prevent it from logging or storing claims. Policy sessions expire
-  within one hour. Entitlements never bypass project-role checks.
+  code to prevent it from logging or storing claims. Policy sessions expire after the configured lifetime (one hour by default). Entitlements never bypass project-role checks.
 - The OIDC issuer, callback, authorization endpoint, and logout endpoint must
   use HTTPS and cannot contain credentials. Stored user IDs are issuer-local
   `sub` values, so an issuer change requires an identity migration.
@@ -250,11 +249,11 @@ Each change sends the [`project.default_access_changed` alert](./project-alerts.
 See [default access](./auth.md#default-access-for-non-members) for rollout and rollback steps.
 See [membership rules](./auth.md#members-users-email-invites-and-idp-groups) for multiple grants and group credentials.
 Project listings and directory membership checks use the authoritative project record.
-Notebook writes require `editor` or higher against
-the target project and are enforced server-side on every route. Project
-edit/delete always requires `manager` or higher, as does reading a project's audit log
-(`GET /projects/{pid}/events`) — events record member management and deletion
-activity. See
+Notebook writes require project `editor` or higher. Editing or deleting a project
+and reading its audit log (`GET /projects/{pid}/events`) require `manager` or higher.
+The log shows notebook events only while the reader can see the notebook.
+Read and audit clearance must cover the current notebook labels and, for label changes,
+both the old and new labels. The project feed omits label changes with incomplete label history. See
 [Auth → Authorization](/auth#authorization-roles).
 
 Kernel access follows the same gates. App users and editors or higher roles can use
@@ -352,10 +351,11 @@ See [Changes and removal](./integrations.md#changes-and-removal) for cleanup beh
   ([federated credentials endpoint](workload-identity-federation.md#refreshable-credentials))
   skip the cookie and CSRF chain and authenticate by bearer token alone.
   Notebook sandboxes call the managed AI and federated credentials routes on the
-  app origin. `/api/run-follow/v1` ([following a job run](jobs.md#follow-a-run-while-it-executes))
-  also authenticates by bearer token alone. Its encrypted token gives one user
-  read access to one run's event stream. The route accepts any origin, because
-  the caller is a sandboxed frame.
+  app origin.
+- **Job credentials.** A sandbox uses an attempt-scoped bearer token at
+  `/api/job-execution/v1` for [run updates](jobs.md#run-metadata). A sandboxed frame
+  uses an encrypted, user- and run-scoped bearer token for the [live event stream](jobs.md#follow-a-run-while-it-executes)
+  at `/api/run-follow/v1`. That endpoint allows any origin. Its health probe and CORS preflight are public.
 - **Security headers** (anti-clickjacking, nosniff, HSTS, referrer policy) wrap
   the SPA/static responses.
 - **SPA Content Security Policy:** the Node server sends a report-only policy.
@@ -472,7 +472,6 @@ It uses an expiring HttpOnly cookie.
 Each user can make 30 callback attempts per 15 minutes, separate from the MCP `/authorize` limit.
 Excess attempts redirect to the account page with `connection=failed`.
 Access and refresh tokens use path-bound encryption in hub storage.
-They never enter sandboxes, Git configuration, clone URLs, captured workspaces, or status responses.
 Encryption protects a bucket-only leak. Server or KEK compromise can expose credentials.
 Provider errors omit token bodies and transport causes from application logs.
 
@@ -486,3 +485,32 @@ Disconnect blocks new credential use before remote revocation. It cannot recall 
 If revocation is uncertain, revoke the App authorization in GitHub account settings.
 App mode does not revoke personal credentials. Its shared installation authority is independent of each user's GitHub permissions.
 Limit installation repositories and hub repository policies. See [Operations](operations.md#personal-github-credentials) before configuration changes or backup restore.
+
+### GitHub tokens in editors
+
+With `MARIMOHUB_SOURCE_CONTROL_GITHUB_USER_TOKEN_DELIVERY=endpoint`, any code in an exclusive, persistent editor can request the owner's GitHub token.
+GitHub limits access to repositories and permissions shared by the owner and the installed App. Hub repository policies apply only to hub operations.
+Refresh tokens stay in the hub.
+
+The hub sets the endpoint URL and credential at launch. The owner can connect GitHub later.
+The session lasts at most seven days, subject to earlier authorization deadlines.
+
+Use the endpoint with the GitHub CLI from Bash (requires curl and jq).
+
+```bash
+(
+  set -eo pipefail
+  token=$(curl -fsS -H "Authorization: Bearer $MARIMOHUB_GITHUB_TOKEN_CREDENTIAL" \
+    "$MARIMOHUB_GITHUB_TOKEN_URL" | jq -er '.data.token')
+  GH_TOKEN="$token" gh api --hostname github.com user
+)
+```
+
+Each GET checks session access. Clients can reuse `data.token` in memory until just before `data.expires_at` (UTC).
+Ending the session blocks new requests. GitHub can still accept a previously issued token until expiry or revocation.
+
+| Response | Action                                                                                             |
+| -------- | -------------------------------------------------------------------------------------------------- |
+| 401      | Start a new editor session to get a fresh hub credential.                                          |
+| 403      | Check session access. If the message asks you to reconnect GitHub, open your hub account settings. |
+| 503      | Wait for the interval in `Retry-After`, then retry.                                                |

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ACTOR, MemoryBucket } from './testing';
 import type { NotebookId, ProjectId } from './ids';
@@ -96,7 +97,7 @@ describe('Integration: full service stack', () => {
 
 			// Verify catalog has correct chain
 			const catalogObj = await bucket.get('_system/catalog.json');
-			const catalog = await catalogObj!.json<any>();
+			const catalog = await catalogObj!.json().then(z.record(z.string(), z.unknown()).parse);
 			expect(catalog.current_snapshot_id).toBe(snap2.snapshot_id);
 			expect(catalog.previous_snapshot_id).toBe(snap1.snapshot_id);
 		});

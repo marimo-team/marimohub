@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { composeAuthenticators, execResult, paths } from '@marimo-hub/core';
 import type { SandboxInstance, SandboxProvider } from '@marimo-hub/core';
@@ -12,15 +13,6 @@ import {
 	expectOk,
 	makeTestDeps,
 } from '../testing';
-
-interface AdminUser {
-	id: string;
-	email: string;
-	name: string;
-	updated_at: string;
-	suspended_at: string | null;
-	is_super_admin: boolean;
-}
 
 describe('Admin routes', () => {
 	let bucket: MemoryBucket;
@@ -87,8 +79,9 @@ describe('Admin routes', () => {
 			}),
 		});
 		await session.request('GET', '/me');
-		const { token } = await expectOk<{ token: string }>(
+		const { token } = await expectOk(
 			await session.request('POST', '/me/tokens', { name: 'ci' }),
+			'auth.tokens.create',
 			201,
 		);
 		for (const path of [
@@ -169,10 +162,10 @@ describe('Admin routes', () => {
 				name: 'Alan Turing',
 			});
 
-			const { items, next_cursor } = await expectOk<{
-				items: AdminUser[];
-				next_cursor: string | null;
-			}>(await request('GET', '/admin/users'));
+			const { items, next_cursor } = await expectOk(
+				await request('GET', '/admin/users'),
+				'admin.users.list',
+			);
 			expect(next_cursor).toBeNull();
 			const seeded = items.filter((u) => u.id !== ACTOR);
 			expect(seeded.map((u) => u.name)).toEqual(['Ada Lovelace', 'Alan Turing', 'Grace Hopper']);
@@ -186,9 +179,7 @@ describe('Admin routes', () => {
 
 		it('includes the caller (upserted by the auth middleware)', async () => {
 			const { request } = superAdminApi();
-			const { items } = await expectOk<{ items: AdminUser[] }>(
-				await request('GET', '/admin/users'),
-			);
+			const { items } = await expectOk(await request('GET', '/admin/users'), 'admin.users.list');
 			expect(items.map((u) => u.id)).toContain(ACTOR);
 			expect(items.find((u) => u.id === ACTOR)?.is_super_admin).toBe(true);
 		});
@@ -204,9 +195,7 @@ describe('Admin routes', () => {
 				});
 				await bucket.put(`${paths.identitiesPrefix}corrupt.json`, '{"not": "an identity"}');
 
-				const { items } = await expectOk<{ items: AdminUser[] }>(
-					await request('GET', '/admin/users'),
-				);
+				const { items } = await expectOk(await request('GET', '/admin/users'), 'admin.users.list');
 				expect(items.map((u) => u.id)).toContain(uid('usr_ada'));
 			} finally {
 				log.mockRestore();
@@ -247,14 +236,16 @@ describe('Admin routes', () => {
 			const { request, deps } = superAdminApi();
 			await seedTarget(deps);
 
-			const suspended = await expectOk<AdminUser>(
+			const suspended = await expectOk(
 				await request('PUT', `/admin/users/${target}/suspension`),
+				'admin.users.suspend',
 			);
 			expect(suspended.suspended_at).toEqual(expect.any(String));
 			expect(await deps.services.identities.isSuspended(target)).toBe(true);
 
-			const active = await expectOk<AdminUser>(
+			const active = await expectOk(
 				await request('DELETE', `/admin/users/${target}/suspension`),
+				'admin.users.unsuspend',
 			);
 			expect(active.suspended_at).toBeNull();
 			expect(await deps.services.identities.isSuspended(target)).toBe(false);
@@ -327,17 +318,19 @@ describe('Admin routes', () => {
 			const { compute, create } = computeFor(instance);
 			const { request, deps } = superAdminApi({ compute, sandbox: sandboxConfig });
 
-			const report = await expectOk<any>(
+			const report = await expectOk(
 				await request('POST', '/admin/debug/sandbox-startup', {
 					image: 'registry.example/sandbox:py313',
 					compute_profile: 'gpu',
 				}),
+				'admin.debug.sandboxStartup',
 			);
 
 			expect(create).toHaveBeenCalledWith(expect.stringMatching(/^sb-/), {
 				reuse: false,
 				image: 'registry.example/sandbox:py313',
 				resources: { cpu: 8, memoryBytes: 34_359_738_368, gpu: 'A100' },
+				computeProfile: 'gpu',
 			});
 			expect(instance.exec).toHaveBeenNthCalledWith(1, 'echo "Hello"', { timeout: 120_000 });
 			expect(instance.exec).toHaveBeenNthCalledWith(2, 'echo "Hello"', { timeout: 30_000 });
@@ -390,10 +383,11 @@ describe('Admin routes', () => {
 			const { compute } = computeFor(instance);
 			const { request } = superAdminApi({ compute, sandbox: sandboxConfig });
 
-			const report = await expectOk<any>(
+			const report = await expectOk(
 				await request('POST', '/admin/debug/sandbox-startup', {
 					environment_setup_benchmark: true,
 				}),
+				'admin.debug.sandboxStartup',
 			);
 
 			expect(instance.exec).toHaveBeenCalledTimes(6);
@@ -446,10 +440,11 @@ describe('Admin routes', () => {
 			const { compute } = computeFor(instance);
 			const { request } = superAdminApi({ compute, sandbox: sandboxConfig });
 
-			const report = await expectOk<any>(
+			const report = await expectOk(
 				await request('POST', '/admin/debug/sandbox-startup', {
 					environment_setup_benchmark: true,
 				}),
+				'admin.debug.sandboxStartup',
 			);
 
 			expect(instance.exec).toHaveBeenCalledTimes(5);
@@ -476,8 +471,9 @@ describe('Admin routes', () => {
 				const { compute } = computeFor(instance);
 				const { request } = superAdminApi({ compute, sandbox: sandboxConfig });
 
-				const report = await expectOk<any>(
+				const report = await expectOk(
 					await request('POST', '/admin/debug/sandbox-startup', {}),
+					'admin.debug.sandboxStartup',
 				);
 				expect(report.startup_timings_ms).toEqual({ find: 4, create: 900, boot: 16_500 });
 				expect(report).not.toHaveProperty('hint');
@@ -505,7 +501,7 @@ describe('Admin routes', () => {
 				const { compute } = computeFor(instance);
 				const { request } = superAdminApi({ compute, sandbox: sandboxConfig });
 
-				await expectOk<any>(await request('POST', '/admin/debug/sandbox-startup', {}));
+				await expectOk(await request('POST', '/admin/debug/sandbox-startup', {}));
 
 				const event = log.mock.calls
 					.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>)
@@ -522,11 +518,15 @@ describe('Admin routes', () => {
 			const { compute, create } = computeFor(instance);
 			const { request } = superAdminApi({ compute, sandbox: sandboxConfig });
 
-			const report = await expectOk<any>(await request('POST', '/admin/debug/sandbox-startup', {}));
+			const report = await expectOk(
+				await request('POST', '/admin/debug/sandbox-startup', {}),
+				'admin.debug.sandboxStartup',
+			);
 			expect(create).toHaveBeenCalledWith(expect.any(String), {
 				reuse: false,
 				image: 'registry.example/sandbox:default',
 				resources: { cpu: 1, memoryBytes: 2_147_483_648 },
+				computeProfile: 'small',
 			});
 			expect(report).toMatchObject({
 				image: 'registry.example/sandbox:default',
@@ -539,8 +539,11 @@ describe('Admin routes', () => {
 			const { compute, create } = computeFor(instance);
 			const { request } = superAdminApi({ compute, sandbox: sandboxConfig });
 
-			const report = await expectOk<any>(await request('POST', '/admin/debug/sandbox-startup'));
-			expect(create).toHaveBeenCalledTimes(1);
+			const report = await expectOk(
+				await request('POST', '/admin/debug/sandbox-startup'),
+				'admin.debug.sandboxStartup',
+			);
+			expect(create).toHaveBeenCalledOnce();
 			expect(report).toMatchObject({
 				image: 'registry.example/sandbox:default',
 				compute_profile: 'small',
@@ -593,9 +596,12 @@ describe('Admin routes', () => {
 			const { compute } = computeFor(instance);
 			const { request } = superAdminApi({ compute, sandbox: sandboxConfig });
 
-			const report = await expectOk<any>(await request('POST', '/admin/debug/sandbox-startup', {}));
-			expect(instance.exec).toHaveBeenCalledTimes(1);
-			expect(instance.destroy).toHaveBeenCalledTimes(1);
+			const report = await expectOk(
+				await request('POST', '/admin/debug/sandbox-startup', {}),
+				'admin.debug.sandboxStartup',
+			);
+			expect(instance.exec).toHaveBeenCalledOnce();
+			expect(instance.destroy).toHaveBeenCalledOnce();
 			expect(report).toMatchObject({
 				ok: false,
 				readiness: {
@@ -620,7 +626,10 @@ describe('Admin routes', () => {
 			const { compute } = computeFor(instance);
 			const { request } = superAdminApi({ compute, sandbox: sandboxConfig });
 
-			const report = await expectOk<any>(await request('POST', '/admin/debug/sandbox-startup', {}));
+			const report = await expectOk(
+				await request('POST', '/admin/debug/sandbox-startup', {}),
+				'admin.debug.sandboxStartup',
+			);
 			expect(calls.destroy).toBe(1);
 			expect(report).toMatchObject({
 				ok: false,
@@ -642,9 +651,12 @@ describe('Admin routes', () => {
 			const { compute } = computeFor(instance);
 			const { request } = superAdminApi({ compute, sandbox: sandboxConfig });
 
-			const report = await expectOk<any>(await request('POST', '/admin/debug/sandbox-startup', {}));
+			const report = await expectOk(
+				await request('POST', '/admin/debug/sandbox-startup', {}),
+				'admin.debug.sandboxStartup',
+			);
 
-			expect(instance.drainCounters).toHaveBeenCalledTimes(1);
+			expect(instance.drainCounters).toHaveBeenCalledOnce();
 			expect(report.counters).toEqual({ execs: 2, retries: 1 });
 		});
 
@@ -655,7 +667,10 @@ describe('Admin routes', () => {
 			const compute: SandboxProvider = { create, proxy: async () => null };
 			const { request } = superAdminApi({ compute, sandbox: sandboxConfig });
 
-			const report = await expectOk<any>(await request('POST', '/admin/debug/sandbox-startup', {}));
+			const report = await expectOk(
+				await request('POST', '/admin/debug/sandbox-startup', {}),
+				'admin.debug.sandboxStartup',
+			);
 			expect(report).toMatchObject({
 				ok: false,
 				handle: {
@@ -691,12 +706,11 @@ describe('Admin routes', () => {
 			const secondReplica = superAdminApi({ compute, sandbox: longStartupConfig });
 
 			const first = firstReplica.request('POST', '/admin/debug/sandbox-startup', {});
-			await vi.waitFor(() => expect(instance.exec).toHaveBeenCalledTimes(1));
-			const held = await (await bucket.get(paths.sandboxDiagnosticLease(ACTOR)))!.json<{
-				sandbox_id: string;
-				expires_at: string;
-			}>();
-			expect(create).toHaveBeenCalledTimes(1);
+			await vi.waitFor(() => expect(instance.exec).toHaveBeenCalledOnce());
+			const held = await (await bucket.get(paths.sandboxDiagnosticLease(ACTOR)))!
+				.json()
+				.then(z.object({ sandbox_id: z.string(), expires_at: z.string() }).parse);
+			expect(create).toHaveBeenCalledOnce();
 			expect(held.sandbox_id).toMatch(/^sb-/);
 			expect(Date.parse(held.expires_at) - Date.now()).toBeGreaterThan(20 * 60_000);
 			await expectError(
@@ -754,7 +768,7 @@ describe('Admin routes', () => {
 					backends: { storage: 's3', compute: 'coreweave', auth: 'oidc' },
 				},
 			});
-			const data = await expectOk<any>(await request('GET', '/admin/config'));
+			const data = await expectOk(await request('GET', '/admin/config'), 'admin.config.get');
 			expect(data).toEqual({
 				deployment: {
 					version: 'a1b2c3d',
@@ -781,14 +795,14 @@ describe('Admin routes', () => {
 				],
 			};
 			const { request } = superAdminApi({ configSummary: leaky });
-			const data = await expectOk<any>(await request('GET', '/admin/config'));
+			const data = await expectOk(await request('GET', '/admin/config'), 'admin.config.get');
 			expect(data.groups[0].settings[0].value).toBeNull();
 			expect(JSON.stringify(data)).not.toContain('oops-a-secret');
 		});
 
 		it('serves an empty summary when the wiring provides none', async () => {
 			const { request } = superAdminApi();
-			const data = await expectOk<any>(await request('GET', '/admin/config'));
+			const data = await expectOk(await request('GET', '/admin/config'), 'admin.config.get');
 			expect(data).toEqual({
 				deployment: null,
 				groups: [],

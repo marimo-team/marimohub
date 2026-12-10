@@ -38,6 +38,7 @@ describe('Node proxy compression', () => {
 	let handle: BootstrapHandle;
 	let origin: string;
 	let token: string;
+	let readSaveGeneration: () => Promise<string | undefined>;
 	let eventStream: ServerResponse | undefined;
 	let upstreamEncoding: string | undefined;
 	let upstreamRequests = 0;
@@ -51,6 +52,11 @@ describe('Node proxy compression', () => {
 		upstream = createServer((request, response) => {
 			upstreamEncoding = request.headers['accept-encoding'];
 			upstreamRequests++;
+			if (request.method === 'POST' && request.url?.endsWith('/save')) {
+				response.writeHead(200, { 'content-type': 'application/json' });
+				response.end('{"success":true}');
+				return;
+			}
 			if (request.url?.endsWith('/disconnect')) {
 				request.socket.destroy();
 				return;
@@ -145,6 +151,8 @@ describe('Node proxy compression', () => {
 			origin_url: upstreamOrigin,
 			proxy_path: 'strip-prefix',
 		});
+		readSaveGeneration = async () =>
+			(await services.sessions.getSession(project.id, session.session_id)).save_dirty?.id;
 		token = await signProxyToken(project.id, session.session_id, SECRET);
 		const deps = makeTestDeps(bucket, {
 			authenticator: {
@@ -231,6 +239,19 @@ describe('Node proxy compression', () => {
 		},
 	);
 
+	it.each(['/api/kernel/save', '/api/marimo/v1/notebooks/example/save'])(
+		'delivers the kernel reply after acknowledging POST %s',
+		async (path) => {
+			const previous = await readSaveGeneration();
+			const response = await fetch(proxyUrl(path), { method: 'POST', body: '{}' });
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual({ success: true });
+			const current = await readSaveGeneration();
+			expect(current).toBeDefined();
+			expect(current).not.toBe(previous);
+		},
+	);
+
 	it('preserves POST bodies through the Node wrapper', async () => {
 		const response = await fetch(proxyUrl('/echo'), {
 			method: 'POST',
@@ -277,14 +298,14 @@ describe('Node proxy compression', () => {
 		expect(response.status).toBe(200);
 		expect(response.headers['content-encoding']).toBeUndefined();
 		expect(response.headers['content-length']).toBe(String(Buffer.byteLength(JAVASCRIPT)));
-		expect(response.body.length).toBe(0);
+		expect(response.body).toHaveLength(0);
 	});
 
 	it('preserves an empty 204 response', async () => {
 		const response = await rawRequest(proxyUrl('/empty'), 'gzip');
 		expect(response.status).toBe(204);
 		expect(response.headers['content-encoding']).toBeUndefined();
-		expect(response.body.length).toBe(0);
+		expect(response.body).toHaveLength(0);
 	});
 
 	it('preserves a 304 without a body or content encoding', async () => {
@@ -292,7 +313,7 @@ describe('Node proxy compression', () => {
 		expect(response.status).toBe(304);
 		expect(response.headers['content-encoding']).toBeUndefined();
 		expect(response.headers.etag).toBe('"asset"');
-		expect(response.body.length).toBe(0);
+		expect(response.body).toHaveLength(0);
 	});
 
 	it('closes the client response when the upstream fails mid-body while gzipping', async () => {

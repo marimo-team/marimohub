@@ -55,4 +55,43 @@ describe('personal source-control configuration', () => {
 			makeSourceControlAccounts(configured, new MemoryBucket()).githubAccounts?.redirectUri,
 		).toBe('https://hub.example/api/v1/me/github/callback');
 	});
+	describe('GitHub user token delivery', () => {
+		const endpointConfig = {
+			...configured,
+			MARIMOHUB_SOURCE_CONTROL_GITHUB_USER_TOKEN_DELIVERY: 'endpoint',
+			MARIMOHUB_AUTH_SESSION_SECRET: 'session-secret',
+		};
+		it('allows loopback HTTP for OAuth when token delivery is off', () => {
+			const config = { ...configured, MARIMOHUB_APP_BASE_URL: 'http://localhost:3000' };
+			expect(
+				makeSourceControlAccounts(config, new MemoryBucket()).githubAccounts?.redirectUri,
+			).toBe('http://localhost:3000/api/v1/me/github/callback');
+		});
+		it('is off by default', () => {
+			expect(
+				makeSourceControlAccounts(configured, new MemoryBucket(), 'exclusive').githubTokenEndpoint,
+			).toBeUndefined();
+		});
+		it('signs with the hub session secret for endpoint delivery', () => {
+			expect(
+				makeSourceControlAccounts(endpointConfig, new MemoryBucket(), 'exclusive')
+					.githubTokenEndpoint,
+			).toEqual({ keyMaterial: 'session-secret' });
+		});
+		it.each([
+			[{ MARIMOHUB_SOURCE_CONTROL_GITHUB_PUBLISH_ACTOR: 'app' }, 'exclusive', 'personal GitHub'],
+			[{}, 'shared', 'exclusive editor sandboxes'],
+			[{ MARIMOHUB_APP_BASE_URL: 'http://localhost:3000' }, 'exclusive', 'HTTPS origin'],
+			[{ MARIMOHUB_AUTH_SESSION_SECRET: '   ' }, 'exclusive', 'MARIMOHUB_AUTH_SESSION_SECRET'],
+			[
+				{ MARIMOHUB_SOURCE_CONTROL_GITHUB_USER_TOKEN_DELIVERY: 'yes' },
+				'exclusive',
+				'off, endpoint',
+			],
+		] as const)('rejects %j with %s sandboxes', (overrides, sharing, message) => {
+			expect(() =>
+				makeSourceControlAccounts({ ...endpointConfig, ...overrides }, new MemoryBucket(), sharing),
+			).toThrow(message);
+		});
+	});
 });

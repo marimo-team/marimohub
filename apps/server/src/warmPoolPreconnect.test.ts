@@ -42,8 +42,13 @@ describe('API warm pool preconnection', () => {
 	it('prepares eligible references independently per replica without changing ownership', async () => {
 		vi.useFakeTimers();
 		const { deps, store, member } = await fixture();
+		deps.warmPool!.config.profiles = [
+			...deps.warmPool!.config.profiles,
+			{ key: 'zero', resources: {}, size: 0 },
+		];
 		const ready = Array.from({ length: 9 }, () => member());
 		await store.mutate((record) => {
+			record.pools.push({ key: 'zero', failures: 0, retry_at: 0, members: [member()] });
 			record.pools.push({
 				key: 'configured',
 				failures: 0,
@@ -75,6 +80,18 @@ describe('API warm pool preconnection', () => {
 		first.stop();
 		second.stop();
 		await Promise.all([first.drain(), second.drain()]);
+	});
+
+	it('skips polling storage when all selected pools have zero targets', async () => {
+		const { deps, store } = await fixture();
+		deps.compute.preconnect = vi.fn<Connect>();
+		deps.warmPool!.config.size = 0;
+		const read = vi.spyOn(store, 'read');
+		const loops = new BackgroundLoops();
+		const start = vi.spyOn(loops, 'start');
+		expect(startWarmPoolPreconnect(deps, loops)).toBeUndefined();
+		expect(start).not.toHaveBeenCalled();
+		expect(read).not.toHaveBeenCalled();
 	});
 
 	it('shares the member budget across profiles without cycling prepared members', async () => {
@@ -165,7 +182,7 @@ describe('API warm pool preconnection', () => {
 			const loops = new BackgroundLoops();
 			const handle = startWarmPoolPreconnect(deps, loops)!;
 			await vi.advanceTimersByTimeAsync(20_000);
-			expect(connect).toHaveBeenCalledTimes(1);
+			expect(connect).toHaveBeenCalledOnce();
 			expect(loops.health().loops.warm_pool_preconnect.status).toBe('ok');
 			expect((await store.read()).pools[0].members[0].state).toBe('ready');
 			await store.mutate((record) => {
@@ -224,7 +241,7 @@ describe('API warm pool preconnection', () => {
 		expect(connect).toHaveBeenCalledTimes(2);
 		cleanup.resolve();
 		await draining;
-		expect(drained).toHaveBeenCalledTimes(1);
+		expect(drained).toHaveBeenCalledOnce();
 		await vi.advanceTimersByTimeAsync(30_000);
 		expect(connect).toHaveBeenCalledTimes(2);
 		expect((await store.read()).pools[0].members.every((item) => item.state === 'ready')).toBe(

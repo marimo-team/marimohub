@@ -233,8 +233,7 @@ describe('notebook deletion notification budget', () => {
 		await deleteNotebookAndRetire(api.deps, project, notebook.id, user);
 		await deleteNotebookAndRetire(api.deps, project, notebook.id, user);
 		await host.runAll();
-		expect(deliver).toHaveBeenCalledOnce();
-		expect(deliver).toHaveBeenCalledWith(
+		expect(deliver).toHaveBeenCalledExactlyOnceWith(
 			project.id,
 			'notebook.deleted',
 			expect.objectContaining({ kind: 'notebook.deleted' }),

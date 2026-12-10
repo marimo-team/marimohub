@@ -1,5 +1,4 @@
 import { readFile, writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import openapiTS, { astToString } from 'openapi-typescript';
 import { SAMPLE_CONFIGS } from '../../core/src/services/integrations/kinds/sampleConfigs.ts';
@@ -7,7 +6,7 @@ import { SAMPLE_CONFIGS } from '../../core/src/services/integrations/kinds/sampl
 export async function generate() {
 	const source = new URL('../../../internal/schemas/integrations.yml', import.meta.url);
 	const document = await readFile(source, 'utf8');
-	const kinds = [...document.matchAll(/^  \/kinds\/([a-z0-9_]+)\/config:/gm)]
+	const kinds = [...document.matchAll(/^ {2}\/kinds\/([a-z0-9_]+)\/config:/gm)]
 		.map((match) => match[1])
 		.sort();
 	if (JSON.stringify(kinds) !== JSON.stringify(Object.keys(SAMPLE_CONFIGS).sort()))
@@ -25,7 +24,7 @@ export async function generate() {
 		samples: `// Generated from the core kind samples; do not edit.\nimport type { IntegrationConfigMap } from './generated';\nexport const samples = ${JSON.stringify(SAMPLE_CONFIGS, null, '\t')} satisfies IntegrationConfigMap;\n`,
 	};
 }
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] === import.meta.filename) {
 	const output = await generate();
 	await writeFile(new URL('../src/generated.ts', import.meta.url), output.types);
 	await writeFile(new URL('../src/samples.ts', import.meta.url), output.samples);

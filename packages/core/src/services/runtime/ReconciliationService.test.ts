@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { SessionCaptureCoordinator } from './SessionCaptureCoordinator';
 import { RuntimeCaptureClient } from './runtimeCapture';
 import { WarmPoolStore } from './WarmPoolStore';
@@ -1089,6 +1090,20 @@ describe('ReconciliationService', () => {
 		expect(stored.status).toBe('failed');
 	});
 
+	it('preserves a session that finishes provisioning after provider enumeration', async () => {
+		const session = await createSession(healthyId);
+		const list = compute.listActive.bind(compute);
+		vi.spyOn(compute, 'listActive').mockImplementationOnce(async () => {
+			const snapshot = await list();
+			compute.active = [{ id: healthyId }];
+			await sessions.setRunning(projectId, session.session_id, 'https://kernel.example');
+			return snapshot;
+		});
+
+		await reconciler.reconcile();
+		expect((await sessions.getSession(projectId, session.session_id)).status).toBe('running');
+	});
+
 	it('Rule 2: leaves a fresh starting record alone while its provision is in flight', async () => {
 		// The record is published while the cold boot is still in flight, so a fresh
 		// `starting` record with no live sandbox is a provision, not a corpse.
@@ -1267,9 +1282,9 @@ describe('ReconciliationService', () => {
 		// Not reaped on sight, but the marker is rewritten to a non-future time so a
 		// later sweep will reap it within one grace window.
 		expect(result.orphansReaped).toBe(0);
-		const marker = await (await bucket.get(paths.reconcileOrphan(inflightId)))!.json<{
-			first_seen: number;
-		}>();
+		const marker = await (await bucket.get(paths.reconcileOrphan(inflightId)))!
+			.json()
+			.then(z.object({ first_seen: z.number() }).parse);
 		expect(marker.first_seen).toBeLessThanOrEqual(Date.now());
 	});
 
@@ -1281,9 +1296,9 @@ describe('ReconciliationService', () => {
 		const result = await reconciler.reconcile({ orphanGraceMs: 1_000 });
 
 		expect(result.orphansReaped).toBe(0);
-		const marker = await (await bucket.get(paths.reconcileOrphan(inflightId)))!.json<{
-			first_seen: number;
-		}>();
+		const marker = await (await bucket.get(paths.reconcileOrphan(inflightId)))!
+			.json()
+			.then(z.object({ first_seen: z.number() }).parse);
 		expect(marker.first_seen).toBeLessThanOrEqual(Date.now());
 		const line = log.mock.calls.find((call) =>
 			String(call[0]).includes('corrupt_orphan_marker_replaced'),
@@ -1390,6 +1405,21 @@ describe('ReconciliationService', () => {
 			const stored = await sessions.getSession(projectId, session.session_id);
 			expect(stored.status).toBe('failed');
 			expect(await claim()).toBeNull();
+		});
+
+		it('retains the app claim when the failed-session write cannot commit', async () => {
+			const session = await createApp(goneId);
+			await sessions.setRunning(projectId, session.session_id, 'https://kernel.example');
+			const key = paths.session(projectId, session.session_id);
+			const put = bucket.put.bind(bucket);
+			vi.spyOn(bucket, 'put').mockImplementation((...args) => {
+				if (args[0] === key) throw new Error('session storage unavailable');
+				return put(...args);
+			});
+
+			await reconciler.reconcile();
+			expect((await sessions.getSession(projectId, session.session_id)).status).toBe('running');
+			expect(await claim()).toBe(session.session_id);
 		});
 
 		it('Rule 2: keeps the app claim while a fresh starting app is still provisioning', async () => {

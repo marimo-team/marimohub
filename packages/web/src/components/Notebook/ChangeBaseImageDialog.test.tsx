@@ -1,18 +1,16 @@
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, within, waitFor } from '@testing-library/react';
 import { setupUser } from '@/test/render';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { notebookKeys } from '@/api/queryKeys';
 import { Toaster } from 'sonner';
 import { ChangeBaseImageDialog } from './ChangeBaseImageDialog';
 
-const json = (data: unknown) =>
-	new Response(JSON.stringify({ success: true, data }), {
-		headers: { 'content-type': 'application/json' },
-	});
+const json = (data: unknown) => Response.json({ success: true, data });
 
 /** Routes the capabilities + notebook-detail GETs; records the PATCH. */
-function makeFetch(currentBaseImage?: string) {
+function makeFetch(currentBaseImage?: string, appImage?: string) {
 	return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 		const url = String(input);
 		const method = init?.method ?? 'GET';
@@ -21,7 +19,12 @@ function makeFetch(currentBaseImage?: string) {
 		}
 		if (method === 'GET' && url === '/api/v1/projects/proj-x/notebooks/nb-1') {
 			return json({
-				meta: { id: 'nb-1', title: 'My NB', base_image: currentBaseImage },
+				meta: {
+					id: 'nb-1',
+					title: 'My NB',
+					base_image: currentBaseImage,
+					app_base_image: appImage,
+				},
 				readme: null,
 				source: { type: 'local', current_version_id: 'ver-1' },
 			});
@@ -52,8 +55,10 @@ function renderDialog(fetchImpl: ReturnType<typeof makeFetch>) {
 		/>,
 		{ wrapper },
 	);
-	return { onClose };
+	return { client, onClose };
 }
+
+const baseChoices = () => within(screen.getByRole('radiogroup', { name: 'Base image' }));
 
 const patchCall = (fetchImpl: ReturnType<typeof makeFetch>) =>
 	fetchImpl.mock.calls.find(([, init]) => init?.method === 'PATCH');
@@ -66,10 +71,49 @@ describe('ChangeBaseImageDialog', () => {
 	it('lists Default plus every configured image and seeds the stored choice', async () => {
 		renderDialog(makeFetch('img-b'));
 
-		await waitFor(() => expect(screen.getByRole('radio', { name: 'img-b' })).toBeChecked());
+		await waitFor(() =>
+			expect(
+				baseChoices().getByRole('radio', {
+					name: 'img-b',
+				}),
+			).toBeChecked(),
+		);
 		expect(screen.getByRole('radio', { name: /Default/ })).not.toBeChecked();
-		expect(screen.getByRole('radio', { name: 'img-a' })).toBeInTheDocument();
-		expect(screen.getByRole('radio', { name: 'img-c' })).toBeInTheDocument();
+		expect(
+			baseChoices().getByRole('radio', {
+				name: 'img-a',
+			}),
+		).toBeInTheDocument();
+		expect(
+			baseChoices().getByRole('radio', {
+				name: 'img-c',
+			}),
+		).toBeInTheDocument();
+	});
+
+	it('clears only the app override when the user selects inheritance', async () => {
+		const user = setupUser();
+		const fetchImpl = makeFetch('img-b', 'img-c');
+		renderDialog(fetchImpl);
+		const app = within(screen.getByRole('radiogroup', { name: 'App image' }));
+		await waitFor(() => expect(app.getByRole('radio', { name: 'img-c' })).toBeChecked());
+		await user.click(app.getByRole('radio', { name: 'Use notebook base image' }));
+		await user.click(screen.getByRole('button', { name: 'Save' }));
+		expect(JSON.parse(patchCall(fetchImpl)![1]!.body as string)).toEqual({ app_base_image: null });
+	});
+
+	it('preserves a concurrent app image change when saving the base image', async () => {
+		const user = setupUser();
+		const fetchImpl = makeFetch('img-a', 'img-b');
+		const { client } = renderDialog(fetchImpl);
+		await waitFor(() => expect(baseChoices().getByRole('radio', { name: 'img-a' })).toBeChecked());
+		await user.click(baseChoices().getByRole('radio', { name: 'img-c' }));
+		fetchImpl.mockImplementation(makeFetch('img-a', 'img-c'));
+		await act(async () => {
+			await client.refetchQueries({ queryKey: notebookKeys.detail('proj-x', 'nb-1') });
+		});
+		await user.click(screen.getByRole('button', { name: 'Save' }));
+		expect(JSON.parse(patchCall(fetchImpl)![1]!.body as string)).toEqual({ base_image: 'img-c' });
 	});
 
 	it('seeds Default when the notebook stores no choice', async () => {
@@ -85,7 +129,11 @@ describe('ChangeBaseImageDialog', () => {
 		// Wait for capabilities AND the detail seed to settle, so the seed can't
 		// reset the selection after the click.
 		await waitFor(() => expect(fetchImpl.mock.calls.length).toBeGreaterThanOrEqual(2));
-		await user.click(await screen.findByRole('radio', { name: 'img-c' }));
+		await user.click(
+			await baseChoices().findByRole('radio', {
+				name: 'img-c',
+			}),
+		);
 		await user.click(screen.getByRole('button', { name: 'Save' }));
 
 		const call = patchCall(fetchImpl);
@@ -102,10 +150,7 @@ describe('ChangeBaseImageDialog', () => {
 				return json({ sandbox_images: ['img-a', 'img-b', 'img-c'] });
 			}
 			if ((init?.method ?? 'GET') === 'GET') {
-				return new Response(JSON.stringify({ success: false, error: { code: 'INTERNAL' } }), {
-					status: 500,
-					headers: { 'content-type': 'application/json' },
-				});
+				return Response.json({ success: false, error: { code: 'INTERNAL' } }, { status: 500 });
 			}
 			throw new Error(`unexpected fetch: ${init?.method} ${url}`);
 		});
@@ -122,7 +167,13 @@ describe('ChangeBaseImageDialog', () => {
 		const { onClose } = renderDialog(fetchImpl);
 
 		// Wait for the stored choice to seed before switching to Default.
-		await waitFor(() => expect(screen.getByRole('radio', { name: 'img-b' })).toBeChecked());
+		await waitFor(() =>
+			expect(
+				baseChoices().getByRole('radio', {
+					name: 'img-b',
+				}),
+			).toBeChecked(),
+		);
 		await user.click(screen.getByRole('radio', { name: /Default/ }));
 		await user.click(screen.getByRole('button', { name: 'Save' }));
 

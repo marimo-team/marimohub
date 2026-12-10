@@ -1,14 +1,20 @@
 import { z } from '@hono/zod-openapi';
-import { CHAT_LIMITS, PermissionDecisionSchema } from '@marimo-hub/core/chat';
+import { ChatUploadsSchema, CHAT_LIMITS, PermissionDecisionSchema } from '@marimo-hub/core/chat';
 import { NotebookId } from '@marimo-hub/core';
 
 export const CreateConversationBody = z.object({
 	title: z.string().trim().min(1).max(120).optional(),
 });
 
-export const SendMessageBody = z.strictObject({
-	content: z.string().trim().min(1).max(CHAT_LIMITS.messageCharacters),
-});
+export const SendMessageBody = z
+	.strictObject({
+		attachments: ChatUploadsSchema.optional(),
+		content: z.string().trim().max(CHAT_LIMITS.messageCharacters),
+	})
+	.refine(
+		(message) => Boolean(message.content || message.attachments?.length),
+		'Enter a message or attach a file',
+	);
 
 export const ResumeConversationBody = z.strictObject({
 	acknowledge_uncertain: z.boolean().optional(),
@@ -16,7 +22,7 @@ export const ResumeConversationBody = z.strictObject({
 
 /** One streamed turn: a new message, or a resume of the saved task. */
 export const StreamTurnBody = z.union([
-	SendMessageBody.extend({ resume: z.literal(false).optional() }),
+	SendMessageBody.safeExtend({ resume: z.literal(false).optional() }),
 	z.strictObject({ resume: z.literal(true), acknowledge_uncertain: z.boolean().optional() }),
 ]);
 

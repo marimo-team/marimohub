@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { connect as netConnect, Socket } from 'node:net';
 import type { LookupFunction } from 'node:net';
 import { Transform } from 'node:stream';
@@ -47,7 +48,7 @@ parentPort?.on('message', (message: PostgresWorkerRequest | { type: 'terminate' 
 	void execute(request).then(
 		(value) =>
 			parentPort?.postMessage({ id: request.id, ok: true, value } satisfies PostgresWorkerResponse),
-		(error) =>
+		(error: unknown) =>
 			parentPort?.postMessage({
 				id: request.id,
 				ok: false,
@@ -95,8 +96,11 @@ async function connect(
 			if (!stream) {
 				const socket = new Socket();
 				const connectOnce = socket.connect.bind(socket);
-				socket.connect = ((port: number, host: string) =>
-					connectOnce({ port, host, lookup })) as Socket['connect'];
+				socket.connect = (port: unknown, host?: unknown) => {
+					if (typeof port !== 'number' || typeof host !== 'string')
+						throw new TypeError('Expected a PostgreSQL host and port');
+					return connectOnce({ port, host, lookup });
+				};
 				stream = socket;
 			}
 			activeSocket = stream;
@@ -119,15 +123,21 @@ async function connect(
 	} as ConstructorParameters<typeof Client>[0] & { connection: BoundedConnection });
 	try {
 		await client.connect();
-		const backend = client as PgClient & { processID: number; secretKey: number };
-		activeCancel = {
-			host: request.connection.host,
-			port: request.connection.port,
-			lookup,
-			tls: request.connection.tls,
-			processId: backend.processID,
-			secretKey: backend.secretKey,
-		};
+		if (
+			'processID' in client &&
+			typeof client.processID === 'number' &&
+			'secretKey' in client &&
+			typeof client.secretKey === 'number'
+		) {
+			activeCancel = {
+				host: request.connection.host,
+				port: request.connection.port,
+				lookup,
+				tls: request.connection.tls,
+				processId: client.processID,
+				secretKey: client.secretKey,
+			};
+		}
 		return client;
 	} catch (error) {
 		stream?.destroy();
@@ -429,9 +439,11 @@ function parseAndNormalizeValue(value: unknown, field: FieldDef | undefined): un
 	if (value === null) return null;
 	if (typeof value !== 'string' || field === undefined) throw malformed();
 	try {
-		return normalizeValue(pg.types.getTypeParser(field.dataTypeID, 'text')(value));
+		const parse: unknown = pg.types.getTypeParser(field.dataTypeID, 'text');
+		if (typeof parse !== 'function') throw malformed();
+		return normalizeValue(Reflect.apply(parse, undefined, [value]));
 	} catch (error) {
-		if ((error as { marimohubCode?: unknown } | null)?.marimohubCode === 'malformed_result') {
+		if (asRecord(error)?.marimohubCode === 'malformed_result') {
 			throw error;
 		}
 		throw malformed();
@@ -460,15 +472,17 @@ class BoundedConnection extends Connection {
 			},
 		);
 		stream.pipe(guarded);
-		const attach = Reflect.get(Connection.prototype, 'attachListeners');
+		const attach: unknown = Reflect.get(Connection.prototype, 'attachListeners');
 		if (typeof attach !== 'function')
 			throw new Error('PostgreSQL protocol listener is unavailable.');
-		Reflect.apply(attach, this, [guarded]);
+		attach.call(this, guarded);
 	}
 }
 
 function boundedConnection(client: PgClient): BoundedConnection {
-	return client.connection as BoundedConnection;
+	if (!(client.connection instanceof BoundedConnection))
+		throw new Error('Missing bounded PostgreSQL connection');
+	return client.connection;
 }
 
 export class PostgresFrameGuard extends Transform {
@@ -565,10 +579,7 @@ function normalizeValue(value: unknown): unknown {
 	if (Array.isArray(value)) return value.map(normalizeValue);
 	if (typeof value === 'object') {
 		return Object.fromEntries(
-			Object.entries(value as Record<string, unknown>).map(([key, nested]) => [
-				key,
-				normalizeValue(nested),
-			]),
+			Object.entries(asRecord(value) ?? {}).map(([key, nested]) => [key, normalizeValue(nested)]),
 		);
 	}
 	throw malformed();
@@ -605,9 +616,9 @@ function classifyFailure(error: unknown, operation: PostgresOperation): Postgres
 	if (error instanceof PostgresStatementTypeError) {
 		return { code: 'query_rejected', reason: 'statement_type' };
 	}
-	const own = (error as { marimohubCode?: unknown } | null)?.marimohubCode;
+	const own = asRecord(error)?.marimohubCode;
 	if (own === 'query_rejected' || own === 'malformed_result') return { code: own };
-	const code = (error as { code?: unknown } | null)?.code;
+	const code = asRecord(error)?.code;
 	if (code === '28P01' || code === '28000') return { code: 'authentication' };
 	if (code === '57014') return { code: 'timeout' };
 	if (typeof code === 'string' && code.startsWith('25'))
@@ -627,7 +638,7 @@ function queryFailure(
 	operation: PostgresOperation,
 	sqlState: string,
 ): PostgresWorkerFailure {
-	const rawPosition = (error as { position?: unknown } | null)?.position;
+	const rawPosition = asRecord(error)?.position;
 	const parsed =
 		typeof rawPosition === 'string' && /^[1-9][0-9]{0,8}$/.test(rawPosition)
 			? Number(rawPosition)

@@ -29,6 +29,7 @@ describe('metadata placement manifest', () => {
 
 	it.each([
 		'projects/p/notebooks/n/workspace/meta.json',
+		'projects/p/notebooks/n/workspace-generations/01ARZ3NDEKTSV4RRFFQ69G5FAV/meta.json',
 		'projects/p/notebooks/n/versions/v/session.json',
 		'projects/p/notebooks/n/versions/v/captures/c/session.json',
 		'projects/p/notebooks/n/versions/v/captures/c/page.json',

@@ -173,7 +173,7 @@ function installFakeS3(opts: { ignoreIfMatch?: boolean } = {}) {
 					const delimiter: string | undefined = input.Delimiter;
 					const limit: number = input.MaxKeys ?? 1000;
 					const after = [input.ContinuationToken, input.StartAfter]
-						.filter((v): v is string => Boolean(v))
+						.filter(Boolean)
 						.sort(compareBucketKeys)
 						.pop();
 					const sorted = [...store.map.keys()]
@@ -277,6 +277,26 @@ describe('S3Storage command mapping', () => {
 	});
 
 	const puts = () => fake.calls.filter((c) => c.name === 'PutObjectCommand');
+
+	it('returns each upload’s own version when two uploads finish at the same key', async () => {
+		const bucket = new S3Storage(CFG);
+		const stage = async (body: string) => {
+			const { uploadId } = await bucket.multipart.create('data');
+			const part = await bucket.multipart.putPart(
+				'data',
+				uploadId,
+				1,
+				new TextEncoder().encode(body),
+			);
+			return () => bucket.multipart.complete('data', uploadId, [part]);
+		};
+		const first = await stage('one');
+		const second = await stage('second');
+		const [firstResult, secondResult] = await Promise.all([first(), second()]);
+
+		expect.soft([firstResult.size, secondResult.size]).toEqual([3, 6]);
+		expect(firstResult.etag).not.toBe(secondResult.etag);
+	});
 
 	it('rejects missing uploads, invalid parts, and undersized non-final parts', async () => {
 		const bucket = new S3Storage(CFG);
@@ -425,10 +445,10 @@ describe('S3Storage error classification', () => {
 			}),
 		);
 		const s3 = new S3Storage(CFG);
-		const err = await s3.put('k', 'v').catch((e) => e);
+		const err = await s3.put('k', 'v').catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(Error);
 		expect(err).not.toBeInstanceOf(PreconditionFailedError);
-		expect(err.name).toBe('AccessDenied');
+		expect(err).toMatchObject({ name: 'AccessDenied' });
 	});
 
 	it('propagates a non-NotFound error from get rather than returning null', async () => {
@@ -473,9 +493,11 @@ describe('S3Storage error classification', () => {
 			}),
 		);
 		const s3 = new S3Storage(CFG);
-		const error = await s3.put('k', 'v', { onlyIfEtagMatches: 'x' }).catch((cause) => cause);
+		const error = await s3
+			.put('k', 'v', { onlyIfEtagMatches: 'x' })
+			.catch((cause: unknown) => cause);
 		expect(error).toBeInstanceOf(PreconditionFailedError);
-		expect(error.message).toBe('ETag mismatch for key "k"');
+		expect(error).toMatchObject({ message: 'ETag mismatch for key "k"' });
 	});
 
 	it('reports an existing key for a create-if-absent 412', async () => {
@@ -487,10 +509,10 @@ describe('S3Storage error classification', () => {
 		);
 		const error = await new S3Storage(CFG)
 			.put('k', 'v', { onlyIfNotExists: true })
-			.catch((cause) => cause);
+			.catch((cause: unknown) => cause);
 
 		expect(error).toBeInstanceOf(PreconditionFailedError);
-		expect(error.message).toBe('Key "k" already exists');
+		expect(error).toMatchObject({ message: 'Key "k" already exists' });
 	});
 
 	it('maps a conditional-write 409 to PreconditionFailedError', async () => {
@@ -506,9 +528,11 @@ describe('S3Storage error classification', () => {
 			() => s3.put('k', 'v', { onlyIfEtagMatches: 'e' }),
 			() => s3.put('k2', 'v', { onlyIfNotExists: true }),
 		]) {
-			const error = await operation().catch((cause) => cause);
+			const error = await operation().catch((cause: unknown) => cause);
 			expect(error).toBeInstanceOf(PreconditionFailedError);
-			expect(error.message).toMatch(/^Conditional request conflict for key "k2?"$/);
+			expect(error).toMatchObject({
+				message: expect.stringMatching(/^Conditional request conflict for key "k2?"$/),
+			});
 		}
 	});
 
@@ -521,9 +545,11 @@ describe('S3Storage error classification', () => {
 		);
 		const s3 = new S3Storage(CFG);
 
-		const error = await s3.put('k', 'v', { onlyIfEtagMatches: 'e' }).catch((cause) => cause);
+		const error = await s3
+			.put('k', 'v', { onlyIfEtagMatches: 'e' })
+			.catch((cause: unknown) => cause);
 		expect(error).toBeInstanceOf(PreconditionFailedError);
-		expect(error.message).toBe('Key "k" does not exist');
+		expect(error).toMatchObject({ message: 'Key "k" does not exist' });
 	});
 
 	it('propagates an unrelated 409 unchanged for conditional and unconditional puts', async () => {
@@ -539,9 +565,9 @@ describe('S3Storage error classification', () => {
 			() => s3.put('cas', 'v', { onlyIfEtagMatches: 'e' }),
 			() => s3.put('create', 'v', { onlyIfNotExists: true }),
 		]) {
-			const error = await operation().catch((cause) => cause);
+			const error = await operation().catch((cause: unknown) => cause);
 			expect(error).not.toBeInstanceOf(PreconditionFailedError);
-			expect(error.name).toBe('OperationAborted');
+			expect(error).toMatchObject({ name: 'OperationAborted' });
 		}
 	});
 });

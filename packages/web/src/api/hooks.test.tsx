@@ -42,6 +42,15 @@ import { browseKeys, jobKeys, notebookKeys, projectKeys, sessionKeys } from './q
 
 const PID = 'proj-1';
 const NID = 'nb-1';
+const session = {
+	project_id: PID,
+	notebook_id: NID,
+	started_at: new Date(0).toISOString(),
+	last_heartbeat: new Date(0).toISOString(),
+	can: { attach: true, stop: true },
+	mode: 'edit',
+	status: 'running',
+};
 
 type FetchHandler = (url: RequestInfo | URL, init?: RequestInit | Request) => Promise<Response>;
 
@@ -156,7 +165,7 @@ describe('useUsersQuery', () => {
 
 		await waitFor(() => expect(result.current.first.data).toBeDefined());
 		expect(result.current.second.data).toBe(result.current.first.data);
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 
 	it('batches large user directories and merges identities across every response', async () => {
@@ -240,7 +249,7 @@ describe('useUserSearchQuery', () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 
 		rerender({ q: ' ab ' });
-		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
 		expect(urlsOf(fetchMock)[0]).toBe('/api/v1/users/search?q=ab');
 	});
 
@@ -307,7 +316,7 @@ describe('useNotebookQuery', () => {
 		await waitFor(() => expect(result.current.data).toBeDefined());
 		// Long enough for several 5ms ticks to have fired if polling were armed.
 		await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 });
 
@@ -420,7 +429,7 @@ describe('useJobRunsQuery', () => {
 			await act(async () => {
 				await vi.advanceTimersByTimeAsync(55_000);
 			});
-			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(fetchMock).toHaveBeenCalledOnce();
 			await act(async () => {
 				await vi.advanceTimersByTimeAsync(5_000);
 			});
@@ -569,7 +578,9 @@ describe('useStartSession', () => {
 	});
 
 	it('creates an edit session with no body at all', async () => {
-		const fetchMock = stubFetch(async () => jsonOk({ session_id: 'sess-1', status: 'running' }));
+		const fetchMock = stubFetch(async () =>
+			jsonOk({ ...session, session_id: 'sess-1', status: 'running' }),
+		);
 
 		const { result } = renderHookWithClient(() => useStartSession(PID, NID), { toaster: false });
 		await act(async () => {
@@ -584,7 +595,7 @@ describe('useStartSession', () => {
 
 	it('creates an app session with a JSON mode body', async () => {
 		const fetchMock = stubFetch(async () =>
-			jsonOk({ session_id: 'sess-1', mode: 'app', status: 'running' }),
+			jsonOk({ ...session, session_id: 'sess-1', mode: 'app', status: 'running' }),
 		);
 
 		const { result, client } = renderHookWithClient(() => useStartSession(PID, NID, 'app'), {
@@ -607,7 +618,9 @@ describe('useStartSession', () => {
 describe('app session replacement', () => {
 	it('sends the selected sandbox ID in one replacement request and refreshes the list', async () => {
 		const timeout = vi.spyOn(AbortSignal, 'timeout');
-		const fetchMock = stubFetch(async () => jsonOk({ session_id: 'sess-2', mode: 'app' }));
+		const fetchMock = stubFetch(async () =>
+			jsonOk({ ...session, session_id: 'sess-2', mode: 'app' }),
+		);
 		const { result, client } = renderHookWithClient(() => useRestartApp(PID, NID), {
 			toaster: false,
 		});
@@ -615,7 +628,7 @@ describe('app session replacement', () => {
 		await act(async () => {
 			await result.current.mutateAsync('sess-1');
 		});
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 		const request = requestOf(fetchMock);
 		expect(request.method).toBe('POST');
 		expect(await request.clone().json()).toEqual({ mode: 'app', replace_app_session_id: 'sess-1' });
@@ -629,7 +642,7 @@ describe('app session replacement', () => {
 		await act(async () => {
 			await expect(result.current.mutateAsync('sess-1')).rejects.toThrow('teardown failed');
 		});
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 });
 
@@ -648,9 +661,9 @@ describe('edit session restart', () => {
 			if (method === 'DELETE' && String(url) === `${sessionsPath}/sess-1?wait=true&force=false`)
 				return stop();
 			if (method === 'GET' && String(url) === `${sessionsPath}/sess-1`)
-				return jsonOk({ session_id: 'sess-1', status: 'running' });
+				return jsonOk({ ...session, session_id: 'sess-1', status: 'running' });
 			if (method === 'POST' && String(url) === sessionsPath) {
-				return jsonOk({ session_id: 'sess-2', mode: 'app', status: 'running' });
+				return jsonOk({ ...session, session_id: 'sess-2', mode: 'app', status: 'running' });
 			}
 			throw new Error(`unexpected fetch: ${method} ${String(url)}`);
 		});
@@ -959,7 +972,7 @@ describe('deployment-scoped queries', () => {
 		const { result } = renderHookWithClient(() => useHook(), { toaster: false });
 
 		await waitFor(() => expect(result.current.isError).toBe(true));
-		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 });
 
@@ -991,7 +1004,7 @@ describe('useEditorSessionQuery', () => {
 				await vi.advanceTimersByTimeAsync(30_000);
 			});
 
-			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(fetchMock).toHaveBeenCalledOnce();
 			unmount();
 		} finally {
 			vi.useRealTimers();
@@ -1183,7 +1196,7 @@ describe('refreshBrowseQueries budget', () => {
 			await refreshBrowseQueries(client);
 		}
 		const urls = urlsOf(fetchMock);
-		expect(urls.filter((url) => url.includes('fresh=true')).length).toBe(30);
+		expect(urls.filter((url) => url.includes('fresh=true'))).toHaveLength(30);
 		expect(urls.some((url) => url.endsWith('/browse'))).toBe(true);
 	});
 });
@@ -1215,6 +1228,68 @@ describe('delete mutations and the apps gallery cache', () => {
 });
 
 describe('job history polling', () => {
+	it('resumes pagination when a pruned history grows past one page again', async () => {
+		const run = (id: number) => ({
+			run_id: String(id),
+			status: 'succeeded',
+			queued_at: new Date(id * 1_000).toISOString(),
+		});
+		let visible = [4, 3, 2, 1];
+		const fetch = stubFetch(async (input) => {
+			const cursor = new URL(String(input), 'http://localhost').searchParams.get('cursor');
+			const start = cursor ? visible.indexOf(Number(cursor)) + 1 : 0;
+			const items = visible.slice(start, start + 2).map(run);
+			return jsonOk({
+				items,
+				next_cursor: start + items.length < visible.length ? items.at(-1)?.run_id : null,
+			});
+		});
+		const { result } = renderHookWithClient(() => useJobRunsQuery(PID, NID, 'job'), {
+			toaster: false,
+		});
+		await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+		await act(async () => {
+			await result.current.fetchNextPage();
+		});
+		await waitFor(() => expect(result.current.data).toEqual(visible.map(run)));
+
+		visible = [4, 3];
+		await act(async () => {
+			await result.current.refetch();
+		});
+		await waitFor(() => expect(result.current.data).toEqual(visible.map(run)));
+		expect(result.current.hasNextPage).toBe(false);
+
+		visible = [5, 4, 3];
+		await act(async () => {
+			await result.current.refetch();
+		});
+		await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+		await act(async () => {
+			await result.current.fetchNextPage();
+		});
+		await waitFor(() => expect(result.current.hasNextPage).toBe(false));
+		expect(urlsOf(fetch).at(-1)).toContain('cursor=4');
+		expect(result.current.data).toEqual(visible.map(run));
+	});
+
+	it('removes pruned runs when the server returns the entire remaining history', async () => {
+		const retained = { run_id: 'recent', status: 'succeeded', queued_at: '2026-12-01T12:00:00Z' };
+		const pruned = { run_id: 'older', status: 'succeeded', queued_at: '2026-10-01T12:00:00Z' };
+		let items = [retained, pruned];
+		stubFetch(async () => jsonOk({ items, next_cursor: null }));
+		const { result } = renderHookWithClient(() => useJobRunsQuery(PID, NID, 'job'), {
+			toaster: false,
+		});
+		await waitFor(() => expect(result.current.data).toEqual([retained, pruned]));
+		items = [retained];
+		await act(async () => {
+			await result.current.refetch();
+		});
+		await waitFor(() => expect(result.current.latestRuns).toEqual([retained]));
+		expect(result.current.data).toEqual([retained]);
+	});
+
 	it('reopens exhausted history when a burst of runs leaves a gap between head polls', async () => {
 		let newest = 200;
 		const runs = (first: number, last: number) =>
@@ -1583,13 +1658,13 @@ describe('project roster cache', () => {
 			toaster: false,
 		});
 		await waitFor(() => expect(first.result.current.every((query) => query.isSuccess)).toBe(true));
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 		first.unmount();
 		const second = renderHookWithClient(() => useProjectRoster(), {
 			toaster: false,
 			client: first.client,
 		});
 		expect(second.result.current.isSuccess).toBe(true);
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledOnce();
 	});
 });

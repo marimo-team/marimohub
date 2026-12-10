@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '../../concurrency';
 import { z } from 'zod';
 import { WorkspaceManifestSchema } from './workspaceManifest';
 import { MAX_REQUEST_BYTES, MAX_WORKSPACE_FILE_BYTES } from '../../constants';
@@ -21,6 +22,19 @@ import {
 	proposalRepositoryPath,
 } from './proposalUtils';
 import { listAllObjects } from '../catalog/storage';
+
+export async function computeChangesDigest(version: string, changes: readonly ProposalChange[]) {
+	return proposalSha256(
+		JSON.stringify([
+			version,
+			changes.map((change) => [
+				change.path,
+				change.operation,
+				change.operation === 'delete' ? null : change.sha256,
+			]),
+		]),
+	);
+}
 
 export const MAX_PROPOSAL_CHANGES = 1_000;
 
@@ -134,7 +148,7 @@ async function workingTreeDigests(
 	sandbox: SandboxInstance,
 	tree: SandboxWorkspaceLayout,
 	candidates: string[],
-	renew: () => Promise<void>,
+	renew?: () => Promise<void>,
 ) {
 	const result = new Map<
 		string,
@@ -152,14 +166,14 @@ async function workingTreeDigests(
 			argumentBytes += bytes;
 			offset++;
 		}
-		await renew();
+		await renew?.();
 		const hashed = await sandbox.exec(
 			pythonCommand(
 				`${shellQuote(HASH_REGULAR_FILES_SCRIPT)} ${shellQuote(tree.gitRoot)} ${shellQuote(JSON.stringify(batch))} ${MAX_WORKSPACE_FILE_BYTES}`,
 			),
 			{ timeout: 60_000 },
 		);
-		await renew();
+		await renew?.();
 		if (!hashed.success) throw gitConflict('Could not securely read working tree files', hashed);
 		const entries = z.array(WorkingTreeDigestSchema).parse(JSON.parse(hashed.stdout));
 		if (entries.length !== batch.length || entries.some((entry, i) => entry.path !== batch[i]))
@@ -358,12 +372,64 @@ async function readGitChangedFile(
 	return content;
 }
 
+export async function readVerifiedChange(
+	sandbox: SandboxInstance,
+	root: string,
+	digest: { path: string; size_bytes: number; sha256: string },
+) {
+	const content = await readGitChangedFile(
+		sandbox,
+		root,
+		digest.path,
+		true,
+		digest.size_bytes,
+	).catch((error: unknown) => {
+		if (error instanceof ValidationError)
+			throw new ConflictError('Working tree changed during capture; retry the save');
+		throw error;
+	});
+	if (
+		!content ||
+		content.byteLength !== digest.size_bytes ||
+		(await proposalSha256(content)) !== digest.sha256
+	)
+		throw new ConflictError('Working tree changed during capture; retry the save');
+	return content;
+}
+
+async function reviewGitBaseline(
+	bucket: Bucket,
+	base: VersionPaths,
+	operations: Map<string, ProposalChange['operation']>,
+	digests: Awaited<ReturnType<typeof workingTreeDigests>>,
+) {
+	const manifest = await bucket.get(base.workspaceManifest);
+	if (manifest)
+		return new Map(
+			WorkspaceManifestSchema.parse(await manifest.json()).map((entry) => [entry.path, entry]),
+		);
+	// Versions without a manifest need a content hash only when file sizes match.
+	const entries = await mapWithConcurrency([...operations], 16, async ([path, operation]) => {
+		if (operation === 'add') return;
+		const object = await bucket.get(base.workspaceFile(path));
+		if (!object) return;
+		const digest = digests.get(path);
+		const sha256 =
+			digest && !('missing' in digest) && digest.size_bytes === object.size
+				? await proposalSha256(await object.bytes())
+				: undefined;
+		return [path, { size_bytes: object.size, sha256 }] as const;
+	});
+	return new Map(entries.filter((entry) => entry !== undefined));
+}
+
 async function captureGitWorkingTree(
 	bucket: Bucket,
 	sandbox: SandboxInstance,
 	tree: GitWorkingTree,
 	base: VersionPaths,
 	source: NotebookProposal['source'],
+	manifestOnly = false,
 ): Promise<CapturedProposalChanges | null> {
 	if (!(await hasGitWorkingTree(sandbox, tree.gitRoot))) return null;
 	const { workdir } = tree;
@@ -394,13 +460,23 @@ async function captureGitWorkingTree(
 		throw new ValidationError(`Proposal exceeds the ${MAX_PROPOSAL_CHANGES}-change limit`);
 	}
 
+	const digests = manifestOnly
+		? await workingTreeDigests(
+				sandbox,
+				{ gitRoot: workdir, workdir, rootPath: '' },
+				[...operations].filter(([, op]) => op !== 'delete').map(([path]) => path),
+			)
+		: undefined;
+	const baseline = digests ? await reviewGitBaseline(bucket, base, operations, digests) : undefined;
 	const changes: CapturedProposalChange[] = [];
 	let totalBytes = 0;
 	for (const [path, operation] of [...operations].sort(([left], [right]) =>
 		left < right ? -1 : left > right ? 1 : 0,
 	)) {
-		const baseObject = operation === 'add' ? null : await bucket.get(base.workspaceFile(path));
-		if (operation !== 'add' && !baseObject) {
+		const entry = operation === 'add' ? undefined : baseline?.get(path);
+		const baseObject =
+			operation === 'add' || baseline ? null : await bucket.get(base.workspaceFile(path));
+		if (operation !== 'add' && !entry && !baseObject) {
 			// Provider workspace ingest omits symlinks and special files, although
 			// they remain tracked in the restored Git index as missing paths.
 			if (operation === 'delete') continue;
@@ -410,19 +486,23 @@ async function captureGitWorkingTree(
 			changes.push({ change: { path, operation } });
 			continue;
 		}
-		const content = await readGitChangedFile(sandbox, workdir, path);
-		if (baseObject && proposalBytesEqual(content, await baseObject.bytes())) continue;
-		totalBytes += content.byteLength;
+		const digest = digests?.get(path);
+		if (digest && 'missing' in digest) throw new ConflictError(`Changed file ${path} is missing`);
+		const content = digest ? undefined : await readGitChangedFile(sandbox, workdir, path);
+		const sha256 = digest?.sha256 ?? (await proposalSha256(content!));
+		const size_bytes = digest?.size_bytes ?? content!.byteLength;
+		if (
+			(entry?.size_bytes === size_bytes && entry.sha256 === sha256) ||
+			(baseObject?.size === size_bytes &&
+				(await proposalSha256(await baseObject.bytes())) === sha256)
+		)
+			continue;
+		totalBytes += size_bytes;
 		if (totalBytes > MAX_REQUEST_BYTES) {
 			throw new ValidationError(`Proposal changes exceed the ${MAX_REQUEST_BYTES}-byte limit`);
 		}
 		changes.push({
-			change: {
-				path,
-				operation,
-				size_bytes: content.byteLength,
-				sha256: await proposalSha256(content),
-			},
+			change: { path, operation, size_bytes, sha256 },
 			content,
 		});
 	}
@@ -435,7 +515,33 @@ async function captureEntryNotebook(
 	workdir: string,
 	base: VersionPaths,
 	source: NotebookProposal['source'],
+	manifestOnly = false,
 ): Promise<CapturedProposalChanges> {
+	if (manifestOnly) {
+		const path = source.entry_notebook;
+		const digests = await workingTreeDigests(sandbox, { workdir, gitRoot: workdir, rootPath: '' }, [
+			path,
+		]);
+		const digest = digests.get(path)!;
+		if ('missing' in digest) throw new ConflictError('Session entry notebook is missing');
+		if (digest.size_bytes > MAX_REQUEST_BYTES)
+			throw new ValidationError('Entry notebook exceeds the change limit');
+		const baseObject = await bucket.get(base.workspaceFile(path));
+		if (!baseObject) throw new NotFoundError('The synced entry notebook is missing');
+		const changed =
+			baseObject.size !== digest.size_bytes ||
+			(await proposalSha256(await baseObject.bytes())) !== digest.sha256;
+		return {
+			strategy: 'entry-notebook',
+			changes: changed
+				? [
+						{
+							change: { ...digest, operation: 'modify' },
+						},
+					]
+				: [],
+		};
+	}
 	let content: Uint8Array;
 	try {
 		content = await readChangedFile(sandbox, workdir, source.entry_notebook);
@@ -470,14 +576,15 @@ export async function captureProposalChanges(
 	tree: GitWorkingTree,
 	base: VersionPaths,
 	source: NotebookProposal['source'],
+	manifestOnly = false,
 ): Promise<CapturedProposalChanges> {
 	const normalized = {
 		workdir: workingDirectory(tree.workdir),
 		gitRoot: workingDirectory(tree.gitRoot),
 	};
 	return (
-		(await captureGitWorkingTree(bucket, sandbox, normalized, base, source)) ??
-		(await captureEntryNotebook(bucket, sandbox, normalized.workdir, base, source))
+		(await captureGitWorkingTree(bucket, sandbox, normalized, base, source, manifestOnly)) ??
+		(await captureEntryNotebook(bucket, sandbox, normalized.workdir, base, source, manifestOnly))
 	);
 }
 
@@ -488,6 +595,7 @@ export async function captureWorkingBranchChanges(
 	tree: SandboxWorkspaceLayout,
 	base: VersionPaths,
 	check?: () => Promise<void>,
+	manifestOnly = false,
 ): Promise<CapturedProposalChanges & { baselineSizes: Map<string, number> }> {
 	let renewedAt = 0;
 	const renew = async () => {
@@ -552,14 +660,10 @@ export async function captureWorkingBranchChanges(
 			bytes += digest.size_bytes;
 			if (bytes > MAX_REQUEST_BYTES)
 				throw new ValidationError('Working branch save exceeds the content limit');
-			const content = await readGitChangedFile(sandbox, tree.gitRoot, digest.path, true);
+			const content = manifestOnly
+				? undefined
+				: await readVerifiedChange(sandbox, tree.gitRoot, digest);
 			await renew();
-			if (
-				!content ||
-				content.byteLength !== digest.size_bytes ||
-				(await proposalSha256(content)) !== digest.sha256
-			)
-				throw new ConflictError('Working tree changed during capture; retry the save');
 			changes.push({
 				change: {
 					path,

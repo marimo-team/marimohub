@@ -5,17 +5,15 @@ let privateKey: string | undefined;
 
 /** A GitHub App private key, generated once per test file because RSA keygen is slow. */
 export function testPrivateKey(): string {
-	privateKey ??= generateKeyPairSync('rsa', { modulusLength: 2048 })
-		.privateKey.export({ type: 'pkcs8', format: 'pem' })
-		.toString();
+	privateKey ??= generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+		type: 'pkcs8',
+		format: 'pem',
+	});
 	return privateKey;
 }
 
 export function response(value: unknown, status = 200): Response {
-	return new Response(JSON.stringify(value), {
-		status,
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json(value, { status });
 }
 
 /**

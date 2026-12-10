@@ -29,6 +29,7 @@ import {
 	TakeoverInProgressError,
 } from '../../errors';
 import {
+	putIfAbsent,
 	acquireSingletonClaim,
 	mutateObject,
 	mutateObjectWithOutcome,
@@ -36,8 +37,8 @@ import {
 	withCasRetry,
 } from '../catalog/cas';
 import type { KnownObject, SingletonClaimConfig } from '../catalog/cas';
-import { createSessionId } from '../../ids';
-import type { NotebookId, ProjectId, SandboxId, SessionId, UserId, VersionId } from '../../ids';
+import { createSessionId, ProjectId, SessionId } from '../../ids';
+import type { NotebookId, SandboxId, UserId, VersionId } from '../../ids';
 import { paths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
 import {
@@ -48,6 +49,7 @@ import {
 	EditorClaimSchema,
 	parseStored,
 	readStored,
+	PullRequestTextSchema,
 	SessionSchema,
 	SessionStartupSchema,
 	SessionStartupCompletionSchema,
@@ -65,6 +67,7 @@ import type { SurfaceId } from './surfaces/types';
 import { assertValidKernelAuthToken } from './kernelAuth';
 import {
 	ACTIVE_STATUSES,
+	isInactive,
 	isTerminal,
 	nextStatus,
 	PRESENT_STATUSES,
@@ -73,7 +76,8 @@ import {
 	sessionModePolicy,
 	sessionPersistsEdits,
 } from './sessionState';
-import { listAllObjects } from '../catalog/storage';
+import { sha256Hex } from '../../internal/sha256';
+import { deleteByPrefix, listAllObjects } from '../catalog/storage';
 import { AppPoolStore } from './AppPoolStore';
 import { pullSourceRootPath, sandboxWorkspaceLayout } from './workspaceLayout';
 
@@ -149,6 +153,7 @@ function runningSession(
 }
 
 export interface CreateSessionInput {
+	initiator_id?: UserId;
 	origin?: Session['origin'];
 	idle_timeout_ms?: number;
 	notebook_id: NotebookId;
@@ -157,12 +162,14 @@ export interface CreateSessionInput {
 	runtime?: { python_version?: string; marimo_version?: string };
 	sandbox_id?: SandboxId;
 	kernel_auth_token?: string;
+	publish_request_key_hash?: string;
 	sandbox_url?: string;
 	compute_profile?: string;
 	compute_resources?: Session['compute_resources'];
 	compute_from_snapshot?: boolean;
 	/** Discard-only session whose edits are never persisted (see SessionSchema). */
 	ephemeral?: boolean;
+	personal_oauth?: true;
 	restricted_viewer_credentials?: boolean;
 	/** `edit` (default) or `app` (a shared pool member; see SessionSchema). */
 	mode?: SessionMode;
@@ -271,6 +278,16 @@ function hasUnreclaimedSandbox(session: Session): boolean {
 	return !!session.sandbox_id && !session.sandbox_reclaimed_at;
 }
 
+type StopEligibility = Pick<Session, 'status' | 'expires_at' | 'last_heartbeat'>;
+
+function sameStopEligibility(current: Session, observed: StopEligibility): boolean {
+	return (
+		current.status === observed.status &&
+		current.last_heartbeat === observed.last_heartbeat &&
+		current.expires_at === observed.expires_at
+	);
+}
+
 function needsSessionIndexEntry(session: Session | null): boolean {
 	return session !== null && (!isTerminal(session.status) || hasUnreclaimedSandbox(session));
 }
@@ -287,6 +304,27 @@ function countsTowardCap(session: Session, scope: CapScope): boolean {
 class SessionIndexMismatchError extends Error {
 	override readonly name = 'SessionIndexMismatchError';
 }
+
+export function assertActivePublishSession(session: Session) {
+	if (
+		session.status !== 'running' ||
+		session.ended_reason ||
+		!session.sandbox_id ||
+		!sessionPersistsEdits(session) ||
+		[session.expires_at, session.authorization_expires_at].some(
+			(at) => at && Date.parse(at) <= Date.now(),
+		)
+	)
+		throw new ConflictError('A running persistent edit session is required');
+}
+
+function assertPublishAttemptIdle(session: Session) {
+	const attempt = session.publish_draft?.attempt;
+	if (attempt && attempt.until > Date.now())
+		throw new ConflictError('A publication attempt is running');
+}
+
+const PUBLISH_ATTEMPT_LEASE_MS = 5 * 60_000;
 
 export class SessionService {
 	private readonly heartbeats = new SingleFlight<string, Session>();
@@ -323,8 +361,12 @@ export class SessionService {
 		);
 	}
 
-	async finishNotebookMove(source: ProjectId, nid: NotebookId): Promise<void> {
-		await this.bucket.delete([
+	async finishNotebookMove(
+		source: ProjectId,
+		nid: NotebookId,
+		bucket = this.bucket,
+	): Promise<void> {
+		await bucket.delete([
 			paths.editorClaim(source, nid),
 			paths.appClaim(source, nid),
 			paths.versionPruneCutoff(source, nid),
@@ -332,9 +374,9 @@ export class SessionService {
 	}
 
 	constructor(
-		private bucket: Bucket,
-		private metrics: Metrics = noopMetrics,
-		private readonly recordCache: EtagRecordCache<Session> = new EtagRecordCache(),
+		private readonly bucket: Bucket,
+		private readonly metrics: Metrics = noopMetrics,
+		private readonly recordCache = new EtagRecordCache<Session>(),
 		private readonly indexReady: () => boolean = () => false,
 		private readonly sessionRecords?: IndexedSessionRecords,
 		private readonly transactions?: MetadataTransactions,
@@ -524,11 +566,13 @@ export class SessionService {
 			notebook_id: input.notebook_id,
 			project_id: input.project_id,
 			user_id: input.user_id,
+			...(input.initiator_id !== undefined && { initiator_id: input.initiator_id }),
 			status: 'starting',
 			status_changed_at: now,
 			started_at: now,
 			last_heartbeat: now,
 			...(input.ephemeral ? { ephemeral: true } : {}),
+			...(input.personal_oauth && { personal_oauth: true as const }),
 			...(input.restricted_viewer_credentials !== undefined
 				? { restricted_viewer_credentials: input.restricted_viewer_credentials }
 				: {}),
@@ -544,6 +588,7 @@ export class SessionService {
 			runtime: input.runtime,
 			sandbox_id: input.sandbox_id,
 			kernel_auth_token: input.kernel_auth_token,
+			publish_request_key_hash: input.publish_request_key_hash,
 			sandbox_url: input.sandbox_url,
 			compute_profile: input.compute_profile,
 			compute_resources: input.compute_resources,
@@ -742,6 +787,19 @@ export class SessionService {
 		);
 	}
 
+	async recordAdmission(session: KnownObject<Session>): Promise<KnownObject<Session>> {
+		return this.mutateWithEtag(
+			session.value.project_id,
+			session.value.session_id,
+			(current) => {
+				if (current.status !== 'starting' || current.stop || current.sandbox_reclaimed_at)
+					throw new ConflictError('The session is no longer starting');
+				return current.admitted_at ? null : { ...current, admitted_at: new Date().toISOString() };
+			},
+			session,
+		);
+	}
+
 	async recordStartupCompletion(
 		projectId: ProjectId,
 		id: SessionId,
@@ -902,6 +960,176 @@ export class SessionService {
 		);
 	}
 
+	private publishRequestPrefix(session: Session, id: string) {
+		return paths.project(session.project_id).notebook(session.notebook_id).publishRequestPrefix(id);
+	}
+
+	verifiedPublishCommits(session: Session, requestId: string) {
+		const prefix = this.publishRequestPrefix(session, requestId);
+		const key = (sha: string) => `${prefix}verified-commits/${encodeURIComponent(sha)}`;
+		return {
+			add: async (sha: string) => {
+				await putIfAbsent(this.bucket, key(sha), sha);
+			},
+			has: async (sha: string) => !!(await this.bucket.head(key(sha))),
+		};
+	}
+
+	async publishRequestText(session: Session, draft: NonNullable<Session['publish_draft']>) {
+		const key = this.publishRequestPrefix(session, draft.id) + draft.text_hash;
+		const object = await this.bucket.get(key);
+		if (!object) throw new NotFoundError('Publish request text has expired');
+		return readStored(PullRequestTextSchema, object, key);
+	}
+
+	private async preparePublishText(
+		session: Session,
+		id: string,
+		text: { title: string; body: string },
+	) {
+		const value = JSON.stringify({ title: text.title, body: text.body });
+		const hash = await sha256Hex(value);
+		const key = this.publishRequestPrefix(session, id) + hash;
+		return { hash, write: () => putIfAbsent(this.bucket, key, value) };
+	}
+
+	private async mutatePublishDraft(
+		session: Session,
+		id: string,
+		apply: (session: Session) => Session | null,
+	) {
+		const { project_id: pid, session_id: sid } = session;
+		try {
+			return await this.mutate(pid, sid, apply);
+		} catch (error) {
+			// Dismissal or replacement can finish its cleanup before a delayed text write lands.
+			if (
+				error instanceof NotFoundError ||
+				(error instanceof ConflictError &&
+					(await this.getSession(pid, sid)).publish_draft?.id !== id)
+			)
+				await deleteByPrefix(this.bucket, this.publishRequestPrefix(session, id));
+			throw error;
+		}
+	}
+
+	async replacePublishRequest(
+		session: Session,
+		draft: { id: string; digest: string; title: string; body: string },
+	) {
+		assertPublishAttemptIdle(session);
+		const text = await this.preparePublishText(session, draft.id, draft);
+		await text.write();
+		let previous: string | undefined;
+		await this.mutatePublishDraft(session, draft.id, (current) => {
+			assertActivePublishSession(current);
+			assertPublishAttemptIdle(current);
+			if (current.working_branch_version_id !== session.working_branch_version_id)
+				throw new ConflictError('The working branch changed during submission. Submit again.');
+			if (current.sandbox_id !== session.sandbox_id) throw new ConflictError('The runtime changed');
+			previous = current.publish_draft?.id;
+			return {
+				...current,
+				publish_draft: { id: draft.id, digest: draft.digest, text_hash: text.hash },
+			};
+		});
+		if (previous && previous !== draft.id)
+			await deleteByPrefix(this.bucket, this.publishRequestPrefix(session, previous));
+	}
+
+	async claimPublishRequest(
+		pid: ProjectId,
+		sid: SessionId,
+		id: string,
+		actor: UserId,
+		text: { title: string; body: string },
+		workingBranch = false,
+	) {
+		const initial = await this.getSession(pid, sid);
+		const payload = await this.preparePublishText(initial, id, text);
+		const check = (current: Session) => {
+			const draft = current.publish_draft;
+			if (draft?.id !== id)
+				throw new ConflictError('This publish request was dismissed or replaced');
+			if (draft.pull_request_url) return draft;
+			assertActivePublishSession(current);
+			assertPublishAttemptIdle(current);
+			if (draft.reviewer === actor && draft.text_hash !== payload.hash)
+				throw new ConflictError(
+					'This publish request was already confirmed with different PR text.',
+				);
+			return draft;
+		};
+		const existing = check(initial);
+		if (existing.pull_request_url) return existing;
+		await payload.write();
+		const attempt = { id: crypto.randomUUID(), until: Date.now() + PUBLISH_ATTEMPT_LEASE_MS };
+		const session = await this.mutatePublishDraft(initial, id, (current) => {
+			const draft = check(current);
+
+			if (draft.pull_request_url) return null;
+			return {
+				...current,
+				publish_draft: {
+					...draft,
+					text_hash: payload.hash,
+					reviewer: actor,
+					...(workingBranch && { save_reviewer: draft.save_reviewer ?? draft.reviewer ?? actor }),
+					attempt,
+				},
+			};
+		});
+		return session.publish_draft!;
+	}
+
+	async updatePublishAttempt(
+		pid: ProjectId,
+		sid: SessionId,
+		attemptId: string,
+		update:
+			| 'check'
+			| 'release'
+			| { saved_commit?: string; save_reviewer: UserId }
+			| { pull_request_url: string },
+	) {
+		const renewUntil = Date.now() + PUBLISH_ATTEMPT_LEASE_MS;
+		await this.mutate(pid, sid, (current) => {
+			const draft = current.publish_draft;
+			if (!draft?.attempt || draft.attempt.id !== attemptId) {
+				if (update === 'release' || (typeof update === 'object' && 'pull_request_url' in update))
+					return null;
+				throw new ConflictError('This publish request was replaced or dismissed');
+			}
+			if (update === 'check') {
+				assertActivePublishSession(current);
+				if (draft.attempt.until >= renewUntil) return null;
+				return {
+					...current,
+					publish_draft: {
+						...draft,
+						attempt: { ...draft.attempt, until: renewUntil },
+					},
+				};
+			}
+			if (typeof update === 'object' && 'pull_request_url' in update)
+				return { ...current, publish_draft: { ...draft, ...update, attempt: undefined } };
+			if (update === 'release')
+				return { ...current, publish_draft: { ...draft, attempt: undefined } };
+			return { ...current, publish_draft: { ...draft, ...update } };
+		});
+	}
+
+	async dismissPublishRequest(pid: ProjectId, sid: SessionId, id: string) {
+		let dismissed = false;
+		const session = await this.mutate(pid, sid, (current) => {
+			dismissed = current.publish_draft?.id === id;
+			if (!dismissed) return null;
+			assertPublishAttemptIdle(current);
+			return { ...current, publish_draft: undefined };
+		});
+		if (dismissed) await deleteByPrefix(this.bucket, this.publishRequestPrefix(session, id));
+	}
+
 	async recordCaptureAttempt(session: Session): Promise<void> {
 		await this.mutate(session.project_id, session.session_id, (current) => {
 			if (current.sandbox_id !== session.sandbox_id || current.sandbox_reclaimed_at) return null;
@@ -955,11 +1183,29 @@ export class SessionService {
 			previousId?: string;
 			force?: boolean;
 			trigger?: SessionStopAttempt['trigger'];
+			unreachableEditorGraceMs?: number;
+			eligibility?: StopEligibility;
 		} = {},
 	): Promise<Session> {
 		const attemptId = crypto.randomUUID();
 		return this.mutate(projectId, id, (current) => {
+			if (request.eligibility && !sameStopEligibility(current, request.eligibility)) return null;
 			const previous = current.stop;
+			// A retained runtime can resume without changing its stop ID.
+			if (
+				request.trigger === 'reconcile' &&
+				request.requestedBy &&
+				request.previousId &&
+				(!isInactive(current.status) || previous?.id !== request.previousId)
+			)
+				return null;
+			if (request.unreachableEditorGraceMs !== undefined) {
+				if (current.status !== 'expired' || current.sandbox_reclaimed_at || previous) return null;
+				// Claim the stop in the same CAS as the grace check so an active probe can reset it.
+				const since = current.reclaim_probe_failed_since;
+				if (!since) return { ...current, reclaim_probe_failed_since: new Date().toISOString() };
+				if (Date.now() - Date.parse(since) < request.unreachableEditorGraceMs) return null;
+			}
 			const security =
 				request.trigger === 'security' &&
 				request.force === true &&
@@ -1393,13 +1639,17 @@ export class SessionService {
 		id: SessionId,
 		attribution?: { reason: 'takeover'; by: UserId },
 		known?: KnownObject<Session>,
+		eligibility?: StopEligibility,
 	): Promise<{ session: Session; transitioned: boolean }> {
 		let transitioned = false;
 		const session = await this.mutate(
 			projectId,
 			id,
 			(current) => {
-				const next = nextStatus(current.status, 'terminate');
+				const next =
+					eligibility && !sameStopEligibility(current, eligibility)
+						? null
+						: nextStatus(current.status, 'terminate');
 				transitioned = next !== null;
 				if (!next) return null;
 				const now = new Date().toISOString();
@@ -1477,6 +1727,7 @@ export class SessionService {
 		id: SessionId,
 		error?: { code: string; message: string },
 		startup?: NonNullable<Session['startup']>,
+		observed?: Pick<Session, 'status' | 'sandbox_id'>,
 	): Promise<{ session: Session; transitioned: boolean }> {
 		const progress = startup === undefined ? undefined : SessionStartupSchema.parse(startup);
 		const path = paths.session(projectId, id);
@@ -1485,7 +1736,10 @@ export class SessionService {
 			path,
 			(raw) => parseStored(SessionSchema, raw, path),
 			(session) =>
-				isTerminal(session.status) || session.status === 'terminating'
+				isTerminal(session.status) ||
+				session.status === 'terminating' ||
+				(observed &&
+					(session.status !== observed.status || session.sandbox_id !== observed.sandbox_id))
 					? null
 					: {
 							...session,
@@ -1590,7 +1844,7 @@ export class SessionService {
 					projectId:
 						prefix === paths.sessionsPrefix
 							? undefined
-							: (prefix.slice(paths.sessionsPrefix.length, -1) as ProjectId),
+							: ProjectId.parse(prefix.slice(paths.sessionsPrefix.length, -1)),
 					userId,
 					limit: 1000,
 					cursor,
@@ -1749,9 +2003,11 @@ export class SessionService {
 				.flatMap((session) =>
 					session.working_branch_version_id ? [session.working_branch_version_id] : [],
 				),
-			...sessions
-				.filter((session) => session.notebook_id === notebookId && session.source_version_id)
-				.map((session) => session.source_version_id as VersionId),
+			...sessions.flatMap((session) =>
+				session.notebook_id === notebookId && session.source_version_id
+					? [session.source_version_id]
+					: [],
+			),
 			// Reservations protect source before a session exists; retiring members protect it until reclamation.
 			...(pool?.members.flatMap((member) =>
 				member.source_version_id ? [member.source_version_id] : [],
@@ -2166,6 +2422,17 @@ export class SessionService {
 		return sessions.filter((session) => countsTowardCap(session, 'project')).sort(byCapOrder);
 	}
 
+	async clearReclaimProbeFailure(session: Session): Promise<void> {
+		await this.mutate(session.project_id, session.session_id, (current) =>
+			current.status === 'expired' &&
+			current.sandbox_id === session.sandbox_id &&
+			!current.stop &&
+			current.reclaim_probe_failed_since
+				? { ...current, reclaim_probe_failed_since: undefined }
+				: null,
+		);
+	}
+
 	/**
 	 * Stamp the lifecycle sweep's kernel connection-count probe onto an app
 	 * session, so stop/restart confirmations can show "~N connected". Pure
@@ -2325,6 +2592,12 @@ export class SessionService {
 				onExhausted: () => this.metrics.increment('sessions.editor_claim.exhausted'),
 			},
 		);
+	}
+
+	async assertStartingEditorClaim(session: Session): Promise<void> {
+		const claim = await this.getEditorClaim(session.project_id, session.notebook_id);
+		if (!claim || this.editorClaimHolder(claim, session.user_id) !== session.session_id)
+			throw new ConflictError('The starting session no longer holds the editor claim');
 	}
 
 	async assertCaptureOwnership(
@@ -2758,7 +3031,7 @@ export class SessionService {
 				claim.transfer?.takeover_id === takeoverId && claim.transfer.phase === 'requested'
 					? { ...claim, transfer: undefined }
 					: null,
-		).catch((err) => {
+		).catch((err: unknown) => {
 			logOperationalError(
 				'editor_claim_cancel_failed',
 				{
@@ -2779,7 +3052,7 @@ export class SessionService {
 				JSON.stringify({ session_id: holder, claimed_at: new Date().toISOString() }),
 			parseHolder: (raw) =>
 				parseStored(AppClaimSchema, raw, paths.appClaim(projectId, notebookId)).session_id,
-			isHolderLive: (holder) => this.holdsLiveApp(projectId, notebookId, holder as SessionId),
+			isHolderLive: (holder) => this.holdsLiveApp(projectId, notebookId, SessionId.parse(holder)),
 			onReleaseError: (err) => {
 				this.metrics.increment('sessions.app_claim.release_error');
 				logOperationalError(
@@ -2815,7 +3088,7 @@ export class SessionService {
 			this.appClaimConfig(projectId, notebookId),
 			sessionId,
 		);
-		return { claimed: acquired, holder: holder as SessionId };
+		return { claimed: acquired, holder: SessionId.parse(holder) };
 	}
 
 	/**
@@ -2938,14 +3211,22 @@ export class SessionService {
 		const now = Date.now();
 		const records: Session[] = [];
 
-		// Bounded-parallel scan; the actual removal is already a single batch delete.
-		const candidates = await this.scanSessions((session, obj) => {
+		const candidates = await this.scanSessions(async (session, obj) => {
 			records.push(session);
-			return isTerminal(session.status) &&
-				(!session.sandbox_id || !!session.sandbox_reclaimed_at) &&
-				now - new Date(session.last_heartbeat).getTime() > retentionMs
-				? obj.key
-				: undefined;
+			if (
+				!isTerminal(session.status) ||
+				hasUnreclaimedSandbox(session) ||
+				now - Date.parse(session.last_heartbeat) <= retentionMs
+			)
+				return;
+			if (session.publish_draft) {
+				// Keep the request ID discoverable until all its payloads have been removed.
+				await deleteByPrefix(
+					this.bucket,
+					this.publishRequestPrefix(session, session.publish_draft.id),
+				);
+			}
+			return obj.key;
 		});
 		const toDelete = candidates.filter((k): k is string => k !== undefined);
 

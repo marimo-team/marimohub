@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Bucket, BucketObject } from '../../ports/bucket';
 import type { ManagedSecretCodec, SecretEnvelope } from '../../ports/secrets';
+import { SourceControlRateLimitError } from '../../ports/sourceControlAccount';
 import { UserId } from '../../ids';
 import type {
 	SourceControlAccountProvider,
@@ -11,7 +12,6 @@ import {
 	ConflictError,
 	ForbiddenError,
 	ResourceExhaustedError,
-	UnavailableError,
 } from '../../errors';
 import { readStored, SecretEnvelopeSchema } from '../../schema';
 import { withCasRetry } from '../catalog/cas';
@@ -275,42 +275,61 @@ export class SourceControlAccountService {
 		}
 	}
 
-	async reference(uid: UserId): Promise<SourceControlAccountReference> {
+	private async currentAccount(uid: UserId, expected?: SourceControlAccountReference) {
 		const { head } = await this.readHead(uid);
 		if (!head.connection) throw new ForbiddenError('Connect your GitHub account before publishing');
-		const { account } = await this.readAccount(uid, head.connection);
+		const stored = await this.readAccount(uid, head.connection);
+		const { account } = stored;
 		if (!account.tokens || account.generation !== head.generation)
 			throw new ForbiddenError('Reconnect your GitHub account');
-		return { connectionId: account.id, generation: head.generation, accountId: account.accountId };
+		const reference = {
+			connectionId: account.id,
+			generation: head.generation,
+			accountId: account.accountId,
+		};
+		if (
+			expected &&
+			(reference.connectionId !== expected.connectionId ||
+				reference.generation !== expected.generation ||
+				reference.accountId !== expected.accountId)
+		)
+			throw new ForbiddenError('The GitHub account used by this operation is no longer connected');
+		return { ...stored, tokens: account.tokens, reference };
+	}
+
+	async reference(uid: UserId): Promise<SourceControlAccountReference> {
+		return (await this.currentAccount(uid)).reference;
 	}
 
 	async assertCurrent(uid: UserId, reference: SourceControlAccountReference): Promise<void> {
-		const current = await this.reference(uid);
-		if (
-			current.connectionId !== reference.connectionId ||
-			current.generation !== reference.generation ||
-			current.accountId !== reference.accountId
-		)
-			throw new ForbiddenError('The GitHub account used by this operation is no longer connected');
+		await this.currentAccount(uid, reference);
 	}
 
 	async accessToken(uid: UserId, reference: SourceControlAccountReference): Promise<string> {
-		await this.assertCurrent(uid, reference);
+		return (await this.accessTokenWithExpiry(uid, reference)).token;
+	}
+
+	async accessTokenWithExpiry(
+		uid: UserId,
+		expected?: SourceControlAccountReference,
+	): Promise<{ token: string; expiresAt: number }> {
 		const {
 			account: storedAccount,
-			key,
 			object,
-		} = await this.readAccount(uid, reference.connectionId);
+			key,
+			tokens: encrypted,
+			reference,
+		} = await this.currentAccount(uid, expected);
 		let account = storedAccount;
-		if (!account.tokens) throw new ForbiddenError('Reconnect your GitHub account');
-		let tokens = await this.decryptTokens(account.tokens, key);
+		let tokens = await this.decryptTokens(encrypted, key);
 		if (tokens.expiresAt <= this.now() + 60_000) {
-			if (account.refreshClaim)
-				throw new ConflictError(
-					account.refreshUntil! > this.now()
-						? 'GitHub credentials are refreshing; retry shortly'
-						: 'GitHub credential refresh was interrupted; reconnect your account',
+			if (account.refreshClaim) {
+				if (account.refreshUntil! > this.now())
+					throw new ConflictError('GitHub credentials are refreshing; retry shortly');
+				throw new ForbiddenError(
+					'GitHub credential refresh was interrupted; reconnect your account',
 				);
+			}
 			if (tokens.refreshExpiresAt <= this.now())
 				throw new ForbiddenError('Reconnect your GitHub account');
 			account = { ...account, refreshClaim: random(), refreshUntil: this.now() + 60_000 };
@@ -328,7 +347,13 @@ export class SourceControlAccountService {
 				delete account.refreshUntil;
 				persistenceStarted = true;
 				await this.bucket.put(key, JSON.stringify(account), { onlyIfEtagMatches: claimed.etag });
-			} catch {
+			} catch (error) {
+				if (!issued && error instanceof SourceControlRateLimitError) {
+					await this.bucket.put(key, JSON.stringify(storedAccount), {
+						onlyIfEtagMatches: claimed.etag,
+					});
+					throw error;
+				}
 				let retained = false,
 					disconnected = false;
 				try {
@@ -354,7 +379,7 @@ export class SourceControlAccountService {
 						user_id: uid,
 						connection_id: reference.connectionId,
 					});
-					throw new UnavailableError(
+					throw new ForbiddenError(
 						'GitHub credential refresh could not be confirmed; reconnect your account',
 					);
 				}
@@ -364,7 +389,7 @@ export class SourceControlAccountService {
 		if (identity.id !== reference.accountId)
 			throw new ForbiddenError('GitHub account identity changed; reconnect');
 		await this.assertCurrent(uid, reference);
-		return tokens.accessToken;
+		return { token: tokens.accessToken, expiresAt: tokens.expiresAt };
 	}
 
 	async disconnect(uid: UserId): Promise<{ remote_revocation_confirmed: boolean }> {

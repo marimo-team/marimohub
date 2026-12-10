@@ -5,19 +5,10 @@ import type {
 	V1PodSecurityContext,
 	V1PodSpec,
 } from '@kubernetes/client-node';
+import { reservedPodLabels, reservedPodAnnotations } from './podMetadata';
 import { parseDocument } from 'yaml';
 import { z } from 'zod';
-import {
-	KERNEL_CONTAINER_NAME,
-	MANAGED_BY_LABEL,
-	NOTEBOOK_ID_LABEL,
-	NOTEBOOK_TITLE_ANNOTATION,
-	PROJECT_ID_LABEL,
-	SANDBOX_ID_ANNOTATION,
-	SANDBOX_NAME_LABEL,
-	validateIngressAnnotations,
-	validateLabels,
-} from './shared';
+import { KERNEL_CONTAINER_NAME, validateIngressAnnotations, validateLabels } from './shared';
 
 type ManagedContainerField = 'image' | 'command' | 'args' | 'ports' | 'resources';
 type ManagedSpecField =
@@ -220,7 +211,17 @@ const templateSchema = z
 				nodeSelector: stringMap.optional(),
 				affinity: object.optional(),
 				tolerations: z.array(object).optional(),
-				topologySpreadConstraints: z.array(object).optional(),
+				topologySpreadConstraints: z
+					.array(
+						z
+							.object({
+								maxSkew: z.number().int().positive(),
+								topologyKey: nonemptyString,
+								whenUnsatisfiable: nonemptyString,
+							})
+							.catchall(z.json()),
+					)
+					.optional(),
 				runtimeClassName: dnsSubdomain.optional(),
 				dnsPolicy: nonemptyString.optional(),
 				dnsConfig: object.optional(),
@@ -252,21 +253,15 @@ export function validatePodTemplate(value: unknown): KubernetesPodTemplate {
 	const labels = template.metadata?.labels ?? {};
 	validateLabels(labels);
 	validateIngressAnnotations(template.metadata?.annotations);
-	if (
-		[MANAGED_BY_LABEL, SANDBOX_NAME_LABEL, NOTEBOOK_ID_LABEL, PROJECT_ID_LABEL].some(
-			(key) => key in labels,
-		)
-	) {
+	if (reservedPodLabels.some((key) => key in labels)) {
 		throw new Error(
 			'Pod template labels must not set reserved management, selector, or notebook identity labels',
 		);
 	}
-	if (
-		[SANDBOX_ID_ANNOTATION, NOTEBOOK_TITLE_ANNOTATION].some(
-			(key) => key in (template.metadata?.annotations ?? {}),
-		)
-	) {
-		throw new Error('Pod template annotations must not set sandbox or notebook identity');
+	if (reservedPodAnnotations.some((key) => key in (template.metadata?.annotations ?? {}))) {
+		throw new Error(
+			'Pod template annotations must not set sandbox, notebook, or compute profile identity',
+		);
 	}
 	const spec = template.spec;
 	const kernel = spec?.containers?.[0];
@@ -292,7 +287,7 @@ export function validatePodTemplate(value: unknown): KubernetesPodTemplate {
 			throw new Error('Pod template volumeMounts must reference a volume in spec.volumes');
 		}
 	}
-	return template as KubernetesPodTemplate;
+	return template;
 }
 
 export function parsePodTemplate(source: string): KubernetesPodTemplate {

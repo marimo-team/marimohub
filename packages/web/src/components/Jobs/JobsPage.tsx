@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { canEditProject } from '@/lib/roles';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, CalendarClock, Pencil, Play, Plus, Trash2 } from 'lucide-react';
@@ -14,7 +15,15 @@ import {
 	useTriggerJobRun,
 	useUpdateJob,
 } from '@/api/hooks';
-import { Button, ConfirmDialog, EmptyState, IconLink, Page, Skeleton } from '@/components/ui';
+import {
+	Protect,
+	Button,
+	ConfirmDialog,
+	EmptyState,
+	IconLink,
+	Page,
+	Skeleton,
+} from '@/components/ui';
 import { useDialogTarget } from '@/hooks/useDialogTarget';
 import { useDisclosure } from '@/hooks/useDisclosure';
 import { toastError } from '@/lib/errors';
@@ -35,8 +44,11 @@ function useJobsPageModel() {
 	const [searchParams, setSearchParams] = useSearchParams();
 	const { data: project } = useProjectQuery(projectId);
 	const { data: notebook } = useNotebookQuery(projectId, notebookId);
+	const locationTitle = asRecord(location.state)?.title;
 	const title =
-		notebook?.meta.title ?? (location.state as { title?: string } | null)?.title ?? notebookId;
+		notebook?.meta.title ??
+		(typeof locationTitle === 'string' ? locationTitle : undefined) ??
+		notebookId;
 	const canEdit = canEditProject(project.your_role);
 	const { data: capabilities, isError: capabilitiesError } = useCapabilitiesQuery();
 	// Unknown until the probe answers (the list waits, so an off deployment is
@@ -269,7 +281,7 @@ export function JobsPage() {
 												` · ${selectedJob.retry.max_retries} retries`}
 										</p>
 									</div>
-									{m.canEdit && (
+									<Protect can={m.canEdit}>
 										<div className="flex flex-wrap items-center gap-1.5">
 											<Button
 												variant="primary"
@@ -304,7 +316,7 @@ export function JobsPage() {
 												Delete
 											</Button>
 										</div>
-									)}
+									</Protect>
 								</div>
 
 								<section aria-label="Run history" className="flex flex-col gap-2">

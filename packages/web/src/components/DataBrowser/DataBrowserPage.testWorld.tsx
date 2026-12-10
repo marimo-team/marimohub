@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { afterEach, vi } from 'vitest';
 import type { QueryClient } from '@tanstack/react-query';
 import { Route, Routes } from 'react-router-dom';
@@ -75,16 +76,13 @@ export const sparkEntry: IntegrationEntry = {
 const SNIPPET = 'from pyiceberg.catalog import load_catalog\n\ncatalog = load_catalog("lake")';
 
 function ok(data: unknown) {
-	return new Response(JSON.stringify({ success: true, data }), {
-		status: 200,
-		headers: { 'Content-Type': 'application/json' },
-	});
+	return Response.json({ success: true, data });
 }
 
 function failed(message: string) {
-	return new Response(
-		JSON.stringify({ success: false, error: { code: 'SERVICE_UNAVAILABLE', message } }),
-		{ status: 503, headers: { 'Content-Type': 'application/json' } },
+	return Response.json(
+		{ success: false, error: { code: 'SERVICE_UNAVAILABLE', message } },
+		{ status: 503 },
 	);
 }
 
@@ -141,7 +139,7 @@ function makeFetch({
 	available?: boolean;
 	pagedTables?: boolean;
 	tables?: string[];
-	capability?: { metadata: boolean; preview: boolean; reason?: string };
+	capability?: { metadata: boolean; preview: boolean; reason?: string; personalSignIn?: boolean };
 	querySurface?: { available: boolean; reason?: string };
 	queryEnabled?: boolean;
 	role?: 'editor' | 'manager';
@@ -174,8 +172,8 @@ function makeFetch({
 		if (method === 'POST' && url.includes(`/api/v1/projects/${PID}/notebooks`)) {
 			await notebookGate;
 			if (notebookFailure) return failed(notebookFailure);
-			const body = JSON.parse(String(init?.body)) as { title: string };
-			return ok({ id: 'nb_1', project_id: PID, title: body.title });
+			const body = asRecord(JSON.parse(String(init?.body)));
+			return ok({ id: 'nb_1', project_id: PID, title: body?.title });
 		}
 		if (method === 'POST' && url.endsWith('/browse/objects/preview')) {
 			if (objectFailures.preview) return failed(objectFailures.preview);
@@ -251,16 +249,16 @@ function makeFetch({
 			const override = catalogResponse?.(target);
 			if (override) return override;
 			if (namespacesDown) {
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: {
 							code: 'SERVICE_UNAVAILABLE',
 							message: 'The catalog answered HTTP 503.',
 							request_id: 'browse-req-123',
 						},
-					}),
-					{ status: 503, headers: { 'Content-Type': 'application/json' } },
+					},
+					{ status: 503 },
 				);
 			}
 			const parent = target.searchParams.get('parent');
@@ -335,6 +333,7 @@ function makeFetch({
 						preview: capability.preview,
 						...(capability.reason ? { reason: capability.reason } : {}),
 					},
+					...(capability.personalSignIn && { personal_sign_in: true }),
 					...(querySurface ? { query: querySurface } : {}),
 				},
 			});

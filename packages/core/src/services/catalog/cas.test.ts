@@ -29,7 +29,7 @@ describe('withCasRetry', () => {
 				ConflictError,
 			);
 			await vi.advanceTimersByTimeAsync(24);
-			expect(attempt).toHaveBeenCalledTimes(1);
+			expect(attempt).toHaveBeenCalledOnce();
 			await vi.advanceTimersByTimeAsync(1);
 			expect(attempt).toHaveBeenCalledTimes(2);
 			await vi.advanceTimersByTimeAsync(74);
@@ -76,7 +76,7 @@ describe('withCasRetry', () => {
 		const bucket = new MemoryBucket();
 		const attempt = vi.fn().mockResolvedValue('ok');
 		expect(await withCasRetry(bucket, attempt)).toBe('ok');
-		expect(attempt).toHaveBeenCalledTimes(1);
+		expect(attempt).toHaveBeenCalledOnce();
 	});
 
 	it('retries a conditional-write conflict then succeeds', async () => {
@@ -124,8 +124,7 @@ describe('withCasRetry', () => {
 		expect(onConflict).toHaveBeenNthCalledWith(1, 0, precondition);
 		expect(onConflict).toHaveBeenNthCalledWith(2, 1, precondition);
 		expect(onConflict).toHaveBeenNthCalledWith(3, 2, precondition);
-		expect(onExhausted).toHaveBeenCalledOnce();
-		expect(onExhausted).toHaveBeenCalledWith(precondition);
+		expect(onExhausted).toHaveBeenCalledExactlyOnceWith(precondition);
 	});
 
 	it('does not attach a cause when zero retries run', async () => {
@@ -170,7 +169,7 @@ describe('withCasRetry', () => {
 		await expect(withCasRetry(bucket, attempt, { backoffMs: () => 0 })).rejects.toBeInstanceOf(
 			TypeError,
 		);
-		expect(attempt).toHaveBeenCalledTimes(1);
+		expect(attempt).toHaveBeenCalledOnce();
 	});
 
 	it('propagates a client precondition error immediately (no retry)', async () => {
@@ -178,7 +177,7 @@ describe('withCasRetry', () => {
 		const precondition = new PreconditionFailedError('stale client version');
 		const attempt = vi.fn().mockRejectedValue(precondition);
 		await expect(withCasRetry(bucket, attempt, { backoffMs: () => 0 })).rejects.toBe(precondition);
-		expect(attempt).toHaveBeenCalledTimes(1);
+		expect(attempt).toHaveBeenCalledOnce();
 	});
 
 	it('throws ConflictError immediately when retries is 0 (attempt never runs)', async () => {
@@ -257,7 +256,7 @@ describe('mutateObject', () => {
 				{ backoffMs: () => 0 },
 			),
 		).rejects.toBe(boom);
-		expect(getSpy).toHaveBeenCalledTimes(1);
+		expect(getSpy).toHaveBeenCalledOnce();
 	});
 
 	it('CAS: a racing write makes apply re-run against the fresh value', async () => {
@@ -344,7 +343,7 @@ describe('mutateObject preconditions', () => {
 				},
 			),
 		).rejects.toBeInstanceOf(PreconditionFailedError);
-		expect(onAttempt).toHaveBeenCalledTimes(1);
+		expect(onAttempt).toHaveBeenCalledOnce();
 	});
 });
 
@@ -551,7 +550,7 @@ describe('known mutation snapshots', () => {
 				backoffMs: () => 0,
 			}),
 		).rejects.toBeInstanceOf(NotFoundError);
-		expect(put).toHaveBeenCalledTimes(1);
+		expect(put).toHaveBeenCalledOnce();
 		expect(await bucket.get('counter')).toBeNull();
 	});
 
@@ -566,7 +565,7 @@ describe('known mutation snapshots', () => {
 				backoffMs: () => 0,
 			}),
 		).resolves.toEqual({ value: 5, written: false, etag: expect.any(String) });
-		expect(put).toHaveBeenCalledTimes(1);
+		expect(put).toHaveBeenCalledOnce();
 	});
 
 	it('propagates a storage failure on the known write without retrying', async () => {
@@ -579,7 +578,7 @@ describe('known mutation snapshots', () => {
 				known: { value: 1, etag: 'known' },
 			}),
 		).rejects.toBe(failure);
-		expect(put).toHaveBeenCalledTimes(1);
+		expect(put).toHaveBeenCalledOnce();
 		expect(get).not.toHaveBeenCalled();
 	});
 

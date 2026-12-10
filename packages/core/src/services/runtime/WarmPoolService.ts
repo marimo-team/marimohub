@@ -32,6 +32,7 @@ const MAX_HEALTH_FAILURES = 2;
 const MAX_CONCURRENT_CREATIONS = 2;
 
 export interface WarmPoolProfile {
+	size?: number;
 	key: string;
 	name?: string;
 	image?: string;
@@ -81,6 +82,10 @@ interface ClaimRequest {
 	destination: NonNullable<WarmPoolMember['destination']>;
 }
 
+function countsTowardTarget(member: WarmPoolMember): boolean {
+	return member.state === 'ready' || member.state === 'creating';
+}
+
 export class WarmPoolService {
 	private lastCapacityLogAt = -Infinity;
 	private readonly healthRetryAt = new Map<string, number>();
@@ -95,11 +100,16 @@ export class WarmPoolService {
 		private readonly notebookBridge?: NotebookBridgeRuntime,
 	) {}
 
+	targetSize(profile: WarmPoolProfile): number {
+		return this.config.enabled ? (profile.size ?? this.config.size) : 0;
+	}
+
 	async reserve(request: ClaimRequest): Promise<WarmPoolClaim | undefined> {
 		if (!this.config.enabled) return;
 		const started = this.now();
 		const profile = this.config.profiles.find(
 			(item) =>
+				this.targetSize(item) > 0 &&
 				item.name === request.profile &&
 				item.image === request.image &&
 				(!request.resources || sameComputeResources(item.resources, request.resources)),
@@ -137,7 +147,8 @@ export class WarmPoolService {
 				...(claimed ? { sandbox_id: claimed.sandbox_id } : {}),
 				elapsed_ms: this.now() - started,
 			});
-			if (claimed) await this.retire(claimed).catch((cause) => this.report('retire_failed', cause));
+			if (claimed)
+				await this.retire(claimed).catch((cause: unknown) => this.report('retire_failed', cause));
 		} finally {
 			this.metrics.histogram?.('warm_pool.claim_ms', this.now() - started);
 		}
@@ -156,7 +167,9 @@ export class WarmPoolService {
 				sandbox_id: claim.member.sandbox_id,
 				elapsed_ms: this.now() - started,
 			});
-			await this.retire(claim.member).catch((cause) => this.report('retire_failed', cause));
+			await this.retire(claim.member).catch((cause: unknown) =>
+				this.report('retire_failed', cause),
+			);
 			this.metrics.increment('warm_pool.miss');
 			throw error;
 		}
@@ -197,17 +210,15 @@ export class WarmPoolService {
 	}
 
 	async sweep(): Promise<void> {
-		const desired = new Set(
-			this.config.enabled ? this.config.profiles.map((profile) => profile.key) : [],
+		const desired = new Map(
+			this.config.profiles.map((profile) => [profile.key, this.targetSize(profile)] as const),
 		);
 		const snapshot = await this.store.mutate((record) => {
 			for (const pool of record.pools) {
-				const target = desired.has(pool.key) ? this.config.size : 0;
-				let excess =
-					pool.members.filter((member) => member.state === 'ready' || member.state === 'creating')
-						.length - target;
+				const target = desired.get(pool.key) ?? 0;
+				let excess = pool.members.filter(countsTowardTarget).length - target;
 				for (const member of pool.members) {
-					if (excess > 0 && (member.state === 'ready' || member.state === 'creating')) {
+					if (excess > 0 && countsTowardTarget(member)) {
 						member.state = 'retiring';
 						excess--;
 					} else if (
@@ -230,7 +241,7 @@ export class WarmPoolService {
 						const destination = member.destination!;
 						const session = await this.sessions
 							.getSession(destination.project_id, destination.session_id)
-							.catch((error) => {
+							.catch((error: unknown) => {
 								if (error instanceof NotFoundError) return;
 								throw error;
 							});
@@ -270,7 +281,7 @@ export class WarmPoolService {
 						if (member.operation_until > this.now()) continue;
 						await this.retire(member);
 					} else if (member.state === 'ready') {
-						if (!desired.has(pool.key) || member.ready_until <= this.now()) {
+						if (!desired.get(pool.key) || member.ready_until <= this.now()) {
 							changed = true;
 							await this.retire(member);
 						} else if (
@@ -328,9 +339,7 @@ export class WarmPoolService {
 					const pool = snapshot.pools.find((item) => item.key === profile.key);
 					return (
 						(!pool || pool.retry_at <= this.now()) &&
-						(pool?.members.filter(
-							(member) => member.state === 'ready' || member.state === 'creating',
-						).length ?? 0) < this.config.size
+						(pool?.members.filter(countsTowardTarget).length ?? 0) < this.targetSize(profile)
 					);
 				}));
 		if (needsFill) {
@@ -354,9 +363,10 @@ export class WarmPoolService {
 				logEvent({
 					event: 'warm_pool_capacity',
 					profile: profile.name ?? 'default',
+					image: profile.image,
 					ready: members.filter((member) => member.state === 'ready').length,
 					creating: members.filter((member) => member.state === 'creating').length,
-					target: this.config.enabled ? this.config.size : 0,
+					target: this.targetSize(profile),
 				});
 			}
 		}
@@ -373,14 +383,14 @@ export class WarmPoolService {
 		return this.store.mutate((record) => {
 			const reservations: { profile: WarmPoolProfile; member: WarmPoolMember }[] = [];
 			for (const profile of this.config.profiles) {
+				const target = this.targetSize(profile);
+				if (target === 0) continue;
 				const pool = getOrCreateWarmPool(record, profile.key);
 				if (pool.retry_at > this.now()) continue;
-				const available = pool.members.filter(
-					(member) => member.state === 'creating' || member.state === 'ready',
-				).length;
+				const available = pool.members.filter(countsTowardTarget).length;
 				for (
 					let index = available;
-					index < this.config.size && reservations.length < MAX_CONCURRENT_CREATIONS;
+					index < target && reservations.length < MAX_CONCURRENT_CREATIONS;
 					index++
 				) {
 					const now = this.now();
@@ -422,14 +432,18 @@ export class WarmPoolService {
 			sandbox = this.compute.create(member.sandbox_id, {
 				image: profile.image,
 				resources: profile.resources,
+				computeProfile: profile.name,
 				reuse: false,
 			});
 			const instance = sandbox;
 			const boot = (async () => {
 				try {
 					await instance.ready?.();
-					await this.probeCommand(instance);
-					if (this.notebookBridge) {
+					// The first exec to a pod on a newly joined node can take seconds to open its stream.
+					const remainingMs = member.operation_until - this.now();
+					if (abandoned || remainingMs <= 0) return;
+					await this.probeCommand(instance, remainingMs);
+					if (this.notebookBridge && !abandoned && !this.isExpired(member)) {
 						const { directory, launcher } = notebookBridgePaths(
 							member.sandbox_id,
 							this.notebookBridge.launcher,
@@ -447,6 +461,7 @@ export class WarmPoolService {
 									timeoutError: () => new Error('Bridge preparation timed out'),
 								},
 							);
+							if (abandoned || this.isExpired(member)) return;
 							const processLauncher = instance.resolveProcessPath?.(launcher) ?? launcher;
 							const result = await instance.exec(
 								`python ${shellQuote(processLauncher)} --install-only`,
@@ -464,7 +479,7 @@ export class WarmPoolService {
 				} finally {
 					// A provider create may finish after our local deadline; reclaim its late result.
 					if (abandoned)
-						await this.reclaimCreation(profile, member, instance).catch((error) =>
+						await this.reclaimCreation(profile, member, instance).catch((error: unknown) =>
 							this.report('cleanup_failed', error),
 						);
 				}
@@ -487,7 +502,7 @@ export class WarmPoolService {
 			});
 			if (!published) {
 				this.metrics.increment('warm_pool.creation_discarded');
-				await this.reclaimCreation(profile, member, sandbox).catch((error) =>
+				await this.reclaimCreation(profile, member, sandbox).catch((error: unknown) =>
 					this.report('cleanup_failed', error),
 				);
 				return;
@@ -508,9 +523,9 @@ export class WarmPoolService {
 						pool.failures = Math.min(pool.failures + 1, 10);
 						pool.retry_at = this.now() + Math.min(300_000, 5_000 * 2 ** (pool.failures - 1));
 					})
-					.catch((cause) => this.report('backoff_failed', cause));
+					.catch((cause: unknown) => this.report('backoff_failed', cause));
 			}
-			await this.reclaimCreation(profile, member, sandbox).catch((cause) =>
+			await this.reclaimCreation(profile, member, sandbox).catch((cause: unknown) =>
 				this.report('cleanup_failed', cause),
 			);
 		}
@@ -579,16 +594,21 @@ export class WarmPoolService {
 		}
 	}
 
-	private async probeCommand(sandbox: SandboxInstance): Promise<void> {
+	private async probeCommand(
+		sandbox: SandboxInstance,
+		timeoutMs = PROBE_TIMEOUT_MS,
+	): Promise<void> {
 		await withDeadline(
 			async () => {
-				const result = await sandbox.exec('true', { timeout: PROBE_TIMEOUT_MS }).catch((error) => {
-					throw new WarmPoolReadinessError('command_transport_failed', error);
-				});
+				const result = await sandbox
+					.exec('true', { timeout: timeoutMs })
+					.catch((error: unknown) => {
+						throw new WarmPoolReadinessError('command_transport_failed', error);
+					});
 				if (!result.success) throw new WarmPoolReadinessError('command_failed');
 			},
 			{
-				timeoutMs: PROBE_TIMEOUT_MS,
+				timeoutMs,
 				timeoutError: () => new WarmPoolReadinessError('command_timeout'),
 			},
 		);

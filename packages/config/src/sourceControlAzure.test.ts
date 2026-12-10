@@ -84,9 +84,10 @@ describe('Azure source control configuration', () => {
 	});
 	it('keeps GitHub and Azure policies independent in a mixed deployment', () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
-		const key = generateKeyPairSync('rsa', { modulusLength: 2048 })
-			.privateKey.export({ type: 'pkcs8', format: 'pem' })
-			.toString();
+		const key = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+			type: 'pkcs8',
+			format: 'pem',
+		});
 		const registry = makeSourceControl({
 			...organization,
 			MARIMOHUB_SOURCE_CONTROL_AZURE_DEVOPS_ALLOWED_REPOSITORIES: '[]',

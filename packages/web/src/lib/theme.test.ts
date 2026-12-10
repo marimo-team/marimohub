@@ -128,7 +128,7 @@ describe('theme bootstrap', () => {
 		jsonOk({ ...DEFAULT_THEME_CONFIG, favicon: '//example.com/icon.svg' }),
 		jsonOk({ ...DEFAULT_THEME_CONFIG, logo_dark: 'data:image/svg+xml,<svg/>' }),
 		jsonOk({ ...DEFAULT_THEME_CONFIG, secondary_color: '#abcd' }),
-		new Response(JSON.stringify({ success: false, data: DEFAULT_THEME_CONFIG })),
+		Response.json({ success: false, data: DEFAULT_THEME_CONFIG }),
 		new Response('not json'),
 		jsonOk({ name: 'incomplete' }),
 		jsonOk({ ...DEFAULT_THEME_CONFIG, logo: 'javascript:alert(1)' }),

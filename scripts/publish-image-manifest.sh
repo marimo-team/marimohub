@@ -43,6 +43,9 @@ if ! jq -se '
 fi
 
 # create is idempotent for the same sources, so retrying a transient registry error is safe.
+if [[ -n "${INDEX_REVISION:-}" ]]; then
+	tags+=(--annotation "index:org.opencontainers.image.revision=$INDEX_REVISION")
+fi
 "$retry" docker buildx imagetools create "${tags[@]}" "$@"
 manifest=$("$retry" docker buildx imagetools inspect "${tags[1]}" --raw)
 jq -e '

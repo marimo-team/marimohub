@@ -19,6 +19,7 @@ function fixture() {
 	const host = createChannelRpc<NotebookApi, HostApi>(ports.port1, 'connection-v1', 'host', {
 		replaceQuery: handler,
 		navigateApp: () => ({ applied: false }),
+		reportView: () => ({ applied: false }),
 	});
 	disposals.push(() => {
 		host.dispose();
@@ -87,12 +88,12 @@ describe('frozen v1 wire peers', () => {
 		});
 		send({ t: 'q', i: 'barrier', m: 'replaceQuery', a: [{ revision: 2, entries: [] }] });
 		await barrier;
-		expect(handler).toHaveBeenCalledTimes(1);
+		expect(handler).toHaveBeenCalledOnce();
 	});
 	it('accepts a frozen host and validates its query response', async () => {
 		const ports = new MessageChannel();
 		const connected = vi.fn(() => ({ ready: true as const }));
-		const notebook = createChannelRpc<HostApi, NotebookApi>(
+		const notebook = createChannelRpc<HostApi, Pick<NotebookApi, 'connected'>>(
 			ports.port1,
 			'frozen-host',
 			'notebook',

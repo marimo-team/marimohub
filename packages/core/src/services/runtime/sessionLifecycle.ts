@@ -78,12 +78,12 @@ export class SessionLifecycleService {
 	});
 
 	constructor(
-		private sessions: SessionService,
-		private notebooks: NotebookService,
-		private compute: SandboxProvider,
-		private bucket: Bucket,
-		private cfg: SessionLifecycleConfig,
-		private probe: ConnectionProbe = kernelActiveConnections,
+		private readonly sessions: SessionService,
+		private readonly notebooks: NotebookService,
+		private readonly compute: SandboxProvider,
+		private readonly bucket: Bucket,
+		private readonly cfg: SessionLifecycleConfig,
+		private readonly probe: ConnectionProbe = kernelActiveConnections,
 	) {
 		this.capture = new SessionCaptureCoordinator({
 			compute,
@@ -94,6 +94,7 @@ export class SessionLifecycleService {
 			workdir: cfg.workdir,
 			captureEditorPages: cfg.captureEditorPages,
 			editorPageBridgeLauncher: cfg.editorPageBridgeLauncher,
+			backgroundWork: cfg.backgroundWork,
 			metrics: cfg.metrics,
 		});
 		this.retirer = new SessionRetirer({
@@ -154,7 +155,8 @@ export class SessionLifecycleService {
 		const candidates = sessions.filter(
 			(s) =>
 				s.sandbox_id &&
-				((s.stop?.outcome === 'stopped' && !s.stop.finalized_at) ||
+				((s.status === 'terminating' && !!s.stop) ||
+					(s.stop?.outcome === 'stopped' && !s.stop.finalized_at) ||
 					s.status === 'running' ||
 					(!!s.stop && !s.sandbox_reclaimed_at) ||
 					(isTerminal(s.status) && !s.sandbox_reclaimed_at)),
@@ -250,6 +252,9 @@ export class SessionLifecycleService {
 					}
 				}
 				const hasEditors = (active ?? 0) > 0;
+				if (s.status === 'expired' && hasEditors) {
+					await this.sessions.clearReclaimProbeFailure(s);
+				}
 
 				if (isTerminal(s.status)) {
 					// Editors can still be connected to an `expired` record's kernel —
@@ -383,13 +388,14 @@ export class SessionLifecycleService {
 			const backoff = Math.min(Millis.hours(1), Millis.minutes(1) * 2 ** Math.min(count, 6));
 			if (s.stop && Date.now() - Date.parse(s.stop.updated_at) < backoff) return false;
 			const requested = await this.sessions.requestStop(s.project_id, s.session_id, {
+				eligibility: s,
 				trigger: s.expires_at && Date.now() >= Date.parse(s.expires_at) ? 'lifetime' : 'idle',
 				...(s.stop ? { key: crypto.randomUUID(), previousId: s.stop.id } : {}),
 			});
 			return (await this.retirer.stop(requested)).stop?.outcome === 'stopped';
 		}
 		const claimed = await this.sessions
-			.beginTerminating(s.project_id, s.session_id)
+			.beginTerminating(s.project_id, s.session_id, undefined, undefined, s)
 			.catch(() => null);
 		if (!claimed?.transitioned) return false;
 		await this.retirer.retire(s, { captureBeforeDestroy, thumbnailDeadlineAt });

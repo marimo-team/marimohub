@@ -1,6 +1,6 @@
 {
 	"name": "marimohub",
-	"version": "0.7.2",
+	"version": "0.7.4",
 	"private": true,
 	"license": "Apache-2.0",
 	"type": "module",
@@ -15,7 +15,7 @@
 		"test": "vp run test:root && vp run -r test --configLoader=runner --pool=threads --silent=passed-only --hideSkippedTests",
 		"test:perf": "pnpm --filter @marimo-hub/api test run src/testing/performance",
 		"test:perf:update": "pnpm test:perf --update",
-		"test:root": "node --test actions/preview/preview.test.mjs && vp run test:root:vitest",
+		"test:root": "node scripts/marimo-version.mjs --check && node --test actions/preview/preview.test.mjs scripts/kubernetes-metadata.test.mjs scripts/lint-boundaries.test.mjs && vp run test:root:vitest",
 		"test:release-scripts": "node --test scripts/prepare-release.test.mjs && bash scripts/release-helpers.test.sh",
 		"test:external-adapter": "node --test examples/external-adapter/oidc-login-policy.test.mjs",
 		"test:coverage": "pnpm test:coverage:root && pnpm test:coverage:web",
@@ -33,10 +33,9 @@
 		"prepare": "vp config"
 	},
 	"devDependencies": {
+		"@cloudflare/oxlint-config": "catalog:",
 		"@marimo-hub/vite-config": "workspace:*",
-		"@oxlint/plugins": "catalog:",
 		"@vitest/coverage-v8": "catalog:",
-		"oxlint": "catalog:",
 		"postject": "catalog:",
 		"react-doctor": "catalog:",
 		"vite-plus": "catalog:",
@@ -52,6 +51,7 @@
 			"@hono/node-server": "2.1.3",
 			"body-parser@>=2.0.0 <2.4.0": "2.4.0",
 			"brace-expansion@>=5.0.0 <5.0.9": "5.0.12",
+			"cross-spawn@>=7.0.0 <7.1.1": "7.1.1",
 			"fast-uri@<3.1.6": "3.1.9",
 			"hono": "4.13.11",
 			"ip-address@<=10.3.0": "10.7.4",
@@ -70,11 +70,12 @@
 			"shell-quote@<=1.8.4": "1.11.0",
 			"smol-toml@<1.9.0": "1.9.0",
 			"source-map-js@<1.2.2": "1.2.2",
-			"tar": "7.5.21",
+			"tar": "8.0.5",
 			"undici@>=7.0.0 <7.30.1": "7.30.1",
 			"vite": "npm:@voidzero-dev/vite-plus-core@1.3.0",
 			"vitest": "5.0.5",
-			"vitepress>vite": "^8.0.0"
+			"vitepress>vite": "^8.0.0",
+			"ws@>=8.0.0 <8.23.0": "8.23.1"
 		},
 		"patchedDependencies": {
 			"vitepress@1.6.4": "patches/vitepress@1.6.4.patch",

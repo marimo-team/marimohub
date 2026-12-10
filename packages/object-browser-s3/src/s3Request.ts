@@ -1,4 +1,5 @@
 import { GetObjectCommand } from '@aws-sdk/client-s3';
+import type { ServiceInputTypes, ServiceOutputTypes } from '@aws-sdk/client-s3';
 import type {
 	ObjectBrowseContext,
 	ObjectIdentity,
@@ -6,21 +7,17 @@ import type {
 } from '@marimo-hub/core/ports/object-browser';
 import { ObjectBrowseError } from '@marimo-hub/core/ports/object-browser';
 export { withOperationDeadline } from '@marimo-hub/object-browser-commons';
-import type { S3ClientFactory, S3ClientLike } from './client';
+import type { S3ClientFactory, S3ClientLike, S3Command } from './client';
 import { mapS3Error } from './errors';
 import { readBoundedBody } from './streams';
 
-interface GetOutput {
-	Body?: unknown;
-}
-
-export async function sendS3<T>(
+export async function sendS3<Input extends ServiceInputTypes, Output extends ServiceOutputTypes>(
 	client: S3ClientLike,
-	command: unknown,
+	command: S3Command<Input, Output>,
 	signal?: AbortSignal,
-): Promise<T> {
+): Promise<Output> {
 	try {
-		return (await client.send(command, { abortSignal: signal })) as T;
+		return await client.send(command, { abortSignal: signal });
 	} catch (error) {
 		throw mapS3Error(error);
 	}
@@ -64,7 +61,7 @@ export async function readObjectRange(
 	if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start) {
 		throw new ObjectBrowseError('range_not_satisfiable', 'The requested byte range is invalid.');
 	}
-	const output = await sendS3<GetOutput>(
+	const output = await sendS3(
 		client,
 		new GetObjectCommand({
 			Bucket: request.bucket,

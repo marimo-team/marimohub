@@ -1,5 +1,4 @@
 import { Hono } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
 import { requestId } from 'hono/request-id';
 import { routePath } from 'hono/route';
 import { z } from 'zod';
@@ -18,6 +17,7 @@ import type {
 	HostRuntimeHandle,
 } from './platform';
 import {
+	isRecord,
 	acceptsEvent,
 	CATALOG_KINDS,
 	errorResponse,
@@ -37,7 +37,9 @@ import type { HostMutationReply, HostRetryAttempt } from './retries';
 import { RuntimeCatalogRefreshes } from './runtimeCatalogRefreshes';
 import { CatalogStream, eventStream } from './streams';
 
-export type HostAppEnv = { Variables: { requestId: string } };
+export type HostAppEnv<P extends HostPrincipal = HostPrincipal> = {
+	Variables: { requestId: string; hostPrincipal: P };
+};
 
 const ROUTE_METHODS: [RegExp, string[]][] = [
 	[/^\/events$/, ['GET']],
@@ -51,6 +53,54 @@ const ROUTE_METHODS: [RegExp, string[]][] = [
 	]),
 	[/^\/notebooks\/[^/]+\/runtime$/, ['DELETE']],
 ];
+
+async function bufferHostRequest(request: Request): Promise<Request> {
+	if (!request.body) return request;
+	const tooLarge = () =>
+		HostProblemError.payloadTooLarge('Request body exceeds the host API limit');
+	if (
+		!request.headers.has('transfer-encoding') &&
+		Number(request.headers.get('content-length')) > MAX_BODY_BYTES
+	)
+		throw tooLarge();
+
+	let size = 0;
+	const bounded = request.body.pipeThrough(
+		new TransformStream<Uint8Array, Uint8Array>({
+			transform(chunk, controller) {
+				size += chunk.byteLength;
+				if (size > MAX_BODY_BYTES) throw tooLarge();
+				controller.enqueue(chunk);
+			},
+		}),
+		{ signal: request.signal },
+	);
+	return new Request(request, {
+		method: request.method,
+		body: await new Response(bounded).arrayBuffer(),
+	});
+}
+
+function unmatchedRoute(c: Context) {
+	// Hono includes the mount prefix in the wildcard match.
+	const base = routePath(c).replace(/\/\*$/, '');
+	const path = c.req.path.startsWith(base) ? c.req.path.slice(base.length) : c.req.path;
+	const methods = [
+		...new Set(
+			ROUTE_METHODS.filter(([pattern]) => pattern.test(path)).flatMap(([, methods]) => methods),
+		),
+	];
+	if (methods.length === 0) return HostProblemError.notFound('Route not found').toResponse();
+	if (methods.includes(c.req.method))
+		return HostProblemError.unsupportedOperation(
+			'This operation is not implemented by this host',
+		).toResponse();
+	const response = HostProblemError.methodNotAllowed(
+		'Method not allowed for this route',
+	).toResponse();
+	response.headers.set('Allow', methods.join(', '));
+	return response;
+}
 
 const NotebookName = z.string().trim().min(1).max(255);
 const UpdateNotebook = z
@@ -76,7 +126,7 @@ function attachmentHeaders(c: Context) {
 				.min(1)
 				.max(128)
 				.regex(/^[!-~]+$/)
-				.optional(),
+				.nullable(),
 			kind: z
 				.string()
 				.regex(/^[a-z0-9-]+$/)
@@ -84,7 +134,7 @@ function attachmentHeaders(c: Context) {
 			name: z.string().max(256).nullable(),
 		})
 		.parse({
-			identity: c.req.header('Marimo-Attachment-Identity'),
+			identity: c.req.header('Marimo-Attachment-Identity') ?? null,
 			kind: c.req.header('Marimo-Attachment-Kind'),
 			name: c.req.header('Marimo-Attachment-Name') || null,
 		});
@@ -120,7 +170,10 @@ function upstreamEventsPath(types: EventKinds, runId: string | undefined): strin
 }
 
 function recordId(event: HostEvent, kind: string): string {
-	return (event.data[kind] as { id: string }).id;
+	const value = event.data[kind];
+	if (!isRecord(value) || typeof value.id !== 'string')
+		throw new TypeError(`Invalid ${kind} record`);
+	return value.id;
 }
 
 function splitDecisions(decisions: Record<string, string> | undefined, prefix: string | undefined) {
@@ -138,8 +191,8 @@ export function createHostApp<
 	N extends HostNotebookContext,
 	R extends HostRuntimeHandle,
 	S extends HostCatalogSnapshot,
->(platform: HostPlatform<P, N, R, S>, options: HostAppOptions = {}): Hono<HostAppEnv> {
-	const app = new Hono<HostAppEnv>();
+>(platform: HostPlatform<P, N, R, S>, options: HostAppOptions = {}): Hono<HostAppEnv<P>> {
+	const app = new Hono<HostAppEnv<P>>();
 	const challenge = `Bearer realm="${options.realm ?? 'marimo-host'}"`;
 	const pollIntervalMs =
 		options.pollIntervalMs !== undefined && options.pollIntervalMs >= 1
@@ -148,7 +201,10 @@ export function createHostApp<
 	const toResponse = (error: unknown) => errorResponse(error, platform.errorStatus?.bind(platform));
 	let retries: HostRetries | undefined;
 	const runtimeRefreshes = new RuntimeCatalogRefreshes();
-	const attachments = new Map<string, HostEvent>();
+	const attachments = new Map<
+		string,
+		HostEvent & { data: { attachment: { notebook_id: string } } }
+	>();
 	const attachmentListeners = new Set<(event: HostEvent, notebookId: string) => void>();
 	function publishAttachment(event: HostEvent, notebookId: string) {
 		const live = { ...event, id: 'live', data: { ...event.data, time: new Date().toISOString() } };
@@ -167,9 +223,7 @@ export function createHostApp<
 			expires: Date.now() + CHANGE_CORRELATION_MS,
 		});
 	}
-	const principals = new WeakMap<Request, P>();
-	const principalOf = (c: Context<HostAppEnv>): P => principals.get(c.req.raw)!;
-	const contextOf = (c: Context<HostAppEnv>): HostRequestContext => ({
+	const contextOf = (c: Context<HostAppEnv<P>>): HostRequestContext => ({
 		request: c.req.raw,
 		requestId: c.get('requestId'),
 		signal: c.req.raw.signal,
@@ -183,26 +237,26 @@ export function createHostApp<
 		return response;
 	});
 	app.use('*', requestId());
-	app.use(
-		'*',
-		bodyLimit({
-			maxSize: MAX_BODY_BYTES,
-			onError: () =>
-				HostProblemError.payloadTooLarge('Request body exceeds the host API limit').toResponse(),
-		}),
-	);
-	app.use('*', async (c, next) => {
+	app.use('*', async (c: Context<HostAppEnv<P>, '*'>, next) => {
 		c.header('Cache-Control', 'no-store');
-		const principal = await platform.authenticate(c.req.raw);
-		principals.set(c.req.raw, principal);
-		await platform.onAuthenticated?.(principal, contextOf(c));
-		if (c.req.method === 'HEAD' && c.req.path.endsWith('/events'))
-			return HostProblemError.methodNotAllowed('Use GET to open an event stream').toResponse();
+		const request = c.req.raw;
+		const principal = await platform.authenticate(request);
+		c.req.raw = await bufferHostRequest(request);
+		// Uploads can outlive the credential that authorized the first byte.
+		c.set(
+			'hostPrincipal',
+			c.req.raw === request ? principal : await platform.authenticate(c.req.raw),
+		);
+		await next();
+	});
+	app.use('*', async (c: Context<HostAppEnv<P>, '*'>, next) => {
+		await platform.onAuthenticated?.(c.get('hostPrincipal'), contextOf(c));
+		if (c.req.method === 'HEAD') return unmatchedRoute(c);
 		await next();
 	});
 
 	async function mutation(
-		c: Context<HostAppEnv>,
+		c: Context<HostAppEnv<P>>,
 		work: (key: string, attempt: HostRetryAttempt) => Promise<HostMutationReply>,
 		refreshRun = false,
 	) {
@@ -217,7 +271,7 @@ export function createHostApp<
 				await c.req.text(),
 			]),
 		);
-		const principal = principalOf(c);
+		const principal = c.get('hostPrincipal');
 		const result = await (retries ??= new HostRetries(platform.retries, toResponse)).execute(
 			principal.id,
 			key,
@@ -328,21 +382,40 @@ export function createHostApp<
 
 	app.get('/events', async (c) => {
 		const types = parseKinds(c.req.query('kinds'), CATALOG_KINDS);
-		const requester = principalOf(c);
-		let principal = requester;
-		let catalog = await platform.catalog(principal, c.req.raw.signal);
-		let version = await platform.catalogVersion(principal);
+		const requester = c.get('hostPrincipal');
+		const host = types?.size === 1 && types.has('host') ? platform.staticHost : undefined;
+		async function initialCatalog() {
+			await platform.initializeResources?.(requester);
+			const catalog = await platform.catalog(requester, c.req.raw.signal);
+			return { catalog, version: await platform.catalogVersion(requester) };
+		}
+		const initial = host ? { host } : await initialCatalog();
+		const nextPrincipal = async (signal: AbortSignal) => {
+			await sleep(pollIntervalMs, signal);
+			return platform.authenticate(c.req.raw);
+		};
 		return eventStream(
 			c.req.raw,
 			async (send, signal) => {
 				const stream = new CatalogStream(types);
+				const reset = c.req.header('Last-Event-ID')
+					? send({ event: 'reset', data: {} })
+					: undefined;
+				if ('host' in initial) {
+					await reset;
+					await stream.update([{ event: 'host', data: initial }], send, true);
+					while (!signal.aborted) await nextPrincipal(signal);
+					return;
+				}
+				let { catalog, version } = initial;
+				let principal = requester;
 				const pending: { event: HostEvent; notebookId: string }[] = [];
 				const listener = (event: HostEvent, notebookId: string) => {
 					if (pending.length < 10_000) pending.push({ event, notebookId });
 				};
 				attachmentListeners.add(listener);
 				try {
-					if (c.req.header('Last-Event-ID')) await send({ event: 'reset', data: {} });
+					await reset;
 					let first = true;
 					let refreshed = Date.now();
 					// Discovery re-authorizes every running session, so it follows the catalog cadence.
@@ -358,8 +431,7 @@ export function createHostApp<
 							appendRuntimes(current, discovered, principal, fresh);
 						}
 						for (const attachment of attachments.values()) {
-							if (ids.has((attachment.data.attachment as { notebook_id: string }).notebook_id))
-								current.push(attachment);
+							if (ids.has(attachment.data.attachment.notebook_id)) current.push(attachment);
 						}
 						for (const event of current) {
 							if (event.event !== 'notebook') continue;
@@ -374,8 +446,7 @@ export function createHostApp<
 							if (ids.has(change.notebookId)) await stream.change(change.event, send);
 						}
 						first = false;
-						await sleep(pollIntervalMs, signal);
-						principal = await platform.authenticate(c.req.raw);
+						principal = await nextPrincipal(signal);
 						const next = await platform.catalogVersion(principal);
 						if (next !== version || Date.now() - refreshed >= CATALOG_REFRESH_MS) {
 							catalog = await platform.catalog(principal, signal);
@@ -392,21 +463,28 @@ export function createHostApp<
 		);
 	});
 
+	app.use('*', async (c: Context<HostAppEnv<P>, '*'>, next) => {
+		await platform.initializeResources?.(c.get('hostPrincipal'));
+		await next();
+	});
+
 	app.post('/notebooks', async (c) => {
+		const principal = c.get('hostPrincipal');
 		const input = CreateNotebook.parse(await c.req.json());
-		const create = await platform.createNotebook(principalOf(c), input, contextOf(c));
+		const create = await platform.createNotebook(principal, input, contextOf(c));
 		return mutation(c, async (key, attempt) => {
 			const record = await create.commit(attempt);
-			rememberChange(record.id, key, principalOf(c));
+			rememberChange(record.id, key, principal);
 			return { status: 201, body: record };
 		});
 	});
 
 	app.patch('/notebooks/:id', async (c) => {
+		const principal = c.get('hostPrincipal');
 		const input = UpdateNotebook.parse(await c.req.json());
-		const notebook = await platform.resolveNotebook(principalOf(c), c.req.param('id'));
+		const notebook = await platform.resolveNotebook(principal, c.req.param('id'));
 		const update = await platform.updateNotebook(
-			principalOf(c),
+			principal,
 			notebook,
 			input,
 			c.req.header('If-Match'),
@@ -414,12 +492,12 @@ export function createHostApp<
 		);
 		return mutation(c, async (key, attempt) => {
 			const record = await update.commit(attempt);
-			rememberChange(record.id, key, principalOf(c));
+			rememberChange(record.id, key, principal);
 			return { status: 200, body: record };
 		});
 	});
 
-	async function authorizedNotebook(c: Context<HostAppEnv>, operation: string, principal: P) {
+	async function authorizedNotebook(c: Context<HostAppEnv<P>>, operation: string, principal: P) {
 		const notebook = await platform.resolveNotebook(principal, c.req.param('id')!);
 		if (!notebook.record.operations.includes(operation))
 			throw HostProblemError.forbidden('This credential cannot perform the notebook operation');
@@ -428,7 +506,7 @@ export function createHostApp<
 
 	for (const route of RUNTIME_ROUTES) {
 		app.on(route.method, `/notebooks/:id${route.path}`, async (c) => {
-			const principal = principalOf(c);
+			const principal = c.get('hostPrincipal');
 			const notebook = await authorizedNotebook(c, route.operation, principal);
 			const body: unknown =
 				route.method === 'DELETE' || route.operation === 'runtime.interrupt'
@@ -460,6 +538,7 @@ export function createHostApp<
 						runtime,
 						{
 							method: route.method,
+							redispatchBefore: attempt.redispatchBefore,
 							path,
 							body: start ? { ...start, decisions: decisions.runtime } : body,
 							headers: {
@@ -502,7 +581,7 @@ export function createHostApp<
 		const types = parseKinds(c.req.query('kinds'), NOTEBOOK_KINDS);
 		const runId = c.req.query('run_id');
 		if (runId === '') throw HostProblemError.invalidRequest('run_id must not be empty');
-		const principal = principalOf(c);
+		const principal = c.get('hostPrincipal');
 		const notebook = await authorizedNotebook(c, 'runtime.start', principal);
 		const record = notebook.record;
 		const metadata = attachmentHeaders(c);
@@ -518,13 +597,15 @@ export function createHostApp<
 			if (first.status === 401) response.headers.set('WWW-Authenticate', challenge);
 			return response;
 		}
+		const createdAt = new Date().toISOString();
 		const attachment = {
 			id: crypto.randomUUID(),
 			notebook_id: record.id,
 			...metadata,
-			since: new Date().toISOString(),
+			created_at: createdAt,
+			since: createdAt,
 		};
-		const attachmentEvent: HostEvent = { event: 'attachment', data: { attachment } };
+		const attachmentEvent = { event: 'attachment', data: { attachment } };
 		return eventStream(
 			c.req.raw,
 			async (send, signal) => {
@@ -545,7 +626,7 @@ export function createHostApp<
 				let latestNotebook: HostNotebookRecord = record;
 				const emitSnapshot = async () => {
 					const snapshotAttachments = [...attachments.values()].filter(
-						(event) => (event.data.attachment as { notebook_id: string }).notebook_id === record.id,
+						(event) => event.data.attachment.notebook_id === record.id,
 					);
 					// The snapshot includes earlier changes; queue only changes after this boundary.
 					pendingAttachments.length = 0;
@@ -624,25 +705,6 @@ export function createHostApp<
 		);
 	});
 
-	app.all('*', (c) => {
-		// Hono includes the mount prefix in the wildcard match.
-		const base = routePath(c).replace(/\/\*$/, '');
-		const path = c.req.path.startsWith(base) ? c.req.path.slice(base.length) : c.req.path;
-		const methods = [
-			...new Set(
-				ROUTE_METHODS.filter(([pattern]) => pattern.test(path)).flatMap(([, methods]) => methods),
-			),
-		];
-		if (methods.length === 0) return HostProblemError.notFound('Route not found').toResponse();
-		if (methods.includes(c.req.method))
-			return HostProblemError.unsupportedOperation(
-				'This operation is not implemented by this host',
-			).toResponse();
-		const response = HostProblemError.methodNotAllowed(
-			'Method not allowed for this route',
-		).toResponse();
-		response.headers.set('Allow', methods.join(', '));
-		return response;
-	});
+	app.all('*', unmatchedRoute);
 	return app;
 }

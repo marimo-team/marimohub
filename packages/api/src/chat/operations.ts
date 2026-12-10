@@ -5,7 +5,7 @@ import {
 	ChatTurnStoppedError,
 	ConversationService,
 } from '@marimo-hub/core/chat';
-import type { Conversation, PermissionDecision } from '@marimo-hub/core/chat';
+import type { ChatUpload, Conversation, PermissionDecision } from '@marimo-hub/core/chat';
 import type { NotebookId } from '@marimo-hub/core';
 import { DomainError, UnavailableError } from '@marimo-hub/core/errors';
 import { DEFAULT_CHAT_CONFIG } from '../context';
@@ -19,6 +19,8 @@ import type { ConversationOperationContext } from './access';
 import { registerLiveTurn, stopLiveTurn, subscribeLiveTurn } from './liveTurns';
 import { permissionBroker, permissionKey } from './permissions/broker';
 import { openToolSession } from './tools';
+import { startChatTrace } from './tracing';
+import type { ChatTrace } from './tracing';
 import { runTurn } from './turn';
 
 export { assertConversationPrincipal, chatAvailable } from './access';
@@ -42,6 +44,18 @@ export async function getConversation(input: ConversationOperationContext & { ci
 	return {
 		conversation: await conversations(input.deps).get(input.pid, input.principal.id, input.cid),
 	};
+}
+
+export async function getChatAttachment(
+	input: ConversationOperationContext & { cid: string; fileId: string },
+) {
+	await authorizeConversation(input);
+	return conversations(input.deps).attachment(
+		input.pid,
+		input.principal.id,
+		input.cid,
+		input.fileId,
+	);
 }
 
 export async function createConversation(input: ConversationOperationContext & { title?: string }) {
@@ -160,6 +174,7 @@ export async function revokeChatPermission(
 export interface TurnInput extends ConversationOperationContext {
 	cid: string;
 	content?: string;
+	attachments?: ChatUpload[];
 	resume?: boolean;
 	acknowledgeUncertain?: boolean;
 	/** Whether the caller can show consent cards and wait for answers. */
@@ -191,12 +206,15 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 	const service = conversations(deps, Math.min(960_000, Math.max(60_000, taskTimeoutMs + 60_000)));
 	const controller = new AbortController();
 	const request: StartRequestContext = {
+		attachmentContext: { pid, cid },
 		method: 'POST',
 		path: `/projects/${pid}/conversations/${cid}/messages`,
 		hostname: input.appBaseUrl ? new URL(input.appBaseUrl).hostname : 'localhost',
 		appBaseUrl: input.appBaseUrl ?? '',
 		signal: controller.signal,
 	};
+	let trace: ChatTrace | undefined;
+	let outcome: Parameters<ChatTrace['finish']>[0] = 'error';
 	const session = await openToolSession(deps, principal, project, request);
 	try {
 		const complete = async (
@@ -221,6 +239,8 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 			}
 			const signal = AbortSignal.any([controller.signal, turn.stopSignal]);
 			try {
+				trace = await startChatTrace(deps, pid, cid);
+				trace?.turnInput(input.resume ? turn.continuation?.task : input.content);
 				signal.throwIfAborted();
 				const notebooks = await deps.services.notebooks.listNotebooks(pid, {
 					subject: principal,
@@ -244,9 +264,12 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 				let parts: Awaited<ReturnType<typeof runTurn>>;
 				try {
 					parts = await runTurn({
+						telemetry: trace,
 						deps,
 						model,
 						context,
+						agentContext: await deps.integrations?.resolveAgentContext(pid),
+						readAttachment: (id) => service.attachment(pid, principal.id, cid, id),
 						messages,
 						turn,
 						session,
@@ -256,6 +279,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 						trace: { project_id: pid, conversation_id: cid },
 						buildTools: (emit) =>
 							session.buildTools({
+								telemetry: trace,
 								turn,
 								conversationId: cid,
 								canPrompt: input.canPrompt ?? false,
@@ -293,6 +317,10 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 				await authorizeConversation({ ...input, deps: withRequestMemo(deps), signal: undefined });
 				return parts;
 			} catch (error) {
+				if (turn.stopSignal.aborted || controller.signal.reason instanceof ChatTurnStoppedError)
+					outcome = 'stopped';
+				else if (controller.signal.aborted)
+					outcome = input.signal?.aborted && !input.detachClient ? 'stopped' : 'timeout';
 				live.publish({ type: 'error', errorText: streamErrorText(error) });
 				throw error;
 			} finally {
@@ -309,10 +337,14 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 					readOnlyToolNames: session.readOnlyToolNames,
 				})
 			: await service.send(pid, principal.id, cid, input.content ?? '', complete, {
+					attachments: input.attachments,
 					readOnlyToolNames: session.readOnlyToolNames,
 				});
+		trace?.turnOutput(conversation.messages.at(-1));
+		outcome = conversation.continuation ? 'paused' : 'complete';
 		return { conversation };
 	} finally {
+		trace?.finish(outcome);
 		await session.close();
 	}
 }

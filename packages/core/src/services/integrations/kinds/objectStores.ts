@@ -1,3 +1,4 @@
+import { asRecord, isRecord } from '../../../internal/validation';
 // Object stores. Unlike a database kind, whose client takes an explicit URL,
 // these are reached through libraries (duckdb, polars, s3fs, gcsfs, adlfs) that
 // only read the vendor's standard environment variables — so each kind can also
@@ -128,9 +129,9 @@ export const s3 = defineIntegration({
 		assertSecureS3Transport(config);
 	},
 	migrate(stored, fromVersion) {
-		if (fromVersion !== 1 || typeof stored !== 'object' || stored === null) return stored;
-		const next = structuredClone(stored) as Record<string, unknown>;
-		const anonymous = (next.auth as { method?: unknown } | undefined)?.method === 'anonymous';
+		if (fromVersion !== 1 || !isRecord(stored)) return stored;
+		const next = structuredClone(stored);
+		const anonymous = asRecord(next.auth)?.method === 'anonymous';
 		if (
 			!anonymous &&
 			typeof next.endpoint_url === 'string' &&

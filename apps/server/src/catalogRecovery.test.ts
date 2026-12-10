@@ -61,9 +61,9 @@ describe('catalog recovery command', () => {
 		await bucket.delete('_system/catalog.json');
 		const report = await runCatalogRecovery(['--rebuild'], () => bucket);
 		expect(blockedRecoveryMessage(report)).toContain(`projects/${project.id}/project.json`);
-		expect(blockedRecoveryMessage(await runCatalogRecovery(['--help'], () => bucket))).toBe(
-			undefined,
-		);
+		expect(
+			blockedRecoveryMessage(await runCatalogRecovery(['--help'], () => bucket)),
+		).toBeUndefined();
 	});
 
 	it('exits 2 on a blocked dry-run, 1 on failure, and 0 otherwise', async () => {

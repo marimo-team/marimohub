@@ -1,8 +1,12 @@
+import type { BackgroundWork } from '../../../ports/backgroundWork';
+import { deferOrAwait } from '../../../ports/backgroundWork';
+import type { NotebookAgentHistory } from '../NotebookAgentHistory';
 import type { Metrics } from '../../../ports/metrics';
 import { sessionSandbox } from '../sessionSandbox';
 import { MARIMO_PORT } from '../../../constants';
 import { KERNEL_AUTH_TOKEN_FILE } from '../kernelAuth';
 import { SURFACE_KERNEL_TOKEN_FILE_ENV, SURFACE_KERNEL_URL_ENV } from '../sandboxEnvironment';
+import { publishRequestFilePath, sandboxContextEnv, sandboxContextPath } from '../sandboxContext';
 import { localKernelBasePath } from '../sandboxExposure';
 import type { AuthUser } from '../../../ports/auth';
 import type { SandboxProcess, SandboxProvider } from '../../../ports/sandbox';
@@ -111,6 +115,8 @@ export class SurfaceManager {
 		private readonly sessions: SessionService,
 		private readonly registry: SurfaceRegistry,
 		private readonly metrics?: Metrics,
+		private readonly agentHistory?: Pick<NotebookAgentHistory, 'save'>,
+		private readonly backgroundWork?: BackgroundWork,
 	) {}
 
 	async ensure(
@@ -284,6 +290,13 @@ export class SurfaceManager {
 					cwd: context.workspaceDir,
 					env: {
 						...launch.env,
+						...sandboxContextEnv(
+							instance,
+							sandboxContextPath(session.sandbox_id!),
+							session.publish_request_key_hash
+								? publishRequestFilePath(session.sandbox_id!)
+								: undefined,
+						),
 						[SURFACE_KERNEL_URL_ENV]: instance.resolveProcessUrl?.(kernelUrl) ?? kernelUrl,
 						[SURFACE_KERNEL_TOKEN_FILE_ENV]: session.kernel_auth_token
 							? (instance.resolveProcessPath?.(KERNEL_AUTH_TOKEN_FILE) ?? KERNEL_AUTH_TOKEN_FILE)
@@ -376,6 +389,7 @@ export class SurfaceManager {
 		}
 		const attemptId = begun.attemptId!;
 		const cancelledAttemptId = begun.session.surfaces?.[id]?.cancelled_attempt_id;
+		const failureMessage = `Failed to stop ${id}`;
 		try {
 			const stopped = await instance.exec(
 				stopSurfaceProcessCommand(pidFile, {
@@ -395,10 +409,10 @@ export class SurfaceManager {
 				attemptId,
 				{
 					status: 'failed',
-					last_error: `Failed to stop ${id}`,
+					last_error: failureMessage,
 				},
 			);
-			throw new UnavailableError(`Failed to stop ${id}`, { cause });
+			throw new UnavailableError(failureMessage, { cause });
 		}
 		const stopped = await this.sessions.setSurfaceStateForStopAttempt(
 			session.project_id,
@@ -408,6 +422,15 @@ export class SurfaceManager {
 			{ status: 'stopped' },
 		);
 		if (!stopped.transitioned) throw new ConflictError('The surface stop was superseded');
+		const history = this.agentHistory;
+		if (id === 'opencode' && history)
+			await deferOrAwait(
+				this.backgroundWork,
+				'agent_history.surface_checkpoint',
+				() => history.save(current, instance, 'checkpoint'),
+				this.metrics,
+				{ session_id: current.session_id },
+			);
 	}
 
 	private secondary(id: SurfaceId): SurfaceSpec {

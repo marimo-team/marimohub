@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import type { Metrics } from '@marimo-hub/core/ports/metrics';
 import type {
 	ObjectBody,
@@ -110,11 +111,7 @@ export class ObjectBrowserObserver {
 				},
 				async cancel(reason) {
 					metrics.increment(
-						name(
-							(reason as { name?: unknown } | null)?.name === 'TimeoutError'
-								? 'timeouts'
-								: 'cancellations',
-						),
+						name(asRecord(reason)?.name === 'TimeoutError' ? 'timeouts' : 'cancellations'),
 						1,
 						tags,
 					);

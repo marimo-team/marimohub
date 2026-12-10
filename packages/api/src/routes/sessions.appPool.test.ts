@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { assert, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
 import {
 	createServices,
 	DEFAULT_APP_POOL_POLICY,
@@ -19,7 +21,14 @@ import {
 	uid,
 } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
-import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
+import {
+	createInitializedBucket,
+	createTestApi,
+	expectError,
+	expectOk,
+	expectAppAdmission,
+	expectCreatedSession,
+} from '../testing';
 import type { ApiDeps } from '../context';
 import { authorizeProxyRequest } from '../sandboxProxy';
 import { sweepAppPools } from '../appPools';
@@ -54,7 +63,9 @@ describe('app pool HTTP integration', () => {
 	const immediate = async (_ms: number, signal?: AbortSignal) => signal?.throwIfAborted();
 	const path = (suffix = '') => `/projects/${pid}/notebooks/${nid}/sessions${suffix}`;
 	const start = async (user = 'alice', visitId = 'tab') =>
-		expectOk<any>(await api(user).request('POST', path(), { mode: 'app', app_visit_id: visitId }));
+		expectAppAdmission(
+			await api(user).request('POST', path(), { mode: 'app', app_visit_id: visitId }),
+		);
 
 	it('packs visits, scales, and sends only new visits to a new committed version', async () => {
 		const first = await start();
@@ -67,8 +78,41 @@ describe('app pool HTTP integration', () => {
 		expect(latest.source_version_id).not.toBe(first.source_version_id);
 		expect((await start('alice', 'tab')).session_id).toBe(first.session_id);
 		expect((await start('alice', 'phone')).session_id).toBe(latest.session_id);
-		const old = await expectOk<any>(await api().request('GET', path(`/${first.session_id}`)));
+		const old = await expectOk(
+			await api().request('GET', path(`/${first.session_id}`)),
+			'sessions.get',
+		);
 		expect(old.app_pool).toMatchObject({ state: 'draining', users: 4, max_users: 4 });
+	});
+
+	it('uses the current app image when scaling out a pool', async () => {
+		const notebooks = createServices(bucket).notebooks;
+		await notebooks.updateNotebook(pid, nid, { base_image: 'image-a:v1' }, ACTOR);
+		const launch = async (name: string) => {
+			const compute = makeFakeCompute();
+			const client = api(name, undefined, {
+				compute,
+				sandbox: {
+					bucket: { name: 'test', endpoint: '' },
+					hostname: 'localhost',
+					workdir: '/workspace',
+					persistWorkspace: 'source',
+					images: ['image-a:v1', 'image-b:v1'],
+				},
+			});
+			const session = await expectCreatedSession(
+				await client.request('POST', path(), { mode: 'app', app_visit_id: 'tab' }),
+			);
+			return { session, image: compute.lastCreateOptions?.image };
+		};
+		const first = await launch('alice');
+		expect(first.image).toBe('image-a:v1');
+		await notebooks.updateNotebook(pid, nid, { app_base_image: 'image-b:v1' }, ACTOR);
+		for (const name of ['bob', 'charlie', 'dan'])
+			expect((await launch(name)).session.session_id).toBe(first.session.session_id);
+		const next = await launch('eve');
+		expect(next.session.session_id).not.toBe(first.session.session_id);
+		expect(next.image).toBe('image-b:v1');
 	});
 
 	it('rechecks a reused member session after admitting a second viewer', async () => {
@@ -145,7 +189,7 @@ describe('app pool HTTP integration', () => {
 			return session;
 		});
 		const put = vi.spyOn(bucket, 'put');
-		const response = await expectOk<any>(
+		const response = await expectAppAdmission(
 			await client.request('POST', path(), { mode: 'app', app_visit_id: 'tab' }),
 		);
 		expect(response).toMatchObject({
@@ -216,10 +260,15 @@ describe('app pool HTTP integration', () => {
 		await start();
 		for (const user of ['bob', 'charlie', 'dan', 'eve']) await start(user);
 		const get = vi.spyOn(bucket, 'get');
-		const response = await expectOk<any>(await api().request('GET', `/projects/${pid}/sessions`));
+		const response = await expectOk(
+			await api().request('GET', `/projects/${pid}/sessions`),
+			'sessions.list',
+		);
 		expect(response.items).toHaveLength(2);
 		expect(get.mock.calls.filter(([key]) => key === paths.appPool(pid, nid))).toHaveLength(1);
-		expect(response.items.map((item: any) => item.app_pool.users).sort()).toEqual([1, 4]);
+		expect(
+			response.items.map((item) => z.number().parse(item.app_pool?.users)).sort((a, b) => a - b),
+		).toEqual([1, 4]);
 	});
 
 	it('scales visits from one account and allows heartbeats on both sandboxes', async () => {
@@ -228,12 +277,13 @@ describe('app pool HTTP integration', () => {
 		expect(new Set(admissions.slice(0, 4).map((item) => item.session_id)).size).toBe(1);
 		expect(admissions[4].session_id).not.toBe(admissions[0].session_id);
 		for (const admission of admissions) {
-			const current = await expectOk<any>(
+			const current = await expectOk(
 				await api().request(
 					'POST',
 					path(`/${admission.session_id}/heartbeat`),
 					admission.app_assignment,
 				),
+				'sessions.heartbeat',
 			);
 			expect(current.can.attach).toBe(true);
 		}
@@ -248,12 +298,15 @@ describe('app pool HTTP integration', () => {
 	});
 
 	it('preserves the legacy API visit when callers omit the visit ID', async () => {
-		const first = await expectOk<any>(await api().request('POST', path(), { mode: 'app' }));
-		const second = await expectOk<any>(await api().request('POST', path(), { mode: 'app' }));
+		const first = await expectAppAdmission(await api().request('POST', path(), { mode: 'app' }));
+		const second = await expectAppAdmission(await api().request('POST', path(), { mode: 'app' }));
 		expect(second.app_assignment).toEqual(first.app_assignment);
 		expect(second.app_assignment.visit_id).toBe('api');
-		const current = await expectOk<any>(await api().request('GET', path(`/${second.session_id}`)));
-		expect(current.app_pool.users).toBe(1);
+		const current = await expectOk(
+			await api().request('GET', path(`/${second.session_id}`)),
+			'sessions.get',
+		);
+		expect(current.app_pool?.users).toBe(1);
 		await expectOk(await api().request('POST', path(`/${first.session_id}/heartbeat`)));
 	});
 
@@ -275,25 +328,29 @@ describe('app pool HTTP integration', () => {
 		});
 		const enter = (visitId: string) =>
 			client.request('POST', path(), { mode: 'app', app_visit_id: visitId });
-		const first = await expectOk<any>(await enter('first'));
+		const first = await expectCreatedSession(await enter('first'));
 		await expectOk(await enter('second'));
 		const create = vi.spyOn(client.deps.services.sessions, 'createSessionWithEtag');
 		const rejected = await enter('third');
 		expect(rejected.headers.get('Retry-After')).toBeTruthy();
 		await expectError(rejected, 429, 'RESOURCE_EXHAUSTED');
 		expect(create).not.toHaveBeenCalled();
-		const reconnected = await expectOk<any>(await enter('first'));
+		const reconnected = await expectCreatedSession(await enter('first'));
 		expect(reconnected.app_assignment).toEqual(first.app_assignment);
-		const current = await expectOk<any>(await client.request('GET', path(`/${first.session_id}`)));
-		expect(current.app_pool.users).toBe(2);
+		const current = await expectOk(
+			await client.request('GET', path(`/${first.session_id}`)),
+			'sessions.get',
+		);
+		expect(current.app_pool?.users).toBe(2);
 	});
 
 	it('returns terminal app status through the heartbeat without renewing presence', async () => {
 		const first = await start();
 		await api().request('DELETE', path(`/${first.session_id}`));
 		const put = vi.spyOn(bucket, 'put');
-		const response = await expectOk<any>(
+		const response = await expectOk(
 			await api().request('POST', path(`/${first.session_id}/heartbeat`), first.app_assignment),
+			'sessions.heartbeat',
 		);
 		expect(response.status).toBe('terminated');
 		expect(response.sandbox_url).toBeUndefined();
@@ -305,7 +362,9 @@ describe('app pool HTTP integration', () => {
 		await createServices(bucket).notebooks.commitSession(pid, nid, { code: 'version two' }, ACTOR);
 		const selected = await start('bob');
 		const body = { mode: 'app', replace_app_session_id: selected.session_id };
-		const replacement = await expectOk<any>(await api('alice').request('POST', path(), body));
+		const replacement = await expectCreatedSession(
+			await api('alice').request('POST', path(), body),
+		);
 		expect(replacement.session_id).not.toBe(selected.session_id);
 		expect(replacement.session_id).not.toBe(assigned.session_id);
 		expect(replacement.source_version_id).toBe(selected.source_version_id);
@@ -315,7 +374,7 @@ describe('app pool HTTP integration', () => {
 		expect(replacement.surfaces?.marimo?.url).toBeUndefined();
 		expect((await start('alice', 'tab')).session_id).toBe(assigned.session_id);
 		expect((await start('carol')).session_id).toBe(replacement.session_id);
-		const retry = await expectOk<any>(await api('alice').request('POST', path(), body));
+		const retry = await expectCreatedSession(await api('alice').request('POST', path(), body));
 		expect(retry.session_id).toBe(replacement.session_id);
 		expect(retry.reused).toBe(true);
 		const stopped = await createServices(bucket).sessions.getSession(pid, selected.session_id);
@@ -355,7 +414,7 @@ describe('app pool HTTP integration', () => {
 		expect(await client.deps.services.sessions.getSession(pid, selected.session_id)).toMatchObject({
 			status: 'running',
 		});
-		const replacement = await expectOk<any>(await client.request('POST', path(), body));
+		const replacement = await expectCreatedSession(await client.request('POST', path(), body));
 		expect(replacement.status).toBe('running');
 		expect(replacement.session_id).not.toBe(selected.session_id);
 		expect(fake.calls.destroy).toBe(1);
@@ -389,7 +448,7 @@ describe('app pool HTTP integration', () => {
 		expect(
 			(await services.sessions.getSession(pid, selected.session_id)).sandbox_reclaimed_at,
 		).toBeTruthy();
-		const replacement = await expectOk<any>(await client.request('POST', path(), body));
+		const replacement = await expectCreatedSession(await client.request('POST', path(), body));
 		expect(replacement.session_id).not.toBe(selected.session_id);
 		expect(replacement.status).toBe('running');
 	});
@@ -490,7 +549,7 @@ describe('app pool HTTP integration', () => {
 			).rejects.toThrow('not found');
 			expect(fake.calls.startProcess).toHaveLength(0);
 			expect(fake.calls.destroy).toBe(replacement ? 1 : 0);
-			const retry = await expectOk<any>(await client.request('POST', path(), body));
+			const retry = await expectCreatedSession(await client.request('POST', path(), body));
 			expect(retry.status).toBe('running');
 			expect(retry.session_id).not.toBe(reservedSessionId);
 		},
@@ -515,7 +574,7 @@ describe('app pool HTTP integration', () => {
 		)!;
 		expect(failed.state).toBe('retiring');
 		expect(fake.calls.destroy).toBeGreaterThan(0);
-		const replacement = await expectOk<any>(await api().request('POST', path(), body));
+		const replacement = await expectCreatedSession(await api().request('POST', path(), body));
 		expect(replacement.status).toBe('running');
 		expect(replacement.session_id).not.toBe(failed.session_id);
 		expect(await services.sessions.countActiveAppsForProject(pid)).toBe(1);
@@ -539,7 +598,7 @@ describe('app pool HTTP integration', () => {
 						ACTOR,
 					)
 				).id;
-			const target = await expectOk<any>(
+			const target = await expectCreatedSession(
 				await api().request('POST', `/projects/${targetPid}/notebooks/${targetNid}/sessions`, {
 					mode: kind === 'edit target' ? 'edit' : 'app',
 				}),
@@ -552,9 +611,9 @@ describe('app pool HTTP integration', () => {
 				404,
 				'NOT_FOUND',
 			);
-			expect(
-				(await services.sessions.getSession(targetPid, target.session_id as SessionId)).status,
-			).toBe('running');
+			expect((await services.sessions.getSession(targetPid, target.session_id)).status).toBe(
+				'running',
+			);
 		},
 	);
 
@@ -599,22 +658,28 @@ describe('app pool HTTP integration', () => {
 
 	it('redacts both direct URLs in GET and list until the account is assigned', async () => {
 		const selected = await start();
-		expect(selected.surfaces.marimo.url).toBe(selected.sandbox_url);
+		expect(selected.surfaces?.marimo.url).toBe(selected.sandbox_url);
 		const unassigned = api('bob');
-		const get = await expectOk<any>(
+		const get = await expectOk(
 			await unassigned.request('GET', path(`/${selected.session_id}`)),
+			'sessions.get',
 		);
-		const list = await expectOk<any>(await unassigned.request('GET', `/projects/${pid}/sessions`));
+		const list = await expectOk(
+			await unassigned.request('GET', `/projects/${pid}/sessions`),
+			'sessions.list',
+		);
 		for (const response of [get, ...list.items]) {
 			expect(response.sandbox_url).toBeUndefined();
 			expect(response.can.attach).toBe(false);
+			assert(response.surfaces);
 			expect(response.surfaces.marimo.url).toBeUndefined();
 		}
 		await start('bob');
-		const admitted = await expectOk<any>(
+		const admitted = await expectOk(
 			await unassigned.request('GET', path(`/${selected.session_id}`)),
+			'sessions.get',
 		);
-		expect(admitted.surfaces.marimo.url).toBe(selected.sandbox_url);
+		expect(admitted.surfaces?.marimo.url).toBe(selected.sandbox_url);
 		expect(admitted.can.attach).toBe(true);
 	});
 
@@ -717,8 +782,11 @@ describe('app pool HTTP integration', () => {
 			409,
 			'APP_ASSIGNMENT_EXPIRED',
 		);
-		const current = await expectOk<any>(await api().request('GET', path(`/${first.session_id}`)));
-		expect(current.app_pool.users).toBe(2);
+		const current = await expectOk(
+			await api().request('GET', path(`/${first.session_id}`)),
+			'sessions.get',
+		);
+		expect(current.app_pool?.users).toBe(2);
 		const now = Date.now();
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
 		try {
@@ -751,8 +819,9 @@ describe('app pool HTTP integration', () => {
 			409,
 			'APP_ASSIGNMENT_EXPIRED',
 		);
-		const unassigned = await expectOk<any>(
+		const unassigned = await expectOk(
 			await api('bob').request('GET', path(`/${first.session_id}`)),
+			'sessions.get',
 		);
 		expect(unassigned.sandbox_url).toBeUndefined();
 		expect((await start('bob')).sandbox_url).toBeTruthy();
@@ -775,23 +844,28 @@ describe('app pool HTTP integration', () => {
 				},
 			},
 		});
-		const first = await expectOk<any>(
+		const first = await expectAppAdmission(
 			await owner.request('POST', path(), { mode: 'app', app_visit_id: 'tab' }),
 		);
 		const other = api('bob');
 		other.deps.sandbox = owner.deps.sandbox;
-		expect(await authorizeProxyRequest(new Request(first.sandbox_url), other.deps)).toMatchObject({
+		expect(
+			await authorizeProxyRequest(new Request(z.string().parse(first.sandbox_url)), other.deps),
+		).toMatchObject({
 			kind: 'reject',
 			status: 410,
 		});
-		const second = await expectOk<any>(
+		const second = await expectAppAdmission(
 			await owner.request('POST', path(), { mode: 'app', app_visit_id: 'phone' }),
 		);
 		expect(second.session_id).not.toBe(first.session_id);
 		for (const session of [first, second]) {
 			for (const headers of [undefined, { Upgrade: 'websocket' }]) {
 				expect(
-					await authorizeProxyRequest(new Request(session.sandbox_url, { headers }), owner.deps),
+					await authorizeProxyRequest(
+						new Request(z.string().parse(session.sandbox_url), { headers }),
+						owner.deps,
+					),
 				).toMatchObject({ kind: 'forward' });
 			}
 		}
@@ -799,11 +873,15 @@ describe('app pool HTTP integration', () => {
 			await owner.request('POST', path(`/${first.session_id}/leave`), first.app_assignment),
 		);
 		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + policy.reconnectGraceMs + 1);
-		expect(await authorizeProxyRequest(new Request(first.sandbox_url), owner.deps)).toMatchObject({
+		expect(
+			await authorizeProxyRequest(new Request(z.string().parse(first.sandbox_url)), owner.deps),
+		).toMatchObject({
 			kind: 'reject',
 			status: 410,
 		});
-		expect(await authorizeProxyRequest(new Request(second.sandbox_url), owner.deps)).toMatchObject({
+		expect(
+			await authorizeProxyRequest(new Request(z.string().parse(second.sandbox_url)), owner.deps),
+		).toMatchObject({
 			kind: 'forward',
 		});
 	});
@@ -908,12 +986,12 @@ describe('app pool HTTP integration', () => {
 			} finally {
 				release();
 			}
-			const running = await expectOk<any>(await starting);
+			const running = await expectCreatedSession(await starting);
 			const joined = await start('bob');
 			expect(joined.session_id).toBe(running.session_id);
 			expect(joined.reused).toBe(true);
 			expect((await sessions.getSession(pid, running.session_id)).user_id).toBe(uid('alice'));
-			expect(sessions.createSessionWithEtag).toHaveBeenCalledTimes(1);
+			expect(sessions.createSessionWithEtag).toHaveBeenCalledOnce();
 			expect(fake.calls.startProcess).toHaveLength(1);
 		},
 	);
@@ -940,7 +1018,7 @@ describe('app pool HTTP integration', () => {
 		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 200_000);
 		let joined: any;
 		try {
-			joined = await expectOk<any>(await api('bob').request('POST', path(), { mode: 'app' }));
+			joined = await expectAppAdmission(await api('bob').request('POST', path(), { mode: 'app' }));
 			expect(joined).toMatchObject({ status: 'starting', reused: true });
 			const pool = await new AppPoolService(bucket, sessions, policy).store.read(pid, nid);
 			expect(pool!.members.map((member) => [member.state, member.session_id])).toEqual([
@@ -949,7 +1027,7 @@ describe('app pool HTTP integration', () => {
 		} finally {
 			release();
 		}
-		const running = await expectOk<any>(await starting);
+		const running = await expectCreatedSession(await starting);
 		expect(running.status).toBe('running');
 		expect(running.session_id).toBe(joined.session_id);
 		expect(fake.instance.ready).toHaveBeenCalledOnce();
@@ -1013,7 +1091,7 @@ describe('app pool HTTP integration', () => {
 		try {
 			await sweepAppPools(client.deps);
 			await sweepAppPools(client.deps);
-			expect(destroy).toHaveBeenCalledTimes(1);
+			expect(destroy).toHaveBeenCalledOnce();
 			expect(
 				(await client.deps.services.sessions.getSession(pid, selected.session_id)).status,
 			).toBe('terminating');
@@ -1022,7 +1100,7 @@ describe('app pool HTTP integration', () => {
 		}
 		await expectOk(await stopping, 202);
 		await sweepAppPools(client.deps);
-		expect(destroy).toHaveBeenCalledTimes(1);
+		expect(destroy).toHaveBeenCalledOnce();
 		expect(
 			await new AppPoolService(bucket, client.deps.services.sessions, policy).inspect(pid, nid),
 		).toEqual([]);
@@ -1051,7 +1129,9 @@ describe('app pool HTTP integration', () => {
 			userId: ACTOR,
 			compute: fakeComputeFrom(fake.instance),
 		});
-		const selected = await expectOk<any>(await client.request('POST', path(), { mode: 'app' }));
+		const selected = await expectAppAdmission(
+			await client.request('POST', path(), { mode: 'app' }),
+		);
 		const { projects, sessions } = client.deps.services;
 		const pool = new AppPoolService(bucket, sessions, policy);
 		await projects.deleteProject(pid, ACTOR);
@@ -1067,7 +1147,7 @@ describe('app pool HTTP integration', () => {
 			.spyOn(fake.instance, 'destroy')
 			.mockRejectedValueOnce(new Error('provider unavailable'));
 		await sweepAppPools(client.deps);
-		expect(destroy).toHaveBeenCalledTimes(1);
+		expect(destroy).toHaveBeenCalledOnce();
 		expect(
 			(await sessions.getSession(pid, selected.session_id)).sandbox_reclaimed_at,
 		).toBeUndefined();

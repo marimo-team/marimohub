@@ -1,7 +1,25 @@
 import { assertValidBucketListLimit, compareBucketKeys } from '../ports/bucket';
-import type { Bucket, BucketListOptions, BucketListResult, BucketObject } from '../ports/bucket';
+import type {
+	BucketGetOptions,
+	BucketGetResult,
+	BucketObjectBody,
+	Bucket,
+	BucketListOptions,
+	BucketListResult,
+	BucketObject,
+} from '../ports/bucket';
 import type { HubStorage, MetadataStore } from '../ports/metadata';
 import { classifyMetadataKey, METADATA_MANIFEST_VERSION } from './metadataKeys';
+
+function delegatedGet(select: (key: string) => Pick<Bucket, 'get'>): Bucket['get'] {
+	function get(key: string): Promise<BucketObjectBody | null>;
+	function get(key: string, options?: BucketGetOptions): Promise<BucketGetResult>;
+	function get(key: string, options?: BucketGetOptions): Promise<BucketGetResult> {
+		const target = select(key);
+		return options === undefined ? target.get(key) : target.get(key, options);
+	}
+	return get;
+}
 
 export function createLogicalStorage(
 	rawArtifacts: Bucket,
@@ -23,11 +41,11 @@ export function createLogicalStorage(
 	}
 
 	type Entry = { key: string; object: BucketObject } | { key: string; prefix: string };
-	async function* entries(
+	async function* listEntries(
 		source: MetadataStore,
 		placement: 'artifact' | 'metadata',
 		options: BucketListOptions,
-	): AsyncGenerator<Entry> {
+	): AsyncGenerator<Entry, void> {
 		let cursor: string | undefined;
 		do {
 			const page = await source.list({
@@ -44,7 +62,7 @@ export function createLogicalStorage(
 				...page.delimitedPrefixes.map((prefix) => ({ key: prefix, prefix })),
 			];
 			entries.sort((left, right) => compareBucketKeys(left.key, right.key));
-			for (const entry of entries) yield entry;
+			yield* entries;
 			cursor = page.cursor;
 		} while (cursor);
 	}
@@ -86,7 +104,7 @@ export function createLogicalStorage(
 		const inputs = [
 			// Full raw pages: stale bucket copies of metadata are skipped here, so a small caller
 			// limit would cost one LIST per stale object. The merge reads pages lazily.
-			entries(rawArtifacts, 'artifact', {
+			listEntries(rawArtifacts, 'artifact', {
 				prefix,
 				delimiter,
 				startAfter: after,
@@ -95,7 +113,7 @@ export function createLogicalStorage(
 		];
 		if (!artifactsOnly)
 			inputs.push(
-				entries(metadata, 'metadata', {
+				listEntries(metadata, 'metadata', {
 					prefix,
 					delimiter,
 					startAfter: after,
@@ -110,18 +128,33 @@ export function createLogicalStorage(
 		let lastPrefix = previousPrefix;
 		while (true) {
 			let selected = -1;
+			let entry: Entry | undefined;
 			for (let i = 0; i < heads.length; i++) {
-				if (
-					!heads[i].done &&
-					(selected === -1 ||
-						compareBucketKeys(heads[i].value!.key, heads[selected].value!.key) < 0)
-				)
+				const head = heads[i];
+				if (!head.done && (!entry || compareBucketKeys(head.value.key, entry.key) < 0)) {
 					selected = i;
+					entry = head.value;
+				}
 			}
-			if (selected === -1) return { objects, delimitedPrefixes, truncated: false };
-			const entry = heads[selected].value!;
+			if (!entry) return { objects, delimitedPrefixes, truncated: false };
 			const rolled = 'prefix' in entry ? entry.prefix : undefined;
 			if (rolled === undefined || rolled !== lastPrefix) {
+				if (
+					selected === 0 &&
+					rolled &&
+					(heads[1]?.done !== false || heads[1].value.key !== rolled) &&
+					!/^projects\/[^/]+\/notebooks\/[^/]+\/workspace(?:-generations)?\//.test(rolled)
+				) {
+					// A raw prefix without a metadata match may contain only migrated copies.
+					const descendants = listEntries(rawArtifacts, 'artifact', {
+						prefix: rolled,
+						limit: 1000,
+					});
+					if ((await descendants.next()).done) {
+						heads[selected] = await inputs[selected].next();
+						continue;
+					}
+				}
 				if (objects.length + delimitedPrefixes.length === limit) {
 					return {
 						objects,
@@ -142,7 +175,7 @@ export function createLogicalStorage(
 	}
 
 	const logicalBucket: Bucket = {
-		get: ((key, options) => store(key).get(key, options)) as Bucket['get'],
+		get: delegatedGet(store),
 		head: (key) => store(key).head(key),
 		put: (key, value, options) => store(key).put(key, value, options),
 		async delete(keys) {
@@ -187,10 +220,10 @@ export function createLogicalStorage(
 	}
 	const artifacts: Bucket = {
 		...logicalBucket,
-		get: ((key, options) => {
+		get: delegatedGet((key) => {
 			artifactKey(key);
-			return rawArtifacts.get(key, options);
-		}) as Bucket['get'],
+			return rawArtifacts;
+		}),
 		head: (key) => {
 			artifactKey(key);
 			return rawArtifacts.head(key);

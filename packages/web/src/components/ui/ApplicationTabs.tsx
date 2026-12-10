@@ -1,10 +1,5 @@
 import { useId, useMemo, useRef, useState } from 'react';
-import type {
-	HTMLAttributes,
-	PointerEvent as ReactPointerEvent,
-	ReactNode,
-	RefObject,
-} from 'react';
+import type { PointerEvent as ReactPointerEvent, ReactNode, RefObject } from 'react';
 import { Button, Tab, TabList, Tabs, useDrag, useDrop } from 'react-aria-components';
 import { ExternalLink, GripVertical, PanelRightClose, PanelRightOpen, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -193,97 +188,105 @@ function ApplicationTab({
 			id={tab.id}
 			isDisabled={tab.isDisabled}
 			aria-label={tab.label}
-			render={(domProps, { isSelected, isFocusVisible }) => (
-				<div
-					{...dragProps}
-					{...dropProps}
-					ref={ref}
-					className={cn(
-						'group relative flex h-9 min-w-28 max-w-56 shrink-0 items-center gap-1.5 border-r border-border/70 px-2 text-xs transition-colors',
-						isSelected
-							? 'bg-background text-foreground before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:bg-primary'
-							: 'bg-muted/30 text-muted-foreground hover:bg-muted/60 hover:text-foreground',
-						state.split && !isSelected && 'bg-primary/5 text-foreground',
-						isDragging && 'opacity-50',
-					)}
-				>
-					{state.reorderable ? (
-						<Button
-							{...dragButtonProps}
-							aria-label={`Reorder ${tab.label}`}
-							onKeyDown={(event) => {
-								if (!event.altKey || !event.shiftKey) return;
-								if (event.key === 'ArrowLeft') moveWithKeyboard(-1);
-								else if (event.key === 'ArrowRight') moveWithKeyboard(1);
-								else return;
-								event.preventDefault();
-							}}
-							className="-ml-1 flex size-5 shrink-0 cursor-grab items-center justify-center rounded-sm text-muted-foreground/70 opacity-0 outline-none hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100 pressed:cursor-grabbing"
-						>
-							<GripVertical className="size-3" />
-						</Button>
-					) : null}
+			render={(domProps, { isSelected, isFocusVisible }) => {
+				const tabProps = {
+					id: tabDomId,
+					'aria-controls': panelDomId,
+					className: cn(
+						'flex min-w-0 flex-1 cursor-default items-center gap-1.5 self-stretch px-2 outline-none',
+						isFocusVisible && 'inset-ring-2 inset-ring-ring',
+					),
+				};
+				return (
 					<div
-						{...(domProps as HTMLAttributes<HTMLDivElement>)}
-						id={tabDomId}
-						aria-controls={panelDomId}
+						{...dragProps}
+						{...dropProps}
+						ref={ref}
 						className={cn(
-							'flex min-w-0 flex-1 cursor-default items-center gap-1.5 self-stretch px-2 outline-none',
-							isFocusVisible && 'inset-ring-2 inset-ring-ring',
+							'group relative flex h-9 min-w-28 max-w-56 shrink-0 items-center gap-1.5 border-r border-border/70 px-2 text-xs transition-colors',
+							isSelected
+								? 'bg-background text-foreground before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:bg-primary'
+								: 'bg-muted/30 text-muted-foreground hover:bg-muted/60 hover:text-foreground',
+							state.split && !isSelected && 'bg-primary/5 text-foreground',
+							isDragging && 'opacity-50',
 						)}
-					/>
-					{state.split ? (
-						<Button
-							aria-label={`Close ${tab.label} split view`}
-							className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 outline-none hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100"
-							onPress={() => onRequestSplit(null)}
-						>
-							<PanelRightClose className="size-3.5" />
-						</Button>
-					) : state.canSplit && !state.primary ? (
-						<Button
-							aria-label={`Open ${tab.label} to the side`}
-							className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 outline-none hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100"
-							onPress={() => onRequestSplit(tab.id)}
-						>
-							<PanelRightOpen className="size-3.5" />
-						</Button>
-					) : null}
-					{tab.browserUrl ? (
-						<Button
-							aria-label={`Open ${tab.label} in a new browser tab`}
-							className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 outline-none hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100"
-							onPress={() => {
-								const opened = window.open(tab.browserUrl, '_blank', 'noopener,noreferrer');
-								if (opened) opened.opener = null;
-							}}
-						>
-							<ExternalLink className="size-3" />
-						</Button>
-					) : null}
-					{tab.close && state.canClose ? (
-						<Button
-							aria-label={`Close ${tab.label}`}
-							className={cn(
-								'flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 outline-none hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100',
-								isSelected && 'opacity-100',
-							)}
-							onPress={() => onRequestClose(tab)}
-						>
-							<X className="size-3.5" />
-						</Button>
-					) : null}
-					{isDropTarget && dropPosition ? (
-						<span
-							aria-hidden="true"
-							className={cn(
-								'pointer-events-none absolute inset-y-1 z-10 w-0.5 rounded-full bg-primary',
-								dropPosition === 'before' ? '-left-px' : '-right-px',
-							)}
-						/>
-					) : null}
-				</div>
-			)}
+					>
+						{state.reorderable ? (
+							<Button
+								{...dragButtonProps}
+								aria-label={`Reorder ${tab.label}`}
+								onKeyDown={(event) => {
+									if (!event.altKey || !event.shiftKey) return;
+									if (event.key === 'ArrowLeft') moveWithKeyboard(-1);
+									else if (event.key === 'ArrowRight') moveWithKeyboard(1);
+									else return;
+									event.preventDefault();
+								}}
+								className="-ml-1 flex size-5 shrink-0 cursor-grab items-center justify-center rounded-sm text-muted-foreground/70 opacity-0 outline-none hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100 pressed:cursor-grabbing"
+							>
+								<GripVertical className="size-3" />
+							</Button>
+						) : null}
+						{'href' in domProps ? (
+							<a {...domProps} {...tabProps}>
+								{domProps.children}
+							</a>
+						) : (
+							<div {...domProps} {...tabProps} />
+						)}
+						{state.split ? (
+							<Button
+								aria-label={`Close ${tab.label} split view`}
+								className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 outline-none hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100"
+								onPress={() => onRequestSplit(null)}
+							>
+								<PanelRightClose className="size-3.5" />
+							</Button>
+						) : state.canSplit && !state.primary ? (
+							<Button
+								aria-label={`Open ${tab.label} to the side`}
+								className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 outline-none hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100"
+								onPress={() => onRequestSplit(tab.id)}
+							>
+								<PanelRightOpen className="size-3.5" />
+							</Button>
+						) : null}
+						{tab.browserUrl ? (
+							<Button
+								aria-label={`Open ${tab.label} in a new browser tab`}
+								className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 outline-none hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100"
+								onPress={() => {
+									const opened = window.open(tab.browserUrl, '_blank', 'noopener,noreferrer');
+									if (opened) opened.opener = null;
+								}}
+							>
+								<ExternalLink className="size-3" />
+							</Button>
+						) : null}
+						{tab.close && state.canClose ? (
+							<Button
+								aria-label={`Close ${tab.label}`}
+								className={cn(
+									'flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 outline-none hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring group-hover:opacity-100',
+									isSelected && 'opacity-100',
+								)}
+								onPress={() => onRequestClose(tab)}
+							>
+								<X className="size-3.5" />
+							</Button>
+						) : null}
+						{isDropTarget && dropPosition ? (
+							<span
+								aria-hidden="true"
+								className={cn(
+									'pointer-events-none absolute inset-y-1 z-10 w-0.5 rounded-full bg-primary',
+									dropPosition === 'before' ? '-left-px' : '-right-px',
+								)}
+							/>
+						) : null}
+					</div>
+				);
+			}}
 		>
 			<span className="shrink-0 text-muted-foreground [&>svg]:size-3.5">{tab.icon}</span>
 			<span className="min-w-0 flex-1 truncate">{tab.label}</span>

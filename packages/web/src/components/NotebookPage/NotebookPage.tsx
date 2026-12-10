@@ -1,3 +1,5 @@
+import { asRecord } from '@marimo-hub/core/validation';
+import { CHAT_NOTEBOOK_FRAME } from '@/lib/chatNotebookView';
 import { ReportProblemAction } from '@/components/Support/ReportProblemDialog';
 import { HelpMenu } from '@/components/Header/HelpMenu';
 import { AnnouncementBanner } from '@/components/Shell/AnnouncementBanner';
@@ -6,7 +8,7 @@ import { StartupProgress } from './StartupProgress';
 import { PageTitle } from '@/components/ui/PageTitle';
 import { useMemo, useState } from 'react';
 import { NOTEBOOK_IFRAME_SANDBOX } from '@marimo-hub/notebook-bridge/host';
-import { useParams, useNavigate, useLocation } from 'react-router-dom';
+import { Link, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { AlertTriangle, AppWindow, ArrowLeft, Bot, Code2, Eye, FileCode2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/Button';
@@ -117,8 +119,9 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	const location = useLocation();
 	const isApp = variant === 'app';
 
+	const locationTitle = asRecord(location.state)?.title;
 	const notebookTitle =
-		(location.state as { title?: string } | null)?.title ?? target?.title ?? 'Notebook';
+		(typeof locationTitle === 'string' ? locationTitle : undefined) ?? target?.title ?? 'Notebook';
 	const renameModal = useDisclosure();
 	const thumbnailModal = useDisclosure();
 	// Stop/Restart disconnect everyone using the shared app, so both confirm first.
@@ -156,6 +159,10 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	const userQuery = useUserQuery();
 	const me = userQuery.data;
 	const currentUserId = me?.id;
+	const chatEditorUser =
+		!isApp && !isViewer && window.parent !== window && window.name === CHAT_NOTEBOOK_FRAME
+			? currentUserId
+			: undefined;
 	const capabilitiesResolved = capabilities !== undefined || capabilitiesError;
 	const configuredEditorSharing = capabilities?.editor_sandbox_sharing ?? 'shared';
 	const needsEditorState =
@@ -167,7 +174,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		currentUserId !== undefined &&
 		editorState?.holder?.user_id !== undefined &&
 		editorState.holder.user_id !== currentUserId;
-	const showEditorChoice = !!otherOwner && editIntent !== 'temporary';
+	const showEditorChoice = otherOwner && editIntent !== 'temporary';
 	const editorDecisionReady =
 		isApp ||
 		isViewer ||
@@ -187,6 +194,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		startup,
 		error,
 		isProvisioning,
+		isRecoveringStop,
 		isRunning,
 		sandboxUrl,
 		showsSavedNotebook,
@@ -293,6 +301,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 				icon: <FileCode2 />,
 				panel: (
 					<NotebookFrame
+						chatEditorUser={chatEditorUser}
 						key={frameKey}
 						src={iframeSrc}
 						retrySrc={latestSrc}
@@ -328,7 +337,16 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 				};
 			}),
 		],
-		[activeSecondaryFrames, iframeSrc, frameKey, latestSrc, sandboxUrl, onQuery, title],
+		[
+			chatEditorUser,
+			activeSecondaryFrames,
+			iframeSrc,
+			frameKey,
+			latestSrc,
+			sandboxUrl,
+			onQuery,
+			title,
+		],
 	);
 
 	const backToProject = () => {
@@ -458,6 +476,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		onQuery,
 		isApp,
 		isProvisioning,
+		isRecoveringStop,
 		isRunning,
 		showsSavedNotebook,
 		isViewer,
@@ -545,6 +564,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		onQuery,
 		isApp,
 		isProvisioning,
+		isRecoveringStop,
 		isRunning,
 		showsSavedNotebook,
 		isViewer,
@@ -584,6 +604,13 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		userQuery,
 		users,
 	} = model;
+	const workingBranch = notebook?.source.type === 'git' && !!notebook.source.working_branch;
+	const canWriteWorkingBranch =
+		!isApp &&
+		canEditProject(model.linkRole ?? null) &&
+		!!sourceProvider &&
+		!!capabilities?.source_control?.working_branch_providers?.includes(sourceProvider);
+	const canReviewPublishRequest = workingBranch ? canWriteWorkingBranch : canOpenChangeRequest;
 	const supportSession = session
 		? { id: session.session_id, project_id: session.project_id, notebook_id: nid! }
 		: undefined;
@@ -625,8 +652,16 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 					)}
 				</div>
 				<div className="ml-auto flex flex-wrap items-center justify-end gap-2 max-md:gap-1">
+					{session?.pending_publish_request_id && canReviewPublishRequest && (
+						<Link
+							className="text-sm underline"
+							to={`/projects/${pid}/notebooks/${nid}/sessions/${session.session_id}/publish/${session.pending_publish_request_id}`}
+						>
+							Review pull request
+						</Link>
+					)}
 					<HelpMenu linkRole={model.linkRole} session={supportSession} />
-					{notebook?.source.type === 'git' && notebook.source.working_branch ? (
+					{workingBranch ? (
 						<WorkingBranchActions
 							onSaved={model.acknowledgeWorkingBranchSave}
 							canManage={canManageLinks}
@@ -638,13 +673,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 									? session.session_id
 									: undefined
 							}
-							canWrite={
-								!isApp &&
-								canEditProject(model.linkRole ?? null) &&
-								!!capabilities?.source_control?.working_branch_providers?.includes(
-									sourceProvider ?? '',
-								)
-							}
+							canWrite={canWriteWorkingBranch}
 						/>
 					) : (
 						<ChangeRequestActions
@@ -664,6 +693,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 							storedName={storedComputeProfile}
 							allowOverride={computeOverrideApplies}
 							isProvisioning={isProvisioning}
+							isRecoveringStop={isRecoveringStop}
 							error={error?.message}
 							hint={
 								isViewer && !isApp
@@ -808,9 +838,15 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 										'animate-spin',
 									)}
 								/>
-								<p>
-									{resolvingMode ? 'Loading...' : isApp ? 'Starting app...' : 'Starting sandbox...'}
-								</p>
+								<output>
+									{isRecoveringStop
+										? 'Recovering editor session…'
+										: resolvingMode
+											? 'Loading...'
+											: isApp
+												? 'Starting app...'
+												: 'Starting sandbox...'}
+								</output>
 							</>
 						)}
 					</div>
@@ -857,8 +893,8 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 						>
 							<AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-500" />
 							<span>
-								This notebook was updated in its git repository since this session started — you're
-								viewing an older version.
+								This notebook was updated in its git repository since this session started —
+								you&apos;re viewing an older version.
 							</span>
 							{session?.can?.stop && (
 								<Button

@@ -18,8 +18,14 @@ export function mergeSessionEnv(base: SessionEnv | undefined, add: SessionEnv): 
 	};
 }
 
+export const GITHUB_TOKEN_URL_ENV = 'MARIMOHUB_GITHUB_TOKEN_URL';
+export const GITHUB_TOKEN_CREDENTIAL_ENV = 'MARIMOHUB_GITHUB_TOKEN_CREDENTIAL';
+
 export const AGENT_CONTEXT_DIR_ENV = 'MARIMOHUB_AGENT_CONTEXT_DIR';
 
+export const PUBLISH_REQUEST_API_PATH = '/api/publish-requests/v1';
+export const PUBLISH_REQUEST_KEY_PREFIX = 'mhub_review_';
+export const PUBLISH_REQUEST_FILE_ENV = 'MARIMOHUB_PUBLISH_REQUEST_FILE';
 export const SANDBOX_CONTEXT_FILE_ENV = 'MARIMOHUB_CONTEXT_FILE';
 export const SANDBOX_INTEGRATIONS_DIR_ENV = 'MARIMOHUB_INTEGRATIONS_DIR';
 /** Secondary surfaces only. */
@@ -32,6 +38,9 @@ export const BRIDGE_STARTUP_DEADLINE_MS_ENV = 'MARIMOHUB_BRIDGE_STARTUP_DEADLINE
 
 /** Every `MARIMOHUB_*` name Hub itself sets in a sandbox process. */
 export const HUB_SANDBOX_ENV = [
+	GITHUB_TOKEN_URL_ENV,
+	GITHUB_TOKEN_CREDENTIAL_ENV,
+	PUBLISH_REQUEST_FILE_ENV,
 	'MARIMOHUB_RUN_URL',
 	'MARIMOHUB_RUN_CREDENTIAL',
 	AGENT_CONTEXT_DIR_ENV,

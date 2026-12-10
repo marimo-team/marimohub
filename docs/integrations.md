@@ -855,9 +855,83 @@ PyIceberg settings apply to the whole process rather than one catalog; see the
 ### Iceberg REST Catalog
 
 Connects to an Iceberg REST catalog such as Polaris, Unity, Gravitino, or Glue.
-Supports no auth, bearer tokens, Basic, OAuth2 client credentials, AWS SigV4,
+Supports no auth, bearer tokens, Basic, OAuth2 client credentials, personal OAuth device sign-in, AWS SigV4,
 Google ADC/service accounts, and Entra; REST/TLS tuning; access delegation; and
 the documented remote FileIO families.
+
+#### Personal sign-in for Iceberg REST and Spark Connect
+
+With `auth.method: oauth2_device_code`, the notebook uses the account the editor
+approves at the data provider. The catalog or Spark gateway must enforce that
+account's permissions.
+
+Set `MARIMOHUB_PERSONAL_OAUTH_PROFILES` to choose who approves the provider and destination.
+
+| Value                  | Who chooses                                                                                                |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Unset, blank or `[]`   | Personal sign-in is disabled.                                                                              |
+| `*`                    | Project managers choose the provider, OAuth client, scopes and catalog or gateway that receives the token. |
+| JSON array of profiles | The operator pins these choices and the allowed verification sites.                                        |
+
+Use `*` only if you trust project managers to make these choices for editors.
+A manager can pair a genuine identity provider with a destination they control.
+Approving the code at that provider then lets the destination receive the editor's token.
+The terminal shows the full HTTPS verification URL, which can use a different host from the device endpoint.
+
+Both modes require a public client that supports the device authorization grant.
+The helper rejects `offline_access` and caches access tokens for at most one hour.
+For pinned profiles, this example approves a catalog at `https://catalog.example.com/api`.
+
+```json
+[
+	{
+		"clientId": "notebook-client",
+		"deviceEndpoint": "https://id.example.com/oauth/device",
+		"tokenEndpoint": "https://id.example.com/oauth/token",
+		"resourceOrigin": "https://catalog.example.com",
+		"verificationOrigins": ["https://id.example.com"],
+		"scope": "catalog"
+	}
+]
+```
+
+For a pinned profile, match `auth.client_id`, `auth.device_authorization_endpoint`,
+`auth.token_endpoint`, and any `scope`, `resource` or `audience` to the profile exactly.
+For Spark, set `resourceOrigin` to the gateway's HTTPS origin, including its port.
+If Spark reads Iceberg tables, configure the cluster to pass the user's identity to the catalog.
+
+Personal Iceberg connections request `vended_credentials` and reject remote S3 signing.
+If the catalog omits storage credentials, PyIceberg can use the editor's credentials.
+For table-scoped access, configure the catalog to supply table-scoped credentials and keep broader storage credentials out of the editor.
+
+Personal sign-in requires a Hub user session and a persistent or temporary
+editor with `MARIMOHUB_EDITOR_SANDBOX_SHARING=exclusive`.
+
+| Exposure                              | Required configuration                                                                                                                                                                                       |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Proxy (Node)                          | Route editor traffic through the trusted Hub proxy. Native kernel authentication is optional.                                                                                                                |
+| Subdomain (Node or Cloudflare Worker) | Serve the kernel over HTTPS. If native kernel authentication is off or VS Code or OpenCode is enabled (even on demand), restrict ingress to the owner and set `MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS=true`. |
+
+Shared editors, viewers, apps, previews, jobs, API tokens and service accounts
+cannot use personal sign-in. Hub browsing, previews and Run SQL cannot use the
+notebook's grant. An API token cannot attach to an existing personal OAuth editor, even for the same user. Restart the editor after changing the integration or profile.
+
+1. Install `pyiceberg` or `pyspark[connect]` in the notebook environment. Run
+   the line for your integration below, using its name in your project.
+2. Run the command from the cell in the same editor's terminal. Keep the
+   terminal open while you visit the displayed site and approve the code.
+3. Rerun the cell within 90 seconds of approval. Sign in again after token
+   expiry or a kernel restart.
+
+```python
+from marimohub.personal_oauth import connect
+
+catalog = connect("iceberg_rest", "analytics")
+spark = connect("pyspark", "compute")
+```
+
+Notebook code can use the grant, and other project members can see saved
+outputs. The provider controls token revocation after Hub logout or editor shutdown.
 
 <!--@include: ./partials/integrations/iceberg_rest.md-->
 
@@ -919,19 +993,17 @@ provisioning warning.
 
 ## PySpark (Spark Connect)
 
-The sandbox gets `MARIMOHUB_PYSPARK_<NAME>_REMOTE`, optional `_TOKEN`, and
-`pyspark/<name>.json` with the SparkSession settings. Supports token auth, user
-identity, gRPC keepalive/metadata, and plain or encrypted Spark configuration.
+For per-user access, follow [personal sign-in for Spark Connect](#personal-sign-in-for-iceberg-rest-and-spark-connect).
 
-Pass the named remote URL to `SparkSession.builder.remote()`, then apply the
-settings from the JSON descriptor before calling `getOrCreate()`. This
-integration targets Spark Connect. Provisioning a classic Spark driver or
-cluster remains the compute backend's responsibility.
+With token authentication or no authentication, pass `MARIMOHUB_PYSPARK_<NAME>_REMOTE`
+to `SparkSession.builder.remote()`. Apply the settings from `pyspark/<name>.json`
+before calling `getOrCreate()`. Token authentication also sets the named `_TOKEN`
+variable. The integration supports a user ID, gRPC keepalive and metadata, and
+plain or encrypted Spark settings. Provision the Spark cluster separately.
 
-By default, `ambient_env` also exports the same string as `SPARK_REMOTE`, which
-`SparkSession.builder` reads on its own and marimo
-[discovers](#vendor-standard-variables-and-one-click-connections) — so
-`getOrCreate()` needs no arguments at all.
+By default, `ambient_env` also exports `SPARK_REMOTE` for
+[marimo discovery](#vendor-standard-variables-and-one-click-connections) and
+`SparkSession.builder.getOrCreate()`.
 
 **Test** verifies DNS, TCP reachability, and the TLS handshake when enabled. It
 does not create a Spark session or validate authentication and Spark configuration.
@@ -1338,6 +1410,51 @@ When no HTML head integration applies, new launches use the notebook's own head 
 See [Changes and removal](#changes-and-removal) for restart and cleanup behavior.
 
 <!--@include: ./partials/integrations/html_head.md-->
+
+## OpenTelemetry traces
+
+The Node server exports one trace per project chat turn, grouped by conversation ID.
+
+1. Add the exact HTTPS traces URL to `MARIMOHUB_CHAT_TRACE_ENDPOINTS` and restart the server. For Weave Cloud, use `https://trace.wandb.ai/agents/otel/v1/traces`. For self-hosted Weave, use its Agents traces URL.
+2. Add **OpenTelemetry traces** in organization or project integrations. Select **weave** and enter your W&B entity, project, and API key. For an OTLP/HTTP protobuf collector, select **otlp** and enter its URL, headers, and resource attributes.
+3. Send a chat message. In Weave, open **Agents → marimohub.project-chat**.
+
+By default, each active destination receives potentially sensitive chat messages, system instructions, and tool inputs and outputs. For metadata-only traces across all projects, set `MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT=false` and restart the Node server. Metadata includes timing, models, token counts, tool names, call IDs, and outcomes. [GenAI conventions v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0)
+
+A project integration overrides an organization destination of the same name, even if the project integration is disabled.
+
+If traces are missing, check the endpoint allowlist, credentials, routing fields, and server logs for `chat_trace_export_unavailable`. A full queue can drop traces. `OTEL_SDK_DISABLED=true` disables export.
+
+<!--@include: ./partials/integrations/otlp_traces.md-->
+
+## MCP server
+
+Add the exact HTTPS URL of the Streamable HTTP endpoint to `MARIMOHUB_CHAT_MCP_ENDPOINTS`.
+Create an **MCP server** integration at organization or project scope. If the server requires a bearer token, set `bearer_token`.
+
+An integration named `wandb` maps the server's `list_artifacts` tool to `mcp__wandb__list_artifacts`.
+
+```json
+{
+	"url": "https://wandb.example.com/mcp",
+	"allowed_tools": [{ "name": "list_artifacts" }]
+}
+```
+
+Chat discovers up to 16 active servers per turn and accepts up to 64 tool names per server.
+An omitted or empty allowlist exposes no tools. Chat admits up to 128 tools in total, including hub tools
+and the skill loader when present. When the tool count reaches 128, chat reports how many tools it omitted. If adding a
+server would cause a name collision or take the combined external tool definitions over
+48,000 UTF-16 code units of serialized JSON, chat skips that server and displays a warning.
+See [project chat](./ai.md#project-chat) for consent rules.
+
+Enable **Send user identity** to include a 60-second RS256 token in
+`X-MarimoHub-User-Assertion` on approved calls. Discovery uses only the shared credential.
+On the server, verify the signature against the hub's `/.well-known/jwks.json`.
+Check the configured WIF issuer, token lifetime, and exact endpoint URL as audience.
+Use `user_id` and `project_id` to authorize the call.
+
+<!--@include: ./partials/integrations/mcp_server.md-->
 
 ## Agent context
 

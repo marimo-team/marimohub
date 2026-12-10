@@ -1,3 +1,4 @@
+import { asRecord } from '../internal/validation';
 import { defaultRegistry } from '../services/integrations/kinds';
 import { INTEGRATION_STORED_SECRET_SCHEMAS } from '../services/integrations/registry';
 
@@ -131,18 +132,19 @@ function hoistSharedProperty(
 	component: string,
 ): void {
 	let shared: unknown;
+	const definitions: Record<string, unknown>[] = [];
 	for (const owner of owners) {
-		const schema = schemas[owner] as { properties?: Record<string, unknown> } | undefined;
-		const value = schema?.properties?.[property];
-		if (value === undefined) throw new Error(`${owner} has no ${property} schema`);
+		const properties = asRecord(asRecord(schemas[owner])?.properties);
+		const value = properties?.[property];
+		if (!properties || value === undefined) throw new Error(`${owner} has no ${property} schema`);
+		definitions.push(properties);
 		if (shared === undefined) shared = value;
 		else if (JSON.stringify(value) !== JSON.stringify(shared)) {
 			throw new Error(`${owner}.${property} drifted from the shared Iceberg schema`);
 		}
 	}
 	schemas[component] = shared;
-	for (const owner of owners) {
-		const schema = schemas[owner] as { properties: Record<string, unknown> };
-		schema.properties[property] = { $ref: `#/components/schemas/${component}` };
+	for (const properties of definitions) {
+		properties[property] = { $ref: `#/components/schemas/${component}` };
 	}
 }

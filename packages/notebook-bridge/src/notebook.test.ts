@@ -363,3 +363,57 @@ describe('path snapshots', () => {
 		expect((await current.nextRequest()).a).toEqual([{ revision: 2, entries: [['early', '1']] }]);
 	});
 });
+
+it('declines setView on a notebook without negotiated editor controls', async () => {
+	const { negotiate } = fixture();
+	const peer = await negotiate();
+	await expect(peer.call('setView', 'edit')).resolves.toEqual({ applied: false });
+});
+
+it('reports view changes and disconnects while the query exceeds the entry limit', async () => {
+	const { win, negotiate, change } = fixture();
+	let edit = false;
+	let connected = true;
+	let onMutation: () => void = () => {};
+	vi.stubGlobal(
+		'MutationObserver',
+		class {
+			constructor(callback: () => void) {
+				onMutation = callback;
+			}
+			observe() {}
+			disconnect() {}
+		},
+	);
+	try {
+		Object.assign(win, {
+			__MARIMO_MOUNT_CONFIG__: { mode: 'edit' },
+			document: {
+				querySelector: (selector: string) =>
+					selector === 'marimo-version'
+						? { getAttribute: () => '0.26.1' }
+						: connected
+							? { querySelector: () => (edit ? { hasAttribute: () => false } : null) }
+							: null,
+			},
+		});
+		change(`?show-chrome=false&${Array(257).fill('tag=x').join('&')}`);
+		const peer = await negotiate('chat', { capabilities: ['query-params.v1', 'editor-view.v1'] });
+		for (const view of ['present', 'edit', null]) {
+			edit = view === 'edit';
+			connected = view !== null;
+			onMutation();
+			await vi.advanceTimersByTimeAsync(100);
+			const report = await peer.nextRequest();
+			expect(report).toMatchObject({ m: 'reportView', a: [view] });
+			peer.reply(report, { applied: true });
+			await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+		}
+		change('?id=restored');
+		await vi.advanceTimersByTimeAsync(100);
+		const query = await peer.nextRequest();
+		expect(query).toMatchObject({ m: 'replaceQuery', a: [{ entries: [['id', 'restored']] }] });
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});

@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { getSandbox, proxyToSandbox } from '@cloudflare/sandbox';
 import type { Sandbox } from '@cloudflare/sandbox';
 import {
@@ -109,11 +110,9 @@ async function collectExecOutput(
 				pending = '';
 				frameBytes = 0;
 				if (!line.startsWith('data:')) continue;
-				const event = JSON.parse(line.slice(5)) as {
-					type: string;
-					data?: unknown;
-					exitCode?: unknown;
-				};
+				const event: unknown = JSON.parse(line.slice(5));
+				if (!isRecord(event) || typeof event.type !== 'string')
+					throw new Error('Malformed sandbox event');
 				if (event.type === 'stdout' || event.type === 'stderr') {
 					if (typeof event.data !== 'string') throw new Error('Malformed sandbox output event');
 					outputRemaining -= encoder.encode(event.data).byteLength;
@@ -141,8 +140,8 @@ async function collectExecOutput(
 
 class CloudflareSandboxInstance implements SandboxInstance {
 	readonly supportsBucketMount = true;
-	private sandbox: SandboxType;
-	private useTunnel: boolean;
+	private readonly sandbox: SandboxType;
+	private readonly useTunnel: boolean;
 	private envDefaults: Record<string, string> = {};
 	private readonly exposures = new Map<number, Promise<ExposePortResult>>();
 
@@ -344,8 +343,8 @@ export interface CloudflareSandboxProviderOptions {
 
 export class CloudflareSandboxProvider implements SandboxProvider {
 	readonly capabilities = { multiPort: true } as const;
-	private namespace: DurableObjectNamespace<SandboxType>;
-	private useTunnel: boolean;
+	private readonly namespace: DurableObjectNamespace<SandboxType>;
+	private readonly useTunnel: boolean;
 
 	constructor(
 		namespace: DurableObjectNamespace<SandboxType>,

@@ -75,8 +75,16 @@ is rejected at startup.
 
 An empty value does not require `GROUPS_CLAIM`. A non-empty value requires the claim and creates a group-derived session entitlement.
 
-Group sessions last at most one hour by default. This limit bounds the delay
-after an IdP removes a user from a group. Kernels inherit the session JWT expiry
+Group sessions default to one hour. For a 12-hour session, set both limits:
+
+```bash
+MARIMOHUB_AUTH_SESSION_TTL_SECONDS=43200
+MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS=43200
+```
+
+The shorter limit applies. Both accept up to 2592000 seconds (30 days). A user
+removed from an IdP group can retain access until the issued session expires.
+The new limits apply on the next sign-in. Kernels inherit the session JWT expiry
 as a fixed authorization deadline. Active editors cannot extend it. Session
 reuse keeps the earliest caller credential deadline. At expiry, the lifecycle
 destroys the kernel and the proxy closes WebSockets. This teardown skips the
@@ -155,7 +163,7 @@ External tokens also log `oidc_access_token_rejected` with reason
 `membership_groups_exceeded`.
 
 Group changes at the IdP take effect when the authenticated groups refresh.
-Existing browser sessions can retain groups until the credential expires, within one hour.
+Existing browser sessions can retain groups until the credential expires.
 External OIDC access tokens use the same selection rules and retain groups until token expiry.
 Personal access tokens, service accounts, background work, and non-OIDC backends have no group source. Their `/me` response contains `groups: []`.
 
@@ -177,7 +185,7 @@ trusted login-policy module instead:
 MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_BACKEND=library
 MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_LIBRARY=/etc/marimohub/oidc-login-policy.mjs
 # MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_TIMEOUT_SECONDS=5        # 1–30; a timeout denies login
-# MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_SESSION_TTL_SECONDS=3600 # 300–3600
+# MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_SESSION_TTL_SECONDS=3600 # 300–2592000
 ```
 
 The built-in adapter still completes all OIDC protocol work: discovery, PKCE,
@@ -219,8 +227,8 @@ The optional field keeps login-policy API version `1`, but older hosts reject
 `groups` as `unknown_result_field`. Deploy a host version that supports groups
 on every replica before a module returns them.
 
-Policy sessions last at most one hour, like group sessions, which bounds the
-delay after an attribute or policy change. A module change requires a server
+Policy sessions default to one hour. Their lifetime is the shorter of the general
+browser-session TTL and the login-policy TTL. Both accept up to 30 days. A module change requires a server
 restart and takes effect on the next login.
 
 The module controls login eligibility and deployment roles. It cannot see
@@ -310,17 +318,16 @@ After you configure OIDC browser login, add these variables:
 
 ```dotenv
 MARIMOHUB_AUTH_OIDC_ACCESS_TOKENS=on
-MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE=https://hub.example.com/mcp
+MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE=https://hub.example.com/api
 # Optional. Otherwise, the Hub discovers JWKS from the configured OIDC issuer.
 # MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_JWKS_URL=https://accounts.example.com/jwks
 # Optional. Lets issuer-specific scopes grant a preset. See "Scope grants".
 # MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_SCOPE_GRANTS=marimohub-prod=edit
 ```
 
-If MCP is enabled, set the audience to the exact public MCP URL.
-For example, a base URL of `https://hub.example.com/hub` requires
-`https://hub.example.com/hub/mcp`. The API accepts this same audience.
-For API-only deployments, choose a Hub resource audience that differs from the browser client ID.
+REST clients use the configured audience. MCP clients use the public MCP URL, including
+any base path (e.g. `https://hub.example.com/hub/mcp`). For isolation, issue separate
+tokens for each audience. For a shared audience, set the REST audience to the MCP URL.
 
 The issuer and JWKS endpoint must use HTTPS without embedded credentials.
 Startup fails for incomplete configuration, non-OIDC backends, or custom OIDC login-policy modules.
@@ -330,16 +337,16 @@ The audience, JWKS, and scope-grant variables require `MARIMOHUB_AUTH_OIDC_ACCES
 
 Configure the issuer to issue JWT access tokens for the Hub resource with these claims:
 
-| Claim            | Requirement                                                               |
-| ---------------- | ------------------------------------------------------------------------- |
-| `iss`            | Exact configured OIDC issuer                                              |
-| `aud`            | Configured access-token audience. Must not include the browser client ID. |
-| `sub`            | Same subject as browser login                                             |
-| `email`          | User email that satisfies the domain allowlist                            |
-| `email_verified` | `true` or `"true"`. Omission requires `trusted-issuer`.                   |
-| `client_id`      | Nonempty ID of the OAuth client that requested the token                  |
-| `iat`, `exp`     | Integer issuance and expiry times, in Unix seconds                        |
-| `scope`          | OAuth scopes, including a Hub grant scope (see below)                     |
+| Claim            | Requirement                                                     |
+| ---------------- | --------------------------------------------------------------- |
+| `iss`            | Exact configured OIDC issuer                                    |
+| `aud`            | Includes the endpoint audience. Excludes the browser client ID. |
+| `sub`            | Same subject as browser login                                   |
+| `email`          | User email that satisfies the domain allowlist                  |
+| `email_verified` | `true` or `"true"`. Omission requires `trusted-issuer`.         |
+| `client_id`      | Nonempty ID of the OAuth client that requested the token        |
+| `iat`, `exp`     | Integer issuance and expiry times, in Unix seconds              |
+| `scope`          | OAuth scopes, including a Hub grant scope (see below)           |
 
 The `scope` claim can be a space-separated string (RFC 9068) or a JSON array of
 strings, as IdentityServer and Duende send it. `["marimohub-prod", "openid"]` is
@@ -364,8 +371,7 @@ Missing group claims grant no group entitlements and cannot satisfy a group allo
 
 The Hub maps `sub` directly to the existing user ID. The issuer must supply
 the same subject across browser login and external clients. The Hub does not
-link accounts by email or translate pairwise subjects. This feature supports
-user identities, not machine identities or client-credentials grants.
+link accounts by email or translate pairwise subjects. Gateways can use client credentials for [MCP tool discovery](/mcp#gateway-tool-discovery).
 
 #### Scope grants
 
@@ -376,9 +382,9 @@ user identities, not machine identities or client-credentials grants.
 | `marimohub:edit` | Run, edit notebooks, save working branches, and publish change requests |
 | `marimohub:full` | All actions available to a bearer credential                            |
 
-Clients must request at least one grant scope. Multiple grant scopes combine
+User tokens require at least one grant scope. Multiple grant scopes combine
 their actions. The Hub ignores unrelated scopes and rejects tokens without a
-recognized grant scope. MCP also requires `mcp:tools`.
+recognized grant scope. Calling MCP tools also requires `mcp:tools`.
 
 If the issuer cannot issue scopes with these names, map its own scopes to a
 preset with `MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_SCOPE_GRANTS`. The value is a
@@ -394,15 +400,14 @@ Startup rejects malformed pairs, unknown presets, invalid scope names, and
 duplicate scopes. It also rejects these reserved scopes:
 
 - any scope that starts with `marimohub:`
-- `mcp:tools`
+- `mcp:tools` and `mcp:discover`
 - the identity scopes `openid`, `profile`, `email`, and `offline_access`
 
 Use dedicated Hub scopes. A mapping applies to every otherwise-valid token with
 that scope, from any OAuth client.
 
 Discovery metadata and MCP challenges advertise only built-in scopes; clients
-must request custom scopes explicitly. MCP still requires `mcp:tools`.
-If the issuer cannot issue it, mapped tokens work only with the API.
+must request custom scopes explicitly.
 
 These scopes belong in the access token. `MARIMOHUB_AUTH_OIDC_SCOPES` controls
 browser login and does not request scopes for external clients.

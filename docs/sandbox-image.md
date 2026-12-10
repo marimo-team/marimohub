@@ -19,14 +19,14 @@ Every container-based backend reads this same variable. (`local` runs `uv` on th
 host and needs no image; `e2b` uses an E2B template instead — see
 [Compute](./compute.md).)
 
-The repository image also publishes optional [session surface](./surfaces.md)
+Every published variant includes the `marimo-pair` skill. The repository also publishes optional [session surface](./surfaces.md)
 targets:
 
-| Target     | Published tag suffix | Included tools                         |
-| ---------- | -------------------- | -------------------------------------- |
-| `vscode`   | `-vscode`            | code-server and pinned extensions      |
-| `opencode` | `-opencode`          | OpenCode, ripgrep, jq, and marimo-pair |
-| `tools`    | `-tools`             | VS Code plus the OpenCode tools        |
+| Target     | Published tag suffix | Included tools                    |
+| ---------- | -------------------- | --------------------------------- |
+| `vscode`   | `-vscode`            | code-server and pinned extensions |
+| `opencode` | `-opencode`          | OpenCode, ripgrep, and jq         |
+| `tools`    | `-tools`             | VS Code plus the OpenCode tools   |
 
 OpenCode is pinned to 1.18.17 with separate SHA-256 checksums for Linux x64 and
 arm64 builds.
@@ -45,33 +45,26 @@ A notebook that changes DuckDB versions also needs matching extensions.
 
 ## Multiple images
 
-To offer more than one image — say a lean default plus a GPU or heavy-ML
-variant — set `MARIMOHUB_COMPUTE_IMAGE` to a comma-separated list:
+List the offered images in default-first order:
 
 ```bash
-MARIMOHUB_COMPUTE_IMAGE=ghcr.io/orgname/marimo-sandbox:latest,ghcr.io/orgname/marimo-gpu:latest
+MARIMOHUB_COMPUTE_IMAGE=image-a:v1,image-b:v1
 ```
 
-- **The first image is the default.** Every notebook uses it unless it chooses
-  otherwise.
-- **Notebooks pick per-notebook.** The create-notebook dialog and the notebook
-  menu's **Change base image** action offer "Default" plus each listed image.
-  Only a non-default choice is stored (in the notebook's metadata); "Default"
-  always follows the first image, even if you later reorder the list.
-- **Changes apply on the next session start.** A running kernel keeps the image
-  it booted from; stop and restart the session to switch.
-- **Removing an image from the list is safe.** A notebook still pointing at it
-  falls back to the default at session start (with a server-side warning), and
-  its stored choice can be updated to any currently-listed image.
-- The full list is served to clients via `GET /api/v1/capabilities`
-  (`sandbox_images`); `GET /api/v1/version` reports only the default.
+Choose a base image when you create a notebook or use **Change base image** later.
+The **Default** choice follows the first offered image. Editors and jobs use `base_image`.
+Apps inherit it unless you set `app_base_image`.
+To clear the app override, select **Use notebook base image** or PATCH `app_base_image` to `null`.
 
-For the `e2b` backend the same applies to `MARIMOHUB_COMPUTE_E2B_TEMPLATE`,
-which takes a comma-separated list of template ids.
+New sandboxes skip unavailable choices in this order: app override (apps only), notebook base,
+first offered image, then the compute adapter default. Each unavailable stored choice logs a
+`stored_config_fallback` warning. Running sandboxes keep their image.
 
-> With CoreWeave filesystem snapshots enabled, a notebook restoring from a
-> snapshot boots the snapshot's image — a base-image change takes effect once no
-> restore pointer exists (e.g. after the snapshot is dropped).
+CoreWeave filesystem snapshots restore their captured image. Apps with an offered override skip
+filesystem restore. For E2B, list template IDs in `MARIMOHUB_COMPUTE_E2B_TEMPLATE`.
+
+`GET /api/v1/capabilities` returns the offered list in `sandbox_images`.
+`GET /api/v1/version` reports the default.
 
 ## The contract
 
@@ -199,7 +192,7 @@ base), so the common case is a near-instant no-op.
 
 Pin marimo to a specific version so it's consistent and never silently upgrades;
 bump it deliberately. Encode the Python + marimo version in the image tag (e.g.
-`py3.13-marimo0.26.0`) so each image is traceable.
+`py3.13-marimo<VERSION>`) so each image is traceable.
 
 ## Build your own
 
@@ -210,7 +203,7 @@ directory is a ready-to-fork starting point. marimo is pinned via the
 
 ```dockerfile
 FROM python:3.13-slim
-ARG MARIMO_VERSION=0.26.0
+ARG MARIMO_VERSION
 ENV MARIMO_VERSION=${MARIMO_VERSION}
 COPY --from=ghcr.io/astral-sh/uv:0.10.9 /uv /uvx /usr/local/bin/
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
@@ -231,12 +224,19 @@ WORKDIR /workspace
 Build with a version-stamped tag, push, and point `MARIMOHUB_COMPUTE_IMAGE` at it:
 
 ```sh
-docker build --build-arg MARIMO_VERSION=0.26.0 \
-  -t ghcr.io/orgname/marimo-sandbox:py3.13-marimo0.26.0 examples/sandbox-image
-docker push ghcr.io/orgname/marimo-sandbox:py3.13-marimo0.26.0
+MARIMO_VERSION=$(node scripts/marimo-version.mjs)
+docker build --build-arg MARIMO_VERSION="$MARIMO_VERSION" \
+  -t ghcr.io/orgname/marimo-sandbox:py3.13-marimo${MARIMO_VERSION} examples/sandbox-image
+docker push ghcr.io/orgname/marimo-sandbox:py3.13-marimo${MARIMO_VERSION}
 ```
 
-To upgrade marimo, bump `MARIMO_VERSION` and rebuild. To change the pre-installed
+Renovate groups the marimo pins in one upgrade PR. Its nightly update window is midnight to 5 a.m.
+New York time.
+For a manual upgrade, run `node scripts/marimo-version.mjs --set X.Y.Z` from the repository root.
+The maintained Dockerfile supplies the repository pin. The updater also writes the defaults in the
+standalone example Dockerfile and the inline dependencies for the app-source test.
+
+To upgrade a custom image, set its `MARIMO_VERSION` build argument and rebuild. To change the pre-installed
 libraries, edit `warm/pyproject.toml`; add system libraries with extra
 `apt-get install` lines.
 

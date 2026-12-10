@@ -1,3 +1,11 @@
+import { asRecord } from '@marimo-hub/core/validation';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { toWebStream } from './streams';
+import { isIP } from 'node:net';
+import type { LookupFunction } from 'node:net';
+import { ALL, V4MAPPED } from 'node:dns';
+
 export interface PinnedAddress {
 	address: string;
 	family: number;
@@ -74,7 +82,7 @@ export function createGuardedFetch(
 						incoming.statusCode === 204 ||
 						incoming.statusCode === 304
 							? null
-							: (Readable.toWeb(incoming) as ReadableStream<Uint8Array>);
+							: toWebStream(incoming);
 					resolve(
 						new Response(responseBody, {
 							status: incoming.statusCode ?? 500,
@@ -95,16 +103,10 @@ export function createGuardedLookup(
 	resolveHost: GuardedHostResolver,
 	signal?: AbortSignal,
 ): LookupFunction {
-	return ((hostname: string, options: unknown, callback: unknown) => {
-		const cb = callback as (error: Error | null, address?: unknown, family?: number) => void;
+	return (hostname, options, cb) => {
 		void resolveHost(hostname, signal).then(
 			(addresses) => {
-				const value =
-					typeof options === 'object' && options !== null
-						? (options as { all?: boolean; family?: number; hints?: number })
-						: typeof options === 'number'
-							? { family: options }
-							: {};
+				const value = typeof options === 'number' ? { family: options } : (options ?? {});
 				const requestedFamily = value.family === 4 || value.family === 6 ? value.family : 0;
 				let candidates = requestedFamily
 					? addresses.filter(({ family }) => family === requestedFamily)
@@ -122,37 +124,35 @@ export function createGuardedLookup(
 					}
 				}
 				if (candidates.length === 0) {
-					cb(new Error('The object-store hostname did not resolve.'));
+					cb(new Error('The object-store hostname did not resolve.'), '');
 				} else if (value.all) {
 					cb(null, candidates);
 				} else {
 					cb(null, candidates[0].address, candidates[0].family);
 				}
 			},
-			(error) => {
-				const aborted =
-					(error as { name?: unknown } | null)?.name === 'AbortError' || signal?.aborted;
+			(error: unknown) => {
+				const aborted = asRecord(error)?.name === 'AbortError' || signal?.aborted;
 				const mapped = new Error(
 					aborted
 						? 'The object-store hostname resolution was canceled.'
 						: 'The object-store hostname is not permitted.',
 				);
 				if (aborted) mapped.name = 'AbortError';
-				cb(mapped);
+				cb(mapped, '');
 			},
 		);
-	}) as LookupFunction;
+	};
 }
 
 export function createPinnedLookup(pinned: PinnedAddress[]): LookupFunction {
-	return ((_hostname: string, lookupOptions: unknown, callback: unknown) => {
-		const cb = callback as (error: Error | null, address: unknown, family?: number) => void;
-		if (typeof lookupOptions === 'object' && (lookupOptions as { all?: boolean } | null)?.all) {
+	return (_hostname, lookupOptions, cb) => {
+		if (lookupOptions?.all) {
 			cb(null, pinned);
 		} else {
 			cb(null, pinned[0].address, pinned[0].family);
 		}
-	}) as LookupFunction;
+	};
 }
 
 function writeBody(
@@ -173,9 +173,3 @@ function writeBody(
 	}
 	request.destroy(new Error('The object-store request body is unsupported.'));
 }
-import { request as httpRequest } from 'node:http';
-import { request as httpsRequest } from 'node:https';
-import { Readable } from 'node:stream';
-import { isIP } from 'node:net';
-import type { LookupFunction } from 'node:net';
-import { ALL, V4MAPPED } from 'node:dns';

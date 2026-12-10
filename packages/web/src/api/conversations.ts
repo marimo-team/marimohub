@@ -6,6 +6,9 @@ import { Chat, useChat } from '@ai-sdk/react';
 import { DefaultChatTransport } from 'ai';
 import type { UIMessage } from 'ai';
 import type { paths } from '@marimo-hub/client';
+import type { ChatUpload } from '@marimo-hub/core/chat/attachments';
+import { projectPath } from './request';
+import { uploadDataUrl } from '@/lib/chatFiles';
 import { withBasePath } from '@/lib/basePath';
 import { CHAT_UI_THROTTLE_MS, CONVERSATION_POLL_MS } from '@/lib/timing';
 import { apiClient, apiData } from './client';
@@ -40,8 +43,37 @@ export function isTurnPending(conversation: Pick<Conversation, 'pending'> | unde
 	return Boolean(conversation?.pending && Date.parse(conversation.pending.expires_at) > Date.now());
 }
 
-export function toUIMessages(conversation: Pick<Conversation, 'messages'>): ChatUIMessage[] {
-	return conversation.messages.map((message) => message as ChatUIMessage);
+export function toUIMessages(
+	conversation: Pick<Conversation, 'messages' | 'id'>,
+	pid: string,
+): ChatUIMessage[] {
+	return conversation.messages.map(({ parts, ...message }) => ({
+		...message,
+		parts: [
+			...(message.metadata.attachments ?? []).map((file) => ({
+				type: 'file' as const,
+				filename: file.name,
+				mediaType: file.mediaType,
+				url: `${projectPath(pid)}/conversations/${conversation.id}/attachments/${file.id}`,
+			})),
+			...parts.map((part): ChatUIMessage['parts'][number] => {
+				if (part.type !== 'dynamic-tool') return part;
+				const { type, toolName, toolCallId, input, state } = part;
+				const tool = { type, toolName, toolCallId, input };
+				switch (state) {
+					case 'input-streaming':
+					case 'input-available':
+						return { ...tool, state };
+					case 'output-available':
+						return { ...tool, state, output: part.output };
+					case 'output-error':
+						return { ...tool, state, errorText: part.errorText ?? 'Tool execution failed' };
+					default:
+						throw new TypeError('Unknown tool state');
+				}
+			}),
+		],
+	}));
 }
 
 function streamUrl(pid: string, cid: string): string {
@@ -246,7 +278,9 @@ export function useRevokeChatPermission(pid: string) {
 	});
 }
 
-type TurnBody = { content: string } | { resume: true; acknowledge_uncertain?: boolean };
+type TurnBody =
+	| { content: string; attachments?: ChatUpload[] }
+	| { resume: true; acknowledge_uncertain?: boolean };
 
 /** Reads the API error envelope that the transport surfaces as the error message. */
 export function chatErrorMessage(error: unknown, fallback: string): string {
@@ -292,7 +326,7 @@ function createSession(
 	const cid = conversation.id;
 	const api = streamUrl(pid, cid);
 	const pending = isTurnPending(conversation);
-	const seed = toUIMessages(conversation);
+	const seed = toUIMessages(conversation, pid);
 	// A reply still in progress is re-streamed from its first chunk on reconnect,
 	// so seed without it to avoid a duplicate; when no instance replays it (204),
 	// the record poll restores the saved partial.
@@ -306,7 +340,7 @@ function createSession(
 			messages: inProgress ? seed.slice(0, -1) : seed,
 			transport: new DefaultChatTransport<ChatUIMessage>({
 				api,
-				prepareSendMessagesRequest: ({ body }) => ({ api, body: body as TurnBody }),
+				prepareSendMessagesRequest: ({ body }) => ({ api, body: body ?? {} }),
 				prepareReconnectToStreamRequest: () => ({ api }),
 			}),
 			onFinish: () => callbacks.current.onFinish?.(cid),
@@ -392,13 +426,24 @@ export function useConversationChat(
 	useEffect(() => {
 		if (!active || !conversation || conversation.id !== active.cid) return;
 		if (live || resuming || hold) return;
-		active.chat.messages = toUIMessages(conversation);
-	}, [active, conversation, live, resuming, hold]);
+		active.chat.messages = toUIMessages(conversation, pid);
+	}, [active, conversation, live, resuming, hold, pid]);
 	const { sendMessage } = helpers;
 	const send = useCallback(
-		async (content: string) => {
+		async (content: string, attachments: ChatUpload[] = []) => {
 			if (active) active.failed = false;
-			await sendMessage({ text: content }, { body: { content } satisfies TurnBody });
+			const files = attachments.map((file) => ({
+				type: 'file' as const,
+				filename: file.name,
+				mediaType: file.mediaType,
+				url: uploadDataUrl(file),
+			}));
+			await sendMessage(
+				{ text: content, files },
+				{
+					body: { content, ...(attachments.length > 0 && { attachments }) } satisfies TurnBody,
+				},
+			);
 			return !(active?.failed ?? false);
 		},
 		[active, sendMessage],

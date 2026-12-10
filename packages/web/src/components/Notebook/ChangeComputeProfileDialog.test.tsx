@@ -8,10 +8,7 @@ import { Toaster } from 'sonner';
 import { ChangeComputeProfileDialog } from './ChangeComputeProfileDialog';
 import { DEFAULT_COMPUTE_PROFILE } from './computeProfiles';
 
-const json = (data: unknown) =>
-	new Response(JSON.stringify({ success: true, data }), {
-		headers: { 'content-type': 'application/json' },
-	});
+const json = (data: unknown) => Response.json({ success: true, data });
 
 function makeFetch(
 	currentComputeProfile?: string,

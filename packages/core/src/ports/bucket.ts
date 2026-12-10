@@ -16,9 +16,13 @@ export interface BucketObject {
 
 export interface BucketObjectBody extends BucketObject {
 	text(): Promise<string>;
-	json<T = unknown>(): Promise<T>;
+	json(): Promise<unknown>;
 	/** Raw bytes of the object — required to round-trip binary files. */
 	bytes(): Promise<Uint8Array>;
+}
+
+export function parseBucketJson(text: string): unknown {
+	return JSON.parse(text);
 }
 
 export interface BucketGetOptions {
@@ -81,6 +85,7 @@ export interface BucketPutOptions {
 }
 
 export interface BucketUploadPart {
+	size?: number;
 	partNumber: number;
 	etag: string;
 }

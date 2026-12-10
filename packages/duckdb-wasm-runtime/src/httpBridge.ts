@@ -1,3 +1,4 @@
+import { isStringRecord } from '@marimo-hub/core/validation';
 import type { IcebergHttpBrokerRequest, IcebergHttpBrokerResponse } from './icebergHttpBroker';
 
 export const HTTP_BRIDGE_HEADER_BYTES = 64 * 1024;
@@ -97,7 +98,9 @@ export function waitForHttpBridge(
 	}
 	let headers: Record<string, string>;
 	try {
-		headers = JSON.parse(headerText) as Record<string, string>;
+		const parsed: unknown = JSON.parse(headerText);
+		if (!isStringRecord(parsed)) throw new TypeError('Expected string header values');
+		headers = parsed;
 	} catch {
 		throw new Error('DuckDB HTTP bridge returned invalid headers.');
 	}

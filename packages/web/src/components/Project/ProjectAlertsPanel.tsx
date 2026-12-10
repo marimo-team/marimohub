@@ -112,7 +112,7 @@ function useProjectAlertsPanelState({
 		editor?.destination?.kinds.filter((kind) => !Object.hasOwn(LABELS, kind)) ?? [];
 	const hasSelectedKinds = (editor?.kinds.length ?? 0) > 0 || unknownKinds.length > 0;
 	const selectableKindSet = new Set(selectableKinds);
-	const selectedKindSet = new Set(editor?.kinds ?? []);
+	const selectedKindSet = new Set(editor?.kinds);
 	const visibleGroups = GROUPS.map((group) => ({
 		...group,
 		kinds: group.kinds.filter((kind) => selectableKindSet.has(kind)),
@@ -146,9 +146,7 @@ function useProjectAlertsPanelState({
 					updatedAt: editor.destination.updated_at,
 					type: editor.type,
 					name: editor.name.trim(),
-					...(kindsPristine
-						? {}
-						: { kinds: [...editor.kinds, ...unknownKinds] as ProjectAlertKind[] }),
+					...(kindsPristine ? {} : { kinds: editor.kinds, retainedKinds: unknownKinds }),
 					...(editor.type === 'slack' && editor.endpoint.trim()
 						? { webhook_url: editor.endpoint.trim() }
 						: {}),
@@ -255,9 +253,10 @@ export function ProjectAlertsPanel(props: Props) {
 								<select
 									aria-label="Destination type"
 									value={editor.type}
-									onChange={(event) =>
-										setEditor({ ...editor, type: event.target.value as 'slack' | 'webhook' })
-									}
+									onChange={(event) => {
+										const type = event.target.value;
+										if (type === 'slack' || type === 'webhook') setEditor({ ...editor, type });
+									}}
 									className="h-9 rounded-md border bg-background px-3 text-sm"
 								>
 									<option value="slack">Slack</option>

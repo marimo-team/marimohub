@@ -103,7 +103,7 @@ export interface HostPlatform<
 	R extends HostRuntimeHandle,
 	S extends HostCatalogSnapshot = HostCatalogSnapshot,
 > {
-	/** Called per request and again on every stream tick, so revoked credentials end streams. */
+	/** Authenticate from headers without reading the body. Streams recheck credentials for revocation. */
 	authenticate(request: Request): Promise<P>;
 	/** Once per request after authentication; streams do not repeat it. */
 	onAuthenticated?(principal: P, context: HostRequestContext): Promise<void>;
@@ -112,6 +112,9 @@ export interface HostPlatform<
 	/** Decisions with IDs under this prefix are answered by `ensureRuntime`, not the runtime. */
 	decisionPrefix?: string;
 
+	/** When supplied, host-only subscriptions can use this record for their entire lifetime. */
+	staticHost?: { operations: readonly string[] };
+	initializeResources?(principal: P): Promise<void>;
 	catalog(principal: P, signal: AbortSignal): Promise<S>;
 	/** A cheap change token; the catalog is recomputed when it moves or on a fixed cadence. */
 	catalogVersion(principal: P): Promise<string | null>;

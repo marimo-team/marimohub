@@ -99,6 +99,19 @@ function setup(overrides: Partial<WarmPoolConfig> = {}, referenceFor?: (id: Sand
 	};
 }
 
+function setupImagePools() {
+	const profiles = ['image-a:v1', 'image-b:v1'].map((image) => ({
+		key: image,
+		name: 'small',
+		resources: {},
+		image,
+	}));
+	const w = setup({ profiles });
+	const reserve = (image: string, service = w.service) =>
+		service.reserve({ ...w.request(), profile: 'small', image });
+	return { ...w, profiles, reserve };
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 describe('warm sandbox pools', () => {
@@ -110,7 +123,7 @@ describe('warm sandbox pools', () => {
 		const connect = vi.spyOn(w.compute, 'connectExisting');
 		w.advance(5000);
 		await w.service.sweep();
-		expect(get).toHaveBeenCalledTimes(1);
+		expect(get).toHaveBeenCalledOnce();
 		expect(put).not.toHaveBeenCalled();
 		expect(connect).not.toHaveBeenCalled();
 	});
@@ -201,8 +214,8 @@ describe('warm sandbox pools', () => {
 		});
 		const claim = await claimWarm(w.service, w.request());
 		expect(claim?.sandbox).toBe(sandbox);
-		expect(sandbox.drainTimings).toHaveBeenCalledTimes(1);
-		expect(sandbox.drainCounters).toHaveBeenCalledTimes(1);
+		expect(sandbox.drainTimings).toHaveBeenCalledOnce();
+		expect(sandbox.drainCounters).toHaveBeenCalledOnce();
 		expect(claim!.sandbox.drainTimings!()).toEqual({ get_ms: 0 });
 		expect(claim!.sandbox.drainCounters!()).toEqual({ execs: 0 });
 	});
@@ -217,7 +230,7 @@ describe('warm sandbox pools', () => {
 		});
 		sandbox.drainCounters = vi.fn(() => ({}));
 		expect((await claimWarm(w.service, w.request()))?.sandbox).toBe(sandbox);
-		expect(sandbox.drainCounters).toHaveBeenCalledTimes(1);
+		expect(sandbox.drainCounters).toHaveBeenCalledOnce();
 		expect((await w.members())[0].state).toBe('claimed');
 		expect(log.mock.calls.flat().join('')).toContain('warm_pool_diagnostics_failed');
 		expect(log.mock.calls.flat().join('')).not.toContain('secret-provider-request');
@@ -360,6 +373,76 @@ describe('warm sandbox pools', () => {
 		expect((await w.members()).some((item) => item.sandbox_id === member.sandbox_id)).toBe(true);
 	});
 
+	it('creates warm sandboxes with their profile name', async () => {
+		const w = setup({ profiles: [{ key: 'app', name: 'app-large', resources: { cpu: 1 } }] });
+		const create = vi.spyOn(w.compute, 'create');
+		await w.service.sweep();
+		expect(create).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ computeProfile: 'app-large' }),
+		);
+	});
+
+	it('fills and claims separate images for the same profile', async () => {
+		const w = setupImagePools();
+		const create = vi.spyOn(w.compute, 'create');
+		await w.service.sweep();
+		expect(await w.reserve('other')).toBeUndefined();
+		for (const { image } of w.profiles) {
+			const claim = await w.reserve(image);
+			expect(claim).toBeDefined();
+			expect(create).toHaveBeenCalledWith(
+				claim!.member.sandbox_id,
+				expect.objectContaining({ image }),
+			);
+		}
+	});
+
+	it('backs off a failed image pull while the sibling image remains claimable', async () => {
+		const w = setupImagePools();
+		const [a, b] = w.profiles;
+		const create = w.compute.create.bind(w.compute);
+		let pulls = 0;
+		vi.spyOn(w.compute, 'create').mockImplementation((id, options) => {
+			const sandbox = create(id, options);
+			if (options?.image === b.image && ++pulls === 1) {
+				return {
+					...sandbox,
+					ready: async () => {
+						throw new Error('image pull failed');
+					},
+				};
+			}
+			return sandbox;
+		});
+		await w.service.sweep();
+		expect(await w.reserve(b.image)).toBeUndefined();
+		expect(await w.reserve(a.image)).toBeDefined();
+		await w.service.sweep();
+		expect(pulls).toBe(1);
+		expect(await w.reserve(a.image)).toBeDefined();
+		w.advance(5000);
+		await w.service.sweep();
+		expect(pulls).toBe(2);
+		expect(await w.reserve(b.image)).toBeDefined();
+	});
+
+	it.each(['remove', 'zero'])(
+		'drains only the affected image when targets change: %s',
+		async (change) => {
+			const w = setupImagePools();
+			const [a, b] = w.profiles;
+			await w.service.sweep();
+			const pools = (await w.service.store.read()).pools;
+			const id = (key: string) => pools.find((pool) => pool.key === key)!.members[0].sandbox_id;
+			const replica = w.replica({ profiles: change === 'remove' ? [a] : [a, { ...b, size: 0 }] });
+			expect(await w.reserve(b.image, replica)).toBeUndefined();
+			await replica.sweep();
+			expect(w.destroyed).toEqual([id(b.key)]);
+			expect((await w.reserve(a.image, replica))?.member.sandbox_id).toBe(id(a.key));
+		},
+	);
+
 	it('claims the resources requested when two profiles share a name', async () => {
 		const w = setup({
 			profiles: [
@@ -452,6 +535,11 @@ describe('warm sandbox pools', () => {
 	});
 
 	it.each([
+		{
+			name: 'zero target',
+			options: { profiles: [{ key: 'default', resources: {}, size: 0 }] },
+			remaining: 0,
+		},
 		{ name: 'disabled', options: { enabled: false }, remaining: 0 },
 		{ name: 'downsized', options: { size: 1 }, remaining: 1 },
 	])('retires $name in-flight reservations before they publish', async ({ options, remaining }) => {
@@ -1051,10 +1139,12 @@ describe('warm pool recovery races', () => {
 				finish = resolve;
 			});
 			const create = w.compute.create.bind(w.compute);
+			const exec = vi.fn(async () => execResult(true, '', ''));
 			const spy = vi.spyOn(w.compute, 'create').mockImplementation((id, options) => {
 				const instance = create(id, options);
 				return {
 					...instance,
+					exec,
 					ready: async () => {
 						await gate;
 						await instance.ready!();
@@ -1070,6 +1160,7 @@ describe('warm pool recovery races', () => {
 			await sweep;
 			finish();
 			await vi.advanceTimersByTimeAsync(0);
+			expect(exec).not.toHaveBeenCalled();
 			expect(w.live.size).toBe(1);
 			expect((await w.members())[0].state).toBe('retiring');
 			spy.mockRestore();
@@ -1121,6 +1212,40 @@ describe('warm pool failure boundaries', () => {
 		expect(
 			pools.find((pool) => pool.key === 'large')!.members.map((member) => member.sandbox_id),
 		).toContain(claim.member.sandbox_id);
+	});
+
+	it('resizes pools across replicas while preserving an assigned session and compatible idle members', async () => {
+		const app = { key: 'app', name: 'app', resources: {} };
+		const editor = { key: 'editor', name: 'editor', resources: {} };
+		const w = setup({ size: 2, profiles: [app, editor] });
+		await w.service.sweep();
+		await w.service.sweep();
+		const before = await w.service.store.read();
+		const request = { ...w.request(), profile: 'editor' };
+		const claimed = (await claimWarm(w.service, request))!;
+		await w.sessions.createSession({
+			...request.destination,
+			user_id: ACTOR,
+			sandbox_id: claimed.member.sandbox_id,
+		});
+		await w.service.handoff(claimed);
+		const profiles = [
+			{ ...app, size: 3 },
+			{ ...editor, size: 0 },
+		];
+		const resized = w.replica({ profiles });
+		expect(await resized.reserve({ ...w.request(), profile: 'editor' })).toBeUndefined();
+		await Promise.all([resized.sweep(), w.replica({ profiles }).sweep()]);
+		const pools = (await resized.store.read()).pools;
+		const apps = pools.find((pool) => pool.key === 'app')!.members;
+		expect(apps).toHaveLength(3);
+		expect(apps).toEqual(
+			expect.arrayContaining(before.pools.find((pool) => pool.key === 'app')!.members),
+		);
+		expect(pools.find((pool) => pool.key === 'editor')!.members).toMatchObject([
+			{ sandbox_id: claimed.member.sandbox_id, state: 'claimed', assigned: true },
+		]);
+		expect(w.destroyed).toHaveLength(1);
 	});
 
 	it('does not contact compute when the creation reservation cannot be persisted', async () => {
@@ -1350,7 +1475,7 @@ describe('warm pool failure boundaries', () => {
 			w.advance(300_001);
 			const sweep = w.service.sweep();
 			await vi.advanceTimersByTimeAsync(0);
-			expect(sandbox.ready).toHaveBeenCalledTimes(1);
+			expect(sandbox.ready).toHaveBeenCalledOnce();
 			const claim = (await claimWarm(w.replica(), w.request()))!;
 			await vi.advanceTimersByTimeAsync(5_000);
 			await sweep;
@@ -1584,6 +1709,79 @@ describe('warm pool failure boundaries', () => {
 		expect((await w.members())[0].state).toBe('retiring');
 	});
 
+	it('gives the creation probe the creation budget, not the 2s claim budget', async () => {
+		// A pod on a node that just joined can take seconds to open its first exec stream.
+		vi.useFakeTimers();
+		try {
+			const w = setup({ creationTimeoutMs: 10_000 });
+			const create = w.compute.create.bind(w.compute);
+			const exec = vi.fn(
+				() =>
+					new Promise<ReturnType<typeof execResult>>((resolve) =>
+						setTimeout(() => resolve(execResult(true, '', '')), 3_000),
+					),
+			);
+			vi.spyOn(w.compute, 'create').mockImplementation((id, options) => ({
+				...create(id, options),
+				exec,
+			}));
+			const sweep = w.service.sweep();
+			await vi.advanceTimersByTimeAsync(3_000);
+			await sweep;
+			expect(exec).toHaveBeenCalledWith('true', { timeout: 10_000 });
+			expect((await w.members())[0].state).toBe('ready');
+			expect(w.destroyed).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('reclaims a sandbox when its first exec outlasts the remaining creation budget', async () => {
+		vi.useFakeTimers();
+		try {
+			const w = setup({ creationTimeoutMs: 10_000 });
+			const create = w.compute.create.bind(w.compute);
+			const probe = Promise.withResolvers<ReturnType<typeof execResult>>();
+			const exec = vi.fn(() => probe.promise);
+			const writeFiles = vi.fn(async () => {});
+			w.compute.create = (id, options) => {
+				const instance = create(id, options);
+				return {
+					...instance,
+					ready: async () => {
+						await new Promise<void>((resolve) => setTimeout(resolve, 8_000));
+						await instance.ready!();
+					},
+					exec,
+					writeFiles,
+				};
+			};
+			const service = new WarmPoolService(
+				w.service.store,
+				w.compute,
+				w.sessions,
+				w.config,
+				undefined,
+				Date.now,
+				undefined,
+				{ launcher: 'bridge.py', files: [{ name: 'bridge.py', content: 'launcher' }] },
+			);
+			const sweep = service.sweep();
+			await vi.advanceTimersByTimeAsync(8_000);
+			expect(exec).toHaveBeenCalledExactlyOnceWith('true', { timeout: 2_000 });
+			await vi.advanceTimersByTimeAsync(2_000);
+			await sweep;
+			probe.resolve(execResult(true, '', ''));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(writeFiles).not.toHaveBeenCalled();
+			expect(exec).toHaveBeenCalledOnce();
+			expect(w.destroyed).toContain(w.created[0]);
+			expect(await w.members()).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('rejects a booted sandbox whose command probe fails', async () => {
 		const w = setup();
 		const create = w.compute.create.bind(w.compute);
@@ -1781,10 +1979,9 @@ it.each([false, true])(
 			{ launcher: 'bridge.py', files: [{ name: 'bridge.py', content: 'launcher' }] },
 		);
 		await service.sweep();
-		expect(writes).toHaveBeenCalledOnce();
 		const member = (await w.members())[0];
 		const path = `/tmp/marimohub-bridge/${member.sandbox_id}/bridge.py`;
-		expect(writes).toHaveBeenCalledWith([{ path, content: 'launcher' }]);
+		expect(writes).toHaveBeenCalledExactlyOnceWith([{ path, content: 'launcher' }]);
 		expect(exec).toHaveBeenCalledWith(`python '${mapped ? '/mapped' : ''}${path}' --install-only`, {
 			timeout: 10_000,
 			maxOutputBytes: 4096,
@@ -1884,20 +2081,28 @@ it.each(['resolve', 'reject'] as const)(
 );
 
 it('logs pool capacity at most once a minute', async () => {
-	const w = setup();
+	const w = setup({
+		profiles: [
+			{ key: 'app', name: 'app', resources: {}, size: 2 },
+			{ key: 'editor', name: 'editor', resources: {}, size: 0 },
+		],
+	});
 	const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 	const capacity = () =>
 		log.mock.calls
 			.map(([line]) => JSON.parse(line) as Record<string, unknown>)
 			.filter((event) => event.event === 'warm_pool_capacity');
 	await w.service.sweep();
-	expect(capacity()).toHaveLength(1);
+	expect(capacity()).toMatchObject([
+		{ profile: 'app', ready: 2, target: 2 },
+		{ profile: 'editor', ready: 0, target: 0 },
+	]);
 	for (let tick = 0; tick < 11; tick++) {
 		w.advance(5000);
 		await w.service.sweep();
 	}
-	expect(capacity()).toHaveLength(1);
+	expect(capacity()).toHaveLength(2);
 	w.advance(5000);
 	await w.service.sweep();
-	expect(capacity()).toHaveLength(2);
+	expect(capacity()).toHaveLength(4);
 });

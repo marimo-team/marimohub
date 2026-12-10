@@ -1,6 +1,15 @@
+import { RunId, JobId } from '@marimo-hub/core/ids';
+import type { NotebookId } from '@marimo-hub/core/ids';
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServices, paths, SandboxId } from '@marimo-hub/core';
-import type { JobRun, ProjectId, SandboxProvider, UserId } from '@marimo-hub/core';
+import type {
+	AuthorizationAction,
+	JobRun,
+	ProjectId,
+	SandboxProvider,
+	UserId,
+} from '@marimo-hub/core';
 import { ACTOR, uid } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import { DEFAULT_JOBS_CONFIG } from '../context';
@@ -20,7 +29,7 @@ describe('Job routes', () => {
 	let request: ReturnType<typeof createTestApi>['request'];
 	let services: ReturnType<typeof createServices>;
 	let pid: ProjectId;
-	let nid: string;
+	let nid: NotebookId;
 	let destroyed: string[];
 
 	const as = (userId: UserId) => createTestApi({ bucket, userId, compute }).request;
@@ -60,8 +69,10 @@ describe('Job routes', () => {
 		}).request;
 
 	const base = (notebookId = nid) => `/projects/${pid}/notebooks/${notebookId}/jobs`;
-	const createJob = async (body: Record<string, unknown> = { name: 'nightly' }, who = request) =>
-		expectOk<any>(await who('POST', base(), body), 201);
+	const createJob = async (body: Record<string, unknown> = { name: 'nightly' }, who = request) => {
+		const job = await expectOk(await who('POST', base(), body), 'jobs.create', 201);
+		return { ...job, id: JobId.parse(job.id) };
+	};
 
 	it('isolates consumer submissions and applies current sharing and execution policies', async () => {
 		const other = uid('viewer-2');
@@ -72,13 +83,22 @@ describe('Job routes', () => {
 		const url = `${base()}/${job.id}`;
 		const body = { parameters: { value: '42' }, tags: { app: 'someone-elses-app' } };
 		const headers = { 'Idempotency-Key': 'same-key' };
-		const a = await expectOk<any>(await first('POST', `${url}/runs`, body, headers), 201);
-		const b = await expectOk<any>(await second('POST', `${url}/runs`, body, headers), 201);
+		const a = await expectOk(
+			await first('POST', `${url}/runs`, body, headers),
+			'jobs.runs.trigger',
+			201,
+		);
+		const b = await expectOk(
+			await second('POST', `${url}/runs`, body, headers),
+			'jobs.runs.trigger',
+			201,
+		);
 		expect(a.triggered_by).toBe(VIEWER);
 		expect(b.triggered_by).toBe(other);
 		expect(a.run_id).not.toBe(b.run_id);
 		expect(
-			(await expectOk<any>(await first('POST', `${url}/runs`, body, headers), 201)).run_id,
+			(await expectOk(await first('POST', `${url}/runs`, body, headers), 'jobs.runs.trigger', 201))
+				.run_id,
 		).toBe(a.run_id);
 		await expectError(await second('GET', `${url}/runs/${a.run_id}`), 404);
 		expect(await expectPage(await second('GET', `${url}/runs`))).toHaveLength(1);
@@ -91,32 +111,34 @@ describe('Job routes', () => {
 		await expectError(await second('PATCH', url, { consumer_history: 'shared' }), 403);
 		await expectError(await second('DELETE', url, undefined, { 'if-match': job.updated_at }), 403);
 		await expectOk(await request('PATCH', url, { consumer_history: 'shared' }));
-		const shared = await expectOk<any>(await second('GET', `${url}/runs/${a.run_id}`));
+		const shared = await expectOk(await second('GET', `${url}/runs/${a.run_id}`), 'jobs.runs.get');
 		expect(shared.parameters).toBeUndefined();
-		expect((await expectOk<any>(await first('GET', `${url}/runs/${a.run_id}`))).parameters).toEqual(
-			body.parameters,
-		);
-		const stored = await services.jobRuns.getRun(pid, nid as never, job.id, a.run_id);
+		expect(
+			(await expectOk(await first('GET', `${url}/runs/${a.run_id}`), 'jobs.runs.get')).parameters,
+		).toEqual(body.parameters);
+		const stored = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(a.run_id));
 		await services.jobRuns.transition(stored, 'fail', () => ({
 			error: { code: 'FAILED', message: 'Owner diagnostic' },
 		}));
 		expect(
-			(await expectOk<any>(await second('GET', `${url}/runs/${a.run_id}`))).error,
+			(await expectOk(await second('GET', `${url}/runs/${a.run_id}`), 'jobs.runs.get')).error,
 		).toBeUndefined();
 		expect(
-			(await expectOk<any>(await first('GET', `${url}/runs/${a.run_id}`))).error?.message,
+			(await expectOk(await first('GET', `${url}/runs/${a.run_id}`), 'jobs.runs.get')).error
+				?.message,
 		).toBe('Owner diagnostic');
 		const before = a.source_version_id;
-		await services.notebooks.updateNotebook(pid, nid as never, { code: 'new source' }, ACTOR);
-		const reused = await expectOk<any>(
+		await services.notebooks.updateNotebook(pid, nid, { code: 'new source' }, ACTOR);
+		const reused = await expectOk(
 			await second('POST', `${url}/runs`, { parameters: body.parameters }),
+			'jobs.runs.trigger',
 			201,
 		);
 		expect(reused.triggered_by).toBe(other);
 		expect(reused.source_version_id).not.toBe(before);
 
 		expect(
-			(await expectOk<any>(await second('GET', `${url}/runs/${a.run_id}`))).parameters,
+			(await expectOk(await second('GET', `${url}/runs/${a.run_id}`), 'jobs.runs.get')).parameters,
 		).toEqual(body.parameters);
 		await expectError(await first('GET', `${url}/runs/${a.run_id}/logs`), 403);
 		await expectOk(
@@ -140,7 +162,7 @@ describe('Job routes', () => {
 			consumer_history: history,
 		});
 		const url = `${base()}/${job.id}`;
-		const run = await expectOk<any>(await request('POST', `${url}/runs`), 201);
+		const run = await expectOk(await request('POST', `${url}/runs`), 'jobs.runs.trigger', 201);
 		const consumer = as(VIEWER);
 		const read = await consumer('GET', `${url}/runs/${run.run_id}`);
 		if (history === 'shared') await expectOk(read);
@@ -169,12 +191,14 @@ describe('Job routes', () => {
 		const restricted = await createJob({ name: 'restricted' });
 		const consumer = as(VIEWER);
 		const body = { tags: { app: 'same-app' } };
-		const hidden = await expectOk<any>(
+		const hidden = await expectOk(
 			await request('POST', `${base()}/${restricted.id}/runs`, body),
+			'jobs.runs.trigger',
 			201,
 		);
-		const own = await expectOk<any>(
+		const own = await expectOk(
 			await consumer('POST', `${base()}/${allowed.id}/runs`, body),
+			'jobs.runs.trigger',
 			201,
 		);
 		await expectError(await consumer('POST', `${base()}/${restricted.id}/runs`, body), 403);
@@ -184,9 +208,15 @@ describe('Job routes', () => {
 		);
 		const results = await expectPage(
 			await consumer('GET', `/projects/${pid}/runs?tag_key=app&tag_value=same-app`),
+			'projects.runs.list',
 		);
 		expect(results.map((run) => run.run_id)).toEqual([own.run_id]);
-		const stored = await services.jobRuns.getRun(pid, nid as never, restricted.id, hidden.run_id);
+		const stored = await services.jobRuns.getRun(
+			pid,
+			nid,
+			restricted.id,
+			RunId.parse(hidden.run_id),
+		);
 		await services.jobRuns.putOutputs(stored, {
 			html: '<p>private output</p>',
 			logs: 'private log',
@@ -220,34 +250,54 @@ describe('Job routes', () => {
 		expect(await expectOk(await request('GET', `${base()}/${job.id}`))).toEqual(job);
 	});
 
-	it.each([
+	const executionGrants = [
 		{ actions: ['project.read'], allowed: false },
 		{ actions: ['app.read'], allowed: false },
 		{ actions: ['project.read', 'job.trigger'], allowed: true },
 		{ actions: ['app.read', 'job.trigger'], allowed: true },
 		{ actions: ['notebook.write'], allowed: true },
-	] as const)('requires an execution grant for $actions', async ({ actions, allowed }) => {
-		const job = await createJob({ name: 'consumer', consumer_execution: true });
-		const scoped = (grants: typeof actions | readonly ['project.read']) =>
-			createTestApi({
-				bucket,
-				subject: {
-					credential: {
-						kind: 'personal-access-token',
-						id: 'scoped',
-						grant: { actions: [...grants], projects: [pid] },
-					},
+	] as const;
+	const scoped = (actions: readonly AuthorizationAction[]) =>
+		createTestApi({
+			bucket,
+			subject: {
+				credential: {
+					kind: 'personal-access-token',
+					id: 'scoped',
+					grant: { actions: [...actions], projects: [pid] },
 				},
-			}).request;
-		const url = `${base()}/${job.id}/runs`;
-		const headers = { 'Idempotency-Key': 'scoped-run' };
-		const response = await scoped(actions)('POST', url, {}, headers);
-		if (allowed) {
-			await expectOk(response, 201);
-			await expectError(await scoped(['project.read'])('POST', url, {}, headers), 403);
-		} else await expectError(response, 403);
-		expect(await expectPage(await request('GET', url))).toHaveLength(allowed ? 1 : 0);
-	});
+			},
+		}).request;
+
+	it.each(executionGrants)(
+		'requires an execution grant for $actions',
+		async ({ actions, allowed }) => {
+			const job = await createJob({ name: 'consumer', consumer_execution: true });
+			const url = `${base()}/${job.id}/runs`;
+			const headers = { 'Idempotency-Key': 'scoped-run' };
+			const response = await scoped(actions)('POST', url, {}, headers);
+			if (allowed) {
+				await expectOk(response, 201);
+				await expectError(await scoped(['project.read'])('POST', url, {}, headers), 403);
+			} else await expectError(response, 403);
+			expect(await expectPage(await request('GET', url))).toHaveLength(allowed ? 1 : 0);
+		},
+	);
+
+	it.each(executionGrants)(
+		'checks $actions before stopping the credential owner’s run',
+		async ({ actions, allowed }) => {
+			const job = await createJob();
+			const url = `${base()}/${job.id}/runs`;
+			const run = await expectOk(await request('POST', url), 'jobs.runs.trigger', 201);
+			const response = await scoped(actions)('POST', `${url}/${run.run_id}/cancel`);
+			if (allowed) await expectOk(response);
+			else await expectError(response, 403);
+			expect(await expectOk(await request('GET', `${url}/${run.run_id}`))).toMatchObject({
+				status: allowed ? 'cancelled' : 'queued',
+			});
+		},
+	);
 
 	it('does not let a job.trigger grant bypass source visibility or project scope', async () => {
 		const job = await createJob({ name: 'consumer', consumer_execution: true });
@@ -292,17 +342,20 @@ describe('Job routes', () => {
 			created_by: ACTOR,
 		});
 
-		expect((await expectPage(await request('GET', base()))).map((j) => j.id)).toEqual([created.id]);
+		expect((await expectPage(await request('GET', base()), 'jobs.list')).map((j) => j.id)).toEqual([
+			created.id,
+		]);
 		const read = await request('GET', `${base()}/${created.id}`);
 		expect(read.headers.get('etag')).toBe(`"${created.updated_at}"`);
 
-		const updated = await expectOk<any>(
+		const updated = await expectOk(
 			await request(
 				'PATCH',
 				`${base()}/${created.id}`,
 				{ enabled: false, schedule: null, parameters: null },
 				{ 'if-match': created.updated_at },
 			),
+			'jobs.update',
 		);
 		expect(updated).toMatchObject({ enabled: false });
 		expect(updated.schedule).toBeUndefined();
@@ -346,13 +399,12 @@ describe('Job routes', () => {
 		const ordered = [...jobs].sort(
 			(a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
 		);
-		const first = await expectOk<{ items: any[]; next_cursor: string | null }>(
-			await request('GET', `${base()}?limit=2`),
-		);
+		const first = await expectOk(await request('GET', `${base()}?limit=2`), 'jobs.list');
 		expect(first.items.map((job) => job.id)).toEqual(ordered.slice(0, 2).map((job) => job.id));
 		expect(first.next_cursor).not.toBeNull();
-		const second = await expectOk<{ items: any[]; next_cursor: string | null }>(
+		const second = await expectOk(
 			await request('GET', `${base()}?limit=2&cursor=${encodeURIComponent(first.next_cursor!)}`),
+			'jobs.list',
 		);
 		expect(second.items.map((job) => job.id)).toEqual([ordered[2].id]);
 		expect(second.next_cursor).toBeNull();
@@ -423,7 +475,11 @@ describe('Job routes', () => {
 			'FORBIDDEN',
 		);
 
-		const run = await expectOk<any>(await editor('POST', `${base()}/${job.id}/runs`), 201);
+		const run = await expectOk(
+			await editor('POST', `${base()}/${job.id}/runs`),
+			'jobs.runs.trigger',
+			201,
+		);
 		expect(run).toMatchObject({ status: 'queued', trigger: 'manual', triggered_by: EDITOR });
 		// Sharing does not grant log access or cancellation.
 		expect(await expectPage(await viewer('GET', `${base()}/${job.id}/runs`))).toHaveLength(1);
@@ -443,21 +499,30 @@ describe('Job routes', () => {
 
 	it('triggers a run without provisioning and lists runs newest first', async () => {
 		const job = await createJob({ name: 'manual', timeout_seconds: 120, parameters: { a: '1' } });
-		const first = await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201);
-		const second = await expectOk<any>(
+		const first = await expectOk(
+			await request('POST', `${base()}/${job.id}/runs`),
+			'jobs.runs.trigger',
+			201,
+		);
+		const second = await expectOk(
 			await request('POST', `${base()}/${job.id}/runs`, { parameters: { a: '2' } }),
+			'jobs.runs.trigger',
 			201,
 		);
 		expect(first).toMatchObject({ status: 'queued', timeout_seconds: 120, parameters: { a: '1' } });
 		expect(second.parameters).toEqual({ a: '2' });
 		expect(first.source_version_id).toMatch(/^ver_/);
 		expect(destroyed).toEqual([]);
-		expect(await bucket.head(paths.jobRunMarker(pid, first.run_id))).not.toBeNull();
+		expect(await bucket.head(paths.jobRunMarker(pid, RunId.parse(first.run_id)))).not.toBeNull();
 
-		const runs = await expectPage<any>(await request('GET', `${base()}/${job.id}/runs`));
+		const runs = await expectPage(
+			await request('GET', `${base()}/${job.id}/runs`),
+			'jobs.runs.list',
+		);
 		expect(runs.map((r) => r.run_id)).toEqual([second.run_id, first.run_id]);
-		const page = await expectOk<{ items: any[]; next_cursor: string | null }>(
+		const page = await expectOk(
 			await request('GET', `${base()}/${job.id}/runs?limit=1`),
+			'jobs.runs.list',
 		);
 		expect(page.items.map((r) => r.run_id)).toEqual([second.run_id]);
 		expect(page.next_cursor).not.toBeNull();
@@ -466,12 +531,14 @@ describe('Job routes', () => {
 	it('replays a trigger with the same Idempotency-Key', async () => {
 		const job = await createJob();
 		const headers = { 'idempotency-key': 'trigger-1' };
-		const a = await expectOk<any>(
+		const a = await expectOk(
 			await request('POST', `${base()}/${job.id}/runs`, undefined, headers),
+			'jobs.runs.trigger',
 			201,
 		);
-		const b = await expectOk<any>(
+		const b = await expectOk(
 			await request('POST', `${base()}/${job.id}/runs`, undefined, headers),
+			'jobs.runs.trigger',
 			201,
 		);
 		expect(b.run_id).toBe(a.run_id);
@@ -481,7 +548,7 @@ describe('Job routes', () => {
 	it('accepts bounded cooperative grace without destroying a running sandbox', async () => {
 		const job = await createJob();
 		const run = await services.jobRuns.enqueue({
-			job,
+			job: await services.jobs.getJob(pid, nid, job.id),
 			trigger: 'manual',
 			triggeredBy: ACTOR,
 			timeoutSeconds: 600,
@@ -492,26 +559,36 @@ describe('Job routes', () => {
 		await services.jobRuns.transition(run, 'start');
 		const url = `${base()}/${job.id}/runs/${run.run_id}/cancel`;
 		await expectError(await request('POST', url, { grace_seconds: 301 }), 422);
-		const stopped = await expectOk<any>(await request('POST', url, { grace_seconds: 30 }));
+		const stopped = await expectOk(
+			await request('POST', url, { grace_seconds: 30 }),
+			'jobs.runs.cancel',
+		);
 		expect(stopped.status).toBe('running');
 		expect(stopped.stop_request).toBeDefined();
 		expect(destroyed).toEqual([]);
-		expect((await expectOk<any>(await request('POST', url))).status).toBe('cancelled');
+		expect((await expectOk(await request('POST', url), 'jobs.runs.cancel')).status).toBe(
+			'cancelled',
+		);
 		expect(destroyed).toHaveLength(1);
 	});
 
 	it('cancels an active run and destroys its sandbox', async () => {
 		const job = await createJob();
-		const queued = await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201);
+		const queued = await expectOk(
+			await request('POST', `${base()}/${job.id}/runs`),
+			'jobs.runs.trigger',
+			201,
+		);
 		const sandboxId = SandboxId.parse('sb-0123456789abcdef');
-		const jobDefinition = await services.jobs.getJob(pid, nid as never, job.id);
+		const jobDefinition = await services.jobs.getJob(pid, nid, job.id);
 		await services.jobRuns.transition(
 			{ ...jobDefinition, run_id: queued.run_id, job_id: job.id } as unknown as JobRun,
 			'provision',
 			() => ({ sandbox_id: sandboxId }),
 		);
-		const cancelled = await expectOk<any>(
+		const cancelled = await expectOk(
 			await request('POST', `${base()}/${job.id}/runs/${queued.run_id}/cancel`),
+			'jobs.runs.cancel',
 		);
 		expect(cancelled).toMatchObject({ status: 'cancelled', cancelled_by: ACTOR });
 		expect(destroyed).toEqual([sandboxId]);
@@ -520,8 +597,9 @@ describe('Job routes', () => {
 		).filter((event) => event.event === 'job.run.finish' && event.run_id === queued.run_id);
 		expect(finishEvents).toHaveLength(1);
 		expect(finishEvents[0]).toMatchObject({ status: 'cancelled', actor: ACTOR });
-		const again = await expectOk<any>(
+		const again = await expectOk(
 			await request('POST', `${base()}/${job.id}/runs/${queued.run_id}/cancel`),
+			'jobs.runs.cancel',
 		);
 		expect(again.status).toBe('cancelled');
 		expect(destroyed).toHaveLength(1);
@@ -529,10 +607,15 @@ describe('Job routes', () => {
 
 	it('audits cancellation of a queued run as a terminal finish', async () => {
 		const job = await createJob();
-		const queued = await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201);
+		const queued = await expectOk(
+			await request('POST', `${base()}/${job.id}/runs`),
+			'jobs.runs.trigger',
+			201,
+		);
 
-		const cancelled = await expectOk<any>(
+		const cancelled = await expectOk(
 			await request('POST', `${base()}/${job.id}/runs/${queued.run_id}/cancel`),
+			'jobs.runs.cancel',
 		);
 
 		expect(cancelled).toMatchObject({ status: 'cancelled', cancelled_by: ACTOR });
@@ -548,13 +631,17 @@ describe('Job routes', () => {
 
 	it('deleting a job cancels its active runs first', async () => {
 		const job = await createJob();
-		const queued = await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201);
+		const queued = await expectOk(
+			await request('POST', `${base()}/${job.id}/runs`),
+			'jobs.runs.trigger',
+			201,
+		);
 		await expectOk(
 			await request('DELETE', `${base()}/${job.id}`, undefined, {
 				'if-match': job.updated_at,
 			}),
 		);
-		expect(await bucket.head(paths.jobRunMarker(pid, queued.run_id))).toBeNull();
+		expect(await bucket.head(paths.jobRunMarker(pid, RunId.parse(queued.run_id)))).toBeNull();
 		expect(await services.jobRuns.listActive()).toEqual([]);
 	});
 
@@ -562,7 +649,11 @@ describe('Job routes', () => {
 		const job = await createJob();
 		const other = await createJob({ name: 'other' });
 		await expectOk(await request('POST', `${base()}/${job.id}/runs`), 201);
-		const kept = await expectOk<any>(await request('POST', `${base()}/${other.id}/runs`), 201);
+		const kept = await expectOk(
+			await request('POST', `${base()}/${other.id}/runs`),
+			'jobs.runs.trigger',
+			201,
+		);
 		await expectOk(
 			await request('DELETE', `${base()}/${job.id}`, undefined, {
 				'if-match': job.updated_at,
@@ -577,8 +668,12 @@ describe('Job routes', () => {
 
 	it('finishes deletion after repeated finish-audit failures', async () => {
 		const job = await createJob();
-		const queued = await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201);
-		const run = await services.jobRuns.getRun(pid, nid as never, job.id, queued.run_id);
+		const queued = await expectOk(
+			await request('POST', `${base()}/${job.id}/runs`),
+			'jobs.runs.trigger',
+			201,
+		);
+		const run = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(queued.run_id));
 		const sandboxId = SandboxId.parse('sb-0123456789abcdef');
 		await services.jobRuns.transition(run, 'provision', () => ({ sandbox_id: sandboxId }));
 
@@ -601,14 +696,18 @@ describe('Job routes', () => {
 
 		expect(finishAttempts).toBe(3);
 		expect(destroyed).toEqual([sandboxId]);
-		expect(await bucket.head(paths.jobRunMarker(pid, queued.run_id))).toBeNull();
+		expect(await bucket.head(paths.jobRunMarker(pid, RunId.parse(queued.run_id)))).toBeNull();
 		await expectError(await api.request('GET', `${base()}/${job.id}`), 404, 'NOT_FOUND');
 	});
 
 	it('rejects a trigger that overlaps deletion', async () => {
 		const job = await createJob();
-		const queued = await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201);
-		const run = await services.jobRuns.getRun(pid, nid as never, job.id, queued.run_id);
+		const queued = await expectOk(
+			await request('POST', `${base()}/${job.id}/runs`),
+			'jobs.runs.trigger',
+			201,
+		);
+		const run = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(queued.run_id));
 		await services.jobRuns.transition(run, 'provision', () => ({
 			sandbox_id: SandboxId.parse('sb-0123456789abcdef'),
 		}));
@@ -641,12 +740,16 @@ describe('Job routes', () => {
 
 	it('serves run output raw and logs to editors, enveloped 404 when absent', async () => {
 		const job = await createJob();
-		const queued = await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201);
+		const queued = await expectOk(
+			await request('POST', `${base()}/${job.id}/runs`),
+			'jobs.runs.trigger',
+			201,
+		);
 		const runPath = `${base()}/${job.id}/runs/${queued.run_id}`;
 		await expectError(await request('GET', `${runPath}/html`), 404, 'NO_RUN_OUTPUT');
 		await expectError(await request('GET', `${runPath}/logs`), 404, 'NO_RUN_OUTPUT');
 
-		const run = await services.jobRuns.getRun(pid, nid as never, job.id, queued.run_id);
+		const run = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(queued.run_id));
 		await services.jobRuns.putOutputs(run, { html: '<html>out</html>', logs: 'line 1' });
 
 		const html = await request('GET', `${runPath}/html`);
@@ -668,7 +771,11 @@ describe('Job routes', () => {
 	it('404s a run under a different job', async () => {
 		const a = await createJob({ name: 'a' });
 		const b = await createJob({ name: 'b' });
-		const run = await expectOk<any>(await request('POST', `${base()}/${a.id}/runs`), 201);
+		const run = await expectOk(
+			await request('POST', `${base()}/${a.id}/runs`),
+			'jobs.runs.trigger',
+			201,
+		);
 		await expectError(
 			await request('GET', `${base()}/${b.id}/runs/${run.run_id}`),
 			404,
@@ -678,7 +785,7 @@ describe('Job routes', () => {
 
 	it('hides jobs of a deleted notebook', async () => {
 		const job = await createJob();
-		await services.notebooks.deleteNotebook(pid, nid as never, ACTOR);
+		await services.notebooks.deleteNotebook(pid, nid, ACTOR);
 		await expectError(await request('GET', `${base()}/${job.id}`), 404, 'NOT_FOUND');
 		await expectError(await request('POST', `${base()}/${job.id}/runs`), 404, 'NOT_FOUND');
 	});
@@ -691,7 +798,7 @@ describe('Job routes', () => {
 			const url = `${base()}/${job.id}/runs`;
 			for (let i = 0; i < 20; i++) await expectOk(await api('POST', url), 201);
 			await expectError(await api('POST', url), 429, 'RESOURCE_EXHAUSTED');
-			const capabilities = await expectOk<any>(await api('GET', '/capabilities'));
+			const capabilities = await expectOk(await api('GET', '/capabilities'), 'capabilities');
 			expect(capabilities.jobs.max_queued_runs_per_job).toBe(20);
 		},
 	);
@@ -699,9 +806,7 @@ describe('Job routes', () => {
 	it('bounds concurrent manual triggers atomically', async () => {
 		const job = await createJob();
 		const responses = await Promise.all(
-			Array.from({ length: 24 }, () =>
-				Promise.resolve(request('POST', `${base()}/${job.id}/runs`)),
-			),
+			Array.from({ length: 24 }, async () => request('POST', `${base()}/${job.id}/runs`)),
 		);
 		expect(responses.filter((response) => response.status === 201)).toHaveLength(20);
 		expect(responses.filter((response) => response.status === 429)).toHaveLength(4);
@@ -713,26 +818,27 @@ describe('Job routes', () => {
 		const job = await createJob();
 		const url = `${base()}/${job.id}/runs`;
 		const responses = await Promise.all(
-			Array.from({ length: 100 }, (_, i) =>
-				Promise.resolve(
-					replicas[i % 2]('POST', url, undefined, { 'idempotency-key': `burst-${i}` }),
-				),
+			Array.from({ length: 100 }, async (_, i) =>
+				replicas[i % 2]('POST', url, undefined, { 'idempotency-key': `burst-${i}` }),
 			),
 		);
-		const runs = await Promise.all(responses.map((response) => expectOk<any>(response, 201)));
+		const runs = await Promise.all(
+			responses.map((response) => expectOk(response, 'jobs.runs.trigger', 201)),
+		);
 		expect(new Set(runs.map((run) => run.run_id)).size).toBe(100);
 		expect(runs.every((run) => run.status === 'queued')).toBe(true);
 		await expectError(await replicas[0]('POST', url), 429, 'RESOURCE_EXHAUSTED');
-		const replay = await expectOk<any>(
+		const replay = await expectOk(
 			await replicas[1]('POST', url, undefined, {
 				'idempotency-key': 'burst-0',
 			}),
+			'jobs.runs.trigger',
 			201,
 		);
 		expect(replay.run_id).toBe(runs[0].run_id);
 		await expectOk(await replicas[0]('POST', `${url}/${runs[0].run_id}/cancel`));
 		await expectOk(await replicas[1]('POST', url), 201);
-		const capabilities = await expectOk<any>(await replicas[0]('GET', '/capabilities'));
+		const capabilities = await expectOk(await replicas[0]('GET', '/capabilities'), 'capabilities');
 		expect(capabilities.jobs.max_queued_runs_per_job).toBe(100);
 	}, 30_000);
 
@@ -742,23 +848,28 @@ describe('Job routes', () => {
 			const url = `${base()}/${job.id}/runs`;
 			const high = withLimit(3);
 			const runs = [];
-			for (let i = 0; i < 3; i++) runs.push(await expectOk<JobRun>(await high('POST', url), 201));
+			for (let i = 0; i < 3; i++)
+				runs.push(await expectOk(await high('POST', url), 'jobs.runs.trigger', 201));
 			const low = withLimit(1);
 			await expectError(await low('POST', url), 429, 'RESOURCE_EXHAUSTED');
 			expect(
-				(await expectPage<JobRun>(await low('GET', url))).every((run) => run.status === 'queued'),
+				(await expectPage(await low('GET', url), 'jobs.runs.list')).every(
+					(run) => run.status === 'queued',
+				),
 			).toBe(true);
 			for (const run of runs) {
 				await expectError(await low('POST', url), 429, 'RESOURCE_EXHAUSTED');
 				await expectOk(await low('POST', `${url}/${run.run_id}/cancel`));
 			}
-			expect((await expectOk<JobRun>(await low('POST', url), 201)).status).toBe('queued');
+			expect((await expectOk(await low('POST', url), 'jobs.runs.trigger', 201)).status).toBe(
+				'queued',
+			);
 		});
 
 		it('counts scheduled runs and delayed retries while isolating each job queue', async () => {
 			const job = await createJob();
 			const other = await createJob({ name: 'other' });
-			const definition = await services.jobs.getJob(pid, nid as never, job.id);
+			const definition = await services.jobs.getJob(pid, nid, job.id);
 			const scheduled = await services.jobRuns.enqueue({
 				job: definition,
 				trigger: 'schedule',
@@ -793,14 +904,16 @@ describe('Job routes', () => {
 				const job = await createJob();
 				const limited = withLimit(1);
 				const url = `${base()}/${job.id}/runs`;
-				const accepted = await expectOk<JobRun>(await limited('POST', url), 201);
-				const run = await services.jobRuns.getRun(pid, nid as never, job.id, accepted.run_id);
+				const accepted = await expectOk(await limited('POST', url), 'jobs.runs.trigger', 201);
+				const run = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(accepted.run_id));
 				for (const event of events) await services.jobRuns.transition(run, event);
-				expect((await services.jobRuns.getRun(pid, nid as never, job.id, run.run_id)).status).toBe(
-					status,
-				);
+				expect(
+					(await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(run.run_id))).status,
+				).toBe(status);
 				expect(await bucket.head(paths.jobRunMarker(pid, run.run_id))).not.toBeNull();
-				expect((await expectOk<JobRun>(await limited('POST', url), 201)).status).toBe('queued');
+				expect((await expectOk(await limited('POST', url), 'jobs.runs.trigger', 201)).status).toBe(
+					'queued',
+				);
 				await expectError(await limited('POST', url), 429, 'RESOURCE_EXHAUSTED');
 			},
 		);
@@ -809,17 +922,15 @@ describe('Job routes', () => {
 			const job = await createJob();
 			const url = `${base()}/${job.id}/runs`;
 			const limited = withLimit(1);
-			const accepted = await expectOk<JobRun>(await limited('POST', url), 201);
+			const accepted = await expectOk(await limited('POST', url), 'jobs.runs.trigger', 201);
 			const headers = { 'idempotency-key': 'retry-after-overload' };
 			await expectError(await limited('POST', url, undefined, headers), 429, 'RESOURCE_EXHAUSTED');
 			await expectOk(await limited('POST', `${url}/${accepted.run_id}/cancel`));
 			const responses = await Promise.all(
-				Array.from({ length: 8 }, () =>
-					Promise.resolve(withLimit(1)('POST', url, undefined, headers)),
-				),
+				Array.from({ length: 8 }, async () => withLimit(1)('POST', url, undefined, headers)),
 			);
 			const retries = await Promise.all(
-				responses.map((response) => expectOk<JobRun>(response, 201)),
+				responses.map((response) => expectOk(response, 'jobs.runs.trigger', 201)),
 			);
 			expect(new Set(retries.map((run) => run.run_id)).size).toBe(1);
 			expect(retries[0].run_id).not.toBe(accepted.run_id);
@@ -828,7 +939,7 @@ describe('Job routes', () => {
 	});
 
 	it('advertises the job limits on capabilities', async () => {
-		const capabilities = await expectOk<any>(await request('GET', '/capabilities'));
+		const capabilities = await expectOk(await request('GET', '/capabilities'), 'capabilities');
 		expect(capabilities.jobs).toEqual({
 			available: true,
 			max_per_notebook: 5,
@@ -880,7 +991,7 @@ describe('Job routes', () => {
 				422,
 				'VALIDATION_ERROR',
 			);
-			expect(await expectOk<any>(await request('GET', `${base()}/${job.id}`))).toEqual(job);
+			expect(await expectOk(await request('GET', `${base()}/${job.id}`))).toEqual(job);
 		});
 
 		it('404s unknown ids and 422s malformed ones', async () => {
@@ -932,9 +1043,9 @@ describe('Job routes', () => {
 				await request('POST', `${base()}/${job.id}/runs`, { parameters: { a: '2' } }),
 				201,
 			);
-			expect((await expectOk<any>(await request('GET', `${base()}/${job.id}`))).parameters).toEqual(
-				{ a: '1' },
-			);
+			expect(
+				(await expectOk(await request('GET', `${base()}/${job.id}`), 'jobs.get')).parameters,
+			).toEqual({ a: '1' });
 		});
 
 		it('masks reads as 404 and denies writes 403 for a non-member under a members-only default role', async () => {
@@ -957,16 +1068,28 @@ describe('Job routes', () => {
 
 		it('replays a create with the same Idempotency-Key instead of creating twice', async () => {
 			const headers = { 'idempotency-key': 'create-1' };
-			const a = await expectOk<any>(await request('POST', base(), { name: 'once' }, headers), 201);
-			const b = await expectOk<any>(await request('POST', base(), { name: 'once' }, headers), 201);
+			const a = await expectOk(
+				await request('POST', base(), { name: 'once' }, headers),
+				'jobs.create',
+				201,
+			);
+			const b = await expectOk(
+				await request('POST', base(), { name: 'once' }, headers),
+				'jobs.create',
+				201,
+			);
 			expect(b.id).toBe(a.id);
 			expect(await expectPage(await request('GET', base()))).toHaveLength(1);
 		});
 
 		it('still cancels when the sandbox destroy fails', async () => {
 			const job = await createJob();
-			const queued = await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201);
-			const run = await services.jobRuns.getRun(pid, nid as never, job.id, queued.run_id);
+			const queued = await expectOk(
+				await request('POST', `${base()}/${job.id}/runs`),
+				'jobs.runs.trigger',
+				201,
+			);
+			const run = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(queued.run_id));
 			await services.jobRuns.transition(run, 'provision', () => ({
 				sandbox_id: SandboxId.parse('sb-0123456789abcdef'),
 			}));
@@ -980,8 +1103,9 @@ describe('Job routes', () => {
 				proxy: async () => null,
 			};
 			const api = createTestApi({ bucket, compute: failingCompute });
-			const cancelled = await expectOk<any>(
+			const cancelled = await expectOk(
 				await api.request('POST', `${base()}/${job.id}/runs/${queued.run_id}/cancel`),
+				'jobs.runs.cancel',
 			);
 			expect(cancelled.status).toBe('cancelled');
 		});
@@ -991,18 +1115,26 @@ describe('Job routes', () => {
 			const ids: string[] = [];
 			for (let i = 0; i < 3; i++) {
 				ids.push(
-					(await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201)).run_id,
+					(
+						await expectOk(
+							await request('POST', `${base()}/${job.id}/runs`),
+							'jobs.runs.trigger',
+							201,
+						)
+					).run_id,
 				);
 			}
-			const first = await expectOk<{ items: any[]; next_cursor: string | null }>(
+			const first = await expectOk(
 				await request('GET', `${base()}/${job.id}/runs?limit=2`),
+				'jobs.runs.list',
 			);
 			expect(first.items.map((r) => r.run_id)).toEqual([ids[2], ids[1]]);
-			const second = await expectOk<{ items: any[]; next_cursor: string | null }>(
+			const second = await expectOk(
 				await request(
 					'GET',
 					`${base()}/${job.id}/runs?limit=2&cursor=${encodeURIComponent(first.next_cursor!)}`,
 				),
+				'jobs.runs.list',
 			);
 			expect(second.items.map((r) => r.run_id)).toEqual([ids[0]]);
 			expect(second.next_cursor).toBeNull();
@@ -1012,7 +1144,11 @@ describe('Job routes', () => {
 		it('404s output and logs of a run under another job', async () => {
 			const a = await createJob({ name: 'a' });
 			const b = await createJob({ name: 'b' });
-			const run = await expectOk<any>(await request('POST', `${base()}/${a.id}/runs`), 201);
+			const run = await expectOk(
+				await request('POST', `${base()}/${a.id}/runs`),
+				'jobs.runs.trigger',
+				201,
+			);
 			await expectError(
 				await request('GET', `${base()}/${b.id}/runs/${run.run_id}/html`),
 				404,
@@ -1033,9 +1169,9 @@ describe('Job routes', () => {
 					'if-match': a.updated_at,
 				}),
 			);
-			expect((await expectPage<any>(await request('GET', base()))).map((j) => j.id)).toEqual([
-				b.id,
-			]);
+			expect(
+				(await expectPage(await request('GET', base()), 'jobs.list')).map((j) => j.id),
+			).toEqual([b.id]);
 		});
 
 		it('advertises custom job limits on capabilities', async () => {
@@ -1050,7 +1186,10 @@ describe('Job routes', () => {
 					},
 				},
 			});
-			const capabilities = await expectOk<any>(await api.request('GET', '/capabilities'));
+			const capabilities = await expectOk(
+				await api.request('GET', '/capabilities'),
+				'capabilities',
+			);
 			expect(capabilities.jobs).toMatchObject({
 				max_per_notebook: null,
 				default_timeout_seconds: 600,
@@ -1071,7 +1210,7 @@ describe('Job routes', () => {
 				404,
 				'NOT_FOUND',
 			);
-			const capabilities = await expectOk<any>(await off('GET', '/capabilities'));
+			const capabilities = await expectOk(await off('GET', '/capabilities'), 'capabilities');
 			expect(capabilities.jobs).toEqual({
 				available: false,
 				max_per_notebook: null,
@@ -1090,10 +1229,10 @@ describe('Job routes', () => {
 			};
 			const on = createTestApi({ bucket, deps: { projectAlerts } }).request;
 			const off = createTestApi({ bucket, deps: { projectAlerts, jobs: undefined } }).request;
-			const onKinds = (await expectOk<any>(await on('GET', '/capabilities'))).project_alerts
-				.selectable_kinds as string[];
-			const offKinds = (await expectOk<any>(await off('GET', '/capabilities'))).project_alerts
-				.selectable_kinds as string[];
+			const onKinds = (await expectOk(await on('GET', '/capabilities'), 'capabilities'))
+				.project_alerts.selectable_kinds as string[];
+			const offKinds = (await expectOk(await off('GET', '/capabilities'), 'capabilities'))
+				.project_alerts.selectable_kinds as string[];
 			expect(onKinds).toContain('job.run.failed');
 			expect(offKinds.some((kind) => kind.startsWith('job.'))).toBe(false);
 			expect(offKinds).toEqual(onKinds.filter((kind) => !kind.startsWith('job.')));
@@ -1103,9 +1242,17 @@ describe('Job routes', () => {
 	describe('integration with deletes and provenance', () => {
 		it('cancels the notebook’s active runs and destroys their sandboxes when the notebook is deleted', async () => {
 			const job = await createJob();
-			const queued = await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201);
-			const active = await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201);
-			const run = await services.jobRuns.getRun(pid, nid as never, job.id, active.run_id);
+			const queued = await expectOk(
+				await request('POST', `${base()}/${job.id}/runs`),
+				'jobs.runs.trigger',
+				201,
+			);
+			const active = await expectOk(
+				await request('POST', `${base()}/${job.id}/runs`),
+				'jobs.runs.trigger',
+				201,
+			);
+			const run = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(active.run_id));
 			await services.jobRuns.transition(run, 'provision', () => ({
 				sandbox_id: SandboxId.parse('sb-0123456789abcdef'),
 			}));
@@ -1118,7 +1265,7 @@ describe('Job routes', () => {
 				'cancelled',
 			]);
 			for (const id of [queued.run_id, active.run_id]) {
-				expect((await services.jobRuns.getRun(pid, nid as never, job.id, id)).status).toBe(
+				expect((await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(id))).status).toBe(
 					'cancelled',
 				);
 			}
@@ -1126,11 +1273,15 @@ describe('Job routes', () => {
 
 		it('cancels every notebook’s runs when the project is deleted', async () => {
 			const job = await createJob();
-			const queued = await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201);
-			await expectOk(await request('DELETE', `/projects/${pid}`));
-			expect((await services.jobRuns.getRun(pid, nid as never, job.id, queued.run_id)).status).toBe(
-				'cancelled',
+			const queued = await expectOk(
+				await request('POST', `${base()}/${job.id}/runs`),
+				'jobs.runs.trigger',
+				201,
 			);
+			await expectOk(await request('DELETE', `/projects/${pid}`));
+			expect(
+				(await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(queued.run_id))).status,
+			).toBe('cancelled');
 			expect((await services.jobRuns.listActive()).map(({ run }) => run?.status)).toEqual([
 				'cancelled',
 			]);
@@ -1138,10 +1289,18 @@ describe('Job routes', () => {
 
 		it('continues cleanup after a partially failed notebook-run cancellation', async () => {
 			const job = await createJob();
-			const first = await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201);
-			const second = await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201);
-			const firstRun = await services.jobRuns.getRun(pid, nid as never, job.id, first.run_id);
-			const secondRun = await services.jobRuns.getRun(pid, nid as never, job.id, second.run_id);
+			const first = await expectOk(
+				await request('POST', `${base()}/${job.id}/runs`),
+				'jobs.runs.trigger',
+				201,
+			);
+			const second = await expectOk(
+				await request('POST', `${base()}/${job.id}/runs`),
+				'jobs.runs.trigger',
+				201,
+			);
+			const firstRun = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(first.run_id));
+			const secondRun = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(second.run_id));
 			await services.jobRuns.transition(firstRun, 'provision', () => ({
 				sandbox_id: SandboxId.parse('sb-0123456789abcdef'),
 			}));
@@ -1161,7 +1320,7 @@ describe('Job routes', () => {
 
 			expect(new Set(destroyed)).toEqual(new Set(['sb-0123456789abcdef', 'sb-1234567890abcdef']));
 			for (const runId of [first.run_id, second.run_id]) {
-				expect((await services.jobRuns.getRun(pid, nid as never, job.id, runId)).status).toBe(
+				expect((await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(runId))).status).toBe(
 					'cancelled',
 				);
 			}
@@ -1177,15 +1336,20 @@ describe('Job routes', () => {
 
 		it('exposes the image and compute profile a run provisioned with', async () => {
 			const job = await createJob();
-			const queued = await expectOk<any>(await request('POST', `${base()}/${job.id}/runs`), 201);
-			const run = await services.jobRuns.getRun(pid, nid as never, job.id, queued.run_id);
+			const queued = await expectOk(
+				await request('POST', `${base()}/${job.id}/runs`),
+				'jobs.runs.trigger',
+				201,
+			);
+			const run = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(queued.run_id));
 			await services.jobRuns.transition(run, 'provision', () => ({
 				image: 'ghcr.io/org/gpu:1',
 				compute_profile: 'large',
 				compute_resources: { cpu: 4, memory_bytes: 8_000_000, gpu: 'A100' },
 			}));
-			const read = await expectOk<any>(
+			const read = await expectOk(
 				await request('GET', `${base()}/${job.id}/runs/${queued.run_id}`),
+				'jobs.runs.get',
 			);
 			expect(read).toMatchObject({
 				image: 'ghcr.io/org/gpu:1',
@@ -1204,35 +1368,39 @@ describe('Job routes', () => {
 			)
 		).id;
 		const headers = { 'idempotency-key': 'job-create-1' };
-		const first = await expectOk<any>(
+		const first = await expectOk(
 			await request('POST', base(), { name: 'nightly' }, headers),
+			'jobs.create',
 			201,
 		);
 		expect(first.notebook_id).toBe(nid);
 
-		const second = await expectOk<any>(
+		const second = await expectOk(
 			await request('POST', base(nid2), { name: 'nightly' }, headers),
+			'jobs.create',
 			201,
 		);
 		expect(second.notebook_id).toBe(nid2);
 		expect(second.id).not.toBe(first.id);
-		expect((await expectPage(await request('GET', base(nid2)))).map((j) => j.id)).toEqual([
-			second.id,
-		]);
+		expect(
+			(await expectPage(await request('GET', base(nid2)), 'jobs.list')).map((j) => j.id),
+		).toEqual([second.id]);
 	});
 
 	it('does not replay a run trigger across jobs with the same Idempotency-Key', async () => {
-		const jobA = await expectOk<any>(await request('POST', base(), { name: 'a' }), 201);
-		const jobB = await expectOk<any>(await request('POST', base(), { name: 'b' }), 201);
+		const jobA = await expectOk(await request('POST', base(), { name: 'a' }), 'jobs.create', 201);
+		const jobB = await expectOk(await request('POST', base(), { name: 'b' }), 'jobs.create', 201);
 		const headers = { 'idempotency-key': 'trigger-1' };
-		const runA = await expectOk<any>(
+		const runA = await expectOk(
 			await request('POST', `${base()}/${jobA.id}/runs`, undefined, headers),
+			'jobs.runs.trigger',
 			201,
 		);
 		expect(runA.job_id).toBe(jobA.id);
 
-		const runB = await expectOk<any>(
+		const runB = await expectOk(
 			await request('POST', `${base()}/${jobB.id}/runs`, undefined, headers),
+			'jobs.runs.trigger',
 			201,
 		);
 		expect(runB.job_id).toBe(jobB.id);

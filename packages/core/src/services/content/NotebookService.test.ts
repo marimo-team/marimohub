@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { publicationArtifactKey } from './localPublication';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { MemoryBucket } from '../../testing';
@@ -12,11 +13,12 @@ import {
 import {
 	createJobId,
 	createNotebookId,
+	NotebookId,
 	createProjectId,
 	createRunId,
 	createVersionId,
 } from '../../ids';
-import type { NotebookId, ProjectId } from '../../ids';
+import type { ProjectId } from '../../ids';
 import type { NotebookMeta } from '../../schema';
 import { paths } from '../../paths';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
@@ -176,7 +178,7 @@ describe('NotebookService', () => {
 			expect(
 				await notebooks.getSecurityLabels(projectId, notebook.id, { consistency: 'validated' }),
 			).toEqual(labels);
-			expect(get).toHaveBeenCalledTimes(1);
+			expect(get).toHaveBeenCalledOnce();
 			await notebooks.deleteNotebook(projectId, notebook.id, ACTOR);
 			await expect(
 				notebooks.getSecurityLabels(projectId, notebook.id, { consistency: 'validated' }),
@@ -378,6 +380,121 @@ describe('NotebookService', () => {
 	});
 
 	describe('createNotebook', () => {
+		it('preserves a host notebook id and arbitrates concurrent creates before writing files', async () => {
+			const id = NotebookId.parse('nb_MolabCaseSensitive123');
+			const create = (code: string) =>
+				notebooks.createNotebook(projectId, { title: code, description: '', code }, ACTOR, id);
+			const attempts = await Promise.allSettled([create('first'), create('second')]);
+			expect(attempts.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+			expect(attempts.find((r) => r.status === 'rejected')?.reason).toBeInstanceOf(ConflictError);
+			const winner = attempts.find((r) => r.status === 'fulfilled')!.value;
+			expect(winner.id).toBe(id);
+			expect(await (await bucket.get(paths.project(projectId).notebook(id).code))!.text()).toBe(
+				winner.title,
+			);
+		});
+
+		it.each(['file', 'metadata', 'catalog'])(
+			'resumes an interrupted host create at %s',
+			async (stage) => {
+				const id = NotebookId.parse('nb_recover');
+				const nb = paths.project(projectId).notebook(id);
+				const input = {
+					title: 'Recovered',
+					description: '',
+					code: 'x = 1',
+					runtime: { python_version: '3.12', marimo_version: '0.20' },
+				};
+				if (stage === 'catalog')
+					vi.spyOn(catalog, 'appendNotebookEntry').mockRejectedValueOnce(new Error('interrupted'));
+				else {
+					const put = bucket.put.bind(bucket);
+					const fault = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+						if (key === (stage === 'metadata' ? nb.meta : nb.code)) {
+							fault.mockRestore();
+							throw new Error('interrupted');
+						}
+						return put(key, value, options);
+					});
+				}
+				await expect(notebooks.createNotebook(projectId, input, ACTOR, id)).rejects.toThrow(
+					'interrupted',
+				);
+				const restarted = new NotebookService(bucket, catalog);
+				await expect(
+					restarted.createNotebook(projectId, { ...input, code: 'other' }, ACTOR, id),
+				).rejects.toThrow(ConflictError);
+				const original = await restarted.getNotebookSource(projectId, id);
+				const retry = () =>
+					restarted.createNotebook(
+						projectId,
+						{ ...input, runtime: { marimo_version: '0.20', python_version: '3.12' } },
+						ACTOR,
+						id,
+					);
+				const results = await Promise.allSettled([retry(), retry()]);
+				expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+				expect(results.find((r) => r.status === 'rejected')?.reason).toBeInstanceOf(ConflictError);
+				const meta = await restarted.getNotebookMeta(projectId, id);
+				expect(
+					await (await bucket.get(
+						nb.workspaceAt(meta.workspace_generation).workspaceFile('notebook.py'),
+					))!.text(),
+				).toBe(input.code);
+				expect(await restarted.getNotebookSource(projectId, id)).toEqual(original);
+				expect((await catalog.getCurrentSnapshot()).projects[0]).toMatchObject({
+					notebook_count: 1,
+					notebooks: [{ id }],
+				});
+			},
+		);
+
+		it('keeps a delayed creator out of the workspace published by a retry', async () => {
+			const id = NotebookId.parse('nb_delayed');
+			const nb = paths.project(projectId).notebook(id);
+			const blocked = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const put = bucket.put.bind(bucket);
+			vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				if (key === nb.code) {
+					blocked.resolve();
+					await release.promise;
+				}
+				return put(key, value, options);
+			});
+			const input = { title: 'Delayed', description: '', code: 'old' };
+			const first = notebooks.createNotebook(projectId, input, ACTOR, id);
+			await blocked.promise;
+			try {
+				const meta = await new NotebookService(bucket, catalog).createNotebook(
+					projectId,
+					input,
+					ACTOR,
+					id,
+				);
+				expect(meta.workspace_generation).toBeDefined();
+				const code = nb.workspaceAt(meta.workspace_generation).workspaceFile('notebook.py');
+				await bucket.delete(code);
+				release.resolve();
+				await expect(first).rejects.toThrow(ConflictError);
+				expect(await bucket.head(code)).toBeNull();
+			} finally {
+				release.resolve();
+				await first.catch(() => {});
+			}
+		});
+
+		it('rejects a retired host id after its notebook files are purged', async () => {
+			const id = NotebookId.parse('nb_retired');
+			const create = () =>
+				notebooks.createNotebook(projectId, { title: 'Old', description: '', code: '' }, ACTOR, id);
+			await create();
+			await notebooks.deleteNotebook(projectId, id, ACTOR);
+			expect((await notebooks.sweepDeletedNotebooks(0)).purged).toBe(1);
+			await expect(create()).rejects.toThrow('retired');
+			expect(await bucket.head(paths.project(projectId).notebook(id).source)).toBeNull();
+		});
+
 		it('creates a notebook with all content files', async () => {
 			const meta = await notebooks.createNotebook(
 				projectId,
@@ -402,7 +519,7 @@ describe('NotebookService', () => {
 			expect(await codeObj!.text()).toBe('import marimo');
 
 			const sourceObj = await bucket.get(nb.source);
-			const source = await sourceObj!.json<any>();
+			const source = await sourceObj!.json().then(z.record(z.string(), z.unknown()).parse);
 			expect(source.type).toBe('local');
 			expect(source.current_version_id).toBeTruthy();
 		});
@@ -459,7 +576,9 @@ describe('NotebookService', () => {
 				ACTOR,
 			);
 			const stored = await bucket.get(paths.project(projectId).notebook(without.id).meta);
-			expect(await stored!.json<Record<string, unknown>>()).not.toHaveProperty('base_image');
+			expect(await stored!.json().then(z.record(z.string(), z.unknown()).parse)).not.toHaveProperty(
+				'base_image',
+			);
 		});
 
 		it('rolls back content blobs when the catalog write fails', async () => {
@@ -603,7 +722,9 @@ describe('NotebookService', () => {
 			expect(meta.status).toBe('draft');
 			expect(sync_token).toMatch(/^mhsync_/);
 			const nb = paths.project(projectId).notebook(meta.id);
-			const source = await (await bucket.get(nb.source))!.json<any>();
+			const source = await (await bucket.get(nb.source))!
+				.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			expect(source).toMatchObject({
 				type: 'git',
 				provider: 'github',
@@ -614,7 +735,9 @@ describe('NotebookService', () => {
 				sync_mode: 'push',
 				current_version_id: null,
 			});
-			const tokenRecord = await (await bucket.get(nb.integrationSyncToken))!.json<any>();
+			const tokenRecord = await (await bucket.get(nb.integrationSyncToken))!
+				.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			expect(tokenRecord.token_sha256).toBeTruthy();
 			expect(tokenRecord.token_sha256).not.toContain(sync_token);
 
@@ -686,7 +809,9 @@ describe('NotebookService', () => {
 				releaseMetaPut();
 				await expect(syncing).rejects.toThrow(NotFoundError);
 
-				const stored = await (await bucket.get(nb.meta))!.json<any>();
+				const stored = await (await bucket.get(nb.meta))!
+					.json()
+					.then(z.record(z.string(), z.unknown()).parse);
 				const snapshot = await catalog.getCurrentSnapshot();
 				const project = snapshot.projects.find((candidate) => candidate.id === projectId)!;
 				expect(stored.status).toBe('deleted');
@@ -807,7 +932,9 @@ describe('NotebookService', () => {
 			).rejects.toThrow();
 			spy.mockRestore();
 
-			const source = await (await bucket.get(nb.source))!.json<any>();
+			const source = await (await bucket.get(nb.source))!
+				.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			expect(source.commit).toBeNull();
 			expect(source.current_version_id).toBeNull();
 			expect(await notebooks.listVersions(projectId, meta.id)).toHaveLength(0);
@@ -1111,7 +1238,9 @@ describe('NotebookService', () => {
 
 			await notebooks.updateNotebook(projectId, created.id, { description: 'Mine' }, ACTOR);
 
-			const stored = await (await bucket.get(metaKey))!.json<any>();
+			const stored = await (await bucket.get(metaKey))!
+				.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			expect(raced).toBe(true);
 			expect(stored.title).toBe('Racer');
 			expect(stored.description).toBe('Mine');
@@ -1129,7 +1258,9 @@ describe('NotebookService', () => {
 			vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
 				if (!raced && key === metaKey && options?.onlyIfEtagMatches) {
 					raced = true;
-					const current = await (await bucket.get(metaKey))!.json<any>();
+					const current = await (await bucket.get(metaKey))!
+						.json()
+						.then(z.record(z.string(), z.unknown()).parse);
 					await realPut(
 						metaKey,
 						JSON.stringify({ ...current, title: 'Racer', updated_at: '2099-01-01T00:00:00.000Z' }),
@@ -1148,7 +1279,9 @@ describe('NotebookService', () => {
 				),
 			).rejects.toBeInstanceOf(PreconditionFailedError);
 
-			const stored = await (await bucket.get(metaKey))!.json<any>();
+			const stored = await (await bucket.get(metaKey))!
+				.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			expect(stored.title).toBe('Racer');
 			expect(stored.description).toBe('D');
 		});
@@ -1174,7 +1307,9 @@ describe('NotebookService', () => {
 				notebooks.updateNotebook(projectId, created.id, { title: 'Resurrected' }, ACTOR),
 			).rejects.toBeInstanceOf(NotFoundError);
 
-			const stored = await (await bucket.get(metaKey))!.json<any>();
+			const stored = await (await bucket.get(metaKey))!
+				.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			const snapshot = await catalog.getCurrentSnapshot();
 			const project = snapshot.projects.find((entry) => entry.id === projectId)!;
 			expect(stored.status).toBe('deleted');
@@ -1288,7 +1423,9 @@ describe('NotebookService', () => {
 			);
 			expect(cleared.base_image).toBeUndefined();
 			const stored = await bucket.get(paths.project(projectId).notebook(created.id).meta);
-			expect(await stored!.json<Record<string, unknown>>()).not.toHaveProperty('base_image');
+			expect(await stored!.json().then(z.record(z.string(), z.unknown()).parse)).not.toHaveProperty(
+				'base_image',
+			);
 		});
 
 		it('creates a new version when code changes', async () => {
@@ -1441,7 +1578,9 @@ describe('NotebookService', () => {
 					);
 					const source = await (await bucket.get(
 						paths.project(projectId).notebook(created.id).source,
-					))!.json<{ current_version_id: string }>();
+					))!
+						.json()
+						.then(z.object({ current_version_id: z.string() }).parse);
 					currentVid = source.current_version_id as typeof currentVid;
 				}
 			} finally {
@@ -1791,6 +1930,24 @@ describe('NotebookService', () => {
 			},
 		);
 
+		it('removes the notebook from listings when retrying a failed catalog deletion', async () => {
+			const notebook = await notebooks.createNotebook(
+				projectId,
+				{ title: 'Doomed', description: '', code: 'v1' },
+				ACTOR,
+			);
+			vi.spyOn(catalog, 'updateNotebookEntry').mockRejectedValueOnce(new Error('catalog offline'));
+			await expect(notebooks.deleteNotebook(projectId, notebook.id, ACTOR)).rejects.toThrow(
+				'catalog offline',
+			);
+
+			await notebooks.deleteNotebook(projectId, notebook.id, ACTOR);
+
+			expect(await notebooks.listNotebooks(projectId)).toEqual([]);
+			const snapshot = await catalog.getCurrentSnapshot();
+			expect(snapshot.projects.find((p) => p.id === projectId)?.notebook_count).toBe(0);
+		});
+
 		it('retries all cleanup after the deletion fence fails following the catalog commit', async () => {
 			const notebook = await notebooks.createNotebook(
 				projectId,
@@ -1890,7 +2047,7 @@ describe('NotebookService', () => {
 			await notebooks.deleteNotebook(projectId, created.id, ACTOR);
 
 			const metaObj = await bucket.get(paths.project(projectId).notebook(created.id).meta);
-			const meta = await metaObj!.json<any>();
+			const meta = await metaObj!.json().then(z.record(z.string(), z.unknown()).parse);
 			expect(meta.status).toBe('deleted');
 
 			const snap = await catalog.getCurrentSnapshot();
@@ -2387,7 +2544,7 @@ describe('NotebookService', () => {
 				service.commitSession(projectId, created.id, { code: 'v1' }, ACTOR),
 			).resolves.toMatchObject({ newVersion: false });
 
-			expect(update).toHaveBeenCalledTimes(1);
+			expect(update).toHaveBeenCalledOnce();
 			expect(update.mock.calls[0][0]).toBe('notebook.delete');
 			expect((await catalogEntry(created.id)).status).toBe('deleted');
 			expect(await bucket.get(paths.project(projectId).notebook(created.id).meta)).toBeNull();
@@ -2707,7 +2864,9 @@ describe('NotebookService', () => {
 		it('does not let a delayed legacy metadata write replace committed capture descriptors', async () => {
 			const { created, input, ver } = await artifactFixture();
 			const before = await captureState(created.id);
-			const metadata = await (await bucket.get(ver.meta))!.json<Record<string, unknown>>();
+			const metadata = await (await bucket.get(ver.meta))!
+				.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			await bucket.put(
 				ver.meta,
 				JSON.stringify({
@@ -3034,6 +3193,58 @@ describe('NotebookService', () => {
 
 			expect(result).toBeNull();
 			expect(await countVersionFolders(bucket, projectId, created.id)).toBe(1);
+		});
+
+		it.each([
+			{
+				title:
+					'rejects a stale editor update after capture committed but its metadata write failed',
+				duringUpdate: false,
+			},
+			{
+				title:
+					'checks the captured version when a session publishes between the editor metadata and source reads',
+				duringUpdate: true,
+			},
+		])('$title', async ({ duringUpdate }) => {
+			const created = await notebooks.createNotebook(
+				projectId,
+				{ title: 'N', description: '', code: 'original' },
+				ACTOR,
+			);
+			const metaKey = paths.project(projectId).notebook(created.id).meta;
+			const put = bucket.put.bind(bucket);
+			const capture = async () => {
+				const failMetadata = vi.spyOn(bucket, 'put').mockImplementation((key, value, options) => {
+					if (key === metaKey) throw new Error('metadata unavailable');
+					return put(key, value, options);
+				});
+				try {
+					await notebooks.commitSession(projectId, created.id, { code: 'captured edit' }, ACTOR);
+				} finally {
+					failMetadata.mockRestore();
+				}
+			};
+			if (duringUpdate) {
+				const begin = notebooks.beginSessionCapture.bind(notebooks);
+				vi.spyOn(notebooks, 'beginSessionCapture').mockImplementationOnce(async (...args) => {
+					await capture();
+					return begin(...args);
+				});
+			} else {
+				await capture();
+			}
+
+			await expect(
+				notebooks.updateNotebook(
+					projectId,
+					created.id,
+					{ code: 'stale edit' },
+					ACTOR,
+					created.updated_at,
+				),
+			).rejects.toBeInstanceOf(PreconditionFailedError);
+			expect(await notebooks.getNotebookContent(projectId, created.id)).toBe('captured edit');
 		});
 
 		it('preserves existing deps when none are read back', async () => {
@@ -3429,7 +3640,7 @@ describe('NotebookService', () => {
 			});
 			expect(await (await bucket.get(key))!.json()).toEqual(winner);
 			await notebooks.sweepDeletedNotebooks();
-			expect(uploads).toHaveBeenCalledTimes(1);
+			expect(uploads).toHaveBeenCalledOnce();
 		});
 
 		it('continues after cleanup failures and retries the failed notebook on the next rotation', async () => {
@@ -3441,9 +3652,9 @@ describe('NotebookService', () => {
 			try {
 				for (let visit = 0; visit < 3; visit++) {
 					await notebooks.sweepDeletedNotebooks();
-					const cursor = await (await bucket.get('_system/notebook-gc-cursor.json'))!.json<{
-						next_at: number;
-					}>();
+					const cursor = await (await bucket.get('_system/notebook-gc-cursor.json'))!
+						.json()
+						.then(z.object({ next_at: z.number() }).parse);
 					clock.mockReturnValue(cursor.next_at);
 				}
 				expect(uploads.mock.calls.map(([, id]) => id)).toEqual([ids[0], ids[1], ids[0]]);
@@ -3484,9 +3695,9 @@ describe('NotebookService', () => {
 				notebooks: entry.notebooks.filter((notebook) => notebook.id !== ids[1]),
 			}));
 			await notebooks.sweepDeletedNotebooks();
-			const cursor = await (await bucket.get('_system/notebook-gc-cursor.json'))!.json<{
-				next_at: number;
-			}>();
+			const cursor = await (await bucket.get('_system/notebook-gc-cursor.json'))!
+				.json()
+				.then(z.object({ next_at: z.number() }).parse);
 			const clock = vi.spyOn(Date, 'now').mockReturnValue(cursor.next_at);
 			try {
 				await notebooks.sweepDeletedNotebooks();

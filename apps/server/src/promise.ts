@@ -27,7 +27,7 @@ export async function settleAllWithin(
 			timeoutMs,
 			timeoutError: () => new SettleWithinTimeoutError(),
 		},
-	).catch((error): SettleWithinResult => {
+	).catch((error: unknown): SettleWithinResult => {
 		if (error instanceof SettleWithinTimeoutError) return 'timed-out';
 		throw error;
 	});

@@ -6,6 +6,7 @@ import {
 } from '@marimo-hub/core/jobs';
 import type { JobCapabilities } from '@marimo-hub/core/jobs';
 import {
+	RunIdSchema,
 	BadRequestError,
 	ForbiddenError,
 	toPublicJobRun,
@@ -237,10 +238,16 @@ export async function triggerJobRun(
 		if (typeof replay === 'function') return replay(enqueue);
 		if (!replay?.key) return enqueue();
 		let created: JobRun | undefined;
-		const runId = await idempotentOperation(deps, replay.scope, replay.key, async () => {
-			created = await enqueue();
-			return created.run_id;
-		});
+		const runId = await idempotentOperation(
+			deps,
+			replay.scope,
+			replay.key,
+			RunIdSchema.parse,
+			async () => {
+				created = await enqueue();
+				return created.run_id;
+			},
+		);
 		return created ?? withAbortSignal(loadJobRun(deps, job, runId), signal);
 	});
 }
@@ -296,11 +303,8 @@ export async function requestJobRunStop(
 	run: JobRun,
 	graceSeconds?: number,
 ) {
-	if (
-		run.triggered_by !== target.user.id &&
-		!(await getJobCapabilities(deps, target, target.job, run)).editor
-	)
-		throw new ForbiddenError('Run belongs to another user');
+	if (!(await getJobCapabilities(deps, target, target.job, run)).canStop)
+		throw new ForbiddenError('Caller cannot stop this run');
 	return deps.services.jobRuns.requestStop(run, target.user.id, graceSeconds);
 }
 

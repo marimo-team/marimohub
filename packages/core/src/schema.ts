@@ -1,9 +1,10 @@
+import { asRecord } from './internal/validation';
 import {
 	PublicationActorSchema,
 	SignedPreparationSchema,
 	CommitVerificationSchema,
 } from './sourceControlPublication';
-import { utcTimestamp } from './stringFormats';
+import { ulidString, utcTimestamp } from './stringFormats';
 import { z } from 'zod';
 import { isAuthGroupId } from './ports/auth';
 import { ResourceSecurityLabelsSchema } from './securityLabels';
@@ -397,6 +398,7 @@ export function toPublicProjectEntry(
 // rolling-deploy compatibility policy (see development_docs/migrations.md). The matching
 // "never downgrade the version" half lives in `CatalogService.mutateSnapshot`.
 export const SnapshotSchema = z.looseObject({
+	parent_snapshot_id: SnapshotIdSchema.optional(),
 	snapshot_id: SnapshotIdSchema,
 	schema_version: SchemaVersionSchema,
 	created_at: utcTimestamp(),
@@ -454,7 +456,17 @@ export function withMemberIdentityRules<T extends z.ZodType>(
 		identities?: string;
 	} = {},
 ) {
-	const select = options.select ?? ((value: z.output<T>) => value as MemberIdentityFields);
+	const select =
+		options.select ??
+		((value: unknown): MemberIdentityFields => {
+			const member = asRecord(value);
+			return {
+				user_id: member?.user_id,
+				email: member?.email,
+				group: member?.group,
+				role: typeof member?.role === 'string' ? member.role : undefined,
+			};
+		});
 	return schema
 		.refine(
 			(value) => {
@@ -573,6 +585,7 @@ export const NotebookMetaSchema = z.object({
 	// persisted; session start resolves it against the configured list and falls
 	// back to the default when the image is no longer offered.
 	base_image: z.string().optional(),
+	app_base_image: z.string().optional(),
 	// Absent = the deployment's default compute profile. Only a non-default
 	// choice is persisted.
 	compute_profile: z.string().optional(),
@@ -586,6 +599,8 @@ export const NotebookMetaSchema = z.object({
 	security_labels: ResourceSecurityLabelsSchema.optional(),
 	/** Set while a cross-project move is in progress; the notebook is unreadable until cleared. */
 	move_id: z.string().optional(),
+	/** Selects the local workspace copied by the move that published this notebook. */
+	workspace_generation: ulidString().optional(),
 });
 
 export type NotebookMeta = z.infer<typeof NotebookMetaSchema>;
@@ -594,9 +609,18 @@ export const PreviewRuntimeMetaSchema = NotebookMetaSchema.extend({
 	preview: NotebookMetaSchema.shape.preview.unwrap(),
 });
 
-export type PublicNotebookMeta = Omit<NotebookMeta, 'schema_version' | 'preview' | 'move_id'>;
+export type PublicNotebookMeta = Omit<
+	NotebookMeta,
+	'schema_version' | 'preview' | 'move_id' | 'workspace_generation'
+>;
 export function toPublicNotebookMeta(meta: NotebookMeta): PublicNotebookMeta {
-	const { schema_version: _schema_version, preview: _preview, move_id: _move_id, ...rest } = meta;
+	const {
+		schema_version: _schema_version,
+		preview: _preview,
+		move_id: _move_id,
+		workspace_generation: _workspace_generation,
+		...rest
+	} = meta;
 	return rest;
 }
 
@@ -615,6 +639,7 @@ export const PublicationArtifactSchema = z.object({
 
 export const LocalPublicationVersionSchema = z.object({
 	version_id: VersionIdSchema,
+	content_updated_at: utcTimestamp().optional(),
 	html_snapshot: PublicationArtifactSchema.optional(),
 	session_snapshot: PublicationArtifactSchema.optional(),
 	// The marimo editor page for this source, served while a sandbox starts.
@@ -637,6 +662,7 @@ export const LocalSourceSchema = z.object({
 	entry_notebook: z.string().optional(),
 	current_version_id: VersionIdSchema,
 	publication: LocalPublicationSchema.optional(),
+	creation: z.object({ fingerprint: z.string(), created_at: utcTimestamp() }).optional(),
 });
 
 // A Git repository mirrored into the store by CI push or a configured provider
@@ -671,6 +697,7 @@ export const GitSourceSchema = z.object({
 	pending_config: GitSourceConfigSchema.optional(),
 	sync_mode: z.enum(['push', 'pull']),
 	current_version_id: VersionIdSchema.nullable(),
+	prune_cutoff: VersionIdSchema.optional(),
 	commit: z.string().nullable(),
 	last_synced_at: utcTimestamp().nullable(),
 	working_branch: z
@@ -689,15 +716,22 @@ export type Source = z.infer<typeof SourceSchema>;
 export type LocalSource = z.infer<typeof LocalSourceSchema>;
 export type GitSource = z.infer<typeof GitSourceSchema>;
 
+export function toPublicGitSource(source: GitSource) {
+	const { schema_version: _schema_version, prune_cutoff: _prune_cutoff, ...rest } = source;
+	return rest;
+}
+
 export type PublicSource =
-	| Omit<LocalSource, 'schema_version' | 'publication'>
-	| Omit<GitSource, 'schema_version'>;
+	| Omit<LocalSource, 'schema_version' | 'publication' | 'creation'>
+	| ReturnType<typeof toPublicGitSource>;
 export function toPublicSource(source: Source): PublicSource {
-	if (source.type === 'local') {
-		const { schema_version: _schema_version, publication: _publication, ...rest } = source;
-		return rest;
-	}
-	const { schema_version: _schema_version, ...rest } = source;
+	if (source.type === 'git') return toPublicGitSource(source);
+	const {
+		schema_version: _schema_version,
+		publication: _publication,
+		creation: _creation,
+		...rest
+	} = source;
 	return rest;
 }
 
@@ -773,6 +807,7 @@ export const NotebookProposalSchema = z.object({
 	capture_strategy: z.enum(['entry-notebook', 'git-working-tree']).default('entry-notebook'),
 	source: GitSourceRevisionSchema.extend({ provider: z.string().min(1) }),
 	target_proposal_id: ProposalIdSchema.optional(),
+	branch_proposal_id: ProposalIdSchema.optional(),
 	changes: z.array(ProposalChangeSchema).min(1).max(1_000),
 });
 
@@ -816,6 +851,7 @@ export const ProposalPublicationSchema = z.discriminatedUnion('state', [
 		publication_lease: z.object({ owner: z.string(), until: z.number() }).optional(),
 		updated_at: utcTimestamp(),
 		change_request: ChangeRequestPublicationSchema,
+		previous_root_head: z.string().optional(),
 	}),
 ]);
 
@@ -844,11 +880,22 @@ export const FsSnapshotSchema = z.object({
 	compute_profile: z.string().optional(),
 	compute_resources: ComputeResourceRecordSchema.optional(),
 	owner_user_id: UserIdSchema.optional(),
+	private_editor: z.literal(true).optional(),
 });
 
 export type FsSnapshot = z.infer<typeof FsSnapshotSchema>;
 
 // --- Integration ---
+
+export const MAX_INTEGRATIONS_PER_SCOPE = 500;
+export const IntegrationAdmissionsSchema = z
+	.array(
+		z.object({
+			id: IntegrationIdSchema,
+			staged_etag: z.string(),
+		}),
+	)
+	.max(MAX_INTEGRATIONS_PER_SCOPE);
 
 // Mutable CAS-managed head; IntegrationVersionRecord objects are immutable.
 export const IntegrationRecordSchema = z.looseObject({
@@ -1014,7 +1061,24 @@ export const SessionStartupCompletionSchema = z.object({
 	startup: SessionStartupSchema.optional(),
 });
 
+export const PullRequestTextSchema = z.object({
+	title: z.string().trim().min(1).max(256),
+	body: z.string().max(65_536),
+});
+export const SessionPublishDraftSchema = z.object({
+	text_hash: z.string().regex(/^[0-9a-f]{64}$/),
+	attempt: z.object({ id: z.uuid(), until: z.number() }).optional(),
+	saved_commit: z.string().optional(),
+	save_reviewer: UserIdSchema.optional(),
+	id: z.uuid(),
+	reviewer: UserIdSchema.optional(),
+	pull_request_url: z.url().optional(),
+	digest: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
 export const SessionSchema = z.looseObject({
+	/** An embedding host may acknowledge admission while provisioning continues. */
+	admitted_at: utcTimestamp().optional(),
 	startup_completion: SessionStartupCompletionSchema.optional(),
 	startup: SessionStartupSchema.optional(),
 	status_changed_at: utcTimestamp().optional(),
@@ -1031,6 +1095,7 @@ export const SessionSchema = z.looseObject({
 	notebook_id: NotebookIdSchema,
 	project_id: ProjectIdSchema,
 	user_id: UserIdSchema,
+	initiator_id: UserIdSchema.optional(),
 	status: z.enum(SESSION_STATUSES),
 	started_at: utcTimestamp(),
 	last_heartbeat: utcTimestamp(),
@@ -1073,6 +1138,7 @@ export const SessionSchema = z.looseObject({
 	 */
 	ephemeral: z.boolean().optional(),
 	/** Only an explicitly restricted editor kernel is safe for viewer attachment. */
+	personal_oauth: z.literal(true).optional(),
 	restricted_viewer_credentials: z.boolean().optional(),
 	editor_sandbox_sharing: z.enum(['shared', 'exclusive']).optional(),
 	ended_reason: z.enum(['takeover']).optional(),
@@ -1096,6 +1162,7 @@ export const SessionSchema = z.looseObject({
 	 * last kernel probe — approximate by design.
 	 */
 	active_connections: z.number().int().nonnegative().optional(),
+	reclaim_probe_failed_since: utcTimestamp().optional(),
 	connections_checked_at: utcTimestamp().optional(),
 	runtime: RuntimeSchema.optional(),
 	sandbox_id: SandboxIdSchema.optional(),
@@ -1103,6 +1170,11 @@ export const SessionSchema = z.looseObject({
 	reconnect_reference: SandboxReconnectReferenceSchema.optional(),
 	/** Plaintext, session-scoped credential for marimo. Never expose it as a response field. */
 	kernel_auth_token: z.string().regex(KERNEL_AUTH_TOKEN_PATTERN).optional(),
+	publish_request_key_hash: z
+		.string()
+		.regex(/^[0-9a-f]{64}$/)
+		.optional(),
+	publish_draft: SessionPublishDraftSchema.optional(),
 	sandbox_url: z.string().optional(),
 	compute_profile: z.string().optional(),
 	compute_resources: ComputeResourceRecordSchema.optional(),

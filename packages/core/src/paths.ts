@@ -36,7 +36,13 @@ export interface VersionPaths {
 	capture: (id: string) => { html: string; session: string; page: string };
 }
 
-export interface NotebookPaths {
+interface LocalWorkspacePaths {
+	workspacePrefix: string;
+	workspaceFile: (rel: string) => string;
+}
+
+export interface NotebookPaths extends LocalWorkspacePaths {
+	agentHistory: (userId: UserId) => string;
 	thumbnail: string;
 	thumbnailImages: string;
 	thumbnailAttempt: (sandboxId: string) => string;
@@ -60,16 +66,12 @@ export interface NotebookPaths {
 	fsSnapshot: string;
 	/** Short-lived CAS claim serializing mutations of the workspace namespace. */
 	workspaceMutationClaim: string;
-	/**
-	 * Prefix of the `workspace/` folder: `projects/{pid}/notebooks/{nid}/workspace/`.
-	 * `workspace/` is the latest-only mirror of the sandbox working directory.
-	 */
-	workspacePrefix: string;
-	/** Key for a file at `rel` inside `workspace/`, e.g. `workspaceFile('data/cars.csv')`. */
-	workspaceFile: (rel: string) => string;
+	/** A moved notebook selects its mutable workspace through its metadata. */
+	workspaceAt: (generation?: string) => LocalWorkspacePaths;
 	code: string;
 	deps: string;
 	version: (vid: VersionId) => VersionPaths;
+	publishRequestPrefix: (requestId: string) => string;
 	proposal: (proposalId: ProposalId) => ProposalPaths;
 	/** Prefix of the notebook's job definitions: `projects/{pid}/notebooks/{nid}/jobs/`. */
 	jobsPrefix: string;
@@ -153,6 +155,7 @@ export interface NotebookImportPaths {
 }
 
 export interface ProjectPaths {
+	cancelledNotebookMove: (nid: NotebookId) => string;
 	runIndexPrefix: string;
 	runIndex: (rid: RunId) => string;
 	objectUploadsPrefix: string;
@@ -164,6 +167,7 @@ export interface ProjectPaths {
 	integration: (iid: IntegrationId) => IntegrationPaths;
 	/** Prefix of the project's integrations: `projects/{pid}/integrations/`. */
 	integrationsPrefix: string;
+	integrationAdmissions: string;
 	/**
 	 * Per-name singleton claim anchoring integration-name uniqueness (the same
 	 * claim class as the app claim; see `SingletonClaimConfig`). `_names` cannot
@@ -223,9 +227,17 @@ function jobPaths(notebookBase: string, jobId: JobId): JobPaths {
 
 function notebookPaths(projectBase: string, nid: NotebookId): NotebookPaths {
 	const base = `${projectBase}/notebooks/${nid}`;
-	const workspace = `${base}/workspace`;
+	const workspaceAt = (generation?: string): LocalWorkspacePaths => {
+		const workspacePrefix =
+			generation === undefined
+				? `${base}/workspace/`
+				: `${base}/workspace-generations/${generation}/`;
+		return { workspacePrefix, workspaceFile: (rel) => workspacePrefix + rel };
+	};
+	const workspace = workspaceAt();
 	return {
 		base,
+		agentHistory: (userId) => `${base}/agent-history/${encodeURIComponent(userId)}.json`,
 		thumbnail: `${base}/thumbnail.json`,
 		thumbnailImages: `${base}/thumbnails/`,
 		thumbnailAttempt: (sandboxId: string) =>
@@ -238,13 +250,10 @@ function notebookPaths(projectBase: string, nid: NotebookId): NotebookPaths {
 		integrationSyncToken: `${base}/integration_sync_token.json`,
 		fsSnapshot: `${base}/fs_snapshot.json`,
 		workspaceMutationClaim: `${base}/workspace_mutation_claim.json`,
-		// workspace/ = latest-only mirror of the sandbox working dir.
-		// Imported local sources name their entrypoint in source.json. Legacy
-		// local sources use notebook.py; deps always live at pyproject.toml.
-		workspacePrefix: `${workspace}/`,
-		workspaceFile: (rel: string) => `${workspace}/${rel}`,
-		code: `${workspace}/notebook.py`,
-		deps: `${workspace}/pyproject.toml`,
+		...workspace,
+		workspaceAt,
+		code: workspace.workspaceFile('notebook.py'),
+		deps: workspace.workspaceFile('pyproject.toml'),
 		version: (vid: VersionId) => versionPaths(base, vid),
 		jobsPrefix: `${base}/jobs/`,
 		deepLinksPrefix: `${base}/deep-links/`,
@@ -252,6 +261,7 @@ function notebookPaths(projectBase: string, nid: NotebookId): NotebookPaths {
 		jobIndexPrefix: `${base}/job-index/`,
 		jobIndex: (createdAt: string, jobId: JobId) => `${base}/job-index/${createdAt}_${jobId}.json`,
 		job: (jobId: JobId) => jobPaths(base, jobId),
+		publishRequestPrefix: (id: string) => `${base}/publish-requests/${id}/`,
 		proposal: (proposalId: ProposalId) => {
 			const proposalBase = `${base}/proposals/${proposalId}`;
 			return {
@@ -282,6 +292,7 @@ function integrationPaths(projectBase: string, iid: IntegrationId): IntegrationP
 function projectPaths(pid: ProjectId): ProjectPaths {
 	const base = `projects/${pid}`;
 	return {
+		cancelledNotebookMove: (nid) => `${base}/cancelled-notebook-moves/${nid}.json`,
 		runIndexPrefix: `projects/${pid}/run-index/`,
 		runIndex: (rid) => `projects/${pid}/run-index/${reverseRunId(rid)}.json`,
 		objectUploadsPrefix: `${base}/object-uploads/`,
@@ -290,6 +301,7 @@ function projectPaths(pid: ProjectId): ProjectPaths {
 		notebook: (nid: NotebookId) => notebookPaths(base, nid),
 		integration: (iid: IntegrationId) => integrationPaths(base, iid),
 		integrationsPrefix: `${base}/integrations/`,
+		integrationAdmissions: `${base}/integrations/_admissions.json`,
 		integrationNameClaim: (name: string) =>
 			`${base}/integrations/_names/${encodeURIComponent(name)}.json`,
 		notebookImportsPrefix: `${base}/imports/`,
@@ -368,9 +380,13 @@ export const paths = {
 	eventIdempotency: (date: string, id: string) =>
 		`_system/events/${date}/_idempotency/${encodeURIComponent(id)}.json`,
 	hostRetryCleanup: '_system/host-retry-cleanup.json',
+	hostRetryExpiryPrefix: '_system/host-retry-expiry/',
+	hostRetryExpiry: (expires: string, id: string) =>
+		`_system/host-retry-expiry/${expires}_${id}.json`,
 	hostRetriesPrefix: '_system/host-retries/',
 	hostRetry: (digest: string) => `_system/host-retries/${digest}.json`,
 	idempotencyPrefix: '_system/idempotency/',
+	idempotencyPruneCursor: '_system/idempotency-prune-cursor.json',
 	idempotencyKey: (digest: string) => `_system/idempotency/${digest}.json`,
 	proposalPayloadMarkersPrefix: '_system/proposal-payloads/',
 	proposalPayloadMarkersForNotebook: (projectId: ProjectId, notebookId: NotebookId) =>
@@ -437,6 +453,7 @@ export const paths = {
 	 */
 	orgIntegration: (iid: IntegrationId) => integrationPaths('_system', iid),
 	orgIntegrationsPrefix: '_system/integrations/',
+	orgIntegrationAdmissions: '_system/integrations/_admissions.json',
 	orgIntegrationNameClaim: (name: string) =>
 		`_system/integrations/_names/${encodeURIComponent(name)}.json`,
 	/**
@@ -450,6 +467,8 @@ export const paths = {
 		`projects/${projectId}/conversations/${encodeURIComponent(owner)}/_index.json`,
 	conversation: (projectId: ProjectId, owner: UserId, conversationId: string) =>
 		`projects/${projectId}/conversations/${encodeURIComponent(owner)}/${conversationId}.json`,
+	conversationAttachments: (projectId: ProjectId, owner: UserId, conversationId: string) =>
+		`projects/${projectId}/conversations/${encodeURIComponent(owner)}/${conversationId}/attachments/`,
 	chatPermissions: (projectId: ProjectId, owner: UserId) =>
 		`projects/${projectId}/chat-permissions/${encodeURIComponent(owner)}.json`,
 	project: projectPaths,

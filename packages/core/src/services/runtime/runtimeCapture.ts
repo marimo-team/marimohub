@@ -41,7 +41,7 @@ export class RuntimeCaptureClient {
 
 	constructor(
 		private readonly sandbox: SandboxInstance,
-		sandboxId: SandboxId,
+		readonly sandboxId: SandboxId,
 		private readonly telemetry = new CaptureTelemetry(),
 	) {
 		this.bridgeDirectory = notebookBridgePaths(sandboxId, 'marimo-bridge.py').directory;
@@ -99,7 +99,12 @@ export class RuntimeCaptureClient {
 		return reply;
 	}
 
-	async prepare(workdir: string, entry: string): Promise<RuntimeCheckpoint> {
+	async prepare(
+		workdir: string,
+		entry: string,
+		htmlSnapshots = true,
+		options: { background?: boolean } = {},
+	): Promise<RuntimeCheckpoint> {
 		const status = await this.request({ action: 'status' });
 		if (status.supported === false)
 			throw new RuntimeCaptureError(
@@ -116,6 +121,8 @@ export class RuntimeCaptureClient {
 				generation: status.generation,
 				workdir: this.sandbox.resolveProcessPath?.(workdir) ?? workdir,
 				entry,
+				...(!htmlSnapshots && { include_html: false }),
+				...(options.background && { background: true }),
 			});
 			if (reply.state !== 'paused' || reply.token !== token || !reply.checkpoint)
 				throw new RuntimeCaptureError('CAPTURE_UNAVAILABLE');

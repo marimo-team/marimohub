@@ -64,11 +64,10 @@ describe('policy analyzer routes', () => {
 				policyAnalyzer: { classificationOrder: ['LEVEL_1', 'LEVEL_2'] },
 			},
 		});
-		const data = await expectOk<{
-			classification_order: string[];
-			entitlements: string[];
-			actions: { action: string }[];
-		}>(await request('GET', '/admin/policy-analyzer/metadata'));
+		const data = await expectOk(
+			await request('GET', '/admin/policy-analyzer/metadata'),
+			'admin.policyAnalyzer.metadata',
+		);
 		expect(data.classification_order).toEqual(['LEVEL_1', 'LEVEL_2']);
 		expect(data.entitlements).toContain('super-admin');
 		expect(data.entitlements).toContain('default-role:app-user');
@@ -84,7 +83,7 @@ describe('policy analyzer routes', () => {
 			const { request } = createTestApi({
 				deps: { policy: { superAdmins: [ACTOR], defaultRole: 'manager' } },
 			});
-			const data = await expectOk<any>(
+			const data = await expectOk(
 				await request('POST', '/admin/policy-analyzer/evaluate', {
 					schema_version: 1,
 					cases: [
@@ -101,15 +100,16 @@ describe('policy analyzer routes', () => {
 						}),
 					],
 				}),
+				'admin.policyAnalyzer.evaluate',
 			);
 			expect(data.valid).toBe(true);
-			expect(data.cases[0].authorization.decision).toMatchObject({ allowed: appOnly === false });
+			expect(data.cases[0].authorization?.decision).toMatchObject({ allowed: appOnly === false });
 		},
 	);
 
 	it('round-trips app-user membership and app-read decisions', async () => {
 		const { request } = createTestApi({ deps: { policy: { superAdmins: [ACTOR] } } });
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('POST', '/admin/policy-analyzer/evaluate', {
 				schema_version: 1,
 				cases: [
@@ -129,9 +129,13 @@ describe('policy analyzer routes', () => {
 					}),
 				],
 			}),
+			'admin.policyAnalyzer.evaluate',
 		);
 		expect(data.valid).toBe(true);
-		expect(data.cases[0].authorization.decision).toMatchObject({ allowed: true, role: 'app-user' });
+		expect(data.cases[0].authorization?.decision).toMatchObject({
+			allowed: true,
+			role: 'app-user',
+		});
 	});
 
 	it.each(['project', 'session', 'session-start'])(
@@ -154,11 +158,12 @@ describe('policy analyzer routes', () => {
 
 	it('evaluates a synthetic authorization case and returns a bounded trace', async () => {
 		const { request } = createTestApi({ deps: { policy: { superAdmins: [ACTOR] } } });
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('POST', '/admin/policy-analyzer/evaluate', {
 				schema_version: 1,
 				cases: [authorizationCase()],
 			}),
+			'admin.policyAnalyzer.evaluate',
 		);
 		expect(data).toMatchObject({
 			valid: true,
@@ -173,7 +178,7 @@ describe('policy analyzer routes', () => {
 				},
 			],
 		});
-		expect(data.cases[0].authorization.trace).toContainEqual(
+		expect(data.cases[0].authorization?.trace).toContainEqual(
 			expect.objectContaining({ stage: 'role', code: 'effective_role_static-super-admin' }),
 		);
 	});
@@ -195,7 +200,7 @@ describe('policy analyzer routes', () => {
 				},
 			},
 		});
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('POST', '/admin/policy-analyzer/evaluate', {
 				schema_version: 1,
 				cases: [
@@ -221,9 +226,10 @@ describe('policy analyzer routes', () => {
 					},
 				],
 			}),
+			'admin.policyAnalyzer.evaluate',
 		);
 		expect(data.valid).toBe(true);
-		expect(data.cases[0].login.entitlements).toEqual(['project-creator']);
+		expect(data.cases[0].login?.entitlements).toEqual(['project-creator']);
 		expect(JSON.stringify(data)).not.toContain('creators');
 		const events = await deps.services.events.getEvents(new Date().toISOString().slice(0, 10));
 		const analysisEvents = events.filter((event) => event.event === 'policy.analysis.run');
@@ -261,7 +267,7 @@ describe('policy analyzer routes', () => {
 				},
 			},
 		});
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('POST', '/admin/policy-analyzer/evaluate', {
 				schema_version: 1,
 				cases: [
@@ -276,6 +282,7 @@ describe('policy analyzer routes', () => {
 					},
 				],
 			}),
+			'admin.policyAnalyzer.evaluate',
 		);
 		expect(data).toMatchObject({
 			valid: true,
@@ -339,7 +346,7 @@ describe('policy analyzer routes', () => {
 				},
 			},
 		});
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('POST', '/admin/policy-analyzer/evaluate', {
 				schema_version: 1,
 				cases: [
@@ -365,6 +372,7 @@ describe('policy analyzer routes', () => {
 					},
 				],
 			}),
+			'admin.policyAnalyzer.evaluate',
 		);
 		expect(data).toMatchObject({
 			valid: true,
@@ -381,7 +389,7 @@ describe('policy analyzer routes', () => {
 
 	it('does not resolve live context for another identity', async () => {
 		const { request } = createTestApi({ deps: { policy: { superAdmins: [ACTOR] } } });
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('POST', '/admin/policy-analyzer/evaluate', {
 				schema_version: 1,
 				cases: [
@@ -395,6 +403,7 @@ describe('policy analyzer routes', () => {
 					}),
 				],
 			}),
+			'admin.policyAnalyzer.evaluate',
 		);
 		expect(data.valid).toBe(false);
 		expect(data.cases[0].errors).toEqual([
@@ -440,7 +449,7 @@ describe('policy analyzer routes', () => {
 			},
 		});
 		const grant = { actions: ['project.read'] as const, projects: '*' as const };
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('POST', '/admin/policy-analyzer/evaluate', {
 				schema_version: 1,
 				cases: [
@@ -466,6 +475,7 @@ describe('policy analyzer routes', () => {
 					}),
 				],
 			}),
+			'admin.policyAnalyzer.evaluate',
 		);
 
 		expect(data.valid).toBe(true);
@@ -488,9 +498,7 @@ describe('policy analyzer routes', () => {
 			const { request } = createTestApi({
 				deps: { policy: { superAdmins: [ACTOR], viewerMode: 'ephemeral-sandbox' } },
 			});
-			const data = await expectOk<{
-				cases: { authorization: { decision: { allowed: boolean } } }[];
-			}>(
+			const data = await expectOk(
 				await request('POST', '/admin/policy-analyzer/evaluate', {
 					schema_version: 1,
 					cases: [
@@ -521,8 +529,9 @@ describe('policy analyzer routes', () => {
 						}),
 					],
 				}),
+				'admin.policyAnalyzer.evaluate',
 			);
-			expect(data.cases[0].authorization.decision.allowed).toBe(restricted === true);
+			expect(data.cases[0].authorization?.decision.allowed).toBe(restricted === true);
 		},
 	);
 
@@ -560,7 +569,7 @@ describe('policy analyzer routes', () => {
 				},
 			},
 		});
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('POST', '/admin/policy-analyzer/evaluate', {
 				schema_version: 1,
 				cases: [
@@ -575,6 +584,7 @@ describe('policy analyzer routes', () => {
 					}),
 				],
 			}),
+			'admin.policyAnalyzer.evaluate',
 		);
 		expect(data.valid).toBe(false);
 		expect(data.cases[0].errors).toEqual([
@@ -611,7 +621,7 @@ describe('policy analyzer membership groups', () => {
 			const analyze = vi.spyOn(AuthorizationService.prototype, 'analyze');
 			const entry = authorizationCase();
 			entry.authorization.subject.entitlement_source = 'login';
-			const data = await expectOk<any>(
+			const data = await expectOk(
 				await request('POST', '/admin/policy-analyzer/evaluate', {
 					schema_version: 1,
 					cases: [
@@ -625,8 +635,9 @@ describe('policy analyzer membership groups', () => {
 						},
 					],
 				}),
+				'admin.policyAnalyzer.evaluate',
 			);
-			expect(data.cases[0].login.groups).toEqual(['team-a', 'team-b']);
+			expect(data.cases[0].login?.groups).toEqual(['team-a', 'team-b']);
 			expect(data.valid).toBe(passed);
 			expect(analyze).toHaveBeenCalledWith(
 				expect.objectContaining({ groups: ['team-a', 'team-b'] }),
@@ -657,7 +668,7 @@ describe('policy analyzer membership groups', () => {
 		const analyze = vi.spyOn(AuthorizationService.prototype, 'analyze');
 		const entry = authorizationCase();
 		const group = 'x'.repeat(128);
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('POST', '/admin/policy-analyzer/evaluate', {
 				schema_version: 1,
 				cases: [
@@ -669,6 +680,7 @@ describe('policy analyzer membership groups', () => {
 					}),
 				],
 			}),
+			'admin.policyAnalyzer.evaluate',
 		);
 		expect(data.valid).toBe(true);
 		expect(analyze).toHaveBeenCalledWith(
@@ -737,7 +749,7 @@ describe('policy analyzer group isolation', () => {
 			});
 			const analyze = vi.spyOn(AuthorizationService.prototype, 'analyze');
 			const original = authorizationCase();
-			const data = await expectOk<any>(
+			const data = await expectOk(
 				await request('POST', '/admin/policy-analyzer/evaluate', {
 					schema_version: 1,
 					cases: [
@@ -747,6 +759,7 @@ describe('policy analyzer group isolation', () => {
 						}),
 					],
 				}),
+				'admin.policyAnalyzer.evaluate',
 			);
 			expect(data.valid).toBe(true);
 			expect(analyze).toHaveBeenCalledWith(
@@ -819,7 +832,7 @@ describe('policy analyzer group isolation', () => {
 				context: mode === 'live-self' ? { mode } : { mode, value: null },
 				expected: { allowed: directMember },
 			});
-			const data = await expectOk<any>(
+			const data = await expectOk(
 				await request('POST', '/admin/policy-analyzer/evaluate', {
 					schema_version: 1,
 					cases: [
@@ -837,9 +850,10 @@ describe('policy analyzer group isolation', () => {
 						},
 					],
 				}),
+				'admin.policyAnalyzer.evaluate',
 			);
 			expect(data.valid).toBe(true);
-			expect(data.cases[0].authorization.decision.allowed).toBe(directMember);
+			expect(data.cases[0].authorization?.decision.allowed).toBe(directMember);
 			expect(analyze).toHaveBeenCalledWith(
 				expect.objectContaining({
 					groups: [],
@@ -871,7 +885,7 @@ describe('policy analyzer group isolation', () => {
 		const analyze = vi.spyOn(AuthorizationService.prototype, 'analyze');
 		const entry = authorizationCase();
 		entry.authorization.subject.entitlement_source = 'login';
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('POST', '/admin/policy-analyzer/evaluate', {
 				schema_version: 1,
 				cases: [true, false].map((allow) => ({
@@ -884,14 +898,15 @@ describe('policy analyzer group isolation', () => {
 					},
 				})),
 			}),
+			'admin.policyAnalyzer.evaluate',
 		);
-		expect(data.cases[0].login.groups).toEqual(['private-team']);
+		expect(data.cases[0].login?.groups).toEqual(['private-team']);
 		expect(data.cases[1]).toMatchObject({
 			valid: false,
 			login: { groups: [], outcome: 'invalid' },
 			authorization: null,
 		});
-		expect(analyze).toHaveBeenCalledTimes(1);
+		expect(analyze).toHaveBeenCalledOnce();
 	});
 });
 
@@ -935,6 +950,7 @@ describe('policy analyzer project group membership', () => {
 					},
 				],
 			}),
+			'admin.policyAnalyzer.evaluate',
 		);
 		expect(data.valid).toBe(true);
 		expect(JSON.stringify(data)).toContain('effective_role_member-group');
@@ -960,6 +976,7 @@ describe('policy analyzer project group membership', () => {
 					}),
 				],
 			}),
+			'admin.policyAnalyzer.evaluate',
 		);
 		expect(data.valid).toBe(true);
 		expect(JSON.stringify(data)).toContain('effective_role_member-group');

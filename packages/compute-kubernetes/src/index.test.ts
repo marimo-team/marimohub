@@ -90,6 +90,7 @@ function makeWorld(opts?: {
 	>();
 
 	const client: K8sClient = {
+		setNotebookIdentity: vi.fn(),
 		reconcileRoutes: vi.fn(async () => {}),
 		ensure: async (o) => {
 			ensured.push(o);
@@ -367,7 +368,17 @@ describe('KubernetesCompute', () => {
 			};
 			await compute.create(SANDBOX_ID, { notebook }).ready!();
 			expect(world.ensured[0].notebook).toEqual(notebook);
-			await compute.connectExisting(SANDBOX_ID).ready!();
+			const claimed = compute.connectExisting(SANDBOX_ID);
+			await claimed.ready!();
+			const signal = new AbortController().signal;
+			await claimed.setNotebookIdentity!(notebook, signal);
+			expect(world.client.setNotebookIdentity).toHaveBeenCalledExactlyOnceWith(
+				NAME,
+				SANDBOX_ID,
+				'pod-uid',
+				notebook,
+				signal,
+			);
 			expect(world.ensured).toHaveLength(1);
 			await compute.connectExisting(SANDBOX_ID).destroy();
 			expect(world.deleted).toEqual([NAME]);
@@ -472,7 +483,7 @@ describe('KubernetesCompute', () => {
 				{ status: 'rejected', reason: new Error('API unavailable') },
 				{ status: 'rejected', reason: new Error('API unavailable') },
 			]);
-			expect(ensure).toHaveBeenCalledTimes(1);
+			expect(ensure).toHaveBeenCalledOnce();
 			expect(world.execCalls).toHaveLength(0);
 			await inst.exec('b');
 			expect(ensure).toHaveBeenCalledTimes(2);
@@ -486,7 +497,7 @@ describe('KubernetesCompute', () => {
 			const inst = makeCompute(world).create(SANDBOX_ID);
 			const results = await Promise.allSettled([inst.ready!(), inst.exec('a')]);
 			expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected']);
-			expect(phase).toHaveBeenCalledTimes(1);
+			expect(phase).toHaveBeenCalledOnce();
 			expect(world.execCalls).toHaveLength(0);
 			await inst.exec('b');
 			expect(world.ensured).toHaveLength(2);
@@ -954,6 +965,19 @@ describe('KubernetesCompute', () => {
 			expect(launch.command[1]).toBe('-c');
 			expect(shCmd(launch)).toContain('setsid sh -c');
 			expect(proc.id).toBe('kernel-process');
+		});
+
+		it.each([
+			{ stdout: '', exitCode: 0 },
+			{ stdout: 'unexpected output', exitCode: 0 },
+			{ stdout: '4242', exitCode: 1 },
+		])('rejects an unsuccessful launch receipt %j', async (result) => {
+			const world = makeWorld({
+				execImpl: (cmd) => (cmd[2].includes('setsid') ? { ...result, stderr: '' } : undefined),
+			});
+			await expect(
+				makeCompute(world).create(SANDBOX_ID).startProcess('run kernel'),
+			).rejects.toThrow(/no valid process ID/);
 		});
 
 		it('honors a sub-second timeout in the chunk it hands to the pod', async () => {

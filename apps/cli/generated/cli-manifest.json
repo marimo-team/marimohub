@@ -762,6 +762,13 @@
 				"required": true,
 				"properties": [
 					{
+						"name": "attachments",
+						"cli_name": "attachments",
+						"required": false,
+						"value_type": "object",
+						"repeatable": true
+					},
+					{
 						"name": "content",
 						"cli_name": "content",
 						"required": true,
@@ -3659,6 +3666,14 @@
 				"required": true,
 				"properties": [
 					{
+						"name": "app_base_image",
+						"cli_name": "app-base-image",
+						"required": false,
+						"description": "App session image. Inherits the resolved notebook base image when omitted on creation or cleared.",
+						"value_type": "string",
+						"repeatable": false
+					},
+					{
 						"name": "app_compute_profile",
 						"cli_name": "app-compute-profile",
 						"required": false,
@@ -3765,6 +3780,14 @@
 			"body": {
 				"required": true,
 				"properties": [
+					{
+						"name": "app_base_image",
+						"cli_name": "app-base-image",
+						"required": false,
+						"description": "App session image. Inherits the resolved notebook base image when omitted on creation or cleared.",
+						"value_type": "string",
+						"repeatable": false
+					},
 					{
 						"name": "app_compute_profile",
 						"cli_name": "app-compute-profile",
@@ -4005,7 +4028,7 @@
 			"method": "GET",
 			"path": "/api/v1/projects/{pid}/notebooks/{nid}/html",
 			"summary": "Latest HTML snapshot of the notebook's outputs",
-			"description": "Serves the newest version's HTML snapshot (captured best-effort at session teardown) raw — the static outputs shown to viewers under MARIMOHUB_VIEWER_MODE=static. `X-Marimohub-Version-Id` / `X-Marimohub-Captured-At` identify the snapshot. 404 with code `NO_HTML_SNAPSHOT` when no version has one.",
+			"description": "Returns the latest available snapshot as HTML. The X-Marimohub-Version-Id and X-Marimohub-Captured-At headers identify its version and capture time. Returns `HTML_SNAPSHOTS_DISABLED` (403) when disabled and `NO_HTML_SNAPSHOT` (404) when no snapshot is available.",
 			"parameters": [
 				{
 					"name": "nid",
@@ -4484,6 +4507,164 @@
 			"accepts_idempotency_key": false
 		},
 		{
+			"id": "notebooks.publish-requests.confirm",
+			"command": ["notebooks", "publish-requests", "confirm"],
+			"method": "POST",
+			"path": "/api/v1/projects/{pid}/notebooks/{nid}/sessions/{sid}/publish-requests/{publish_request_id}/confirm",
+			"summary": "Publish the reviewed changes with your connected GitHub account",
+			"description": "Confirmation reserves one publication attempt. A reviewer can retry or another authorized reviewer can take over after the attempt ends. Working notebooks save the reviewed changes before opening or returning their branch PR.",
+			"parameters": [
+				{
+					"name": "nid",
+					"cli_name": "nid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "publish_request_id",
+					"cli_name": "publish-request-id",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "sid",
+					"cli_name": "sid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"body": {
+				"required": true,
+				"properties": [
+					{
+						"name": "body",
+						"cli_name": "body",
+						"required": true,
+						"value_type": "string",
+						"repeatable": false
+					},
+					{
+						"name": "title",
+						"cli_name": "title",
+						"required": true,
+						"value_type": "string",
+						"repeatable": false
+					}
+				]
+			},
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
+			"id": "notebooks.publish-requests.dismiss",
+			"command": ["notebooks", "publish-requests", "dismiss"],
+			"method": "DELETE",
+			"path": "/api/v1/projects/{pid}/notebooks/{nid}/sessions/{sid}/publish-requests/{publish_request_id}",
+			"summary": "Dismiss a publish request",
+			"parameters": [
+				{
+					"name": "nid",
+					"cli_name": "nid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "publish_request_id",
+					"cli_name": "publish-request-id",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "sid",
+					"cli_name": "sid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"destructive": true,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
+			"id": "notebooks.publish-requests.get",
+			"command": ["notebooks", "publish-requests", "get"],
+			"method": "GET",
+			"path": "/api/v1/projects/{pid}/notebooks/{nid}/sessions/{sid}/publish-requests/{publish_request_id}",
+			"summary": "Read the proposed PR text, branch, and file changes",
+			"parameters": [
+				{
+					"name": "nid",
+					"cli_name": "nid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "publish_request_id",
+					"cli_name": "publish-request-id",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "sid",
+					"cli_name": "sid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
 			"id": "notebooks.rotate-sync-token",
 			"command": ["notebooks", "rotate-sync-token"],
 			"method": "POST",
@@ -4787,6 +4968,14 @@
 				"required": true,
 				"properties": [
 					{
+						"name": "app_base_image",
+						"cli_name": "app-base-image",
+						"required": false,
+						"description": "App session image. Inherits the resolved notebook base image when omitted on creation or cleared.",
+						"value_type": "string",
+						"repeatable": false
+					},
+					{
 						"name": "app_compute_profile",
 						"cli_name": "app-compute-profile",
 						"required": false,
@@ -4980,7 +5169,7 @@
 			"method": "GET",
 			"path": "/api/v1/projects/{pid}/notebooks/{nid}/versions/{vid}/html",
 			"summary": "One version's HTML snapshot of the notebook's outputs",
-			"description": "Serves the HTML snapshot captured for this specific version, raw. 404 with code `NO_HTML_SNAPSHOT` when the version captured none.",
+			"description": "Returns the requested version’s snapshot as HTML. Returns `HTML_SNAPSHOTS_DISABLED` (403) when disabled and `NO_HTML_SNAPSHOT` (404) when no snapshot is available.",
 			"parameters": [
 				{
 					"name": "nid",

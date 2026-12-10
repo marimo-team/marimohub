@@ -179,7 +179,7 @@ describe('GitHubAppPublisher', () => {
 				headCommit: 'appended-head',
 			},
 		);
-		expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/graphql'))).toBe(false);
+		expect(fetcher.mock.calls.some(([url]) => url.endsWith('/graphql'))).toBe(false);
 	});
 
 	it('retries the metadata patch without creating another commit', async () => {
@@ -447,7 +447,7 @@ describe('GitHubAppPublisher', () => {
 
 			const error = await publisher(fetcher)
 				.updateChangeRequest(updateInput)
-				.catch((failure) => failure);
+				.catch((failure: unknown) => failure);
 			expect(error).toBeInstanceOf(explicit ? ConflictError : UnavailableError);
 			expect((error as Error).message).toContain(message);
 			expect(sourceControlPublishFailure(error)).toEqual({
@@ -513,7 +513,7 @@ describe('GitHubAppPublisher', () => {
 		});
 		expect(
 			fetcher.mock.calls.some(
-				([url, init]) => String(url).includes('/git/refs/heads/') && init?.method === 'PATCH',
+				([url, init]) => url.includes('/git/refs/heads/') && init?.method === 'PATCH',
 			),
 		).toBe(false);
 	});
@@ -668,8 +668,8 @@ describe('GitHubAppPublisher', () => {
 		expect(
 			fetcher.mock.calls.some(
 				([url, init]) =>
-					String(url).endsWith('/graphql') ||
-					(String(url).includes('/git/refs/heads/') && init?.method === 'PATCH'),
+					url.endsWith('/graphql') ||
+					(url.includes('/git/refs/heads/') && init?.method === 'PATCH'),
 			),
 		).toBe(false);
 	});
@@ -739,7 +739,7 @@ describe('GitHubAppPublisher', () => {
 
 		const error = await publisher(fetcher)
 			.updateChangeRequest(updateInput)
-			.catch((failure) => failure);
+			.catch((failure: unknown) => failure);
 		expect(error).toBeInstanceOf(Error);
 		expect((error as Error).message).toContain('changed outside marimohub');
 		expect(sourceControlPublishFailure(error)).toEqual({
@@ -747,7 +747,7 @@ describe('GitHubAppPublisher', () => {
 			stage: 'branch',
 			condition: 'branch_changed',
 		});
-		expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/graphql'))).toBe(false);
+		expect(fetcher.mock.calls.some(([url]) => url.endsWith('/graphql'))).toBe(false);
 	});
 
 	it('requires a new pull request after the target pull request was closed', async () => {
@@ -773,7 +773,7 @@ describe('GitHubAppPublisher', () => {
 		await expect(publisher(fetcher).updateChangeRequest(updateInput)).rejects.toThrow(
 			'pull request is closed; create a new pull request',
 		);
-		expect(fetcher.mock.calls.some(([url]) => String(url).includes('/git/ref/heads/'))).toBe(false);
+		expect(fetcher.mock.calls.some(([url]) => url.includes('/git/ref/heads/'))).toBe(false);
 	});
 
 	it('requires a new pull request after the target branch was deleted', async () => {
@@ -799,7 +799,7 @@ describe('GitHubAppPublisher', () => {
 
 		const error = await publisher(fetcher)
 			.updateChangeRequest(updateInput)
-			.catch((failure) => failure);
+			.catch((failure: unknown) => failure);
 		expect(error).toBeInstanceOf(Error);
 		expect((error as Error).message).toContain(
 			'pull request branch was deleted; create a new pull request',
@@ -809,7 +809,7 @@ describe('GitHubAppPublisher', () => {
 			stage: 'branch',
 			condition: 'branch_deleted',
 		});
-		expect(fetcher.mock.calls.some(([url]) => String(url).includes('/git/commits/'))).toBe(false);
+		expect(fetcher.mock.calls.some(([url]) => url.includes('/git/commits/'))).toBe(false);
 	});
 
 	it.each([
@@ -1428,9 +1428,10 @@ describe('GitHubAppPublisher', () => {
 	});
 
 	it('rejects a non-RSA private key at construction', () => {
-		const ecKey = generateKeyPairSync('ec', { namedCurve: 'P-256' })
-			.privateKey.export({ type: 'pkcs8', format: 'pem' })
-			.toString();
+		const ecKey = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({
+			type: 'pkcs8',
+			format: 'pem',
+		});
 		expect(() => new GitHubAppPublisher({ appId: '123', privateKey: ecKey })).toThrow(
 			'must be RSA',
 		);
@@ -1587,7 +1588,7 @@ describe('GitHubAppPublisher', () => {
 		const fetcher = vi.fn(async () => response({ message: 'secret details' }, 404));
 		const error = await publisher(fetcher)
 			.openChangeRequest(input)
-			.catch((failure) => failure);
+			.catch((failure: unknown) => failure);
 		expect(error).toBeInstanceOf(Error);
 		expect((error as Error).message).toBe('The GitHub App is not installed for owner/repo');
 		expect(sourceControlPublishFailure(error)).toEqual({
@@ -1624,7 +1625,7 @@ describe('GitHubAppPublisher', () => {
 		});
 		const error = await publisher(fetcher)
 			.openChangeRequest(input)
-			.catch((failure) => failure);
+			.catch((failure: unknown) => failure);
 		expect(error).toBeInstanceOf(Error);
 		expect((error as Error).message).toBe('GitHub is unavailable');
 		expect(sourceControlPublishFailure(error)).toEqual({
@@ -1935,7 +1936,7 @@ describe('GitHubAppPublisher', () => {
 
 		const error = await publisher(fetcher)
 			.openChangeRequest(input)
-			.catch((failure) => failure);
+			.catch((failure: unknown) => failure);
 		expect(error).toBeInstanceOf(Error);
 		expect((error as Error).message).toBe('GitHub rejected the pull request');
 		expect((error as Error).message).not.toContain('App lacks pull request permission');

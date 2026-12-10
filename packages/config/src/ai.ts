@@ -10,6 +10,7 @@ import { DEFAULT_CHAT_CONFIG } from '@marimo-hub/api';
 import { Seconds, isAnthropicBedrockModel } from '@marimo-hub/core';
 import { awsDefaultCredentialProvider, createAwsSigV4Fetch } from '@marimo-hub/credentials-aws';
 import { createAmazonBedrock } from '@ai-sdk/amazon-bedrock';
+import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { generateText } from 'ai';
 import { converseChatCompletion } from './openaiToConverse';
@@ -96,19 +97,16 @@ function rejectBedrockOrphans(env: Env): void {
 	);
 }
 
-const CHAT_TIMEOUT_VARS = {
-	taskTimeoutSeconds: 'MARIMOHUB_AI_CHAT_TASK_TIMEOUT_SECONDS',
-	permissionTimeoutSeconds: 'MARIMOHUB_AI_CHAT_PERMISSION_TIMEOUT_SECONDS',
-} as const;
+const CHAT_TIMEOUT_VARS = [
+	['taskTimeoutSeconds', 'MARIMOHUB_AI_CHAT_TASK_TIMEOUT_SECONDS'],
+	['permissionTimeoutSeconds', 'MARIMOHUB_AI_CHAT_PERMISSION_TIMEOUT_SECONDS'],
+] as const;
 
 /** Project chat budgets; undefined when `MARIMOHUB_AI_CHAT=off`. */
 function chatConfig(env: Env): ChatConfig | undefined {
 	if (!parseOnOff(env, 'MARIMOHUB_AI_CHAT', { fallback: true, docs: DOCS })) return undefined;
 	const config: ChatConfig = { ...DEFAULT_CHAT_CONFIG };
-	for (const [field, variable] of Object.entries(CHAT_TIMEOUT_VARS) as [
-		keyof ChatConfig,
-		string,
-	][]) {
+	for (const [field, variable] of CHAT_TIMEOUT_VARS) {
 		const value = parseIntEnv(env, variable);
 		if (value === undefined) continue;
 		if (value < 30 || value > 900)
@@ -185,13 +183,16 @@ export function makeAi(env: Env): Pick<ApiDeps, 'ai'> {
 	});
 	const upstreamProject =
 		backend === 'openai-compatible' ? env.MARIMOHUB_AI_UPSTREAM_PROJECT : undefined;
-	const provider = createOpenAICompatible({
-		name: 'marimohub-managed-ai',
+	const providerOptions = {
 		baseURL: upstreamBaseUrl,
 		apiKey: upstreamApiKey,
 		headers: upstreamProject ? { 'OpenAI-Project': upstreamProject } : undefined,
 		fetch: upstreamFetch,
-	});
+	};
+	const chatModel =
+		URL.parse(upstreamBaseUrl)?.origin === 'https://api.openai.com'
+			? createOpenAI(providerOptions).chat
+			: createOpenAICompatible({ ...providerOptions, name: 'marimohub-managed-ai' }).chatModel;
 	// Both Bedrock APIs share one refreshable credential provider.
 	const bedrockProvider =
 		awsRegion !== undefined
@@ -205,7 +206,7 @@ export function makeAi(env: Env): Pick<ApiDeps, 'ai'> {
 	const languageModel =
 		bedrockProvider !== undefined && isAnthropicBedrockModel(model)
 			? bedrockProvider(model)
-			: provider.chatModel(model);
+			: chatModel(model);
 	const maxTokens = parseIntEnv(env, 'MARIMOHUB_AI_MAX_TOKENS');
 	if (maxTokens !== undefined && (!Number.isSafeInteger(maxTokens) || maxTokens < 1)) {
 		throw new ConfigError(

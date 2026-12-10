@@ -49,8 +49,12 @@ describe('toolPreview', () => {
 		expect(preview.source).toBe('[Redacted or omitted]');
 		expect(preview.stdout).toBe('[Redacted or omitted]');
 		expect(preview.message).toBe('Missing');
-		const code = JSON.parse(toolPreview({ code: 'import os' })) as Record<string, unknown>;
+		const code = JSON.parse(toolPreview({ code: 'import os', command: 'ls -la' })) as Record<
+			string,
+			unknown
+		>;
 		expect(code.code).toBe('[Redacted or omitted]');
+		expect(code.command).toBe('[Redacted or omitted]');
 	});
 
 	it('bounds depth, width, and length', () => {
@@ -62,7 +66,7 @@ describe('toolPreview', () => {
 			Array.from({ length: 10 }, (_, i) => [`t${i}`, 'x'.repeat(400)]),
 		);
 		const capped = toolPreview(many);
-		expect(capped.length).toBe(2000);
+		expect(capped).toHaveLength(2000);
 		expect(capped.endsWith('…')).toBe(true);
 		expect(toolPreview('y'.repeat(5000))).toMatch(/…"$/);
 	});
@@ -93,11 +97,35 @@ describe('toolPreview', () => {
 		expect(toolErrorSummary(text)).not.toContain('hunter2');
 	});
 
+	it('masks quoted assignments and case-insensitive authentication schemes in diagnostics', () => {
+		expect(
+			redactSecrets(String.raw`password="two words" token='one\' two' and bEaReR abc.def`),
+		).toBe('password=[Redacted] token=[Redacted] and bEaReR [Redacted]');
+	});
+
+	it('masks OAuth credentials in URLs and diagnostic assignments', () => {
+		expect(redactSecrets('https://hub.example/?access_token=a&limit=2')).toBe(
+			'https://hub.example/?access_token=[Redacted]&limit=2',
+		);
+		expect(toolErrorSummary('clientSecret="a b" refresh_token=c id_token=d')).toBe(
+			'clientSecret=[Redacted] refresh_token=[Redacted] id_token=[Redacted]',
+		);
+	});
+
+	it('masks quoted Python credentials including escapes and spaces', () => {
+		expect(redactSecrets(String.raw`{'token': 'one\' two', 'info': 'kept'}`)).toBe(
+			"{'token': '[Redacted]', 'info': 'kept'}",
+		);
+	});
+
 	it('summarizes errors briefly and safely', () => {
 		expect(toolErrorSummary({ code: 'FORBIDDEN', message: 'No https://secret.example/x' })).toBe(
 			'FORBIDDEN: No [URL omitted]',
 		);
 		expect(toolErrorSummary('Bearer abc')).toBe('Bearer [Redacted]');
+		expect(toolErrorSummary('TOOL_FAILED: The tool failed.\nTraceback: private source')).toBe(
+			'TOOL_FAILED: The tool failed.',
+		);
 		expect(toolErrorSummary({ nope: 1 })).toBeUndefined();
 		expect(toolErrorSummary({ message: 'x'.repeat(500) })?.length).toBe(160);
 	});
@@ -108,7 +136,7 @@ describe('toolPreview', () => {
 			many: Array.from({ length: 120 }, (_, i) => i),
 		});
 		expect(String(output.long)).toContain('[Remaining content omitted]');
-		expect((output.many as unknown[]).length).toBe(100);
+		expect(output.many).toHaveLength(100);
 		expect(output.truncated_paths).toEqual(['$.long', '$.many']);
 		const wide = boundedOutput({
 			rows: Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`k${i}`, i])),

@@ -11,7 +11,11 @@ import {
 import { MigrationStateSchema } from '../services/catalog/MigrationService';
 import { MetadataBackendMarkerSchema } from '../storage/backendMarker';
 import { METADATA_BACKEND_KEY } from '../storage/metadataKeys';
-import { HostRetryCleanupSchema, HostRetryRecordSchema } from '../services/runtime/HostRetryStore';
+import {
+	HostRetryCleanupSchema,
+	HostRetryExpirySchema,
+	HostRetryRecordSchema,
+} from '../services/runtime/HostRetryStore';
 import {
 	SearchHeadSchema,
 	SearchCheckpointSchema,
@@ -38,14 +42,18 @@ import {
 	previewCleanupCursorKey,
 } from '../services/content/PreviewStore';
 import { PreviewRecordSchema, previewKey } from '../services/content/notebookPreviews';
+import { AgentHistoryRecordSchema } from '../services/runtime/NotebookAgentHistory';
 import { WarmPoolRecordSchema } from '../services/runtime/WarmPoolStore';
 import { AppPoolSchema } from '../services/runtime/AppPoolRouter';
 import { ThumbnailRecordSchema } from '../services/content/ThumbnailService';
 import { DeepLinkRecordSchema } from '../deepLinks';
 import type { z } from 'zod';
-import { NotebookMoveSchema } from '../services/content/notebookMoveRecord';
+import {
+	CancelledNotebookMoveSchema,
+	NotebookMoveSchema,
+} from '../services/content/notebookMoveRecord';
 import { jsonSchema } from './jsonSchema';
-import type {
+import {
 	ImportId,
 	IntegrationId,
 	JobId,
@@ -72,6 +80,7 @@ import {
 	EventSchema,
 	FsSnapshotSchema,
 	IdentitySchema,
+	IntegrationAdmissionsSchema,
 	IntegrationRecordSchema,
 	IntegrationVersionRecordSchema,
 	JobDefinitionSchema,
@@ -95,20 +104,38 @@ import {
 	WorkspaceMutationClaimSchema,
 } from '../schema';
 
-// Placeholder ids threaded through the real `paths` builders, so the templates
-// cannot drift from paths.ts. The brands are compile-time only; the casts are safe.
-const PID = '{pid}' as ProjectId;
-const NID = '{nid}' as NotebookId;
-const VID = '{vid}' as VersionId;
-const PROPOSAL_ID = '{proposal_id}' as ProposalId;
-const SID = '{sid}' as SessionId;
-const IID = '{iid}' as IntegrationId;
-const TID = '{tid}' as TokenId;
-const UID = '{uid}' as UserId;
-const SNAPSHOT_ID = '{snapshot_id}' as SnapshotId;
-const JOB_ID = '{job_id}' as JobId;
-const RUN_ID = '{run_id}' as RunId;
-const IMPORT_ID = '{import_id}' as ImportId;
+// Valid IDs keep the path builders type-checked; substitute placeholders after building each key.
+const PID = ProjectId.parse('proj-1111111111111100');
+const NID = NotebookId.parse('nb-1111111111111101');
+const VID = VersionId.parse('ver_11111111111111111111111102');
+const PROPOSAL_ID = ProposalId.parse('prop-1111111111111103');
+const SID = SessionId.parse('sess-1111111111111104');
+const IID = IntegrationId.parse('intg-1111111111111105');
+const TID = TokenId.parse('11111111111111111111111106');
+const UID = UserId.parse('1111111111111107');
+const SNAPSHOT_ID = SnapshotId.parse('snap-1111111111111108');
+const JOB_ID = JobId.parse('job-1111111111111109');
+const RUN_ID = RunId.parse('run_11111111111111111111111110');
+const IMPORT_ID = ImportId.parse('imp-1111111111111111');
+const templateIds = [
+	[PID, '{pid}'],
+	[NID, '{nid}'],
+	[VID, '{vid}'],
+	[PROPOSAL_ID, '{proposal_id}'],
+	[SID, '{sid}'],
+	[IID, '{iid}'],
+	[TID, '{tid}'],
+	[UID, '{uid}'],
+	[SNAPSHOT_ID, '{snapshot_id}'],
+	[JOB_ID, '{job_id}'],
+	[RUN_ID, '{run_id}'],
+	[IMPORT_ID, '{import_id}'],
+] as const;
+function withTemplateKey<T extends { key: string }>(item: T): T {
+	let key = item.key;
+	for (const [id, label] of templateIds) key = key.replaceAll(id, label);
+	return { ...item, key };
+}
 
 // Some path builders encodeURIComponent their segment, which mangles the
 // placeholder braces; restore them.
@@ -151,13 +178,22 @@ const orgIntegration = paths.orgIntegration(IID);
 // `version(n)` zero-pads to 6 digits; widen the padded 0 back into a template.
 const integrationVersionTemplate = (key: string) => key.replace('000000', '{n}');
 
-export const STORED_OBJECTS: BucketObject[] = [
+const objects: BucketObject[] = [
 	{
 		name: 'NotebookMove',
 		key: paths.notebookMove(NID),
 		schema: NotebookMoveSchema,
 		summary: 'Resumable cross-project notebook move, leased by its running executor.',
 		mutability: 'cas',
+		owner: 'NotebookMoveService',
+		tag: 'notebook',
+	},
+	{
+		name: 'CancelledNotebookMove',
+		key: project.cancelledNotebookMove(NID),
+		schema: CancelledNotebookMoveSchema,
+		summary: 'Identifies uncommitted destination writes that arrive after a move is cancelled.',
+		mutability: 'last-writer-wins',
 		owner: 'NotebookMoveService',
 		tag: 'notebook',
 	},
@@ -465,6 +501,15 @@ export const STORED_OBJECTS: BucketObject[] = [
 		tag: 'notebook',
 	},
 	{
+		name: 'AgentHistory',
+		key: template(notebook.agentHistory(UID)),
+		schema: AgentHistoryRecordSchema,
+		summary: 'Native agent conversations private to one notebook and user.',
+		mutability: 'cas',
+		owner: 'NotebookAgentHistory',
+		tag: 'notebook',
+	},
+	{
 		name: 'FsSnapshot',
 		key: notebook.fsSnapshot,
 		schema: FsSnapshotSchema,
@@ -527,6 +572,15 @@ export const STORED_OBJECTS: BucketObject[] = [
 		tag: 'job',
 	},
 	{
+		name: 'IntegrationAdmissions',
+		key: project.integrationAdmissions,
+		schema: IntegrationAdmissionsSchema,
+		summary: 'Reservations for concurrent integration creates in this scope.',
+		mutability: 'cas',
+		owner: 'ProjectIntegrationsStore',
+		tag: 'integration',
+	},
+	{
 		name: 'IntegrationRecord',
 		key: projectIntegration.head,
 		schema: IntegrationRecordSchema,
@@ -542,6 +596,15 @@ export const STORED_OBJECTS: BucketObject[] = [
 		summary:
 			'Immutable integration config revision (secret fields stored as managed envelopes or external references).',
 		mutability: 'immutable',
+		tag: 'integration',
+	},
+	{
+		name: 'IntegrationAdmissions',
+		key: paths.orgIntegrationAdmissions,
+		schema: IntegrationAdmissionsSchema,
+		summary: 'Reservations for concurrent integration creates in this scope.',
+		mutability: 'cas',
+		owner: 'OrgIntegrationsStore',
 		tag: 'integration',
 	},
 	{
@@ -738,8 +801,17 @@ export const STORED_OBJECTS: BucketObject[] = [
 		name: 'HostRetryCleanup',
 		key: paths.hostRetryCleanup,
 		schema: HostRetryCleanupSchema,
-		summary: 'Shared progress for bounded host receipt compaction.',
+		summary: 'Backfill cursor and completion record for the host retry expiry index.',
 		mutability: 'cas',
+		owner: 'HostRetryStore',
+		tag: 'ops',
+	},
+	{
+		name: 'HostRetryExpiry',
+		key: paths.hostRetryExpiry('{expires}', '{id}'),
+		schema: HostRetryExpirySchema,
+		summary: 'Expiry-ordered work item for host receipt compaction.',
+		mutability: 'immutable',
 		owner: 'HostRetryStore',
 		tag: 'ops',
 	},
@@ -748,7 +820,7 @@ export const STORED_OBJECTS: BucketObject[] = [
 		key: paths.hostRetry('{digest}'),
 		schema: HostRetryRecordSchema,
 		summary:
-			'Shared host mutation claim, runtime binding, and retry receipt. Compacted receipts are deleted after 24 h.',
+			'Shared host mutation claim, runtime binding, and retry receipt. Expired receipts retain a compact CAS head.',
 		mutability: 'cas',
 		owner: 'HostRetryStore',
 		tag: 'ops',
@@ -764,7 +836,8 @@ export const STORED_OBJECTS: BucketObject[] = [
 	},
 ];
 
-const ARTIFACTS: BucketArtifact[] = [
+export const STORED_OBJECTS = objects.map(withTemplateKey);
+const artifactDefinitions: BucketArtifact[] = [
 	{
 		name: 'WorkspaceUploadPart',
 		key: `${notebook.base}/uploads/{upload_id}/parts/{part}`,
@@ -853,6 +926,7 @@ const ARTIFACTS: BucketArtifact[] = [
 		tag: 'notebook',
 	},
 ];
+const ARTIFACTS = artifactDefinitions.map(withTemplateKey);
 
 const pathParams = (key: string) =>
 	[...key.matchAll(/\{([a-z_]+)\}/g)].map(([, name]) => ({

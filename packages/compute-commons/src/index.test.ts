@@ -41,7 +41,7 @@ describe('shellQuote', () => {
 		const quoted = shellQuote('$(rm -rf /); echo `whoami` && x');
 		expect(quoted.startsWith("'")).toBe(true);
 		expect(quoted.endsWith("'")).toBe(true);
-		expect(quoted.slice(1, -1).includes("'")).toBe(false);
+		expect(quoted.slice(1, -1)).not.toContain("'");
 	});
 
 	it('handles a value that is only a single quote', () => {
@@ -808,7 +808,7 @@ describe('base64Encode', () => {
 		const bytes = new Uint8Array(0x8000 * 2 + 123);
 		for (let i = 0; i < bytes.length; i++) bytes[i] = i % 256;
 		const decoded = atob(base64Encode(bytes));
-		expect(decoded.length).toBe(bytes.length);
+		expect(decoded).toHaveLength(bytes.length);
 		for (let i = 0; i < bytes.length; i++) {
 			expect(decoded.charCodeAt(i)).toBe(bytes[i]);
 		}
@@ -816,7 +816,7 @@ describe('base64Encode', () => {
 
 	it('round-trips arbitrary bytes including a NUL and high bytes', () => {
 		const bytes = new Uint8Array([0x00, 0xff, 0xfe, 0x80, 0x7f]);
-		expect(base64Encode(bytes)).toBe(btoa('\x00\xff\xfe\x80\x7f'));
+		expect(base64Encode(bytes)).toBe(btoa('\u0000\u00ff\u00fe\u0080\u007f'));
 	});
 });
 

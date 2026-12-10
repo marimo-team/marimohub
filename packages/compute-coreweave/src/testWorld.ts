@@ -21,7 +21,7 @@ import type { CoreWeaveClient } from './index';
 
 export function procResult(over: Partial<ProcessResult> = {}): ProcessResult {
 	return {
-		command: ['sh'] as unknown as ProcessResult['command'],
+		command: ['sh'],
 		exitCode: 0,
 		failed: false,
 		ok: true,
@@ -55,7 +55,7 @@ export function fakeProcess(state?: FakeProcessState): CommandProcess {
 	const status = state?.status ?? (state?.exitCode === undefined ? 'running' : 'exited');
 	const exitCode = status === 'exited' ? state?.exitCode : undefined;
 	return {
-		command: ['sh'] as unknown as CommandProcess['command'],
+		command: ['sh'],
 		exitCode,
 		status,
 		stdout: empty(),
@@ -82,7 +82,7 @@ export function contractLaunchProcess(command: readonly string[]): CommandProces
 		// no output
 	}
 	return {
-		command: ['sh'] as unknown as CommandProcess['command'],
+		command: ['sh'],
 		exitCode: undefined,
 		status: 'running',
 		stdout: empty(),
@@ -113,6 +113,9 @@ type WriteImpl = (files: FileWrites, options?: WriteOptions) => Promise<void>;
 
 // `FileWrites` also admits a path→content record, but the adapter only ever
 // sends the array form; normalize so the fake satisfies the SDK type.
+function isFileList(files: FileWrites): files is Extract<FileWrites, readonly unknown[]> {
+	return Array.isArray(files);
+}
 function recordWrite(fake: FakeSandbox, writeImpl?: WriteImpl) {
 	return async (files: FileWrites, options?: WriteOptions): Promise<void> => {
 		const write = writeImpl?.(files, options);
@@ -134,8 +137,8 @@ function recordWrite(fake: FakeSandbox, writeImpl?: WriteImpl) {
 				clearTimeout(timer);
 			}
 		} else await write;
-		const list = Array.isArray(files)
-			? (files as readonly { path: string; content: unknown }[]).map((f) => ({ ...f }))
+		const list = isFileList(files)
+			? files.map((f) => ({ ...f }))
 			: Object.entries(files).map(([path, content]) => ({ path, content }));
 		fake.batchWrites.push(list);
 	};

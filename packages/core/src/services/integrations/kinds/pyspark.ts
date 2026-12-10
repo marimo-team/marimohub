@@ -4,6 +4,7 @@ import { INTEGRATIONS_DIR } from '../bundle';
 import { defineIntegration, envSegment, HOSTNAME_REGEX, probeErrorDetails } from '../sdk';
 import { zSecret } from '../secretFields';
 import { discoveryEnvField } from './common';
+import { deviceAuthorization, renderPersonalConnection } from './deviceAuthorization';
 
 const METADATA_KEY_REGEX = /^[0-9a-z_.-]+$/;
 const SPARK_CONFIG_KEY_REGEX = /^[A-Za-z0-9._-]+$/;
@@ -30,6 +31,7 @@ const pysparkConfig = z.strictObject({
 	auth: z
 		.discriminatedUnion('method', [
 			z.strictObject({ method: z.literal('none') }),
+			deviceAuthorization,
 			z.strictObject({ method: z.literal('token'), token: zSecret() }),
 		])
 		.default({ method: 'none' }),
@@ -105,7 +107,21 @@ export const pyspark = defineIntegration({
 		ambient_env: { group: 'Discovery', order: 70, widget: 'toggle' },
 	},
 
+	usesPersonalOAuth: (config) => config.auth.method === 'oauth2_device_code',
+
 	validate(config) {
+		if (
+			config.auth.method === 'oauth2_device_code' &&
+			(!config.use_ssl ||
+				config.user_id ||
+				config.metadata.length > 0 ||
+				config.secret_spark_config.length > 0 ||
+				Object.keys(config.spark_config).length > 0)
+		) {
+			throw new ValidationError(
+				'Personal Spark sign-in requires TLS and excludes user_id, metadata, and Spark configuration overrides.',
+			);
+		}
 		if (config.auth.method === 'token' && !config.use_ssl) {
 			throw new ValidationError('Spark Connect token authentication requires TLS.');
 		}
@@ -153,7 +169,8 @@ export const pyspark = defineIntegration({
 		}
 	},
 
-	render({ config, instanceName }) {
+	render(input) {
+		const { config, instanceName } = input;
 		const seg = envSegment(instanceName);
 		const prefix = `MARIMOHUB_PYSPARK_${seg}`;
 		const parameters: [string, string][] = [
@@ -170,6 +187,18 @@ export const pyspark = defineIntegration({
 		const remote = `sc://${config.host}:${config.port}/;${parameters
 			.map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
 			.join(';')}`;
+		if (config.auth.method === 'oauth2_device_code') {
+			return renderPersonalConnection(
+				'pyspark',
+				input,
+				config.auth,
+				`https://${config.host}:${config.port}`,
+				{
+					remote,
+					...(config.app_name ? { app_name: config.app_name } : {}),
+				},
+			);
+		}
 		const configPath = `${INTEGRATIONS_DIR}/pyspark/${instanceName}.json`;
 		const sparkConfig = {
 			...config.spark_config,

@@ -109,7 +109,7 @@ export function MoveNotebookDialog({
 				project will have access.
 			</p>
 			<p className="text-sm text-muted-foreground">
-				Stop notebook sessions and jobs first. The notebook will use the destination project's
+				Stop notebook sessions and jobs first. The notebook will use the destination project&apos;s
 				integrations, credentials, and alerts.
 			</p>
 			{notebook.source_type === 'git' && (

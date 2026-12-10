@@ -380,8 +380,9 @@ describe('Data browser routes', () => {
 	});
 
 	async function createProject() {
-		const data = await expectOk<{ id: string }>(
+		const data = await expectOk(
 			await request('POST', '/projects', { name: 'P', description: 'd' }),
+			'projects.create',
 			201,
 		);
 		return data.id;
@@ -404,7 +405,7 @@ describe('Data browser routes', () => {
 		};
 		const warehouseDeps = browserDeps(bucket, undefined, undefined, { bigquery: browser });
 		const manager = createTestApi({ bucket, userId: ACTOR, deps: warehouseDeps }).request;
-		const created = await expectOk<{ id: string }>(
+		const created = await expectOk(
 			await manager('POST', `/projects/${pid}/integrations`, {
 				kind: 'bigquery',
 				name: 'warehouse',
@@ -413,6 +414,7 @@ describe('Data browser routes', () => {
 					auth: { method: 'service_account', credentials_json: 'private-credential-fixture' },
 				},
 			}),
+			'integrations.project.create',
 			201,
 		);
 		const editor = uid('warehouse-editor');
@@ -429,8 +431,9 @@ describe('Data browser routes', () => {
 		expect(await expectOk(await asEditor('GET', `${base}/namespaces`))).toMatchObject({
 			items: [['sales']],
 		});
-		const schema = await expectOk<{ snippet: string }>(
+		const schema = await expectOk(
 			await asEditor('GET', `${base}/schema?namespace=sales&table=orders`),
+			'integrations.project.browse.schema',
 		);
 		expect(schema.snippet).toContain('CREDENTIALS_PATH');
 		expect(schema.snippet).not.toContain('private-credential-fixture');
@@ -517,18 +520,19 @@ describe('Data browser routes', () => {
 	});
 
 	async function createBrowsable(pid: string, name = 'lake') {
-		return expectOk<{ id: string }>(
+		return expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 'browsy',
 				name,
 				config: { token: 'tok' },
 			}),
+			'integrations.project.create',
 			201,
 		);
 	}
 
 	async function createObjectStore(pid: string, name = 'objects', allow_write = false) {
-		return expectOk<{ id: string }>(
+		return expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 's3',
 				name,
@@ -542,6 +546,7 @@ describe('Data browser routes', () => {
 					},
 				},
 			}),
+			'integrations.project.create',
 			201,
 		);
 	}
@@ -560,8 +565,9 @@ describe('Data browser routes', () => {
 			'FORBIDDEN',
 		);
 		const { id: integrationId, base } = await writableUploads(pid);
-		const upload = await expectOk<{ id: string }>(
+		const upload = await expectOk(
 			await request('POST', base, { bucket: 'lake', path: 'data.bin', size: 3 }),
+			'startObjectUpload',
 			201,
 		);
 		const api = createTestApi({ bucket, userId: ACTOR, deps });
@@ -577,9 +583,10 @@ describe('Data browser routes', () => {
 		expect(objectWrites).toEqual([
 			{ bucket: 'lake', key: 'data.bin', bytes: new Uint8Array([1, 2, 3]) },
 		]);
-		const events = await expectOk<
-			{ event: string; bucket?: string; key?: string; bytes?: number }[]
-		>(await request('GET', `/projects/${pid}/events`));
+		const events = await expectOk(
+			await request('GET', `/projects/${pid}/events`),
+			'projects.audit.list',
+		);
 		expect(events.filter((event) => event.event === 'integration.object.put')).toEqual([
 			expect.objectContaining({ bucket: 'lake', key: 'data.bin', bytes: 3 }),
 		]);
@@ -644,8 +651,9 @@ describe('Data browser routes', () => {
 			await request('POST', `/projects/${pid}/members`, { user_id: manager, role: 'manager' }),
 			201,
 		);
-		const upload = await expectOk<{ id: string }>(
+		const upload = await expectOk(
 			await request('POST', first.base, { bucket: 'lake', path: 'data', size: 0 }),
+			'startObjectUpload',
 			201,
 		);
 		const put = vi.spyOn(objectBrowser, 'putObject');
@@ -668,8 +676,9 @@ describe('Data browser routes', () => {
 			201,
 		);
 		const api = createTestApi({ bucket, userId: manager, deps });
-		const upload = await expectOk<{ id: string }>(
+		const upload = await expectOk(
 			await api.request('POST', base, { bucket: 'lake', path: 'data', size: 0 }),
+			'startObjectUpload',
 			201,
 		);
 		await expectOk(await request('PUT', `/projects/${pid}/members/${manager}`, { role: 'editor' }));
@@ -681,8 +690,9 @@ describe('Data browser routes', () => {
 	it('rejects stale integration revisions but still allows cancellation', async () => {
 		const pid = await createProject();
 		const { id, base } = await writableUploads(pid);
-		const upload = await expectOk<{ id: string }>(
+		const upload = await expectOk(
 			await request('POST', base, { bucket: 'lake', path: 'data', size: 0 }),
+			'startObjectUpload',
 			201,
 		);
 		await expectOk(
@@ -700,11 +710,15 @@ describe('Data browser routes', () => {
 		async (change) => {
 			const pid = await createProject();
 			const { id, base } = await writableUploads(pid);
-			const upload = await expectOk<{ id: string }>(
+			const upload = await expectOk(
 				await request('POST', base, { bucket: 'lake', path: 'data', size: 0 }),
+				'startObjectUpload',
 				201,
 			);
-			const result = await expectOk(await request('POST', `${base}/${upload.id}/complete`));
+			const result = await expectOk(
+				await request('POST', `${base}/${upload.id}/complete`),
+				'completeObjectUpload',
+			);
 			await expectOk(
 				await request('PATCH', `/projects/${pid}/integrations/${id}`, {
 					...(change === 'revision'
@@ -739,11 +753,15 @@ describe('Data browser routes', () => {
 			201,
 		);
 		const asOwner = createTestApi({ bucket, userId: owner, deps }).request;
-		const upload = await expectOk<{ id: string }>(
+		const upload = await expectOk(
 			await asOwner('POST', base, { bucket: 'lake', path: 'data', size: 0 }),
+			'startObjectUpload',
 			201,
 		);
-		const result = await expectOk(await asOwner('POST', `${base}/${upload.id}/complete`));
+		const result = await expectOk(
+			await asOwner('POST', `${base}/${upload.id}/complete`),
+			'completeObjectUpload',
+		);
 		const put = vi.spyOn(objectBrowser, 'putObject');
 		for (const [method, suffix] of [
 			['GET', ''],
@@ -788,8 +806,9 @@ describe('Data browser routes', () => {
 			201,
 		);
 		const asOwner = createTestApi({ bucket, userId: owner, deps }).request;
-		const upload = await expectOk<{ id: string }>(
+		const upload = await expectOk(
 			await asOwner('POST', base, { bucket: 'lake', path: 'data', size: 0 }),
+			'startObjectUpload',
 			201,
 		);
 		await expectOk(
@@ -814,8 +833,9 @@ describe('Data browser routes', () => {
 	it('does not replay a failed provider write or record a success audit', async () => {
 		const pid = await createProject();
 		const { base } = await writableUploads(pid);
-		const upload = await expectOk<{ id: string }>(
+		const upload = await expectOk(
 			await request('POST', base, { bucket: 'lake', path: 'data', size: 0 }),
+			'startObjectUpload',
 			201,
 		);
 		const put = vi
@@ -827,9 +847,10 @@ describe('Data browser routes', () => {
 			'SERVICE_UNAVAILABLE',
 		);
 		await expectError(await request('POST', `${base}/${upload.id}/complete`), 409, 'CONFLICT');
-		expect(put).toHaveBeenCalledTimes(1);
-		const events = await expectOk<{ event: string }[]>(
+		expect(put).toHaveBeenCalledOnce();
+		const events = await expectOk(
 			await request('GET', `/projects/${pid}/events`),
+			'projects.audit.list',
 		);
 		expect(events.filter((event) => event.event === 'integration.object.put')).toEqual([]);
 	});
@@ -849,8 +870,9 @@ describe('Data browser routes', () => {
 	it('reports the instance capability, with preview off', async () => {
 		const pid = await createProject();
 		const created = await createBrowsable(pid);
-		const capability = await expectOk<Record<string, unknown>>(
+		const capability = await expectOk(
 			await request('GET', `/projects/${pid}/integrations/${created.id}/browse`),
+			'integrations.project.browse.get',
 		);
 		expect(capability).toEqual({
 			surfaces: {
@@ -863,16 +885,18 @@ describe('Data browser routes', () => {
 			},
 		});
 
-		const closed = await expectOk<{ id: string }>(
+		const closed = await expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 'browsy',
 				name: 'closed',
 				config: { mode: 'sandbox_only', token: 'tok' },
 			}),
+			'integrations.project.create',
 			201,
 		);
-		const closedCapability = await expectOk<Record<string, unknown>>(
+		const closedCapability = await expectOk(
 			await request('GET', `/projects/${pid}/integrations/${closed.id}/browse`),
+			'integrations.project.browse.get',
 		);
 		expect(closedCapability).toEqual({
 			surfaces: {
@@ -888,12 +912,13 @@ describe('Data browser routes', () => {
 
 	it('logs a server warning when Run SQL is unavailable', async () => {
 		const pid = await createProject();
-		const created = await expectOk<{ id: string }>(
+		const created = await expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 'browsy',
 				name: 'blocked-query',
 				config: { mode: 'sandbox_only', token: 'tok' },
 			}),
+			'integrations.project.create',
 			201,
 		);
 		const queryDeps = browserDeps(bucket, undefined, queryService([]));
@@ -918,7 +943,7 @@ describe('Data browser routes', () => {
 
 	it('advertises S3 object and query surfaces independently', async () => {
 		const pid = await createProject();
-		const created = await expectOk<{ id: string }>(
+		const created = await expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 's3',
 				name: 'objects',
@@ -931,10 +956,12 @@ describe('Data browser routes', () => {
 					},
 				},
 			}),
+			'integrations.project.create',
 			201,
 		);
-		const capability = await expectOk<Record<string, unknown>>(
+		const capability = await expectOk(
 			await request('GET', `/projects/${pid}/integrations/${created.id}/browse`),
+			'integrations.project.browse.get',
 		);
 		expect(capability).toEqual({
 			surfaces: {
@@ -968,8 +995,9 @@ describe('Data browser routes', () => {
 			next_cursor: null,
 		});
 		const prefix = 'space and %/日本語/?#';
-		const listed = await expectOk<{ items: { key: string }[] }>(
+		const listed = await expectOk(
 			await request('GET', `${base}?bucket=lake&prefix=${encodeURIComponent(prefix)}`),
+			'integrations.project.browse.objects',
 		);
 		expect(listed.items.map((item) => item.key)).toEqual([
 			`${prefix}daily/`,
@@ -977,12 +1005,14 @@ describe('Data browser routes', () => {
 		]);
 
 		const key = `${prefix}events.jsonl`;
-		const detail = await expectOk<{ key: string; snippet?: string }>(
+		const detail = await expectOk(
 			await request('GET', `${base}/head?bucket=lake&key=${encodeURIComponent(key)}`),
+			'integrations.project.browse.object-head',
 		);
 		expect(detail).toMatchObject({ key, snippet: expect.stringContaining('s3://lake/') });
-		const versions = await expectOk<{ items: { version_id?: string }[] }>(
+		const versions = await expectOk(
 			await request('GET', `${base}/versions?bucket=lake&key=${encodeURIComponent(key)}`),
+			'integrations.project.browse.object-versions',
 		);
 		expect(versions.items).toEqual([expect.objectContaining({ version_id: 'v1' })]);
 	});
@@ -1041,11 +1071,10 @@ describe('Data browser routes', () => {
 		const pid = await createProject();
 		const created = await createObjectStore(pid);
 		const base = `/projects/${pid}/integrations/${created.id}/browse/objects/search`;
-		const first = await expectOk<{
-			items: { key: string }[];
-			scanned: number;
-			complete: boolean;
-		}>(await request('GET', `${base}?bucket=lake&prefix=events%2F&query=needle`));
+		const first = await expectOk(
+			await request('GET', `${base}?bucket=lake&prefix=events%2F&query=needle`),
+			'integrations.project.browse.search-objects',
+		);
 		expect(first).toMatchObject({
 			items: [{ key: 'events/needle' }],
 			scanned: 37,
@@ -1167,8 +1196,9 @@ describe('Data browser routes', () => {
 		expect(content.headers.get('content-disposition')).not.toMatch(/[\r\n]/);
 		expect(await content.text()).toBe('hello object');
 
-		const events = await expectOk<{ event: string; key?: string }[]>(
+		const events = await expectOk(
 			await request('GET', `/projects/${pid}/events`),
+			'projects.audit.list',
 		);
 		expect(events).toEqual(
 			expect.arrayContaining([
@@ -1302,8 +1332,9 @@ describe('Data browser routes', () => {
 		const created = await createBrowsable(pid);
 		deps.dataBrowser.preview = true;
 
-		const capability = await expectOk<Record<string, unknown>>(
+		const capability = await expectOk(
 			await request('GET', `/projects/${pid}/integrations/${created.id}/browse`),
+			'integrations.project.browse.get',
 		);
 		expect(capability).toEqual({
 			surfaces: {
@@ -1327,8 +1358,9 @@ describe('Data browser routes', () => {
 			rows: [['sales.orders', 7]],
 		});
 
-		const events = await expectOk<{ event: string; table?: string }[]>(
+		const events = await expectOk(
 			await request('GET', `/projects/${pid}/events`),
+			'projects.audit.list',
 		);
 		expect(events).toContainEqual(expect.objectContaining({ event: 'integration.preview' }));
 	});
@@ -1429,10 +1461,7 @@ describe('Data browser routes', () => {
 		const url = `/projects/${pid}/integrations/${created.id}/browse/query/schema`;
 
 		const [first, coalesced] = await Promise.all([query('GET', url), query('GET', url)]);
-		const schema = await expectOk<{
-			tables: unknown[];
-			counts: { tables: number; discovered_tables: number };
-		}>(first);
+		const schema = await expectOk(first, 'integrations.project.browse.query-schema');
 		expect(schema.counts.tables).toBe(schema.tables.length);
 		expect(schema.counts.discovered_tables).toBeGreaterThanOrEqual(schema.tables.length);
 		await expectOk(coalesced);
@@ -1444,32 +1473,35 @@ describe('Data browser routes', () => {
 
 	it('reports table truncation when namespace traversal reaches its cap', async () => {
 		const pid = await createProject();
-		const created = await expectOk<{ id: string }>(
+		const created = await expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 'browsy',
 				name: 'many',
 				config: { token: 'many-namespaces' },
 			}),
+			'integrations.project.create',
 			201,
 		);
 		const queryDeps = browserDeps(bucket, undefined, queryService([]));
 		queryDeps.dataBrowser.query = true;
 		const query = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
 
-		const schema = await expectOk<{ truncated: { tables: boolean } }>(
+		const schema = await expectOk(
 			await query('GET', `/projects/${pid}/integrations/${created.id}/browse/query/schema`),
+			'integrations.project.browse.query-schema',
 		);
 		expect(schema.truncated.tables).toBe(true);
 	});
 
 	it('returns a truncated schema when traversal exhausts its work budget', async () => {
 		const pid = await createProject();
-		const created = await expectOk<{ id: string }>(
+		const created = await expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 'browsy',
 				name: 'deep',
 				config: { token: 'schema-work-limit' },
 			}),
+			'integrations.project.create',
 			201,
 		);
 		const queryDeps = browserDeps(bucket, undefined, queryService([]));
@@ -1479,11 +1511,10 @@ describe('Data browser routes', () => {
 		const browseTableSchema = vi.spyOn(queryDeps.integrations, 'browseTableSchema');
 		const query = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
 
-		const schema = await expectOk<{
-			tables: unknown[];
-			truncated: { tables: boolean };
-			counts: { tables: number; columns: number; discovery_complete: boolean };
-		}>(await query('GET', `/projects/${pid}/integrations/${created.id}/browse/query/schema`));
+		const schema = await expectOk(
+			await query('GET', `/projects/${pid}/integrations/${created.id}/browse/query/schema`),
+			'integrations.project.browse.query-schema',
+		);
 
 		expect(schema.tables).toEqual([]);
 		expect(schema.truncated.tables).toBe(true);
@@ -1494,23 +1525,23 @@ describe('Data browser routes', () => {
 
 	it('preserves repeated-cursor truncation when the final table page reaches the cap', async () => {
 		const pid = await createProject();
-		const created = await expectOk<{ id: string }>(
+		const created = await expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 'browsy',
 				name: 'repeated-cursor',
 				config: { token: 'repeated-table-cursor' },
 			}),
+			'integrations.project.create',
 			201,
 		);
 		const queryDeps = browserDeps(bucket, undefined, queryService([]));
 		queryDeps.dataBrowser.query = true;
 		const query = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
 
-		const schema = await expectOk<{
-			tables: unknown[];
-			truncated: { tables: boolean };
-			counts: { tables: number; discovered_tables: number; discovery_complete: boolean };
-		}>(await query('GET', `/projects/${pid}/integrations/${created.id}/browse/query/schema`));
+		const schema = await expectOk(
+			await query('GET', `/projects/${pid}/integrations/${created.id}/browse/query/schema`),
+			'integrations.project.browse.query-schema',
+		);
 
 		expect(schema.tables).toHaveLength(128);
 		expect(schema.truncated.tables).toBe(true);
@@ -1521,28 +1552,23 @@ describe('Data browser routes', () => {
 
 	it('reports complete discovery counts when the catalog fits the schema bounds', async () => {
 		const pid = await createProject();
-		const created = await expectOk<{ id: string }>(
+		const created = await expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 'browsy',
 				name: 'small',
 				config: { token: 'small-catalog' },
 			}),
+			'integrations.project.create',
 			201,
 		);
 		const queryDeps = browserDeps(bucket, undefined, queryService([]));
 		queryDeps.dataBrowser.query = true;
 		const query = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
 
-		const schema = await expectOk<{
-			tables: { columns: unknown[] }[];
-			truncated: { tables: boolean; columns: boolean; bytes: boolean };
-			counts: {
-				tables: number;
-				discovered_tables: number;
-				columns: number;
-				discovery_complete: boolean;
-			};
-		}>(await query('GET', `/projects/${pid}/integrations/${created.id}/browse/query/schema`));
+		const schema = await expectOk(
+			await query('GET', `/projects/${pid}/integrations/${created.id}/browse/query/schema`),
+			'integrations.project.browse.query-schema',
+		);
 
 		expect(schema.truncated).toEqual({ tables: false, columns: false, bytes: false });
 		expect(schema.counts).toEqual({
@@ -1613,20 +1639,22 @@ describe('Data browser routes', () => {
 			userId: ACTOR,
 			deps: { ...queryDeps, ai: { generateSql } as never },
 		}).request;
-		const created = await expectOk<{ id: string }>(
+		const created = await expectOk(
 			await query('POST', `/projects/${pid}/integrations`, {
 				kind: 'clickhouse',
 				name: 'warehouse',
 				config: { token: 'tok' },
 			}),
+			'integrations.project.create',
 			201,
 		);
 
-		const generated = await expectOk<{ sql: string }>(
+		const generated = await expectOk(
 			await query('POST', `/projects/${pid}/integrations/${created.id}/browse/query/generate`, {
 				mode: 'generate',
 				instruction: 'Show a string literal',
 			}),
+			'integrations.project.browse.generate-query',
 		);
 		expect(generated.sql).toBe(sql);
 	});
@@ -1730,12 +1758,13 @@ describe('Data browser routes', () => {
 	it('renders only the selected integration for the sandbox preview fallback', async () => {
 		const pid = await createProject();
 		await createBrowsable(pid, 'other');
-		const selected = await expectOk<{ id: string }>(
+		const selected = await expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 'sandbox_browsy',
 				name: 'selected',
 				config: {},
 			}),
+			'integrations.project.create',
 			201,
 		);
 		const calls: unknown[] = [];
@@ -1768,12 +1797,13 @@ describe('Data browser routes', () => {
 
 	it('advertises a sandbox preview only after the runtime is ready', async () => {
 		const pid = await createProject();
-		const selected = await expectOk<{ id: string }>(
+		const selected = await expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 'sandbox_browsy',
 				name: 'preview-gated',
 				config: {},
 			}),
+			'integrations.project.create',
 			201,
 		);
 		let ready = false;
@@ -1802,12 +1832,13 @@ describe('Data browser routes', () => {
 
 	it('rejects unavailable runtime previews and allows a retry after readiness changes', async () => {
 		const pid = await createProject();
-		const selected = await expectOk<{ id: string }>(
+		const selected = await expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 'sandbox_browsy',
 				name: 'preview-recovered',
 				config: {},
 			}),
+			'integrations.project.create',
 			201,
 		);
 		let availabilityChecks = 0;
@@ -1852,12 +1883,13 @@ describe('Data browser routes', () => {
 				await expectOk(
 					await request('PATCH', `/projects/${pid}`, { federation: { enabled: true } }),
 				);
-			const selected = await expectOk<{ id: string }>(
+			const selected = await expectOk(
 				await request('POST', `/projects/${pid}/integrations`, {
 					kind: 'sandbox_browsy',
 					name: 'selected-wif',
 					config: {},
 				}),
+				'integrations.project.create',
 				201,
 			);
 			const calls: PythonPreviewProgram[] = [];
@@ -1913,12 +1945,13 @@ describe('Data browser routes', () => {
 					await request('PATCH', `/projects/${pid}`, { federation: { enabled: true } }),
 				);
 			const staticStore = await createObjectStore(pid, 'static-with-wif');
-			const ambient = await expectOk<{ id: string }>(
+			const ambient = await expectOk(
 				await request('POST', `/projects/${pid}/integrations`, {
 					kind: 's3',
 					name: 'ambient-objects',
 					config: { bucket: 'lake', auth: { method: 'ambient' } },
 				}),
+				'integrations.project.create',
 				201,
 			);
 			let exchanges = 0;
@@ -1947,7 +1980,7 @@ describe('Data browser routes', () => {
 			const url = `/projects/${pid}/integrations/${ambient.id}/browse`;
 			const responses = await Promise.all([wifApi('GET', url), wifApi('GET', url)]);
 			const results = await Promise.all(
-				responses.map((response) => expectOk<Record<string, unknown>>(response)),
+				responses.map((response) => expectOk(response, 'integrations.project.browse.get')),
 			);
 			expect(results).toHaveLength(2);
 			expect(exchanges).toBe(1);
@@ -1956,17 +1989,19 @@ describe('Data browser routes', () => {
 
 	it('keeps ambient object browsing unavailable without WIF or explicit server opt-in', async () => {
 		const pid = await createProject();
-		const ambient = await expectOk<{ id: string }>(
+		const ambient = await expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 's3',
 				name: 'ambient-denied',
 				config: { bucket: 'lake', auth: { method: 'ambient' } },
 			}),
+			'integrations.project.create',
 			201,
 		);
-		const capability = await expectOk<{
-			surfaces: { objects: { available: boolean; reason?: string } };
-		}>(await request('GET', `/projects/${pid}/integrations/${ambient.id}/browse`));
+		const capability = await expectOk(
+			await request('GET', `/projects/${pid}/integrations/${ambient.id}/browse`),
+			'integrations.project.browse.get',
+		);
 		expect(capability.surfaces.objects).toMatchObject({
 			available: false,
 			reason: 'No object-store credentials are available.',
@@ -1986,12 +2021,13 @@ describe('Data browser routes', () => {
 				await expectOk(
 					await request('PATCH', `/projects/${pid}`, { federation: { enabled: true } }),
 				);
-			const ambient = await expectOk<{ id: string }>(
+			const ambient = await expectOk(
 				await request('POST', `/projects/${pid}/integrations`, {
 					kind: 's3',
 					name: 'federated-objects',
 					config: { bucket: 'lake', auth: { method: 'ambient' } },
 				}),
+				'integrations.project.create',
 				201,
 			);
 			deps.dataBrowser.objectBrowser.allowServerAmbientCredentials = true;
@@ -2010,9 +2046,10 @@ describe('Data browser routes', () => {
 				},
 			}).request;
 
-			const capability = await expectOk<{
-				surfaces: { objects: { available: boolean; reason?: string } };
-			}>(await federatedApi('GET', `/projects/${pid}/integrations/${ambient.id}/browse`));
+			const capability = await expectOk(
+				await federatedApi('GET', `/projects/${pid}/integrations/${ambient.id}/browse`),
+				'integrations.project.browse.get',
+			);
 			expect(capability.surfaces.objects).toMatchObject({
 				available: false,
 				reason: 'No object-store credentials are available.',
@@ -2066,8 +2103,9 @@ describe('Data browser routes', () => {
 		);
 
 		const asEditor = createTestApi({ bucket, userId: editor, deps }).request;
-		const namespaces = await expectOk<{ items: string[][] }>(
+		const namespaces = await expectOk(
 			await asEditor('GET', `/projects/${pid}/integrations/${created.id}/browse/namespaces`),
+			'integrations.project.browse.namespaces',
 		);
 		expect(namespaces.items).toContainEqual(['sales', 'eu.central']);
 
@@ -2099,19 +2137,22 @@ describe('Data browser routes', () => {
 		const base = `/projects/${pid}/integrations/${created.id}/browse`;
 
 		const parent = encodeURIComponent(['a.b', 'c'].join(SEP));
-		const namespaces = await expectOk<{ items: string[][]; next_cursor: string | null }>(
+		const namespaces = await expectOk(
 			await request('GET', `${base}/namespaces?parent=${parent}&cursor=page-2&limit=5`),
+			'integrations.project.browse.namespaces',
 		);
 		expect(namespaces.items).toContainEqual(['a.b', 'c']);
 		expect(namespaces.next_cursor).toBe('page-2');
 
-		const tables = await expectOk<{ items: string[] }>(
+		const tables = await expectOk(
 			await request('GET', `${base}/tables?namespace=${parent}`),
+			'integrations.project.browse.tables',
 		);
 		expect(tables.items).toEqual(['a.b|c']);
 
-		const schema = await expectOk<Record<string, unknown>>(
+		const schema = await expectOk(
 			await request('GET', `${base}/schema?namespace=sales&table=orders`),
+			'integrations.project.browse.schema',
 		);
 		expect(schema).toEqual({
 			columns: [{ name: 'orders_id', type: 'long', nullable: false }],
@@ -2135,12 +2176,13 @@ describe('Data browser routes', () => {
 
 	it('422s an instance whose kind cannot browse, with the reason on the capability', async () => {
 		const pid = await createProject();
-		const pg = await expectOk<{ id: string }>(
+		const pg = await expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 'postgres',
 				name: 'pg',
 				config: { host: 'db.internal', database: 'analytics', username: 'svc', password: 'pw' },
 			}),
+			'integrations.project.create',
 			201,
 		);
 		await expectError(
@@ -2148,8 +2190,9 @@ describe('Data browser routes', () => {
 			422,
 			'VALIDATION_ERROR',
 		);
-		const capability = await expectOk<Record<string, unknown>>(
+		const capability = await expectOk(
 			await request('GET', `/projects/${pid}/integrations/${pg.id}/browse`),
+			'integrations.project.browse.get',
 		);
 		expect(capability).toEqual({
 			surfaces: {
@@ -2199,12 +2242,13 @@ describe('Data browser routes', () => {
 			userId: root,
 			deps: { ...deps, policy: { superAdmins: [root] } },
 		});
-		const orgInstance = await expectOk<{ id: string }>(
+		const orgInstance = await expectOk(
 			await rootApi.request('POST', '/org/integrations', {
 				kind: 'browsy',
 				name: 'cached-lake',
 				config: { token: 'org-tok' },
 			}),
+			'integrations.org.create',
 			201,
 		);
 		const pid = await createProject();
@@ -2256,14 +2300,14 @@ describe('Data browser routes', () => {
 		const created = await createBrowsable(pid);
 		const url = `/projects/${pid}/integrations/${created.id}/browse/schema?namespace=sales&table=orders`;
 
-		const before = await expectOk<{ snippet?: string }>(await request('GET', url));
+		const before = await expectOk(await request('GET', url), 'integrations.project.browse.schema');
 		expect(before.snippet).toBe('load lake:sales.orders');
 
 		await expectOk(
 			await request('PATCH', `/projects/${pid}/integrations/${created.id}`, { name: 'lagoon' }),
 		);
 
-		const after = await expectOk<{ snippet?: string }>(await request('GET', url));
+		const after = await expectOk(await request('GET', url), 'integrations.project.browse.schema');
 		expect(after.snippet).toBe('load lagoon:sales.orders');
 	});
 
@@ -2353,18 +2397,20 @@ describe('Data browser routes', () => {
 			userId: root,
 			deps: { ...deps, policy: { superAdmins: [root] } },
 		});
-		const orgInstance = await expectOk<{ id: string }>(
+		const orgInstance = await expectOk(
 			await rootApi.request('POST', '/org/integrations', {
 				kind: 'browsy',
 				name: 'shared-lake',
 				config: { token: 'org-tok' },
 			}),
+			'integrations.org.create',
 			201,
 		);
 
 		const pid = await createProject();
-		const capability = await expectOk<Record<string, unknown>>(
+		const capability = await expectOk(
 			await request('GET', `/projects/${pid}/integrations/${orgInstance.id}/browse`),
+			'integrations.project.browse.get',
 		);
 		expect(capability).toEqual({
 			surfaces: {

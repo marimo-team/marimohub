@@ -1,14 +1,15 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:net';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test as base } from '@playwright/test';
+import { marimoVersion } from '../../../scripts/marimo-version.mjs';
 import { notebookBridgeRuntime } from '../src/runtime';
 import { harness } from './harness';
 
-const versions = ['0.23.10', '0.24.2', '0.26.0'];
+const versions = ['0.23.10', '0.24.2', marimoVersion()];
 const exec = promisify(execFile);
 const test = base.extend<{ runtime: { root: string; launcher: string } }>({
 	// eslint-disable-next-line no-empty-pattern -- Playwright requires destructured fixture dependencies.
@@ -16,11 +17,9 @@ const test = base.extend<{ runtime: { root: string; launcher: string } }>({
 		const root = await mkdtemp(join(tmpdir(), 'marimohub-bridge-'));
 		const payload = notebookBridgeRuntime();
 		try {
-			await Promise.all([
-				...payload.files.map(({ name, content }) => writeFile(join(root, name), content)),
-				// marimo searches cwd before user config; editor cells must run in a clean CI environment.
-				writeFile(join(root, '.marimo.toml'), '[runtime]\nauto_instantiate = true\n'),
-			]);
+			await Promise.all(
+				payload.files.map(({ name, content }) => writeFile(join(root, name), content)),
+			);
 			await provide({ root, launcher: join(root, payload.launcher) });
 		} finally {
 			await rm(root, { recursive: true, force: true });
@@ -48,6 +47,15 @@ def _(mo, params):
     return (set_query, append_query, delete_query, clear_query)
 @app.cell
 def _(mo):
+    counter = mo.ui.button(label="Count", value=0, on_click=lambda value: value + 1)
+    counter
+    return (counter,)
+@app.cell
+def _(mo, counter):
+    mo.md(f"Count is {counter.value}")
+    return
+@app.cell
+def _(mo):
     mo.vstack([mo.nav_menu({"/app/match?id=xyz": "Match app"}), mo.Html('<a href="app/html?id=abc">HTML app</a>')])
     return
 if __name__ == "__main__":
@@ -72,7 +80,22 @@ for (const version of versions) {
 		test(`Python query mutations with marimo ${version} ${mode}`, async ({ page, runtime }) => {
 			const host = await harness();
 			const { root } = runtime;
-			await writeFile(join(root, 'notebook.py'), notebook);
+			const compact = mode === 'edit' && version === marimoVersion();
+			await writeFile(join(root, '.marimo.toml'), `[runtime]\nauto_instantiate = ${!compact}\n`);
+			const cases = `@app.cell(disabled=True)
+def _():
+    open("disabled-ran", "w").close()
+    return
+@app.cell
+def _():
+    with open("failed-runs", "a") as _log:
+        _log.write("x")
+    raise ValueError("Failed preview cell")
+`;
+			await writeFile(
+				join(root, 'notebook.py'),
+				compact ? notebook.replace('if __name__', `${cases}if __name__`) : notebook,
+			);
 			const port = await freePort();
 			let logs = '';
 			const child = spawn(
@@ -113,19 +136,104 @@ for (const version of versions) {
 					expect(child.exitCode, logs).toBeNull();
 					expect((await fetch(url)).ok).toBe(true);
 				}).toPass({ timeout: 120_000 });
+				const source = new URL(url);
+				source.searchParams.set('id', '123');
+				if (compact) {
+					source.searchParams.set('show-chrome', 'false');
+					source.searchParams.set('view-as', 'present');
+					for (let i = 0; i < 257; i++) source.searchParams.append('tag', String(i));
+				}
 				await page.goto(
-					`${host.hostOrigin}/?navigation=1&child=${encodeURIComponent(`${url}?id=123`)}`,
+					`${host.hostOrigin}/?navigation=1&child=${encodeURIComponent(source.href)}`,
 				);
 				await expect
 					.poll(() => page.evaluate(() => window.bridge?.status), { timeout: 30_000 })
 					.toBe('connected');
 				const frame = page.frameLocator('iframe');
+				const executeCode = (code: string) =>
+					exec(
+						'uv',
+						[
+							'run',
+							'--no-project',
+							'--with',
+							`marimo==${version}`,
+							'marimo',
+							'pair',
+							'execute',
+							'--url',
+							url,
+							'--code',
+							code,
+						],
+						{ cwd: root },
+					);
+				const runPending = () =>
+					executeCode(`import marimo._code_mode as cm
+async with cm.get_context() as ctx:
+    for cell in ctx.cells:
+        if cell.status == "stale" and not cell.config.disabled:
+            ctx.run_cell(cell.id)`);
+				if (compact) {
+					await expect.poll(() => page.evaluate(() => window.editorView)).toBe('present');
+					await expect(frame.getByRole('button', { name: 'Count', exact: true })).toHaveCount(0);
+					await expect(runPending()).rejects.toMatchObject({
+						stdout: expect.stringContaining('Failed preview cell'),
+					});
+				}
 				await expect(frame.getByText('Current id: 123', { exact: true })).toBeVisible({
 					timeout: 30_000,
 				});
 				const loads = await page.evaluate(() => window.loads);
+				if (compact) {
+					await expect.poll(() => page.evaluate(() => window.editorView)).toBe('present');
+					expect(await page.evaluate(() => window.bridge.setView('edit'))).toBe(true);
+					await expect.poll(() => page.evaluate(() => window.editorView)).toBe('edit');
+					await frame.getByRole('button', { name: 'Count', exact: true }).press('Control+Period');
+					await expect.poll(() => page.evaluate(() => window.editorView)).toBe('present');
+					expect(await page.evaluate(() => window.updates)).toBe(0);
+					await frame.getByRole('button', { name: 'Clear query', exact: true }).click();
+					await expect(page).toHaveURL(`${host.hostOrigin}/`);
+				}
 				await frame.getByRole('button', { name: 'Set query', exact: true }).click();
 				await expect(page).toHaveURL(`${host.hostOrigin}/?id=456`);
+				if (compact) {
+					await expect.poll(() => page.evaluate(() => window.editorView)).toBe('present');
+					await expect(frame.locator('#preview-button')).toHaveCount(0);
+					// A notebook component can consume the shortcut before marimo handles it.
+					await frame.locator('html').evaluate(() => {
+						document.addEventListener(
+							'keydown',
+							(event) => {
+								event.preventDefault();
+								event.stopImmediatePropagation();
+							},
+							{ capture: true, once: true },
+						);
+					});
+					expect(await page.evaluate(() => window.bridge.setView('edit'))).toBe(false);
+					expect(await page.evaluate(() => window.editorView)).toBe('present');
+					expect(await page.evaluate(() => window.bridge.setView('present'))).toBe(true);
+					await frame.getByRole('button', { name: 'Count', exact: true }).click();
+					await expect(frame.getByText('Count is 1', { exact: true })).toBeVisible();
+					await runPending();
+					await expect(frame.getByText('Count is 1', { exact: true })).toBeVisible();
+					expect(await readFile(join(root, 'failed-runs'), 'utf8')).toBe('x');
+					await expect(readFile(join(root, 'disabled-ran'))).rejects.toMatchObject({
+						code: 'ENOENT',
+					});
+					await executeCode(`import marimo._code_mode as cm
+async with cm.get_context() as ctx:
+    cell = ctx.create_cell('mo.md("Live preview update")')
+    ctx.run_cell(cell)`);
+					await expect(frame.getByText('Live preview update', { exact: true })).toBeVisible();
+					for (const view of ['edit', 'present'] as const) {
+						expect(await page.evaluate((v) => window.bridge.setView(v), view)).toBe(true);
+						await expect.poll(() => page.evaluate(() => window.editorView)).toBe(view);
+						await expect(frame.getByText('Count is 1', { exact: true })).toBeVisible();
+						expect(await page.evaluate(() => window.loads)).toBe(loads);
+					}
+				}
 				await frame.getByRole('button', { name: 'Append query', exact: true }).click();
 				await expect(page).toHaveURL(`${host.hostOrigin}/?id=456&tag=one`);
 				await frame.getByRole('button', { name: 'Delete query', exact: true }).click();

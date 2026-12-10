@@ -154,6 +154,83 @@ describe('ProjectIntegrationsStore', () => {
 		).rejects.toThrow(/already exists/);
 	});
 
+	it('keeps integrations listable when two creates compete for the last slot', async () => {
+		const store = makeStore(bucket);
+		const template = await store.create(
+			pid,
+			{ kind: 'echo', name: 'template', config: { token: 't' } },
+			ACTOR,
+		);
+		const head = await (await bucket.get(paths.project(pid).integration(template.id).head))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
+		for (let index = 1; index < MAX_INTEGRATIONS_PER_SCOPE - 1; index++) {
+			const id = createIntegrationId();
+			await bucket.put(
+				paths.project(pid).integration(id).head,
+				JSON.stringify({ ...head, id, name: `item-${index}` }),
+			);
+		}
+
+		const results = await Promise.allSettled(
+			['first', 'second'].map((name) =>
+				makeStore(bucket).create(pid, { kind: 'echo', name, config: { token: 't' } }, ACTOR),
+			),
+		);
+		expect.soft(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+		await expect(store.list(pid)).resolves.toHaveLength(MAX_INTEGRATIONS_PER_SCOPE);
+	});
+
+	it.each(['stage', 'reservation', 'name claim'] as const)(
+		'fences an expired %s before a paused creator resumes',
+		async (step) => {
+			const registry = new IntegrationRegistry();
+			registry.register(echoKind);
+			let now = Date.now();
+			const replica = () =>
+				new ProjectIntegrationsStore({
+					bucket,
+					registry,
+					codec,
+					now: () => new Date(now).toISOString(),
+				});
+			const paused = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			const original = bucket.put.bind(bucket);
+			const pauseAfter = {
+				stage: '/integration.json',
+				reservation: paths.project(pid).integrationAdmissions,
+				'name claim': paths.project(pid).integrationNameClaim('abandoned'),
+			}[step];
+			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await original(key, value, options);
+				if (key.endsWith(pauseAfter)) {
+					writes.mockRestore();
+					paused.resolve();
+					await resume.promise;
+				}
+				return result;
+			});
+			const create = (name: string) =>
+				replica().create(pid, { kind: 'echo', name, config: { token: 't' } }, ACTOR);
+			const late = create('abandoned');
+			await paused.promise;
+			const oldVersion = (
+				await bucket.list({ prefix: paths.project(pid).integrationsPrefix })
+			).objects.find((object) => object.key.includes('/versions/'))!;
+			now += 120_000;
+			const winningName = step === 'name claim' ? 'abandoned' : 'winner';
+			try {
+				await create(winningName);
+				expect(await bucket.head(oldVersion.key)).toBeNull();
+			} finally {
+				resume.resolve();
+			}
+			await expect(late).rejects.toThrow(PreconditionFailedError);
+			expect((await replica().list(pid)).map((entry) => entry.name)).toEqual([winningName]);
+		},
+	);
+
 	it('follows every delimiter page and enforces the per-scope bound', async () => {
 		const createdAt = new Date(1_700_000_000_000).toISOString();
 		for (let index = 0; index <= MAX_INTEGRATIONS_PER_SCOPE; index++) {
@@ -223,7 +300,9 @@ describe('ProjectIntegrationsStore', () => {
 		);
 		const deletedKey = paths.project(pid).integration(deleted.id).head;
 		const tombstoneKey = paths.project(pid).integration(tombstoned.id).head;
-		const tombstone = await (await bucket.get(tombstoneKey))!.json<Record<string, unknown>>();
+		const tombstone = await (await bucket.get(tombstoneKey))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(
 			tombstoneKey,
 			JSON.stringify({ ...tombstone, deleted_at: new Date().toISOString() }),
@@ -259,7 +338,9 @@ describe('ProjectIntegrationsStore', () => {
 			ACTOR,
 		);
 		const key = paths.project(pid).integration(created.id).head;
-		const head = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const head = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...head, current_version: 0 }));
 
 		await expect(makeStore(bucket).list(pid)).rejects.toThrow(
@@ -434,6 +515,70 @@ describe('ProjectIntegrationsStore', () => {
 		const versions = await store.listVersions(pid, created.id);
 		expect(versions.items.map((v) => v.version)).toEqual([3, 2, 1]);
 	});
+
+	it.each([false, true])(
+		'keeps the current config readable after losing the head update response (failed readback: %s)',
+		async (failReadback) => {
+			const store = makeStore(bucket);
+			const created = await store.create(
+				pid,
+				{ kind: 'echo', name: 'prod', config: { token: 'old' } },
+				ACTOR,
+			);
+			const head = paths.project(pid).integration(created.id).head;
+			const put = bucket.put.bind(bucket);
+			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await put(key, value, options);
+				if (key === head) {
+					writes.mockRestore();
+					if (failReadback)
+						vi.spyOn(bucket, 'get').mockRejectedValueOnce(new UnavailableError('read unavailable'));
+					throw new UnavailableError('response lost after commit');
+				}
+				return result;
+			});
+			const update = store.update(
+				pid,
+				created.id,
+				{ config: { token: 'new', greeting: 'new' } },
+				ACTOR,
+			);
+			if (failReadback) await expect(update).rejects.toThrow(UnavailableError);
+			else await expect(update).resolves.toMatchObject({ current_version: 2 });
+			await expect(makeStore(bucket).get(pid, created.id)).resolves.toMatchObject({
+				id: created.id,
+				current_version: 2,
+				config: { greeting: 'new' },
+			});
+		},
+	);
+
+	it.each(['name claim', 'publication'] as const)(
+		'reconciles an unavailable create %s response',
+		async (step) => {
+			const put = bucket.put.bind(bucket);
+			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await put(key, value, options);
+				if (
+					step === 'name claim'
+						? key === paths.project(pid).integrationNameClaim('prod')
+						: key.endsWith('/integration.json') && options?.onlyIfEtagMatches
+				) {
+					writes.mockRestore();
+					throw new UnavailableError('response lost after commit');
+				}
+				return result;
+			});
+			const created = await makeStore(bucket).create(
+				pid,
+				{ kind: 'echo', name: 'prod', config: { token: 'old' } },
+				ACTOR,
+			);
+			await expect(makeStore(bucket).get(pid, created.id)).resolves.toMatchObject({
+				current_version: 1,
+			});
+		},
+	);
 
 	it('create removes its version when writing the head fails', async () => {
 		const increment = vi.fn();
@@ -1066,7 +1211,9 @@ describe('ProjectIntegrationsStore', () => {
 					ACTOR,
 				);
 				const key = paths.project(pid).integration(created.id).version(1);
-				const record = await (await bucket.get(key))!.json<Record<string, unknown>>();
+				const record = await (await bucket.get(key))!
+					.json()
+					.then(z.record(z.string(), z.unknown()).parse);
 				const config = record.config as Record<string, unknown>;
 				await bucket.put(
 					key,
@@ -1118,7 +1265,11 @@ describe('ProjectIntegrationsStore', () => {
 				ACTOR,
 			);
 			const key = paths.project(pid).integration(created.id).version(1);
-			const record = await (await bucket.get(key))?.json<Record<string, unknown>>();
+			const record = await (
+				await bucket.get(key)
+			)
+				?.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			await bucket.put(key, JSON.stringify({ ...record, kind_schema_version: 99 }));
 
 			const store = makeStore(bucket);
@@ -1144,6 +1295,82 @@ describe('ProjectIntegrationsStore', () => {
 				(o) => o.key.endsWith('/integration.json'),
 			);
 			expect(heads).toHaveLength(1);
+		});
+
+		it.each(['request', 'body'] as const)(
+			'keeps the losing create hidden when the claim %s and readback fail',
+			async (failure) => {
+				const started = Promise.withResolvers<void>();
+				const resume = Promise.withResolvers<void>();
+				const put = bucket.put.bind(bucket);
+				const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+					const result = await put(key, value, options);
+					if (key.endsWith('/versions/000001.json')) {
+						writes.mockRestore();
+						started.resolve();
+						await resume.promise;
+					}
+					return result;
+				});
+
+				const create = () =>
+					makeStore(bucket).create(
+						pid,
+						{ kind: 'echo', name: 'prod', config: { token: 't' } },
+						ACTOR,
+					);
+				const losing = create();
+				await started.promise;
+				const winner = await create();
+				const get = bucket.get.bind(bucket);
+				const unavailable = async (): Promise<never> => {
+					throw new UnavailableError('name storage offline');
+				};
+				const reads = vi.spyOn(bucket, 'get').mockImplementation(async (key) => {
+					if (key !== paths.project(pid).integrationNameClaim('prod')) return get(key);
+					if (failure === 'request') return unavailable();
+					const body = (await get(key))!;
+					return { ...body, text: unavailable, json: unavailable, bytes: unavailable };
+				});
+				resume.resolve();
+				try {
+					await expect(losing).rejects.toMatchObject({ status: 503 });
+				} finally {
+					reads.mockRestore();
+				}
+				expect((await makeStore(bucket).list(pid)).map(({ id }) => id)).toEqual([winner.id]);
+			},
+		);
+
+		it('holds the name while a claimed create is still hidden', async () => {
+			const claimed = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			const put = bucket.put.bind(bucket);
+			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await put(key, value, options);
+				if (key === paths.project(pid).integrationNameClaim('prod')) {
+					writes.mockRestore();
+					claimed.resolve();
+					await resume.promise;
+				}
+				return result;
+			});
+			const create = () =>
+				makeStore(bucket).create(
+					pid,
+					{ kind: 'echo', name: 'prod', config: { token: 't' } },
+					ACTOR,
+				);
+			const owner = create();
+			await claimed.promise;
+			try {
+				expect(await makeStore(bucket).list(pid)).toEqual([]);
+				await expect(create()).rejects.toThrow(/already exists/);
+			} finally {
+				resume.resolve();
+			}
+			const winner = await owner;
+			expect((await makeStore(bucket).list(pid)).map(({ id }) => id)).toEqual([winner.id]);
 		});
 
 		it('rename claims the new name, frees the old, and reverts on conflict', async () => {
@@ -1175,14 +1402,17 @@ describe('ProjectIntegrationsStore', () => {
 			await store.create(pid, { kind: 'echo', name: 'prod', config: { token: 't' } }, ACTOR);
 		});
 
-		it('an orphaned claim with no live head self-heals on the next create', async () => {
-			await bucket.put(
-				paths.project(pid).integrationNameClaim('ghost'),
-				JSON.stringify({ integration_id: 'intg-0000000000000000', claimed_at: 'x' }),
-			);
-			const store = makeStore(bucket);
-			await store.create(pid, { kind: 'echo', name: 'ghost', config: { token: 't' } }, ACTOR);
-		});
+		it.each(['intg-0000000000000000', 'invalid'])(
+			'reclaims an integration name with stale holder %s',
+			async (holder) => {
+				await bucket.put(
+					paths.project(pid).integrationNameClaim('ghost'),
+					JSON.stringify({ integration_id: holder, claimed_at: 'x' }),
+				);
+				const store = makeStore(bucket);
+				await store.create(pid, { kind: 'echo', name: 'ghost', config: { token: 't' } }, ACTOR);
+			},
+		);
 
 		it('a rename+config PATCH with an INVALID config commits nothing (not even the rename)', async () => {
 			const store = makeStore(bucket);
@@ -1343,7 +1573,11 @@ describe('ProjectIntegrationsStore', () => {
 						if (headCasWrites === 2) {
 							// The rename is committed and readable here: whatever a concurrent
 							// reader sees now, it can echo back as an If-Match token.
-							exposed = await (await bucket.get(key))?.json<{ name: string; updated_at: string }>();
+							exposed = await (
+								await bucket.get(key)
+							)
+								?.json()
+								.then(z.object({ name: z.string(), updated_at: z.string() }).parse);
 							throw new Error('final head commit failed');
 						}
 					}
@@ -1673,11 +1907,17 @@ describe('ProjectIntegrationsStore', () => {
 			const integrationPaths = paths.project(pid).integration(created.id);
 			const first = await (
 				await bucket.get(integrationPaths.version(1))
-			)?.json<Record<string, unknown>>();
+			)
+				?.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			for (let version = 2; version <= total; version++) {
 				await bucket.put(integrationPaths.version(version), JSON.stringify({ ...first, version }));
 			}
-			const head = await (await bucket.get(integrationPaths.head))?.json<Record<string, unknown>>();
+			const head = await (
+				await bucket.get(integrationPaths.head)
+			)
+				?.json()
+				.then(z.record(z.string(), z.unknown()).parse);
 			await bucket.put(integrationPaths.head, JSON.stringify({ ...head, current_version: total }));
 			return { id: created.id, integrationPaths };
 		}
@@ -1826,7 +2066,11 @@ describe('ProjectIntegrationsStore', () => {
 			ACTOR,
 		);
 		const key = paths.project(pid).integration(created.id).head;
-		const head = await (await bucket.get(key))?.json<Record<string, unknown>>();
+		const head = await (
+			await bucket.get(key)
+		)
+			?.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...head, project_id: createProjectId() }));
 
 		await expect(store.get(pid, created.id)).rejects.toThrow(ValidationError);
@@ -1840,7 +2084,11 @@ describe('ProjectIntegrationsStore', () => {
 			ACTOR,
 		);
 		const key = paths.project(pid).integration(created.id).version(1);
-		const version = await (await bucket.get(key))?.json<Record<string, unknown>>();
+		const version = await (
+			await bucket.get(key)
+		)
+			?.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...version, version: 99, kind: 'other' }));
 
 		await expect(store.resolveForSession(pid, renderContext(createSessionId()))).rejects.toThrow(
@@ -1856,7 +2104,11 @@ describe('ProjectIntegrationsStore', () => {
 			ACTOR,
 		);
 		const key = paths.project(pid).integration(created.id).version(1);
-		const record = await (await bucket.get(key))?.json<Record<string, unknown>>();
+		const record = await (
+			await bucket.get(key)
+		)
+			?.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...record, schema_version: 99 }));
 
 		await expect(store.get(pid, created.id)).rejects.toThrow(/newer deployment/);
@@ -1873,7 +2125,11 @@ describe('ProjectIntegrationsStore', () => {
 			ACTOR,
 		);
 		const key = paths.project(pid).integration(created.id).version(1);
-		const record = await (await bucket.get(key))?.json<{ config: Record<string, unknown> }>();
+		const record = await (
+			await bucket.get(key)
+		)
+			?.json()
+			.then(z.looseObject({ config: z.record(z.string(), z.unknown()) }).parse);
 		record!.config.legacy_password = {
 			$secret: {
 				kind: 'managed',
@@ -1896,7 +2152,11 @@ describe('ProjectIntegrationsStore', () => {
 			ACTOR,
 		);
 		const key = paths.project(pid).integration(created.id).version(1);
-		const record = await (await bucket.get(key))?.json<{ config: Record<string, unknown> }>();
+		const record = await (
+			await bucket.get(key)
+		)
+			?.json()
+			.then(z.looseObject({ config: z.record(z.string(), z.unknown()) }).parse);
 		record!.config.token = {
 			$secret: { kind: 'managed', envelope: { kek_id: 'k' } },
 		};
@@ -1924,14 +2184,14 @@ describe('ProjectIntegrationsStore', () => {
 		const secondKey = paths.project(pid).integration(second.id).version(1);
 		const firstVersion = await (
 			await bucket.get(firstKey)
-		)?.json<{
-			config: Record<string, unknown>;
-		}>();
+		)
+			?.json()
+			.then(z.looseObject({ config: z.record(z.string(), z.unknown()) }).parse);
 		const secondVersion = await (
 			await bucket.get(secondKey)
-		)?.json<{
-			config: Record<string, unknown>;
-		}>();
+		)
+			?.json()
+			.then(z.looseObject({ config: z.record(z.string(), z.unknown()) }).parse);
 		secondVersion!.config.token = firstVersion!.config.token;
 		await bucket.put(secondKey, JSON.stringify(secondVersion));
 
@@ -2075,6 +2335,133 @@ describe('ProjectIntegrationsStore', () => {
 		});
 	});
 
+	it('inherits a chat server, fences stale calls, and excludes its credentials from sessions', async () => {
+		const options = { bucket, registry: defaultRegistry(), codec };
+		const project = new ProjectIntegrationsStore(options);
+		const org = new OrgIntegrationsStore(options);
+		const input = {
+			kind: 'mcp_server',
+			name: 'wandb',
+			config: {
+				url: 'https://wandb.example/mcp',
+				bearer_token: 'scope-secret',
+				allowed_tools: [{ name: 'list_items' }],
+			},
+		};
+		const created = await org.create(input, ACTOR);
+		expect(JSON.stringify(created)).not.toContain('scope-secret');
+		const [inherited] = await project.listChatServers(pid);
+		const decrypt = vi.spyOn(codec, 'decrypt');
+		await expect(inherited.open(['https://other.example/mcp'])).rejects.toThrow('endpoint');
+		expect(decrypt).not.toHaveBeenCalled();
+		decrypt.mockRestore();
+		expect(await inherited.open([input.config.url])).toEqual(input.config);
+		expect(
+			await project.resolveForSession(pid, {
+				workload: { kind: 'session', id: createSessionId() },
+				principal: { userId: ACTOR, email: 'actor@example.com' },
+			}),
+		).toBeUndefined();
+		const renamed = await org.update(created.id, { name: 'other' }, ACTOR);
+		expect(renamed.current_version).toBe(created.current_version);
+		await expect(inherited.assertCurrent()).rejects.toThrow('configuration changed');
+		await org.update(created.id, { name: input.name }, ACTOR);
+		const [restored] = await project.listChatServers(pid);
+		expect(restored.revision).not.toBe(inherited.revision);
+		await expect(inherited.open([input.config.url])).rejects.toThrow('configuration changed');
+		const local = await project.create(pid, input, ACTOR);
+		await expect(restored.open([input.config.url])).rejects.toThrow();
+		const [override] = await project.listChatServers(pid);
+		expect(override.id).toBe(local.id);
+		await project.update(pid, local.id, { config: { ...input.config, allowed_tools: [] } }, ACTOR);
+		await expect(override.open([input.config.url])).rejects.toThrow();
+		await project.update(pid, local.id, { enabled: false }, ACTOR);
+		expect(await project.listChatServers(pid)).toEqual([]);
+	});
+
+	it('resolves Weave routing, checks the endpoint before decrypting, and fences rotation', async () => {
+		const options = { bucket, registry: defaultRegistry(), codec };
+		const project = new ProjectIntegrationsStore(options);
+		const org = new OrgIntegrationsStore(options);
+		const destination = {
+			type: 'weave',
+			entity: 'team',
+			project: 'assistant',
+			api_key: 'private-key',
+		};
+		const created = await org.create(
+			{ kind: 'otlp_traces', name: 'weave', config: { destination } },
+			ACTOR,
+		);
+		expect(JSON.stringify(created)).not.toContain('private-key');
+		const [recipient] = await project.listChatTraceDestinations(pid);
+		const decrypt = vi.spyOn(codec, 'decrypt');
+		await expect(recipient.open([])).rejects.toThrow('endpoint');
+		expect(decrypt).not.toHaveBeenCalled();
+		decrypt.mockRestore();
+		const url = 'https://trace.wandb.ai/agents/otel/v1/traces';
+		expect(await recipient.open([url])).toEqual({
+			url,
+			headers: { 'wandb-api-key': 'private-key' },
+			attributes: { 'wandb.entity': 'team', 'wandb.project': 'assistant' },
+		});
+		expect(
+			await project.resolveForSession(pid, {
+				workload: { kind: 'session', id: createSessionId() },
+				principal: { userId: ACTOR, email: 'actor@example.com' },
+			}),
+		).toBeUndefined();
+		await org.update(
+			created.id,
+			{ config: { destination: { ...destination, api_key: 'rotated' } } },
+			ACTOR,
+		);
+		await expect(recipient.open([url])).rejects.toThrow('changed');
+	});
+
+	it.each(['otlp_traces', 'mcp_server'] as const)(
+		'drops an inherited %s integration disabled while its credential is being resolved',
+		async (kind) => {
+			const options = { bucket, registry: defaultRegistry(), codec };
+			const project = new ProjectIntegrationsStore(options);
+			const org = new OrgIntegrationsStore(options);
+			const url = 'https://receiver.example/endpoint';
+			const config =
+				kind === 'otlp_traces'
+					? {
+							destination: {
+								type: 'weave',
+								entity: 'team',
+								project: 'chat',
+								api_key: 'private-key',
+								url,
+							},
+						}
+					: { url, bearer_token: 'private-key', allowed_tools: [{ name: 'list_items' }] };
+			const record = await org.create({ kind, name: 'receiver', config }, ACTOR);
+			const [recipient] =
+				kind === 'otlp_traces'
+					? await project.listChatTraceDestinations(pid)
+					: await project.listChatServers(pid);
+			const started = Promise.withResolvers<void>();
+			const credential = Promise.withResolvers<string>();
+			const decrypt = vi.spyOn(codec, 'decrypt').mockImplementationOnce(() => {
+				started.resolve();
+				return credential.promise;
+			});
+			try {
+				const opening = recipient.open([url]);
+				await started.promise;
+				await org.update(record.id, { enabled: false }, ACTOR);
+				credential.resolve('private-key');
+				await expect(opening).rejects.toThrow('changed');
+			} finally {
+				credential.resolve('private-key');
+				decrypt.mockRestore();
+			}
+		},
+	);
+
 	it('listKinds describes every built-in kind serializably in kind order', () => {
 		const store = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
 		const kinds = store.listKinds();
@@ -2103,10 +2490,12 @@ describe('ProjectIntegrationsStore', () => {
 			'iceberg_sql',
 			'jfrog_artifactory',
 			'marimo_studio',
+			'mcp_server',
 			'mongodb',
 			'motherduck',
 			'mysql',
 			'otlp_logs',
+			'otlp_traces',
 			'postgres',
 			'pyspark',
 			'python_package_index',

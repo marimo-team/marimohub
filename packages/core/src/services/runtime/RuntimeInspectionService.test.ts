@@ -759,6 +759,35 @@ describe('runtime inspection', () => {
 		expect((await reasons(false))[unattachable.session_id]).toEqual([true, null]);
 	});
 
+	it('reports a save restriction for a retained editor superseded by a live editor', async () => {
+		const editor = { mode: 'edit' as const, app_pool: undefined };
+		const at = new Date(now).toISOString();
+		const retained = await saveSession(member(), {
+			...editor,
+			status: 'expired',
+			sandbox_url: 'https://kernel.example.test',
+			stop: {
+				id: crypto.randomUUID(),
+				trigger: 'reconcile',
+				outcome: 'retained',
+				force: false,
+				requested_at: at,
+				updated_at: at,
+			},
+		});
+		const inspect = async () =>
+			(await inspection.inspect({ attachmentSupported: true })).editors.find(
+				(row) => row.session_id === retained.session_id,
+			);
+		expect(await inspect()).toMatchObject({ reclaimable: true, reclaim_blocked_reason: null });
+		await saveSession(member(), editor);
+		inspection.invalidate();
+		expect(await inspect()).toMatchObject({
+			reclaimable: false,
+			reclaim_blocked_reason: 'persistence_required',
+		});
+	});
+
 	it('distinguishes an unreadable editor claim from an unclaimed notebook', async () => {
 		await saveSession(member(), { mode: 'edit', app_pool: undefined });
 		await bucket.put(paths.editorClaim(pid, nid), '{');

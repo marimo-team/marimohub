@@ -1,9 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
+import { CoreWeaveCompute } from '@marimo-hub/compute-coreweave';
+import { makeWorld } from '../../compute-coreweave/src/testWorld';
 import { fileURLToPath } from 'node:url';
 import {
 	BadRequestError,
 	createNotebookId,
 	createProjectId,
+	createSandboxId,
 	createSessionId,
 } from '@marimo-hub/core';
 import type { CreateSandboxOptions, ProxyExposure, SandboxProvider } from '@marimo-hub/core';
@@ -30,6 +33,30 @@ describe('createFromEnv auth backend selection', () => {
 		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
 		MARIMOHUB_COMPUTE_BACKEND: 'none',
 	};
+
+	it.each([
+		[undefined, true],
+		['', true],
+		['false', false],
+		['true', true],
+	] as const)('sets chat trace content capture from %j', (value, expected) => {
+		const deps = createFromEnv({
+			...baseEnv,
+			MARIMOHUB_AUTH_BACKEND: 'dev',
+			MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT: value,
+		});
+		expect(deps.policy.chatTraceCaptureContent).toBe(expected);
+	});
+
+	it('rejects an ambiguous chat trace content setting at startup', () => {
+		expect(() =>
+			createFromEnv({
+				...baseEnv,
+				MARIMOHUB_AUTH_BACKEND: 'dev',
+				MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT: 'yes',
+			}),
+		).toThrow(/MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT/);
+	});
 
 	it.each([undefined, 'none', 'user'])('configures local Git identity %s', (value) => {
 		const deps = createFromEnv({
@@ -212,11 +239,12 @@ describe('createFromEnv auth backend selection', () => {
 		expect(deps.sandbox.appComputeProfiles).toBeUndefined();
 	});
 
-	it('wires GPU profiles through for Modal', () => {
+	it.each(['modal', 'coreweave'])('wires GPU profiles through for %s', (backend) => {
 		const deps = createFromEnv({
 			...baseEnv,
 			MARIMOHUB_AUTH_BACKEND: 'dev',
-			MARIMOHUB_COMPUTE_BACKEND: 'modal',
+			MARIMOHUB_COMPUTE_BACKEND: backend,
+			MARIMOHUB_COMPUTE_COREWEAVE_API_KEY: 'test',
 			MARIMOHUB_COMPUTE_IMAGE: 'ghcr.io/acme/marimo:latest',
 			MARIMOHUB_COMPUTE_MODAL_TOKEN_ID: 'token-id',
 			MARIMOHUB_COMPUTE_MODAL_TOKEN_SECRET: 'token-secret',
@@ -233,6 +261,21 @@ describe('createFromEnv auth backend selection', () => {
 				resources: { cpu: 8, memoryBytes: 32 * 1024 ** 3, gpu: 'A100:2' },
 			},
 		]);
+	});
+
+	it('sends a configured app GPU profile to CoreWeave', async () => {
+		const { sandbox } = createFromEnv({
+			...baseEnv,
+			MARIMOHUB_AUTH_BACKEND: 'dev',
+			MARIMOHUB_COMPUTE_BACKEND: 'coreweave',
+			MARIMOHUB_COMPUTE_COREWEAVE_API_KEY: 'test',
+			MARIMOHUB_COMPUTE_APP_PROFILES: 'inference:gpu=H100:2',
+		});
+		const world = makeWorld();
+		const compute = new CoreWeaveCompute({ apiKey: 'test' }, world.client);
+		await compute.create(createSandboxId(), { resources: sandbox.appComputeProfiles![0].resources })
+			.ready!();
+		expect(world.created[0].resources).toEqual({ gpu: { type: 'H100', count: 2 } });
 	});
 
 	it('wires a preview service in full mode regardless of the compute backend', () => {
@@ -822,8 +865,7 @@ describe('createFromEnv external adapter libraries', () => {
 				},
 			});
 			expect(claim?.member.sandbox_id).toBe(ready.sandbox_id);
-			expect(compute.create).toHaveBeenCalledOnce();
-			expect(compute.create).toHaveBeenCalledWith(ready.sandbox_id, {
+			expect(compute.create).toHaveBeenCalledExactlyOnceWith(ready.sandbox_id, {
 				image: undefined,
 				resources: {},
 				reuse: false,
@@ -2159,13 +2201,27 @@ describe('external issuer MCP composition', () => {
 			),
 		).toBeNull();
 	});
-	it('rejects an audience that does not match the canonical MCP resource', () => {
+	it.each([
+		{ MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS: ' , ' },
+		{ MARIMOHUB_MCP: 'off' },
+		{
+			MARIMOHUB_AUTH_OIDC_ACCESS_TOKENS: 'off',
+			MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE: undefined,
+		},
+	])('rejects unusable gateway discovery configuration %j', (override) => {
+		expect(() =>
+			createFromEnv({ ...env, MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS: 'gateway', ...override }),
+		).toThrow(/MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS/);
+	});
+
+	it('rejects a browser client ID equal to the canonical MCP resource', () => {
 		expect(() =>
 			createFromEnv({
 				...env,
-				MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE: 'https://gateway.example.com',
+				MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE: 'hub-api',
+				MARIMOHUB_AUTH_OIDC_CLIENT_ID: 'https://hub.example.com/hub/mcp',
 			}),
-		).toThrow(/audience must equal/);
+		).toThrow(/browser client ID must differ/);
 	});
 	it('supports API-only deployments with their configured audience', () => {
 		expect(
@@ -2199,6 +2255,20 @@ describe('createFromEnv boolean knobs', () => {
 	it('treats a case-variant "False" for MARIMOHUB_SESSION_CONNECTION_AWARE as off', () => {
 		const deps = createFromEnv({ ...baseEnv, MARIMOHUB_SESSION_CONNECTION_AWARE: 'False' });
 		expect(deps.sandbox.sessionLifetime?.connectionAware).toBe(false);
+	});
+
+	it('enables HTML snapshots by default and accepts an explicit opt-out', () => {
+		expect(createFromEnv(baseEnv).services.notebooks.htmlSnapshots).toBe(true);
+		expect(
+			createFromEnv({ ...baseEnv, MARIMOHUB_HTML_SNAPSHOTS: 'FALSE' }).services.notebooks
+				.htmlSnapshots,
+		).toBe(false);
+	});
+
+	it('rejects an invalid snapshot setting instead of enabling capture', () => {
+		expect(() => createFromEnv({ ...baseEnv, MARIMOHUB_HTML_SNAPSHOTS: 'off' })).toThrow(
+			'Invalid MARIMOHUB_HTML_SNAPSHOTS',
+		);
 	});
 
 	it('treats a case-variant "FALSE" for MARIMOHUB_AUTOMATIC_THUMBNAILS as off', () => {

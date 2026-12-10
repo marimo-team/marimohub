@@ -22,8 +22,12 @@ export const OTLP_LOGS_AUTH_SAMPLES = {
  * One representative authoring config per kind, shared by the kind test suites.
  * Not imported by production code.
  */
-export const SAMPLE_CONFIGS: Record<string, unknown> = {
+export const SAMPLE_CONFIGS: Record<string, Record<string, unknown>> = {
 	otlp_logs: OTLP_LOGS_AUTH_SAMPLES.headers,
+	otlp_traces: {
+		destination: { type: 'weave', entity: 'example', project: 'chat', api_key: 'sample-key' },
+	},
+	mcp_server: { url: 'https://mcp.example.test/mcp', allowed_tools: [{ name: 'list_items' }] },
 	agent_context: { instructions: 'Use polars for data analysis.' },
 	marimo_studio: {},
 	startup_script: { script: '#!/bin/sh\necho ready\n' },

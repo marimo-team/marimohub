@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { GoogleAuth } from 'google-auth-library';
 import { importPKCS8, SignJWT } from 'jose';
 import type {
@@ -25,17 +26,34 @@ export function parseServiceAccount(raw: string): GcsServiceAccount {
 	try {
 		const value: unknown = JSON.parse(raw);
 		if (
-			typeof value !== 'object' ||
-			value === null ||
-			typeof (value as GcsServiceAccount).client_email !== 'string' ||
-			typeof (value as GcsServiceAccount).private_key !== 'string'
+			!isRecord(value) ||
+			typeof value.client_email !== 'string' ||
+			typeof value.private_key !== 'string' ||
+			(value.project_id !== undefined && typeof value.project_id !== 'string') ||
+			(value.token_uri !== undefined && typeof value.token_uri !== 'string')
 		) {
 			throw new Error('shape');
 		}
-		return value as GcsServiceAccount;
+		return {
+			client_email: value.client_email,
+			private_key: value.private_key,
+			project_id: value.project_id,
+			token_uri: value.token_uri,
+		};
 	} catch {
 		throw new ObjectBrowseError('unavailable', 'The GCS service-account credential is invalid.');
 	}
+}
+
+function parseAccessToken(value: unknown) {
+	if (
+		!isRecord(value) ||
+		typeof value.access_token !== 'string' ||
+		typeof value.expires_in !== 'number'
+	) {
+		throw new Error('Invalid GCS token response');
+	}
+	return { token: value.access_token, expires_at: Date.now() + value.expires_in * 1000 };
 }
 
 export class GcsAuth {
@@ -130,19 +148,8 @@ export class GcsAuth {
 				signal: this.context.signal,
 			});
 			if (!response.ok) throw new Error('status');
-			const value: unknown = await response.json();
-			if (
-				typeof value !== 'object' ||
-				value === null ||
-				typeof (value as { access_token?: unknown }).access_token !== 'string' ||
-				typeof (value as { expires_in?: unknown }).expires_in !== 'number'
-			) {
-				throw new Error('shape');
-			}
-			const token = (value as { access_token: string }).access_token;
-			const seconds = (value as { expires_in: number }).expires_in;
-			this.cached = { token, expires_at: Date.now() + seconds * 1000 };
-			return token;
+			this.cached = parseAccessToken(await response.json());
+			return this.cached.token;
 		} catch (error) {
 			if (this.context.signal?.aborted || isAbortError(error)) {
 				throw new ObjectBrowseError('aborted', 'The request was canceled.');
@@ -194,21 +201,8 @@ export class GcsAuth {
 				signal: this.context.signal,
 			});
 			if (!response.ok) throw new Error('status');
-			const value: unknown = await response.json();
-			if (
-				typeof value !== 'object' ||
-				value === null ||
-				typeof (value as { access_token?: unknown }).access_token !== 'string' ||
-				typeof (value as { expires_in?: unknown }).expires_in !== 'number'
-			) {
-				throw new Error('shape');
-			}
-			const token = (value as { access_token: string }).access_token;
-			this.cached = {
-				token,
-				expires_at: Date.now() + (value as { expires_in: number }).expires_in * 1000,
-			};
-			return token;
+			this.cached = parseAccessToken(await response.json());
+			return this.cached.token;
 		} catch (error) {
 			if (error instanceof ObjectBrowseError) throw error;
 			if (this.context.signal?.aborted || isAbortError(error)) {

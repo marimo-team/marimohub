@@ -1,3 +1,5 @@
+import { VersionIdSchema } from '../schema';
+import { z } from 'zod';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createServices } from '../services';
 import { MemoryBucket } from '../testing/MemoryBucket';
@@ -153,7 +155,7 @@ it.each([false, true])(
 		const orphan = crypto.randomUUID();
 		await f.bucket.put(scope.page(orphan), '{}');
 		await f.bucket.put(scope.page(crypto.randomUUID()), '{}');
-		vi.setSystemTime(Date.now() + 2 * 24 * 3600_000);
+		vi.setSystemTime(Date.now() + 2 * 24 * 3_600_000);
 		vi.spyOn(indexer, 'step').mockResolvedValue(true);
 		if (conflict) {
 			const list = f.bucket.list.bind(f.bucket);
@@ -163,7 +165,10 @@ it.each([false, true])(
 					const checkpoint = (await f.bucket.get(scope.checkpoint))!;
 					await f.bucket.put(
 						scope.checkpoint,
-						JSON.stringify({ ...(await checkpoint.json<object>()), pages: [orphan] }),
+						JSON.stringify({
+							...(await checkpoint.json().then(z.record(z.string(), z.unknown()).parse)),
+							pages: [orphan],
+						}),
 						{ onlyIfEtagMatches: checkpoint.etag },
 					);
 				}
@@ -279,7 +284,9 @@ it('keeps valid page hits when other hits were deleted or access was revoked', a
 	const [deleted, denied, allowed] = entry.notebooks;
 	await f.bucket.delete(paths.project(entry.id).notebook(deleted.id).meta);
 	const deniedKey = paths.project(entry.id).notebook(denied.id).meta;
-	const meta = await (await f.bucket.get(deniedKey))!.json<object>();
+	const meta = await (await f.bucket.get(deniedKey))!
+		.json()
+		.then(z.record(z.string(), z.unknown()).parse);
 	await f.bucket.put(
 		deniedKey,
 		JSON.stringify({ ...meta, security_labels: { classification: 'secret', compartments: [] } }),
@@ -355,23 +362,21 @@ it.each([0, 1])(
 		const projectId = f.entries[position].id;
 		const pages = searchPaths.scope({ projectId, source: f.source.id }).pages;
 		const expired = (await f.bucket.list({ prefix: pages })).objects.map((object) => object.key);
-		vi.setSystemTime(Date.now() + 2 * 24 * 3600_000);
+		vi.setSystemTime(Date.now() + 2 * 24 * 3_600_000);
 		const page = vi.spyOn(f.source, 'page');
 		vi.spyOn(f.bucket, 'delete').mockRejectedValueOnce(new Error('delete failed'));
 		await expect(f.indexer().tick(signal())).rejects.toThrow('delete failed');
 		expect(page).toHaveBeenCalledTimes(3);
-		const failed = await (await f.bucket.get(searchPaths.cursor))!.json<{
-			cleanup?: string;
-			next_run_at?: number;
-		}>();
+		const failed = await (await f.bucket.get(searchPaths.cursor))!
+			.json()
+			.then(z.object({ cleanup: z.string().optional(), next_run_at: z.number().optional() }).parse);
 		expect(failed.cleanup).toBe(previousCursor);
 		expect(failed.next_run_at).toBeUndefined();
 		await f.indexer().tick(signal());
 		for (const key of expired) expect(await f.bucket.head(key)).toBeNull();
-		const recovered = await (await f.bucket.get(searchPaths.cursor))!.json<{
-			cleanup?: string;
-			next_run_at?: number;
-		}>();
+		const recovered = await (await f.bucket.get(searchPaths.cursor))!
+			.json()
+			.then(z.object({ cleanup: z.string().optional(), next_run_at: z.number().optional() }).parse);
 		expect(recovered.cleanup).toBe(nextCursor);
 		expect(recovered.next_run_at).toBeGreaterThan(Date.now());
 	},
@@ -387,7 +392,7 @@ it.each(['list', 'delete'] as const)(
 		const scope = searchPaths.scope({ projectId: f.entries[0].id, source: f.source.id });
 		if (stage === 'delete') {
 			for (let i = 0; i < 20; i++) await f.bucket.put(scope.page(crypto.randomUUID()), '{}');
-			vi.setSystemTime(Date.now() + 2 * 24 * 3600_000);
+			vi.setSystemTime(Date.now() + 2 * 24 * 3_600_000);
 		}
 		const controller = new AbortController();
 		const list = f.bucket.list.bind(f.bucket);
@@ -480,6 +485,31 @@ it('does not memoize a competing partial publication as a complete crawl', async
 	expect((await f.snapshot())?.partial).toBe(false);
 });
 
+it('hides indexed HTML output immediately when snapshots are disabled and skips it on the next crawl', async () => {
+	const f = await seed(1, 1);
+	const project = await f.services.projects.getProject(f.entries[0].id);
+	const id = f.entries[0].notebooks[0].id;
+	const source = await f.services.notebooks.getNotebookSource(project.id, id);
+	const version = paths.project(project.id).notebook(id).version(source.current_version_id!);
+	await f.bucket.put(version.html, '<p>retained output</p>');
+	await f.indexer().tick(signal());
+	const previous = (await f.snapshot())!;
+	const output = previous.documents.filter((document) => document.kind === 'output');
+	expect(output.map((document) => document.text)).toEqual(['retained output']);
+
+	const { notebooks } = createServices(f.bucket, undefined, { htmlSnapshots: false });
+	const disabled = new NotebookSource(
+		f.bucket,
+		f.services.catalog,
+		notebooks,
+		new AuthorizationService({}),
+	);
+	const validated = await disabled.validate(project, output, searchOwner, 'return', signal());
+	expect(validated.documents).toEqual([]);
+	const page = await disabled.page(project, undefined, signal(), previous);
+	expect(page.documents.map((document) => document.kind)).toEqual(['notebook', 'code']);
+});
+
 it.each(['html', 'session'] as const)(
 	'refreshes notebook %s changed without a catalog mutation',
 	async (artifact) => {
@@ -487,9 +517,9 @@ it.each(['html', 'session'] as const)(
 		const f = await seed(1, 1);
 		const entry = f.entries[0];
 		const keys = paths.project(entry.id).notebook(entry.notebooks[0].id);
-		const source = await (await f.bucket.get(keys.source))!.json<{
-			current_version_id: ReturnType<typeof createVersionId>;
-		}>();
+		const source = await (await f.bucket.get(keys.source))!
+			.json()
+			.then(z.object({ current_version_id: VersionIdSchema }).parse);
 		const output = keys.version(source.current_version_id)[artifact];
 		const body = (text: string) =>
 			artifact === 'html'

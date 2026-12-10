@@ -1,3 +1,7 @@
+import type { AgentSkill } from './agentSkill';
+import type { traceDestination } from './kinds/chatTraces';
+import type { z } from 'zod';
+import type { mcpServerConfig } from './kinds/mcpServer';
 import type { IntegrationId, ProjectId, SessionId, UserId } from '../../ids';
 import type {
 	ReconcileIntegrationInput,
@@ -55,14 +59,39 @@ export interface IntegrationTestOptions {
 }
 
 export interface IntegrationListOptions {
-	/** Per-scope directory budget (1–500), including deleted and headless instances.
+	/** Per-scope directory budget (1–500), including staged, deleted and headless instances.
 	 * Exceeding it throws ResourceExhaustedError before reading instance heads. */
 	maxHeads?: number;
 	signal?: AbortSignal;
 }
 
+export interface ResolvedAgentContext {
+	instructions: string;
+	skills: AgentSkill[];
+}
+
+export interface ChatMcpServer {
+	id: IntegrationId;
+	name: string;
+	revision: string;
+	assertCurrent(): Promise<void>;
+	/** Rechecks scope, revision, and endpoint before resolving the server credential. */
+	open(allowedEndpoints: readonly string[]): Promise<z.infer<typeof mcpServerConfig>>;
+}
+
+export type ChatTraceDestination = ReturnType<typeof traceDestination>;
+
+export interface ChatTraceRecipient {
+	id: IntegrationId;
+	revision: string;
+	open(allowedEndpoints: readonly string[]): Promise<ChatTraceDestination>;
+}
+
 /** Application service for project integrations and inherited organization integrations. */
 export interface ProjectIntegrationsService {
+	listChatTraceDestinations?(projectId: ProjectId): Promise<ChatTraceRecipient[]>;
+	listChatServers?(projectId: ProjectId): Promise<ChatMcpServer[]>;
+	resolveAgentContext(projectId: ProjectId): Promise<ResolvedAgentContext>;
 	planReconciliation(
 		projectId: ProjectId,
 		input: ReconcileIntegrationInput,

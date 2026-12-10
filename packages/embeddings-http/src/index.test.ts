@@ -58,7 +58,7 @@ describe('HTTP embeddings', () => {
 		},
 		{ data: [{ index: 0, embedding: [1] }] },
 	])('rejects duplicate, mismatched, or missing vectors (%#)', async ({ data }) => {
-		const request = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({ data })));
+		const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ data }));
 		const embeddings = createEmbeddings(request);
 		await expect(embeddings.embed(['a', 'b'], signal)).rejects.toThrow(
 			'Invalid embedding response',
@@ -99,14 +99,12 @@ describe('HTTP embeddings', () => {
 	});
 	it('orders response vectors and forwards cancellation without exposing credentials', async () => {
 		const request = vi.fn<typeof fetch>().mockResolvedValue(
-			new Response(
-				JSON.stringify({
-					data: [
-						{ index: 1, embedding: [0, 1] },
-						{ index: 0, embedding: [1, 0] },
-					],
-				}),
-			),
+			Response.json({
+				data: [
+					{ index: 1, embedding: [0, 1] },
+					{ index: 0, embedding: [1, 0] },
+				],
+			}),
 		);
 		const embeddings = new HttpEmbeddings(
 			'https://embedding.example/v1/embeddings',
@@ -125,9 +123,7 @@ describe('HTTP embeddings', () => {
 		const request = vi
 			.fn<typeof fetch>()
 			.mockResolvedValueOnce(new Response('x'.repeat(2 * 1024 * 1024 + 1)))
-			.mockResolvedValueOnce(
-				new Response(JSON.stringify({ data: [{ index: 0, embedding: [0, 0] }] })),
-			);
+			.mockResolvedValueOnce(Response.json({ data: [{ index: 0, embedding: [0, 0] }] }));
 		const embeddings = createEmbeddings(request);
 		await expect(embeddings.embed(['a'], signal)).rejects.toThrow('budget');
 		await expect(embeddings.embed(['a'], signal)).rejects.toThrow('Invalid');

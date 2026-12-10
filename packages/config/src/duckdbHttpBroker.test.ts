@@ -174,8 +174,7 @@ describe('createDuckDBHttpSessionFactory', () => {
 		expect(exchange).not.toHaveBeenCalled();
 		await session.fetch(request);
 		await session.fetch(request);
-		expect(exchange).toHaveBeenCalledOnce();
-		expect(exchange).toHaveBeenCalledWith(
+		expect(exchange).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({
 				tokenEndpoint: 'https://identity.example.test/oauth/token',
 				clientId: 'client-id',

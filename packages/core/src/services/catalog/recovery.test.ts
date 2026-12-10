@@ -152,6 +152,34 @@ describe('catalog recovery', () => {
 		});
 	});
 
+	it('ignores unreferenced workspace generations left by cancelled moves', async () => {
+		const { bucket, services, project, notebook } = await fixture();
+		const missing = paths.project(project.id).notebook(createNotebookId());
+		await bucket.put(
+			missing.workspaceAt('01ARZ3NDEKTSV4RRFFQ69G5FAV').workspaceFile('old.txt'),
+			'old',
+		);
+		const report = await services.catalog.planRecovery(SOURCE);
+		expect(report.issues.filter((issue) => issue.severity === 'error')).toEqual([]);
+		expect(report.projects[0].notebooks.map((entry) => entry.id)).toEqual([notebook.id]);
+	});
+
+	it('validates the active generation for a local notebook without a publication head', async () => {
+		const { bucket, services, project, notebook } = await fixture();
+		const nb = paths.project(project.id).notebook(notebook.id);
+		const generation = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+		await bucket.put(nb.meta, JSON.stringify({ ...notebook, workspace_generation: generation }));
+		const source = await services.notebooks.getNotebookSource(project.id, notebook.id);
+		await bucket.put(nb.source, JSON.stringify({ ...source, publication: undefined }));
+		const key = nb.workspaceAt(generation).workspaceFile('notebook.py');
+		const before = await services.catalog.planRecovery(SOURCE);
+		expect(before.issues.filter((issue) => issue.severity === 'error')).toMatchObject([{ key }]);
+
+		await bucket.put(key, INPUT.code);
+		const after = await services.catalog.planRecovery(SOURCE);
+		expect(after.issues.filter((issue) => issue.severity === 'error')).toEqual([]);
+	});
+
 	it('restores selected membership but preserves current deletions and current metadata', async () => {
 		const { bucket, services, project, notebook } = await fixture();
 		const snapshot = await services.catalog.getCurrentSnapshot();

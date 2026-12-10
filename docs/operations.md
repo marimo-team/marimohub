@@ -131,15 +131,12 @@ This keeps each drain budget within its pod termination grace.
 
 ## Session stop and recovery
 
-A normal stop saves a persistent local editor before it stops the writers. If the save
-fails and resume is confirmed, the runtime stays available. The editor offers
-**Retry save**, **Keep running**, and a separately confirmed **Force stop**.
-Force stop can discard changes made after the last confirmed capture. Restart waits
-for a successful stop before it starts a replacement.
+A failed save keeps the persistent editor's sandbox, claim, and capacity slot.
+Users with permission to stop the session can reopen the notebook to
+[retry the save or confirm a discard](./editor-sessions.md#save-failures-and-stopping).
 
-[The API reference](./api.md#endpoints) defines the stop status codes and retry keys.
-A pending stop keeps its editor claim and capacity slot. Maintenance reconciles
-unfinished stops. It does not replay an abandoned interactive failure.
+Maintenance reconciles unfinished stops. An abandoned interactive failure requires a
+new stop request. The [API reference](./api.md#endpoints) defines the status codes and retry keys.
 
 Automatic idle and lifetime stops recheck eligibility before each attempt.
 After a failed stop, the next automatic attempt waits 1 minute × 2^n, to a maximum of
@@ -247,38 +244,33 @@ App pool tombstones and preview records follow separate retention rules.
 
 ## Reclaim a stuck editor sandbox
 
-Cleanup of a retired editor session normally finishes on its own; see
-[Editor sessions](./editor-sessions.md#session-cleanup) for when it waits.
+If [automatic cleanup](./editor-sessions.md#session-cleanup) leaves an editor blocked,
+a super admin can open **Admin → Runtime → Editors → Reclaim session**.
+Choose **Save and reclaim** to retry a failed save. If the save fails again, the
+Hub keeps the sandbox and editor claim. To discard unsaved edits, clear
+**Attempt to save before reclaiming** and choose **Discard and reclaim**.
 
-Super admins can force it from **Admin → Runtime → Editors → Reclaim session**
-(`POST /api/v1/admin/runtime/projects/{pid}/sessions/{sid}/reclaim`, optional
-body `{ "save": false }`; `save` defaults to `true`). A successful reclaim
-returns `200` with
-`{ "success": true, "data": { "reclaimed": true, "saved": true } }` (`saved` is
-`false` when nothing was saved).
-
-A blocked reclaim returns the generic `CONFLICT` (`409`) or
-`SERVICE_UNAVAILABLE` (`503`) error code. The error `message` describes the
-cause; the response has no machine-readable reason field.
+`POST /api/v1/admin/runtime/projects/{pid}/sessions/{sid}/reclaim` defaults to
+saving. Send `{ "save": false }` to discard. On success, `data.reclaimed` is
+`true` and `data.saved` indicates whether the Hub saved edits. On failure, the
+response gives a message and the audit event records the reason.
 
 | Response | Cause                                                                  | Action                                               |
 | -------- | ---------------------------------------------------------------------- | ---------------------------------------------------- |
 | `409`    | `not_terminal`                                                         | Stop the session first.                              |
 | `409`    | `provision_grace`, `teardown_grace`, `kernel_active`                   | Wait for the grace period or for editors to leave.   |
 | `409`    | `attachment_unsupported`                                               | Reclaim without saving; unsaved edits are discarded. |
+| `409`    | `persistence_required`                                                 | Retry saving or explicitly discard unsaved edits.    |
+| `503`    | `stop_pending`                                                         | Wait for the current stop attempt and retry.         |
 | `503`    | `attachment_failed`, `kernel_unreachable`, `destroy_failed`, `timeout` | Transient; retry after `Retry-After`.                |
 
-Runtime inspection shows `reclaimable` and `reclaim_blocked_reason` on each
-editor row. It reports the causes that need no sandbox call (`not_terminal`,
-the grace periods, and `attachment_unsupported`). Each attempt writes a
-`session.reclaim` audit event with the actor, `save_requested`, `reclaimed`, and
-`saved` or the blocking reason, so the audit log records every cause.
+Each editor row shows `reclaimable` and `reclaim_blocked_reason` based on recorded
+session state. The `session.reclaim` audit event records the actor, save choice,
+and outcome.
 
-**Known limitation:** providers that cannot attach to an existing sandbox
-(currently Cloudflare) cannot save a retired session. Before the session's
-authorization deadline, sessions that may hold unsaved edits stay until a super
-admin reclaims them without saving. After it, automatic cleanup destroys the
-sandbox without saving.
+Providers without sandbox attachment support (currently Cloudflare) cannot save
+a retired session. A super admin can discard it before its authorization deadline.
+After the deadline, automatic cleanup destroys it without saving.
 
 ## Backups & restore
 

@@ -67,10 +67,10 @@ interface SyncedNotebookServiceHooks {
  */
 export class SyncedNotebookService {
 	constructor(
-		private bucket: Bucket,
-		private catalog: CatalogService,
-		private metrics: Metrics,
-		private hooks: SyncedNotebookServiceHooks,
+		private readonly bucket: Bucket,
+		private readonly catalog: CatalogService,
+		private readonly metrics: Metrics,
+		private readonly hooks: SyncedNotebookServiceHooks,
 	) {}
 
 	async create(
@@ -96,6 +96,7 @@ export class SyncedNotebookService {
 			tags: input.tags,
 			runtime: input.runtime,
 			baseImage: input.base_image,
+			appBaseImage: input.app_base_image,
 			computeProfile: input.compute_profile,
 			appComputeProfile: input.app_compute_profile,
 		});
@@ -322,7 +323,7 @@ export class SyncedNotebookService {
 		// Re-syncing the same commit (a retried CI run) is a genuine no-op, not a conflict.
 		if (isAtBranchHead(syncedSource, prepared.commit)) {
 			let meta = existing;
-			if (syncedSource.working_branch) {
+			if (syncedSource.working_branch || existing.status === 'draft') {
 				const nb = paths.project(projectId).notebook(notebookId);
 				meta = await mutateObject(
 					this.bucket,
@@ -334,14 +335,14 @@ export class SyncedNotebookService {
 						return meta.status === 'active' ? null : { ...meta, status: 'active' as const };
 					},
 				);
-				await this.catalog.updateNotebookEntry(
-					'notebook.synced.sync',
-					actor,
-					projectId,
-					notebookId,
-					(entry) => loadNotebookCatalogPatch(this.bucket, projectId, notebookId, entry),
-				);
 			}
+			await this.catalog.updateNotebookEntry(
+				'notebook.synced.sync',
+				actor,
+				projectId,
+				notebookId,
+				(entry) => loadNotebookCatalogPatch(this.bucket, projectId, notebookId, entry),
+			);
 			return { meta, versionId: null };
 		}
 		// Fast-fail before writing any version files; the CAS callback re-checks.
@@ -473,6 +474,10 @@ export class SyncedNotebookService {
 						// not regress a pointer another sync advanced meanwhile. Failing
 						// here aborts the saga, which cleans up the orphan version.
 						assertSyncSourcePrecondition(git, input);
+						if (git.prune_cutoff && versionId <= git.prune_cutoff)
+							throw new ConflictError(
+								'The staged version expired before publication; retry the sync',
+							);
 						const { pending_config: _pendingConfig, ...withoutPending } = git;
 						return {
 							...withoutPending,

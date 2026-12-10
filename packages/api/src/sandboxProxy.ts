@@ -552,20 +552,21 @@ export async function forwardHttp(
 	credentialHeaders?: readonly string[],
 	appJobs?: { appJobCredential?: string; appJobsEndpoint?: string },
 ): Promise<Response> {
-	const init: RequestInit = {
+	const headers = requestHeaders(request, targetUrl, kernelAuthToken, credentialHeaders);
+	const init: RequestInit & { duplex?: 'half' } = {
 		method: request.method,
-		headers: requestHeaders(request, targetUrl, kernelAuthToken, credentialHeaders),
+		headers,
 		redirect: 'manual',
 	};
 	if (appJobs?.appJobCredential && appJobs.appJobsEndpoint) {
-		(init.headers as Headers).set('x-mhub-app-jobs-credential', appJobs.appJobCredential);
-		(init.headers as Headers).set('x-mhub-app-jobs-url', appJobs.appJobsEndpoint);
+		headers.set('x-mhub-app-jobs-credential', appJobs.appJobCredential);
+		headers.set('x-mhub-app-jobs-url', appJobs.appJobsEndpoint);
 	}
 	const retryable = request.method === 'GET' || request.method === 'HEAD';
 	if (!retryable) {
 		init.body = request.body;
 		// Node's fetch requires this when streaming a request body.
-		(init as { duplex?: string }).duplex = 'half';
+		init.duplex = 'half';
 	}
 	// The token in the path routes to the session; keep it out of logs. That is
 	// also why the error below is logged as metadata, not free-form text — a
@@ -613,7 +614,9 @@ export async function forwardHttp(
 			status: upstream.status,
 		});
 	}
-	return new Response(upstream.body, {
+	// Lock the body before the upstream Response can be collected and Undici cancels it.
+	const body = upstream.body?.pipeThrough(new TransformStream()) ?? null;
+	return new Response(body, {
 		status: upstream.status,
 		statusText: upstream.statusText,
 		headers: responseHeaders(upstream.headers),
@@ -635,6 +638,7 @@ export function isRuntimeSaveRequest(request: Request, targetUrl: string): boole
 	);
 }
 
+/** Records save intent before scheduling asynchronous artifact capture. */
 export async function observeRuntimeSave(
 	deps: ApiDeps,
 	request: Request,
@@ -700,6 +704,7 @@ export async function observeRuntimeSave(
 		sessions,
 		persistWorkspace: deps.sandbox.persistWorkspace,
 		workdir: deps.sandbox.workdir,
+		backgroundWork: deps.backgroundWork,
 		metrics: deps.metrics,
 	});
 	const captureNext = async (): Promise<boolean> => {

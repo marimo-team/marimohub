@@ -455,11 +455,11 @@ function normalizeRoute(route: IcebergHttpBrokerRoute): NormalizedRoute {
 	if (url.hash || (route.match === 'prefix' && url.search)) throw invalidCapability();
 	if (route.methods.length === 0) throw invalidCapability();
 	const rawMethods: readonly unknown[] = route.methods;
-	const permittedMethods = new Set<IcebergHttpBrokerMethod>(['GET', 'HEAD']);
-	if (rawMethods.some((method) => !permittedMethods.has(method as IcebergHttpBrokerMethod))) {
-		throw invalidCapability();
+	const methods = new Set<IcebergHttpBrokerMethod>();
+	for (const method of rawMethods) {
+		if (method !== 'GET' && method !== 'HEAD') throw invalidCapability();
+		methods.add(method);
 	}
-	const methods = new Set(rawMethods as IcebergHttpBrokerMethod[]);
 	if (methods.size !== route.methods.length) throw invalidCapability();
 	const headers = normalizeHeaders(route.headers ?? {}, 'invalid_capability');
 	if (route.prepareHeaders !== undefined && typeof route.prepareHeaders !== 'function') {

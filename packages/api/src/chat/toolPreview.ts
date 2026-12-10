@@ -1,3 +1,4 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { z } from 'zod';
 import { CHAT_LIMITS } from '@marimo-hub/core/chat';
 
@@ -38,7 +39,7 @@ function isPrivateKey(key: string): boolean {
 	);
 }
 const PAYLOAD_FIELD =
-	/^(?:code|source|source_code|notebook_code|python_code|sql|content|stdout|stderr|query|prompt|reasoning|data|rows|records|values)$/i;
+	/^(?:code|command|source|source_code|notebook_code|python_code|sql|content|stdout|stderr|stderrTail|query|prompt|reasoning|data|rows|records|values)$/i;
 const MAX_PREVIEW = CHAT_LIMITS.previewCharacters;
 const PYTHON_ERROR_TYPES = new Set([
 	'AssertionError',
@@ -90,12 +91,18 @@ function pythonErrorType(value: unknown): string | undefined {
 }
 
 const SECRET_ASSIGNMENT =
-	/\b(password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|authorization)\b\s*[=:]\s*["']?(?!\[Redacted\])[^\s"',;&]+["']?/gi;
+	/\b(password|passwd|passphrase|(?:client[_-]?)?secret|(?:(?:access|refresh|id)[_-]?)?token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|authorization)\b\s*[=:]\s*(?:"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|(?!\[Redacted\])[^\s"',;&]+)/gi;
+
+const QUOTED_FIELD =
+	/(["'])([\w-]+)\1(\s*:\s*)("(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|[^\s"'{}[\],]+)/g;
 
 /** Mask inline credentials in free text; links survive so the model can still use them. */
 export function redactSecretText(value: string): string {
 	return value
-		.replaceAll(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/g, '$1 [Redacted]')
+		.replaceAll(QUOTED_FIELD, (field, quote: string, key: string, separator: string) =>
+			isPrivateKey(key) ? `${quote}${key}${quote}${separator}${quote}[Redacted]${quote}` : field,
+		)
+		.replaceAll(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [Redacted]')
 		.replaceAll(SECRET_ASSIGNMENT, '$1=[Redacted]')
 		.replaceAll(/([a-z][a-z0-9+.-]*:\/\/)[^\s"'/@]+@/gi, '$1[Redacted]@');
 }
@@ -114,18 +121,12 @@ function redactTableRows(columns: unknown[], rows: unknown[]): unknown[] {
 	);
 }
 
-/**
- * Redact credential-like keys, credential-named table columns, and inline
- * secrets everywhere in a tool result, keeping payloads such as code or output
- * intact. Saved observations use this: the model needs the data back on
- * resume, but the record must not keep secrets.
- */
-export function redactSecrets(value: unknown, depth = 0): unknown {
-	if (depth > 12) return value;
+/** Consent cards and saved observations keep the bounded payload with credentials masked. */
+export function redactSecrets(value: unknown): unknown {
 	if (typeof value === 'string') return redactSecretText(value);
-	if (Array.isArray(value)) return value.map((item) => redactSecrets(item, depth + 1));
-	if (value !== null && typeof value === 'object') {
-		const record = value as Record<string, unknown>;
+	if (Array.isArray(value)) return value.map(redactSecrets);
+	if (isRecord(value)) {
+		const record = value;
 		const table =
 			Array.isArray(record.columns) && Array.isArray(record.rows)
 				? { ...record, rows: redactTableRows(record.columns, record.rows) }
@@ -133,7 +134,7 @@ export function redactSecrets(value: unknown, depth = 0): unknown {
 		return Object.fromEntries(
 			Object.entries(table).map(([key, child]) => [
 				key,
-				isPrivateKey(key) ? '[Redacted]' : redactSecrets(child, depth + 1),
+				isPrivateKey(key) ? '[Redacted]' : redactSecrets(child),
 			]),
 		);
 	}
@@ -142,7 +143,7 @@ export function redactSecrets(value: unknown, depth = 0): unknown {
 
 /** Short, redacted failure line for a tool error. */
 export function toolErrorSummary(value: unknown): string | undefined {
-	if (typeof value === 'string') return redactPreviewText(value).slice(0, 160);
+	if (typeof value === 'string') return redactPreviewText(value.split('\n', 1)[0]).slice(0, 160);
 	if (
 		value === null ||
 		typeof value !== 'object' ||
@@ -151,7 +152,7 @@ export function toolErrorSummary(value: unknown): string | undefined {
 	)
 		return;
 	const code = 'code' in value && typeof value.code === 'string' ? `${value.code}: ` : '';
-	return `${code}${redactPreviewText(value.message)}`.slice(0, 160);
+	return toolErrorSummary(`${code}${value.message}`);
 }
 
 export function toolPreview(value: unknown): string {

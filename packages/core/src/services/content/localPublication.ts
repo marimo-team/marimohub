@@ -20,6 +20,7 @@ import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 
 /** NotebookService's source-head token. Acquire before reading runtime artifacts. */
 export interface LocalPublicationToken {
+	workspaceGeneration?: string;
 	projectId: ProjectId;
 	notebookId: NotebookId;
 	etag: string;

@@ -1,7 +1,10 @@
+import { z } from 'zod';
 import { describe, it, expect, vi } from 'vitest';
 import { SourceControlAccountService } from './SourceControlAccountService';
 import { AesGcmSecretCodec } from '../secrets/AesGcmSecretCodec';
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
+import { SourceControlRateLimitError } from '../../ports/sourceControlAccount';
+import { PreconditionFailedError } from '../../errors';
 import { UserId } from '../../ids';
 import type {
 	SourceControlAccountProvider,
@@ -18,8 +21,8 @@ function fixture() {
 	const tokens = (overrides: Partial<SourceControlUserTokens> = {}) => ({
 		accessToken: 'access-secret',
 		refreshToken: 'refresh-secret',
-		expiresAt: time + 3600_000,
-		refreshExpiresAt: time + 86400_000,
+		expiresAt: time + 3_600_000,
+		refreshExpiresAt: time + 86_400_000,
 		...overrides,
 	});
 	const provider: SourceControlAccountProvider = {
@@ -67,6 +70,10 @@ describe('SourceControlAccountService', () => {
 		const { service, link, bucket } = fixture();
 		const ref = await link();
 		expect(await service.accessToken(uid, ref)).toBe('access-secret');
+		expect(await service.accessTokenWithExpiry(uid, ref)).toEqual({
+			token: 'access-secret',
+			expiresAt: expect.any(Number),
+		});
 		expect(await service.status(UserId.parse('user-bob'))).toBeNull();
 		await expect(service.accessToken(UserId.parse('user-bob'), ref)).rejects.toThrow('Connect');
 		for (const item of (await bucket.list()).objects) {
@@ -97,7 +104,7 @@ describe('SourceControlAccountService', () => {
 	it('retains account identity through refresh and fences disconnect/relink', async () => {
 		const f = fixture();
 		const ref = await f.link();
-		f.advance(3600_000);
+		f.advance(3_600_000);
 		expect(await f.service.accessToken(uid, ref)).toBe('access-secret');
 		expect(f.provider.refresh).toHaveBeenCalledOnce();
 		expect(await f.service.reference(uid)).toEqual(ref);
@@ -106,10 +113,24 @@ describe('SourceControlAccountService', () => {
 		expect(next.connectionId).not.toBe(ref.connectionId);
 		await expect(f.service.accessToken(uid, ref)).rejects.toThrow('no longer connected');
 	});
+	it('keeps a concurrent disconnect when releasing a rate-limited refresh', async () => {
+		const f = fixture();
+		const ref = await f.link();
+		f.advance(3_600_000);
+		vi.mocked(f.provider.refresh).mockImplementationOnce(async () => {
+			await f.service.disconnect(uid);
+			throw new SourceControlRateLimitError(30);
+		});
+		await expect(f.service.accessToken(uid, ref)).rejects.toBeInstanceOf(PreconditionFailedError);
+		const stored = await f.bucket.get(
+			`_system/source-control-accounts/${uid}/${ref.connectionId}.json`,
+		);
+		expect(await stored!.json()).not.toHaveProperty('tokens');
+	});
 	it('never retries an uncertain rotating refresh', async () => {
 		const f = fixture();
 		const ref = await f.link();
-		f.advance(3600_000);
+		f.advance(3_600_000);
 		vi.mocked(f.provider.refresh).mockRejectedValue(new Error('provider response with secrets'));
 		await expect(f.service.accessToken(uid, ref)).rejects.toThrow('could not be confirmed');
 		await expect(f.service.accessToken(uid, ref)).rejects.toThrow('refreshing');
@@ -163,7 +184,7 @@ it('consumes concurrent callbacks once', async () => {
 it('does not resurrect a connection when disconnect races a rotating refresh', async () => {
 	const f = fixture();
 	const ref = await f.link();
-	f.advance(3600_000);
+	f.advance(3_600_000);
 	const gate = Promise.withResolvers<void>();
 	const refresh = f.provider.refresh;
 	f.provider.refresh = vi.fn(async (token) => {
@@ -228,7 +249,9 @@ it('removes orphan credentials after the publication deadline without touching t
 	const records = await Promise.all(
 		(await f.bucket.list({ prefix: `_system/source-control-accounts/${uid}/` })).objects
 			.filter((item) => !item.key.endsWith('head.json'))
-			.map(async (item) => (await f.bucket.get(item.key))!.json<Record<string, unknown>>()),
+			.map(async (item) =>
+				(await f.bucket.get(item.key))!.json().then(z.record(z.string(), z.unknown()).parse),
+			),
 	);
 	expect(records.filter((r) => r.tokens)).toHaveLength(1);
 });
@@ -258,7 +281,7 @@ describe('credential failure recovery', () => {
 	it('allows only one replica to rotate a token and lets the loser retry the stored pair', async () => {
 		const f = fixture();
 		const ref = await f.link();
-		f.advance(3600_000);
+		f.advance(3_600_000);
 		const gate = Promise.withResolvers<void>();
 		vi.mocked(f.provider.refresh).mockImplementation(async () => {
 			await gate.promise;
@@ -283,7 +306,7 @@ describe('credential failure recovery', () => {
 		async (failure) => {
 			const f = fixture();
 			const ref = await f.link();
-			f.advance(3600_000);
+			f.advance(3_600_000);
 			vi.mocked(f.provider.refresh).mockResolvedValue(
 				f.tokens({ accessToken: 'rotated-access', refreshToken: 'rotated-refresh' }),
 			);
@@ -315,7 +338,7 @@ describe('credential failure recovery', () => {
 	it('rejects expired refresh credentials without contacting the provider', async () => {
 		const f = fixture();
 		const ref = await f.link();
-		f.advance(86400_000);
+		f.advance(86_400_000);
 		vi.mocked(f.provider.identity).mockClear();
 		await expect(f.service.accessToken(uid, ref)).rejects.toThrow('Reconnect');
 		expect(f.provider.refresh).not.toHaveBeenCalled();

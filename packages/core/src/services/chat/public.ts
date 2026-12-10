@@ -7,3 +7,4 @@ export type {
 	TurnCheckpoint,
 	TurnContext,
 } from './ConversationService';
+export * from './attachments';

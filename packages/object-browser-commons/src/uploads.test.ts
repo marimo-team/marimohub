@@ -72,7 +72,7 @@ describe('object upload streams', () => {
 		const chunks = objectUploadChunks(body, partSize + 1);
 		expect((await chunks.next()).value).toHaveLength(partSize);
 		await chunks.return(undefined);
-		expect(cancel).toHaveBeenCalledTimes(1);
+		expect(cancel).toHaveBeenCalledOnce();
 		expect(body.locked).toBe(false);
 	});
 

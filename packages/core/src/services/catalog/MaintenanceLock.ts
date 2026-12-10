@@ -24,8 +24,8 @@ type LockRecord = z.infer<typeof LockRecordSchema>;
 export class MaintenanceLock {
 	private held: { holder: string; etag: string; expiresAt: number } | undefined;
 	constructor(
-		private bucket: Bucket,
-		private key: string = paths.maintenanceLock,
+		private readonly bucket: Bucket,
+		private readonly key: string = paths.maintenanceLock,
 	) {}
 
 	/** Create, renew, or take over an expired lease with CAS. */
@@ -99,7 +99,7 @@ export class MaintenanceLock {
 		const expired: LockRecord = { holder, expires_at: new Date(Date.now()).toISOString() };
 		await this.bucket
 			.put(this.key, JSON.stringify(expired), { onlyIfEtagMatches: held.etag })
-			.catch((err) => {
+			.catch((err: unknown) => {
 				if (err instanceof PreconditionFailedError) return;
 				logOperationalError(
 					'maintenance_lock_release_failed',

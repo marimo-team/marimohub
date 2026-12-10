@@ -46,6 +46,7 @@ export { EmptyState } from './EmptyState';
 export type { EmptyStateProps } from './EmptyState';
 
 export { PageContainer, PageHeader, ListContainer } from './PageLayout';
+export { Protect } from './Protect';
 export { Page } from './Page';
 export type { PageProps } from './Page';
 

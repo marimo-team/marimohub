@@ -1,5 +1,7 @@
+import { z } from 'zod';
+import { ProjectId } from '@marimo-hub/core/ids';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { createProjectId, createServices, paths, ProjectId } from '@marimo-hub/core';
+import { createProjectId, createServices, paths } from '@marimo-hub/core';
 import { ACTOR, MemoryNotifier, queuedBackgroundWork, uid } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import type { ProjectAlertDispatcher } from '@marimo-hub/core';
@@ -33,35 +35,47 @@ describe('Project routes', () => {
 			request('POST', '/projects', { name, description, tags });
 
 		it('filters by status, exact tag, and case-insensitive name or description text', async () => {
-			const initial = await expectPage<any>(await request('GET', '/projects'));
-			const finance = await expectOk<any>(
+			const initial = await expectPage(await request('GET', '/projects'), 'projects.list');
+			const finance = await expectOk(
 				await create('Revenue Review', 'Monthly totals', ['finance']),
+				'projects.create',
 				201,
 			);
-			const operations = await expectOk<any>(
+			const operations = await expectOk(
 				await create('Capacity', 'Quarterly PIPELINE forecast', ['finance-archive']),
+				'projects.create',
 				201,
 			);
-			const deleted = await expectOk<any>(
+			const deleted = await expectOk(
 				await create('Retired Revenue', 'Historical totals', ['retired']),
+				'projects.create',
 				201,
 			);
 			await expectOk(await request('DELETE', `/projects/${deleted.id}`));
 
 			expect(
-				(await expectPage<any>(await request('GET', '/projects?status=deleted'))).map((p) => p.id),
+				(await expectPage(await request('GET', '/projects?status=deleted'), 'projects.list')).map(
+					(p) => p.id,
+				),
 			).toEqual([deleted.id]);
-			const tagged = await expectPage<any>(await request('GET', '/projects?tag=finance'));
+			const tagged = await expectPage(
+				await request('GET', '/projects?tag=finance'),
+				'projects.list',
+			);
 			expect(tagged.map((p) => p.id)).toEqual([finance.id]);
 			expect(tagged[0].tags).toEqual(['finance']);
 			expect(
-				(await expectPage<any>(await request('GET', '/projects?q=pipeline'))).map((p) => p.id),
+				(await expectPage(await request('GET', '/projects?q=pipeline'), 'projects.list')).map(
+					(p) => p.id,
+				),
 			).toEqual([operations.id]);
 			expect(
-				(await expectPage<any>(await request('GET', '/projects?q=REVENUE'))).map((p) => p.id),
+				(await expectPage(await request('GET', '/projects?q=REVENUE'), 'projects.list')).map(
+					(p) => p.id,
+				),
 			).toEqual([finance.id]);
 			expect(
-				(await expectPage<any>(await request('GET', '/projects')))
+				(await expectPage(await request('GET', '/projects'), 'projects.list'))
 					.map((p) => p.id)
 					.sort((a, b) => a.localeCompare(b)),
 			).toEqual(
@@ -81,19 +95,23 @@ describe('Project routes', () => {
 		);
 
 		it('treats an empty namespace as no filter and accepts a 256-character namespace', async () => {
-			const all = await expectPage<any>(await request('GET', '/projects'));
-			expect(await expectPage<any>(await request('GET', '/projects?tag_namespace='))).toEqual(all);
+			const all = await expectPage(await request('GET', '/projects'), 'projects.list');
+			expect(await expectPage(await request('GET', '/projects?tag_namespace='))).toEqual(all);
 			expect(
-				await expectPage<any>(await request('GET', `/projects?tag_namespace=${'a'.repeat(256)}`)),
+				await expectPage(await request('GET', `/projects?tag_namespace=${'a'.repeat(256)}`)),
 			).toEqual([]);
 		});
 
 		it('lists a project with several matching tags once', async () => {
-			const project = await expectOk<any>(await create('Both', '', ['dep1', 'dep1/a']), 201);
+			const project = await expectOk(
+				await create('Both', '', ['dep1', 'dep1/a']),
+				'projects.create',
+				201,
+			);
 			expect(
-				(await expectPage<any>(await request('GET', '/projects?tag_namespace=dep1'))).map(
-					(p) => p.id,
-				),
+				(
+					await expectPage(await request('GET', '/projects?tag_namespace=dep1'), 'projects.list')
+				).map((p) => p.id),
 			).toEqual([project.id]);
 		});
 
@@ -103,7 +121,7 @@ describe('Project routes', () => {
 			['an empty tag', ['']],
 		])('rejects %s on project and notebook bodies', async (_, tags) => {
 			await expectError(await create('Bounded', '', tags), 422, 'VALIDATION_ERROR');
-			const project = await expectOk<any>(await create('Bounded', '', []), 201);
+			const project = await expectOk(await create('Bounded', '', []), 'projects.create', 201);
 			await expectError(
 				await request('PATCH', `/projects/${project.id}`, { tags }),
 				422,
@@ -123,14 +141,18 @@ describe('Project routes', () => {
 
 		it('accepts 50 tags of 256 characters', async () => {
 			const tags = Array.from({ length: 50 }, (_, i) => `${i}`.padEnd(256, 'a'));
-			const project = await expectOk<any>(await create('Bounded', '', tags), 201);
+			const project = await expectOk(await create('Bounded', '', tags), 'projects.create', 201);
 			expect(project.tags).toEqual(tags);
 		});
 
 		it('matches namespace segments and paginates the intersection of filters', async () => {
 			const ids: string[] = [];
 			for (const tag of ['dep1', 'dep1/a', 'dep1/a/b']) {
-				const p = await expectOk<any>(await create('Target', '', [tag, 'shared']), 201);
+				const p = await expectOk(
+					await create('Target', '', [tag, 'shared']),
+					'projects.create',
+					201,
+				);
 				ids.push(p.id);
 			}
 			for (const tag of ['dep10', 'dep1-old', 'Dep1', 'dep1/Team A'])
@@ -138,11 +160,15 @@ describe('Project routes', () => {
 			await create('Other', '', ['dep1', 'shared']);
 			await create('Target', '', ['dep1']);
 			const query = '/projects?tag_namespace=dep1&tag=shared&q=TARGET&status=active&limit=2';
-			const first = await expectOk<any>(await request('GET', query));
+			const first = await expectOk(await request('GET', query), 'projects.list');
 			expect(first.items).toHaveLength(2);
 			expect(first.next_cursor).toBeTruthy();
-			const second = await expectOk<any>(
-				await request('GET', `${query}&cursor=${encodeURIComponent(first.next_cursor)}`),
+			const second = await expectOk(
+				await request(
+					'GET',
+					`${query}&cursor=${encodeURIComponent(z.string().parse(first.next_cursor))}`,
+				),
+				'projects.list',
 			);
 			expect(second.items).toHaveLength(1);
 			expect(second.next_cursor).toBeNull();
@@ -154,8 +180,9 @@ describe('Project routes', () => {
 		it('ANDs filters and paginates the filtered set', async () => {
 			const matching: string[] = [];
 			for (let i = 0; i < 3; i++) {
-				const project = await expectOk<any>(
+				const project = await expectOk(
 					await create(`Match ${i}`, `Search target ${i}`, ['selected']),
+					'projects.create',
 					201,
 				);
 				matching.push(project.id);
@@ -163,17 +190,19 @@ describe('Project routes', () => {
 			await create('Wrong tag', 'Search target', ['other']);
 			await create('Wrong text', 'Unrelated', ['selected']);
 
-			const first = await expectOk<any>(
+			const first = await expectOk(
 				await request('GET', '/projects?status=active&tag=selected&q=TARGET&limit=2'),
+				'projects.list',
 			);
 			expect(first.items).toHaveLength(2);
 			expect(first.next_cursor).toBeTruthy();
 
-			const second = await expectOk<any>(
+			const second = await expectOk(
 				await request(
 					'GET',
-					`/projects?status=active&tag=selected&q=TARGET&limit=2&cursor=${encodeURIComponent(first.next_cursor)}`,
+					`/projects?status=active&tag=selected&q=TARGET&limit=2&cursor=${encodeURIComponent(z.string().parse(first.next_cursor))}`,
 				),
+				'projects.list',
 			);
 			expect(second.items).toHaveLength(1);
 			expect(second.next_cursor).toBeNull();
@@ -184,20 +213,21 @@ describe('Project routes', () => {
 		});
 
 		it('falls back to project metadata when a legacy snapshot entry has no tags', async () => {
-			const project = await expectOk<any>(
+			const project = await expectOk(
 				await create('Legacy', 'Predates snapshot tags', ['legacy']),
+				'projects.create',
 				201,
 			);
 			await createServices(bucket).catalog.updateProjectEntry(
 				'test.strip',
 				ACTOR,
-				project.id,
+				ProjectId.parse(project.id),
 				() => ({
 					tags: undefined,
 				}),
 			);
 
-			const items = await expectPage<any>(await request('GET', '/projects?tag=legacy'));
+			const items = await expectPage(await request('GET', '/projects?tag=legacy'), 'projects.list');
 			expect(items.map((item) => item.id)).toEqual([project.id]);
 			expect(items[0].tags).toEqual(['legacy']);
 		});
@@ -206,29 +236,32 @@ describe('Project routes', () => {
 			await create('Revenue', 'Monthly totals', ['finance']);
 			await create('Capacity', 'Quarterly forecast', ['operations']);
 
-			const unfiltered = await expectOk<any>(await request('GET', '/projects'));
-			const emptySearch = await expectOk<any>(await request('GET', '/projects?q='));
+			const unfiltered = await expectOk(await request('GET', '/projects'), 'projects.list');
+			const emptySearch = await expectOk(await request('GET', '/projects?q='), 'projects.list');
 			expect(emptySearch).toEqual(unfiltered);
 
 			for (const query of ['tag=Finance', 'q=missing']) {
-				const page = await expectOk<any>(await request('GET', `/projects?${query}`));
+				const page = await expectOk(await request('GET', `/projects?${query}`), 'projects.list');
 				expect(page).toEqual({ items: [], next_cursor: null });
 			}
 		});
 
 		it('can combine status, tag, and text filters for deleted projects', async () => {
-			const live = await expectOk<any>(
+			const live = await expectOk(
 				await create('Live audit', 'Compliance records', ['audit']),
+				'projects.create',
 				201,
 			);
-			const deleted = await expectOk<any>(
+			const deleted = await expectOk(
 				await create('Retired audit', 'Compliance records', ['audit']),
+				'projects.create',
 				201,
 			);
 			await expectOk(await request('DELETE', `/projects/${deleted.id}`));
 
-			const page = await expectOk<any>(
+			const page = await expectOk(
 				await request('GET', '/projects?status=deleted&tag=audit&q=COMPLIANCE'),
+				'projects.list',
 			);
 			expect(page).toEqual({
 				items: [expect.objectContaining({ id: deleted.id })],
@@ -258,7 +291,7 @@ describe('Project routes', () => {
 			name: 'ML Pipeline',
 			description: 'ML notebooks',
 		});
-		const data = await expectOk<any>(res, 201);
+		const data = await expectOk(res, 'projects.create', 201);
 		expect(data.name).toBe('ML Pipeline');
 		expect(data.id).toMatch(/^proj-/);
 	});
@@ -313,46 +346,51 @@ describe('Project routes', () => {
 	});
 
 	it('clears a federation override while omitted updates preserve it', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', '/projects', { name: 'Inherited', description: 'd' }),
+			'projects.create',
 			201,
 		);
 		expect(created.federation).toBeUndefined();
 		await expectOk(
 			await request('PATCH', `/projects/${created.id}`, { federation: { enabled: false } }),
 		);
-		const renamed = await expectOk<any>(
+		const renamed = await expectOk(
 			await request('PATCH', `/projects/${created.id}`, { name: 'Renamed' }),
+			'projects.update',
 		);
 		expect(renamed.federation).toEqual({ enabled: false });
 		await expectOk(await request('PATCH', `/projects/${created.id}`, { federation: null }));
-		const reread = await expectOk<any>(await request('GET', `/projects/${created.id}`));
+		const reread = await expectOk(await request('GET', `/projects/${created.id}`), 'projects.get');
 		expect(reread.federation).toBeUndefined();
 	});
 
 	it('`federation: null` clears an override including its target', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', '/projects', {
 				name: 'Targeted',
 				description: 'd',
 				federation: { enabled: true, target: 'data' },
 			}),
+			'projects.create',
 			201,
 		);
 		expect(created.federation).toEqual({ enabled: true, target: 'data' });
-		const cleared = await expectOk<any>(
+		const cleared = await expectOk(
 			await request('PATCH', `/projects/${created.id}`, { federation: null }),
+			'projects.update',
 		);
 		expect(cleared.federation).toBeUndefined();
 	});
 
 	it('a non-manager cannot clear the federation override', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', '/projects', {
 				name: 'Guarded',
 				description: 'd',
 				federation: { enabled: false },
 			}),
+			'projects.create',
 			201,
 		);
 		const bob = uid('user_bob');
@@ -366,18 +404,19 @@ describe('Project routes', () => {
 			403,
 			'FORBIDDEN',
 		);
-		const reread = await expectOk<any>(await request('GET', `/projects/${created.id}`));
+		const reread = await expectOk(await request('GET', `/projects/${created.id}`), 'projects.get');
 		expect(reread.federation).toEqual({ enabled: false });
 	});
 
 	describe('federation_effective', () => {
 		const create = async (api: typeof request, federation?: { enabled: boolean }) =>
-			expectOk<any>(
+			expectOk(
 				await api('POST', '/projects', {
 					name: 'Fed',
 					description: 'd',
 					...(federation ? { federation } : {}),
 				}),
+				'projects.create',
 				201,
 			);
 
@@ -390,7 +429,10 @@ describe('Project routes', () => {
 			const api = createTestApi({ bucket, deps: { wif: makeTestWif({ defaultEnabled: true }) } });
 			const project = await create(api.request);
 			expect(project.federation_effective).toEqual({ enabled: true, source: 'deployment' });
-			const reread = await expectOk<any>(await api.request('GET', `/projects/${project.id}`));
+			const reread = await expectOk(
+				await api.request('GET', `/projects/${project.id}`),
+				'projects.get',
+			);
 			expect(reread.federation_effective).toEqual({ enabled: true, source: 'deployment' });
 		});
 
@@ -402,49 +444,55 @@ describe('Project routes', () => {
 	});
 
 	it('GET /projects/{pid} returns the project', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', '/projects', { name: 'P1', description: 'd' }),
+			'projects.create',
 			201,
 		);
 
-		const data = await expectOk<any>(await request('GET', `/projects/${created.id}`));
+		const data = await expectOk(await request('GET', `/projects/${created.id}`), 'projects.get');
 		expect(data.name).toBe('P1');
 	});
 
 	it('PUT /projects/{pid} updates the project', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', '/projects', { name: 'Old', description: 'd' }),
+			'projects.create',
 			201,
 		);
 
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('PATCH', `/projects/${created.id}`, { name: 'New' }),
+			'projects.update',
 		);
 		expect(data.name).toBe('New');
 	});
 
 	it('PUT /projects/{pid} sets the federation opt-in and returns it', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', '/projects', { name: 'P', description: 'd' }),
+			'projects.create',
 			201,
 		);
 		expect(created.federation).toBeUndefined();
 
-		const data = await expectOk<any>(
+		const data = await expectOk(
 			await request('PATCH', `/projects/${created.id}`, {
 				federation: { enabled: true, target: 'data' },
 			}),
+			'projects.update',
 		);
 		expect(data.federation).toEqual({ enabled: true, target: 'data' });
 
 		// Persisted: a re-read carries it.
-		const reread = await expectOk<any>(await request('GET', `/projects/${created.id}`));
+		const reread = await expectOk(await request('GET', `/projects/${created.id}`), 'projects.get');
 		expect(reread.federation).toEqual({ enabled: true, target: 'data' });
 	});
 
 	it('DELETE /projects/{pid} deletes the project', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', '/projects', { name: 'Doomed', description: 'd' }),
+			'projects.create',
 			201,
 		);
 
@@ -456,8 +504,9 @@ describe('Project routes', () => {
 	});
 
 	it('GET /projects/{pid} 404s for a soft-deleted project', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', '/projects', { name: 'Doomed', description: 'd' }),
+			'projects.create',
 			201,
 		);
 		await expectOk(await request('DELETE', `/projects/${created.id}`));
@@ -467,8 +516,9 @@ describe('Project routes', () => {
 	});
 
 	it('PUT/DELETE return 403 for a non-member', async () => {
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await request('POST', '/projects', { name: 'Owned', description: 'd' }),
+			'projects.create',
 			201,
 		);
 
@@ -482,7 +532,7 @@ describe('Project routes', () => {
 		await expectError(await stranger('DELETE', `/projects/${created.id}`), 403);
 
 		// The project is untouched.
-		const data = await expectOk<any>(await request('GET', `/projects/${created.id}`));
+		const data = await expectOk(await request('GET', `/projects/${created.id}`), 'projects.get');
 		expect(data.name).toBe('Owned');
 	});
 
@@ -506,7 +556,7 @@ describe('Project member routes', () => {
 		const response = await owner('GET', `/projects/${pid}`);
 		return {
 			etag: response.headers.get('ETag'),
-			project: await expectOk(response),
+			project: await expectOk(response, 'projects.get'),
 			catalog: await createServices(bucket).catalog.getCurrentSnapshot(),
 		};
 	}
@@ -515,17 +565,21 @@ describe('Project member routes', () => {
 		bucket = await createInitializedBucket();
 		notifier = new MemoryNotifier();
 		owner = createTestApi({ bucket, deps: { notifier } }).request; // authed as ACTOR, the project owner
-		const created = await expectOk<any>(
+		const created = await expectOk(
 			await owner('POST', '/projects', { name: 'Team', description: 'd' }),
+			'projects.create',
 			201,
 		);
 		pid = created.id;
 	});
 
 	it('owner is admin and the sole initial member', async () => {
-		const project = await expectOk<any>(await owner('GET', `/projects/${pid}`));
+		const project = await expectOk(await owner('GET', `/projects/${pid}`), 'projects.get');
 		expect(project.your_role).toBe('admin');
-		const members = await expectOk<any[]>(await owner('GET', `/projects/${pid}/members`));
+		const members = await expectOk(
+			await owner('GET', `/projects/${pid}/members`),
+			'projects.members.list',
+		);
 		expect(members).toEqual([{ user_id: ACTOR, role: 'admin' }]);
 	});
 
@@ -644,8 +698,9 @@ describe('Project member routes', () => {
 			subject: { email: 'group-manager@example.com', entitlements: ['default-role:manager'] },
 		}).request;
 
-		const updated = await expectOk<any>(
+		const updated = await expectOk(
 			await managerRequest('PATCH', `/projects/${pid}`, { name: 'Group managed' }),
+			'projects.update',
 		);
 		expect(updated.name).toBe('Group managed');
 		await expectOk(
@@ -658,25 +713,34 @@ describe('Project member routes', () => {
 	});
 
 	it('manager updates and deletes projects and manages the member lifecycle', async () => {
-		const added = await expectOk<any>(
+		const added = await expectOk(
 			await owner('POST', `/projects/${pid}/members`, { user_id: bob, role: 'editor' }),
+			'projects.members.add',
 			201,
 		);
 		expect(added.members).toEqual(expect.arrayContaining([{ user_id: bob, role: 'editor' }]));
 
 		// Bob now sees his effective role on the project he can read.
 		const bobReq = createTestApi({ bucket, userId: bob }).request;
-		expect((await expectOk<any>(await bobReq('GET', `/projects/${pid}`))).your_role).toBe('editor');
+		expect(
+			(await expectOk(await bobReq('GET', `/projects/${pid}`), 'projects.get')).your_role,
+		).toBe('editor');
 
-		const promoted = await expectOk<any>(
+		const promoted = await expectOk(
 			await owner('PUT', `/projects/${pid}/members/${bob}`, { role: 'manager' }),
+			'projects.members.update',
 		);
 		expect(promoted.members).toEqual(expect.arrayContaining([{ user_id: bob, role: 'manager' }]));
-		expect((await expectOk<any>(await bobReq('GET', `/projects/${pid}`))).your_role).toBe(
-			'manager',
-		);
 		expect(
-			(await expectOk<any>(await bobReq('PATCH', `/projects/${pid}`, { name: 'Managed' }))).name,
+			(await expectOk(await bobReq('GET', `/projects/${pid}`), 'projects.get')).your_role,
+		).toBe('manager');
+		expect(
+			(
+				await expectOk(
+					await bobReq('PATCH', `/projects/${pid}`, { name: 'Managed' }),
+					'projects.update',
+				)
+			).name,
 		).toBe('Managed');
 		const charlie = uid('user_charlie');
 		await expectOk(
@@ -686,8 +750,9 @@ describe('Project member routes', () => {
 		await expectOk(await bobReq('PUT', `/projects/${pid}/members/${charlie}`, { role: 'editor' }));
 		await expectOk(await bobReq('DELETE', `/projects/${pid}/members/${charlie}`));
 
-		const doomed = await expectOk<{ id: string }>(
+		const doomed = await expectOk(
 			await owner('POST', '/projects', { name: 'Manager deletes me', description: 'd' }),
+			'projects.create',
 			201,
 		);
 		await expectOk(
@@ -698,7 +763,10 @@ describe('Project member routes', () => {
 		await expectError(await owner('GET', `/projects/${doomed.id}`), 404);
 
 		await expectOk(await owner('DELETE', `/projects/${pid}/members/${bob}`));
-		const members = await expectOk<any[]>(await owner('GET', `/projects/${pid}/members`));
+		const members = await expectOk(
+			await owner('GET', `/projects/${pid}/members`),
+			'projects.members.list',
+		);
 		expect(members.map((m) => m.user_id)).not.toContain(bob);
 	});
 
@@ -838,12 +906,16 @@ describe('Project member routes', () => {
 		);
 
 		const legacyRequest = createTestApi({ bucket, userId: legacy }).request;
-		expect((await expectOk<any>(await legacyRequest('GET', `/projects/${pid}`))).your_role).toBe(
-			'admin',
-		);
 		expect(
-			(await expectOk<any>(await legacyRequest('PATCH', `/projects/${pid}`, { name: 'Legacy' })))
-				.name,
+			(await expectOk(await legacyRequest('GET', `/projects/${pid}`), 'projects.get')).your_role,
+		).toBe('admin');
+		expect(
+			(
+				await expectOk(
+					await legacyRequest('PATCH', `/projects/${pid}`, { name: 'Legacy' }),
+					'projects.update',
+				)
+			).name,
 		).toBe('Legacy');
 
 		const managerRequest = createTestApi({ bucket, userId: manager }).request;
@@ -854,11 +926,15 @@ describe('Project member routes', () => {
 			}),
 			201,
 		);
-		let members = await expectOk<any[]>(await managerRequest('GET', `/projects/${pid}/members`));
+		let members = await expectOk(
+			await managerRequest('GET', `/projects/${pid}/members`),
+			'projects.members.list',
+		);
 		expect(members).toContainEqual({ user_id: legacy, role: 'admin' });
 
-		const demoted = await expectOk<any>(
+		const demoted = await expectOk(
 			await managerRequest('PUT', `/projects/${pid}/members/${legacy}`, { role: 'viewer' }),
+			'projects.members.update',
 		);
 		expect(demoted.members).toContainEqual({ user_id: legacy, role: 'viewer' });
 		await expectError(
@@ -866,7 +942,10 @@ describe('Project member routes', () => {
 			422,
 		);
 		await expectOk(await managerRequest('DELETE', `/projects/${pid}/members/${legacy}`));
-		members = await expectOk<any[]>(await owner('GET', `/projects/${pid}/members`));
+		members = await expectOk(
+			await owner('GET', `/projects/${pid}/members`),
+			'projects.members.list',
+		);
 		expect(members.some((member) => member.user_id === legacy)).toBe(false);
 	});
 
@@ -886,11 +965,12 @@ describe('Project member routes', () => {
 		// Bob logs in once, so his email is in the identity directory.
 		await createTestApi({ bucket, userId: bob }).request('GET', '/me');
 
-		const added = await expectOk<any>(
+		const added = await expectOk(
 			await owner('POST', `/projects/${pid}/members`, {
 				email: `${bob}@example.com`,
 				role: 'editor',
 			}),
+			'projects.members.add',
 			201,
 		);
 		expect(added.members).toEqual(expect.arrayContaining([{ user_id: bob, role: 'editor' }]));
@@ -904,11 +984,12 @@ describe('Project member routes', () => {
 	});
 
 	it('adding an unknown email stores a pending invite that works on first login', async () => {
-		const added = await expectOk<any>(
+		const added = await expectOk(
 			await owner('POST', `/projects/${pid}/members`, {
 				email: 'Newbie@Example.com',
 				role: 'editor',
 			}),
+			'projects.members.add',
 			201,
 		);
 		// Stored lowercased, as an email row.
@@ -927,8 +1008,10 @@ describe('Project member routes', () => {
 		// The invitee signs in (stub auth email is `${userId}@example.com`) and is
 		// recognized by email: role gates and members-only visibility both pass.
 		const newbie = createTestApi({ bucket, userId: uid('newbie') }).request;
-		expect((await expectOk<any>(await newbie('GET', `/projects/${pid}`))).your_role).toBe('editor');
-		const listed = await expectPage(await newbie('GET', '/projects'));
+		expect(
+			(await expectOk(await newbie('GET', `/projects/${pid}`), 'projects.get')).your_role,
+		).toBe('editor');
+		const listed = await expectPage(await newbie('GET', '/projects'), 'projects.list');
 		expect(listed.map((p: any) => p.id)).toContain(pid);
 	});
 
@@ -950,11 +1033,12 @@ describe('Project member routes', () => {
 			userId: inviteeId,
 			deps: { services },
 		}).request;
-		expect((await expectOk<any>(await inviteeRequest('GET', `/projects/${pid}`))).your_role).toBe(
-			'editor',
-		);
-		const pendingMembers = await expectOk<any[]>(
+		expect(
+			(await expectOk(await inviteeRequest('GET', `/projects/${pid}`), 'projects.get')).your_role,
+		).toBe('editor');
+		const pendingMembers = await expectOk(
 			await ownerRequest('GET', `/projects/${pid}/members`),
+			'projects.members.list',
 		);
 		expect(pendingMembers).toContainEqual({ email, role: 'editor' });
 		expect(pendingMembers.some((member) => member.user_id === inviteeId)).toBe(false);
@@ -966,7 +1050,10 @@ describe('Project member routes', () => {
 			}),
 			201,
 		);
-		const members = await expectOk<any[]>(await ownerRequest('GET', `/projects/${pid}/members`));
+		const members = await expectOk(
+			await ownerRequest('GET', `/projects/${pid}/members`),
+			'projects.members.list',
+		);
 		expect(members).toContainEqual({ user_id: inviteeId, role: 'editor' });
 		expect(members.some((member) => member.email === email)).toBe(false);
 	});
@@ -1002,7 +1089,10 @@ describe('Project member routes', () => {
 			429,
 			'RESOURCE_EXHAUSTED',
 		);
-		const members = await expectOk<any[]>(await owner('GET', `/projects/${pid}/members`));
+		const members = await expectOk(
+			await owner('GET', `/projects/${pid}/members`),
+			'projects.members.list',
+		);
 		expect(members.some((member) => member.email === email)).toBe(false);
 	});
 
@@ -1016,8 +1106,9 @@ describe('Project member routes', () => {
 			);
 			await expectOk(await owner('DELETE', `/projects/${pid}/members/${selector}`));
 		}
-		const second = await expectOk<any>(
+		const second = await expectOk(
 			await owner('POST', '/projects', { name: 'Second team', description: 'd' }),
+			'projects.create',
 			201,
 		);
 
@@ -1062,11 +1153,12 @@ describe('Project member routes', () => {
 
 	it('does not fail the member write when notification delivery fails', async () => {
 		notifier.failNext();
-		const added = await expectOk<any>(
+		const added = await expectOk(
 			await owner('POST', `/projects/${pid}/members`, {
 				email: 'offline@example.com',
 				role: 'viewer',
 			}),
+			'projects.members.add',
 			201,
 		);
 		expect(added.members).toContainEqual({ email: 'offline@example.com', role: 'viewer' });
@@ -1084,15 +1176,19 @@ describe('Project member routes', () => {
 		);
 		const selector = encodeURIComponent('invitee@example.com');
 
-		const promoted = await expectOk<any>(
+		const promoted = await expectOk(
 			await owner('PUT', `/projects/${pid}/members/${selector}`, { role: 'editor' }),
+			'projects.members.update',
 		);
 		expect(promoted.members).toEqual(
 			expect.arrayContaining([{ email: 'invitee@example.com', role: 'editor' }]),
 		);
 
 		await expectOk(await owner('DELETE', `/projects/${pid}/members/${selector}`));
-		const members = await expectOk<any[]>(await owner('GET', `/projects/${pid}/members`));
+		const members = await expectOk(
+			await owner('GET', `/projects/${pid}/members`),
+			'projects.members.list',
+		);
 		expect(members.some((m) => m.email === 'invitee@example.com')).toBe(false);
 	});
 
@@ -1153,14 +1249,20 @@ describe('Project member routes', () => {
 			201,
 		);
 
-		const ownerView = await expectOk<any[]>(await owner('GET', `/projects/${pid}/members`));
+		const ownerView = await expectOk(
+			await owner('GET', `/projects/${pid}/members`),
+			'projects.members.list',
+		);
 		expect(ownerView.some((m) => m.email === 'secret-invitee@example.com')).toBe(true);
 
 		// A non-manager member sees only id rows — on the members list AND the detail.
 		const bobReq = createTestApi({ bucket, userId: bob }).request;
-		const bobView = await expectOk<any[]>(await bobReq('GET', `/projects/${pid}/members`));
+		const bobView = await expectOk(
+			await bobReq('GET', `/projects/${pid}/members`),
+			'projects.members.list',
+		);
 		expect(bobView.some((m) => m.email !== undefined)).toBe(false);
-		const detail = await expectOk<any>(await bobReq('GET', `/projects/${pid}`));
+		const detail = await expectOk(await bobReq('GET', `/projects/${pid}`), 'projects.get');
 		expect(detail.members.some((m: any) => m.email !== undefined)).toBe(false);
 
 		const manager = uid('user_manager');
@@ -1169,12 +1271,18 @@ describe('Project member routes', () => {
 			201,
 		);
 		const managerReq = createTestApi({ bucket, userId: manager }).request;
-		const managerView = await expectOk<any[]>(await managerReq('GET', `/projects/${pid}/members`));
+		const managerView = await expectOk(
+			await managerReq('GET', `/projects/${pid}/members`),
+			'projects.members.list',
+		);
 		expect(managerView.some((m) => m.email === 'secret-invitee@example.com')).toBe(true);
 
 		// The invitee finds their own row (stub auth email matches the invite).
 		const invitee = createTestApi({ bucket, userId: uid('secret-invitee') }).request;
-		const inviteeView = await expectOk<any[]>(await invitee('GET', `/projects/${pid}/members`));
+		const inviteeView = await expectOk(
+			await invitee('GET', `/projects/${pid}/members`),
+			'projects.members.list',
+		);
 		expect(inviteeView.map((m) => m.email)).toContain('secret-invitee@example.com');
 	});
 });
@@ -1195,9 +1303,9 @@ describe('Read visibility (MARIMOHUB_DEFAULT_ROLE)', () => {
 	});
 
 	it('reports inherit when the stored project omits a default', async () => {
-		expect((await expectOk<any>(await owner('GET', `/projects/${pid}`))).default_role).toBe(
-			'inherit',
-		);
+		expect(
+			(await expectOk(await owner('GET', `/projects/${pid}`), 'projects.get')).default_role,
+		).toBe('inherit');
 	});
 
 	it('alerts on effective default access changes only', async () => {
@@ -1223,8 +1331,7 @@ describe('Read visibility (MARIMOHUB_DEFAULT_ROLE)', () => {
 		await expectOk(await alertsOwner('PATCH', `/projects/${pid}`, { default_role: 'none' }));
 		await expectOk(await alertsOwner('PATCH', `/projects/${pid}`, { default_role: 'none' }));
 		await host.runAll();
-		expect(deliver).toHaveBeenCalledOnce();
-		expect(deliver).toHaveBeenCalledWith(
+		expect(deliver).toHaveBeenCalledExactlyOnceWith(
 			pid,
 			'project.default_access_changed',
 			expect.objectContaining({
@@ -1248,8 +1355,9 @@ describe('Read visibility (MARIMOHUB_DEFAULT_ROLE)', () => {
 			deps: { policy: { defaultRole: 'editor' } },
 		}).request;
 		await expectOk(await stranger('GET', `/projects/${pid}`));
-		const restricted = await expectOk<any>(
+		const restricted = await expectOk(
 			await owner('PATCH', `/projects/${pid}`, { default_role: 'none' }),
+			'projects.update',
 		);
 		expect(restricted.default_role).toBe('none');
 		expect(restricted.your_role).toBe('admin');
@@ -1257,30 +1365,34 @@ describe('Read visibility (MARIMOHUB_DEFAULT_ROLE)', () => {
 		await expectError(await stranger('GET', `/projects/${pid}/notebooks`), 404);
 		expect(await expectPage(await stranger('GET', '/projects'))).toEqual([]);
 		expect(
-			(await expectOk<any>(await owner('PATCH', `/projects/${pid}`, { name: 'Renamed' })))
-				.default_role,
+			(
+				await expectOk(
+					await owner('PATCH', `/projects/${pid}`, { name: 'Renamed' }),
+					'projects.update',
+				)
+			).default_role,
 		).toBe('none');
 		await expectOk(await owner('PATCH', `/projects/${pid}`, { default_role: 'inherit' }));
-		expect((await expectOk<any>(await stranger('GET', `/projects/${pid}`))).your_role).toBe(
-			'editor',
-		);
+		expect(
+			(await expectOk(await stranger('GET', `/projects/${pid}`), 'projects.get')).your_role,
+		).toBe('editor');
 		expect(await expectPage(await stranger('GET', '/projects'))).toHaveLength(1);
 	});
 
 	it('grants project access in a members-only deployment and keeps explicit membership precedence', async () => {
 		const stranger = createTestApi({ bucket, userId: uid('user_out') }).request;
 		await expectOk(await owner('PATCH', `/projects/${pid}`, { default_role: 'editor' }));
-		expect((await expectOk<any>(await stranger('GET', `/projects/${pid}`))).your_role).toBe(
-			'editor',
-		);
+		expect(
+			(await expectOk(await stranger('GET', `/projects/${pid}`), 'projects.get')).your_role,
+		).toBe('editor');
 		expect(await expectPage(await stranger('GET', '/projects'))).toHaveLength(1);
 		await expectOk(
 			await owner('POST', `/projects/${pid}/members`, { user_id: uid('user_out'), role: 'viewer' }),
 			201,
 		);
-		expect((await expectOk<any>(await stranger('GET', `/projects/${pid}`))).your_role).toBe(
-			'viewer',
-		);
+		expect(
+			(await expectOk(await stranger('GET', `/projects/${pid}`), 'projects.get')).your_role,
+		).toBe('viewer');
 	});
 
 	it.each(['manager', 'editor', 'viewer'] as const)(
@@ -1294,12 +1406,12 @@ describe('Read visibility (MARIMOHUB_DEFAULT_ROLE)', () => {
 			const member = createTestApi({ bucket, userId }).request;
 			const response = await member('PATCH', `/projects/${pid}`, { default_role: 'none' });
 			if (role === 'manager') {
-				expect((await expectOk<any>(response)).default_role).toBe('none');
+				expect((await expectOk(response, 'projects.update')).default_role).toBe('none');
 			} else {
 				await expectError(response, 403);
-				expect((await expectOk<any>(await owner('GET', `/projects/${pid}`))).default_role).toBe(
-					'inherit',
-				);
+				expect(
+					(await expectOk(await owner('GET', `/projects/${pid}`), 'projects.get')).default_role,
+				).toBe('inherit');
 			}
 		},
 	);
@@ -1308,7 +1420,7 @@ describe('Read visibility (MARIMOHUB_DEFAULT_ROLE)', () => {
 		'rejects invalid default role %j without changing the project',
 		async (default_role) => {
 			await expectOk(await owner('PATCH', `/projects/${pid}`, { default_role: 'none' }));
-			const before = await expectOk(await owner('GET', `/projects/${pid}`));
+			const before = await expectOk(await owner('GET', `/projects/${pid}`), 'projects.get');
 			await expectError(
 				await owner('PATCH', `/projects/${pid}`, { default_role, name: 'Changed' }),
 				422,
@@ -1322,7 +1434,7 @@ describe('Read visibility (MARIMOHUB_DEFAULT_ROLE)', () => {
 		await expectOk(await owner('PATCH', `/projects/${pid}`, { default_role: 'none' }));
 		const beforeResponse = await owner('GET', `/projects/${pid}`);
 		const currentEtag = beforeResponse.headers.get('ETag');
-		const before = await expectOk(beforeResponse);
+		const before = await expectOk(beforeResponse, 'projects.get');
 
 		await expectError(
 			await owner(
@@ -1348,18 +1460,21 @@ describe('Read visibility (MARIMOHUB_DEFAULT_ROLE)', () => {
 			userId: groupManager,
 			subject: { email: 'group-manager@example.com', entitlements: ['default-role:manager'] },
 		}).request;
-		const restricted = await expectOk<any>(
+		const restricted = await expectOk(
 			await manager('PATCH', `/projects/${pid}`, { default_role: 'none' }),
+			'projects.update',
 		);
 		expect(restricted.your_role).toBeNull();
 		await expectError(await manager('GET', `/projects/${pid}`), 404);
 		expect(await expectPage(await manager('GET', '/projects'))).toEqual([]);
 		await expectError(await manager('PATCH', `/projects/${pid}`, { default_role: 'inherit' }), 403);
-		expect((await expectOk<any>(await owner('GET', `/projects/${pid}`))).default_role).toBe('none');
+		expect(
+			(await expectOk(await owner('GET', `/projects/${pid}`), 'projects.get')).default_role,
+		).toBe('none');
 		await expectOk(await owner('PATCH', `/projects/${pid}`, { default_role: 'inherit' }));
-		expect((await expectOk<any>(await manager('GET', `/projects/${pid}`))).your_role).toBe(
-			'manager',
-		);
+		expect(
+			(await expectOk(await manager('GET', `/projects/${pid}`), 'projects.get')).your_role,
+		).toBe('manager');
 	});
 
 	it('keeps another project on the deployment default and filters before pagination', async () => {
@@ -1383,9 +1498,9 @@ describe('Read visibility (MARIMOHUB_DEFAULT_ROLE)', () => {
 			deps: { policy: { defaultRole: 'viewer' } },
 		}).request;
 		await expectError(await stranger('GET', `/projects/${pid}`), 404);
-		expect((await expectOk<any>(await stranger('GET', `/projects/${other.id}`))).your_role).toBe(
-			'viewer',
-		);
+		expect(
+			(await expectOk(await stranger('GET', `/projects/${other.id}`), 'projects.get')).your_role,
+		).toBe('viewer');
 		expect(await expectPage(await stranger('GET', '/projects?limit=1'))).toMatchObject([
 			{ id: other.id },
 		]);
@@ -1401,9 +1516,9 @@ describe('Read visibility (MARIMOHUB_DEFAULT_ROLE)', () => {
 		const appUser = createTestApi({ bucket, userId }).request;
 		await expectError(await appUser('GET', `/projects/${pid}`), 404);
 		await expectError(await appUser('PATCH', `/projects/${pid}`, { default_role: 'inherit' }), 403);
-		expect((await expectOk<any>(await owner('GET', `/projects/${pid}`))).default_role).toBe(
-			'manager',
-		);
+		expect(
+			(await expectOk(await owner('GET', `/projects/${pid}`), 'projects.get')).default_role,
+		).toBe('manager');
 	});
 
 	it('cannot restore a deleted project by changing its default access', async () => {
@@ -1429,7 +1544,9 @@ describe('Read visibility (MARIMOHUB_DEFAULT_ROLE)', () => {
 			201,
 		);
 		const bobReq = createTestApi({ bucket, userId: bob }).request;
-		expect((await expectOk<any>(await bobReq('GET', `/projects/${pid}`))).your_role).toBe('viewer');
+		expect(
+			(await expectOk(await bobReq('GET', `/projects/${pid}`), 'projects.get')).your_role,
+		).toBe('viewer');
 		expect(await expectPage(await bobReq('GET', '/projects'))).toHaveLength(1);
 	});
 
@@ -1439,7 +1556,9 @@ describe('Read visibility (MARIMOHUB_DEFAULT_ROLE)', () => {
 			userId: uid('user_any'),
 			deps: { policy: { defaultRole: 'viewer' } },
 		}).request;
-		expect((await expectOk<any>(await anyone('GET', `/projects/${pid}`))).your_role).toBe('viewer');
+		expect(
+			(await expectOk(await anyone('GET', `/projects/${pid}`), 'projects.get')).your_role,
+		).toBe('viewer');
 		expect(await expectPage(await anyone('GET', '/projects'))).toHaveLength(1);
 	});
 });
@@ -1467,9 +1586,16 @@ describe('Super admin (MARIMOHUB_SUPER_ADMINS)', () => {
 	it('a non-member super admin sees, lists, and administers the project', async () => {
 		const req = god([godId]);
 		expect(await expectPage(await req('GET', '/projects'))).toHaveLength(1);
-		expect((await expectOk<any>(await req('GET', `/projects/${pid}`))).your_role).toBe('admin');
+		expect((await expectOk(await req('GET', `/projects/${pid}`), 'projects.get')).your_role).toBe(
+			'admin',
+		);
 		expect(
-			(await expectOk<any>(await req('PATCH', `/projects/${pid}`, { name: 'Renamed' }))).name,
+			(
+				await expectOk(
+					await req('PATCH', `/projects/${pid}`, { name: 'Renamed' }),
+					'projects.update',
+				)
+			).name,
 		).toBe('Renamed');
 		await expectOk(
 			await req('POST', `/projects/${pid}/members`, { user_id: uid('user_new'), role: 'editor' }),
@@ -1480,7 +1606,9 @@ describe('Super admin (MARIMOHUB_SUPER_ADMINS)', () => {
 	it('matches by email case-insensitively', async () => {
 		// The stub authenticator's email is `${userId}@example.com`.
 		const req = god(['USER_GOD@example.com']);
-		expect((await expectOk<any>(await req('GET', `/projects/${pid}`))).your_role).toBe('admin');
+		expect((await expectOk(await req('GET', `/projects/${pid}`), 'projects.get')).your_role).toBe(
+			'admin',
+		);
 	});
 
 	it('still cannot demote or remove the project owner (409)', async () => {
@@ -1546,7 +1674,11 @@ describe('Project ETag / If-Match concurrency', () => {
 	});
 
 	const makeProject = async () =>
-		expectOk<any>(await request('POST', '/projects', { name: 'P', description: 'd' }), 201);
+		expectOk(
+			await request('POST', '/projects', { name: 'P', description: 'd' }),
+			'projects.create',
+			201,
+		);
 
 	it('GET returns a strong ETag of the resource version', async () => {
 		const created = await makeProject();
@@ -1565,8 +1697,9 @@ describe('Project ETag / If-Match concurrency', () => {
 			'PRECONDITION_FAILED',
 		);
 
-		const ok = await expectOk<any>(
+		const ok = await expectOk(
 			await request('PATCH', `/projects/${created.id}`, { name: 'New' }, { 'If-Match': etag }),
+			'projects.update',
 		);
 		expect(ok.name).toBe('New');
 	});
@@ -1578,7 +1711,7 @@ describe('Project ETag / If-Match concurrency', () => {
 			412,
 			'PRECONDITION_FAILED',
 		);
-		await expectOk<any>(await request('DELETE', `/projects/${created.id}`));
+		await expectOk(await request('DELETE', `/projects/${created.id}`));
 	});
 });
 
@@ -1590,28 +1723,37 @@ describe('Keyset pagination', () => {
 	});
 
 	it('pages through projects with a stable cursor and no overlap', async () => {
-		const expected = (await expectPage<{ id: string }>(await request('GET', '/projects'))).map(
+		const expected = (await expectPage(await request('GET', '/projects'), 'projects.list')).map(
 			(p) => p.id,
 		);
 		for (let i = 0; i < 5; i++) {
-			const project = await expectOk<{ id: string }>(
+			const project = await expectOk(
 				await request('POST', '/projects', { name: `P${i}`, description: 'd' }),
+				'projects.create',
 				201,
 			);
 			expected.push(project.id);
 		}
 
-		const page1 = await expectOk<any>(await request('GET', '/projects?limit=2'));
+		const page1 = await expectOk(await request('GET', '/projects?limit=2'), 'projects.list');
 		expect(page1.items).toHaveLength(2);
 		expect(page1.next_cursor).toBeTruthy();
 
-		const page2 = await expectOk<any>(
-			await request('GET', `/projects?limit=2&cursor=${encodeURIComponent(page1.next_cursor)}`),
+		const page2 = await expectOk(
+			await request(
+				'GET',
+				`/projects?limit=2&cursor=${encodeURIComponent(z.string().parse(page1.next_cursor))}`,
+			),
+			'projects.list',
 		);
 		expect(page2.items).toHaveLength(2);
 
-		const page3 = await expectOk<any>(
-			await request('GET', `/projects?limit=2&cursor=${encodeURIComponent(page2.next_cursor)}`),
+		const page3 = await expectOk(
+			await request(
+				'GET',
+				`/projects?limit=2&cursor=${encodeURIComponent(z.string().parse(page2.next_cursor))}`,
+			),
+			'projects.list',
 		);
 		expect(page3.items).toHaveLength(2);
 		expect(page3.next_cursor).toBeNull();
@@ -1636,12 +1778,14 @@ describe('Keyset pagination', () => {
 		});
 
 		it('same key twice creates one project and replays the response', async () => {
-			const first = await expectOk<any>(
+			const first = await expectOk(
 				await request('POST', '/projects', body, { 'Idempotency-Key': 'key-1' }),
+				'projects.create',
 				201,
 			);
-			const second = await expectOk<any>(
+			const second = await expectOk(
 				await request('POST', '/projects', body, { 'Idempotency-Key': 'key-1' }),
+				'projects.create',
 				201,
 			);
 
@@ -1664,14 +1808,16 @@ describe('Keyset pagination', () => {
 		});
 
 		it('scopes the key per user: the same key for another user still creates', async () => {
-			const mine = await expectOk<any>(
+			const mine = await expectOk(
 				await request('POST', '/projects', body, { 'Idempotency-Key': 'shared' }),
+				'projects.create',
 				201,
 			);
 
 			const other = createTestApi({ bucket, userId: uid('user_other') }).request;
-			const theirs = await expectOk<any>(
+			const theirs = await expectOk(
 				await other('POST', '/projects', body, { 'Idempotency-Key': 'shared' }),
+				'projects.create',
 				201,
 			);
 

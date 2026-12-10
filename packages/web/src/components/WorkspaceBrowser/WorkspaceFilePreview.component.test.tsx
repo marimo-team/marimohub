@@ -50,7 +50,6 @@ describe('WorkspaceFilePreview', () => {
 			<WorkspaceFilePreview
 				path="query.sql"
 				access={{ writable: true, read_only_reason: null, protected_paths: [] }}
-				onDirtyChange={vi.fn()}
 			/>,
 			{ toaster: false },
 		);

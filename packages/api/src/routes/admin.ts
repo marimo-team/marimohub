@@ -14,6 +14,7 @@ import {
 	isSuperAdmin,
 	ResourceExhaustedError,
 	SandboxDiagnosticLease,
+	toComputeResourceRecord,
 	UserId,
 } from '@marimo-hub/core';
 import type {
@@ -36,7 +37,6 @@ import {
 	jsonContent,
 	SESSION_ONLY_SECURITY,
 	sessionRetirer,
-	toComputeResourcesResponse,
 } from '../shared';
 import { appendAudit, errorMetadataChain, logEvent } from '../log';
 import { pageSchema } from '../pagination';
@@ -526,7 +526,7 @@ const RECLAIM_BLOCKED_MESSAGES: Record<ReclaimBlockedReason, string> = {
 	destroy_failed: 'The sandbox could not be destroyed. Retry shortly.',
 	timeout: 'Reclaiming the sandbox timed out. Retry shortly.',
 	persistence_required:
-		'The runtime was retained because saving was not confirmed. Retry stopping or explicitly force stop.',
+		'The sandbox was retained. Retry saving or choose Discard and reclaim to delete unsaved edits.',
 	stop_pending: 'A stop attempt is still in progress. Poll its session status.',
 };
 
@@ -564,7 +564,7 @@ app.openapi(reclaimRuntimeSession, async (c) => {
 	);
 	let outcome: ReclaimOutcome | undefined;
 	try {
-		outcome = await sessionRetirer(deps).reclaim(session, { save });
+		outcome = await sessionRetirer(deps).reclaim(session, { save, requestedBy: actor.id });
 	} finally {
 		deps.services.runtimeInspection.invalidate();
 		await appendAudit(
@@ -729,6 +729,7 @@ app.openapi(testSandboxStartup, async (c) => {
 				reuse: false,
 				...(image ? { image } : {}),
 				resources: profile.resources,
+				...(profile.name ? { computeProfile: profile.name } : {}),
 			});
 			handle = { status: 'ok', duration_ms: elapsed(handleStarted) };
 		} catch (error) {
@@ -838,7 +839,7 @@ app.openapi(testSandboxStartup, async (c) => {
 		sandbox_id: sandboxId,
 		image: image ?? null,
 		compute_profile: profile.name ?? null,
-		compute_resources: toComputeResourcesResponse(profile.resources) ?? {},
+		compute_resources: toComputeResourceRecord(profile.resources) ?? {},
 		started_at: startedAt,
 		finished_at: new Date().toISOString(),
 		total_ms: elapsed(started),

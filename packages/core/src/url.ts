@@ -31,6 +31,10 @@ export function normalizeBaseUrl(value: string | URL): string {
 	return url.pathname === '/' ? url.href.slice(0, -1) : url.href;
 }
 
+export function mcpResourceUrl(publicBaseUrl: string): string {
+	return `${publicBaseUrl}/mcp`;
+}
+
 export function joinUrlPath(baseUrl: string, path: string): string {
 	const url = new URL(baseUrl);
 	const basePath = normalizeBasePath(url.pathname);
@@ -47,8 +51,8 @@ export function parseHttpUrl(value: string, options: ParseHttpUrlOptions = {}): 
 	} catch {
 		return { ok: false, issue: 'invalid' };
 	}
-	const protocols = options.protocols ?? ['http:', 'https:'];
-	if (!protocols.includes(url.protocol as HttpUrlProtocol)) {
+	const protocols: readonly string[] = options.protocols ?? ['http:', 'https:'];
+	if (!protocols.includes(url.protocol)) {
 		return { ok: false, issue: 'protocol' };
 	}
 	if (!url.hostname) return { ok: false, issue: 'hostname' };

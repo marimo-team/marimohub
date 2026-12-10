@@ -2,6 +2,8 @@ import {
 	AWS_CONTAINER_CREDENTIAL_ENV,
 	containerCredentialsEnv,
 	exchangeFederatedStorageCredentials,
+	githubTokenEnv,
+	mintGitHubTokenCredential,
 	mintWifCredentialsToken,
 	mergeSessionEnv,
 	projectSessionEnv,
@@ -10,7 +12,7 @@ import {
 	UnavailableError,
 	ValidationError,
 	WEB_IDENTITY_AWS_CREDENTIAL_ENV,
-	wifCredentialsSubject,
+	sessionCredentialSubject,
 } from '@marimo-hub/core';
 import type {
 	AuthenticatedPrincipal,
@@ -19,12 +21,14 @@ import type {
 	SessionEnv,
 	SessionRender,
 	TempS3Creds,
-	UserId,
 	WorkloadRef,
 } from '@marimo-hub/core';
 import { JOB_PROVISION_ALLOWANCE_MS } from '@marimo-hub/core/jobs';
 import type { JobRunContext } from '@marimo-hub/core/jobs';
-import type { FederatedCredentialResolver } from '@marimo-hub/core/ports/integrations';
+import type {
+	IntegrationWorkloadContext,
+	FederatedCredentialResolver,
+} from '@marimo-hub/core/ports/integrations';
 import { federationFor } from './federation';
 import type { ApiDeps } from './context';
 import { errorMetadata, logEvent } from './log';
@@ -38,14 +42,18 @@ const ENDPOINT_DELIVERY_OWNED_ENV = [
 	...WEB_IDENTITY_AWS_CREDENTIAL_ENV,
 ];
 
-// Integrations are the base; WIF and marimo config win collisions.
+// Integrations are the base; WIF, GitHub and marimo config win collisions.
 export function composeSessionEnv(layers: {
 	wifVars?: Record<string, string>;
+	githubVars?: Record<string, string>;
 	endpointDelivery?: boolean;
 	marimoEnv?: SessionEnv;
 	integrationEnv?: SessionRender;
 }): SessionEnv | undefined {
-	let env: SessionEnv | undefined = layers.wifVars ? { vars: layers.wifVars } : undefined;
+	let env: SessionEnv | undefined =
+		layers.wifVars || layers.githubVars
+			? { vars: { ...layers.githubVars, ...layers.wifVars } }
+			: undefined;
 	if (layers.marimoEnv) env = mergeSessionEnv(env, layers.marimoEnv);
 	if (layers.integrationEnv) {
 		env = mergeSessionEnv(projectSessionEnv(layers.integrationEnv), env ?? {});
@@ -135,7 +143,7 @@ export async function resolveFederatedVars(
 					sessionId,
 					projectId: options.project.id,
 					userId: endpoint.principal.id,
-					subject: wifCredentialsSubject(endpoint.principal),
+					subject: sessionCredentialSubject(endpoint.principal),
 				},
 				{ expiresAt: endpoint.expiresAt },
 			);
@@ -178,11 +186,24 @@ export async function resolveFederatedVars(
 	}
 }
 
-export interface IntegrationRenderOptions {
+export async function resolveGitHubTokenVars(
+	endpoint: { keyMaterial: string; url: string; expiresAt: string } | undefined,
+	projectId: ProjectId,
+	sessionId: string,
+	principal: AuthenticatedPrincipal,
+): Promise<Record<string, string> | undefined> {
+	if (!endpoint) return;
+	const credential = await mintGitHubTokenCredential(
+		endpoint.keyMaterial,
+		{ sessionId, projectId, userId: principal.id, subject: sessionCredentialSubject(principal) },
+		{ expiresAt: endpoint.expiresAt },
+	);
+	return githubTokenEnv(endpoint.url, credential);
+}
+
+export interface IntegrationRenderOptions extends IntegrationWorkloadContext {
 	project?: Project;
 	projectId: ProjectId;
-	workload: WorkloadRef;
-	principal: { userId: UserId; email: string };
 	restricted: boolean;
 	/** Shares the exchange with {@link resolveFederatedVars}; built per call when absent. */
 	federatedCredentials?: FederatedCredentials;
@@ -210,6 +231,8 @@ export async function resolveIntegrationRender(
 		const render = await deps.integrations.resolveForSession(options.projectId, {
 			workload: options.workload,
 			principal: options.principal,
+			...(options.workload.kind === 'session' &&
+				options.personalOAuth && { personalOAuth: options.personalOAuth }),
 			...(resolveFederatedCredentials ? { resolveFederatedCredentials } : {}),
 		});
 		if (render) options.onRendered?.(render);

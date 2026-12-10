@@ -1,5 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { RepositorySelectionSchema } from '@marimo-hub/core/ports/source-control';
 import { SessionId, toPublicNotebookMeta, toPublicSource } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, WorkingBranchSave } from '@marimo-hub/core';
 import type { ResolvedApiDeps } from '../context';
@@ -53,13 +54,13 @@ const mutations = {
 export function registerWorkingBranchTools(
 	server: McpServer,
 	deps: ResolvedApiDeps,
-	principal: AuthenticatedPrincipal,
+	getPrincipal: () => AuthenticatedPrincipal,
 	request: StartRequestContext,
 ) {
 	const resolveNotebook = (input: z.infer<typeof selection>) =>
 		resolveAuthorizedNotebook(
 			deps,
-			principal,
+			getPrincipal(),
 			input.project,
 			input.notebook,
 			'working-branch.write',
@@ -74,24 +75,43 @@ export function registerWorkingBranchTools(
 		description: string,
 		schema: z.ZodType<T>,
 		readOnly: boolean,
-		run: (input: T, signal: AbortSignal) => Promise<Record<string, unknown>>,
+		run: (
+			input: T,
+			signal: AbortSignal,
+			principal: AuthenticatedPrincipal,
+		) => Promise<Record<string, unknown>>,
 	) {
 		server.registerTool(
 			name,
 			{ description, inputSchema: schema, annotations: { ...mutations, readOnlyHint: readOnly } },
 			async (input, extra) => {
+				const principal = getPrincipal();
 				const signal = request.signal
 					? AbortSignal.any([request.signal, extra.signal])
 					: extra.signal;
 				try {
 					signal.throwIfAborted();
-					return result(await run(input, signal));
+					return result(await run(input, signal, principal));
 				} catch (error) {
 					return toolError(error, { ...request, signal, userId: principal.id, tool: name });
 				}
 			},
 		);
 	}
+	register(
+		'browse_repository',
+		'Discover inputs for create_branch_notebook. List branches, browse directories, or inspect dependencies. Page through a directory using the returned commit.',
+		z.object({
+			project,
+			repo: z.string().min(1),
+			selection: RepositorySelectionSchema,
+		}),
+		true,
+		async ({ project: ref, repo, selection }, signal, principal) => {
+			const p = await resolveProject(deps, principal, ref, 'working-branch.write');
+			return deps.services.workingBranches.browse(p.id, principal.id, repo, selection, signal);
+		},
+	);
 	register(
 		'create_branch_notebook',
 		'Create a new working branch from a base branch and import an existing entry notebook. Provider credentials stay on the server. Requires working-branch.write; optional launch starts an edit session.',
@@ -108,7 +128,7 @@ export function registerWorkingBranchTools(
 			launch: z.boolean().default(false),
 		}),
 		false,
-		async ({ project: projectRef, idempotency_key, launch, ...input }, signal) => {
+		async ({ project: projectRef, idempotency_key, launch, ...input }, signal, principal) => {
 			const p = await resolveProject(deps, principal, projectRef, 'working-branch.write');
 			if (launch) await authorizeSessionStart(p, principal, 'edit', deps);
 			signal.throwIfAborted();
@@ -163,7 +183,7 @@ export function registerWorkingBranchTools(
 			...SaveWorkingBranchBody.shape,
 		}),
 		false,
-		async (input, signal) => {
+		async (input, signal, principal) => {
 			const { project: p, notebook: n } = await resolveNotebook(input);
 			signal.throwIfAborted();
 			const receipt = await saveWorkingBranch(deps, principal, {
@@ -190,7 +210,7 @@ export function registerWorkingBranchTools(
 		'Open or return the working branch PR into its recorded base. Does not commit unsaved edits. Later saves update its head branch. Draft by default.',
 		selection.extend(OpenWorkingBranchPrBody.shape),
 		false,
-		async (input, signal) => {
+		async (input, signal, principal) => {
 			const { project: p, notebook: n } = await resolveNotebook(input);
 			signal.throwIfAborted();
 			const change_request = await deps.services.workingBranches.openChangeRequest(
@@ -240,7 +260,9 @@ export function registerWorkingBranchTools(
 		true,
 		async (input) => {
 			const { project: p, notebook: n } = await resolveNotebook(input);
-			return saveResult(await readWorkingBranchSave(deps, principal, p.id, n.id, input.save_id));
+			return saveResult(
+				await readWorkingBranchSave(deps, getPrincipal(), p.id, n.id, input.save_id),
+			);
 		},
 	);
 	register(
@@ -248,7 +270,7 @@ export function registerWorkingBranchTools(
 		'Resume an existing save by operation id without recapturing changes. Use after reloading or a partial provider/hub failure. Authors can resume any stage; any editor can finish a save already committed on GitHub.',
 		selection.extend({ save_id: saveId }),
 		false,
-		async (input, signal) => {
+		async (input, signal, principal) => {
 			const { project: p, notebook: n } = await resolveNotebook(input);
 			signal.throwIfAborted();
 			const receipt = await resumeWorkingBranch(deps, principal, p.id, n.id, input.save_id);

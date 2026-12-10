@@ -106,6 +106,22 @@ describe('JobRunner', () => {
 			...overrides,
 		});
 
+	it('loads only the published move generation when running a local job', async () => {
+		const nb = paths.project(pid).notebook(nid);
+		const meta = await env.notebooks.getNotebookMeta(pid, nid);
+		const generation = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+		await env.bucket.put(nb.meta, JSON.stringify({ ...meta, workspace_generation: generation }));
+		await env.bucket.put(nb.workspaceAt(generation).workspaceFile('active.txt'), 'current');
+		await env.bucket.put(nb.workspaceFile('orphan.txt'), 'cancelled copy');
+		const sandbox = makeJobSandbox({ html: '<html/>' });
+
+		const run = await runner(sandbox).execute(await enqueue());
+		expect(run.status).toBe('succeeded');
+		const files = sandbox.calls.writeFiles.flat().map((file) => file.path);
+		expect(files).toContain(`${WORKDIR}/active.txt`);
+		expect(files).not.toContain(`${WORKDIR}/orphan.txt`);
+	});
+
 	it.each(['acknowledge', 'deadline', 'poll_failure'] as const)(
 		'observes %s and destroys an executing sandbox',
 		async (mode) => {
@@ -916,6 +932,7 @@ describe('JobRunner unhappy paths', () => {
 			},
 		}).execute(await enqueue());
 		expect(lockedCompute.lastCreateOptions?.resources).toEqual({ cpu: 1 });
+		expect(lockedCompute.lastCreateOptions?.computeProfile).toBe('small');
 
 		const open = makeJobSandbox({ html: '<html/>' });
 		const openCompute = fakeComputeFrom(open.instance);
@@ -930,6 +947,7 @@ describe('JobRunner unhappy paths', () => {
 			},
 		}).execute(await enqueue());
 		expect(openCompute.lastCreateOptions?.resources).toEqual({ cpu: 4 });
+		expect(openCompute.lastCreateOptions?.computeProfile).toBe('large');
 		// The applied image and profile are recorded on the run, as on a session.
 		expect(openRun).toMatchObject({
 			image: 'ghcr.io/org/default:1',
@@ -952,6 +970,7 @@ describe('JobRunner unhappy paths', () => {
 			},
 		}).execute(await enqueue());
 		expect(fallbackCompute.lastCreateOptions?.resources).toEqual({ cpu: 1 });
+		expect(fallbackCompute.lastCreateOptions?.computeProfile).toBe('small');
 		const line = logSpy.mock.calls.find((c) =>
 			String(c[0]).includes('stored_config_fallback'),
 		)?.[0] as string;
@@ -992,7 +1011,12 @@ describe('JobRunner provenance', () => {
 	const enqueue = () => env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
 
 	it('boots the notebook’s stored base image and records it', async () => {
-		await env.notebooks.updateNotebook(pid, nid, { base_image: 'ghcr.io/org/gpu:1' }, ACTOR);
+		await env.notebooks.updateNotebook(
+			pid,
+			nid,
+			{ base_image: 'ghcr.io/org/gpu:1', app_base_image: 'ghcr.io/org/default:1' },
+			ACTOR,
+		);
 		const sandbox = makeJobSandbox({ html: '<html/>' });
 		const compute = fakeComputeFrom(sandbox.instance);
 		const run = await new JobRunner({

@@ -86,17 +86,17 @@ export class ReconciliationService {
 	private readonly timedOutReclaims = new Map<SessionId, Promise<ReclaimOutcome>>();
 
 	constructor(
-		private sessions: SessionService,
-		private notebooks: NotebookService,
-		private compute: SandboxProvider,
-		private bucket: Bucket,
-		private persistWorkspace: 'source' | 'workspace',
-		private workdir?: string,
+		private readonly sessions: SessionService,
+		private readonly notebooks: NotebookService,
+		private readonly compute: SandboxProvider,
+		private readonly bucket: Bucket,
+		private readonly persistWorkspace: 'source' | 'workspace',
+		private readonly workdir?: string,
 		/**
 		 * Sandboxes owned by active job runs. A job sandbox has no session record,
 		 * so without this Rule 3 would reap every run longer than the grace window.
 		 */
-		private jobRuns?: ActiveSandboxSource,
+		private readonly jobRuns?: ActiveSandboxSource,
 		retirementOptions?: Pick<
 			SessionRetirerDeps,
 			| 'captureEditorPages'
@@ -189,7 +189,7 @@ export class ReconciliationService {
 		const deadline = Date.now() + CLAIM_CLEANUP_BUDGET_MS;
 		const pending = Promise.all(
 			['_system/editors/', '_system/apps/'].map((prefix) =>
-				this.releaseClaimPage(prefix, deadline).catch((error) => {
+				this.releaseClaimPage(prefix, deadline).catch((error: unknown) => {
 					logOperationalError('reclaimed_claim_scan_failed', { prefix }, error);
 				}),
 			),
@@ -202,7 +202,7 @@ export class ReconciliationService {
 		await withDeadline(pending, {
 			timeoutMs: CLAIM_CLEANUP_BUDGET_MS,
 			timeoutError: () => new Error('Claim cleanup timed out'),
-		}).catch((error) => logOperationalError('reclaimed_claim_scan_failed', {}, error));
+		}).catch((error: unknown) => logOperationalError('reclaimed_claim_scan_failed', {}, error));
 	}
 
 	private async releaseClaimPage(prefix: string, deadline: number): Promise<void> {
@@ -228,7 +228,7 @@ export class ReconciliationService {
 					if (!claim.session_id || Date.now() >= deadline) return;
 					const session = await this.sessions
 						.getSession(match[2], claim.session_id)
-						.catch((error) => {
+						.catch((error: unknown) => {
 							if (error instanceof NotFoundError) return null;
 							throw error;
 						});
@@ -351,6 +351,7 @@ export class ReconciliationService {
 		let orphansReaped = 0;
 		const orphanSandboxIds: string[] = [];
 		const markedDeadSessions: Session[] = [];
+		let confirmedActive: Promise<Set<string>> | undefined;
 
 		for (const session of sessions) {
 			try {
@@ -389,19 +390,23 @@ export class ReconciliationService {
 						)
 							continue;
 					}
-					try {
-						const failed = await this.sessions.markFailedWithOutcome(
-							session.project_id,
-							session.session_id,
-						);
-						if (failed.transitioned) {
-							markedDead++;
-							markedDeadSessions.push(session);
-						}
-					} catch {
-						// Best-effort: the session may have been deleted concurrently.
+					// The sandbox may have started between the provider and session scans.
+					confirmedActive ??= this.compute
+						.listActive()
+						.then((listed) => new Set(listed.map(({ id }) => id)));
+					if ((await confirmedActive).has(sandboxId)) continue;
+					const failed = await this.sessions.markFailedWithOutcome(
+						session.project_id,
+						session.session_id,
+						undefined,
+						undefined,
+						session,
+					);
+					if (failed.transitioned) {
+						markedDead++;
+						markedDeadSessions.push(session);
+						await this.sessions.releaseAppFor(session);
 					}
-					await this.sessions.releaseAppFor(session);
 				}
 			} catch (error) {
 				logOperationalError(
@@ -484,7 +489,7 @@ export class ReconciliationService {
 				);
 			}
 		}
-		await this.bucket.put(key, JSON.stringify({ first_seen: now })).catch((err) => {
+		await this.bucket.put(key, JSON.stringify({ first_seen: now })).catch((err: unknown) => {
 			logOperationalError(
 				'orphan_marker_write_failed',
 				{ operation: 'reconciliation.orphan_marker.write', object: key },

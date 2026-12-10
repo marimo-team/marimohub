@@ -5,6 +5,7 @@ import type { Source } from '../schema';
 import {
 	WORKSPACE_LIMITS,
 	validateWorkspaceLimits,
+	hiddenWorkspaceSnapshot,
 	isSafeWorkspacePath,
 	isSafeWorkspaceRootPath,
 	isWorkspaceDirectoryMarkerPath,
@@ -55,6 +56,8 @@ describe('remote workspace helpers', () => {
 		expect(workspaceOperationDenied(source, 'delete', 'pyproject.toml')).toBe(true);
 		expect(workspaceOperationDenied(source, 'move', 'data.csv')).toBe(false);
 		expect(remoteWorkspaceEntry(source)).toBeNull();
+		expect(hiddenWorkspaceSnapshot(source, false)).toBe('__marimo__/notebook.html');
+		expect(hiddenWorkspaceSnapshot(source, true)).toBeUndefined();
 	});
 
 	it('describes git sources as copy-only remote mirrors', () => {
@@ -83,6 +86,7 @@ describe('remote workspace helpers', () => {
 		});
 		expect(workspaceOperationDenied(source, 'write', 'my_app.py')).toBe(true);
 		expect(remoteWorkspaceEntry(source)).toBe('my_app.py');
+		expect(hiddenWorkspaceSnapshot(source, false)).toBeUndefined();
 	});
 
 	it('normalizes workspace roots and entry notebooks with one path contract', () => {

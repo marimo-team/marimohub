@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { utcTimestamp } from '@marimo-hub/core/string-formats';
 import { createRoute, z } from '@hono/zod-openapi';
 import {
@@ -93,6 +94,8 @@ const KindDescriptorSchema = z
 					.optional(),
 				placeholder: z.string().optional(),
 				file_accept: z.array(z.string()).optional(),
+				code_language: z.enum(['json', 'toml']).optional(),
+				code_schema: z.enum(['opencode', 'claude-settings']).optional(),
 				group: z.string().optional(),
 				order: z.number().optional(),
 				advanced: z.boolean().optional(),
@@ -1200,7 +1203,7 @@ async function objectTestContext(
 	if (descriptor?.category === 'package_registry') {
 		// Only project-identity auth mints its token from federated credentials.
 		const config = stored?.config ?? (request.source === 'draft' ? request.config : {});
-		const auth = config.auth as { method?: unknown } | undefined;
+		const auth = asRecord(config.auth);
 		return auth?.method === 'ambient' ? makeContext() : undefined;
 	}
 	if (!descriptor?.browse_surfaces.includes('objects')) return undefined;

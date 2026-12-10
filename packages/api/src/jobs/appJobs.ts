@@ -110,7 +110,10 @@ export function createAppJobsApp(deps: ApiDeps) {
 		}
 		if (!jobRequest.options.some((schema) => schema.shape.operation.value === operation))
 			return fail(c, 'NOT_FOUND', 'Unknown app job operation', 404);
-		const parsed = jobRequest.safeParse({ operation, body: await c.req.json().catch(() => null) });
+		const parsed = jobRequest.safeParse({
+			operation,
+			body: await c.req.json<unknown>().catch(() => null),
+		});
 		if (!parsed.success) return fail(c, 'BAD_REQUEST', 'Invalid app job request', 400);
 		const request = parsed.data;
 		if (request.operation === 'list_project_runs') {

@@ -9,6 +9,7 @@
  * in-memory adapters honor. Verify support on a target store with
  * `verifyConditionalWrites()` (run at boot by apps/server).
  */
+import { asRecord } from '@marimo-hub/core/validation';
 import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
 import {
@@ -27,7 +28,7 @@ import {
 import type { PutObjectCommandInput } from '@aws-sdk/client-s3';
 import { assertTimerDelay, withDeadline } from '@marimo-hub/core/async';
 import { PreconditionFailedError } from '@marimo-hub/core/errors';
-import { assertValidBucketListLimit } from '@marimo-hub/core/ports/bucket';
+import { parseBucketJson, assertValidBucketListLimit } from '@marimo-hub/core/ports/bucket';
 import type {
 	BucketMultipart,
 	Bucket,
@@ -69,21 +70,22 @@ function utf8ByteLength(value: string): number {
 }
 
 function httpStatus(err: unknown): number | undefined {
-	return (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+	const status = asRecord(asRecord(err)?.$metadata)?.httpStatusCode;
+	return typeof status === 'number' ? status : undefined;
 }
 
 function isNotFound(err: unknown): boolean {
-	const name = (err as { name?: string })?.name;
+	const name = asRecord(err)?.name;
 	return name === 'NoSuchKey' || name === 'NotFound' || httpStatus(err) === 404;
 }
 
 function isPreconditionFailed(err: unknown): boolean {
-	const name = (err as { name?: string })?.name;
+	const name = asRecord(err)?.name;
 	return name === 'PreconditionFailed' || httpStatus(err) === 412;
 }
 
 function isConditionalRequestConflict(err: unknown): boolean {
-	return (err as { name?: string })?.name === 'ConditionalRequestConflict';
+	return asRecord(err)?.name === 'ConditionalRequestConflict';
 }
 
 function* chunk<T>(items: T[], size: number): Generator<T[]> {
@@ -161,10 +163,10 @@ export class S3Storage implements Bucket {
 				),
 			);
 			if (!result.ETag) throw new Error('S3 did not return a part ETag');
-			return { partNumber, etag: result.ETag };
+			return { partNumber, etag: result.ETag, size: bytes.byteLength };
 		},
 		complete: async (key, uploadId, parts) => {
-			await this.request((abortSignal) =>
+			const completed = await this.request((abortSignal) =>
 				this.client.send(
 					new CompleteMultipartUploadCommand({
 						Bucket: this.bucket,
@@ -177,9 +179,20 @@ export class S3Storage implements Bucket {
 					{ abortSignal },
 				),
 			);
-			const object = await this.head(key);
-			if (!object) throw new Error('Completed S3 object is missing');
-			return object;
+			const etag = stripETag(completed.ETag);
+			if (!etag) throw new Error('S3 did not return the completed object ETag');
+			if (parts.every((part) => part.size !== undefined)) {
+				return {
+					key,
+					etag,
+					size: parts.reduce((size, part) => size + part.size!, 0),
+					uploaded: new Date(),
+				};
+			}
+			// Receipts issued before part sizes were recorded need a version-checked HEAD.
+			const object = await this.readHead(key, completed.VersionId);
+			if (object?.etag === etag) return object;
+			throw new Error('Completed S3 object has been replaced');
 		},
 		abort: async (key, uploadId) => {
 			try {
@@ -212,7 +225,11 @@ export class S3Storage implements Bucket {
 				const pending = body ? body.transformToByteArray() : Promise.resolve(new Uint8Array(0));
 				// Checksum wrappers can outlive an aborted socket without forwarding its error.
 				const abortBody = () => {
-					if (body && 'destroy' in body) body.destroy(abortSignal.reason);
+					const reason: unknown = abortSignal.reason;
+					if (body && 'destroy' in body)
+						body.destroy(
+							reason instanceof Error ? reason : new Error('S3 read aborted', { cause: reason }),
+						);
 				};
 				abortSignal.addEventListener('abort', abortBody, { once: true });
 				if (abortSignal.aborted) abortBody();
@@ -232,7 +249,7 @@ export class S3Storage implements Bucket {
 				httpMetadata: { contentType: res.ContentType },
 				customMetadata: res.Metadata,
 				text: async () => decode(),
-				json: async <T = unknown>() => JSON.parse(decode()) as T,
+				json: async () => parseBucketJson(decode()),
 				bytes: async () => bodyBytes,
 			};
 		} catch (err) {
@@ -244,10 +261,17 @@ export class S3Storage implements Bucket {
 		}
 	}
 
-	async head(key: string): Promise<BucketObject | null> {
+	head(key: string): Promise<BucketObject | null> {
+		return this.readHead(key);
+	}
+
+	private async readHead(key: string, versionId?: string): Promise<BucketObject | null> {
 		try {
 			const res = await this.request((abortSignal) =>
-				this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }), { abortSignal }),
+				this.client.send(
+					new HeadObjectCommand({ Bucket: this.bucket, Key: key, VersionId: versionId }),
+					{ abortSignal },
+				),
 			);
 			return {
 				key,
@@ -374,9 +398,7 @@ export class S3Storage implements Bucket {
 				})),
 			truncated: res.IsTruncated ?? false,
 			cursor: res.IsTruncated ? res.NextContinuationToken : undefined,
-			delimitedPrefixes: (res.CommonPrefixes ?? [])
-				.map((p) => p.Prefix)
-				.filter((p): p is string => Boolean(p)),
+			delimitedPrefixes: (res.CommonPrefixes ?? []).map((p) => p.Prefix).filter(Boolean),
 		};
 	}
 

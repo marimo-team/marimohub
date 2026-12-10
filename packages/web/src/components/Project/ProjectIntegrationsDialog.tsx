@@ -1,4 +1,12 @@
-import { useMemo, useState } from 'react';
+import { asRecord } from '@marimo-hub/core/validation';
+import {
+	IntegrationEditorGuard,
+	useIntegrationGuard,
+	useIntegrationDirty,
+} from './IntegrationEditorGuard';
+import { FormErrorSummary } from '@/components/form/schema-form/FormErrorSummary';
+import { validateCodeFields } from '@/components/form/schema-form/codeValidation';
+import { useMemo, useRef, useState } from 'react';
 import {
 	AMBIENT_ENV_CONFLICT_HELP,
 	INTEGRATION_TEST_HELP,
@@ -22,6 +30,7 @@ import {
 	Zap,
 } from 'lucide-react';
 import {
+	Protect,
 	Button,
 	ComboBox,
 	ConfirmDialog,
@@ -53,6 +62,7 @@ import {
 	useTestIntegration,
 	useUpdateIntegration,
 } from '@/api/hooks';
+import { ApiRequestError } from '@/api/client';
 import type { IntegrationsScope } from '@/api/hooks';
 import { BRAND_ICONS } from './brandIcons';
 import { SqlReadinessChecklist } from './SqlReadinessChecklist';
@@ -125,7 +135,9 @@ const KIND_ICONS: Record<string, typeof Database> = {
 	custom_env: Braces,
 };
 
-const CATEGORY_ORDER = Object.keys(CATEGORY_PRESENTATION) as IntegrationCategory[];
+const CATEGORY_ORDER = Object.keys(CATEGORY_PRESENTATION).filter(
+	(key): key is IntegrationCategory => Object.hasOwn(CATEGORY_PRESENTATION, key),
+);
 
 function getKindPresentation(kind: IntegrationKind | undefined) {
 	const category = kind?.category ?? 'other';
@@ -160,11 +172,13 @@ export function ProjectIntegrationsPanel({
 	modalEditor?: boolean;
 }) {
 	return (
-		<IntegrationsContent
-			scope={{ pid: project.id }}
-			canManage={canManageProject(project.your_role)}
-			modalEditor={modalEditor}
-		/>
+		<IntegrationEditorGuard>
+			<IntegrationsContent
+				scope={{ pid: project.id }}
+				canManage={canManageProject(project.your_role)}
+				modalEditor={modalEditor}
+			/>
+		</IntegrationEditorGuard>
 	);
 }
 
@@ -176,14 +190,42 @@ export interface OrgIntegrationsDialogProps {
 // No client-side gating: only super admins can open this, and the server
 // rejects everyone else anyway.
 export function OrgIntegrationsDialog({ isOpen, onClose }: OrgIntegrationsDialogProps) {
-	return <IntegrationsDialog isOpen={isOpen} onClose={onClose} />;
+	return (
+		<IntegrationEditorGuard>
+			<IntegrationsDialog isOpen={isOpen} onClose={onClose} />
+		</IntegrationEditorGuard>
+	);
 }
 
 function IntegrationsDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
+	const guard = useIntegrationGuard();
 	return (
-		<DialogModal isOpen={isOpen} onClose={onClose} title="Org integrations" width="xl">
+		<DialogModal
+			isOpen={isOpen}
+			onClose={() =>
+				guard.requestLeave(() => {
+					guard.reset();
+					onClose();
+				})
+			}
+			title="Org integrations"
+			width="xl"
+		>
 			<IntegrationsContent key={String(isOpen)} scope="org" canManage enabled={isOpen} />
 		</DialogModal>
+	);
+}
+
+function blocksIntegrationEditor(query: {
+	isError: boolean;
+	isRefetchError: boolean;
+	error: unknown;
+}) {
+	if (!query.isRefetchError) return query.isError;
+	const { error } = query;
+	return !(
+		error instanceof TypeError ||
+		(error instanceof ApiRequestError && (error.status === undefined || error.status >= 500))
 	);
 }
 
@@ -199,11 +241,15 @@ function IntegrationsContent({
 	modalEditor?: boolean;
 }) {
 	const [view, setView] = useState<View>({ mode: 'list' });
+	const guard = useIntegrationGuard();
 	const kindsQuery = useIntegrationKindsQuery(enabled);
 	const entriesQuery = useIntegrationsQuery(scope, enabled);
 	const kinds = kindsQuery.data;
 	const entries = entriesQuery.data;
-	const closeEditor = () => setView({ mode: 'list' });
+	const closeEditor = () => {
+		guard.reset();
+		setView({ mode: 'list' });
+	};
 	const title =
 		view.mode === 'catalog'
 			? 'Add integration'
@@ -224,11 +270,14 @@ function IntegrationsContent({
 					type="button"
 					className="flex w-fit items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 					onClick={() =>
-						setView(
-							view.mode === 'create' || view.mode === 'copy'
-								? { mode: 'catalog' }
-								: { mode: 'list' },
-						)
+						guard.requestLeave(() => {
+							guard.reset();
+							setView(
+								view.mode === 'create' || view.mode === 'copy'
+									? { mode: 'catalog' }
+									: { mode: 'list' },
+							);
+						})
 					}
 				>
 					<ArrowLeft className="size-3.5" aria-hidden />
@@ -238,9 +287,12 @@ function IntegrationsContent({
 			</div>
 		);
 
+	const loadFailed =
+		view.mode === 'list'
+			? kindsQuery.isError || entriesQuery.isError
+			: blocksIntegrationEditor(kindsQuery) || blocksIntegrationEditor(entriesQuery);
 	if (
-		kindsQuery.isError ||
-		entriesQuery.isError ||
+		loadFailed ||
 		kinds === undefined ||
 		entries === undefined ||
 		kinds === null ||
@@ -249,7 +301,7 @@ function IntegrationsContent({
 		return (
 			<div className="flex flex-col gap-4 text-sm">
 				{header}
-				{kindsQuery.isError || entriesQuery.isError ? (
+				{loadFailed ? (
 					<div role="alert" className="space-y-3">
 						<p className="text-destructive">Could not load integrations.</p>
 						<Button
@@ -287,6 +339,7 @@ function IntegrationsContent({
 				<EditorView scope={scope} kind={view.kind} onDone={closeEditor} />
 			) : view.mode === 'edit' ? (
 				<EditorView
+					key={view.entry.id}
 					scope={scope}
 					kind={kinds.find((k) => k.kind === view.entry.kind)}
 					entry={view.entry}
@@ -310,7 +363,12 @@ function IntegrationsContent({
 				/>
 			)}
 			{modalEditor && view.mode !== 'list' && (
-				<DialogModal isOpen onClose={closeEditor} title={title} width="xl">
+				<DialogModal
+					isOpen
+					onClose={() => guard.requestLeave(closeEditor)}
+					title={title}
+					width="xl"
+				>
 					{editor}
 				</DialogModal>
 			)}
@@ -380,12 +438,12 @@ function ListView({
 							: 'Connections, tools, and shared configuration for this project. Changes apply to new ' +
 								'sessions. Running sessions keep their current configuration.'}
 					</p>
-					{canManage && (
+					<Protect can={canManage}>
 						<Button variant="primary" onPress={onAdd} className="shrink-0">
 							<Plus className="size-4" aria-hidden />
 							Add integration
 						</Button>
-					)}
+					</Protect>
 				</div>
 				{entries.length > 0 && (
 					<div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -491,7 +549,7 @@ function ListView({
 										</span>
 									</span>
 								</span>
-								{canManage && !isInherited(entry) && (
+								<Protect can={canManage && !isInherited(entry)}>
 									<span className="flex shrink-0 items-center justify-end gap-1 border-t pt-2 sm:border-0 sm:pt-0">
 										<Button variant="ghost" size="sm" onPress={() => toggleEnabled(entry)}>
 											{entry.enabled ? 'Disable' : 'Enable'}
@@ -512,7 +570,7 @@ function ListView({
 											<Trash2 className="size-4" aria-hidden />
 										</IconButton>
 									</span>
-								)}
+								</Protect>
 							</li>
 						);
 					})}
@@ -685,6 +743,7 @@ function CopyView({
 	const [sourceEntry, setSourceEntry] = useState<IntegrationEntry>();
 	const [name, setName] = useState('');
 	const [nameError, setNameError] = useState<string>();
+	useIntegrationDirty(sourcePid !== undefined || name !== '');
 	const projectsQuery = useProjectPickerQuery(true);
 	const sourceProject = useProjectRoleQuery(sourcePid);
 	const canManageSource = canManageProject(sourceProject.data?.your_role ?? null);
@@ -736,8 +795,8 @@ function CopyView({
 	return (
 		<div className="flex flex-col gap-4">
 			<p className="max-w-3xl text-muted-foreground">
-				Copy an integration's current config from a project you manage. Secrets are re-encrypted for
-				this project; the copy starts its own version history.
+				Copy an integration&apos;s current config from a project you manage. Secrets are
+				re-encrypted for this project; the copy starts its own version history.
 			</p>
 			{/* An errored roster must not masquerade as "no matching projects". */}
 			{projectsQuery.isError ? (
@@ -766,7 +825,7 @@ function CopyView({
 					You need the <code>manager</code> role on both projects to copy an integration.
 				</p>
 			) : sourcePid && (entriesQuery.isError || sourceProject.isError) ? (
-				<p className="text-destructive">Could not load that project's integrations.</p>
+				<p className="text-destructive">Could not load that project&apos;s integrations.</p>
 			) : sourcePid && canManageSource && entriesQuery.data !== undefined ? (
 				entries.length === 0 ? (
 					<p className="text-muted-foreground">That project has no integrations of its own.</p>
@@ -854,12 +913,18 @@ function EditorView({
 }) {
 	const editing = entry !== undefined;
 	const detailQuery = useIntegrationDetailQuery(scope, entry?.id);
-	const detail = detailQuery.data?.detail;
+	const [opened, setOpened] = useState<typeof detailQuery.data>();
+	if (opened && blocksIntegrationEditor(detailQuery)) {
+		setOpened(undefined);
+	} else if (!opened && detailQuery.isFetchedAfterMount && detailQuery.isSuccess) {
+		setOpened(detailQuery.data);
+	}
+	const detail = opened?.detail;
 	if (!kind) {
 		// A stored custom kind may be unavailable after a deployment change.
-		return <p className="text-muted-foreground">This integration's kind is not available.</p>;
+		return <p className="text-muted-foreground">This integration&apos;s kind is not available.</p>;
 	}
-	if (editing && detailQuery.isError) {
+	if (editing && detailQuery.isError && !opened) {
 		return <p className="text-destructive">Could not load this integration. Go back and retry.</p>;
 	}
 	if (editing && detail === undefined) return <Skeleton className="h-40" />;
@@ -869,12 +934,9 @@ function EditorView({
 			scope={scope}
 			kind={kind}
 			initialName={detail?.name ?? ''}
-			initialConfig={
-				(detail?.config as Record<string, unknown> | undefined) ??
-				(buildDefaults(kind.json_schema as JsonSchemaNode) as Record<string, unknown>)
-			}
+			initialConfig={detail?.config ?? asRecord(buildDefaults(kind.json_schema)) ?? {}}
 			entryId={detail?.id}
-			etag={detailQuery.data?.etag}
+			etag={opened?.etag}
 			onDone={onDone}
 		/>
 	);
@@ -902,16 +964,15 @@ function EditorForm({
 	const hints = kind.ui_hints as UiHints;
 	const [name, setName] = useState(initialName);
 	const [config, setConfig] = useState(initialConfig);
-	const [errors, setErrors] = useState<Record<string, string>>({});
+	const [validationMode, setValidationMode] = useState<'save' | 'test' | null>(null);
+	const form = useRef<HTMLFormElement>(null);
+	const [baseline] = useState(() => JSON.stringify({ name: initialName, config: initialConfig }));
+	useIntegrationDirty(JSON.stringify({ name, config }) !== baseline);
 	const createIntegration = useCreateIntegration(scope);
 	const updateIntegration = useUpdateIntegration(scope);
 	const testIntegration = useTestIntegration(scope);
 	const readinessConfig = useMemo(
-		() =>
-			redactSecretsForRequest(schema, pruneForSubmit(schema, config), config) as Record<
-				string,
-				unknown
-			>,
+		() => asRecord(redactSecretsForRequest(schema, pruneForSubmit(schema, config), config)) ?? {},
 		[schema, config],
 	);
 	const debouncedReadinessConfig = useDebouncedValue(readinessConfig);
@@ -922,14 +983,28 @@ function EditorForm({
 	);
 	const isPending = createIntegration.isPending || updateIntegration.isPending;
 
-	const submit = async () => {
-		const nextErrors = validateValue(schema, config, '', true, kind.secret_sources);
-		if (!NAME_RE.test(name.trim())) {
+	const validateDraft = (requireName: boolean) => {
+		const nextErrors = {
+			...validateValue(schema, config, '', true, kind.secret_sources),
+			...validateCodeFields(schema, config, hints),
+		};
+		if (requireName && !NAME_RE.test(name.trim())) {
 			nextErrors.__name = 'Lowercase letters, digits, and hyphens; starting with a letter.';
 		}
-		setErrors(nextErrors);
-		if (Object.keys(nextErrors).length > 0) return;
-		const body = pruneForSubmit(schema, config) as Record<string, unknown>;
+		return nextErrors;
+	};
+	const errors = validationMode ? validateDraft(validationMode === 'save') : {};
+
+	const prepareConfig = ({ requireName = false } = {}) => {
+		setValidationMode(requireName ? 'save' : 'test');
+		return Object.keys(validateDraft(requireName)).length > 0
+			? undefined
+			: asRecord(pruneForSubmit(schema, config));
+	};
+
+	const submit = async () => {
+		const body = prepareConfig({ requireName: true });
+		if (!body) return;
 		try {
 			if (entryId !== undefined) {
 				await updateIntegration.mutateAsync({
@@ -950,11 +1025,13 @@ function EditorForm({
 	};
 
 	const handleTest = async () => {
+		const body = prepareConfig();
+		if (!body) return;
 		try {
 			const result = await testIntegration.mutateAsync({
 				source: 'draft',
 				kind: kind.kind,
-				config: pruneForSubmit(schema, config) as Record<string, unknown>,
+				config: body,
 				...(entryId ? { id: entryId } : {}),
 			});
 			if (result.ok) {
@@ -973,19 +1050,23 @@ function EditorForm({
 
 	return (
 		<form
+			ref={form}
 			className="flex flex-col gap-4"
 			onSubmit={(e) => {
 				e.preventDefault();
 				void submit();
 			}}
 		>
-			<TextField
-				label="Name"
-				placeholder="prod"
-				value={name}
-				onChange={setName}
-				error={errors.__name}
-			/>
+			<FormErrorSummary errors={errors} form={form} />
+			<div data-schema-field="__name">
+				<TextField
+					label="Name"
+					placeholder="prod"
+					value={name}
+					onChange={setName}
+					error={errors.__name}
+				/>
+			</div>
 			{kind.kind === 'iceberg_rest' && (
 				<SqlReadinessChecklist
 					checks={readinessQuery.data}

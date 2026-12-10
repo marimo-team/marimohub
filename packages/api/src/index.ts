@@ -23,6 +23,8 @@ export {
 	CREDENTIAL_HEADERS,
 	isCredentialHeader,
 	forwardHttp,
+	isRuntimeSaveRequest,
+	observeRuntimeSave,
 	sandboxProxyMiddleware,
 	UNSAFE_RESPONSE_HEADERS,
 } from './sandboxProxy';
@@ -35,3 +37,9 @@ export { sweepAppPools } from './appPools';
 export type { ThemeConfig } from '@marimo-hub/core/theme';
 
 export { preparePreviews, sweepPreviews } from './previews';
+export { launchNotebookSession } from './launchNotebookSession';
+export type {
+	NotebookSessionLaunch,
+	SessionAdmission,
+	SessionCreateResult,
+} from './routes/sessions';

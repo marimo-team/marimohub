@@ -76,7 +76,7 @@ function SearchContent({
 		return () => clearTimeout(timer);
 	}, [query, pendingInput, composing]);
 	const kind = params.get('kind') || null;
-	const validKind = kind === null || kinds.includes(kind as SearchKind);
+	const validKind = kind === null || kinds.some((candidate) => candidate === kind);
 	const mode = params.get('mode') ?? 'keyword';
 	const validMode = mode === 'keyword' || (mode === 'hybrid' && semantic);
 	const valid = normalized.length <= 256 && validKind && validMode;
@@ -108,7 +108,9 @@ function SearchContent({
 	const failed = !typing && valid && normalized && result.isError;
 	useSearchHotkey(input);
 	useEffect(() => {
-		if (location.state?.focusSearch === true) input.current?.focus();
+		const state: unknown = location.state;
+		if (state && typeof state === 'object' && 'focusSearch' in state && state.focusSearch === true)
+			input.current?.focus();
 	}, [location.key, location.state]);
 	const update = (key: string, value: string, replace = false) => {
 		setParams(
@@ -135,7 +137,10 @@ function SearchContent({
 		const links = [
 			...(results.current?.querySelectorAll<HTMLAnchorElement>('[data-search-hit]') ?? []),
 		];
-		const current = links.indexOf(document.activeElement as HTMLAnchorElement);
+		const current =
+			document.activeElement instanceof HTMLAnchorElement
+				? links.indexOf(document.activeElement)
+				: -1;
 		if (current !== -1 && event.key === 'Escape') {
 			event.preventDefault();
 			input.current?.focus();

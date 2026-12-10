@@ -10,8 +10,8 @@ import { S3ObjectBrowser } from './index';
 afterEach(() => vi.restoreAllMocks());
 
 it('uses a single attempt and long request timeout for uploads, retaining bounded connection timeouts', async () => {
-	const read = { send: vi.fn(async () => ({})), destroy: vi.fn() };
-	const upload = { send: vi.fn(async () => ({})), destroy: vi.fn() };
+	const read = { send: vi.fn().mockResolvedValue({}), destroy: vi.fn() };
+	const upload = { send: vi.fn().mockResolvedValue({}), destroy: vi.fn() };
 	const factories = vi
 		.spyOn(clients, 'createS3ClientFactory')
 		.mockReturnValueOnce(() => read)

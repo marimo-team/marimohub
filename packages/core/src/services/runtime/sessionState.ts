@@ -52,6 +52,10 @@ export function isTerminal(status: SessionStatus): boolean {
 	return machine.isTerminal(status);
 }
 
+export function isInactive(status: SessionStatus): boolean {
+	return status === 'terminating' || isTerminal(status);
+}
+
 /**
  * The status after applying `event` to `current`, or `null` when the event is a
  * no-op or illegal (including any event on a terminal status), so callers can skip

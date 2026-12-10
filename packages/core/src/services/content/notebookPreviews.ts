@@ -1,3 +1,4 @@
+import { PromiseMemo } from '../../cache';
 import { utcTimestamp } from '../../stringFormats';
 import { z } from 'zod';
 import {
@@ -20,7 +21,7 @@ export const PreviewSourceSchema = z.discriminatedUnion('type', [
 			.min(1)
 			.regex(
 				// Git refs cannot contain ASCII controls or ref-expression operators.
-				// eslint-disable-next-line no-control-regex
+				// oxlint-disable-next-line no-control-regex, unicorn/no-hex-escape -- the pattern is published verbatim in OpenAPI
 				/^(?!@(?:$|\{))(?![-/])(?!.*(?:\.\.|\/\/|@\{|[\x00-\x20\x7f~^:?*[\\]))(?!.*(?:^|\/)\.)(?!.*\.lock(?:\/|$))[^/]+(?:\/[^/]+)*(?<![/.])$/,
 			),
 	}),
@@ -171,3 +172,5 @@ export function previewExpired(record: Pick<NotebookPreview, 'expires_at'>): boo
 export function previewAvailable(record: Pick<NotebookPreview, 'state' | 'expires_at'>): boolean {
 	return record.state === 'active' && !previewExpired(record);
 }
+
+export const previewRecordReads = PromiseMemo.namespace<NotebookPreview>();

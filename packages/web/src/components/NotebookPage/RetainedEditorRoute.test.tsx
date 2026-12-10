@@ -18,11 +18,21 @@ function TestNavigation() {
 	const navigate = useNavigate();
 	return (
 		<>
-			<button onClick={() => void navigate('/projects/p')}>Project</button>
-			<button onClick={() => void navigate('/projects/p/notebooks/a')}>A</button>
-			<button onClick={() => void navigate('/projects/p/notebooks/b')}>B</button>
-			<button onClick={() => void navigate(-1)}>Back</button>
-			<button onClick={() => void navigate('/projects/p/notebooks/a?tab=code#cell')}>Query</button>
+			<button type="button" onClick={() => void navigate('/projects/p')}>
+				Project
+			</button>
+			<button type="button" onClick={() => void navigate('/projects/p/notebooks/a')}>
+				A
+			</button>
+			<button type="button" onClick={() => void navigate('/projects/p/notebooks/b')}>
+				B
+			</button>
+			<button type="button" onClick={() => void navigate(-1)}>
+				Back
+			</button>
+			<button type="button" onClick={() => void navigate('/projects/p/notebooks/a?tab=code#cell')}>
+				Query
+			</button>
 		</>
 	);
 }
@@ -152,6 +162,7 @@ const sessionResponse = (outcome: 'retained' | 'stopped') =>
 			data: {
 				session_id: 'session-a',
 				status: outcome === 'stopped' ? 'terminated' : 'running',
+				can: { attach: true, stop: true },
 				stop: { id: 'attempt', outcome },
 			} as Session,
 		},

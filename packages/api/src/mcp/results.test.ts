@@ -40,7 +40,9 @@ describe('toolError', () => {
 	it('recognizes the AbortError produced by withAbortSignal for a non-error reason', async () => {
 		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 		const signal = AbortSignal.abort('Client cancelled');
-		const error = await withAbortSignal(Promise.resolve(), signal).catch((caught) => caught);
+		const error = await withAbortSignal(Promise.resolve(), signal).catch(
+			(caught: unknown) => caught,
+		);
 
 		expect(toolError(error, { ...context, signal })).toMatchObject({
 			isError: true,
@@ -70,7 +72,7 @@ describe('toolError', () => {
 			isError: true,
 			structuredContent: { code: 'INTERNAL_ERROR', message: 'Internal error' },
 		});
-		expect(log).toHaveBeenCalledTimes(1);
+		expect(log).toHaveBeenCalledOnce();
 		expect(JSON.parse(log.mock.calls[0][0] as string)).toMatchObject({
 			level: 'error',
 			event: 'mcp_tool_error',
@@ -89,6 +91,6 @@ describe('toolError', () => {
 			isError: true,
 			structuredContent: { code: 'INTERNAL_ERROR', message: 'Internal error' },
 		});
-		expect(log).toHaveBeenCalledTimes(1);
+		expect(log).toHaveBeenCalledOnce();
 	});
 });

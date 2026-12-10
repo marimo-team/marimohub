@@ -18,8 +18,9 @@
 		{
 			"customType": "regex",
 			"managerFilePatterns": [
-				"/^images\\/marimo-sandbox\\/Dockerfile$/",
-				"/^scripts\\/test-app-source\\.py$/"
+				"images/marimo-sandbox/Dockerfile",
+				"examples/sandbox-image/Dockerfile",
+				"scripts/test-app-source.py"
 			],
 			"matchStrings": [
 				"ARG MARIMO_VERSION=(?<currentValue>\\d\\S+)",
@@ -48,13 +49,17 @@
 			"ignoreUnstable": false
 		},
 		{
-			"description": "Update the sandbox image on every marimo release without a cooldown",
+			"description": "Group the sandbox marimo pins in one nightly update",
 			"matchDatasources": ["pypi"],
 			"matchPackageNames": ["marimo"],
-			"matchFileNames": ["images/marimo-sandbox/Dockerfile", "scripts/test-app-source.py"],
+			"matchFileNames": [
+				"images/marimo-sandbox/Dockerfile",
+				"examples/sandbox-image/Dockerfile",
+				"scripts/test-app-source.py"
+			],
 			"groupName": "marimo sandbox image",
 			"groupSlug": "marimo-sandbox",
-			"schedule": ["at any time"],
+			"schedule": ["* 0-4 * * *"],
 			"minimumReleaseAge": "0 days"
 		},
 		{

@@ -1,0 +1,240 @@
+import type { LanguageModelCallStartEvent, LanguageModelCallEndEvent } from 'ai';
+import { redactSecrets } from './toolPreview';
+import { messageText } from '@marimo-hub/core/chat';
+import type { ConversationMessage } from '@marimo-hub/core/chat';
+import type { ProjectId } from '@marimo-hub/core';
+import { deploymentState } from '../requestMemo';
+import { KeyedAdmission, withAbortSignal } from '@marimo-hub/core';
+import type { ApiDeps } from '../context';
+import { logEvent } from '../log';
+
+export interface ChatSpan {
+	operation: 'invoke_agent' | 'chat' | 'execute_tool';
+	name: string;
+	start: number;
+	end?: number;
+	attributes: Record<string, string | string[] | number | undefined>;
+	failed?: boolean;
+}
+
+export interface ChatTraceBatch {
+	root: ChatSpan;
+	children: ChatSpan[];
+}
+
+const agentName = 'marimohub.project-chat';
+
+function encodeContent(value: unknown): string | undefined {
+	try {
+		return JSON.stringify(redactSecrets(value));
+	} catch {
+		return undefined;
+	}
+}
+
+export function tokenCount(value: number | undefined): number | undefined {
+	return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function textPart(content: string) {
+	return { type: 'text', content };
+}
+
+type MessagePart =
+	| Extract<LanguageModelCallStartEvent['messages'][number]['content'], unknown[]>[number]
+	| LanguageModelCallEndEvent['content'][number];
+
+function tracePart(part: MessagePart): Record<string, unknown>[] {
+	if (part.type === 'text') return [textPart(part.text)];
+	if (part.type === 'tool-call')
+		return [{ type: 'tool_call', id: part.toolCallId, name: part.toolName, arguments: part.input }];
+	if (part.type === 'tool-result')
+		return [{ type: 'tool_call_response', id: part.toolCallId, response: part.output }];
+	return [];
+}
+
+function traceMessage(role: string, content: string | readonly MessagePart[]) {
+	return {
+		role,
+		parts: typeof content === 'string' ? [textPart(content)] : content.flatMap(tracePart),
+	};
+}
+
+export class ChatTrace {
+	readonly batch: ChatTraceBatch;
+	private readonly models = new Map<string, ChatSpan>();
+	constructor(
+		cid: string,
+		private readonly captureContent: boolean,
+		private readonly submit: (batch: ChatTraceBatch) => void,
+	) {
+		this.batch = {
+			root: {
+				operation: 'invoke_agent',
+				name: agentName,
+				start: Date.now(),
+				attributes: {
+					'gen_ai.agent.name': agentName,
+					'gen_ai.conversation.id': cid,
+				},
+			},
+			children: [],
+		};
+	}
+
+	private startChild(
+		operation: 'chat' | 'execute_tool',
+		name: string,
+		attributes: ChatSpan['attributes'],
+	): ChatSpan {
+		const span = { operation, name, attributes, start: Date.now() };
+		this.batch.children.push(span);
+		return span;
+	}
+
+	turnInput(text: string | undefined) {
+		if (this.captureContent && text !== undefined)
+			this.batch.root.attributes['gen_ai.input.messages'] = encodeContent([
+				traceMessage('user', text),
+			]);
+	}
+
+	turnOutput(message: ConversationMessage | undefined) {
+		if (this.captureContent && message?.role === 'assistant')
+			this.batch.root.attributes['gen_ai.output.messages'] = encodeContent([
+				traceMessage('assistant', messageText(message)),
+			]);
+	}
+
+	modelStart({
+		callId: id,
+		provider,
+		modelId: model,
+		instructions,
+		messages,
+	}: LanguageModelCallStartEvent) {
+		const previous = this.models.get(id);
+		if (previous) {
+			previous.end = Date.now();
+			previous.failed = true;
+		}
+		const span = this.startChild('chat', model, {
+			'gen_ai.request.model': model,
+			'gen_ai.provider.name': provider.replace(/\.chat$/, ''),
+		});
+		if (this.captureContent) {
+			const system =
+				typeof instructions === 'string'
+					? [instructions]
+					: [instructions ?? []].flat().map((message) => message.content);
+			span.attributes['gen_ai.system_instructions'] = encodeContent(system.map(textPart));
+			span.attributes['gen_ai.input.messages'] = encodeContent(
+				messages.map(({ role, content }) => traceMessage(role, content)),
+			);
+		}
+		this.models.set(id, span);
+	}
+
+	modelEnd({ callId, modelId, finishReason, usage, content }: LanguageModelCallEndEvent) {
+		const span = this.models.get(callId);
+		if (!span) return;
+		this.models.delete(callId);
+		span.end = Date.now();
+		span.failed = finishReason === 'error';
+		if (this.captureContent)
+			span.attributes['gen_ai.output.messages'] = encodeContent([
+				{ ...traceMessage('assistant', content), finish_reason: finishReason },
+			]);
+		span.attributes['gen_ai.response.model'] = modelId;
+		span.attributes['gen_ai.response.finish_reasons'] = [finishReason];
+		span.attributes['gen_ai.usage.input_tokens'] = tokenCount(usage.inputTokens);
+		span.attributes['gen_ai.usage.output_tokens'] = tokenCount(usage.outputTokens);
+	}
+
+	tool(name: string, id: string, args: unknown) {
+		const span = this.startChild('execute_tool', name, {
+			'gen_ai.tool.name': name,
+			'gen_ai.tool.call.id': id,
+		});
+		if (this.captureContent) span.attributes['gen_ai.tool.call.arguments'] = encodeContent(args);
+		return (outcome: 'complete' | 'error' | 'uncertain', result?: unknown) => {
+			if (this.captureContent && result !== undefined)
+				span.attributes['gen_ai.tool.call.result'] = encodeContent(result);
+			span.end = Date.now();
+			span.failed = outcome !== 'complete';
+			span.attributes['marimohub.tool.outcome'] = outcome;
+		};
+	}
+
+	finish(outcome: 'complete' | 'error' | 'stopped' | 'timeout' | 'paused') {
+		const { root, children } = this.batch;
+		root.end = Date.now();
+		root.failed = outcome === 'error' || outcome === 'timeout';
+		root.attributes['marimohub.turn.outcome'] = outcome;
+		for (const child of children) {
+			if (child.end === undefined) {
+				child.end = root.end;
+				child.failed = root.failed;
+			}
+		}
+		this.submit(structuredClone(this.batch));
+	}
+}
+
+const capacity = deploymentState(
+	() =>
+		new KeyedAdmission<string>(32, 8, {
+			global: () => new Error('Trace queue full'),
+			perKey: () => new Error('Destination queue full'),
+		}),
+);
+
+let nextWarning = 0;
+function warn(reason: 'discovery' | 'queue_full' | 'delivery') {
+	if (Date.now() < nextWarning) return;
+	nextWarning = Date.now() + 60_000;
+	logEvent({ level: 'warn', event: 'chat_trace_export_unavailable', reason });
+}
+
+export async function startChatTrace(deps: ApiDeps, pid: ProjectId, cid: string) {
+	const endpoints = deps.policy?.chatTraceEndpoints;
+	const send = deps.exportChatTrace;
+	const enqueue = deps.backgroundWork?.tryDefer?.bind(deps.backgroundWork);
+	if (!endpoints?.length || !send || !enqueue || !deps.integrations?.listChatTraceDestinations)
+		return;
+	try {
+		const destinations = await withAbortSignal(
+			deps.integrations.listChatTraceDestinations(pid),
+			AbortSignal.timeout(1000),
+		);
+		if (destinations.length === 0) return;
+		return new ChatTrace(cid, deps.policy?.chatTraceCaptureContent ?? true, (batch) => {
+			for (const destination of destinations) {
+				let release: (() => void) | undefined;
+				try {
+					release = capacity(deps).acquire(`${destination.id}/${destination.revision}`);
+					const queued = enqueue('chat.trace', async () => {
+						try {
+							const settings = await withAbortSignal(
+								destination.open(endpoints),
+								AbortSignal.timeout(3000),
+							);
+							await send(settings, batch);
+						} catch {
+							warn('delivery');
+						} finally {
+							release?.();
+						}
+					});
+					if (queued) continue;
+				} catch {
+					/* Capacity exhausted or the host stopped accepting work. */
+				}
+				release?.();
+				warn('queue_full');
+			}
+		});
+	} catch {
+		warn('discovery');
+	}
+}

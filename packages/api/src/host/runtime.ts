@@ -88,7 +88,10 @@ export async function ensureHostSession(
 		const [holder, activity, extra] = id.slice(DECISION_PREFIX.length).split(':');
 		if (
 			!SessionId.is(holder) ||
-			!['active', 'idle', 'unknown', 'starting'].includes(activity) ||
+			(activity !== 'active' &&
+				activity !== 'idle' &&
+				activity !== 'unknown' &&
+				activity !== 'starting') ||
 			extra !== undefined ||
 			!['cancel', 'takeover', 'temporary'].includes(choice)
 		)
@@ -123,7 +126,7 @@ export async function ensureHostSession(
 								JSON.stringify([project.id, notebook.meta.id, user.id, options.key]),
 							),
 							expected_holder_session_id: holder,
-							expected_activity: activity as 'active' | 'idle' | 'unknown' | 'starting',
+							expected_activity: activity,
 							acknowledge_disruption: true,
 						},
 					});
@@ -247,6 +250,7 @@ export async function callRuntime(
 				sessions: deps.services.sessions,
 				persistWorkspace: deps.sandbox.persistWorkspace,
 				workdir: deps.sandbox.workdir,
+				backgroundWork: deps.backgroundWork,
 				metrics: deps.metrics,
 			}).capture(dirty, sandbox, { includeWorkspace: false });
 			if (captured.critical.status === 'not_required')

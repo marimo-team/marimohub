@@ -4,12 +4,23 @@ import { MemoryRouter } from 'react-router-dom';
 import { toast } from 'sonner';
 import { installMatchMedia, jsonOk, renderWithClient, setupUser } from '@/test/render';
 import { GitHubAccountPage } from './GitHubAccountPage';
-function setup(enabled: boolean, connected: boolean, route = '/account/github') {
+function setup(
+	enabled: boolean,
+	connected: boolean | null,
+	{
+		route = '/account/github',
+		delivery = 'off',
+	}: { route?: string; delivery?: 'off' | 'endpoint' } = {},
+) {
 	installMatchMedia(false);
 	const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
 		init?.method === 'DELETE'
 			? jsonOk({ remote_revocation_confirmed: true })
-			: jsonOk({ enabled, account: { login: 'alice', account_id: '123', connected } }),
+			: jsonOk({
+					enabled,
+					user_token_delivery: delivery,
+					account: connected !== null ? { login: 'alice', account_id: '123', connected } : null,
+				}),
 	);
 	vi.stubGlobal('fetch', fetcher);
 	renderWithClient(
@@ -31,8 +42,23 @@ it('keeps disconnect available when personal mode is disabled', async () => {
 	await setupUser().click(button);
 	expect(fetcher.mock.calls.some((call) => call[1]?.method === 'DELETE')).toBe(true);
 });
+it.each(['off', 'endpoint'] as const)(
+	'discloses %s delivery before connecting',
+	async (delivery) => {
+		setup(true, null, { delivery });
+		expect(await screen.findByRole('button', { name: 'Connect GitHub' })).toBeEnabled();
+		if (delivery === 'endpoint') {
+			expect(
+				screen.getByText(/editors already running with token delivery enabled/),
+			).toBeInTheDocument();
+			expect(screen.queryByText(/GitHub credentials stay on the server/)).toBeNull();
+		} else {
+			expect(screen.getByText(/Editor token delivery is off/)).toBeInTheDocument();
+		}
+	},
+);
 it('shows reconnect and callback failure instructions without exposing tokens', async () => {
-	setup(true, false, '/account/github?connection=failed');
+	setup(true, false, { route: '/account/github?connection=failed' });
 	expect(await screen.findByText(/needs to be replaced/)).toBeInTheDocument();
 	expect(screen.getByText(/could not be completed/)).toBeInTheDocument();
 	expect(screen.getByText(/Verification establishes commit provenance/)).toBeInTheDocument();
@@ -44,12 +70,12 @@ it.each(['POST', 'DELETE'] as const)(
 		installMatchMedia(false);
 		const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
 			init?.method === method
-				? new Response(
-						JSON.stringify({
+				? Response.json(
+						{
 							success: false,
 							error: { code: 'UNAVAILABLE', message: 'GitHub is unavailable; try again' },
-						}),
-						{ status: 503, headers: { 'Content-Type': 'application/json' } },
+						},
+						{ status: 503 },
 					)
 				: jsonOk({
 						enabled: true,

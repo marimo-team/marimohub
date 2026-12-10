@@ -71,7 +71,7 @@ describe('object browse credentials', () => {
 			user,
 		);
 		expect(excluded.federation).toBeUndefined();
-		expect(exchange).toHaveBeenCalledTimes(1);
+		expect(exchange).toHaveBeenCalledOnce();
 	});
 
 	it('single-flights and caches credentials with a usable expiry', async () => {
@@ -92,7 +92,7 @@ describe('object browse credentials', () => {
 			contexts.every((context) => context.federation?.credentials.accessKeyId === 'temporary'),
 		).toBe(true);
 		await makeObjectBrowseContext(deps, project, user, undefined, { integrationId: 'a' });
-		expect(exchange).toHaveBeenCalledTimes(1);
+		expect(exchange).toHaveBeenCalledOnce();
 	});
 
 	it('does not cache credentials without a valid expiry or across integrations', async () => {
@@ -163,7 +163,7 @@ describe('object browse credentials', () => {
 		const failed = await makeObjectBrowseContext(deps, project, user);
 		expect(failed.federation).toBeUndefined();
 		expect(failed.allow_server_ambient).toEqual({ s3: false, gcs: true, azure_blob: true });
-		expect(exchange).toHaveBeenCalledTimes(1);
+		expect(exchange).toHaveBeenCalledOnce();
 	});
 
 	it('does not mint credentials for a project without federation enabled', async () => {

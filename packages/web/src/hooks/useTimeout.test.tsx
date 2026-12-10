@@ -22,9 +22,9 @@ describe('useTimeout', () => {
 		vi.advanceTimersByTime(999);
 		expect(callback).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(1);
-		expect(callback).toHaveBeenCalledTimes(1);
+		expect(callback).toHaveBeenCalledOnce();
 		vi.advanceTimersByTime(5000);
-		expect(callback).toHaveBeenCalledTimes(1);
+		expect(callback).toHaveBeenCalledOnce();
 	});
 
 	it('uses the latest callback without postponing or rearming the timeout', () => {
@@ -33,7 +33,7 @@ describe('useTimeout', () => {
 		const latest = vi.fn();
 		rerender({ callback: latest, delayMs: 1000 });
 		vi.advanceTimersByTime(250);
-		expect(latest).toHaveBeenCalledTimes(1);
+		expect(latest).toHaveBeenCalledOnce();
 		expect(callback).not.toHaveBeenCalled();
 		rerender({ callback, delayMs: 1000 });
 		vi.advanceTimersByTime(2000);
@@ -50,7 +50,7 @@ describe('useTimeout', () => {
 		vi.advanceTimersByTime(999);
 		expect(callback).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(1);
-		expect(callback).toHaveBeenCalledTimes(1);
+		expect(callback).toHaveBeenCalledOnce();
 	});
 
 	it('does not schedule while disabled', () => {
@@ -67,14 +67,14 @@ describe('useTimeout', () => {
 		vi.advanceTimersByTime(1999);
 		expect(callback).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(1);
-		expect(callback).toHaveBeenCalledTimes(1);
+		expect(callback).toHaveBeenCalledOnce();
 	});
 
 	it('schedules a zero delay asynchronously', () => {
 		const { callback } = setup(0);
 		expect(callback).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(0);
-		expect(callback).toHaveBeenCalledTimes(1);
+		expect(callback).toHaveBeenCalledOnce();
 	});
 
 	it('clears the pending timeout on unmount', () => {
@@ -89,6 +89,6 @@ describe('useTimeout', () => {
 		const callback = vi.fn();
 		renderHook(() => useTimeout(callback, 1000), { wrapper: StrictMode });
 		vi.advanceTimersByTime(1000);
-		expect(callback).toHaveBeenCalledTimes(1);
+		expect(callback).toHaveBeenCalledOnce();
 	});
 });

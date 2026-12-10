@@ -36,7 +36,7 @@ The full set of variables:
 | `MARIMOHUB_AI_MODEL`             | yes      | Default model id surfaced to marimo, e.g. `gpt-4o-mini`.                                                                                                                             |
 | `MARIMOHUB_AI_ALLOWED_MODELS`    | no       | Comma-separated allowlist; off-list requests fall back to the default model. Unset allows any model on OpenAI-compatible upstreams; on Bedrock it restricts to `MARIMOHUB_AI_MODEL`. |
 | `MARIMOHUB_AI_UPSTREAM_PROJECT`  | no       | Optional `OpenAI-Project` header forwarded upstream (e.g. W&B Inference `entity/project` attribution).                                                                               |
-| `MARIMOHUB_AI_MAX_TOKENS`        | no       | `[ai] max_tokens` written into the notebook config.                                                                                                                                  |
+| `MARIMOHUB_AI_MAX_TOKENS`        | no       | Output token budget for project chat, SQL generation, and the notebook assistant.                                                                                                    |
 | `MARIMOHUB_AI_RULES`             | no       | `[ai] rules` — custom assistant instructions.                                                                                                                                        |
 | `MARIMOHUB_AI_TOKEN_TTL_SECONDS` | no       | AI session-token lifetime in seconds (default: `3600`). Shorter lifetimes reduce the revocation window.                                                                              |
 
@@ -89,21 +89,45 @@ if the notebook session remains active.
 
 ## Project chat
 
-With managed AI configured, every project gets a **Chat** page: a private, per-user
-assistant that works through the hub's own tools. Conversations belong to the person
-who started them; nobody else can read or change them, and service accounts cannot
-use chat.
+With managed AI enabled, users can start conversations on the project's **Chat** page.
+Only the person who starts a conversation can read or change it. Service accounts cannot use chat.
 
-The assistant has the same tools as the [MCP server](./mcp.md), under the caller's
-project permissions. Read-only tools run without consent, except
-[data discovery tools](./mcp.md#discover-data) that can start compute and send data to the model provider.
+Attach up to four files per message (1.5 MiB each) with the paperclip, drag and drop, or paste.
+Click a thumbnail to enlarge an image. Chat sends PNG, JPEG, and WebP images to the model.
 
-Tools that change something show a consent card: allow once, always allow that kind of action
-in this project, or refuse. Consent cards show the code or source that the call submits.
-Irreversible actions (`update_notebook`, `sync_notebook_source`, `delete_notebook`,
-`stop_session`), `execute_code`, and `create_branch_notebook` always ask.
-Chat can remember consent for the other actions. Manage remembered grants under
-**Permissions** on the chat page or with the `project_conversations` MCP tool.
+Preview CSV and JSON in chat. With your approval, chat copies CSV, JSON, Parquet, or Excel files
+to a temporary path in a notebook session. Deleting the conversation removes its stored attachments.
+
+Chat can launch a new notebook and run its pending cells if you approve the required tools.
+Ask chat to leave it unrun to keep the notebook closed.
+
+**Preview** shows live output before you save. Switch to **Edit** to inspect errors or change code
+in the same session. The pane opens in Preview on first use and remembers your choice in this browser.
+If switching fails, choose **Show full editor**.
+
+Chat offers the hub's [MCP tools](./mcp.md) under your project permissions.
+Most hub reads run without consent. [Data previews](./mcp.md#discover-data)
+ask first because they can start compute and send data to the model provider.
+
+Chat rejects code or source over 20,000 characters so the consent card can show it
+in full. **Always allow** saves your approval for one tool in this project, including
+`execute_code` and `execute_shell`. Irreversible actions, `create_branch_notebook`, and `run_query` ask every time.
+
+For [external MCP tools](./integrations.md#mcp-server), the card shows the server,
+destination, tool, and arguments with credentials masked. Unannotated tools use per-tool
+approval. Tools marked read-only share one approval per server. Tools marked destructive
+always prompt. Editing the integration requires fresh consent. Manage approvals under
+**Permissions** in chat or with `project_conversations`.
+
+Hub and external tools share a limit of 24 calls per turn. If discovery fails,
+chat names the unavailable server and continues.
+
+Each turn inherits the current instructions and skills from active org and project
+[Agent context integrations](./surfaces.md#shared-instructions-and-skills).
+Chat lists skills by name and YAML frontmatter description. It reads the selected
+`SKILL.md` with `load_agent_skill`. The description is optional.
+This context remains subject to deployment rules and tool permissions.
+Claude Code and OpenCode settings apply only to sandbox agents.
 
 Replies keep running if the browser disconnects: a reload re-attaches to the live
 stream on the same instance and otherwise shows the saved progress. Stop requests and
@@ -111,14 +135,13 @@ consent decisions are written to the conversation record, so they reach the inst
 running the turn without session affinity. A stopped or interrupted reply leaves a
 saved task to continue or dismiss.
 
-Earlier turns reach the model as text only; it re-reads what it needs rather than
-replaying old tool results. Stored tool inputs and results are redacted previews:
-credential-like fields and large payloads (code, query results, stdout) are omitted,
-URLs and bearer tokens masked. The observations a saved task keeps for resuming hold
-the payloads but mask credential-like fields and inline secrets. Code or source
-longer than a consent card can show (20,000 characters) is refused rather than
-approved unseen. Any call opens in an inspector that links the notebooks and jobs it
-touched.
+If Python execution fails, the model receives up to the last 3,000 characters of
+redacted stderr, including any traceback there. The transcript shows a short error summary.
+
+The model reads earlier turns as text and can call tools for fresh results. The
+transcript shows redacted tool previews that omit code and large outputs and mask
+credentials and URLs. Saved tasks keep bounded tool results with credentials masked
+so the model can resume. Open a tool call to see the notebooks and jobs it touched.
 
 | Variable                                       | Default | Description                                                         |
 | ---------------------------------------------- | ------- | ------------------------------------------------------------------- |
@@ -126,9 +149,37 @@ touched.
 | `MARIMOHUB_AI_CHAT_TASK_TIMEOUT_SECONDS`       | `300`   | Wall-clock budget for one reply, including tool calls (30–900).     |
 | `MARIMOHUB_AI_CHAT_PERMISSION_TIMEOUT_SECONDS` | `300`   | How long a consent card waits before the call is skipped (30–900).  |
 
-Chat needs a provider with tool calling. On Bedrock, Claude uses Converse; everything
-else uses native tool calling. The Workers example wires no chat model, so it hides the
-Chat page.
+Project chat requires tool calling. Bedrock Claude uses Converse. The Workers example
+has no chat model and hides the Chat page.
+
+Each model call defaults to 8,192 output tokens. Set `MARIMOHUB_AI_MAX_TOKENS` to
+change the budget (maximum 65,536). For direct OpenAI requests, the AI SDK selects the token-limit
+field for the model. Other OpenAI-compatible endpoints receive `max_tokens`.
+
+### Ship deployment skills with your images
+
+Ship the same skill tree at the same absolute path in the hub and sandbox images.
+Set `MARIMOHUB_SKILLS_DIR` to that path on the Node hub. At startup it indexes
+each `SKILL.md` for all project chats. The 16-skill limit applies per integration.
+
+For `anomaly-detection/seasonal-spikes/SKILL.md`, chat lists `seasonal-spikes`
+and its sandbox directory. Use unique names across deployment skills and active
+integrations (1–64 lowercase letters, digits, or hyphens). Each manifest can be
+up to 64 KiB. Keep scripts and references in the skill folder.
+
+From the repository root, set `SKILL_TREE` to your skills folder and export
+`HUB_IMAGE` and `SANDBOX_IMAGE` with your base image references.
+
+```sh
+for target in hub sandbox; do
+  docker build -f examples/deployment-skills/Dockerfile \
+    --build-arg HUB_IMAGE --build-arg SANDBOX_IMAGE \
+    --target "$target" -t "my-$target:skills" "$SKILL_TREE"
+done
+```
+
+Deploy both images. In a live edit session, `execute_shell` can run bundled
+scripts. For scripts that use relative paths, `cd` to the skill directory first.
 
 ## Proxy contract
 

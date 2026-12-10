@@ -1,7 +1,7 @@
 import { bodyLimit } from 'hono/body-limit';
 import { all } from 'better-all';
 import { createRoute, z } from '@hono/zod-openapi';
-import type { Context } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import {
 	ThumbnailMetadataSchema,
 	THUMBNAIL_MAX_BYTES,
@@ -22,6 +22,7 @@ import {
 	loadAuthorizedNotebookMeta,
 	loadVisibleProject,
 	NotebookIdParam,
+	notebookListAccess,
 	ProjectIdParam,
 } from '../shared';
 
@@ -57,11 +58,7 @@ app.openapi(
 		const user = c.get('user');
 		const { pid } = c.req.valid('param');
 		await assertProjectVisible(projects, pid, user, deps);
-		const visible = await notebooks.listNotebooks(pid, {
-			subject: user,
-			policy: deps.policy,
-			resourceSecurity: deps.resourceSecurity,
-		});
+		const visible = await notebooks.listNotebooks(pid, notebookListAccess(deps, user));
 		const data: Record<string, z.infer<typeof ThumbnailMetadataSchema>> = {};
 		for (let offset = 0; offset < visible.length; offset += 32) {
 			Object.assign(
@@ -164,6 +161,10 @@ app.openapi(
 		return c.body(new Uint8Array(await image.bytes()), 200);
 	},
 );
+const limitThumbnailBody: MiddlewareHandler<HonoEnv> = bodyLimit({
+	maxSize: THUMBNAIL_MAX_BYTES,
+	onError: (c) => fail(c, 'PAYLOAD_TOO_LARGE', 'Thumbnail exceeds 3 MB', 413),
+});
 app.openapi(
 	createRoute({
 		method: 'put',
@@ -171,12 +172,7 @@ app.openapi(
 		operationId: 'notebooks.thumbnail.set',
 		tags: ['Notebooks'],
 		summary: 'Upload a custom cropped thumbnail',
-		middleware: [
-			bodyLimit({
-				maxSize: THUMBNAIL_MAX_BYTES,
-				onError: (c) => fail(c, 'PAYLOAD_TOO_LARGE', 'Thumbnail exceeds 3 MB', 413),
-			}),
-		] as const,
+		middleware: [limitThumbnailBody] as const,
 		request: {
 			params: NotebookIdParam,
 			body: {

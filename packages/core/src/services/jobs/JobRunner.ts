@@ -244,7 +244,7 @@ export class JobRunner {
 	private readonly provisioner: SandboxProvisioner;
 	private readonly metrics: Metrics;
 
-	constructor(private deps: JobRunnerDeps) {
+	constructor(private readonly deps: JobRunnerDeps) {
 		this.provisioner = deps.provisioner ?? new SandboxProvisioner(deps.compute);
 		this.metrics = deps.metrics ?? noopMetrics;
 	}
@@ -560,9 +560,12 @@ export class JobRunner {
 			policy.persistSessionEdits && notebook.source.current_version_id
 				? nb.version(run.source_version_id ?? notebook.source.current_version_id)
 				: undefined;
+		const workspacePrefix =
+			syncedPaths?.workspacePrefix ??
+			nb.workspaceAt(notebook.meta.workspace_generation).workspacePrefix;
 		const launchSource = resolveNotebookLaunchSource({
 			entryNotebook,
-			workspacePrefix: syncedPaths?.workspacePrefix ?? nb.workspacePrefix,
+			workspacePrefix,
 			localVersion,
 			localCapture:
 				notebook.source.type === 'local'
@@ -614,6 +617,7 @@ export class JobRunner {
 			startupTimeoutMs: sandbox.startupTimeoutMs,
 			image: context.image,
 			resources: context.computeProfile.resources,
+			computeProfile: context.computeProfile.name,
 			sessionEnv: executionEnv,
 			entryNotebook,
 			launchStrategy: launchStrategy.strategy,
@@ -624,7 +628,7 @@ export class JobRunner {
 			// Never a mount: an unattended sandbox must not write through to the
 			// workspace mirror, and outputs belong under the run prefix only.
 			workspaceLoadMode: 'copy-only' as const,
-			workspacePrefix: syncedPaths?.workspacePrefix,
+			workspacePrefix,
 			workspaceOverlay: launchSource.workspaceOverlay,
 			workspaceRemovePaths: launchSource.workspaceRemovePaths,
 			...pullSourceGitOptions(notebook.source, syncedPaths, pinned?.root_path),

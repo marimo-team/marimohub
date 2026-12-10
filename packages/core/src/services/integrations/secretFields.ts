@@ -1,5 +1,6 @@
 // Encryption uses wildcard field paths rather than array indexes so envelopes
 // remain valid when array entries are reordered.
+import { asRecord, isRecord } from '../../internal/validation';
 import { z } from 'zod';
 import { mapWithConcurrency } from '../../concurrency';
 import { ValidationError } from '../../errors';
@@ -46,19 +47,14 @@ function isSecretBox(value: unknown): value is { $secret: unknown } {
 /** Whether an edit asks to retain the previously stored secret value. */
 export function isKeepMarker(value: unknown): boolean {
 	if (!isSecretBox(value)) return false;
-	const inner = value.$secret as Record<string, unknown> | null;
-	return (
-		typeof inner === 'object' &&
-		inner?.set === true &&
-		(inner.kind === undefined || inner.kind === 'managed')
-	);
+	const inner = asRecord(value.$secret);
+	return inner?.set === true && (inner.kind === undefined || inner.kind === 'managed');
 }
 
 export function isReferenceSecret(value: unknown): value is ReferenceSecretValue {
 	if (!isSecretBox(value)) return false;
-	const inner = value.$secret as Record<string, unknown> | null;
+	const inner = asRecord(value.$secret);
 	return (
-		typeof inner === 'object' &&
 		inner?.kind === 'reference' &&
 		typeof inner.backend === 'string' &&
 		inner.backend.length > 0 &&
@@ -69,17 +65,11 @@ export function isReferenceSecret(value: unknown): value is ReferenceSecretValue
 
 function isManagedStoredSecret(value: unknown): value is ManagedStoredSecretValue {
 	if (!isSecretBox(value)) return false;
-	const inner = value.$secret as Record<string, unknown> | null;
-	const envelope =
-		typeof inner === 'object' && inner !== null
-			? (inner.envelope as Record<string, unknown> | null)
-			: null;
+	const inner = asRecord(value.$secret);
+	const envelope = asRecord(inner?.envelope);
 	return (
-		typeof inner === 'object' &&
 		inner?.kind === 'managed' &&
-		typeof envelope === 'object' &&
-		envelope !== null &&
-		typeof envelope.kek_id === 'string' &&
+		typeof envelope?.kek_id === 'string' &&
 		envelope.alg === 'A256GCM' &&
 		typeof envelope.iv === 'string' &&
 		typeof envelope.ciphertext === 'string'
@@ -93,9 +83,8 @@ function isStoredSecret(value: unknown): value is StoredSecretValue {
 /** Collects every marked secret path from a kind's JSON Schema. */
 export function secretPaths(jsonSchema: Record<string, unknown>): SecretPath[] {
 	const found: SecretPath[] = [];
-	const walk = (node: unknown, path: SecretPath): void => {
-		if (typeof node !== 'object' || node === null) return;
-		const record = node as Record<string, unknown>;
+	const walk = (record: unknown, path: SecretPath): void => {
+		if (!isRecord(record)) return;
 		if (record[SECRET_MARK] === true) {
 			// Dedupe: the same path can surface from several union branches.
 			if (!found.some((p) => p.join('.') === path.join('.'))) found.push(path);
@@ -129,9 +118,9 @@ function expandPath(value: unknown, path: SecretPath): (string | number)[][] {
 				if (Array.isArray(holder)) {
 					holder.forEach((item, i) => next.push({ holder: item, path: [...soFar, i] }));
 				}
-			} else if (typeof holder === 'object' && holder !== null && segment in holder) {
+			} else if (isRecord(holder) && Object.hasOwn(holder, segment)) {
 				next.push({
-					holder: (holder as Record<string, unknown>)[segment],
+					holder: holder[segment],
 					path: [...soFar, segment],
 				});
 			}
@@ -144,17 +133,19 @@ function expandPath(value: unknown, path: SecretPath): (string | number)[][] {
 function getAt(value: unknown, path: (string | number)[]): unknown {
 	let cur = value;
 	for (const seg of path) {
-		if (typeof cur !== 'object' || cur === null) return undefined;
-		cur = (cur as Record<string | number, unknown>)[seg];
+		if (typeof seg === 'number' && Array.isArray(cur)) cur = cur[seg];
+		else if (isRecord(cur) && Object.hasOwn(cur, seg)) cur = cur[seg];
+		else return undefined;
 	}
 	return cur;
 }
 
 function setAt(value: unknown, path: (string | number)[], next: unknown): void {
 	const parent = getAt(value, path.slice(0, -1));
-	if (typeof parent === 'object' && parent !== null) {
-		(parent as Record<string | number, unknown>)[path.at(-1) as string | number] = next;
-	}
+	const key = path.at(-1);
+	if (typeof key === 'number' && Array.isArray(parent)) parent[key] = next;
+	else if (typeof key === 'string' && isRecord(parent) && Object.hasOwn(parent, key))
+		parent[key] = next;
 }
 
 const dotted = (path: readonly (string | number)[]): string => path.join('.');
@@ -182,11 +173,10 @@ export async function sealConfig(options: {
 	check?: (parsed: unknown) => void;
 }): Promise<Record<string, unknown>> {
 	const { schema, paths, authoring, previous, seal, check } = options;
-	const parsed = parseAuthoringWithPlaceholders({ schema, paths, authoring, check });
+	const stored = parseAuthoringWithPlaceholders({ schema, paths, authoring, check });
 
 	// Swap sealed values into the parsed output (which has defaults applied
 	// and unknown keys stripped).
-	const stored = parsed as Record<string, unknown>;
 	for (const path of paths) {
 		for (const concrete of expandPath(stored, path)) {
 			if (getAt(stored, concrete) !== PLACEHOLDER) continue;
@@ -222,7 +212,7 @@ export function parseAuthoringWithPlaceholders(options: {
 	paths: SecretPath[];
 	authoring: Record<string, unknown>;
 	check?: (parsed: unknown) => void;
-}): unknown {
+}): Record<string, unknown> {
 	const { schema, paths, authoring, check } = options;
 	const sanitized = structuredClone(authoring);
 	for (const path of paths) {
@@ -244,6 +234,7 @@ export function parseAuthoringWithPlaceholders(options: {
 	if (!parsed.success) {
 		throw new ValidationError(`Invalid config: ${z.prettifyError(parsed.error)}`);
 	}
+	if (!isRecord(parsed.data)) throw new ValidationError('Integration config must be an object.');
 	check?.(parsed.data);
 	return parsed.data;
 }
@@ -266,13 +257,11 @@ function findPrevious(
 	for (const [i, segment] of path.entries()) {
 		const key = concrete[i];
 		if (segment === '*') {
-			if (!Array.isArray(prev)) return undefined;
+			if (!Array.isArray(prev) || typeof key !== 'number') return undefined;
 			const item = getAt(cur, [key]);
 			const name = isRecord(item) ? item.name : undefined;
 			prev =
-				typeof name === 'string'
-					? prev.find((p) => isRecord(p) && p.name === name)
-					: prev[key as number];
+				typeof name === 'string' ? prev.find((p) => isRecord(p) && p.name === name) : prev[key];
 			cur = item;
 		} else {
 			prev = getAt(prev, [segment]);
@@ -281,10 +270,6 @@ function findPrevious(
 		if (prev === undefined) return undefined;
 	}
 	return isStoredSecret(prev) ? prev : undefined;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null;
 }
 
 /** Redacts ciphertext while retaining external-reference metadata. */
@@ -311,7 +296,8 @@ export function validateStoredConfig(options: {
 }): void {
 	const { schema, paths, stored, check } = options;
 	const parsed = schema.safeParse(placeholderSubstituted(stored, paths));
-	if (!parsed.success) throw new ValidationError('Stored config does not match the kind schema.');
+	if (!parsed.success || !isRecord(parsed.data))
+		throw new ValidationError('Stored config does not match the kind schema.');
 	check?.(parsed.data);
 }
 
@@ -321,11 +307,11 @@ export function validateStoredConfig(options: {
  * verdict) and must not pay for (or depend on) secret resolution. Returns
  * undefined when the config no longer matches the schema.
  */
-export function parseStoredWithPlaceholders(options: {
-	schema: z.ZodType;
+export function parseStoredWithPlaceholders<T>(options: {
+	schema: z.ZodType<T>;
 	paths: SecretPath[];
 	stored: Record<string, unknown>;
-}): unknown {
+}): T | undefined {
 	const parsed = options.schema.safeParse(placeholderSubstituted(options.stored, options.paths));
 	return parsed.success ? parsed.data : undefined;
 }
@@ -449,8 +435,9 @@ export function normalizeStoredConfig(options: {
 	stored: Record<string, unknown>;
 }): Record<string, unknown> {
 	const parsed = options.schema.safeParse(placeholderSubstituted(options.stored, options.paths));
-	if (!parsed.success) throw new ValidationError('Stored config does not match the kind schema.');
-	const normalized = parsed.data as Record<string, unknown>;
+	if (!parsed.success || !isRecord(parsed.data))
+		throw new ValidationError('Stored config does not match the kind schema.');
+	const normalized = parsed.data;
 	for (const path of options.paths) {
 		for (const concrete of expandPath(normalized, path)) {
 			if (getAt(normalized, concrete) === PLACEHOLDER) {

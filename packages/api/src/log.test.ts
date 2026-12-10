@@ -13,10 +13,10 @@ describe('logEvent', () => {
 
 		logEvent({ event: 'session.start', sid: 'sess-1' });
 
-		expect(spy).toHaveBeenCalledTimes(1);
+		expect(spy).toHaveBeenCalledOnce();
 		const line = JSON.parse(spy.mock.calls[0][0] as string) as Record<string, any>;
 		expect(line).toMatchObject({ event: 'session.start', sid: 'sess-1' });
-		expect(typeof line.ts).toBe('string');
+		expect(line.ts).toBeTypeOf('string');
 		expect(() => new Date(line.ts).toISOString()).not.toThrow();
 	});
 
@@ -40,7 +40,7 @@ describe('describeError', () => {
 		const out = describeError(new TypeError('bad arg'));
 		expect(out.name).toBe('TypeError');
 		expect(out.message).toBe('bad arg');
-		expect(typeof out.stack).toBe('string');
+		expect(out.stack).toBeTypeOf('string');
 	});
 
 	it('duck-types vendor fields (code, transportCode, operation) without an SDK import', () => {

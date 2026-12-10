@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { Metrics } from '../../ports/metrics';
 import { createServices } from '../index';
 import { makeProject, makeNotebookMeta } from '../../testing/fixtures';
@@ -31,7 +32,7 @@ describe('MetadataCache fallback keys', () => {
 		await bucket.put('fallback', 'preview');
 		expect(await read()).toBe('preview');
 		expect(await read()).toBe('preview');
-		expect(parse).toHaveBeenCalledTimes(1);
+		expect(parse).toHaveBeenCalledOnce();
 		await bucket.put('primary', 'notebook');
 		expect(await read()).toBe('notebook');
 		await bucket.delete('primary');
@@ -50,8 +51,7 @@ describe('MetadataCache fallback keys', () => {
 		if (warm) await read();
 		const failure = vi.spyOn(bucket, 'get').mockRejectedValueOnce(new Error('unavailable'));
 		await expect(read()).rejects.toThrow('unavailable');
-		expect(failure).toHaveBeenCalledTimes(1);
-		expect(failure).toHaveBeenCalledWith('primary');
+		expect(failure).toHaveBeenCalledExactlyOnceWith('primary');
 		expect(await read()).toBe('preview');
 	});
 });
@@ -83,7 +83,12 @@ describe('MetadataCache validated reads', () => {
 		const bucket = new MemoryBucket();
 		await bucket.put('meta', JSON.stringify({ tags: ['a'] }));
 		const cache = new MetadataCache<{ tags: string[] }>(bucket);
-		const read = () => cache.read(['meta'], (object) => object.json(), 'validated');
+		const read = () =>
+			cache.read(
+				['meta'],
+				(object) => object.json().then(z.object({ tags: z.array(z.string()) }).parse),
+				'validated',
+			);
 		(await read())!.tags.push('miss');
 		const hit = await read();
 		expect(hit).toEqual({ tags: ['a'] });
@@ -103,7 +108,7 @@ it('uses one GET on validated hits and changes, and evicts missing records', asy
 	expect(await read()).toBe('first');
 	expect(await read()).toBe('first');
 	expect(get).toHaveBeenLastCalledWith('meta', { ifNoneMatch: first.etag });
-	expect(parse).toHaveBeenCalledTimes(1);
+	expect(parse).toHaveBeenCalledOnce();
 	await bucket.put('meta', 'second');
 	expect(await read()).toBe('second');
 	expect(get).toHaveBeenCalledTimes(3);
@@ -120,7 +125,12 @@ describe('MetadataCache failure and race handling', () => {
 	it('does not serve a cached fallback after primary parsing fails', async () => {
 		const bucket = new MemoryBucket();
 		const cache = new MetadataCache<{ role: string }>(bucket);
-		const read = () => cache.read(['primary', 'fallback'], (object) => object.json(), 'validated');
+		const read = () =>
+			cache.read(
+				['primary', 'fallback'],
+				(object) => object.json().then(z.object({ role: z.string() }).parse),
+				'validated',
+			);
 		await bucket.put('fallback', '{"role":"viewer"}');
 		expect(await read()).toEqual({ role: 'viewer' });
 		await bucket.put('primary', '{');

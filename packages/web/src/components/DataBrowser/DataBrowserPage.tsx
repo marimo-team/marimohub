@@ -170,11 +170,15 @@ function useDataBrowserPageState() {
 
 	const selected = dataIntegrations.find((entry) => entry.id === iid);
 	const selectedKind = selected ? kindsByName.get(selected.kind) : undefined;
+	const selectedCapability = useBrowseCapabilityQuery(pid!, iid ?? '', selected !== undefined);
 	const selectedNotebookInfo = selected
-		? integrationNotebookInfo(selected, selectedKind)
+		? integrationNotebookInfo(
+				selected,
+				selectedKind,
+				selectedCapability.data?.surfaces.personal_sign_in,
+			)
 		: undefined;
 	const requestedSurface = searchParams.get('surface');
-	const selectedCapability = useBrowseCapabilityQuery(pid!, iid ?? '', selected !== undefined);
 	const querySurface = selectedCapability.data?.surfaces.query;
 	const canManageQueries = project.your_role === 'manager' || project.your_role === 'admin';
 	const querySurfaceAvailable =
@@ -428,6 +432,8 @@ export default function DataBrowserPage() {
 									rootKind={selectedObjectCapability.root_kind}
 									uriScheme={selectedObjectCapability.uri_scheme}
 								/>
+							) : selectedCapability.isPending ? (
+								<Skeleton className="h-full min-h-96 w-full" />
 							) : (
 								<EmptyState
 									icon={<Folder />}
@@ -435,10 +441,19 @@ export default function DataBrowserPage() {
 									description={
 										selectedCapability.error
 											? errorMessage(selectedCapability.error)
-											: (selectedObjectCapability?.reason ?? 'Checking object-store access…')
+											: selectedObjectCapability?.reason
 									}
 								/>
 							)
+						) : selected &&
+						  (selected.kind === 'pyspark' || selected.kind === 'iceberg_rest') &&
+						  !selectedCapability.data ? (
+							<LoadState
+								depth={0}
+								error={selectedCapability.error ?? undefined}
+								pending={selectedCapability.isFetching}
+								onRetry={() => void selectedCapability.refetch()}
+							/>
 						) : selected && selectedKind && selectedNotebookInfo ? (
 							<NotebookIntegrationDetail
 								projectId={pid!}
@@ -522,7 +537,7 @@ function NotebookIntegrationDetail({
 				<OpenInNotebookButton
 					projectId={projectId}
 					notebook={notebook}
-					label="Create PySpark Notebook"
+					label={kind.kind === 'pyspark' ? 'Create PySpark Notebook' : 'Create Iceberg Notebook'}
 					className="w-full sm:w-auto"
 				/>
 			</header>
@@ -545,7 +560,7 @@ function NotebookIntegrationDetail({
 				</section>
 			)}
 
-			<NotebookSnippet snippet={info.snippet} title="PySpark Connection Code" />
+			<NotebookSnippet snippet={info.snippet} title="Connection Code" />
 		</article>
 	);
 }
@@ -1014,7 +1029,9 @@ function TableDetail({
 				</tbody>
 			</table>
 			{columns.length === 0 && (
-				<p className="text-xs text-muted-foreground">No columns match "{columnFilter}".</p>
+				<p className="text-xs text-muted-foreground">
+					No columns match &quot;{columnFilter}&quot;.
+				</p>
 			)}
 		</div>
 	);
@@ -1126,7 +1143,9 @@ function TableDetailTabs({
 	return (
 		<Tabs
 			selectedKey={tab}
-			onSelectionChange={(key) => setTab(key as 'schema' | 'preview')}
+			onSelectionChange={(key) => {
+				if (key === 'schema' || key === 'preview') setTab(key);
+			}}
 			className="flex flex-col gap-4"
 		>
 			<TabList aria-label="Table details" className="flex border-b border-input">

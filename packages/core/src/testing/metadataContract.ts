@@ -1,3 +1,5 @@
+import type { BucketObjectBody, BucketGetOptions, BucketGetResult } from '../ports/bucket';
+import { z } from 'zod';
 import { describe, expect, it, vi } from 'vitest';
 import type { HubStorage } from '../ports/metadata';
 import { createServices } from '../services';
@@ -260,7 +262,9 @@ export function metadataCompositionContract(
 			const deleted = await storage.metadata.get(
 				paths.project(destination.id).notebook(notebook.id).meta,
 			);
-			expect((await deleted!.json<{ status: string }>()).status).toBe('deleted');
+			expect((await deleted!.json().then(z.object({ status: z.string() }).parse)).status).toBe(
+				'deleted',
+			);
 		});
 		it('enforces private conversation ownership after reopening services', async () => {
 			const { storage, project } = await fixture();
@@ -510,13 +514,16 @@ export function atomicMetadataContract(makeStorage: () => Promise<HubStorage>): 
 export async function benchmarkMetadataCohort(storage: HubStorage, samples = 30) {
 	const counters = { calls: 0, writtenBytes: 0, readBytes: 0, transactions: 0, sessionPages: 0 };
 	function counted(bucket: HubStorage['metadata']): HubStorage['metadata'] {
+		function get(key: string): Promise<BucketObjectBody | null>;
+		function get(key: string, options?: BucketGetOptions): Promise<BucketGetResult>;
+		async function get(key: string, options?: BucketGetOptions) {
+			counters.calls++;
+			const object = await bucket.get(key, options);
+			if (object && !('notModified' in object)) counters.readBytes += object.size;
+			return object;
+		}
 		return {
-			get: (async (...args: Parameters<HubStorage['metadata']['get']>) => {
-				counters.calls++;
-				const object = await bucket.get(...args);
-				if (object && !('notModified' in object)) counters.readBytes += object.size;
-				return object;
-			}) as HubStorage['metadata']['get'],
+			get,
 			head: (key) => {
 				counters.calls++;
 				return bucket.head(key);

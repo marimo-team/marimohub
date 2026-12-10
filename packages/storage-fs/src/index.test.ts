@@ -22,7 +22,7 @@ import { FsStorage } from './index';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
 	const actual = await importOriginal<typeof fsp>();
-	return { ...actual, utimes: vi.fn(actual.utimes) };
+	return { ...actual, open: vi.fn(actual.open), utimes: vi.fn(actual.utimes) };
 });
 
 const tmpRoots: string[] = [];
@@ -53,6 +53,21 @@ metadataCompositionContract('filesystem bucket', async () =>
 );
 
 describe('FsStorage', () => {
+	it('reads a complete version when an existing key is replaced during get', async () => {
+		const bucket = new FsStorage({ root: makeRoot() });
+		await bucket.put('head.json', 'first');
+		const open = vi.mocked(fsp.open);
+		const openFile = open.getMockImplementation()!;
+		open.mockImplementationOnce(async (...args) => {
+			const handle = await openFile(...args);
+			await bucket.put('head.json', 'second');
+			return handle;
+		});
+
+		const object = await bucket.get('head.json');
+		expect(['first', 'second']).toContain(await object?.text());
+	});
+
 	it('reads metadata and validates conditional writes without reading the existing body', async () => {
 		const root = makeRoot();
 		const bucket = new FsStorage({ root });

@@ -860,6 +860,33 @@ Service accounts cannot connect an account, so they cannot publish.
 Pull sync, previews, and background jobs retain the App identity.
 You can combine either mode with [local Git identity](#local-git-identity).
 
+### Draft a pull request from the terminal
+
+With personal GitHub publishing enabled, you or your agent can draft a PR from a persistent GitHub editor in the reference sandbox image.
+
+```sh
+marimohub publish --title "Update the revenue dashboard" --body-file /tmp/pr.md
+```
+
+Keep the description file outside the repository, or use `--body-file -` to read from stdin.
+
+1. Open the printed link or select **Review pull request** in the editor.
+2. Review the branch and changed files. Edit the title and description as needed.
+3. Select **Publish as @username** to publish with your connected GitHub account.
+
+If the workspace changes, rerun the command after any active confirmation ends.
+Working notebooks save to their branch first. Existing PRs keep their title and description.
+
+Keep the review page open to keep the session active. After a failed attempt, you or another
+authorized reviewer can retry from the same link with your own connected account. An interrupted
+attempt expires five minutes after its last renewal. The branch must still match the reviewed save.
+
+GitHub creates PRs by branch name. A concurrent push can leave a draft PR even when the hub
+reports a conflict. Check the branch and PR on GitHub before retrying.
+
+The link shows the published PR until the request is dismissed or replaced, or the session
+record is removed. The PR remains on GitHub.
+
 ### Configuration and account connection
 
 1. Configure a [GitHub App](configuration.md#github-app) with Contents and Pull requests read/write permissions.
@@ -882,10 +909,11 @@ A concurrent target change stops publication. Modifications to executable files,
 Personal commits omit hub coauthor trailers. Local commits, ancestors, and merge commits have no signing guarantee from this configuration.
 GitHub labels also depend on vigilant mode and repository policy.
 
-Retries retain their original connection and verification requirement. A replacement connection cannot take over an unfinished operation.
-If the original connection is unusable, start a new operation from the saved recovery payload.
-A [working notebook](#working-notebooks) pull request pins its actor immediately before the hub sends it to GitHub.
-Before that point, any project manager can retry a failed request. Afterward, the actor cannot change.
-The hub reuses the user's GitHub token for up to 30 seconds per publish operation.
-A disconnect or suspension can therefore take up to 30 seconds to stop an active publication.
+Retries use the original author’s recorded connection and verification requirement. If that
+connection is unusable, start a new operation from the saved recovery payload.
+Any project manager can retry a working-notebook PR before dispatch. For takeover after
+dispatch, see [terminal PR review](#draft-a-pull-request-from-the-terminal).
+
+The hub caches the user’s token for up to 30 seconds per publish operation. Disconnecting
+or suspending the user can take that long to stop an active publication.
 See [Security](security.md#personal-github-publishing) for trust boundaries and [Operations](operations.md#personal-github-credentials) for configuration changes and recovery.

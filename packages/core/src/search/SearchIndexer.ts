@@ -149,7 +149,7 @@ export class SearchIndexer {
 				signal,
 				loaded.verifiedAt ? previous : null,
 			);
-			const oldDocuments = new Set(previous?.documents ?? []);
+			const oldDocuments = new Set(previous?.documents);
 			const reused = page.documents.filter((document) => oldDocuments.has(document)).length;
 			this.metrics.increment('search.documents.reused', reused, { source: source.id });
 			this.metrics.increment('search.documents.read', page.documents.length - reused, {
@@ -480,7 +480,7 @@ export class SearchIndexer {
 		signal.throwIfAborted();
 		const expired = pages.objects.filter(
 			(page) =>
-				Date.now() - page.uploaded.getTime() > 24 * 3600_000 &&
+				Date.now() - page.uploaded.getTime() > 24 * 3_600_000 &&
 				!state.pages.some((id) => page.key === paths.page(id)),
 		);
 		if (expired.length === 0) return;

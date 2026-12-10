@@ -637,7 +637,7 @@ describe('GitHub preview cancellation', () => {
 
 describe('GitHub source suggestion cancellation', () => {
 	const cases = [
-		{ method: 'listBranches', query: '', path: '/branches?per_page=100', payload: [] },
+		{ method: 'listBranches', query: '', path: '/branches?per_page=100&page=1', payload: [] },
 		{ method: 'listCommits', query: '', path: '/commits?per_page=100', payload: [] },
 		{
 			method: 'listCommits',
@@ -812,7 +812,7 @@ describe('GitHub Enterprise reader', () => {
 			{ value: commit, commit, label: `${commit.slice(0, 12)} Initial` },
 		]);
 		expect(requested).toEqual([
-			'/api/v3/repos/owner/repo/branches?per_page=100',
+			'/api/v3/repos/owner/repo/branches?per_page=100&page=1',
 			'/api/v3/repos/owner/repo/commits?per_page=100',
 		]);
 	});

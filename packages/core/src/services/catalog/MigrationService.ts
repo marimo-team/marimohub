@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { asRecord } from '../../internal/validation';
 import { utcTimestamp } from '../../stringFormats';
 import { createSnapshotId } from '../../ids';
 import { logEvent } from '../../logs';
@@ -59,7 +60,7 @@ export class MigrationService {
 	private readonly failures = new Map<string, { count: number; retryAt: number }>();
 
 	constructor(
-		private bucket: Bucket,
+		private readonly bucket: Bucket,
 		migrations: readonly BackgroundMigration[],
 		private readonly retired: readonly MigrationDescriptor[] = [],
 	) {
@@ -202,11 +203,17 @@ export class MigrationService {
 	}
 
 	private async readCompleted(): Promise<void> {
+		let failure: { error: unknown } | undefined;
 		for (const migration of this.migrations) {
 			if (this.completed.has(migration.id) || !this.ready(migration.id)) continue;
-			const { state } = await this.readState(migration.id);
-			if (state?.status === 'complete') this.completed.add(migration.id);
+			try {
+				const { state } = await this.readState(migration.id);
+				if (state?.status === 'complete') this.completed.add(migration.id);
+			} catch (error) {
+				failure ??= { error };
+			}
 		}
+		if (failure) throw failure.error;
 	}
 
 	private async readState(id: string): Promise<{ state?: MigrationState; etag?: string }> {
@@ -349,7 +356,8 @@ export class MigrationService {
 				});
 			return true;
 		} catch (error) {
-			if (!signal?.aborted || ['TimeoutError', 'LoopDeadlineError'].includes(signal.reason?.name)) {
+			const abortName = asRecord(signal?.reason)?.name;
+			if (!signal?.aborted || abortName === 'TimeoutError' || abortName === 'LoopDeadlineError') {
 				pending.waiting_reason = undefined;
 				pending.failure = {
 					code: signal?.aborted ? 'timeout' : 'migration_failed',

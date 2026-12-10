@@ -123,8 +123,8 @@ export class TokenService {
 	>();
 
 	constructor(
-		private bucket: Bucket,
-		private identities: IdentityService,
+		private readonly bucket: Bucket,
+		private readonly identities: IdentityService,
 	) {}
 
 	async create(input: CreateTokenInput, userId: UserId): Promise<CreatedToken> {
@@ -217,17 +217,26 @@ export class TokenService {
 	 * disclosed.
 	 */
 	async revoke(userId: UserId, tokenId: TokenId): Promise<void> {
-		const obj = await this.bucket.get(paths.token(tokenId));
-		// A corrupt record can't prove ownership and already fails `verify`, so treat
-		// it as not-found rather than 500ing a security-relevant "make it stop
-		// working" call.
-		const record = obj ? await parseTokenBody(obj, paths.token(tokenId)) : null;
-		if (!record || record.user_id !== userId) {
+		if (!(await this.readOwnedToken(userId, tokenId))) {
 			throw new NotFoundError(`Token ${tokenId} not found`);
 		}
 		await this.bucket.delete(paths.token(tokenId));
 		// Same-process revocation is immediate; other replicas age out via the TTL.
 		this.cache.delete(tokenId);
+	}
+
+	/** Check the issuing PAT of an already authenticated, delegated credential. */
+	async isActiveFor(userId: UserId, id: string | undefined): Promise<boolean> {
+		if (!id || !TokenId.is(id)) return false;
+		const record = await this.readOwnedToken(userId, id);
+		return record !== null && isLive(record, Date.now());
+	}
+
+	private async readOwnedToken(userId: UserId, id: TokenId): Promise<Token | null> {
+		const key = paths.token(id);
+		const obj = await this.bucket.get(key);
+		const record = obj && (await parseTokenBody(obj, key));
+		return record?.user_id === userId ? record : null;
 	}
 
 	/**
@@ -258,7 +267,7 @@ export class TokenService {
 		if (!timingSafeEqual(presented, encoder.encode(record.hash))) return null;
 
 		// Expired when the deadline is now or already past.
-		if (record.expires_at !== undefined && new Date(record.expires_at).getTime() <= Date.now()) {
+		if (!isLive(record, Date.now())) {
 			this.cache.delete(tokenId);
 			return null;
 		}

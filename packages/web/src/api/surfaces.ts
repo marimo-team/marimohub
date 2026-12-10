@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import { sleep } from '@marimo-hub/core/duration';
 import { useMutation, useMutationState } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
@@ -24,6 +25,11 @@ interface StopSurfaceVariables {
 interface SurfaceActionState {
 	sessionId: string;
 	surface: Surface;
+}
+
+function pendingSurface(value: unknown): SecondarySurfaceId | undefined {
+	const id = asRecord(value)?.surfaceId;
+	return id === 'vscode' || id === 'opencode' ? id : undefined;
 }
 
 function surfaceParams(projectId: string, notebookId: string, variables: StopSurfaceVariables) {
@@ -104,13 +110,13 @@ export function useSurfaceActions(projectId: string, notebookId: string) {
 	const starting = new Set(
 		useMutationState({
 			filters: { mutationKey: startKey, status: 'pending', exact: true },
-			select: (mutation) => (mutation.state.variables as StartSurfaceVariables).surfaceId,
+			select: (mutation) => pendingSurface(mutation.state.variables),
 		}),
 	);
 	const stopping = new Set(
 		useMutationState({
 			filters: { mutationKey: stopKey, status: 'pending', exact: true },
-			select: (mutation) => (mutation.state.variables as StopSurfaceVariables).surfaceId,
+			select: (mutation) => pendingSurface(mutation.state.variables),
 		}),
 	);
 

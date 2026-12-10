@@ -4,22 +4,27 @@
  * the two can depend on it without forming an import cycle.
  */
 import { ANNOTATION_NAME, validateAnnotationKey } from '@marimo-hub/compute-commons';
-export { validateIngressAnnotations, parseIngressAnnotations } from '@marimo-hub/compute-commons';
+export {
+	remainingAnnotationBytes,
+	validateIngressAnnotations,
+	parseIngressAnnotations,
+} from '@marimo-hub/compute-commons';
 import type { Millis } from '@marimo-hub/core/duration';
 import type { SandboxExposureMode } from '@marimo-hub/core/ports/sandbox-exposure';
 import type { SandboxId } from '@marimo-hub/core/ids';
 import type { SandboxNotebook } from '@marimo-hub/core/ports/sandbox';
 import type { KubernetesPodTemplate } from './podTemplate';
 
-/** Label marking resources THIS deployment owns (selection + discovery/cleanup). */
-export const MANAGED_BY_LABEL = 'app.kubernetes.io/managed-by';
-export const MANAGED_BY_VALUE = 'marimohub';
-/** Annotation that carries the verbatim `SandboxId` for `listActive()` mapping. */
-export const SANDBOX_ID_ANNOTATION = 'marimohub.io/sandbox-id';
-export const SANDBOX_NAME_LABEL = 'marimohub.io/sandbox-name';
-export const NOTEBOOK_TITLE_ANNOTATION = 'marimohub.io/notebook-title';
-export const NOTEBOOK_ID_LABEL = 'marimohub.io/notebook-id';
-export const PROJECT_ID_LABEL = 'marimohub.io/project-id';
+export {
+	MANAGED_BY_VALUE,
+	MANAGED_BY_LABEL,
+	SANDBOX_NAME_LABEL,
+	PROJECT_ID_LABEL,
+	NOTEBOOK_ID_LABEL,
+	SANDBOX_ID_ANNOTATION,
+	NOTEBOOK_TITLE_ANNOTATION,
+	COMPUTE_PROFILE_ANNOTATION,
+} from './podMetadata';
 export const KERNEL_CONTAINER_NAME = 'marimo';
 
 /** `imagePullPolicy` for the kernel container. See `defaultImagePullPolicy`. */
@@ -49,7 +54,12 @@ export function resolveIngressTlsMode(
 ): ResolvedIngressTlsMode {
 	const normalized = mode?.trim().toLowerCase();
 	if (!normalized) return tlsSecretName ? 'secret' : 'controller-default';
-	if (!['disabled', 'default', 'controller-default', 'secret'].includes(normalized)) {
+	if (
+		normalized !== 'disabled' &&
+		normalized !== 'default' &&
+		normalized !== 'controller-default' &&
+		normalized !== 'secret'
+	) {
 		throw new Error(
 			`invalid ingress TLS mode "${mode}" (expected disabled, controller-default, default, or secret)`,
 		);
@@ -61,7 +71,7 @@ export function resolveIngressTlsMode(
 	if (resolved !== 'secret' && tlsSecretName) {
 		throw new Error(`ingress TLS mode "${normalized}" conflicts with a TLS secret name`);
 	}
-	return resolved as ResolvedIngressTlsMode;
+	return resolved;
 }
 
 export function validateIngressHostnameTemplate(
@@ -190,6 +200,8 @@ export interface K8sExecResult {
 /** Everything `ensure()` needs to materialise a session's Pod/Service and optional Ingress. */
 export interface EnsureSandboxOptions {
 	notebook?: SandboxNotebook;
+	/** Compute profile name, recorded on the Pod so resource usage can be grouped by profile. */
+	computeProfile?: string;
 	podTemplate?: KubernetesPodTemplate;
 	/** Deterministic resource name (`mh-<sanitized id>`); also the Pod name for exec. */
 	name: string;
@@ -259,6 +271,13 @@ export interface K8sExecOptions {
  * seam: tests pass an in-memory fake, production passes the real client.
  */
 export interface K8sClient {
+	setNotebookIdentity(
+		name: string,
+		sandboxId: SandboxId,
+		uid: string,
+		notebook: SandboxNotebook,
+		signal: AbortSignal,
+	): Promise<void>;
 	/**
 	 * Read the Pod and create it only if absent; reconcile Service and Ingress routes.
 	 * `createdPod` is false on reconnect, including a create lost to another writer.

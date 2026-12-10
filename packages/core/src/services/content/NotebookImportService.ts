@@ -28,6 +28,7 @@ import {
 } from '../../integrations/workspaceIgnore';
 import { deleteByPrefix, listAllObjects } from '../catalog/storage';
 import { withCasRetry } from '../catalog/cas';
+import type { CatalogService } from '../catalog/CatalogService';
 import type { NotebookService } from './NotebookService';
 import { decodeUtf8PreservingBom } from '../../text';
 
@@ -42,6 +43,7 @@ export const ImportNotebookInputSchema = z.object({
 	entry_notebook: z.string().min(1),
 	title: z.string().trim().min(1),
 	base_image: z.string().optional(),
+	app_base_image: z.string().optional(),
 	compute_profile: z.string().optional(),
 });
 export type ImportNotebookInput = z.infer<typeof ImportNotebookInputSchema>;
@@ -56,17 +58,22 @@ export const NotebookImportItemSchema = z.object({
 	notebook_id: NotebookIdSchema,
 	attempts: z.array(NotebookIdSchema),
 	state: z.enum(['preparing', 'publishing', 'complete', 'expired']),
+	purge_publication: z.literal(true).optional(),
 	notebook: NotebookMetaSchema.optional(),
 	lease_until: z.number(),
 });
 type NotebookImportItem = z.infer<typeof NotebookImportItemSchema>;
 
-type ImportSettings = Pick<ImportNotebookInput, 'base_image' | 'compute_profile'>;
+type ImportSettings = Pick<
+	ImportNotebookInput,
+	'base_image' | 'app_base_image' | 'compute_profile'
+>;
 
 export class NotebookImportService {
 	constructor(
-		private bucket: Bucket,
-		private notebooks: NotebookService,
+		private readonly bucket: Bucket,
+		private readonly notebooks: NotebookService,
+		private readonly catalog: CatalogService,
 	) {}
 
 	async prepare(projectId: ProjectId, bytes: Uint8Array, actor: UserId) {
@@ -236,7 +243,17 @@ export class NotebookImportService {
 		}
 		let meta: NotebookMeta;
 		try {
-			meta = await this.notebooks.publishImportNotebook(projectId, claimed.notebook_id, actor);
+			meta = await this.notebooks.publishImportNotebook(
+				projectId,
+				claimed.notebook_id,
+				actor,
+				async () => {
+					const obj = await this.bucket.get(key);
+					const item = obj && (await readStored(NotebookImportItemSchema, obj, key));
+					if (item?.state !== 'publishing' || item.notebook_id !== claimed.notebook_id)
+						throw new ImportRestartRequiredError('Import expired; choose the folder again');
+				},
+			);
 		} catch (error) {
 			if (!(error instanceof NotFoundError)) throw error;
 			await this.settle(key, claimed.notebook_id, (current) => ({
@@ -309,8 +326,12 @@ export class NotebookImportService {
 					const currentObject = await this.bucket.get(itemObject.key);
 					if (!currentObject) return null;
 					const current = await readStored(NotebookImportItemSchema, currentObject, itemObject.key);
-					if (current.state === 'preparing') {
-						const next = { ...current, state: 'expired' as const };
+					if (current.state === 'preparing' || (purge && current.state === 'publishing')) {
+						const next = {
+							...current,
+							state: 'expired' as const,
+							...(current.state === 'publishing' && { purge_publication: true as const }),
+						};
 						await cas.put(itemObject.key, JSON.stringify(next), {
 							onlyIfEtagMatches: currentObject.etag,
 						});
@@ -319,23 +340,32 @@ export class NotebookImportService {
 					return current;
 				});
 				if (!item) continue;
+				let published = item.state === 'complete' || item.state === 'publishing';
+				if (item.purge_publication) {
+					// Advance the catalog CAS after expiring the receipt. Any in-flight append
+					// either already won or must check the expired receipt on its retry.
+					const snapshot = await this.catalog.mutateSnapshot(
+						'notebook.import.expire',
+						item.actor,
+						(snap) => ({ ...snap }),
+						{ project_id: projectId, notebook_id: item.notebook_id },
+					);
+					published =
+						snapshot.projects
+							.find((p) => p.id === projectId)
+							?.notebooks.some((nb) => nb.id === item.notebook_id) ?? false;
+					if (!published)
+						logOperationalError(
+							'notebook_import_publish_abandoned',
+							{ projectId, importId: id, notebookId: item.notebook_id },
+							new Error('Notebook import publication did not complete before purge'),
+						);
+				}
 				for (const notebookId of item.attempts) {
-					if (
-						notebookId === item.notebook_id &&
-						(item.state === 'publishing' || item.state === 'complete')
-					)
-						continue;
+					if (notebookId === item.notebook_id && published) continue;
 					await deleteByPrefix(this.bucket, `${project.notebook(notebookId).base}/`);
 				}
 				if (item.state !== 'publishing') continue;
-				if (purge) {
-					logOperationalError(
-						'notebook_import_publish_abandoned',
-						{ projectId, importId: id, notebookId: item.notebook_id },
-						new Error('Notebook import publication did not complete before purge'),
-					);
-					continue;
-				}
 				try {
 					await this.publish(projectId, id, item.input, item.actor);
 				} catch (error) {

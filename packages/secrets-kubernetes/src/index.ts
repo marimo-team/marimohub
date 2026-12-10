@@ -21,7 +21,7 @@ export {
 } from './policy';
 export type { KubernetesSecretPolicy } from './policy';
 
-export const INTEGRATION_SECRET_LABEL = 'marimohub.io/integration-secret';
+export const INTEGRATION_SECRET_LABEL = 'hub.marimo.io/integration-secret';
 
 export interface KubernetesSecretSnapshot {
 	metadata?: {
@@ -48,7 +48,7 @@ interface AllowedSecret {
 }
 
 interface CacheEntry {
-	secret: KubernetesSecretSnapshot;
+	snapshot: Promise<KubernetesSecretSnapshot>;
 	expires: number;
 }
 
@@ -91,7 +91,8 @@ export class KubernetesSecretResolver implements SecretResolver {
 
 	async resolve(ref: SecretRef, context: SecretResolutionContext): Promise<string> {
 		const locator = parseKubernetesSecretLocator(ref.locator);
-		const policy = this.allowedSecrets.get(secretCacheKey(locator.namespace, locator.name));
+		const cacheKey = secretCacheKey(locator.namespace, locator.name);
+		const policy = this.allowedSecrets.get(cacheKey);
 		if (!policy) {
 			throw new SecretResolutionError(
 				'forbidden',
@@ -100,15 +101,7 @@ export class KubernetesSecretResolver implements SecretResolver {
 		}
 		assertOwnerAuthorized(policy, context);
 
-		const cacheKey = secretCacheKey(locator.namespace, locator.name);
-		const secret = await this.fetchForOperation(context, locator.namespace, locator.name);
-		try {
-			assertOptedIn(secret);
-		} catch (error) {
-			this.cache.delete(cacheKey);
-			this.operationCache.get(context.operation ?? context)?.delete(cacheKey);
-			throw error;
-		}
+		const secret = await this.fetchForOperation(context, cacheKey, locator.namespace, locator.name);
 		const encoded = secret.data?.[locator.key];
 		if (encoded === undefined) {
 			throw new SecretResolutionError(
@@ -119,8 +112,9 @@ export class KubernetesSecretResolver implements SecretResolver {
 		return decodeSecretValue(encoded);
 	}
 
-	private fetchForOperation(
+	private async fetchForOperation(
 		context: SecretResolutionContext,
+		cacheKey: string,
 		namespace: string,
 		name: string,
 	): Promise<KubernetesSecretSnapshot> {
@@ -130,31 +124,33 @@ export class KubernetesSecretResolver implements SecretResolver {
 			operation = new Map();
 			this.operationCache.set(identity, operation);
 		}
-		const cacheKey = secretCacheKey(namespace, name);
-		const hit = operation.get(cacheKey);
-		if (hit) return hit;
-
-		const pending = this.fetchCached(cacheKey, namespace, name).catch((error: unknown) => {
-			operation?.delete(cacheKey);
+		let snapshot = operation.get(cacheKey);
+		if (!snapshot) {
+			const now = this.now();
+			const cached = this.cache.get(cacheKey);
+			if (cached && cached.expires > now) {
+				snapshot = cached.snapshot;
+			} else {
+				snapshot = this.fetchSecret(namespace, name);
+				if (this.cacheTtlMs > 0)
+					this.cache.set(cacheKey, { snapshot, expires: now + this.cacheTtlMs });
+			}
+			operation.set(cacheKey, snapshot);
+		}
+		try {
+			const secret = await snapshot;
+			assertOptedIn(secret);
+			return secret;
+		} catch (error) {
+			if (this.cache.get(cacheKey)?.snapshot === snapshot) this.cache.delete(cacheKey);
+			if (operation.get(cacheKey) === snapshot) operation.delete(cacheKey);
 			throw error;
-		});
-		operation.set(cacheKey, pending);
-		return pending;
+		}
 	}
 
-	private async fetchCached(
-		cacheKey: string,
-		namespace: string,
-		name: string,
-	): Promise<KubernetesSecretSnapshot> {
-		if (this.cacheTtlMs > 0) {
-			const hit = this.cache.get(cacheKey);
-			if (hit && hit.expires > this.now()) return hit.secret;
-		}
-
-		let secret: KubernetesSecretSnapshot;
+	private async fetchSecret(namespace: string, name: string): Promise<KubernetesSecretSnapshot> {
 		try {
-			secret = await this.fetch(namespace, name);
+			return await this.fetch(namespace, name);
 		} catch (error) {
 			const status = kubernetesStatus(error);
 			const reason =
@@ -165,11 +161,6 @@ export class KubernetesSecretResolver implements SecretResolver {
 						: 'unavailable';
 			throw new SecretResolutionError(reason, 'Kubernetes Secret resolution failed.');
 		}
-
-		if (this.cacheTtlMs > 0) {
-			this.cache.set(cacheKey, { secret, expires: this.now() + this.cacheTtlMs });
-		}
-		return secret;
 	}
 }
 

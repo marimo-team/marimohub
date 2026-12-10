@@ -7,7 +7,12 @@ import { EventService } from '../catalog/EventService';
 import { nextIsoTimestamp } from '../../utcDate';
 import type { Bucket } from '../../ports/bucket';
 import type { NotebookId, ProjectId, UserId } from '../../ids';
-import { ConflictError, NotFoundError, assertVersionMatch } from '../../errors';
+import {
+	ConflictError,
+	NotFoundError,
+	PreconditionFailedError,
+	assertVersionMatch,
+} from '../../errors';
 import { ulid } from 'ulidx';
 import { paths } from '../../paths';
 import {
@@ -29,7 +34,11 @@ import type {
 import type { CatalogService } from '../catalog/CatalogService';
 import { deleteByPrefix, listAllObjects } from '../catalog/storage';
 import { withCasRetry } from '../catalog/cas';
-import { NOTEBOOK_MOVE_LEASE_MS, readNotebookMove } from './notebookMoveRecord';
+import {
+	CancelledNotebookMoveSchema,
+	NOTEBOOK_MOVE_LEASE_MS,
+	readNotebookMove,
+} from './notebookMoveRecord';
 import type { NotebookMove } from './notebookMoveRecord';
 import type { NotebookService } from './NotebookService';
 import type { SessionService } from '../runtime/SessionService';
@@ -41,9 +50,14 @@ import type { DeepLinkService } from './DeepLinkService';
 
 export { NotebookMoveSchema } from './notebookMoveRecord';
 
-function movedNotebookMeta(move: NotebookMove): NotebookMeta {
-	const { move_id: _moving, ...meta } = move.meta;
-	return { ...meta, project_id: move.destination, updated_at: move.updated_at };
+function movedNotebookMeta(move: NotebookMove, generation?: string): NotebookMeta {
+	const { move_id: _moving, workspace_generation: _sourceGeneration, ...meta } = move.meta;
+	return {
+		...meta,
+		project_id: move.destination,
+		updated_at: move.updated_at,
+		...(generation && { workspace_generation: generation }),
+	};
 }
 
 export interface NotebookMoveContext {
@@ -53,6 +67,53 @@ export interface NotebookMoveContext {
 	source: Source;
 	repositories: { repo: string; provider: string | null }[];
 }
+type SaveMove = (patch: Partial<NotebookMove>) => Promise<NotebookMove>;
+
+function assertSameTransfer(move: NotebookMove, source: ProjectId, destination?: ProjectId): void {
+	if (move.source !== source || (destination && move.destination !== destination))
+		throw new ConflictError(
+			'A move of this notebook to another project is in progress. Finish or cancel it first.',
+		);
+}
+
+function assertMoveResumable(move: NotebookMove): void {
+	if (move.phase === 'cancelling' || move.phase === 'releasing')
+		throw new ConflictError('Finish cancelling the pending move first.');
+}
+
+// Only a storage mutation needs the non-expiring claim. Reads and definite CAS rejections
+// leave an interrupted cleanup resumable under the ordinary lease.
+function moveCleanupBucket(
+	bucket: Bucket,
+	save: SaveMove,
+	reason: NonNullable<NotebookMove['cleanup']>,
+): Bucket {
+	async function mutate<T>(work: () => Promise<T>, conditional = false): Promise<T> {
+		await save({ cleanup: reason });
+		let result: T;
+		try {
+			result = await work();
+		} catch (error) {
+			if (conditional && error instanceof PreconditionFailedError)
+				await save({ cleanup: undefined });
+			throw error;
+		}
+		await save({ cleanup: undefined });
+		return result;
+	}
+	return {
+		get: bucket.get.bind(bucket),
+		head: bucket.head.bind(bucket),
+		list: bucket.list.bind(bucket),
+		put: (key, value, options) =>
+			mutate(
+				() => bucket.put(key, value, options),
+				!!(options?.onlyIfNotExists || options?.onlyIfEtagMatches),
+			),
+		delete: (keys) => mutate(() => bucket.delete(keys)),
+	};
+}
+
 interface MoveOwners {
 	notebooks: NotebookService;
 	sessions: SessionService;
@@ -175,12 +236,31 @@ export class NotebookMoveService {
 		pid: ProjectId,
 		nid: NotebookId,
 		message: string,
+		save: SaveMove,
 	): Promise<void> {
-		const objects = await this.bucket.list({
-			prefix: `${paths.project(pid).notebook(nid).base}/`,
-			limit: 1,
-		});
-		if (objects.objects.length > 0) throw new ConflictError(message);
+		const prefix = `${paths.project(pid).notebook(nid).base}/`;
+		const objects = await this.bucket.list({ prefix, delimiter: '/', limit: 2 });
+		// Only a notebook head can select a generation. A late write may outlive
+		// the entire notebook, including its cancellation receipt.
+		if (
+			!objects.truncated &&
+			objects.objects.length === 0 &&
+			objects.delimitedPrefixes.every((child) => child === `${prefix}workspace-generations/`)
+		)
+			return;
+		const marker = await this.bucket.get(paths.project(pid).cancelledNotebookMove(nid));
+		if (!marker) throw new ConflictError(message);
+		const cancelled = await readStored(CancelledNotebookMoveSchema, marker, marker.key);
+		const destination = await this.readMeta(pid, nid);
+		const snapshot = await this.catalog.getCurrentSnapshot();
+		if (
+			(destination && destination.meta.move_id !== cancelled.move_id) ||
+			snapshot.projects
+				.find((project) => project.id === pid)
+				?.notebooks.some((entry) => entry.id === nid)
+		)
+			throw new ConflictError(message);
+		await this.cleanDestination(pid, nid, save);
 	}
 
 	/** Stamps `move_id` into the metadata so readers and writers stop at the record. */
@@ -242,12 +322,13 @@ export class NotebookMoveService {
 		);
 	}
 
-	private async unfence(pid: ProjectId, moveId: string, nid: NotebookId): Promise<void> {
-		await withCasRetry(this.bucket, async (cas) => {
+	private async unfence(pid: ProjectId, moveId: string, nid: NotebookId) {
+		return withCasRetry(this.bucket, async (cas) => {
 			const stored = await this.readMeta(pid, nid);
-			if (stored?.meta.move_id !== moveId) return;
+			if (stored?.meta.move_id !== moveId) return stored?.meta;
 			const { move_id: _moving, ...meta } = stored.meta;
 			await cas.put(stored.key, JSON.stringify(meta), { onlyIfEtagMatches: stored.etag });
+			return meta;
 		});
 	}
 
@@ -265,15 +346,11 @@ export class NotebookMoveService {
 			const stored = await readNotebookMove(this.bucket, key);
 			const pending = stored && stored.move.phase !== 'complete' ? stored.move : null;
 			if (!pending && !create) throw new NotFoundError('No pending move for this notebook');
-			if (
-				pending &&
-				(pending.source !== transfer.source ||
-					(transfer.destination && pending.destination !== transfer.destination))
-			)
-				throw new ConflictError(
-					'A move of this notebook to another project is in progress. Finish or cancel it first.',
-				);
 			const record = pending ?? create!();
+			assertSameTransfer(record, transfer.source, transfer.destination);
+			if (record.cleanup)
+				throw new ConflictError('Move cleanup is in flight. Retry after it finishes.');
+			if (create) assertMoveResumable(record);
 			if (
 				record.lease &&
 				record.lease.executor !== executor &&
@@ -296,31 +373,52 @@ export class NotebookMoveService {
 	private async runLeased<T>(
 		key: string,
 		executor: string,
-		work: (save: (patch: Partial<NotebookMove>) => Promise<NotebookMove>) => Promise<T>,
+		work: (save: SaveMove) => Promise<T>,
 	): Promise<T> {
-		let lost = false;
-		const save = (patch: Partial<NotebookMove>) =>
+		const write = (patch: Partial<NotebookMove>) =>
 			withCasRetry(this.bucket, async (cas) => {
 				const stored = await readNotebookMove(this.bucket, key);
-				if (lost || !stored || stored.move.lease?.executor !== executor) {
-					lost = true;
+				if (!stored || stored.move.lease?.executor !== executor)
 					throw new ConflictError('Move ownership changed');
-				}
+				if (stored.move.cleanup && (patch.cleanup || patch.phase || patch.lease === null))
+					throw new ConflictError('Move cleanup is in flight. Retry after it finishes.');
 				const next: NotebookMove = {
 					...stored.move,
 					...patch,
 					lease:
 						patch.lease === null
 							? null
-							: { executor, expires_at: Date.now() + NOTEBOOK_MOVE_LEASE_MS },
+							: {
+									executor,
+									expires_at: Math.max(
+										Date.now() + NOTEBOOK_MOVE_LEASE_MS,
+										stored.move.lease.expires_at + 1,
+									),
+								},
 				};
 				await cas.put(key, JSON.stringify(next), { onlyIfEtagMatches: stored.etag });
 				return next;
 			});
+		let cleanupClaimed = false;
+		const save: SaveMove = async (patch) => {
+			try {
+				const next = await write(patch);
+				if ('cleanup' in patch) cleanupClaimed = !!patch.cleanup;
+				return next;
+			} catch (error) {
+				// A lost claim acknowledgement dispatches no cleanup. A fresh CAS also fences
+				// a claim write still in flight on a content-hash bucket.
+				if (patch.cleanup && !cleanupClaimed) await write({ cleanup: undefined }).catch(() => {});
+				if ('cleanup' in patch && !patch.cleanup && cleanupClaimed) {
+					const next = await write(patch);
+					cleanupClaimed = false;
+					return next;
+				}
+				throw error;
+			}
+		};
 		const renewal = setInterval(() => {
-			void save({}).catch(() => {
-				lost = true;
-			});
+			void write({}).catch(() => {});
 		}, NOTEBOOK_MOVE_LEASE_MS / 3);
 		try {
 			return await work(save);
@@ -339,10 +437,10 @@ export class NotebookMoveService {
 			existing.source === source &&
 			existing.destination === destination;
 		const pending = existing && existing.phase !== 'complete' ? existing : null;
-		if (pending && (pending.source !== source || pending.destination !== destination))
-			throw new ConflictError(
-				'A move of this notebook to another project is in progress. Finish or cancel it first.',
-			);
+		if (pending) {
+			assertSameTransfer(pending, source, destination);
+			assertMoveResumable(pending);
+		}
 		const previous = replay ? existing : pending;
 		const context = await this.context(source, destination, nid, previous);
 		await input.authorize(context);
@@ -351,7 +449,7 @@ export class NotebookMoveService {
 		}
 		if (replay) {
 			await this.owners.notebooks.pruneVersionsAfterMove(destination, nid);
-			return movedNotebookMeta(existing);
+			return movedNotebookMeta(existing, context.notebook.workspace_generation);
 		}
 		assertVersionMatch(context.notebook.updated_at, input.expectedVersion);
 
@@ -391,6 +489,7 @@ export class NotebookMoveService {
 						destination,
 						nid,
 						'Destination already contains this notebook',
+						save,
 					);
 					const entries = (await this.owners.previews.store.project(source)).entries.filter(
 						(entry) => entry.intent.notebook_id === nid,
@@ -403,6 +502,7 @@ export class NotebookMoveService {
 							destination,
 							runtime,
 							'Destination already contains a preview runtime',
+							save,
 						);
 					const snapshots: FsSnapshot[] = [];
 					for (const id of [nid, ...runtimes]) {
@@ -464,17 +564,21 @@ export class NotebookMoveService {
 				// Nothing has been copied yet, so the notebook can be released unless another
 				// executor has already taken the move over.
 				if (
-					await save({}).then(
+					await save({ phase: 'releasing' }).then(
 						() => true,
 						() => false,
 					)
 				)
-					await this.release(move);
+					await this.release(move, save);
 				throw error;
 			}
+			const notebookIds = [nid, ...move.runtimes];
+			const renewLease = async () => {
+				await save({});
+			};
 			try {
 				if (move.phase === 'copying') {
-					for (const notebookId of [nid, ...move.runtimes]) {
+					for (const notebookId of notebookIds) {
 						await pools.freezeForMove(source, notebookId);
 						await pools.freezeForMove(destination, notebookId);
 					}
@@ -485,7 +589,9 @@ export class NotebookMoveService {
 						nid,
 						move.updated_at,
 						move.id,
+						renewLease,
 					);
+					await this.owners.notebooks.agentHistory.copyForMove(source, destination, nid);
 					await this.owners.notebooks.thumbnails.copyForMove(source, destination, nid);
 					await uploads.copyForMove(`${paths.project(destination).notebook(nid).base}/uploads/`);
 					await this.owners.jobs.copyForMove(source, destination, nid);
@@ -499,23 +605,26 @@ export class NotebookMoveService {
 						move.runtimes,
 						move.updated_at,
 						move.id,
+						renewLease,
 					);
 					await input.authorize(await this.context(source, destination, nid, move));
 					// A run admitted after preflight would write outputs into the source.
-					await this.assertNoActiveRuns(source, new Set([nid, ...move.runtimes]));
+					await this.assertNoActiveRuns(source, new Set(notebookIds));
 					// A cancelled or taken-over move must not reach the catalog.
-					await save({});
+					await renewLease();
 					await this.assertSourceMetaUnchanged(move);
 					await this.publish(move, input.actor);
 					move = await save({ phase: 'published' });
 				}
-				for (const notebookId of [nid, ...move.runtimes])
-					await this.unfence(destination, move.id, notebookId);
-				await this.owners.deepLinks.moveNotebook(source, destination, nid);
-				for (const notebookId of [nid, ...move.runtimes]) {
-					await pools.finishNotebookMove(source, destination, notebookId);
-					await this.owners.sessions.finishNotebookMove(source, notebookId);
-					await this.owners.jobRuns.finishMove(source, notebookId);
+				const destinationMeta = await this.unfence(destination, move.id, nid);
+				for (const runtime of move.runtimes) await this.unfence(destination, move.id, runtime);
+				const cleanup = moveCleanupBucket(this.bucket, save, 'source');
+				await this.owners.deepLinks.moveNotebook(source, destination, nid, cleanup);
+				const cleanupPools = new AppPoolStore(cleanup);
+				for (const notebookId of notebookIds) {
+					await cleanupPools.finishNotebookMove(source, destination, notebookId);
+					await this.owners.sessions.finishNotebookMove(source, notebookId, cleanup);
+					await this.owners.jobRuns.finishMove(source, notebookId, cleanup);
 				}
 				await new EventService(this.bucket).append(
 					{
@@ -532,16 +641,19 @@ export class NotebookMoveService {
 						onlyIfAbsent: true,
 					},
 				);
-				await this.owners.previews.finishMove(source, nid);
-				await save({});
-				for (const notebookId of [nid, ...move.runtimes])
-					await this.owners.notebooks.removeMovedObjects(source, notebookId);
-				await this.owners.proposals.finishMove(source, nid);
+				await this.owners.previews.finishMove(source, nid, cleanup);
+				await renewLease();
+				for (const notebookId of notebookIds)
+					await this.owners.notebooks.removeMovedObjects(source, notebookId, cleanup);
+				await this.owners.proposals.finishMove(source, nid, cleanup);
 				for (const snapshot of move.snapshots) await input.reclaimSnapshot!(snapshot);
+				await cleanup.delete(
+					notebookIds.map((id) => paths.project(destination).cancelledNotebookMove(id)),
+				);
 				move = await save({ phase: 'complete', lease: null });
 				// Queued saves still prune the source project, not these copied versions.
 				await this.owners.notebooks.pruneVersionsAfterMove(destination, nid);
-				return movedNotebookMeta(move);
+				return movedNotebookMeta(move, destinationMeta?.workspace_generation);
 			} catch (error) {
 				// Drop the lease so a retry can resume at once instead of waiting for expiry.
 				await save({ lease: null }).catch(() => {});
@@ -586,57 +698,83 @@ export class NotebookMoveService {
 			return;
 		}
 		const executor = crypto.randomUUID();
-		const move = await this.lease(key, executor, { source: input.source });
-		await this.runLeased(key, executor, async () => {
+		let move = await this.lease(key, executor, { source: input.source });
+		await this.runLeased(key, executor, async (save) => {
 			const { source, destination, notebook_id: nid } = move;
-			if (move.phase === 'published' || (await this.isPublished(move)))
-				throw new ConflictError('The move has been published. Retry it to finish cleanup.');
-			const pools = new AppPoolStore(this.bucket);
-			for (const notebookId of [nid, ...move.runtimes]) {
-				// Locators derive from the copied run index, so they must go before the prefix.
-				await this.owners.jobRuns.deleteProjectLocators(destination, notebookId);
-				await deleteByPrefix(
-					this.bucket,
-					`${paths.project(destination).notebook(notebookId).base}/`,
-				);
-				await pools.cancelNotebookMove(source, notebookId);
-				await this.bucket.delete([paths.versionPruneCutoff(destination, notebookId)]);
+			await this.assertCancellable(move, save);
+			if (move.phase === 'copying') move = await save({ phase: 'cancelling' });
+			if (move.phase === 'cancelling') {
+				// The catalog CAS orders the cancellation against a publication already dispatched.
+				await this.stampCatalog(source, nid, move.id, null, move.actor);
+				await this.assertCancellable(move, save);
+				const cleanup = moveCleanupBucket(this.bucket, save, 'cancellation');
+				const pools = new AppPoolStore(cleanup);
+				for (const notebookId of [nid, ...move.runtimes]) {
+					// Keep ownership evidence outside the subtree: a dispatched storage write can
+					// arrive after this cancellation has removed every destination object.
+					await cleanup.put(
+						paths.project(destination).cancelledNotebookMove(notebookId),
+						JSON.stringify({ move_id: move.id }),
+					);
+					await this.cleanDestination(destination, notebookId, save);
+					await pools.cancelNotebookMove(source, notebookId);
+				}
+				await this.owners.previews.finishMove(destination, nid, cleanup);
+				await this.owners.proposals.finishMove(destination, nid, cleanup);
 			}
-			await this.owners.previews.finishMove(destination, nid);
-			await this.owners.proposals.finishMove(destination, nid);
-			await this.release(move);
+			await save({ phase: 'releasing' });
+			await this.release(move, save);
 		}).catch(async (error: unknown) => {
 			await this.dropLease(key, executor);
 			throw error;
 		});
 	}
 
+	private async cleanDestination(
+		destination: ProjectId,
+		nid: NotebookId,
+		save: SaveMove,
+	): Promise<void> {
+		const cleanup = moveCleanupBucket(this.bucket, save, 'destination');
+		// Locators derive from the copied run index, so they must go before the prefix.
+		await this.owners.jobRuns.deleteProjectLocators(destination, nid, undefined, cleanup);
+		await deleteByPrefix(cleanup, `${paths.project(destination).notebook(nid).base}/`);
+		const cutoff = paths.versionPruneCutoff(destination, nid);
+		if (await cleanup.head(cutoff)) await cleanup.delete(cutoff);
+	}
+
 	private async dropLease(key: string, executor: string): Promise<void> {
 		await withCasRetry(this.bucket, async (cas) => {
 			const stored = await readNotebookMove(this.bucket, key);
-			if (!stored || stored.move.lease?.executor !== executor) return;
+			if (!stored || stored.move.cleanup || stored.move.lease?.executor !== executor) return;
 			await cas.put(key, JSON.stringify({ ...stored.move, lease: null }), {
 				onlyIfEtagMatches: stored.etag,
 			});
 		}).catch(() => {});
 	}
 
-	/** The catalog is the source of truth when a publication's response was lost. */
-	private async isPublished(move: NotebookMove): Promise<boolean> {
-		const snapshot = await this.catalog.getCurrentSnapshot();
-		return (
-			snapshot.projects
-				.find((project) => project.id === move.destination)
-				?.notebooks.some((entry) => entry.id === move.notebook_id && entry.move_id === move.id) ??
-			false
-		);
+	private async assertCancellable(move: NotebookMove, save: SaveMove): Promise<void> {
+		if (move.phase !== 'published') {
+			// The catalog can show publication before the executor records the phase.
+			const snapshot = await this.catalog.getCurrentSnapshot();
+			const destination = snapshot.projects.find((project) => project.id === move.destination);
+			if (
+				!destination?.notebooks.some(
+					(entry) => entry.id === move.notebook_id && entry.move_id === move.id,
+				)
+			)
+				return;
+			await save({ phase: 'published' });
+		}
+		throw new ConflictError('The move has been published. Retry it to finish cleanup.');
 	}
 
-	private async release(move: NotebookMove): Promise<void> {
+	private async release(move: NotebookMove, save: SaveMove): Promise<void> {
 		for (const id of [move.notebook_id, ...move.runtimes])
 			await this.unfence(move.source, move.id, id);
 		// Cleared before the record goes, so a crash leaves a stamp only beside a cancellable record.
 		await this.stampCatalog(move.source, move.notebook_id, move.id, null, move.actor);
+		await save({ cleanup: 'release' });
 		await this.bucket.delete([paths.notebookMove(move.notebook_id)]);
 	}
 
@@ -689,6 +827,7 @@ export class NotebookMoveService {
 					return snapshot;
 				if (!notebook || notebook.status === 'deleted')
 					throw new NotFoundError('Notebook not found');
+				if (notebook.moving?.move_id !== id) throw new ConflictError('Move ownership changed');
 				if (to.notebooks.some((entry) => entry.id === nid))
 					throw new ConflictError('Notebook already exists in destination');
 				const movedEntry = {

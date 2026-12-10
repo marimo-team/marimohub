@@ -1,50 +1,33 @@
 # Warm sandbox pools
 
-Warm pools reduce provider startup time for CoreWeave and Kubernetes editor and app sessions. They are disabled by default.
-
-These are the initial built-in backends. External compute adapters can opt into the same provider contract.
-
-A warm sandbox runs the default image and passes a command check. Notebook files, credentials, dependencies, and kernels load after assignment. Warm pools do not eliminate notebook setup time.
+CoreWeave, Kubernetes, and external adapters that support warm pools can keep idle sandboxes ready for editor and app sessions. Each sandbox passes a command check before assignment. Notebook files, credentials, dependencies, and kernels load afterward.
 
 ## Configuration
 
-Set these variables on both the API and maintenance replicas:
+Warm pools are off by default. Set the same variables on API and maintenance replicas. This example keeps one `small` sandbox on `image-a:v1` and three on `image-b:v1`.
 
 ```sh
+MARIMOHUB_COMPUTE_IMAGE=image-a:v1,image-b:v1
+MARIMOHUB_COMPUTE_PROFILES=small:cpu=1
 MARIMOHUB_COMPUTE_WARM_POOL_ENABLED=true
-MARIMOHUB_COMPUTE_WARM_POOL_SIZE=2
-MARIMOHUB_COMPUTE_WARM_POOL_PROFILES=default
+MARIMOHUB_COMPUTE_WARM_POOL_SIZES=small:1,small@image-b:v1:3
 ```
 
-| Variable                                 | Default   | Meaning                                                                                                                                                                           |
-| ---------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MARIMOHUB_COMPUTE_WARM_POOL_ENABLED`    | `false`   | Enable warm pools for `coreweave` or `kubernetes`.                                                                                                                                |
-| `MARIMOHUB_COMPUTE_WARM_POOL_SIZE`       | `1`       | Positive integer target of idle sandboxes per selected profile.                                                                                                                   |
-| `MARIMOHUB_COMPUTE_WARM_POOL_PROFILES`   | `default` | `default` warms the first profile in each editing and app list; `all` warms every profile in both lists.                                                                          |
-| `MARIMOHUB_COMPUTE_WARM_POOL_PRECONNECT` | `true`    | Prepare CoreWeave Direct credentials and channels for ready members on every Node process. Set `false` to disable. See [Compute](./compute.md#warm-pool-transport-preconnection). |
+`MARIMOHUB_COMPUTE_WARM_POOL_PROFILES` selects the first profile from each editor and app list by default. Set it to `all` to select both lists in full. Profiles with the same name and resources share capacity. If their resources differ, each gets its own target for that image.
 
-When `MARIMOHUB_COMPUTE_APP_PROFILES` is set, `default` warms the first profile in each list and `all` warms both lists. Profiles with identical names and resources share a pool; the same name with different resources gets separate pools.
+Each selected profile keeps one sandbox on the first offered image by default. Set `MARIMOHUB_COMPUTE_WARM_POOL_SIZE=0` to warm only the pairs listed in `MARIMOHUB_COMPUTE_WARM_POOL_SIZES`. Use `@image:count` for the unnamed profile when no editor profiles are configured. The final colon separates the count, so image references can include registry ports, tags, and digests.
 
-When no editing profiles are configured, both `default` and `all` include an adapter-default editing pool, in addition to any selected app pools. Without either profile list, one pool uses adapter defaults. Capacity is shared across server replicas. Three profiles with size two maintain six idle sandboxes.
+When warming is enabled, startup rejects duplicate pairs, unselected profiles, unlisted images, and counts outside the nonnegative safe integer range.
 
-Idle sandboxes consume compute. Assigned sandboxes stop counting toward the idle target. The maintenance replica creates replacements.
+Idle sandboxes consume compute. Enable maintenance on one replica (`MARIMOHUB_RUN_MAINTENANCE=true`) to replenish claimed sandboxes and drain excess idle capacity.
 
-Run one maintenance replica with `MARIMOHUB_RUN_MAINTENANCE=true`. Without it, sessions start cold when the pool is empty.
-
-For Helm deployments, keep `maintenance.enabled: true` and add the variables under `config`:
-
-```yaml
-config:
-  MARIMOHUB_COMPUTE_WARM_POOL_ENABLED: 'true'
-  MARIMOHUB_COMPUTE_WARM_POOL_SIZE: '2'
-  MARIMOHUB_COMPUTE_WARM_POOL_PROFILES: default
-```
+With Helm, set the variables under `config` and keep `maintenance.enabled: true`. See the [configuration reference](./configuration.md#compute) for all warm-pool settings and [Compute](./compute.md#warm-pool-transport-preconnection) for CoreWeave preconnection.
 
 ## Assignment and cleanup
 
-Editor and app sessions, including MCP launches, can claim warm sandboxes. Existing session reuse and capacity limits apply first.
+After session reuse and capacity checks, editor and app launches (including MCP) can claim a sandbox with matching profile, resources, and image.
 
-Jobs, diagnostics, personal-home mounts, snapshot restores, and non-default images use cold creation. An empty, unhealthy, or unavailable pool also uses cold creation.
+Jobs, diagnostics, personal-home mounts, and snapshot restores use cold creation. An empty, unhealthy, or unavailable pool also uses cold creation.
 
 Each claim has one owner. If cap or editor admission rejects a session before workspace writes, an untouched claim can return to the pool after the starting session relinquishes teardown ownership by CAS. Concurrent stop, assignment, or expiry prevents the return. Assigned sandboxes never return; session teardown destroys them.
 

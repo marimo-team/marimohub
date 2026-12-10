@@ -2,11 +2,13 @@ import type { ReactNode } from 'react';
 import { icebergRest } from '../../../../core/src/services/integrations/kinds/icebergRest';
 import { IntegrationRegistry } from '../../../../core/src/services/integrations/registry';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { OrgIntegrationsDialog, ProjectIntegrationsPanel } from './ProjectIntegrationsDialog';
 import type { IntegrationDetail, IntegrationEntry, IntegrationKind, ProjectDetail } from '@/types';
+import { projectKeys } from '@/api/queryKeys';
+import { deferred } from '@/test/deferred';
 import { createTestQueryClient, setupUser } from '@/test/render';
 
 const PID = 'p_1';
@@ -159,23 +161,26 @@ const s3Entry = (name: string, overrides: Partial<IntegrationEntry> = {}) => ({
 });
 
 function ok(data: unknown, status = 200, headers: Record<string, string> = {}) {
-	return new Response(JSON.stringify({ success: true, data }), {
-		status,
-		headers: { 'content-type': 'application/json', ...headers },
-	});
+	return Response.json(
+		{ success: true, data },
+		{
+			status,
+			headers: { 'content-type': 'application/json', ...headers },
+		},
+	);
 }
 
 function notFound() {
-	return new Response(
-		JSON.stringify({ success: false, error: { code: 'NOT_FOUND', message: 'disabled' } }),
-		{ status: 404, headers: { 'content-type': 'application/json' } },
+	return Response.json(
+		{ success: false, error: { code: 'NOT_FOUND', message: 'disabled' } },
+		{ status: 404 },
 	);
 }
 
 function serverError() {
-	return new Response(
-		JSON.stringify({ success: false, error: { code: 'INTERNAL', message: 'boom' } }),
-		{ status: 500, headers: { 'content-type': 'application/json' } },
+	return Response.json(
+		{ success: false, error: { code: 'INTERNAL', message: 'boom' } },
+		{ status: 500 },
 	);
 }
 
@@ -338,7 +343,9 @@ function makeFetch({
 			const iid = url.split(`/projects/${PID}/integrations/`)[1];
 			const detail = details[iid];
 			if (method === 'GET') {
-				return detail ? ok(detail, 200, { ETag: '"detail-version"' }) : notFound();
+				return detail
+					? ok(detail, 200, { ETag: JSON.stringify(String(detail.current_version)) })
+					: notFound();
 			}
 			if (method === 'PATCH') {
 				if (patchError) return serverError();
@@ -395,7 +402,7 @@ function setup(
 		</QueryClientProvider>
 	);
 	render(<ProjectIntegrationsPanel project={project()} {...overrides} />, { wrapper });
-	return { calls };
+	return { calls, client };
 }
 
 beforeEach(() => {
@@ -761,7 +768,9 @@ describe('ProjectIntegrationsPanel — create flow', () => {
 		await user.type(screen.getByLabelText('Host'), 'db.internal');
 		await user.click(screen.getByRole('button', { name: /add integration/i }));
 
-		expect(await screen.findByText(/lowercase letters, digits, and hyphens/i)).toBeInTheDocument();
+		expect(
+			await screen.findByText('Lowercase letters, digits, and hyphens; starting with a letter.'),
+		).toBeInTheDocument();
 		expect(calls.find((c) => c.method === 'POST')).toBeUndefined();
 	});
 
@@ -825,13 +834,16 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 		},
 	};
 
-	it('preserves an untouched secret when editing a non-secret field', async () => {
+	async function openEditor(options: Partial<Pick<FetchOpts, 'kinds' | 'patchError'>> = {}) {
 		const user = setupUser();
-		const { calls } = setup(
-			{},
-			{ kinds: [secretKind], entries: [entry()], details: { i_1: detail } },
-		);
+		const details = { i_1: detail };
+		const result = setup({}, { kinds: [secretKind], entries: [entry()], details, ...options });
 		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		return { ...result, user, details };
+	}
+
+	it('preserves an untouched secret when editing a non-secret field', async () => {
+		const { user, calls } = await openEditor();
 		const host = await screen.findByLabelText('Host');
 		expect(screen.getByText(/\(set\)/)).toBeInTheDocument();
 		await user.clear(host);
@@ -848,6 +860,100 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 				},
 			});
 		});
+	});
+
+	it.each(['updated', 'unavailable'] as const)(
+		'waits for an %s detail when reopening a cached integration',
+		async (outcome) => {
+			const { user, calls } = await openEditor();
+			expect(await screen.findByLabelText('Host')).toHaveValue('db.internal');
+			await user.click(screen.getByRole('button', { name: 'Back' }));
+			const response = deferred<Response>();
+			vi.mocked(fetch).mockReturnValueOnce(response.promise);
+			await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+			expect(screen.queryByLabelText('Host')).not.toBeInTheDocument();
+			await act(async () =>
+				response.resolve(
+					outcome === 'updated'
+						? ok({ ...detail, config: { ...detail.config, host: 'updated.internal' } }, 200, {
+								etag: '"2"',
+							})
+						: serverError(),
+				),
+			);
+			if (outcome === 'unavailable') {
+				expect(await screen.findByText(/Could not load this integration/)).toBeInTheDocument();
+				expect(screen.queryByLabelText('Host')).not.toBeInTheDocument();
+				return;
+			}
+			expect(await screen.findByLabelText('Host')).toHaveValue('updated.internal');
+			await user.click(screen.getByRole('button', { name: 'Save changes' }));
+			await waitFor(() =>
+				expect(calls.find((call) => call.method === 'PATCH')?.headers['if-match']).toBe('"2"'),
+			);
+		},
+	);
+
+	it('saves against the version opened even after a background detail refresh', async () => {
+		const { user, calls, client, details } = await openEditor();
+		const host = await screen.findByLabelText('Host');
+		await user.clear(host);
+		await user.type(host, 'my-draft.internal');
+		details.i_1 = {
+			...detail,
+			current_version: 2,
+			config: { ...detail.config, host: 'theirs.internal' },
+		};
+		await act(() => client.refetchQueries({ queryKey: projectKeys.integration(PID, 'i_1') }));
+		expect(client.getQueryData(projectKeys.integration(PID, 'i_1'))).toMatchObject({ etag: '"2"' });
+		await user.type(host, '-more');
+		expect(host).toHaveValue('my-draft.internal-more');
+		await user.click(screen.getByRole('button', { name: 'Save changes' }));
+		await waitFor(() =>
+			expect(calls.find((call) => call.method === 'PATCH')?.headers['if-match']).toBe('"1"'),
+		);
+	});
+
+	it.each(['list', 'detail'] as const)(
+		'keeps a dirty draft through a failed %s refresh',
+		async (scope) => {
+			const { user, client } = await openEditor();
+			await user.type(await screen.findByLabelText('Host'), '-draft');
+			const queryKey =
+				scope === 'list' ? projectKeys.integrations(PID) : projectKeys.integration(PID, 'i_1');
+			await vi.mocked(fetch).withImplementation(
+				async () => serverError(),
+				async () => {
+					await act(() => client.refetchQueries({ queryKey, exact: true }));
+				},
+			);
+			expect(client.getQueryState(queryKey)?.status).toBe('error');
+			await user.tab();
+			expect(screen.getByLabelText('Host')).toHaveValue('db.internal-draft');
+			await act(() => client.refetchQueries({ queryKey, exact: true }));
+			expect(await screen.findByLabelText('Host')).toHaveValue('db.internal-draft');
+		},
+	);
+
+	it('closes the draft when a detail refresh finds the integration gone', async () => {
+		const { user, client, details } = await openEditor();
+		await user.type(await screen.findByLabelText('Host'), '-draft');
+		const refresh = () =>
+			act(() => client.refetchQueries({ queryKey: projectKeys.integration(PID, 'i_1') }));
+		for (const response of [notFound(), serverError()]) {
+			vi.mocked(fetch).mockResolvedValueOnce(response);
+			await refresh();
+			expect(await screen.findByText(/Could not load this integration/)).toBeInTheDocument();
+			expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument();
+		}
+
+		details.i_1 = {
+			...detail,
+			current_version: 2,
+			config: { ...detail.config, host: 'restored.internal' },
+		};
+		await refresh();
+		expect(await screen.findByLabelText('Host')).toHaveValue('restored.internal');
 	});
 
 	it('omits absent vended S3 settings from R2 readiness, connection tests, and saves', async () => {
@@ -926,12 +1032,7 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 	});
 
 	it('does not PATCH after Replace is selected but the required secret is left blank', async () => {
-		const user = setupUser();
-		const { calls } = setup(
-			{},
-			{ kinds: [secretKind], entries: [entry()], details: { i_1: detail } },
-		);
-		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		const { user, calls } = await openEditor();
 		await user.click(await screen.findByRole('button', { name: 'Replace' }));
 		await user.click(screen.getByRole('button', { name: 'Save changes' }));
 
@@ -940,31 +1041,17 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 	});
 
 	it('carries the detail ETag into PATCH as If-Match', async () => {
-		const user = setupUser();
-		const { calls } = setup(
-			{},
-			{ kinds: [secretKind], entries: [entry()], details: { i_1: detail } },
-		);
-		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		const { user, calls } = await openEditor();
 		await user.click(await screen.findByRole('button', { name: 'Save changes' }));
 
 		await waitFor(() => {
 			const patch = calls.find((call) => call.method === 'PATCH');
-			expect(patch?.headers['if-match']).toBe('"detail-version"');
+			expect(patch?.headers['if-match']).toBe('"1"');
 		});
 	});
 
 	it('tests unsaved edits while identifying the stored integration for keep-markers', async () => {
-		const user = setupUser();
-		const { calls } = setup(
-			{},
-			{
-				kinds: [{ ...secretKind, supports_test: true }],
-				entries: [entry()],
-				details: { i_1: detail },
-			},
-		);
-		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		const { user, calls } = await openEditor({ kinds: [{ ...secretKind, supports_test: true }] });
 		const host = await screen.findByLabelText('Host');
 		await user.clear(host);
 		await user.type(host, 'edited.internal');
@@ -985,17 +1072,7 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 	});
 
 	it('keeps the editor and its values open when PATCH fails', async () => {
-		const user = setupUser();
-		setup(
-			{},
-			{
-				kinds: [secretKind],
-				entries: [entry()],
-				details: { i_1: detail },
-				patchError: true,
-			},
-		);
-		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		const { user } = await openEditor({ patchError: true });
 		const host = await screen.findByLabelText('Host');
 		await user.clear(host);
 		await user.type(host, 'retry.internal');
@@ -1215,4 +1292,124 @@ describe('ProjectIntegrationsPanel — copy from another project', () => {
 			screen.queryByRole('button', { name: /Copy from another project/ }),
 		).not.toBeInTheDocument();
 	});
+});
+
+describe('configuration submission guardrails', () => {
+	const kind = (value: string): IntegrationKind => ({
+		...customEnvKind,
+		kind: 'agent_context',
+		title: 'Agent context',
+		json_schema: {
+			type: 'object',
+			properties: { settings: { type: 'string', default: value } },
+		},
+		ui_hints: { settings: { code_language: 'json', code_schema: 'claude-settings' } },
+	});
+
+	it.each(['{', '[]', '{"x":1,}'])(
+		'blocks saving and testing malformed configuration: %s',
+		async (value) => {
+			const user = setupUser();
+			const { calls } = setup({}, { kinds: [kind(value)], entries: [] });
+			await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+			await user.click(await screen.findByTestId('kind-card'));
+			await user.type(screen.getByLabelText('Name'), 'agent');
+			await user.click(screen.getByRole('button', { name: 'Test connection' }));
+			await user.click(screen.getByRole('button', { name: 'Add integration' }));
+			expect(calls.filter((call) => call.method === 'POST')).toEqual([]);
+			expect(screen.getByRole('button', { name: 'Add integration' })).toBeInTheDocument();
+		},
+	);
+
+	it('preserves unknown settings in test and save requests', async () => {
+		const user = setupUser();
+		const value = '{"future_setting":{"enabled":true}}';
+		const { calls } = setup({}, { kinds: [kind(value)], entries: [] });
+		await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+		await user.click(await screen.findByTestId('kind-card'));
+		await user.type(screen.getByLabelText('Name'), 'agent');
+		await user.click(screen.getByRole('button', { name: 'Test connection' }));
+		await waitFor(() => expect(calls.some((call) => call.url.endsWith('/test'))).toBe(true));
+		await user.click(screen.getByRole('button', { name: 'Add integration' }));
+		await waitFor(() => expect(calls.filter((call) => call.method === 'POST')).toHaveLength(2));
+		for (const call of calls.filter((call) => call.method === 'POST'))
+			expect(call.body).toMatchObject({ config: { settings: value } });
+	});
+
+	it('keeps the configuration available after a failed update', async () => {
+		const user = setupUser();
+		const value = '{"future_setting":true}';
+		const integration = entry({ kind: 'agent_context' });
+		setup(
+			{},
+			{
+				kinds: [kind(value)],
+				entries: [integration],
+				patchError: true,
+				details: { i_1: { ...integration, config: { settings: value } } },
+			},
+		);
+		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		await user.click(await screen.findByRole('button', { name: 'Save changes' }));
+		expect(await screen.findByText('boom')).toBeInTheDocument();
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled());
+		const field = await screen.findByRole('textbox', { name: 'Settings' });
+		expect(field.textContent || (field as HTMLTextAreaElement).value).toBe(value);
+	});
+});
+
+describe('integration editing UX', () => {
+	it('links the error summary to the name field', async () => {
+		const user = setupUser();
+		setup({}, { kinds: [postgresKind], entries: [] });
+		await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+		await user.click(await screen.findByTestId('kind-card'));
+		await user.click(screen.getByRole('button', { name: 'Add integration' }));
+		await user.click(screen.getByRole('button', { name: /^Name: Lowercase/ }));
+		expect(screen.getByRole('textbox', { name: 'Name' })).toHaveFocus();
+	});
+
+	it('keeps inline edits when leaving is cancelled', async () => {
+		const user = setupUser();
+		setup({}, { kinds: [postgresKind], entries: [] });
+		await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+		await user.click(await screen.findByTestId('kind-card'));
+		await user.type(screen.getByRole('textbox', { name: 'Name' }), 'draft');
+		await user.click(screen.getByRole('button', { name: 'Back' }));
+		await user.click(screen.getByRole('button', { name: 'Cancel' }));
+		expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('draft');
+		await user.click(screen.getByRole('button', { name: 'Back' }));
+		await user.click(screen.getByRole('button', { name: 'Discard changes' }));
+		expect(await screen.findByTestId('kind-card')).toBeInTheDocument();
+	});
+
+	it('protects modal edits on Escape and Close', async () => {
+		const user = setupUser();
+		setup({ modalEditor: true }, { kinds: [postgresKind], entries: [] });
+		await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+		await user.click(await screen.findByTestId('kind-card'));
+		await user.type(screen.getByRole('textbox', { name: 'Name' }), 'draft');
+		await user.keyboard('{Escape}');
+		await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+		const editor = screen.getByRole('dialog', { name: 'Add Postgres' });
+		expect(within(editor).getByRole('textbox', { name: 'Name' })).toHaveValue('draft');
+		await user.click(within(editor).getByRole('button', { name: 'Close' }));
+		await user.click(screen.getByRole('button', { name: 'Discard changes' }));
+		await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+	});
+});
+
+it('keeps remaining errors in the summary as fields are corrected', async () => {
+	const user = setupUser();
+	setup({}, { kinds: [postgresKind], entries: [] });
+	await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+	await user.click(await screen.findByTestId('kind-card'));
+	await user.click(screen.getByRole('button', { name: 'Add integration' }));
+	expect(screen.getByRole('button', { name: 'host: Required' })).toBeInTheDocument();
+	await user.type(screen.getByRole('textbox', { name: 'Name' }), 'valid');
+	expect(screen.queryByRole('button', { name: /^Name: Lowercase/ })).not.toBeInTheDocument();
+	await user.click(screen.getByRole('button', { name: 'host: Required' }));
+	expect(screen.getByRole('textbox', { name: 'Host' })).toHaveFocus();
+	await user.type(screen.getByRole('textbox', { name: 'Host' }), 'db.example');
+	expect(screen.queryByText('Fix these fields before continuing:')).not.toBeInTheDocument();
 });

@@ -7,6 +7,7 @@ import {
 	HostNotebookId,
 	NotebookId,
 	NotFoundError,
+	paths,
 	ProjectId,
 	SandboxId,
 	SessionCaptureCoordinator,
@@ -22,6 +23,7 @@ import { requestRuntimeHost } from '@marimo-hub/core/host-bridge';
 import { createApi } from '../createApi';
 import type { ApiDeps } from '../context';
 import { createInitializedBucket, makeTestDeps } from '../testing';
+import { OPERATIONS } from '@marimo-hub/host-protocol';
 import type { HostDecision } from '@marimo-hub/host-protocol';
 import { HOST_PREFIX } from './createHostApp';
 
@@ -331,6 +333,43 @@ describe('hub host protocol', () => {
 		);
 	});
 
+	it.each(['chunked', 'content-length'])(
+		'rejects token revocation during a %s notebook creation upload',
+		async (framing) => {
+			const { app, deps, project, setUser } = await setup();
+			const create = vi.spyOn(deps.services.notebooks, 'createNotebook');
+			const payload = new TextEncoder().encode(
+				JSON.stringify({ project_id: project.id, name: 'Revoked' }),
+			);
+			const body = new ReadableStream<Uint8Array>(
+				{
+					pull(controller) {
+						setUser(null);
+						controller.enqueue(payload);
+						controller.close();
+					},
+				},
+				{ highWaterMark: 0 },
+			);
+			const init = {
+				method: 'POST',
+				headers: {
+					Authorization: 'Bearer test',
+					...(framing === 'chunked'
+						? { 'Transfer-Encoding': 'chunked' }
+						: { 'Content-Length': String(payload.byteLength) }),
+					'Content-Type': 'application/json',
+					'Idempotency-Key': 'revoked-upload',
+				},
+				body,
+				duplex: 'half',
+			};
+			const response = await app.request(`${HOST_PREFIX}/notebooks`, init);
+			expect(response.status).toBe(401);
+			expect(create).not.toHaveBeenCalled();
+		},
+	);
+
 	it('requires bearer credential provenance and returns protocol problems', async () => {
 		const { app, request, setUser } = await setup();
 		const missing = await app.request(`${HOST_PREFIX}/events`);
@@ -396,7 +435,7 @@ describe('hub host protocol', () => {
 		expect(responses.map((response) => response.status)).toEqual([201, 201]);
 		const [first, second] = await Promise.all(responses.map((response) => response.json()));
 		expect(first).toEqual(second);
-		expect(create).toHaveBeenCalledTimes(1);
+		expect(create).toHaveBeenCalledOnce();
 		expect((await request('PATCH', `/notebooks/${id}`, { name: 'Renamed' }, 'same')).status).toBe(
 			409,
 		);
@@ -435,6 +474,41 @@ describe('hub host protocol', () => {
 		const restarted = createApi({ ...deps, services: createServices(deps.bucket) });
 		expect(await (await send(restarted)).json()).toEqual(notebooks[0]);
 		expect((await send(restarted, 'Different')).status).toBe(409);
+	});
+
+	it('serves concurrent host-only streams across refreshes without resource catalog reads', async () => {
+		const { request, deps, setUser } = await setup({}, { host: { pollIntervalMs: 1_000 } });
+		const get = vi.spyOn(deps.bucket, 'get');
+		const head = vi.spyOn(deps.bucket, 'head');
+		const listProjects = vi.spyOn(deps.services.projects, 'listProjects');
+		vi.useFakeTimers();
+		const streams = await Promise.all(
+			Array.from({ length: 4 }, async () =>
+				request('GET', '/events?kinds=host', undefined, undefined, { 'Last-Event-ID': 'old' }),
+			),
+		);
+		const bodies = Promise.all(streams.map((response) => response.text()));
+		await vi.advanceTimersByTimeAsync(15_000);
+		setUser(null);
+		await vi.advanceTimersByTimeAsync(1_000);
+		for (const body of await bodies) {
+			expect([...body.matchAll(/^event: (.+)$/gm)].map((match) => match[1])).toEqual([
+				'reset',
+				'host',
+				'ready',
+				'effect/httpapi/stream/failure',
+			]);
+			expect(body).toContain(JSON.stringify({ host: { operations: OPERATIONS } }));
+			expect(body).toMatch(/id: [^\n]+:1\nevent: ready/);
+			expect(body).toContain(': ping');
+			expect(body).toContain('urn:marimo:problem:unauthorized');
+		}
+		expect(listProjects).not.toHaveBeenCalled();
+		for (const [key] of [...get.mock.calls, ...head.mock.calls]) {
+			expect(key).not.toBe(paths.catalog);
+			expect(key.startsWith(paths.snapshotsPrefix) || key.startsWith('projects/')).toBe(false);
+		}
+		expect(requestRuntimeHost).not.toHaveBeenCalled();
 	});
 
 	it('serves authenticated catalog SSE without CORS when MCP OAuth is enabled', async () => {
@@ -508,9 +582,9 @@ describe('hub host protocol', () => {
 				event: 'runtime',
 				data: { runtime: { notebook_id: id } },
 			});
-		expect(bridge).toHaveBeenCalledTimes(1);
+		expect(bridge).toHaveBeenCalledOnce();
 		await readSnapshot(await request('GET', '/events?kinds=runtime'));
-		expect(bridge).toHaveBeenCalledTimes(1);
+		expect(bridge).toHaveBeenCalledOnce();
 		setUser({
 			...user,
 			credential: {
@@ -523,12 +597,12 @@ describe('hub host protocol', () => {
 				(event) => event.event,
 			),
 		).toEqual(['ready']);
-		expect(bridge).toHaveBeenCalledTimes(1);
+		expect(bridge).toHaveBeenCalledOnce();
 		setUser(user);
 		expect((await readSnapshot(await request('GET', '/events?kinds=runtime')))[0].event).toBe(
 			'runtime',
 		);
-		expect(bridge).toHaveBeenCalledTimes(1);
+		expect(bridge).toHaveBeenCalledOnce();
 	});
 
 	it('only correlates catalog changes with the principal who submitted the mutation', async () => {
@@ -633,7 +707,7 @@ describe('hub host protocol', () => {
 				detail: 'Idempotency-Key was used for a different request',
 			});
 		}
-		expect(bridge).toHaveBeenCalledTimes(1);
+		expect(bridge).toHaveBeenCalledOnce();
 	});
 
 	it('rechecks authorization before replay and hides inaccessible notebooks', async () => {
@@ -924,7 +998,9 @@ describe('hub host protocol', () => {
 		const response = await run();
 		expect(response.status).toBe(202);
 		expect(await response.json()).toMatchObject({ id: 'accepted-run', status: 'completed' });
-		expect(bridge.mock.calls[0][1]).toEqual(bridge.mock.calls[1][1]);
+		const { redispatchBefore, ...retried } = bridge.mock.calls[1][1];
+		expect(redispatchBefore).toEqual(expect.any(Number));
+		expect(bridge.mock.calls[0][1]).toEqual(retried);
 		expect(connect.mock.calls.every(([sandboxId]) => sandboxId === session.sandbox_id)).toBe(true);
 		expect(create).not.toHaveBeenCalled();
 	});
@@ -947,7 +1023,7 @@ describe('hub host protocol', () => {
 			(await request('POST', `/notebooks/${id}/runtime/execute`, { code: 'side_effect()' }, 'run'))
 				.status,
 		).toBe(409);
-		expect(vi.mocked(requestRuntimeHost)).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(requestRuntimeHost)).toHaveBeenCalledOnce();
 	});
 
 	it('rejects unsupported methods without opening a notebook stream', async () => {
@@ -1002,7 +1078,7 @@ describe('hub host protocol', () => {
 			expect(text).toContain(
 				`urn:marimo:problem:${revocation === 'bearer' ? 'unauthorized' : 'forbidden'}`,
 			);
-			expect(vi.mocked(requestRuntimeHost)).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(requestRuntimeHost)).toHaveBeenCalledOnce();
 		},
 	);
 
@@ -1264,7 +1340,7 @@ describe('host protocol conformance', () => {
 			await readUntil('event: ready');
 			const listed = list.mock.calls.length;
 			await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS * 5));
-			expect(list.mock.calls.length).toBe(listed);
+			expect(list.mock.calls).toHaveLength(listed);
 			await deps.services.notebooks.updateNotebook(
 				project.id,
 				notebook.id,

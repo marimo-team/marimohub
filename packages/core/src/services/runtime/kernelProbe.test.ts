@@ -29,7 +29,7 @@ describe('probeKernelLiveness', () => {
 	it.each([200, 204, 302, 401, 403, 404, 500])('reports alive on HTTP %i', async (status) => {
 		const fetchImpl = sequenceFetch(status);
 		expect(await probeKernelLiveness(URL, { fetchImpl })).toBe('alive');
-		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		expect(fetchImpl).toHaveBeenCalledOnce();
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
@@ -74,7 +74,7 @@ describe('probeKernelLiveness', () => {
 		const result = probeKernelLiveness(URL, { fetchImpl, attempts, timeoutMs: 5 });
 		await vi.advanceTimersByTimeAsync(5);
 		expect(await result).toBe('unresponsive');
-		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		expect(fetchImpl).toHaveBeenCalledOnce();
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
@@ -82,7 +82,7 @@ describe('probeKernelLiveness', () => {
 		const fetchImpl = sequenceFetch('timeout', 200);
 		const result = probeKernelLiveness(URL, { fetchImpl, timeoutMs: 50, retryDelayMs: 25 });
 		await vi.advanceTimersByTimeAsync(74);
-		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		expect(fetchImpl).toHaveBeenCalledOnce();
 		await vi.advanceTimersByTimeAsync(1);
 		expect(await result).toBe('alive');
 		expect(fetchImpl).toHaveBeenCalledTimes(2);
@@ -99,6 +99,15 @@ describe('probeKernelLiveness', () => {
 			expect(vi.getTimerCount()).toBe(0);
 		},
 	);
+
+	it.each([200, 502])('releases the response stream after HTTP %i', async (status) => {
+		const cancel = vi.fn();
+		const fetchImpl = async () => new Response(new ReadableStream({ cancel }), { status });
+		expect(await probeKernelLiveness(URL, { fetchImpl, attempts: 1 })).toBe(
+			status === 200 ? 'alive' : 'dead',
+		);
+		expect(cancel).toHaveBeenCalledOnce();
+	});
 
 	it('GETs the bare url with manual redirect (no /health, no body)', async () => {
 		const fetchImpl = sequenceFetch(200);

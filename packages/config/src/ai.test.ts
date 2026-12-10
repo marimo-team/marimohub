@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as AiSdk from 'ai';
+import { streamText } from 'ai';
 import { makeAi, sqlGenerationInstructions } from './ai';
 import { ConfigError } from './errors';
 
@@ -60,6 +61,40 @@ describe('makeAi', () => {
 				abortSignal: signal,
 			}),
 		);
+	});
+
+	const openAI = 'https://api.openai.com/v1';
+	it.each([
+		{ baseURL: openAI, model: 'o3', expected: { max_completion_tokens: 8192 } },
+		{ baseURL: `${openAI}/`, model: 'gpt-5', expected: { max_completion_tokens: 128 } },
+		{ baseURL: openAI, model: 'gpt-4o-mini', expected: { max_tokens: 128 } },
+		{ baseURL: openAI, model: 'o3', expected: {} },
+		{ baseURL: aiEnv.MARIMOHUB_AI_UPSTREAM_BASE_URL, model: 'o3', expected: { max_tokens: 128 } },
+	])('sends $expected to $baseURL for $model', async ({ baseURL, model, expected }) => {
+		using fetcher = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValue(
+				new Response('data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } }),
+			);
+		const { ai } = makeAi({
+			...aiEnv,
+			MARIMOHUB_AI_UPSTREAM_BASE_URL: baseURL,
+			MARIMOHUB_AI_MODEL: model,
+			MARIMOHUB_AI_UPSTREAM_PROJECT: 'project-id',
+		});
+		await streamText({
+			model: ai!.languageModel!,
+			prompt: 'Hello',
+			maxOutputTokens: expected.max_completion_tokens ?? expected.max_tokens,
+		}).consumeStream();
+		expect(fetcher).toHaveBeenCalledOnce();
+		const [url, init] = fetcher.mock.calls[0];
+		expect(String(url)).toBe(`${baseURL.replace(/\/$/, '')}/chat/completions`);
+		expect(new Headers(init?.headers).get('OpenAI-Project')).toBe('project-id');
+		const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+		expect(body).toMatchObject({ model, stream: true });
+		expect(body.max_tokens).toBe(expected.max_tokens);
+		expect(body.max_completion_tokens).toBe(expected.max_completion_tokens);
 	});
 
 	it('selects SQL generation instructions from the advertised dialect', () => {

@@ -23,9 +23,9 @@ it('loads only on first open and stays mounted for close animations', async () =
 	expect(screen.getByText('Closed')).toBeVisible();
 	expect(unmounted).not.toHaveBeenCalled();
 	rerender(<Dialog isOpen onClose={() => {}} />);
-	expect(load).toHaveBeenCalledTimes(1);
+	expect(load).toHaveBeenCalledOnce();
 	unmount();
-	expect(unmounted).toHaveBeenCalledTimes(1);
+	expect(unmounted).toHaveBeenCalledOnce();
 });
 
 it('closes a failed dialog without replacing the shell and retries on reopen', async () => {
@@ -45,7 +45,9 @@ it('closes a failed dialog without replacing the shell and retries on reopen', a
 		return (
 			<>
 				<p>Workspace intact</p>
-				<button onClick={() => setOpen(true)}>Open dialog</button>
+				<button type="button" onClick={() => setOpen(true)}>
+					Open dialog
+				</button>
 				<output>{isOpen ? 'opening' : 'closed'}</output>
 				<Dialog isOpen={isOpen} onClose={() => setOpen(false)} />
 			</>

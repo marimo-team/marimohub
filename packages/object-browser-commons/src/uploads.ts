@@ -16,8 +16,8 @@ export async function* objectUploadChunks(
 		while (true) {
 			const next = reader
 				? await reader.read()
-				: first
-					? { done: false, value: body as Uint8Array }
+				: first && body instanceof Uint8Array
+					? { done: false, value: body }
 					: { done: true, value: undefined };
 			first = false;
 			if (next.done) break;

@@ -4,6 +4,13 @@ import { Transform } from 'node:stream';
 import type { TransformCallback } from 'node:stream';
 import { S3Client } from '@aws-sdk/client-s3';
 import type {
+	ServiceInputTypes,
+	ServiceOutputTypes,
+	S3ClientResolvedConfig,
+} from '@aws-sdk/client-s3';
+import type { Command } from '@smithy/types';
+
+import type {
 	ObjectBrowseContext,
 	S3ObjectStoreSource,
 } from '@marimo-hub/core/ports/object-browser';
@@ -22,8 +29,19 @@ import type { NodeHttpHandlerOptions } from '@smithy/node-http-handler';
 
 export type { GuardedHostResolver, PinnedAddress } from '@marimo-hub/object-browser-commons';
 
+export type S3Command<I extends ServiceInputTypes, O extends ServiceOutputTypes> = Command<
+	ServiceInputTypes,
+	I,
+	ServiceOutputTypes,
+	O,
+	S3ClientResolvedConfig
+>;
+
 export interface S3ClientLike {
-	send(command: unknown, options?: { abortSignal?: AbortSignal }): Promise<unknown>;
+	send<I extends ServiceInputTypes, O extends ServiceOutputTypes>(
+		command: S3Command<I, O>,
+		options?: { abortSignal?: AbortSignal },
+	): Promise<O>;
 	destroy(): void;
 }
 
@@ -70,7 +88,7 @@ export function createS3ClientFactory(options: {
 				: credentials
 					? { credentials }
 					: {}),
-		}) as S3ClientLike;
+		});
 		const endpointAllowed = guardEndpoint(source.endpoint, options.resolveHost, context.signal);
 		return {
 			send: async (command, sendOptions) => {
@@ -100,7 +118,8 @@ class MetadataCappedNodeHttpHandler extends NodeHttpHandler {
 		if (maxBytes !== undefined) {
 			const declaredBytes = Number(result.response.headers['content-length']);
 			if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
-				(result.response.body as { destroy?: () => void } | undefined)?.destroy?.();
+				const body: unknown = result.response.body;
+				if (isDestroyable(body)) body.destroy();
 				throw responseTooLarge();
 			}
 			result.response.body = boundedResponseBody(result.response.body, maxBytes);
@@ -124,6 +143,21 @@ export function s3ResponseLimit(
 		return listMaxBytes;
 	}
 	return Object.hasOwn(query, 'tagging') ? metadataMaxBytes : undefined;
+}
+
+function isDestroyable(body: unknown): body is { destroy(): void } {
+	return (
+		typeof body === 'object' &&
+		body !== null &&
+		'destroy' in body &&
+		typeof body.destroy === 'function'
+	);
+}
+
+function isPipeable(body: unknown): body is Pick<NodeJS.ReadableStream, 'pipe'> {
+	return (
+		typeof body === 'object' && body !== null && 'pipe' in body && typeof body.pipe === 'function'
+	);
 }
 
 function boundedResponseBody(body: unknown, maxBytes: number): unknown {
@@ -152,9 +186,7 @@ function boundedResponseBody(body: unknown, maxBytes: number): unknown {
 			}),
 		);
 	}
-	if (typeof (body as { pipe?: unknown }).pipe === 'function') {
-		return (body as NodeJS.ReadableStream).pipe(new BoundedMetadataTransform(maxBytes));
-	}
+	if (isPipeable(body)) return body.pipe(new BoundedMetadataTransform(maxBytes));
 	return body;
 }
 

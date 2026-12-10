@@ -7,6 +7,7 @@ export const DOMAIN_ERROR_CODES = [
 	'BAD_REQUEST',
 	'PRECONDITION_FAILED',
 	'NOT_FOUND',
+	'HTML_SNAPSHOTS_DISABLED',
 	'CONFLICT',
 	'APP_ASSIGNMENT_EXPIRED',
 	'PREVIEW_NOT_READY',
@@ -41,7 +42,7 @@ export abstract class DomainError extends Error {
 	/** Stable, machine-readable code surfaced in the API error envelope. */
 	abstract readonly code: DomainErrorCode;
 	/** HTTP status this error maps to. */
-	abstract readonly status: number;
+	abstract readonly status: 400 | 403 | 404 | 409 | 412 | 422 | 429 | 500 | 503;
 	constructor(message?: string, options?: ErrorOptions) {
 		super(message, options);
 		// Default; concrete subclasses override with their own name. Guarantees a
@@ -70,6 +71,15 @@ export class BadRequestError extends DomainError {
 	}
 }
 
+export class HtmlSnapshotsDisabledError extends DomainError {
+	readonly code = 'HTML_SNAPSHOTS_DISABLED';
+	readonly status = 403;
+	constructor() {
+		super('HTML snapshots are disabled on this deployment.');
+		this.name = 'HtmlSnapshotsDisabledError';
+	}
+}
+
 export class PreconditionFailedError extends DomainError {
 	readonly code = 'PRECONDITION_FAILED';
 	readonly status = 412;
@@ -81,7 +91,7 @@ export class PreconditionFailedError extends DomainError {
 
 export class NotFoundError extends DomainError {
 	readonly code: DomainErrorCode = 'NOT_FOUND';
-	readonly status: number = 404;
+	readonly status: 404 | 409 = 404;
 	constructor(message = 'Not found') {
 		super(message);
 		this.name = 'NotFoundError';
@@ -158,7 +168,9 @@ export class EditSessionOwnedError extends DomainError {
 export class EditSessionRetiringError extends DomainError {
 	readonly code = 'EDIT_SESSION_RETIRING';
 	readonly status = 409;
-	constructor(message = 'The previous editor session is still shutting down. Retry shortly.') {
+	constructor(
+		message = 'The previous editor session is still shutting down. If editing stays blocked, ask an administrator to check the session in Admin → Runtime.',
+	) {
 		super(message);
 		this.name = 'EditSessionRetiringError';
 	}
@@ -232,9 +244,15 @@ export class NotInitializedError extends DomainError {
 export class UnavailableError extends DomainError {
 	readonly code = 'SERVICE_UNAVAILABLE';
 	readonly status = 503;
-	constructor(message = 'Service unavailable', options?: ErrorOptions) {
+	declare readonly retryAfterSeconds?: number;
+	constructor(
+		message = 'Service unavailable',
+		options?: ErrorOptions & { retryAfterSeconds?: number },
+	) {
 		super(message, options);
 		this.name = 'UnavailableError';
+		if (options?.retryAfterSeconds !== undefined)
+			this.retryAfterSeconds = options.retryAfterSeconds;
 	}
 }
 

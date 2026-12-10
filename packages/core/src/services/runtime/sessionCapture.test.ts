@@ -10,7 +10,14 @@ import { createSandboxId, createVersionId } from '../../ids';
 import { SessionCaptureCoordinator } from './SessionCaptureCoordinator';
 import { RuntimeCaptureClient, RuntimeMissingError } from './runtimeCapture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ACTOR, fakeComputeFrom, makeFsSandbox, setupTestEnv } from '../../testing';
+import type { BackgroundWork } from '../../ports/backgroundWork';
+import {
+	ACTOR,
+	fakeComputeFrom,
+	makeFsSandbox,
+	setupTestEnv,
+	queuedBackgroundWork,
+} from '../../testing';
 import { paths } from '../../paths';
 import { MAX_ARTIFACT_BYTES } from '../../constants';
 import { execResult, readFileFailure } from '../../ports/sandbox';
@@ -61,15 +68,24 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-async function coordinatorFixture() {
+async function coordinatorFixture(
+	sharing?: 'exclusive' | 'shared',
+	backgroundWork?: BackgroundWork,
+) {
 	const env = await fixture();
 	const session = await env.sessions.createSession({
 		project_id: env.project.id,
 		notebook_id: env.notebook.id,
 		user_id: ACTOR,
 		sandbox_id: createSandboxId(),
+		editor_sandbox_sharing: sharing,
 	});
-	await env.sessions.claimEditor(env.project.id, env.notebook.id, session.session_id, 'shared');
+	await env.sessions.claimEditor(
+		env.project.id,
+		env.notebook.id,
+		session.session_id,
+		sharing ?? 'shared',
+	);
 	const prepare = vi.spyOn(RuntimeCaptureClient.prototype, 'prepare').mockResolvedValue({
 		token: 'checkpoint',
 		directory: '/workspace',
@@ -82,6 +98,7 @@ async function coordinatorFixture() {
 		compute: fakeComputeFrom(env.instance),
 		persistWorkspace: 'workspace',
 		metrics,
+		backgroundWork,
 	});
 	return {
 		...env,
@@ -199,6 +216,74 @@ describe('capture preparation', () => {
 		const capture = vi.spyOn(editorPage, 'captureEditorPage');
 		await f.coordinator.capture(f.session, f.instance);
 		expect(capture).not.toHaveBeenCalled();
+	});
+
+	it.each(['coordinator', 'provisioner'] as const)(
+		'%s captures workspace files into the published move generation',
+		async (caller) => {
+			const f = await coordinatorFixture();
+			const generation = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+			const workspace = f.nb.workspaceAt(generation);
+			await f.bucket.put(
+				f.nb.meta,
+				JSON.stringify({ ...f.notebook, workspace_generation: generation }),
+			);
+			await f.bucket.put(f.nb.workspaceFile('orphan.txt'), 'cancelled copy');
+			await f.bucket.put(workspace.workspaceFile('removed.txt'), 'removed in sandbox');
+
+			const result =
+				caller === 'coordinator'
+					? await f.coordinator.capture(f.session, f.instance)
+					: await f.capture();
+			expect(result.workspace.status).toBe('captured');
+			expect(await (await f.bucket.get(workspace.workspaceFile('data.csv')))?.text()).toBe('1');
+			expect(await f.bucket.get(workspace.workspaceFile('removed.txt'))).toBeNull();
+			expect(await f.bucket.get(f.nb.workspaceFile('data.csv'))).toBeNull();
+			expect(await (await f.bucket.get(f.nb.workspaceFile('orphan.txt')))?.text()).toBe(
+				'cancelled copy',
+			);
+		},
+	);
+
+	it('omits the generated HTML from artifact and workspace reads while keeping user HTML', async () => {
+		const f = await fixture({
+			'notebook.py': '# edited',
+			'__marimo__/notebook.html': '<p>snapshot</p>',
+			'__marimo__/session/notebook.py.json': '{}',
+			'report.html': '<p>report</p>',
+		});
+		const { notebooks } = createServices(f.bucket, undefined, { htmlSnapshots: false });
+		const result = await f.provisioner.captureSessionResult(
+			f.instance,
+			notebooks,
+			f.bucket,
+			f.project.id,
+			f.notebook.id,
+			ACTOR,
+			'workspace',
+		);
+		expect(result.critical.status).toBe('durable');
+		expect(result.workspace.status).toBe('captured');
+		expect(f.calls.readFile).not.toContain('/workspace/__marimo__/notebook.html');
+		expect(await f.bucket.get(f.nb.workspaceFile('__marimo__/notebook.html'))).toBeNull();
+		expect(await (await f.bucket.get(f.nb.workspaceFile('report.html')))?.text()).toBe(
+			'<p>report</p>',
+		);
+	});
+
+	it('publishes notebook edits before the deferred chat checkpoint runs and keeps them on failure', async () => {
+		const queue = queuedBackgroundWork();
+		const f = await coordinatorFixture('exclusive', queue.work);
+		const save = vi
+			.spyOn(f.notebooks.agentHistory, 'save')
+			.mockRejectedValue(new Error('history storage unavailable'));
+		const result = await f.coordinator.capture(f.session, f.instance);
+		expect(result.critical.status).toBe('durable');
+		expect(await f.notebooks.getNotebookContent(f.project.id, f.notebook.id)).toBe('# edited');
+		expect(save).not.toHaveBeenCalled();
+		expect(queue.labels).toEqual(['agent_history.checkpoint']);
+		await queue.runAll();
+		expect(save).toHaveBeenCalledOnce();
 	});
 
 	it('reads the source once and skips the README before checking ownership', async () => {
@@ -863,7 +948,7 @@ describe('capture instrumentation and publication fences', () => {
 		expect(f.metrics.histogram).toHaveBeenCalledWith('sessions.capture.artifact_bytes', 8, {
 			artifact: 'code',
 		});
-		expect(get).toHaveBeenCalledTimes(1);
+		expect(get).toHaveBeenCalledOnce();
 	});
 
 	it('does not let a throwing metrics exporter change publication or resume', async () => {

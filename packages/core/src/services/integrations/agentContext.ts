@@ -1,8 +1,10 @@
+import { agentSkillDescription } from './agentSkill';
+import type { AgentSkill } from './agentSkill';
 import { ValidationError } from '../../errors';
 import { isRecord } from '../../internal/validation';
 import type { SessionRender } from '../../ports/integrations';
 import type { RenderedIntegration } from './bundle';
-import { agentContextConfig, parseAgentJson, validateAgentSkills } from './kinds/agentContext';
+import { agentContextConfig, parseAgentJson, collectAgentSkills } from './kinds/agentContext';
 
 export const AGENT_CONTEXT_DIR = '/tmp/marimohub-integrations/agent-context';
 export const AGENT_HOME_FILES_MANIFEST = `${AGENT_CONTEXT_DIR}/home-files.json`;
@@ -33,31 +35,24 @@ export function mergeAgentSettings(
 	);
 }
 
-export function composeAgentContext(rendered: RenderedIntegration[]): SessionRender['files'] {
-	const items = rendered.filter((item) => item.output.agentContext !== undefined);
-	if (items.length === 0) return [];
+export type AgentContextSource = Pick<RenderedIntegration, 'name' | 'kind' | 'scope'> & {
+	config: unknown;
+};
+
+export function resolveAgentContext(sources: readonly AgentContextSource[]) {
 	const instructions = { org: [] as string[], project: [] as string[] };
-	const files: SessionRender['files'] = [];
-	const skills = new Set<string>();
+	const skills = new Map<string, AgentSkill>();
 	let opencode: Record<string, unknown> = {};
 	let claude: Record<string, unknown> | undefined;
 	// Project settings enter first; org settings have final precedence regardless of instance name.
-	for (const item of items.sort(
+	for (const item of [...sources].sort(
 		(a, b) => Number(a.scope === 'org') - Number(b.scope === 'org') || a.name.localeCompare(b.name),
 	)) {
 		if (item.kind !== 'agent_context')
 			throw new ValidationError('Only agent_context can render agent context.');
-		const config = agentContextConfig.parse(item.output.agentContext);
-		validateAgentSkills(config, skills);
+		const config = agentContextConfig.parse(item.config);
+		collectAgentSkills(config, skills);
 		if (config.instructions) instructions[item.scope ?? 'project'].push(config.instructions);
-		for (const skill of config.skills ?? []) {
-			for (const dir of ['.agents', '.claude'])
-				files.push({
-					path: `${dir}/skills/${skill.name}/SKILL.md`,
-					content: skill.content,
-					relativeTo: 'home',
-				});
-		}
 		if (config.opencode_json)
 			opencode = mergeAgentSettings(opencode, parseAgentJson(config.opencode_json));
 		if (config.claude_settings_json)
@@ -66,6 +61,32 @@ export function composeAgentContext(rendered: RenderedIntegration[]): SessionRen
 	const org = instructions.org.join('\n\n');
 	const project = instructions.project.join('\n\n');
 	const content = org && project ? `${org}\n\n## Project\n\n${project}` : org || project;
+	return {
+		instructions: content,
+		skills: Array.from(skills.values(), (skill) => ({
+			...skill,
+			description: agentSkillDescription(skill.content),
+		})),
+		opencode,
+		claude,
+	};
+}
+
+export function composeAgentContext(rendered: RenderedIntegration[]): SessionRender['files'] {
+	const sources = rendered
+		.filter((item) => item.output.agentContext !== undefined)
+		.map(({ name, kind, scope, output }) => ({ name, kind, scope, config: output.agentContext }));
+	if (sources.length === 0) return [];
+	const { instructions: content, skills, opencode, claude } = resolveAgentContext(sources);
+	const files: SessionRender['files'] = [];
+	for (const skill of skills) {
+		for (const dir of ['.agents', '.claude'])
+			files.push({
+				path: `${dir}/skills/${skill.name}/SKILL.md`,
+				content: skill.content,
+				relativeTo: 'home',
+			});
+	}
 	if (content) files.push({ path: '.claude/CLAUDE.md', content, relativeTo: 'home' });
 	if (claude)
 		files.push({

@@ -1,3 +1,4 @@
+import { asRecord } from '@marimo-hub/core/validation';
 import type { ReactNode } from 'react';
 import { Suspense } from 'react';
 import { afterEach, beforeEach, vi } from 'vitest';
@@ -16,13 +17,12 @@ export const PID = 'proj-x';
 export const NID = 'nb-1';
 
 function ok(data: unknown) {
-	return new Response(JSON.stringify({ success: true, data }), {
-		headers: { 'content-type': 'application/json' },
-	});
+	return Response.json({ success: true, data });
 }
 
 export function changeRequestBody(init?: RequestInit): { target_proposal_id?: string } {
-	return JSON.parse(String(init?.body ?? '{}')) as { target_proposal_id?: string };
+	const id = asRecord(JSON.parse(String(init?.body ?? '{}')))?.target_proposal_id;
+	return typeof id === 'string' ? { target_proposal_id: id } : {};
 }
 
 export function runningSession(overrides: Partial<Session> = {}): Session {
@@ -32,12 +32,13 @@ export function runningSession(overrides: Partial<Session> = {}): Session {
 		project_id: PID,
 		user_id: 'me',
 		status: 'running',
+		mode: 'edit',
 		started_at: '2025-03-05T14:00:00Z',
 		last_heartbeat: '2025-03-05T14:00:00Z',
 		sandbox_url: 'https://sandbox.example/kernel',
 		can: { attach: true, stop: true },
 		...overrides,
-	} as Session;
+	};
 }
 
 interface FetchOptions {
@@ -54,6 +55,7 @@ interface FetchOptions {
 	headVersion?: string;
 	/** The notebook's source type; `git` models a GitHub-synced notebook. */
 	sourceType?: 'local' | 'git';
+	workingBranch?: boolean;
 	entryNotebook?: string;
 	notebookPromise?: Promise<void>;
 	/** When set, POST .../sessions fails with this error code at this status. */
@@ -119,10 +121,7 @@ export function makeFetch(opts: FetchOptions) {
 		if (method === 'POST' && url.endsWith(`/notebooks/${NID}/sessions`)) {
 			if (opts.createError) {
 				const { code, message, status } = opts.createError;
-				return new Response(JSON.stringify({ success: false, error: { code, message } }), {
-					status,
-					headers: { 'content-type': 'application/json' },
-				});
+				return Response.json({ success: false, error: { code, message } }, { status });
 			}
 			const response =
 				opts.sessionResponses?.[sessionPostCount] ?? opts.session ?? runningSession();
@@ -133,10 +132,7 @@ export function makeFetch(opts: FetchOptions) {
 			await opts.vscodeStartPromise;
 			if (opts.vscodeStartError) {
 				const { code, message, status } = opts.vscodeStartError;
-				return new Response(JSON.stringify({ success: false, error: { code, message } }), {
-					status,
-					headers: { 'content-type': 'application/json' },
-				});
+				return Response.json({ success: false, error: { code, message } }, { status });
 			}
 			return ok({
 				id: 'vscode',
@@ -148,10 +144,7 @@ export function makeFetch(opts: FetchOptions) {
 			await opts.opencodeStartPromise;
 			if (opts.opencodeStartError) {
 				const { code, message, status } = opts.opencodeStartError;
-				return new Response(JSON.stringify({ success: false, error: { code, message } }), {
-					status,
-					headers: { 'content-type': 'application/json' },
-				});
+				return Response.json({ success: false, error: { code, message } }, { status });
 			}
 			return ok({
 				id: 'opencode',
@@ -163,10 +156,7 @@ export function makeFetch(opts: FetchOptions) {
 			await opts.vscodeStopPromise;
 			if (opts.vscodeStopError) {
 				const { code, message, status } = opts.vscodeStopError;
-				return new Response(JSON.stringify({ success: false, error: { code, message } }), {
-					status,
-					headers: { 'content-type': 'application/json' },
-				});
+				return Response.json({ success: false, error: { code, message } }, { status });
 			}
 			return ok(undefined);
 		}
@@ -174,10 +164,7 @@ export function makeFetch(opts: FetchOptions) {
 			await opts.opencodeStopPromise;
 			if (opts.opencodeStopError) {
 				const { code, message, status } = opts.opencodeStopError;
-				return new Response(JSON.stringify({ success: false, error: { code, message } }), {
-					status,
-					headers: { 'content-type': 'application/json' },
-				});
+				return Response.json({ success: false, error: { code, message } }, { status });
 			}
 			return ok(undefined);
 		}
@@ -192,12 +179,12 @@ export function makeFetch(opts: FetchOptions) {
 					message: 'GitHub is unavailable',
 					status: 503,
 				};
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: { code: failure.code, message: failure.message },
-					}),
-					{ status: failure.status, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: failure.status },
 				);
 			}
 			successfulChangeRequestCount += 1;
@@ -230,9 +217,9 @@ export function makeFetch(opts: FetchOptions) {
 		}
 		if (url.endsWith(`/notebooks/${NID}/html`)) {
 			if (opts.html == null) {
-				return new Response(
-					JSON.stringify({ success: false, error: { code: 'NO_HTML_SNAPSHOT', message: 'none' } }),
-					{ status: 404, headers: { 'content-type': 'application/json' } },
+				return Response.json(
+					{ success: false, error: { code: 'NO_HTML_SNAPSHOT', message: 'none' } },
+					{ status: 404 },
 				);
 			}
 			return new Response(opts.html, {
@@ -269,7 +256,15 @@ export function makeFetch(opts: FetchOptions) {
 								type: 'git',
 								provider: 'github',
 								repo: 'org/repo',
-								branch: 'main',
+								branch: opts.workingBranch ? 'feature' : 'main',
+								working_branch: opts.workingBranch
+									? {
+											id: 'a'.repeat(64),
+											base_branch: 'main',
+											fork_commit: 'deadbeef',
+											created_by: 'me',
+										}
+									: undefined,
 								root_path: '',
 								entry_notebook: opts.entryNotebook ?? 'app.py',
 								commit: 'deadbeefcafe0123',
@@ -293,6 +288,7 @@ export function makeFetch(opts: FetchOptions) {
 					: {
 							source_control: {
 								change_request_providers: opts.sourceControlProviders ?? [],
+								working_branch_providers: opts.sourceControlProviders ?? [],
 								preview_providers: opts.previewProviders ?? [],
 							},
 						}),
@@ -335,12 +331,12 @@ export function makeFetch(opts: FetchOptions) {
 		if (url.endsWith('/me')) {
 			meRequestCount += 1;
 			if (meRequestCount <= (opts.meFailures ?? 0)) {
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: { code: 'SERVICE_UNAVAILABLE', message: 'identity unavailable' },
-					}),
-					{ status: 503, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: 503 },
 				);
 			}
 			return ok(
@@ -361,12 +357,12 @@ export function makeFetch(opts: FetchOptions) {
 				editorStateRequestCount <= (opts.editorStateFailures ?? 0) ||
 				opts.editorStateFailOn?.includes(editorStateRequestCount)
 			) {
-				return new Response(
-					JSON.stringify({
+				return Response.json(
+					{
 						success: false,
 						error: { code: 'SERVICE_UNAVAILABLE', message: 'ownership unavailable' },
-					}),
-					{ status: 503, headers: { 'content-type': 'application/json' } },
+					},
+					{ status: 503 },
 				);
 			}
 			const owner = takeoverComplete ? undefined : opts.editorOwner;
@@ -377,6 +373,7 @@ export function makeFetch(opts: FetchOptions) {
 							session_id: 'sess-owner',
 							user_id: owner.id,
 							status: 'running',
+							mode: 'edit',
 							started_at: '2025-03-05T14:00:00Z',
 							activity: { state: owner.activity },
 						}

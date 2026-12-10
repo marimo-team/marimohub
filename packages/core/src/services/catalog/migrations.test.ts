@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { describe, expect, it, vi } from 'vitest';
 import { ACTOR, uid } from '../../testing';
 import { MemoryBucket } from '../../testing/MemoryBucket';
@@ -76,7 +77,7 @@ describe('project access background migration', () => {
 		await finish(createServices(bucket));
 		expect(metadataCalls(get.mock.calls)).toHaveLength(5);
 		expect(put.mock.calls.filter(([key]) => key === paths.catalog)).toHaveLength(2);
-		expect((await services.projects.listProjects({ subject })).length).toBe(30);
+		expect(await services.projects.listProjects({ subject })).toHaveLength(30);
 	});
 
 	it.each(['missing', 'corrupt', 'unavailable'])(
@@ -193,7 +194,7 @@ describe('project access background migration', () => {
 		);
 		await services.projects.addMember(fresh.id, { user_id: subject.id }, 'viewer', ACTOR);
 		await finish(createServices(bucket));
-		expect((await services.projects.listProjects({ subject })).length).toBe(26);
+		expect(await services.projects.listProjects({ subject })).toHaveLength(26);
 	});
 
 	it('ignores purged metadata for deleted entries but still migrates soft-deleted entries', async () => {
@@ -204,7 +205,9 @@ describe('project access background migration', () => {
 		});
 		await bucket.delete(paths.project(projects[0].id).meta);
 		const key = paths.project(projects[1].id).meta;
-		const meta = await (await bucket.get(key))!.json<Record<string, unknown>>();
+		const meta = await (await bucket.get(key))!
+			.json()
+			.then(z.record(z.string(), z.unknown()).parse);
 		await bucket.put(key, JSON.stringify({ ...meta, status: 'deleted' }));
 		await finish(services);
 		const entries = (await services.catalog.getCurrentSnapshot()).projects;
@@ -256,7 +259,9 @@ it('keeps earlier batches committed but publishes none of a batch with corrupt m
 	const { bucket, services } = await seed(28);
 	expect(await services.migrations.tick()).toBe(false);
 	const before = await services.catalog.getCurrentSnapshot();
-	const checkpoint = await (await bucket.get(receipt))!.json<{ cursor: string }>();
+	const checkpoint = await (await bucket.get(receipt))!
+		.json()
+		.then(z.object({ cursor: z.string() }).parse);
 	const remaining = before.projects.filter((entry) => entry.access?.version === undefined);
 	expect(remaining).toHaveLength(3);
 	const broken = paths.project(remaining[1].id).meta;
@@ -285,7 +290,9 @@ it('keeps earlier batches committed but publishes none of a batch with corrupt m
 it('resumes after the project used as its saved cursor has been deleted', async () => {
 	const { bucket, services } = await seed(27);
 	expect(await services.migrations.tick()).toBe(false);
-	const { cursor } = await (await bucket.get(receipt))!.json<{ cursor: string }>();
+	const { cursor } = await (await bucket.get(receipt))!
+		.json()
+		.then(z.object({ cursor: z.string() }).parse);
 	const boundary = (await services.catalog.getCurrentSnapshot()).projects.find(
 		(entry) => entry.id === cursor,
 	)!;

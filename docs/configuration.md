@@ -165,11 +165,12 @@ Read regardless of the selected compute backend.
 | Variable | Description | Required | Default | Example |
 | --- | --- | --- | --- | --- |
 | `MARIMOHUB_COMPUTE_IMAGE` | Image containing marimo, uv, and Python, or a comma-separated list (first is the default). Remaining images are selectable per notebook. Required for `modal`, which also accepts `modal://<name>[:<tag>]` for named images (tag defaults to `latest`). Other backends that pull container images reject `modal://` entries at startup. Recommended for `coreweave`. | — | — | `ghcr.io/orgname/marimo-sandbox:latest` |
-| `MARIMOHUB_COMPUTE_PROFILES` | Ordered named CPU, memory, and optional GPU profiles. Use `name:cpu=<cores>;mem=<Mi\|Gi\|Ti>;gpu=<type>[:<count>]`. The maximum GPU count is 8. The first profile is the default. Supported backends apply the selected profile when overrides are enabled. The Modal backend, and library adapters that declare `gpuProfiles`, apply GPU requests. Other backends ignore GPU values and log a startup warning. | — | — | `small:cpu=1;mem=2Gi,gpu-large:cpu=8;mem=32Gi;gpu=A100` |
+| `MARIMOHUB_COMPUTE_PROFILES` | Ordered named CPU, memory, and optional GPU profiles. Use `name:cpu=<cores>;mem=<Mi\|Gi\|Ti>;gpu=<type>[:<count>]`. The maximum GPU count is 8. The first profile is the default. Supported backends apply the selected profile when overrides are enabled. CoreWeave, Modal, and library adapters that declare `gpuProfiles` apply GPU requests. Other backends ignore GPU values and log a startup warning. | — | — | `small:cpu=1;mem=2Gi,gpu-large:cpu=8;mem=32Gi;gpu=A100` |
 | `MARIMOHUB_COMPUTE_APP_PROFILES` | Optional ordered app profiles, using the same format as MARIMOHUB_COMPUTE_PROFILES. Backends that support compute profiles use the first as the app default. Unset uses the shared profiles and notebook compute_profile. Notebook app overrides require MARIMOHUB_COMPUTE_PROFILE_OVERRIDE=editors. | — | — | — |
-| `MARIMOHUB_COMPUTE_WARM_POOL_ENABLED` | Keep unassigned CoreWeave or Kubernetes sandboxes ready for editor and app sessions. Requires a maintenance replica. Jobs, sandbox startup diagnostics, personal-home mounts, snapshot restores, and non-default images use cold creation. Idle sandboxes consume compute. | — | `false` | — |
-| `MARIMOHUB_COMPUTE_WARM_POOL_SIZE` | Positive integer target of idle sandboxes per selected profile, shared across all server replicas. Used only when warm pools are enabled. | — | `1` | — |
-| `MARIMOHUB_COMPUTE_WARM_POOL_PROFILES` | `default` warms the first profile in each editing and app list; `all` warms every profile in both lists. Identical names and resources share a pool. Both selections include an adapter-default editing pool when no editing profiles are configured, even if app profiles are configured. Each pool uses only the default image. | — | `default` | — |
+| `MARIMOHUB_COMPUTE_WARM_POOL_ENABLED` | Keep unassigned CoreWeave or Kubernetes sandboxes ready for editor and app sessions. Requires a maintenance replica. Jobs, sandbox startup diagnostics, personal-home mounts, and snapshot restores use cold creation. Idle sandboxes consume compute. | — | `false` | — |
+| `MARIMOHUB_COMPUTE_WARM_POOL_SIZE` | Deployment-wide idle target for each selected profile on the first offered image. | — | `1` | — |
+| `MARIMOHUB_COMPUTE_WARM_POOL_SIZES` | Comma-separated idle targets. Use `profile:count` for the default image, `profile@image:count` for an offered image, or `@image:count` for the unnamed profile. Counts must be nonnegative integers. | — | — | `small:1,small@image-b:v1:3` |
+| `MARIMOHUB_COMPUTE_WARM_POOL_PROFILES` | `default` selects the first editor and app profiles. `all` selects both lists in full. Matching names and resources share capacity. An empty editor list selects the unnamed profile. | — | `default` | — |
 | `MARIMOHUB_COMPUTE_WARM_POOL_PRECONNECT` | Prepare Direct credentials and channels in the background on each Node API replica. Requires enabled warm pools and an adapter supporting preconnection. No sandbox commands or files are touched. Gateway-only connections are skipped; failures never block API health. Set false to disable. | — | `true` | — |
 | `MARIMOHUB_NOTEBOOK_PREVIEW_COMPUTE_PROFILE` | Default compute profile for notebook previews. Must name an available profile. Unset uses the deployment default. | — | — | — |
 | `MARIMOHUB_COMPUTE_PROFILE_OVERRIDE` | Whether editors may choose a non-default compute profile per notebook (`none` or `editors`). | — | `none` | `editors` |
@@ -366,6 +367,8 @@ _No environment variables to set here._
 
 | Variable | Description | Required | Default | Example |
 | --- | --- | --- | --- | --- |
+| `MARIMOHUB_PERSONAL_OAUTH_PROFILES` | Personal OAuth for Iceberg REST and Spark Connect in exclusive editors. Unset or empty disables it. A JSON array pins approved profiles. `*` trusts project managers to choose the OAuth provider, client, scopes and destination. | — | — | — |
+| `MARIMOHUB_PERSONAL_OAUTH_OWNER_INGRESS` | Set true only if ingress restricts direct kernel and secondary surface access to the owner. Required for personal OAuth on HTTPS subdomains when native kernel authentication is off or a secondary surface is enabled. | — | `false` | — |
 | `MARIMOHUB_SANDBOX_AUTH` | Enable native marimo token authentication for new editor and app sessions: `on` or `off`. See [Native kernel authentication](./security.md#native-kernel-authentication) for deployment requirements. | — | `off` | `on` |
 
 ## Sandbox exposure
@@ -412,14 +415,14 @@ App-native OpenID Connect (the production backend). If the allowlist contains on
 | `MARIMOHUB_AUTH_OIDC_REDIRECT_URI` | Absolute callback URL. | Yes | — | `https://hub.example.com/api/auth/callback` |
 | `MARIMOHUB_AUTH_OIDC_AUDIENCE` | Deprecated and ignored. The ID-token `aud` claim must contain the configured client ID. | — | — | — |
 | `MARIMOHUB_AUTH_OIDC_ACCESS_TOKENS` | Accept JWT access tokens from the browser OIDC issuer for API and MCP access. Cannot be combined with a custom login policy. | — | `off` | — |
-| `MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE` | Required when external access tokens are on. Must differ from the browser client ID and equal the public MCP URL when MCP is on. | — | — | `https://hub.example.com/mcp` |
+| `MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE` | Required REST audience when external tokens are on. Must differ from the browser client ID. MCP uses its public URL. | — | — | `https://hub.example.com/api` |
 | `MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_JWKS_URL` | Optional HTTPS signing-key endpoint. Defaults to the JWKS URL discovered from the OIDC issuer. | — | — | — |
 | `MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_SCOPE_GRANTS` | Optional comma-separated `scope=preset` pairs that let issuer-specific scopes grant a preset (`read`, `run`, `edit`, or `full`), for example `marimohub-prod=edit`. Adds to the built-in `marimohub:*` scopes and cannot remap them. | — | — | `marimohub-prod=edit` |
 | `MARIMOHUB_AUTH_OIDC_PROMPT` | OAuth `prompt` value. `select_account` displays the account chooser. Use `consent` to display consent again. Space-separated combinations are valid. | — | `select_account` | `consent` |
 | `MARIMOHUB_AUTH_OIDC_SCOPES` | Space-separated scopes. Must include `openid` and `email`. Add only scopes that the provider requires for group claims. `offline_access` is invalid because marimohub stores no refresh tokens. | — | `openid email profile` | — |
 | `MARIMOHUB_AUTH_OIDC_EMAIL_VERIFICATION` | Each present `email_verified` claim must be boolean `true` or the exact string `"true"`. `required` also requires the claim from the email source. `trusted-issuer` permits missing claims only. | — | `required` | `trusted-issuer` |
 | `MARIMOHUB_AUTH_SESSION_SECRET` 🔒 | Secret that signs the session cookie (HS256; ≥32 bytes). | Yes | — | — |
-| `MARIMOHUB_AUTH_SESSION_TTL_SECONDS` | Signed browser-session lifetime, from 300 to 86400 seconds. | — | `28800` | — |
+| `MARIMOHUB_AUTH_SESSION_TTL_SECONDS` | Signed browser-session lifetime, from 300 to 2592000 seconds (30 days). | — | `28800` | — |
 | `MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS` | Comma-separated email-domain allowlist. Set `*` to allow all domains. | Yes | — | `example.com,example.org` |
 | `MARIMOHUB_AUTH_OIDC_GROUPS_CLAIM` | RFC 6901 JSON Pointer to a group ID string or array. Each string is one exact ID: no splitting, trimming, or case conversion. Required for group policy. | — | — | `/groups` |
 | `MARIMOHUB_AUTH_OIDC_ALLOWED_GROUPS` | Exact comma-separated group IDs. A user must belong to at least one. Missing or malformed group data fails closed. | — | — | — |
@@ -431,11 +434,11 @@ App-native OpenID Connect (the production backend). If the allowlist contains on
 | `MARIMOHUB_AUTH_OIDC_DEFAULT_MANAGER_GROUPS` | Groups granted a deployment-wide default project-manager role. | — | — | — |
 | `MARIMOHUB_AUTH_OIDC_MEMBERSHIP_GROUPS` | Comma-separated, case-sensitive exact group IDs to retain (at most 200). `*` as the only entry selects all groups within the same limits and cannot be combined with prefixes. Requires `MARIMOHUB_AUTH_OIDC_GROUPS_CLAIM`. Selected groups enter signed, unencrypted browser sessions or authenticated subjects for external OIDC access tokens. Limits: 32 groups and 1280 UTF-8 JSON bytes. Overflow rejects browser login or external-token authentication. Matching project group memberships grant their assigned roles. See [group membership](./auth.md#group-membership). | — | — | `hub-team-data,hub-team-ml` |
 | `MARIMOHUB_AUTH_OIDC_MEMBERSHIP_GROUP_PREFIXES` | Comma-separated, case-sensitive literal group prefixes to retain (at most 20); `*` is not a wildcard here. Requires `MARIMOHUB_AUTH_OIDC_GROUPS_CLAIM`. Selected groups enter signed, unencrypted browser sessions or authenticated subjects for external OIDC access tokens. Limits: 32 groups and 1280 UTF-8 JSON bytes. Overflow rejects browser login or external-token authentication. Matching project group memberships grant their assigned roles. See [group membership](./auth.md#group-membership). | — | — | `hub-team-` |
-| `MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS` | Maximum group-session age, from 300 to 3600 seconds. This value limits the deprovisioning delay. | — | `3600` | — |
+| `MARIMOHUB_AUTH_OIDC_GROUP_SESSION_TTL_SECONDS` | Maximum group-session age, from 300 to 2592000 seconds (30 days). This value limits the deprovisioning delay. | — | `3600` | — |
 | `MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_BACKEND` | Set `library` for a trusted module that returns a login decision, entitlements, and optional groups. Mutually exclusive with the `MARIMOHUB_AUTH_OIDC_*GROUP*` variables. `none` (or unset) disables it. | — | — | `library` |
 | `MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_LIBRARY` | The login-policy module: an npm package installed in the image, an ESM path, or a file URL. Required with the `library` login-policy backend. The module runs in-process with server privileges — load only trusted, pinned code. | — | — | `/etc/marimohub/oidc-login-policy.mjs` |
 | `MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_TIMEOUT_SECONDS` | Login-policy evaluation timeout, from 1 to 30 seconds. A timeout denies the login. | — | `5` | — |
-| `MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_SESSION_TTL_SECONDS` | Maximum age of a session created through the login policy, from 300 to 3600 seconds. This value limits the deprovisioning delay after a policy or attribute change. | — | `3600` | — |
+| `MARIMOHUB_AUTH_OIDC_LOGIN_POLICY_SESSION_TTL_SECONDS` | Maximum age of a session created through the login policy, from 300 to 2592000 seconds (30 days). This value limits the deprovisioning delay after a policy or attribute change. | — | `3600` | — |
 
 ### Trusted proxy headers
 
@@ -495,6 +498,7 @@ Server-wide settings; no backend selector.
 | `MARIMOHUB_BIND_HOST` | IP address the HTTP server listens on. Unset listens on all interfaces; an empty value is rejected. Set `127.0.0.1` to accept only connections from the same host, such as a reverse proxy. In a container, leave it unset and publish the port on loopback instead (`-p 127.0.0.1:3000:3000`). | — | — | `127.0.0.1` |
 | `MARIMOHUB_APP_BASE_URL` | Public URL for browser links and the Node SPA base path. When the app uses a path prefix, set this variable. If unset, links use the request origin and the SPA uses `/`. | — | — | `https://hub.example.com/marimohub` |
 | `MARIMOHUB_PROJECT_NOTEBOOK_TARGET` | Notebook links in project lists and galleries open `notebook` or `app`. Users without app permission open the notebook page. In `app` mode, editors also see an Edit link. | — | `notebook` | `app` |
+| `MARIMOHUB_SKILLS_DIR` | Absolute path to the deployment skill tree shared by the Node server and sandbox images. | — | — | `/opt/marimohub/skills` |
 | `MARIMOHUB_STATIC_ROOT` | Directory containing the web UI's static files. | — | `./public` | — |
 | `MARIMOHUB_RUN_MAINTENANCE` | Run background maintenance (expiring old sessions, cleaning up sandboxes) on this replica only. | — | `false` | `true` |
 | `MARIMOHUB_SHUTDOWN_TIMEOUT_SECONDS` | Shutdown drain budget (1–86400 seconds): 180 for API replicas, 120 for maintenance. Set the termination grace at least 20 seconds longer. | — | — | `120` |
@@ -506,11 +510,15 @@ Server-wide settings; no backend selector.
 | `MARIMOHUB_SESSION_IDLE_TIMEOUT_SECONDS` | Reap a session when its heartbeat is stale for this period and it has no active connections. Apps inherit this value unless MARIMOHUB_SESSION_APP_IDLE_TIMEOUT_SECONDS is set. Modal uses 1.5x the effective timeout as a provider fallback. | — | `1800` | — |
 | `MARIMOHUB_SESSION_APP_IDLE_TIMEOUT_SECONDS` | Time an app sandbox remains empty after its last visit assignment expires, including reconnect grace, subject to connection protection. Falls back to MARIMOHUB_SESSION_IDLE_TIMEOUT_SECONDS (1800 seconds by default). Credential and provider lifetime limits still apply. | — | — | — |
 | `MARIMOHUB_FAST_RENDERS` | Show a notebook's saved code and outputs while its editor sandbox starts. The page connects when the sandbox is ready. Requires MARIMOHUB_SANDBOX_EXPOSURE=proxy, MARIMOHUB_COMPUTE_ASSET_URL, and marimo 0.26.0 or later in every sandbox image. | — | `false` | — |
+| `MARIMOHUB_HTML_SNAPSHOTS` | Set false to disable editor HTML snapshot capture, snapshot viewing, and automatic thumbnail rendering. | — | `true` | — |
 | `MARIMOHUB_AUTOMATIC_THUMBNAILS` | Render saved HTML on editor stop. Requires installed Playwright and Chromium. Never runs notebook code. Set false to disable. | — | `true` | — |
 | `MARIMOHUB_SESSION_SNAPSHOT_INTERVAL_SECONDS` | Target source-save interval. `0` disables periodic saves. Excludes workspace data and does not bound data loss. See [persistence and recovery](./persistence.md). | — | `120` | — |
 | `MARIMOHUB_SESSION_LIFETIME_EXTENSION_SECONDS` | How far the session deadline slides each time the lifecycle sweep finds editors still connected at it. | — | `1800` | — |
 | `MARIMOHUB_SESSION_CONNECTION_AWARE` | Ask the kernel for its active connection count before a lifetime/idle teardown, extending instead of reaping while editors are connected. Set `false` to reap strictly on schedule. | — | `true` | — |
 | `MARIMOHUB_SESSION_SWEEP_INTERVAL_SECONDS` | How often the session-lifecycle sweep runs (on the maintenance replica). | — | `60` | — |
+| `MARIMOHUB_CHAT_TRACE_ENDPOINTS` | Comma-separated list of exact HTTPS URLs permitted for project chat OTLP traces on the Node server. Empty disables export. | — | — | `https://trace.wandb.ai/agents/otel/v1/traces` |
+| `MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT` | Include messages, system instructions, and tool inputs and outputs in project chat traces. Set to false for metadata only. | — | `true` | — |
+| `MARIMOHUB_CHAT_MCP_ENDPOINTS` | Comma-separated list of exact HTTPS endpoint URLs permitted for external MCP server integrations. Empty disables external connections. | — | — | `https://wandb.example.com/mcp,https://publish.example.com/mcp` |
 | `MARIMOHUB_ALLOWED_ORIGINS` | Comma-separated extra Origins allowed for state-changing requests (CSRF; same-origin is always allowed). | — | — | `https://app.example.com` |
 | `MARIMOHUB_DEFAULT_ROLE` | Fallback role for signed-in non-members (app-user \| viewer \| editor \| manager \| none). `none` grants no default access. Project defaults and explicit memberships take precedence. See [default access](./auth.md#default-access-for-non-members). | — | `editor` | `editor` |
 | `MARIMOHUB_SUPER_ADMINS` | Comma-separated user ids and/or emails granted implicit `admin` on every project, plus visibility of all projects in listings. An entry containing `@` matches only the login email, case-insensitively (trusting the email the auth provider asserts); any other entry matches only the user id, exactly. A personal access token minted by a super admin carries the same power. Super admins can suspend and reactivate users from the admin users page. Unset: no super admins. | — | — | `admin@example.com,user_01HXY00000000000000000000` |
@@ -536,6 +544,7 @@ The built-in OAuth 2.1 server exposes notebooks to MCP clients. MCP is off by de
 | Variable | Description | Required | Default | Example |
 | --- | --- | --- | --- | --- |
 | `MARIMOHUB_MCP` | Enables the MCP endpoint and OAuth server. Requires an HTTPS `MARIMOHUB_APP_BASE_URL` (plain http is accepted only for localhost and 127.0.0.1). Values: `on`, `off`. | — | `off` | `on` |
+| `MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS` | Comma-separated OIDC client IDs permitted to list MCP tools with the mcp:discover scope. Requires MCP and external OIDC access tokens. | — | — | — |
 | `MARIMOHUB_MCP_MANUAL_TOKENS` | Enable manual MCP token creation and bearer-header MCP access. Manual tokens cannot call the REST API. Requires `MARIMOHUB_MCP=on`; `on` without it fails startup. Disabling blocks existing manual tokens without revoking them. Values: `on`, `off`. | — | `off` | `on` |
 
 ## Jobs
@@ -584,7 +593,8 @@ Create a GitHub App with Contents and Pull requests read/write permissions. Inst
 | --- | --- | --- | --- | --- |
 | `MARIMOHUB_SOURCE_CONTROL_GITHUB_PUBLISH_ACTOR` | `app` uses shared installation authority. `user` requires a personal connection and verified commits. Hub roles and repository policies still apply. Mode changes do not revoke credentials. | — | `app` | `user` |
 | `MARIMOHUB_SOURCE_CONTROL_GITHUB_CLIENT_ID` | OAuth client ID from the configured GitHub App, distinct from its numeric App ID. See [Personal publishing setup](syncing.md#configuration-and-account-connection) for the callback, app URL, and encryption key. | — | — | — |
-| `MARIMOHUB_SOURCE_CONTROL_GITHUB_CLIENT_SECRET` 🔒 | Server-only OAuth client secret from the same App. User tokens remain encrypted in hub storage, outside sandboxes. See [Security](security.md#personal-github-publishing). | — | — | — |
+| `MARIMOHUB_SOURCE_CONTROL_GITHUB_CLIENT_SECRET` 🔒 | Server-only OAuth client secret from the same App. The hub encrypts stored user tokens. See [Security](security.md#personal-github-publishing). | — | — | — |
+| `MARIMOHUB_SOURCE_CONTROL_GITHUB_USER_TOKEN_DELIVERY` | Set to `endpoint` for [GitHub tokens in editors](security.md#github-tokens-in-editors). Requires `user` publishing, exclusive editor sandboxes, an HTTPS hub URL, and `MARIMOHUB_AUTH_SESSION_SECRET`. | — | `off` | `endpoint` |
 | `MARIMOHUB_SOURCE_CONTROL_GITHUB_SERVER_URL` | GitHub web origin without a path, such as `https://github.example.com`, not the API URL. GHES sources and allowlist rules require full repository URLs; `owner/repo` still means github.com. | — | `https://github.com` | `https://git.acme.corp` |
 | `MARIMOHUB_SOURCE_CONTROL_GITHUB_APP_ID` | Numeric app id from the GitHub App settings page. | — | — | `123456` |
 | `MARIMOHUB_SOURCE_CONTROL_GITHUB_APP_PRIVATE_KEY` 🔒 | PKCS8 or PKCS1 PEM private key downloaded for the GitHub App, or its single-line base64 encoding. Held by the server and never injected into notebook sandboxes. | — | — | `-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----` |
@@ -668,7 +678,7 @@ Uses Bedrock Converse for Claude chat and SQL generation, and the OpenAI-compati
 | `MARIMOHUB_AI_AWS_REGION` | AWS region for Bedrock. Falls back to AWS_REGION or AWS_DEFAULT_REGION. | Yes | — | `eu-west-1` |
 | `MARIMOHUB_AI_MODEL` | Default model id surfaced to marimo. | Yes | — | `eu.anthropic.claude-opus-4-7` |
 | `MARIMOHUB_AI_ALLOWED_MODELS` | Comma-separated allowlist of model ids; off-list requests fall back to the default model. Unset allows any model on OpenAI-compatible upstreams, or restricts Bedrock to MARIMOHUB_AI_MODEL. | — | — | `gpt-4o-mini,gpt-4o` |
-| `MARIMOHUB_AI_MAX_TOKENS` | Optional `[ai] max_tokens` written into the injected notebook config. | — | — | `4096` |
+| `MARIMOHUB_AI_MAX_TOKENS` | Output token budget for project chat, SQL generation, and the notebook assistant. Project chat defaults to 8,192 tokens per model call and caps the budget at 65,536. | — | — | `4096` |
 | `MARIMOHUB_AI_RULES` | Optional `[ai] rules` (custom assistant instructions). | — | — | `Prefer polars over pandas.` |
 | `MARIMOHUB_AI_TOKEN_TTL_SECONDS` | Per-session token lifetime in seconds. | — | `3600` | — |
 | `MARIMOHUB_AI_CHAT` | Project chat in the hub UI, MCP, and API: a private per-user assistant that uses the hub tools with per-call consent for changes. `off` keeps the notebook assistant proxy only. | — | `on` | — |
@@ -688,7 +698,7 @@ Fronts any OpenAI-compatible upstream (OpenAI, OpenRouter, LiteLLM, or Anthropic
 | `MARIMOHUB_AI_UPSTREAM_PROJECT` | Optional `OpenAI-Project` header forwarded upstream — e.g. W&B Inference uses `entity/project` for usage attribution. Omit for providers that ignore it. | — | — | `my-team/my-project` |
 | `MARIMOHUB_AI_MODEL` | Default model id surfaced to marimo. | Yes | — | `gpt-4o-mini` |
 | `MARIMOHUB_AI_ALLOWED_MODELS` | Comma-separated allowlist of model ids; off-list requests fall back to the default model. Unset allows any model on OpenAI-compatible upstreams, or restricts Bedrock to MARIMOHUB_AI_MODEL. | — | — | `gpt-4o-mini,gpt-4o` |
-| `MARIMOHUB_AI_MAX_TOKENS` | Optional `[ai] max_tokens` written into the injected notebook config. | — | — | `4096` |
+| `MARIMOHUB_AI_MAX_TOKENS` | Output token budget for project chat, SQL generation, and the notebook assistant. Project chat defaults to 8,192 tokens per model call and caps the budget at 65,536. | — | — | `4096` |
 | `MARIMOHUB_AI_RULES` | Optional `[ai] rules` (custom assistant instructions). | — | — | `Prefer polars over pandas.` |
 | `MARIMOHUB_AI_TOKEN_TTL_SECONDS` | Per-session token lifetime in seconds. | — | `3600` | — |
 | `MARIMOHUB_AI_CHAT` | Project chat in the hub UI, MCP, and API: a private per-user assistant that uses the hub tools with per-call consent for changes. `off` keeps the notebook assistant proxy only. | — | `on` | — |

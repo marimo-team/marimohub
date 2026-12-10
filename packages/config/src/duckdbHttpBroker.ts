@@ -1,3 +1,4 @@
+import { asRecord, isRecord } from '@marimo-hub/core/validation';
 import { ambientS3Blocker } from './ambientS3';
 import type { AmbientS3Access } from './ambientS3';
 import { createHmac, createHash } from 'node:crypto';
@@ -423,7 +424,9 @@ function objectChanged(): IcebergHttpBrokerError {
 
 function isStrongEtag(value: string | undefined): boolean {
 	return (
-		value !== undefined && !value.startsWith('W/') && /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(value)
+		value !== undefined &&
+		!value.startsWith('W/') &&
+		/^"[\u0021\u0023-\u007e\u0080-\u00ff]*"$/.test(value)
 	);
 }
 
@@ -525,7 +528,7 @@ function createVendedS3ResponseObserver(options: {
 			recordDynamicRouteOutcome(options.metrics, 'malformed');
 			return;
 		}
-		const credentials = asJsonRecord(body)?.['storage-credentials'];
+		const credentials = asRecord(body)?.['storage-credentials'];
 		if (
 			!Array.isArray(credentials) ||
 			credentials.length === 0 ||
@@ -537,7 +540,7 @@ function createVendedS3ResponseObserver(options: {
 
 		const locations: { bucket: string; prefix: string }[] = [];
 		for (const credential of credentials) {
-			const prefix = asJsonRecord(credential)?.prefix;
+			const prefix = asRecord(credential)?.prefix;
 			if (typeof prefix !== 'string') {
 				recordDynamicRouteOutcome(options.metrics, 'malformed');
 				return;
@@ -630,7 +633,7 @@ function assertBoundedCredentialJson(value: unknown): void {
 			for (const child of current.value) pending.push({ value: child, depth: current.depth + 1 });
 			continue;
 		}
-		const record = asJsonRecord(current.value);
+		const record = asRecord(current.value);
 		if (!record) continue;
 		for (const [key, child] of Object.entries(record)) {
 			if (key.length > MAX_CREDENTIAL_JSON_STRING_LENGTH) {
@@ -639,12 +642,6 @@ function assertBoundedCredentialJson(value: unknown): void {
 			pending.push({ value: child, depth: current.depth + 1 });
 		}
 	}
-}
-
-function asJsonRecord(value: unknown): Record<string, unknown> | undefined {
-	return typeof value === 'object' && value !== null && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: undefined;
 }
 
 function parseVendedS3Location(
@@ -762,12 +759,12 @@ export function createGuardedOAuthTokenExchange(options: {
 			});
 			if (!response.ok) throw oauthFailure('status', response.status);
 			const body = await response.json();
-			if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+			if (!isRecord(body)) {
 				throw oauthFailure('response');
 			}
-			const token = (body as Record<string, unknown>).access_token;
-			const tokenType = (body as Record<string, unknown>).token_type;
-			const rawExpiresIn = (body as Record<string, unknown>).expires_in;
+			const token = body.access_token;
+			const tokenType = body.token_type;
+			const rawExpiresIn = body.expires_in;
 			const expiresIn = rawExpiresIn ?? request.fallbackExpiresInSeconds;
 			if (
 				typeof token !== 'string' ||

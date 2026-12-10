@@ -120,19 +120,22 @@ export function ChangeRequestActions({
 				icon={<ChevronDown className="size-3" />}
 				triggerClassName="h-8 w-6 rounded-r-md border border-l-0 border-input hover:border-primary max-md:size-11"
 				isDisabled={publisher.isPending}
+				itemIconClassName="size-3.5"
 				options={[
 					{
 						id: 'update',
 						label: terms.update,
-						icon: <RefreshCw className="size-3.5" />,
+						icon: RefreshCw,
 					},
 					{
 						id: 'create-new',
 						label: terms.create,
-						icon: <GitPullRequest className="size-3.5" />,
+						icon: GitPullRequest,
 					},
 				]}
-				onAction={(action) => publish(action as 'update' | 'create-new')}
+				onAction={(action) => {
+					if (action === 'update' || action === 'create-new') return publish(action);
+				}}
 			/>
 		</div>
 	);

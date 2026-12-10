@@ -933,6 +933,38 @@ paths:
       responses:
         '204':
           description: Accepted.
+  /kinds/mcp_server/config:
+    summary: MCP server
+    description: Use selected tools from a remote MCP server in project chat.
+    x-kind-schema-version: 1
+    x-category: other
+    x-brand-color: '#475569'
+    x-secret-paths:
+      - bearer_token
+    x-supports-test: false
+    x-requirements: []
+    get:
+      operationId: read_mcp_server_config
+      summary: Stored mcp_server config
+      responses:
+        '200':
+          description: A stored config every reader and migration must accept.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/mcp_server_stored'
+    put:
+      operationId: write_mcp_server_config
+      summary: Input mcp_server config
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/mcp_server'
+      responses:
+        '204':
+          description: Accepted.
   /kinds/mongodb/config:
     summary: MongoDB
     description: MongoDB or Atlas cluster reachable from PyMongo.
@@ -1074,6 +1106,40 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/otlp_logs'
+      responses:
+        '204':
+          description: Accepted.
+  /kinds/otlp_traces/config:
+    summary: OpenTelemetry traces
+    description: Export project chat turns, model calls, and tool executions to
+      Weave or an OTLP collector.
+    x-kind-schema-version: 1
+    x-category: other
+    x-brand-color: '#F5A800'
+    x-secret-paths:
+      - destination.api_key
+      - destination.headers.*.value
+    x-supports-test: false
+    x-requirements: []
+    get:
+      operationId: read_otlp_traces_config
+      summary: Stored otlp_traces config
+      responses:
+        '200':
+          description: A stored config every reader and migration must accept.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/otlp_traces_stored'
+    put:
+      operationId: write_otlp_traces_config
+      summary: Input otlp_traces config
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/otlp_traces'
       responses:
         '204':
           description: Accepted.
@@ -4314,6 +4380,49 @@ components:
               properties:
                 method:
                   type: string
+                  const: oauth2_device_code
+                device_authorization_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                token_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                client_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                scope:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                resource:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                audience:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+              required:
+                - method
+                - device_authorization_endpoint
+                - token_endpoint
+                - client_id
+              additionalProperties: false
+            - type: object
+              properties:
+                method:
+                  type: string
                   const: bearer_token
                 token:
                   type: string
@@ -4546,6 +4655,49 @@ components:
                   const: none
               required:
                 - method
+              additionalProperties: false
+            - type: object
+              properties:
+                method:
+                  type: string
+                  const: oauth2_device_code
+                device_authorization_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                token_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                client_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                scope:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                resource:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                audience:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+              required:
+                - method
+                - device_authorization_endpoint
+                - token_endpoint
+                - client_id
               additionalProperties: false
             - type: object
               properties:
@@ -5019,6 +5171,84 @@ components:
         - version
         - deno
         - typst
+      additionalProperties: false
+    mcp_server:
+      type: object
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          allOf:
+            - pattern: ^https?:\/\/[^@\s/?#]+(?:\/[^\s?#]*)?$
+            - pattern: ^https:\/\/
+          format: uri
+          x-marimohub-refinement: A valid http(s) base URL with an authority, no userinfo,
+            query, fragment, or port 0
+          description: Streamable HTTP endpoint
+        allowed_tools:
+          description: Exact tool names available in project chat. An empty list exposes
+            no tools.
+          maxItems: 64
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+                pattern: ^[A-Za-z0-9._-]{1,128}$
+            required:
+              - name
+            additionalProperties: false
+        bearer_token:
+          description: Shared server credential
+          type: string
+          minLength: 1
+          x-marimohub-secret: true
+          writeOnly: true
+        send_user_identity:
+          description: Send a signed user and project assertion with approved tool calls
+          type: boolean
+      required:
+        - url
+      additionalProperties: false
+    mcp_server_stored:
+      type: object
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          allOf:
+            - pattern: ^https?:\/\/[^@\s/?#]+(?:\/[^\s?#]*)?$
+            - pattern: ^https:\/\/
+          format: uri
+          x-marimohub-refinement: A valid http(s) base URL with an authority, no userinfo,
+            query, fragment, or port 0
+          description: Streamable HTTP endpoint
+        allowed_tools:
+          description: Exact tool names available in project chat. An empty list exposes
+            no tools.
+          maxItems: 64
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+                pattern: ^[A-Za-z0-9._-]{1,128}$
+            required:
+              - name
+            additionalProperties: false
+        bearer_token:
+          oneOf:
+            - $ref: '#/components/schemas/ManagedStoredSecret'
+            - $ref: '#/components/schemas/ReferenceStoredSecret'
+          x-marimohub-secret: true
+          description: Shared server credential
+        send_user_identity:
+          description: Send a signed user and project assertion with approved tool calls
+          type: boolean
+      required:
+        - url
       additionalProperties: false
     mongodb:
       type: object
@@ -5668,6 +5898,205 @@ components:
         - level
         - service_name
       additionalProperties: false
+    otlp_traces:
+      type: object
+      properties:
+        destination:
+          oneOf:
+            - type: object
+              properties:
+                type:
+                  type: string
+                  const: weave
+                entity:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: W&B team or user name
+                project:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: W&B project for these traces
+                api_key:
+                  type: string
+                  minLength: 1
+                  x-marimohub-secret: true
+                  description: Forge API key for the destination project
+                  writeOnly: true
+                url:
+                  default: https://trace.wandb.ai/agents/otel/v1/traces
+                  description: Weave Agents OTLP traces endpoint
+                  type: string
+                  maxLength: 2048
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:\/[^\s?#]*)?$
+                    - pattern: ^https:\/\/
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) base URL with an authority, no userinfo,
+                    query, fragment, or port 0
+              required:
+                - type
+                - entity
+                - project
+                - api_key
+              additionalProperties: false
+            - type: object
+              properties:
+                type:
+                  type: string
+                  const: otlp
+                url:
+                  type: string
+                  maxLength: 2048
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:\/[^\s?#]*)?$
+                    - pattern: ^https:\/\/
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) base URL with an authority, no userinfo,
+                    query, fragment, or port 0
+                  description: Full OTLP/HTTP protobuf traces endpoint
+                headers:
+                  maxItems: 32
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                        pattern: ^[!#$%&'*+.^_`|~0-9A-Za-z-]+$
+                        description: HTTP header name
+                      value:
+                        type: string
+                        minLength: 1
+                        x-marimohub-secret: true
+                        description: Header value, stored as a secret
+                        writeOnly: true
+                    required:
+                      - name
+                      - value
+                    additionalProperties: false
+                  x-unique-by: name
+                  x-unique-case-insensitive: true
+                resource_attributes:
+                  description: Resource attributes attached to each trace
+                  type: object
+                  propertyNames:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  additionalProperties:
+                    type: string
+                    maxLength: 1024
+              required:
+                - type
+                - url
+              additionalProperties: false
+          discriminator:
+            propertyName: type
+      required:
+        - destination
+      additionalProperties: false
+    otlp_traces_stored:
+      type: object
+      properties:
+        destination:
+          oneOf:
+            - type: object
+              properties:
+                type:
+                  type: string
+                  const: weave
+                entity:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: W&B team or user name
+                project:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: W&B project for these traces
+                api_key:
+                  oneOf:
+                    - $ref: '#/components/schemas/ManagedStoredSecret'
+                    - $ref: '#/components/schemas/ReferenceStoredSecret'
+                  x-marimohub-secret: true
+                  description: Forge API key for the destination project
+                url:
+                  default: https://trace.wandb.ai/agents/otel/v1/traces
+                  description: Weave Agents OTLP traces endpoint
+                  type: string
+                  maxLength: 2048
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:\/[^\s?#]*)?$
+                    - pattern: ^https:\/\/
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) base URL with an authority, no userinfo,
+                    query, fragment, or port 0
+              required:
+                - type
+                - entity
+                - project
+                - api_key
+                - url
+              additionalProperties: false
+            - type: object
+              properties:
+                type:
+                  type: string
+                  const: otlp
+                url:
+                  type: string
+                  maxLength: 2048
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:\/[^\s?#]*)?$
+                    - pattern: ^https:\/\/
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) base URL with an authority, no userinfo,
+                    query, fragment, or port 0
+                  description: Full OTLP/HTTP protobuf traces endpoint
+                headers:
+                  maxItems: 32
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                        pattern: ^[!#$%&'*+.^_`|~0-9A-Za-z-]+$
+                        description: HTTP header name
+                      value:
+                        oneOf:
+                          - $ref: '#/components/schemas/ManagedStoredSecret'
+                          - $ref: '#/components/schemas/ReferenceStoredSecret'
+                        x-marimohub-secret: true
+                        description: Header value, stored as a secret
+                    required:
+                      - name
+                      - value
+                    additionalProperties: false
+                  x-unique-by: name
+                  x-unique-case-insensitive: true
+                resource_attributes:
+                  description: Resource attributes attached to each trace
+                  type: object
+                  propertyNames:
+                    type: string
+                    minLength: 1
+                    maxLength: 256
+                  additionalProperties:
+                    type: string
+                    maxLength: 1024
+              required:
+                - type
+                - url
+              additionalProperties: false
+          discriminator:
+            propertyName: type
+      required:
+        - destination
+      additionalProperties: false
     postgres:
       type: object
       properties:
@@ -5907,6 +6336,49 @@ components:
               properties:
                 method:
                   type: string
+                  const: oauth2_device_code
+                device_authorization_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                token_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                client_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                scope:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                resource:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                audience:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+              required:
+                - method
+                - device_authorization_endpoint
+                - token_endpoint
+                - client_id
+              additionalProperties: false
+            - type: object
+              properties:
+                method:
+                  type: string
                   const: token
                 token:
                   type: string
@@ -6034,6 +6506,49 @@ components:
                   const: none
               required:
                 - method
+              additionalProperties: false
+            - type: object
+              properties:
+                method:
+                  type: string
+                  const: oauth2_device_code
+                device_authorization_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                token_endpoint:
+                  type: string
+                  allOf:
+                    - pattern: ^https?:\/\/[^@\s/?#]+(?:[/?#]\S*)?$
+                    - pattern: ^https:\/\/[^\\?#\s]+$
+                  format: uri
+                  x-marimohub-refinement: A valid http(s) URL with an authority, no userinfo, and
+                    no port 0
+                client_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                scope:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                resource:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+                audience:
+                  type: string
+                  minLength: 1
+                  maxLength: 2048
+              required:
+                - method
+                - device_authorization_endpoint
+                - token_endpoint
+                - client_id
               additionalProperties: false
             - type: object
               properties:

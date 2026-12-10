@@ -1,8 +1,10 @@
+import { z } from 'zod';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSearchFixture, searchOwner } from '../testing/search';
 import { paths } from '../paths';
 import { createVersionId } from '../ids';
 import { sha256Hex } from '../internal/sha256';
+import { MAX_SEARCH_TEXT_LENGTH } from './limits';
 import { savedOutputText } from './NotebookSource';
 
 afterEach(() => vi.restoreAllMocks());
@@ -55,9 +57,29 @@ it.each(['meta', 'source'] as const)(
 		});
 	},
 );
+it('indexes the active workspace generation for a local notebook without a publication head', async () => {
+	const f = await setup();
+	const generation = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+	await f.outputVersion();
+	const meta = await (await f.bucket.get(f.keys.meta))!
+		.json()
+		.then(z.record(z.string(), z.unknown()).parse);
+	await f.bucket.put(f.keys.meta, JSON.stringify({ ...meta, workspace_generation: generation }));
+	await f.bucket.put(f.keys.code, 'stale_code = 0');
+	await f.bucket.put(
+		f.keys.workspaceAt(generation).workspaceFile('notebook.py'),
+		'current_code = 1',
+	);
+
+	const documents = (await f.page()).documents.filter((document) => document.kind === 'code');
+	expect(documents.map((document) => document.text)).toEqual(['current_code = 1']);
+});
+
 it('intentionally skips deleted notebooks even when their source has been removed', async () => {
 	const f = await setup();
-	const meta = await (await f.bucket.get(f.keys.meta))!.json<Record<string, unknown>>();
+	const meta = await (await f.bucket.get(f.keys.meta))!
+		.json()
+		.then(z.record(z.string(), z.unknown()).parse);
 	await f.bucket.put(f.keys.meta, JSON.stringify({ ...meta, status: 'deleted' }));
 	await f.bucket.delete(f.keys.source);
 	expect(await f.page()).toMatchObject({
@@ -69,7 +91,9 @@ it('intentionally skips deleted notebooks even when their source has been remove
 it('rejects move-fenced notebooks even when the indexed fingerprint matches and recovers after unfencing', async () => {
 	const f = await setup();
 	const scope = { projectId: f.project.id, source: f.source.id };
-	const meta = await (await f.bucket.get(f.keys.meta))!.json<Record<string, unknown>>();
+	const meta = await (await f.bucket.get(f.keys.meta))!
+		.json()
+		.then(z.record(z.string(), z.unknown()).parse);
 	const fenced = await f.bucket.put(
 		f.keys.meta,
 		JSON.stringify({ ...meta, move_id: 'pending-move' }),
@@ -146,6 +170,25 @@ it('retries missing artifacts from a partial snapshot even when their ETags are 
 	const snapshot = await f.snapshot();
 	expect(snapshot.partial).toBe(false);
 	expect(snapshot.documents.some((doc) => doc.kind === 'code')).toBe(true);
+});
+
+it('reports partial search coverage when a notebook description exceeds the indexed text limit', async () => {
+	const f = await setup();
+	const query = { ...f.query, q: 'unindexedtail' };
+	await f.services.notebooks.updateNotebook(
+		f.project.id,
+		f.notebook.id,
+		{ description: `${'x'.repeat(MAX_SEARCH_TEXT_LENGTH)} unindexedtail` },
+		searchOwner.id,
+	);
+	await f.crawl();
+	const result = await f.search.search(searchOwner, query);
+	expect(result.items).toEqual([]);
+	expect(result.coverage).toContainEqual({
+		project_id: f.project.id,
+		source: 'notebooks',
+		status: 'partial',
+	});
 });
 
 it('bounds HTML input before parsing and reports truncated coverage', async () => {

@@ -120,6 +120,31 @@ describe('SessionLifecycleService', () => {
 
 	const getStored = (s: Session) => sessions.getSession(s.project_id, s.session_id);
 
+	it('finishes an interrupted stop after sandbox reclamation has been recorded', async () => {
+		const session = await putSession({ mode: 'app' });
+		await sessions.requestStop(projectId, session.session_id);
+		const update = sessions.updateStop.bind(sessions);
+		const outage = vi.spyOn(sessions, 'updateStop').mockImplementation((selected, lease, patch) => {
+			if (patch.outcome === 'stopped') throw new Error('stop receipt unavailable');
+			return update(selected, lease, patch);
+		});
+
+		await makeService().sweep(now);
+		expect(await getStored(session)).toMatchObject({
+			status: 'terminating',
+			sandbox_reclaimed_at: expect.any(String),
+			stop: { outcome: 'stopping' },
+		});
+		outage.mockRestore();
+		vi.setSystemTime(now + EXTENSION_MS);
+		await makeService().sweep();
+		expect(await getStored(session)).toMatchObject({
+			status: 'terminated',
+			stop: { outcome: 'stopped', finalized_at: expect.any(String) },
+		});
+		expect(sandboxCalls.destroy).toBe(1);
+	});
+
 	it('captures later edits without replaying a retained interactive stop', async () => {
 		const session = await putSession({
 			expires_at: iso(60 * 60_000),
@@ -421,6 +446,25 @@ describe('SessionLifecycleService', () => {
 	});
 
 	describe('idle reaping', () => {
+		it('keeps the editor alive when its heartbeat arrives during the idle probe', async () => {
+			const session = await putSession({
+				last_heartbeat: iso(-IDLE_TIMEOUT_MS - 1000),
+				expires_at: iso(EXTENSION_MS),
+				last_snapshot_at: iso(0),
+			});
+			await sessions.claimEditor(projectId, notebookId, session.session_id, 'shared');
+			probe.mockImplementationOnce(async () => {
+				await sessions.heartbeat(projectId, session.session_id);
+				return 0;
+			});
+
+			await makeService().sweep(now);
+			const current = await getStored(session);
+			expect(current.last_heartbeat).toBe(iso(0));
+			expect(current.status).toBe('running');
+			expect(sandboxCalls.destroy).toBe(0);
+		});
+
 		it('reaps a stale-heartbeat session with no editors', async () => {
 			const s = await putSession({
 				last_heartbeat: iso(-IDLE_TIMEOUT_MS - 1000),
@@ -634,7 +678,7 @@ describe('SessionLifecycleService', () => {
 			const result = await makeService().sweep(now);
 
 			expect(result.reclaimed).toBe(1);
-			expect(notebooks.commitSession).toHaveBeenCalledTimes(1);
+			expect(notebooks.commitSession).toHaveBeenCalledOnce();
 			expect(sandboxCalls.destroy).toBe(1);
 			expect((await getStored(s)).sandbox_reclaimed_at).toBeDefined();
 		});
@@ -891,7 +935,7 @@ describe('SessionLifecycleService', () => {
 
 			expect(result.snapshotted).toBe(1);
 			expect(render).not.toHaveBeenCalled();
-			expect(notebooks.commitSession).toHaveBeenCalledTimes(1);
+			expect(notebooks.commitSession).toHaveBeenCalledOnce();
 			// Source-only: the workspace mirror is refreshed at teardown, not per snapshot.
 			expect(captureSpy).toHaveBeenCalledWith(s, expect.anything(), { includeWorkspace: false });
 			expect((await getStored(s)).last_snapshot_at).toBe(iso(0));
@@ -993,7 +1037,7 @@ describe('SessionLifecycleService', () => {
 			const result = await makeService().sweep(now);
 
 			expect(result.snapshotted).toBe(1);
-			expect(notebooks.commitSession).toHaveBeenCalledTimes(1);
+			expect(notebooks.commitSession).toHaveBeenCalledOnce();
 			expect((await getStored(unavailable)).last_snapshot_at).toBe(
 				iso(-SNAPSHOT_INTERVAL_MS - 1000),
 			);

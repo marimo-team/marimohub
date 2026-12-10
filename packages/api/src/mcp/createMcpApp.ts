@@ -1,7 +1,10 @@
+import { mcpResourceUrl } from '@marimo-hub/core';
 import { withRequestMemo } from '../requestMemo';
-import { EXTERNAL_TOKEN_SCOPE_PRESETS } from '@marimo-hub/core/token-grants';
+import { MCP_DISCOVERY_SCOPE, EXTERNAL_TOKEN_SCOPE_PRESETS } from '@marimo-hub/core/token-grants';
 import { initializeForSubject } from '../shared';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { isRecord } from '@marimo-hub/core/validation';
 import { cors } from 'hono/cors';
 import { mcpAuthRouter, StreamableHTTPTransport } from '@hono/mcp';
 import type { HonoEnv, ResolvedApiDeps } from '../context';
@@ -16,11 +19,35 @@ function rateLimited(c: { json(body: unknown, status: 429): Response }): Respons
 	return c.json({ error: 'too_many_requests', error_description: 'Try again later' }, 429);
 }
 
+const discoveryMethods = new Set(['initialize', 'notifications/initialized', 'tools/list']);
+
+async function readDiscoveryRequest(
+	c: Context<HonoEnv>,
+): Promise<Response | Record<string, unknown>> {
+	if (c.req.method === 'POST') {
+		let body: unknown;
+		try {
+			body = await c.req.json();
+		} catch {
+			return c.json({ error: 'invalid_request' }, 400);
+		}
+		if (isRecord(body) && typeof body.method === 'string' && discoveryMethods.has(body.method))
+			return body;
+	}
+	return c.json(
+		{
+			error: 'insufficient_scope',
+			error_description: 'Discovery credentials can only initialize and list tools',
+		},
+		403,
+	);
+}
+
 export function createMcpApp(deps: ResolvedApiDeps): Hono<HonoEnv> {
 	const app = new Hono<HonoEnv>();
 	if (!deps.mcp) return app;
 	const { publicBaseUrl } = deps.mcp;
-	const resource = `${publicBaseUrl}/mcp`;
+	const resource = mcpResourceUrl(publicBaseUrl);
 	const baseUrl = new URL(publicBaseUrl);
 	const provider = createOAuthProvider(deps);
 	const protectedResourceMetadata = {
@@ -29,7 +56,11 @@ export function createMcpApp(deps: ResolvedApiDeps): Hono<HonoEnv> {
 		bearer_methods_supported: ['header'],
 		resource_name: 'marimohub',
 		scopes_supported: deps.mcp.externalAuthorizationServer
-			? [...MCP_SCOPES, ...Object.keys(EXTERNAL_TOKEN_SCOPE_PRESETS)]
+			? [
+					...MCP_SCOPES,
+					...Object.keys(EXTERNAL_TOKEN_SCOPE_PRESETS),
+					...(deps.mcp.authenticateDiscovery ? [MCP_DISCOVERY_SCOPE] : []),
+				]
 			: MCP_SCOPES,
 	};
 
@@ -138,9 +169,19 @@ export function createMcpApp(deps: ResolvedApiDeps): Hono<HonoEnv> {
 	);
 	app.all('/mcp', async (c) => {
 		const scoped = withRequestMemo(deps);
-		const authenticated = await authenticateMcpRequest(c, deps);
+		const authenticated = await authenticateMcpRequest(c, deps, resource);
 		if (authenticated instanceof Response) return authenticated;
-		await initializeForSubject(scoped, authenticated);
+		let discoveryBody;
+		if (authenticated === 'discovery') {
+			discoveryBody = await readDiscoveryRequest(c);
+			if (discoveryBody instanceof Response) return discoveryBody;
+		} else {
+			await initializeForSubject(scoped, authenticated);
+		}
+		const getPrincipal = () => {
+			if (authenticated === 'discovery') throw new Error('Tool execution requires a user');
+			return authenticated;
+		};
 		const disconnected = new AbortController();
 		const request = {
 			requestId: c.get('requestId'),
@@ -150,13 +191,13 @@ export function createMcpApp(deps: ResolvedApiDeps): Hono<HonoEnv> {
 			appBaseUrl: publicBaseUrl,
 			signal: AbortSignal.any([c.req.raw.signal, disconnected.signal]),
 		};
-		const server = createMcpServer(scoped, authenticated, request);
+		const server = createMcpServer(scoped, getPrincipal, request);
 		// Registered here, not in createMcpServer: chat itself drives that server
 		// in-process, and its tool must not be offered back to the model.
-		if (chatAvailable(deps)) registerConversationTools(server, scoped, authenticated, request);
+		if (chatAvailable(deps)) registerConversationTools(server, scoped, getPrincipal, request);
 		const transport = new StreamableHTTPTransport({ sessionIdGenerator: undefined });
 		await server.connect(transport);
-		const response = await transport.handleRequest(c);
+		const response = await transport.handleRequest(c, discoveryBody);
 		if (!response?.body) return response;
 		const reader = response.body.getReader();
 		// The stateless transport does not forward SSE reader cancellation to tool handlers.

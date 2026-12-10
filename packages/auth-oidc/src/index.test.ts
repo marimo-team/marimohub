@@ -258,31 +258,21 @@ describe('createOidcAuth configuration validation', () => {
 		).toThrow(/RFC 6901 JSON Pointer/);
 	});
 
-	it('bounds direct adapter session and group settings', () => {
-		expect(() => makeOidc({ sessionTtlSeconds: 299 })).toThrow(/session TTL/);
-		expect(() =>
-			makeOidc({
-				sessionTtlSeconds: 3601,
-				groups: { claim: '/groups', superAdmin: ['admins'] },
-			}),
-		).toThrow(/group- or policy-derived access/);
+	it('rejects a fractional group count', () => {
 		expect(() =>
 			makeOidc({ groups: { claim: '/groups', maxGroups: 1.5, allowed: ['hub-users'] } }),
 		).toThrow(/maxGroups/);
 	});
 
-	it.each([299, 300.5, 86_401, Number.NaN])('rejects invalid direct session TTL %s', (ttl) => {
+	it.each([299, 300.5, 2_592_001, Number.NaN])('rejects invalid direct session TTL %s', (ttl) => {
 		expect(() => makeOidc({ sessionTtlSeconds: ttl })).toThrow(/session TTL/);
 	});
 
 	it('accepts direct session and group-count boundaries', () => {
 		expect(() => makeOidc({ sessionTtlSeconds: 300 })).not.toThrow();
-		expect(() => makeOidc({ sessionTtlSeconds: 86_400 })).not.toThrow();
+		expect(() => makeOidc({ sessionTtlSeconds: 2_592_000 })).not.toThrow();
 		expect(() =>
-			makeOidc({
-				sessionTtlSeconds: 3600,
-				groups: { claim: '/groups', maxGroups: 1, allowed: ['hub-users'] },
-			}),
+			makeOidc({ groups: { claim: '/groups', maxGroups: 1, allowed: ['hub-users'] } }),
 		).not.toThrow();
 		expect(() =>
 			makeOidc({ groups: { claim: '/groups', maxGroups: 200, allowed: ['hub-users'] } }),
@@ -703,21 +693,28 @@ describe('OIDC routes', () => {
 		expect(setCookie).toContain('Max-Age=900');
 	});
 
-	it('defaults group-derived sessions to a one-hour deprovisioning bound', async () => {
+	it.each([
+		[undefined, 3600],
+		[43_200, 43_200],
+		[2_592_000, 2_592_000],
+	])('issues group sessions with TTL %s', async (sessionTtlSeconds, expected) => {
 		oauthMock.getValidatedIdTokenClaims.mockReturnValue({
 			sub: 'user-1',
 			email: 'user@example.com',
 			email_verified: true,
 			groups: ['hub-users'],
 		});
-		const { routes } = makeOidc({ groups: { claim: '/groups', allowed: ['hub-users'] } });
+		const { routes } = makeOidc({
+			sessionTtlSeconds,
+			groups: { claim: '/groups', allowed: ['hub-users'] },
+		});
 		const txn = await beginOidcTransaction(routes);
 
 		const res = await routes.request('/api/auth/callback?code=abc&state=state-1', {
 			headers: { cookie: txn },
 		});
 
-		expect(res.headers.get('set-cookie') ?? '').toContain('Max-Age=3600');
+		expect(res.headers.get('set-cookie') ?? '').toContain(`Max-Age=${expected}`);
 	});
 
 	it('returns to the redirect_url deep link after a successful callback', async () => {
@@ -1420,7 +1417,7 @@ describe('OIDC routes', () => {
 		const user = await authenticator.authenticate(requestWithCookie(sessionCookie.split('=')[1]));
 
 		expect(user).not.toHaveProperty('entitlements');
-		expect(Date.parse(user!.entitlementsExpiresAt!)).toBeGreaterThan(Date.now() + 3500_000);
+		expect(Date.parse(user!.entitlementsExpiresAt!)).toBeGreaterThan(Date.now() + 3_500_000);
 	});
 
 	it('fails closed when no configured login group matches', async () => {
@@ -2314,9 +2311,9 @@ describe('OIDC login policy', () => {
 		);
 	});
 
-	it('caps login-policy sessions at one hour', () => {
-		expect(() => makeOidc({ loginPolicy: allowEditor(), sessionTtlSeconds: 3601 })).toThrow(
-			/group- or policy-derived access/,
+	it('caps login-policy sessions at 30 days', () => {
+		expect(() => makeOidc({ loginPolicy: allowEditor(), sessionTtlSeconds: 2_592_001 })).toThrow(
+			/session TTL/,
 		);
 	});
 

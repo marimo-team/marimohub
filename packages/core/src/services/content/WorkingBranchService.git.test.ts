@@ -15,7 +15,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ACTOR, makeFsSandbox } from '../../testing';
 import { createGitRepoTemplate, execInLocalShell, gitInRepo } from '../../testing/gitRepoTemplate';
-import { createSandboxId } from '../../ids';
+import { createProposalId, createSandboxId } from '../../ids';
+import { inspectPublishRequest } from './publishRequestReview';
 import { setupWorkingBranchHarness, WORKING_BRANCH_CREATE_INPUT } from './workingBranchTestkit';
 import type { WorkingBranchHarness } from './workingBranchTestkit';
 
@@ -154,7 +155,7 @@ describe('WorkingBranchService on a Git checkout', { timeout: 60_000 }, () => {
 			});
 			await env.sessions.setRunning(pid, session.session_id, 'https://kernel.test');
 			await env.sessions.claimEditor(pid, created.meta.id, session.session_id, 'shared');
-			return (key: string) =>
+			const save = (key: string) =>
 				service.save({
 					projectId: pid,
 					notebookId: created.meta.id,
@@ -164,10 +165,42 @@ describe('WorkingBranchService on a Git checkout', { timeout: 60_000 }, () => {
 					workdir,
 					getSandbox: sandbox,
 				});
+			return { save, sessionId: session.session_id, source: created.source };
 		}
 
+		it('reads a reviewed file from the same subtree used to compute its digest', async () => {
+			const { source, sessionId } = await createSubtreeNotebook('review-subtree', 'apps');
+			if (source.type !== 'git') throw new Error('Expected a working branch');
+			mkdirSync(join(workdir, 'apps'));
+			writeFileSync(join(workdir, 'apps/dashboard.py'), 'inside');
+			writeFileSync(join(workdir, 'dashboard.py'), 'outside');
+			const session = await h.env.sessions.getSession(h.pid, sessionId);
+			const input = { session, workdir, source, sandbox: sandbox() };
+			const deps = {
+				bucket: h.env.bucket,
+				services: { proposals: h.env.proposals, workingBranches: h.service },
+			};
+			const { digest } = await inspectPublishRequest(deps, input);
+			const id = crypto.randomUUID();
+			await h.env.sessions.replacePublishRequest(session, {
+				id,
+				digest,
+				title: 'Review',
+				body: '',
+			});
+			const { files } = await inspectPublishRequest(deps, {
+				...input,
+				session: await h.env.sessions.getSession(h.pid, sessionId),
+				proposalId: createProposalId(),
+			});
+			expect(files.find((file) => file.path === 'dashboard.py')).toMatchObject({
+				before: 'base',
+				after: 'inside',
+			});
+		});
+
 		it('captures only the configured subtree and compares against its stored baseline', async () => {
-			const save = await createSubtreeNotebook('subtree', 'apps');
+			const { save } = await createSubtreeNotebook('subtree', 'apps');
 			mkdirSync(join(workdir, 'apps'));
 			writeFileSync(join(workdir, 'apps/dashboard.py'), 'subtree');
 			writeFileSync(join(workdir, 'outside.py'), 'not saved');
@@ -177,7 +210,7 @@ describe('WorkingBranchService on a Git checkout', { timeout: 60_000 }, () => {
 			).toEqual(['apps/.gitignore', 'apps/dashboard.py']);
 		});
 		it('rejects a symlink ancestor of the configured subtree', async () => {
-			const save = await createSubtreeNotebook('nested-subtree', 'apps/nested');
+			const { save } = await createSubtreeNotebook('nested-subtree', 'apps/nested');
 			const outside = mkdtempSync(join(tmpdir(), 'branch-outside-'));
 			try {
 				gitInRepo(outside, 'init', '-q');

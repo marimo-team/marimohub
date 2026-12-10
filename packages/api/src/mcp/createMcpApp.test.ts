@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { ListToolsResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeComputeFrom, makeFakeSandbox, MemoryBucket } from '@marimo-hub/core/testing';
 import {
@@ -99,12 +101,9 @@ describe('MCP OAuth app', () => {
 			const path = new URL(request.url).pathname;
 			if (path.endsWith('/api/sessions')) {
 				kernelAuthorizations.push(request.headers.get('Authorization'));
-				return new Response(
-					JSON.stringify({
-						'kernel-one': { filename: '/workspace/renamed.py', path: '/workspace/renamed.py' },
-					}),
-					{ headers: { 'Content-Type': 'application/json' } },
-				);
+				return Response.json({
+					'kernel-one': { filename: '/workspace/renamed.py', path: '/workspace/renamed.py' },
+				});
 			}
 			if (path.endsWith('/api/kernel/execute')) {
 				kernelAuthorizations.push(request.headers.get('Authorization'));
@@ -258,7 +257,7 @@ describe('MCP OAuth app', () => {
 
 		const tools = await postMcp(app, { id: 2, method: 'tools/list' }, auth);
 		expect(tools.status).toBe(200);
-		const toolList = await readMcpResult<{ tools: { name: string }[] }>(tools);
+		const toolList = await readMcpResult(tools, ListToolsResultSchema.parse);
 		expect(toolList.tools.map((tool) => tool.name)).toEqual([
 			'list_catalog',
 			'create_notebook',
@@ -269,6 +268,7 @@ describe('MCP OAuth app', () => {
 			'start_session',
 			'stop_session',
 			'execute_code',
+			'execute_shell',
 			'list_jobs',
 			'create_job',
 			'schedule_job',
@@ -305,9 +305,11 @@ describe('MCP OAuth app', () => {
 			auth,
 		);
 		expect(launched.status).toBe(200);
-		const launchResult = await readMcpResult<{
-			structuredContent: { session_id: string; status: string };
-		}>(launched);
+		const launchResult = await readMcpResult(
+			launched,
+			z.object({ structuredContent: z.object({ session_id: z.string(), status: z.string() }) })
+				.parse,
+		);
 		expect(launchResult.structuredContent.status).toBe('running');
 		expect(calls.exposePort).toContainEqual({
 			port: 2718,
@@ -779,8 +781,7 @@ describe('MCP OAuth app', () => {
 				error: 'too_many_requests',
 				error_description: 'Try again later',
 			});
-			expect(consume).toHaveBeenCalledOnce();
-			expect(consume).toHaveBeenCalledWith(endpoint);
+			expect(consume).toHaveBeenCalledExactlyOnceWith(endpoint);
 		},
 	);
 

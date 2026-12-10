@@ -1,18 +1,21 @@
 import { sha256Hex } from '@marimo-hub/core/sha256';
 import { ValidationError } from '@marimo-hub/core';
 import type { Context } from 'hono';
+import { canonicalJson } from '@marimo-hub/core/canonical-json';
 import type { ApiDeps, HonoEnv } from './context';
 
 export async function idempotentCreate<T>(
 	c: Context<HonoEnv>,
 	routeId: string,
-	produce: () => Promise<T>,
+	parse: (value: unknown) => T,
+	produce: () => Promise<NoInfer<T>>,
+	requestedId?: string,
 ): Promise<T> {
 	const key = c.req.header('Idempotency-Key');
 	if (!key) return produce();
 	const scope = requestScope(c, routeId);
-	return idempotentOperation(c.get('deps'), scope, key, produce, {
-		fingerprint: await requestFingerprint(await c.req.text(), c.req.raw),
+	return idempotentOperation(c.get('deps'), scope, key, parse, produce, {
+		fingerprint: await requestFingerprint(await c.req.text(), c.req.raw, requestedId),
 		legacyScope: `${c.get('user').id}:${routeId}`,
 	});
 }
@@ -31,17 +34,11 @@ function hasJsonContentType(request: Request): boolean {
 	);
 }
 
-function canonicalJson(body: string): string {
-	return JSON.stringify(JSON.parse(body), (_key, value: unknown) => {
-		if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
-		return Object.fromEntries(
-			Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-		);
-	});
-}
-
-function requestFingerprint(body: string, request: Request): Promise<string> {
-	return sha256Hex(body && hasJsonContentType(request) ? canonicalJson(body) : body);
+function requestFingerprint(body: string, request: Request, requestedId?: string): Promise<string> {
+	const payload = body && hasJsonContentType(request) ? canonicalJson(JSON.parse(body)) : body;
+	return requestedId === undefined
+		? sha256Hex(payload)
+		: sha256Hex(`host-create\0${JSON.stringify([requestedId, payload])}`);
 }
 
 // Authorize before replay lookup. Concurrent first requests can both execute.
@@ -49,7 +46,8 @@ export async function idempotentOperation<T>(
 	deps: ApiDeps,
 	scope: string,
 	key: string | undefined,
-	produce: () => Promise<T>,
+	parse: (value: unknown) => T,
+	produce: () => Promise<NoInfer<T>>,
 	{ fingerprint, legacyScope }: { fingerprint?: string; legacyScope?: string } = {},
 ): Promise<T> {
 	if (!key) return produce();
@@ -65,7 +63,7 @@ export async function idempotentOperation<T>(
 				);
 			}
 		}
-		return hit.data as T;
+		return parse(hit.data);
 	}
 	if (legacyScope && legacyScope !== scope && (await idempotency.lookup(legacyScope, key))) {
 		throw legacyKeyError();

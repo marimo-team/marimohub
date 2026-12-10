@@ -1,9 +1,9 @@
 import { createServer } from 'node:http';
-import type { Server } from 'node:http';
+import type { RequestListener, Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { KubeConfig } from '@kubernetes/client-node';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SandboxId } from '@marimo-hub/core/ids';
+import type { NotebookId, ProjectId, SandboxId } from '@marimo-hub/core/ids';
 import { createK8sClient } from './client';
 import { parsePodTemplate, validatePodTemplate } from './podTemplate';
 import { projectedToken } from './podTemplate.testUtils';
@@ -18,7 +18,7 @@ const options: EnsureSandboxOptions = {
 	ports: [{ port: 2718, host: '' }],
 };
 
-describe('pod templates over the Kubernetes SDK HTTP transport', () => {
+describe('Kubernetes SDK HTTP transport', () => {
 	let server: Server | undefined;
 	afterEach(async () => {
 		vi.restoreAllMocks();
@@ -31,13 +31,38 @@ describe('pod templates over the Kubernetes SDK HTTP transport', () => {
 		}
 	});
 
+	async function serve(handler: RequestListener) {
+		server = createServer(handler);
+		await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+		const address = server.address() as AddressInfo;
+		vi.spyOn(KubeConfig.prototype, 'loadFromCluster').mockImplementation(
+			function (this: KubeConfig) {
+				this.loadFromOptions({
+					clusters: [
+						{ name: 'test', server: `http://127.0.0.1:${address.port}`, skipTLSVerify: true },
+					],
+					users: [{ name: 'test' }],
+					contexts: [{ name: 'test', cluster: 'test', user: 'test' }],
+					currentContext: 'test',
+				});
+			},
+		);
+		vi.spyOn(KubeConfig.prototype, 'loadFromDefault').mockImplementation(() => {
+			throw new Error('Tests must not read local kubeconfig');
+		});
+		return createK8sClient({ namespace: 'kernels' });
+	}
+
 	async function cluster(podStatus = 201, existingPod?: object, podReadStatus?: number) {
 		const requests: { path: string; body: unknown }[] = [];
 		const reads: string[] = [];
-		server = createServer((request, response) => {
+		const client = await serve((request, response) => {
 			if (request.method === 'GET') {
 				reads.push(request.url!);
-				const found = existingPod !== undefined && request.url!.includes('/pods/');
+				const found =
+					existingPod !== undefined &&
+					request.url!.includes('/pods/') &&
+					(podStatus !== 409 || requests.some((r) => r.path.endsWith('/pods')));
 				const status = request.url!.includes('/pods/')
 					? (podReadStatus ?? (found ? 200 : 404))
 					: 404;
@@ -83,24 +108,7 @@ describe('pod templates over the Kubernetes SDK HTTP transport', () => {
 				);
 			});
 		});
-		await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
-		const address = server.address() as AddressInfo;
-		vi.spyOn(KubeConfig.prototype, 'loadFromCluster').mockImplementation(
-			function (this: KubeConfig) {
-				this.loadFromOptions({
-					clusters: [
-						{ name: 'test', server: `http://127.0.0.1:${address.port}`, skipTLSVerify: true },
-					],
-					users: [{ name: 'test' }],
-					contexts: [{ name: 'test', cluster: 'test', user: 'test' }],
-					currentContext: 'test',
-				});
-			},
-		);
-		vi.spyOn(KubeConfig.prototype, 'loadFromDefault').mockImplementation(() => {
-			throw new Error('Tests must not read local kubeconfig');
-		});
-		return { client: createK8sClient({ namespace: 'kernels' }), requests, reads };
+		return { client, requests, reads };
 	}
 
 	it('preserves projected tokens, false security settings, and octal modes on the wire', async () => {
@@ -164,6 +172,72 @@ describe('pod templates over the Kubernetes SDK HTTP transport', () => {
 		},
 	});
 
+	const notebook = {
+		projectId: 'proj-aaaaaaaaaaaaaaaa' as ProjectId,
+		notebookId: 'nb-aaaaaaaaaaaaaaaa' as NotebookId,
+		title: '📚',
+	};
+
+	it.each([
+		['GET', 404],
+		['PATCH', 403],
+		['PATCH', 422],
+	] as const)('stops after %s returns %i during a warm claim update', async (method, code) => {
+		const requests: { method?: string; contentType?: string }[] = [];
+		const client = await serve((req, res) => {
+			requests.push({ method: req.method, contentType: req.headers['content-type'] });
+			const status = req.method === method ? code : 200;
+			res.writeHead(status, { 'content-type': 'application/json' });
+			res.end(
+				JSON.stringify(
+					status === 200
+						? ownedPod({ uid: 'pod-uid', resourceVersion: '7' })
+						: { kind: 'Status', status: 'Failure', code },
+				),
+			);
+		});
+		await expect(
+			client.setNotebookIdentity(
+				options.name,
+				options.sandboxId,
+				'pod-uid',
+				notebook,
+				new AbortController().signal,
+			),
+		).rejects.toMatchObject({ code });
+		expect(requests.map((r) => r.method)).toEqual(method === 'GET' ? ['GET'] : ['GET', 'PATCH']);
+		if (method === 'PATCH') expect(requests[1].contentType).toBe('application/json-patch+json');
+	});
+
+	it.each(['GET', 'PATCH'])(
+		'aborting a stalled %s closes the underlying request',
+		async (method) => {
+			const waiting = Promise.withResolvers<void>();
+			const closed = Promise.withResolvers<void>();
+			const client = await serve((req, res) => {
+				if (req.method === method) {
+					res.once('close', closed.resolve);
+					waiting.resolve();
+					return;
+				}
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(JSON.stringify(ownedPod({ uid: 'pod-uid', resourceVersion: '7' })));
+			});
+			const controller = new AbortController();
+			const update = client.setNotebookIdentity(
+				options.name,
+				options.sandboxId,
+				'pod-uid',
+				notebook,
+				controller.signal,
+			);
+			await waiting.promise;
+			controller.abort();
+			await expect(update).rejects.toMatchObject({ name: 'AbortError' });
+			await closed.promise;
+		},
+	);
+
 	it('treats an existing owned Pod as a reconnect without sending a create', async () => {
 		const { client, requests, reads } = await cluster(201, ownedPod());
 		await expect(
@@ -191,7 +265,7 @@ describe('pod templates over the Kubernetes SDK HTTP transport', () => {
 	});
 
 	it('treats a create that loses the race to another writer as a reconnect', async () => {
-		const { client, requests } = await cluster(409);
+		const { client, requests } = await cluster(409, ownedPod());
 		await expect(
 			client.ensure({ ...options, podTemplate: { spec: { serviceAccountName: 'new-account' } } }),
 		).resolves.toEqual({ createdPod: false });
