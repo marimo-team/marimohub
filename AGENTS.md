@@ -14,45 +14,25 @@ TypeScript monorepo for marimohub). Read this before making changes.
 | Coverage         | `pnpm test:coverage`             | report (v8)         |
 | Build            | `pnpm build`                     | exit 0              |
 
-The toolchain is **vite-plus** (`vp`). `pnpm check` runs `vp check`
-(format + lint; it does not run the TypeScript compiler). `pnpm typecheck` runs
-`vp run -r typecheck` — each package's `tsc --noEmit`. CI runs both. `pnpm test`
-runs the root tests and each package's `test:vitest` task; `pnpm build` builds every package.
-Use these as the done-criteria for any change.
+Run affected tests and package typechecks while editing. For example,
+`pnpm --filter @marimo-hub/server test run src/sandboxProxyWs.test.ts` runs one file.
+Include HTTP regression tests for route changes and update docs snapshots alongside prose.
+When the change is ready, run `pnpm verify` once. It runs check, typecheck, test, and
+build in sequence. Packages within each recursive command already run concurrently.
 
-While iterating, run the affected test files from their package, for example
-`pnpm --filter @marimo-hub/server test run src/sandboxProxyWs.test.ts`.
-Run the affected package typechecks and update docs snapshots with the prose they cover.
-Finish regression coverage (including HTTP coverage for route changes) before
-starting repository-wide verification. Run `pnpm verify` to execute check,
-typecheck, test, and build in sequence, stopping at the first failure.
-If a test flakes, retry that file with any diagnostic worker or timeout flags.
-Keep the standard `pnpm test` invocation for full runs: changing its arguments
-changes the cache keys across packages.
-Use the repository command for the full web suite during final verification.
-A direct `vp test` run bypasses the task cache and repeats that work.
+Retry flaky files individually. Changing worker or timeout flags on a full run changes
+cache keys across packages. Inspect a miss with `pnpm exec vp run --last-details`
+before the next task replaces the summary. For cache reuse across worktrees, see
+[Warm starts for local worktrees](./CONTRIBUTING.md#warm-starts-for-local-worktrees).
 
-The recursive tasks already run packages concurrently. Starting the four commands
-together compounds CPU and memory pressure when several worktrees share a machine.
-After an unexpected cache miss, run `pnpm exec vp run --last-details` before the
-next Vite Task command replaces the summary.
+Use `@marimo-hub/vite-config` as a devDependency. Use `libraryConfig()` for libraries
+or spread `testTasks` into a custom config. Package test scripts normally run
+`vp run test:vitest`. This excludes Vitest's disk caches and tracks test opt-in
+environment variables. Direct `vp test` runs bypass the task cache.
 
-Local worktrees share pnpm's package store. Each worktree has its own Vite Task
-results in `node_modules/.vite/task-cache`. If experimenting with warm starts,
-restore a snapshot from a completed run after installing dependencies. Check hits
-for typecheck, build, and test separately: Vite+ 1.3.0 can fingerprint the
-absolute checkout path in the arguments for `vp pack` and `vp test`.
-
-Every workspace package's `vite.config.ts` comes from `@marimo-hub/vite-config`
-(`packages/vite-config`, declared as a devDependency): `libraryConfig()` for
-libraries, or `testTasks` spread into a bespoke config. Most package test scripts run
-`vp run test:vitest`, a task whose cache config excludes Vitest's on-disk caches
-and fingerprints the test opt-in environment variables; a plain `vp test` script
-is never cached by Vite Task. A new package copies one of its neighbours. The
-repository root's own `test:root:vitest` task reuses the same `vitestTaskCache`
-and runs the cross-package metadata placement check. To run the durability tests
-with the same cache entry used by full verification and CI, use
-`pnpm exec vp run @marimo-hub/server#test:durability`.
+`pnpm test` runs the root checks, including cross-package metadata placement, and each
+package's `test:vitest` task. For the durability suite alone, use the same cached task
+as CI, `pnpm exec vp run @marimo-hub/server#test:durability`.
 
 ## Architecture
 

@@ -32,12 +32,7 @@ full data browser and DuckDB-Wasm previews enabled. With Docker installed,
 
 ## Verify changes
 
-Run the smallest useful command while you work, then run the full gates before a
-pull request:
-
-```bash
-pnpm verify
-```
+Run focused tests while editing. Before opening a pull request, run `pnpm verify`.
 
 For docs-only changes, also run:
 
@@ -55,20 +50,17 @@ pnpm --filter @marimo-hub/config docs:generate
 
 ### Warm starts for local worktrees
 
-To reuse Vite Task results on the same Mac, take a snapshot from a trusted
-worktree after verification finishes and while its task runner is idle. Run
-these commands at the worktree root. The archive lives in the Git directory
-shared by the worktrees. Renaming the completed archive lets new worktrees
-keep reading the previous snapshot during a refresh.
+On the same Mac, local worktrees share pnpm’s package store and keep separate Vite Task
+caches. To seed a new worktree, run this at the root of a trusted worktree after
+`pnpm verify` passes and its task runner is idle.
 
 ```sh
 seed="$(git rev-parse --path-format=absolute --git-common-dir)/vite-task-cache.tar"
 tmp="$(mktemp "$seed.XXXXXX")" && tar -cf "$tmp" -C node_modules/.vite task-cache && mv -f "$tmp" "$seed"
 ```
 
-In Conductor, append the following to the repository's local setup script
-after `pnpm install --frozen-lockfile`. The same commands work after a manual
-install in a fresh Git worktree.
+Restore the snapshot at the new worktree root after `pnpm install --frozen-lockfile`.
+In Conductor, append this step to the repository’s local setup script.
 
 ```sh
 seed="$(git rev-parse --path-format=absolute --git-common-dir)/vite-task-cache.tar"
@@ -77,10 +69,8 @@ if [ -f "$seed" ] && [ ! -e node_modules/.vite/task-cache ]; then
 fi
 ```
 
-Each worktree then writes its own cache. Refresh the snapshot after a successful
-verification run when the baseline changes. Typechecks can reuse entries across
-paths. Builds and tests may miss when Vite records a checkout-specific executable
-path. Inspect the last run with `pnpm exec vp run --last-details`.
+Typechecks can hit across worktrees. Builds and tests may miss when their commands
+include an absolute checkout path.
 
 ## Architecture guardrails
 
