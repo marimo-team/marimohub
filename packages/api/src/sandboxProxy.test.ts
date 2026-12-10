@@ -1450,6 +1450,22 @@ describe('forwardHttp', () => {
 
 	afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
+	it('keeps the kernel save reply readable until the proxy sends it', async () => {
+		const upstream = new Response('saved');
+		const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(upstream);
+		try {
+			const reply = await forwardHttp(
+				new Request('https://hub/proxy/token/api/kernel/save', { method: 'POST' }),
+				`${origin}/api/kernel/save`,
+			);
+			// Undici cancels an unlocked body when it collects the upstream response.
+			if (upstream.body && !upstream.body.locked) await upstream.body.cancel();
+			expect(await reply.text()).toBe('saved');
+		} finally {
+			fetch.mockRestore();
+		}
+	});
+
 	it('decodes a gzipped kernel response without leaving a stale content-encoding', async () => {
 		const res = await forwardHttp(new Request('https://hub/x'), `${origin}/gzip`);
 		// The body must be readable (not a double-decode failure), and the dropped
