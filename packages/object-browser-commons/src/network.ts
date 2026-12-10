@@ -47,7 +47,7 @@ export function createGuardedFetch(
 	if (!Number.isSafeInteger(socketTimeoutMs) || socketTimeoutMs < 1) {
 		throw new RangeError('Object-store socket timeout must be a positive integer');
 	}
-	return (async (input: URL | RequestInfo, init: RequestInit = {}) => {
+	return async (input: URL | RequestInfo, init: RequestInit = {}) => {
 		const effective = new Request(input, init);
 		const url = new URL(effective.url);
 		await assertPermittedHost(url.hostname, resolveHost, effective.signal);
@@ -96,7 +96,7 @@ export function createGuardedFetch(
 			outgoing.on('error', reject);
 			writeBody(outgoing, body);
 		});
-	}) as typeof fetch;
+	};
 }
 
 export function createGuardedLookup(

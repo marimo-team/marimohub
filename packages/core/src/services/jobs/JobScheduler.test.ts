@@ -6,7 +6,7 @@ import type { NotebookId, ProjectId } from '../../ids';
 import type { ProjectAlertDispatcher } from '../../ports/projectAlerts';
 import { paths } from '../../paths';
 import type { SandboxInstance } from '../../ports/sandbox';
-import type { JobDefinition, JobRun } from '../../schema';
+import type { JobRun } from '../../schema';
 import { ACTOR, RecordingCompute, setupTestEnv } from '../../testing';
 import type { CreateJobInput } from './JobsService';
 import { admit, JobScheduler } from './JobScheduler';
@@ -1343,9 +1343,7 @@ describe('JobScheduler', () => {
 
 	it('derives the run timeout from the job under the deployment ceiling', () => {
 		const s = scheduler(fakeRunner(env));
-		expect(
-			s.timeoutSeconds({ timeout_seconds: undefined } as Pick<JobDefinition, 'timeout_seconds'>),
-		).toBe(1800);
+		expect(s.timeoutSeconds({ timeout_seconds: undefined })).toBe(1800);
 		expect(s.timeoutSeconds({ timeout_seconds: 600 })).toBe(600);
 		expect(s.timeoutSeconds({ timeout_seconds: 99_999 })).toBe(14_400);
 	});

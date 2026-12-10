@@ -28,7 +28,7 @@ const objects = [
 objectBrowseContract('hermetic GCS JSON API', () => ({
 	browser: new GcsObjectBrowser({
 		mode: 'full',
-		fetchImpl: fakeGcsFetch as typeof fetch,
+		fetchImpl: fakeGcsFetch,
 		resolveHost: async () => [{ address: '142.250.1.1', family: 4 }],
 	}),
 	source: {

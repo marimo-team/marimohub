@@ -1214,10 +1214,10 @@ describe('Data browser routes', () => {
 		const url = `/projects/${pid}/integrations/${created.id}/browse/objects/head?bucket=lake&key=events.jsonl`;
 		let detailCalls = 0;
 		const original = deps.integrations.browseObjectDetail.bind(deps.integrations);
-		deps.integrations.browseObjectDetail = (async (...args: Parameters<typeof original>) => {
+		deps.integrations.browseObjectDetail = async (...args: Parameters<typeof original>) => {
 			detailCalls += 1;
 			return original(...args);
-		}) as typeof original;
+		};
 
 		await expectOk(await request('GET', url));
 		await expectOk(await request('GET', url));
@@ -1739,10 +1739,10 @@ describe('Data browser routes', () => {
 		deps.dataBrowser.preview = true;
 		const original = deps.integrations.browseTablePreview.bind(deps.integrations);
 		const captured: Parameters<typeof original>[6][] = [];
-		deps.integrations.browseTablePreview = (async (...args: Parameters<typeof original>) => {
+		deps.integrations.browseTablePreview = async (...args: Parameters<typeof original>) => {
 			captured.push(args[6]);
 			return original(...args);
-		}) as typeof original;
+		};
 
 		await expectOk(
 			await request('POST', `/projects/${pid}/integrations/${created.id}/browse/preview`, {
@@ -2276,10 +2276,10 @@ describe('Data browser routes', () => {
 		// Wrap the store method to count how often the cache actually misses.
 		let storeCalls = 0;
 		const original = deps.integrations.browseTables.bind(deps.integrations);
-		deps.integrations.browseTables = (async (...args: Parameters<typeof original>) => {
+		deps.integrations.browseTables = async (...args: Parameters<typeof original>) => {
 			storeCalls += 1;
 			return original(...args);
-		}) as typeof original;
+		};
 
 		await expectOk(await request('GET', `${base}/tables?namespace=fresh-check`));
 		await expectOk(await request('GET', `${base}/tables?namespace=fresh-check`));
@@ -2356,12 +2356,12 @@ describe('Data browser routes', () => {
 
 		let storeCalls = 0;
 		const original = deps.integrations.browseTables.bind(deps.integrations);
-		deps.integrations.browseTables = (async (...args: Parameters<typeof original>) => {
+		deps.integrations.browseTables = async (...args: Parameters<typeof original>) => {
 			storeCalls += 1;
 			// Hold the load open so the other requests arrive while it is in flight.
 			await new Promise((resolve) => setTimeout(resolve, 20));
 			return original(...args);
-		}) as typeof original;
+		};
 
 		const responses = await Promise.all([
 			request('GET', url),
@@ -2379,10 +2379,10 @@ describe('Data browser routes', () => {
 
 		let storeCalls = 0;
 		const original = deps.integrations.browseTables.bind(deps.integrations);
-		deps.integrations.browseTables = (async (...args: Parameters<typeof original>) => {
+		deps.integrations.browseTables = async (...args: Parameters<typeof original>) => {
 			storeCalls += 1;
 			return original(...args);
-		}) as typeof original;
+		};
 
 		await expectError(await request('GET', url), 503, 'SERVICE_UNAVAILABLE');
 		await expectError(await request('GET', url), 503, 'SERVICE_UNAVAILABLE');

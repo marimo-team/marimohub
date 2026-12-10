@@ -11,7 +11,9 @@ export async function requestLifecycle(
 	const payload = `${JSON.stringify(request)}\n`;
 	if (Buffer.byteLength(payload) > 64 * 1024) throw new Error('CAPTURE_UNAVAILABLE');
 	try {
-		const capability = JSON.parse(await readFile(path.join(directory, 'capability.json'), 'utf8'));
+		const capability: unknown = JSON.parse(
+			await readFile(path.join(directory, 'capability.json'), 'utf8'),
+		);
 		if (
 			typeof capability !== 'object' ||
 			capability === null ||

@@ -37,13 +37,13 @@ describe('Session provisioning with integrations', () => {
 		bucket = await createInitializedBucket();
 		const services = createServices(bucket);
 		const project = await services.projects.createProject({ name: 'P', description: 'd' }, ACTOR);
-		pid = project.id as ProjectId;
+		pid = project.id;
 		const notebook = await services.notebooks.createNotebook(
 			pid,
 			{ title: 'NB', description: 'd', code: 'import marimo as mo' },
 			ACTOR,
 		);
-		nid = notebook.id as NotebookId;
+		nid = notebook.id;
 	});
 
 	function api(

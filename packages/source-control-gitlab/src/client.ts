@@ -92,7 +92,8 @@ export class GitLabClient {
 	) {
 		const { bytes, headers } = await this.data(repo, path, query, init);
 		try {
-			return { value: JSON.parse(new TextDecoder().decode(bytes)), headers };
+			const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
+			return { value, headers };
 		} catch {
 			throw new UnavailableError('Invalid GitLab JSON response');
 		}

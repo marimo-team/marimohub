@@ -943,7 +943,7 @@ describe('NotebookProposalService', () => {
 		const input = {
 			projectId,
 			notebookId,
-			proposalId: proposal.proposal_id as ProposalId,
+			proposalId: proposal.proposal_id,
 			publisher,
 			title: 'Update dashboard',
 			body: 'Created by marimohub',

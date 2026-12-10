@@ -28,7 +28,7 @@ function fakeProvider(opts: {
 			if (opts.reachable === false) throw new Error('unreachable');
 			return [];
 		},
-	} as SandboxProvider;
+	};
 }
 
 // The provisioner reads `supportsBucketMount` to decide between hard-failing a

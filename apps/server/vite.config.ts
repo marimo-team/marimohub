@@ -55,49 +55,51 @@ export default defineConfig({
 				fileURLToPath(new URL('./src/unavailableOptionalDependency.cjs', import.meta.url)),
 			]),
 		),
-		noExternal: [
-			/^@marimo-hub\//,
-			/^@modelcontextprotocol\//,
-			/^hono/,
-			/^hono-rate-limiter$/,
-			/^@hono\//,
-			/^pkce-challenge$/,
-			/^zod-to-json-schema$/,
-			/^ajv(-formats)?$/,
-			/^json-schema-typed$/,
-			/^jose$/,
-			/^oauth4webapi$/,
-			// ofetch + its (pure-JS) deps must be bundled — the runtime image ships
-			// no node_modules, so externalizing them crashes adapters that use it.
-			/^ofetch$/,
-			/^node-fetch-native$/,
-			/^destr$/,
-			/^ufo$/,
-			/^ulidx$/,
-			/^croner$/,
-			// Match subpath imports too (zod/v3, zod/v4) — the ai SDK imports them.
-			/^zod(\/|$)/,
-			/^nodemailer$/,
-			// better-all (pure-JS, used by core's provisioning graph) must be
-			// bundled — the runtime image ships no node_modules.
-			/^better-all$/,
-			// fflate (pure-JS zip, used by the workspace-download route) must be
-			// bundled — the runtime image ships no node_modules.
-			/^fflate$/,
-			// OpenTelemetry (pure-JS + node built-ins) must be bundled — the runtime
-			// image ships no node_modules.
-			/^@opentelemetry\//,
-			/^@aws-sdk\//,
-			/^@azure\//,
-			/^@kubernetes\//,
-			// The CoreWeave Sandbox SDK and its (pure-JS) gRPC/protobuf
-			// deps must be bundled too — the runtime image ships no node_modules,
-			// so externalizing them crashes the `coreweave` compute backend at
-			// boot with ERR_MODULE_NOT_FOUND '@coreweave/cwsandbox'.
-			/^@coreweave\//,
-			/^@grpc\//,
-			/^@protobuf-ts\//,
-		],
+		deps: {
+			alwaysBundle: [
+				/^@marimo-hub\//,
+				/^@modelcontextprotocol\//,
+				/^hono/,
+				/^hono-rate-limiter$/,
+				/^@hono\//,
+				/^pkce-challenge$/,
+				/^zod-to-json-schema$/,
+				/^ajv(-formats)?$/,
+				/^json-schema-typed$/,
+				/^jose$/,
+				/^oauth4webapi$/,
+				// ofetch + its (pure-JS) deps must be bundled — the runtime image ships
+				// no node_modules, so externalizing them crashes adapters that use it.
+				/^ofetch$/,
+				/^node-fetch-native$/,
+				/^destr$/,
+				/^ufo$/,
+				/^ulidx$/,
+				/^croner$/,
+				// Match subpath imports too (zod/v3, zod/v4) — the ai SDK imports them.
+				/^zod(\/|$)/,
+				/^nodemailer$/,
+				// better-all (pure-JS, used by core's provisioning graph) must be
+				// bundled — the runtime image ships no node_modules.
+				/^better-all$/,
+				// fflate (pure-JS zip, used by the workspace-download route) must be
+				// bundled — the runtime image ships no node_modules.
+				/^fflate$/,
+				// OpenTelemetry (pure-JS + node built-ins) must be bundled — the runtime
+				// image ships no node_modules.
+				/^@opentelemetry\//,
+				/^@aws-sdk\//,
+				/^@azure\//,
+				/^@kubernetes\//,
+				// The CoreWeave Sandbox SDK and its (pure-JS) gRPC/protobuf
+				// deps must be bundled too — the runtime image ships no node_modules,
+				// so externalizing them crashes the `coreweave` compute backend at
+				// boot with ERR_MODULE_NOT_FOUND '@coreweave/cwsandbox'.
+				/^@coreweave\//,
+				/^@grpc\//,
+				/^@protobuf-ts\//,
+			],
+		},
 		copy: [
 			{
 				from: '../../packages/duckdb-wasm-runtime/node_modules/@duckdb/duckdb-wasm/dist/duckdb-eh.wasm',

@@ -20,7 +20,7 @@ export function policySuiteSchemas(
 	const GroupsSchema = z
 		.array(z.string().refine(isAuthGroupId))
 		.refine((groups) => normalizeAuthGroups(groups).ok, {
-			message: `Groups must normalize to at most ${MAX_AUTH_GROUPS} IDs and ${MAX_AUTH_GROUPS_JSON_BYTES} UTF-8 JSON bytes.`,
+			error: `Groups must normalize to at most ${MAX_AUTH_GROUPS} IDs and ${MAX_AUTH_GROUPS_JSON_BYTES} UTF-8 JSON bytes.`,
 		})
 		.transform((groups) => {
 			const normalized = normalizeAuthGroups(groups);
@@ -98,7 +98,7 @@ export function policySuiteSchemas(
 				mode: z.enum(SESSION_MODES).optional(),
 			})
 			.refine((resource) => resource.app_only === undefined || resource.kind === 'deployment', {
-				message: 'app_only is only valid for deployment resources.',
+				error: 'app_only is only valid for deployment resources.',
 				path: ['app_only'],
 			}),
 		'PolicyAuthorizationResourceV1',

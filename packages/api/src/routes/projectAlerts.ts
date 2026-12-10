@@ -103,7 +103,7 @@ const UpdateDestinationBody = z
 	.refine(
 		(body) => Object.entries(body).some(([name, value]) => name !== 'type' && value !== undefined),
 		{
-			message: 'At least one destination field is required.',
+			error: 'At least one destination field is required.',
 		},
 	);
 

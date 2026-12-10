@@ -16,7 +16,7 @@ import type { ProbeConnectionTransportRequest, ProbeTransportRequest } from './i
 type PinnedAddress = { address: string; family: number };
 type Lookup = (
 	hostname: string,
-	options: { all: true; verbatim: true },
+	options: { all: true; order: 'verbatim' },
 ) => Promise<PinnedAddress[]>;
 
 /** Real resolution, optionally slowed down, so DNS cost is observable in tests. */
@@ -28,7 +28,7 @@ vi.mock('node:dns/promises', async (importOriginal) => {
 	const actual = await importOriginal<typeof dnsPromises>();
 	return {
 		...actual,
-		lookup: async (hostname: string, options: { all: true; verbatim: true }) => {
+		lookup: async (hostname: string, options: { all: true; order: 'verbatim' }) => {
 			if (dns.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, dns.delayMs));
 			const answer = dns.answers.get(hostname);
 			if (answer) return answer;

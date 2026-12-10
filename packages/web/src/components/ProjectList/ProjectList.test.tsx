@@ -5,7 +5,7 @@ import { useLocation } from 'react-router-dom';
 import { AuthProvider } from '@/context/AuthContext';
 import { userKeys } from '@/api/queryKeys';
 import { createTestQueryClient, jsonOk, renderWithClient, setupUser } from '@/test/render';
-import type { ProjectSummary, User } from '@/types';
+import type { ProjectSummary } from '@/types';
 import { ProjectList } from './ProjectList';
 
 type TestProject = ProjectSummary;
@@ -25,7 +25,7 @@ function project(
 		created_at: '2025-03-05T14:00:00Z',
 		updated_at: '2025-03-05T14:00:00Z',
 		notebook_count: 0,
-	} as TestProject;
+	};
 }
 
 function scaleProjects(count: number, tag = 'scale') {
@@ -58,7 +58,7 @@ function renderList(
 	});
 	vi.stubGlobal('fetch', fetchMock);
 	const client = createTestQueryClient();
-	client.setQueryData(userKeys.me(), { id: 'me', can_create_projects: canCreateProjects } as User);
+	client.setQueryData(userKeys.me(), { id: 'me', can_create_projects: canCreateProjects });
 	return {
 		...renderWithClient(
 			<AuthProvider>

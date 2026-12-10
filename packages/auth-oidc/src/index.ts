@@ -549,8 +549,8 @@ export function createOidcAuth(config: OidcConfig): { authenticator: Authenticat
 				config.loginPolicy.policy,
 				{
 					identity: { id: user.id, email: user.email },
-					idTokenClaims: claims as Record<string, unknown>,
-					...(userInfo ? { userInfoClaims: userInfo as Record<string, unknown> } : {}),
+					idTokenClaims: claims,
+					...(userInfo ? { userInfoClaims: userInfo } : {}),
 				},
 				{ timeoutMs: loginPolicyTimeoutSeconds * 1000 },
 			);

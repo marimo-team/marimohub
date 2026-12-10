@@ -86,7 +86,7 @@ export async function browseGitHubRepository(
 	const root = normalizeWorkspaceRootPath(
 		selection.operation === 'directory' ? selection.path : selection.root_path,
 	);
-	async function json(route: string, maxBytes: number) {
+	async function json(route: string, maxBytes: number): Promise<unknown> {
 		const response = await client.request(base + route, token, { signal });
 		const bytes = await readResponseBytes(response, maxBytes, 'GitHub', signal);
 		try {

@@ -11,7 +11,6 @@ import {
 import type { GitHubTokenCredentialClaims, NotebookId, ProjectId } from '@marimo-hub/core';
 import { ACTOR, fakeComputeFrom, makeFakeSandbox, uid } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
-import type { ApiDeps } from '../context';
 import {
 	createInitializedBucket,
 	createTestApi,
@@ -33,15 +32,14 @@ describe('GitHub token endpoint', () => {
 	beforeEach(async () => {
 		bucket = await createInitializedBucket();
 		const services = createServices(bucket);
-		pid = (await services.projects.createProject({ name: 'P', description: 'd' }, ACTOR))
-			.id as ProjectId;
+		pid = (await services.projects.createProject({ name: 'P', description: 'd' }, ACTOR)).id;
 		nid = (
 			await services.notebooks.createNotebook(
 				pid,
 				{ title: 'NB', description: 'd', code: 'import marimo as mo' },
 				ACTOR,
 			)
-		).id as NotebookId;
+		).id;
 	});
 	afterEach(() => vi.restoreAllMocks());
 
@@ -81,7 +79,7 @@ describe('GitHub token endpoint', () => {
 				githubPublishActor: 'user',
 				githubAccounts: accounts,
 				...((options.enabled ?? true) ? { githubTokenEndpoint: { keyMaterial: KEY } } : {}),
-			} as Partial<ApiDeps>,
+			},
 		});
 		const session = await expectCreatedSession(
 			await api.request('POST', sessionsPath(), {

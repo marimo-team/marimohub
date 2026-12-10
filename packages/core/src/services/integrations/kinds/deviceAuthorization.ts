@@ -19,7 +19,7 @@ export const deviceAuthorization = z.strictObject({
 	client_id: parameter,
 	scope: parameter
 		.refine(isOnlineScope, {
-			message: 'Personal sign-in uses short-lived access tokens',
+			error: 'Personal sign-in uses short-lived access tokens',
 		})
 		.optional(),
 	resource: parameter.optional(),

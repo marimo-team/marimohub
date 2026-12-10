@@ -28,7 +28,7 @@ export const SessionLinkTemplateSchema = z.strictObject({
 		.min(1)
 		.max(2048)
 		.refine(isSessionLinkTemplate, {
-			message: `Use an HTTP(S) URL with a fixed host and no credentials. Allowed path, query, or fragment placeholders: ${PLACEHOLDERS.map((key) => `{${key}}`).join(', ')}.`,
+			error: `Use an HTTP(S) URL with a fixed host and no credentials. Allowed path, query, or fragment placeholders: ${PLACEHOLDERS.map((key) => `{${key}}`).join(', ')}.`,
 		}),
 });
 
@@ -36,7 +36,7 @@ export const SessionLinkTemplatesSchema = z
 	.array(SessionLinkTemplateSchema)
 	.max(12)
 	.refine((links) => new Set(links.map((link) => link.id)).size === links.length, {
-		message: 'Session link IDs must be unique',
+		error: 'Session link IDs must be unique',
 	});
 
 export type SessionLinkTemplate = z.infer<typeof SessionLinkTemplateSchema>;

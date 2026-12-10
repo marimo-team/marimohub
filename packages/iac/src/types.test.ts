@@ -18,7 +18,7 @@ it('preserves authoring types', () => {
 	expect(plain.kind).toBe('postgres');
 });
 
-function rejectedTypes() {
+function _rejectedTypes() {
 	// @ts-expect-error Misspelled built-in kind.
 	integration('postgress', 'db', {});
 	// @ts-expect-error Required database connection fields.
@@ -56,4 +56,3 @@ function rejectedTypes() {
 		// @ts-expect-error Direct objects require the selected config.
 		.integrations.upsert({ kind: 'postgres', name: 'db', config: {} });
 }
-void rejectedTypes;
