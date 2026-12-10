@@ -1,4 +1,5 @@
 {
 	"extends": "@marimo-hub/tsconfig/base.json",
-	"include": [".vitepress/**/*.ts", ".vitepress/**/*.mts", "middleware.ts"]
+	"include": [".vitepress/**/*.ts", ".vitepress/**/*.mts", "middleware.ts"],
+	"exclude": [".vitepress/dist", ".vitepress/cache"]
 }

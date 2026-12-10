@@ -14,19 +14,25 @@ TypeScript monorepo for marimohub). Read this before making changes.
 | Coverage         | `pnpm test:coverage`             | report (v8)         |
 | Build            | `pnpm build`                     | exit 0              |
 
-The toolchain is **vite-plus** (`vp`). `pnpm check` runs `vp check`
-(format + lint; it does not run the TypeScript compiler). `pnpm typecheck` runs
-`vp run -r typecheck` — each package's `tsc --noEmit`. CI runs both. `pnpm test`
-runs each package's `test` script (vitest); `pnpm build` builds every package.
-Use these as the done-criteria for any change.
+Run affected tests and package typechecks while editing. For example,
+`pnpm --filter @marimo-hub/server test run src/sandboxProxyWs.test.ts` runs one file.
+Include HTTP regression tests for route changes and update docs snapshots alongside prose.
+When the change is ready, run `pnpm verify` once. It runs check, typecheck, test, and
+build in sequence. Packages within each recursive command already run concurrently.
 
-Every workspace package's `vite.config.ts` comes from `@marimo-hub/vite-config`
-(`packages/vite-config`, declared as a devDependency): `libraryConfig()` for
-libraries, or `testTasks` spread into a bespoke config. Its `test` script is
-`vp run test:vitest`, a task whose cache config excludes Vitest's on-disk caches
-and fingerprints the test opt-in environment variables; a plain `vp test` script
-is never cached by Vite Task. A new package copies one of its neighbours. The
-repository root's own `test:root:vitest` task reuses the same `vitestTaskCache`.
+Retry flaky files individually. Changing worker or timeout flags on a full run changes
+cache keys across packages. Inspect a miss with `pnpm exec vp run --last-details`
+before the next task replaces the summary. For cache reuse across worktrees, see
+[Warm starts for local worktrees](./CONTRIBUTING.md#warm-starts-for-local-worktrees).
+
+Use `@marimo-hub/vite-config` as a devDependency. Use `libraryConfig()` for libraries
+or spread `testTasks` into a custom config. Package test scripts normally run
+`vp run test:vitest`. This excludes Vitest's disk caches and tracks test opt-in
+environment variables. Direct `vp test` runs bypass the task cache.
+
+`pnpm test` runs the root checks, including cross-package metadata placement, and each
+package's `test:vitest` task. For the durability suite alone, use the same cached task
+as CI, `pnpm exec vp run @marimo-hub/server#test:durability`.
 
 ## Architecture
 
