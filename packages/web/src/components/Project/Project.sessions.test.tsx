@@ -229,7 +229,7 @@ describe('Project — Notebook Actions: files and sessions', () => {
 		await renderProject();
 
 		await user.click(screen.getByRole('button', { name: /Notebook actions for/ }));
-		expect(await screen.findByText('Rename')).toBeInTheDocument();
+		expect(await screen.findByRole('menuitem', { name: 'Version history' })).toBeVisible();
 		expect(screen.queryByText('Open app')).toBeNull();
 		expect(screen.queryByText('Run as app')).toBeNull();
 		expect(screen.queryByText('Stop app')).toBeNull();
