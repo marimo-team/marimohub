@@ -1688,7 +1688,7 @@ export interface SessionAdmission {
 }
 
 export interface NotebookSessionLaunch {
-	/** A project owner embedding Hub may choose a configured profile for new compute. */
+	/** Exact profile name for new compute in this mode. Requires project ownership. Reuse keeps the running profile. */
 	hostComputeProfile?: string;
 	/** Host user who initiated a new session under a shared principal. */
 	initiatorId?: UserId;

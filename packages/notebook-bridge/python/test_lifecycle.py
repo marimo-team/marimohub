@@ -477,6 +477,25 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual(entered, ['GET', 'POST'])
         self.assertFalse(replies)
 
+    async def test_terminal_capture_rejects_waiter_woken_by_background_resume(self):
+        async def app(scope, receive, send):
+            self.fail('admitted during terminal capture')
+
+        replies = []
+        async def send(message):
+            replies.append(message)
+
+        await self.control(action='drain', generation=1, background=True)
+        waiting = asyncio.create_task(DrainMiddleware(app, self.gate)(
+            {'type': 'http', 'method': 'POST'}, None, send))
+        await asyncio.sleep(0)
+        self.assertEqual(self.gate.waiters, 1)
+        await self.control(action='resume', generation=1)
+        await self.control(action='drain', generation=2)
+        await waiting
+        self.assertEqual(replies[0]['status'], 503)
+        self.assertEqual(self.gate.waiters, 0)
+
     async def test_background_capture_bounds_wait_and_frees_cancelled_slots(self):
         async def app(scope, receive, send):
             self.fail('admitted before resume')

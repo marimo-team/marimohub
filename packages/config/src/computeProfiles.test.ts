@@ -303,10 +303,10 @@ describe('supportsComputeProfiles', () => {
 		}
 	});
 
-	it('only maps profile GPUs on Modal', () => {
+	it('maps profile GPUs on CoreWeave and Modal', () => {
 		expect(supportsGpuProfiles('modal')).toBe(true);
+		expect(supportsGpuProfiles('coreweave')).toBe(true);
 		for (const backend of [
-			'coreweave',
 			'wandb',
 			'docker',
 			'podman',

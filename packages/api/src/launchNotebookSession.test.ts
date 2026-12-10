@@ -99,30 +99,44 @@ it.each(['edit', 'app'] as const)(
 	'provisions the host-selected %s profile from its allowlist',
 	async (mode) => {
 		const { input, sessions } = await fixture();
-		const named = { name: `${mode}-large`, resources: { cpu: 8 } };
-		input.deps.sandbox.computeProfiles = [
-			{ name: 'cpu', resources: { cpu: 4 } },
-			...(mode === 'edit' ? [named] : []),
-		];
-		input.deps.sandbox.appComputeProfiles = [
-			{ name: 'cpu', resources: { cpu: 4 } },
-			...(mode === 'app' ? [named] : []),
-		];
-		await expect(
-			launchNotebookSession({ ...input, body: { mode }, hostComputeProfile: 'unconfigured' }),
-		).rejects.toThrow('Unknown host compute profile');
+		const standard = { name: 'cpu', resources: { cpu: 4 } };
+		const resources = { cpu: 8 };
+		const name = `${mode}-large`;
+		input.deps.sandbox.computeProfiles = [standard, { name: 'edit-large', resources }];
+		input.deps.sandbox.appComputeProfiles = [standard, { name: 'app-large', resources }];
+		for (const invalid of ['', mode === 'edit' ? 'app-large' : 'edit-large']) {
+			await expect(
+				launchNotebookSession({ ...input, body: { mode }, hostComputeProfile: invalid }),
+			).rejects.toMatchObject({ status: 400, message: 'Unknown host compute profile' });
+		}
 		const accepted = await launchNotebookSession({
 			...input,
 			body: { mode },
-			hostComputeProfile: named.name,
+			hostComputeProfile: name,
 		});
 		await accepted.completion;
 		expect(await sessions.getSession(input.pid, accepted.session_id)).toMatchObject({
-			compute_profile: named.name,
+			compute_profile: name,
 			compute_resources: { cpu: 8 },
 		});
 	},
 );
+
+it('allows an editor to launch with the default profile and reserves host selection for the owner', async () => {
+	const { input, sessions } = await fixture();
+	const user = { ...input.user, id: uid('editor') };
+	await input.deps.services.projects.addMember(input.pid, { user_id: user.id }, 'editor', ACTOR);
+	input.deps.sandbox.computeProfiles = [{ name: 'cpu', resources: { cpu: 2 } }];
+	await expect(
+		launchNotebookSession({ ...input, user, hostComputeProfile: 'cpu' }),
+	).rejects.toMatchObject({ status: 403 });
+	expect(await sessions.listSessions()).toHaveLength(0);
+	const launch = await launchNotebookSession({ ...input, user });
+	await launch.completion;
+	expect(await sessions.getSession(input.pid, launch.session_id)).toMatchObject({
+		compute_profile: 'cpu',
+	});
+});
 
 it('rejects unauthorized starts before returning a session', async () => {
 	const { input, sessions } = await fixture();

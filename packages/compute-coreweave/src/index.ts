@@ -326,44 +326,27 @@ const AWS_CONFIG_BOOTSTRAP =
 
 export function coreWeaveProfileResources(
 	resources: ComputeResources | undefined,
+	base?: ResourceOptions,
 ): ResourceOptions | undefined {
-	if (
-		!resources ||
-		(resources.cpu === undefined && resources.memoryBytes === undefined && !resources.gpu)
-	) {
-		return undefined;
+	if (!resources) return base;
+	const { cpu, memoryBytes, gpu } = resources;
+	const [type, count = '1'] = gpu?.split(':') ?? [];
+	const allocation = type
+		? { gpu: { count: Number(count), ...(type === 'ANY' ? {} : { type }) } }
+		: {};
+	if (cpu === undefined && memoryBytes === undefined) {
+		return type ? { ...base, ...allocation } : base;
 	}
 	const values = {
-		...(resources.cpu !== undefined ? { cpu: String(resources.cpu) } : {}),
-		...(resources.memoryBytes !== undefined
-			? { memory: `${Math.ceil(resources.memoryBytes / 1024 ** 2)}Mi` }
-			: {}),
+		...(cpu !== undefined && { cpu: String(cpu) }),
+		...(memoryBytes !== undefined && { memory: `${Math.ceil(memoryBytes / 1024 ** 2)}Mi` }),
 	};
-	const [type, count = '1'] = resources.gpu?.split(':') ?? [];
+	const { gpu: baseGpu, ...prior } = base ?? {};
 	return {
-		requests: { ...values },
-		limits: { ...values },
-		...(type ? { gpu: { count: Number(count), ...(type === 'ANY' ? {} : { type }) } } : {}),
-	};
-}
-
-function mergeCoreWeaveResources(
-	base: ResourceOptions | undefined,
-	profile: ResourceOptions,
-): ResourceOptions {
-	const { gpu: baseGpu, ...baseValues } = base ?? {};
-	const { gpu: profileGpu, ...profileValues } = profile;
-	const gpu = profileGpu ?? baseGpu;
-	return {
-		requests: {
-			...('requests' in baseValues ? baseValues.requests : baseValues),
-			...('requests' in profileValues ? profileValues.requests : profileValues),
-		},
-		limits: {
-			...('limits' in baseValues ? baseValues.limits : baseValues),
-			...('limits' in profileValues ? profileValues.limits : profileValues),
-		},
-		...(gpu ? { gpu } : {}),
+		requests: { ...('requests' in prior ? prior.requests : prior), ...values },
+		limits: { ...('limits' in prior ? prior.limits : prior), ...values },
+		...(baseGpu && { gpu: baseGpu }),
+		...allocation,
 	};
 }
 
@@ -1822,16 +1805,14 @@ export class CoreWeaveCompute implements SandboxProvider {
 			// bootstrap would abort in-sandbox, after the boot wait.
 			throw new Error('A CoreWeave user-home template is required for personal storage');
 		}
-		const resources = coreWeaveProfileResources(options?.resources);
+		const resources = coreWeaveProfileResources(options?.resources, this.config.resources);
 		const config =
-			options?.image || resources || options?.userHome
+			options?.image || resources !== this.config.resources || options?.userHome
 				? {
 						...this.config,
 						...(options?.image ? { image: options.image } : {}),
 						...(options?.userHome ? { templateId: this.config.userHomeTemplateId } : {}),
-						...(resources
-							? { resources: mergeCoreWeaveResources(this.config.resources, resources) }
-							: {}),
+						resources,
 					}
 				: this.config;
 		return new CoreWeaveSandboxInstance(

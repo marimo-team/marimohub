@@ -52,7 +52,7 @@ export function resolveComputeProfile(
 		name: config.computeProfile,
 		resources: config.resources ?? {},
 	};
-	if (!allowOverride || !storedName) return fallback;
+	if (!allowOverride || storedName === undefined) return fallback;
 	const selected = profiles?.find((profile) => profile.name === storedName);
 	if (selected) return selected;
 	onFallback(

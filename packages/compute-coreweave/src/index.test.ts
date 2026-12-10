@@ -299,11 +299,6 @@ describe('CoreWeaveCompute', () => {
 				limits: { cpu: '4' },
 				gpu: { count: 1 },
 			});
-			expect(coreWeaveProfileResources({ gpu: 'H100:2' })).toEqual({
-				requests: {},
-				limits: {},
-				gpu: { type: 'H100', count: 2 },
-			});
 			expect(coreWeaveProfileResources({ cpu: 1.5, memoryBytes: 2 * 1024 ** 3 })).toEqual({
 				requests: { cpu: '1.5', memory: '2048Mi' },
 				limits: { cpu: '1.5', memory: '2048Mi' },
@@ -321,6 +316,18 @@ describe('CoreWeaveCompute', () => {
 				limits: { cpu: '1.5', memory: '2048Mi' },
 			});
 		});
+
+		it.each([undefined, 'template'])(
+			'sends GPU-only resources through create (template %s)',
+			async (templateId) => {
+				const world = makeWorld();
+				await makeCompute(world, { ...baseConfig, templateId }).create(SANDBOX_ID, {
+					resources: { gpu: 'H100:2' },
+				}).ready!();
+				const options = templateId ? world.createdFromTemplate[0].options : world.created[0];
+				expect(options.resources).toEqual({ gpu: { type: 'H100', count: 2 } });
+			},
+		);
 
 		it('overlays only profile fields on configured resources', async () => {
 			const world = makeWorld();
