@@ -346,6 +346,68 @@ describe('sandbox proxy for a starting editor', () => {
 			expect(line).not.toContain('secret-detail');
 		});
 
+		describe('a frame opened below the editor URL', () => {
+			const navigate = { 'sec-fetch-mode': 'navigate', accept: 'text/html,*/*;q=0.8' };
+
+			it.each([
+				['fetch metadata', navigate],
+				['an HTML accept header on an insecure origin', { accept: 'text/html,*/*;q=0.8' }],
+			])('gets a document that asks again, recognized by %s', async (_name, headers) => {
+				await savePage();
+				const { get, sleeps } = app();
+				const response = await get('/notebooks/other.py?theme=dark', { headers });
+				expect(response.status).toBe(503);
+				expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+				const html = await response.text();
+				expect(html).toContain('http-equiv="refresh"');
+				// The saved page is the editor's own document, not this path's.
+				expect(html).not.toContain('editor-page');
+				// Answered at once; a navigation held to its limit would end in a JSON error.
+				expect(sleeps).toEqual([]);
+			});
+
+			it('reaches the kernel once the session runs', async () => {
+				await savePage();
+				await setRunning();
+				const fetch = vi.fn(
+					async (_url: string | URL | Request) => new Response('<html>live</html>'),
+				);
+				vi.stubGlobal('fetch', fetch);
+				const response = await app().get('/notebooks/other.py', { headers: navigate });
+				expect(await response.text()).toBe('<html>live</html>');
+				expect(String(fetch.mock.calls[0][0])).toBe(`${ORIGIN}/proxy/${token}/notebooks/other.py`);
+			});
+
+			it.each([
+				['a script fetch that accepts HTML', { 'sec-fetch-mode': 'cors', accept: 'text/html' }],
+				['a request for JSON', { accept: 'application/json, text/html' }],
+				['a request without headers', {}],
+			])('is not mistaken for %s', async (_name, headers) => {
+				await savePage();
+				const response = await app({ neverStarts: true }).get('/api/status', { headers });
+				expect(response.status).toBe(503);
+				expect(response.headers.get('content-type')).toContain('application/json');
+			});
+
+			it('holds a form post instead of answering it with a document', async () => {
+				await savePage();
+				const response = await app({ neverStarts: true }).get('/notebooks/other.py', {
+					method: 'POST',
+					headers: navigate,
+				});
+				expect(response.headers.get('content-type')).toContain('application/json');
+			});
+
+			it('withholds the document from a caller without access', async () => {
+				await savePage();
+				const response = await app({ user: null }).get('/notebooks/other.py', {
+					headers: navigate,
+				});
+				expect(response.status).toBe(401);
+				expect(await response.text()).not.toContain('http-equiv="refresh"');
+			});
+		});
+
 		it("keeps the JSON answer for the page's own requests", async () => {
 			await savePage();
 			const { get } = app({ neverStarts: true });

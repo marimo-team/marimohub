@@ -67,12 +67,14 @@ Then it answers by path:
 | `GET` editor URL                | The page, with the current version's `session.json`.    |
 | `GET` editor URL, no saved page | `503` with a document that reloads every two seconds.   |
 | `GET` editor URL without `/`    | A redirect to the URL with it.                          |
+| Any other navigation            | The same reloading document.                            |
 | All other requests              | Held until the session leaves `starting`, at most 20 s. |
 
-A held request then follows the normal path, or gets `503` at the limit. One
-poll loop per session and hub replica serves all held requests. marimo's
-frontend retries its health request 25 times, which covers about eight minutes
-of startup.
+A frame shows whatever its navigation returns and never retries it, so a
+navigation always gets a document at once. A held request then follows the
+normal path, or gets `503` at the limit. One poll loop per session and hub
+replica serves all held requests. marimo's frontend retries its health request
+25 times, which covers about eight minutes of startup.
 
 ### Attach
 
@@ -114,8 +116,13 @@ startup path, or to a page without outputs.
 | `editor_page_unavailable` log               | Storage failed while the proxy read a page.                        |
 
 `skipped` is normal: `reason` names a file that is not a marimo notebook. A
-`failed` capture has a `stage`: `sandbox` (the command did not run) or `template`
-(no server answered, or the page had an unexpected form).
+`failed` capture has a `stage`:
+
+| Stage      | Meaning                                                               |
+| ---------- | --------------------------------------------------------------------- |
+| `sandbox`  | The capture command did not run.                                      |
+| `server`   | No marimo server answered the capture client.                         |
+| `template` | The server's page did not have the form that `buildEditorPage` reads. |
 
 Repeated `template` failures after a marimo upgrade mean that marimo changed how
 its page embeds the mount configuration. Update `buildEditorPage` in

@@ -211,8 +211,12 @@ export async function captureEditorPage(
 			},
 		);
 		if (!result.success) throw new Error('Editor page capture command failed');
-		stage = 'template';
+		stage = 'server';
 		const reply: unknown = JSON.parse(result.stdout);
+		// The launcher prints `{}` when no marimo server answers its client.
+		if (reply === null || typeof reply !== 'object' || Object.keys(reply).length === 0)
+			throw new Error('No marimo server answered the editor page capture');
+		stage = 'template';
 		const skipped = SkippedReplySchema.safeParse(reply);
 		if (skipped.success) {
 			// The notebook has no editor page to capture; this is not a failure.

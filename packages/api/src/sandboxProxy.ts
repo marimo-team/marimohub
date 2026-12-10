@@ -792,6 +792,34 @@ const STARTING_DOCUMENT =
 	'<meta name="color-scheme" content="light dark"><title>Starting notebook</title></head>' +
 	'<body style="font:14px system-ui;margin:2rem;opacity:.7">Starting notebook…</body></html>';
 
+/**
+ * A frame keeps whatever its navigation returned and never retries it, so a navigation is
+ * answered at once: with the saved page, or with a document that asks again until the live
+ * editor exists.
+ */
+function startingDocument(savedPage?: string): Response {
+	return new Response(savedPage ?? STARTING_DOCUMENT, {
+		status: savedPage ? 200 : 503,
+		headers: {
+			'content-type': 'text/html; charset=utf-8',
+			'cache-control': 'private, no-store',
+			// The headers marimo sets on its own editor page.
+			'referrer-policy': 'strict-origin-when-cross-origin',
+			'x-content-type-options': 'nosniff',
+			...(savedPage ? {} : { 'retry-after': '2' }),
+		},
+	});
+}
+
+function isNavigation(request: Request): boolean {
+	if (request.method !== 'GET') return false;
+	const mode = request.headers.get('sec-fetch-mode');
+	// Browsers omit fetch metadata on insecure origins. A navigation still asks for HTML first.
+	return mode === null
+		? /^\s*text\/html\b/.test(request.headers.get('accept') ?? '')
+		: mode === 'navigate';
+}
+
 /** The path below the session's proxy prefix: `''` for the bare prefix, `'/'` for the editor. */
 function pathBelowPrefix(request: Request): string {
 	return new URL(request.url).pathname.replace(PROXY_PREFIX, '');
@@ -842,20 +870,11 @@ async function answerStartingSession(
 			});
 		}
 		deps.metrics?.increment('editor_page.served', 1, { outcome });
-		// A frame keeps whatever its navigation returned and never retries it. Without a saved
-		// page, answer at once with a document that asks again until the live editor exists.
-		return new Response(html ?? STARTING_DOCUMENT, {
-			status: html ? 200 : 503,
-			headers: {
-				'content-type': 'text/html; charset=utf-8',
-				'cache-control': 'private, no-store',
-				// The headers marimo sets on its own editor page.
-				'referrer-policy': 'strict-origin-when-cross-origin',
-				'x-content-type-options': 'nosniff',
-				...(html ? {} : { 'retry-after': '2' }),
-			},
-		});
+		return startingDocument(html);
 	}
+	// The saved page is the editor's own document, so a frame opened at a page below it
+	// (a mirrored notebook path) has nothing to show yet.
+	if (isNavigation(request)) return startingDocument();
 	if (await leftStarting(deps, starting)) return undefined;
 	return Response.json(
 		{ success: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Session is starting' } },

@@ -270,7 +270,7 @@ describe.skipIf(!python)('editor page capture with marimo', () => {
 		log.mockRestore();
 		expect(metrics.increment).toHaveBeenCalledWith('editor_page.capture', 1, {
 			outcome: 'failed',
-			stage: 'template',
+			stage: 'server',
 		});
 	}, 60_000);
 

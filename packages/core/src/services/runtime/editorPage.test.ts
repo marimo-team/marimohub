@@ -250,8 +250,11 @@ describe('captureEditorPage', () => {
 
 	it.each([
 		['a failed command', { success: false, stdout: '' }, 'sandbox'],
-		['no matching server', { success: true, stdout: '{}' }, 'template'],
-		['unparseable output', { success: true, stdout: 'Traceback' }, 'template'],
+		['no answering server', { success: true, stdout: '{}' }, 'server'],
+		['no output', { success: true, stdout: '' }, 'server'],
+		['unparseable output', { success: true, stdout: 'Traceback' }, 'server'],
+		['a non-object reply', { success: true, stdout: 'null' }, 'server'],
+		['a page of an unexpected form', { success: true, stdout: '{"html":"<html>"}' }, 'template'],
 	])('skips the page after %s', async (_name, result, stage) => {
 		const m = metrics();
 		const page = await captureEditorPage(
