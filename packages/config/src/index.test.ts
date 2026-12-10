@@ -1,9 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
+import { CoreWeaveCompute } from '@marimo-hub/compute-coreweave';
+import { makeWorld } from '../../compute-coreweave/src/testWorld';
 import { fileURLToPath } from 'node:url';
 import {
 	BadRequestError,
 	createNotebookId,
 	createProjectId,
+	createSandboxId,
 	createSessionId,
 } from '@marimo-hub/core';
 import type { CreateSandboxOptions, ProxyExposure, SandboxProvider } from '@marimo-hub/core';
@@ -236,11 +239,12 @@ describe('createFromEnv auth backend selection', () => {
 		expect(deps.sandbox.appComputeProfiles).toBeUndefined();
 	});
 
-	it('wires GPU profiles through for Modal', () => {
+	it.each(['modal', 'coreweave'])('wires GPU profiles through for %s', (backend) => {
 		const deps = createFromEnv({
 			...baseEnv,
 			MARIMOHUB_AUTH_BACKEND: 'dev',
-			MARIMOHUB_COMPUTE_BACKEND: 'modal',
+			MARIMOHUB_COMPUTE_BACKEND: backend,
+			MARIMOHUB_COMPUTE_COREWEAVE_API_KEY: 'test',
 			MARIMOHUB_COMPUTE_IMAGE: 'ghcr.io/acme/marimo:latest',
 			MARIMOHUB_COMPUTE_MODAL_TOKEN_ID: 'token-id',
 			MARIMOHUB_COMPUTE_MODAL_TOKEN_SECRET: 'token-secret',
@@ -257,6 +261,21 @@ describe('createFromEnv auth backend selection', () => {
 				resources: { cpu: 8, memoryBytes: 32 * 1024 ** 3, gpu: 'A100:2' },
 			},
 		]);
+	});
+
+	it('sends a configured app GPU profile to CoreWeave', async () => {
+		const { sandbox } = createFromEnv({
+			...baseEnv,
+			MARIMOHUB_AUTH_BACKEND: 'dev',
+			MARIMOHUB_COMPUTE_BACKEND: 'coreweave',
+			MARIMOHUB_COMPUTE_COREWEAVE_API_KEY: 'test',
+			MARIMOHUB_COMPUTE_APP_PROFILES: 'inference:gpu=H100:2',
+		});
+		const world = makeWorld();
+		const compute = new CoreWeaveCompute({ apiKey: 'test' }, world.client);
+		await compute.create(createSandboxId(), { resources: sandbox.appComputeProfiles![0].resources })
+			.ready!();
+		expect(world.created[0].resources).toEqual({ gpu: { type: 'H100', count: 2 } });
 	});
 
 	it('wires a preview service in full mode regardless of the compute backend', () => {

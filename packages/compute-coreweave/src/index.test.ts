@@ -183,6 +183,22 @@ describe('CoreWeaveCompute', () => {
 			expect(options.waitUntilRunning).toBe(false);
 		});
 
+		it('uses the image bootstrap for template creation only', async () => {
+			const world = makeWorld();
+			const templateCommand = ['/opt/image/bootstrap'] as const;
+			const compute = makeCompute(world, {
+				...baseConfig,
+				templateId: 'tmpl-marimohub',
+				templateCommand,
+			});
+			const sandbox = compute.create(SANDBOX_ID);
+			await sandbox.ready!();
+			expect(world.createdFromTemplate[0].options.command).toEqual(templateCommand);
+			await compute.connectExisting(SANDBOX_ID, { reconnectReference: sandbox.reconnectReference })
+				.ready!();
+			expect(world.createdFromTemplate).toHaveLength(1);
+		});
+
 		it('creates from a template with objectStorageBuckets set (the template carries the access)', async () => {
 			const world = makeWorld();
 			await expect(
@@ -278,6 +294,11 @@ describe('CoreWeaveCompute', () => {
 
 		it('maps per-create resources to equal requests and limits', async () => {
 			expect(coreWeaveProfileResources({})).toBeUndefined();
+			expect(coreWeaveProfileResources({ cpu: 4, gpu: 'ANY' })).toEqual({
+				requests: { cpu: '4' },
+				limits: { cpu: '4' },
+				gpu: { count: 1 },
+			});
 			expect(coreWeaveProfileResources({ cpu: 1.5, memoryBytes: 2 * 1024 ** 3 })).toEqual({
 				requests: { cpu: '1.5', memory: '2048Mi' },
 				limits: { cpu: '1.5', memory: '2048Mi' },
@@ -286,14 +307,27 @@ describe('CoreWeaveCompute', () => {
 			const world = makeWorld();
 			await makeCompute(world)
 				.create(SANDBOX_ID, {
-					resources: { cpu: 1.5, memoryBytes: 2 * 1024 ** 3 },
+					resources: { cpu: 1.5, memoryBytes: 2 * 1024 ** 3, gpu: 'ANY' },
 				})
 				.exec('true');
 			expect(world.created[0].resources).toEqual({
+				gpu: { count: 1 },
 				requests: { cpu: '1.5', memory: '2048Mi' },
 				limits: { cpu: '1.5', memory: '2048Mi' },
 			});
 		});
+
+		it.each([undefined, 'template'])(
+			'sends GPU-only resources through create (template %s)',
+			async (templateId) => {
+				const world = makeWorld();
+				await makeCompute(world, { ...baseConfig, templateId }).create(SANDBOX_ID, {
+					resources: { gpu: 'H100:2' },
+				}).ready!();
+				const options = templateId ? world.createdFromTemplate[0].options : world.created[0];
+				expect(options.resources).toEqual({ gpu: { type: 'H100', count: 2 } });
+			},
+		);
 
 		it('overlays only profile fields on configured resources', async () => {
 			const world = makeWorld();
@@ -2999,6 +3033,32 @@ describe('CoreWeave warm sandbox reconnect', () => {
 });
 
 describe('bounded file transport', () => {
+	it('reads checkpoint artifacts with one remote process and preserves missing file results', async () => {
+		const startImpl = vi.fn(async () => ({
+			...fakeProcess({ exitCode: 0 }),
+			stdout: (async function* () {
+				yield '[{"content":"YQ=="},{"reason":"not_found"}]';
+			})(),
+		}));
+		const instance = makeCompute(makeWorld({ startImpl })).create(SANDBOX_ID);
+		const files = await instance.readFilesBounded!(
+			['/workspace/notebook.py', '/workspace/pyproject.toml'],
+			{
+				maxBytes: 8,
+				maxTotalBytes: 8,
+				timeoutMs: 1000,
+			},
+		);
+		expect(startImpl).toHaveBeenCalledOnce();
+		expect(files).toEqual([
+			{ success: true, encoding: 'base64', content: 'YQ==' },
+			expect.objectContaining({
+				success: false,
+				error: expect.objectContaining({ code: 'NOT_FOUND' }),
+			}),
+		]);
+	});
+
 	it('cancels the process when streamed output exceeds the limit', async () => {
 		const cancel = vi.fn(async () => {});
 		const world = makeWorld({

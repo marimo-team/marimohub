@@ -35,9 +35,9 @@ kernels don't connect, set `MARIMOHUB_COMPUTE_COREWEAVE_HOSTNAME_TEMPLATE` —
 see the [Configuration reference](/configuration#coreweave-sandbox).
 :::
 
-::: info Per-sandbox customization uses templates
-Profiles and network modes are not per-create settings. Sandboxes run under
-the runner's default policy unless `MARIMOHUB_COMPUTE_COREWEAVE_TEMPLATE_ID`
-selects an org-scoped sandbox template; personal storage uses its own
-template via `…_USER_HOME_TEMPLATE_ID`.
+::: info Compute profiles and templates
+Compute profiles set CPU, memory, and GPU resources at sandbox creation.
+Use `MARIMOHUB_COMPUTE_COREWEAVE_TEMPLATE_ID` for an org-scoped template
+with placement or network settings. Personal storage uses
+`MARIMOHUB_COMPUTE_COREWEAVE_USER_HOME_TEMPLATE_ID`.
 :::

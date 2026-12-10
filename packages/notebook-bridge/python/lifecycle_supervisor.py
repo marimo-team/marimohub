@@ -286,7 +286,7 @@ class Supervisor:
                 self.save_attempt()
                 with self.preparing(attempt):
                     pass
-                self.native("drain", generation=request['generation'] + 1)
+                self.native("drain", generation=request['generation'] + 1, background=request.get("background") is True)
                 guard = lambda: self.preparing(attempt)
                 self.tree.freeze(self.frozen, excluded=(self.worker,), before_signal=self.save_attempt, deadline=attempt['deadline'], guard=guard)
                 with guard():

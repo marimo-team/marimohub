@@ -19,6 +19,9 @@ class CaptureUnsupported(Exception):
     pass
 
 
+# Bound the number and duration of requests held by one editor during a live save.
+MAX_CAPTURE_WAITERS = 128
+CAPTURE_WAIT_SECONDS = 10
 MAX_ARTIFACT_BYTES = 25 * 1024 * 1024
 
 
@@ -66,6 +69,8 @@ class CaptureGate:
         self.capture_generation = 0
         self.retired_generation = 0
         self.closed = False
+        self.background_capture = False
+        self.waiters = 0
         self.notifications_closed = False
         self.active = set()
         self.activity_changed = asyncio.Event()
@@ -108,9 +113,29 @@ class CaptureGate:
         if generation is not None and (generation != self.capture_generation or generation <= self.retired_generation):
             raise CaptureUnsupported('CAPTURE_EXPIRED')
 
-    async def drain(self, generation=None):
+    async def wait_for_resume(self):
+        if not self.background_capture or self.waiters >= MAX_CAPTURE_WAITERS:
+            return False
+        self.waiters += 1
+        try:
+            # Wait outside active so the snapshot can finish. Leave the ASGI body
+            # untouched and recheck the gate if another capture has already begun.
+            deadline = asyncio.get_running_loop().time() + CAPTURE_WAIT_SECONDS
+            while self.closed and self.background_capture:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    return False
+                await asyncio.wait_for(self.resumed.wait(), remaining)
+            return not self.closed
+        except asyncio.TimeoutError:
+            return False
+        finally:
+            self.waiters -= 1
+
+    async def drain(self, generation=None, *, background=False):
         self.check_generation(generation)
         self.closed = True
+        self.background_capture = background
         self.resumed.clear()
         async def wait_idle():
             while self.active:
@@ -209,7 +234,7 @@ class CaptureGate:
                 if generation <= self.retired_generation or generation < self.capture_generation:
                     raise CaptureUnsupported('CAPTURE_EXPIRED')
                 self.capture_generation = generation
-                await self.drain(generation)
+                await self.drain(generation, background=request.get("background") is True)
                 response = {"ok": True}
             elif action == "resume":
                 generation = request.get('generation', self.capture_generation)
@@ -266,7 +291,7 @@ class DrainMiddleware:
             return
         if scope["type"] not in ("http", "websocket"):
             return await self.app(scope, receive, send)
-        if gate.closed:
+        if gate.closed and not await gate.wait_for_resume():
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 1013})
             else:
