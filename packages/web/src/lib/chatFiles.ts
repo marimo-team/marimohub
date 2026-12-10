@@ -15,6 +15,9 @@ export const attachmentLimitMessage = `Attach up to ${CHAT_FILE_COUNT} files, ${
 export const fileAccept = chatFileFormats
 	.flatMap((format) => format.extensions.map((ext) => `.${ext}`))
 	.join(',');
+const supportedFormats = new Intl.ListFormat('en', { type: 'disjunction' }).format(
+	new Set(chatFileFormats.map((format) => format.label)),
+);
 
 export function uploadDataUrl(file: ChatUpload) {
 	return `data:${file.mediaType};base64,${file.data}`;
@@ -26,12 +29,7 @@ export async function readChatFile(file: File): Promise<DraftFile> {
 		chatFileFormats.find((format) => format.mediaType === file.type) ??
 		chatFileFormats.find((format) => format.extensions.some((ext) => ext === extension))
 	)?.mediaType;
-	if (!mediaType) {
-		const labels = new Set(chatFileFormats.map((format) => format.label));
-		throw new Error(
-			`Choose a ${new Intl.ListFormat('en', { type: 'disjunction' }).format(labels)} file.`,
-		);
-	}
+	if (!mediaType) throw new Error(`Choose a ${supportedFormats} file.`);
 	if (file.size === 0 || file.size > CHAT_FILE_BYTES)
 		throw new Error(
 			`${file.name} must be a nonempty file of ${formatBytes(CHAT_FILE_BYTES)} or less.`,
