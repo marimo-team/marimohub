@@ -114,7 +114,7 @@ Direct mTLS connections bypass the Gateway for exec, logs, and file transfers.
 For this guide's hub and runner in the same cluster, save `data-plane.yaml`:
 
 ```yaml
-managed_spec:
+spec:
   data_plane:
     cluster_ip: {}
 ```
@@ -123,6 +123,8 @@ managed_spec:
 cwic sandbox runner edit marimohub -f data-plane.yaml
 cwic sandbox runner describe marimohub
 ```
+
+This setting applies to the whole managed runner. If staging and production share it, coordinate the runner rollout with both environments.
 
 Wait for `dataPlaneStatus.state` to report `RUNNER_DATA_PLANE_STATE_READY`.
 The hub must reach the advertised Service in `cw-sandbox-system` on TCP port `9443`.
