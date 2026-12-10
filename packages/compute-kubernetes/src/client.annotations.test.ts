@@ -168,8 +168,8 @@ describe('merged Pod annotation size', () => {
 		const failCredentialLoad = () => {
 			throw new Error('Tests must not load Kubernetes credentials');
 		};
-		const loadFromCluster = vi
-			.spyOn(KubeConfig.prototype, 'loadFromCluster')
+		const loadFromClusterAndUser = vi
+			.spyOn(KubeConfig.prototype, 'loadFromClusterAndUser')
 			.mockImplementation(failCredentialLoad);
 		const loadFromDefault = vi
 			.spyOn(KubeConfig.prototype, 'loadFromDefault')
@@ -179,7 +179,7 @@ describe('merged Pod annotation size', () => {
 		await expect(
 			client.ensure({ ...options, podTemplate: templateAtMergedLimit('a', 1) }),
 		).rejects.toThrow('annotations exceed the Kubernetes 256 KiB limit');
-		expect(loadFromCluster).not.toHaveBeenCalled();
+		expect(loadFromClusterAndUser).not.toHaveBeenCalled();
 		expect(loadFromDefault).not.toHaveBeenCalled();
 		expect(makeApiClient).not.toHaveBeenCalled();
 	});

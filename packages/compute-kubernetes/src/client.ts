@@ -42,6 +42,7 @@ import {
 	podSandboxId,
 	sandboxSelector,
 } from './podMetadata';
+import { loadKubeConfig } from './kubeConfig';
 import { validatePodTemplate } from './podTemplate';
 import type {
 	EnsureSandboxOptions,
@@ -263,13 +264,7 @@ async function loadApis() {
 	}
 	if (!isKubernetesSdk(k8s)) throw new Error('Incompatible @kubernetes/client-node SDK exports');
 	const kc = new k8s.KubeConfig();
-	// Prefer the in-cluster service account (production); fall back to the local
-	// kubeconfig (dev). loadFromCluster throws off-cluster, so guard it.
-	try {
-		kc.loadFromCluster();
-	} catch {
-		kc.loadFromDefault();
-	}
+	loadKubeConfig(kc);
 	return {
 		k8s,
 		core: kc.makeApiClient(k8s.CoreV1Api),

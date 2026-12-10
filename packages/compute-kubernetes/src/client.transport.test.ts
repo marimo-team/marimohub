@@ -22,6 +22,7 @@ describe('Kubernetes SDK HTTP transport', () => {
 	let server: Server | undefined;
 	afterEach(async () => {
 		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
 		if (server) {
 			server.closeAllConnections();
 			await new Promise<void>((resolve, reject) =>
@@ -35,7 +36,9 @@ describe('Kubernetes SDK HTTP transport', () => {
 		server = createServer(handler);
 		await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
 		const address = server.address() as AddressInfo;
-		vi.spyOn(KubeConfig.prototype, 'loadFromCluster').mockImplementation(
+		vi.stubEnv('KUBERNETES_SERVICE_HOST', '127.0.0.1');
+		vi.stubEnv('KUBERNETES_SERVICE_PORT', String(address.port));
+		vi.spyOn(KubeConfig.prototype, 'loadFromClusterAndUser').mockImplementation(
 			function (this: KubeConfig) {
 				this.loadFromOptions({
 					clusters: [
@@ -284,6 +287,6 @@ describe('Kubernetes SDK HTTP transport', () => {
 			}),
 		).rejects.toThrow(/reserved management, selector, or notebook identity/);
 		expect(requests).toEqual([]);
-		expect(KubeConfig.prototype.loadFromCluster).not.toHaveBeenCalled();
+		expect(KubeConfig.prototype.loadFromClusterAndUser).not.toHaveBeenCalled();
 	});
 });

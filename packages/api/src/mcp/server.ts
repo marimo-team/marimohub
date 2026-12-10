@@ -581,6 +581,7 @@ export function createMcpServer(
 				inputSchema: z.object({ session_id: executionFields.session_id, attachment_id: z.uuid() }),
 			},
 			async ({ session_id, attachment_id }, extra) => {
+				const principal = getPrincipal();
 				const signal = requestSignal(extra.signal);
 				try {
 					const project = await resolveProject(deps, principal, attachmentContext.pid);

@@ -1,6 +1,17 @@
+import { createRequire } from 'node:module';
 import cloudflare from '@cloudflare/oxlint-config/vite-plus';
 import { vitestTaskCache } from '@marimo-hub/vite-config';
 import { defineConfig } from 'vite-plus';
+
+// Vite+ selects tsrs-lint by default. The pinned Oxlint uses its matching tsgolint binary.
+if (process.env.OXLINT_TSGOLINT_PATH?.includes('tsrs-lint')) {
+	const vpRequire = createRequire(import.meta.resolve('vite-plus/package.json'));
+	const lintRequire = createRequire(vpRequire.resolve('oxlint-tsgolint/package.json'));
+	const executable = process.platform === 'win32' ? 'tsgolint.exe' : 'tsgolint';
+	process.env.OXLINT_TSGOLINT_PATH = lintRequire.resolve(
+		`@oxlint-tsgolint/${process.platform}-${process.arch}/${executable}`,
+	);
+}
 
 const postgresImports = ['@marimo-hub/postgres-runtime', '@marimo-hub/postgres-runtime/*'];
 const typeSafeSources = '{apps,packages,examples}/*/src';
@@ -579,7 +590,7 @@ export default defineConfig({
 	},
 	// This `test` block governs ONLY the root-level `vp test` run that
 	// `pnpm test:coverage` invokes — it is NOT inherited by the per-package
-	// `vp run -r test` (`pnpm test`) runs, which use each package's own config.
+	// `vp run -r test:vitest` (`pnpm test`) runs, which use each package's own config.
 	// `packages/web` is excluded here because its `@/` path aliases resolve only
 	// under its own vite config; cover it with `pnpm --filter @marimo-hub/web
 	// test --coverage`.
@@ -621,7 +632,7 @@ export default defineConfig({
 		tasks: {
 			'test:root:vitest': {
 				command:
-					'vp test scripts/audit-production.test.ts scripts/sea/launcher.test.ts scripts/sea/payload.test.ts scripts/iac-release.test.ts --silent=passed-only --hideSkippedTests',
+					'vp test scripts/audit-production.test.ts scripts/sea/launcher.test.ts scripts/sea/payload.test.ts scripts/iac-release.test.ts packages/core/test/metadataPlacement.test.ts --silent=passed-only --hideSkippedTests',
 				cache: {
 					...vitestTaskCache,
 					// Launcher fixtures must live outside world-writable temp directories.

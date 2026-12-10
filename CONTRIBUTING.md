@@ -32,14 +32,7 @@ full data browser and DuckDB-Wasm previews enabled. With Docker installed,
 
 ## Verify changes
 
-Run the smallest useful command while you work, then run the full gates before a
-pull request:
-
-```bash
-pnpm check
-pnpm test
-pnpm build
-```
+Run focused tests while editing. Before opening a pull request, run `pnpm verify`.
 
 For docs-only changes, also run:
 
@@ -54,6 +47,30 @@ regenerate the configuration reference:
 ```bash
 pnpm --filter @marimo-hub/config docs:generate
 ```
+
+### Warm starts for local worktrees
+
+On the same Mac, local worktrees share pnpm’s package store and keep separate Vite Task
+caches. To seed a new worktree, run this at the root of a trusted worktree after
+`pnpm verify` passes and its task runner is idle.
+
+```sh
+seed="$(git rev-parse --path-format=absolute --git-common-dir)/vite-task-cache.tar"
+tmp="$(mktemp "$seed.XXXXXX")" && tar -cf "$tmp" -C node_modules/.vite task-cache && mv -f "$tmp" "$seed"
+```
+
+Restore the snapshot at the new worktree root after `pnpm install --frozen-lockfile`.
+In Conductor, append this step to the repository’s local setup script.
+
+```sh
+seed="$(git rev-parse --path-format=absolute --git-common-dir)/vite-task-cache.tar"
+if [ -f "$seed" ] && [ ! -e node_modules/.vite/task-cache ]; then
+  mkdir -p node_modules/.vite && tar -xf "$seed" -C node_modules/.vite
+fi
+```
+
+Typechecks can hit across worktrees. Builds and tests may miss when their commands
+include an absolute checkout path.
 
 ## Architecture guardrails
 
