@@ -8,7 +8,7 @@
 		"test": "vp run test:vitest",
 		"preview": "vp preview",
 		"schemas:refresh": "node scripts/refresh-config-schemas.mjs && vp fmt src/components/form/schema-form/schemas",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "tsrs --noEmit"
 	},
 	"dependencies": {
 		"@ai-sdk/react": "catalog:",

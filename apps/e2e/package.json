@@ -9,7 +9,7 @@
 		"e2e:ui": "playwright test --ui",
 		"install-browser": "playwright install --with-deps chromium",
 		"e2e:serve": "pnpm exec vp run --filter @marimo-hub/web --filter @marimo-hub/server build && PORT=4321 MARIMOHUB_STORAGE_BACKEND=memory MARIMOHUB_ALLOW_EPHEMERAL_STORAGE=true MARIMOHUB_COMPUTE_BACKEND=none MARIMOHUB_AUTH_BACKEND=dev MARIMOHUB_STATIC_ROOT=../../packages/web/dist node ../../apps/server/dist/index.mjs",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "tsrs --noEmit"
 	},
 	"devDependencies": {
 		"@marimo-hub/tsconfig": "workspace:*",
