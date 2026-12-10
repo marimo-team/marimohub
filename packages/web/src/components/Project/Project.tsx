@@ -581,11 +581,13 @@ function useProjectContent() {
 
 		const groups: DropdownMenuOption[][] = [
 			[
-				{ id: 'rename', label: 'Rename', icon: <Pencil className="size-4" /> },
 				...(canEdit
-					? [{ id: 'thumbnail', label: 'Edit thumbnail', icon: <FileText className="size-4" /> }]
+					? [
+							{ id: 'rename', label: 'Rename', icon: <Pencil className="size-4" /> },
+							{ id: 'thumbnail', label: 'Edit thumbnail', icon: <FileText className="size-4" /> },
+							{ id: 'duplicate', label: 'Duplicate', icon: <Copy className="size-4" /> },
+						]
 					: []),
-				{ id: 'duplicate', label: 'Duplicate', icon: <Copy className="size-4" /> },
 				...(!canManage
 					? []
 					: nb.moving
@@ -610,7 +612,7 @@ function useProjectContent() {
 			runtimeActions,
 			[
 				{ id: 'browse-files', label: 'Browse files', icon: <FolderSearch className="size-4" /> },
-				...(sandboxImages.length > 0
+				...(canEdit && sandboxImages.length > 0
 					? [
 							{
 								id: 'change-image',
@@ -643,7 +645,9 @@ function useProjectContent() {
 					: []),
 			],
 			NOTEBOOK_EXPORT_ACTIONS,
-			[{ id: 'delete', label: 'Delete', icon: <Trash2 className="size-4" />, danger: true }],
+			canEdit
+				? [{ id: 'delete', label: 'Delete', icon: <Trash2 className="size-4" />, danger: true }]
+				: [],
 		];
 
 		return groupedMenuOptions(groups);
@@ -655,19 +659,21 @@ function useProjectContent() {
 			title={project.name}
 			subtitle={project.description !== project.name ? project.description : undefined}
 			titleActions={
-				<>
-					<IconButton label="Edit project" tooltip="Edit project" onPress={editProjectModal.open}>
-						<Pencil className="size-4" />
-					</IconButton>
-					<IconButton
-						label="Delete project"
-						tooltip="Delete project"
-						tone="danger"
-						onPress={deleteProjectModal.open}
-					>
-						<Trash2 className="size-4" />
-					</IconButton>
-				</>
+				canManage && (
+					<>
+						<IconButton label="Edit project" tooltip="Edit project" onPress={editProjectModal.open}>
+							<Pencil className="size-4" />
+						</IconButton>
+						<IconButton
+							label="Delete project"
+							tooltip="Delete project"
+							tone="danger"
+							onPress={deleteProjectModal.open}
+						>
+							<Trash2 className="size-4" />
+						</IconButton>
+					</>
+				)
 			}
 			actions={
 				<div className="flex items-center gap-1.5">
