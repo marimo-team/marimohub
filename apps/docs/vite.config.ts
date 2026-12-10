@@ -1,8 +1,21 @@
-import { testTasks } from '@marimo-hub/vite-config';
-import { defineConfig } from 'vite-plus';
+import { testTasks, vitestTaskCache } from '@marimo-hub/vite-config';
+import { defaultExclude, defineConfig } from 'vite-plus';
 
-// Tests live under .vitepress/, so the Vitest default include applies.
+const siteOutput = '.vitepress/dist/**';
+const sourceInputs = [{ auto: true as const }, `!${siteOutput}`];
 export default defineConfig({
-	test: { pool: 'threads' },
-	run: { tasks: testTasks },
+	test: { pool: 'threads', exclude: [...defaultExclude, siteOutput] },
+	run: {
+		tasks: {
+			'test:vitest': {
+				...testTasks['test:vitest'],
+				cache: { ...vitestTaskCache, input: [...vitestTaskCache.input, `!${siteOutput}`] },
+			},
+			'typecheck:docs': { command: 'tsc --noEmit', cache: { input: sourceInputs } },
+			'build:docs': {
+				command: 'vitepress build',
+				cache: { input: sourceInputs, output: [siteOutput] },
+			},
+		},
+	},
 });

@@ -28,6 +28,8 @@ typecheck, test, and build in sequence, stopping at the first failure.
 If a test flakes, retry that file with any diagnostic worker or timeout flags.
 Keep the standard `pnpm test` invocation for full runs: changing its arguments
 changes the cache keys across packages.
+Use the repository command for the full web suite during final verification.
+A direct `vp test` run bypasses the task cache and repeats that work.
 
 The recursive tasks already run packages concurrently. Starting the four commands
 together compounds CPU and memory pressure when several worktrees share a machine.
