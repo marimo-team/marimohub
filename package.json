@@ -79,6 +79,7 @@
 			"ws@>=8.0.0 <8.23.0": "8.23.1"
 		},
 		"patchedDependencies": {
+			"@voidzero-dev/vite-plus-core@1.3.0": "patches/@voidzero-dev__vite-plus-core@1.3.0.patch",
 			"vitepress@1.6.4": "patches/vitepress@1.6.4.patch",
 			"@coreweave/cwsandbox@1.1.0": "patches/@coreweave__cwsandbox@1.1.0.patch"
 		}
