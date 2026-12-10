@@ -543,6 +543,7 @@ The built-in OAuth 2.1 server exposes notebooks to MCP clients. MCP is off by de
 | Variable | Description | Required | Default | Example |
 | --- | --- | --- | --- | --- |
 | `MARIMOHUB_MCP` | Enables the MCP endpoint and OAuth server. Requires an HTTPS `MARIMOHUB_APP_BASE_URL` (plain http is accepted only for localhost and 127.0.0.1). Values: `on`, `off`. | — | `off` | `on` |
+| `MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS` | Comma-separated OIDC client IDs permitted to list MCP tools with the mcp:discover scope. Requires MCP and external OIDC access tokens. | — | — | — |
 | `MARIMOHUB_MCP_MANUAL_TOKENS` | Enable manual MCP token creation and bearer-header MCP access. Manual tokens cannot call the REST API. Requires `MARIMOHUB_MCP=on`; `on` without it fails startup. Disabling blocks existing manual tokens without revoking them. Values: `on`, `off`. | — | `off` | `on` |
 
 ## Jobs

@@ -5,6 +5,38 @@ import { setupUser } from '@/test/render';
 import { chooseNotebookAction, makeFetch, notebook, renderProject } from './Project.testWorld';
 
 describe('Project — Notebook Actions: configuration', () => {
+	it.each([
+		['viewer', false],
+		['editor', false],
+		['manager', true],
+		['admin', true],
+	] as const)('checks project management actions for a %s', async (role, canManage) => {
+		makeFetch({ role });
+		await renderProject();
+
+		for (const name of ['Edit project', 'Delete project']) {
+			expect(screen.queryByRole('button', { name }) !== null, name).toBe(canManage);
+		}
+	});
+
+	it.each([
+		['viewer', false],
+		['editor', true],
+		['manager', true],
+		['admin', true],
+	] as const)('checks notebook edit actions for a %s', async (role, canEdit) => {
+		const user = setupUser();
+		makeFetch({ role, capabilities: { sandbox_images: ['img-a'] } });
+		await renderProject();
+
+		await user.click(screen.getByRole('button', { name: /Notebook actions for/ }));
+		const menu = within(await screen.findByRole('menu'));
+		expect(menu.getByRole('menuitem', { name: 'Version history' })).toBeVisible();
+		for (const name of ['Rename', 'Duplicate', 'Delete', 'Change base image']) {
+			expect(menu.queryByRole('menuitem', { name }) !== null, name).toBe(canEdit);
+		}
+	});
+
 	it('groups related notebook actions with separators', async () => {
 		const user = setupUser();
 		makeFetch();

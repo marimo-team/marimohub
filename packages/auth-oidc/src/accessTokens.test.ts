@@ -195,6 +195,41 @@ describe('external OIDC access tokens', () => {
 		},
 	);
 
+	it('rejects gateway discovery when the signature or key service cannot be trusted', async () => {
+		const auth = createOidcAccessTokenAuthenticator({ ...config, jwksUrl });
+		const payload = claims({ client_id: 'gateway', scope: 'mcp:discover', email: undefined });
+		const discover = (token: string) =>
+			auth.authenticateDiscovery(request(token), audience, ['gateway']);
+		const signed = await sign(payload);
+		fetchMock.mockRejectedValueOnce(new Error('JWKS unavailable'));
+		expect(await discover(signed)).toBe(false);
+		expect(await discover(await sign(payload, nextKey))).toBe(false);
+		expect(await discover(signed)).toBe(true);
+	});
+	it('enforces the configured lifetime and not-before boundary for gateway discovery', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		const auth = createOidcAccessTokenAuthenticator({
+			...config,
+			jwksUrl,
+			maxLifetimeSeconds: 300,
+		});
+		const issued = now();
+		const payload = claims({
+			client_id: 'gateway',
+			scope: 'mcp:discover',
+			iat: issued,
+			exp: issued + 300,
+		});
+		const discover = async (overrides: JWTPayload = {}) =>
+			auth.authenticateDiscovery(request(await sign({ ...payload, ...overrides })), audience, [
+				'gateway',
+			]);
+		expect(await discover()).toBe(true);
+		expect(await discover({ exp: issued + 301 })).toBe(false);
+		expect(await discover({ nbf: issued + 1 })).toBe(false);
+		vi.setSystemTime((issued + 300) * 1000);
+		expect(await discover()).toBe(false);
+	});
 	it('rejects signatures from untrusted keys and symmetric tokens', async () => {
 		const auth = createOidcAccessTokenAuthenticator(config);
 		expect(await auth.authenticate(request(await sign(claims(), nextKey)))).toBeNull();

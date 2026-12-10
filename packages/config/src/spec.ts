@@ -2070,6 +2070,13 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						example: 'on',
 					},
 					{
+						id: 'MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS',
+						name: 'MCP discovery clients',
+						description:
+							'Comma-separated OIDC client IDs permitted to list MCP tools with the mcp:discover scope. Requires MCP and external OIDC access tokens.',
+						optIn: true,
+					},
+					{
 						id: 'MARIMOHUB_MCP_MANUAL_TOKENS',
 						name: 'Manual MCP tokens',
 						description:

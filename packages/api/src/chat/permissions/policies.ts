@@ -187,6 +187,14 @@ const ACTIONS: Record<
 			['Command', 'command', DETAIL_LIMITS.code],
 		],
 	},
+	load_chat_attachment: {
+		action: 'Copy a chat attachment into a notebook session',
+		label: 'copying chat attachments',
+		fields: [
+			['Session', 'session_id'],
+			['Attachment', 'attachment_id'],
+		],
+	},
 	execute_code: {
 		action: 'Run code in a notebook session',
 		label: 'running code',

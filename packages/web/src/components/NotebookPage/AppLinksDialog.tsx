@@ -1,3 +1,4 @@
+import { Protect } from '@/components/ui/Protect';
 import { useState } from 'react';
 import { DeepLinkSlugSchema } from '@marimo-hub/core/deep-link-slug';
 import { Copy, Trash2 } from 'lucide-react';
@@ -82,7 +83,7 @@ export function AppLinksDialog({
 							>
 								<Copy className="size-4" />
 							</IconButton>
-							{canManage && (
+							<Protect can={canManage}>
 								<IconButton
 									label={`Remove ${link.slug}`}
 									isDisabled={pending}
@@ -92,59 +93,56 @@ export function AppLinksDialog({
 								>
 									<Trash2 className="size-4" />
 								</IconButton>
-							)}
+							</Protect>
 						</li>
 					))}
 				</ul>
-				{canManage && (
-					<>
-						<p className="text-xs text-muted-foreground">
-							Removing a link makes its name available immediately. Old shared URLs may then open
-							another app. Running apps and notebook permissions are unaffected.
-						</p>
-						<form
-							className="flex flex-col gap-3 border-t pt-4"
-							onSubmit={(event) => {
-								event.preventDefault();
-								if (!valid || pending) return;
-								register.mutate(canonicalSlug, {
-									onSuccess: () => {
-										setSlug('');
-										toast.success('App link created');
-									},
-								});
+				<Protect can={canManage}>
+					<p className="text-xs text-muted-foreground">
+						Removing a link makes its name available immediately. Old shared URLs may then open
+						another app. Running apps and notebook permissions are unaffected.
+					</p>
+					<form
+						className="flex flex-col gap-3 border-t pt-4"
+						onSubmit={(event) => {
+							event.preventDefault();
+							if (!valid || pending) return;
+							register.mutate(canonicalSlug, {
+								onSuccess: () => {
+									setSlug('');
+									toast.success('App link created');
+								},
+							});
+						}}
+					>
+						<TextField
+							label="App slug"
+							value={slug}
+							onChange={(value) => {
+								setSlug(value);
+								register.reset();
 							}}
-						>
-							<TextField
-								label="App slug"
-								value={slug}
-								onChange={(value) => {
-									setSlug(value);
-									register.reset();
-								}}
-								placeholder="team/overview"
-								maxLength={63}
-								isDisabled={pending}
-							/>
-							<p className="text-xs text-muted-foreground">
-								Use letters, digits, and hyphens, with / between segments. Start and end each
-								segment with a letter or digit. Maximum 63 characters. Names are shared across this
-								hub.
+							placeholder="team/overview"
+							maxLength={63}
+							isDisabled={pending}
+						/>
+						<p className="text-xs text-muted-foreground">
+							Use letters, digits, and hyphens, with / between segments. Start and end each segment
+							with a letter or digit. Maximum 63 characters. Names are shared across this hub.
+						</p>
+						{valid && (
+							<p className="break-all text-xs text-muted-foreground">{urlFor(canonicalSlug)}</p>
+						)}
+						{register.isError && (
+							<p role="alert" className="text-sm text-destructive">
+								{register.error.message}
 							</p>
-							{valid && (
-								<p className="break-all text-xs text-muted-foreground">{urlFor(canonicalSlug)}</p>
-							)}
-							{register.isError && (
-								<p role="alert" className="text-sm text-destructive">
-									{register.error.message}
-								</p>
-							)}
-							<Button type="submit" isDisabled={!valid || pending}>
-								{register.isPending ? 'Creating…' : 'Create app link'}
-							</Button>
-						</form>
-					</>
-				)}
+						)}
+						<Button type="submit" isDisabled={!valid || pending}>
+							{register.isPending ? 'Creating…' : 'Create app link'}
+						</Button>
+					</form>
+				</Protect>
 			</div>
 		</DialogModal>
 	);

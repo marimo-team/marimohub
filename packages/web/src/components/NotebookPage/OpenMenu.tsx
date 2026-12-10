@@ -88,10 +88,10 @@ export function OpenMenu({
 		];
 	});
 
-	const canOpenApp = canRunApp && !isApp;
-	const options: DropdownMenuOption[] = controls.flatMap((control, index) => {
-		const SurfaceIcon = control.icon;
-		return [
+	const links =
+		!isApp && session?.mode === 'edit' && session.can.attach ? (session.links ?? []) : [];
+	const groups: DropdownMenuOption[][] = [
+		...controls.map((control): DropdownMenuOption[] => [
 			{
 				id: `start:${control.id}`,
 				label: control.isStarting
@@ -99,50 +99,31 @@ export function OpenMenu({
 					: control.state?.status === 'ready'
 						? `Open ${control.label}`
 						: `Start ${control.label}`,
-				icon: <SurfaceIcon className="size-3.5" />,
-				separatorBefore: index > 0,
+				icon: control.icon,
 				isDisabled: !control.canStart || control.isStarting || control.isStopping,
 			},
-			...(control.state?.status === 'ready'
-				? [
-						{
-							id: `stop:${control.id}`,
-							label: `Stop ${control.label}`,
-							icon: <Square className="size-3" />,
-							isDisabled: control.isStopping,
-							danger: true,
-						},
-					]
-				: []),
-		];
-	});
-
-	if (canOpenApp)
-		options.push({
-			id: 'run-app',
-			label: 'Run as app',
-			icon: <Play className="size-3.5" />,
-			separatorBefore: controls.length > 0,
-		});
-	options.push({
-		id: 'static-outputs',
-		label: 'View static outputs',
-		icon: <Camera className="size-3.5" />,
-		separatorBefore: controls.length > 0 && !canOpenApp,
-	});
-
-	if (!isApp && session?.mode === 'edit' && session.can.attach) {
-		options.push(
-			...(session.links ?? []).map((link, index) => ({
-				id: `session-link:${link.id}`,
-				label: `Open in ${link.label}`,
-				href: link.href,
-				target: '_blank' as const,
-				icon: <ExternalLink className="size-3.5" />,
-				separatorBefore: index === 0,
-			})),
-		);
-	}
+			{
+				id: `stop:${control.id}`,
+				can: control.state?.status === 'ready',
+				label: `Stop ${control.label}`,
+				icon: Square,
+				iconClassName: 'size-3',
+				isDisabled: control.isStopping,
+				danger: true,
+			},
+		]),
+		[
+			{ id: 'run-app', can: canRunApp && !isApp, label: 'Run as app', icon: Play },
+			{ id: 'static-outputs', label: 'View static outputs', icon: Camera },
+		],
+		links.map((link) => ({
+			id: `session-link:${link.id}`,
+			label: `Open in ${link.label}`,
+			href: link.href,
+			target: '_blank',
+			icon: ExternalLink,
+		})),
+	];
 
 	const start = (control: (typeof controls)[number]) => {
 		if (!session) return;
@@ -203,7 +184,8 @@ export function OpenMenu({
 			label="Open"
 			triggerLabel="Open"
 			mobileIcon={<PanelsTopLeft className="size-4" />}
-			options={options}
+			itemIconClassName="size-3.5"
+			groups={groups}
 			onAction={handleAction}
 		/>
 	);

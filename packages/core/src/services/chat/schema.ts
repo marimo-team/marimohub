@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ChatAttachmentSchema, CHAT_FILE_COUNT } from './attachments';
 import { NotebookId } from '../../ids';
 
 /** Hard ceilings shared by the service, the API turn runner, and the UI. */
@@ -104,6 +105,7 @@ export const ConversationMessagePartSchema = z.discriminatedUnion('type', [
 export type ConversationMessagePart = z.infer<typeof ConversationMessagePartSchema>;
 
 export const ConversationMessageMetadataSchema = z.object({
+	attachments: z.array(ChatAttachmentSchema).max(CHAT_FILE_COUNT).optional(),
 	created_at: z.iso.datetime(),
 });
 export type ConversationMessageMetadata = z.infer<typeof ConversationMessageMetadataSchema>;

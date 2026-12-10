@@ -114,11 +114,11 @@ export function isExternalTokenScope(
 	return Object.hasOwn(EXTERNAL_TOKEN_SCOPE_PRESETS, scope);
 }
 
-// Grant keys must not alias scopes that already carry meaning: `mcp:tools` gates MCP
-// (packages/api/src/mcp/constants.ts), the OIDC identity scopes are requested by every
-// client, and `marimohub:` is the built-in namespace.
+export const MCP_DISCOVERY_SCOPE = 'mcp:discover';
+
 const RESERVED_ACCESS_TOKEN_SCOPES: ReadonlySet<string> = new Set([
 	'mcp:tools',
+	MCP_DISCOVERY_SCOPE,
 	'openid',
 	'profile',
 	'email',
