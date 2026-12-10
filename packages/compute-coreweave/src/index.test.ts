@@ -3026,6 +3026,32 @@ describe('CoreWeave warm sandbox reconnect', () => {
 });
 
 describe('bounded file transport', () => {
+	it('reads checkpoint artifacts with one remote process and preserves missing file results', async () => {
+		const startImpl = vi.fn(async () => ({
+			...fakeProcess({ exitCode: 0 }),
+			stdout: (async function* () {
+				yield '[{"content":"YQ=="},{"reason":"not_found"}]';
+			})(),
+		}));
+		const instance = makeCompute(makeWorld({ startImpl })).create(SANDBOX_ID);
+		const files = await instance.readFilesBounded!(
+			['/workspace/notebook.py', '/workspace/pyproject.toml'],
+			{
+				maxBytes: 8,
+				maxTotalBytes: 8,
+				timeoutMs: 1000,
+			},
+		);
+		expect(startImpl).toHaveBeenCalledOnce();
+		expect(files).toEqual([
+			{ success: true, encoding: 'base64', content: 'YQ==' },
+			expect.objectContaining({
+				success: false,
+				error: expect.objectContaining({ code: 'NOT_FOUND' }),
+			}),
+		]);
+	});
+
 	it('cancels the process when streamed output exceeds the limit', async () => {
 		const cancel = vi.fn(async () => {});
 		const world = makeWorld({

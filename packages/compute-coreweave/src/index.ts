@@ -92,6 +92,7 @@ import {
 	WRITE_BATCH_COMMAND,
 	WRITE_BATCH_CONCURRENCY,
 	readBoundedFile,
+	readBoundedFiles,
 	collectBoundedOutput,
 	LAUNCH_MARKER_GRACE_MS,
 	launchTimeoutResult,
@@ -122,6 +123,7 @@ import type { Seconds } from '@marimo-hub/core/duration';
 import type { Timings } from '@marimo-hub/core/timing';
 import { logEvent } from '@marimo-hub/core/logs';
 import type {
+	BoundedBatchReadOptions,
 	BoundedReadOptions,
 	ComputeResources,
 	SandboxUserHome,
@@ -1121,6 +1123,13 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 
 	async readFileBounded(path: string, options: BoundedReadOptions): Promise<ReadFileResult> {
 		return readBoundedFile(path, options, (command, limits) => this.exec(command, limits));
+	}
+
+	async readFilesBounded(
+		paths: readonly string[],
+		options: BoundedBatchReadOptions,
+	): Promise<ReadFileResult[]> {
+		return readBoundedFiles(paths, options, (command, limits) => this.exec(command, limits));
 	}
 
 	async readFile(path: string): Promise<ReadFileResult> {
