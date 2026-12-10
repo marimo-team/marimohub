@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import unittest
@@ -75,7 +74,6 @@ class PairConnectionTest(unittest.TestCase):
 
         self.addCleanup(stop)
         self.origin = f"http://127.0.0.1:{server.server_port}"
-        # /workspace usually has no pyproject, so uv runs in no-project mode via VIRTUAL_ENV.
         self.cwd = root / "workspace"
         self.cwd.mkdir()
         self.project_cwd = root / "project"
@@ -88,7 +86,6 @@ class PairConnectionTest(unittest.TestCase):
             "MARIMOHUB_KERNEL_URL": self.origin + self.base_path + "/",
             "MARIMOHUB_KERNEL_TOKEN_FILE": str(self.token_file),
             "MARIMO_TOKEN": "",
-            "UV_PROJECT_ENVIRONMENT": sys.prefix,
             "XDG_STATE_HOME": str(root / "surface-state"),
         }
 
@@ -96,8 +93,8 @@ class PairConnectionTest(unittest.TestCase):
         self.requests.clear()
         command = self.command
         if listing:
-            setup = command.split("uv run --no-sync marimo pair execute", 1)[0]
-            command = setup + 'uv run --no-sync marimo pair list "${kernel_args[@]}"'
+            setup = command.split("marimo pair execute", 1)[0]
+            command = setup + 'marimo pair list "${kernel_args[@]}"'
         result = subprocess.run(
             ["bash", "-c", command], cwd=self.cwd,
             env=self.env, text=True, capture_output=True, timeout=15,

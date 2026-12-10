@@ -3,7 +3,7 @@ name: marimo-pair
 description: Work in the live marimo notebook kernel to inspect state, run Python, and edit notebook cells.
 ---
 
-Read `uv run --no-sync marimo pair --help` for the workflow and code-mode API.
+Read `marimo pair --help` for the workflow and code-mode API.
 Use `marimo pair docs` for additional notebook guidance.
 
 Use `MARIMOHUB_KERNEL_URL` to attach to the existing kernel. Keep its proxy prefix.
@@ -15,7 +15,7 @@ kernel_args=(--url "$MARIMOHUB_KERNEL_URL")
 if [[ -n "${MARIMOHUB_KERNEL_TOKEN_FILE:-}" ]]; then
   kernel_args+=(--token-file "$MARIMOHUB_KERNEL_TOKEN_FILE")
 fi
-uv run --no-sync marimo pair execute "${kernel_args[@]}" \
+marimo pair execute "${kernel_args[@]}" \
   -c 'import marimo._code_mode as cm; help(cm)'
 ```
 
