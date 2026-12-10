@@ -294,6 +294,16 @@ describe('CoreWeaveCompute', () => {
 
 		it('maps per-create resources to equal requests and limits', async () => {
 			expect(coreWeaveProfileResources({})).toBeUndefined();
+			expect(coreWeaveProfileResources({ cpu: 4, gpu: 'ANY' })).toEqual({
+				requests: { cpu: '4' },
+				limits: { cpu: '4' },
+				gpu: { count: 1 },
+			});
+			expect(coreWeaveProfileResources({ gpu: 'H100:2' })).toEqual({
+				requests: {},
+				limits: {},
+				gpu: { type: 'H100', count: 2 },
+			});
 			expect(coreWeaveProfileResources({ cpu: 1.5, memoryBytes: 2 * 1024 ** 3 })).toEqual({
 				requests: { cpu: '1.5', memory: '2048Mi' },
 				limits: { cpu: '1.5', memory: '2048Mi' },
@@ -302,10 +312,11 @@ describe('CoreWeaveCompute', () => {
 			const world = makeWorld();
 			await makeCompute(world)
 				.create(SANDBOX_ID, {
-					resources: { cpu: 1.5, memoryBytes: 2 * 1024 ** 3 },
+					resources: { cpu: 1.5, memoryBytes: 2 * 1024 ** 3, gpu: 'ANY' },
 				})
 				.exec('true');
 			expect(world.created[0].resources).toEqual({
+				gpu: { count: 1 },
 				requests: { cpu: '1.5', memory: '2048Mi' },
 				limits: { cpu: '1.5', memory: '2048Mi' },
 			});

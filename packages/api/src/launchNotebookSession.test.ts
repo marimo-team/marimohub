@@ -95,6 +95,35 @@ it.each(['edit', 'app'] as const)(
 	},
 );
 
+it.each(['edit', 'app'] as const)(
+	'provisions the host-selected %s profile from its allowlist',
+	async (mode) => {
+		const { input, sessions } = await fixture();
+		const named = { name: `${mode}-large`, resources: { cpu: 8 } };
+		input.deps.sandbox.computeProfiles = [
+			{ name: 'cpu', resources: { cpu: 4 } },
+			...(mode === 'edit' ? [named] : []),
+		];
+		input.deps.sandbox.appComputeProfiles = [
+			{ name: 'cpu', resources: { cpu: 4 } },
+			...(mode === 'app' ? [named] : []),
+		];
+		await expect(
+			launchNotebookSession({ ...input, body: { mode }, hostComputeProfile: 'unconfigured' }),
+		).rejects.toThrow('Unknown host compute profile');
+		const accepted = await launchNotebookSession({
+			...input,
+			body: { mode },
+			hostComputeProfile: named.name,
+		});
+		await accepted.completion;
+		expect(await sessions.getSession(input.pid, accepted.session_id)).toMatchObject({
+			compute_profile: named.name,
+			compute_resources: { cpu: 8 },
+		});
+	},
+);
+
 it('rejects unauthorized starts before returning a session', async () => {
 	const { input, sessions } = await fixture();
 	await expect(

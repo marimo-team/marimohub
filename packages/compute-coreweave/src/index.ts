@@ -325,7 +325,10 @@ const AWS_CONFIG_BOOTSTRAP =
 export function coreWeaveProfileResources(
 	resources: ComputeResources | undefined,
 ): ResourceOptions | undefined {
-	if (!resources || (resources.cpu === undefined && resources.memoryBytes === undefined)) {
+	if (
+		!resources ||
+		(resources.cpu === undefined && resources.memoryBytes === undefined && !resources.gpu)
+	) {
 		return undefined;
 	}
 	const values = {
@@ -334,20 +337,31 @@ export function coreWeaveProfileResources(
 			? { memory: `${Math.ceil(resources.memoryBytes / 1024 ** 2)}Mi` }
 			: {}),
 	};
-	return { requests: { ...values }, limits: { ...values } };
+	const [type, count = '1'] = resources.gpu?.split(':') ?? [];
+	return {
+		requests: { ...values },
+		limits: { ...values },
+		...(type ? { gpu: { count: Number(count), ...(type === 'ANY' ? {} : { type }) } } : {}),
+	};
 }
 
 function mergeCoreWeaveResources(
 	base: ResourceOptions | undefined,
 	profile: ResourceOptions,
 ): ResourceOptions {
-	const baseRequests = base && 'requests' in base ? base.requests : (base ?? {});
-	const baseLimits = base && 'limits' in base ? base.limits : (base ?? {});
-	const profileRequests = 'requests' in profile ? profile.requests : profile;
-	const profileLimits = 'limits' in profile ? profile.limits : profile;
+	const { gpu: baseGpu, ...baseValues } = base ?? {};
+	const { gpu: profileGpu, ...profileValues } = profile;
+	const gpu = profileGpu ?? baseGpu;
 	return {
-		requests: { ...baseRequests, ...profileRequests },
-		limits: { ...baseLimits, ...profileLimits },
+		requests: {
+			...('requests' in baseValues ? baseValues.requests : baseValues),
+			...('requests' in profileValues ? profileValues.requests : profileValues),
+		},
+		limits: {
+			...('limits' in baseValues ? baseValues.limits : baseValues),
+			...('limits' in profileValues ? profileValues.limits : profileValues),
+		},
+		...(gpu ? { gpu } : {}),
 	};
 }
 

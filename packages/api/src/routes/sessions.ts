@@ -1688,6 +1688,8 @@ export interface SessionAdmission {
 }
 
 export interface NotebookSessionLaunch {
+	/** A project owner embedding Hub may choose a configured profile for new compute. */
+	hostComputeProfile?: string;
 	/** Host user who initiated a new session under a shared principal. */
 	initiatorId?: UserId;
 	deps: ResolvedApiDeps;
@@ -2124,11 +2126,19 @@ async function startNotebookSessionOnce(
 		}
 		selectedComputeProfile = checkComputeProfile(sandbox, body.compute_profile) ?? undefined;
 	}
+	const hostProfile = input.hostComputeProfile;
+	if (hostProfile !== undefined && project.owner !== user.id)
+		throw new ForbiddenError('Host compute profile selection requires a project owner');
 	const requestedComputeProfile = resolveComputeProfile(
 		sandbox,
-		retryWithDefault ? undefined : selectedComputeProfile,
-		isPreview || (sandbox.computeProfileOverride === 'editors' && profileOverrideEligible),
-		() => logStoredConfigFallback('compute_profile'),
+		hostProfile ?? (retryWithDefault ? undefined : selectedComputeProfile),
+		hostProfile !== undefined ||
+			isPreview ||
+			(sandbox.computeProfileOverride === 'editors' && profileOverrideEligible),
+		() => {
+			if (hostProfile !== undefined) throw new BadRequestError('Unknown host compute profile');
+			logStoredConfigFallback('compute_profile');
+		},
 		isPreview ? undefined : mode,
 	);
 	const provisioner = new SandboxProvisioner(compute);
