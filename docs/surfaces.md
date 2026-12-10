@@ -185,7 +185,7 @@ full list. Surfaces also get two kernel variables:
 
 The local compute adapter maps both values to the host process.
 All published sandbox image variants include a `marimo-pair` skill that passes these values to
-the built-in `uv run --no-sync marimo pair` CLI through `--url` and `--token-file`.
+the built-in `marimo pair` CLI through `--url` and `--token-file`.
 Because the skill passes the URL explicitly, it does not depend on marimo's server
 registry, so it works regardless of authentication or `XDG_STATE_HOME`.
 
