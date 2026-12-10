@@ -1,7 +1,9 @@
 import { fileURLToPath } from 'node:url';
-import { testTasks } from '@marimo-hub/vite-config';
+import { testTasks, vitestTaskCache } from '@marimo-hub/vite-config';
 import { defineConfig } from 'vite-plus';
 import { DUCKDB_EXTENSION_MANIFEST } from '../../packages/duckdb-wasm-runtime/src/extensionManifest';
+
+const durabilityTest = 'src/captureDurability.test.ts';
 
 // Bundle the Node server into a self-contained dist/index.mjs. Workspace packages
 // are source-only (their exports point at src/*.ts), so they MUST be bundled;
@@ -10,7 +12,16 @@ export default defineConfig({
 	// Cached build task: `output` archives/restores dist/ on a hit (a script can't).
 	run: {
 		tasks: {
-			...testTasks,
+			'test:focused': testTasks['test:vitest'],
+			'test:durability': {
+				command: `vp test run ${durabilityTest} --configLoader=runner --pool=threads --no-fsModuleCache`,
+				cache: vitestTaskCache,
+			},
+			'test:vitest': {
+				dependsOn: ['test:durability'],
+				command: `vp test --exclude ${durabilityTest}`,
+				cache: vitestTaskCache,
+			},
 			dev: {
 				command: 'tsx watch --env-file-if-exists=.env src/dev.ts',
 				cache: { untrackedEnv: ['PORT', 'MARIMOHUB_*', 'OTEL_*'] },

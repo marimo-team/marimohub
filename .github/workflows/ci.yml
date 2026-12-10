@@ -45,9 +45,6 @@ jobs:
 
       # Keep the package graph sequential so child processes cannot exhaust the
       # runner's process limit under a cold cache.
-      # Each package's `test` script runs the `test:vitest` task from
-      # @marimo-hub/vite-config, which excludes Vitest's own on-disk caches from
-      # Vite Task tracking so unchanged packages replay from the restored cache.
       # Vitest's module cache is not persisted between runs, so skip writing it.
       - name: Test API and config
         if: matrix.suite == 'api-config'
@@ -59,7 +56,7 @@ jobs:
         if: matrix.suite == 'core-server'
         run: >-
           vp run --filter '@marimo-hub/core' --filter '@marimo-hub/server'
-          --concurrency-limit 1 --verbose test --configLoader=runner --pool=threads --no-fsModuleCache
+          --concurrency-limit 1 --verbose test:vitest --configLoader=runner --pool=threads --no-fsModuleCache
 
       - name: Test repository root
         if: matrix.suite == 'backend'

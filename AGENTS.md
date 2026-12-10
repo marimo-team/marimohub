@@ -17,11 +17,12 @@ TypeScript monorepo for marimohub). Read this before making changes.
 The toolchain is **vite-plus** (`vp`). `pnpm check` runs `vp check`
 (format + lint; it does not run the TypeScript compiler). `pnpm typecheck` runs
 `vp run -r typecheck` — each package's `tsc --noEmit`. CI runs both. `pnpm test`
-runs each package's `test` script (vitest); `pnpm build` builds every package.
+runs the root tests and each package's `test:vitest` task; `pnpm build` builds every package.
 Use these as the done-criteria for any change.
 
 While iterating, run the affected test files from their package, for example
-`pnpm --filter @marimo-hub/server test run src/captureDurability.test.ts`.
+`pnpm --filter @marimo-hub/server test run src/sandboxProxyWs.test.ts`.
+Run the affected package typechecks and update docs snapshots with the prose they cover.
 Finish regression coverage (including HTTP coverage for route changes) before
 starting repository-wide verification. Run `pnpm verify` to execute check,
 typecheck, test, and build in sequence, stopping at the first failure.
@@ -44,11 +45,14 @@ absolute checkout path in the arguments for `vp pack` and `vp test`.
 
 Every workspace package's `vite.config.ts` comes from `@marimo-hub/vite-config`
 (`packages/vite-config`, declared as a devDependency): `libraryConfig()` for
-libraries, or `testTasks` spread into a bespoke config. Its `test` script is
+libraries, or `testTasks` spread into a bespoke config. Most package test scripts run
 `vp run test:vitest`, a task whose cache config excludes Vitest's on-disk caches
 and fingerprints the test opt-in environment variables; a plain `vp test` script
 is never cached by Vite Task. A new package copies one of its neighbours. The
-repository root's own `test:root:vitest` task reuses the same `vitestTaskCache`.
+repository root's own `test:root:vitest` task reuses the same `vitestTaskCache`
+and runs the cross-package metadata placement check. To run the durability tests
+with the same cache entry used by full verification and CI, use
+`pnpm exec vp run @marimo-hub/server#test:durability`.
 
 ## Architecture
 

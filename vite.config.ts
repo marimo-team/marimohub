@@ -579,7 +579,7 @@ export default defineConfig({
 	},
 	// This `test` block governs ONLY the root-level `vp test` run that
 	// `pnpm test:coverage` invokes — it is NOT inherited by the per-package
-	// `vp run -r test` (`pnpm test`) runs, which use each package's own config.
+	// `vp run -r test:vitest` (`pnpm test`) runs, which use each package's own config.
 	// `packages/web` is excluded here because its `@/` path aliases resolve only
 	// under its own vite config; cover it with `pnpm --filter @marimo-hub/web
 	// test --coverage`.
@@ -621,7 +621,7 @@ export default defineConfig({
 		tasks: {
 			'test:root:vitest': {
 				command:
-					'vp test scripts/audit-production.test.ts scripts/sea/launcher.test.ts scripts/sea/payload.test.ts scripts/iac-release.test.ts --silent=passed-only --hideSkippedTests',
+					'vp test scripts/audit-production.test.ts scripts/sea/launcher.test.ts scripts/sea/payload.test.ts scripts/iac-release.test.ts packages/core/test/metadataPlacement.test.ts --silent=passed-only --hideSkippedTests',
 				cache: {
 					...vitestTaskCache,
 					// Launcher fixtures must live outside world-writable temp directories.
