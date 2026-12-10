@@ -762,6 +762,13 @@
 				"required": true,
 				"properties": [
 					{
+						"name": "attachments",
+						"cli_name": "attachments",
+						"required": false,
+						"value_type": "object",
+						"repeatable": true
+					},
+					{
 						"name": "content",
 						"cli_name": "content",
 						"required": true,

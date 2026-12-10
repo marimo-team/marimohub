@@ -1,12 +1,20 @@
+import { useRef, useState } from 'react';
+import type { DraftFile } from '@/lib/chatFiles';
+import { AttachmentPreview } from './AttachmentPreview';
+import { attachmentLimitMessage, fileAccept, uploadDataUrl } from '@/lib/chatFiles';
 import type { RefObject } from 'react';
-import { ArrowUp, ListPlus, Notebook, Plus, Square } from 'lucide-react';
-import { Button, DropdownMenu } from '@/components/ui';
+import { Paperclip, ArrowUp, ListPlus, Notebook, Plus, Square } from 'lucide-react';
+import { Button, DropdownMenu, IconButton } from '@/components/ui';
 import { cn } from '@/lib/utils';
 
 export const MAX_MESSAGE_CHARACTERS = 8000;
 
 export function ChatComposer({
 	home,
+	attachments,
+	reading,
+	addFiles,
+	removeFile,
 	error,
 	composer,
 	draft,
@@ -21,6 +29,10 @@ export function ChatComposer({
 	notebookDisabled,
 }: {
 	home: boolean;
+	attachments: DraftFile[];
+	reading: boolean;
+	addFiles: (files: File[]) => void;
+	removeFile: (index: number) => void;
 	onToggleNotebook: () => void;
 	notebookTitle?: string;
 	notebookOpen: boolean;
@@ -36,6 +48,9 @@ export function ChatComposer({
 	/** Present while a turn runs in this tab; stops it. */
 	onStop?: () => void;
 }) {
+	const picker = useRef<HTMLInputElement>(null);
+	const [dragging, setDragging] = useState(false);
+	const hasMessage = Boolean(draft.trim() || attachments.length > 0);
 	return (
 		<div className="mx-auto w-full max-w-3xl">
 			{error ? (
@@ -44,15 +59,69 @@ export function ChatComposer({
 				</p>
 			) : null}
 			<form
+				onDragOver={(event) => {
+					if (event.dataTransfer.types.includes('Files')) {
+						event.preventDefault();
+						setDragging(true);
+					}
+				}}
+				onDragLeave={(event) => {
+					if (
+						!(
+							event.relatedTarget instanceof Node &&
+							event.currentTarget.contains(event.relatedTarget)
+						)
+					)
+						setDragging(false);
+				}}
+				onDrop={(event) => {
+					if (event.dataTransfer.files.length === 0) return;
+					event.preventDefault();
+					setDragging(false);
+					addFiles([...event.dataTransfer.files]);
+				}}
+				onPaste={(event) => {
+					if (event.clipboardData.files.length === 0) return;
+					event.preventDefault();
+					addFiles([...event.clipboardData.files]);
+				}}
 				onSubmit={(event) => {
 					event.preventDefault();
 					onSubmit();
 				}}
 				className={cn(
 					'flex flex-col gap-2 rounded-2xl border border-input bg-background transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30',
+					dragging && 'ring-2 ring-ring',
 					home ? 'px-4 py-3' : 'px-3 py-2',
 				)}
 			>
+				<input
+					ref={picker}
+					type="file"
+					multiple
+					accept={fileAccept}
+					hidden
+					aria-label="Choose attachments"
+					onChange={(event) => {
+						addFiles([...(event.target.files ?? [])]);
+						event.target.value = '';
+					}}
+				/>
+				{attachments.length > 0 && (
+					<div className="flex flex-wrap gap-2">
+						{attachments.map(({ key, size, upload }, index) => (
+							<AttachmentPreview
+								key={key}
+								name={upload.name}
+								mediaType={upload.mediaType}
+								size={size}
+								url={uploadDataUrl(upload)}
+								onRemove={() => removeFile(index)}
+							/>
+						))}
+					</div>
+				)}
+				{reading && <output className="text-xs text-muted-foreground">Reading attachments…</output>}
 				<textarea
 					ref={composer}
 					id="chat-message"
@@ -72,6 +141,16 @@ export function ChatComposer({
 				/>
 				<div className="flex items-center justify-between gap-3">
 					<div className="flex min-w-0 items-center gap-2">
+						<IconButton
+							type="button"
+							label="Attach files"
+							tooltip={attachmentLimitMessage}
+							isDisabled={reading}
+							onPress={() => picker.current?.click()}
+							className="size-8 shrink-0 rounded-full p-0 max-md:size-11"
+						>
+							<Paperclip className="size-4" />
+						</IconButton>
 						<DropdownMenu
 							label="Add context"
 							placement="top start"
@@ -117,11 +196,11 @@ export function ChatComposer({
 								<Square className="size-4 fill-current" aria-hidden />
 							</Button>
 						) : null}
-						{!onStop || draft.trim() ? (
+						{!onStop || hasMessage ? (
 							<Button
 								type="submit"
 								variant="unstyled"
-								isDisabled={!draft.trim() || !canSubmit}
+								isDisabled={!hasMessage || !canSubmit}
 								aria-label={queueing ? 'Queue message' : 'Send message'}
 								className="flex size-8 max-md:size-11 shrink-0 items-center justify-center rounded-full bg-foreground text-background outline-none hover:bg-foreground/80 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-35"
 							>
