@@ -398,6 +398,8 @@ export interface CoreWeaveConfig {
 	 * default policy.
 	 */
 	templateId?: string;
+	/** Image-owned bootstrap for template-created sandboxes. It must keep the container alive. */
+	templateCommand?: readonly [string, ...string[]];
 	/**
 	 * Sandbox template mounting the per-user volume at `USER_HOME_MOUNT_PATH`
 	 * (`subPathExpr` on the injected `MARIMOHUB_USER_HOME_KEY` env var). Used
@@ -926,7 +928,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 			// depends on the overlay: `subPathExpr` needs MARIMOHUB_USER_HOME_KEY on
 			// the container, which only a container overlay delivers.
 			containerImage: this.config.image ?? DEFAULT_CONTAINER_IMAGE,
-			command: DEFAULT_KEEP_ALIVE_COMMAND,
+			command: this.config.templateCommand ?? DEFAULT_KEEP_ALIVE_COMMAND,
 			...(this.config.resources ? { resources: this.config.resources } : {}),
 			services: this.kernelServices(),
 			tags: [this.config.ownerTag ?? DEFAULT_OWNER_TAG, this.idTag],

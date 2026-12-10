@@ -183,6 +183,22 @@ describe('CoreWeaveCompute', () => {
 			expect(options.waitUntilRunning).toBe(false);
 		});
 
+		it('uses the image bootstrap for template creation only', async () => {
+			const world = makeWorld();
+			const templateCommand = ['/opt/image/bootstrap'] as const;
+			const compute = makeCompute(world, {
+				...baseConfig,
+				templateId: 'tmpl-marimohub',
+				templateCommand,
+			});
+			const sandbox = compute.create(SANDBOX_ID);
+			await sandbox.ready!();
+			expect(world.createdFromTemplate[0].options.command).toEqual(templateCommand);
+			await compute.connectExisting(SANDBOX_ID, { reconnectReference: sandbox.reconnectReference })
+				.ready!();
+			expect(world.createdFromTemplate).toHaveLength(1);
+		});
+
 		it('creates from a template with objectStorageBuckets set (the template carries the access)', async () => {
 			const world = makeWorld();
 			await expect(
