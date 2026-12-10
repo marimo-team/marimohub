@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb
         with:
-          version: 1.10.0
+          version-file: pnpm-workspace.yaml
           node-version: ${{ matrix.node }}
           run-install: |
             - args: ['--frozen-lockfile']
@@ -77,7 +77,7 @@ jobs:
         run: node scripts/check-iac-release.mjs
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb
         with:
-          version: 1.10.0
+          version-file: pnpm-workspace.yaml
           node-version-file: '.node-version'
           cache: false
           run-install: |
