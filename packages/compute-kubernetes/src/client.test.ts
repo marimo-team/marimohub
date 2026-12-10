@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type * as K8s from '@kubernetes/client-node';
 import type { Readable, Writable } from 'node:stream';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotebookId, ProjectId, SandboxId } from '@marimo-hub/core/ids';
 
 const k8sMock = vi.hoisted(() => {
@@ -30,9 +30,7 @@ const k8sMock = vi.hoisted(() => {
 	const kubeConfigs: unknown[] = [];
 
 	class KubeConfig {
-		loadFromCluster = vi.fn(() => {
-			throw new Error('not in cluster');
-		});
+		loadFromClusterAndUser = vi.fn();
 		loadFromDefault = vi.fn();
 		makeApiClient = vi.fn((api: unknown) => {
 			if (api === CoreV1Api) return core;
@@ -98,7 +96,11 @@ function podAbsent(times = 1): void {
 	}
 }
 
+afterEach(() => vi.unstubAllEnvs());
+
 beforeEach(() => {
+	vi.stubEnv('KUBERNETES_SERVICE_HOST', '10.0.0.1');
+	vi.stubEnv('KUBERNETES_SERVICE_PORT', '443');
 	for (const fn of [
 		k8sMock.core.createNamespacedPod,
 		k8sMock.core.patchNamespacedPod,
