@@ -9,6 +9,7 @@ import {
 	useSeedOnOpen,
 } from '@/components/form';
 import {
+	Protect,
 	Button,
 	ConfirmDialog,
 	CopyField,
@@ -134,11 +135,11 @@ export function SyncSettingsDialog({
 						.
 					</p>
 				</div>
-				{canManage && (
+				<Protect can={canManage}>
 					<Button type="button" size="sm" onPress={() => setConfirmRotate(true)}>
 						Rotate token
 					</Button>
-				)}
+				</Protect>
 			</div>
 			{syncUrl && <CopyField label="Sync URL" value={syncUrl} />}
 			{token ? (
@@ -256,7 +257,7 @@ export function SyncSettingsDialog({
 	return (
 		<>
 			{dialog}
-			{canManage && source?.sync_mode === 'push' && (
+			<Protect can={canManage && source?.sync_mode === 'push'}>
 				<ConfirmDialog
 					isOpen={confirmRotate}
 					onClose={() => setConfirmRotate(false)}
@@ -275,7 +276,7 @@ export function SyncSettingsDialog({
 						});
 					}}
 				/>
-			)}
+			</Protect>
 		</>
 	);
 }

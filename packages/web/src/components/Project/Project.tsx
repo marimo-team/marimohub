@@ -107,7 +107,8 @@ import { syncUrl } from '@/lib/links';
 import { sessionConnectionHint, sessionsByNotebook } from '@/lib/sessions';
 import { canEditProject, canManageProject, canUseApps } from '@/lib/roles';
 import { notebookAppUrl } from '@/lib/notebookUrls';
-import type { LucideIcon } from 'lucide-react';
+import { groupedMenuOptions } from '@/components/ui/groupedMenuOptions';
+import type { MenuAction } from '@/components/ui/groupedMenuOptions';
 import type { DropdownMenuOption } from '@/components/ui';
 import type { NotebookEntry, Session } from '@/types';
 
@@ -118,12 +119,7 @@ const WorkspaceBrowserDialog = lazy(
 
 const MAX_UPLOAD_BYTES = 1_000_000;
 
-type ProjectAction = Omit<DropdownMenuOption, 'icon' | 'separatorBefore'> & {
-	icon: LucideIcon;
-	can?: boolean;
-};
-
-function notebookHistoryActions(jobsAvailable: boolean): ProjectAction[] {
+function notebookHistoryActions(jobsAvailable: boolean): MenuAction[] {
 	return [
 		{ id: 'view-snapshot', label: 'View static outputs', icon: Camera },
 		{ id: 'history', label: 'Version history', icon: History },
@@ -131,24 +127,11 @@ function notebookHistoryActions(jobsAvailable: boolean): ProjectAction[] {
 	];
 }
 
-const NOTEBOOK_EXPORT_ACTIONS: ProjectAction[] = [
+const NOTEBOOK_EXPORT_ACTIONS: MenuAction[] = [
 	{ id: 'download-file', label: 'Download notebook file', icon: Download },
 	{ id: 'download-outputs', label: 'Download outputs (HTML)', icon: FileDown },
 	{ id: 'download-workspace', label: 'Download workspace', icon: FolderArchive },
 ];
-
-function groupedMenuOptions(...groups: ProjectAction[][]): DropdownMenuOption[] {
-	const options: DropdownMenuOption[] = [];
-	for (const group of groups) {
-		let separatorBefore = options.length > 0;
-		for (const action of group) {
-			if (action.can === false) continue;
-			options.push({ ...action, icon: <action.icon className="size-4" />, separatorBefore });
-			separatorBefore = false;
-		}
-	}
-	return options;
-}
 
 const projectSchema = z.object({
 	// Resolve the live binding at validation time: production chunks can evaluate cyclically.
@@ -544,6 +527,7 @@ function useProjectContent() {
 		// Session polling can leave these actions about five seconds stale. Starting
 		// an app is idempotent, while a raced stop is surfaced by the existing toast.
 		return groupedMenuOptions(
+			'size-4',
 			[
 				{ id: 'rename', can: canEdit, label: 'Rename', icon: Pencil },
 				{ id: 'thumbnail', can: canEdit, label: 'Edit thumbnail', icon: FileText },
@@ -642,7 +626,7 @@ function useProjectContent() {
 							label="More create options"
 							icon={<ChevronDown className="size-4" />}
 							triggerClassName="size-9 rounded-md border border-input bg-background hover:border-primary hover:text-primary"
-							options={groupedMenuOptions([
+							options={groupedMenuOptions('size-4', [
 								{ id: 'import', label: 'Import notebooks', icon: Upload },
 								{
 									id: 'synced',
@@ -822,6 +806,7 @@ function useProjectContent() {
 										label={`Historical actions for ${nb.title}`}
 										icon={<MoreHorizontal className="size-4" />}
 										options={groupedMenuOptions(
+											'size-4',
 											notebookHistoryActions(false),
 											NOTEBOOK_EXPORT_ACTIONS,
 										)}

@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/Button';
 import { DialogModal } from '@/components/ui/Dialog';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
 import { Tooltip } from '@/components/ui/Tooltip';
-import type { DropdownMenuOption } from '@/components/ui/DropdownMenu';
+import { groupedMenuOptions } from '@/components/ui/groupedMenuOptions';
 import { useDisclosure } from '@/hooks/useDisclosure';
 
 // `useHref` applies the router basename to rendered anchors, so modifier-click,
@@ -54,40 +54,29 @@ export function NotebookMenu({
 }: NotebookMenuProps) {
 	const navigate = useNavigate();
 	const source = useDisclosure();
-	const options: DropdownMenuOption[] = [];
-	if (showPreviews)
-		options.push({
-			id: 'previews',
-			label: 'Previews',
-			href: `/projects/${projectId}/notebooks/${notebookId}/previews`,
-			icon: <GitBranch className="size-3.5" />,
-		});
-	if (onRename)
-		options.push({
-			id: 'rename',
-			label: 'Rename notebook…',
-			icon: <Pencil className="size-3.5" />,
-		});
-	if (showJobs)
-		options.push({
-			id: 'jobs',
-			label: 'Jobs & schedules',
-			href: `/projects/${projectId}/notebooks/${notebookId}/jobs`,
-			icon: <CalendarClock className="size-3.5" />,
-		});
-	if (onEditThumbnail)
-		options.push({
-			id: 'thumbnail',
-			label: 'Edit thumbnail…',
-			icon: <Image className="size-3.5" />,
-		});
-	if (gitSource)
-		options.push({
-			id: 'source',
-			label: 'Git source details…',
-			icon: <GitBranch className="size-3.5" />,
-			separatorBefore: options.length > 0,
-		});
+	const path = `/projects/${projectId}/notebooks/${notebookId}`;
+	const options = groupedMenuOptions(
+		'size-3.5',
+		[
+			{
+				id: 'previews',
+				can: showPreviews,
+				label: 'Previews',
+				href: `${path}/previews`,
+				icon: GitBranch,
+			},
+			{ id: 'rename', can: !!onRename, label: 'Rename notebook…', icon: Pencil },
+			{
+				id: 'jobs',
+				can: showJobs,
+				label: 'Jobs & schedules',
+				href: `${path}/jobs`,
+				icon: CalendarClock,
+			},
+			{ id: 'thumbnail', can: !!onEditThumbnail, label: 'Edit thumbnail…', icon: Image },
+		],
+		[{ id: 'source', can: !!gitSource, label: 'Git source details…', icon: GitBranch }],
+	);
 
 	if (options.length === 0)
 		return <span className="truncate text-[13px] font-medium">{title}</span>;
