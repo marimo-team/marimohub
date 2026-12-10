@@ -324,8 +324,7 @@ It does not fetch UserInfo or reuse stored group claims for external authenticat
 Missing group claims grant no group entitlements and cannot satisfy a group allowlist.</p>
 <p>The Hub maps <code>sub</code> directly to the existing user ID. The issuer must supply
 the same subject across browser login and external clients. The Hub does not
-link accounts by email or translate pairwise subjects. This feature supports
-user identities, not machine identities or client-credentials grants.</p>
+link accounts by email or translate pairwise subjects. Gateways can use client credentials for <a href="/mcp#gateway-tool-discovery">MCP tool discovery</a>.</p>
 <h4>Scope grants</h4>
 <table>
 <thead>
@@ -353,9 +352,9 @@ user identities, not machine identities or client-credentials grants.</p>
 </tr>
 </tbody>
 </table>
-<p>Clients must request at least one grant scope. Multiple grant scopes combine
+<p>User tokens require at least one grant scope. Multiple grant scopes combine
 their actions. The Hub ignores unrelated scopes and rejects tokens without a
-recognized grant scope. MCP also requires <code>mcp:tools</code>.</p>
+recognized grant scope. Calling MCP tools also requires <code>mcp:tools</code>.</p>
 <p>If the issuer cannot issue scopes with these names, map its own scopes to a
 preset with <code>MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_SCOPE_GRANTS</code>. The value is a
 comma-separated list of <code>scope=preset</code> pairs, where the preset is <code>read</code>, <code>run</code>,
@@ -367,14 +366,13 @@ Startup rejects malformed pairs, unknown presets, invalid scope names, and
 duplicate scopes. It also rejects these reserved scopes:</p>
 <ul>
 <li>any scope that starts with <code>marimohub:</code></li>
-<li><code>mcp:tools</code></li>
+<li><code>mcp:tools</code> and <code>mcp:discover</code></li>
 <li>the identity scopes <code>openid</code>, <code>profile</code>, <code>email</code>, and <code>offline_access</code></li>
 </ul>
 <p>Use dedicated Hub scopes. A mapping applies to every otherwise-valid token with
 that scope, from any OAuth client.</p>
 <p>Discovery metadata and MCP challenges advertise only built-in scopes; clients
-must request custom scopes explicitly. MCP still requires <code>mcp:tools</code>.
-If the issuer cannot issue it, mapped tokens work only with the API.</p>
+must request custom scopes explicitly.</p>
 <p>These scopes belong in the access token. <code>MARIMOHUB_AUTH_OIDC_SCOPES</code> controls
 browser login and does not request scopes for external clients.</p>
 <p>Grants apply to all projects that the user can already access. They cannot

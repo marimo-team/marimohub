@@ -170,7 +170,7 @@ export async function openToolSession(
 ): Promise<ToolSession> {
 	const open = new Set<() => Promise<void>>();
 	const connect = async (scope: ResolvedApiDeps) => {
-		const server = createMcpServer(scope, principal, request);
+		const server = createMcpServer(scope, () => principal, request);
 		const client = createChatMcpClient();
 		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 		const disconnect = async () => {

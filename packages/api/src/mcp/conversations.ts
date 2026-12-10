@@ -94,7 +94,7 @@ function compactMessage(message: ConversationMessage, includeToolDetails: boolea
 export function registerConversationTools(
 	server: McpServer,
 	deps: ResolvedApiDeps,
-	principal: AuthenticatedPrincipal,
+	getPrincipal: () => AuthenticatedPrincipal,
 	request: StartRequestContext,
 ): void {
 	const name = 'project_conversations';
@@ -110,6 +110,7 @@ export function registerConversationTools(
 			annotations: { readOnlyHint: false, destructiveHint: true },
 		},
 		async ({ project, request: action }, extra) => {
+			const principal = getPrincipal();
 			const signal = request.signal
 				? AbortSignal.any([request.signal, extra.signal])
 				: extra.signal;

@@ -143,6 +143,7 @@ describe('externalTokenGrant', () => {
 describe('isReservedAccessTokenScope', () => {
 	it.each([
 		'mcp:tools',
+		'mcp:discover',
 		'openid',
 		'profile',
 		'email',

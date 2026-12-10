@@ -81,7 +81,7 @@ async function resolveJob(deps: ApiDeps, target: AuthorizedNotebook, value: stri
 export function registerJobTools(
 	server: McpServer,
 	deps: ApiDeps,
-	principal: AuthenticatedPrincipal,
+	getPrincipal: () => AuthenticatedPrincipal,
 	request: StartRequestContext,
 ): void {
 	function register<Input extends z.infer<typeof NotebookSelector>>(
@@ -99,6 +99,7 @@ export function registerJobTools(
 				...(action === 'project.read' ? { annotations: { readOnlyHint: true } } : {}),
 			},
 			async (input, extra) => {
+				const principal = getPrincipal();
 				const signal = request.signal
 					? AbortSignal.any([extra.signal, request.signal])
 					: extra.signal;
@@ -164,7 +165,7 @@ export function registerJobTools(
 		) => {
 			const job = await idempotentOperation(
 				deps,
-				`${principal.id}:mcp:create_job:${target.project.id}:${target.notebook.id}`,
+				`${target.user.id}:mcp:create_job:${target.project.id}:${target.notebook.id}`,
 				idempotency_key,
 				JobResponseSchema.parse,
 				async () => {
@@ -223,7 +224,7 @@ export function registerJobTools(
 				request,
 				signal,
 				{
-					scope: `${principal.id}:mcp:run_job:${target.project.id}:${target.notebook.id}:${job.id}`,
+					scope: `${target.user.id}:mcp:run_job:${target.project.id}:${target.notebook.id}:${job.id}`,
 					key: input.idempotency_key,
 				},
 			);

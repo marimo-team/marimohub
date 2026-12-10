@@ -78,12 +78,12 @@ const EXPECTED_UPDATED_AT_DESCRIPTION =
 
 export function createMcpServer(
 	deps: ResolvedApiDeps,
-	principal: AuthenticatedPrincipal,
+	getPrincipal: () => AuthenticatedPrincipal,
 	request: StartRequestContext,
 ): McpServer {
 	const server = new McpServer({ name: 'marimohub', version: deps.version?.version ?? 'dev' });
 	const errorResult = (tool: string, error: unknown, signal = request.signal) =>
-		toolError(error, { ...request, signal, userId: principal.id, tool });
+		toolError(error, { ...request, signal, userId: getPrincipal().id, tool });
 	const requestSignal = (signal: AbortSignal) =>
 		request.signal ? AbortSignal.any([request.signal, signal]) : signal;
 
@@ -110,6 +110,7 @@ export function createMcpServer(
 			}),
 		},
 		async ({ project, project_tag_namespace, status, tag, q, include_sessions }) => {
+			const principal = getPrincipal();
 			try {
 				const projects = project
 					? [await resolveProject(deps, principal, project)].filter(
@@ -199,6 +200,7 @@ export function createMcpServer(
 			}),
 		},
 		async ({ project: projectRef, launch, ...notebookInput }, extra) => {
+			const principal = getPrincipal();
 			const signal = requestSignal(extra.signal);
 			try {
 				signal.throwIfAborted();
@@ -247,6 +249,7 @@ export function createMcpServer(
 			inputSchema: SyncNotebookSourceInputSchema,
 		},
 		async ({ project, notebook }, extra) => {
+			const principal = getPrincipal();
 			const signal = requestSignal(extra.signal);
 			try {
 				signal.throwIfAborted();
@@ -271,6 +274,7 @@ export function createMcpServer(
 			}),
 		},
 		async ({ project: projectRef, notebook: notebookRef }) => {
+			const principal = getPrincipal();
 			try {
 				const project = await resolveProject(deps, principal, projectRef);
 				const notebook = await resolveNotebook(deps, principal, project, notebookRef);
@@ -334,6 +338,7 @@ export function createMcpServer(
 			}),
 		},
 		async ({ project: projectRef, notebook: notebookRef, expected_updated_at, ...input }) => {
+			const principal = getPrincipal();
 			try {
 				const { project, notebook, detail } = await resolveAuthorizedNotebook(
 					deps,
@@ -382,6 +387,7 @@ export function createMcpServer(
 			}),
 		},
 		async ({ project: projectRef, notebook: notebookRef, expected_updated_at }) => {
+			const principal = getPrincipal();
 			try {
 				const { project, notebook } = await resolveAuthorizedNotebook(
 					deps,
@@ -432,6 +438,7 @@ export function createMcpServer(
 			{ project: projectRef, notebook: notebookRef, mode, compute_profile, wait_seconds },
 			extra,
 		) => {
+			const principal = getPrincipal();
 			const signal = requestSignal(extra.signal);
 			try {
 				signal.throwIfAborted();
@@ -482,6 +489,7 @@ export function createMcpServer(
 			previous_attempt_id,
 			force,
 		}) => {
+			const principal = getPrincipal();
 			try {
 				const project = await resolveProject(deps, principal, projectRef);
 				if (!SessionId.is(sessionId)) throw new NotFoundError('Session not found');
@@ -527,6 +535,7 @@ export function createMcpServer(
 		input: { project: string; session_id: string; code: string; timeout_seconds: number },
 		signal: AbortSignal,
 	) {
+		const principal = getPrincipal();
 		const requestAbortSignal = requestSignal(signal);
 		const startedAt = Date.now();
 		const deadlineAt = startedAt + input.timeout_seconds * 1000;
@@ -599,6 +608,7 @@ export function createMcpServer(
 				inputSchema: SearchWorkspaceInputSchema,
 			},
 			async (input, extra) => {
+				const principal = getPrincipal();
 				const signal = requestSignal(extra.signal);
 				try {
 					const response = await searchWorkspace(deps, principal, input, signal);
@@ -615,9 +625,9 @@ export function createMcpServer(
 			},
 		);
 	}
-	if (deps.jobs) registerJobTools(server, deps, principal, request);
-	if (deps.integrations) registerIntegrationTools(server, deps, principal, request);
+	if (deps.jobs) registerJobTools(server, deps, getPrincipal, request);
+	if (deps.integrations) registerIntegrationTools(server, deps, getPrincipal, request);
 	if (deps.sourceControl?.workingBranchesEnabled)
-		registerWorkingBranchTools(server, deps, principal, request);
+		registerWorkingBranchTools(server, deps, getPrincipal, request);
 	return server;
 }
