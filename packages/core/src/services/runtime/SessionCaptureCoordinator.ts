@@ -101,7 +101,9 @@ export class SessionCaptureCoordinator {
 			const workdir = this.deps.workdir ?? '/workspace';
 			const entry = workspaceSourcePolicy(source).entryNotebook;
 			checkpoint = await telemetry.time('prepare', () =>
-				runtime!.prepare(workdir, entry, notebooks.htmlSnapshots),
+				runtime!.prepare(workdir, entry, notebooks.htmlSnapshots, {
+					background: !options.retainRuntime,
+				}),
 			);
 			const result = await new SandboxProvisioner(compute).captureSessionResult(
 				sandbox,
