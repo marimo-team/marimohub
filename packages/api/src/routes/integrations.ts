@@ -972,7 +972,7 @@ app.openapi(testIntegration, async (c) => {
 		deps,
 	);
 	assertTestBudget(user.id);
-	const body = c.req.valid('json') as TestIntegrationRequest;
+	const body: TestIntegrationRequest = c.req.valid('json');
 	const objectContext = await objectTestContext(
 		integrations.listKinds(),
 		body,
@@ -994,7 +994,7 @@ app.openapi(queryReadiness, async (c) => {
 	const { pid } = c.req.valid('param');
 	const integrations = requireIntegrations(deps);
 	await assertProjectRole(deps.services.projects, pid, user, 'integration.manage', deps);
-	const body = c.req.valid('json') as QueryReadinessRequest;
+	const body: QueryReadinessRequest = c.req.valid('json');
 	return c.json({ success: true, data: integrations.queryReadiness(body) }, 200);
 });
 
@@ -1152,7 +1152,7 @@ app.openapi(testOrgIntegration, async (c) => {
 		'Requires org-integration.manage',
 	);
 	assertTestBudget(user.id);
-	const body = c.req.valid('json') as TestIntegrationRequest;
+	const body: TestIntegrationRequest = c.req.valid('json');
 	const objectContext = await objectTestContext(
 		integrations.listKinds(),
 		body,
@@ -1187,7 +1187,7 @@ app.openapi(queryOrgReadiness, async (c) => {
 		deps,
 		'Requires org-integration.manage',
 	);
-	const body = c.req.valid('json') as QueryReadinessRequest;
+	const body: QueryReadinessRequest = c.req.valid('json');
 	return c.json({ success: true, data: integrations.queryReadiness(body) }, 200);
 });
 

@@ -7,6 +7,7 @@ import {
 	createNodeDuckDBWasmRuntimeFactory,
 } from '@marimo-hub/duckdb-wasm-runtime/node';
 import type {
+	IcebergHttpBrokerResponse,
 	IcebergHttpBrokerTransport,
 	IcebergHttpBrokerTransportRequest,
 } from '@marimo-hub/duckdb-wasm-runtime/node';
@@ -1138,37 +1139,39 @@ describe('createDuckDBHttpSessionFactory', () => {
 	it('installs bounded path-style and virtual-hosted routes before returning LoadTable', async () => {
 		const calls: IcebergHttpBrokerTransportRequest[] = [];
 		const increment = vi.fn();
-		const transport = vi.fn<IcebergHttpBrokerTransport>(async (request) => {
-			calls.push(request);
-			if (new URL(request.url).pathname.includes('/namespaces/')) {
+		const transport = vi.fn<IcebergHttpBrokerTransport>(
+			async (request): Promise<IcebergHttpBrokerResponse> => {
+				calls.push(request);
+				if (new URL(request.url).pathname.includes('/namespaces/')) {
+					return {
+						status: 200,
+						headers: {
+							'content-type': 'application/json; charset=utf-8',
+						},
+						body: new TextEncoder().encode(
+							JSON.stringify({
+								metadata: {},
+								'storage-credentials': [
+									{
+										prefix: 's3://warehouse/production/table',
+										config: {
+											's3.access-key-id': 'vended-access-key',
+											's3.secret-access-key': 'vended-secret-key',
+											's3.session-token': 'vended-session-token',
+										},
+									},
+								],
+							}),
+						),
+					};
+				}
 				return {
 					status: 200,
-					headers: {
-						'content-type': 'application/json; charset=utf-8',
-					} as Record<string, string>,
-					body: new TextEncoder().encode(
-						JSON.stringify({
-							metadata: {},
-							'storage-credentials': [
-								{
-									prefix: 's3://warehouse/production/table',
-									config: {
-										's3.access-key-id': 'vended-access-key',
-										's3.secret-access-key': 'vended-secret-key',
-										's3.session-token': 'vended-session-token',
-									},
-								},
-							],
-						}),
-					),
+					headers: {},
+					body: new Uint8Array([1]),
 				};
-			}
-			return {
-				status: 200,
-				headers: {} as Record<string, string>,
-				body: new Uint8Array([1]),
-			};
-		});
+			},
+		);
 		const session = createDuckDBHttpSessionFactory({
 			transport,
 			metrics: { increment, gauge: vi.fn() },
@@ -1564,22 +1567,24 @@ describe('createDuckDBHttpSessionFactory', () => {
 
 	it('injects delegation into an actual DuckDB-Wasm catalog request', async () => {
 		const calls: IcebergHttpBrokerTransportRequest[] = [];
-		const transport = vi.fn<IcebergHttpBrokerTransport>(async (request) => {
-			calls.push(request);
-			const url = new URL(request.url);
-			if (url.pathname.endsWith('/v1/config')) {
+		const transport = vi.fn<IcebergHttpBrokerTransport>(
+			async (request): Promise<IcebergHttpBrokerResponse> => {
+				calls.push(request);
+				const url = new URL(request.url);
+				if (url.pathname.endsWith('/v1/config')) {
+					return {
+						status: 200,
+						headers: { 'content-type': 'application/json' },
+						body: new TextEncoder().encode(JSON.stringify({ defaults: {}, overrides: {} })),
+					};
+				}
 				return {
-					status: 200,
-					headers: { 'content-type': 'application/json' },
-					body: new TextEncoder().encode(JSON.stringify({ defaults: {}, overrides: {} })),
+					status: 404,
+					headers: {},
+					body: new Uint8Array(),
 				};
-			}
-			return {
-				status: 404,
-				headers: {} as Record<string, string>,
-				body: new Uint8Array(),
-			};
-		});
+			},
+		);
 		const runtime = await createNodeDuckDBWasmRuntimeFactory(
 			'worker',
 			createDuckDBHttpSessionFactory({ transport }),
@@ -1641,44 +1646,46 @@ describe('createDuckDBHttpSessionFactory', () => {
 			]),
 		);
 		const calls: IcebergHttpBrokerTransportRequest[] = [];
-		const transport = vi.fn<IcebergHttpBrokerTransport>(async (request) => {
-			calls.push(request);
-			const url = new URL(request.url);
-			if (url.pathname.endsWith('/v1/config')) {
-				return {
-					status: 200,
-					headers: { 'content-type': 'application/json' } as Record<string, string>,
-					body: new TextEncoder().encode(JSON.stringify({ defaults: {}, overrides: {} })),
-				};
-			}
-			if (url.pathname.endsWith('/namespaces/demo')) {
-				return {
-					status: 200,
-					headers: { 'content-type': 'application/json' } as Record<string, string>,
-					body: new TextEncoder().encode(JSON.stringify({ properties: {} })),
-				};
-			}
-			if (url.pathname.endsWith('/namespaces/demo/tables/events')) {
-				return {
-					status: 200,
-					headers: { 'content-type': 'application/json' } as Record<string, string>,
-					body: new TextEncoder().encode(JSON.stringify(loadTable)),
-				};
-			}
-			const body = objects[url.pathname];
-			if (body) {
-				return {
-					status: 200,
-					headers: {
-						'accept-ranges': 'bytes',
-						'content-length': String(body.byteLength),
-						'content-type': 'application/octet-stream',
-					} as Record<string, string>,
-					body: request.method === 'HEAD' ? new Uint8Array() : body,
-				};
-			}
-			return { status: 404, headers: {}, body: new Uint8Array() };
-		});
+		const transport = vi.fn<IcebergHttpBrokerTransport>(
+			async (request): Promise<IcebergHttpBrokerResponse> => {
+				calls.push(request);
+				const url = new URL(request.url);
+				if (url.pathname.endsWith('/v1/config')) {
+					return {
+						status: 200,
+						headers: { 'content-type': 'application/json' },
+						body: new TextEncoder().encode(JSON.stringify({ defaults: {}, overrides: {} })),
+					};
+				}
+				if (url.pathname.endsWith('/namespaces/demo')) {
+					return {
+						status: 200,
+						headers: { 'content-type': 'application/json' },
+						body: new TextEncoder().encode(JSON.stringify({ properties: {} })),
+					};
+				}
+				if (url.pathname.endsWith('/namespaces/demo/tables/events')) {
+					return {
+						status: 200,
+						headers: { 'content-type': 'application/json' },
+						body: new TextEncoder().encode(JSON.stringify(loadTable)),
+					};
+				}
+				const body = objects[url.pathname];
+				if (body) {
+					return {
+						status: 200,
+						headers: {
+							'accept-ranges': 'bytes',
+							'content-length': String(body.byteLength),
+							'content-type': 'application/octet-stream',
+						},
+						body: request.method === 'HEAD' ? new Uint8Array() : body,
+					};
+				}
+				return { status: 404, headers: {}, body: new Uint8Array() };
+			},
+		);
 		const access = {
 			...VENDED_ACCESS,
 			storage: {
@@ -1760,22 +1767,24 @@ describe('createDuckDBHttpSessionFactory', () => {
 				accessToken: 'short-lived-token',
 				expiresInSeconds: 300,
 			}));
-			const transport = vi.fn<IcebergHttpBrokerTransport>(async (request) => {
-				calls.push(request);
-				const url = new URL(request.url);
-				if (url.pathname.endsWith('/v1/config')) {
+			const transport = vi.fn<IcebergHttpBrokerTransport>(
+				async (request): Promise<IcebergHttpBrokerResponse> => {
+					calls.push(request);
+					const url = new URL(request.url);
+					if (url.pathname.endsWith('/v1/config')) {
+						return {
+							status: 200,
+							headers: { 'content-type': 'application/json' },
+							body: new TextEncoder().encode(JSON.stringify({ defaults: {}, overrides: {} })),
+						};
+					}
 					return {
-						status: 200,
-						headers: { 'content-type': 'application/json' },
-						body: new TextEncoder().encode(JSON.stringify({ defaults: {}, overrides: {} })),
+						status: 404,
+						headers: {},
+						body: new Uint8Array(),
 					};
-				}
-				return {
-					status: 404,
-					headers: {} as Record<string, string>,
-					body: new Uint8Array(),
-				};
-			});
+				},
+			);
 			const runtime = await createNodeDuckDBWasmRuntimeFactory(
 				'worker',
 				createDuckDBHttpSessionFactory({ transport, oauthTokenExchange: exchange }),

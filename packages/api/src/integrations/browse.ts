@@ -44,7 +44,7 @@ const NamespacePart = z
 	.string()
 	.min(1)
 	.refine((part) => !part.includes(NAMESPACE_JOINER), {
-		message: 'Namespace parts must not contain U+001F.',
+		error: 'Namespace parts must not contain U+001F.',
 	});
 export const NamespaceParts = z.array(NamespacePart).min(1);
 export const NamespaceValue = z
@@ -54,19 +54,19 @@ export const NamespaceValue = z
 	// which no catalog can hold — refuse here (422) instead of spending a probe
 	// call on a guaranteed upstream 404.
 	.refine((value) => value.split(NAMESPACE_JOINER).every((part) => part !== ''), {
-		message: 'Namespace parts must be non-empty.',
+		error: 'Namespace parts must be non-empty.',
 	});
 
 const utf8ByteLength = (value: string): number => new TextEncoder().encode(value).byteLength;
 export const ObjectBucketValue = z.string().min(1).max(255);
 export const ObjectPrefixValue = z.string().refine((value) => utf8ByteLength(value) <= 1024, {
-	message: "Prefix exceeds S3's 1,024-byte UTF-8 limit.",
+	error: "Prefix exceeds S3's 1,024-byte UTF-8 limit.",
 });
 export const ObjectKeyValue = z
 	.string()
 	.min(1)
 	.refine((value) => utf8ByteLength(value) <= 1024, {
-		message: "Key exceeds S3's 1,024-byte UTF-8 limit.",
+		error: "Key exceeds S3's 1,024-byte UTF-8 limit.",
 	});
 export const ObjectVersionIdValue = z.string().min(1).max(2048);
 
@@ -628,7 +628,7 @@ export const DataQueryBody = z
 			.string()
 			.min(1)
 			.refine((value) => utf8ByteLength(value) <= MAX_DATA_QUERY_SQL_BYTES, {
-				message: `SQL exceeds the ${MAX_DATA_QUERY_SQL_BYTES}-byte limit.`,
+				error: `SQL exceeds the ${MAX_DATA_QUERY_SQL_BYTES}-byte limit.`,
 			}),
 	})
 	.strict();

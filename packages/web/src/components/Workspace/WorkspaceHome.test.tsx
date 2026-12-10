@@ -31,8 +31,8 @@ function setup({
 	userId = 'u',
 	appOnly = false,
 	route = '/',
-	projects = PROJECTS as RouteHandler,
-} = {}) {
+	projects = PROJECTS,
+}: { userId?: string; appOnly?: boolean; route?: string; projects?: RouteHandler } = {}) {
 	const user = makeUser({ id: userId, app_only: appOnly });
 	const client = createTestQueryClient();
 	client.setQueryData(userKeys.me(), user);

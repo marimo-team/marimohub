@@ -466,10 +466,7 @@ describe('authorization characterization: resource security labels', () => {
 		const session = await expectCreatedSession(
 			await editor.request('POST', `/projects/${pid}/notebooks/${nid}/sessions`, {}),
 		);
-		const record = await editor.deps.services.sessions.getSession(
-			pid as never,
-			session.session_id as never,
-		);
+		const record = await editor.deps.services.sessions.getSession(pid as never, session.session_id);
 		expect(record.authorization_expires_at).toBe(ctx.expiresAt);
 	});
 
@@ -847,10 +844,7 @@ describe('authorization characterization: label mutation unhappy paths', () => {
 		const session = await expectCreatedSession(
 			await api.request('POST', `/projects/${pid}/notebooks/${nid}/sessions`, {}),
 		);
-		const record = await api.deps.services.sessions.getSession(
-			pid as never,
-			session.session_id as never,
-		);
+		const record = await api.deps.services.sessions.getSession(pid as never, session.session_id);
 		expect(record.authorization_expires_at).toBe(entitlementExpiry);
 	});
 });
@@ -1159,10 +1153,7 @@ describe('authorization characterization: deadline instant comparison', () => {
 		const session = await expectCreatedSession(
 			await api.request('POST', `/projects/${pid}/notebooks/${nid}/sessions`, {}),
 		);
-		const record = await api.deps.services.sessions.getSession(
-			pid as never,
-			session.session_id as never,
-		);
+		const record = await api.deps.services.sessions.getSession(pid as never, session.session_id);
 		// The store may normalize the format; the INSTANT must be the entitlement
 		// deadline — string-min would have kept the later '…00.900Z' context expiry.
 		expect(Date.parse(record.authorization_expires_at ?? '')).toBe(baseMs);

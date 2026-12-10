@@ -901,8 +901,7 @@ function TableRows({
 			)}
 			{items.map((table) => {
 				const isSelected =
-					selection !== null &&
-					selection.table === table &&
+					selection?.table === table &&
 					selection.namespace.join(NS_JOIN) === namespace.join(NS_JOIN);
 				return (
 					<button

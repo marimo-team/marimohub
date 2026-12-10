@@ -242,7 +242,7 @@ describe('AzureStorage construction', () => {
 					container: 'test',
 					connectionString: 'UseDevelopmentStorage=true',
 					accountUrl: 'https://account.blob.core.windows.net',
-				} as AzureStorageConfig),
+				}),
 		).toThrow(/exactly one/);
 		expect(
 			() =>

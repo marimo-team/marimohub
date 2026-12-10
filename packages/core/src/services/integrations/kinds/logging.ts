@@ -106,7 +106,7 @@ export const otlpLogs = defineIntegration({
 			)
 			.max(32)
 			.refine((items) => new Set(items.map(({ name }) => name)).size === items.length, {
-				message: 'Duplicate logger name',
+				error: 'Duplicate logger name',
 			})
 			.meta({ 'x-unique-by': 'name' })
 			.optional()

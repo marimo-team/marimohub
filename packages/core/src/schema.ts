@@ -423,12 +423,12 @@ export const EmailAddressSchema = z.string().refine(
 		const at = value.indexOf('@');
 		return at > 0 && at === value.lastIndexOf('@') && at < value.length - 1;
 	},
-	{ message: 'Invalid email address' },
+	{ error: 'Invalid email address' },
 );
 
 export const MemberGroupSchema = z
 	.string()
-	.refine(isAuthGroupId, { message: 'Invalid identity-provider group id' });
+	.refine(isAuthGroupId, { error: 'Invalid identity-provider group id' });
 
 // --- Project ---
 
@@ -474,7 +474,7 @@ export function withMemberIdentityRules<T extends z.ZodType>(
 				return [m.user_id, m.email, m.group].filter((id) => id != null).length === 1;
 			},
 			{
-				message: `a member has exactly one of ${options.identities ?? 'user_id, email, or group'}`,
+				error: `a member has exactly one of ${options.identities ?? 'user_id, email, or group'}`,
 			},
 		)
 		.refine(
@@ -482,7 +482,7 @@ export function withMemberIdentityRules<T extends z.ZodType>(
 				const m = select(value);
 				return m.group == null || m.role !== 'admin';
 			},
-			{ message: 'a group member cannot hold admin' },
+			{ error: 'a group member cannot hold admin' },
 		);
 }
 
@@ -1327,7 +1327,7 @@ export const JobParametersSchema = z
 		z.string().max(MAX_JOB_PARAMETER_VALUE_LENGTH),
 	)
 	.refine((parameters) => Object.keys(parameters).length <= MAX_JOB_PARAMETERS, {
-		message: `At most ${MAX_JOB_PARAMETERS} parameters are allowed`,
+		error: `At most ${MAX_JOB_PARAMETERS} parameters are allowed`,
 	})
 	.meta(JOB_PARAMETERS_JSON_SCHEMA);
 
@@ -1345,7 +1345,7 @@ export const JobNotificationsSchema = z.looseObject({
 		.array(z.enum(JOB_NOTIFICATION_EVENTS))
 		.min(1)
 		.refine((events) => new Set(events).size === events.length, {
-			message: 'Notification events must be unique',
+			error: 'Notification events must be unique',
 		})
 		.meta({ uniqueItems: true }),
 });

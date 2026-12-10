@@ -272,7 +272,7 @@ async function resolveAndValidate(
 	}
 	let addresses: { address: string; family: number }[];
 	try {
-		addresses = await lookup(bare, { all: true, verbatim: true });
+		addresses = await lookup(bare, { all: true, order: 'verbatim' });
 	} catch (err) {
 		throw new UnavailableError('The integration target could not be resolved.', {
 			cause: safeTransportCause(err),

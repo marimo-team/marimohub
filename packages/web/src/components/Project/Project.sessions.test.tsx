@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import { setupUser } from '@/test/render';
 import { toast } from 'sonner';
-import type { Session } from '@/types';
 import {
 	PID,
 	chooseNotebookAction,
@@ -177,7 +176,7 @@ describe('Project — Notebook Actions: files and sessions', () => {
 					session_id: 'sess-app',
 					mode: 'app',
 					can: { attach: true, stop: false },
-				} as Session,
+				},
 			],
 			capabilities: {
 				federation: { available: false, default_enabled: false },
@@ -218,7 +217,7 @@ describe('Project — Notebook Actions: files and sessions', () => {
 					session_id: 'sess-app',
 					mode: 'app',
 					can: { attach: false, stop: false },
-				} as Session,
+				},
 			],
 			capabilities: {
 				federation: { available: false, default_enabled: false },
@@ -245,7 +244,7 @@ describe('Project — Notebook Actions: files and sessions', () => {
 					session_id: 'sess-app',
 					mode: 'app',
 					can: { attach: true, stop: true },
-				} as Session,
+				},
 			],
 		});
 		await renderProject();

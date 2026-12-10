@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import { toast } from 'sonner';
 import { setupUser } from '@/test/render';
-import type { Session } from '@/types';
 import {
 	chooseNotebookAction,
 	makeFetch,
@@ -65,13 +64,13 @@ describe('Project — Notebook Actions: configuration', () => {
 					session_id: 'sess-edit',
 					mode: 'edit',
 					can: { attach: true, stop: true },
-				} as Session,
+				},
 				{
 					...runningSession(),
 					session_id: 'sess-app',
 					mode: 'app',
 					can: { attach: true, stop: true },
-				} as Session,
+				},
 			],
 			capabilities: {
 				federation: { available: false, default_enabled: false },
@@ -120,13 +119,13 @@ describe('Project — Notebook Actions: configuration', () => {
 					session_id: 'sess-edit',
 					mode: 'edit',
 					can: { attach: true, stop: true },
-				} as Session,
+				},
 				{
 					...runningSession(),
 					session_id: 'sess-app',
 					mode: 'app',
 					can: { attach: true, stop: true },
-				} as Session,
+				},
 			],
 			capabilities: {
 				federation: { available: false, default_enabled: false },
@@ -186,16 +185,13 @@ describe('Project — Notebook Actions: configuration', () => {
 		const user = setupUser();
 		const calls = makeFetch({
 			role: 'editor',
-			sessions: ['sess-app-a', 'sess-app-b'].map(
-				(session_id) =>
-					({
-						...runningSession(),
-						session_id,
-						mode: 'app',
-						can: { attach: true, stop: true },
-						app_pool: { state: 'ready', users: 3, max_users: 4 },
-					}) as Session,
-			),
+			sessions: ['sess-app-a', 'sess-app-b'].map((session_id) => ({
+				...runningSession(),
+				session_id,
+				mode: 'app',
+				can: { attach: true, stop: true },
+				app_pool: { state: 'ready', users: 3, max_users: 4 },
+			})),
 		});
 		await renderProject();
 		const indicators = await screen.findAllByRole('button', { name: 'App running — details' });
@@ -233,15 +229,12 @@ describe('Project — Notebook Actions: configuration', () => {
 		const user = setupUser();
 		const calls = makeFetch({
 			role: 'editor',
-			sessions: ['sess-app-a', 'sess-app-b'].map(
-				(session_id) =>
-					({
-						...runningSession(),
-						session_id,
-						mode: 'app',
-						can: { attach: true, stop: true },
-					}) as Session,
-			),
+			sessions: ['sess-app-a', 'sess-app-b'].map((session_id) => ({
+				...runningSession(),
+				session_id,
+				mode: 'app',
+				can: { attach: true, stop: true },
+			})),
 		});
 		await renderProject();
 		const indicators = await screen.findAllByRole('button', { name: 'App running — details' });
@@ -272,14 +265,14 @@ describe('Project — Notebook Actions: configuration', () => {
 					mode: 'edit',
 					ephemeral: true,
 					can: { attach: true, stop: true },
-				} as Session,
+				},
 				{
 					...runningSession(),
 					session_id: 'sess-app',
 					mode: 'app',
 					source_version_id: 'ver-0',
 					can: { attach: true, stop: true },
-				} as Session,
+				},
 			],
 		});
 		await renderProject();
@@ -301,7 +294,7 @@ describe('Project — Notebook Actions: configuration', () => {
 					...runningSession(),
 					mode: 'edit',
 					can: { attach: true, stop: true },
-				} as Session,
+				},
 			],
 			capabilities: {
 				federation: { available: false, default_enabled: false },

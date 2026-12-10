@@ -254,7 +254,7 @@ export const SessionCreateBodySchema = z
 			.array(z.enum(SECONDARY_SURFACE_IDS))
 			.max(SECONDARY_SURFACE_IDS.length)
 			.refine((surfaces) => new Set(surfaces).size === surfaces.length, {
-				message: 'Duplicate session surfaces are not allowed',
+				error: 'Duplicate session surfaces are not allowed',
 			})
 			.optional(),
 	})

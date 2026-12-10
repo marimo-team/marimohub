@@ -211,11 +211,6 @@ minimumReleaseAgeExclude:
 
 onlyBuiltDependencies: []
 
-packageExtensions:
-  vite-plus@1.10.0:
-    dependencies:
-      oxlint-tsgolint: 0.23.0
-
 peerDependencyRules:
   allowAny:
     - vite

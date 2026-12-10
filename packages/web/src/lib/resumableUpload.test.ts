@@ -16,7 +16,7 @@ const status = (parts_done: number[] = []) =>
 			status: 'uploading',
 		},
 	});
-const file = () => new Blob(['abcdef']) as unknown as globalThis.Blob;
+const file = () => new Blob(['abcdef']);
 
 beforeEach(() => {
 	sessionStorage.clear();
@@ -65,7 +65,7 @@ describe('resumableUpload', () => {
 			.mockResolvedValueOnce(status([1]))
 			.mockResolvedValueOnce(status([1, 2]))
 			.mockResolvedValueOnce(Response.json({ success: true }));
-		await resumableUpload('/uploads', new Blob(['ghijkl']) as unknown as globalThis.Blob, {
+		await resumableUpload('/uploads', new Blob(['ghijkl']), {
 			path: 'data.bin',
 		});
 		expect(fetcher.mock.calls[0]).toMatchObject(['/uploads', { method: 'POST' }]);
@@ -293,7 +293,7 @@ describe('resumableUpload failures', () => {
 			)
 			.mockResolvedValueOnce(Response.json({ success: true }));
 		vi.stubGlobal('fetch', fetcher);
-		await resumableUpload('/uploads', new Blob([]) as unknown as globalThis.Blob, {
+		await resumableUpload('/uploads', new Blob([]), {
 			path: 'empty',
 		});
 		expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/uploads', `/uploads/${id}/complete`]);

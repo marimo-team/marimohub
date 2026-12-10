@@ -6,7 +6,7 @@ import type { Duplex } from 'node:stream';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createInitializedBucket, makeTestDeps } from '@marimo-hub/api/testing';
 import { createServices, ProxyExposure, signProxyToken } from '@marimo-hub/core';
-import type { Authenticator, ProjectId, UserId } from '@marimo-hub/core';
+import type { Authenticator, UserId } from '@marimo-hub/core';
 import { ACTOR, MemoryBucket, TEST_KERNEL_AUTH_TOKEN } from '@marimo-hub/core/testing';
 import type { UpgradeListener } from './sandboxProxyWs';
 import { attachSandboxProxyUpgrade } from './sandboxProxyWs';
@@ -55,7 +55,7 @@ async function runningProxySession(
 	const bucket = await createInitializedBucket();
 	const services = createServices(bucket);
 	const project = await services.projects.createProject({ name: 'Owned', description: 'd' }, ACTOR);
-	const pid = project.id as ProjectId;
+	const pid = project.id;
 	const notebook = await services.notebooks.createNotebook(
 		pid,
 		{ title: 'NB', description: 'd', code: 'import marimo as mo' },

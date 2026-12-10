@@ -1871,7 +1871,11 @@ export class SessionService {
 				try {
 					const raw = await body.text();
 					text = raw;
-					session = await readStored(SessionSchema, { json: async () => JSON.parse(raw) }, obj.key);
+					session = await readStored(
+						SessionSchema,
+						{ json: async (): Promise<unknown> => JSON.parse(raw) },
+						obj.key,
+					);
 				} catch (err) {
 					if (invalidRecords === 'throw') throw err;
 					if (invalidRecords !== 'skip') {

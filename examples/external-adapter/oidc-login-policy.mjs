@@ -39,10 +39,9 @@ function stringArray(value) {
 export default {
 	apiVersion: 1,
 	kind: 'oidc-login-policy',
-	create(context) {
+	create(_context) {
 		// The factory receives the full environment record for module settings,
 		// e.g. context.env.MY_ORG_LOGIN_POLICY_MODE.
-		void context;
 		return {
 			evaluate(input) {
 				// A compound AND rule across multiple claim paths: department AND

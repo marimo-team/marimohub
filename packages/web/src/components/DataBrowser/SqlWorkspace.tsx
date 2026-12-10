@@ -236,7 +236,7 @@ function SqlWorkspaceSession({
 					if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
 					const data = await query.mutateAsync({ sql: sqlText, signal: controller.signal });
 					if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
-					completed = [...completed, { id: index, sql: sqlText, result: data as QueryResult }];
+					completed = [...completed, { id: index, sql: sqlText, result: data }];
 					setExecutions(completed);
 					setActiveResultIndex(index);
 					nextHistory = [sqlText, ...nextHistory.filter((item) => item !== sqlText)].slice(

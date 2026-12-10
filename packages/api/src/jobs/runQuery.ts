@@ -30,7 +30,7 @@ export const RunListOptionsSchema = z
 		triggered_by_me: z.boolean().optional(),
 	})
 	.refine((options) => !options.triggered_by_me || options.triggered_by === undefined, {
-		message: 'triggered_by and triggered_by_me cannot be combined',
+		error: 'triggered_by and triggered_by_me cannot be combined',
 	});
 
 export type RunListOptions = z.infer<typeof RunListOptionsSchema>;
@@ -45,7 +45,7 @@ export const RunListQuery = PaginationQuery.extend({
 			description: 'Filter to the authenticated user. Cannot be combined with triggered_by.',
 		}),
 }).refine((query) => query.triggered_by === undefined || query.triggered_by_me === undefined, {
-	message: 'triggered_by and triggered_by_me cannot be combined',
+	error: 'triggered_by and triggered_by_me cannot be combined',
 });
 
 export const RUN_LIST_DESCRIPTION =

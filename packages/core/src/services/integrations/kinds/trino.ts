@@ -89,7 +89,7 @@ const trinoConfig = z.strictObject({
 	client_tags: z
 		.array(z.strictObject({ value: z.string().min(1) }))
 		.refine((items) => new Set(items.map(({ value }) => value)).size === items.length, {
-			message: 'Duplicate client tag',
+			error: 'Duplicate client tag',
 		})
 		.meta({ 'x-unique-by': 'value' })
 		.default([]),
@@ -97,7 +97,7 @@ const trinoConfig = z.strictObject({
 	extra_credentials: z
 		.array(z.strictObject({ name: z.string().regex(IDENTIFIER_REGEX), value: zSecret() }))
 		.refine((items) => new Set(items.map(({ name }) => name)).size === items.length, {
-			message: 'Duplicate extra credential name',
+			error: 'Duplicate extra credential name',
 		})
 		.meta({ 'x-unique-by': 'name' })
 		.default([]),

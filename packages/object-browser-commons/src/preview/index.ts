@@ -156,7 +156,7 @@ function previewDelimited(
 			relax_quotes: true,
 			skip_records_with_error: truncated,
 			to: limit + 2,
-		}) as unknown[][];
+		});
 	} catch {
 		throw new ObjectBrowseError('unsupported', 'The delimited file is malformed.');
 	}
