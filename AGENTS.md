@@ -20,6 +20,26 @@ The toolchain is **vite-plus** (`vp`). `pnpm check` runs `vp check`
 runs each package's `test` script (vitest); `pnpm build` builds every package.
 Use these as the done-criteria for any change.
 
+While iterating, run the affected test files from their package, for example
+`pnpm --filter @marimo-hub/server test run src/captureDurability.test.ts`.
+Finish regression coverage (including HTTP coverage for route changes) before
+starting repository-wide verification. Run `pnpm verify` to execute check,
+typecheck, test, and build in sequence, stopping at the first failure.
+If a test flakes, retry that file with any diagnostic worker or timeout flags.
+Keep the standard `pnpm test` invocation for full runs: changing its arguments
+changes the cache keys across packages.
+
+The recursive tasks already run packages concurrently. Starting the four commands
+together compounds CPU and memory pressure when several worktrees share a machine.
+After an unexpected cache miss, run `pnpm exec vp run --last-details` before the
+next Vite Task command replaces the summary.
+
+Local worktrees share pnpm's package store. Each worktree has its own Vite Task
+results in `node_modules/.vite/task-cache`. If experimenting with warm starts,
+restore a snapshot from a completed run after installing dependencies. Check hits
+for typecheck, build, and test separately: Vite+ 1.3.0 can fingerprint the
+absolute checkout path in the arguments for `vp pack` and `vp test`.
+
 Every workspace package's `vite.config.ts` comes from `@marimo-hub/vite-config`
 (`packages/vite-config`, declared as a devDependency): `libraryConfig()` for
 libraries, or `testTasks` spread into a bespoke config. Its `test` script is

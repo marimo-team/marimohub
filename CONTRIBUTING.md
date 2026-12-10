@@ -36,9 +36,7 @@ Run the smallest useful command while you work, then run the full gates before a
 pull request:
 
 ```bash
-pnpm check
-pnpm test
-pnpm build
+pnpm verify
 ```
 
 For docs-only changes, also run:
@@ -54,6 +52,35 @@ regenerate the configuration reference:
 ```bash
 pnpm --filter @marimo-hub/config docs:generate
 ```
+
+### Warm starts for local worktrees
+
+To reuse Vite Task results on the same Mac, take a snapshot from a trusted
+worktree after verification finishes and while its task runner is idle. Run
+these commands at the worktree root. The archive lives in the Git directory
+shared by the worktrees. Renaming the completed archive lets new worktrees
+keep reading the previous snapshot during a refresh.
+
+```sh
+seed="$(git rev-parse --path-format=absolute --git-common-dir)/vite-task-cache.tar"
+tmp="$(mktemp "$seed.XXXXXX")" && tar -cf "$tmp" -C node_modules/.vite task-cache && mv -f "$tmp" "$seed"
+```
+
+In Conductor, append the following to the repository's local setup script
+after `pnpm install --frozen-lockfile`. The same commands work after a manual
+install in a fresh Git worktree.
+
+```sh
+seed="$(git rev-parse --path-format=absolute --git-common-dir)/vite-task-cache.tar"
+if [ -f "$seed" ] && [ ! -e node_modules/.vite/task-cache ]; then
+  mkdir -p node_modules/.vite && tar -xf "$seed" -C node_modules/.vite
+fi
+```
+
+Each worktree then writes its own cache. Refresh the snapshot after a successful
+verification run when the baseline changes. Typechecks can reuse entries across
+paths. Builds and tests may miss when Vite records a checkout-specific executable
+path. Inspect the last run with `pnpm exec vp run --last-details`.
 
 ## Architecture guardrails
 
