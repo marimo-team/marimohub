@@ -6,8 +6,8 @@ import { GitSourceDetails } from '@/components/Notebook/GitSourcePopover';
 import { Button } from '@/components/ui/Button';
 import { DialogModal } from '@/components/ui/Dialog';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
+import type { DropdownMenuOption } from '@/components/ui/DropdownMenu';
 import { Tooltip } from '@/components/ui/Tooltip';
-import { groupedMenuOptions } from '@/components/ui/groupedMenuOptions';
 import { useDisclosure } from '@/hooks/useDisclosure';
 
 // `useHref` applies the router basename to rendered anchors, so modifier-click,
@@ -55,8 +55,7 @@ export function NotebookMenu({
 	const navigate = useNavigate();
 	const source = useDisclosure();
 	const path = `/projects/${projectId}/notebooks/${notebookId}`;
-	const options = groupedMenuOptions(
-		'size-3.5',
+	const groups: DropdownMenuOption[][] = [
 		[
 			{
 				id: 'previews',
@@ -76,10 +75,7 @@ export function NotebookMenu({
 			{ id: 'thumbnail', can: !!onEditThumbnail, label: 'Edit thumbnail…', icon: Image },
 		],
 		[{ id: 'source', can: !!gitSource, label: 'Git source details…', icon: GitBranch }],
-	);
-
-	if (options.length === 0)
-		return <span className="truncate text-[13px] font-medium">{title}</span>;
+	];
 
 	return (
 		<>
@@ -87,6 +83,7 @@ export function NotebookMenu({
 				<DropdownMenu
 					label={`${title} — notebook menu`}
 					tooltip={title}
+					emptyFallback={<span className="truncate text-[13px] font-medium">{title}</span>}
 					triggerLabel={title}
 					triggerClassName="max-w-full shrink justify-start gap-1.5 text-[13px] font-medium text-foreground"
 					header={
@@ -99,7 +96,8 @@ export function NotebookMenu({
 							)}
 						</div>
 					}
-					options={options}
+					itemIconClassName="size-3.5"
+					groups={groups}
 					onAction={(action) => {
 						if (action === 'rename') onRename?.();
 						else if (action === 'thumbnail') onEditThumbnail?.();
@@ -120,7 +118,7 @@ export function NotebookMenu({
 					</Button>
 				</Tooltip>
 			)}
-			{source.isOpen && (
+			{gitSource && source.isOpen && (
 				<DialogModal isOpen onClose={source.close} title="Git source details" width="sm">
 					<GitSourceDetails projectId={projectId} notebookId={notebookId} canSync={canSync} />
 				</DialogModal>

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { MenuTrigger, Button, Popover, Menu, MenuItem, Separator } from 'react-aria-components';
 import type { PopoverProps } from 'react-aria-components';
+import type { LucideIcon } from 'lucide-react';
 import { ChevronDown } from 'lucide-react';
 import { Tooltip } from './Tooltip';
 import { cn } from '@/lib/utils';
@@ -9,16 +10,24 @@ export interface DropdownMenuOption {
 	/** Stable key passed back to `onAction`. */
 	id: string;
 	label: ReactNode;
-	icon?: ReactNode;
+	icon?: LucideIcon;
+	iconClassName?: string;
+	/** Omit for public actions. An explicitly supplied grant must be true. */
+	can?: boolean | undefined;
 	href?: string;
 	target?: '_blank';
-	separatorBefore?: boolean;
 	isDisabled?: boolean;
 	/** Render the item in the destructive style (e.g. Delete). */
 	danger?: boolean;
 }
 
-export interface DropdownMenuProps {
+type OptionGroup = readonly DropdownMenuOption[];
+
+type MenuOptions =
+	| { options: OptionGroup; groups?: never }
+	| { groups: readonly OptionGroup[]; options?: never };
+
+export type DropdownMenuProps = MenuOptions & {
 	/** Accessible label for the trigger button. */
 	label: string;
 	/** Trigger icon, e.g. `<MoreHorizontal className="size-4" />`. */
@@ -31,8 +40,59 @@ export interface DropdownMenuProps {
 	triggerClassName?: string;
 	placement?: PopoverProps['placement'];
 	isDisabled?: boolean;
-	options: DropdownMenuOption[];
+	itemIconClassName?: string;
+	emptyFallback?: ReactNode;
 	onAction: (key: string) => void;
+};
+
+function isAvailable(option: DropdownMenuOption): boolean {
+	return !('can' in option) || option.can === true;
+}
+
+function MenuContent({
+	groups,
+	itemIconClassName,
+	onAction,
+}: {
+	groups: readonly OptionGroup[];
+	itemIconClassName: string;
+	onAction: DropdownMenuProps['onAction'];
+}) {
+	const items: ReactNode[] = [];
+	for (const group of groups) {
+		let needsSeparator = items.length > 0;
+		for (const opt of group) {
+			if (!isAvailable(opt)) continue;
+			if (needsSeparator) {
+				items.push(<Separator key={`separator:${opt.id}`} className="h-px bg-border" />);
+				needsSeparator = false;
+			}
+			items.push(
+				<MenuItem
+					key={`item:${opt.id}`}
+					id={opt.id}
+					href={opt.href}
+					target={opt.target}
+					rel={opt.target === '_blank' ? 'noopener noreferrer' : undefined}
+					isDisabled={opt.isDisabled}
+					className={cn(
+						'flex cursor-pointer items-center gap-2 px-3 py-2 text-[13px] outline-none transition-colors data-[disabled]:cursor-default data-[disabled]:opacity-50 max-md:min-h-11',
+						opt.danger
+							? 'text-destructive focus:bg-destructive/10'
+							: 'text-popover-foreground focus:bg-muted',
+					)}
+				>
+					{opt.icon && <opt.icon className={opt.iconClassName ?? itemIconClassName} aria-hidden />}
+					{opt.label}
+				</MenuItem>,
+			);
+		}
+	}
+	return (
+		<Menu className="outline-none" onAction={(key) => onAction(String(key))}>
+			{items}
+		</Menu>
+	);
 }
 
 /**
@@ -51,8 +111,14 @@ export function DropdownMenu({
 	placement = 'bottom end',
 	isDisabled,
 	options,
+	groups,
+	itemIconClassName = 'size-4',
+	emptyFallback = null,
 	onAction,
 }: DropdownMenuProps) {
+	const optionGroups = groups ?? [options];
+	if (!optionGroups.some((group) => group.some(isAvailable))) return emptyFallback;
+
 	const isLabeled = triggerLabel !== undefined;
 	const button = (
 		<Button
@@ -89,30 +155,11 @@ export function DropdownMenu({
 				className="scrollable-overlay z-50 min-w-[200px] rounded-md border bg-popover text-popover-foreground shadow-lg entering:animate-in entering:fade-in-0 entering:zoom-in-95 exiting:animate-out exiting:fade-out-0 exiting:zoom-out-95"
 			>
 				{header && <div className="border-b px-3 py-2 text-xs">{header}</div>}
-				<Menu className="outline-none" onAction={(key) => onAction(String(key))}>
-					{options.flatMap((opt) => [
-						...(opt.separatorBefore
-							? [<Separator key={`${opt.id}-separator`} className="h-px bg-border" />]
-							: []),
-						<MenuItem
-							key={opt.id}
-							id={opt.id}
-							href={opt.href}
-							target={opt.target}
-							rel={opt.target === '_blank' ? 'noopener noreferrer' : undefined}
-							isDisabled={opt.isDisabled}
-							className={cn(
-								'flex cursor-pointer items-center gap-2 px-3 py-2 text-[13px] outline-none transition-colors data-[disabled]:cursor-default data-[disabled]:opacity-50 max-md:min-h-11',
-								opt.danger
-									? 'text-destructive focus:bg-destructive/10'
-									: 'text-popover-foreground focus:bg-muted',
-							)}
-						>
-							{opt.icon}
-							{opt.label}
-						</MenuItem>,
-					])}
-				</Menu>
+				<MenuContent
+					groups={optionGroups}
+					itemIconClassName={itemIconClassName}
+					onAction={onAction}
+				/>
 			</Popover>
 		</MenuTrigger>
 	);

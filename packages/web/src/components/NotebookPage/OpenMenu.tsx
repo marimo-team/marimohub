@@ -4,8 +4,7 @@ import { Bot, Camera, Code2, ExternalLink, PanelsTopLeft, Play, Square } from 'l
 import type { LucideIcon } from 'lucide-react';
 import type { useSurfaceActions } from '@/api/surfaces';
 import { DropdownMenu } from '@/components/ui/DropdownMenu';
-import { groupedMenuOptions } from '@/components/ui/groupedMenuOptions';
-import type { MenuAction } from '@/components/ui/groupedMenuOptions';
+import type { DropdownMenuOption } from '@/components/ui/DropdownMenu';
 import { SURFACE_LABELS } from '@/lib/surfaces';
 import type { Capabilities, NotebookDetail, SecondarySurfaceId, Session } from '@/types';
 
@@ -91,9 +90,8 @@ export function OpenMenu({
 
 	const links =
 		!isApp && session?.mode === 'edit' && session.can.attach ? (session.links ?? []) : [];
-	const options = groupedMenuOptions(
-		'size-3.5',
-		...controls.map((control): MenuAction[] => [
+	const groups: DropdownMenuOption[][] = [
+		...controls.map((control): DropdownMenuOption[] => [
 			{
 				id: `start:${control.id}`,
 				label: control.isStarting
@@ -125,7 +123,7 @@ export function OpenMenu({
 			target: '_blank',
 			icon: ExternalLink,
 		})),
-	);
+	];
 
 	const start = (control: (typeof controls)[number]) => {
 		if (!session) return;
@@ -186,7 +184,8 @@ export function OpenMenu({
 			label="Open"
 			triggerLabel="Open"
 			mobileIcon={<PanelsTopLeft className="size-4" />}
-			options={options}
+			itemIconClassName="size-3.5"
+			groups={groups}
 			onAction={handleAction}
 		/>
 	);

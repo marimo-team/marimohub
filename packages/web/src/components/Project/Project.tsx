@@ -107,8 +107,6 @@ import { syncUrl } from '@/lib/links';
 import { sessionConnectionHint, sessionsByNotebook } from '@/lib/sessions';
 import { canEditProject, canManageProject, canUseApps } from '@/lib/roles';
 import { notebookAppUrl } from '@/lib/notebookUrls';
-import { groupedMenuOptions } from '@/components/ui/groupedMenuOptions';
-import type { MenuAction } from '@/components/ui/groupedMenuOptions';
 import type { DropdownMenuOption } from '@/components/ui';
 import type { NotebookEntry, Session } from '@/types';
 
@@ -119,7 +117,7 @@ const WorkspaceBrowserDialog = lazy(
 
 const MAX_UPLOAD_BYTES = 1_000_000;
 
-function notebookHistoryActions(jobsAvailable: boolean): MenuAction[] {
+function notebookHistoryActions(jobsAvailable: boolean): DropdownMenuOption[] {
 	return [
 		{ id: 'view-snapshot', label: 'View static outputs', icon: Camera },
 		{ id: 'history', label: 'Version history', icon: History },
@@ -127,7 +125,7 @@ function notebookHistoryActions(jobsAvailable: boolean): MenuAction[] {
 	];
 }
 
-const NOTEBOOK_EXPORT_ACTIONS: MenuAction[] = [
+const NOTEBOOK_EXPORT_ACTIONS: DropdownMenuOption[] = [
 	{ id: 'download-file', label: 'Download notebook file', icon: Download },
 	{ id: 'download-outputs', label: 'Download outputs (HTML)', icon: FileDown },
 	{ id: 'download-workspace', label: 'Download workspace', icon: FolderArchive },
@@ -521,13 +519,12 @@ function useProjectContent() {
 		else if (key === 'delete') deleteModal.open(nb);
 	};
 
-	const notebookActions = (nb: NotebookEntry): DropdownMenuOption[] => {
+	const notebookActions = (nb: NotebookEntry): DropdownMenuOption[][] => {
 		const live = sessionByNotebook.get(nb.id);
 		const app = live?.app;
 		// Session polling can leave these actions about five seconds stale. Starting
 		// an app is idempotent, while a raced stop is surfaced by the existing toast.
-		return groupedMenuOptions(
-			'size-4',
+		return [
 			[
 				{ id: 'rename', can: canEdit, label: 'Rename', icon: Pencil },
 				{ id: 'thumbnail', can: canEdit, label: 'Edit thumbnail', icon: FileText },
@@ -586,7 +583,7 @@ function useProjectContent() {
 			],
 			NOTEBOOK_EXPORT_ACTIONS,
 			[{ id: 'delete', can: canEdit, label: 'Delete', icon: Trash2, danger: true }],
-		);
+		];
 	};
 
 	return (
@@ -626,7 +623,7 @@ function useProjectContent() {
 							label="More create options"
 							icon={<ChevronDown className="size-4" />}
 							triggerClassName="size-9 rounded-md border border-input bg-background hover:border-primary hover:text-primary"
-							options={groupedMenuOptions('size-4', [
+							options={[
 								{ id: 'import', label: 'Import notebooks', icon: Upload },
 								{
 									id: 'synced',
@@ -634,7 +631,7 @@ function useProjectContent() {
 									label: canManage ? 'Sync from git repo' : 'New working branch',
 									icon: GitBranch,
 								},
-							])}
+							]}
 							onAction={(key) => {
 								if (key === 'import') importModal.open();
 								if (key === 'synced') syncedCreateModal.open();
@@ -805,11 +802,7 @@ function useProjectContent() {
 									<DropdownMenu
 										label={`Historical actions for ${nb.title}`}
 										icon={<MoreHorizontal className="size-4" />}
-										options={groupedMenuOptions(
-											'size-4',
-											notebookHistoryActions(false),
-											NOTEBOOK_EXPORT_ACTIONS,
-										)}
+										groups={[notebookHistoryActions(false), NOTEBOOK_EXPORT_ACTIONS]}
 										onAction={(key) => handleNotebookAction(nb, key)}
 									/>
 								) : (
@@ -841,7 +834,7 @@ function useProjectContent() {
 										<DropdownMenu
 											label={`Notebook actions for ${nb.title}`}
 											icon={<MoreHorizontal className="size-4" />}
-											options={notebookActions(nb)}
+											groups={notebookActions(nb)}
 											onAction={(key) => handleNotebookAction(nb, key, stoppableEdit)}
 										/>
 									</>
