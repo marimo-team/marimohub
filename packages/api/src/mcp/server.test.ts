@@ -14,7 +14,7 @@ const PRINCIPAL: AuthenticatedPrincipal = {
 };
 
 async function connect(deps: ReturnType<typeof makeTestDeps>, principal = PRINCIPAL) {
-	const server = createMcpServer(deps, principal, {
+	const server = createMcpServer(deps, () => principal, {
 		requestId: 'request-123',
 		method: 'POST',
 		path: '/mcp',

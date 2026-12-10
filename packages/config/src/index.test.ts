@@ -2135,6 +2135,19 @@ describe('external issuer MCP composition', () => {
 			),
 		).toBeNull();
 	});
+	it.each([
+		{ MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS: ' , ' },
+		{ MARIMOHUB_MCP: 'off' },
+		{
+			MARIMOHUB_AUTH_OIDC_ACCESS_TOKENS: 'off',
+			MARIMOHUB_AUTH_OIDC_ACCESS_TOKEN_AUDIENCE: undefined,
+		},
+	])('rejects unusable gateway discovery configuration %j', (override) => {
+		expect(() =>
+			createFromEnv({ ...env, MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS: 'gateway', ...override }),
+		).toThrow(/MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS/);
+	});
+
 	it('rejects a browser client ID equal to the canonical MCP resource', () => {
 		expect(() =>
 			createFromEnv({

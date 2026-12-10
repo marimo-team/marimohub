@@ -2,13 +2,16 @@ import { createRemoteJWKSet, errors, jwksCache, jwtVerify } from 'jose';
 import type { JWKSCacheInput, JWTVerifyGetKey } from 'jose';
 import { bearerToken } from '@marimo-hub/core/bearer-token';
 import { logEvent } from '@marimo-hub/core/logs';
-import { isReservedAccessTokenScope } from '@marimo-hub/core/token-grants';
+import { MCP_DISCOVERY_SCOPE, isReservedAccessTokenScope } from '@marimo-hub/core/token-grants';
 import type { TokenGrantPreset } from '@marimo-hub/core/token-grants';
-import type { Authenticator } from '@marimo-hub/core/ports/auth';
 import { createAdmissionPolicy } from './admission';
 import type { OidcAdmissionConfig } from './admission';
 import { createOidcDiscovery, oidcIssuerUrl } from './discovery';
-import { isAccessTokenScope, principalFromVerifiedAccessToken } from './accessTokenClaims';
+import {
+	isAccessTokenScope,
+	principalFromVerifiedAccessToken,
+	verifiedAccessTokenClaims,
+} from './accessTokenClaims';
 import type { AccessTokenRejection } from './accessTokenClaims';
 
 const SIGNING_ALGORITHMS = [
@@ -23,7 +26,7 @@ const SIGNING_ALGORITHMS = [
 	'ES512',
 	'EdDSA',
 ];
-const REQUIRED_CLAIMS = ['sub', 'email', 'client_id', 'iat', 'exp', 'scope'];
+const REQUIRED_CLAIMS = ['sub', 'client_id', 'iat', 'exp', 'scope'];
 
 export interface OidcAccessTokenConfig extends OidcAdmissionConfig {
 	issuer: string;
@@ -48,7 +51,7 @@ function reject(reason: AccessTokenRejection): null {
 	return null;
 }
 
-export function createOidcAccessTokenAuthenticator(config: OidcAccessTokenConfig): Authenticator {
+export function createOidcAccessTokenAuthenticator(config: OidcAccessTokenConfig) {
 	const issuer = oidcIssuerUrl(config.issuer);
 	if (!config.audience.trim() || config.audience === config.clientId) {
 		throw new Error('OIDC access-token audience must differ from the browser client ID');
@@ -107,29 +110,44 @@ export function createOidcAccessTokenAuthenticator(config: OidcAccessTokenConfig
 			throw error;
 		}
 	};
-	return {
-		async authenticate(request, audience = config.audience) {
-			const token = bearerToken(request);
-			if (token?.split('.').length !== 3) return reject('invalid_token');
-			let verified: Awaited<ReturnType<typeof jwtVerify>>;
-			try {
-				verified = await jwtVerify(token, resolveKey, {
-					issuer: config.issuer,
-					audience,
-					algorithms: SIGNING_ALGORITHMS,
-					requiredClaims: REQUIRED_CLAIMS,
-				});
-			} catch (error) {
-				if (error instanceof errors.JWTClaimValidationFailed && error.claim === 'aud')
-					return reject('invalid_audience');
-				return reject('verification_failed');
-			}
-			const result = principalFromVerifiedAccessToken(
-				verified.payload,
-				verified.protectedHeader.typ,
-				{ ...policy, audience },
-				Math.floor(Date.now() / 1000),
+	async function verify(request: Request, audience: string) {
+		const token = bearerToken(request);
+		if (token?.split('.').length !== 3) return reject('invalid_token');
+		try {
+			const { payload, protectedHeader } = await jwtVerify(token, resolveKey, {
+				issuer: config.issuer,
+				audience,
+				algorithms: SIGNING_ALGORITHMS,
+				requiredClaims: REQUIRED_CLAIMS,
+			});
+			return (
+				verifiedAccessTokenClaims(
+					payload,
+					protectedHeader.typ,
+					policy,
+					Math.floor(Date.now() / 1000),
+				) ?? reject('invalid_claims')
 			);
+		} catch (error) {
+			if (error instanceof errors.JWTClaimValidationFailed && error.claim === 'aud')
+				return reject('invalid_audience');
+			return reject('verification_failed');
+		}
+	}
+	return {
+		async authenticateDiscovery(request: Request, audience: string, clientIds: readonly string[]) {
+			const claims = await verify(request, audience);
+			return (
+				claims?.audiences.length === 1 &&
+				claims.scopes.length === 1 &&
+				claims.scopes[0] === MCP_DISCOVERY_SCOPE &&
+				clientIds.includes(claims.clientId)
+			);
+		},
+		async authenticate(request: Request, audience = config.audience) {
+			const claims = await verify(request, audience);
+			if (!claims) return null;
+			const result = principalFromVerifiedAccessToken(claims, { ...policy, audience });
 			if (!('error' in result)) return result.principal;
 			if (result.error === 'membership_groups_exceeded') {
 				logEvent({

@@ -486,7 +486,7 @@ client registration, and PKCE flow that each MCP client requires.
 Configure the issuer to accept the exact public MCP URL as an OAuth resource,
 including any deployment path prefix.
 
-Clients must request `mcp:tools` and at least one
+To call tools, clients must request `mcp:tools` and at least one
 [Hub grant scope](./auth.md#scope-grants), such as `marimohub:read` or
 `marimohub:edit`. The issuer controls which clients can request these scopes
 and what the user approves.
@@ -503,11 +503,20 @@ They cannot increase user permissions or permit session-only administration.
 Existing Hub-issued MCP tokens continue to work. Hub OAuth endpoints remain
 available, but protected-resource metadata advertises only the external issuer.
 External tokens expire within one hour, or sooner under the configured group-session limit.
-The Hub cannot revoke or refresh them.
+The Hub cannot revoke or refresh them. When using a gateway, verify that it requests a token
+for the Hub’s resource URL and scopes, even if both share an issuer.
 
-A gateway needs an access token for the Hub with the required audience and scopes.
-A shared issuer alone does not guarantee one authorization step.
-Test discovery, client registration, resource requests, and scope requests with your gateway before deployment.
+### Gateway tool discovery
+
+Enable MCP and external OIDC access tokens. Set `MARIMOHUB_MCP_DISCOVERY_CLIENT_IDS` to the
+comma-separated client IDs of your gateways. Configure the issuer's client-credentials flow
+to issue a signed token with `mcp:discover` as its only scope and the public MCP URL as its
+only audience. Email and group claims are optional.
+
+POST `initialize`, `notifications/initialized`, then `tools/list` to `/mcp`. Include the bearer
+token on each request and send one JSON-RPC message at a time. Discovery returns the deployment's
+tool schemas without creating a Hub user or granting REST access. Use the user's token for
+`tools/call`.
 
 ## OAuth and security
 

@@ -437,6 +437,7 @@ export interface McpConfig {
 	publicBaseUrl: string;
 	manualTokens?: boolean;
 	externalAuthorizationServer?: string;
+	authenticateDiscovery?: (request: Request, resource: string) => Promise<boolean>;
 }
 
 export interface LoopHealth {

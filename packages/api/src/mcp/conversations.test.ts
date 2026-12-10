@@ -20,7 +20,7 @@ const principal: AuthenticatedPrincipal = {
 
 function connectWithChat(deps: ReturnType<typeof makeTestDeps>, who: AuthenticatedPrincipal) {
 	return connectMcpClient(deps, who, mcpRequest, (server) =>
-		registerConversationTools(server, deps, who, mcpRequest),
+		registerConversationTools(server, deps, () => who, mcpRequest),
 	);
 }
 

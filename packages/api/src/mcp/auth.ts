@@ -1,5 +1,5 @@
 import type { Context } from 'hono';
-import { bearerToken, mcpResourceUrl } from '@marimo-hub/core';
+import { bearerToken } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal } from '@marimo-hub/core';
 import type { ApiDeps, HonoEnv } from '../context';
 import { refreshIdentity } from '../identity';
@@ -52,9 +52,8 @@ export async function authenticateBearer(
 export async function authenticateMcpRequest(
 	c: Context<HonoEnv>,
 	deps: ApiDeps,
-): Promise<AuthenticatedPrincipal | Response> {
-	const publicBaseUrl = deps.mcp?.publicBaseUrl ?? new URL(c.req.url).origin;
-	const resource = mcpResourceUrl(publicBaseUrl);
+	resource: string,
+): Promise<AuthenticatedPrincipal | 'discovery' | Response> {
 	const principal = await authenticateBearer(deps, c.req.raw, {
 		resource,
 		scope: MCP_SCOPE,
@@ -65,6 +64,12 @@ export async function authenticateMcpRequest(
 		await refreshIdentity(c, deps, principal);
 		return principal;
 	}
+	if (
+		deps.mcp?.externalAuthorizationServer &&
+		(await deps.mcp.authenticateDiscovery?.(c.req.raw, resource))
+	)
+		return 'discovery';
+	const publicBaseUrl = deps.mcp?.publicBaseUrl ?? new URL(c.req.url).origin;
 	const resourceMetadata = `${publicBaseUrl}/.well-known/oauth-protected-resource/mcp`;
 	// Clients prefer the challenge scope over the complete supported-scope list.
 	const scope = deps.mcp?.externalAuthorizationServer
