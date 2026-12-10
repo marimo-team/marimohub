@@ -1,6 +1,17 @@
+import { createRequire } from 'node:module';
 import cloudflare from '@cloudflare/oxlint-config/vite-plus';
 import { vitestTaskCache } from '@marimo-hub/vite-config';
 import { defineConfig } from 'vite-plus';
+
+// Vite+ selects tsrs-lint by default. The pinned Oxlint uses its matching tsgolint binary.
+if (process.env.OXLINT_TSGOLINT_PATH?.includes('tsrs-lint')) {
+	const vpRequire = createRequire(import.meta.resolve('vite-plus/package.json'));
+	const lintRequire = createRequire(vpRequire.resolve('oxlint-tsgolint/package.json'));
+	const executable = process.platform === 'win32' ? 'tsgolint.exe' : 'tsgolint';
+	process.env.OXLINT_TSGOLINT_PATH = lintRequire.resolve(
+		`@oxlint-tsgolint/${process.platform}-${process.arch}/${executable}`,
+	);
+}
 
 const postgresImports = ['@marimo-hub/postgres-runtime', '@marimo-hub/postgres-runtime/*'];
 const typeSafeSources = '{apps,packages,examples}/*/src';
