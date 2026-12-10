@@ -92,6 +92,12 @@ if the notebook session remains active.
 With managed AI enabled, users can start conversations on the project's **Chat** page.
 Only the person who starts a conversation can read or change it. Service accounts cannot use chat.
 
+Attach up to four files per message (1.5 MiB each) with the paperclip, drag and drop, or paste.
+Click a thumbnail to enlarge an image. Chat sends PNG, JPEG, and WebP images to the model.
+
+Preview CSV and JSON in chat. With your approval, chat copies CSV, JSON, Parquet, or Excel files
+to a temporary path in a notebook session. Deleting the conversation removes its stored attachments.
+
 Chat can launch a new notebook and run its pending cells if you approve the required tools.
 Ask chat to leave it unrun to keep the notebook closed.
 

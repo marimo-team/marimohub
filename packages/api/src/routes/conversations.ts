@@ -13,6 +13,7 @@ import {
 	deleteConversation,
 	dismissContinuation,
 	executeTurn,
+	getChatAttachment,
 	getConversation,
 	listChatPermissions,
 	listConversations,
@@ -63,6 +64,38 @@ function context(c: Context<HonoEnv>) {
 		appBaseUrl: resolvePublicBaseUrl(c, deps.sandbox.appBaseUrl),
 	};
 }
+
+app.openapi(
+	createRoute({
+		method: 'get',
+		path: '/projects/{pid}/conversations/{cid}/attachments/{fileId}',
+		operationId: 'conversations.attachment',
+		'x-cli-hidden': true,
+		tags: TAGS,
+		summary: 'Read a private conversation attachment',
+		request: { params: Params.extend({ fileId: z.uuid() }) },
+		responses: {
+			200: {
+				description: 'Attachment bytes',
+				content: {
+					'application/octet-stream': { schema: z.string().openapi({ format: 'binary' }) },
+				},
+			},
+			...errorResponses(401, 403, 404),
+		},
+	}),
+	async (c) => {
+		const { file, bytes } = await getChatAttachment({ ...context(c), ...c.req.valid('param') });
+		return new Response(new Uint8Array(bytes), {
+			headers: {
+				'Content-Type': file.mediaType,
+				'X-Content-Type-Options': 'nosniff',
+				'Cache-Control': 'private, no-store',
+				'Content-Disposition': file.mediaType.startsWith('image/') ? 'inline' : 'attachment',
+			},
+		});
+	},
+);
 
 app.openapi(
 	createRoute({
@@ -180,7 +213,7 @@ app.openapi(
 			await executeTurn({
 				...context(c),
 				...c.req.valid('param'),
-				content: c.req.valid('json').content,
+				...c.req.valid('json'),
 			}),
 		),
 );
@@ -235,7 +268,7 @@ app.openapi(
 			...params,
 			...(body.resume === true
 				? { resume: true, acknowledgeUncertain: body.acknowledge_uncertain }
-				: { content: body.content }),
+				: { content: body.content, attachments: body.attachments }),
 		});
 		// The turn reports its own failures to the client stream.
 		void deferOrAwait(

@@ -10,6 +10,8 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./bearer-token": "./src/bearerToken.ts",
+		"./raster-image": "./src/rasterImage.ts",
+		"./chat/attachments": "./src/services/chat/attachments.ts",
 		"./chat": "./src/services/chat/public.ts",
 		"./async": "./src/async.ts",
 		"./response-body": "./src/responseBody.ts",

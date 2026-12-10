@@ -16196,11 +16196,63 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/conversations/{cid}/attachments/{fileId}:
+    get:
+      operationId: conversations.attachment
+      x-cli-hidden: true
+      tags: &a6
+        - Conversations
+      summary: Read a private conversation attachment
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+        - schema:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          required: true
+          name: cid
+          in: path
+        - schema:
+            type: string
+            format: uuid
+          required: true
+          name: fileId
+          in: path
+      responses:
+        '200':
+          description: Attachment bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/projects/{pid}/conversations:
     get:
       operationId: conversations.list
-      tags: &a6
-        - Conversations
+      tags: *a6
       summary: List your conversations in a project
       parameters:
         - schema:
@@ -16392,6 +16444,39 @@ paths:
                                 metadata:
                                   type: object
                                   properties:
+                                    attachments:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 180
+                                          mediaType:
+                                            type: string
+                                            enum:
+                                              - image/png
+                                              - image/jpeg
+                                              - image/webp
+                                              - text/csv
+                                              - application/json
+                                              - application/vnd.apache.parquet
+                                              - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+                                              - application/vnd.ms-excel
+                                          id:
+                                            type: string
+                                            format: uuid
+                                          size:
+                                            type: integer
+                                            exclusiveMinimum: 0
+                                            maximum: 1572864
+                                        required:
+                                          - name
+                                          - mediaType
+                                          - id
+                                          - size
+                                      maxItems: 4
                                     created_at:
                                       type: string
                                       format: date-time
@@ -16754,6 +16839,39 @@ paths:
                                 metadata:
                                   type: object
                                   properties:
+                                    attachments:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 180
+                                          mediaType:
+                                            type: string
+                                            enum:
+                                              - image/png
+                                              - image/jpeg
+                                              - image/webp
+                                              - text/csv
+                                              - application/json
+                                              - application/vnd.apache.parquet
+                                              - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+                                              - application/vnd.ms-excel
+                                          id:
+                                            type: string
+                                            format: uuid
+                                          size:
+                                            type: integer
+                                            exclusiveMinimum: 0
+                                            maximum: 1572864
+                                        required:
+                                          - name
+                                          - mediaType
+                                          - id
+                                          - size
+                                      maxItems: 4
                                     created_at:
                                       type: string
                                       format: date-time
@@ -17132,6 +17250,39 @@ paths:
                                 metadata:
                                   type: object
                                   properties:
+                                    attachments:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 180
+                                          mediaType:
+                                            type: string
+                                            enum:
+                                              - image/png
+                                              - image/jpeg
+                                              - image/webp
+                                              - text/csv
+                                              - application/json
+                                              - application/vnd.apache.parquet
+                                              - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+                                              - application/vnd.ms-excel
+                                          id:
+                                            type: string
+                                            format: uuid
+                                          size:
+                                            type: integer
+                                            exclusiveMinimum: 0
+                                            maximum: 1572864
+                                        required:
+                                          - name
+                                          - mediaType
+                                          - id
+                                          - size
+                                      maxItems: 4
                                     created_at:
                                       type: string
                                       format: date-time
@@ -17520,9 +17671,37 @@ paths:
             schema:
               type: object
               properties:
+                attachments:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                        minLength: 1
+                        maxLength: 180
+                      mediaType:
+                        type: string
+                        enum:
+                          - image/png
+                          - image/jpeg
+                          - image/webp
+                          - text/csv
+                          - application/json
+                          - application/vnd.apache.parquet
+                          - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+                          - application/vnd.ms-excel
+                      data:
+                        type: string
+                        minLength: 4
+                        maxLength: 2097152
+                    required:
+                      - name
+                      - mediaType
+                      - data
+                  maxItems: 4
                 content:
                   type: string
-                  minLength: 1
                   maxLength: 8000
               required:
                 - content
@@ -17578,6 +17757,39 @@ paths:
                                 metadata:
                                   type: object
                                   properties:
+                                    attachments:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 180
+                                          mediaType:
+                                            type: string
+                                            enum:
+                                              - image/png
+                                              - image/jpeg
+                                              - image/webp
+                                              - text/csv
+                                              - application/json
+                                              - application/vnd.apache.parquet
+                                              - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+                                              - application/vnd.ms-excel
+                                          id:
+                                            type: string
+                                            format: uuid
+                                          size:
+                                            type: integer
+                                            exclusiveMinimum: 0
+                                            maximum: 1572864
+                                        required:
+                                          - name
+                                          - mediaType
+                                          - id
+                                          - size
+                                      maxItems: 4
                                     created_at:
                                       type: string
                                       format: date-time
@@ -17950,6 +18162,39 @@ paths:
                                 metadata:
                                   type: object
                                   properties:
+                                    attachments:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 180
+                                          mediaType:
+                                            type: string
+                                            enum:
+                                              - image/png
+                                              - image/jpeg
+                                              - image/webp
+                                              - text/csv
+                                              - application/json
+                                              - application/vnd.apache.parquet
+                                              - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+                                              - application/vnd.ms-excel
+                                          id:
+                                            type: string
+                                            format: uuid
+                                          size:
+                                            type: integer
+                                            exclusiveMinimum: 0
+                                            maximum: 1572864
+                                        required:
+                                          - name
+                                          - mediaType
+                                          - id
+                                          - size
+                                      maxItems: 4
                                     created_at:
                                       type: string
                                       format: date-time
@@ -18274,9 +18519,37 @@ paths:
               anyOf:
                 - type: object
                   properties:
+                    attachments:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          name:
+                            type: string
+                            minLength: 1
+                            maxLength: 180
+                          mediaType:
+                            type: string
+                            enum:
+                              - image/png
+                              - image/jpeg
+                              - image/webp
+                              - text/csv
+                              - application/json
+                              - application/vnd.apache.parquet
+                              - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+                              - application/vnd.ms-excel
+                          data:
+                            type: string
+                            minLength: 4
+                            maxLength: 2097152
+                        required:
+                          - name
+                          - mediaType
+                          - data
+                      maxItems: 4
                     content:
                       type: string
-                      minLength: 1
                       maxLength: 8000
                     resume:
                       type: boolean
@@ -18534,6 +18807,39 @@ paths:
                                 metadata:
                                   type: object
                                   properties:
+                                    attachments:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 180
+                                          mediaType:
+                                            type: string
+                                            enum:
+                                              - image/png
+                                              - image/jpeg
+                                              - image/webp
+                                              - text/csv
+                                              - application/json
+                                              - application/vnd.apache.parquet
+                                              - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+                                              - application/vnd.ms-excel
+                                          id:
+                                            type: string
+                                            format: uuid
+                                          size:
+                                            type: integer
+                                            exclusiveMinimum: 0
+                                            maximum: 1572864
+                                        required:
+                                          - name
+                                          - mediaType
+                                          - id
+                                          - size
+                                      maxItems: 4
                                     created_at:
                                       type: string
                                       format: date-time

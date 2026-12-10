@@ -16,7 +16,10 @@ export function ToolTable({ output }: { output?: string }) {
 	}
 	const parsed = TableResult.safeParse(value);
 	if (!parsed.success || parsed.data.columns.length === 0) return null;
-	const { columns, rows, truncated } = parsed.data;
+	return <ResultTable {...parsed.data} />;
+}
+
+export function ResultTable({ columns, rows, truncated }: z.infer<typeof TableResult>) {
 	const visibleColumns = keyedItems(columns.slice(0, 50), (name) => name);
 	const visibleRows = keyedItems(rows.slice(0, 100), (row) => JSON.stringify(row));
 	const limited =

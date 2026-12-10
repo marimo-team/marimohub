@@ -1,3 +1,4 @@
+import { ConversationService } from '@marimo-hub/core/chat';
 import { shellProgram } from './shellProgram';
 import { SearchRequestSchema } from '@marimo-hub/core/search';
 import { searchWorkspace } from '../search/operations';
@@ -9,13 +10,14 @@ import {
 	tagsInNamespace,
 	NOTEBOOK_STATUSES,
 	NotFoundError,
+	sessionSandbox,
 	SessionId,
 	sessionMode,
 	toPublicJobDefinition,
 	toPublicNotebookMeta,
 	toPublicSource,
 } from '@marimo-hub/core';
-import type { AuthenticatedPrincipal } from '@marimo-hub/core';
+import type { ProjectId, AuthenticatedPrincipal } from '@marimo-hub/core';
 import { checkComputeProfile } from '../computeProfile';
 import {
 	OptionalTagNamespaceSchema,
@@ -48,6 +50,7 @@ import {
 import { authorizeSessionStart } from '../routes/sessionStart';
 
 export interface StartRequestContext {
+	attachmentContext?: { pid: ProjectId; cid: string };
 	requestId?: string;
 	method: string;
 	path: string;
@@ -567,6 +570,56 @@ export function createMcpServer(
 			return errorResult(tool, error, requestAbortSignal);
 		}
 	}
+
+	const attachmentContext = request.attachmentContext;
+	if (attachmentContext)
+		server.registerTool(
+			'load_chat_attachment',
+			{
+				description:
+					'Copy an attached file from this conversation to a running notebook edit session. Use the returned absolute path to read it in Python.',
+				inputSchema: z.object({ session_id: executionFields.session_id, attachment_id: z.uuid() }),
+			},
+			async ({ session_id, attachment_id }, extra) => {
+				const signal = requestSignal(extra.signal);
+				try {
+					const project = await resolveProject(deps, principal, attachmentContext.pid);
+					if (!SessionId.is(session_id)) throw new NotFoundError('Session not found');
+					const session = await deps.services.sessions.getSession(project.id, session_id);
+					if (session.status !== 'running' || sessionMode(session) !== 'edit')
+						throw new BadRequestError('Choose a running edit session');
+					return await withMcpSessionActivity(
+						deps,
+						principal,
+						project,
+						session,
+						async (activeSignal) => {
+							const { file, bytes } = await new ConversationService(deps.bucket).attachment(
+								project.id,
+								principal.id,
+								attachmentContext.cid,
+								attachment_id,
+							);
+							const path = `/tmp/chat-${crypto.randomUUID()}-${file.name.replaceAll(
+								/[^a-zA-Z0-9._-]/g,
+								'_',
+							)}`;
+							activeSignal.throwIfAborted();
+							const sandbox = sessionSandbox(deps.compute, session);
+							await sandbox.writeFiles([{ path, content: bytes }]);
+							return result({
+								path: sandbox.resolveProcessPath?.(path) ?? path,
+								name: file.name,
+								size: file.size,
+							});
+						},
+						signal,
+					);
+				} catch (error) {
+					return errorResult('load_chat_attachment', error, signal);
+				}
+			},
+		);
 
 	server.registerTool(
 		'execute_code',
