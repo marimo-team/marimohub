@@ -39,6 +39,7 @@
 		"@vitest/coverage-v8": "catalog:",
 		"postject": "catalog:",
 		"react-doctor": "catalog:",
+		"tsrs": "catalog:",
 		"vite-plus": "catalog:",
 		"yaml": "catalog:"
 	},

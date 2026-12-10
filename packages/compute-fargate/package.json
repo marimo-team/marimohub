@@ -19,7 +19,7 @@
 		"check": "vp check",
 		"test": "vp run test:vitest",
 		"test:agent": "python3 -B -m unittest discover -s agent -p '*_test.py'",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "tsrs --noEmit"
 	},
 	"dependencies": {
 		"@aws-sdk/client-ecs": "catalog:",

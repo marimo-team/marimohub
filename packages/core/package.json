@@ -119,7 +119,7 @@
 		"test": "vp run test:vitest",
 		"check": "vp check",
 		"schemas:generate": "UPDATE_SCHEMAS=1 vp test internal-schemas.spec",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "tsrs --noEmit"
 	},
 	"dependencies": {
 		"@marimo-hub/host-protocol": "workspace:*",

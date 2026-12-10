@@ -29,7 +29,7 @@
 		"build": "vp pack",
 		"test": "vp run test:vitest",
 		"check": "vp check",
-		"typecheck": "tsc --noEmit",
+		"typecheck": "tsrs --noEmit",
 		"generate": "node scripts/generate.mjs && vp fmt src/generated.ts src/samples.ts"
 	},
 	"devDependencies": {

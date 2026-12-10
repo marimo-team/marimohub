@@ -16,7 +16,7 @@
 		"test": "vp run test:vitest",
 		"test:coverage": "vp test --coverage",
 		"check": "vp check",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "tsrs --noEmit"
 	},
 	"dependencies": {
 		"@aws-sdk/client-s3": "catalog:",

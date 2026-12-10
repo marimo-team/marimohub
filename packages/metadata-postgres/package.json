@@ -18,7 +18,7 @@
 		"build": "vp pack",
 		"test": "vp run test:vitest",
 		"check": "vp check",
-		"typecheck": "tsc --noEmit",
+		"typecheck": "tsrs --noEmit",
 		"schema:generate": "node scripts/generate-schema.mjs && vp fmt src/schema.ts",
 		"test:local": "node scripts/test-local.mjs"
 	},
