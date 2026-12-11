@@ -3,9 +3,7 @@
 # All targets require --build-context notebook_bridge=packages/notebook-bridge
 # from the repository root. See README.md for the complete build command.
 
-# Held at 3.13: pyiceberg (in the acceptance image) has no cp314 wheel yet, so
-# 3.14 forces a source build that needs a compiler absent from -slim.
-FROM python:3.13-slim@sha256:2d44738ebf4ce5f63b9d9ea871e9c7cfdc0426f7b0c97cac915fd88ded1d86bb AS base
+FROM python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS base
 
 ARG MARIMO_VERSION=0.26.1
 ENV MARIMO_VERSION=${MARIMO_VERSION}
@@ -72,15 +70,15 @@ RUN cd /tmp \
  && rm -rf /tmp/base \
  && chown -R appuser:appuser /opt/marimohub
 
-# uv compiles installed packages, but not the interpreter's standard library.
-RUN python3 -m compileall -j 0 -q /usr/local/lib/python3.13 || true
-
 COPY --from=notebook_bridge src/runtime.generated.ts /tmp/notebook-bridge.ts
 COPY --chmod=755 marimohub /usr/local/bin/marimohub
 COPY install-bridge.py /tmp/install-bridge.py
 RUN python3 /tmp/install-bridge.py /tmp/notebook-bridge.ts \
  && rm /tmp/install-bridge.py /tmp/notebook-bridge.ts \
  && chown -R appuser:appuser /opt/marimohub/venv/lib/python*/site-packages/marimohub*
+
+# Also compile the standard library and any files added after uv installed dependencies.
+RUN python3 -m compileall -q -j 4 /usr/local/lib/python3.14 "$UV_PROJECT_ENVIRONMENT/lib/python3.14"
 
 ENV VIRTUAL_ENV=/opt/marimohub/venv \
     PATH=/opt/marimohub/venv/bin:$PATH
@@ -108,7 +106,8 @@ RUN mkdir -p "$HOME/.claude/skills" \
 
 WORKDIR /workspace
 
-CMD ["sh", "-lc", "umask 077; python3 -c \"import secrets; print('mhub_kernel_' + secrets.token_urlsafe(32))\" > /tmp/.marimohub-kernel-token; exec marimo --quiet edit notebook.py --convert --headless --token --token-password-file /tmp/.marimohub-kernel-token --host 0.0.0.0 --port 2718"]
+COPY start-editor.py /opt/marimohub/start-editor.py
+CMD ["sh", "-lc", "exec python /opt/marimohub/start-editor.py --quiet edit notebook.py --convert --headless --token --token-password-file /tmp/.marimohub-kernel-token --host 0.0.0.0 --port 2718"]
 
 FROM base AS vscode
 

@@ -115,11 +115,11 @@ dependencies = ["polars", "narwhals"]
 TOML
 }
 
-provision_python314_notebook() { # $1 = container id; $2 = image marimo version
+provision_python312_notebook() { # $1 = container id; $2 = image marimo version
 	local marimo_version="$2"
 	docker exec -i "$1" sh -lc 'cd /workspace && cat > notebook.py' <<PY
 # /// script
-# requires-python = ">=3.14"
+# requires-python = "==3.12.*"
 # dependencies = ["click", "marimo!=${marimo_version}"]
 # ///
 
@@ -127,9 +127,9 @@ import marimo
 PY
 	docker exec -i "$1" sh -lc 'cd /workspace && cat > pyproject.toml' <<'TOML'
 [project]
-name = "python-314-notebook"
+name = "python-312-notebook"
 version = "0.1.0"
-requires-python = ">=3.14"
+requires-python = "==3.12.*"
 dependencies = ["requests"]
 TOML
 }
@@ -197,7 +197,7 @@ got="$(docker run --rm "$IMAGE" sh -lc 'cd /workspace && uv run --no-sync python
 [ "$got" = "$mv" ] || fail "pre-installed marimo is ${got:-none}, expected pinned $mv"
 ok "marimo pinned to $mv (pre-installed; launch never upgrades it)"
 
-# --- 2c. a requires-python bump replaces the warm env; marimo is image-owned -
+# --- 2c. a different requires-python replaces the warm env; marimo is image-owned -
 # Mirrors the active setup steps in marimoLaunch.ts (`uv sync
 # --no-install-package marimo`, then script pins with `--prune marimo`): the
 # image must let uv replace the whole environment (writable env parent), and
@@ -206,7 +206,7 @@ ok "marimo pinned to $mv (pre-installed; launch never upgrades it)"
 # put a different marimo there.
 echo "==> 2c. Python-version replacement (marimo stays image-owned)"
 cid="$(run_detached "$IMAGE" sleep infinity)"
-provision_python314_notebook "$cid" "$mv"
+provision_python312_notebook "$cid" "$mv"
 docker exec "$cid" sh -lc '
 	set -e
 	cd /workspace
@@ -217,10 +217,10 @@ docker exec "$cid" sh -lc '
 	uv pip install --python "$UV_PROJECT_ENVIRONMENT" \
 		-r "$UV_PROJECT_ENVIRONMENT/marimohub-script-requirements.txt"
 	uv run --no-sync python -c \
-		"import click,requests,sys; assert sys.version_info[:2] >= (3,14)"
+		"import click,requests,sys; assert sys.version_info[:2] == (3,12)"
 	! uv run --no-sync python -c "import marimo" 2>/dev/null
-' || fail "requires-python bump: env not replaced, script pins failed, or marimo leaked into the replaced env"
-ok "uv replaces the env for requires-python >= 3.14; marimo stays image-owned (never reinstalled)"
+' || fail "requires-python constraint: env not replaced, script pins failed, or marimo leaked into the replaced env"
+ok "uv replaces the env for requires-python ==3.12.*; marimo stays image-owned (never reinstalled)"
 docker rm -f "$cid" >/dev/null 2>&1
 
 # --- 3. provisioner flow: kernel serves HTTP 200 on 2718 ---------------------
@@ -251,7 +251,8 @@ docker rm -f "$cid" >/dev/null 2>&1
 echo "==> 5. Default CMD (bare docker run)"
 cid="$(run_detached -p 127.0.0.1:2720:2718 "$IMAGE")"
 default_token="$(read_kernel_token "$cid" || true)"
-[ -n "$default_token" ] || fail "default CMD did not create its kernel token file"
+[[ "$default_token" =~ ^mhub_kernel_[A-Za-z0-9_-]{43}$ ]] || fail "default CMD did not create a valid kernel token"
+[ "$(docker exec "$cid" stat -c %a "$KERNEL_TOKEN_FILE")" = 600 ] || fail "kernel token file must be private"
 wait_http_200 2720 "$default_token" || { docker logs "$cid" 2>&1 | tail -20 || true; fail "default CMD did not serve authenticated HTTP 200"; }
 ! docker logs "$cid" 2>&1 | grep -q 'access_token=' || fail "default CMD exposed its kernel token in container logs"
 ok "bare 'docker run' starts an authenticated kernel without logging its token"
