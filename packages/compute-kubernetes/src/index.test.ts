@@ -1603,7 +1603,7 @@ describe('HTTP control', () => {
 		const token = vi.mocked(world.client.ensureControlSecret).mock.calls[0][3];
 		expect(token).toMatch(/^[0-9a-f]{64}$/);
 		const [url, init] = request.mock.calls.at(-1)!;
-		expect(url).toBe('http://[fd00::2]:2717/shell');
+		expect(url).toBe('https://[fd00::2]:2717/shell');
 		expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
 		expect(JSON.parse(String(init?.body))).toMatchObject({ stdinBase64: '/wA=', login: false });
 		expect(world.execCalls).toEqual([]);

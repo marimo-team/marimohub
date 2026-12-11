@@ -33,7 +33,7 @@ try {
 		...config,
 		agentSecret: randomBytes(32).toString('hex'),
 	});
-	await assert.rejects(wrongKey.connectExisting(id).ready(), { status: 401 });
+	await assert.rejects(wrongKey.connectExisting(id).ready(), /TLS authentication failed/);
 	const reconnected = new KubernetesCompute(config).connectExisting(id);
 	const file = await reconnected.readFileBounded('/workspace/data.bin', {
 		maxBytes: bytes.length,

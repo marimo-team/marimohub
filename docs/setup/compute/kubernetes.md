@@ -42,15 +42,14 @@ Set `MARIMOHUB_COMPUTE_KUBERNETES_CONTROL=http` and supply the same random
 maintenance replica. Drain sessions and warm pools before changing modes or rotating the secret.
 
 - **Image.** Use an agent-enabled sandbox image for every compute profile. Custom images
-  need Python 3, `/usr/bin/tini`, and an executable copy of
+  need Python 3.13+ with OpenSSL PSK support, `/usr/bin/tini`, and an executable copy of
   `packages/compute-fargate/agent/fargate_agent.py` at `/usr/local/bin/marimohub-sandbox-agent`.
 - **RBAC.** Replace the example Role’s `pods/exec` rule with
   `{ apiGroups: [''], resources: ['secrets'], verbs: ['create'] }`. Each kernel Pod owns
   its immutable token Secret. Keep kernel ServiceAccounts isolated from other Pods and Secrets.
   Both exposure modes require Service permissions.
 - **Network.** Allow only API and maintenance Pods to reach kernel Pod IPs on TCP 2717.
-  Bearer tokens travel over private HTTP. Use trusted networking or an authenticated,
-  encrypted mesh. Adapt the [proxy NetworkPolicy](https://github.com/marimo-team/marimohub/blob/main/examples/kubernetes/http-control/proxy-networkpolicy.yaml)
+  The agent uses TLS with a per-Pod pre-shared key to authenticate both peers before sending commands. Adapt the [proxy NetworkPolicy](https://github.com/marimo-team/marimohub/blob/main/examples/kubernetes/http-control/proxy-networkpolicy.yaml)
   for your labels and surface ports, and verify your cluster enforces it. For subdomain
   exposure, allow the ingress controller on notebook and surface ports only. Check all
   policies selecting kernel Pods because their allowances combine.

@@ -1,9 +1,9 @@
+import { requestSandboxAgent } from '@marimo-hub/compute-commons/agent';
 import { validateAgentSecret } from '@marimo-hub/compute-commons/node';
 import { randomUUID } from 'node:crypto';
 import {
 	readBoundedFile,
 	AgentHttpError,
-	requestSandboxAgent,
 	agentResponseBudget,
 	validateOutputBudget,
 	buildFindFilesCommand,
@@ -473,6 +473,7 @@ class FargateSandboxInstance implements SandboxInstance {
 	): Promise<unknown> {
 		return requestSandboxAgent({
 			ip: privateIp,
+			transport: 'http',
 			port: this.agentPort,
 			token: this.agentToken,
 			path,

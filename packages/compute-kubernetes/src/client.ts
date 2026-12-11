@@ -125,13 +125,17 @@ export function podManifest(o: EnsureSandboxOptions): V1Pod {
 	const env = o.httpControl
 		? [
 				...(kernel?.env ?? []).filter(
-					({ name }) => !['MARIMOHUB_AGENT_TOKEN', 'MARIMOHUB_AGENT_PORT'].includes(name),
+					({ name }) =>
+						!['MARIMOHUB_AGENT_TOKEN', 'MARIMOHUB_AGENT_PORT', 'MARIMOHUB_AGENT_BIND_IP'].includes(
+							name,
+						),
 				),
 				{
 					name: 'MARIMOHUB_AGENT_TOKEN',
 					valueFrom: { secretKeyRef: { name: `mh-control-${randomUUID()}`, key: 'token' } },
 				},
 				{ name: 'MARIMOHUB_AGENT_PORT', value: String(CONTROL_PORT) },
+				{ name: 'MARIMOHUB_AGENT_BIND_IP', valueFrom: { fieldRef: { fieldPath: 'status.podIP' } } },
 			]
 		: kernel?.env;
 	return {

@@ -1,9 +1,9 @@
 /** Native kernel Pods with exec or HTTP control. Reconnect uses the sandbox ID to find the same Pod. */
+import { requestSandboxAgent } from '@marimo-hub/compute-commons/agent';
 import { deriveAgentToken, validateAgentSecret } from '@marimo-hub/compute-commons/node';
 import { isIP } from 'node:net';
 import { isRecord } from '@marimo-hub/core/validation';
 import {
-	requestSandboxAgent,
 	AGENT_PROTOCOL_VERSION,
 	AGENT_TRANSPORT_GRACE_MS,
 	agentResponseBudget,
@@ -510,12 +510,20 @@ class KubernetesSandboxInstance implements SandboxInstance {
 			result = await requestSandboxAgent({
 				ip: podIP,
 				port: CONTROL_PORT,
+				transport: 'pod-tls',
 				token: this.controlToken,
 				path: '/health',
 				timeoutMs: 1000,
 				maxResponseBytes: 4096,
 			});
 		} catch (error) {
+			if (
+				error instanceof Error &&
+				isRecord(error.cause) &&
+				typeof error.cause.code === 'string' &&
+				error.cause.code.startsWith('ERR_SSL_')
+			)
+				throw new Error('Kubernetes sandbox TLS authentication failed', { cause: error });
 			if (error instanceof SyntaxError)
 				throw new Error('Incompatible Kubernetes sandbox control agent: invalid health response', {
 					cause: error,
@@ -615,6 +623,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 				const result = await requestSandboxAgent({
 					ip: this.bootInfo!.podIP!,
 					port: CONTROL_PORT,
+					transport: 'pod-tls',
 					token: this.controlToken!,
 					path: '/shell',
 					timeoutMs: timeout ? timeout + AGENT_TRANSPORT_GRACE_MS : 0,

@@ -1,8 +1,10 @@
 import base64
+import http.client
 import importlib.util
 import json
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -78,6 +80,31 @@ class AgentTest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as failure:
             urllib.request.urlopen(request, timeout=5)
         self.assertEqual(failure.exception.code, 401)
+
+    @unittest.skipUnless(socket.has_ipv6 and getattr(ssl, "HAS_PSK", False), "requires IPv6 and TLS-PSK")
+    def test_pod_health_over_ipv6_tls(self):
+        token = "ab" * 32
+        with AgentServer(("::1", 0), AgentState(token), tls_context=_agent_module.pod_tls_context(token)) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                context.check_hostname = False
+                context.verify_mode = ssl.CERT_NONE
+                context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
+                context.set_ciphers("ECDHE-PSK-CHACHA20-POLY1305")
+                context.set_psk_client_callback(lambda hint: ("marimohub", bytes.fromhex(token)))
+                connection = http.client.HTTPSConnection("::1", server.server_port, context=context, timeout=3)
+                try:
+                    connection.request("GET", "/health", headers={"Authorization": f"Bearer {token}"})
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertTrue(json.load(response)["ok"])
+                finally:
+                    connection.close()
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_shell_preserves_stdin_exit_code_and_output_budget(self):
         data = b"binary\x00\xff"

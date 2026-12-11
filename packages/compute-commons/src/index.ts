@@ -842,5 +842,4 @@ export {
 	AGENT_TRANSPORT_GRACE_MS,
 	agentResponseBudget,
 	AgentHttpError,
-	requestSandboxAgent,
 } from './agent';

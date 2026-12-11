@@ -12,6 +12,7 @@ import os
 import secrets
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -575,19 +576,36 @@ class AgentHandler(http.server.BaseHTTPRequestHandler):
 
 
 class AgentServer(http.server.ThreadingHTTPServer):
-    def __init__(self, address: tuple[str, int], state: AgentState):
+    def __init__(
+        self, address: tuple[str, int], state: AgentState, *, tls_context: ssl.SSLContext | None = None
+    ):
+        self.address_family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
         super().__init__(address, AgentHandler)
+        if tls_context:
+            self.socket = tls_context.wrap_socket(
+                self.socket, server_side=True, do_handshake_on_connect=False
+            )
         self.state = state
         self.daemon_threads = True
 
 
-def run_server(host: str = "0.0.0.0", port: int | None = None, token: str | None = None) -> None:
+def pod_tls_context(token: str) -> ssl.SSLContext:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
+    context.set_ciphers("ECDHE-PSK-CHACHA20-POLY1305")
+    key = bytes.fromhex(token)
+    context.set_psk_server_callback(lambda identity: key if identity == "marimohub" else b"")
+    return context
+
+
+def run_server(
+    host: str = "0.0.0.0", port: int | None = None, token: str | None = None, *, pod: bool = False
+) -> None:
     selected_port = port if port is not None else int(os.environ.get("MARIMOHUB_AGENT_PORT", "2717"))
-    server = AgentServer((host, selected_port), AgentState(token))
-    try:
+    state = AgentState(token)
+    context = pod_tls_context(state.token) if pod else None
+    with AgentServer((host, selected_port), state, tls_context=context) as server:
         server.serve_forever()
-    finally:
-        server.server_close()
 
 
 def check_health(host: str = "127.0.0.1", port: int | None = None, token: str | None = None) -> bool:
@@ -612,10 +630,13 @@ def check_health(host: str = "127.0.0.1", port: int | None = None, token: str | 
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--token-fd":
+    if len(sys.argv) == 3 and sys.argv[1] in {"--token-fd", "--pod-token-fd"}:
         with os.fdopen(int(sys.argv[2]), "rb") as token_stream:
             inherited_token = token_stream.read().decode("utf-8")
-        run_server(token=inherited_token)
+        if sys.argv[1] == "--pod-token-fd":
+            run_server(host=os.environ["MARIMOHUB_AGENT_BIND_IP"], token=inherited_token, pod=True)
+        else:
+            run_server(token=inherited_token)
         raise SystemExit(0)
     use_init = sys.argv[1:] == ["--init"]
     if sys.argv[1:] and not use_init:
@@ -634,7 +655,8 @@ if __name__ == "__main__":
         environment = dict(os.environ)
         environment.pop("MARIMOHUB_AGENT_TOKEN", None)
         environment.pop("MARIMOHUB_AGENT_SECRET", None)
-        command = [sys.executable, os.path.abspath(__file__), "--token-fd", str(token_fd)]
+        token_flag = "--pod-token-fd" if use_init else "--token-fd"
+        command = [sys.executable, os.path.abspath(__file__), token_flag, str(token_fd)]
         # PID 1's initial environment is visible through /proc even after unsetenv.
         if use_init:
             command = ["/usr/bin/tini", "--", *command]

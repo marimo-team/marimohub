@@ -21,7 +21,7 @@ EOF_HUB
 mkdir "$build_dir/kernel"
 cp packages/compute-fargate/agent/fargate_agent.py "$build_dir/kernel/"
 cat > "$build_dir/kernel/Dockerfile" <<EOF_KERNEL
-FROM python:3.12-slim
+FROM python:3.13-slim
 RUN apt-get update && apt-get install -y --no-install-recommends tini && pip install --no-cache-dir marimo==$(node scripts/marimo-version.mjs)
 WORKDIR /workspace
 COPY --chmod=755 fargate_agent.py /usr/local/bin/marimohub-sandbox-agent
