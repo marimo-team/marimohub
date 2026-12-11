@@ -322,6 +322,8 @@ Native Kubernetes creates one keep-alive Pod and Service per session through `@k
 | `MARIMOHUB_COMPUTE_KUBERNETES_POD_TEMPLATE_FILE` | Path to a YAML or JSON partial Pod manifest, read at startup for new kernel Pods. Explicit configuration overrides template values. See [pod templates](./compute.md#pod-templates) for an example, precedence, and compatibility limits. | — | — | `/etc/marimohub/kernel-pod.yaml` |
 | `MARIMOHUB_COMPUTE_KUBERNETES_SERVICE_ACCOUNT` | ServiceAccount the kernel Pod runs as. Omit for the namespace default. | — | — | `marimo-kernel` |
 | `MARIMOHUB_COMPUTE_KUBERNETES_IMAGE_PULL_SECRET` | `imagePullSecrets` name for pulling a private kernel image. | — | — | `regcred` |
+| `MARIMOHUB_COMPUTE_KUBERNETES_CONTROL` | Use pods/exec (exec) or the private sandbox agent (http). | — | `exec` | — |
+| `MARIMOHUB_COMPUTE_KUBERNETES_AGENT_SECRET` 🔒 | Required for HTTP control. At least 32 bytes, shared by all hub replicas. | — | — | — |
 | `MARIMOHUB_COMPUTE_KUBERNETES_IMAGE_PULL_POLICY` | Kernel-container `imagePullPolicy`: `Always`, `IfNotPresent`, or `Never`. Defaults like Kubernetes: `Always` for a `:latest`/untagged image, `IfNotPresent` for a pinned tag or digest. Pin the image to skip the per-start registry round-trip. | — | `Always for :latest, else IfNotPresent` | `Always` |
 | `MARIMOHUB_COMPUTE_KUBERNETES_CPU` | CPU requested for each kernel Pod (Kubernetes quantity). | — | — | `2` |
 | `MARIMOHUB_COMPUTE_KUBERNETES_MEMORY` | Memory requested for each kernel Pod (Kubernetes quantity). | — | — | `4Gi` |

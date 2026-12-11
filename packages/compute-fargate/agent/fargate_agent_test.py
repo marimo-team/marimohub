@@ -79,6 +79,44 @@ class AgentTest(unittest.TestCase):
             urllib.request.urlopen(request, timeout=5)
         self.assertEqual(failure.exception.code, 401)
 
+    def test_shell_preserves_stdin_exit_code_and_output_budget(self):
+        data = b"binary\x00\xff"
+        _, result = self.request("POST", "/shell", {
+            "command": "base64; exit 7", "stdinBase64": base64.b64encode(data).decode(),
+        })
+        self.assertEqual(result["exitCode"], 7)
+        self.assertEqual(base64.b64decode(result["stdout"]), data)
+        _, result = self.request("POST", "/shell", {"command": "printf toolong", "maxOutputBytes": 2})
+        self.assertTrue(result["truncated"])
+
+    def test_shell_rejects_invalid_requests_before_spawn(self):
+        cases = [
+            ({"command": "true", "stdinBase64": "%%%"}, TOKEN, 400),
+            ({"command": "true", "maxOutputBytes": -1}, TOKEN, 400),
+            ({"command": "true", "timeoutMs": -1}, TOKEN, 400),
+            ({"command": "true"}, "incorrect", 401),
+        ]
+        for payload, token, status in cases:
+            with self.subTest(payload=payload, status=status), mock.patch.object(
+                _agent_module.subprocess, "Popen"
+            ) as spawn:
+                with self.assertRaises(urllib.error.HTTPError) as failure:
+                    self.request("POST", "/shell", payload, token=token)
+                self.assertEqual(failure.exception.code, status)
+                spawn.assert_not_called()
+
+    def test_shell_enforces_body_limit_before_execution(self):
+        with mock.patch.object(_agent_module, "MAX_SHELL_BODY_BYTES", 8):
+            with self.assertRaises(urllib.error.HTTPError) as failure:
+                self.request("POST", "/shell", {"command": "true"})
+            self.assertEqual(failure.exception.code, 413)
+
+    def test_shell_accepts_zero_output_and_times_out_a_command(self):
+        _, result = self.request("POST", "/shell", {"command": "cat", "stdinBase64": "", "maxOutputBytes": 0})
+        self.assertEqual((result["exitCode"], result["stdout"], result["stderr"]), (0, "", ""))
+        _, result = self.request("POST", "/shell", {"command": "sleep 5", "timeoutMs": 20})
+        self.assertEqual(result["exitCode"], 124)
+
     def test_exec_binary_and_timeout(self):
         status, body = self.request("POST", "/exec", {"command": "printf '\\377'", "cwd": os.getcwd()})
         self.assertEqual(status, 200)

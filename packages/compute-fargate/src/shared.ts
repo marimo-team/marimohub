@@ -1,4 +1,4 @@
-import { createHash, createHmac } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type {
 	ActiveSandbox,
 	ComputeResources,
@@ -6,12 +6,15 @@ import type {
 } from '@marimo-hub/core/ports/sandbox';
 import type { SandboxExposureMode } from '@marimo-hub/core/ports/sandbox-exposure';
 
-export const FARGATE_PROTOCOL_VERSION = 2;
-export const DEFAULT_AGENT_PORT = 2717;
+export {
+	AGENT_PROTOCOL_VERSION as FARGATE_PROTOCOL_VERSION,
+	DEFAULT_AGENT_PORT,
+	AGENT_TRANSPORT_GRACE_MS,
+} from '@marimo-hub/compute-commons';
+export { deriveAgentToken } from '@marimo-hub/compute-commons/node';
 export const DEFAULT_KERNEL_PORT = 2718;
 export const DEFAULT_READY_TIMEOUT_MS = 120_000;
 export const AGENT_HEALTH_TIMEOUT_MS = 2_000;
-export const AGENT_TRANSPORT_GRACE_MS = 1_000;
 export const DEFAULT_CONTAINER_NAME = 'marimo';
 export const DEFAULT_IMAGE_KEY = 'default';
 export const MAX_AGENT_BODY_BYTES = 40 * 1024 * 1024;
@@ -249,13 +252,6 @@ export function deterministicClientToken(
 		.update(`${owner}\0${sandboxId}\0${generation}`)
 		.digest('hex')
 		.slice(0, 48)}`;
-}
-
-export function deriveAgentToken(masterSecret: string, sandboxId: string): string {
-	if (Buffer.byteLength(masterSecret, 'utf8') < 32) {
-		throw new Error('Fargate agent secret must be at least 32 bytes');
-	}
-	return createHmac('sha256', masterSecret).update(sandboxId).digest('hex');
 }
 
 export function tagMap(

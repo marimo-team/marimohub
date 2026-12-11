@@ -1,7 +1,6 @@
 # syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
 
-# All targets require --build-context notebook_bridge=packages/notebook-bridge
-# from the repository root. See README.md for the complete build command.
+# See README.md for the named build contexts.
 
 # Held at 3.13: pyiceberg (in the acceptance image) has no cp314 wheel yet, so
 # 3.14 forces a source build that needs a compiler absent from -slim.
@@ -19,7 +18,7 @@ ARG CACHE_EPOCH
 
 # BuildKit only misses the cache at an ARG's first use, so the value must appear in this command.
 RUN echo "cache epoch: ${CACHE_EPOCH:-unset}" \
- && apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates locales \
+ && apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates locales tini \
  && sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen \
  && locale-gen \
  && rm -rf /var/lib/apt/lists/*
@@ -76,6 +75,7 @@ RUN cd /tmp \
 RUN python3 -m compileall -j 0 -q /usr/local/lib/python3.13 || true
 
 COPY --from=notebook_bridge src/runtime.generated.ts /tmp/notebook-bridge.ts
+COPY --from=sandbox_agent --chmod=755 fargate_agent.py /usr/local/bin/marimohub-sandbox-agent
 COPY --chmod=755 marimohub /usr/local/bin/marimohub
 COPY install-bridge.py /tmp/install-bridge.py
 RUN python3 /tmp/install-bridge.py /tmp/notebook-bridge.ts \

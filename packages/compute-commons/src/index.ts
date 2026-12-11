@@ -835,3 +835,12 @@ export function base64Encode(bytes: Uint8Array): string {
 	}
 	return btoa(binary);
 }
+
+export {
+	AGENT_PROTOCOL_VERSION,
+	DEFAULT_AGENT_PORT,
+	AGENT_TRANSPORT_GRACE_MS,
+	agentResponseBudget,
+	AgentHttpError,
+	requestSandboxAgent,
+} from './agent';

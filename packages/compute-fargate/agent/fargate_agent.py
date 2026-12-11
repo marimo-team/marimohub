@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Small authenticated control agent for a private ECS Fargate task."""
+"""Small authenticated control agent for a private sandbox."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -26,6 +27,8 @@ MAX_BODY_BYTES = 40 * 1024 * 1024
 MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_WRITE_BATCH_BYTES = 8 * 1024 * 1024
 MAX_OUTPUT_BYTES = ((MAX_FILE_BYTES + 2) // 3) * 4
+MAX_SHELL_BODY_BYTES = 90 * 1024 * 1024
+MAX_SHELL_OUTPUT_BYTES = 96 * 1024 * 1024
 MAX_LOG_BYTES = 64 * 1024
 
 
@@ -294,30 +297,48 @@ class AgentState:
             self.forced.update(forced)
             self.defaults.update(defaults)
 
-    def execute(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, payload: dict[str, Any], shell: bool = False) -> dict[str, Any]:
         command = payload.get("command")
         if not isinstance(command, str) or not command:
             raise AgentError(400, "command is required")
-        cwd = payload.get("cwd", "/workspace")
+        cwd = os.getcwd() if shell else payload.get("cwd", "/workspace")
         if not isinstance(cwd, str):
             raise AgentError(400, "cwd must be a string")
+        limit = MAX_OUTPUT_BYTES
+        if shell:
+            requested = payload.get("maxOutputBytes", MAX_SHELL_OUTPUT_BYTES)
+            if type(requested) is not int or requested < 0:
+                raise AgentError(400, "invalid output limit")
+            limit = min(requested, MAX_SHELL_OUTPUT_BYTES)
         timeout = _bounded_timeout(payload.get("timeoutMs"))
+        input_file = None
         try:
+            if shell and "stdinBase64" in payload:
+                try:
+                    data = base64.b64decode(payload["stdinBase64"], validate=True)
+                except (ValueError, TypeError) as exc:
+                    raise AgentError(400, "invalid command input") from exc
+                input_file = tempfile.TemporaryFile()
+                input_file.write(data)
+                input_file.seek(0)
             process = subprocess.Popen(
-                ["sh", "-lc", command],
+                ["sh", "-lc" if not shell or payload.get("login") else "-c", command],
                 cwd=cwd,
                 env=self.environment(payload.get("env")),
-                stdin=subprocess.DEVNULL,
+                stdin=input_file if input_file else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 start_new_session=True,
             )
         except OSError as exc:
             raise AgentError(400, f"could not execute command: {exc.strerror or 'spawn failed'}") from exc
+        finally:
+            if input_file is not None:
+                input_file.close()
         if process.stdout is None or process.stderr is None:
             raise AgentError(500, "could not capture command output")
-        stdout_capture = _BoundedCapture(process.stdout, MAX_OUTPUT_BYTES, False)
-        stderr_capture = _BoundedCapture(process.stderr, MAX_OUTPUT_BYTES, False)
+        stdout_capture = _BoundedCapture(process.stdout, limit, False)
+        stderr_capture = _BoundedCapture(process.stderr, limit, False)
         deadline = time.monotonic() + timeout if timeout else None
         code = _wait_process(process, timeout)
         for capture in (stdout_capture, stderr_capture):
@@ -333,6 +354,7 @@ class AgentState:
                 "exitCode": code,
                 "stdout": "",
                 "stderr": "command output exceeds the agent limit",
+                "truncated": True,
             }
         output = stdout_capture.read()
         error = stderr_capture.read()
@@ -368,7 +390,7 @@ class AgentHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _body(self) -> dict[str, Any]:
+    def _body(self, limit: int = MAX_BODY_BYTES) -> dict[str, Any]:
         value = self.headers.get("Content-Length")
         if value is None:
             raise AgentError(411, "Content-Length is required")
@@ -376,7 +398,7 @@ class AgentHandler(http.server.BaseHTTPRequestHandler):
             length = int(value)
         except ValueError as exc:
             raise AgentError(400, "invalid Content-Length") from exc
-        if length < 0 or length > MAX_BODY_BYTES:
+        if length < 0 or length > limit:
             raise AgentError(413, "request body exceeds the agent limit")
         raw = self.rfile.read(length)
         if len(raw) != length:
@@ -397,7 +419,10 @@ class AgentHandler(http.server.BaseHTTPRequestHandler):
         self._auth()
         path, _, query = self.path.partition("?")
         if method == "GET" and path == "/health":
-            self._json(200, {"ok": True, "protocolVersion": PROTOCOL_VERSION, "agentVersion": "1"})
+            self._json(200, {"ok": True, "protocolVersion": PROTOCOL_VERSION, "agentVersion": "1", "shellExec": True})
+            return
+        if method == "POST" and path == "/shell":
+            self._json(200, self.state.execute(self._body(MAX_SHELL_BODY_BYTES), shell=True))
             return
         if method == "POST" and path in {"/exec", "/exec-stream"}:
             self._json(200, self.state.execute(self._body()))
@@ -592,8 +617,9 @@ if __name__ == "__main__":
             inherited_token = token_stream.read().decode("utf-8")
         run_server(token=inherited_token)
         raise SystemExit(0)
-    if sys.argv[1:]:
-        raise SystemExit("usage: fargate_agent.py")
+    use_init = sys.argv[1:] == ["--init"]
+    if sys.argv[1:] and not use_init:
+        raise SystemExit("usage: fargate_agent.py [--init]")
     token = os.environ.get("MARIMOHUB_AGENT_TOKEN", "")
     encoded_token = token.encode("utf-8")
     if len(encoded_token) > 4096:
@@ -608,10 +634,10 @@ if __name__ == "__main__":
         environment = dict(os.environ)
         environment.pop("MARIMOHUB_AGENT_TOKEN", None)
         environment.pop("MARIMOHUB_AGENT_SECRET", None)
-        os.execve(
-            sys.executable,
-            [sys.executable, os.path.abspath(__file__), "--token-fd", str(token_fd)],
-            environment,
-        )
+        command = [sys.executable, os.path.abspath(__file__), "--token-fd", str(token_fd)]
+        # PID 1's initial environment is visible through /proc even after unsetenv.
+        if use_init:
+            command = ["/usr/bin/tini", "--", *command]
+        os.execve(command[0], command, environment)
     finally:
         os.close(token_fd)

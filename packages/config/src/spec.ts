@@ -1236,6 +1236,19 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						example: 'regcred',
 					},
 					{
+						id: 'MARIMOHUB_COMPUTE_KUBERNETES_CONTROL',
+						name: 'Kubernetes control mode',
+						description: 'Use pods/exec (exec) or the private sandbox agent (http).',
+						default: 'exec',
+					},
+					{
+						id: 'MARIMOHUB_COMPUTE_KUBERNETES_AGENT_SECRET',
+						name: 'Kubernetes agent master secret',
+						description:
+							'Required for HTTP control. At least 32 bytes, shared by all hub replicas.',
+						secret: true,
+					},
+					{
 						id: 'MARIMOHUB_COMPUTE_KUBERNETES_IMAGE_PULL_POLICY',
 						name: 'Kubernetes image pull policy',
 						description:

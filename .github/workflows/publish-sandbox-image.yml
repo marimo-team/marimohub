@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'images/marimo-sandbox/**'
+      - 'packages/compute-fargate/agent/fargate_agent.py'
       - 'examples/sandbox-image/acceptance-test.sh'
       - 'packages/notebook-bridge/src/runtime.generated.ts'
       # Surface env names are a contract with the bundled marimo-pair skill.
@@ -14,6 +15,7 @@ on:
   pull_request:
     paths:
       - 'images/marimo-sandbox/**'
+      - 'packages/compute-fargate/agent/fargate_agent.py'
       - 'examples/sandbox-image/acceptance-test.sh'
       - 'packages/notebook-bridge/src/runtime.generated.ts'
       # Surface env names are a contract with the bundled marimo-pair skill.
@@ -80,7 +82,9 @@ jobs:
         with:
           builder: ${{ steps.buildx.outputs.name }}
           context: images/marimo-sandbox
-          build-contexts: notebook_bridge=packages/notebook-bridge
+          build-contexts: |
+            notebook_bridge=packages/notebook-bridge
+            sandbox_agent=packages/compute-fargate/agent
           build-args: CACHE_EPOCH=${{ steps.epoch.outputs.value }}
           target: ${{ matrix.variant.target }}
           platforms: linux/${{ matrix.platform.arch }}
@@ -166,7 +170,9 @@ jobs:
         with:
           builder: ${{ steps.buildx.outputs.name }}
           context: images/marimo-sandbox
-          build-contexts: notebook_bridge=packages/notebook-bridge
+          build-contexts: |
+            notebook_bridge=packages/notebook-bridge
+            sandbox_agent=packages/compute-fargate/agent
           build-args: CACHE_EPOCH=${{ steps.epoch.outputs.value }}
           target: ${{ matrix.variant.target }}
           platforms: linux/${{ matrix.platform.arch }}

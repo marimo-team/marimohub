@@ -1,0 +1,21 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kernel-ingress
+  namespace: marimo-kernels
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: marimohub
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: marimohub
+          podSelector:
+            matchLabels:
+              app: marimohub
+      ports:
+        - { protocol: TCP, port: 2717 }
+        - { protocol: TCP, port: 2718 }
