@@ -14,6 +14,13 @@ docker build --build-context notebook_bridge=packages/notebook-bridge \
 ```
 
 For an optional target, add `--target vscode`, `--target opencode`, or `--target tools`.
+
+To try faster startup for a bare `docker run`, add `--target fast-start` to the build command.
+This experimental target starts the standalone editor in a precompiled Python 3.15 environment
+with lazy imports. Notebook cells run in the image's Python 3.13 environment with its data packages.
+The server environment includes marimo's core dependencies. Optional server integrations may need
+additional packages. Hub-provisioned sessions use their own launch command.
+
 The publish workflow and acceptance script supply the context automatically:
 
 ```sh
