@@ -2235,6 +2235,23 @@ export interface paths {
 		patch: operations['integrations.project.update'];
 		trace?: never;
 	};
+	'/api/v1/projects/{pid}/integrations/{iid}/inherited-settings': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		/** Read active inherited agent settings (project manager only) */
+		get: operations['integrations.project.inherited-settings'];
+		put?: never;
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	'/api/v1/projects/{pid}/integrations/{iid}/versions': {
 		parameters: {
 			query?: never;
@@ -22742,6 +22759,115 @@ export interface operations {
 			};
 			/** @description Precondition failed (If-Match did not match the current version) */
 			412: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Request body too large */
+			413: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Internal server error */
+			500: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Service unavailable */
+			503: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
+	'integrations.project.inherited-settings': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path: {
+				pid: string;
+				iid: string;
+			};
+			cookie?: never;
+		};
+		requestBody?: never;
+		responses: {
+			/** @description Inherited settings */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data:
+							| {
+									/** @enum {string} */
+									kind: 'agent_context';
+									instructions?: string;
+									skills?: {
+										name: string;
+										content: string;
+									}[];
+							  }
+							| {
+									/** @enum {string} */
+									kind: 'mcp_server';
+									allowed_tools?: {
+										name: string;
+									}[];
+									send_user_identity?: boolean;
+							  };
+					};
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
 				headers: {
 					[name: string]: unknown;
 				};

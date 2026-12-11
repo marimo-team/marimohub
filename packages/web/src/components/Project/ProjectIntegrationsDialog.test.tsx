@@ -185,6 +185,7 @@ function serverError() {
 }
 
 interface FetchOpts {
+	inheritedSettings?: () => Promise<Response> | Response;
 	kinds: IntegrationKind[] | null | 'error';
 	entries: IntegrationEntry[] | null | 'error';
 	details?: Record<string, IntegrationDetail>;
@@ -202,6 +203,7 @@ interface FetchOpts {
 
 /** Routes the dialog's list, detail, and probe requests through one mock. */
 function makeFetch({
+	inheritedSettings,
 	kinds,
 	entries,
 	details = {},
@@ -262,6 +264,9 @@ function makeFetch({
 					201,
 				);
 			}
+		}
+		if (url.endsWith('/inherited-settings') && method === 'GET') {
+			return inheritedSettings?.() ?? notFound();
 		}
 		if (url.includes(`/projects/${PID}/integrations/test`) && method === 'POST') {
 			return ok({ ok: true, latency_ms: 5 });
@@ -1118,6 +1123,94 @@ describe('ProjectIntegrationsPanel — enable/disable', () => {
 });
 
 describe('ProjectIntegrationsPanel — inherited org integrations', () => {
+	const tools = entry({ id: 'org-tools', name: 'tools', kind: 'mcp_server', scope: 'org' });
+	const team = entry({ scope: 'org', kind: 'agent_context', name: 'team' });
+
+	it('opens the read-only tool settings for an inherited MCP server', async () => {
+		const user = setupUser();
+		setup(
+			{},
+			{
+				kinds: [],
+				inheritedSettings: () =>
+					ok({ kind: 'mcp_server', allowed_tools: [{ name: 'search' }], send_user_identity: true }),
+				entries: [tools],
+			},
+		);
+		await user.click(await screen.findByRole('button', { name: 'View tools' }));
+		const dialog = within(await screen.findByRole('dialog', { name: 'tools' }));
+		expect(await dialog.findByText('search')).toBeInTheDocument();
+		expect(dialog.getByText('Yes')).toBeInTheDocument();
+		expect(dialog.queryByRole('button', { name: /save/i })).not.toBeInTheDocument();
+	});
+
+	it.each([403, 404, 503])(
+		'hides cached settings during a refetch and after HTTP %i',
+		async (status) => {
+			const user = setupUser();
+			const pending = deferred<Response>();
+
+			const { client } = setup(
+				{},
+				{ kinds: [], entries: [tools], inheritedSettings: () => pending.promise },
+			);
+			client.setQueryData(projectKeys.inheritedSettings(PID, tools.id), {
+				kind: 'mcp_server',
+				allowed_tools: [{ name: 'cached-tool' }],
+			});
+			await user.click(await screen.findByRole('button', { name: 'View tools' }));
+			const dialog = within(await screen.findByRole('dialog', { name: 'tools' }));
+			expect(dialog.queryByText('cached-tool')).not.toBeInTheDocument();
+			pending.resolve(
+				Response.json(
+					{ success: false, error: { code: 'UNAVAILABLE', message: 'Unavailable' } },
+					{ status },
+				),
+			);
+			expect(await dialog.findByRole('alert')).toHaveTextContent(
+				'Could not load inherited settings.',
+			);
+			expect(dialog.queryByText('cached-tool')).not.toBeInTheDocument();
+		},
+	);
+
+	it.each(['viewer', 'editor'] as const)('shows only the summary to a %s', async (role) => {
+		const inheritedSettings = vi.fn(() => ok({ kind: 'agent_context' }));
+		setup(
+			{ project: project({ your_role: role }) },
+			{
+				kinds: [],
+				inheritedSettings,
+				entries: [team],
+			},
+		);
+		expect(await screen.findByText('team')).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: 'View team' })).not.toBeInTheDocument();
+		expect(inheritedSettings).not.toHaveBeenCalled();
+	});
+
+	it('shows empty agent settings and keeps disabled and overridden settings closed', async () => {
+		const user = setupUser();
+
+		setup(
+			{},
+			{
+				kinds: [],
+				inheritedSettings: () => ok({ kind: 'agent_context' }),
+				entries: [
+					team,
+					{ ...team, id: 'disabled', name: 'disabled-tools', enabled: false, kind: 'mcp_server' },
+					{ ...team, id: 'shadowed', name: 'overridden-team', shadowed: true },
+				],
+			},
+		);
+		await screen.findByText('team');
+		expect(screen.queryAllByRole('button', { name: /^View / })).toHaveLength(1);
+		await user.click(screen.getByRole('button', { name: 'View team' }));
+		expect(await screen.findByText('No instructions configured.')).toBeInTheDocument();
+		expect(screen.getByText('No skills configured.')).toBeInTheDocument();
+	});
+
 	it('marks inherited entries and hides their controls, even for a project manager', async () => {
 		setup(
 			{},

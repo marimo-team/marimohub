@@ -106,6 +106,7 @@ export interface ProjectIntegrationsService {
 	secretSources(): IntegrationSecretSources;
 	list(projectId: ProjectId, options?: IntegrationListOptions): Promise<IntegrationEntry[]>;
 	get(projectId: ProjectId, id: IntegrationId): Promise<IntegrationDetail>;
+	getInheritedAgentDetail(projectId: ProjectId, id: IntegrationId): Promise<IntegrationDetail>;
 	create(
 		projectId: ProjectId,
 		input: CreateIntegrationInput,
