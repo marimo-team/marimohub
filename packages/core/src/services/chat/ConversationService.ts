@@ -29,6 +29,8 @@ import {
 	summarizeConversation,
 } from './schema';
 import type {
+	ChatRating,
+	FeedbackTarget,
 	Conversation,
 	ConversationContinuation,
 	ConversationMessage,
@@ -92,6 +94,27 @@ const DEFAULT_TITLE = 'New conversation';
 const FAILED_MESSAGE =
 	'The response stopped before it finished. Review tool activity and continue the saved task.';
 
+function assistantMessage(conversation: Conversation, messageId: string) {
+	return conversation.messages.find((item) => item.id === messageId && item.role === 'assistant');
+}
+
+function withoutFeedback(head: StoredConversation) {
+	return JSON.stringify({
+		...head,
+		feedback_targets: undefined,
+		messages: head.messages.map((message) => ({
+			...message,
+			metadata: { ...message.metadata, rating: undefined },
+		})),
+	});
+}
+
+function feedbackTarget(head: StoredConversation, expected: FeedbackTarget) {
+	return head.feedback_targets?.find(
+		(item) => item.traceId === expected.traceId && item.destinationId === expected.destinationId,
+	);
+}
+
 export class ConversationService {
 	private readonly leaseDurationMs: number;
 	private readonly stopPollMs: number;
@@ -150,11 +173,11 @@ export class ConversationService {
 		pid: ProjectId,
 		owner: UserId,
 		id: string,
-		change: (head: StoredConversation) => void,
+		change: (head: StoredConversation) => void | false,
 	): Promise<StoredConversation> {
 		return withCasRetry(this.bucket, async (cas) => {
 			const { key, body, conversation } = await this.read(pid, owner, id);
-			change(conversation);
+			if (change(conversation) === false) return conversation;
 			const next = StoredConversationSchema.parse(conversation);
 			await cas.put(key, JSON.stringify(next), { onlyIfEtagMatches: body.etag });
 			return next;
@@ -307,6 +330,82 @@ export class ConversationService {
 		const body = await this.bucket.get(paths.conversationAttachments(pid, owner, id) + file.id);
 		if (!body) throw new NotFoundError('Attachment not found');
 		return { file, bytes: await body.bytes() };
+	}
+
+	async rateMessage(
+		pid: ProjectId,
+		owner: UserId,
+		cid: string,
+		messageId: string,
+		rating: ChatRating | null,
+	) {
+		const head = await this.mutate(pid, owner, cid, (conversation) => {
+			const message = assistantMessage(conversation, messageId);
+			if (!message) throw new NotFoundError('Assistant message not found');
+			if (this.live(conversation.pending) && message === conversation.messages.at(-1))
+				throw new ConflictError('Wait for this response to finish');
+			message.metadata.rating = rating ?? undefined;
+		});
+		return {
+			targets: head.feedback_targets?.filter((target) => target.messageId === messageId) ?? [],
+		};
+	}
+
+	async recordTraceExport(pid: ProjectId, owner: UserId, cid: string, target: FeedbackTarget) {
+		let rating: ChatRating | undefined;
+		await this.mutate(pid, owner, cid, (conversation) => {
+			const reply = assistantMessage(conversation, target.messageId);
+			if (!reply || feedbackTarget(conversation, target)) {
+				rating = undefined;
+				return false;
+			}
+			rating = reply.metadata.rating;
+			(conversation.feedback_targets ??= []).push(target);
+		});
+		return rating;
+	}
+
+	async confirmFeedback(
+		pid: ProjectId,
+		owner: UserId,
+		cid: string,
+		expected: FeedbackTarget,
+		synced: FeedbackTarget['synced'],
+	) {
+		let accepted = false;
+		await this.mutate(pid, owner, cid, (head) => {
+			const target = feedbackTarget(head, expected);
+			const rating = head.messages.find((item) => item.id === expected.messageId)?.metadata.rating;
+			accepted =
+				!!target &&
+				!target.obsoleteId &&
+				target.synced?.id === expected.synced?.id &&
+				rating === synced?.rating;
+			if (accepted && target) {
+				target.obsoleteId = target.synced?.id;
+				target.synced = synced;
+			} else if (target && synced) {
+				(target.rejectedIds ??= []).push(synced.id);
+			}
+		});
+		return accepted;
+	}
+
+	async confirmFeedbackRemoval(
+		pid: ProjectId,
+		owner: UserId,
+		cid: string,
+		expected: FeedbackTarget,
+		id: string,
+	) {
+		await this.mutate(pid, owner, cid, (head) => {
+			const target = feedbackTarget(head, expected);
+			if (!target) return false;
+			if (target.obsoleteId === id) target.obsoleteId = undefined;
+			else if (target.rejectedIds?.includes(id))
+				target.rejectedIds = target.rejectedIds.filter((item) => item !== id);
+			else return false;
+		});
 	}
 
 	async setWorkingNotebook(
@@ -580,13 +679,34 @@ export class ConversationService {
 			if (staged.length > 0) await this.bucket.delete(staged);
 			throw error;
 		}
+		let claimMayHaveCommitted = false;
 		try {
-			await this.bucket.put(key, JSON.stringify(claimed), { onlyIfEtagMatches: body.etag });
+			let etag: string | undefined = body.etag;
+			const newMessages = claimed.messages.slice(previous.messages.length);
+			await withCasRetry(
+				this.bucket,
+				async (cas) => {
+					if (etag === undefined) {
+						const latest = await this.read(pid, owner, id);
+						if (withoutFeedback(latest.conversation) !== withoutFeedback(previous))
+							throw new ConflictError('Conversation changed; refresh and retry');
+						// Feedback can arrive while uploads are staged. Preserve it without admitting a competing turn.
+						claimed.feedback_targets = latest.conversation.feedback_targets;
+						claimed.messages = [...latest.conversation.messages, ...newMessages];
+						etag = latest.body.etag;
+					}
+					claimMayHaveCommitted = true;
+					await cas.put(key, JSON.stringify(claimed), { onlyIfEtagMatches: etag });
+				},
+				{
+					onConflict: () => {
+						etag = undefined;
+						claimMayHaveCommitted = false;
+					},
+				},
+			);
 		} catch (error) {
-			if (error instanceof PreconditionFailedError) {
-				if (staged.length > 0) await this.bucket.delete(staged);
-				throw new ConflictError('Conversation changed; refresh and retry');
-			}
+			if (!claimMayHaveCommitted && staged.length > 0) await this.bucket.delete(staged);
 			throw error;
 		}
 

@@ -1,5 +1,6 @@
 import { Millis } from '@marimo-hub/core/duration';
 import type { PersonalOAuthProfiles } from '@marimo-hub/core/ports/integrations';
+import type { ChatRating } from '@marimo-hub/core/chat';
 import type { ChatTraceBatch } from './chat/tracing';
 import { DEFAULT_MAX_QUEUED_RUNS_PER_JOB } from '@marimo-hub/core';
 import type { PromiseMemo } from '@marimo-hub/core/cache';
@@ -347,6 +348,7 @@ export interface PolicyConfig {
 	 */
 	allowedOrigins?: string[];
 	chatTraceEndpoints?: string[];
+	chatFeedback?: boolean;
 	chatTraceCaptureContent?: boolean;
 	chatMcpEndpoints?: string[];
 	/**
@@ -472,6 +474,15 @@ export interface ApiDeps {
 	creationIds?: {
 		project?(actor: UserId): ProjectId | undefined;
 		notebook?(request: Request): NotebookId | undefined;
+	};
+	chatFeedbackExporter?: {
+		create(
+			destination: ChatTraceDestination,
+			traceId: string,
+			rating: ChatRating,
+			creator: string,
+		): Promise<string>;
+		purge(destination: ChatTraceDestination, id: string): Promise<void>;
 	};
 	exportChatTrace?(destination: ChatTraceDestination, batch: ChatTraceBatch): Promise<void>;
 	storageLifecycle?: { ready(): Promise<void>; close(): Promise<void> };

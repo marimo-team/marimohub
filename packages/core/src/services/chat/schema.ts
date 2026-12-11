@@ -104,7 +104,11 @@ export const ConversationMessagePartSchema = z.discriminatedUnion('type', [
 ]);
 export type ConversationMessagePart = z.infer<typeof ConversationMessagePartSchema>;
 
+export const ChatRatingSchema = z.enum(['up', 'down']);
+export type ChatRating = z.infer<typeof ChatRatingSchema>;
+
 export const ConversationMessageMetadataSchema = z.object({
+	rating: ChatRatingSchema.optional(),
 	attachments: z.array(ChatAttachmentSchema).max(CHAT_FILE_COUNT).optional(),
 	created_at: z.iso.datetime(),
 });
@@ -227,7 +231,19 @@ export function summarizeConversation(conversation: Conversation): ConversationS
 	});
 }
 
+const FeedbackTargetSchema = z.object({
+	messageId: z.string(),
+	traceId: z.string().regex(/^[0-9a-f]{32}$/),
+	destinationId: z.string(),
+	revision: z.string(),
+	obsoleteId: z.uuid().optional(),
+	rejectedIds: z.array(z.uuid()).optional(),
+	synced: z.object({ id: z.uuid(), rating: ChatRatingSchema }).optional(),
+});
+export type FeedbackTarget = z.infer<typeof FeedbackTargetSchema>;
+
 export const StoredConversationSchema = ConversationSchema.extend({
+	feedback_targets: z.array(FeedbackTargetSchema).optional(),
 	auto_title: z.boolean().optional(),
 	/** Consent decisions for the active turn only; cleared on claim and on finish. */
 	permission_decisions: z

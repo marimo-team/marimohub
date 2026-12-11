@@ -1898,6 +1898,12 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						example: 'https://trace.wandb.ai/agents/otel/v1/traces',
 					},
 					{
+						id: 'MARIMOHUB_CHAT_FEEDBACK',
+						name: 'Project chat feedback',
+						description: 'Enable chat ratings and Weave feedback forwarding.',
+						default: 'true',
+					},
+					{
 						id: 'MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT',
 						name: 'Capture project chat trace content',
 						description:

@@ -200,6 +200,23 @@ export function useStopConversation(pid: string) {
 	});
 }
 
+export type ChatRating = NonNullable<ConversationMessage['metadata']['rating']>;
+
+export function useRateMessage(pid: string) {
+	const client = useQueryClient();
+	return useMutation({
+		mutationFn: ({ cid, mid, rating }: { cid: string; mid: string; rating: ChatRating | null }) =>
+			apiData(
+				apiClient.PUT('/api/v1/projects/{pid}/conversations/{cid}/messages/{mid}/rating', {
+					params: { path: { pid, cid, mid } },
+					body: { rating },
+				}),
+			),
+		onSuccess: (_result, { cid }) =>
+			client.invalidateQueries({ queryKey: conversationKeys.detail(pid, cid), exact: true }),
+	});
+}
+
 export function useUpdateConversation(pid: string) {
 	const client = useQueryClient();
 	return useMutation({

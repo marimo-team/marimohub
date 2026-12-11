@@ -1696,7 +1696,7 @@ export const CapabilitiesResponseSchema = z
 			kinds: z.array(extensibleResponseEnum(SEARCH_KINDS, 'notebook')),
 		}),
 		/** Project chat: a managed model plus consented hub tools. */
-		chat: z.object({ available: z.boolean() }),
+		chat: z.object({ available: z.boolean(), feedback: z.boolean().optional() }),
 		/** Read-only data browsing over integrations; `preview` gates row preview. */
 		data_browser: z.object({
 			available: z.boolean(),

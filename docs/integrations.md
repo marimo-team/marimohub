@@ -1419,6 +1419,10 @@ The Node server exports one trace per project chat turn, grouped by conversation
 2. Add **OpenTelemetry traces** in organization or project integrations. Select **weave** and enter your W&B entity, project, and API key. For an OTLP/HTTP protobuf collector, select **otlp** and enter its URL, headers, and resource attributes.
 3. Send a chat message. In Weave, open **Agents → marimohub.project-chat**.
 
+**Chat feedback.** Thumbs up and thumbs down are saved in the private conversation. Select the same thumb again to clear it. Set `MARIMOHUB_CHAT_FEEDBACK=false` to disable ratings and forwarding.
+
+Weave project members can see the rating and hub user ID for turns exported to `/agents/otel/v1/traces`. Ratings save locally before forwarding. A full queue drops the update, and a disabled or changed integration stops forwarding for that turn. Untraced replies and plain OTLP destinations keep ratings local.
+
 By default, each active destination receives potentially sensitive chat messages, system instructions, and tool inputs and outputs. For metadata-only traces across all projects, set `MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT=false` and restart the Node server. Metadata includes timing, models, token counts, tool names, call IDs, and outcomes. [GenAI conventions v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0)
 
 A project integration overrides an organization destination of the same name, even if the project integration is disabled.

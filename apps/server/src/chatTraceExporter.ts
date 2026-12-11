@@ -21,7 +21,6 @@ class TurnSpans extends NoopSpanProcessor {
 
 // Fan-out changes the resource and credentials, but all receivers should see the same trace.
 const randomIds = new RandomIdGenerator();
-const traceIdFor = weakMemo(() => randomIds.generateTraceId());
 const spanIdFor = weakMemo(() => randomIds.generateSpanId());
 
 export const exportChatTrace: NonNullable<ApiDeps['exportChatTrace']> = async (
@@ -32,7 +31,7 @@ export const exportChatTrace: NonNullable<ApiDeps['exportChatTrace']> = async (
 	let current = batch.root;
 	const provider = new BasicTracerProvider({
 		idGenerator: {
-			generateTraceId: () => traceIdFor(batch),
+			generateTraceId: () => batch.traceId,
 			generateSpanId: () => spanIdFor(current),
 		},
 		resource: resourceFromAttributes({ 'service.name': 'marimohub', ...destination.attributes }),

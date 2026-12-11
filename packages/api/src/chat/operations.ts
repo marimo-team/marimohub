@@ -239,7 +239,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 			}
 			const signal = AbortSignal.any([controller.signal, turn.stopSignal]);
 			try {
-				trace = await startChatTrace(deps, pid, cid);
+				trace = await startChatTrace(deps, pid, cid, principal.id, turn.assistantMessageId);
 				trace?.turnInput(input.resume ? turn.continuation?.task : input.content);
 				signal.throwIfAborted();
 				const notebooks = await deps.services.notebooks.listNotebooks(pid, {

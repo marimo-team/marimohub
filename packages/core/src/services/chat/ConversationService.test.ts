@@ -104,6 +104,56 @@ describe('ConversationService', () => {
 		expect((await service.attachment(pid, alice, id, file.id)).bytes).toEqual(Uint8Array.of(97));
 	});
 
+	it('preserves an export receipt, rating and attachment when feedback lands during staging', async () => {
+		const bucket = new MemoryBucket();
+		const service = new ConversationService(bucket);
+		const { id } = await service.create(pid, alice);
+		const first = await service.send(pid, alice, id, 'first', answer('done'));
+		const messageId = first.messages.at(-1)!.id;
+		const target = { messageId, traceId: 'a'.repeat(32), destinationId: 'weave', revision: '1' };
+		const prefix = paths.conversationAttachments(pid, alice, id);
+		const put = bucket.put.bind(bucket);
+		vi.spyOn(bucket, 'put').mockImplementation(async (key, bytes, options) => {
+			if (key.startsWith(prefix)) {
+				await service.recordTraceExport(pid, alice, id, target);
+				await service.rateMessage(pid, alice, id, messageId, 'up');
+			}
+			return put(key, bytes, options);
+		});
+		const saved = await service.send(pid, alice, id, 'next', answer('ready'), {
+			attachments: [{ name: 'data.csv', mediaType: 'text/csv', data: 'YQ==' }],
+		});
+		expect(saved.messages[1].metadata.rating).toBe('up');
+		const file = saved.messages[2].metadata.attachments![0];
+		expect((await service.attachment(pid, alice, id, file.id)).bytes).toEqual(Uint8Array.of(97));
+		expect((await service.rateMessage(pid, alice, id, messageId, 'down')).targets).toEqual([
+			target,
+		]);
+	});
+
+	it('skips export registration after an empty stopped reply is removed', async () => {
+		const bucket = new MemoryBucket();
+		const service = new ConversationService(bucket);
+		const { id } = await service.create(pid, alice);
+		let messageId = '';
+		await expect(
+			service.send(pid, alice, id, 'stop', async (_messages, turn) => {
+				messageId = turn.assistantMessageId;
+				throw new ChatTurnStoppedError();
+			}),
+		).rejects.toThrow(ChatTurnStoppedError);
+		const put = vi.spyOn(bucket, 'put');
+		await expect(
+			service.recordTraceExport(pid, alice, id, {
+				messageId,
+				traceId: 'a'.repeat(32),
+				destinationId: 'weave',
+				revision: '1',
+			}),
+		).resolves.toBeUndefined();
+		expect(put).not.toHaveBeenCalled();
+	});
+
 	it('keeps only the winning upload when two sends claim the same conversation', async () => {
 		const bucket = new MemoryBucket();
 		const service = new ConversationService(bucket);

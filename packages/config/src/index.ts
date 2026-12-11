@@ -926,6 +926,7 @@ export function createFromEnv(
 			defaultRole: parseDefaultRole(env),
 			viewerMode: parseViewerMode(env),
 			editorSandboxSharing,
+			chatFeedback: parseBool(env, 'MARIMOHUB_CHAT_FEEDBACK', true),
 			chatTraceCaptureContent: parseBool(env, 'MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT', true),
 			chatTraceEndpoints: parseList(env.MARIMOHUB_CHAT_TRACE_ENDPOINTS),
 			chatMcpEndpoints: parseList(env.MARIMOHUB_CHAT_MCP_ENDPOINTS),

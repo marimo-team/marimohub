@@ -2,11 +2,11 @@ import type { LanguageModelCallStartEvent, LanguageModelCallEndEvent } from 'ai'
 import { redactSecrets } from './toolPreview';
 import { messageText } from '@marimo-hub/core/chat';
 import type { ConversationMessage } from '@marimo-hub/core/chat';
-import type { ProjectId } from '@marimo-hub/core';
-import { deploymentState } from '../requestMemo';
-import { KeyedAdmission, withAbortSignal } from '@marimo-hub/core';
+import type { ProjectId, UserId } from '@marimo-hub/core';
 import type { ApiDeps } from '../context';
-import { logEvent } from '../log';
+import { listTraceDestinations, queueTraceWork } from './traceDestinations';
+import { recordFeedbackTarget } from './feedback';
+import { bestEffort, logEvent } from '../log';
 
 export interface ChatSpan {
 	operation: 'invoke_agent' | 'chat' | 'execute_tool';
@@ -18,6 +18,7 @@ export interface ChatSpan {
 }
 
 export interface ChatTraceBatch {
+	traceId: string;
 	root: ChatSpan;
 	children: ChatSpan[];
 }
@@ -69,6 +70,7 @@ export class ChatTrace {
 		private readonly submit: (batch: ChatTraceBatch) => void,
 	) {
 		this.batch = {
+			traceId: crypto.randomUUID().replaceAll('-', ''),
 			root: {
 				operation: 'invoke_agent',
 				name: agentName,
@@ -181,14 +183,6 @@ export class ChatTrace {
 	}
 }
 
-const capacity = deploymentState(
-	() =>
-		new KeyedAdmission<string>(32, 8, {
-			global: () => new Error('Trace queue full'),
-			perKey: () => new Error('Destination queue full'),
-		}),
-);
-
 let nextWarning = 0;
 function warn(reason: 'discovery' | 'queue_full' | 'delivery') {
 	if (Date.now() < nextWarning) return;
@@ -196,42 +190,53 @@ function warn(reason: 'discovery' | 'queue_full' | 'delivery') {
 	logEvent({ level: 'warn', event: 'chat_trace_export_unavailable', reason });
 }
 
-export async function startChatTrace(deps: ApiDeps, pid: ProjectId, cid: string) {
-	const endpoints = deps.policy?.chatTraceEndpoints;
+export async function startChatTrace(
+	deps: ApiDeps,
+	pid: ProjectId,
+	cid: string,
+	owner: UserId,
+	messageId: string,
+) {
 	const send = deps.exportChatTrace;
-	const enqueue = deps.backgroundWork?.tryDefer?.bind(deps.backgroundWork);
-	if (!endpoints?.length || !send || !enqueue || !deps.integrations?.listChatTraceDestinations)
-		return;
+	if (!send || !deps.backgroundWork?.tryDefer) return;
 	try {
-		const destinations = await withAbortSignal(
-			deps.integrations.listChatTraceDestinations(pid),
-			AbortSignal.timeout(1000),
-		);
+		const destinations = await listTraceDestinations(deps, pid);
 		if (destinations.length === 0) return;
 		return new ChatTrace(cid, deps.policy?.chatTraceCaptureContent ?? true, (batch) => {
 			for (const destination of destinations) {
-				let release: (() => void) | undefined;
-				try {
-					release = capacity(deps).acquire(`${destination.id}/${destination.revision}`);
-					const queued = enqueue('chat.trace', async () => {
+				const queued = queueTraceWork(
+					deps,
+					destination.id,
+					destination.revision,
+					'chat.trace',
+					async () => {
 						try {
-							const settings = await withAbortSignal(
-								destination.open(endpoints),
-								AbortSignal.timeout(3000),
-							);
+							const settings = await destination.open();
 							await send(settings, batch);
+							if (
+								settings.weave &&
+								deps.chatFeedbackExporter &&
+								deps.policy?.chatFeedback !== false
+							) {
+								await bestEffort('chat.feedback.registration', {}, () =>
+									recordFeedbackTarget(
+										deps,
+										{ pid, owner, cid },
+										{
+											messageId,
+											traceId: batch.traceId,
+											destinationId: destination.id,
+											revision: destination.revision,
+										},
+									),
+								);
+							}
 						} catch {
 							warn('delivery');
-						} finally {
-							release?.();
 						}
-					});
-					if (queued) continue;
-				} catch {
-					/* Capacity exhausted or the host stopped accepting work. */
-				}
-				release?.();
-				warn('queue_full');
+					},
+				);
+				if (!queued) warn('queue_full');
 			}
 		});
 	} catch {
