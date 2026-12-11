@@ -1,3 +1,4 @@
+import { hasInheritedSettings } from '@marimo-hub/core/ports/integrations';
 import { asRecord } from '@marimo-hub/core/validation';
 import {
 	IntegrationEditorGuard,
@@ -54,6 +55,7 @@ import {
 	useDeleteIntegration,
 	useCopyIntegration,
 	useIntegrationDetailQuery,
+	useInheritedSettingsQuery,
 	useIntegrationKindsQuery,
 	useIntegrationsQuery,
 	useProjectPickerQuery,
@@ -376,6 +378,53 @@ function IntegrationsContent({
 	);
 }
 
+function InheritedSettings({ pid, iid }: { pid: string; iid: string }) {
+	const query = useInheritedSettingsQuery(pid, iid);
+	if (query.isError) return <p role="alert">Could not load inherited settings.</p>;
+	if (!query.isFetchedAfterMount || !query.data) return <Skeleton className="h-24" />;
+	const settings = query.data;
+	return (
+		<div className="space-y-4 text-sm">
+			<p className="text-muted-foreground">
+				Super admins manage this entry in Org integrations. To override it, add a project
+				integration with the same name.
+			</p>
+			{settings.kind === 'mcp_server' ? (
+				<>
+					<p>
+						<strong>Allowed tools</strong>
+						<br />
+						{settings.allowed_tools?.map((tool) => tool.name).join(', ') || 'None'}
+					</p>
+					<p>
+						<strong>Send user identity</strong>
+						<br />
+						{settings.send_user_identity ? 'Yes' : 'No'}
+					</p>
+				</>
+			) : (
+				<>
+					<h3 className="font-medium">Instructions</h3>
+					<pre className="whitespace-pre-wrap break-words">
+						{settings.instructions || 'No instructions configured.'}
+					</pre>
+					<h3 className="font-medium">Skills</h3>
+					{settings.skills?.length ? (
+						settings.skills.map((skill) => (
+							<details key={skill.name}>
+								<summary className="cursor-pointer">{skill.name}</summary>
+								<pre className="whitespace-pre-wrap break-words">{skill.content}</pre>
+							</details>
+						))
+					) : (
+						<p>No skills configured.</p>
+					)}
+				</>
+			)}
+		</div>
+	);
+}
+
 function ListView({
 	scope,
 	entries,
@@ -395,9 +444,11 @@ function ListView({
 	const updateIntegration = useUpdateIntegration(scope);
 	const deleteIntegration = useDeleteIntegration(scope);
 	const confirmDelete = useDialogTarget<IntegrationEntry>();
-	// In a project listing, org entries are inherited: visible but managed only
-	// through the org dialog. A same-name project integration overrides them.
+	const settings = useDialogTarget<string>();
 	const isInherited = (entry: IntegrationEntry) => scope !== 'org' && entry.scope === 'org';
+	const canView = (entry: IntegrationEntry) =>
+		canManage && isInherited(entry) && hasInheritedSettings(entry);
+	const selected = entries.find((entry) => entry.id === settings.target && canView(entry));
 	const kindsByName = new Map(kinds.map((kind) => [kind.kind, kind]));
 	const validationResults = validateIntegrations(entries, kinds);
 	const visibleEntries = filterBySearch(entries, query, (entry) => {
@@ -549,6 +600,16 @@ function ListView({
 										</span>
 									</span>
 								</span>
+								{canView(entry) && (
+									<Button
+										variant="ghost"
+										size="sm"
+										aria-label={`View ${entry.name}`}
+										onPress={() => settings.open(entry.id)}
+									>
+										View
+									</Button>
+								)}
 								<Protect can={canManage && !isInherited(entry)}>
 									<span className="flex shrink-0 items-center justify-end gap-1 border-t pt-2 sm:border-0 sm:pt-0">
 										<Button variant="ghost" size="sm" onPress={() => toggleEnabled(entry)}>
@@ -577,6 +638,11 @@ function ListView({
 				</ul>
 			)}
 
+			{scope !== 'org' && selected && (
+				<DialogModal isOpen onClose={settings.close} title={selected.name} width="xl">
+					<InheritedSettings pid={scope.pid} iid={selected.id} />
+				</DialogModal>
+			)}
 			<ConfirmDialog
 				isOpen={confirmDelete.isOpen}
 				onClose={confirmDelete.close}

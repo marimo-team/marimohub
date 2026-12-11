@@ -1514,29 +1514,25 @@ for retention and testing rules.
 
 ## Organization-wide integrations
 
-A [super admin](./auth.md#super-admins-marimohub_super_admins) can configure an
-integration once for the whole deployment. Use **Org integrations** in the user
-menu, or use the `/api/v1/org/integrations` API routes.
+[Super admins](./auth.md#super-admins-marimohub_super_admins) manage integrations for all
+projects under **Org integrations** in the user menu or through `/api/v1/org/integrations`.
 
-Each organization integration applies to every project. It supplies
-configuration to new, non-ephemeral sessions in those projects. The project
-integration list shows inherited entries with an **org** badge. These entries
-are read-only in the project. Users with viewer access can see their metadata,
-but not their configuration.
+The project integration list marks inherited entries with an **org** badge. Project managers
+can select **View** for these entries when they are enabled and have no project override.
 
-To override an organization integration, create a project integration with the
-same name. The project configuration then supplies new sessions in that
-project. To opt out instead, create the same-name project integration and leave
-it disabled. The list continues to show the inherited entry with an
-**overridden** badge.
+- **Agent context** shows instructions and skill contents.
+- **MCP server** shows allowed tools and whether calls send the user's identity.
 
-An organization integration that fails to render blocks new sessions in each
-project that inherits it. See the [failure model](#failure-model). To unblock one
-project, override the failing integration or opt out. To unblock all projects,
-disable the organization integration.
+Viewers and editors see the list summary. The manager view omits raw agent settings,
+server URLs, credentials, and secret references.
 
-Configuration changes apply to new sessions. Running sessions keep their
-existing configuration.
+To override an org integration, add a project integration with the same name. To opt out,
+disable the project integration. Both actions mark the org entry **overridden**.
+Sandbox configuration changes apply to new, non-ephemeral sessions.
+
+If an org integration fails to render, new sessions fail in every project that inherits it.
+Override it in the affected project or disable it for the organization. See the
+[failure model](#failure-model).
 
 ## Secret fields
 

@@ -863,6 +863,19 @@ export function useIntegrationDetailQuery(scope: IntegrationsScope, integrationI
 	});
 }
 
+export function useInheritedSettingsQuery(pid: string, iid: string) {
+	return useQuery({
+		queryKey: projectKeys.inheritedSettings(pid, iid),
+		refetchOnMount: 'always',
+		queryFn: () =>
+			apiData(
+				apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/inherited-settings', {
+					params: { path: { pid, iid } },
+				}),
+			),
+	});
+}
+
 export function useCreateIntegration(scope: IntegrationsScope) {
 	return useApiMutation(
 		(body: { kind: string; name: string; config: Record<string, unknown> }) =>
