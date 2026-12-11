@@ -14,6 +14,7 @@ const nodeTests = [
 	'src/rejectChunkCycles.test.ts',
 	'src/devProxy.test.ts',
 	'src/lib/{integrationBrowse,integrationNotebook,jobs,sessions,search,roles,git,time,listFilters}.test.ts',
+	'src/lib/{errors,projectNamespaces,tagFieldValue}.test.ts',
 	'src/components/WorkspaceBrowser/{workspacePreview,workspacePolicy}.test.ts',
 	'src/components/form/schema-form/model.test.ts',
 ];
