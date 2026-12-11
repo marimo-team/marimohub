@@ -136,19 +136,11 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	const [selectedApplicationKey, setSelectedApplicationKey] = useState('notebook');
 	const [splitApplicationKey, setSplitApplicationKey] = useState<string | null>(null);
 
-	// The viewer branch (server-enforced regardless): editors get a session as
-	// always; a viewer gets an edit kernel only when the deployment's evaluated
-	// admission row (`capabilities.viewer_session_modes`) grants `edit`, and the
-	// static snapshot view otherwise. The session auto-start is held until the
-	// branch is decided so a viewer never fires a doomed request; a failed
-	// capabilities probe (or version skew with an older API) falls back to the
-	// grant-nothing row — the server default — never an infinite spinner. The
-	// app page skips the branch entirely — the server admits viewers per its
-	// row, and a disallowed viewer's create lands on the error panel (403, no
-	// retry loop).
+	// On the edit route, wait for viewer admission. A failed probe grants no viewer modes.
 	const { data: project } = useProjectQuery(pid!);
 	const { data: capabilities, isError: capabilitiesError } = useCapabilitiesQuery();
 	const isViewer = project.your_role === 'viewer';
+	const usesEditorAdmission = !isApp && !isViewer;
 	const viewerGrants = capabilities
 		? (capabilities.viewer_session_modes ?? [])
 		: capabilitiesError
@@ -161,7 +153,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	const me = userQuery.data;
 	const currentUserId = me?.id;
 	const chatEditorUser =
-		!isApp && !isViewer && window.parent !== window && window.name === CHAT_NOTEBOOK_FRAME
+		usesEditorAdmission && window.parent !== window && window.name === CHAT_NOTEBOOK_FRAME
 			? currentUserId
 			: undefined;
 	const capabilitiesResolved = capabilities !== undefined || capabilitiesError;
@@ -171,16 +163,14 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	});
 	const [activationRequested, setActivationRequested] = useState(false);
 	const awaitingActivation =
-		!isApp &&
-		!isViewer &&
+		usesEditorAdmission &&
 		!activationRequested &&
 		(capabilities?.instant_notebook_preview_startup === 'lazy' || capabilitiesError) &&
 		notebook?.source.type !== 'git' &&
 		(notebook?.source.entry_notebook ?? 'notebook.py').endsWith('.py');
 	const needsEditorState =
+		usesEditorAdmission &&
 		!awaitingActivation &&
-		!isApp &&
-		!isViewer &&
 		capabilitiesResolved &&
 		configuredEditorSharing === 'exclusive';
 	const editorStateQuery = useEditorSessionQuery(pid!, nid!, needsEditorState, currentUserId);
@@ -192,8 +182,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		editorState.holder.user_id !== currentUserId;
 	const showEditorChoice = otherOwner && editIntent !== 'temporary';
 	const editorDecisionReady =
-		isApp ||
-		isViewer ||
+		!usesEditorAdmission ||
 		(capabilitiesResolved &&
 			(!needsEditorState ||
 				(editorStateQuery.isSuccess && (!editorState?.holder || currentUserId !== undefined))));
@@ -852,8 +841,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 				</div>
 			)}
 
-			{(isProvisioning ||
-				(!session && (resolvingMode || (!isApp && !isViewer && !editorDecisionReady)))) &&
+			{(isProvisioning || (!session && (resolvingMode || !editorDecisionReady))) &&
 				!showsSavedNotebook &&
 				!showEditorStateFailure &&
 				!showIdentityStateFailure &&
