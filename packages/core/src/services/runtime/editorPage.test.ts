@@ -184,8 +184,15 @@ describe('renderEditorPage', () => {
 		async function runGuard(
 			answers: { response: Response | Error; afterMs?: number }[],
 			version = '0.26.0',
+			reloadOnAttach = false,
 		) {
-			const html = renderEditorPage({ ...page, marimo_version: version }, undefined, ROUTE)!;
+			const html = renderEditorPage(
+				{ ...page, marimo_version: version },
+				undefined,
+				ROUTE,
+				undefined,
+				reloadOnAttach,
+			)!;
 			const script = html.split('<script data-marimohub="editor-page">')[1].split('</script>')[0];
 			const reload = vi.fn();
 			const requested: string[] = [];
@@ -236,6 +243,11 @@ describe('renderEditorPage', () => {
 			const { reload, fetch } = await runGuard([ready('0.27.0')]);
 			expect(reload).toHaveBeenCalledOnce();
 			expect(fetch).toHaveBeenCalledOnce();
+		});
+
+		it('reloads the live mount configuration for session-specific filesystem paths', async () => {
+			const { reload } = await runGuard([ready()], '0.26.0', true);
+			expect(reload).toHaveBeenCalledOnce();
 		});
 
 		it('keeps waiting through held requests and network errors', async () => {
@@ -304,7 +316,7 @@ describe('captureEditorPage', () => {
 		const exec = vi.fn().mockResolvedValue({ success: true, stdout: JSON.stringify(reply()) });
 		const m = metrics();
 		const page = await captureEditorPage(sandbox(exec), 'nb', '/workspace/notebook.py', {
-			metrics: m as never,
+			metrics: m,
 		});
 		expect(JSON.parse(page!)).toMatchObject({ source_sha256: SOURCE_SHA256 });
 		expect(exec.mock.calls[0][0]).toContain('/workspace/notebook.py');
@@ -339,7 +351,7 @@ describe('captureEditorPage', () => {
 			sandbox(vi.fn().mockResolvedValue(result)),
 			'nb',
 			'/workspace/notebook.py',
-			{ metrics: m as never },
+			{ metrics: m },
 		);
 		expect(page).toBeUndefined();
 		expect(m.increment).toHaveBeenCalledWith('editor_page.capture', 1, {
@@ -357,7 +369,7 @@ describe('captureEditorPage', () => {
 				.fn()
 				.mockResolvedValue({ success: true, stdout: JSON.stringify({ skipped: reason }) });
 			const page = await captureEditorPage(sandbox(exec), 'nb', '/workspace/notebook.py', {
-				metrics: m as never,
+				metrics: m,
 			});
 			logs.restore();
 			expect(page).toBeUndefined();
@@ -372,7 +384,7 @@ describe('captureEditorPage', () => {
 	it('treats an unknown skip reason as a failure', async () => {
 		const m = metrics();
 		const exec = vi.fn().mockResolvedValue({ success: true, stdout: '{"skipped":"surprise"}' });
-		await captureEditorPage(sandbox(exec), 'nb', '/workspace/notebook.py', { metrics: m as never });
+		await captureEditorPage(sandbox(exec), 'nb', '/workspace/notebook.py', { metrics: m });
 		expect(m.increment).toHaveBeenCalledWith('editor_page.capture', 1, {
 			outcome: 'failed',
 			stage: 'template',
@@ -387,7 +399,7 @@ describe('captureEditorPage', () => {
 				sandbox(vi.fn(() => new Promise<never>(() => {}))),
 				'nb',
 				'/workspace/notebook.py',
-				{ metrics: m as never },
+				{ metrics: m },
 			);
 			await vi.advanceTimersByTimeAsync(EDITOR_PAGE_CAPTURE_TIMEOUT_MS);
 			await expect(capture).resolves.toBeUndefined();

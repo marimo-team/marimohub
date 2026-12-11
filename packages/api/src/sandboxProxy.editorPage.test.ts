@@ -131,7 +131,10 @@ describe('sandbox proxy for a starting editor', () => {
 		services.sessions.setRunning(pid, sessionId, `/proxy/${token}/`, false, ORIGIN);
 
 	it('serves the saved page with its outputs before the sandbox runs', async () => {
-		await savePage({ version: '1', cells: [{ id: 'a', outputs: [] }] });
+		await savePage({
+			version: '1',
+			cells: [{ id: 'a', code_hash: null, outputs: [], console: [] }],
+		});
 		const response = await app().get('/?theme=dark');
 		expect(response.status).toBe(200);
 		expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
@@ -141,10 +144,30 @@ describe('sandbox proxy for a starting editor', () => {
 		const html = await response.text();
 		expect(editorPageMountConfig(html).session).toEqual({
 			version: '1',
-			cells: [{ id: 'a', outputs: [] }],
+			cells: [{ id: 'a', code_hash: null, outputs: [], console: [] }],
 		});
 		expect(html).toContain(`<base href="/proxy/${token}/" />`);
 		expect(html).toContain('data-marimohub="editor-page"');
+	});
+
+	it('returns the retry document when the saved page read stalls', async () => {
+		const { deps, get } = app();
+		const started = Promise.withResolvers<void>();
+		vi.spyOn(deps.services.notebooks, 'getEditorPage').mockImplementation(() => {
+			started.resolve();
+			return new Promise(() => {});
+		});
+		vi.useFakeTimers();
+		try {
+			const pending = get('/');
+			await started.promise;
+			await vi.advanceTimersByTimeAsync(2000);
+			const response = await pending;
+			expect(response.status).toBe(503);
+			expect(await response.text()).toContain('http-equiv="refresh"');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('routes the page below a deployment prefix', async () => {
@@ -641,10 +664,16 @@ describe('sandbox proxy for a starting editor', () => {
 		});
 
 		it('serves the newest saved outputs, not a cached page', async () => {
-			await savePage({ version: '1', cells: ['first'] });
+			await savePage({
+				version: '1',
+				cells: [{ id: 'first', code_hash: null, outputs: [], console: [] }],
+			});
 			const { get } = app();
 			expect(await (await get('/')).text()).toContain('"first"');
-			await savePage({ version: '1', cells: ['second'] });
+			await savePage({
+				version: '1',
+				cells: [{ id: 'second', code_hash: null, outputs: [], console: [] }],
+			});
 			const html = await (await get('/')).text();
 			expect(html).toContain('"second"');
 			expect(html).not.toContain('"first"');
@@ -695,6 +724,29 @@ describe('sandbox proxy for a starting editor', () => {
 			expect(await response.text()).toContain('http-equiv="refresh"');
 		});
 
+		it('requires proxy access from the credential presenting the grant', async () => {
+			const { deps, get } = app();
+			vi.spyOn(deps.authenticator, 'authenticate').mockResolvedValue({
+				id: ACTOR,
+				email: 'editor@example.com',
+				credential: {
+					kind: 'personal-access-token',
+					grant: { actions: ['session.start'], projects: [pid] },
+				},
+			});
+			expect((await get('/', { headers: { cookie } })).status).toBe(403);
+		});
+
+		it('applies notebook labels even before admission creates the session', async () => {
+			await services.notebooks.setSecurityLabels(
+				pid,
+				nid,
+				{ classification: 'SECRET', compartments: [] },
+				ACTOR,
+			);
+			expect((await app().get('/', { headers: { cookie } })).status).toBe(404);
+		});
+
 		it('treats the session as unknown without a grant', async () => {
 			await savePage();
 			const response = await app().get('/');
@@ -717,7 +769,10 @@ describe('sandbox proxy for a starting editor', () => {
 		});
 
 		it('serves the page of the notebook that the grant names, not one the caller picks', async () => {
-			await savePage({ version: '1', cells: ['from the granted notebook'] });
+			await savePage({
+				version: '1',
+				cells: [{ id: 'from the granted notebook', code_hash: null, outputs: [], console: [] }],
+			});
 			const other = await services.notebooks.createNotebook(
 				pid,
 				{ title: 'Other', description: '', code: 'other' },

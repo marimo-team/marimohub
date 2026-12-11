@@ -26,7 +26,12 @@ import {
 	verifyEditorPageGrant,
 	verifyProxyToken,
 } from '@marimo-hub/core';
-import type { AuthenticatedPrincipal, NotebookId, ProjectId } from '@marimo-hub/core';
+import type {
+	SessionAdmissionRecord,
+	AuthenticatedPrincipal,
+	NotebookId,
+	ProjectId,
+} from '@marimo-hub/core';
 import type { ApiDeps, HonoEnv } from './context';
 import { errorMetadataChain, logEvent } from './log';
 import { SANDBOX_PROXY_PREFIXES } from './proxyRoutes';
@@ -271,19 +276,33 @@ export async function authorizeProxyRequest(
 			return admitStarting ? decision : rejectProxy(410, 'GONE', 'Session is no longer running');
 		if ('missingSession' in decision) {
 			const grant = admitStarting && !surfaceId ? await editorPageGrant(request, secret) : null;
-			// The grant is the start request's authorization of this user for this session.
+			// Before admission, the signed grant supplies the session identity for the proxy check.
 			if (
 				grant?.sessionId === sessionId &&
 				grant.projectId === projectId &&
 				grant.userId === user.id
-			)
+			) {
+				const access = await authorizeSessionProxy(deps, user, projectId, grant.notebookId, {
+					user_id: user.id,
+					mode: 'edit',
+					ephemeral: false,
+				});
+				if ('kind' in access) return access;
+				const expiresAt = Math.min(
+					grant.expiresAt,
+					...[user.credential.expiresAt, user.entitlementsExpiresAt, access.subjectContextExpiresAt]
+						.filter((expiry): expiry is string => expiry !== undefined)
+						.map(Date.parse),
+				);
+				if (!(Date.now() < expiresAt)) return rejectProxy(404, 'NOT_FOUND', 'Session not found');
 				return {
 					kind: 'starting',
 					sessionId,
 					projectId,
 					notebookId: grant.notebookId,
-					recordExpectedUntil: grant.expiresAt,
+					recordExpectedUntil: expiresAt,
 				};
+			}
 			return rejectProxy(decision.status, decision.code, decision.message);
 		}
 		return decision;
@@ -329,6 +348,67 @@ export async function authorizeProxyRequest(
 		...appJobAccess,
 		targetUrl: `${trimTrailingSlash(originUrl)}${upstreamPath}${url.search}`,
 	};
+}
+
+async function authorizeSessionProxy(
+	deps: ApiDeps,
+	user: AuthenticatedPrincipal,
+	projectId: ProjectId,
+	notebookId: NotebookId,
+	session: SessionAdmissionRecord | Session,
+	surfaceId?: string,
+) {
+	const projectRead = deps.services.projects.getProject(projectId, { consistency: 'validated' });
+	// Handle notebook failures even when a project failure returns before this read settles.
+	const notebookRead = (async () => {
+		if ('session_id' in session) await assertSessionPreviewActive(deps, projectId, session);
+		return deps.services.notebooks.getSecurityLabels(projectId, notebookId, {
+			consistency: 'validated',
+		});
+	})().then(
+		(value) => ({ status: 'fulfilled' as const, value }),
+		(reason: unknown) => ({ status: 'rejected' as const, reason }),
+	);
+	let project;
+	try {
+		project = await projectRead;
+	} catch {
+		// A session whose project is gone is unreachable, like a missing session.
+		return rejectProxy(404, 'NOT_FOUND', 'Session not found');
+	}
+	// Storage outages must not look like missing notebooks.
+	const notebookResult = await notebookRead;
+	if (notebookResult.status === 'rejected') {
+		if (notebookResult.reason instanceof NotFoundError) {
+			return rejectProxy(404, 'NOT_FOUND', 'Session not found');
+		}
+		return rejectProxy(503, 'SERVICE_UNAVAILABLE', 'Session authorization could not be verified');
+	}
+	const notebookLabels = notebookResult.value;
+	// Hide resource existence for lifecycle, label, and credential denials.
+	const decision = await authorizationService(deps).authorize(
+		user,
+		surfaceId ? 'session.surface' : 'session.proxy',
+		{ kind: 'session', project, session, notebookLabels },
+	);
+	if (!decision.allowed) {
+		if (
+			decision.category === 'lifecycle' ||
+			decision.category === 'constraint' ||
+			decision.category === 'credential-resource'
+		) {
+			return rejectProxy(404, 'NOT_FOUND', 'Session not found');
+		}
+		return rejectProxy(
+			403,
+			'FORBIDDEN',
+			surfaceId
+				? 'Not authorized to use this session surface'
+				: 'Not authorized to attach this session',
+		);
+	}
+
+	return decision;
 }
 
 async function loadAdmission(
@@ -388,57 +468,15 @@ async function loadAdmission(
 		);
 	}
 
-	const projectRead = deps.services.projects.getProject(projectId, { consistency: 'validated' });
-	// Handle notebook failures even when a project failure returns before this read settles.
-	const notebookRead = (async () => {
-		await assertSessionPreviewActive(deps, projectId, session);
-		return deps.services.notebooks.getSecurityLabels(
-			projectId,
-			sessionResourceNotebookId(session),
-			{ consistency: 'validated' },
-		);
-	})().then(
-		(value) => ({ status: 'fulfilled' as const, value }),
-		(reason: unknown) => ({ status: 'rejected' as const, reason }),
-	);
-	let project;
-	try {
-		project = await projectRead;
-	} catch {
-		// A session whose project is gone is unreachable, like a missing session.
-		return rejectProxy(404, 'NOT_FOUND', 'Session not found');
-	}
-	// Storage outages must not look like missing notebooks.
-	const notebookResult = await notebookRead;
-	if (notebookResult.status === 'rejected') {
-		if (notebookResult.reason instanceof NotFoundError) {
-			return rejectProxy(404, 'NOT_FOUND', 'Session not found');
-		}
-		return rejectProxy(503, 'SERVICE_UNAVAILABLE', 'Session authorization could not be verified');
-	}
-	const notebookLabels = notebookResult.value;
-	// Hide resource existence for lifecycle, label, and credential denials.
-	const decision = await authorizationService(deps).authorize(
+	const access = await authorizeSessionProxy(
+		deps,
 		user,
-		surfaceId ? 'session.surface' : 'session.proxy',
-		{ kind: 'session', project, session, notebookLabels },
+		projectId,
+		sessionResourceNotebookId(session),
+		session,
+		surfaceId,
 	);
-	if (!decision.allowed) {
-		if (
-			decision.category === 'lifecycle' ||
-			decision.category === 'constraint' ||
-			decision.category === 'credential-resource'
-		) {
-			return rejectProxy(404, 'NOT_FOUND', 'Session not found');
-		}
-		return rejectProxy(
-			403,
-			'FORBIDDEN',
-			surfaceId
-				? 'Not authorized to use this session surface'
-				: 'Not authorized to attach this session',
-		);
-	}
+	if ('kind' in access) return access;
 
 	if (starting || !originUrl)
 		return {
@@ -469,8 +507,8 @@ async function loadAdmission(
 	}
 	// Sockets must close at the earlier session or subject-context deadline.
 	const contextDeadline =
-		decision.subjectContextExpiresAt !== undefined
-			? Date.parse(decision.subjectContextExpiresAt)
+		access.subjectContextExpiresAt !== undefined
+			? Date.parse(access.subjectContextExpiresAt)
 			: undefined;
 	const effectiveDeadline =
 		authorizationDeadline !== undefined && contextDeadline !== undefined
@@ -786,6 +824,7 @@ export async function observeRuntimeSave(
 
 /** Shorter than common proxy idle timeouts. marimo retries its health request 25 times. */
 const STARTING_HOLD_MS = 20_000;
+const EDITOR_PAGE_READ_TIMEOUT_MS = 2_000;
 const STARTING_POLL_MS = 500;
 
 type StartupPoll = 'starting' | 'finished' | 'missing';
@@ -896,15 +935,28 @@ async function serveSavedEditorPage(
 	let html: string | undefined;
 	let outcome = 'miss';
 	try {
-		const saved = await deps.services.notebooks.getEditorPage(
-			starting.projectId,
-			starting.notebookId,
+		const saved = await withDeadline(
+			() => deps.services.notebooks.getEditorPage(starting.projectId, starting.notebookId),
+			{
+				timeoutMs: EDITOR_PAGE_READ_TIMEOUT_MS,
+				signal: request.signal,
+				timeoutError: () => new Error('Saved editor page read timed out'),
+			},
 		);
+		if (starting.recordExpectedUntil !== undefined && Date.now() >= starting.recordExpectedUntil)
+			return startingDocument();
+
 		// marimo's own route for this session: the deployment prefix, then the proxy prefix.
 		const prefix = new URL(resolvePublicBaseUrlFor(request, deps.sandbox.appBaseUrl)).pathname;
 		const route = `${trimTrailingSlash(prefix)}${proxyPrefix}`;
 		html = saved
-			? renderEditorPage(saved.page, saved.session, route, deps.sandbox.assetUrl)
+			? renderEditorPage(
+					saved.page,
+					saved.session,
+					route,
+					deps.sandbox.assetUrl,
+					deps.compute.capabilities?.sessionSpecificPaths,
+				)
 			: undefined;
 		if (html) outcome = 'hit';
 	} catch (error) {

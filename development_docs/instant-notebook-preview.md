@@ -36,7 +36,8 @@ Git-synced notebooks use normal startup.
    carries the previous server’s token.
 
 Before the session record exists, the proxy checks a signed, route-scoped
-`HttpOnly` cookie that binds the user, project, notebook, and session for 60 seconds.
+`HttpOnly` cookie that binds the user, project, notebook, and session. It expires after 60 seconds or when start authorization expires, whichever comes first.
+The proxy checks the current credential’s proxy permission, project scope, and labels on every grant request.
 An invalid or missing grant returns `404`. Once the record exists, it governs access.
 The cookie stays at the proxy.
 
@@ -49,6 +50,10 @@ The cookie stays at the proxy.
 | Sandbox uses a different marimo release, startup exceeds 50 seconds, or a startup request is refused | The frame reloads once when the sandbox is ready. marimo can discard outputs from another release. |
 | A widget needs kernel state                                                                          | Run its cell again to interact with it.                                                            |
 | User refreshes the hub during startup                                                                | The hub shows the normal startup view. Only the start request receives the preview event.          |
+
+On local compute, each sandbox uses a different filesystem root. The frame reloads
+once at attach so marimo reads the new working directory and language-server paths.
+If reading the saved page or outputs takes over two seconds, the frame receives the retry document.
 
 Each pending HTTP request or WebSocket upgrade waits up to 20 seconds before the
 proxy returns `503`. Concurrent requests share each session read on a hub replica. A stalled read

@@ -1739,12 +1739,13 @@ export async function startNotebookSession(
 		user_id: input.user.id,
 		mode: input.body?.mode ?? 'edit',
 	});
-	const start = async () => {
+	const start = async (canSetGrantCookie: boolean) => {
 		const attemptStarted = Date.now();
 		let authFinishedAt: number | undefined;
 		try {
 			return await startNotebookSessionOnce(
 				input,
+				canSetGrantCookie,
 				() => {
 					provisionAttempted = true;
 					return observer;
@@ -1789,11 +1790,11 @@ export async function startNotebookSession(
 		}
 	};
 	try {
-		const result = await start().catch(async (error: unknown) => {
+		const result = await start(true).catch(async (error: unknown) => {
 			if (!(error instanceof EditSessionRetiringError)) throw error;
 			await waitForStop(error);
 			// Stop can save a new snapshot, so the retry must repeat admission and reads.
-			return start();
+			return start(false);
 		});
 		observer.tag('success', true);
 		observer.tag('reused', result.reused);
@@ -1813,6 +1814,7 @@ export async function startNotebookSession(
 
 async function startNotebookSessionOnce(
 	input: Parameters<typeof startNotebookSession>[0],
+	canSetGrantCookie: boolean,
 	observeProvision: () => ReturnType<typeof logObserver>,
 	recordAuthReuse: () => void,
 ): Promise<SessionCreateResult> {
@@ -1910,10 +1912,16 @@ async function startNotebookSessionOnce(
 	const hasPublishedPage =
 		notebook.source.type === 'local' && !!currentPublication(notebook.source)?.page_snapshot;
 
+	// Sessions must end before their credentials, security context, or preview expires.
+	const authorizationExpiresAt = earliestDeadline(
+		entitlementAuthorizationDeadline(user),
+		earliestDeadline(authorization.subjectContextExpiresAt, previewRecord?.expires_at ?? undefined),
+	);
 	// Without a holder or transfer we know the session ID before admission writes its record.
 	let announcedSessionId: SessionId | undefined;
 	if (
 		canAnnounceEditorPage &&
+		canSetGrantCookie &&
 		hasPublishedPage &&
 		!existingEditorClaim?.session_id &&
 		!existingEditorClaim?.transfer &&
@@ -1929,15 +1937,11 @@ async function startNotebookSessionOnce(
 				notebookId: nid,
 				sessionId: announcedSessionId,
 				userId: user.id,
+				authorizationExpiresAt: earliestDeadline(authorizationExpiresAt, user.credential.expiresAt),
 			}),
 		);
 	}
 	input.onAuthorized?.();
-	// Sessions must end before their credentials, security context, or preview expires.
-	const authorizationExpiresAt = earliestDeadline(
-		entitlementAuthorizationDeadline(user),
-		earliestDeadline(authorization.subjectContextExpiresAt, previewRecord?.expires_at ?? undefined),
-	);
 	const sharing = isPreview
 		? 'exclusive'
 		: effectiveEditorSharing(existingEditorClaim, deps.policy.editorSandboxSharing);

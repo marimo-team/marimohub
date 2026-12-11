@@ -28,6 +28,19 @@ describe('editor page grant', () => {
 		});
 	});
 
+	it('expires with the start authorization when it ends before the grant TTL', async () => {
+		const expiresAt = NOW + 3000;
+		const token = await signEditorPageGrant(
+			SECRET,
+			{ ...grant, authorizationExpiresAt: new Date(expiresAt).toISOString() },
+			() => NOW,
+		);
+		expect(await verifyEditorPageGrant(SECRET, token, () => expiresAt - 1)).toMatchObject({
+			expiresAt,
+		});
+		expect(await verifyEditorPageGrant(SECRET, token, () => expiresAt)).toBeNull();
+	});
+
 	it('expires', async () => {
 		const token = await signEditorPageGrant(SECRET, grant, () => NOW);
 		const lifetime = EDITOR_PAGE_GRANT_TTL_SECONDS * 1000;

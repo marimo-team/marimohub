@@ -624,6 +624,37 @@ it('announces at authorization again after an earlier editor released the notebo
 	expect(resultFrom(await env.readUntil('event: result')).status).toBe('running');
 });
 
+it('announces the admitted editor after a retry with the stream already open', async () => {
+	const env = await instantNotebookPreviewFixture({
+		page: true,
+		before: async ({ project, notebook, deps }) => {
+			const { sessions } = deps.services;
+			const holder = await sessions.createSession({
+				project_id: project.id,
+				notebook_id: notebook.id,
+				user_id: ACTOR,
+			});
+			await sessions.claimEditor(project.id, notebook.id, holder.session_id, 'shared');
+			await sessions.beginTerminating(project.id, holder.session_id);
+			const isRetiring = sessions.isClaimRetiring.bind(sessions);
+			vi.spyOn(sessions, 'isClaimRetiring').mockImplementationOnce(async (...args) => {
+				const result = await isRetiring(...args);
+				await sessions.markTerminated(project.id, holder.session_id);
+				await sessions.releaseEditorFor(holder);
+				return result;
+			});
+		},
+	});
+	try {
+		expect(env.grantCookie).toBeNull();
+		const url = await env.announcedUrl();
+		expect((await env.editorUrl(url)).status).toBe(200);
+	} finally {
+		env.ready.resolve();
+		await env.readUntil('event: result');
+	}
+});
+
 it('issues no grant while another editor holds the notebook', async () => {
 	const env = await instantNotebookPreviewFixture({
 		page: true,

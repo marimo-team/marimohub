@@ -22,16 +22,21 @@ const AUDIENCE = 'editor-page';
 
 export async function signEditorPageGrant(
 	secret: string,
-	grant: EditorPageGrant,
+	grant: EditorPageGrant & { authorizationExpiresAt?: string },
 	now: () => number = Date.now,
 ): Promise<string> {
+	const maxExpiry = now() + EDITOR_PAGE_GRANT_TTL_SECONDS * 1000;
+	const expiresAt =
+		grant.authorizationExpiresAt === undefined
+			? maxExpiry
+			: Math.min(maxExpiry, Date.parse(grant.authorizationExpiresAt));
 	return signHs256Token(secret, {
 		aud: AUDIENCE,
 		sub: grant.sessionId,
 		project_id: grant.projectId,
 		notebook_id: grant.notebookId,
 		user_id: grant.userId,
-		exp: Millis.toSeconds(Millis.of(now())) + EDITOR_PAGE_GRANT_TTL_SECONDS,
+		exp: Millis.toSeconds(Millis.of(expiresAt)),
 	});
 }
 

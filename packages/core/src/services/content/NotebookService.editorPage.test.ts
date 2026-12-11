@@ -250,6 +250,7 @@ describe('editor pages', () => {
 	it.each([
 		['invalid JSON', 'not json'],
 		['an empty object', '{}'],
+		['a null cell', '{"version":"1","cells":[null]}'],
 		['another format version', '{"version":"2","cells":[]}'],
 		['cells that are not a list', '{"version":"1","cells":{}}'],
 		['a list', '[]'],
@@ -267,7 +268,11 @@ describe('editor pages', () => {
 
 	it('keeps fields of a valid session that it does not know', async () => {
 		const env = await setup();
-		const session = { version: '1', metadata: { marimo_version: '0.26.1' }, cells: [{ id: 'a' }] };
+		const session = {
+			version: '1',
+			metadata: { marimo_version: '0.26.1' },
+			cells: [{ id: 'a', code_hash: null, outputs: [], console: [] }],
+		};
 		await env.save('saved', { session: JSON.stringify(session) });
 		expect((await env.read())?.session).toEqual(session);
 	});

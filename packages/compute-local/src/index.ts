@@ -808,7 +808,7 @@ function missingSandbox(id: SandboxId, stopped?: LocalSandboxInstance): SandboxI
 }
 
 export class LocalCompute implements SandboxProvider {
-	readonly capabilities = { multiPort: true } as const;
+	readonly capabilities = { multiPort: true, sessionSpecificPaths: true } as const;
 	private readonly root: string;
 	private readonly host: string;
 	private readonly bindHost: string;

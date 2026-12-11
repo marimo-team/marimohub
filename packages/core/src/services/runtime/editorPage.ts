@@ -41,7 +41,14 @@ export type EditorPage = z.infer<typeof EditorPageSchema>;
  */
 export const EditorPageSessionSchema = z.looseObject({
 	version: z.literal('1'),
-	cells: z.array(z.unknown()),
+	cells: z.array(
+		z.looseObject({
+			id: z.string(),
+			code_hash: z.string().nullable(),
+			outputs: z.array(z.looseObject({ type: z.string() })),
+			console: z.array(z.looseObject({ type: z.string() })),
+		}),
+	),
 });
 
 const CaptureReplySchema = EditorPageSchema.extend({
@@ -190,7 +197,7 @@ const GUARD_LIFETIME_MS = 30 * 60_000;
  * itself: the sandbox runs another marimo release than the page's frontend, or startup
  * outlasted the stream's retries. The reload then loads the live editor.
  */
-function attachGuard(marimoVersion: string): string {
+function attachGuard(marimoVersion: string, reloadOnAttach: boolean): string {
 	return `<script data-marimohub="editor-page">
 (async () => {
 	const version = ${jsonScript(marimoVersion)};
@@ -202,7 +209,7 @@ function attachGuard(marimoVersion: string): string {
 			const response = await fetch(url, { cache: "no-store" });
 			if (response.ok) {
 				const liveVersion = (await response.text()).trim();
-				if (liveVersion !== version || refused || Date.now() - started > ${STREAM_RETRY_BUDGET_MS}) {
+				if (${reloadOnAttach} || liveVersion !== version || refused || Date.now() - started > ${STREAM_RETRY_BUDGET_MS}) {
 					location.reload();
 				}
 				return;
@@ -225,6 +232,7 @@ export function renderEditorPage(
 	session: unknown,
 	route: string,
 	assetUrl?: string,
+	reloadOnAttach = false,
 ): string | undefined {
 	if (!PLAIN_ROUTE.test(route)) return undefined;
 	// The page names the asset origin of the deployment that captured it. After that
@@ -235,7 +243,7 @@ export function renderEditorPage(
 		.replaceAll(ROUTE_PLACEHOLDER, route)
 		.replace(SESSION_PLACEHOLDER, () => (session === undefined ? 'null' : jsonScript(session)));
 	const end = html.lastIndexOf('</body>');
-	const guard = attachGuard(page.marimo_version);
+	const guard = attachGuard(page.marimo_version, reloadOnAttach);
 	return end === -1 ? html + guard : html.slice(0, end) + guard + html.slice(end);
 }
 
