@@ -13,9 +13,12 @@ import {
 	buildEditorPage,
 	captureEditorPage,
 	EDITOR_PAGE_CLIENT,
+	EditorPageSchema,
 	MAX_EDITOR_PAGE_BYTES,
 	renderEditorPage,
 } from './editorPage';
+import { requestRuntimeHost } from './hostBridge';
+import type { HostRequest } from './hostBridge';
 import { createKernelAuthToken, KERNEL_AUTH_TOKEN_FILE } from './kernelAuth';
 
 const python = process.env.MARIMO_INTEGRATION_PYTHON;
@@ -45,6 +48,25 @@ if __name__ == "__main__":
     app.run()
 `;
 
+const SIDE_EFFECT_NOTEBOOK = `import marimo
+
+app = marimo.App()
+
+
+@app.cell
+def selected():
+    with open("runs.txt", "a") as _file:
+        _file.write("ran\\n")
+    return
+
+
+@app.cell
+def unrelated():
+    with open("other.txt", "a") as _file:
+        _file.write("other\\n")
+    return
+`;
+
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
 	for (const close of cleanup.splice(0).reverse()) await close();
@@ -66,9 +88,14 @@ async function workspace(source = NOTEBOOK) {
 }
 
 async function server(
-	options: { assets?: boolean; authenticated?: boolean; source?: string } = {},
+	options: { assets?: boolean; authenticated?: boolean; source?: string; autoRun?: boolean } = {},
 ) {
 	const root = await workspace(options.source);
+	if (options.autoRun !== undefined)
+		await writeFile(
+			join(root, '.marimo.toml'),
+			`[runtime]\nauto_instantiate = ${options.autoRun}\n`,
+		);
 	const port = await freePort();
 	const token = createKernelAuthToken();
 	const tokenFile = join(root, 'token');
@@ -119,6 +146,9 @@ async function server(
 		.toBe(200);
 	const sandbox = {
 		resolveProcessUrl: (url: string) => url.replace(`:${MARIMO_PORT}`, `:${port}`),
+		async writeFiles(files) {
+			await Promise.all(files.map(({ path, content }) => writeFile(path, content)));
+		},
 		async exec(command, execOptions) {
 			try {
 				const result = await exec(command.replaceAll(KERNEL_AUTH_TOKEN_FILE, tokenFile), {
@@ -132,6 +162,48 @@ async function server(
 		},
 	} as SandboxInstance;
 	return { root, port, token, tokenFile, sandbox, path: join(root, 'notebook.py') };
+}
+
+async function connectRuntime(
+	fixture: Awaited<ReturnType<typeof server>>,
+	attach: 'host' | 'editor',
+) {
+	const request = (req: Omit<HostRequest, 'notebookPath'>) =>
+		requestRuntimeHost(fixture.sandbox, { notebookPath: fixture.path, ...req });
+	const mutate = (method: 'PUT' | 'POST', path: string, key: string, body?: unknown) =>
+		request({ method, path, headers: { 'Idempotency-Key': key }, body });
+	const events = (kind: string) => request({ method: 'GET', path: `/events?kinds=${kind}` });
+
+	if (attach === 'host') {
+		const started = await mutate('PUT', '/runtime', 'start');
+		expect(started.status, JSON.stringify(started.body)).toBe(202);
+	} else {
+		const { notebook } = await request({ method: 'GET', path: '/catalog' });
+		const socket = new WebSocket(
+			`ws://127.0.0.1:${fixture.port}${ROUTE}/api/marimo/v1/notebooks/${notebook.id}/events/ws?session_id=preview-reader`,
+		);
+		cleanup.push(async () => socket.close());
+	}
+	await expect
+		.poll(
+			async () =>
+				(await events('runtime')).events?.find((e) => e.event === 'runtime')?.data.runtime,
+			{ timeout: 15_000 },
+		)
+		.toMatchObject({ state: { status: 'ready' } });
+	const cells = (await events('cell'))
+		.events!.filter((e) => e.event === 'cell')
+		.map((e) => e.data.cell as { id: string; name: string; code: string; etag: string });
+	return {
+		cells,
+		run({ id, etag }: { id: string; etag: string }, key: string) {
+			return mutate('POST', '/runtime/runs', key, { cells: [{ id, etag }] });
+		},
+		async edit(change: Record<string, unknown>, key: string) {
+			const reply = await mutate('POST', '/edits', key, { changes: [change] });
+			expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+		},
+	};
 }
 
 /** Run the client as the launcher does: the server's interpreter, configuration on stdin. */
@@ -184,6 +256,76 @@ describe.skipIf(!python)('editor page capture with marimo', () => {
 		expect(html).not.toMatch(/\s(?:src|href)=["']\.\//);
 		expect(html).toContain('https://cdn.example.com/marimo@');
 		expect(html).not.toContain(ROUTE);
+	}, 60_000);
+
+	it.each([
+		{ attach: 'host', autoRun: false },
+		{ attach: 'host', autoRun: true },
+		{ attach: 'editor', autoRun: false },
+		{ attach: 'editor', autoRun: true },
+	] as const)(
+		'hands a saved cell to a fresh $attach with auto_instantiate=$autoRun',
+		async ({ attach, autoRun }) => {
+			const before = await server({ source: SIDE_EFFECT_NOTEBOOK });
+			const captured = await captureEditorPage(before.sandbox, 'nb', before.path, {});
+			const page = EditorPageSchema.parse(JSON.parse(captured!));
+			const { notebook } = mountConfig(renderEditorPage(page, undefined, ROUTE)!);
+			const saved = (
+				notebook as { cells: { id: string; name: string; code: string }[] }
+			).cells.find((cell) => cell.name === 'selected')!;
+
+			const after = await server({ source: SIDE_EFFECT_NOTEBOOK, autoRun });
+			const runs = join(after.root, 'runs.txt');
+			const other = join(after.root, 'other.txt');
+			await Promise.all([writeFile(runs, ''), writeFile(other, '')]);
+			const { cells, run } = await connectRuntime(after, attach);
+			const live = cells.find((cell) => cell.id === saved.id)!;
+			expect(live).toMatchObject({ id: saved.id, code: saved.code });
+			const stale = await run({ id: saved.id, etag: `embedded:${saved.id}` }, 'stale');
+			expect(stale.status, JSON.stringify(stale.body)).toBe(412);
+			const ranOnAttach = attach === 'editor' && autoRun;
+			const startupRuns = ranOnAttach ? 'ran\n' : '';
+			await expect.poll(() => readFile(runs, 'utf8')).toBe(startupRuns);
+			const first = await run(live, 'first-click');
+			expect(first.status, JSON.stringify(first.body)).toBe(202);
+			const retry = await run(live, 'first-click');
+			expect(first.body).toHaveProperty('id', expect.any(String));
+			expect(retry.body).toMatchObject({ id: (first.body as { id: string }).id });
+			await expect
+				.poll(() => readFile(runs, 'utf8'), { timeout: 10_000 })
+				.toBe(`${startupRuns}ran\n`);
+			expect(await readFile(other, 'utf8')).toBe(ranOnAttach ? 'other\n' : '');
+		},
+		60_000,
+	);
+
+	it('rejects a changed retry payload and stale live revisions without executing another cell', async () => {
+		const f = await server({ source: SIDE_EFFECT_NOTEBOOK, autoRun: false });
+		const { cells, run, edit } = await connectRuntime(f, 'host');
+		const selected = cells.find((cell) => cell.name === 'selected')!;
+		const other = cells.find((cell) => cell.name === 'unrelated')!;
+		const first = await run(selected, 'gesture');
+		expect(first.status).toBe(202);
+		const changedRetry = await run(other, 'gesture');
+		expect(changedRetry.status, JSON.stringify(changedRetry.body)).toBe(409);
+		await expect
+			.poll(() => readFile(join(f.root, 'runs.txt'), 'utf8'), { timeout: 10_000 })
+			.toBe('ran\n');
+
+		await edit(
+			{ kind: 'replace_cell', base_etag: selected.etag, cell: { id: selected.id, code: 'pass' } },
+			'edit',
+		);
+		const stale = await run(selected, 'late-gesture');
+		expect(stale.status, JSON.stringify(stale.body)).toBe(412);
+		await edit({ kind: 'delete_cell', base_etag: other.etag, id: other.id }, 'remove');
+		const missing = await run(other, 'removed-gesture');
+		expect(missing).toMatchObject({
+			status: 412,
+			body: { type: 'urn:marimo:problem:precondition-failed', cell: null },
+		});
+		expect(await readFile(join(f.root, 'runs.txt'), 'utf8')).toBe('ran\n');
+		await expect(readFile(join(f.root, 'other.txt'))).rejects.toHaveProperty('code', 'ENOENT');
 	}, 60_000);
 
 	it('captures from a server that requires the kernel token', async () => {
