@@ -13,6 +13,17 @@ import {
 
 const URL = 'https://sandbox.example/proxy/token/';
 
+function failPreviewReads(fetch: ReturnType<typeof makeFetch>, path: RegExp) {
+	vi.stubGlobal('fetch', (url: RequestInfo | URL, init?: RequestInit) =>
+		path.test(String(url))
+			? Response.json(
+					{ success: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Offline' } },
+					{ status: 503 },
+				)
+			: fetch(url, init),
+	);
+}
+
 /** A start whose event stream the test drives, over the page's usual canned responses. */
 function streamedStart() {
 	const impl = makeFetch({ role: 'editor' });
@@ -102,7 +113,6 @@ it.each([null, '<html>saved outputs</html>'])(
 	'defers compute until Start editor with snapshot %s',
 	async (html) => {
 		const fetch = makeFetch({ role: 'editor', previewStartup: 'lazy', html });
-		vi.stubGlobal('fetch', fetch);
 		renderPage();
 		const start = await screen.findByRole('button', { name: 'Start editor' });
 		if (html) await waitFor(() => expect(document.querySelector('iframe')?.srcdoc).toBe(html));
@@ -122,17 +132,7 @@ it('keeps a failed output and source read offline, then respects denied admissio
 		previewStartup: 'lazy',
 		createError: { code: 'FORBIDDEN', message: 'Editor access was revoked', status: 403 },
 	});
-	vi.stubGlobal('fetch', (url: RequestInfo | URL, init?: RequestInit) =>
-		/\/(html|versions\/ver-2)$/.test(String(url))
-			? Response.json(
-					{
-						success: false,
-						error: { code: 'SERVICE_UNAVAILABLE', message: 'Storage unavailable' },
-					},
-					{ status: 503 },
-				)
-			: impl(url, init),
-	);
+	failPreviewReads(impl, /\/(html|versions\/ver-2)$/);
 	renderPage();
 	await screen.findByText('Failed to load the notebook outputs.');
 	fireEvent.click(screen.getByRole('button', { name: 'Source' }));
@@ -170,14 +170,7 @@ it.each(['editor', 'viewer'] as const)(
 	'uses the offline preview for role %s when startup capabilities are unavailable',
 	async (role) => {
 		const impl = makeFetch({ role, html: '<html>saved</html>' });
-		vi.stubGlobal('fetch', (url: RequestInfo | URL, init?: RequestInit) =>
-			String(url).includes('/capabilities')
-				? Response.json(
-						{ success: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Offline' } },
-						{ status: 503 },
-					)
-				: impl(url, init),
-		);
+		failPreviewReads(impl, /\/capabilities/);
 		renderPage();
 		await waitFor(() =>
 			expect(document.querySelector('iframe')?.srcdoc).toBe('<html>saved</html>'),

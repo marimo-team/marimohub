@@ -45,6 +45,7 @@ import {
 	ProxyExposure,
 	ASSIGNABLE_ROLES,
 	EDITOR_SANDBOX_SHARING_VALUES,
+	INSTANT_NOTEBOOK_PREVIEW_STARTUP_VALUES,
 	runPreflight,
 	DataPreviewService,
 	DataQueryService,
@@ -933,7 +934,7 @@ export function createFromEnv(
 			instantNotebookPreviewStartup: parseEnumOr(
 				env,
 				'MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP',
-				['eager', 'lazy'] as const,
+				INSTANT_NOTEBOOK_PREVIEW_STARTUP_VALUES,
 				'eager',
 			),
 			instantNotebookPreview: parseInstantNotebookPreview(
