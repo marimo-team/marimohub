@@ -16,6 +16,8 @@ import {
 	MAX_EDITOR_PAGE_BYTES,
 	renderEditorPage,
 } from './editorPage';
+import { requestRuntimeHost } from './hostBridge';
+import type { HostRequest } from './hostBridge';
 import { createKernelAuthToken, KERNEL_AUTH_TOKEN_FILE } from './kernelAuth';
 
 const python = process.env.MARIMO_INTEGRATION_PYTHON;
@@ -66,9 +68,14 @@ async function workspace(source = NOTEBOOK) {
 }
 
 async function server(
-	options: { assets?: boolean; authenticated?: boolean; source?: string } = {},
+	options: { assets?: boolean; authenticated?: boolean; source?: string; autoRun?: boolean } = {},
 ) {
 	const root = await workspace(options.source);
+	if (options.autoRun !== undefined)
+		await writeFile(
+			join(root, '.marimo.toml'),
+			`[runtime]\nauto_instantiate = ${options.autoRun}\n`,
+		);
 	const port = await freePort();
 	const token = createKernelAuthToken();
 	const tokenFile = join(root, 'token');
@@ -119,6 +126,9 @@ async function server(
 		.toBe(200);
 	const sandbox = {
 		resolveProcessUrl: (url: string) => url.replace(`:${MARIMO_PORT}`, `:${port}`),
+		async writeFiles(files) {
+			await Promise.all(files.map(({ path, content }) => writeFile(path, content)));
+		},
 		async exec(command, execOptions) {
 			try {
 				const result = await exec(command.replaceAll(KERNEL_AUTH_TOKEN_FILE, tokenFile), {
@@ -185,6 +195,68 @@ describe.skipIf(!python)('editor page capture with marimo', () => {
 		expect(html).toContain('https://cdn.example.com/marimo@');
 		expect(html).not.toContain(ROUTE);
 	}, 60_000);
+
+	it.each([false, true])(
+		'hands a saved cell to a fresh host runtime with auto_instantiate=%s',
+		async (autoRun) => {
+			const source = `import marimo
+
+app = marimo.App()
+
+
+@app.cell
+def _():
+    with open("runs.txt", "a") as _file:
+        _file.write("ran\\n")
+    return
+`;
+			const before = await server({ source });
+			const page = JSON.parse((await captureEditorPage(before.sandbox, 'nb', before.path, {}))!);
+			const { notebook } = mountConfig(renderEditorPage(page, undefined, ROUTE)!);
+			const [saved] = (notebook as { cells: { id: string; code: string }[] }).cells;
+
+			const after = await server({ source, autoRun });
+			const host = (request: Omit<HostRequest, 'notebookPath'>) =>
+				requestRuntimeHost(after.sandbox, { notebookPath: after.path, ...request });
+			const events = (kinds: string) => host({ method: 'GET', path: `/events?kinds=${kinds}` });
+			const started = await host({
+				method: 'PUT',
+				path: '/runtime',
+				headers: { 'Idempotency-Key': 'start' },
+			});
+			expect(started.status, JSON.stringify(started.body)).toBe(202);
+			await expect
+				.poll(
+					async () =>
+						(await events('runtime')).events?.find((e) => e.event === 'runtime')?.data.runtime,
+					{ timeout: 15_000 },
+				)
+				.toMatchObject({ state: { status: 'ready' } });
+			const [live] = (await events('cell'))
+				.events!.filter((e) => e.event === 'cell')
+				.map((e) => e.data.cell as { id: string; code: string; etag: string });
+			expect(live).toMatchObject({ id: saved.id, code: saved.code });
+			const run = (etag: string, key: string) =>
+				host({
+					method: 'POST',
+					path: '/runtime/runs',
+					headers: { 'Idempotency-Key': key },
+					body: { cells: [{ id: saved.id, etag }] },
+				});
+			const stale = await run(`embedded:${saved.id}`, 'stale');
+			expect(stale.status, JSON.stringify(stale.body)).toBe(412);
+			await expect(readFile(join(after.root, 'runs.txt'))).rejects.toHaveProperty('code', 'ENOENT');
+			const first = await run(live.etag, 'first-click');
+			expect(first.status, JSON.stringify(first.body)).toBe(202);
+			const retry = await run(live.etag, 'first-click');
+			expect(first.body).toHaveProperty('id', expect.any(String));
+			expect(retry.body).toMatchObject({ id: (first.body as { id: string }).id });
+			await expect
+				.poll(() => readFile(join(after.root, 'runs.txt'), 'utf8'), { timeout: 10_000 })
+				.toBe('ran\n');
+		},
+		60_000,
+	);
 
 	it('captures from a server that requires the kernel token', async () => {
 		const f = await server({ authenticated: true });
