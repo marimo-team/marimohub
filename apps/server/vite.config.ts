@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { testTasks, vitestTaskCache } from '@marimo-hub/vite-config';
+import { testTasks, vitestTaskCache, vpTest } from '@marimo-hub/vite-config';
 import { defineConfig } from 'vite-plus';
 import { DUCKDB_EXTENSION_MANIFEST } from '../../packages/duckdb-wasm-runtime/src/extensionManifest';
 
@@ -14,12 +14,12 @@ export default defineConfig({
 		tasks: {
 			'test:focused': testTasks['test:vitest'],
 			'test:durability': {
-				command: `vp test run ${durabilityTest} --configLoader=runner --pool=threads --no-fsModuleCache`,
+				command: `${vpTest} run ${durabilityTest} --configLoader=runner --pool=threads --no-fsModuleCache`,
 				cache: vitestTaskCache,
 			},
 			'test:vitest': {
 				dependsOn: ['test:durability'],
-				command: `vp test --exclude ${durabilityTest}`,
+				command: `${vpTest} --exclude ${durabilityTest}`,
 				cache: vitestTaskCache,
 			},
 			dev: {

@@ -69,8 +69,8 @@ if [ -f "$seed" ] && [ ! -e node_modules/.vite/task-cache ]; then
 fi
 ```
 
-Typechecks can hit across worktrees. For packages that use `vp pack` or `vp test`, Vite Task
-can report `args changed` because it records the tool’s absolute path in each checkout.
+Tests and typechecks can hit across worktrees. Builds that use `vp pack` can miss with
+`args changed` because Vite Task records the pack executable’s absolute path.
 Run `pnpm exec vp run --last-details` immediately after the task to see the miss reason.
 
 ## Architecture guardrails
