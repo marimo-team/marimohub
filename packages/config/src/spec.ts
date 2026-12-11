@@ -1850,10 +1850,10 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 							'Time an app sandbox remains empty after its last visit assignment expires, including reconnect grace, subject to connection protection. Falls back to MARIMOHUB_SESSION_IDLE_TIMEOUT_SECONDS (1800 seconds by default). Credential and provider lifetime limits still apply.',
 					},
 					{
-						id: 'MARIMOHUB_FAST_RENDERS',
-						name: 'Fast notebook renders',
+						id: 'MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW',
+						name: 'Instant notebook preview',
 						description:
-							"Show a notebook's saved code and outputs while its editor sandbox starts. The page connects when the sandbox is ready. Requires MARIMOHUB_SANDBOX_EXPOSURE=proxy, MARIMOHUB_COMPUTE_ASSET_URL, and marimo 0.26.0 or later in every sandbox image.",
+							'Show saved code and outputs while a persistent editor starts for a local Python notebook. Requires MARIMOHUB_SANDBOX_EXPOSURE=proxy, MARIMOHUB_COMPUTE_ASSET_URL, and marimo 0.26.0 or later in each sandbox image.',
 						default: 'false',
 					},
 					{

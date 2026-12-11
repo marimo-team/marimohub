@@ -35,6 +35,15 @@ export const EditorPageSchema = z.object({
 });
 export type EditorPage = z.infer<typeof EditorPageSchema>;
 
+/**
+ * The session shape marimo's mount accepts. It rejects any other value and renders an error
+ * in place of the notebook, so an incompatible session is left out of the page.
+ */
+export const EditorPageSessionSchema = z.looseObject({
+	version: z.literal('1'),
+	cells: z.array(z.unknown()),
+});
+
 const CaptureReplySchema = EditorPageSchema.extend({
 	base_url: z.string(),
 	notebook: z.looseObject({ version: z.literal('1'), cells: z.array(z.unknown()) }),
@@ -71,7 +80,9 @@ def run(cfg):
     path = Path(cfg["notebook_path"])
     if path.suffix != ".py":
         raise Skip("not_python")
-    source = path.read_bytes()
+    # Bounded, so a huge file cannot exhaust the sandbox's memory during this optional step.
+    with path.open("rb") as file:
+        source = file.read(LIMIT + 1)
     if len(source) > LIMIT:
         raise Skip("source_too_large")
     try:
@@ -167,21 +178,64 @@ export function buildEditorPage(reply: unknown): EditorPage {
 }
 
 /**
- * The document for a starting session, served at `route` (marimo's `--base-url`). The page
- * attaches by itself once its health request succeeds; the trailing script reloads it if the
- * new sandbox runs another marimo release, whose server would not match this page's frontend.
+ * marimo's event stream gives up after ten failed connections in a row, about 58 seconds
+ * of backoff at the least, and a refusal with a 4xx status stops it at once. A page that
+ * waited longer than this may no longer be trying to connect.
+ */
+const STREAM_RETRY_BUDGET_MS = 50_000;
+const GUARD_LIFETIME_MS = 30 * 60_000;
+
+/**
+ * A script that waits for the sandbox and reloads the page when the page cannot attach by
+ * itself: the sandbox runs another marimo release than the page's frontend, or startup
+ * outlasted the stream's retries. The reload then loads the live editor.
+ */
+function attachGuard(marimoVersion: string): string {
+	return `<script data-marimohub="editor-page">
+(async () => {
+	const version = ${jsonScript(marimoVersion)};
+	const started = Date.now();
+	const url = new URL("api/version", document.baseURI);
+	let refused = false;
+	while (Date.now() - started < ${GUARD_LIFETIME_MS}) {
+		try {
+			const response = await fetch(url, { cache: "no-store" });
+			if (response.ok) {
+				const liveVersion = (await response.text()).trim();
+				if (liveVersion !== version || refused || Date.now() - started > ${STREAM_RETRY_BUDGET_MS}) {
+					location.reload();
+				}
+				return;
+			}
+			if (response.status !== 503) refused = true;
+		} catch {}
+		await new Promise((resolve) => setTimeout(resolve, 2000));
+	}
+})();
+</script>`;
+}
+
+/**
+ * The document for a starting session, served at `route` (marimo's `--base-url`), or
+ * undefined when this deployment cannot use the page. The page attaches by itself when the
+ * sandbox runs; `attachGuard` covers the cases where it cannot.
  */
 export function renderEditorPage(
 	page: EditorPage,
 	session: unknown,
 	route: string,
+	assetUrl?: string,
 ): string | undefined {
 	if (!PLAIN_ROUTE.test(route)) return undefined;
+	// The page names the asset origin of the deployment that captured it. After that
+	// setting changes, its frontend may no longer exist there, and the page would stay blank.
+	if (assetUrl && !page.html.includes(assetUrl.replaceAll('{version}', page.marimo_version)))
+		return undefined;
 	const html = page.html
 		.replaceAll(ROUTE_PLACEHOLDER, route)
 		.replace(SESSION_PLACEHOLDER, () => (session === undefined ? 'null' : jsonScript(session)));
-	const guard = `<script data-marimohub="editor-page">(async()=>{const v=${jsonScript(page.marimo_version)};for(;;){try{const r=await fetch(new URL("api/version",document.baseURI),{cache:"no-store"});if(r.ok){if((await r.text()).trim()!==v)location.reload();return}if(r.status!==503)return}catch{}await new Promise((d)=>setTimeout(d,2000))}})()</script>`;
 	const end = html.lastIndexOf('</body>');
+	const guard = attachGuard(page.marimo_version);
 	return end === -1 ? html + guard : html.slice(0, end) + guard + html.slice(end);
 }
 
@@ -219,11 +273,14 @@ export async function captureEditorPage(
 		stage = 'template';
 		const skipped = SkippedReplySchema.safeParse(reply);
 		if (skipped.success) {
-			// The notebook has no editor page to capture; this is not a failure.
 			count({ outcome: 'skipped', reason: skipped.data.skipped });
 			return;
 		}
 		const page = JSON.stringify(buildEditorPage(reply));
+		if (new TextEncoder().encode(page).byteLength > MAX_EDITOR_PAGE_BYTES) {
+			count({ outcome: 'skipped', reason: 'page_too_large' });
+			return;
+		}
 		count({ outcome: 'success' });
 		return page;
 	} catch (error) {

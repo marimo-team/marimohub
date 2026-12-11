@@ -103,6 +103,8 @@ export function sessionStartupStream(
 					if (disconnected) return;
 					const openedAt = Date.now();
 					write(': connected\n\n');
+					// An editor page announced during authorization goes out with the first bytes.
+					flush();
 					timer = setInterval(() => {
 						if (Date.now() - openedAt >= MAX_STREAM_MS) {
 							finish('error', {

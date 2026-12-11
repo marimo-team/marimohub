@@ -184,7 +184,7 @@ For another runtime, replace the marimo version. Without `MARIMO_INTEGRATION_PYT
 the normal test suite skips these tests.
 
 The same interpreter runs the editor page capture tests for
-[fast renders](https://github.com/marimo-team/marimohub/blob/main/development_docs/fast-renders.md):
+[instant notebook preview](https://github.com/marimo-team/marimohub/blob/main/development_docs/instant-notebook-preview.md):
 
 ```bash
 MARIMO_INTEGRATION_PYTHON="$PWD/.context/marimo-test/bin/python" \

@@ -58,6 +58,8 @@ export class SubdomainExposure implements SandboxExposure {
 	}
 }
 
+type ProxyRoute = Pick<ExposureContext, 'projectId' | 'sessionId' | 'appBaseUrl'>;
+
 /**
  * `proxy` — the kernel is reached through the app at `${appBaseUrl}/proxy/<token>/`.
  * `<token>` signs the session id (see `signProxyToken`); the same deterministic
@@ -72,13 +74,14 @@ export class ProxyExposure implements SandboxExposure {
 	/** Public so the API's proxy forwarder can verify routing tokens with the same secret. */
 	constructor(readonly signingSecret: string) {}
 
-	private async pathFor(ctx: ExposureContext): Promise<string> {
+	private async publicUrlFor(ctx: ProxyRoute): Promise<string> {
 		const token = await signProxyToken(ctx.projectId, ctx.sessionId, this.signingSecret);
-		return `/proxy/${token}`;
+		return joinUrlPath(ctx.appBaseUrl, `/proxy/${token}`);
 	}
 
-	private async publicUrlFor(ctx: ExposureContext): Promise<string> {
-		return joinUrlPath(ctx.appBaseUrl, await this.pathFor(ctx));
+	/** The URL a browser opens. It depends on the session alone, so it is known before a sandbox is. */
+	async clientUrl(ctx: ProxyRoute): Promise<string> {
+		return `${await this.publicUrlFor(ctx)}/`;
 	}
 
 	async prepare(ctx: ExposureContext): Promise<ExposurePreparation> {
@@ -87,9 +90,6 @@ export class ProxyExposure implements SandboxExposure {
 	}
 
 	async finalize(exposedUrl: string, ctx: ExposureContext): Promise<ExposureResult> {
-		return {
-			clientUrl: `${await this.publicUrlFor(ctx)}/`,
-			originUrl: exposedUrl,
-		};
+		return { clientUrl: await this.clientUrl(ctx), originUrl: exposedUrl };
 	}
 }

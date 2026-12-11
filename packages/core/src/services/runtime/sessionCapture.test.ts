@@ -159,6 +159,15 @@ describe('capture preparation', () => {
 		expect(f.capture).toHaveBeenCalledOnce();
 	});
 
+	it('captures the page again in a later session, which can run another marimo release', async () => {
+		const f = await pageFixture();
+		await f.coordinator.capture(f.session, f.instance);
+		const later = new Date(Date.now() + 60_000).toISOString();
+		const next = { ...(await f.storedSession()), started_at: later };
+		await f.coordinator.capture(next, f.instance);
+		expect(f.capture).toHaveBeenCalledTimes(2);
+	});
+
 	it('captures the page again after the runtime saved the notebook', async () => {
 		const f = await pageFixture();
 		await f.coordinator.capture(f.session, f.instance);

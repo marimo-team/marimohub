@@ -1204,7 +1204,7 @@ describe('createFromEnv sandbox exposure mode', () => {
 		);
 	});
 
-	describe('fast renders', () => {
+	describe('instant notebook preview', () => {
 		const proxyEnv = {
 			...baseEnv,
 			MARIMOHUB_SANDBOX_EXPOSURE: 'proxy',
@@ -1214,24 +1214,24 @@ describe('createFromEnv sandbox exposure mode', () => {
 		const assetUrl = 'https://cdn.example.com/marimo@{version}/dist';
 
 		it('is off by default', () => {
-			expect(createFromEnv(proxyEnv).sandbox.fastRenders).toBe(false);
-			expect(createFromEnv(baseEnv).sandbox.fastRenders).toBe(false);
+			expect(createFromEnv(proxyEnv).sandbox.instantNotebookPreview).toBe(false);
+			expect(createFromEnv(baseEnv).sandbox.instantNotebookPreview).toBe(false);
 		});
 
 		it('turns on with proxy exposure and a shared asset origin', () => {
 			const deps = createFromEnv({
 				...proxyEnv,
-				MARIMOHUB_FAST_RENDERS: 'true',
+				MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW: 'true',
 				MARIMOHUB_COMPUTE_ASSET_URL: assetUrl,
 			});
-			expect(deps.sandbox.fastRenders).toBe(true);
+			expect(deps.sandbox.instantNotebookPreview).toBe(true);
 		});
 
 		it('requires proxy exposure, where the hub answers the editor URL', () => {
 			expect(() =>
 				createFromEnv({
 					...baseEnv,
-					MARIMOHUB_FAST_RENDERS: 'true',
+					MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW: 'true',
 					MARIMOHUB_COMPUTE_ASSET_URL: assetUrl,
 				}),
 			).toThrow(/MARIMOHUB_SANDBOX_EXPOSURE=proxy/);
@@ -1243,7 +1243,7 @@ describe('createFromEnv sandbox exposure mode', () => {
 				expect(() =>
 					createFromEnv({
 						...proxyEnv,
-						MARIMOHUB_FAST_RENDERS: 'true',
+						MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW: 'true',
 						MARIMOHUB_COMPUTE_ASSET_URL: value,
 					}),
 				).toThrow(/MARIMOHUB_COMPUTE_ASSET_URL/);

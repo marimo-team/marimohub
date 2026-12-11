@@ -15,12 +15,15 @@ import {
 	NotFoundError,
 	ProxyExposure,
 	UnavailableError,
-	SessionCaptureCoordinator,
 	SessionId,
 	reconnectSessionSandbox,
+	editorPageGrantFromCookies,
 	renderEditorPage,
 	sessionPersistsEdits,
 	sleep as defaultSleep,
+	SingleFlight,
+	withDeadline,
+	verifyEditorPageGrant,
 	verifyProxyToken,
 } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, NotebookId, ProjectId } from '@marimo-hub/core';
@@ -33,6 +36,7 @@ import {
 	fail,
 	rejectsMcpOnlyCredential,
 	resolvePublicBaseUrlFor,
+	sessionCaptureCoordinator,
 } from './shared';
 
 /** Outcome of routing a `/proxy/<token>/…` request. */
@@ -67,9 +71,13 @@ type Starting = {
 	sessionId: SessionId;
 	projectId: ProjectId;
 	notebookId: NotebookId;
+	/** Set while the start request has not created the session record. Epoch milliseconds. */
+	recordExpectedUntil?: number;
 };
 
 type Rejection = Extract<ProxyDecision, { kind: 'reject' }>;
+/** A rejection because no session record exists, which a start request may be about to create. */
+type MissingSession = Rejection & { missingSession: true };
 type Admission = Omit<Extract<ProxyDecision, { kind: 'forward' }>, 'targetUrl'> & {
 	originUrl: string;
 	proxyPath: 'strip-prefix' | 'preserve-prefix';
@@ -107,6 +115,11 @@ function getFreshAdmission(
 	return cached;
 }
 
+function editorPageGrant(request: Request, secret: string) {
+	const token = editorPageGrantFromCookies(request.headers.get('cookie'));
+	return token ? verifyEditorPageGrant(secret, token) : null;
+}
+
 function rejectProxy(
 	status: Rejection['status'],
 	code: Rejection['code'],
@@ -141,7 +154,7 @@ export async function authorizeProxyRequest(
 	request: Request,
 	rawDeps: ApiDeps,
 	issueJobCredential: boolean,
-	admitStarting: true,
+	admitStarting: boolean,
 ): Promise<ProxyDecision | Starting>;
 export async function authorizeProxyRequest(
 	request: Request,
@@ -253,9 +266,27 @@ export async function authorizeProxyRequest(
 	} catch (error) {
 		if (!(error instanceof AdmissionRejectedError)) throw error;
 		// Callers with different policies share one load, so each applies its own policy here.
-		return error.decision.kind === 'starting' && !admitStarting
-			? rejectProxy(410, 'GONE', 'Session is no longer running')
-			: error.decision;
+		const { decision } = error;
+		if (decision.kind === 'starting')
+			return admitStarting ? decision : rejectProxy(410, 'GONE', 'Session is no longer running');
+		if ('missingSession' in decision) {
+			const grant = admitStarting && !surfaceId ? await editorPageGrant(request, secret) : null;
+			// The grant is the start request's authorization of this user for this session.
+			if (
+				grant?.sessionId === sessionId &&
+				grant.projectId === projectId &&
+				grant.userId === user.id
+			)
+				return {
+					kind: 'starting',
+					sessionId,
+					projectId,
+					notebookId: grant.notebookId,
+					recordExpectedUntil: grant.expiresAt,
+				};
+			return rejectProxy(decision.status, decision.code, decision.message);
+		}
+		return decision;
 	}
 	if (
 		admission.authorizationDeadline !== undefined &&
@@ -311,17 +342,23 @@ async function loadAdmission(
 	let session;
 	try {
 		session = await sessionRead;
-	} catch {
-		return rejectProxy(404, 'NOT_FOUND', 'Session not found');
+	} catch (error) {
+		const rejection = rejectProxy(404, 'NOT_FOUND', 'Session not found');
+		if (!(error instanceof NotFoundError)) return rejection;
+		const missing: MissingSession = { ...rejection, missingSession: true };
+		return missing;
 	}
 
 	// Decided by deployment and session alone, never by the caller: concurrent callers share
 	// this result.
 	const starting =
-		deps.sandbox.fastRenders === true &&
+		deps.sandbox.instantNotebookPreview === true &&
 		!surfaceId &&
 		session.status === 'starting' &&
 		sessionMode(session) === 'edit' &&
+		// A temporary editor starts from the revision chosen at its admission, which a save
+		// by the persistent editor can leave behind the notebook's current page.
+		!session.ephemeral &&
 		!session.origin;
 	if (session.status !== 'running' && !starting) {
 		return rejectProxy(410, 'GONE', 'Session is no longer running');
@@ -656,7 +693,7 @@ export async function observeRuntimeSave(
 	metric('sessions.save.acknowledged');
 	const sessionId = SessionId.parse(decision.sessionId);
 	const projectId = decision.projectId;
-	const { sessions, notebooks } = deps.services;
+	const { sessions } = deps.services;
 	const reportFailure = (phase: 'intent' | 'schedule' | 'capture', error: unknown) => {
 		metric('sessions.save.hint_failed');
 		logEvent({
@@ -697,16 +734,7 @@ export async function observeRuntimeSave(
 		reportFailure('schedule', error);
 	};
 	const getSession = () => sessions.getSession(projectId, sessionId);
-	const coordinator = new SessionCaptureCoordinator({
-		compute: deps.compute,
-		bucket: deps.bucket,
-		notebooks,
-		sessions,
-		persistWorkspace: deps.sandbox.persistWorkspace,
-		workdir: deps.sandbox.workdir,
-		backgroundWork: deps.backgroundWork,
-		metrics: deps.metrics,
-	});
+	const coordinator = sessionCaptureCoordinator(deps);
 	const captureNext = async (): Promise<boolean> => {
 		queued.again = false;
 		const current = await getSession();
@@ -760,36 +788,70 @@ export async function observeRuntimeSave(
 const STARTING_HOLD_MS = 20_000;
 const STARTING_POLL_MS = 500;
 
-const startingWatches = deploymentState(() => new Map<SessionId, Promise<boolean>>());
+type StartupPoll = 'starting' | 'finished' | 'missing';
+const startupPolls = deploymentState(() => new SingleFlight<SessionId, StartupPoll>());
 
-/** One poll loop per session and replica, shared by every request the page holds open. */
-function leftStarting(deps: ApiDeps, starting: Starting): Promise<boolean> {
-	const watches = startingWatches(deps);
-	let watch = watches.get(starting.sessionId);
-	if (!watch) {
-		const sleep = deps.sleep ?? defaultSleep;
-		watch = (async () => {
-			const deadline = Date.now() + STARTING_HOLD_MS;
-			while (Date.now() < deadline) {
-				await sleep(STARTING_POLL_MS);
-				try {
-					const session = await deps.services.sessions.getSession(
-						starting.projectId,
-						starting.sessionId,
-					);
-					if (session.status !== 'starting') return true;
-				} catch (error) {
-					// A deleted session has left `starting`. A storage fault says nothing about it.
-					if (error instanceof NotFoundError) return true;
+function pollStartup(deps: ApiDeps, starting: Starting): Promise<StartupPoll> {
+	return startupPolls(deps).run(starting.sessionId, async () => {
+		await (deps.sleep ?? defaultSleep)(STARTING_POLL_MS);
+		try {
+			// Bound the shared read too, so a stalled store cannot pin future requests to it.
+			const session = await withDeadline(
+				() => deps.services.sessions.getSession(starting.projectId, starting.sessionId),
+				{ timeoutMs: STARTING_HOLD_MS, timeoutError: () => new Error('Startup poll timed out') },
+			);
+			return session.status === 'starting' ? 'starting' : 'finished';
+		} catch (error) {
+			return error instanceof NotFoundError ? 'missing' : 'starting';
+		}
+	});
+}
+
+async function waitForSessionStart(
+	deps: ApiDeps,
+	starting: Starting,
+	requestSignal: AbortSignal,
+): Promise<boolean> {
+	const deadline = Date.now() + STARTING_HOLD_MS;
+	try {
+		return await withDeadline(
+			async (signal) => {
+				while (!signal.aborted && Date.now() < deadline) {
+					const state = await pollStartup(deps, starting);
+					if (state === 'finished') return true;
+					// A grant can arrive before admission creates the session record.
+					if (state === 'missing' && Date.now() >= (starting.recordExpectedUntil ?? 0)) return true;
 				}
-			}
-			return false;
-		})()
-			.catch(() => false)
-			.finally(() => watches.delete(starting.sessionId));
-		watches.set(starting.sessionId, watch);
+				return false;
+			},
+			{
+				timeoutMs: STARTING_HOLD_MS,
+				timeoutError: () => new Error('Startup wait timed out'),
+				signal: requestSignal,
+			},
+		);
+	} catch {
+		return false;
 	}
-	return watch;
+}
+
+function authorizeProxyDuringStartup(request: Request, deps: ApiDeps) {
+	return authorizeProxyRequest(request, deps, true, deps.sandbox.instantNotebookPreview === true);
+}
+
+/**
+ * Authorize a WebSocket upgrade. A page shown during startup opens its socket at once, so the
+ * handshake of a starting session waits like that page's other requests instead of failing.
+ */
+export async function authorizeProxyUpgrade(
+	request: Request,
+	deps: ApiDeps,
+): Promise<ProxyDecision> {
+	const decision = await authorizeProxyDuringStartup(request, deps);
+	if (decision.kind !== 'starting') return decision;
+	if (await waitForSessionStart(deps, decision, request.signal))
+		return authorizeProxyRequest(request, deps);
+	return rejectProxy(503, 'SERVICE_UNAVAILABLE', 'Session is starting');
 }
 
 const STARTING_DOCUMENT =
@@ -825,24 +887,47 @@ function isNavigation(request: Request): boolean {
 		: mode === 'navigate';
 }
 
-/** The path below the session's proxy prefix: `''` for the bare prefix, `'/'` for the editor. */
-function pathBelowPrefix(request: Request): string {
-	return new URL(request.url).pathname.replace(PROXY_PREFIX, '');
+async function serveSavedEditorPage(
+	deps: ApiDeps,
+	request: Request,
+	starting: Starting,
+	proxyPrefix: string,
+): Promise<Response> {
+	let html: string | undefined;
+	let outcome = 'miss';
+	try {
+		const saved = await deps.services.notebooks.getEditorPage(
+			starting.projectId,
+			starting.notebookId,
+		);
+		// marimo's own route for this session: the deployment prefix, then the proxy prefix.
+		const prefix = new URL(resolvePublicBaseUrlFor(request, deps.sandbox.appBaseUrl)).pathname;
+		const route = `${trimTrailingSlash(prefix)}${proxyPrefix}`;
+		html = saved
+			? renderEditorPage(saved.page, saved.session, route, deps.sandbox.assetUrl)
+			: undefined;
+		if (html) outcome = 'hit';
+	} catch (error) {
+		outcome = 'error';
+		logEvent({
+			level: 'warn',
+			event: 'editor_page_unavailable',
+			session_id: starting.sessionId,
+			error: errorMetadataChain(error),
+		});
+	}
+	deps.metrics?.increment('editor_page.served', 1, { outcome });
+	return startingDocument(html);
 }
 
-/**
- * Answer the editor URL of a starting session with its saved page, and hold every other
- * request until the sandbox runs, so the page's own requests reach the kernel as soon as it
- * accepts them. Returns undefined when the session left `starting`, so the caller authorizes
- * the request again.
- */
+/** After the session leaves startup, return undefined so the caller rechecks authorization. */
 async function answerStartingSession(
 	deps: ApiDeps,
 	request: Request,
 	starting: Starting,
 ): Promise<Response | undefined> {
 	const url = new URL(request.url);
-	const below = pathBelowPrefix(request);
+	const below = url.pathname.replace(PROXY_PREFIX, '');
 	if (request.method === 'GET' && below === '') {
 		// The page resolves its requests against its own URL, as marimo's redirect ensures.
 		// A relative target stays correct behind a deployment prefix the hub never sees.
@@ -852,35 +937,12 @@ async function answerStartingSession(
 		});
 	}
 	if (request.method === 'GET' && below === '/') {
-		let html: string | undefined;
-		let outcome = 'miss';
-		try {
-			const saved = await deps.services.notebooks.getEditorPage(
-				starting.projectId,
-				starting.notebookId,
-			);
-			// marimo's own route for this session: the deployment prefix, then the proxy prefix.
-			const prefix = new URL(resolvePublicBaseUrlFor(request, deps.sandbox.appBaseUrl)).pathname;
-			const route = `${trimTrailingSlash(prefix)}${PROXY_PREFIX.exec(url.pathname)![0]}`;
-			html = saved ? renderEditorPage(saved.page, saved.session, route) : undefined;
-			if (html) outcome = 'hit';
-		} catch (error) {
-			// The saved page is an optimization: without it the frame waits for the live editor.
-			outcome = 'error';
-			logEvent({
-				level: 'warn',
-				event: 'editor_page_unavailable',
-				session_id: starting.sessionId,
-				error: errorMetadataChain(error),
-			});
-		}
-		deps.metrics?.increment('editor_page.served', 1, { outcome });
-		return startingDocument(html);
+		return serveSavedEditorPage(deps, request, starting, trimTrailingSlash(url.pathname));
 	}
 	// The saved page is the editor's own document, so a frame opened at a page below it
 	// (a mirrored notebook path) has nothing to show yet.
 	if (isNavigation(request)) return startingDocument();
-	if (await leftStarting(deps, starting)) return undefined;
+	if (await waitForSessionStart(deps, starting, request.signal)) return undefined;
 	return Response.json(
 		{ success: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Session is starting' } },
 		{ status: 503, headers: { 'retry-after': '1', 'cache-control': 'no-store' } },
@@ -890,9 +952,7 @@ async function answerStartingSession(
 export function sandboxProxyMiddleware(deps: ApiDeps): MiddlewareHandler<HonoEnv> {
 	return async (c, next) => {
 		if (deps.sandbox.exposure?.mode !== 'proxy') return next();
-		let decision = deps.sandbox.fastRenders
-			? await authorizeProxyRequest(c.req.raw, deps, true, true)
-			: await authorizeProxyRequest(c.req.raw, deps);
+		let decision = await authorizeProxyDuringStartup(c.req.raw, deps);
 		if (decision.kind === 'starting') {
 			const response = await answerStartingSession(deps, c.req.raw, decision);
 			if (response) return response;

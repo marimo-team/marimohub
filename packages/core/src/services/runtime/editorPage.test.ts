@@ -10,6 +10,7 @@ import {
 	buildEditorPage,
 	captureEditorPage,
 	EDITOR_PAGE_CAPTURE_TIMEOUT_MS,
+	MAX_EDITOR_PAGE_BYTES,
 	editorPageCommand,
 	renderEditorPage,
 } from './editorPage';
@@ -146,79 +147,141 @@ describe('renderEditorPage', () => {
 		expect(mountConfig(renderEditorPage(page, session, ROUTE)!).session).toEqual(session);
 	});
 
+	it.each([
+		['the same origin', 'https://cdn.example', true],
+		['a path on it that the page uses', 'https://cdn.example/assets', true],
+		['another origin', 'https://other.example/marimo@{version}/dist', false],
+		['the hub in place of a CDN', 'https://hub.example.com/_marimo/{version}', false],
+	])(
+		'serves the page only from the asset origin it was captured with: %s',
+		(_name, assetUrl, served) => {
+			expect(renderEditorPage(page, undefined, ROUTE, assetUrl) !== undefined).toBe(served);
+		},
+	);
+
+	it('matches a versioned asset origin against the release that rendered the page', () => {
+		const html = served().replace(
+			'https://cdn.example/',
+			'https://cdn.example/marimo@0.26.0/dist/',
+		);
+		const captured = buildEditorPage(reply({ html }));
+		const template = 'https://cdn.example/marimo@{version}/dist';
+		expect(renderEditorPage(captured, undefined, ROUTE, template)).toBeDefined();
+		// A page from another release names another directory.
+		expect(
+			renderEditorPage({ ...captured, marimo_version: '0.27.0' }, undefined, ROUTE, template),
+		).toBeUndefined();
+	});
+
 	it('appends the guard to a page without a body end tag', () => {
 		const bare = { ...page, html: page.html.replace('</body>', '') };
 		expect(renderEditorPage(bare, undefined, ROUTE)).toMatch(/<\/script>$/);
 	});
 
-	describe('version guard', () => {
-		// Run the script the page receives, against a stand-in for the browser.
-		async function runGuard(responses: (Response | Error)[], version = '0.26.0') {
+	describe('attach guard', () => {
+		// Run the script the page receives, against a stand-in for the browser. Each answer
+		// can advance the clock, as a held request does.
+		async function runGuard(
+			answers: { response: Response | Error; afterMs?: number }[],
+			version = '0.26.0',
+		) {
 			const html = renderEditorPage({ ...page, marimo_version: version }, undefined, ROUTE)!;
 			const script = html.split('<script data-marimohub="editor-page">')[1].split('</script>')[0];
 			const reload = vi.fn();
 			const requested: string[] = [];
+			let clock = 1_000_000;
+			let pending = answers.length;
 			const fetch = vi.fn(async (url: URL) => {
 				requested.push(String(url));
-				const next = responses.shift();
+				const next = answers.shift();
 				if (!next) return new Promise<Response>(() => {});
-				if (next instanceof Error) throw next;
-				return next;
+				clock += next.afterMs ?? 0;
+				pending--;
+				if (next.response instanceof Error) throw next.response;
+				return next.response;
 			});
 			runInNewContext(script, {
 				fetch,
 				URL,
+				Date: { now: () => clock },
 				document: { baseURI: 'https://hub.example/hub/proxy/token-b/?theme=dark' },
 				location: { reload },
-				setTimeout: (resume: () => void) => queueMicrotask(resume),
+				setTimeout: (resume: () => void, ms: number) => {
+					clock += ms;
+					queueMicrotask(resume);
+				},
 			});
-			await vi.waitFor(() => expect(responses).toHaveLength(0));
+			await vi.waitFor(() => expect(pending).toBe(0));
 			await new Promise((resolve) => setTimeout(resolve, 5));
 			return { reload, requested, fetch };
 		}
+		const starting = (afterMs = 20_000) => ({
+			response: new Response('starting', { status: 503 }),
+			afterMs,
+		});
+		const ready = (version = '0.26.0') => ({ response: new Response(` ${version}\n`) });
 
 		it('asks the session route for the server version', async () => {
-			const { requested } = await runGuard([new Response('0.26.0')]);
+			const { requested } = await runGuard([ready()]);
 			expect(requested).toEqual(['https://hub.example/hub/proxy/token-b/api/version']);
 		});
 
 		it('keeps the page when the sandbox runs the same release', async () => {
-			const { reload, fetch } = await runGuard([new Response(' 0.26.0\n')]);
+			const { reload, fetch } = await runGuard([starting(), ready()]);
 			expect(reload).not.toHaveBeenCalled();
-			expect(fetch).toHaveBeenCalledOnce();
+			expect(fetch).toHaveBeenCalledTimes(2);
 		});
 
 		it('reloads once when the sandbox runs another release', async () => {
-			const { reload, fetch } = await runGuard([new Response('0.27.0')]);
+			const { reload, fetch } = await runGuard([ready('0.27.0')]);
 			expect(reload).toHaveBeenCalledOnce();
 			expect(fetch).toHaveBeenCalledOnce();
 		});
 
 		it('keeps waiting through held requests and network errors', async () => {
 			const { reload, fetch } = await runGuard([
-				new Response('starting', { status: 503 }),
-				new TypeError('network'),
-				new Response('starting', { status: 503 }),
-				new Response('0.27.0'),
+				starting(5_000),
+				{ response: new TypeError('network') },
+				starting(5_000),
+				ready(),
 			]);
 			expect(fetch).toHaveBeenCalledTimes(4);
+			expect(reload).not.toHaveBeenCalled();
+		});
+
+		it("reloads when startup outlasted the retries of the page's event stream", async () => {
+			// Three held requests are more than the stream's 50-second budget.
+			const { reload } = await runGuard([starting(), starting(), starting(), ready()]);
 			expect(reload).toHaveBeenCalledOnce();
 		});
 
 		it.each([401, 403, 404, 410, 500])(
-			'stops without reloading when the session answers %i',
+			'reloads once the sandbox runs after a %i, which stops the event stream at once',
 			async (status) => {
-				const { reload, fetch } = await runGuard([new Response('gone', { status })]);
-				expect(reload).not.toHaveBeenCalled();
-				expect(fetch).toHaveBeenCalledOnce();
+				const refused = { response: new Response('refused', { status }) };
+				const { reload, fetch } = await runGuard([refused, starting(1_000), ready()]);
+				expect(fetch).toHaveBeenCalledTimes(3);
+				expect(reload).toHaveBeenCalledOnce();
 			},
 		);
+
+		it('gives up on a session that never answers', async () => {
+			// Thirty minutes of answers that each take a minute; a guard that went on would
+			// send one more request.
+			const dead = Array.from({ length: 30 }, () => ({
+				response: new Response('gone', { status: 410 }),
+				afterMs: 60_000,
+			}));
+			const { reload, fetch } = await runGuard(dead);
+			expect(reload).not.toHaveBeenCalled();
+			expect(fetch).toHaveBeenCalledTimes(30);
+		});
 
 		it('embeds a version that could end the script as data', async () => {
 			const version = '</script><script>alert(1)</script>';
 			const html = renderEditorPage({ ...page, marimo_version: version }, undefined, ROUTE)!;
 			expect(html).not.toContain('<script>alert(1)');
-			const { reload } = await runGuard([new Response(version)], version);
+			const { reload } = await runGuard([{ response: new Response(version) }], version);
 			expect(reload).not.toHaveBeenCalled();
 		});
 	});
@@ -226,7 +289,7 @@ describe('renderEditorPage', () => {
 	it('reloads a page whose sandbox runs another marimo release', () => {
 		const html = renderEditorPage(page, undefined, ROUTE)!;
 		const guard = html.slice(html.indexOf('<script data-marimohub="editor-page">'));
-		expect(guard).toContain('const v="0.26.0"');
+		expect(guard).toContain('const version = "0.26.0"');
 		expect(guard).toContain('location.reload()');
 		expect(html.indexOf('data-marimohub')).toBeLessThan(html.lastIndexOf('</body>'));
 	});
@@ -246,6 +309,21 @@ describe('captureEditorPage', () => {
 		expect(JSON.parse(page!)).toMatchObject({ source_sha256: SOURCE_SHA256 });
 		expect(exec.mock.calls[0][0]).toContain('/workspace/notebook.py');
 		expect(m.increment).toHaveBeenCalledWith('editor_page.capture', 1, { outcome: 'success' });
+	});
+
+	it('skips a template that exceeds the publication limit after serialization', async () => {
+		const notebook = { version: '1', cells: [{ code: '<'.repeat(MAX_EDITOR_PAGE_BYTES / 4) }] };
+		const exec = vi
+			.fn()
+			.mockResolvedValue({ success: true, stdout: JSON.stringify(reply({ notebook })) });
+		const m = metrics();
+		expect(
+			await captureEditorPage(sandbox(exec), 'nb', 'notebook.py', { metrics: m }),
+		).toBeUndefined();
+		expect(m.increment).toHaveBeenCalledExactlyOnceWith('editor_page.capture', 1, {
+			outcome: 'skipped',
+			reason: 'page_too_large',
+		});
 	});
 
 	it.each([

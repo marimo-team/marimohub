@@ -324,7 +324,7 @@ export interface ProvisionOptions {
 	 * Config: MARIMOHUB_COMPUTE_ASSET_URL. Omit to use the image's bundled assets.
 	 */
 	assetUrl?: string;
-	/** Launch the editor so a saved editor page can attach to it. Config: MARIMOHUB_FAST_RENDERS. */
+	/** Launch the editor so a saved editor page can attach to it. Config: MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW. */
 	savedEditorPage?: boolean;
 	htmlSnapshots?: boolean;
 	notebookBridge?: NotebookBridgeRuntime;

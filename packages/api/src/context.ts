@@ -201,9 +201,9 @@ export interface SandboxConfig {
 	automaticThumbnails?: boolean;
 	/**
 	 * Serve a notebook's saved editor page while its sandbox starts, and capture that page
-	 * on save. Requires proxy exposure and a shared asset origin. Config: MARIMOHUB_FAST_RENDERS.
+	 * on save. Requires proxy exposure and a shared asset origin. Config: MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW.
 	 */
-	fastRenders?: boolean;
+	instantNotebookPreview?: boolean;
 	thumbnailDeadline?: () => number | undefined;
 	/**
 	 * Session lifetime policy. Optional — absent (library/Workers wiring, tests)

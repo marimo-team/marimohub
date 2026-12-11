@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { act, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { eventStreamResponse } from '@/test/eventStream';
 import { makeFetch, renderPage, runningSession } from './NotebookPage.testWorld';
 
@@ -66,4 +66,26 @@ it('replaces the saved notebook with the failure when startup fails', async () =
 	});
 	await waitFor(() => expect(document.querySelector('iframe')).toBeNull());
 	expect(await screen.findByRole('button', { name: /Session Failed/ })).toBeInTheDocument();
+});
+
+it('falls back to the startup view when the saved notebook answers with an error body', async () => {
+	const send = streamedStart();
+	renderPage();
+	await send('editor-page', { url: URL });
+	const frame = await waitFor(() => {
+		const iframe = document.querySelector('iframe');
+		expect(iframe).not.toBeNull();
+		return iframe!;
+	});
+	Object.defineProperty(frame, 'contentDocument', {
+		get: () => ({ contentType: 'application/json' }),
+	});
+	fireEvent.load(frame);
+	await waitFor(() => expect(document.querySelector('iframe')).toBeNull());
+	expect(screen.getByText('Starting sandbox...')).toBeInTheDocument();
+
+	await send('result', { success: true, data: runningSession({ sandbox_url: URL }) });
+	// A new frame loads the live editor, so the error body is not kept.
+	await waitFor(() => expect(document.querySelector('iframe')).not.toBeNull());
+	expect(document.querySelector('iframe')).not.toBe(frame);
 });

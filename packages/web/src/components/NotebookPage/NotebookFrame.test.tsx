@@ -171,3 +171,38 @@ describe('NotebookFrame recovery', () => {
 		}
 	});
 });
+
+describe('NotebookFrame document check', () => {
+	function loaded(contentDocument: () => { contentType: string } | null) {
+		const onUnusableDocument = vi.fn();
+		render(
+			<MemoryRouter>
+				<NotebookFrame src={SRC} title="Forecast" onUnusableDocument={onUnusableDocument} />
+			</MemoryRouter>,
+		);
+		const iframe = screen.getByTitle('Forecast');
+		Object.defineProperty(iframe, 'contentDocument', { get: contentDocument });
+		fireEvent.load(iframe);
+		return onUnusableDocument;
+	}
+
+	it.each(['application/json', 'text/plain'])('reports a %s answer', (contentType) => {
+		expect(loaded(() => ({ contentType }))).toHaveBeenCalledOnce();
+	});
+
+	it('accepts a page', () => {
+		expect(loaded(() => ({ contentType: 'text/html' }))).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['hidden behind another origin', () => null],
+		[
+			'unreadable',
+			() => {
+				throw new DOMException('Blocked a frame', 'SecurityError');
+			},
+		],
+	])('does not judge a document that is %s', (_name, contentDocument) => {
+		expect(loaded(contentDocument)).not.toHaveBeenCalled();
+	});
+});

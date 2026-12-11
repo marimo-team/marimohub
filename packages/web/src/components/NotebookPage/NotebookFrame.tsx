@@ -25,6 +25,8 @@ interface NotebookFrameProps {
 	sandboxUrl?: string;
 	retrySrc?: string;
 	onQuery?: (snapshot: QuerySnapshot) => boolean;
+	/** The frame loaded something other than a page, such as an error body. */
+	onUnusableDocument?: () => void;
 }
 
 export function NotebookFrame({ src, retrySrc, ...props }: NotebookFrameProps) {
@@ -46,6 +48,7 @@ function FrameAttempt({
 	onRetry,
 	sandboxUrl,
 	onQuery,
+	onUnusableDocument,
 	retryUrl,
 }: Omit<NotebookFrameProps, 'src' | 'retrySrc'> & { retryUrl: string; onRetry: () => void }) {
 	const [{ src: launchSrc, compact }, setLaunch] = useState(() => {
@@ -213,7 +216,18 @@ function FrameAttempt({
 				ref={frameRef}
 				className="min-h-0 w-full flex-1 border-0"
 				src={launchSrc}
-				onLoad={() => setLoaded(true)}
+				onLoad={(event) => {
+					setLoaded(true);
+					// A frame never retries its navigation, so an error body would stay on screen.
+					// The document is readable only on the hub's own origin.
+					let type: string | undefined;
+					try {
+						type = event.currentTarget.contentDocument?.contentType;
+					} catch {
+						return;
+					}
+					if (type !== undefined && type !== 'text/html') onUnusableDocument?.();
+				}}
 				sandbox={NOTEBOOK_IFRAME_SANDBOX}
 				referrerPolicy="no-referrer"
 				allow="clipboard-read; clipboard-write"

@@ -198,6 +198,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		isRunning,
 		sandboxUrl,
 		showsSavedNotebook,
+		dismissSavedNotebook,
 		ended,
 		endedByUserId,
 		start,
@@ -307,6 +308,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 						retrySrc={latestSrc}
 						sandboxUrl={sandboxUrl}
 						onQuery={onQuery}
+						onUnusableDocument={showsSavedNotebook ? dismissSavedNotebook : undefined}
 						title={title}
 					/>
 				),
@@ -344,6 +346,8 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 			frameKey,
 			latestSrc,
 			sandboxUrl,
+			showsSavedNotebook,
+			dismissSavedNotebook,
 			onQuery,
 			title,
 		],
@@ -827,7 +831,9 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 				!showEditorStateFailure &&
 				!showIdentityStateFailure &&
 				!showEditorChoice && (
-					<div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground">
+					// Revealed after a short wait: a start that shows the saved notebook or reuses a
+					// running session replaces this panel at once, and it must not flash first.
+					<div className="flex flex-1 animate-in flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground delay-300 fill-mode-backwards fade-in">
 						{startup && !isApp && !resolvingMode ? (
 							<StartupProgress progress={startup} />
 						) : (

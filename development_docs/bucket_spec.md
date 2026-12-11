@@ -591,7 +591,7 @@ source pointer with CAS.
 
 **Editor page sidecar.** A local version can also carry
 `versions/{vid}/captures/{capture-id}/page.json`, the page that the hub serves
-while an editor sandbox starts ([fast renders](./fast-renders.md)).
+while an editor sandbox starts ([instant notebook preview](./instant-notebook-preview.md)).
 `NotebookService` publishes it in `source.json` as `page_snapshot`, like the HTML
 and session capture sidecars. The descriptor never appears in `version.json` or
 the API.

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ACTOR, setupTestEnv } from '../../testing/fixtures';
+import { currentPublication } from './localPublication';
 import { serializedEditorPage } from '../../testing/editorPage';
 import { sha256Hex } from '../../internal/sha256';
 import { MAX_EDITOR_PAGE_BYTES, MAX_EDITOR_PAGE_SESSION_BYTES } from '../runtime/editorPage';
@@ -80,6 +81,21 @@ describe('editor pages', () => {
 		await env.save();
 		expect(put.mock.calls.filter(([key]) => key.endsWith('/page.json'))).toEqual([]);
 		expect(await env.pageKeys()).toHaveLength(1);
+	});
+
+	it('records when an unchanged page was last captured', async () => {
+		const env = await setup();
+		await env.save();
+		const capturedAt = async () => {
+			const { source } = await env.notebooks.getNotebook(env.project.id, env.notebook.id);
+			if (source.type !== 'local') throw new Error('expected a local source');
+			return currentPublication(source)!.page_snapshot!.captured_at;
+		};
+		const first = await capturedAt();
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		await env.save();
+		// A later session compares this time with its own start.
+		expect((await capturedAt()) > first).toBe(true);
 	});
 
 	it('keeps the page when a later save of the same source captures none', async () => {
@@ -231,11 +247,28 @@ describe('editor pages', () => {
 		await expect(env.read()).resolves.toBeNull();
 	});
 
-	it('degrades to code only when the saved session is unreadable', async () => {
+	it.each([
+		['invalid JSON', 'not json'],
+		['an empty object', '{}'],
+		['another format version', '{"version":"2","cells":[]}'],
+		['cells that are not a list', '{"version":"1","cells":{}}'],
+		['a list', '[]'],
+		['null', 'null'],
+	])(
+		'shows code only when the saved session is %s, which marimo would refuse to mount',
+		async (_name, session) => {
+			const env = await setup();
+			await env.save('saved', { session });
+			const page = await env.read();
+			expect(page?.page.html).toBe('<html></html>');
+			expect(page?.session).toBeUndefined();
+		},
+	);
+
+	it('keeps fields of a valid session that it does not know', async () => {
 		const env = await setup();
-		await env.save('saved', { session: 'not json' });
-		const page = await env.read();
-		expect(page?.page.html).toBe('<html></html>');
-		expect(page?.session).toBeUndefined();
+		const session = { version: '1', metadata: { marimo_version: '0.26.1' }, cells: [{ id: 'a' }] };
+		await env.save('saved', { session: JSON.stringify(session) });
+		expect((await env.read())?.session).toEqual(session);
 	});
 });

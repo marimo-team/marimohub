@@ -223,6 +223,21 @@ describe('useNotebookSession', () => {
 			expect(result.current).toMatchObject({ showsSavedNotebook: false, sandboxUrl: undefined });
 		});
 
+		it('returns to the startup view when the frame cannot show the saved notebook', async () => {
+			const { result, send } = streamedStart();
+			await send('editor-page', { url: URL });
+			act(() => result.current.dismissSavedNotebook());
+			expect(result.current).toMatchObject({
+				isProvisioning: true,
+				showsSavedNotebook: false,
+				sandboxUrl: undefined,
+			});
+			// The live editor then loads in a new frame.
+			await send('result', { success: true, data: makeSession({ sandbox_url: URL }) });
+			await waitFor(() => expect(result.current.isRunning).toBe(true));
+			expect(result.current.sandboxUrl).toBe(URL);
+		});
+
 		it('drops the previous page when a new start begins', async () => {
 			const { result, send } = streamedStart();
 			await send('editor-page', { url: URL });

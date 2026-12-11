@@ -131,6 +131,7 @@ import { nextIsoTimestamp } from '../../utcDate';
 import { decodeUtf8PreservingBom } from '../../text';
 import {
 	EditorPageSchema,
+	EditorPageSessionSchema,
 	MAX_EDITOR_PAGE_BYTES,
 	MAX_EDITOR_PAGE_SESSION_BYTES,
 } from '../runtime/editorPage';
@@ -1460,6 +1461,12 @@ export class NotebookService {
 						(old.sha256 === hash || (!old.sha256 && (await this.artifactMatches(key, hash))));
 					if (same) {
 						this.metrics.increment('notebook.artifact_uploads_skipped');
+						// The capture time tells a later session whether the page predates it.
+						if (field === 'page')
+							publication.page_snapshot = {
+								...old,
+								captured_at: nextIsoTimestamp(old.captured_at, now),
+							};
 						continue;
 					}
 				}
@@ -1580,7 +1587,12 @@ export class NotebookService {
 		projectId: ProjectId,
 		notebookId: NotebookId,
 	): Promise<{ page: EditorPage; session: unknown } | null> {
-		const { source, meta } = await this.getNotebook(projectId, notebookId);
+		// This read is on the path to the first paint, so it skips the README and revalidates
+		// cached records instead of downloading them.
+		const [meta, source] = await Promise.all([
+			this.getNotebookMeta(projectId, notebookId, { consistency: 'validated' }),
+			this.getNotebookSource(projectId, notebookId, { consistency: 'validated' }),
+		]);
 		if (source.type !== 'local' || meta.preview || meta.status === 'deleted') return null;
 		const versionId = source.current_version_id;
 		const published = currentPublication(source);
@@ -1607,7 +1619,7 @@ export class NotebookService {
 		try {
 			// A descriptor can understate a replaced object; the stored size is the bound.
 			if (sessionObject && sessionObject.size <= MAX_EDITOR_PAGE_SESSION_BYTES)
-				session = await sessionObject.json();
+				session = EditorPageSessionSchema.parse(await sessionObject.json());
 		} catch {
 			// A page without outputs still shows the code.
 		}

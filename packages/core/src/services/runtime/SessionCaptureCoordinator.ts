@@ -103,14 +103,16 @@ export class SessionCaptureCoordinator {
 			runtime = new RuntimeCaptureClient(sandbox, session.sandbox_id, telemetry);
 			const workdir = this.deps.workdir ?? '/workspace';
 			const entry = workspaceSourcePolicy(source).entryNotebook;
-			// The checkpoint freezes the marimo server, which must answer this capture. An
-			// unchanged source keeps the page its version already has.
+			// The checkpoint freezes the marimo server, which must answer this capture. A page
+			// is kept while its source is unchanged, but only within the session that rendered
+			// it: the next session can run another marimo release or configuration.
 			const { captureEditorPages, editorPageBridgeLauncher: launcher, metrics } = this.deps;
+			const published = currentPublication(source)?.page_snapshot;
 			let editorPage: string | undefined;
 			if (
 				captureEditorPages &&
 				entry.endsWith('.py') &&
-				(session.save_dirty || !currentPublication(source)?.page_snapshot)
+				(session.save_dirty || !published || published.captured_at < session.started_at)
 			) {
 				const bridge = launcher ? { sandboxId: session.sandbox_id, launcher } : undefined;
 				try {

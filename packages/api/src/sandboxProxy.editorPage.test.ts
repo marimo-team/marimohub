@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	createServices,
 	paths,
+	NotebookId as NotebookIdFactory,
+	ProjectId as ProjectIdFactory,
 	ProxyExposure,
+	SessionId as SessionIdFactory,
+	signEditorPageGrant,
 	signProxyToken,
 	UnavailableError,
 } from '@marimo-hub/core';
@@ -19,7 +23,11 @@ import {
 } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import { createInitializedBucket, makeTestDeps } from './testing';
-import { authorizeProxyRequest, sandboxProxyMiddleware } from './sandboxProxy';
+import {
+	authorizeProxyRequest,
+	authorizeProxyUpgrade,
+	sandboxProxyMiddleware,
+} from './sandboxProxy';
 
 const SECRET = 'a-test-signing-secret-at-least-32-bytes-long!!';
 const ORIGIN = 'http://kernel.internal:2718';
@@ -84,8 +92,9 @@ describe('sandbox proxy for a starting editor', () => {
 	function app(
 		options: {
 			user?: UserId | null;
-			fastRenders?: boolean;
+			instantNotebookPreview?: boolean;
 			appBaseUrl?: string;
+			assetUrl?: string;
 			/** End every wait at once, as if the sandbox never started. */
 			neverStarts?: boolean;
 		} = {},
@@ -103,8 +112,9 @@ describe('sandbox proxy for a starting editor', () => {
 				workdir: '/workspace',
 				persistWorkspace: 'source',
 				exposure: new ProxyExposure(SECRET),
-				fastRenders: options.fastRenders ?? true,
+				instantNotebookPreview: options.instantNotebookPreview ?? true,
 				appBaseUrl: options.appBaseUrl,
+				assetUrl: options.assetUrl,
 			},
 		});
 		const hono = new Hono();
@@ -147,7 +157,7 @@ describe('sandbox proxy for a starting editor', () => {
 		await savePage();
 		const fetch = vi.fn();
 		vi.stubGlobal('fetch', fetch);
-		const response = await app({ fastRenders: false }).get();
+		const response = await app({ instantNotebookPreview: false }).get();
 		expect(response.status).toBe(410);
 		expect(fetch).not.toHaveBeenCalled();
 	});
@@ -416,6 +426,18 @@ describe('sandbox proxy for a starting editor', () => {
 			expect(response.headers.get('content-type')).toContain('application/json');
 		});
 
+		it('asks again later instead of serving a page from an asset origin that changed', async () => {
+			await savePage();
+			// The saved page loads its frontend from cdn.example.
+			const current = instrumented({ assetUrl: 'https://cdn.example' });
+			expect((await current.get('/')).status).toBe(200);
+			const moved = instrumented({ assetUrl: 'https://hub.example.com/_marimo/{version}' });
+			const response = await moved.get('/');
+			expect(response.status).toBe(503);
+			expect(await response.text()).toContain('http-equiv="refresh"');
+			expect(metricCalls(moved.deps)).toEqual([['editor_page.served', 1, { outcome: 'miss' }]]);
+		});
+
 		it('counts hits and misses', async () => {
 			const first = instrumented();
 			await first.get('/');
@@ -478,6 +500,38 @@ describe('sandbox proxy for a starting editor', () => {
 			expect(response.status).toBe(200);
 			expect(sleeps).toHaveLength(4);
 		});
+
+		it.each(['timeout', 'abort'] as const)(
+			'releases a request on %s during a stalled poll',
+			async (end) => {
+				const { get, deps } = app();
+				const controller = new AbortController();
+				const polling = Promise.withResolvers<void>();
+				deps.sleep = async () => {
+					vi.spyOn(deps.services.sessions, 'getSession').mockImplementationOnce(() => {
+						polling.resolve();
+						return new Promise(() => {});
+					});
+				};
+				vi.useFakeTimers();
+				try {
+					const held = get('/health', { signal: controller.signal });
+					await polling.promise;
+					if (end === 'abort') controller.abort();
+					else await vi.advanceTimersByTimeAsync(20_000);
+					expect((await held).status).toBe(503);
+
+					await vi.advanceTimersByTimeAsync(20_000);
+					deps.sleep = async () => {
+						await setRunning();
+					};
+					vi.stubGlobal('fetch', async () => new Response('live'));
+					expect((await get('/health')).status).toBe(200);
+				} finally {
+					vi.useRealTimers();
+				}
+			},
+		);
 
 		it('answers 404 when the session is deleted while a request waits', async () => {
 			await savePage();
@@ -570,7 +624,9 @@ describe('sandbox proxy for a starting editor', () => {
 			expect((await get('/')).status).toBe(401);
 		});
 
-		it('serves the saved page to a temporary editor', async () => {
+		it('does not serve the saved page to a temporary editor', async () => {
+			// Its sandbox starts from the revision chosen at admission, which the persistent
+			// editor can leave behind the page with a save.
 			await savePage();
 			const session = await services.sessions.createSession({
 				notebook_id: nid,
@@ -580,8 +636,8 @@ describe('sandbox proxy for a starting editor', () => {
 			});
 			token = await signProxyToken(pid, session.session_id, SECRET);
 			const response = await app().get('/');
-			expect(response.status).toBe(200);
-			expect(await response.text()).toContain('editor-page');
+			expect(response.status).toBe(410);
+			expect(await response.text()).not.toContain('editor-page');
 		});
 
 		it('serves the newest saved outputs, not a cached page', async () => {
@@ -593,6 +649,257 @@ describe('sandbox proxy for a starting editor', () => {
 			expect(html).toContain('"second"');
 			expect(html).not.toContain('"first"');
 		});
+	});
+
+	describe('before the start request has created the session record', () => {
+		let pending: SessionId;
+		let cookie: string;
+
+		// The start request announces this session and signs a grant, but has not written it.
+		beforeEach(async () => {
+			pending = SessionIdFactory.create();
+			token = await signProxyToken(pid, pending, SECRET);
+			cookie = await grantCookie();
+		});
+
+		async function grantCookie(
+			overrides: Partial<Parameters<typeof signEditorPageGrant>[1]> = {},
+			secret = SECRET,
+			now?: () => number,
+		) {
+			const grant = { projectId: pid, notebookId: nid, sessionId: pending, userId: ACTOR };
+			return `theme=dark; mhub_editor_page=${await signEditorPageGrant(secret, { ...grant, ...overrides }, now)}`;
+		}
+
+		const createRecord = () =>
+			services.sessions.createSession({
+				session_id: pending,
+				notebook_id: nid,
+				project_id: pid,
+				user_id: ACTOR,
+				kernel_auth_token: TEST_KERNEL_AUTH_TOKEN,
+			});
+
+		it('serves the saved page to the caller that the start request authorized', async () => {
+			await savePage({ version: '1', cells: [] });
+			const response = await app().get('/', { headers: { cookie } });
+			expect(response.status).toBe(200);
+			const html = await response.text();
+			expect(html).toContain('data-marimohub="editor-page"');
+			expect(html).toContain(`<base href="/proxy/${token}/" />`);
+		});
+
+		it('answers with the reloading document when the notebook has no saved page', async () => {
+			const response = await app().get('/', { headers: { cookie } });
+			expect(response.status).toBe(503);
+			expect(await response.text()).toContain('http-equiv="refresh"');
+		});
+
+		it('treats the session as unknown without a grant', async () => {
+			await savePage();
+			const response = await app().get('/');
+			expect(response.status).toBe(404);
+			expect(await response.text()).not.toContain('editor-page');
+		});
+
+		it.each([
+			['another user', () => grantCookie({ userId: uid('user_other') })],
+			['another session', () => grantCookie({ sessionId: SessionIdFactory.create() })],
+			['another project', () => grantCookie({ projectId: ProjectIdFactory.create() })],
+			['another signing secret', () => grantCookie({}, `${SECRET}x`)],
+			['a time that has passed', () => grantCookie({}, SECRET, () => Date.now() - 61_000)],
+			['no signature', async () => 'mhub_editor_page=a.b.c'],
+		])('rejects a grant for %s', async (_name, forged) => {
+			await savePage();
+			const response = await app().get('/', { headers: { cookie: await forged() } });
+			expect(response.status).toBe(404);
+			expect(await response.text()).not.toContain('editor-page');
+		});
+
+		it('serves the page of the notebook that the grant names, not one the caller picks', async () => {
+			await savePage({ version: '1', cells: ['from the granted notebook'] });
+			const other = await services.notebooks.createNotebook(
+				pid,
+				{ title: 'Other', description: '', code: 'other' },
+				ACTOR,
+			);
+			const html = await (
+				await app().get('/', { headers: { cookie: await grantCookie({ notebookId: other.id }) } })
+			).text();
+			expect(html).not.toContain('from the granted notebook');
+		});
+
+		it.each([
+			['unauthenticated', 401],
+			['suspended', 403],
+		] as const)('still requires a signed-in, active user: %s', async (state, status) => {
+			await savePage();
+			const env = app(state === 'unauthenticated' ? { user: null } : {});
+			if (state === 'suspended')
+				vi.spyOn(env.deps.services.identities, 'isSuspended').mockResolvedValue(true);
+			expect((await env.get('/', { headers: { cookie } })).status).toBe(status);
+		});
+
+		it('ignores the grant without the feature and for running-only callers', async () => {
+			await savePage();
+			expect(
+				(await app({ instantNotebookPreview: false }).get('/', { headers: { cookie } })).status,
+			).toBe(404);
+			const request = new Request(`https://hub.example.com/proxy/${token}/ws`, {
+				headers: { cookie },
+			});
+			expect(await authorizeProxyRequest(request, app().deps)).toMatchObject({
+				kind: 'reject',
+				status: 404,
+			});
+		});
+
+		it("holds the page's requests until the record exists and the sandbox runs", async () => {
+			await savePage();
+			const fetch = vi.fn(
+				async (_url: string | URL | Request, _init?: RequestInit) => new Response('ok'),
+			);
+			vi.stubGlobal('fetch', fetch);
+			const { get, deps, sleeps } = app();
+			deps.sleep = async (ms) => {
+				sleeps.push(ms);
+				if (sleeps.length === 2) await createRecord();
+				if (sleeps.length === 4)
+					await services.sessions.setRunning(pid, pending, `/proxy/${token}/`, false, ORIGIN);
+			};
+			const response = await get('/health', { headers: { cookie } });
+			expect(response.status).toBe(200);
+			expect(sleeps).toHaveLength(4);
+			expect(String(fetch.mock.calls[0][0])).toBe(`${ORIGIN}/proxy/${token}/health`);
+			// The grant is the hub's own cookie and never reaches the sandbox.
+			const forwarded = new Headers(fetch.mock.calls[0][1]?.headers);
+			expect(forwarded.get('cookie')).toBeNull();
+		});
+
+		it('stops holding when the grant expires and no record appeared', async () => {
+			await savePage();
+			const now = vi.spyOn(Date, 'now');
+			let clock = Date.now();
+			now.mockImplementation(() => clock);
+			const { get, deps, sleeps } = app();
+			deps.sleep = async (ms) => {
+				sleeps.push(ms);
+				if (sleeps.length === 3) clock += 61_000;
+			};
+			const response = await get('/health', { headers: { cookie } });
+			now.mockRestore();
+			expect(response.status).toBe(404);
+			expect(sleeps).toHaveLength(3);
+		});
+
+		it('uses the session record, not the grant, once the record exists', async () => {
+			await savePage();
+			await createRecord();
+			// A grant for another notebook no longer decides anything.
+			const other = await grantCookie({ notebookId: NotebookIdFactory.create() });
+			const response = await app().get('/', { headers: { cookie: other } });
+			expect(response.status).toBe(200);
+			expect(await response.text()).toContain('data-marimohub="editor-page"');
+			// And a caller without access is refused whatever cookie it sends.
+			const stranger = await app({ user: uid('user_stranger') }).get('/', { headers: { cookie } });
+			expect([403, 404]).toContain(stranger.status);
+		});
+	});
+
+	describe('WebSocket upgrades', () => {
+		const upgrade = () =>
+			new Request(`https://hub.example.com/proxy/${token}/ws?session_id=s_1`, {
+				headers: { upgrade: 'websocket' },
+			});
+
+		it('holds the handshake of a starting session until the sandbox runs', async () => {
+			const { deps, sleeps } = app();
+			deps.sleep = async (ms) => {
+				sleeps.push(ms);
+				if (sleeps.length === 3) await setRunning();
+			};
+			expect(await authorizeProxyUpgrade(upgrade(), deps)).toMatchObject({
+				kind: 'forward',
+				targetUrl: `${ORIGIN}/proxy/${token}/ws?session_id=s_1`,
+			});
+			expect(sleeps).toHaveLength(3);
+		});
+
+		it('asks the page to retry when the sandbox is still starting at the limit', async () => {
+			const now = vi.spyOn(Date, 'now');
+			let clock = 1_000_000;
+			now.mockImplementation(() => clock);
+			const { deps } = app();
+			deps.sleep = async (ms) => {
+				clock += ms;
+			};
+			const decision = await authorizeProxyUpgrade(upgrade(), deps);
+			now.mockRestore();
+			// A 5xx is retried; a 4xx would stop marimo's stream for good.
+			expect(decision).toMatchObject({ kind: 'reject', status: 503 });
+		});
+
+		it('refuses at once when the session failed while the handshake waited', async () => {
+			const { deps } = app();
+			deps.sleep = async () => {
+				await services.sessions.markFailed(pid, sessionId, { code: 'UNAVAILABLE', message: 'x' });
+			};
+			expect(await authorizeProxyUpgrade(upgrade(), deps)).toMatchObject({
+				kind: 'reject',
+				status: 410,
+			});
+		});
+
+		it('still requires access before it waits', async () => {
+			const { deps, sleeps } = app({ user: uid('user_stranger') });
+			const decision = await authorizeProxyUpgrade(upgrade(), deps);
+			expect(decision.kind).toBe('reject');
+			expect(sleeps).toEqual([]);
+		});
+
+		it('does not wait without the feature', async () => {
+			const { deps, sleeps } = app({ instantNotebookPreview: false });
+			expect(await authorizeProxyUpgrade(upgrade(), deps)).toMatchObject({
+				kind: 'reject',
+				status: 410,
+			});
+			expect(sleeps).toEqual([]);
+		});
+
+		it('forwards a running session without waiting', async () => {
+			await setRunning();
+			const { deps, sleeps } = app();
+			expect((await authorizeProxyUpgrade(upgrade(), deps)).kind).toBe('forward');
+			expect(sleeps).toEqual([]);
+		});
+	});
+
+	it('gives each held request its own limit, however late it joins the poll loop', async () => {
+		await savePage();
+		const now = vi.spyOn(Date, 'now');
+		let clock = 1_000_000;
+		now.mockImplementation(() => clock);
+		const { get, deps } = app();
+		let late: Promise<Response> | undefined;
+		let lateAt = 0;
+		deps.sleep = async (ms) => {
+			clock += ms;
+			// A second request arrives 15 seconds into the first one's wait.
+			if (!late && clock - 1_000_000 >= 15_000) {
+				lateAt = clock;
+				late = Promise.resolve(get('/api/status'));
+			}
+		};
+		const firstAt = clock;
+		const first = await get('/health');
+		const firstHeld = clock - firstAt;
+		const second = await late!;
+		now.mockRestore();
+		expect(first.status).toBe(503);
+		expect(second.status).toBe(503);
+		expect(firstHeld).toBeGreaterThanOrEqual(20_000);
+		// marimo counts each refusal against ten attempts, so a short hold would waste one.
+		expect(clock - lateAt).toBeGreaterThanOrEqual(20_000);
 	});
 
 	it('keeps WebSocket and other callers on the running-only decision', async () => {

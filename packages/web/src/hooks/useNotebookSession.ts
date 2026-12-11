@@ -64,6 +64,8 @@ export interface NotebookSession {
 	sandboxUrl: string | undefined;
 	/** The frame shows the saved notebook and connects by itself once the sandbox runs. */
 	showsSavedNotebook: boolean;
+	/** Return to the startup view: the frame could not show the saved notebook. */
+	dismissSavedNotebook: () => void;
 	/**
 	 * The session ended underneath the page (stopped, taken over, expired, or
 	 * failed). Carries the last-seen terminal status —
@@ -618,6 +620,7 @@ export function useNotebookSession(
 	// Only this client's own start request announces the page, so it never outlives that request.
 	const showsSavedNotebook =
 		!isRunning && admissionPhase === 'starting' && !error && !!savedNotebookUrl;
+	const dismissSavedNotebook = useCallback(() => setSavedNotebookUrl(undefined), []);
 	const reportRetentionReady = useContext(RetainedEditorContext);
 	useEffect(
 		() => reportRetentionReady?.(isRunning ? session?.session_id : undefined),
@@ -639,6 +642,7 @@ export function useNotebookSession(
 				? savedNotebookUrl
 				: undefined,
 		showsSavedNotebook,
+		dismissSavedNotebook,
 		ended,
 		endedByUserId,
 		start,

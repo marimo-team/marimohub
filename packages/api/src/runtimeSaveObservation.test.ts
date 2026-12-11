@@ -451,3 +451,26 @@ it('leaves overflow and abandoned queued intent discoverable by another service 
 		expect((await replica.getSession(env.session.project_id, id)).save_dirty).toBeDefined();
 	}
 });
+
+it('captures the editor page on a save, like periodic and final captures', async () => {
+	const f = fixture();
+	f.deps.sandbox = {
+		...f.deps.sandbox,
+		instantNotebookPreview: true,
+		notebookBridge: { launcher: 'marimo-bridge.py', files: [] },
+	};
+	const configured: unknown[] = [];
+	f.capture.mockImplementation(function (this: SessionCaptureCoordinator) {
+		configured.push(Reflect.get(this, 'deps'));
+		return Promise.resolve(failedCapture(false));
+	});
+	await f.save();
+	await f.background.runAll();
+	// A save that changes code publishes a new version, which needs its own page.
+	expect(configured).toEqual([
+		expect.objectContaining({
+			captureEditorPages: true,
+			editorPageBridgeLauncher: 'marimo-bridge.py',
+		}),
+	]);
+});

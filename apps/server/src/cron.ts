@@ -134,7 +134,7 @@ export function startMaintenance(
 		deps.services.jobRuns,
 		{
 			automaticThumbnails: deps.sandbox.automaticThumbnails,
-			captureEditorPages: deps.sandbox.fastRenders,
+			captureEditorPages: deps.sandbox.instantNotebookPreview,
 			editorPageBridgeLauncher: deps.sandbox.notebookBridge?.launcher,
 			thumbnailDeadline: deps.sandbox.thumbnailDeadline,
 			backgroundWork: deps.backgroundWork,
@@ -313,7 +313,7 @@ export function startSessionLifecycle(
 		...lifetime,
 		persistWorkspace: deps.sandbox.persistWorkspace,
 		automaticThumbnails: deps.sandbox.automaticThumbnails,
-		captureEditorPages: deps.sandbox.fastRenders,
+		captureEditorPages: deps.sandbox.instantNotebookPreview,
 		editorPageBridgeLauncher: deps.sandbox.notebookBridge?.launcher,
 		thumbnailDeadline: deps.sandbox.thumbnailDeadline,
 		backgroundWork: deps.backgroundWork,

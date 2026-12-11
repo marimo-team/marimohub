@@ -36,6 +36,7 @@ import {
 	sessionCan,
 	subjectDefaultRole,
 	ensureInitialized,
+	SessionCaptureCoordinator,
 	SessionRetirer,
 	SOURCE_TYPES,
 	EDITOR_SANDBOX_SHARING_VALUES,
@@ -619,6 +620,22 @@ export async function deferTeardown(
 	await deferOrAwait(withInlineFallback(work), label, task, deps.metrics, context);
 }
 
+/** One capture configuration for every save path, so each of them stores the same artifacts. */
+export function sessionCaptureCoordinator(deps: ApiDeps): SessionCaptureCoordinator {
+	return new SessionCaptureCoordinator({
+		compute: deps.compute,
+		bucket: deps.bucket,
+		notebooks: deps.services.notebooks,
+		sessions: deps.services.sessions,
+		persistWorkspace: deps.sandbox.persistWorkspace,
+		workdir: deps.sandbox.workdir,
+		backgroundWork: deps.backgroundWork,
+		metrics: deps.metrics,
+		captureEditorPages: deps.sandbox.instantNotebookPreview,
+		editorPageBridgeLauncher: deps.sandbox.notebookBridge?.launcher,
+	});
+}
+
 /** The retire seam (save + destroy + terminal mark + claim release) over this request's deps. */
 export function sessionRetirer(deps: ApiDeps): SessionRetirer {
 	return new SessionRetirer({
@@ -630,7 +647,7 @@ export function sessionRetirer(deps: ApiDeps): SessionRetirer {
 		bucket: deps.bucket,
 		persistWorkspace: deps.sandbox.persistWorkspace,
 		automaticThumbnails: deps.sandbox.automaticThumbnails,
-		captureEditorPages: deps.sandbox.fastRenders,
+		captureEditorPages: deps.sandbox.instantNotebookPreview,
 		editorPageBridgeLauncher: deps.sandbox.notebookBridge?.launcher,
 		thumbnailDeadline: deps.sandbox.thumbnailDeadline,
 		workdir: deps.sandbox.workdir,

@@ -379,20 +379,30 @@ const DEFAULT_JOBS_MAX_TIMEOUT_S = 14_400;
 const DEFAULT_JOBS_RUN_RETENTION_DAYS = 30;
 const DEFAULT_JOBS_CATCHUP_WINDOW_S = 600;
 
-function parseFastRenders(env: Env, exposure: string, assetUrl: string | undefined): boolean {
-	if (!parseBool(env, 'MARIMOHUB_FAST_RENDERS', false)) return false;
+function parseInstantNotebookPreview(
+	env: Env,
+	exposure: string,
+	assetUrl: string | undefined,
+): boolean {
+	if (!parseBool(env, 'MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW', false)) return false;
 	// The saved page is served from the proxy route and must load its frontend
 	// before any sandbox exists.
 	if (exposure !== 'proxy')
-		throw new ConfigError('MARIMOHUB_FAST_RENDERS=true requires MARIMOHUB_SANDBOX_EXPOSURE=proxy', {
-			variable: 'MARIMOHUB_FAST_RENDERS',
-			docs: 'docs/configuration.md',
-		});
+		throw new ConfigError(
+			'MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true requires MARIMOHUB_SANDBOX_EXPOSURE=proxy',
+			{
+				variable: 'MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW',
+				docs: 'docs/configuration.md',
+			},
+		);
 	if (!assetUrl)
-		throw new ConfigError('MARIMOHUB_FAST_RENDERS=true requires MARIMOHUB_COMPUTE_ASSET_URL', {
-			variable: 'MARIMOHUB_COMPUTE_ASSET_URL',
-			docs: 'docs/marimo-assets.md',
-		});
+		throw new ConfigError(
+			'MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true requires MARIMOHUB_COMPUTE_ASSET_URL',
+			{
+				variable: 'MARIMOHUB_COMPUTE_ASSET_URL',
+				docs: 'docs/marimo-assets.md',
+			},
+		);
 	return true;
 }
 
@@ -920,7 +930,11 @@ export function createFromEnv(
 			appBaseUrl: env.MARIMOHUB_APP_BASE_URL,
 			persistWorkspace: parsePersistWorkspace(env),
 			automaticThumbnails: parseBool(env, 'MARIMOHUB_AUTOMATIC_THUMBNAILS', true),
-			fastRenders: parseFastRenders(env, exposure.mode, resolveMarimoAssetUrl(env)),
+			instantNotebookPreview: parseInstantNotebookPreview(
+				env,
+				exposure.mode,
+				resolveMarimoAssetUrl(env),
+			),
 			sessionLifetime,
 			images: sandboxImages,
 			resources: computeResources,

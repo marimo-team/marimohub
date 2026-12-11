@@ -250,16 +250,12 @@ it('sends the editor page URL at once and before the result', async () => {
 	expect(rest).not.toContain('editor-page');
 });
 
-it('holds an early editor page URL until the stream is authorized', async () => {
-	vi.useFakeTimers();
-	const { finish, announce, authorize, readAll } = await announcedStart({ authorize: false });
+it('sends an editor page URL announced during authorization with the first bytes', async () => {
+	const { announce, authorize, read } = await announcedStart({ authorize: false });
 	announce('https://hub.example/proxy/token/');
 	authorize();
-	await vi.advanceTimersByTimeAsync(1000);
-	finish.resolve(result);
-	const body = await readAll();
-	expect(body.indexOf(URL_EVENT)).toBeGreaterThan(-1);
-	expect(body.indexOf(URL_EVENT)).toBeLessThan(body.indexOf('event: result'));
+	// No timer tick and no progress event is needed to deliver it.
+	expect((await read()) + (await read())).toBe(`: connected\n\n${URL_EVENT}`);
 });
 
 it('drops an editor page URL that arrives after the result', async () => {
