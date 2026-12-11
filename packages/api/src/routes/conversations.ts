@@ -2,6 +2,7 @@ import { createRoute, z } from '@hono/zod-openapi';
 import { createUIMessageStreamResponse } from 'ai';
 import { deferOrAwait } from '@marimo-hub/core';
 import {
+	ChatRatingSchema,
 	ChatPermissionGrantSchema,
 	ConversationIdSchema,
 	ConversationSchema,
@@ -31,6 +32,7 @@ import {
 	StreamTurnBody,
 	UpdateConversationBody,
 } from '../chat/schemas';
+import { rateMessage } from '../chat/feedback';
 import type { HonoEnv } from '../context';
 import {
 	createApp,
@@ -46,6 +48,7 @@ import type { Context } from 'hono';
 const app = createApp();
 const TAGS = ['Conversations'];
 const Params = ProjectIdParam.extend({ cid: ConversationIdSchema });
+const MessageRating = z.object({ rating: ChatRatingSchema.nullable() });
 const ConversationResponse = z.object({
 	success: z.literal(true),
 	data: z.object({ conversation: ConversationSchema }),
@@ -64,6 +67,33 @@ function context(c: Context<HonoEnv>) {
 		appBaseUrl: resolvePublicBaseUrl(c, deps.sandbox.appBaseUrl),
 	};
 }
+
+app.openapi(
+	createRoute({
+		method: 'put',
+		path: '/projects/{pid}/conversations/{cid}/messages/{mid}/rating',
+		operationId: 'conversations.rateMessage',
+		'x-cli-hidden': true,
+		tags: TAGS,
+		summary: 'Set or clear your rating on an assistant reply',
+		request: {
+			params: Params.extend({ mid: z.string().min(1).max(80) }),
+			body: jsonBody(MessageRating),
+		},
+		responses: {
+			200: jsonContent(
+				z.object({
+					success: z.literal(true),
+					data: MessageRating,
+				}),
+				'Saved rating',
+			),
+			...errorResponses(400, 401, 403, 404, 409, 422),
+		},
+	}),
+	async (c) =>
+		ok(c, await rateMessage({ ...context(c), ...c.req.valid('param'), ...c.req.valid('json') })),
+);
 
 app.openapi(
 	createRoute({

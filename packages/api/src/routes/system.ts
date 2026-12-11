@@ -180,7 +180,10 @@ app.openapi(capabilitiesRoute, (c) => {
 			semantic: deps.search?.service.supportsSemantic ?? false,
 			kinds: [...new Set(deps.search?.service.sources.flatMap((source) => [...source.kinds]))],
 		},
-		chat: { available: chatAvailable(deps) },
+		chat: {
+			available: chatAvailable(deps),
+			...(deps.policy?.chatFeedback === false && { feedback: false }),
+		},
 		data_browser: {
 			available: Boolean(deps.dataBrowser),
 			preview: deps.dataBrowser?.preview ?? false,

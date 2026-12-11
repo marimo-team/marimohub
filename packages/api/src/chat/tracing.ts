@@ -2,10 +2,12 @@ import type { LanguageModelCallStartEvent, LanguageModelCallEndEvent } from 'ai'
 import { redactSecrets } from './toolPreview';
 import { messageText } from '@marimo-hub/core/chat';
 import type { ConversationMessage } from '@marimo-hub/core/chat';
-import type { ProjectId } from '@marimo-hub/core';
+import type { ProjectId, UserId } from '@marimo-hub/core';
 import { deploymentState } from '../requestMemo';
-import { KeyedAdmission, withAbortSignal } from '@marimo-hub/core';
+import { KeyedAdmission } from '@marimo-hub/core';
 import type { ApiDeps } from '../context';
+import { listTraceDestinations } from './traceDestinations';
+import { recordFeedbackTarget } from './feedback';
 import { logEvent } from '../log';
 
 export interface ChatSpan {
@@ -18,6 +20,7 @@ export interface ChatSpan {
 }
 
 export interface ChatTraceBatch {
+	traceId: string;
 	root: ChatSpan;
 	children: ChatSpan[];
 }
@@ -69,6 +72,7 @@ export class ChatTrace {
 		private readonly submit: (batch: ChatTraceBatch) => void,
 	) {
 		this.batch = {
+			traceId: crypto.randomUUID().replaceAll('-', ''),
 			root: {
 				operation: 'invoke_agent',
 				name: agentName,
@@ -196,17 +200,18 @@ function warn(reason: 'discovery' | 'queue_full' | 'delivery') {
 	logEvent({ level: 'warn', event: 'chat_trace_export_unavailable', reason });
 }
 
-export async function startChatTrace(deps: ApiDeps, pid: ProjectId, cid: string) {
-	const endpoints = deps.policy?.chatTraceEndpoints;
+export async function startChatTrace(
+	deps: ApiDeps,
+	pid: ProjectId,
+	cid: string,
+	owner: UserId,
+	messageId: string,
+) {
 	const send = deps.exportChatTrace;
 	const enqueue = deps.backgroundWork?.tryDefer?.bind(deps.backgroundWork);
-	if (!endpoints?.length || !send || !enqueue || !deps.integrations?.listChatTraceDestinations)
-		return;
+	if (!send || !enqueue) return;
 	try {
-		const destinations = await withAbortSignal(
-			deps.integrations.listChatTraceDestinations(pid),
-			AbortSignal.timeout(1000),
-		);
+		const destinations = await listTraceDestinations(deps, pid);
 		if (destinations.length === 0) return;
 		return new ChatTrace(cid, deps.policy?.chatTraceCaptureContent ?? true, (batch) => {
 			for (const destination of destinations) {
@@ -215,11 +220,19 @@ export async function startChatTrace(deps: ApiDeps, pid: ProjectId, cid: string)
 					release = capacity(deps).acquire(`${destination.id}/${destination.revision}`);
 					const queued = enqueue('chat.trace', async () => {
 						try {
-							const settings = await withAbortSignal(
-								destination.open(endpoints),
-								AbortSignal.timeout(3000),
-							);
+							const settings = await destination.open();
 							await send(settings, batch);
+							await recordFeedbackTarget(
+								deps,
+								{ pid, owner, cid },
+								{
+									messageId,
+									traceId: batch.traceId,
+									destinationId: destination.id,
+									revision: destination.revision,
+								},
+								settings,
+							);
 						} catch {
 							warn('delivery');
 						} finally {

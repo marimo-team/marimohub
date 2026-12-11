@@ -1284,6 +1284,23 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	'/api/v1/projects/{pid}/conversations/{cid}/messages/{mid}/rating': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		get?: never;
+		/** Set or clear your rating on an assistant reply */
+		put: operations['conversations.rateMessage'];
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	'/api/v1/projects/{pid}/conversations/{cid}/attachments/{fileId}': {
 		parameters: {
 			query?: never;
@@ -3222,6 +3239,7 @@ export interface components {
 			};
 			chat: {
 				available: boolean;
+				feedback?: boolean;
 			};
 			data_browser: {
 				available: boolean;
@@ -15012,6 +15030,98 @@ export interface operations {
 			};
 		};
 	};
+	'conversations.rateMessage': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path: {
+				pid: string;
+				cid: string;
+				mid: string;
+			};
+			cookie?: never;
+		};
+		requestBody: {
+			content: {
+				'application/json': {
+					/** @enum {string|null} */
+					rating: 'up' | 'down' | null;
+				};
+			};
+		};
+		responses: {
+			/** @description Saved rating */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data: {
+							/** @enum {string|null} */
+							rating: 'up' | 'down' | null;
+						};
+					};
+				};
+			};
+			/** @description Bad request */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Conflict */
+			409: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
 	'conversations.attachment': {
 		parameters: {
 			query?: never;
@@ -15183,6 +15293,8 @@ export interface operations {
 									/** @enum {string} */
 									role: 'user' | 'assistant';
 									metadata: {
+										/** @enum {string} */
+										rating?: 'up' | 'down';
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -15393,6 +15505,8 @@ export interface operations {
 									/** @enum {string} */
 									role: 'user' | 'assistant';
 									metadata: {
+										/** @enum {string} */
+										rating?: 'up' | 'down';
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -15676,6 +15790,8 @@ export interface operations {
 									/** @enum {string} */
 									role: 'user' | 'assistant';
 									metadata: {
+										/** @enum {string} */
+										rating?: 'up' | 'down';
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -15906,6 +16022,8 @@ export interface operations {
 									/** @enum {string} */
 									role: 'user' | 'assistant';
 									metadata: {
+										/** @enum {string} */
+										rating?: 'up' | 'down';
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -16122,6 +16240,8 @@ export interface operations {
 									/** @enum {string} */
 									role: 'user' | 'assistant';
 									metadata: {
+										/** @enum {string} */
+										rating?: 'up' | 'down';
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -16561,6 +16681,8 @@ export interface operations {
 									/** @enum {string} */
 									role: 'user' | 'assistant';
 									metadata: {
+										/** @enum {string} */
+										rating?: 'up' | 'down';
 										attachments?: {
 											name: string;
 											/** @enum {string} */

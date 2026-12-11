@@ -46,7 +46,12 @@ export function traceDestination({ destination }: z.infer<typeof chatTraceConfig
 		destination.type === 'weave'
 			? { 'wandb.entity': destination.entity, 'wandb.project': destination.project }
 			: (destination.resource_attributes ?? {});
-	return { url: destination.url, headers, attributes };
+	return {
+		url: destination.url,
+		headers,
+		attributes,
+		...(destination.type === 'weave' && { weave: true as const }),
+	};
 }
 
 export const chatTraces = defineIntegration({

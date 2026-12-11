@@ -2402,6 +2402,7 @@ describe('ProjectIntegrationsStore', () => {
 		const url = 'https://trace.wandb.ai/agents/otel/v1/traces';
 		expect(await recipient.open([url])).toEqual({
 			url,
+			weave: true,
 			headers: { 'wandb-api-key': 'private-key' },
 			attributes: { 'wandb.entity': 'team', 'wandb.project': 'assistant' },
 		});

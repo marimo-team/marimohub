@@ -21,8 +21,15 @@ import {
 	toolCallStream,
 	textStream,
 } from '../testing/chat';
+import { rateMessage } from './feedback';
 import { startChatTrace } from './tracing';
-import { createConversation, executeTurn, getConversation, stopConversation } from './operations';
+import {
+	createConversation,
+	deleteConversation,
+	executeTurn,
+	getConversation,
+	stopConversation,
+} from './operations';
 
 const principal: AuthenticatedPrincipal = {
 	id: ACTOR,
@@ -659,14 +666,14 @@ it('isolates saturated exports and releases destination capacity after failures'
 	const { deps, tasks, send } = traceQueue(input.deps);
 	send.mockRejectedValue(new Error('collector timeout'));
 	for (let i = 0; i < 9; i++)
-		(await startChatTrace(deps, input.pid, input.cid))?.finish('complete');
+		(await startChatTrace(deps, input.pid, input.cid, ACTOR, 'reply'))?.finish('complete');
 	expect(tasks).toHaveLength(8);
 	await org.create(traceIntegration('another'), ACTOR);
 	await executeTurn({ ...input, deps });
 	expect(tasks).toHaveLength(9);
 	await Promise.all(tasks.map((task) => task()));
 	expect(send).toHaveBeenCalledTimes(9);
-	(await startChatTrace(deps, input.pid, input.cid))?.finish('complete');
+	(await startChatTrace(deps, input.pid, input.cid, ACTOR, 'reply'))?.finish('complete');
 	expect(tasks).toHaveLength(11);
 });
 
@@ -744,3 +751,119 @@ it('exports to the allowed destination even when another destination cannot open
 	expect(send.mock.calls[0][0].url).toBe(allowed);
 	expect(send.mock.calls[0][1].root.attributes['gen_ai.input.messages']).toContain(input.content);
 });
+
+const firstReaction = '377119fe-2827-4ed7-b52c-01a6a415c048';
+const secondReaction = 'f8488601-9f96-48b5-a631-ca393a7ff3ec';
+
+async function feedbackFixture(weave = true) {
+	const { input, integrations, org } = await contextFixture();
+	const queue = traceQueue(input.deps);
+	const create = vi
+		.fn<() => Promise<string>>()
+		.mockResolvedValueOnce(firstReaction)
+		.mockResolvedValueOnce(secondReaction);
+	const purge = vi.fn().mockResolvedValue(undefined);
+	const deps = { ...queue.deps, chatFeedbackExporter: { create, purge } };
+	const destination = await org.create(traceIntegration(), ACTOR);
+	const settings = {
+		...(weave && { weave: true as const }),
+		url: collectorUrl,
+		headers: {},
+		attributes: {},
+	};
+	const recipient = { id: destination.id, revision: '1', open: vi.fn(async () => settings) };
+	const discover = vi
+		.spyOn(integrations, 'listChatTraceDestinations')
+		.mockResolvedValue([recipient]);
+	const { conversation } = await executeTurn({ ...input, deps });
+	const mid = conversation.messages.at(-1)!.id;
+	const rate = (rating: 'up' | 'down' | null) => rateMessage({ ...input, deps, mid, rating });
+	const saved = async () =>
+		(await getConversation({ ...input, deps })).conversation.messages.at(-1)?.metadata.rating;
+	return { create, purge, rate, saved, settings, queue, recipient, discover, input, deps };
+}
+
+it('forwards a rating made before export, changes it and removes only the saved reaction', async () => {
+	const { create, purge, rate, settings, queue } = await feedbackFixture();
+	await rate('up');
+	expect(create).not.toHaveBeenCalled();
+	await queue.tasks[0]();
+	const traceId = queue.send.mock.calls[0][1].traceId;
+	expect(create).toHaveBeenCalledWith(settings, traceId, 'up', ACTOR);
+	await rate('up');
+	expect(create).toHaveBeenCalledOnce();
+	await rate('down');
+	expect(create).toHaveBeenCalledWith(settings, traceId, 'down', ACTOR);
+	await rate(null);
+	expect(purge.mock.calls).toEqual([
+		[settings, firstReaction],
+		[settings, secondReaction],
+	]);
+});
+
+it.each(['failed export', 'plain OTLP', 'rotated destination', 'disabled destination'] as const)(
+	'keeps the vote local for a %s',
+	async (reason) => {
+		const { queue, rate, saved, create, discover, recipient } = await feedbackFixture(
+			reason !== 'plain OTLP',
+		);
+		if (reason === 'failed export')
+			queue.send.mockRejectedValueOnce(new Error('collector offline'));
+		await queue.tasks[0]();
+		if (reason === 'rotated destination')
+			discover.mockResolvedValue([{ ...recipient, revision: '2' }]);
+		if (reason === 'disabled destination') discover.mockResolvedValue([]);
+		recipient.open.mockClear();
+		await rate('down');
+		expect(await saved()).toBe('down');
+		expect(create).not.toHaveBeenCalled();
+		expect(recipient.open).not.toHaveBeenCalled();
+	},
+);
+
+it('preserves the local vote and retries failed creates and purges on the next rating request', async () => {
+	const { queue, rate, saved, create, purge, settings } = await feedbackFixture();
+	await queue.tasks[0]();
+	create
+		.mockReset()
+		.mockRejectedValueOnce(new Error('Weave unavailable'))
+		.mockResolvedValueOnce(firstReaction);
+	await rate('up');
+	expect(await saved()).toBe('up');
+	await rate('up');
+	expect(create).toHaveBeenCalledTimes(2);
+	purge.mockRejectedValueOnce(new Error('Weave unavailable'));
+	await rate(null);
+	expect(await saved()).toBeUndefined();
+	await rate(null);
+	await rate(null);
+	expect(purge.mock.calls).toEqual([
+		[settings, firstReaction],
+		[settings, firstReaction],
+	]);
+});
+
+it.each(['change', 'clear', 'delete'] as const)(
+	'removes a late reaction after a concurrent %s',
+	async (edit) => {
+		const { queue, rate, saved, create, purge, settings, input, deps } = await feedbackFixture();
+		await queue.tasks[0]();
+		const started = Promise.withResolvers<void>();
+		const delayed = Promise.withResolvers<string>();
+		create
+			.mockReset()
+			.mockImplementationOnce(() => {
+				started.resolve();
+				return delayed.promise;
+			})
+			.mockResolvedValueOnce(secondReaction);
+		const slowVote = rate('up');
+		await started.promise;
+		if (edit === 'delete') await deleteConversation({ ...input, deps });
+		else await rate(edit === 'change' ? 'down' : null);
+		delayed.resolve(firstReaction);
+		await slowVote;
+		expect(purge.mock.calls).toEqual([[settings, firstReaction]]);
+		if (edit !== 'delete') expect(await saved()).toBe(edit === 'change' ? 'down' : undefined);
+	},
+);

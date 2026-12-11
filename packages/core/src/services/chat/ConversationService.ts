@@ -29,6 +29,8 @@ import {
 	summarizeConversation,
 } from './schema';
 import type {
+	ChatRating,
+	FeedbackTarget,
 	Conversation,
 	ConversationContinuation,
 	ConversationMessage,
@@ -91,6 +93,20 @@ export class ChatTurnStoppedError extends ConflictError {
 const DEFAULT_TITLE = 'New conversation';
 const FAILED_MESSAGE =
 	'The response stopped before it finished. Review tool activity and continue the saved task.';
+
+function assistantMessage(conversation: Conversation, messageId: string) {
+	const message = conversation.messages.find(
+		(item) => item.id === messageId && item.role === 'assistant',
+	);
+	if (!message) throw new NotFoundError('Assistant message not found');
+	return message;
+}
+
+function feedbackTarget(head: StoredConversation, expected: FeedbackTarget) {
+	return head.feedback_targets?.find(
+		(item) => item.traceId === expected.traceId && item.destinationId === expected.destinationId,
+	);
+}
 
 export class ConversationService {
 	private readonly leaseDurationMs: number;
@@ -307,6 +323,70 @@ export class ConversationService {
 		const body = await this.bucket.get(paths.conversationAttachments(pid, owner, id) + file.id);
 		if (!body) throw new NotFoundError('Attachment not found');
 		return { file, bytes: await body.bytes() };
+	}
+
+	async rateMessage(
+		pid: ProjectId,
+		owner: UserId,
+		cid: string,
+		messageId: string,
+		rating: ChatRating | null,
+	) {
+		const head = await this.mutate(pid, owner, cid, (conversation) => {
+			const message = assistantMessage(conversation, messageId);
+			if (this.live(conversation.pending) && message === conversation.messages.at(-1))
+				throw new ConflictError('Wait for this response to finish');
+			message.metadata.rating = rating ?? undefined;
+		});
+		return {
+			targets: head.feedback_targets?.filter((target) => target.messageId === messageId) ?? [],
+		};
+	}
+
+	async recordTraceExport(pid: ProjectId, owner: UserId, cid: string, target: FeedbackTarget) {
+		let rating: ChatRating | undefined;
+		await this.mutate(pid, owner, cid, (conversation) => {
+			rating = assistantMessage(conversation, target.messageId).metadata.rating;
+			(conversation.feedback_targets ??= []).push(target);
+		});
+		return rating;
+	}
+
+	async confirmFeedback(
+		pid: ProjectId,
+		owner: UserId,
+		cid: string,
+		expected: FeedbackTarget,
+		synced: FeedbackTarget['synced'],
+	) {
+		let accepted = false;
+		await this.mutate(pid, owner, cid, (head) => {
+			const target = feedbackTarget(head, expected);
+			const rating = head.messages.find((item) => item.id === expected.messageId)?.metadata.rating;
+			accepted =
+				!!target &&
+				!target.obsoleteId &&
+				target.synced?.id === expected.synced?.id &&
+				rating === synced?.rating;
+			if (accepted && target) {
+				target.obsoleteId = target.synced?.id;
+				target.synced = synced;
+			}
+		});
+		return accepted;
+	}
+
+	async confirmFeedbackRemoval(
+		pid: ProjectId,
+		owner: UserId,
+		cid: string,
+		expected: FeedbackTarget,
+		id: string,
+	) {
+		await this.mutate(pid, owner, cid, (head) => {
+			const target = feedbackTarget(head, expected);
+			if (target?.obsoleteId === id) target.obsoleteId = undefined;
+		});
 	}
 
 	async setWorkingNotebook(
