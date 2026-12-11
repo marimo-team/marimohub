@@ -1,6 +1,6 @@
 # Maintained sandbox image
 
-The manifest tags `latest`, `py3.13-marimo<version>`, and `sha-<commit>` support
+The manifest tags `latest`, `py3.14-marimo<version>`, and `sha-<commit>` support
 `linux/amd64` and `linux/arm64`, as do their `-vscode`, `-opencode`, and `-tools` variants.
 The workflow builds each architecture as a single-architecture source tag,
 `sha-<commit>[-variant]-<arch>` (for example `sha-<commit>-vscode-arm64`), and creates the

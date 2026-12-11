@@ -233,7 +233,7 @@ jobs:
             [[ "$target" != release ]] || variant=''
             printf '%s\n' \
               "$IMAGE:latest$variant" \
-              "$IMAGE:py3.13-marimo$MARIMO_VERSION$variant" \
+              "$IMAGE:py3.14-marimo$MARIMO_VERSION$variant" \
               "$IMAGE:sha-$REVISION$variant" \
               | scripts/publish-image-manifest.sh \
                 "$IMAGE@$(<"digests/$target-amd64")" "$IMAGE@$(<"digests/$target-arm64")"
