@@ -48,6 +48,25 @@ if __name__ == "__main__":
     app.run()
 `;
 
+const SIDE_EFFECT_NOTEBOOK = `import marimo
+
+app = marimo.App()
+
+
+@app.cell
+def selected():
+    with open("runs.txt", "a") as _file:
+        _file.write("ran\\n")
+    return
+
+
+@app.cell
+def unrelated():
+    with open("other.txt", "a") as _file:
+        _file.write("other\\n")
+    return
+`;
+
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
 	for (const close of cleanup.splice(0).reverse()) await close();
@@ -145,6 +164,37 @@ async function server(
 	return { root, port, token, tokenFile, sandbox, path: join(root, 'notebook.py') };
 }
 
+function runtimeHost(fixture: Awaited<ReturnType<typeof server>>) {
+	const request = (req: Omit<HostRequest, 'notebookPath'>) =>
+		requestRuntimeHost(fixture.sandbox, { notebookPath: fixture.path, ...req });
+	const events = (kind: string) => request({ method: 'GET', path: `/events?kinds=${kind}` });
+	return {
+		request,
+		run(cell: { id: string; etag: string }, key: string) {
+			return request({
+				method: 'POST',
+				path: '/runtime/runs',
+				headers: { 'Idempotency-Key': key },
+				body: { cells: [{ id: cell.id, etag: cell.etag }] },
+			});
+		},
+		async cells() {
+			return (await events('cell'))
+				.events!.filter((e) => e.event === 'cell')
+				.map((e) => e.data.cell as { id: string; name: string; code: string; etag: string });
+		},
+		async waitForReady() {
+			await expect
+				.poll(
+					async () =>
+						(await events('runtime')).events?.find((e) => e.event === 'runtime')?.data.runtime,
+					{ timeout: 15_000 },
+				)
+				.toMatchObject({ state: { status: 'ready' } });
+		},
+	};
+}
+
 /** Run the client as the launcher does: the server's interpreter, configuration on stdin. */
 async function client(config: Record<string, unknown>) {
 	const child = spawn(python!, ['-c', EDITOR_PAGE_CLIENT], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -205,25 +255,7 @@ describe.skipIf(!python)('editor page capture with marimo', () => {
 	])(
 		'hands a saved cell to a fresh $attach with auto_instantiate=$autoRun',
 		async ({ attach, autoRun }) => {
-			const source = `import marimo
-
-app = marimo.App()
-
-
-@app.cell
-def selected():
-    with open("runs.txt", "a") as _file:
-        _file.write("ran\\n")
-    return
-
-
-@app.cell
-def unrelated():
-    with open("other.txt", "a") as _file:
-        _file.write("other\\n")
-    return
-`;
-			const before = await server({ source });
+			const before = await server({ source: SIDE_EFFECT_NOTEBOOK });
 			const captured = await captureEditorPage(before.sandbox, 'nb', before.path, {});
 			const page = EditorPageSchema.parse(JSON.parse(captured!));
 			const { notebook } = mountConfig(renderEditorPage(page, undefined, ROUTE)!);
@@ -231,10 +263,8 @@ def unrelated():
 				notebook as { cells: { id: string; name: string; code: string }[] }
 			).cells.find((cell) => cell.name === 'selected')!;
 
-			const after = await server({ source, autoRun });
-			const host = (request: Omit<HostRequest, 'notebookPath'>) =>
-				requestRuntimeHost(after.sandbox, { notebookPath: after.path, ...request });
-			const events = (kinds: string) => host({ method: 'GET', path: `/events?kinds=${kinds}` });
+			const after = await server({ source: SIDE_EFFECT_NOTEBOOK, autoRun });
+			const { request: host, cells, run, waitForReady } = runtimeHost(after);
 			const runs = join(after.root, 'runs.txt');
 			const other = join(after.root, 'other.txt');
 			await Promise.all([writeFile(runs, ''), writeFile(other, '')]);
@@ -252,33 +282,17 @@ def unrelated():
 				);
 				cleanup.push(async () => socket.close());
 			}
-			await expect
-				.poll(
-					async () =>
-						(await events('runtime')).events?.find((e) => e.event === 'runtime')?.data.runtime,
-					{ timeout: 15_000 },
-				)
-				.toMatchObject({ state: { status: 'ready' } });
-			const live = (await events('cell'))
-				.events!.filter((e) => e.event === 'cell')
-				.map((e) => e.data.cell as { id: string; code: string; etag: string })
-				.find((cell) => cell.id === saved.id)!;
+			await waitForReady();
+			const live = (await cells()).find((cell) => cell.id === saved.id)!;
 			expect(live).toMatchObject({ id: saved.id, code: saved.code });
-			const run = (etag: string, key: string) =>
-				host({
-					method: 'POST',
-					path: '/runtime/runs',
-					headers: { 'Idempotency-Key': key },
-					body: { cells: [{ id: saved.id, etag }] },
-				});
-			const stale = await run(`embedded:${saved.id}`, 'stale');
+			const stale = await run({ id: saved.id, etag: `embedded:${saved.id}` }, 'stale');
 			expect(stale.status, JSON.stringify(stale.body)).toBe(412);
 			const ranOnAttach = attach === 'editor' && autoRun;
 			const startupRuns = ranOnAttach ? 'ran\n' : '';
 			await expect.poll(() => readFile(runs, 'utf8')).toBe(startupRuns);
-			const first = await run(live.etag, 'first-click');
+			const first = await run(live, 'first-click');
 			expect(first.status, JSON.stringify(first.body)).toBe(202);
-			const retry = await run(live.etag, 'first-click');
+			const retry = await run(live, 'first-click');
 			expect(first.body).toHaveProperty('id', expect.any(String));
 			expect(retry.body).toMatchObject({ id: (first.body as { id: string }).id });
 			await expect
@@ -288,6 +302,60 @@ def unrelated():
 		},
 		60_000,
 	);
+
+	it('rejects a changed retry payload and stale live revisions without executing another cell', async () => {
+		const f = await server({ source: SIDE_EFFECT_NOTEBOOK, autoRun: false });
+		const { request, cells, run, waitForReady } = runtimeHost(f);
+		const started = await request({
+			method: 'PUT',
+			path: '/runtime',
+			headers: { 'Idempotency-Key': 'start' },
+		});
+		expect(started.status).toBe(202);
+		await waitForReady();
+		const document = await cells();
+		const selected = document.find((cell) => cell.name === 'selected')!;
+		const other = document.find((cell) => cell.name === 'unrelated')!;
+		const first = await run(selected, 'gesture');
+		expect(first.status).toBe(202);
+		const changedRetry = await run(other, 'gesture');
+		expect(changedRetry.status, JSON.stringify(changedRetry.body)).toBe(409);
+		await expect
+			.poll(() => readFile(join(f.root, 'runs.txt'), 'utf8'), { timeout: 10_000 })
+			.toBe('ran\n');
+
+		const changed = await request({
+			method: 'POST',
+			path: '/edits',
+			headers: { 'Idempotency-Key': 'edit' },
+			body: {
+				changes: [
+					{
+						kind: 'replace_cell',
+						base_etag: selected.etag,
+						cell: { id: selected.id, code: 'pass' },
+					},
+				],
+			},
+		});
+		expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+		const stale = await run(selected, 'late-gesture');
+		expect(stale.status, JSON.stringify(stale.body)).toBe(412);
+		const removed = await request({
+			method: 'POST',
+			path: '/edits',
+			headers: { 'Idempotency-Key': 'remove' },
+			body: { changes: [{ kind: 'delete_cell', base_etag: other.etag, id: other.id }] },
+		});
+		expect(removed.status, JSON.stringify(removed.body)).toBe(200);
+		const missing = await run(other, 'removed-gesture');
+		expect(missing).toMatchObject({
+			status: 412,
+			body: { type: 'urn:marimo:problem:precondition-failed', cell: null },
+		});
+		expect(await readFile(join(f.root, 'runs.txt'), 'utf8')).toBe('ran\n');
+		await expect(readFile(join(f.root, 'other.txt'))).rejects.toHaveProperty('code', 'ENOENT');
+	}, 60_000);
 
 	it('captures from a server that requires the kernel token', async () => {
 		const f = await server({ authenticated: true });

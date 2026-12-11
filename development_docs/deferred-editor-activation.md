@@ -81,7 +81,9 @@ The hub integration test captures a page from one marimo server, starts a
 second server from identical source, reads the live cell, and runs it through
 the runtime host bridge. Each cell appends a line to its own file. With marimo
 0.26.1, the synthetic ETag received HTTP 412. The live ETag received HTTP 202.
-A retry with the same key returned the same run ID.
+A retry with the same key returned the same run ID. Reusing that key for a
+different cell returned HTTP 409. Editing or deleting a cell after reading its
+live ETag returned HTTP 412 on Run. None of the rejected requests executed a cell.
 
 | Cold startup path | `runtime.auto_instantiate` | Selected cell executions after Run and retry | Unrelated cell executions |
 | ----------------- | -------------------------- | -------------------------------------------: | ------------------------: |
@@ -101,7 +103,9 @@ keep the notebook's startup preference. Joining an existing shared editor must
 preserve its running kernel and configuration.
 
 The marimo client prototype separately exercises navigation, admission failure,
-duplicate clicks and stale cells. The remaining integration is to carry the
+duplicate clicks and stale cells. If the Run reply is lost or times out, the
+preview sends the reader to the live editor to verify the outcome. A failed
+admission can be retried directly because Run has not been dispatched. The remaining integration is to carry the
 first native button or keyboard gesture across hub admission and iframe
 replacement, including when a different user already owns the editor.
 
