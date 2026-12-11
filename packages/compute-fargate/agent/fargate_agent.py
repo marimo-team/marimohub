@@ -85,7 +85,9 @@ def _command_output(
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if remaining is not None and remaining <= 0:
                     raise subprocess.TimeoutExpired(process.args, timeout)
-                for key, _ in pipes.select(remaining):
+                # epoll accepts a signed 32-bit millisecond timeout.
+                interval = min(remaining, 86_400) if remaining is not None else None
+                for key, _ in pipes.select(interval):
                     chunk = os.read(key.fd, 64 * 1024)
                     if not chunk:
                         pipes.unregister(key.fd)

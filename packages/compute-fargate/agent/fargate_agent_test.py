@@ -144,6 +144,10 @@ class AgentTest(unittest.TestCase):
         _, result = self.request("POST", "/shell", {"command": "sleep 5", "timeoutMs": 20})
         self.assertEqual(result["exitCode"], 124)
 
+    def test_shell_completes_with_a_thirty_day_timeout(self):
+        _, result = self.request("POST", "/shell", {"command": "printf ok", "timeoutMs": 2_592_000_000})
+        self.assertEqual((result["exitCode"], result["stdout"]), (0, "ok"))
+
     def test_exec_binary_and_timeout(self):
         status, body = self.request("POST", "/exec", {"command": "printf '\\377'", "cwd": os.getcwd()})
         self.assertEqual(status, 200)

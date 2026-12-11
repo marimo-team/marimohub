@@ -63,6 +63,9 @@ function isUploadOptions(
 	);
 }
 
+// Azure requires all block IDs for a blob to have the same length, including legacy blocks.
+const STAGED_BLOCK_PREFIX = 'staged:'; // 7 bytes plus a 36-byte UUID
+
 function parseUploadId(uploadId: string) {
 	const value: unknown = JSON.parse(uploadId);
 	if (
@@ -177,8 +180,8 @@ export class AzureStorage implements Bucket {
 			return { uploadId: JSON.stringify({ id: crypto.randomUUID(), options }) };
 		},
 		putPart: async (key, uploadId, partNumber, bytes) => {
-			const { id } = parseUploadId(uploadId);
-			const etag = btoa(`${id}:${String(partNumber).padStart(6, '0')}`);
+			parseUploadId(uploadId);
+			const etag = btoa(STAGED_BLOCK_PREFIX + randomUUID());
 			await this.client.getBlockBlobClient(key).stageBlock(etag, bytes, bytes.byteLength);
 			return { partNumber, etag, size: bytes.byteLength };
 		},
@@ -193,7 +196,11 @@ export class AzureStorage implements Bucket {
 			);
 			const etag = normalizeETag(committed.etag);
 			if (!etag) throw new Error('Azure did not return the completed object ETag');
-			if (parts.every((part) => part.size !== undefined)) {
+			if (
+				parts.every(
+					(part) => part.size !== undefined && atob(part.etag).startsWith(STAGED_BLOCK_PREFIX),
+				)
+			) {
 				return {
 					key,
 					etag,
