@@ -110,6 +110,22 @@ WORKDIR /workspace
 
 CMD ["sh", "-lc", "umask 077; python3 -c \"import secrets; print('mhub_kernel_' + secrets.token_urlsafe(32))\" > /tmp/.marimohub-kernel-token; exec marimo --quiet edit notebook.py --convert --headless --token --token-password-file /tmp/.marimohub-kernel-token --host 0.0.0.0 --port 2718"]
 
+# Opt-in standalone editor. The notebook kernel still uses the base image's venv.
+FROM base AS fast-start
+
+RUN export UV_PYTHON_INSTALL_DIR=/opt/marimohub/python \
+ && uv --no-cache python install 3.15.2 \
+ && uv venv --python 3.15.2 /opt/marimohub/server \
+ && uv --no-cache pip install --python /opt/marimohub/server "marimo==${MARIMO_VERSION}" \
+ && server_package=/opt/marimohub/server/lib/python3.15/site-packages/marimo \
+ && rm -r "$server_package/_static" \
+ && ln -s "$VIRTUAL_ENV/lib/python3.13/site-packages/marimo/_static" "$server_package/_static" \
+ && /opt/marimohub/server/bin/python -m compileall -q -j 4 /opt/marimohub/server/lib/python3.15 \
+ && /opt/marimohub/server/bin/python -c 'import compileall, sysconfig; assert compileall.compile_dir(sysconfig.get_path("stdlib"), quiet=2, workers=4)'
+
+COPY start-editor.py /opt/marimohub/start-editor.py
+CMD ["/opt/marimohub/server/bin/python", "/opt/marimohub/start-editor.py", "--quiet", "edit", "notebook.py", "--convert", "--headless", "--token", "--token-password-file", "/tmp/.marimohub-kernel-token", "--host", "0.0.0.0", "--port", "2718"]
+
 FROM base AS vscode
 
 USER root
