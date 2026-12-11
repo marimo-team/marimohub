@@ -90,6 +90,7 @@ function makeWorld(opts?: {
 	>();
 
 	const client: K8sClient = {
+		ensureControlSecret: vi.fn(),
 		setNotebookIdentity: vi.fn(),
 		reconcileRoutes: vi.fn(async () => {}),
 		ensure: async (o) => {
@@ -1567,4 +1568,175 @@ describe('Kubernetes warm sandbox reconnect', () => {
 			expectExecResult(await sandbox.exec('true'), { success: true });
 		},
 	);
+});
+
+describe('HTTP control', () => {
+	const secretName = 'mh-control-11111111-1111-4111-8111-111111111111';
+	const config: KubernetesConfig = { ...baseConfig, control: 'http', agentSecret: 's'.repeat(32) };
+	const healthy = { ok: true, protocolVersion: 2, shellExec: true };
+	const bootInfo = { podIP: '10.0.0.1', controlSecret: secretName };
+	const request = vi.fn<typeof fetch>();
+	beforeEach(() => {
+		request.mockReset();
+		vi.stubGlobal('fetch', request);
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	it('creates a Pod token while pending and uses the private HTTP endpoint after reconnect', async () => {
+		const world = makeWorld({
+			phase: 'Pending',
+			bootInfo: { podIP: 'fd00::2', controlSecret: secretName },
+		});
+		vi.mocked(world.client.ensureControlSecret).mockImplementation(async () =>
+			world.setPhase(NAME, 'Running'),
+		);
+		request.mockImplementation(async (url) =>
+			Response.json(
+				String(url).endsWith('/health') ? healthy : { exitCode: 0, stdout: 'ok', stderr: '' },
+			),
+		);
+		const compute = makeCompute(world, config);
+		await compute.create(SANDBOX_ID).ready?.();
+		const instance = compute.connectExisting(SANDBOX_ID);
+		await instance.writeFiles([{ path: '/workspace/file', content: new Uint8Array([255, 0]) }]);
+		expect(world.client.ensureControlSecret).toHaveBeenCalledOnce();
+		const token = vi.mocked(world.client.ensureControlSecret).mock.calls[0][3];
+		expect(token).toMatch(/^[0-9a-f]{64}$/);
+		const [url, init] = request.mock.calls.at(-1)!;
+		expect(url).toBe('https://[fd00::2]:2717/shell');
+		expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
+		expect(JSON.parse(String(init?.body))).toMatchObject({ stdinBase64: '/wA=', login: false });
+		expect(world.execCalls).toEqual([]);
+		await expect(instance.exposePort(2717, { hostname: '' })).rejects.toThrow(/control port/);
+	});
+
+	it.each([
+		['authentication rejected', () => new Response(null, { status: 401 }), /401/],
+		[
+			'unsupported protocol',
+			() => Response.json({ ...healthy, protocolVersion: 1 }),
+			/incompatible/i,
+		],
+		[
+			'missing shell capability',
+			() => Response.json({ ...healthy, shellExec: false }),
+			/incompatible/i,
+		],
+		['invalid JSON', () => new Response('{'), /incompatible/i],
+	] as const)('fails startup immediately on %s', async (_label, response, error) => {
+		const world = makeWorld({ bootInfo });
+		request.mockImplementation(async () => response());
+		await expect(makeCompute(world, config).create(SANDBOX_ID).exec('true')).rejects.toThrow(error);
+		expect(request).toHaveBeenCalledOnce();
+		expect(world.execCalls).toEqual([]);
+	});
+
+	it('retries transient health failures and waits for a positive readiness response', async () => {
+		const world = makeWorld({ bootInfo });
+		request
+			.mockRejectedValueOnce(new TypeError('connection refused'))
+			.mockResolvedValueOnce(new Response(null, { status: 503 }))
+			.mockResolvedValueOnce(Response.json({ ...healthy, ok: false }))
+			.mockResolvedValueOnce(Response.json(healthy));
+		await makeCompute(world, config).create(SANDBOX_ID).ready!();
+		expect(request).toHaveBeenCalledTimes(4);
+		expect(world.execCalls).toEqual([]);
+	});
+
+	it.each(['', 'invalid-address'])(
+		'times out without sending a token to an invalid Pod IP (%s)',
+		async (podIP) => {
+			const world = makeWorld({ bootInfo: { ...bootInfo, podIP } });
+			await expect(
+				makeCompute(world, { ...config, podReadyTimeout: Millis.seconds(0.05) }).create(SANDBOX_ID)
+					.ready!(),
+			).rejects.toThrow(/timed out.*HTTP control/);
+			expect(request).not.toHaveBeenCalled();
+			expect(world.execCalls).toEqual([]);
+		},
+	);
+
+	it('recovers from denied Secret creation only after an explicit retry', async () => {
+		const world = makeWorld({ phase: 'Pending', bootInfo });
+		vi.mocked(world.client.ensureControlSecret)
+			.mockRejectedValueOnce(new Error('Forbidden'))
+			.mockImplementationOnce(async () => world.setPhase(NAME, 'Running'));
+		request.mockImplementation(async () => Response.json(healthy));
+		const instance = makeCompute(world, config).create(SANDBOX_ID);
+		await expect(instance.ready!()).rejects.toThrow('Forbidden');
+		expect(request).not.toHaveBeenCalled();
+		await instance.ready!();
+		const [denied, retried] = vi.mocked(world.client.ensureControlSecret).mock.calls;
+		expect(retried).toEqual(denied);
+		expect(request).toHaveBeenCalledOnce();
+		expect(world.execCalls).toEqual([]);
+	});
+
+	it.each(['replaced', 'removed'] as const)(
+		'rejects a Pod %s while waiting for agent readiness',
+		async (change) => {
+			const world = makeWorld({ bootInfo });
+			request.mockImplementation(async () => {
+				if (change === 'removed') world.pods.delete(NAME);
+				else world.pods.get(NAME)!.uid = 'another-uid';
+				return new Response(null, { status: 503 });
+			});
+			await expect(makeCompute(world, config).create(SANDBOX_ID).ready!()).rejects.toThrow(
+				change === 'removed' ? /no longer running/ : /replaced/,
+			);
+			expect(request).toHaveBeenCalledOnce();
+			expect(world.execCalls).toEqual([]);
+		},
+	);
+
+	it.each([
+		['lost response', () => Promise.reject(new TypeError('connection reset')), /connection reset/],
+		['HTTP failure', () => new Response(null, { status: 500 }), /500/],
+		['missing stderr', () => Response.json({ stdout: '', exitCode: 0 }), /invalid.*result/i],
+		[
+			'truncated output',
+			() => Response.json({ stdout: '', stderr: '', exitCode: 0, truncated: true }),
+			/byte limit/,
+		],
+		[
+			'combined output over budget',
+			() => Response.json({ stdout: 'é', stderr: 'x', exitCode: 0 }),
+			/byte limit/,
+		],
+	] as const)('does not replay a command after %s', async (_label, response, error) => {
+		const world = makeWorld({ bootInfo });
+		request
+			.mockResolvedValueOnce(Response.json(healthy))
+			.mockImplementationOnce(async () => response());
+		await expect(
+			makeCompute(world, config).create(SANDBOX_ID).execInput!('cat', new Uint8Array(), {
+				maxOutputBytes: 2,
+			}),
+		).rejects.toThrow(error);
+		expect(request.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+			'/health',
+			'/shell',
+		]);
+		expect(world.execCalls).toEqual([]);
+	});
+
+	it('rejects an invalid output budget before dispatch', async () => {
+		const world = makeWorld({ bootInfo });
+		request.mockImplementation(async () => Response.json(healthy));
+		const instance = makeCompute(world, config).create(SANDBOX_ID);
+		await instance.ready!();
+		await expect(
+			instance.execInput!('true', new Uint8Array(), { maxOutputBytes: -1 }),
+		).rejects.toThrow(/byte limit/);
+		expect(request).toHaveBeenCalledOnce();
+	});
+
+	it('rejects a legacy Pod and reserved surface port', async () => {
+		const world = makeWorld();
+		await expect(makeCompute(world, config).create(SANDBOX_ID).ready?.()).rejects.toThrow(
+			/control mode changed/,
+		);
+		expect(() => makeCompute(world, { ...config, surfacePorts: [2717] })).toThrow(/reserved/);
+		expect(world.execCalls).toEqual([]);
+	});
 });

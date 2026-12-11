@@ -1,45 +1,14 @@
-/**
- * Kubernetes compute adapter — a `SandboxProvider` backed by NATIVE Kubernetes
- * resources (a Pod + Service, plus an Ingress in subdomain exposure) created
- * through the cluster API with `@kubernetes/client-node`. Like the Modal and
- * CoreWeave adapters, this targets the Node control plane (`apps/server`); the
- * client speaks the cluster API over HTTP/websockets, so it is NOT usable from a
- * Workers runtime.
- *
- * Why native k8s (and not the marimo-operator CRD): marimohub's `SandboxInstance`
- * port is imperative — the provisioner copies notebook files in and runs
- * `uv run marimo edit` itself (see `SandboxProvisioner`). That maps 1:1 onto a
- * plain Pod we can `exec` into; the operator's declarative `MarimoNotebook` CRD
- * exposes no exec/file API, so it would force a mandatory bucket mount with no
- * fallback. This adapter therefore mirrors the CoreWeave adapter's shape against
- * the raw cluster API.
- *
- * Bridging the port to the cluster:
- *  - `create(id)` is synchronous and id-addressed. We return a lazy instance and
- *    materialise the Pod/Service and optional Ingress on first use (`ensure()`), naming every
- *    resource deterministically `mh-<sanitized id>` and labelling it
- *    `app.kubernetes.io/managed-by=marimohub` so a re-resolved instance (teardown's
- *    `compute.create(id)`) reconnects to the SAME Pod and `listActive()` can map a
- *    Pod back to our `SandboxId` (stored verbatim in an annotation).
- *  - The Pod's container runs a keep-alive (`sleep`); marimo is started LATER as a
- *    detached in-pod process via `startProcess` (`exec` + `setsid … &`), exactly
- *    like the CoreWeave adapter runs marimo as a streamed command rather than the
- *    main process.
- *  - `exec`/`readFile`/`writeFiles`/`listFiles` all go through the Pod `exec`
- *    subresource, so `mountBucket` THROWS and the provisioner falls back to copying
- *    notebook files in/out (the intended path here, like Modal/CoreWeave/local).
- *  - Subdomain exposure returns the per-session Ingress URL. Proxy exposure
- *    returns the in-cluster Service URL for the app's HTTP/websocket forwarder.
- *
- * INTEGRATION SURFACE (validate against a live cluster before production, the same
- * caveat the Modal/CoreWeave adapters carry): the Ingress host scheme and TLS are
- * cluster/ingress-controller specific. The returned URL requires `ingressClassName`,
- * a matching `*.{host}` DNS record, and TLS from either a named wildcard secret or
- * the controller's default certificate. Token-protected deployments must enable TLS;
- * `ingressTlsMode: 'disabled'` is suitable only for isolated development. The in-pod port wait assumes
- * `python3` is on the image PATH (see `portWaitCommand`).
- */
+/** Native kernel Pods with exec or HTTP control. Reconnect uses the sandbox ID to find the same Pod. */
+import { requestSandboxAgent } from '@marimo-hub/compute-commons/agent';
+import { deriveAgentToken, validateAgentSecret } from '@marimo-hub/compute-commons/node';
+import { isIP } from 'node:net';
+import { isRecord } from '@marimo-hub/core/validation';
 import {
+	AGENT_PROTOCOL_VERSION,
+	AGENT_TRANSPORT_GRACE_MS,
+	agentResponseBudget,
+	validateOutputBudget,
+	AgentHttpError,
 	readBoundedFile,
 	buildFindFilesCommand,
 	buildGitCloneCommand,
@@ -65,7 +34,12 @@ import type { Timings } from '@marimo-hub/core/timing';
 import { createK8sClient } from './client';
 import { validatePodTemplate } from './podTemplate';
 import { detachedLaunch, processLogCommand } from './process';
-import { MANAGED_BY_VALUE, resolveIngressTlsMode, validateIngressHostnameTemplate } from './shared';
+import {
+	CONTROL_PORT,
+	MANAGED_BY_VALUE,
+	resolveIngressTlsMode,
+	validateIngressHostnameTemplate,
+} from './shared';
 import type {
 	EnsureSandboxOptions,
 	K8sClient,
@@ -269,6 +243,8 @@ class KubernetesSandboxInstance implements SandboxInstance {
 	private readonly kernelPort: number;
 	private readonly surfacePorts: readonly number[];
 	private readonly subdomainExposure: boolean;
+	private controlToken?: string;
+	private controlUid?: string;
 	private resolved = false;
 	private ensuring?: Promise<void>;
 	private execCount = 0;
@@ -341,8 +317,11 @@ class KubernetesSandboxInstance implements SandboxInstance {
 	}
 
 	private async ensurePod(): Promise<void> {
+		this.controlToken = undefined;
+		this.controlUid = undefined;
 		this.environment.invalidate();
 		const options: EnsureSandboxOptions = {
+			httpControl: this.config.control === 'http',
 			notebook: this.notebook,
 			computeProfile: this.computeProfile,
 			podTemplate: this.config.podTemplate,
@@ -364,12 +343,17 @@ class KubernetesSandboxInstance implements SandboxInstance {
 		};
 		if (this.existingOnly) {
 			const pod = await this.existingPod();
+			this.checkControlMode(pod);
 			await this.client.reconcileRoutes(options);
 			const confirmed = await this.existingPod();
 			if (pod.uid !== confirmed.uid) {
 				throw new NotFoundError(`Kubernetes sandbox ${this.id} was replaced during reconnect`);
 			}
 			this.bootInfo = confirmed;
+			if (this.config.control === 'http') {
+				this.controlUid = confirmed.uid;
+				await this.waitForRunning();
+			}
 			this.resolved = true;
 			return;
 		}
@@ -492,6 +476,73 @@ class KubernetesSandboxInstance implements SandboxInstance {
 		await this.ensure();
 	}
 
+	private checkControlMode(info: K8sPodPhaseInfo) {
+		if (Boolean(info.controlSecret) !== (this.config.control === 'http'))
+			throw new Error(
+				'Kubernetes sandbox control mode changed. Drain active sandboxes before switching control modes.',
+			);
+	}
+
+	private async agentReady(info: K8sPodPhaseInfo): Promise<boolean> {
+		const { uid, controlSecret, podIP } = info;
+		if (
+			!uid ||
+			info.managedBy !== MANAGED_BY_VALUE ||
+			info.sandboxId !== this.id ||
+			!controlSecret?.match(/^mh-control-[0-9a-f-]{36}$/)
+		)
+			throw new Error('Invalid Kubernetes sandbox identity for HTTP control');
+		if (this.controlUid && uid !== this.controlUid)
+			throw new Error('Kubernetes sandbox was replaced during startup');
+		if (!this.controlToken) {
+			const token = deriveAgentToken(
+				this.config.agentSecret!,
+				JSON.stringify([this.namespace, this.id, uid]),
+			);
+			if (info.phase !== 'Running')
+				await this.client.ensureControlSecret(this.name, uid, controlSecret, token);
+			this.controlToken = token;
+			this.controlUid = uid;
+		}
+		if (info.phase !== 'Running' || !podIP || !isIP(podIP)) return false;
+		let result: unknown;
+		try {
+			result = await requestSandboxAgent({
+				ip: podIP,
+				port: CONTROL_PORT,
+				transport: 'pod-tls',
+				token: this.controlToken,
+				path: '/health',
+				timeoutMs: 1000,
+				maxResponseBytes: 4096,
+			});
+		} catch (error) {
+			if (
+				error instanceof Error &&
+				isRecord(error.cause) &&
+				typeof error.cause.code === 'string' &&
+				error.cause.code.startsWith('ERR_SSL_')
+			)
+				throw new Error('Kubernetes sandbox TLS authentication failed', { cause: error });
+			if (error instanceof SyntaxError)
+				throw new Error('Incompatible Kubernetes sandbox control agent: invalid health response', {
+					cause: error,
+				});
+			if (error instanceof AgentHttpError && error.status >= 500) return false;
+			if (error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError'))
+				return false;
+			throw error;
+		}
+		if (
+			!isRecord(result) ||
+			result.protocolVersion !== AGENT_PROTOCOL_VERSION ||
+			result.shellExec !== true ||
+			typeof result.ok !== 'boolean'
+		)
+			throw new Error('Incompatible Kubernetes sandbox control agent');
+		return result.ok;
+	}
+
 	private async waitForRunning(): Promise<void> {
 		const timeout = this.config.podReadyTimeout ?? Millis.minutes(2);
 		await pollUntilReady(
@@ -506,6 +557,10 @@ class KubernetesSandboxInstance implements SandboxInstance {
 				if (phase === 'Failed' || phase === 'Succeeded') {
 					throw new Error(`pod ${this.name} entered terminal phase ${phase} before becoming ready`);
 				}
+				if (!info && this.controlUid)
+					throw new NotFoundError(`Kubernetes sandbox ${this.id} is no longer running`);
+				if (info) this.checkControlMode(info);
+				if (info && this.config.control === 'http') return this.agentReady(info);
 				return phase === 'Running';
 			},
 			{
@@ -513,7 +568,9 @@ class KubernetesSandboxInstance implements SandboxInstance {
 				intervalMs: BOOT_POLL_INTERVAL_MS,
 				timeoutMessage: async () => {
 					const schedulingFailure = await this.client.getSchedulingFailure(this.name);
-					return `timed out waiting for pod ${this.name} to reach Running after ${timeout}ms${
+					const target =
+						this.config.control === 'http' ? 'serve the HTTP control agent' : 'reach Running';
+					return `timed out waiting for pod ${this.name} to ${target} after ${timeout}ms${
 						schedulingFailure ? `: ${schedulingFailure}` : ''
 					}`;
 				},
@@ -552,11 +609,51 @@ class KubernetesSandboxInstance implements SandboxInstance {
 		},
 	): Promise<K8sExecResult> {
 		this.execCount++;
-		this.counters.stream_execs++;
 		const first = !this.firstDataplaneStarted;
 		this.firstDataplaneStarted = true;
 		const started = Date.now();
 		try {
+			if (this.config.control === 'http') {
+				const limit = 96 * 1024 * 1024;
+				const requested = opts?.maxOutputBytes ?? limit;
+				validateOutputBudget(requested);
+				const budget = Math.min(requested, limit);
+				const timeout = Number.isFinite(opts?.timeout) ? (opts?.timeout ?? 0) : 0;
+				const input = opts?.stdin;
+				const result = await requestSandboxAgent({
+					ip: this.bootInfo!.podIP!,
+					port: CONTROL_PORT,
+					transport: 'pod-tls',
+					token: this.controlToken!,
+					path: '/shell',
+					timeoutMs: timeout ? timeout + AGENT_TRANSPORT_GRACE_MS : 0,
+					maxResponseBytes: agentResponseBudget(budget),
+					init: {
+						method: 'POST',
+						body: JSON.stringify({
+							command: cmd,
+							login: opts?.login ?? false,
+							timeoutMs: timeout,
+							maxOutputBytes: budget,
+							stdinBase64: input === undefined ? undefined : Buffer.from(input).toString('base64'),
+						}),
+					},
+				});
+				if (
+					!isRecord(result) ||
+					typeof result.stdout !== 'string' ||
+					typeof result.stderr !== 'string' ||
+					typeof result.exitCode !== 'number'
+				)
+					throw new Error('Invalid sandbox agent command result');
+				if (
+					result.truncated ||
+					Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) > budget
+				)
+					throw new Error('Sandbox output exceeded byte limit');
+				return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode };
+			}
+			this.counters.stream_execs++;
 			return await this.client.exec(
 				this.name,
 				execCommand(cmd, opts?.login ?? false, opts?.timeout),
@@ -774,6 +871,8 @@ class KubernetesSandboxInstance implements SandboxInstance {
 	async exposePort(port: number, options: ExposePortOptions): Promise<ExposePortResult> {
 		// Prefer the deploy-time hostname for subdomain routing. Proxy mode's default
 		// template does not use it and resolves the Service inside the cluster.
+		if (this.config.control === 'http' && port === CONTROL_PORT)
+			throw new Error('Cannot expose Kubernetes control port');
 		await this.ensure();
 		return { url: this.urlFrom(this.hostname || options.hostname, options.token ?? '', port) };
 	}
@@ -794,6 +893,11 @@ export class KubernetesCompute implements SandboxProvider {
 		private readonly config: KubernetesConfig,
 		client?: K8sClient,
 	) {
+		if (config.control === 'http') {
+			validateAgentSecret(config.agentSecret, 'MARIMOHUB_COMPUTE_KUBERNETES_AGENT_SECRET');
+			if ([config.kernelPort, ...(config.surfacePorts ?? [])].includes(CONTROL_PORT))
+				throw new Error(`Port ${CONTROL_PORT} is reserved for Kubernetes HTTP control`);
+		}
 		if (config.podTemplate !== undefined) {
 			this.config = { ...config, podTemplate: validatePodTemplate(config.podTemplate) };
 		}

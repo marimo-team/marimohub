@@ -1,7 +1,10 @@
+import { requestSandboxAgent } from '@marimo-hub/compute-commons/agent';
+import { validateAgentSecret } from '@marimo-hub/compute-commons/node';
 import { randomUUID } from 'node:crypto';
 import {
 	readBoundedFile,
-	readBoundedStream,
+	AgentHttpError,
+	agentResponseBudget,
 	validateOutputBudget,
 	buildFindFilesCommand,
 	buildGitCloneCommand,
@@ -121,16 +124,6 @@ function failureMessage(failures: readonly FargateFailure[] | undefined): string
 	);
 }
 
-class AgentHttpError extends Error {
-	constructor(
-		readonly status: number,
-		message: string,
-	) {
-		super(message);
-		this.name = 'AgentHttpError';
-	}
-}
-
 class AgentProtocolError extends Error {
 	constructor(message: string) {
 		super(message);
@@ -238,6 +231,7 @@ async function findOwnedTasks(
 class FargateSandboxInstance implements SandboxInstance {
 	readonly supportsBucketMount = false;
 	private readonly agentPort: number;
+	private readonly agentToken: string;
 	private readonly readyTimeoutMs: number;
 	private readonly env: Record<string, string> = {};
 	private ensurePromise?: Promise<void>;
@@ -254,6 +248,7 @@ class FargateSandboxInstance implements SandboxInstance {
 		private readonly options: FargateSandboxOptions,
 		private readonly cache: FargateTaskCache,
 	) {
+		this.agentToken = deriveAgentToken(config.agentSecret, String(id));
 		this.agentPort = config.agentPort ?? DEFAULT_AGENT_PORT;
 		this.readyTimeoutMs = config.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
 		this.clientToken = deterministicClientToken(config.owner, String(id), randomUUID());
@@ -309,7 +304,6 @@ class FargateSandboxInstance implements SandboxInstance {
 			containerName = resolved.containerName;
 			imageKey = resolved.imageKey;
 			await this.checkTaskDefinition(resolved.taskDefinition, containerName);
-			const token = deriveAgentToken(this.config.agentSecret, String(this.id));
 			const resources = fargateProfileResources(this.options.resources);
 			const now = new Date().toISOString();
 			const overrides = {
@@ -318,7 +312,7 @@ class FargateSandboxInstance implements SandboxInstance {
 					{
 						name: resolved.containerName,
 						environment: [
-							{ name: 'MARIMOHUB_AGENT_TOKEN', value: token },
+							{ name: 'MARIMOHUB_AGENT_TOKEN', value: this.agentToken },
 							{ name: 'MARIMOHUB_AGENT_PORT', value: String(this.agentPort) },
 						],
 					},
@@ -477,39 +471,22 @@ class FargateSandboxInstance implements SandboxInstance {
 		transportGraceMs = AGENT_TRANSPORT_GRACE_MS,
 		maxResponseBytes?: number,
 	): Promise<unknown> {
-		const token = deriveAgentToken(this.config.agentSecret, String(this.id));
-		const headers = new Headers(init.headers);
-		headers.set('authorization', `Bearer ${token}`);
-		if (init.body !== undefined && !headers.has('content-type'))
-			headers.set('content-type', 'application/json');
-		const transportTimeoutMs =
-			requestedTimeoutMs === undefined
-				? this.readyTimeoutMs
-				: requestedTimeoutMs === 0 || requestedTimeoutMs === Infinity
-					? 0
-					: requestedTimeoutMs + transportGraceMs;
-		const requestInit: RequestInit = {
-			...init,
-			headers,
-		};
-		if (transportTimeoutMs > 0 && Number.isFinite(transportTimeoutMs)) {
-			requestInit.signal = AbortSignal.timeout(transportTimeoutMs);
-		}
-		const response = await fetch(`http://${privateIp}:${this.agentPort}${path}`, requestInit);
-		if (!response.ok)
-			throw new AgentHttpError(response.status, `Fargate agent returned HTTP ${response.status}`);
-		if (!parse) return;
-		if (maxResponseBytes !== undefined) {
-			if (!response.body) throw new Error('Missing agent response');
-			return JSON.parse(
-				await readBoundedStream(
-					response.body,
-					maxResponseBytes,
-					requestInit.signal ?? new AbortController().signal,
-				),
-			);
-		}
-		return response.json();
+		return requestSandboxAgent({
+			ip: privateIp,
+			transport: 'http',
+			port: this.agentPort,
+			token: this.agentToken,
+			path,
+			init,
+			parse,
+			maxResponseBytes,
+			timeoutMs:
+				requestedTimeoutMs === undefined
+					? this.readyTimeoutMs
+					: requestedTimeoutMs && Number.isFinite(requestedTimeoutMs)
+						? requestedTimeoutMs + transportGraceMs
+						: 0,
+		});
 	}
 
 	private commandEnv(extra?: Record<string, string | undefined>): Record<string, string> {
@@ -546,8 +523,7 @@ class FargateSandboxInstance implements SandboxInstance {
 					},
 					true,
 					requestedTimeout,
-					// A JSON-escaped control byte occupies six wire bytes.
-					options?.maxOutputBytes === undefined ? undefined : options.maxOutputBytes * 6 + 4096,
+					agentResponseBudget(options?.maxOutputBytes),
 				),
 			);
 			if (typeof body.success !== 'boolean')
@@ -829,7 +805,7 @@ export class FargateCompute implements SandboxProvider {
 			owner: validateFargateOwner(options.owner),
 			agentSecret: options.agentSecret,
 		};
-		deriveAgentToken(this.config.agentSecret, 'validation');
+		validateAgentSecret(this.config.agentSecret, 'Fargate agent secret');
 		this.client = options.client ?? createFargateClient();
 		this.resolver = options.resolver ?? defaultResolver(this.config);
 	}

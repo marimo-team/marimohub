@@ -12,6 +12,7 @@
  * bundled into the lean server image. To use this backend, install the client and
  * bake it into your image (`pnpm add @kubernetes/client-node`).
  */
+import { randomUUID } from 'node:crypto';
 import { Readable, Writable } from 'node:stream';
 import type * as K8s from '@kubernetes/client-node';
 import type {
@@ -27,6 +28,8 @@ import { isRecord } from '@marimo-hub/core/validation';
 import { NotFoundError } from '@marimo-hub/core/errors';
 import { SandboxId } from '@marimo-hub/core/ids';
 import {
+	CONTROL_AGENT,
+	CONTROL_PORT,
 	defaultImagePullPolicy,
 	KERNEL_CONTAINER_NAME,
 	MANAGED_BY_LABEL,
@@ -119,6 +122,22 @@ export function podManifest(o: EnsureSandboxOptions): V1Pod {
 	const template = o.podTemplate === undefined ? undefined : validatePodTemplate(o.podTemplate);
 	const spec = template?.spec;
 	const kernel = spec?.containers?.find((c) => c.name === KERNEL_CONTAINER_NAME);
+	const env = o.httpControl
+		? [
+				...(kernel?.env ?? []).filter(
+					({ name }) =>
+						!['MARIMOHUB_AGENT_TOKEN', 'MARIMOHUB_AGENT_PORT', 'MARIMOHUB_AGENT_BIND_IP'].includes(
+							name,
+						),
+				),
+				{
+					name: 'MARIMOHUB_AGENT_TOKEN',
+					valueFrom: { secretKeyRef: { name: `mh-control-${randomUUID()}`, key: 'token' } },
+				},
+				{ name: 'MARIMOHUB_AGENT_PORT', value: String(CONTROL_PORT) },
+				{ name: 'MARIMOHUB_AGENT_BIND_IP', valueFrom: { fieldRef: { fieldPath: 'status.podIP' } } },
+			]
+		: kernel?.env;
 	return {
 		...(template?.apiVersion ? { apiVersion: template.apiVersion } : {}),
 		...(template?.kind ? { kind: template.kind } : {}),
@@ -149,9 +168,8 @@ export function podManifest(o: EnsureSandboxOptions): V1Pod {
 					image: o.image,
 					imagePullPolicy:
 						o.imagePullPolicy ?? kernel?.imagePullPolicy ?? defaultImagePullPolicy(o.image),
-					// Keep-alive: the Pod idles while we exec marimo into it (see
-					// startProcess). Mirrors the CoreWeave "main process is keep-alive".
-					command: ['sh', '-c', 'sleep infinity'],
+					command: o.httpControl ? [CONTROL_AGENT, '--init'] : ['sh', '-c', 'sleep infinity'],
+					env,
 					ports: o.ports.map((p, i) => ({ containerPort: p.port, name: portName(i, p.port) })),
 					resources: buildResources(o.resources),
 				},
@@ -395,6 +413,22 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 	}
 
 	return {
+		async ensureControlSecret(name, uid, secretName, token) {
+			const { core } = await apis();
+			await createTolerant(() =>
+				core.createNamespacedSecret({
+					namespace,
+					body: {
+						metadata: {
+							name: secretName,
+							ownerReferences: [{ apiVersion: 'v1', kind: 'Pod', name, uid }],
+						},
+						immutable: true,
+						stringData: { token },
+					},
+				}),
+			);
+		},
 		async setNotebookIdentity(name, sandboxId, uid, notebook, signal) {
 			const { core, k8s } = await apis();
 			const options: K8s.ConfigurationOptions = {
@@ -461,6 +495,14 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 				return false;
 			};
 			// Routes can reconcile before the Pod exists, including newly reserved ports.
+			if (o.ports.some(({ port }) => port === CONTROL_PORT)) {
+				const createdPod = await ensurePod();
+				const actual = await core.readNamespacedPod({ name: o.name, namespace });
+				if (actual.spec?.containers.some((c) => c.command?.includes(CONTROL_AGENT)))
+					throw new Error('Cannot route the Kubernetes control port');
+				await reconcileRoutes(service, ingress);
+				return { createdPod };
+			}
 			const [createdPod] = await Promise.all([ensurePod(), reconcileRoutes(service, ingress)]);
 			return { createdPod };
 		},
@@ -473,6 +515,10 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 					pod.status?.conditions?.find((c) => c.type === type && c.status === 'True')
 						?.lastTransitionTime;
 				return {
+					podIP: pod.status?.podIP,
+					controlSecret: pod.spec?.containers
+						.find((c) => c.name === KERNEL_CONTAINER_NAME && c.command?.includes(CONTROL_AGENT))
+						?.env?.find((e) => e.name === 'MARIMOHUB_AGENT_TOKEN')?.valueFrom?.secretKeyRef?.name,
 					managedBy: pod.metadata?.labels?.[MANAGED_BY_LABEL],
 					sandboxId: podSandboxId(pod.metadata),
 					phase: pod.status?.phase,

@@ -10,6 +10,7 @@ const k8sMock = vi.hoisted(() => {
 
 	const core = {
 		createNamespacedPod: vi.fn(),
+		createNamespacedSecret: vi.fn(),
 		patchNamespacedPod: vi.fn(),
 		createNamespacedService: vi.fn(),
 		readNamespacedService: vi.fn(),
@@ -103,6 +104,7 @@ beforeEach(() => {
 	vi.stubEnv('KUBERNETES_SERVICE_PORT', '443');
 	for (const fn of [
 		k8sMock.core.createNamespacedPod,
+		k8sMock.core.createNamespacedSecret,
 		k8sMock.core.patchNamespacedPod,
 		k8sMock.core.createNamespacedService,
 		k8sMock.core.readNamespacedService,
@@ -134,6 +136,39 @@ describe('createK8sClient', () => {
 		image: 'kernel',
 		ports: [{ port: 2718, host: '' }],
 	};
+
+	it('accepts a concurrent token Secret create but propagates authorization failures', async () => {
+		const api = k8sMock.core.createNamespacedSecret;
+		const client = createK8sClient({ namespace: sandbox.namespace });
+		api.mockRejectedValueOnce({ code: 409 }).mockRejectedValueOnce({ code: 403 });
+		const ensure = () =>
+			client.ensureControlSecret(sandbox.name, 'uid', 'secret-name', 'test-token');
+		await ensure();
+		await expect(ensure()).rejects.toMatchObject({ code: 403 });
+		expect(api).toHaveBeenCalledTimes(2);
+		expect(api).toHaveBeenCalledWith({
+			namespace: sandbox.namespace,
+			body: {
+				immutable: true,
+				metadata: {
+					name: 'secret-name',
+					ownerReferences: [{ apiVersion: 'v1', kind: 'Pod', name: sandbox.name, uid: 'uid' }],
+				},
+				stringData: { token: 'test-token' },
+			},
+		});
+	});
+
+	it('rejects routing the private port to an existing HTTP pod during an exec-mode rollout', async () => {
+		const pod = podManifest({ ...sandbox, httpControl: true });
+		k8sMock.core.readNamespacedPod.mockResolvedValue({ ...pod, metadata: OWNED_POD.metadata });
+		const client = createK8sClient({ namespace: sandbox.namespace });
+		await expect(
+			client.ensure({ ...sandbox, ports: [{ port: 2717, host: 'kernel.example.com' }] }),
+		).rejects.toThrow(/control port/);
+		expect(k8sMock.core.createNamespacedService).not.toHaveBeenCalled();
+		expect(k8sMock.net.createNamespacedIngress).not.toHaveBeenCalled();
+	});
 
 	const notebook = {
 		projectId: 'proj-aaaaaaaaaaaaaaaa' as ProjectId,

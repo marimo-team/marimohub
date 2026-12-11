@@ -6,7 +6,7 @@ the cluster is ready:
 1. **Bake the client in:** `pnpm add @kubernetes/client-node` (bring-your-own
    dependency) and rebuild your server image.
 2. **Grant RBAC:** Apply the [example Role](https://github.com/marimo-team/marimohub/blob/main/examples/kubernetes/rbac.yaml)
-   in the kernel namespace. Include Pod `patch` permission for warm-pool metadata.
+   in the kernel namespace. For HTTP control, first replace the exec rule as described below. Include Pod `patch` permission for warm-pool metadata.
 3. **For subdomain exposure, configure ingress + TLS:** an ingress controller, a
    `*.{host}` DNS record, and either a matching wildcard TLS secret or an
    ingress-controller default certificate so each `{id}.{host}` kernel URL is
@@ -34,6 +34,27 @@ MARIMOHUB_COMPUTE_KUBERNETES_TLS_SECRET=marimo-kernels-wildcard-tls
 # MARIMOHUB_COMPUTE_KUBERNETES_POD_LABELS=team=data,app.kubernetes.io/part-of=marimohub
 # MARIMOHUB_COMPUTE_KUBERNETES_RUN_AS_USER=1000  # also sets runAsNonRoot and fsGroup; the image workdir must be writable by this uid
 ```
+
+### HTTP control
+
+Set `MARIMOHUB_COMPUTE_KUBERNETES_CONTROL=http` and supply the same random
+`MARIMOHUB_COMPUTE_KUBERNETES_AGENT_SECRET` (at least 32 bytes) to every API and
+maintenance replica. Drain sessions and warm pools before changing modes or rotating the secret.
+
+- **Image.** Use an agent-enabled sandbox image for every compute profile. Custom images
+  need Python 3.13+ with OpenSSL PSK support, `/usr/bin/tini`, and an executable copy of
+  `packages/compute-fargate/agent/fargate_agent.py` at `/usr/local/bin/marimohub-sandbox-agent`.
+- **RBAC.** Replace the example Role’s `pods/exec` rule with
+  `{ apiGroups: [''], resources: ['secrets'], verbs: ['create'] }`. Each kernel Pod owns
+  its immutable token Secret. Keep kernel ServiceAccounts isolated from other Pods and Secrets.
+  Both exposure modes require Service permissions.
+- **Network.** Allow only API and maintenance Pods to reach kernel Pod IPs on TCP 2717.
+  The agent uses TLS with a per-Pod pre-shared key to authenticate both peers before sending commands. Adapt the [proxy NetworkPolicy](https://github.com/marimo-team/marimohub/blob/main/examples/kubernetes/http-control/proxy-networkpolicy.yaml)
+  for your labels and surface ports, and verify your cluster enforces it. For subdomain
+  exposure, allow the ingress controller on notebook and surface ports only. Check all
+  policies selecting kernel Pods because their allowances combine.
+
+### Pod configuration
 
 `MARIMOHUB_COMPUTE_KUBERNETES_POD_LABELS` adds labels to Pods, Services, and
 Ingresses. Kubernetes label syntax applies, including empty values such as `team=`.

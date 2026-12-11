@@ -1,8 +1,10 @@
 import base64
+import http.client
 import importlib.util
 import json
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -78,6 +80,69 @@ class AgentTest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as failure:
             urllib.request.urlopen(request, timeout=5)
         self.assertEqual(failure.exception.code, 401)
+
+    @unittest.skipUnless(socket.has_ipv6 and getattr(ssl, "HAS_PSK", False), "requires IPv6 and TLS-PSK")
+    def test_pod_health_over_ipv6_tls(self):
+        token = "ab" * 32
+        with AgentServer(("::1", 0), AgentState(token), tls_context=_agent_module.pod_tls_context(token)) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                context.check_hostname = False
+                context.verify_mode = ssl.CERT_NONE
+                context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
+                context.set_ciphers("ECDHE-PSK-CHACHA20-POLY1305")
+                context.set_psk_client_callback(lambda hint: ("marimohub", bytes.fromhex(token)))
+                connection = http.client.HTTPSConnection("::1", server.server_port, context=context, timeout=3)
+                try:
+                    connection.request("GET", "/health", headers={"Authorization": f"Bearer {token}"})
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertTrue(json.load(response)["ok"])
+                finally:
+                    connection.close()
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_shell_preserves_stdin_exit_code_and_output_budget(self):
+        data = b"binary\x00\xff"
+        _, result = self.request("POST", "/shell", {
+            "command": "base64; exit 7", "stdinBase64": base64.b64encode(data).decode(),
+        })
+        self.assertEqual(result["exitCode"], 7)
+        self.assertEqual(base64.b64decode(result["stdout"]), data)
+        _, result = self.request("POST", "/shell", {"command": "printf toolong", "maxOutputBytes": 2})
+        self.assertTrue(result["truncated"])
+
+    def test_shell_rejects_invalid_requests_before_spawn(self):
+        cases = [
+            ({"command": "true", "stdinBase64": "%%%"}, TOKEN, 400),
+            ({"command": "true", "maxOutputBytes": -1}, TOKEN, 400),
+            ({"command": "true", "timeoutMs": -1}, TOKEN, 400),
+            ({"command": "true"}, "incorrect", 401),
+        ]
+        for payload, token, status in cases:
+            with self.subTest(payload=payload, status=status), mock.patch.object(
+                _agent_module.subprocess, "Popen"
+            ) as spawn:
+                with self.assertRaises(urllib.error.HTTPError) as failure:
+                    self.request("POST", "/shell", payload, token=token)
+                self.assertEqual(failure.exception.code, status)
+                spawn.assert_not_called()
+
+    def test_shell_enforces_body_limit_before_execution(self):
+        with mock.patch.object(_agent_module, "MAX_SHELL_BODY_BYTES", 8):
+            with self.assertRaises(urllib.error.HTTPError) as failure:
+                self.request("POST", "/shell", {"command": "true"})
+            self.assertEqual(failure.exception.code, 413)
+
+    def test_shell_accepts_zero_output_and_times_out_a_command(self):
+        _, result = self.request("POST", "/shell", {"command": "cat", "stdinBase64": "", "maxOutputBytes": 0})
+        self.assertEqual((result["exitCode"], result["stdout"], result["stderr"]), (0, "", ""))
+        _, result = self.request("POST", "/shell", {"command": "sleep 5", "timeoutMs": 20})
+        self.assertEqual(result["exitCode"], 124)
 
     def test_exec_binary_and_timeout(self):
         status, body = self.request("POST", "/exec", {"command": "printf '\\377'", "cwd": os.getcwd()})

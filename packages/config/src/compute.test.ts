@@ -562,6 +562,19 @@ describe('makeCompute fail-fast', () => {
 		).toMatchObject({ hostnameTemplate: 'https://{id}.{host}' });
 	});
 
+	it('selects the Kubernetes control transport at startup', () => {
+		const env = { MARIMOHUB_COMPUTE_BACKEND: 'kubernetes' };
+		expect(configOf(makeCompute(env))).toMatchObject({ control: 'exec' });
+		const http = { ...env, MARIMOHUB_COMPUTE_KUBERNETES_CONTROL: 'http' };
+		expect(() => makeCompute(http)).toThrow(/KUBERNETES_AGENT_SECRET/);
+		expect(
+			configOf(makeCompute({ ...http, MARIMOHUB_COMPUTE_KUBERNETES_AGENT_SECRET: 's'.repeat(32) })),
+		).toMatchObject({ control: 'http' });
+		expect(() => makeCompute({ ...env, MARIMOHUB_COMPUTE_KUBERNETES_CONTROL: 'other' })).toThrow(
+			/control mode/,
+		);
+	});
+
 	it('rejects an invalid kubernetes image pull policy', () => {
 		expect(() =>
 			makeCompute({

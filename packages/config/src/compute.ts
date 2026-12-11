@@ -8,7 +8,11 @@ import { createWandbCompute } from '@marimo-hub/compute-coreweave/wandb';
 import { DockerCompute } from '@marimo-hub/compute-container/docker';
 import { PodmanCompute } from '@marimo-hub/compute-container/podman';
 import { E2bCompute } from '@marimo-hub/compute-e2b';
-import { FargateCompute, validateFargateTaskDefinition } from '@marimo-hub/compute-fargate';
+import {
+	DEFAULT_AGENT_PORT,
+	FargateCompute,
+	validateFargateTaskDefinition,
+} from '@marimo-hub/compute-fargate';
 import {
 	KubernetesCompute,
 	loadPodTemplateFile,
@@ -699,7 +703,15 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 					},
 				);
 			}
+			const control = env.MARIMOHUB_COMPUTE_KUBERNETES_CONTROL?.trim() || 'exec';
+			if (control !== 'exec' && control !== 'http')
+				throw new ConfigError('Invalid Kubernetes control mode', {
+					variable: 'MARIMOHUB_COMPUTE_KUBERNETES_CONTROL',
+					remediation: 'Use exec or http.',
+				});
 			const provider = new KubernetesCompute({
+				control,
+				agentSecret: env.MARIMOHUB_COMPUTE_KUBERNETES_AGENT_SECRET,
 				podTemplate,
 				exposureMode: opts?.sandboxExposureMode,
 				namespace: env.MARIMOHUB_COMPUTE_KUBERNETES_NAMESPACE,
@@ -724,7 +736,10 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 				podReadyTimeout:
 					podReadySeconds === undefined ? undefined : Millis.seconds(podReadySeconds),
 			});
-			return withWarmPoolSupport(provider, { maxLifetimeMs: null, configuration: podTemplate });
+			return withWarmPoolSupport(provider, {
+				maxLifetimeMs: null,
+				configuration: control === 'http' ? { control, podTemplate } : podTemplate,
+			});
 		}
 		case 'fargate': {
 			if (env.MARIMOHUB_COMPUTE_IMAGE?.trim()) {
@@ -756,7 +771,8 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 				}
 				return values;
 			};
-			const agentPort = parseIntEnv(env, 'MARIMOHUB_COMPUTE_FARGATE_AGENT_PORT') ?? 2717;
+			const agentPort =
+				parseIntEnv(env, 'MARIMOHUB_COMPUTE_FARGATE_AGENT_PORT') ?? DEFAULT_AGENT_PORT;
 			if (!Number.isSafeInteger(agentPort) || agentPort < 1 || agentPort > 65_535) {
 				throw new ConfigError(
 					`Invalid MARIMOHUB_COMPUTE_FARGATE_AGENT_PORT: ${env.MARIMOHUB_COMPUTE_FARGATE_AGENT_PORT}`,

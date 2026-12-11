@@ -303,7 +303,8 @@ the `notebook_bridge` named build context. Builds without this context fail.
 From the repository root, use:
 
 ```sh
-docker build --build-context notebook_bridge=packages/notebook-bridge \
+docker build --build-context sandbox_agent=packages/compute-fargate/agent \
+  --build-context notebook_bridge=packages/notebook-bridge \
   -t marimo-sandbox:local images/marimo-sandbox
 ```
 

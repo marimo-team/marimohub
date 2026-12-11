@@ -9,7 +9,8 @@ manifest tags from them. GHCR has no retention policy for source tags, so they a
 Build from the repository root with the required `notebook_bridge` context:
 
 ```sh
-docker build --build-context notebook_bridge=packages/notebook-bridge \
+docker build --build-context sandbox_agent=packages/compute-fargate/agent \
+  --build-context notebook_bridge=packages/notebook-bridge \
   -t marimo-sandbox:local images/marimo-sandbox
 ```
 

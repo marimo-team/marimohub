@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 
 /** Keeps the most recent decoded characters without breaking split UTF-8 sequences. */
@@ -20,4 +21,13 @@ export class Utf8TailBuffer {
 	toString(): string {
 		return this.text;
 	}
+}
+
+export function validateAgentSecret(secret: string | undefined, name: string): void {
+	if (Buffer.byteLength(secret ?? '') < 32) throw new Error(`${name} must be at least 32 bytes`);
+}
+
+export function deriveAgentToken(secret: string, identity: string): string {
+	validateAgentSecret(secret, 'Sandbox agent secret');
+	return createHmac('sha256', secret).update(identity).digest('hex');
 }
