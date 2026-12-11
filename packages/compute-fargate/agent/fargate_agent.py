@@ -10,6 +10,7 @@ import http.server
 import json
 import os
 import secrets
+import selectors
 import signal
 import socket
 import ssl
@@ -68,22 +69,45 @@ def _kill_group(process: subprocess.Popen[Any], sig: int = signal.SIGTERM) -> No
         return
 
 
-def _wait_process(process: subprocess.Popen[Any], timeout: float) -> int:
-    try:
-        return process.wait(timeout=None if timeout == 0 else timeout)
-    except subprocess.TimeoutExpired:
-        _kill_group(process, signal.SIGKILL)
-        process.wait()
-        return 124
+def _command_output(
+    process: subprocess.Popen[bytes], timeout: float, limit: int
+) -> tuple[int, bytes, bytes, bool]:
+    if process.stdout is None or process.stderr is None:
+        raise AgentError(500, "could not capture command output")
+    deadline = time.monotonic() + timeout if timeout else None
+    output, error = bytearray(), bytearray()
+    truncated = False
+    with process.stdout, process.stderr, selectors.DefaultSelector() as pipes:
+        pipes.register(process.stdout, selectors.EVENT_READ, output)
+        pipes.register(process.stderr, selectors.EVENT_READ, error)
+        try:
+            while pipes.get_map():
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    raise subprocess.TimeoutExpired(process.args, timeout)
+                for key, _ in pipes.select(remaining):
+                    chunk = os.read(key.fd, 64 * 1024)
+                    if not chunk:
+                        pipes.unregister(key.fd)
+                        continue
+                    available = limit - len(key.data)
+                    key.data.extend(chunk[:available])
+                    truncated |= len(chunk) > available
+            remaining = None if deadline is None else max(0, deadline - time.monotonic())
+            code = process.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            # Reap an exited group leader before checking for surviving children.
+            process.poll()
+            _kill_group(process, signal.SIGKILL)
+            process.wait()
+            code = 124
+    return code, bytes(output), bytes(error), truncated
 
 
-class _BoundedCapture:
-    def __init__(self, stream: Any, limit: int, keep_tail: bool):
+class _LogTail:
+    def __init__(self, stream: Any):
         self._stream = stream
-        self._limit = limit
-        self._keep_tail = keep_tail
         self._data = bytearray()
-        self._truncated = False
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._drain, daemon=True)
         self._thread.start()
@@ -92,32 +116,17 @@ class _BoundedCapture:
         try:
             while chunk := self._stream.read1(64 * 1024):
                 with self._lock:
-                    if self._keep_tail:
-                        self._data.extend(chunk)
-                        excess = len(self._data) - self._limit
-                        if excess > 0:
-                            self._truncated = True
-                            del self._data[:excess]
-                    else:
-                        remaining = self._limit - len(self._data)
-                        if len(chunk) > remaining:
-                            self._truncated = True
-                        if remaining > 0:
-                            self._data.extend(chunk[:remaining])
+                    self._data.extend(chunk)
+                    del self._data[:-MAX_LOG_BYTES]
         finally:
             self._stream.close()
 
-    def wait(self, timeout: float | None = None) -> bool:
-        self._thread.join(timeout)
-        return not self._thread.is_alive()
+    def wait(self) -> None:
+        self._thread.join()
 
     def read(self) -> bytes:
         with self._lock:
             return bytes(self._data)
-
-    def truncated(self) -> bool:
-        with self._lock:
-            return self._truncated
 
 
 class ProcessTable:
@@ -191,8 +200,8 @@ class ProcessTable:
             raise AgentError(500, "could not capture process output")
         item = {
             "process": process,
-            "stdout_capture": _BoundedCapture(process.stdout, MAX_LOG_BYTES, True),
-            "stderr_capture": _BoundedCapture(process.stderr, MAX_LOG_BYTES, True),
+            "stdout_capture": _LogTail(process.stdout),
+            "stderr_capture": _LogTail(process.stderr),
             "capture_lock": threading.Lock(),
         }
         conflicting = False
@@ -336,20 +345,8 @@ class AgentState:
         finally:
             if input_file is not None:
                 input_file.close()
-        if process.stdout is None or process.stderr is None:
-            raise AgentError(500, "could not capture command output")
-        stdout_capture = _BoundedCapture(process.stdout, limit, False)
-        stderr_capture = _BoundedCapture(process.stderr, limit, False)
-        deadline = time.monotonic() + timeout if timeout else None
-        code = _wait_process(process, timeout)
-        for capture in (stdout_capture, stderr_capture):
-            remaining = max(0, deadline - time.monotonic()) if deadline is not None else None
-            if not capture.wait(remaining):
-                # Descendants can retain the pipes after the command's shell exits.
-                _kill_group(process, signal.SIGKILL)
-                code = 124
-                capture.wait()
-        if stdout_capture.truncated() or stderr_capture.truncated():
+        code, output, error, truncated = _command_output(process, timeout, limit)
+        if truncated:
             return {
                 "success": False,
                 "exitCode": code,
@@ -357,8 +354,6 @@ class AgentState:
                 "stderr": "command output exceeds the agent limit",
                 "truncated": True,
             }
-        output = stdout_capture.read()
-        error = stderr_capture.read()
         return {
             "success": code == 0,
             "exitCode": code,

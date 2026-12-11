@@ -1,5 +1,5 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { CHAT_LIMITS, ChatPermissionStore } from '@marimo-hub/core/chat';
+import { CHAT_LIMITS, ChatPermissionStore, ConversationService } from '@marimo-hub/core/chat';
 import {
 	ProjectId,
 	defaultRegistry,
@@ -252,6 +252,35 @@ async function contextFixture(model = chatModel(textStream('Done'))) {
 		input: { ...context, cid: conversation.id, content: 'Help with this project' },
 	};
 }
+
+it('releases a stopped turn while an image attachment read is stalled', async () => {
+	const { input, model } = await contextFixture();
+	const reading = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const original = ConversationService.prototype.attachment;
+	const read = vi
+		.spyOn(ConversationService.prototype, 'attachment')
+		.mockImplementation(async function (this: ConversationService, ...args) {
+			reading.resolve();
+			await release.promise;
+			return original.apply(this, args);
+		});
+	try {
+		const turn = executeTurn({
+			...input,
+			attachments: [{ name: 'plot.png', mediaType: 'image/png', data: 'iVBORw0KGgo=' }],
+		});
+		const stopped = expect(turn).rejects.toThrow(/stopped/i);
+		await reading.promise;
+		await stopConversation(input);
+		await stopped;
+		expect((await getConversation(input)).conversation.pending).toBeUndefined();
+		expect(model.doStreamCalls).toHaveLength(0);
+	} finally {
+		release.resolve();
+		read.mockRestore();
+	}
+});
 
 it('finishes the turn and saves a notice when an external server is unavailable', async () => {
 	const { org, input, model } = await contextFixture();

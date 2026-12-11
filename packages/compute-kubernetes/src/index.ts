@@ -689,10 +689,10 @@ class KubernetesSandboxInstance implements SandboxInstance {
 		return execResult(res.exitCode === 0, res.stdout, res.stderr);
 	}
 
-	async execStream(cmd: string, _options?: ExecStreamOptions): Promise<ReadableStream> {
+	async execStream(cmd: string, options?: ExecStreamOptions): Promise<ReadableStream> {
 		// The exec seam is request/response, not streaming; buffer then emit once.
 		// Off the provision/teardown hot path (the provisioner uses exec/startProcess).
-		const res = await this.exec(cmd);
+		const res = await this.exec(cmd, options);
 		const encoder = new TextEncoder();
 		return new ReadableStream({
 			start(controller) {

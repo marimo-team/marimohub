@@ -24,6 +24,14 @@ it('uses the command deadline even when the default dispatcher would time out aw
 		await expect(fetch(`http://127.0.0.1:${address.port}/shell`)).rejects.toMatchObject({
 			cause: { code: 'UND_ERR_HEADERS_TIMEOUT' },
 		});
+		const reason = new Error('Cancelled by caller');
+		await expect(
+			requestSandboxAgent({
+				...options,
+				init: { signal: AbortSignal.abort(reason) },
+				timeoutMs: 4000,
+			}),
+		).rejects.toThrow(reason.message);
 		await expect(requestSandboxAgent({ ...options, timeoutMs: 4000 })).resolves.toBe(true);
 		await expect(requestSandboxAgent({ ...options, timeoutMs: 20 })).rejects.toHaveProperty(
 			'name',

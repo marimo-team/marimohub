@@ -35,6 +35,10 @@ MARIMOHUB_COMPUTE_KUBERNETES_TLS_SECRET=marimo-kernels-wildcard-tls
 # MARIMOHUB_COMPUTE_KUBERNETES_RUN_AS_USER=1000  # also sets runAsNonRoot and fsGroup; the image workdir must be writable by this uid
 ```
 
+Outside the cluster, the hub uses the default kubeconfig or the file specified by `KUBECONFIG`.
+Inside the cluster, use an HTTPS API port such as 443. On ports 80, 8080, and 8001, the hub
+sends its service-account token over plaintext HTTP.
+
 ### HTTP control
 
 Set `MARIMOHUB_COMPUTE_KUBERNETES_CONTROL=http` and supply the same random
@@ -63,7 +67,9 @@ Pods ignore notebook identity labels supplied through this setting.
 
 Sandbox Pods use both `hub.marimo.io/` and `marimohub.io/` for the `sandbox-id` annotation
 and `sandbox-name` label. Editor and app Pods add `project-id` and `notebook-id` labels
-and the `notebook-title` annotation. The title preserves the original text across renames.
+and a `notebook-title` annotation that keeps the original title across renames.
+For IDs longer than 63 characters or ending in `_`, the notebook label contains a hash.
+Read the full ID from the `hub.marimo.io/notebook-id` annotation.
 
 After warm-pool handoff, the hub patches notebook identity in the background. It logs
 and counts failures while the session continues. Job Pods omit notebook identity.

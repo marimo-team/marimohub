@@ -296,11 +296,8 @@ for timeout, fallback, and compatibility details.
 
 ## Build the maintained image
 
-The maintained `images/marimo-sandbox` image includes the notebook bridge wheel.
-Its default, `base`, `release`, `vscode`, `opencode`, and `tools` targets all require
-the `notebook_bridge` named build context. Builds without this context fail.
-
-From the repository root, use:
+All maintained image targets include the notebook bridge wheel and the sandbox control agent.
+Build from the repository root with both named contexts.
 
 ```sh
 docker build --build-context sandbox_agent=packages/compute-fargate/agent \
@@ -309,9 +306,6 @@ docker build --build-context sandbox_agent=packages/compute-fargate/agent \
 ```
 
 For an optional target, add `--target vscode`, `--target opencode`, or `--target tools`.
-The publish workflow supplies this context automatically.
-At launch, the bridge checks its artifact identity and skips installation when the identity matches.
-Images without a matching bridge artifact use the offline installation fallback.
+At launch, the hub installs the bridge offline only if the image lacks a matching copy.
 
-For a standalone image without bridge preinstallation, use `examples/sandbox-image`.
-That Dockerfile needs no named context. Hub installs the bridge at launch.
+For a standalone build without named contexts, use `examples/sandbox-image`.

@@ -137,6 +137,14 @@ describe('createK8sClient', () => {
 		ports: [{ port: 2718, host: '' }],
 	};
 
+	it('recovers after Kubernetes configuration becomes available', async () => {
+		const client = createK8sClient({ namespace: sandbox.namespace });
+		vi.stubEnv('KUBERNETES_SERVICE_PORT', '');
+		await expect(client.getPhase(sandbox.name)).rejects.toThrow(/configuration is incomplete/);
+		vi.stubEnv('KUBERNETES_SERVICE_PORT', '443');
+		await expect(client.getPhase(sandbox.name)).resolves.toMatchObject({ phase: 'Running' });
+	});
+
 	it('accepts a concurrent token Secret create but propagates authorization failures', async () => {
 		const api = k8sMock.core.createNamespacedSecret;
 		const client = createK8sClient({ namespace: sandbox.namespace });

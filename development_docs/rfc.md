@@ -112,7 +112,10 @@ A boot self-check refuses to start on a store that doesn't honor conditional wri
 
 ### 5.3 API as contract
 
-The contract is a versioned **OpenAPI 3.1 document** (served at `/api/v1/doc`), generated from the route definitions rather than hand-maintained, so it cannot drift from the code. Its biggest payoff is **client generation** — typed clients for the frontend, server-to-server callers, and a CLI all come from the one document. Every response uses one envelope (`{ success, data }` / `{ success, error: { code, message } }`). Clients address notebooks by opaque, subdomain-safe `{project_id, notebook_id}` IDs (random 16-char bodies — _not_ time-sortable; only version IDs are ULIDs) and never see storage paths or credentials.
+The hub generates its OpenAPI 3.1 contract from the routes and serves it at `/api/v1/doc`.
+The frontend, CLI, and server clients use the same contract. Standard JSON responses use
+`{ success, data }` or `{ success, error: { code, message } }`. Clients address notebooks
+by project and notebook ID. The hub generates IDs by default. [Embedded hosts can supply their own](../packages/api/README.md#host-selected-identities).
 
 The full surface — all paths under `/api`, authenticated except `/health`, with `…` = `/projects/{pid}/notebooks`:
 

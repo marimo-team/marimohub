@@ -1631,6 +1631,21 @@ describe('HTTP control', () => {
 		expect(world.execCalls).toEqual([]);
 	});
 
+	it('applies the stream deadline to the HTTP command', async () => {
+		const world = makeWorld({ bootInfo });
+		request
+			.mockResolvedValueOnce(Response.json(healthy))
+			.mockImplementationOnce(async (_url, init) => {
+				const command = JSON.parse(String(init?.body));
+				expect(command.timeoutMs).toBe(300);
+				return Response.json({ exitCode: 0, stdout: 'done', stderr: '' });
+			});
+		const stream = await makeCompute(world, config)
+			.create(SANDBOX_ID)
+			.execStream('echo done', { timeout: 300 });
+		expect(await new Response(stream).text()).toBe('done');
+	});
+
 	it('retries transient health failures and waits for a positive readiness response', async () => {
 		const world = makeWorld({ bootInfo });
 		request

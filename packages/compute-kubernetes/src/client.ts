@@ -296,7 +296,11 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 
 	// Load the SDK + API handles once, lazily, on first use.
 	let apisPromise: ReturnType<typeof loadApis> | undefined;
-	const apis = () => (apisPromise ??= loadApis());
+	const apis = () =>
+		(apisPromise ??= loadApis().catch((error: unknown) => {
+			apisPromise = undefined;
+			throw error;
+		}));
 
 	/** True when the resource was created now, false when it already existed. */
 	async function createTolerant(create: () => Promise<unknown>): Promise<boolean> {

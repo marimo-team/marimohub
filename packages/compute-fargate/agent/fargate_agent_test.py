@@ -175,6 +175,15 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(result["exitCode"], 124)
         self.assertLess(time.monotonic() - started, 1.5)
 
+    def test_shell_deadline_covers_pipes_held_by_a_detached_process(self):
+        started = time.monotonic()
+        _, result = self.request("POST", "/shell", {
+            "command": """python3 -c 'import subprocess; subprocess.Popen(["sleep", "3"], start_new_session=True)'""",
+            "timeoutMs": 300,
+        })
+        self.assertEqual(result["exitCode"], 124)
+        self.assertLess(time.monotonic() - started, 2)
+
     def test_invalid_exec_timeout_does_not_start_a_command(self):
         for timeout in [-1, True, 1.5, "invalid"]:
             with self.subTest(timeout=timeout), mock.patch.object(

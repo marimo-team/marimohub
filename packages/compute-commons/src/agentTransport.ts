@@ -52,7 +52,8 @@ export async function requestSandboxAgent({
 		headers,
 	};
 	if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
-		requestInit.signal = AbortSignal.timeout(timeoutMs);
+		const deadline = AbortSignal.timeout(timeoutMs);
+		requestInit.signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
 	}
 	try {
 		const response = await fetch(

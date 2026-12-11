@@ -45,11 +45,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-run_detached() { # echoes container id; $@ = args after image
-	local cid
+run_detached() {
 	cid="$(docker run -d "$@")"
 	CONTAINERS+=("$cid")
-	echo "$cid"
 }
 
 # Poll the kernel's published port (mirrors the provisioner's waitForPort). With
@@ -176,7 +174,7 @@ echo "==> 2. Pre-installed env (fast startup)"
 docker run --rm "$IMAGE" sh -lc 'cd /workspace && uv run --no-sync python -c "import marimo, polars, narwhals"' \
 	|| fail "image does not pre-install marimo + base libraries into the project env"
 ok "marimo + base libs pre-installed (importable, no build → fast base-case startup)"
-cid="$(run_detached "$IMAGE" sleep infinity)"
+run_detached "$IMAGE" sleep infinity
 provision_notebook "$cid"
 # The launch setup step (`uv sync --inexact`) must add the notebook's deps without
 # removing the pre-installed base, and download little — the base is already there.
@@ -205,7 +203,7 @@ ok "marimo pinned to $mv (pre-installed; launch never upgrades it)"
 # image-owned, so neither the sync nor the notebook's own `marimo!=` pin may
 # put a different marimo there.
 echo "==> 2c. Python-version replacement (marimo stays image-owned)"
-cid="$(run_detached "$IMAGE" sleep infinity)"
+run_detached "$IMAGE" sleep infinity
 provision_python312_notebook "$cid" "$mv"
 docker exec "$cid" sh -lc '
 	set -e
@@ -225,7 +223,7 @@ docker rm -f "$cid" >/dev/null 2>&1
 
 # --- 3. provisioner flow: kernel serves HTTP 200 on 2718 ---------------------
 echo "==> 3. Kernel serves via the uv-sync-edit launch flow"
-cid="$(run_detached -p 127.0.0.1:2718:2718 "$IMAGE" sleep infinity)"
+run_detached -p 127.0.0.1:2718:2718 "$IMAGE" sleep infinity
 provision_notebook "$cid"
 launch_kernel "$cid"
 wait_http_200 2718 "$KERNEL_TOKEN" || { docker exec "$cid" sh -lc 'tail -20 /tmp/m.log' || true; fail "kernel did not serve authenticated HTTP 200 on 2718"; }
@@ -240,7 +238,7 @@ docker rm -f "$cid" >/dev/null 2>&1
 
 # --- 4. --convert rescues a non-marimo python file (no pyproject) ------------
 echo "==> 4. --convert opens a non-marimo file"
-cid="$(run_detached -p 127.0.0.1:2719:2718 "$IMAGE" sleep infinity)"
+run_detached -p 127.0.0.1:2719:2718 "$IMAGE" sleep infinity
 docker exec "$cid" sh -lc 'cd /workspace && printf "import marimo\n" > notebook.py'
 launch_kernel "$cid"
 wait_http_200 2719 "$KERNEL_TOKEN" || { docker exec "$cid" sh -lc 'tail -20 /tmp/m.log' || true; fail "--convert did not open the non-marimo file"; }
@@ -249,7 +247,7 @@ docker rm -f "$cid" >/dev/null 2>&1
 
 # --- 5. bare `docker run` (default CMD) serves -------------------------------
 echo "==> 5. Default CMD (bare docker run)"
-cid="$(run_detached -p 127.0.0.1:2720:2718 "$IMAGE")"
+run_detached -p 127.0.0.1:2720:2718 "$IMAGE"
 default_token="$(read_kernel_token "$cid" || true)"
 [[ "$default_token" =~ ^mhub_kernel_[A-Za-z0-9_-]{43}$ ]] || fail "default CMD did not create a valid kernel token"
 [ "$(docker exec "$cid" stat -c %a "$KERNEL_TOKEN_FILE")" = 600 ] || fail "kernel token file must be private"

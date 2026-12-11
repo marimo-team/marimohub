@@ -29,7 +29,7 @@ export function useProjectChatSession(
 	},
 ) {
 	const client = useQueryClient();
-	const lastSent = useRef(emptyDraft);
+	const sending = useRef<{ cid: string; draft: ChatDraft } | null>(null);
 	const [localTurn, setLocalTurn] = useState<{ cid: string; baseline: number } | null>(null);
 	// Each entry remembers its conversation so a history navigation that changes
 	// `cid` without `select()` cannot deliver it to the wrong conversation. Entries
@@ -62,7 +62,10 @@ export function useProjectChatSession(
 			onError: (error, fromCid) => {
 				if (fromCid !== cid) return;
 				setLocalTurn(null);
-				callbacks.onError(error, lastSent.current);
+				callbacks.onError(
+					error,
+					sending.current?.cid === fromCid ? sending.current.draft : emptyDraft,
+				);
 			},
 			onWorkingNotebook: (notebookId, fromCid) => {
 				if (fromCid === cid) callbacks.onWorkingNotebook?.(notebookId);
@@ -80,16 +83,21 @@ export function useProjectChatSession(
 	const canQueue = chat.live && Boolean(cid) && conversationReady;
 	const { send: sendMessage } = chat;
 	const send = useCallback(
-		(id: string, draft: ChatDraft) => {
+		async (id: string, draft: ChatDraft) => {
 			setLocalTurn({
 				cid: id,
 				baseline: client.getQueryState(conversationKeys.detail(pid, id))?.dataUpdatedAt ?? 0,
 			});
-			lastSent.current = draft;
-			return sendMessage(
-				draft.text,
-				draft.attachments.map((file) => file.upload),
-			);
+			const submission = { cid: id, draft };
+			sending.current = submission;
+			try {
+				return await sendMessage(
+					draft.text,
+					draft.attachments.map((file) => file.upload),
+				);
+			} finally {
+				if (sending.current === submission) sending.current = null;
+			}
 		},
 		[client, pid, sendMessage],
 	);
@@ -126,8 +134,7 @@ export function useProjectChatSession(
 				cid: id,
 				baseline: client.getQueryState(conversationKeys.detail(pid, id))?.dataUpdatedAt ?? 0,
 			});
-			// A failed continuation has no message to restore as the draft.
-			lastSent.current = emptyDraft;
+			sending.current = null;
 			return chat.resume(acknowledgeUncertain);
 		},
 		async stop() {

@@ -32,6 +32,7 @@ function makeFakeContainer(
 		ignoreConditions?: boolean;
 		allowStaleMatches?: boolean;
 		servicePageSize?: number;
+		afterCommit?: (key: string) => Promise<void>;
 	} = {},
 ) {
 	const store = new Map<string, StoredBlob>();
@@ -148,14 +149,17 @@ function makeFakeContainer(
 				async stageBlock(id: string, bytes: Uint8Array) {
 					staged.set(`${key}:${id}`, bytes);
 				},
-				async commitBlockList(ids: string[], options?: UploadCall['options']) {
-					store.set(key, {
+				async commitBlockList(ids: string[], commitOptions?: UploadCall['options']) {
+					const committed = {
 						body: Buffer.concat(ids.map((id) => staged.get(`${key}:${id}`)!)),
-						contentType: options?.blobHTTPHeaders?.blobContentType,
-						metadata: options?.metadata,
+						contentType: commitOptions?.blobHTTPHeaders?.blobContentType,
+						metadata: commitOptions?.metadata,
 						etag: `"etag-${++etag}"`,
 						uploaded: new Date(),
-					});
+					};
+					store.set(key, committed);
+					await options.afterCommit?.(key);
+					return { etag: committed.etag, lastModified: committed.uploaded };
 				},
 				async uploadData(
 					body: Uint8Array,
@@ -267,6 +271,30 @@ describe('AzureStorage request mapping', () => {
 		);
 		expect(fake.store.has('data')).toBe(false);
 	});
+
+	it.each([false, true])(
+		'keeps a replacement out of the multipart receipt (legacy: %s)',
+		async (legacy) => {
+			const fake = makeFakeContainer({
+				afterCommit: async (key) => {
+					await bucket.put(key, 'replacement');
+				},
+			});
+			const bucket = new AzureStorage({ containerClient: fake.client });
+			const { uploadId } = await bucket.multipart.create('data');
+			const part = await bucket.multipart.putPart('data', uploadId, 1, new Uint8Array([42]));
+			const completion = bucket.multipart.complete('data', uploadId, [
+				legacy ? { partNumber: 1, etag: part.etag } : part,
+			]);
+			if (legacy) await expect(completion).rejects.toThrow('replaced');
+			else {
+				const receipt = await completion;
+				expect(receipt.size).toBe(1);
+				expect(receipt.etag).not.toBe((await bucket.head('data'))!.etag);
+			}
+			expect(await (await bucket.get('data'))!.text()).toBe('replacement');
+		},
+	);
 
 	it('preserves multipart content type and custom metadata', async () => {
 		const fake = makeFakeContainer();
