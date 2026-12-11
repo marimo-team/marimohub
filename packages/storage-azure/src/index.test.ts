@@ -32,6 +32,7 @@ function makeFakeContainer(
 		ignoreConditions?: boolean;
 		allowStaleMatches?: boolean;
 		servicePageSize?: number;
+		afterCommit?: (key: string) => Promise<void>;
 	} = {},
 ) {
 	const store = new Map<string, StoredBlob>();
@@ -148,14 +149,17 @@ function makeFakeContainer(
 				async stageBlock(id: string, bytes: Uint8Array) {
 					staged.set(`${key}:${id}`, bytes);
 				},
-				async commitBlockList(ids: string[], options?: UploadCall['options']) {
-					store.set(key, {
+				async commitBlockList(ids: string[], commitOptions?: UploadCall['options']) {
+					const committed = {
 						body: Buffer.concat(ids.map((id) => staged.get(`${key}:${id}`)!)),
-						contentType: options?.blobHTTPHeaders?.blobContentType,
-						metadata: options?.metadata,
+						contentType: commitOptions?.blobHTTPHeaders?.blobContentType,
+						metadata: commitOptions?.metadata,
 						etag: `"etag-${++etag}"`,
 						uploaded: new Date(),
-					});
+					};
+					store.set(key, committed);
+					await options.afterCommit?.(key);
+					return { etag: committed.etag, lastModified: committed.uploaded };
 				},
 				async uploadData(
 					body: Uint8Array,
@@ -266,6 +270,58 @@ describe('AzureStorage request mapping', () => {
 			'Invalid Azure upload ID',
 		);
 		expect(fake.store.has('data')).toBe(false);
+	});
+
+	it.each([false, true])(
+		'keeps a replacement out of the multipart receipt (legacy: %s)',
+		async (legacy) => {
+			const fake = makeFakeContainer({
+				afterCommit: async (key) => {
+					await bucket.put(key, 'replacement');
+				},
+			});
+			const bucket = new AzureStorage({ containerClient: fake.client });
+			const { uploadId } = await bucket.multipart.create('data');
+			const part = await bucket.multipart.putPart('data', uploadId, 1, new Uint8Array([42]));
+			const completion = bucket.multipart.complete('data', uploadId, [
+				legacy ? { partNumber: 1, etag: part.etag } : part,
+			]);
+			if (legacy) await expect(completion).rejects.toThrow('replaced');
+			else {
+				const receipt = await completion;
+				expect(receipt.size).toBe(1);
+				expect(receipt.etag).not.toBe((await bucket.head('data'))!.etag);
+			}
+			expect(await (await bucket.get('data'))!.text()).toBe('replacement');
+		},
+	);
+
+	it('commits the selected receipt when a part number is staged twice', async () => {
+		const bucket = new AzureStorage({ containerClient: makeFakeContainer().client });
+		const { uploadId } = await bucket.multipart.create('data');
+		const first = await bucket.multipart.putPart('data', uploadId, 1, Uint8Array.of(42));
+		await bucket.multipart.putPart('data', uploadId, 1, Uint8Array.of(7, 8));
+
+		const receipt = await bucket.multipart.complete('data', uploadId, [first]);
+		expect(await (await bucket.get('data'))!.bytes()).toEqual(Uint8Array.of(42));
+		expect(receipt.size).toBe(1);
+	});
+
+	it('reads the committed size for legacy blocks when a receipt predates a restage', async () => {
+		const fake = makeFakeContainer();
+		const bucket = new AzureStorage({ containerClient: fake.client });
+		const id = crypto.randomUUID();
+		const etag = btoa(`${id}:000001`);
+		const blob = fake.client.getBlockBlobClient('data');
+		await blob.stageBlock(etag, Uint8Array.of(1, 2), 2);
+		const uploadId = JSON.stringify({ id });
+		const next = await bucket.multipart.putPart('data', uploadId, 2, Uint8Array.of(3));
+		expect(atob(next.etag)).toHaveLength(atob(etag).length);
+		const receipt = await bucket.multipart.complete('data', uploadId, [
+			{ partNumber: 1, etag, size: 1 },
+			next,
+		]);
+		expect(receipt.size).toBe(3);
 	});
 
 	it('preserves multipart content type and custom metadata', async () => {

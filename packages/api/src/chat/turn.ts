@@ -1,7 +1,7 @@
 import { isRecord } from '@marimo-hub/core/validation';
 import type { ChatTrace } from './tracing';
 import { tokenCount } from './tracing';
-import { addAgentSkill } from '@marimo-hub/core';
+import { addAgentSkill, withAbortSignal } from '@marimo-hub/core';
 import type { ProjectIntegrationsService } from '@marimo-hub/core';
 import {
 	dynamicTool,
@@ -236,6 +236,7 @@ class PartsPersister {
 async function historyMessages(
 	messages: Conversation['messages'],
 	read: RunTurnInput['readAttachment'],
+	signal: AbortSignal,
 ): Promise<ModelMessage[]> {
 	let remainingImages: number = CHAT_FILE_COUNT;
 	const recent: ModelMessage[] = [];
@@ -261,13 +262,17 @@ async function historyMessages(
 			.filter((file) => file.mediaType.startsWith('image/'))
 			.slice(0, remainingImages);
 		if (message.role === 'user' && read && images.length > 0) {
+			signal.throwIfAborted();
 			remainingImages -= images.length;
-			const parts = await Promise.all(
-				images.map(async (image) => ({
-					type: 'file' as const,
-					data: (await read(image.id)).bytes,
-					mediaType: image.mediaType,
-				})),
+			const parts = await withAbortSignal(
+				Promise.all(
+					images.map(async (image) => ({
+						type: 'file' as const,
+						data: (await read(image.id)).bytes,
+						mediaType: image.mediaType,
+					})),
+				),
+				signal,
 			);
 			recent.unshift({ role: 'user', content: [{ type: 'text', text }, ...parts] });
 		} else recent.unshift({ role: message.role, content: text });
@@ -427,7 +432,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 			});
 		}
 		const history = [
-			...(await historyMessages(input.messages, input.readAttachment)),
+			...(await historyMessages(input.messages, input.readAttachment, turnSignal)),
 			...savedTaskMessages(turn.continuation, turn.review),
 		];
 		if (history.length === 0)

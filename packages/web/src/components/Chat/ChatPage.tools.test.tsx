@@ -55,7 +55,7 @@ describe('ChatPage', () => {
 							toolCallId: 'call-9',
 							state: 'output-available',
 							input: '{\n  "title": "Sales report"\n}',
-							output: '{\n  "notebook_id": "nb-0123456789abcdef"\n}',
+							output: '{\n  "notebook_id": "nb_Sales_Q4"\n}',
 						},
 						{ type: 'text', text: 'Done.' },
 					],
@@ -77,20 +77,20 @@ describe('ChatPage', () => {
 				'"title": "Sales report"',
 			);
 			expect(within(details).getByRole('region', { name: 'Result' })).toHaveTextContent(
-				'nb-0123456789abcdef',
+				'nb_Sales_Q4',
 			);
 			expect(
 				within(details).getByRole('link', { name: 'Open details in a new tab' }),
 			).toHaveAttribute('href', '/projects/sales/chat?conversation=conversation-1&inspect=call-9');
 			expect(
-				within(details).getByRole('link', { name: 'Open nb-0123456789abcdef in a new tab' }),
-			).toHaveAttribute('href', '/projects/sales/notebooks/nb-0123456789abcdef');
+				within(details).getByRole('link', { name: 'Open nb_Sales_Q4 in a new tab' }),
+			).toHaveAttribute('href', '/projects/sales/notebooks/nb_Sales_Q4');
 			await user.click(within(details).getByRole('button', { name: 'Show beside chat' }));
 			await waitFor(() =>
 				expect(writes).toContainEqual({
 					method: 'PATCH',
 					path: '/api/v1/projects/sales/conversations/conversation-1',
-					body: { working_notebook: 'nb-0123456789abcdef' },
+					body: { working_notebook: 'nb_Sales_Q4' },
 				}),
 			);
 			await waitFor(() =>

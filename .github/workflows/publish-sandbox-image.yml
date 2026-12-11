@@ -100,6 +100,19 @@ jobs:
         env:
           SKIP_BUILD: '1'
 
+      - name: Verify the packaged Kubernetes control agent can initialize TLS
+        if: matrix.variant.target == 'release'
+        run: |
+          docker run --rm -i --network none marimo-sandbox:ci python - <<'PYTHON'
+          import os
+          import runpy
+
+          agent = "/usr/local/bin/marimohub-sandbox-agent"
+          assert os.access("/usr/bin/tini", os.X_OK)
+          assert os.access(agent, os.X_OK)
+          runpy.run_path(agent)["pod_tls_context"]("00" * 32)
+          PYTHON
+
       - name: Verify pre-installed bridge identity
         if: matrix.variant.target == 'release'
         run: |
