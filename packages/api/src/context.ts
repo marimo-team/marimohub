@@ -204,6 +204,7 @@ export interface SandboxConfig {
 	 * on save. Requires proxy exposure and a shared asset origin. Config: MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW.
 	 */
 	instantNotebookPreview?: boolean;
+	instantNotebookPreviewStartup?: 'eager' | 'lazy';
 	thumbnailDeadline?: () => number | undefined;
 	/**
 	 * Session lifetime policy. Optional — absent (library/Workers wiring, tests)

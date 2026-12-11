@@ -1227,6 +1227,16 @@ describe('createFromEnv sandbox exposure mode', () => {
 			expect(deps.sandbox.instantNotebookPreview).toBe(true);
 		});
 
+		it('accepts eager or lazy startup and rejects a typo', () => {
+			expect(createFromEnv(proxyEnv).sandbox.instantNotebookPreviewStartup).toBe('eager');
+			expect(
+				createFromEnv({ ...proxyEnv, MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP: 'lazy' }).sandbox
+					.instantNotebookPreviewStartup,
+			).toBe('lazy');
+			expect(() =>
+				createFromEnv({ ...proxyEnv, MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP: 'lazzy' }),
+			).toThrow(/MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP/);
+		});
 		it('requires proxy exposure, where the hub answers the editor URL', () => {
 			expect(() =>
 				createFromEnv({

@@ -14,6 +14,17 @@ const authed: Authenticator = {
 };
 
 describe('GET /api/v1/capabilities', () => {
+	it.each([true, false])(
+		'advertises lazy startup only with instant preview enabled: %s',
+		async (enabled) => {
+			const deps = makeTestDeps(new MemoryBucket(), { authenticator: authed });
+			deps.sandbox.instantNotebookPreview = enabled;
+			deps.sandbox.instantNotebookPreviewStartup = 'lazy';
+			expect(await expectOk(await createApi(deps).request('/api/v1/capabilities'))).toMatchObject({
+				instant_notebook_preview_startup: enabled ? 'lazy' : 'eager',
+			});
+		},
+	);
 	it.each([undefined, 'notebook', 'app'] as const)(
 		'reports project notebook target %s',
 		async (projectNotebookTarget) => {

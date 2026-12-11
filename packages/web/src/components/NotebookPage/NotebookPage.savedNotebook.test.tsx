@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { eventStreamResponse } from '@/test/eventStream';
-import { makeFetch, renderPage, runningSession } from './NotebookPage.testWorld';
+import { makeFetch, renderPage, runningSession, sessionPosts } from './NotebookPage.testWorld';
 
 const URL = 'https://sandbox.example/proxy/token/';
 
@@ -89,3 +89,21 @@ it('falls back to the startup view when the saved notebook answers with an error
 	await waitFor(() => expect(document.querySelector('iframe')).not.toBeNull());
 	expect(document.querySelector('iframe')).not.toBe(frame);
 });
+
+it.each([null, '<html>saved outputs</html>'])(
+	'defers compute until Start editor with snapshot %s',
+	async (html) => {
+		const fetch = makeFetch({ role: 'editor', previewStartup: 'lazy', html });
+		vi.stubGlobal('fetch', fetch);
+		renderPage();
+		const start = await screen.findByRole('button', { name: 'Start editor' });
+		if (html) await waitFor(() => expect(document.querySelector('iframe')?.srcdoc).toBe(html));
+		else await screen.findByText('No outputs yet');
+		fireEvent.click(screen.getByRole('button', { name: 'Source' }));
+		await screen.findByText('print("saved source")');
+		expect(sessionPosts(fetch)).toHaveLength(0);
+		fireEvent.click(start);
+		await screen.findByRole('button', { name: /Session Running/ });
+		expect(sessionPosts(fetch)).toHaveLength(1);
+	},
+);

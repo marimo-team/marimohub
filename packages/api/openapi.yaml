@@ -449,6 +449,11 @@ components:
               exclusiveMinimum: 0
           required:
             - heartbeat_interval_seconds
+        instant_notebook_preview_startup:
+          type: string
+          enum:
+            - eager
+            - lazy
         editor_sandbox_sharing:
           type: string
           enum:

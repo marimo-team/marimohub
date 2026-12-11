@@ -1736,6 +1736,7 @@ export const CapabilitiesResponseSchema = z
 		 */
 		viewer_session_modes: z.array(z.enum(SESSION_MODES)),
 		app_pool: z.object({ heartbeat_interval_seconds: z.number().positive() }).optional(),
+		instant_notebook_preview_startup: z.enum(['eager', 'lazy']).optional(),
 		editor_sandbox_sharing: z.enum(EDITOR_SANDBOX_SHARING_VALUES),
 		/**
 		 * Role granted to an authenticated non-member (MARIMOHUB_DEFAULT_ROLE);

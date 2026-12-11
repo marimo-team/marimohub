@@ -930,6 +930,12 @@ export function createFromEnv(
 			appBaseUrl: env.MARIMOHUB_APP_BASE_URL,
 			persistWorkspace: parsePersistWorkspace(env),
 			automaticThumbnails: parseBool(env, 'MARIMOHUB_AUTOMATIC_THUMBNAILS', true),
+			instantNotebookPreviewStartup: parseEnumOr(
+				env,
+				'MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP',
+				['eager', 'lazy'] as const,
+				'eager',
+			),
 			instantNotebookPreview: parseInstantNotebookPreview(
 				env,
 				exposure.mode,

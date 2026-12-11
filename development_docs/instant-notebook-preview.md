@@ -16,6 +16,19 @@ The preview applies to persistent editors for local Python notebooks after their
 first successful page capture. Apps, notebook previews, temporary editors, and
 Git-synced notebooks use normal startup.
 
+## Choose when the editor starts
+
+With preview enabled, `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP=eager` (default)
+starts the sandbox when an editor opens the notebook. Choose `lazy` when people
+often open notebooks to read results and leave without editing. They can read the
+saved HTML outputs or switch to **Source** to see the current saved version. If
+no HTML export exists, Source and **Start editor** are still available.
+
+In lazy mode, **Start editor** checks editor ownership and starts or joins the
+session. The first edit or run must wait for startup. This choice applies to the
+local Python notebook editor. Apps, Git-synced notebooks, and viewer admission
+keep their existing behavior. Both startup modes require proxy exposure.
+
 ## From save to live editor
 
 1. **Capture the page.** Before a save freezes the sandbox, the hub fetches marimo’s

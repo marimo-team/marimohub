@@ -1857,6 +1857,13 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						default: 'false',
 					},
 					{
+						id: 'MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP',
+						name: 'Preview editor startup',
+						description:
+							'With instant notebook preview enabled, eager starts the editor on open. Lazy shows saved outputs and waits for Start editor.',
+						default: 'eager',
+					},
+					{
 						id: 'MARIMOHUB_HTML_SNAPSHOTS',
 						name: 'Notebook HTML snapshots',
 						description:

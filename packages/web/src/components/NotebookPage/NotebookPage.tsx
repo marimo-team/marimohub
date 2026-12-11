@@ -4,6 +4,7 @@ import { ReportProblemAction } from '@/components/Support/ReportProblemDialog';
 import { HelpMenu } from '@/components/Header/HelpMenu';
 import { AnnouncementBanner } from '@/components/Shell/AnnouncementBanner';
 import { hasNotebookPreviews } from '@/api/previews';
+import { LazyNotebookPreview } from './LazyNotebookPreview';
 import { StartupProgress } from './StartupProgress';
 import { PageTitle } from '@/components/ui/PageTitle';
 import { useMemo, useState } from 'react';
@@ -165,8 +166,23 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 			: undefined;
 	const capabilitiesResolved = capabilities !== undefined || capabilitiesError;
 	const configuredEditorSharing = capabilities?.editor_sandbox_sharing ?? 'shared';
+	const { data: notebook } = useNotebookQuery(pid!, nid!, {
+		refetchIntervalMs: isApp ? undefined : (n) => (n?.source.type === 'git' ? 30_000 : undefined),
+	});
+	const [activationRequested, setActivationRequested] = useState(false);
+	const awaitingActivation =
+		!isApp &&
+		!isViewer &&
+		!activationRequested &&
+		(capabilities?.instant_notebook_preview_startup === 'lazy' || capabilitiesError) &&
+		notebook?.source.type !== 'git' &&
+		(notebook?.source.entry_notebook ?? 'notebook.py').endsWith('.py');
 	const needsEditorState =
-		!isApp && !isViewer && capabilitiesResolved && configuredEditorSharing === 'exclusive';
+		!awaitingActivation &&
+		!isApp &&
+		!isViewer &&
+		capabilitiesResolved &&
+		configuredEditorSharing === 'exclusive';
 	const editorStateQuery = useEditorSessionQuery(pid!, nid!, needsEditorState, currentUserId);
 	const editorState = editorStateQuery.data;
 	const otherOwner =
@@ -209,6 +225,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		restart,
 	} = useNotebookSession(pid!, nid!, {
 		enabled:
+			!awaitingActivation &&
 			(isApp || !isViewer || viewerHasEditKernel) &&
 			editorDecisionReady &&
 			(!showEditorChoice || editIntent === 'temporary'),
@@ -226,9 +243,6 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		isApp,
 	);
 
-	const { data: notebook } = useNotebookQuery(pid!, nid!, {
-		refetchIntervalMs: isApp ? undefined : (n) => (n?.source.type === 'git' ? 30_000 : undefined),
-	});
 	const author = notebook?.meta.author;
 	// Prefer the canonical title once detail loads, so a rename reflects immediately.
 	const title = notebook?.meta.title ?? notebookTitle;
@@ -510,6 +524,8 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		splitApplicationKey,
 		start,
 		startWithDefault,
+		awaitingActivation,
+		setActivationRequested,
 		staticView,
 		stopApplicationTab,
 		surfaceActions,
@@ -598,6 +614,8 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		splitApplicationKey,
 		start,
 		startWithDefault,
+		awaitingActivation,
+		setActivationRequested,
 		staticView,
 		stopApplicationTab,
 		surfaceActions,
@@ -689,7 +707,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 							canPublish={canOpenChangeRequest}
 						/>
 					)}
-					{!staticView && (
+					{!staticView && !awaitingActivation && (
 						<SessionControl
 							session={session}
 							profiles={computeProfiles}
@@ -745,6 +763,15 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 				onClose={thumbnailModal.close}
 			/>
 
+			{awaitingActivation && (
+				<LazyNotebookPreview
+					projectId={pid!}
+					notebookId={nid!}
+					title={title}
+					versionId={notebook?.source.current_version_id ?? undefined}
+					onStart={() => setActivationRequested(true)}
+				/>
+			)}
 			{staticView && (
 				<StaticNotebookView
 					projectId={pid!}
