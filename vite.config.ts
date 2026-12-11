@@ -1,5 +1,5 @@
 import cloudflare from '@cloudflare/oxlint-config/vite-plus';
-import { vitestTaskCache } from '@marimo-hub/vite-config';
+import { vitestTaskCache, vpTest } from '@marimo-hub/vite-config';
 import { defineConfig } from 'vite-plus';
 
 const postgresImports = ['@marimo-hub/postgres-runtime', '@marimo-hub/postgres-runtime/*'];
@@ -620,8 +620,7 @@ export default defineConfig({
 		cache: true,
 		tasks: {
 			'test:root:vitest': {
-				command:
-					'vp test scripts/audit-production.test.ts scripts/sea/launcher.test.ts scripts/sea/payload.test.ts scripts/iac-release.test.ts packages/core/test/metadataPlacement.test.ts --silent=passed-only --hideSkippedTests',
+				command: `${vpTest} scripts/audit-production.test.ts scripts/sea/launcher.test.ts scripts/sea/payload.test.ts scripts/iac-release.test.ts packages/core/test/metadataPlacement.test.ts --silent=passed-only --hideSkippedTests`,
 				cache: {
 					...vitestTaskCache,
 					// Launcher fixtures must live outside world-writable temp directories.
