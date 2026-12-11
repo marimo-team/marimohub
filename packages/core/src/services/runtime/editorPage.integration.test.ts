@@ -13,6 +13,7 @@ import {
 	buildEditorPage,
 	captureEditorPage,
 	EDITOR_PAGE_CLIENT,
+	EditorPageSchema,
 	MAX_EDITOR_PAGE_BYTES,
 	renderEditorPage,
 } from './editorPage';
@@ -211,7 +212,8 @@ def _():
     return
 `;
 			const before = await server({ source });
-			const page = JSON.parse((await captureEditorPage(before.sandbox, 'nb', before.path, {}))!);
+			const captured = await captureEditorPage(before.sandbox, 'nb', before.path, {});
+			const page = EditorPageSchema.parse(JSON.parse(captured!));
 			const { notebook } = mountConfig(renderEditorPage(page, undefined, ROUTE)!);
 			const [saved] = (notebook as { cells: { id: string; code: string }[] }).cells;
 
