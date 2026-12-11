@@ -196,6 +196,9 @@ app.openapi(capabilitiesRoute, (c) => {
 					(deps.policy.appPool?.userLeaseMs ?? DEFAULT_APP_POOL_POLICY.userLeaseMs) / 4,
 				) / 1000,
 		},
+		instant_notebook_preview_startup: deps.sandbox.instantNotebookPreview
+			? (deps.sandbox.instantNotebookPreviewStartup ?? 'eager')
+			: 'eager',
 		editor_sandbox_sharing: deps.policy.editorSandboxSharing,
 		default_role: subjectDefaultRole(c.get('user'), deps.policy),
 		project_groups: { available: deps.policy.groupsCarried ?? false },

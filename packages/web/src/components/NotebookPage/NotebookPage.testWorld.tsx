@@ -66,6 +66,7 @@ interface FetchOptions {
 	appComputeProfile?: string;
 	appComputeProfiles?: { name: string; cpu?: number; memory_bytes?: number }[];
 	computeProfileOverride?: 'none' | 'editors';
+	previewStartup?: 'eager' | 'lazy';
 	editorSharing?: 'shared' | 'exclusive';
 	editorOwner?: { id: string; activity: 'active' | 'idle' | 'unknown' | 'starting' };
 	editorCanTakeOver?: boolean;
@@ -215,6 +216,8 @@ export function makeFetch(opts: FetchOptions) {
 		if (url.endsWith(`/projects/${PID}/sessions`)) {
 			return ok({ items: opts.projectSessions ?? [], next_cursor: null });
 		}
+		if (url.endsWith(`/notebooks/${NID}/versions/ver-2`))
+			return ok({ version: { id: 'ver-2' }, code: 'print("saved source")' });
 		if (url.endsWith(`/notebooks/${NID}/html`)) {
 			if (opts.html == null) {
 				return Response.json(
@@ -303,6 +306,7 @@ export function makeFetch(opts: FetchOptions) {
 				compute_profiles: opts.computeProfiles ?? [],
 				app_compute_profiles: opts.appComputeProfiles,
 				compute_profile_override: opts.computeProfileOverride ?? 'none',
+				instant_notebook_preview_startup: opts.previewStartup,
 				editor_sandbox_sharing: opts.editorSharing ?? 'shared',
 				surfaces: [
 					...(opts.vscode

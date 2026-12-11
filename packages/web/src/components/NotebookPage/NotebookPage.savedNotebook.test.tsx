@@ -1,9 +1,28 @@
 import { expect, it, vi } from 'vitest';
+import { Link } from 'react-router-dom';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { eventStreamResponse } from '@/test/eventStream';
-import { makeFetch, renderPage, runningSession } from './NotebookPage.testWorld';
+import {
+	makeFetch,
+	NID,
+	PID,
+	renderPage,
+	runningSession,
+	sessionPosts,
+} from './NotebookPage.testWorld';
 
 const URL = 'https://sandbox.example/proxy/token/';
+
+function failPreviewReads(fetch: ReturnType<typeof makeFetch>, path: RegExp) {
+	vi.stubGlobal('fetch', (url: RequestInfo | URL, init?: RequestInit) =>
+		path.test(String(url))
+			? Response.json(
+					{ success: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Offline' } },
+					{ status: 503 },
+				)
+			: fetch(url, init),
+	);
+}
 
 /** A start whose event stream the test drives, over the page's usual canned responses. */
 function streamedStart() {
@@ -88,4 +107,108 @@ it('falls back to the startup view when the saved notebook answers with an error
 	// A new frame loads the live editor, so the error body is not kept.
 	await waitFor(() => expect(document.querySelector('iframe')).not.toBeNull());
 	expect(document.querySelector('iframe')).not.toBe(frame);
+});
+
+it.each([null, '<html>saved outputs</html>'])(
+	'defers compute until Start editor with snapshot %s',
+	async (html) => {
+		const fetch = makeFetch({ role: 'editor', previewStartup: 'lazy', html });
+		renderPage();
+		const start = await screen.findByRole('button', { name: 'Start editor' });
+		if (html) await waitFor(() => expect(document.querySelector('iframe')?.srcdoc).toBe(html));
+		else await screen.findByText('No outputs yet');
+		fireEvent.click(screen.getByRole('button', { name: 'Source' }));
+		await screen.findByText('print("saved source")');
+		expect(sessionPosts(fetch)).toHaveLength(0);
+		fireEvent.click(start);
+		await screen.findByRole('button', { name: /Session Running/ });
+		expect(sessionPosts(fetch)).toHaveLength(1);
+	},
+);
+
+it('keeps a failed output and source read offline, then respects denied admission', async () => {
+	const impl = makeFetch({
+		role: 'editor',
+		previewStartup: 'lazy',
+		createError: { code: 'FORBIDDEN', message: 'Editor access was revoked', status: 403 },
+	});
+	failPreviewReads(impl, /\/(html|versions\/ver-2)$/);
+	renderPage();
+	await screen.findByText('Failed to load the notebook outputs.');
+	fireEvent.click(screen.getByRole('button', { name: 'Source' }));
+	await screen.findByText('Could not load the saved source.');
+	expect(sessionPosts(impl)).toHaveLength(0);
+	fireEvent.click(screen.getByRole('button', { name: 'Start editor' }));
+	await screen.findByText('Editor access was revoked');
+	expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+	expect(document.querySelector('iframe')).toBeNull();
+	expect(sessionPosts(impl)).toHaveLength(1);
+});
+
+it('checks exclusive ownership only after activation and waits for the reader’s choice', async () => {
+	const fetch = makeFetch({
+		role: 'editor',
+		previewStartup: 'lazy',
+		editorSharing: 'exclusive',
+		editorOwner: { id: 'other', activity: 'active' },
+	});
+	renderPage();
+	await screen.findByText('No outputs yet');
+	expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/editor-session'))).toBe(false);
+	fireEvent.click(screen.getByRole('button', { name: 'Start editor' }));
+	await screen.findByText(/owns the saved editing session/);
+	expect(sessionPosts(fetch)).toHaveLength(0);
+	expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/takeover'))).toBe(false);
+	fireEvent.click(screen.getByRole('button', { name: 'Open temporary sandbox' }));
+	await waitFor(() => expect(sessionPosts(fetch)).toHaveLength(1));
+	expect(JSON.parse(String(sessionPosts(fetch)[0]?.[1]?.body))).toMatchObject({
+		edit_intent: 'temporary',
+	});
+});
+
+it.each(['editor', 'viewer'] as const)(
+	'uses the offline preview for role %s when startup capabilities are unavailable',
+	async (role) => {
+		const impl = makeFetch({ role, html: '<html>saved</html>' });
+		failPreviewReads(impl, /\/capabilities/);
+		renderPage();
+		await waitFor(() =>
+			expect(document.querySelector('iframe')?.srcdoc).toBe('<html>saved</html>'),
+		);
+		expect(sessionPosts(impl)).toHaveLength(0);
+		if (role === 'viewer') {
+			expect(screen.queryByRole('button', { name: 'Start editor' })).toBeNull();
+		} else {
+			fireEvent.click(screen.getByRole('button', { name: 'Start editor' }));
+			await screen.findByRole('button', { name: /Session Running/ });
+			expect(sessionPosts(impl)).toHaveLength(1);
+		}
+	},
+);
+
+it('requires a new gesture after navigating from a live editor to another notebook', async () => {
+	const impl = makeFetch({ role: 'editor', previewStartup: 'lazy', html: '<html>outputs</html>' });
+	const fetch = vi.fn((url: RequestInfo | URL, init?: RequestInit) =>
+		impl(String(url).replace('/notebooks/next', `/notebooks/${NID}`), init),
+	);
+	vi.stubGlobal('fetch', fetch);
+	renderPage('edit', {
+		controls: <Link to={`/projects/${PID}/notebooks/next`}>Next notebook</Link>,
+	});
+	fireEvent.click(await screen.findByRole('button', { name: 'Start editor' }));
+	await screen.findByRole('button', { name: /Session Running/ });
+	fireEvent.click(screen.getByRole('link', { name: 'Next notebook' }));
+	await screen.findByRole('button', { name: 'Start editor' });
+	await waitFor(() =>
+		expect(document.querySelector('iframe')?.srcdoc).toBe('<html>outputs</html>'),
+	);
+	expect(sessionPosts(fetch).map(([url]) => String(url))).toEqual([
+		expect.stringContaining(`/notebooks/${NID}/sessions`),
+	]);
+	fireEvent.click(screen.getByRole('button', { name: 'Start editor' }));
+	await screen.findByRole('button', { name: /Session Running/ });
+	expect(sessionPosts(fetch).map(([url]) => String(url))).toEqual([
+		expect.stringContaining(`/notebooks/${NID}/sessions`),
+		expect.stringContaining('/notebooks/next/sessions'),
+	]);
 });

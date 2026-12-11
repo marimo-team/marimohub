@@ -1,20 +1,27 @@
 # Instant notebook preview
 
-Reopen a notebook to read its saved code and outputs while the editor sandbox starts.
-The same page connects to the live editor when the kernel is ready. Running cells
-still requires the kernel.
+Editors can read saved code and outputs before the sandbox is ready. Running a cell requires a live kernel.
 
 ## Enable the preview
 
-Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` (default `false`). The hub requires
-`MARIMOHUB_SANDBOX_EXPOSURE=proxy` and `MARIMOHUB_COMPUTE_ASSET_URL` so it can
-serve the editor and load its frontend before a sandbox exists. Enabling the
-feature in subdomain mode or without an asset URL prevents the hub from starting.
+Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` (default `false`). Set
+`MARIMOHUB_SANDBOX_EXPOSURE=proxy` and configure `MARIMOHUB_COMPUTE_ASSET_URL`
+so the preview can load marimo before the sandbox starts. The hub rejects
+subdomain exposure or a missing asset URL when preview is enabled.
 Use marimo 0.26.0 or later in every sandbox image.
 
-The preview applies to persistent editors for local Python notebooks after their
-first successful page capture. Apps, notebook previews, temporary editors, and
-Git-synced notebooks use normal startup.
+## Choose when the editor starts
+
+Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP` for local Python notebook editors.
+
+| Value             | When compute starts | What the reader sees                                                                       |
+| ----------------- | ------------------- | ------------------------------------------------------------------------------------------ |
+| `eager` (default) | On open             | The captured editor page during startup, if available.                                     |
+| `lazy`            | On **Start editor** | The latest HTML outputs and saved source. Source is available even without an HTML export. |
+
+Use `lazy` when readers often leave without editing. **Start editor** checks ownership
+and starts or joins the session. Apps, Git-synced notebooks, temporary editors and
+notebook previews use normal startup. Viewer access follows the deployment's admission policy.
 
 ## From save to live editor
 
