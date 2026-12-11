@@ -237,6 +237,7 @@ const FeedbackTargetSchema = z.object({
 	destinationId: z.string(),
 	revision: z.string(),
 	obsoleteId: z.uuid().optional(),
+	rejectedIds: z.array(z.uuid()).optional(),
 	synced: z.object({ id: z.uuid(), rating: ChatRatingSchema }).optional(),
 });
 export type FeedbackTarget = z.infer<typeof FeedbackTargetSchema>;

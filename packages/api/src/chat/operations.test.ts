@@ -777,10 +777,15 @@ async function feedbackFixture(weave = true) {
 		.mockResolvedValue([recipient]);
 	const { conversation } = await executeTurn({ ...input, deps });
 	const mid = conversation.messages.at(-1)!.id;
-	const rate = (rating: 'up' | 'down' | null) => rateMessage({ ...input, deps, mid, rating });
+	const save = (rating: 'up' | 'down' | null) => rateMessage({ ...input, deps, mid, rating });
+	const rate = async (rating: 'up' | 'down' | null) => {
+		const next = queue.tasks.length;
+		await save(rating);
+		await Promise.all(queue.tasks.slice(next).map((task) => task()));
+	};
 	const saved = async () =>
 		(await getConversation({ ...input, deps })).conversation.messages.at(-1)?.metadata.rating;
-	return { create, purge, rate, saved, settings, queue, recipient, discover, input, deps };
+	return { create, purge, rate, save, saved, settings, queue, recipient, discover, input, deps };
 }
 
 it('forwards a rating made before export, changes it and removes only the saved reaction', async () => {
@@ -867,3 +872,62 @@ it.each(['change', 'clear', 'delete'] as const)(
 		if (edit !== 'delete') expect(await saved()).toBe(edit === 'change' ? 'down' : undefined);
 	},
 );
+
+it('returns the durable rating before discovery and drops forwarding when destination capacity is full', async () => {
+	const { queue, save, saved, create, discover } = await feedbackFixture();
+	await queue.tasks[0]();
+	discover.mockClear();
+	for (let i = 0; i < 8; i++) await save('up');
+	await expect(save('down')).resolves.toEqual({ rating: 'down' });
+	expect(await saved()).toBe('down');
+	expect(discover).not.toHaveBeenCalled();
+	expect(create).not.toHaveBeenCalled();
+	expect(queue.tasks).toHaveLength(9);
+});
+
+it.each(['disabled', 'rotated'] as const)(
+	'rechecks early votes when the destination is %s during export',
+	async (change) => {
+		const { queue, save, saved, create, recipient, discover } = await feedbackFixture();
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		queue.send.mockImplementationOnce(() => {
+			started.resolve();
+			return release.promise;
+		});
+		const exporting = queue.tasks[0]();
+		await started.promise;
+		await save('up');
+		discover.mockResolvedValue(change === 'disabled' ? [] : [{ ...recipient, revision: '2' }]);
+		recipient.open.mockClear();
+		release.resolve();
+		await exporting;
+		expect(await saved()).toBe('up');
+		expect(create).not.toHaveBeenCalled();
+		expect(recipient.open).not.toHaveBeenCalled();
+	},
+);
+
+it('retries removal of a rejected late reaction after a purge outage', async () => {
+	const { queue, rate, purge, create, saved, settings } = await feedbackFixture();
+	await queue.tasks[0]();
+	const started = Promise.withResolvers<void>();
+	const delayed = Promise.withResolvers<string>();
+	create.mockReset().mockImplementationOnce(() => {
+		started.resolve();
+		return delayed.promise;
+	});
+	const late = rate('up');
+	await started.promise;
+	await rate(null);
+	purge.mockRejectedValueOnce(new Error('offline'));
+	delayed.resolve(firstReaction);
+	await late;
+	await rate(null);
+	await rate(null);
+	expect(await saved()).toBeUndefined();
+	expect(purge.mock.calls).toEqual([
+		[settings, firstReaction],
+		[settings, firstReaction],
+	]);
+});
