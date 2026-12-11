@@ -1518,7 +1518,8 @@ for retention and testing rules.
 projects under **Org integrations** in the user menu or through `/api/v1/org/integrations`.
 
 The project integration list marks inherited entries with an **org** badge. Project managers
-can select **View** for these entries when they are enabled and have no project override.
+can select **View** only for inherited **Agent context** and **MCP server** entries that
+are enabled and have no project override. Other inherited integrations show only a summary.
 
 - **Agent context** shows instructions and skill contents.
 - **MCP server** shows allowed tools and whether calls send the user's identity.
