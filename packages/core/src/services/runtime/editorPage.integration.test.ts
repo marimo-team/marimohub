@@ -197,36 +197,61 @@ describe.skipIf(!python)('editor page capture with marimo', () => {
 		expect(html).not.toContain(ROUTE);
 	}, 60_000);
 
-	it.each([false, true])(
-		'hands a saved cell to a fresh host runtime with auto_instantiate=%s',
-		async (autoRun) => {
+	it.each([
+		{ attach: 'host', autoRun: false },
+		{ attach: 'host', autoRun: true },
+		{ attach: 'editor', autoRun: false },
+		{ attach: 'editor', autoRun: true },
+	])(
+		'hands a saved cell to a fresh $attach with auto_instantiate=$autoRun',
+		async ({ attach, autoRun }) => {
 			const source = `import marimo
 
 app = marimo.App()
 
 
 @app.cell
-def _():
+def selected():
     with open("runs.txt", "a") as _file:
         _file.write("ran\\n")
+    return
+
+
+@app.cell
+def unrelated():
+    with open("other.txt", "a") as _file:
+        _file.write("other\\n")
     return
 `;
 			const before = await server({ source });
 			const captured = await captureEditorPage(before.sandbox, 'nb', before.path, {});
 			const page = EditorPageSchema.parse(JSON.parse(captured!));
 			const { notebook } = mountConfig(renderEditorPage(page, undefined, ROUTE)!);
-			const [saved] = (notebook as { cells: { id: string; code: string }[] }).cells;
+			const saved = (
+				notebook as { cells: { id: string; name: string; code: string }[] }
+			).cells.find((cell) => cell.name === 'selected')!;
 
 			const after = await server({ source, autoRun });
 			const host = (request: Omit<HostRequest, 'notebookPath'>) =>
 				requestRuntimeHost(after.sandbox, { notebookPath: after.path, ...request });
 			const events = (kinds: string) => host({ method: 'GET', path: `/events?kinds=${kinds}` });
-			const started = await host({
-				method: 'PUT',
-				path: '/runtime',
-				headers: { 'Idempotency-Key': 'start' },
-			});
-			expect(started.status, JSON.stringify(started.body)).toBe(202);
+			const runs = join(after.root, 'runs.txt');
+			const other = join(after.root, 'other.txt');
+			await Promise.all([writeFile(runs, ''), writeFile(other, '')]);
+			if (attach === 'host') {
+				const started = await host({
+					method: 'PUT',
+					path: '/runtime',
+					headers: { 'Idempotency-Key': 'start' },
+				});
+				expect(started.status, JSON.stringify(started.body)).toBe(202);
+			} else {
+				const { notebook } = await host({ method: 'GET', path: '/catalog' });
+				const socket = new WebSocket(
+					`ws://127.0.0.1:${after.port}${ROUTE}/api/marimo/v1/notebooks/${notebook.id}/events/ws?session_id=preview-reader`,
+				);
+				cleanup.push(async () => socket.close());
+			}
 			await expect
 				.poll(
 					async () =>
@@ -234,9 +259,10 @@ def _():
 					{ timeout: 15_000 },
 				)
 				.toMatchObject({ state: { status: 'ready' } });
-			const [live] = (await events('cell'))
+			const live = (await events('cell'))
 				.events!.filter((e) => e.event === 'cell')
-				.map((e) => e.data.cell as { id: string; code: string; etag: string });
+				.map((e) => e.data.cell as { id: string; code: string; etag: string })
+				.find((cell) => cell.id === saved.id)!;
 			expect(live).toMatchObject({ id: saved.id, code: saved.code });
 			const run = (etag: string, key: string) =>
 				host({
@@ -247,15 +273,18 @@ def _():
 				});
 			const stale = await run(`embedded:${saved.id}`, 'stale');
 			expect(stale.status, JSON.stringify(stale.body)).toBe(412);
-			await expect(readFile(join(after.root, 'runs.txt'))).rejects.toHaveProperty('code', 'ENOENT');
+			const ranOnAttach = attach === 'editor' && autoRun;
+			const startupRuns = ranOnAttach ? 'ran\n' : '';
+			await expect.poll(() => readFile(runs, 'utf8')).toBe(startupRuns);
 			const first = await run(live.etag, 'first-click');
 			expect(first.status, JSON.stringify(first.body)).toBe(202);
 			const retry = await run(live.etag, 'first-click');
 			expect(first.body).toHaveProperty('id', expect.any(String));
 			expect(retry.body).toMatchObject({ id: (first.body as { id: string }).id });
 			await expect
-				.poll(() => readFile(join(after.root, 'runs.txt'), 'utf8'), { timeout: 10_000 })
-				.toBe('ran\n');
+				.poll(() => readFile(runs, 'utf8'), { timeout: 10_000 })
+				.toBe(`${startupRuns}ran\n`);
+			expect(await readFile(other, 'utf8')).toBe(ranOnAttach ? 'other\n' : '');
 		},
 		60_000,
 	);

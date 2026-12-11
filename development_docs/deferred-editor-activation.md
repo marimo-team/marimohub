@@ -79,20 +79,31 @@ transport. The saved page has no need for a hub bearer credential.
 
 The hub integration test captures a page from one marimo server, starts a
 second server from identical source, reads the live cell, and runs it through
-the runtime host bridge. With marimo 0.26.1 and either value of
-`runtime.auto_instantiate`, the host-only startup left the side-effect file absent.
-The synthetic ETag received HTTP 412. The live ETag received HTTP 202. Retrying
-with the same key returned the same run ID and the cell wrote one line. The marimo client
-prototype separately exercises navigation, admission failure, duplicate clicks
-and stale cells.
+the runtime host bridge. Each cell appends a line to its own file. With marimo
+0.26.1, the synthetic ETag received HTTP 412. The live ETag received HTTP 202.
+A retry with the same key returned the same run ID.
 
-The remaining browser experiment is to open a trusted preview and make the
-_first_ native Run click survive editor admission and iframe replacement.
-Exercise both values of `runtime.auto_instantiate` with a side-effecting cell
-and an unrelated cell. An editor WebSocket can initiate its own startup run.
-A successful host Run alone cannot establish which cells the editor executes
-on attach. A cold Run needs one owner for startup execution. Joining an
-already-running shared editor must preserve that editor's runtime policy.
+| Cold startup path | `runtime.auto_instantiate` | Selected cell executions after Run and retry | Unrelated cell executions |
+| ----------------- | -------------------------- | -------------------------------------------: | ------------------------: |
+| Host API          | false or true              |                                            1 |                         0 |
+| Editor WebSocket  | false                      |                                            1 |                         0 |
+| Editor WebSocket  | true                       |                                            2 |                         1 |
+
+With automatic instantiation enabled, the editor connection runs both cells
+before the first explicit Run reaches the server. The explicit request then
+runs the selected cell again. Idempotency protects repeats of that request.
+It cannot combine the earlier startup run with the reader's Run.
+
+For native Run, the cold editor should accept a per-start instruction to skip
+automatic execution. Once attached, submit the validated cell through normal
+marimo execution so its dependencies can run. Ordinary **Start editor** can
+keep the notebook's startup preference. Joining an existing shared editor must
+preserve its running kernel and configuration.
+
+The marimo client prototype separately exercises navigation, admission failure,
+duplicate clicks and stale cells. The remaining integration is to carry the
+first native button or keyboard gesture across hub admission and iframe
+replacement, including when a different user already owns the editor.
 
 The hub integration test runs with the pinned marimo interpreter as described in
 [Testing locally](../docs/testing-locally.md). The lazy hub draft is stacked on
