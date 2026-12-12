@@ -9,6 +9,7 @@ export function sessionStartupStream(
 	run: (callbacks: {
 		onAuthorized: () => void;
 		onProgress: (progress: SandboxStartupSnapshot) => void;
+		onEditorPage: (url: string) => void;
 	}) => Promise<SessionCreateResult>,
 	publicError: (error: unknown) => {
 		code: string;
@@ -23,6 +24,7 @@ export function sessionStartupStream(
 	let disconnected = false;
 	let controller: ReadableStreamDefaultController<Uint8Array>;
 	let pending: SandboxStartupSnapshot | undefined;
+	let editorPage: string | undefined;
 	let terminal: string | undefined;
 	let lastProgress: SandboxStartupSnapshot | undefined;
 	let lastSent = 0;
@@ -38,6 +40,10 @@ export function sessionStartupStream(
 	};
 	const flush = () => {
 		if (!canWrite()) return;
+		if (editorPage && !terminal) {
+			write(frame('editor-page', { url: editorPage }));
+			editorPage = undefined;
+		}
 		if (
 			pending &&
 			(terminal ||
@@ -97,6 +103,8 @@ export function sessionStartupStream(
 					if (disconnected) return;
 					const openedAt = Date.now();
 					write(': connected\n\n');
+					// An editor page announced during authorization goes out with the first bytes.
+					flush();
 					timer = setInterval(() => {
 						if (Date.now() - openedAt >= MAX_STREAM_MS) {
 							finish('error', {
@@ -117,6 +125,12 @@ export function sessionStartupStream(
 				onProgress(progress) {
 					if (!disconnected && !terminal) {
 						pending = progress;
+						flush();
+					}
+				},
+				onEditorPage(url) {
+					if (!disconnected && !terminal) {
+						editorPage = url;
 						flush();
 					}
 				},

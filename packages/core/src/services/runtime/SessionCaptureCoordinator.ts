@@ -1,3 +1,6 @@
+import { captureEditorPage } from './editorPage';
+import { currentPublication } from '../content/localPublication';
+import type { EditorPageCaptureConfig } from './editorPage';
 import { deferOrAwait } from '../../ports/backgroundWork';
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
@@ -19,7 +22,7 @@ import { ConflictError } from '../../errors';
 
 export class SessionCaptureCoordinator {
 	constructor(
-		private readonly deps: {
+		private readonly deps: EditorPageCaptureConfig & {
 			compute: SandboxProvider;
 			bucket: Bucket;
 			notebooks: NotebookService;
@@ -100,6 +103,29 @@ export class SessionCaptureCoordinator {
 			runtime = new RuntimeCaptureClient(sandbox, session.sandbox_id, telemetry);
 			const workdir = this.deps.workdir ?? '/workspace';
 			const entry = workspaceSourcePolicy(source).entryNotebook;
+			// The checkpoint freezes the marimo server, which must answer this capture. A page
+			// is kept while its source is unchanged, but only within the session that rendered
+			// it: the next session can run another marimo release or configuration.
+			const { captureEditorPages, editorPageBridgeLauncher: launcher, metrics } = this.deps;
+			const published = currentPublication(source)?.page_snapshot;
+			let editorPage: string | undefined;
+			if (
+				captureEditorPages &&
+				entry.endsWith('.py') &&
+				(session.save_dirty || !published || published.captured_at < session.started_at)
+			) {
+				const bridge = launcher ? { sandboxId: session.sandbox_id, launcher } : undefined;
+				try {
+					editorPage = await telemetry.time('editor_page', () =>
+						captureEditorPage(sandbox, session.notebook_id, `${workdir}/${entry}`, {
+							metrics,
+							bridge,
+						}),
+					);
+				} catch {
+					// The page is optional. Its capture must never fail the save.
+				}
+			}
 			checkpoint = await telemetry.time('prepare', () =>
 				runtime!.prepare(workdir, entry, notebooks.htmlSnapshots, {
 					background: !options.retainRuntime,
@@ -116,6 +142,7 @@ export class SessionCaptureCoordinator {
 				checkpoint.directory,
 				{
 					includeWorkspace: false,
+					editorPage,
 					telemetry,
 					publicationToken,
 					// A background save must not keep the kernel frozen through bucket and catalog writes.

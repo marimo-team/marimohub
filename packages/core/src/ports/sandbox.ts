@@ -419,6 +419,8 @@ export interface SandboxProvider {
 	readonly warmPool?: WarmPoolSupport;
 	readonly capabilities?: {
 		multiPort: boolean;
+		/** Editor mount paths depend on the sandbox ID and must be refreshed on attach. */
+		sessionSpecificPaths?: boolean;
 		/** Applies resources.cpu and resources.memoryBytes from compute profiles. */
 		computeProfiles?: boolean;
 		/** Applies resources.gpu from compute profiles; implies computeProfiles. */

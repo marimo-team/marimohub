@@ -642,6 +642,8 @@ export const LocalPublicationVersionSchema = z.object({
 	content_updated_at: utcTimestamp().optional(),
 	html_snapshot: PublicationArtifactSchema.optional(),
 	session_snapshot: PublicationArtifactSchema.optional(),
+	// The marimo editor page for this source, served while a sandbox starts.
+	page_snapshot: PublicationArtifactSchema.optional(),
 });
 
 export const LocalPublicationSchema = z.object({

@@ -46,7 +46,7 @@ const notebookArtifacts = [
 	/^proposals\/[^/]+\/changes\/[^/]+$/,
 	/^versions\/[^/]+\/(notebook\.py|pyproject\.toml|workspace\.zip|notebook\.html|session\.json)$/,
 	/^versions\/[^/]+\/(workspace|git)\/.+$/,
-	/^versions\/[^/]+\/captures\/[^/]+\/(notebook\.html|session\.json)$/,
+	/^versions\/[^/]+\/captures\/[^/]+\/(notebook\.html|session\.json|page\.json)$/,
 	/^jobs\/[^/]+\/runs\/[^/]+\/(output\.html|logs\.txt)$/,
 ];
 

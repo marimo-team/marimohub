@@ -7,6 +7,7 @@ import { WorkspaceManifestSchema } from '../services/content/workspaceManifest';
 import { PreviewRecordSchema } from '../services/content/notebookPreviews';
 import { isSafeWorkspacePath } from '../integrations/remoteWorkspace';
 import { matchesArtifactDigest } from './artifactIntegrity';
+import { publicationArtifactKeys } from '../services/content/localPublication';
 import {
 	DEFAULT_PROPOSAL_PAYLOAD_RETENTION_MS,
 	DEFAULT_PROPOSAL_PAYLOAD_SWEEP_GRACE_MS,
@@ -248,27 +249,16 @@ export async function auditMetadataReferences(bucket: Bucket): Promise<void> {
 			if (match) {
 				const source = SourceSchema.parse(await object.json());
 				if (source.type !== 'local') continue;
-				const notebook = paths
-					.project(ProjectId.parse(match[1]))
-					.notebook(NotebookId.parse(match[2]));
+				const [projectId, notebookId] = [ProjectId.parse(match[1]), NotebookId.parse(match[2])];
+				const notebook = paths.project(projectId).notebook(notebookId);
 				for (const entry of source.publication?.versions ?? [
 					{ version_id: source.current_version_id },
 				]) {
 					const version = notebook.version(entry.version_id);
 					await requireKey(version.meta);
 					await requireKey(version.code);
-					for (const [field, kind] of [
-						['html_snapshot', 'html'],
-						['session_snapshot', 'session'],
-					] as const) {
-						const descriptor = entry[field];
-						if (descriptor)
-							await requireKey(
-								descriptor.capture_id
-									? version.capture(descriptor.capture_id)[kind]
-									: version[kind],
-							);
-					}
+					for (const key of publicationArtifactKeys(projectId, notebookId, entry))
+						await requireKey(key);
 				}
 			}
 		}

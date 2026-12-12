@@ -56,6 +56,10 @@ import {
 	createKernelAuthToken,
 	createSandboxId,
 	createSessionId,
+	currentPublication,
+	editorPageGrantCookie,
+	ProxyExposure,
+	signEditorPageGrant,
 	deferOrAwait,
 	withDeadline,
 	DomainError,
@@ -1714,6 +1718,11 @@ export async function startNotebookSession(
 	input: NotebookSessionLaunch & {
 		onAdmitted?: (admission: SessionAdmission) => void;
 		onProgress?: (progress: SandboxStartupSnapshot) => void;
+		/**
+		 * The session's editor URL, once the hub can serve a saved page there before the sandbox
+		 * runs. `grant` lets the caller read that page until the session record exists.
+		 */
+		onEditorPage?: (url: string, grant?: string) => void;
 		onAuthorized?: () => void;
 		preview?: { id: PreviewId; notebook_id: NotebookId };
 	},
@@ -1730,12 +1739,13 @@ export async function startNotebookSession(
 		user_id: input.user.id,
 		mode: input.body?.mode ?? 'edit',
 	});
-	const start = async () => {
+	const start = async (canSetGrantCookie: boolean) => {
 		const attemptStarted = Date.now();
 		let authFinishedAt: number | undefined;
 		try {
 			return await startNotebookSessionOnce(
 				input,
+				canSetGrantCookie,
 				() => {
 					provisionAttempted = true;
 					return observer;
@@ -1780,11 +1790,11 @@ export async function startNotebookSession(
 		}
 	};
 	try {
-		const result = await start().catch(async (error: unknown) => {
+		const result = await start(true).catch(async (error: unknown) => {
 			if (!(error instanceof EditSessionRetiringError)) throw error;
 			await waitForStop(error);
 			// Stop can save a new snapshot, so the retry must repeat admission and reads.
-			return start();
+			return start(false);
 		});
 		observer.tag('success', true);
 		observer.tag('reused', result.reused);
@@ -1804,6 +1814,7 @@ export async function startNotebookSession(
 
 async function startNotebookSessionOnce(
 	input: Parameters<typeof startNotebookSession>[0],
+	canSetGrantCookie: boolean,
 	observeProvision: () => ReturnType<typeof logObserver>,
 	recordAuthReuse: () => void,
 ): Promise<SessionCreateResult> {
@@ -1889,13 +1900,48 @@ async function startNotebookSessionOnce(
 		: undefined;
 	if (previewRecord && !previewAvailable(previewRecord))
 		throw new NotFoundError('Preview not found');
-	input.onAuthorized?.();
+	const existingEditorClaim = mode === 'edit' ? await sessions.getEditorClaim(pid, nid) : undefined;
+	const { onEditorPage } = input;
+	const exposure = deps.sandbox.exposure;
+	const canAnnounceEditorPage =
+		onEditorPage &&
+		deps.sandbox.instantNotebookPreview &&
+		exposure instanceof ProxyExposure &&
+		mode === 'edit' &&
+		!isPreview;
+	const hasPublishedPage =
+		notebook.source.type === 'local' && !!currentPublication(notebook.source)?.page_snapshot;
+
 	// Sessions must end before their credentials, security context, or preview expires.
 	const authorizationExpiresAt = earliestDeadline(
 		entitlementAuthorizationDeadline(user),
 		earliestDeadline(authorization.subjectContextExpiresAt, previewRecord?.expires_at ?? undefined),
 	);
-	const existingEditorClaim = mode === 'edit' ? await sessions.getEditorClaim(pid, nid) : undefined;
+	// Without a holder or transfer we know the session ID before admission writes its record.
+	let announcedSessionId: SessionId | undefined;
+	if (
+		canAnnounceEditorPage &&
+		canSetGrantCookie &&
+		hasPublishedPage &&
+		!existingEditorClaim?.session_id &&
+		!existingEditorClaim?.transfer &&
+		!authorization.ephemeral &&
+		body?.edit_intent === undefined
+	) {
+		announcedSessionId = createSessionId();
+		const route = { projectId: pid, sessionId: announcedSessionId, appBaseUrl: request.appBaseUrl };
+		onEditorPage(
+			await exposure.clientUrl(route),
+			await signEditorPageGrant(exposure.signingSecret, {
+				projectId: pid,
+				notebookId: nid,
+				sessionId: announcedSessionId,
+				userId: user.id,
+				authorizationExpiresAt: earliestDeadline(authorizationExpiresAt, user.credential.expiresAt),
+			}),
+		);
+	}
+	input.onAuthorized?.();
 	const sharing = isPreview
 		? 'exclusive'
 		: effectiveEditorSharing(existingEditorClaim, deps.policy.editorSandboxSharing);
@@ -2095,6 +2141,7 @@ async function startNotebookSessionOnce(
 					)
 				: undefined,
 	});
+	let savedEditorPage = !sourceVersionId && hasPublishedPage;
 
 	const sandboxExposure = sandbox.exposure;
 	const hostname = sandbox.hostname || request.hostname;
@@ -2355,7 +2402,7 @@ async function startNotebookSessionOnce(
 	if (githubTokenEndpoint) validateGitHubTokenUrl(githubTokenEndpoint.url);
 
 	let sandboxId = admission?.member.sandbox_id ?? createSandboxId();
-	const sessionId = admission?.member.session_id ?? createSessionId();
+	const sessionId = admission?.member.session_id ?? announcedSessionId ?? createSessionId();
 	let warmClaim: WarmPoolClaim | undefined;
 	let warmProbe: Promise<void> | undefined;
 	let bootedSandbox: ReturnType<SandboxProvisioner['boot']> | undefined;
@@ -2657,6 +2704,7 @@ async function startNotebookSessionOnce(
 			workspaceLimits: notebooks.workspace.limits,
 			workdir: sandbox.workdir,
 			assetUrl: sandbox.assetUrl,
+			savedEditorPage: sandbox.instantNotebookPreview,
 			htmlSnapshots: notebooks.htmlSnapshots,
 			notebookBridge: sandbox.notebookBridge,
 			runtimeCapture: mode === 'edit' && !ephemeral && notebook.source.type === 'local',
@@ -2910,14 +2958,14 @@ async function startNotebookSessionOnce(
 										: await notebooks.fenceSessionPublications(pid, nid);
 									if (fenced.type !== 'local')
 										throw new ConflictError('Notebook source changed during admission');
+									const publication = currentPublication(fenced);
 									launchSource = resolveNotebookLaunchSource({
 										entryNotebook: workspacePolicy.entryNotebook,
 										workspacePrefix,
 										localVersion: notebookPaths.version(fenced.current_version_id),
-										localCapture: fenced.publication?.versions.find(
-											(version) => version.version_id === fenced.current_version_id,
-										),
+										localCapture: publication,
 									});
+									savedEditorPage = !!publication?.page_snapshot;
 									if (envResolution)
 										envResolution.launchStrategy = resolveLaunchStrategyForSession({
 											entryNotebookKey: launchSource.entryNotebookKey,
@@ -2933,6 +2981,14 @@ async function startNotebookSessionOnce(
 							throw result.reason;
 						}
 					}
+					if (canAnnounceEditorPage && !announcedSessionId && !ephemeral && savedEditorPage)
+						onEditorPage(
+							await exposure.clientUrl({
+								projectId: pid,
+								sessionId: session!.session_id,
+								appBaseUrl,
+							}),
+						);
 				},
 				compensate: async () => {
 					if (session && !completionAttempted) await sessions.releaseEditorFor(session);
@@ -3421,11 +3477,16 @@ app.openapi(createSession, async (c) => {
 			?.split(',')
 			.some((type) => type.trim().split(';')[0] === 'text/event-stream')
 	) {
+		let grantCookie: string | undefined;
 		const stream = sessionStartupStream(
 			(callbacks) =>
 				startNotebookSession({
 					...input,
 					...callbacks,
+					onEditorPage(url, grant) {
+						if (grant) grantCookie = editorPageGrantCookie(url, grant);
+						callbacks.onEditorPage(url);
+					},
 					request: { ...input.request, signal: undefined },
 				}),
 			(error) => {
@@ -3461,6 +3522,8 @@ app.openapi(createSession, async (c) => {
 			notebook_id: nid,
 		});
 		await stream.started;
+		// A grant is issued before the stream opens, so it can travel in the response headers.
+		if (grantCookie) stream.response.headers.append('Set-Cookie', grantCookie);
 		return stream.response;
 	}
 	const data = await startNotebookSession(input);

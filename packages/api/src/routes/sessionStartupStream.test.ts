@@ -209,3 +209,93 @@ it('sends phase transitions and replacement attempts without waiting for the det
 	await stream.done;
 	expect(vi.getTimerCount()).toBe(0);
 });
+
+async function announcedStart(options: { authorize?: boolean; signal?: AbortSignal } = {}) {
+	const finish = Promise.withResolvers<SessionCreateResult>();
+	let announce!: (url: string) => void;
+	let authorize!: () => void;
+	const stream = sessionStartupStream(
+		({ onAuthorized, onEditorPage }) => {
+			announce = onEditorPage;
+			authorize = onAuthorized;
+			if (options.authorize !== false) onAuthorized();
+			return finish.promise;
+		},
+		safeError,
+		options.signal,
+	);
+	await Promise.resolve();
+	const reader = stream.response.body!.getReader();
+	const read = async () => new TextDecoder().decode((await reader.read()).value);
+	const readAll = async () => {
+		let body = '';
+		for (;;) {
+			const next = await reader.read();
+			if (next.done) return body;
+			body += new TextDecoder().decode(next.value);
+		}
+	};
+	return { stream, finish, announce, authorize, reader, read, readAll };
+}
+const URL_EVENT = 'event: editor-page\ndata: {"url":"https://hub.example/proxy/token/"}\n\n';
+
+it('sends the editor page URL at once and before the result', async () => {
+	const { finish, announce, read, readAll } = await announcedStart();
+	expect(await read()).toContain(': connected');
+	announce('https://hub.example/proxy/token/');
+	expect(await read()).toBe(URL_EVENT);
+	finish.resolve(result);
+	const rest = await readAll();
+	expect(rest).toContain('event: result');
+	expect(rest).not.toContain('editor-page');
+});
+
+it('sends an editor page URL announced during authorization with the first bytes', async () => {
+	const { announce, authorize, read } = await announcedStart({ authorize: false });
+	announce('https://hub.example/proxy/token/');
+	authorize();
+	// No timer tick and no progress event is needed to deliver it.
+	expect((await read()) + (await read())).toBe(`: connected\n\n${URL_EVENT}`);
+});
+
+it('drops an editor page URL that arrives after the result', async () => {
+	const { finish, announce, readAll } = await announcedStart();
+	finish.resolve(result);
+	await finish.promise;
+	await Promise.resolve();
+	announce('https://hub.example/proxy/token/');
+	const body = await readAll();
+	expect(body).toContain('event: result');
+	expect(body).not.toContain('editor-page');
+});
+
+it('drops the editor page URL when startup fails first', async () => {
+	const { finish, announce, readAll } = await announcedStart();
+	finish.reject(new Error('private provisioning detail'));
+	await finish.promise.catch(() => {});
+	await Promise.resolve();
+	announce('https://hub.example/proxy/token/');
+	const body = await readAll();
+	expect(body).toContain('event: error');
+	expect(body).not.toContain('editor-page');
+	expect(body).not.toContain('private provisioning detail');
+});
+
+it('ignores an editor page URL after the client disconnects', async () => {
+	const controller = new AbortController();
+	const { stream, finish, announce } = await announcedStart({ signal: controller.signal });
+	controller.abort();
+	expect(() => announce('https://hub.example/proxy/token/')).not.toThrow();
+	finish.resolve(result);
+	await expect(stream.done).resolves.toBeUndefined();
+});
+
+it('does not grow the buffer for a reader that stopped reading', async () => {
+	const { stream, finish, announce, readAll } = await announcedStart();
+	for (let i = 0; i < 1000; i++) announce(`https://hub.example/proxy/token-${i}/`);
+	finish.resolve(result);
+	await stream.done;
+	const body = await readAll();
+	expect(body.split('event: editor-page').length - 1).toBeLessThanOrEqual(1);
+	expect(body).toContain('event: result');
+});

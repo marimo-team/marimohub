@@ -41,9 +41,13 @@ const StreamError = z.object({
 	}),
 });
 
+// The URL becomes a frame source, where a `javascript:` URL would run in this origin.
+const EditorPage = z.object({ url: z.url({ protocol: /^https?$/ }) });
+
 export function readSessionStart(
 	request: Promise<{ response: Response; error?: unknown }>,
 	onProgress?: (progress: SandboxStartupSnapshot) => void,
+	onEditorPage?: (url: string) => void,
 ) {
 	return apiData(
 		(async () => {
@@ -71,6 +75,13 @@ export function readSessionStart(
 							}
 						} catch {
 							/* UI observation must not discard the session result. */
+						}
+					} else if (event === 'editor-page') {
+						try {
+							const page = EditorPage.safeParse(JSON.parse(data));
+							if (page.success) onEditorPage?.(page.data.url);
+						} catch {
+							/* The normal startup view remains correct without the saved page. */
 						}
 					} else if (event === 'result' || event === 'error')
 						terminal = { event, data: JSON.parse(data) };

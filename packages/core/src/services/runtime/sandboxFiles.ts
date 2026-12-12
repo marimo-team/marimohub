@@ -29,7 +29,7 @@ import { shellQuote } from './shell';
 
 import { isRegenerableArtifactPath } from '../../integrations/workspaceIgnore';
 import { listAllKeys, listAllObjects } from '../catalog/storage';
-import type { CommitSessionInput } from '../content/NotebookService';
+import type { CommitSessionInput, SessionArtifacts } from '../content/NotebookService';
 import { decodeUtf8PreservingBom } from '../../text';
 
 /**
@@ -657,9 +657,7 @@ export async function captureWorkspace(
 
 export const SESSION_ARTIFACT_FIELDS = ['code', 'deps', 'html', 'session'] as const;
 
-export function sessionArtifactFields(
-	htmlSnapshots: boolean,
-): readonly (keyof CommitSessionInput)[] {
+export function sessionArtifactFields(htmlSnapshots: boolean): readonly (keyof SessionArtifacts)[] {
 	return htmlSnapshots
 		? SESSION_ARTIFACT_FIELDS
 		: SESSION_ARTIFACT_FIELDS.filter((field) => field !== 'html');
@@ -668,7 +666,7 @@ export function sessionArtifactFields(
 export function sessionArtifactPaths(
 	mountPath: string,
 	entryNotebook = DEFAULT_LOCAL_ENTRY_NOTEBOOK,
-): Record<keyof CommitSessionInput, string> {
+): Record<keyof SessionArtifacts, string> {
 	const artifacts = workspaceArtifactPaths(entryNotebook);
 	return {
 		code: `${mountPath}/${entryNotebook}`,
@@ -726,7 +724,7 @@ export async function readSessionArtifacts(
 		if (totalBytes > MAX_ARTIFACT_BYTES) throw new Error('Bounded read batch exceeds byte limit');
 		return decoded;
 	});
-	const read = async (field: keyof CommitSessionInput) => {
+	const read = async (field: keyof SessionArtifacts) => {
 		if (hints && Object.hasOwn(hints.reusable, field)) return hints.reusable[field];
 		const result = decodedBatch
 			? decodedBatch[fields.indexOf(field)]

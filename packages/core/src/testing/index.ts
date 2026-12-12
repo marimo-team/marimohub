@@ -12,3 +12,4 @@ export * from './fixtures';
 export * from './time';
 export * from './resourceSecurity';
 export * from './workspaceFixtures';
+export * from './editorPage';

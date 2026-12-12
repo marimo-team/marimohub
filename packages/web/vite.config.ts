@@ -72,11 +72,17 @@ export default defineConfig({
 				target: apiTarget,
 				changeOrigin: false,
 			},
-			'/api': {
-				target: apiTarget,
-				// Rewriting Host would make it differ from Origin and trip the CSRF guard.
-				changeOrigin: false,
-			},
+			...Object.fromEntries(
+				['/api', '/proxy', '/surface-proxy'].map((prefix) => [
+					prefix,
+					{
+						target: apiTarget,
+						// Rewriting Host would make it differ from Origin and trip the CSRF guard.
+						changeOrigin: false,
+						ws: true,
+					},
+				]),
+			),
 		},
 	},
 	build: {

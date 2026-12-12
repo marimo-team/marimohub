@@ -2,7 +2,6 @@ import {
 	EditSessionOwnedError,
 	EditSessionChangedError,
 	NotFoundError,
-	SessionCaptureCoordinator,
 	SessionId,
 	reconnectSessionSandbox,
 	sessionSandbox,
@@ -28,6 +27,7 @@ import {
 	startNotebookSession,
 	takeOverNotebookEditor,
 } from '../routes/sessionStart';
+import { sessionCaptureCoordinator } from '../shared';
 
 export const DECISION_PREFIX = 'hub-editor:';
 
@@ -243,16 +243,9 @@ export async function callRuntime(
 				project.id,
 				session.session_id,
 			);
-			const captured = await new SessionCaptureCoordinator({
-				compute: deps.compute,
-				bucket: deps.bucket,
-				notebooks: deps.services.notebooks,
-				sessions: deps.services.sessions,
-				persistWorkspace: deps.sandbox.persistWorkspace,
-				workdir: deps.sandbox.workdir,
-				backgroundWork: deps.backgroundWork,
-				metrics: deps.metrics,
-			}).capture(dirty, sandbox, { includeWorkspace: false });
+			const captured = await sessionCaptureCoordinator(deps).capture(dirty, sandbox, {
+				includeWorkspace: false,
+			});
 			if (captured.critical.status === 'not_required')
 				throw HostProblemError.unsupportedOperation(
 					'This notebook source cannot be saved by the host',

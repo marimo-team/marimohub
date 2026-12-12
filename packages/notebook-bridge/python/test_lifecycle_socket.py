@@ -54,3 +54,23 @@ class LongSocketPathTests(unittest.TestCase):
         with self.assertRaises(OSError):
             os.fstat(descriptor)
         self.assertEqual(os.getcwd(), cwd)
+
+
+@unittest.skipIf(sys.platform == 'linux', 'covers platforms without procfs')
+class LongSocketPathWithoutProcfsTests(unittest.TestCase):
+    def test_status_server_and_client_reach_a_long_path(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        directory = Path(temp.name) / ('sandbox-' * 20) / 'lifecycle'
+        directory.mkdir(parents=True)
+        path = directory / 'native.sock'
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            with self.assertRaises(OSError):
+                connection.bind(str(path))
+        server = install_status_only(directory)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.assertEqual(exchange(path, {'action': 'status'}), {'ok': True, 'state': 'running'})
+        with socket_path(path) as address:
+            link = Path(address).parent.parent
+        self.assertFalse(link.exists())

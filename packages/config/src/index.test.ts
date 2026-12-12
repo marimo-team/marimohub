@@ -1204,6 +1204,53 @@ describe('createFromEnv sandbox exposure mode', () => {
 		);
 	});
 
+	describe('instant notebook preview', () => {
+		const proxyEnv = {
+			...baseEnv,
+			MARIMOHUB_SANDBOX_EXPOSURE: 'proxy',
+			MARIMOHUB_SANDBOX_PROXY_ACK_UNTRUSTED: 'true',
+			MARIMOHUB_AUTH_SESSION_SECRET: 'x'.repeat(48),
+		};
+		const assetUrl = 'https://cdn.example.com/marimo@{version}/dist';
+
+		it('is off by default', () => {
+			expect(createFromEnv(proxyEnv).sandbox.instantNotebookPreview).toBe(false);
+			expect(createFromEnv(baseEnv).sandbox.instantNotebookPreview).toBe(false);
+		});
+
+		it('turns on with proxy exposure and a shared asset origin', () => {
+			const deps = createFromEnv({
+				...proxyEnv,
+				MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW: 'true',
+				MARIMOHUB_COMPUTE_ASSET_URL: assetUrl,
+			});
+			expect(deps.sandbox.instantNotebookPreview).toBe(true);
+		});
+
+		it('requires proxy exposure, where the hub answers the editor URL', () => {
+			expect(() =>
+				createFromEnv({
+					...baseEnv,
+					MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW: 'true',
+					MARIMOHUB_COMPUTE_ASSET_URL: assetUrl,
+				}),
+			).toThrow(/MARIMOHUB_SANDBOX_EXPOSURE=proxy/);
+		});
+
+		it.each([undefined, 'false'])(
+			'requires an asset origin that exists before the sandbox: %s',
+			(value) => {
+				expect(() =>
+					createFromEnv({
+						...proxyEnv,
+						MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW: 'true',
+						MARIMOHUB_COMPUTE_ASSET_URL: value,
+					}),
+				).toThrow(/MARIMOHUB_COMPUTE_ASSET_URL/);
+			},
+		);
+	});
+
 	it('fails closed in proxy mode without the untrusted acknowledgement', () => {
 		expect(() =>
 			createFromEnv({

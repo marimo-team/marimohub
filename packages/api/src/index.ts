@@ -20,6 +20,7 @@ export { createApp, assertProjectRole, sizedJsonResponses } from './shared';
 export { scheduleProjectAlert } from './notifications';
 export {
 	authorizeProxyRequest,
+	authorizeProxyUpgrade,
 	CREDENTIAL_HEADERS,
 	isCredentialHeader,
 	forwardHttp,

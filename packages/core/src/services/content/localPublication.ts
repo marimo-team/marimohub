@@ -153,6 +153,13 @@ export async function publishLocalSource(
 	return next;
 }
 
+/** What the publication head records for the version that the source points at. */
+export function currentPublication(source: LocalSource): LocalPublicationVersion | undefined {
+	return source.publication?.versions.find(
+		(version) => version.version_id === source.current_version_id,
+	);
+}
+
 export function publishedVersion(source: LocalSource, version: Version): Version {
 	const publication = source.publication?.versions.find(
 		(item) => item.version_id === version.version_id,
@@ -176,4 +183,22 @@ export function publicationArtifactKey(
 ): string {
 	const version = paths.project(projectId).notebook(notebookId).version(versionId);
 	return descriptor?.capture_id ? version.capture(descriptor.capture_id)[field] : version[field];
+}
+
+/** Every sidecar a published version references. Pages have no legacy, capture-less location. */
+export function publicationArtifactKeys(
+	projectId: ProjectId,
+	notebookId: NotebookId,
+	item: LocalPublicationVersion,
+): string[] {
+	const version = paths.project(projectId).notebook(notebookId).version(item.version_id);
+	const keys: string[] = [];
+	for (const field of ['html', 'session'] as const) {
+		const descriptor = item[`${field}_snapshot`];
+		if (descriptor)
+			keys.push(publicationArtifactKey(projectId, notebookId, item.version_id, field, descriptor));
+	}
+	if (item.page_snapshot?.capture_id)
+		keys.push(version.capture(item.page_snapshot.capture_id).page);
+	return keys;
 }

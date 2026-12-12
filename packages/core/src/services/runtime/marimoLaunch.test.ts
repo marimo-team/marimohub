@@ -145,6 +145,17 @@ describe('buildMarimoLaunch', () => {
 		expect(buildMarimoLaunch({ ...BASE, mode: 'app', watch: true }).start).not.toContain('--watch');
 	});
 
+	it('disables skew protection only for editors that a saved page attaches to', () => {
+		const flag = '--no-skew-protection';
+		expect(buildMarimoLaunch({ ...BASE, mode: 'edit', savedEditorPage: true }).start).toContain(
+			flag,
+		);
+		expect(buildMarimoLaunch({ ...BASE, mode: 'edit' }).start).not.toContain(flag);
+		expect(buildMarimoLaunch({ ...BASE, mode: 'app', savedEditorPage: true }).start).not.toContain(
+			flag,
+		);
+	});
+
 	// --convert's fallback can rewrite a file as Python, so it must never reach a
 	// markdown-family notebook.
 	for (const file of ['docs/page.md', 'page.markdown', 'reports/q3.qmd']) {

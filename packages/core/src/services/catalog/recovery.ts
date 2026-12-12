@@ -1,4 +1,4 @@
-import { publicationArtifactKey } from '../content/localPublication';
+import { currentPublication, publicationArtifactKeys } from '../content/localPublication';
 import {
 	assertNoPendingNotebookMoves,
 	CancelledNotebookMoveSchema,
@@ -391,19 +391,9 @@ async function planProject({
 					issue(nb.source, 'error', 'Published synced notebook has no current version.');
 				if (notebookSource.type === 'local' && notebookSource.publication) {
 					requiredKeys.push(localDepsKey);
-					const capture = notebookSource.publication.versions.find(
-						(item) => item.version_id === notebookSource.current_version_id,
-					);
+					const capture = currentPublication(notebookSource);
 					if (!capture) issue(nb.source, 'error', 'Current notebook version is not published.');
-					else {
-						for (const kind of ['session', 'html'] as const) {
-							const snapshot = capture[`${kind}_snapshot`];
-							if (snapshot)
-								requiredKeys.push(
-									publicationArtifactKey(projectId, notebookId, capture.version_id, kind, snapshot),
-								);
-						}
-					}
+					else requiredKeys.push(...publicationArtifactKeys(projectId, notebookId, capture));
 				}
 			} catch {
 				issue(nb.source, 'error', 'Notebook entry path is invalid.');

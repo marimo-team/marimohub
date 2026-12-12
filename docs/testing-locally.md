@@ -183,6 +183,14 @@ MARIMO_INTEGRATION_PYTHON="$PWD/.context/marimo-test/bin/python" \
 For another runtime, replace the marimo version. Without `MARIMO_INTEGRATION_PYTHON`,
 the normal test suite skips these tests.
 
+The same interpreter runs the editor page capture tests for
+[instant notebook preview](https://github.com/marimo-team/marimohub/blob/main/development_docs/instant-notebook-preview.md):
+
+```bash
+MARIMO_INTEGRATION_PYTHON="$PWD/.context/marimo-test/bin/python" \
+  pnpm --filter @marimo-hub/core test src/services/runtime/editorPage.integration.test.ts
+```
+
 ## Live job run integration tests
 
 These tests run and follow notebooks with the live job runner. They need a marimo

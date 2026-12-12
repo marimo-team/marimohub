@@ -3,7 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import type { Duplex } from 'node:stream';
 import {
-	authorizeProxyRequest,
+	authorizeProxyUpgrade,
 	isCredentialHeader,
 	UNSAFE_RESPONSE_HEADERS,
 } from '@marimo-hub/api';
@@ -75,7 +75,7 @@ export function attachSandboxProxyUpgrade(
 			rejectUpgrade(clientSocket, 400, 'Bad Request');
 			return;
 		}
-		authorizeProxyRequest(request, deps)
+		authorizeProxyUpgrade(request, deps)
 			.then(async (decision) => {
 				if (decision.kind === 'pass') {
 					await onUnmatched?.(req, clientSocket, head);

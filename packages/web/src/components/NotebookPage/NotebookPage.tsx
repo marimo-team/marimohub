@@ -197,6 +197,8 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		isRecoveringStop,
 		isRunning,
 		sandboxUrl,
+		showsSavedNotebook,
+		dismissSavedNotebook,
 		ended,
 		endedByUserId,
 		start,
@@ -306,6 +308,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 						retrySrc={latestSrc}
 						sandboxUrl={sandboxUrl}
 						onQuery={onQuery}
+						onUnusableDocument={showsSavedNotebook ? dismissSavedNotebook : undefined}
 						title={title}
 					/>
 				),
@@ -343,6 +346,8 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 			frameKey,
 			latestSrc,
 			sandboxUrl,
+			showsSavedNotebook,
+			dismissSavedNotebook,
 			onQuery,
 			title,
 		],
@@ -477,6 +482,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		isProvisioning,
 		isRecoveringStop,
 		isRunning,
+		showsSavedNotebook,
 		isViewer,
 		nid,
 		notebook,
@@ -564,6 +570,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		isProvisioning,
 		isRecoveringStop,
 		isRunning,
+		showsSavedNotebook,
 		isViewer,
 		nid,
 		notebook,
@@ -820,10 +827,13 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 
 			{(isProvisioning ||
 				(!session && (resolvingMode || (!isApp && !isViewer && !editorDecisionReady)))) &&
+				!showsSavedNotebook &&
 				!showEditorStateFailure &&
 				!showIdentityStateFailure &&
 				!showEditorChoice && (
-					<div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground">
+					// Revealed after a short wait: a start that shows the saved notebook or reuses a
+					// running session replaces this panel at once, and it must not flash first.
+					<div className="flex flex-1 animate-in flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground delay-300 fill-mode-backwards fade-in">
 						{startup && !isApp && !resolvingMode ? (
 							<StartupProgress progress={startup} />
 						) : (
@@ -848,7 +858,8 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 					</div>
 				)}
 
-			{isRunning && (
+			{/* One subtree for both states keeps the frame mounted when the sandbox becomes ready. */}
+			{(isRunning || showsSavedNotebook) && (
 				<>
 					{session?.ephemeral && (
 						<div className="flex items-center gap-1.5 border-b bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">

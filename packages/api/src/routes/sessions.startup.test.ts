@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { createServices, UnavailableError } from '@marimo-hub/core';
+import { createServices, ProxyExposure, UnavailableError } from '@marimo-hub/core';
 import { backgroundWorkFrom } from '@marimo-hub/core/ports/background-work';
 import type { BackgroundWork } from '@marimo-hub/core/ports/background-work';
 import type { SessionId } from '@marimo-hub/core';
@@ -8,6 +8,7 @@ import {
 	fakeComputeFrom,
 	makeFakeSandbox,
 	RecordingBucket,
+	serializedEditorPage,
 	uid,
 } from '@marimo-hub/core/testing';
 import {
@@ -15,6 +16,7 @@ import {
 	createTestApi,
 	expectError,
 	expectCreatedSession,
+	expectOk,
 } from '../testing';
 import type { SessionCreateResult } from './sessionStart';
 
@@ -407,4 +409,330 @@ it('carries the retry hint for a retriable in-stream failure', async () => {
 		status: 503,
 		retry_after_ms: 2000,
 	});
+});
+
+async function instantNotebookPreviewFixture(options: {
+	page: boolean;
+	instantNotebookPreview?: boolean;
+	body?: Record<string, unknown>;
+	exclusiveEditors?: boolean;
+	/** Keep the session record unwritten until `record.resolve()`. */
+	holdRecord?: boolean;
+	/** Runs after the notebook is saved and before the start request. */
+	before?: (env: Awaited<ReturnType<typeof fixture>>) => Promise<void>;
+}) {
+	const env = await fixture();
+	const sandbox = {
+		...env.deps.sandbox,
+		appBaseUrl: 'https://hub.example.com',
+		exposure: new ProxyExposure('instant-preview-test-secret-of-32-bytes!!'),
+		instantNotebookPreview: options.instantNotebookPreview ?? true,
+	};
+	const api = createTestApi({
+		bucket: env.inner,
+		compute: env.compute,
+		deps: {
+			bucket: env.bucket,
+			services: env.deps.services,
+			sandbox,
+			...(options.exclusiveEditors
+				? { policy: { editorSandboxSharing: 'exclusive' as const } }
+				: {}),
+		},
+	});
+	const code = 'import marimo as mo';
+	if (options.page)
+		await api.deps.services.notebooks.commitSession(
+			env.project.id,
+			env.notebook.id,
+			{
+				code,
+				page: await serializedEditorPage(code, '<html><body>saved notebook</body></html>'),
+			},
+			ACTOR,
+		);
+	const ready = Promise.withResolvers<void>();
+	env.instance.ready = () => ready.promise;
+	// Holds the start request just before it writes the session record.
+	const record = Promise.withResolvers<void>();
+	const createRecord = api.deps.services.sessions.createSessionWithEtag.bind(
+		api.deps.services.sessions,
+	);
+	vi.spyOn(api.deps.services.sessions, 'createSessionWithEtag').mockImplementation(
+		async (...args) => {
+			await record.promise;
+			return createRecord(...args);
+		},
+	);
+	if (!options.holdRecord) record.resolve();
+	await options.before?.(env);
+	const response = await api.request('POST', env.path, options.body ?? { mode: 'edit' }, headers);
+	const grantCookie = response.headers.get('set-cookie');
+	const reader = response.body!.getReader();
+	let body = '';
+	const readUntil = async (marker: string) => {
+		while (!body.includes(marker)) {
+			const next = await reader.read();
+			if (next.done) break;
+			body += new TextDecoder().decode(next.value);
+		}
+		return body;
+	};
+	/** The editor URL from the startup stream, read before the session runs. */
+	const announcedUrl = async () => {
+		const events = await readUntil('event: editor-page');
+		expect(events).not.toContain('event: result');
+		const data = events.split('event: editor-page\ndata: ')[1].split('\n\n')[0];
+		return (JSON.parse(data) as { url: string }).url;
+	};
+	const editorUrl = (url: string, cookie?: string) =>
+		api.app.request(new URL(url).pathname, cookie ? { headers: { cookie } } : undefined);
+	return {
+		...env,
+		api,
+		ready,
+		record,
+		grantCookie,
+		readUntil,
+		announcedUrl,
+		editorUrl,
+		calls: env.calls,
+	};
+}
+
+it('announces the editor URL and serves the saved page while the sandbox starts', async () => {
+	const env = await instantNotebookPreviewFixture({ page: true });
+	try {
+		const url = await env.announcedUrl();
+		expect(url).toMatch(/^https:\/\/hub\.example\.com\/proxy\/[^/]+\/$/);
+		const page = await env.editorUrl(url);
+		expect(page.status).toBe(200);
+		expect(await page.text()).toContain('saved notebook');
+		env.ready.resolve();
+		const result = resultFrom(await env.readUntil('event: result'));
+		// The frame keeps this URL when the session runs, so it never reloads.
+		expect(result.sandbox_url).toBe(url);
+		expect(env.calls.startProcess.at(-1)?.cmd).toContain('--no-skew-protection');
+	} finally {
+		env.ready.resolve();
+	}
+});
+
+it.each([
+	['the version has no saved page', { page: false }],
+	['instant notebook preview is disabled', { page: true, instantNotebookPreview: false }],
+])('starts normally when %s', async (_name, options) => {
+	const env = await instantNotebookPreviewFixture(options);
+	env.ready.resolve();
+	const body = await env.readUntil('event: result');
+	expect(body).not.toContain('event: editor-page');
+	expect(resultFrom(body).status).toBe('running');
+});
+
+it('does not announce an editor page for an app session', async () => {
+	const env = await instantNotebookPreviewFixture({ page: true, body: { mode: 'app' } });
+	env.ready.resolve();
+	const body = await env.readUntil('event: result');
+	expect(body).not.toContain('event: editor-page');
+	expect(resultFrom(body).status).toBe('running');
+});
+
+it('stops serving the saved page when the announced start fails', async () => {
+	const env = await instantNotebookPreviewFixture({ page: true });
+	const url = await env.announcedUrl();
+	expect((await env.editorUrl(url)).status).toBe(200);
+	env.ready.reject(new UnavailableError('no capacity: private-node-7'));
+	expect(await env.readUntil('event: error')).toContain('event: error');
+	const page = await env.editorUrl(url);
+	expect(page.status).toBe(410);
+	expect(await page.text()).not.toContain('saved notebook');
+});
+
+it('announces the URL only to the caller that starts the session', async () => {
+	const env = await instantNotebookPreviewFixture({ page: true });
+	try {
+		await env.announcedUrl();
+		const sessions = await expectOk(
+			await env.api.request('GET', `/projects/${env.project.id}/sessions`),
+			'sessions.list',
+		);
+		// A starting session still has no connection URL in the regular API.
+		expect(sessions.items).toMatchObject([{ status: 'starting' }]);
+		expect(sessions.items[0].sandbox_url).toBeUndefined();
+	} finally {
+		env.ready.resolve();
+	}
+});
+
+it('announces the editor URL at authorization, before the session record exists', async () => {
+	const env = await instantNotebookPreviewFixture({ page: true, holdRecord: true });
+	try {
+		const url = await env.announcedUrl();
+		const sessions = () => env.api.deps.services.sessions.listByProject(env.project.id);
+		expect(await sessions()).toEqual([]);
+
+		// The start response carries the grant for exactly this session's route.
+		const [pair, ...attributes] = env.grantCookie!.split('; ');
+		expect(pair).toMatch(/^mhub_editor_page=[\w-]+\.[\w-]+\.[\w-]+$/);
+		expect(attributes).toEqual([
+			`Path=${new URL(url).pathname.replace(/\/$/, '')}`,
+			'Max-Age=60',
+			'HttpOnly',
+			'SameSite=Strict',
+			'Secure',
+		]);
+
+		const page = await env.editorUrl(url, pair);
+		expect(page.status).toBe(200);
+		expect(await page.text()).toContain('saved notebook');
+		expect((await env.editorUrl(url)).status).toBe(404);
+		expect(await sessions()).toEqual([]);
+
+		env.record.resolve();
+		env.ready.resolve();
+		const result = resultFrom(await env.readUntil('event: result'));
+		// The session is created under the announced id, so the frame's URL stays valid.
+		expect(result.sandbox_url).toBe(url);
+		expect((await sessions()).map((session) => session.session_id)).toEqual([result.session_id]);
+	} finally {
+		env.record.resolve();
+		env.ready.resolve();
+	}
+});
+
+it('announces at authorization again after an earlier editor released the notebook', async () => {
+	const env = await instantNotebookPreviewFixture({
+		page: true,
+		before: async (base) => {
+			const { sessions } = base.deps.services;
+			const earlier = await sessions.createSession({
+				project_id: base.project.id,
+				notebook_id: base.notebook.id,
+				user_id: ACTOR,
+			});
+			await sessions.claimEditor(base.project.id, base.notebook.id, earlier.session_id, 'shared');
+			await sessions.releaseEditorFor(earlier);
+			await sessions.markTerminated(base.project.id, earlier.session_id);
+			// The released claim record remains, with no holder.
+			expect(await sessions.getEditorClaim(base.project.id, base.notebook.id)).toMatchObject({
+				session_id: null,
+			});
+		},
+	});
+	env.ready.resolve();
+	expect(env.grantCookie).toContain('mhub_editor_page=');
+	expect(resultFrom(await env.readUntil('event: result')).status).toBe('running');
+});
+
+it('announces the admitted editor after a retry with the stream already open', async () => {
+	const env = await instantNotebookPreviewFixture({
+		page: true,
+		before: async ({ project, notebook, deps }) => {
+			const { sessions } = deps.services;
+			const holder = await sessions.createSession({
+				project_id: project.id,
+				notebook_id: notebook.id,
+				user_id: ACTOR,
+			});
+			await sessions.claimEditor(project.id, notebook.id, holder.session_id, 'shared');
+			await sessions.beginTerminating(project.id, holder.session_id);
+			const isRetiring = sessions.isClaimRetiring.bind(sessions);
+			vi.spyOn(sessions, 'isClaimRetiring').mockImplementationOnce(async (...args) => {
+				const result = await isRetiring(...args);
+				await sessions.markTerminated(project.id, holder.session_id);
+				await sessions.releaseEditorFor(holder);
+				return result;
+			});
+		},
+	});
+	try {
+		expect(env.grantCookie).toBeNull();
+		const url = await env.announcedUrl();
+		expect((await env.editorUrl(url)).status).toBe(200);
+	} finally {
+		env.ready.resolve();
+		await env.readUntil('event: result');
+	}
+});
+
+it('issues no grant while another editor holds the notebook', async () => {
+	const env = await instantNotebookPreviewFixture({
+		page: true,
+		before: async (base) => {
+			const other = await base.deps.services.sessions.createSession({
+				project_id: base.project.id,
+				notebook_id: base.notebook.id,
+				user_id: ACTOR,
+			});
+			await base.deps.services.sessions.claimEditor(
+				base.project.id,
+				base.notebook.id,
+				other.session_id,
+				'shared',
+			);
+		},
+	});
+	env.ready.resolve();
+	// That session would be reused or retired, so no id can be promised up front.
+	expect(env.grantCookie).toBeNull();
+	// Let the request settle either way; only the missing grant matters here.
+	await env.readUntil('event: result');
+});
+
+it.each([
+	[
+		'a temporary editor',
+		{ page: true, body: { mode: 'edit', edit_intent: 'temporary' }, exclusiveEditors: true },
+	],
+	['an app', { page: true, body: { mode: 'app' } }],
+	['a notebook without a saved page', { page: false }],
+	['a deployment without instant notebook preview', { page: true, instantNotebookPreview: false }],
+] as const)('shows no saved page to %s', async (_name, options) => {
+	const env = await instantNotebookPreviewFixture(options);
+	env.ready.resolve();
+	expect(env.grantCookie).toBeNull();
+	const body = await env.readUntil('event: result');
+	expect(body).not.toContain('event: editor-page');
+	expect(resultFrom(body).status).toBe('running');
+});
+
+it('issues no grant to a caller that cannot start an editor', async () => {
+	const env = await fixture('app-user');
+	const sandbox = {
+		...env.deps.sandbox,
+		appBaseUrl: 'https://hub.example.com',
+		exposure: new ProxyExposure('instant-preview-test-secret-of-32-bytes!!'),
+		instantNotebookPreview: true,
+	};
+	const api = createTestApi({
+		bucket: env.inner,
+		compute: env.compute,
+		userId: uid('startup-reader'),
+		deps: {
+			bucket: env.bucket,
+			services: env.deps.services,
+			sandbox,
+			policy: { defaultRole: 'app-user', viewerMode: 'applications' },
+		},
+	});
+	const code = 'import marimo as mo';
+	await api.deps.services.notebooks.commitSession(
+		env.project.id,
+		env.notebook.id,
+		{ code, page: await serializedEditorPage(code) },
+		ACTOR,
+	);
+	const response = await api.request('POST', env.path, { mode: 'edit' }, headers);
+	expect(response.status).toBe(403);
+	expect(response.headers.get('set-cookie')).toBeNull();
+});
+
+it('starts without a grant when the client does not follow the stream', async () => {
+	const env = await instantNotebookPreviewFixture({ page: true });
+	env.ready.resolve();
+	await env.readUntil('event: result');
+	const second = await fixture();
+	const response = await second.request('POST', second.path, { mode: 'edit' });
+	expect(response.headers.get('set-cookie')).toBeNull();
+	expect((await expectCreatedSession(response)).status).toBe('running');
 });
