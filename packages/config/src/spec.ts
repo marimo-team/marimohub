@@ -1873,7 +1873,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP',
 						name: 'Preview editor startup',
 						description:
-							'With instant preview enabled, eager starts compute on open. Lazy waits for Start editor.',
+							'For local Python editors, eager starts compute on open. Set lazy to show saved outputs or source until Start editor, even when editor page capture is off.',
 						default: 'eager',
 					},
 					{

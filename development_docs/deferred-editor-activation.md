@@ -1,67 +1,61 @@
 # Running a cell from a saved notebook
 
-Lazy preview supports **Start editor** today. Native **Run cell** and its keyboard
-shortcut still need a handoff from the saved document to the live editor. For
-deployment settings, see [Instant notebook preview](./instant-notebook-preview.md).
+Hub's [lazy startup](./instant-notebook-preview.md) works with the released sandbox
+image. It uses **Start editor** for admission. A native **Run cell** needs both
+the marimo frontend and the server to support deferred startup. An older server
+can ignore the connection option and execute unrelated cells on attach.
 
-## Proposed handoff
+## Embedding contract
 
-```mermaid
-sequenceDiagram
-    actor Reader
-    participant Preview as Trusted marimo shell
-    participant Hub as Hub notebook page
-    participant Live as Live editor
-    Reader->>Preview: Run saved cell
-    Preview->>Hub: Remember notebook, version and cell for this visit
-    Hub->>Live: Check editor ownership and start or join
-    Live-->>Preview: Ready runtime and live document
-    Preview->>Live: Run matching cell with live ETag
-    Live-->>Reader: Run status and outputs
+The marimo development branch accepts an edit-mode mount with a saved NotebookV1
+and optional SessionV1. The trusted page installs this callback before the marimo
+module runs. The HTML export stays in a separate opaque iframe with no access
+to admission or bearer tokens.
+
+```ts
+window.__MARIMO_DEFERRED__ = {
+	notebookKey: savedRevision,
+	async open(signal) {
+		const editor = await startOrJoinEditor(signal);
+		return { notebookKey: editor.revision, url: editor.runtimeUrl };
+	},
+};
 ```
 
-1. **Read from storage.** The HTML export can lag the saved source. Keep its
-   user-authored content in the opaque iframe. Only the trusted shell can request
-   compute. Use the static backend on mount. marimo's `startWithSnapshot` also
-   connects to the live transport, and the hub's notebook event stream calls
-   `ensureRuntime`. Defer health checks and language-server startup until admission.
-2. **Admit on user action.** Route Run through the hub before marimo waits for a
-   ready runtime. Keep the pending action in the parent across iframe reloads.
-   Use normal browser admission, including the takeover or temporary editor choice.
-   Discard it on navigation or cancellation. A terminal can use the same flow.
-   A saved widget needs a new Python object before it can accept input.
-3. **Match the live cell.** The export uses the notebook ID `embedded` and
-   synthetic ETags. Check the hub project, notebook and saved version, then match
-   the cell ID, source, name and configuration. If the cell changed, disappeared
-   or lacks visible source, let the reader choose again in the live editor.
-   For dependency-sensitive runs, compare the whole source revision.
-4. **Dispatch once.** Submit the live cell ID and ETag through the admitted editor.
-   Keep hub bearer tokens out of the saved page.
-   Overlapping clicks share one request. Admission failures allow a retry.
-   If a Run times out or loses its reply, check the live editor before issuing a new Run.
-   Any transport retry must use the original session and request key.
+For Hub adoption, bind the key to the project, notebook and version. Keep the
+frame mounted as the hub checks ownership, handles a takeover or temporary
+editor choice and waits for the runtime URL. Reject a cancellation. A failed
+admission can be retried with a new gesture. Avoid mounting a second live editor
+or the eager proxy page, which could connect with automatic execution enabled.
 
-Subdomain exposure still needs a trusted preview route before the sandbox exists.
+The frontend checks `GET /health?deferred=1` on the admitted server and connects
+only if the response includes `deferred: true`. Until both sides ship together,
+Hub keeps **Start editor** and uses the normal proxy after activation.
 
-## Cold-start experiment
+The first Run opens the editor with `auto_instantiate=false` on the session
+connection. This suppresses startup execution for a new edit session. It leaves
+an existing kernel intact. The stream may report the document before a runtime
+exists. Once both are ready, marimo checks cell order, IDs, source, names and
+configuration across the notebook. It consumes the gesture before sending the
+live cell ETag, so a lost reply cannot trigger an automatic replay. If the
+document changed, the user can review the live cells and choose again.
 
-On marimo 0.26.1, the test captured a notebook on one server and opened it on
-another. Each cell appended to a separate file. These counts include one Run
-and a retry with the same key.
+## Cold-start checks
 
-| Cold startup path | `runtime.auto_instantiate` | Selected cell | Unrelated cell |
-| ----------------- | -------------------------- | ------------: | -------------: |
-| Host API          | false or true              |             1 |              0 |
-| Editor WebSocket  | false                      |             1 |              0 |
-| Editor WebSocket  | true                       |             2 |              1 |
+Two independent cells append to separate files. The integration test captures
+one server's notebook, opens another and retries the selected Run with the same
+request key. Counts include startup and retry.
 
-With automatic execution enabled, the editor WebSocket ran both cells on
-connection. The explicit Run executed the selected cell again. For a cold
-**Run cell**, skip automatic execution for that start and let marimo run the
-selected cell and its dependencies. **Start editor** can honor the notebook
-preference. Joining a shared editor must preserve its running kernel.
+| Connection      | Configured autorun | Selected | Unrelated |
+| --------------- | ------------------ | -------: | --------: |
+| Host API        | Either             |        1 |         0 |
+| Ordinary editor | Off                |        1 |         0 |
+| Ordinary editor | On                 |        2 |         1 |
+| Deferred editor | On                 |        1 |         0 |
 
-The live ETag returned HTTP 202. Reusing the same key returned the same run ID.
-Changing the target under that key returned 409. Synthetic ETags, edited cells
-and deleted cells returned 412. Rejected requests produced no extra writes.
-For the pinned interpreter and test command, see [Testing locally](../docs/testing-locally.md).
+The ordinary cases use marimo 0.26.1. For the deferred case, run the
+[editor page capture test](../docs/testing-locally.md) with
+`MARIMO_DEFERRED_EDITOR=1` and set `MARIMO_INTEGRATION_PYTHON` to an interpreter
+with a wheel built from the matching development server and frontend. An
+editable install adds `(editable)` to the page version, which the capture
+test compares with the package version.

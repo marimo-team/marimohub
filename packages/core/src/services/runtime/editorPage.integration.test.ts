@@ -166,7 +166,7 @@ async function server(
 
 async function connectRuntime(
 	fixture: Awaited<ReturnType<typeof server>>,
-	attach: 'host' | 'editor',
+	attach: 'host' | 'editor' | 'deferred',
 ) {
 	const request = (req: Omit<HostRequest, 'notebookPath'>) =>
 		requestRuntimeHost(fixture.sandbox, { notebookPath: fixture.path, ...req });
@@ -180,7 +180,7 @@ async function connectRuntime(
 	} else {
 		const { notebook } = await request({ method: 'GET', path: '/catalog' });
 		const socket = new WebSocket(
-			`ws://127.0.0.1:${fixture.port}${ROUTE}/api/marimo/v1/notebooks/${notebook.id}/events/ws?session_id=preview-reader`,
+			`ws://127.0.0.1:${fixture.port}${ROUTE}/api/marimo/v1/notebooks/${notebook.id}/events/ws?session_id=preview-reader${attach === 'deferred' ? '&auto_instantiate=false' : ''}`,
 		);
 		cleanup.push(async () => socket.close());
 	}
@@ -259,6 +259,9 @@ describe.skipIf(!python)('editor page capture with marimo', () => {
 	}, 60_000);
 
 	it.each([
+		...(process.env.MARIMO_DEFERRED_EDITOR === '1'
+			? [{ attach: 'deferred', autoRun: true } as const]
+			: []),
 		{ attach: 'host', autoRun: false },
 		{ attach: 'host', autoRun: true },
 		{ attach: 'editor', autoRun: false },

@@ -2,26 +2,30 @@
 
 Editors can read saved code and outputs before the sandbox is ready. Running a cell requires a live kernel.
 
-## Enable the preview
-
-Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` (default `false`). Set
-`MARIMOHUB_SANDBOX_EXPOSURE=proxy` and configure `MARIMOHUB_COMPUTE_ASSET_URL`
-so the preview can load marimo before the sandbox starts. The hub rejects
-subdomain exposure or a missing asset URL when preview is enabled.
-Use marimo 0.26.0 or later in every sandbox image.
-
 ## Choose when the editor starts
 
-Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP` for local Python notebook editors.
+Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP=lazy` to let editors read a local
+Python notebook without claiming a session or starting compute. Opening, scrolling,
+switching between **Outputs** and **Source**, and closing the page need no sandbox.
+The hub shows the latest HTML export when available, labels stale outputs, and
+opens the current saved source if the export is missing or unavailable.
 
-| Value             | When compute starts | What the reader sees                                                                       |
-| ----------------- | ------------------- | ------------------------------------------------------------------------------------------ |
-| `eager` (default) | On open             | The captured editor page during startup, if available.                                     |
-| `lazy`            | On **Start editor** | The latest HTML outputs and saved source. Source is available even without an HTML export. |
+**Start editor** checks ownership and starts or joins the session. The preview stays
+visible until the editor frame is available or admission needs a decision. Apps,
+Git-synced notebooks and non-Python entries keep normal startup. Viewer access follows
+the deployment's admission policy. If the capabilities request fails, a local Python
+editor can still start manually.
 
-Use `lazy` when readers often leave without editing. **Start editor** checks ownership
-and starts or joins the session. Apps, Git-synced notebooks, temporary editors and
-notebook previews use normal startup. Viewer access follows the deployment's admission policy.
+The default, `eager`, starts compute on open. Either startup policy works with or
+without editor page capture. See [deferred editor activation](./deferred-editor-activation.md)
+for the separate marimo integration needed to run a cell directly from a preview.
+
+## Show the saved editor during startup
+
+Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` (default `false`) to show the
+captured marimo editor while compute starts. This feature requires
+`MARIMOHUB_SANDBOX_EXPOSURE=proxy`, a shared `MARIMOHUB_COMPUTE_ASSET_URL`
+and marimo 0.26.0 or later in every sandbox image.
 
 ## From save to live editor
 
@@ -56,7 +60,7 @@ The cookie stays at the proxy.
 | Saved session missing, malformed, or larger than 16 MiB                                              | The preview shows code only.                                                                       |
 | Sandbox uses a different marimo release, startup exceeds 50 seconds, or a startup request is refused | The frame reloads once when the sandbox is ready. marimo can discard outputs from another release. |
 | A widget needs kernel state                                                                          | Run its cell again to interact with it.                                                            |
-| User refreshes the hub during startup                                                                | The hub shows the normal startup view. Only the start request receives the preview event.          |
+| User refreshes the hub during startup                                                                | Lazy mode reopens the offline preview. Only the start request receives the preview event.          |
 
 On local compute, each sandbox uses a different filesystem root. The frame reloads
 once at attach so marimo reads the new working directory and language-server paths.

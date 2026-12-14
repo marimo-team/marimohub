@@ -437,6 +437,17 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	const showEditorStateFailure = editorStateFailed && !session && !showEditorChoice;
 	const showIdentityStateFailure =
 		identityStateFailed && !session && !showEditorChoice && !showEditorStateFailure;
+	const showLazyPreview =
+		awaitingActivation ||
+		(activationRequested &&
+			!isRunning &&
+			!showsSavedNotebook &&
+			!error &&
+			!ended &&
+			!showEditorChoice &&
+			!showEditorStateFailure &&
+			!showIdentityStateFailure &&
+			(!session || isProvisioning));
 	const sourceProvider = notebook?.source.type === 'git' ? notebook.source.provider : null;
 	const canOpenChangeRequest =
 		!isApp &&
@@ -514,6 +525,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		start,
 		startWithDefault,
 		awaitingActivation,
+		showLazyPreview,
 		setActivationRequested,
 		staticView,
 		stopApplicationTab,
@@ -604,6 +616,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		start,
 		startWithDefault,
 		awaitingActivation,
+		showLazyPreview,
 		setActivationRequested,
 		staticView,
 		stopApplicationTab,
@@ -752,13 +765,13 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 				onClose={thumbnailModal.close}
 			/>
 
-			{awaitingActivation && (
+			{showLazyPreview && (
 				<LazyNotebookPreview
 					projectId={pid!}
 					notebookId={nid!}
 					title={title}
 					versionId={notebook?.source.current_version_id ?? undefined}
-					onStart={() => setActivationRequested(true)}
+					onStart={awaitingActivation ? () => setActivationRequested(true) : undefined}
 				/>
 			)}
 			{staticView && (
@@ -843,6 +856,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 
 			{(isProvisioning || (!session && (resolvingMode || !editorDecisionReady))) &&
 				!showsSavedNotebook &&
+				!showLazyPreview &&
 				!showEditorStateFailure &&
 				!showIdentityStateFailure &&
 				!showEditorChoice && (

@@ -25,8 +25,8 @@ function failPreviewReads(fetch: ReturnType<typeof makeFetch>, path: RegExp) {
 }
 
 /** A start whose event stream the test drives, over the page's usual canned responses. */
-function streamedStart() {
-	const impl = makeFetch({ role: 'editor' });
+function streamedStart(previewStartup: 'eager' | 'lazy' = 'eager') {
+	const impl = makeFetch({ role: 'editor', previewStartup });
 	const stream = eventStreamResponse();
 	vi.stubGlobal(
 		'fetch',
@@ -73,6 +73,21 @@ it('shows the saved notebook during startup and keeps its frame when the sandbox
 	expect(document.querySelector('iframe')).toBe(frame);
 });
 
+it('keeps the source visible during lazy admission until the editor frame is available', async () => {
+	const send = streamedStart('lazy');
+	renderPage();
+	const source = await screen.findByText('print("saved source")');
+	fireEvent.click(screen.getByRole('button', { name: 'Start editor' }));
+	await screen.findByText('Starting editor…');
+	expect(source).toBeInTheDocument();
+	expect(screen.queryByRole('button', { name: 'Start editor' })).toBeNull();
+	await send('editor-page', { url: URL });
+	await waitFor(() => expect(document.querySelector('iframe')?.src).toContain(URL));
+	expect(source).not.toBeInTheDocument();
+	await send('result', { success: true, data: runningSession({ sandbox_url: URL }) });
+	await screen.findByRole('button', { name: /Session Running/ });
+});
+
 it('replaces the saved notebook with the failure when startup fails', async () => {
 	const send = streamedStart();
 	renderPage();
@@ -116,13 +131,46 @@ it.each([null, '<html>saved outputs</html>'])(
 		renderPage();
 		const start = await screen.findByRole('button', { name: 'Start editor' });
 		if (html) await waitFor(() => expect(document.querySelector('iframe')?.srcdoc).toBe(html));
-		else await screen.findByText('No outputs yet');
+		else {
+			await screen.findByText('print("saved source")');
+			expect(screen.getByRole('button', { name: 'Source' })).toHaveAttribute(
+				'aria-pressed',
+				'true',
+			);
+		}
+		fireEvent.click(screen.getByRole('button', { name: 'Outputs' }));
+		if (!html) await screen.findByText('No outputs yet');
 		fireEvent.click(screen.getByRole('button', { name: 'Source' }));
 		await screen.findByText('print("saved source")');
 		expect(sessionPosts(fetch)).toHaveLength(0);
 		fireEvent.click(start);
 		await screen.findByRole('button', { name: /Session Running/ });
 		expect(sessionPosts(fetch)).toHaveLength(1);
+	},
+);
+
+it('does not start a session when a reader scrolls and closes the preview', async () => {
+	const fetch = makeFetch({ role: 'editor', previewStartup: 'lazy', html: '<p>saved</p>' });
+	const view = renderPage();
+	fireEvent.click(await screen.findByRole('button', { name: 'Source' }));
+	fireEvent.scroll(await screen.findByText('print("saved source")'));
+	fireEvent.click(screen.getByRole('button', { name: 'Outputs' }));
+	await waitFor(() => expect(document.querySelector('iframe')?.srcdoc).toBe('<p>saved</p>'));
+	view.unmount();
+	expect(sessionPosts(fetch)).toHaveLength(0);
+});
+
+it.each([
+	{ variant: 'app', sourceType: 'local', entryNotebook: 'notebook.py' },
+	{ variant: 'edit', sourceType: 'git', entryNotebook: 'notebook.py' },
+	{ variant: 'edit', sourceType: 'local', entryNotebook: 'notes.md' },
+] as const)(
+	'preserves normal startup for $variant $sourceType $entryNotebook',
+	async ({ variant, sourceType, entryNotebook }) => {
+		const fetch = makeFetch({ role: 'editor', previewStartup: 'lazy', sourceType, entryNotebook });
+		renderPage(variant);
+		await waitFor(() => expect(sessionPosts(fetch)).toHaveLength(1));
+		expect(screen.queryByRole('button', { name: 'Start editor' })).toBeNull();
 	},
 );
 
@@ -134,6 +182,8 @@ it('keeps a failed output and source read offline, then respects denied admissio
 	});
 	failPreviewReads(impl, /\/(html|versions\/ver-2)$/);
 	renderPage();
+	await screen.findByText('Could not load the saved source.');
+	fireEvent.click(screen.getByRole('button', { name: 'Outputs' }));
 	await screen.findByText('Failed to load the notebook outputs.');
 	fireEvent.click(screen.getByRole('button', { name: 'Source' }));
 	await screen.findByText('Could not load the saved source.');
@@ -153,7 +203,7 @@ it('checks exclusive ownership only after activation and waits for the reader’
 		editorOwner: { id: 'other', activity: 'active' },
 	});
 	renderPage();
-	await screen.findByText('No outputs yet');
+	await screen.findByText('print("saved source")');
 	expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/editor-session'))).toBe(false);
 	fireEvent.click(screen.getByRole('button', { name: 'Start editor' }));
 	await screen.findByText(/owns the saved editing session/);
