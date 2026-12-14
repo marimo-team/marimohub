@@ -262,3 +262,47 @@ it('requires a new gesture after navigating from a live editor to another notebo
 		expect.stringContaining('/notebooks/next/sessions'),
 	]);
 });
+
+it('keeps an exclusive editor locked when the ownership check fails and takeover is cancelled', async () => {
+	const fetch = makeFetch({
+		role: 'editor',
+		previewStartup: 'lazy',
+		editorSharing: 'exclusive',
+		editorOwner: { id: 'other', activity: 'active' },
+		editorStateFailures: 1,
+	});
+	renderPage();
+	fireEvent.click(await screen.findByRole('button', { name: 'Start editor' }));
+	await screen.findByText('Unable to check who owns the editor sandbox.');
+	expect(sessionPosts(fetch)).toHaveLength(0);
+	fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+	fireEvent.click(await screen.findByRole('button', { name: 'Take over editing' }));
+	fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+	await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+	expect(screen.getByText(/owns the saved editing session/)).toBeInTheDocument();
+	expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/takeover'))).toBe(false);
+	expect(sessionPosts(fetch)).toHaveLength(0);
+});
+
+it('requires explicit retry after a lazy start fails, even with repeated activation', async () => {
+	const options: Parameters<typeof makeFetch>[0] = {
+		role: 'editor',
+		previewStartup: 'lazy',
+		createError: { code: 'COMPUTE_UNAVAILABLE', message: 'No capacity', status: 503 },
+	};
+	const fetch = makeFetch(options);
+	renderPage();
+	const button = await screen.findByRole('button', { name: 'Start editor' });
+	act(() => {
+		fireEvent.click(button);
+		fireEvent.click(button);
+	});
+	await screen.findByText('No capacity');
+	expect(sessionPosts(fetch)).toHaveLength(1);
+	expect(screen.queryByText('Starting editor…')).toBeNull();
+	expect(document.querySelector('iframe')).toBeNull();
+	options.createError = undefined;
+	fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+	await screen.findByRole('button', { name: /Session Running/ });
+	expect(sessionPosts(fetch)).toHaveLength(2);
+});
