@@ -1,4 +1,8 @@
-import type { IndexedSessionRecords, MetadataTransactions } from '../../ports/metadata';
+import type {
+	IndexedSessionRecords,
+	MetadataTransactions,
+	SessionRecordQuery,
+} from '../../ports/metadata';
 import { metadataScope } from '../../ports/metadata';
 import { admissionCaps, assertAdmissionRank, EditorClaimLostError } from './admission';
 import type { EditorAdmissionPolicy } from './admission';
@@ -17,7 +21,7 @@ import { noopMetrics } from '../../ports/metrics';
 import type { Metrics } from '../../ports/metrics';
 import { BUCKET_SCAN_CONCURRENCY, MARIMO_PORT, SANDBOX_STARTUP_PHASES } from '../../constants';
 import type { EditorSandboxSharing, SandboxStartupPhase, SessionMode } from '../../constants';
-import { KeyedSerialQueue, mapWithConcurrency } from '../../concurrency';
+import { KeyedSerialQueue, mapWithConcurrency, prefetchOne } from '../../concurrency';
 import { Millis, sleep } from '../../duration';
 import { EtagRecordCache } from '../../etagRecordCache';
 import {
@@ -77,7 +81,7 @@ import {
 	sessionPersistsEdits,
 } from './sessionState';
 import { sha256Hex } from '../../internal/sha256';
-import { deleteByPrefix, listAllObjects } from '../catalog/storage';
+import { deleteByPrefix, iterateBucketPages, scanBucketRecords } from '../catalog/storage';
 import { AppPoolStore } from './AppPoolStore';
 import { pullSourceRootPath, sandboxWorkspaceLayout } from './workspaceLayout';
 
@@ -253,6 +257,8 @@ const byCapOrder = (a: Session, b: Session) =>
 	runningFirst(a, b) ||
 	a.started_at.localeCompare(b.started_at) ||
 	a.session_id.localeCompare(b.session_id);
+
+type ScanScope = Pick<SessionRecordQuery, 'notebookId' | 'userId'>;
 
 type CapScope = 'user' | 'project';
 
@@ -1811,11 +1817,15 @@ export class SessionService {
 	}
 
 	/** Project-scoped scans cost O(that project's sessions), not O(all sessions). */
-	private async scanProject<T>(
+	private scanProject(
 		projectId: ProjectId,
-		handle: (session: Session, obj: BucketObject, etag: string) => T | Promise<T>,
-	): Promise<Awaited<T>[]> {
-		return this.scanPrefix(paths.sessionsForProject(projectId), handle);
+		filter: (session: Session) => boolean,
+		scope?: ScanScope,
+	): Promise<Session[]> {
+		return this.scanPrefix(paths.sessionsForProject(projectId), (session) => session, {
+			filter,
+			scope,
+		});
 	}
 
 	/**
@@ -1825,16 +1835,28 @@ export class SessionService {
 	private async scanPrefix<T>(
 		prefix: string,
 		handle: (session: Session, obj: BucketObject, etag: string) => T | Promise<T>,
-		invalidRecords: InvalidRecords = 'skip',
-		filter: (session: Session) => boolean = () => true,
-		signal?: AbortSignal,
-		userId?: UserId,
+		{
+			invalidRecords = 'skip',
+			filter = () => true,
+			signal,
+			scope = {},
+		}: {
+			invalidRecords?: InvalidRecords;
+			filter?: (session: Session, object: BucketObject) => boolean;
+			signal?: AbortSignal;
+			scope?: ScanScope;
+		} = {},
 	): Promise<Awaited<T>[]> {
+		const matches = (session: Session, object: BucketObject) =>
+			(scope.userId === undefined || session.user_id === scope.userId) &&
+			(scope.notebookId === undefined || session.notebook_id === scope.notebookId) &&
+			filter(session, object);
 		const indexed = this.sessionRecords;
 		const bucket = this.bucket;
 		async function* pages(): AsyncGenerator<(BucketObject | BucketObjectBody)[]> {
 			if (!indexed) {
-				yield await listAllObjects(bucket, prefix, signal);
+				for await (const page of prefetchOne(iterateBucketPages(bucket, { prefix }, signal)))
+					yield page.objects;
 				return;
 			}
 			let cursor: string | undefined;
@@ -1845,7 +1867,7 @@ export class SessionService {
 						prefix === paths.sessionsPrefix
 							? undefined
 							: ProjectId.parse(prefix.slice(paths.sessionsPrefix.length, -1)),
-					userId,
+					...scope,
 					limit: 1000,
 					cursor,
 				});
@@ -1858,7 +1880,8 @@ export class SessionService {
 			const scanned = await mapWithConcurrency(objects, BUCKET_SCAN_CONCURRENCY, async (obj) => {
 				signal?.throwIfAborted();
 				const cached = this.recordCache.get(obj.key, obj.etag);
-				if (cached) return filter(cached) ? handle(structuredClone(cached), obj, obj.etag) : SKIP;
+				if (cached)
+					return matches(cached, obj) ? handle(structuredClone(cached), obj, obj.etag) : SKIP;
 				const body = 'bytes' in obj ? obj : await this.bucket.get(obj.key);
 				signal?.throwIfAborted();
 				if (!body) {
@@ -1891,7 +1914,7 @@ export class SessionService {
 					return SKIP;
 				}
 				this.recordCache.set(obj.key, body.etag, session);
-				return filter(session) ? handle(structuredClone(session), obj, body.etag) : SKIP;
+				return matches(session, obj) ? handle(structuredClone(session), obj, body.etag) : SKIP;
 			});
 			results.push(...scanned.filter((r): r is Awaited<T> => r !== SKIP));
 		}
@@ -1899,9 +1922,8 @@ export class SessionService {
 	}
 
 	async inspectSessions(): Promise<{ sessions: Session[]; incomplete: boolean }> {
-		const objects = await listAllObjects(this.bucket, paths.sessionsPrefix);
 		let incomplete = false;
-		const records = await mapWithConcurrency(objects, BUCKET_SCAN_CONCURRENCY, async (object) => {
+		const records = await scanBucketRecords(this.bucket, paths.sessionsPrefix, async (object) => {
 			const record = await readForInspection(
 				this.bucket,
 				object.key,
@@ -1914,22 +1936,19 @@ export class SessionService {
 			}
 			return record;
 		});
-		return { sessions: records.filter((record) => record !== null), incomplete };
+		return { sessions: records, incomplete };
 	}
 
 	async listSessions(notebookId?: NotebookId): Promise<Session[]> {
-		const sessions = await this.scanSessions((session) => session);
-		return notebookId ? sessions.filter((s) => s.notebook_id === notebookId) : sessions;
+		return this.scanPrefix(paths.sessionsPrefix, (session) => session, { scope: { notebookId } });
 	}
 
 	async listByProject(projectId: ProjectId, notebookId?: NotebookId): Promise<Session[]> {
 		// Cleanup cannot prove reclamation when a session record is unreadable.
-		const sessions = await this.scanPrefix(
-			paths.sessionsForProject(projectId),
-			(session) => session,
-			'throw',
-		);
-		return notebookId ? sessions.filter((session) => session.notebook_id === notebookId) : sessions;
+		return this.scanPrefix(paths.sessionsForProject(projectId), (session) => session, {
+			invalidRecords: 'throw',
+			scope: { notebookId },
+		});
 	}
 
 	/**
@@ -1942,17 +1961,16 @@ export class SessionService {
 	 */
 	async listActiveByProject(projectId: ProjectId): Promise<Session[]> {
 		const present = PRESENT_STATUSES as readonly Session['status'][];
-		const sessions = await this.scanProject(projectId, (session) => session);
-		return sessions.filter((s) => present.includes(s.status));
+		return this.scanProject(projectId, (s) => present.includes(s.status));
 	}
 
 	async listPresentForUser(userId: UserId, projectId: ProjectId): Promise<Session[]> {
 		// Until completeness is established, an existing index may omit live sessions.
 		const index = this.indexReady() ? await this.index.read(userId) : null;
-		if (!index)
-			return (await this.listActiveByProject(projectId)).filter(
-				(session) => session.user_id === userId,
-			);
+		const present = PRESENT_STATUSES as readonly Session['status'][];
+		const scan = () =>
+			this.scanProject(projectId, (session) => present.includes(session.status), { userId });
+		if (!index) return scan();
 		let records: (Session | null)[];
 		try {
 			records = await mapWithConcurrency(
@@ -1967,11 +1985,8 @@ export class SessionService {
 				{ operation: 'session.list_present', project_id: projectId },
 				error,
 			);
-			return (await this.listActiveByProject(projectId)).filter(
-				(session) => session.user_id === userId,
-			);
+			return scan();
 		}
-		const present = PRESENT_STATUSES as readonly Session['status'][];
 		// Preserve project LIST order when reuse candidates have equal heartbeats.
 		return records
 			.filter((session): session is Session => session !== null && present.includes(session.status))
@@ -1982,17 +1997,13 @@ export class SessionService {
 		projectId: ProjectId,
 		notebookId: NotebookId,
 	): Promise<Session[]> {
-		const sessions = await this.scanPrefix(
-			paths.sessionsForProject(projectId),
-			(session) => session,
-			'throw',
-		);
-		return sessions.filter(
-			(session) =>
-				session.notebook_id === notebookId &&
+		return this.scanPrefix(paths.sessionsForProject(projectId), (session) => session, {
+			invalidRecords: 'throw',
+			scope: { notebookId },
+			filter: (session) =>
 				sessionPersistsEdits(session) &&
 				(!isTerminal(session.status) || (!!session.sandbox_id && !session.sandbox_reclaimed_at)),
-		);
+		});
 	}
 
 	async listProtectedVersionIds(
@@ -2029,14 +2040,10 @@ export class SessionService {
 		const now = Date.now();
 		const policy = MODE_POLICY[mode];
 		const userBlind = policy.reuseScope === 'per-notebook';
-		// Scoped to the project prefix; filter to the notebook in memory.
-		const sessions = await this.scanProject(projectId, (session) => session);
-		const candidates = sessions.filter(
-			(s) =>
-				s.notebook_id === notebookId &&
-				sessionMode(s) === mode &&
-				(userBlind || s.user_id === userId) &&
-				isReusableSession(s, now),
+		const candidates = await this.scanProject(
+			projectId,
+			(s) => sessionMode(s) === mode && isReusableSession(s, now),
+			{ notebookId, userId: userBlind ? undefined : userId },
 		);
 		if (policy.sharedApp) return this.claimHolderAmong(projectId, notebookId, candidates);
 		return candidates.sort(
@@ -2086,12 +2093,11 @@ export class SessionService {
 			}
 		}
 		const now = Date.now();
-		const sessions = temporary
-			? await this.listPresentForUser(userId, projectId)
-			: await this.scanProject(projectId, (session) => session);
-		const live = sessions.filter(
-			(s) => s.notebook_id === notebookId && sessionMode(s) === 'edit' && isReusableSession(s, now),
-		);
+		const reusable = (s: Session) =>
+			s.notebook_id === notebookId && sessionMode(s) === 'edit' && isReusableSession(s, now);
+		const live = temporary
+			? (await this.listPresentForUser(userId, projectId)).filter(reusable)
+			: await this.scanProject(projectId, reusable, { notebookId });
 		if (temporary) {
 			return {
 				sharing,
@@ -2195,14 +2201,11 @@ export class SessionService {
 		if (this.indexReady()) return this.listIndexedForUser(userId, capScope, onSource);
 		onSource?.('scan');
 		return (
-			await this.scanPrefix(
-				paths.sessionsPrefix,
-				(s) => s,
-				{ owner: userId },
-				(s) => s.user_id === userId && countsTowardCap(s, capScope),
-				undefined,
-				userId,
-			)
+			await this.scanPrefix(paths.sessionsPrefix, (s) => s, {
+				invalidRecords: { owner: userId },
+				filter: (s) => countsTowardCap(s, capScope),
+				scope: { userId },
+			})
 		).sort(byCapOrder);
 	}
 
@@ -2293,18 +2296,17 @@ export class SessionService {
 		signal?: AbortSignal,
 	): Promise<SessionReference[]> {
 		// Missing does not mean empty; even a sweep snapshot may predate index loss.
-		const records = await this.scanPrefix(
-			paths.sessionsPrefix,
-			(session, object) => {
+		const records = await this.scanPrefix(paths.sessionsPrefix, (session) => session, {
+			invalidRecords: { owner: userId },
+			signal,
+			scope: { userId },
+			filter: (session, object) => {
 				if (object.key !== paths.session(session.project_id, session.session_id))
 					throw new Error('Session index source mismatch');
-				return session;
+				// Retired sessions cannot become live again without a new registration.
+				return needsSessionIndexEntry(session);
 			},
-			{ owner: userId },
-			(session) => session.user_id === userId,
-			signal,
-			userId,
-		);
+		});
 		return this.liveIndexReferences(
 			userId,
 			records.sort(byCapOrder).map((session) => ({
@@ -2406,7 +2408,9 @@ export class SessionService {
 	}
 
 	async rebuildSessionIndex(): Promise<void> {
-		const records = await this.scanPrefix(paths.sessionsPrefix, (session) => session, 'throw');
+		const records = await this.scanPrefix(paths.sessionsPrefix, (session) => session, {
+			invalidRecords: 'throw',
+		});
 		await this.reconcileSessionIndexes(records, { failOnError: true, maxUsers: Infinity });
 		const users = new Set(records.map((session) => session.user_id));
 		const orphanUsers = (await this.index.listUsers()).filter((userId) => !users.has(userId));
@@ -2422,8 +2426,10 @@ export class SessionService {
 
 	/** The sessions `countActiveAppsForProject` counts, in start order. */
 	async listActiveAppsForProject(projectId: ProjectId): Promise<Session[]> {
-		const sessions = await this.scanProject(projectId, (session) => session);
-		return sessions.filter((session) => countsTowardCap(session, 'project')).sort(byCapOrder);
+		const sessions = await this.scanProject(projectId, (session) =>
+			countsTowardCap(session, 'project'),
+		);
+		return sessions.sort(byCapOrder);
 	}
 
 	async clearReclaimProbeFailure(session: Session): Promise<void> {
@@ -2632,9 +2638,9 @@ export class SessionService {
 		// Upgrade compatibility: a lone pre-claim editor remains authoritative.
 		// Multiple unreclaimed sandboxes are ambiguous, so none may persist until
 		// an operator drains them instead of letting a lifecycle race pick a winner.
-		const candidates = (await this.scanProject(session.project_id, (item) => item)).filter(
+		const candidates = await this.scanProject(
+			session.project_id,
 			(item) =>
-				item.notebook_id === session.notebook_id &&
 				sessionMode(item) === 'edit' &&
 				!item.ephemeral &&
 				!!item.sandbox_id &&
@@ -2642,6 +2648,7 @@ export class SessionService {
 				(item.session_id === session.session_id ||
 					!isTerminal(item.status) ||
 					item.status === 'expired'),
+			{ notebookId: session.notebook_id },
 		);
 		if (candidates.length !== 1 || candidates[0]?.session_id !== session.session_id) {
 			if (candidates.length > 1) this.metrics.increment('sessions.editor_claim.legacy_conflict');

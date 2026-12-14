@@ -73,6 +73,11 @@ export class R2BucketAdapter implements Bucket {
 		return toObjectBody(obj);
 	}
 
+	async getStream(key: string) {
+		const object = await this.r2.get(key);
+		return object ? { ...toObject(object), body: object.body } : null;
+	}
+
 	async head(key: string): Promise<BucketObject | null> {
 		const obj = await this.r2.head(key);
 		return obj ? toObject(obj) : null;

@@ -56,6 +56,29 @@ export function bucketContract(
 			});
 		}
 
+		it('streams the opened version through replacement and supports cancellation', async ({
+			skip,
+		}) => {
+			if (!bucket.getStream) return skip();
+			const key = 'stream/data.bin';
+			expect(await bucket.getStream(key)).toBeNull();
+			const bytes = new Uint8Array(600_000).fill(17);
+			bytes[bytes.length - 1] = 255;
+			const original = await bucket.put(key, bytes);
+			const opened = await bucket.getStream(key);
+			expect(opened).toMatchObject({ etag: original.etag, size: bytes.length });
+			await bucket.put(key, '');
+			const data = new Uint8Array(await new Response(opened!.body).arrayBuffer());
+			expect(data.length).toBe(bytes.length);
+			expect(data.every((value, i) => value === bytes[i])).toBe(true);
+			expect(await new Response((await bucket.getStream(key))!.body).text()).toBe('');
+			await bucket.put(key, bytes);
+			const reader = (await bucket.getStream(key))!.body.getReader();
+			await reader.read();
+			await reader.cancel();
+			expect((await reader.read()).done).toBe(true);
+		});
+
 		for (const size of [1, 3]) {
 			it(`putStream rejects a ${size}-byte source declared as 2 bytes`, async ({ skip }) => {
 				if (!bucket.putStream) return skip();

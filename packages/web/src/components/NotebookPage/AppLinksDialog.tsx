@@ -12,7 +12,7 @@ import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
 import { withBasePath } from '@/lib/basePath';
 import { shareableNotebookQuery } from '@/lib/notebookUrls';
 
-interface AppLinksDialogProps {
+export interface AppLinksDialogProps {
 	projectId: string;
 	notebookId: string;
 	canManage: boolean;

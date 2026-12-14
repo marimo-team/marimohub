@@ -22,7 +22,8 @@
  * (`a` vs `a/b`); marimohub's key layout never does this.
  */
 import { randomUUID } from 'node:crypto';
-import { KeyedSerialQueue } from '@marimo-hub/core/concurrency';
+import { BUCKET_SCAN_CONCURRENCY } from '@marimo-hub/core/constants';
+import { KeyedSerialQueue, mapWithConcurrency } from '@marimo-hub/core/concurrency';
 import { constants, mkdirSync, realpathSync } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
 import * as fsp from 'node:fs/promises';
@@ -76,6 +77,31 @@ function errCode(err: unknown): string | undefined {
 
 function statEtag(stat: BigIntStats): string {
 	return `${stat.dev}-${stat.ino}-${stat.size}-${stat.mtimeNs}`;
+}
+
+function streamFile(handle: fsp.FileHandle, size: number): ReadableStream<Uint8Array> {
+	let remaining = size;
+	return new ReadableStream({
+		async pull(controller) {
+			try {
+				if (remaining > 0) {
+					const buffer = new Uint8Array(Math.min(remaining, 256 * 1024));
+					const { bytesRead } = await handle.read(buffer);
+					if (!bytesRead) throw new Error('Unexpected end of bucket file');
+					remaining -= bytesRead;
+					controller.enqueue(buffer.subarray(0, bytesRead));
+				}
+				if (!remaining) {
+					await handle.close();
+					controller.close();
+				}
+			} catch (error) {
+				await handle.close();
+				throw error;
+			}
+		},
+		cancel: () => handle.close(),
+	});
 }
 
 async function lstatIfPresent(filePath: string): Promise<BigIntStats | null> {
@@ -178,7 +204,11 @@ export class FsStorage implements Bucket {
 
 	private async withObject<T>(
 		key: string,
-		read: (handle: fsp.FileHandle, stat: BigIntStats) => Promise<T>,
+		read: (
+			handle: fsp.FileHandle,
+			stat: BigIntStats,
+			stream: () => ReadableStream<Uint8Array>,
+		) => Promise<T>,
 	): Promise<T | null> {
 		const filePath = this.resolvePath(key);
 		for (let attempt = 0; attempt < 8; attempt++) {
@@ -189,6 +219,7 @@ export class FsStorage implements Bucket {
 				if (NOT_FOUND_CODES.has(errCode(err) ?? '')) return null;
 				throw err;
 			}
+			let streaming = false;
 			try {
 				const stat = await handle.stat({ bigint: true });
 				if (!stat.isFile()) return null;
@@ -216,9 +247,13 @@ export class FsStorage implements Bucket {
 					throw err;
 				}
 				if (realStat.ino !== stat.ino || realStat.dev !== stat.dev) continue;
-				return await read(handle, stat);
+				return await read(handle, stat, () => {
+					const body = streamFile(handle, Number(stat.size));
+					streaming = true;
+					return body;
+				});
 			} finally {
-				await handle.close();
+				if (!streaming) await handle.close();
 			}
 		}
 		throw new Error(`Object kept changing while opening "${key}"`);
@@ -242,6 +277,16 @@ export class FsStorage implements Bucket {
 				bytes: async () => body,
 			};
 		});
+	}
+
+	async getStream(key: string) {
+		return this.withObject(key, async (_handle, stat, stream) => ({
+			key,
+			etag: statEtag(stat),
+			size: Number(stat.size),
+			uploaded: stat.mtime,
+			body: stream(),
+		}));
 	}
 
 	async head(key: string): Promise<BucketObject | null> {
@@ -389,19 +434,36 @@ export class FsStorage implements Bucket {
 		}
 	}
 
-	private async walkKeys(): Promise<string[]> {
-		const entries = await fsp.readdir(this.root, { recursive: true, withFileTypes: true });
-		const keys: string[] = [];
+	private async *walkKeys(prefix: string, after?: string, parent = ''): AsyncGenerator<string> {
+		// Descend only through directory entries, never a caller-supplied path or symlink.
+		const entries = await fsp
+			.readdir(path.join(this.root, parent), { withFileTypes: true })
+			.catch((err: unknown) => {
+				if (parent && NOT_FOUND_CODES.has(errCode(err) ?? '')) return [];
+				throw err;
+			});
+		const children: string[] = [];
 		for (const entry of entries) {
-			// Symlinks are excluded here (isFile() is lstat-based for readdir entries),
-			// so a link inside the root never surfaces in listings.
-			if (!entry.isFile()) continue;
-			const rel = path.relative(this.root, path.join(entry.parentPath, entry.name));
-			const segKey = rel.split(path.sep).join('/');
-			if (segKey.split('/')[0] === TMP_DIR) continue;
-			keys.push(segKey);
+			if (!parent && entry.name === TMP_DIR) continue;
+			const key = parent + entry.name;
+			if (entry.isDirectory()) {
+				// Include the slash in the sort key so a.json precedes a/child.
+				const dir = `${key}/`;
+				if (!dir.startsWith(prefix) && !prefix.startsWith(dir)) continue;
+				if (after && !after.startsWith(dir) && compareBucketKeys(dir, after) < 0) continue;
+				children.push(dir);
+			} else if (
+				entry.isFile() &&
+				key.startsWith(prefix) &&
+				(!after || compareBucketKeys(key, after) > 0)
+			) {
+				children.push(key);
+			}
 		}
-		return keys;
+		for (const key of children.sort(compareBucketKeys)) {
+			if (key.endsWith('/')) yield* this.walkKeys(prefix, after, key);
+			else yield key;
+		}
 	}
 
 	async list(options?: BucketListOptions): Promise<BucketListResult> {
@@ -416,17 +478,12 @@ export class FsStorage implements Bucket {
 			.sort(compareBucketKeys)
 			.pop();
 
-		const sorted = (await this.walkKeys())
-			.filter((k) => k.startsWith(prefix))
-			.sort(compareBucketKeys);
-
 		const prefixes = new Set<string>();
 		const objectKeys: string[] = [];
 		let emitted = 0;
 		let lastConsumed: string | undefined;
 		let truncated = false;
-		for (const key of sorted) {
-			if (after && compareBucketKeys(key, after) <= 0) continue;
+		for await (const key of this.walkKeys(prefix, after)) {
 			if (delimiter) {
 				const rest = key.slice(prefix.length);
 				const idx = rest.indexOf(delimiter);
@@ -455,15 +512,12 @@ export class FsStorage implements Bucket {
 			lastConsumed = key;
 		}
 
-		const objects: BucketObject[] = [];
-		for (const key of objectKeys) {
-			const object = await this.head(key);
-			// A file deleted between the walk and this read is silently skipped.
-			if (object) objects.push(object);
-		}
-
+		const heads = await mapWithConcurrency(objectKeys, BUCKET_SCAN_CONCURRENCY, (key) =>
+			this.head(key),
+		);
 		return {
-			objects,
+			// Files can disappear between the walk and the metadata read.
+			objects: heads.filter((object) => object !== null),
 			truncated,
 			cursor: truncated ? lastConsumed : undefined,
 			delimitedPrefixes: [...prefixes].sort(compareBucketKeys),

@@ -21,6 +21,22 @@ export async function* iterateBucketPages(
 	} while (cursor);
 }
 
+/** Retain only matches across pages. Use for reads that leave the listed keyspace intact. */
+export async function scanBucketRecords<T>(
+	bucket: Bucket,
+	prefix: string,
+	read: (object: BucketObject) => Promise<T | null>,
+): Promise<T[]> {
+	const matches: T[] = [];
+	for await (const page of iterateBucketPages(bucket, { prefix })) {
+		const records = await mapWithConcurrency(page.objects, BUCKET_SCAN_CONCURRENCY, read);
+		for (const record of records) {
+			if (record !== null) matches.push(record);
+		}
+	}
+	return matches;
+}
+
 /**
  * List every object under a prefix, paginating on the bucket cursor until the
  * listing is no longer truncated. The default list page is ~1000 objects, so a

@@ -1,5 +1,6 @@
 import { useDisclosure } from '@/hooks/useDisclosure';
-import { AppLinksDialog } from './AppLinksDialog';
+import type { AppLinksDialogProps } from './AppLinksDialog';
+import { lazyDialog } from '@/components/ui/lazyDialog';
 import { Copy, Link, Share2 } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -8,6 +9,11 @@ import type { DropdownMenuOption } from '@/components/ui/DropdownMenu';
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
 import { withBasePath } from '@/lib/basePath';
 import { shareableNotebookQuery } from '@/lib/notebookUrls';
+
+const AppLinksDialog = lazyDialog<AppLinksDialogProps & { isOpen: boolean }>(async () => {
+	const module = await import('./AppLinksDialog');
+	return { default: module.AppLinksDialog };
+});
 
 const emptyOptions: DropdownMenuOption[] = [];
 
@@ -81,6 +87,7 @@ export function ShareMenu({
 			/>
 			{links.isOpen && (
 				<AppLinksDialog
+					isOpen
 					projectId={projectId}
 					notebookId={notebookId}
 					canManage={canManageLinks}

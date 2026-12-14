@@ -14,6 +14,7 @@ type Operation =
 	| 'list'
 	| 'put'
 	| 'delete'
+	| 'getStream'
 	| 'putStream'
 	| 'multipartCreate'
 	| 'multipartPutPart'
@@ -36,10 +37,15 @@ export class RoundTripBucket implements Bucket {
 	private rounds = 0;
 	private operations: { kind: Operation; round: number }[] = [];
 
+	readonly getStream?: Bucket['getStream'];
 	readonly putStream?: Bucket['putStream'];
 	readonly multipart?: Bucket['multipart'];
 
 	constructor(private readonly inner: Bucket) {
+		if (inner.getStream) {
+			const getStream = inner.getStream.bind(inner);
+			this.getStream = (key) => this.request('getStream', () => getStream(key));
+		}
 		if (inner.putStream) {
 			const putStream = inner.putStream.bind(inner);
 			this.putStream = (...args) => this.request('putStream', () => putStream(...args));
@@ -71,6 +77,7 @@ export class RoundTripBucket implements Bucket {
 				list: 0,
 				put: 0,
 				delete: 0,
+				getStream: 0,
 				putStream: 0,
 				multipartCreate: 0,
 				multipartPutPart: 0,

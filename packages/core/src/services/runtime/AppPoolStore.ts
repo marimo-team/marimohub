@@ -3,10 +3,8 @@ import { cachedRead } from '../../async';
 import { sleep } from '../../duration';
 import { jitteredBackoff } from '../../backoff';
 import { NotebookId, ProjectId } from '../../ids';
-import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
-import { mapWithConcurrency } from '../../concurrency';
 import { readForInspection } from './inspection';
-import { listAllObjects } from '../catalog/storage';
+import { scanBucketRecords } from '../catalog/storage';
 import type { Bucket } from '../../ports/bucket';
 import { noopMetrics } from '../../ports/metrics';
 import type { Metrics } from '../../ports/metrics';
@@ -122,9 +120,8 @@ export class AppPoolStore {
 	}
 
 	async inspectAll() {
-		const objects = await listAllObjects(this.bucket, paths.appPoolsPrefix);
 		let incomplete = false;
-		const entries = await mapWithConcurrency(objects, BUCKET_SCAN_CONCURRENCY, async (object) => {
+		const entries = await scanBucketRecords(this.bucket, paths.appPoolsPrefix, async (object) => {
 			const [projectId, notebook] = object.key.slice(paths.appPoolsPrefix.length).split('/');
 			const notebookId = notebook?.replace(/\.json$/, '');
 			if (
@@ -144,7 +141,7 @@ export class AppPoolStore {
 			if (!pool) incomplete = true;
 			return { project_id: projectId, notebook_id: notebookId, pool };
 		});
-		return { entries: entries.filter((entry) => entry !== null), incomplete };
+		return { entries, incomplete };
 	}
 
 	/** Share snapshots within one read-only request or maintenance pass, never across requests. */

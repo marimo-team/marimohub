@@ -47,7 +47,7 @@ function makeR2Object(key: string, stored: FakeStored): R2Object {
 function makeR2ObjectBody(key: string, stored: FakeStored): R2ObjectBody {
 	return {
 		...makeR2Object(key, stored),
-		body: null as unknown as ReadableStream,
+		body: new Response(new Uint8Array(stored.body)).body,
 		bodyUsed: false,
 		text: async () => new TextDecoder().decode(stored.body),
 		json: async <T>() => JSON.parse(new TextDecoder().decode(stored.body)) as T,

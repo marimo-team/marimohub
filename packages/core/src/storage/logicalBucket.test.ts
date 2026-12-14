@@ -162,7 +162,8 @@ describe('logical storage', () => {
 			complete: vi.fn(async () => raw.put(artifactKey, 'parts')),
 			abort: vi.fn(async () => {}),
 		};
-		const source = Object.assign(raw, { putStream, multipart });
+		const getStream = vi.fn(async () => null);
+		const source = Object.assign(raw, { getStream, putStream, multipart });
 		const { logicalBucket } = createLogicalStorage(source, new MemoryBucket(), {
 			namespace: 'test',
 			epoch: 1,
@@ -170,6 +171,9 @@ describe('logical storage', () => {
 		async function* chunks() {
 			yield new Uint8Array([1]);
 		}
+		await logicalBucket.getStream!(artifactKey);
+		expect(getStream).toHaveBeenCalledWith(artifactKey);
+		expect(() => logicalBucket.getStream!(metaKey)).toThrow();
 		await logicalBucket.putStream!(artifactKey, chunks(), 1);
 		expect(putStream).toHaveBeenCalledOnce();
 		expect(() => logicalBucket.putStream!(metaKey, chunks(), 1)).toThrow();

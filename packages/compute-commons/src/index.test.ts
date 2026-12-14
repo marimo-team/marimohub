@@ -804,6 +804,12 @@ describe('launch protocol', () => {
 });
 
 describe('base64Encode', () => {
+	it('uses the portable fallback for runtimes without native encoding', () => {
+		const bytes = new Uint8Array([0, 255, 128, 1]).subarray(1);
+		Object.defineProperty(bytes, 'toBase64', { value: undefined });
+		expect(base64Encode(bytes)).toBe('/4AB');
+	});
+
 	it('encodes a payload larger than the 0x8000 chunk boundary', () => {
 		const bytes = new Uint8Array(0x8000 * 2 + 123);
 		for (let i = 0; i < bytes.length; i++) bytes[i] = i % 256;

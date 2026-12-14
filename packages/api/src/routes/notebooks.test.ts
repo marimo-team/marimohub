@@ -146,8 +146,87 @@ describe('Notebook routes', () => {
 		const content = await app.request(
 			`/api/v1${nb(`/${created.id}/workspace/files`)}?path=data.bin`,
 		);
+		expect(content.headers.get('content-length')).toBe('3');
 		expect(new Uint8Array(await content.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
 	});
+
+	it('streams workspace downloads and cancels the storage body on rejection or disconnect', async () => {
+		const created = await services.notebooks.createNotebook(
+			projectId,
+			{ title: 'Streaming', description: '', code: 'print(1)' },
+			ACTOR,
+		);
+		const url = `/api/v1${nb(`/${created.id}/workspace/files`)}?path=data.bin`;
+		const cancel = vi.fn();
+		let size = 2;
+		const getStream = vi.fn(async (key: string) => ({
+			key,
+			etag: 'v1',
+			uploaded: new Date(),
+			size,
+			body: new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(new Uint8Array([42]));
+				},
+				cancel,
+			}),
+		}));
+		Object.assign(bucket, { getStream });
+		const response = await app.request(url);
+		expect(response.status).toBe(200);
+		expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+		expect(response.headers.get('content-length')).toBe('2');
+		expect(getStream).toHaveBeenCalledWith(expect.stringMatching(/\/data\.bin$/));
+		const reader = response.body!.getReader();
+		expect((await reader.read()).value).toEqual(new Uint8Array([42]));
+		await reader.cancel();
+		expect(cancel).toHaveBeenCalledOnce();
+		const head = await app.request(url, { method: 'HEAD' });
+		expect(head.status).toBe(200);
+		expect(head.headers.get('content-length')).toBe('2');
+		expect(head.body).toBeNull();
+		expect(cancel).toHaveBeenCalledTimes(2);
+		size = MAX_WORKSPACE_FILE_BYTES + 1;
+		await expectError(await app.request(url), 429, 'RESOURCE_EXHAUSTED');
+		expect(cancel).toHaveBeenCalledTimes(3);
+	});
+
+	it.each(['before', 'after'])(
+		'cancels an unread download on disconnect %s storage opens',
+		async (when) => {
+			const created = await services.notebooks.createNotebook(
+				projectId,
+				{ title: 'Download', description: '', code: 'print(1)' },
+				ACTOR,
+			);
+			const cancel = vi.fn();
+			const started = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			Object.assign(bucket, {
+				async getStream(key: string) {
+					started.resolve();
+					await resume.promise;
+					return {
+						key,
+						etag: 'v1',
+						size: 2,
+						uploaded: new Date(),
+						body: new ReadableStream<Uint8Array>({ cancel }),
+					};
+				},
+			});
+			const controller = new AbortController();
+			const url = `/api/v1${nb(`/${created.id}/workspace/files`)}?path=data.bin`;
+			const pending = app.request(url, { signal: controller.signal });
+			await started.promise;
+			if (when === 'before') controller.abort();
+			resume.resolve();
+			const response = await pending;
+			if (when === 'after') controller.abort();
+			expect(cancel).toHaveBeenCalledOnce();
+			await expect(response.arrayBuffer()).rejects.toMatchObject({ name: 'AbortError' });
+		},
+	);
 
 	it('blocks REST source replacement during a persistent editor but allows metadata updates', async () => {
 		const created = await services.notebooks.createNotebook(

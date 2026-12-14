@@ -12,8 +12,6 @@ import { ThemeProvider } from '@/context/ThemeContext';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { ProjectSourceGate } from '@/components/Workspace/ProjectSourceGate';
 import { ProjectRoute } from '@/components/Project/projectRoute';
-import { AppEntryPage } from '@/components/Apps/AppEntryPage';
-import { AppLinkPage } from '@/components/NotebookPage/AppLinkPage';
 import { SignIn } from '@/components/SignIn/SignIn';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { Button } from '@/components/ui/Button';
@@ -21,6 +19,15 @@ import { Toaster } from '@/components/ui/sonner';
 import { ApiRequestError } from '@/api/client';
 import { appBasePath, withBasePath } from '@/lib/basePath';
 import { RetainedEditorRoute } from '@/components/NotebookPage/RetainedEditorRoute';
+
+const AppEntryPage = lazyRoute(async () => {
+	const module = await import('@/components/Apps/AppEntryPage');
+	return { default: module.AppEntryPage };
+});
+const AppLinkPage = lazyRoute(async () => {
+	const module = await import('@/components/NotebookPage/AppLinkPage');
+	return { default: module.AppLinkPage };
+});
 
 const GitHubAccountPage = lazyRoute(async () => {
 	const module = await import('@/components/Account/GitHubAccountPage');
@@ -110,23 +117,30 @@ const fullScreenRoutes = [
 		path: '/projects/:pid/notebooks/:nid/sessions/:sid/publish/:publishRequestId',
 		element: <PublishReviewPage />,
 	},
-	{ path: '/app/*', element: <AppLinkPage /> },
+	{ path: '/app/*', element: <AppLinkPage />, preload: AppLinkPage.preload },
 	{ path: '/cli/login', element: <CliLoginPage /> },
 	{ path: '/cli/device', element: <CliDeviceLoginPage /> },
 	{ path: '/oauth/consent', element: <OAuthConsentPage /> },
-	{ path: '/projects/:pid/notebooks/:nid', element: <AppEntryPage variant="edit" /> },
+	{
+		path: '/projects/:pid/notebooks/:nid',
+		element: <AppEntryPage variant="edit" />,
+		preload: AppEntryPage.preload,
+	},
 	// The shared app, full-screen like the editor.
-	{ path: '/projects/:pid/notebooks/:nid/app', element: <AppEntryPage /> },
+	{
+		path: '/projects/:pid/notebooks/:nid/app',
+		element: <AppEntryPage />,
+		preload: AppEntryPage.preload,
+	},
 	// The last HTML snapshot, sandbox-free (no session is ever started).
 	{ path: '/projects/:pid/notebooks/:nid/snapshot', element: <SnapshotPage /> },
 	{ path: '/projects/:pid/notebooks/:nid/previews', element: <PreviewsPage /> },
 	{ path: '/projects/:pid/notebooks/:nid/previews/:previewId', element: <PreviewPage /> },
 ];
 
-// Every workspace page renders inside the layout, so fetch it alongside `/me` instead of after it.
-if (!matchRoutes(fullScreenRoutes, window.location.pathname, appBasePath())) {
-	WorkspaceLayout.preload();
-}
+const initialPage = matchRoutes(fullScreenRoutes, window.location.pathname, appBasePath())?.[0];
+if (initialPage) initialPage.route.preload?.();
+else WorkspaceLayout.preload();
 
 function AppErrorBoundary({ children }: { children: React.ReactNode }) {
 	return (

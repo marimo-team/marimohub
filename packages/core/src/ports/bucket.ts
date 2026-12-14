@@ -109,8 +109,37 @@ export interface BucketMultipart {
 	abort(key: string, uploadId: string): Promise<void>;
 }
 
+export interface BucketObjectStream extends BucketObject {
+	body: ReadableStream<Uint8Array>;
+}
+
+export function exactByteCount(size: number): TransformStream<Uint8Array, Uint8Array> {
+	let remaining = size;
+	// A client can declare success at Content-Length. Wait for the provider's
+	// end-of-stream checksum before releasing the final chunk.
+	let last: Uint8Array | undefined;
+	return new TransformStream({
+		transform(chunk, controller) {
+			if (!chunk.byteLength) return;
+			remaining -= chunk.byteLength;
+			if (remaining < 0) throw new Error('Bucket stream exceeded its declared size');
+			if (remaining === 0) last = chunk;
+			else controller.enqueue(chunk);
+		},
+		flush(controller) {
+			if (remaining !== 0) throw new Error('Bucket stream ended before its declared size');
+			if (last) controller.enqueue(last);
+		},
+	});
+}
+
 export interface Bucket {
 	multipart?: BucketMultipart;
+	/**
+	 * Consume or cancel the returned body. Null means missing, undefined requests a
+	 * buffered fallback when the provider cannot supply an exact length.
+	 */
+	getStream?(key: string): Promise<BucketObjectStream | null | undefined>;
 	/**
 	 * Consumes chunks incrementally and publishes only after the entire body succeeds.
 	 * `size` is the exact byte count; reject shorter or longer streams without publishing.
@@ -131,7 +160,11 @@ export interface Bucket {
 }
 
 const encoder = new TextEncoder();
+const surrogate = /[\uD800-\uDFFF]/;
 export function compareBucketKeys(a: string, b: string): number {
+	// UTF-16 and UTF-8 sort identically for strings without surrogate code units.
+	if (a === b) return 0;
+	if (!surrogate.test(a) && !surrogate.test(b)) return a < b ? -1 : 1;
 	const x = encoder.encode(a);
 	const y = encoder.encode(b);
 	for (let i = 0; i < Math.min(x.length, y.length); i++) {

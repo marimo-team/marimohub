@@ -190,6 +190,12 @@ export function createLogicalStorage(
 		},
 		list,
 	};
+	if (rawArtifacts.getStream) {
+		logicalBucket.getStream = (key) => {
+			artifactKey(key);
+			return rawArtifacts.getStream!(key);
+		};
+	}
 	if (rawArtifacts.putStream) {
 		logicalBucket.putStream = (key, chunks, size, options) => {
 			artifactKey(key);

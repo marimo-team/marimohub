@@ -71,7 +71,9 @@ Known-good options:
 
 ## S3 request timeouts
 
-S3 aborts requests after 60 seconds, including retries and response-body reads.
+S3 allows 60 seconds per request, including retries and response-body reads.
+For streamed workspace downloads, the budget pauses between reads while the client
+consumes data. A stalled read still counts toward the same request budget.
 Each deletion batch of up to 1,000 keys gets a separate budget.
 For library composition, `S3StorageConfig.requestTimeoutMs` overrides this budget.
 Connection setup has a separate limit: 5 seconds or the request budget, whichever is shorter.
