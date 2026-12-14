@@ -14,6 +14,8 @@ TypeScript monorepo for marimohub). Read this before making changes.
 | Coverage         | `pnpm test:coverage`             | report (v8)         |
 | Build            | `pnpm build`                     | exit 0              |
 
+Package typechecks use `tsrs --noEmit`. Code generators and AST-based tests use the TypeScript 6 API.
+
 Run affected tests and package typechecks while editing. For example,
 `pnpm --filter @marimo-hub/server test run src/sandboxProxyWs.test.ts` runs one file.
 Include HTTP regression tests for route changes and update docs snapshots alongside prose.

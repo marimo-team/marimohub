@@ -45,7 +45,7 @@ const JobParametersShape = z
 		z.string().max(MAX_JOB_PARAMETER_VALUE_LENGTH),
 	)
 	.refine((parameters) => Object.keys(parameters).length <= MAX_JOB_PARAMETERS, {
-		message: `At most ${MAX_JOB_PARAMETERS} parameters are allowed`,
+		error: `At most ${MAX_JOB_PARAMETERS} parameters are allowed`,
 	})
 	.meta(JOB_PARAMETERS_JSON_SCHEMA);
 const JobParametersSchema = JobParametersShape.openapi('JobParameters', {
@@ -59,7 +59,7 @@ const JobNotificationsShape = z.object({
 		.array(z.enum(JOB_NOTIFICATION_EVENTS))
 		.min(1)
 		.refine((events) => new Set(events).size === events.length, {
-			message: 'Notification events must be unique',
+			error: 'Notification events must be unique',
 		})
 		.meta({ uniqueItems: true }),
 });
@@ -118,7 +118,7 @@ export const UpdateJobBody = z
 		notifications: JobNotificationsShape.nullable().optional(),
 	})
 	.refine((body) => Object.values(body).some((value) => value !== undefined), {
-		message: 'At least one field is required.',
+		error: 'At least one field is required.',
 	})
 	.openapi('JobUpdateBody');
 

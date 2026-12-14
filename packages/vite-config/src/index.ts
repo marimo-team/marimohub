@@ -33,10 +33,13 @@ export const vitestTaskCache = {
 	output: [{ auto: true }, ...vitestCacheGlobs],
 };
 
+// Vite Task expands a bare `vp test` to a checkout-specific absolute path before hashing it.
+export const vpTest = 'node ./node_modules/vite-plus/bin/vp test';
+
 // The `test` package.json script delegates to this task so the exclusions apply; a
 // script and a task cannot share a name.
 export const testTasks = {
-	'test:vitest': { command: 'vp test', cache: vitestTaskCache },
+	'test:vitest': { command: vpTest, cache: vitestTaskCache },
 } satisfies Tasks;
 
 export function libraryConfig(overrides: ViteUserConfig = {}): ViteUserConfig {

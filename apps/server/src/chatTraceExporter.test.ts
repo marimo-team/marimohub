@@ -22,6 +22,7 @@ const inputMessages = JSON.stringify([
 ]);
 
 const batch: Parameters<NonNullable<ApiDeps['exportChatTrace']>>[1] = {
+	traceId: '1234567890abcdef1234567890abcdef',
 	root: {
 		operation: 'invoke_agent',
 		name: 'agent',
@@ -90,6 +91,7 @@ it('posts independent protobuf batches with project-specific authentication and 
 		});
 		const [root, child] = decoded.resourceSpans[0].scopeSpans[0].spans;
 		traceIds.add(root.traceId);
+		expect(Buffer.from(root.traceId, 'base64').toString('hex')).toBe(batch.traceId);
 		expect(root.parentSpanId).toBeUndefined();
 		expect(child.attributes).toContainEqual({
 			key: 'gen_ai.input.messages',

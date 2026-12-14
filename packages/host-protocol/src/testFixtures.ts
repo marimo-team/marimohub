@@ -30,10 +30,11 @@ export function parseEvents(text: string) {
 					return [name, rest.join(': ')];
 				}),
 			);
+			const data: unknown = JSON.parse(fields.data);
 			return HostEventSchema.parse({
 				event: fields.event,
 				id: fields.id,
-				data: JSON.parse(fields.data),
+				data,
 			});
 		});
 }

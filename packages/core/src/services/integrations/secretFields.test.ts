@@ -385,7 +385,7 @@ describe('sealConfig / openConfig / redactConfig', () => {
 		const err = await sealConfig({
 			schema,
 			paths,
-			authoring: bad as unknown as Record<string, unknown>,
+			authoring: bad,
 			seal: fakeSeal(),
 		}).catch((e: unknown) => e);
 		expect(err).toBeInstanceOf(ValidationError);

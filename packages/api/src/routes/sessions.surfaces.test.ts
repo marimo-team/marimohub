@@ -37,13 +37,13 @@ describe('Session surface routes', () => {
 			{ name: 'Owned', description: 'd' },
 			ACTOR,
 		);
-		pid = project.id as ProjectId;
+		pid = project.id;
 		const notebook = await services.notebooks.createNotebook(
 			pid,
 			{ title: 'NB', description: 'd', code: 'import marimo as mo' },
 			ACTOR,
 		);
-		nid = notebook.id as NotebookId;
+		nid = notebook.id;
 		owner = createTestApi({ bucket, userId: ACTOR, compute: makeFakeCompute() }).request;
 	});
 

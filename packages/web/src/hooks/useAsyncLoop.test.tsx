@@ -55,9 +55,9 @@ it('aborts replaced work, resets state, and ignores late rejection', async () =>
 		.mockReturnValueOnce(first.promise)
 		.mockResolvedValueOnce(null);
 	const onError = vi.fn();
-	const { rerender } = renderHook(
+	const { rerender } = renderHook<void, { key: string | null }>(
 		({ key }) => useAsyncLoop({ key, initial: 0, delay: () => 100, step, onError }),
-		{ initialProps: { key: 'one' as string | null } },
+		{ initialProps: { key: 'one' } },
 	);
 	await advance(100);
 	const signal = step.mock.calls[0][1];
@@ -95,10 +95,10 @@ it('disables pending work and starts fresh when the same key is enabled again', 
 		.mockReturnValueOnce(old.promise)
 		.mockResolvedValue(null);
 	const onError = vi.fn();
-	const { rerender } = renderHook(
+	const { rerender } = renderHook<void, { key: string | null }>(
 		({ key }) => useAsyncLoop({ key, initial: 0, delay: () => 100, step, onError }),
 		{
-			initialProps: { key: 'one' as string | null },
+			initialProps: { key: 'one' },
 		},
 	);
 	await advance(100);

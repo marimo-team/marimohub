@@ -36,7 +36,7 @@ describe('Azure guarded HTTP client', () => {
 
 	it('keeps download cancellation linked after response headers arrive', async () => {
 		const requestController = new AbortController();
-		const client = guardedHttpClient(resolver, (async (_input, init) => {
+		const client = guardedHttpClient(resolver, async (_input, init) => {
 			return new Response(
 				new ReadableStream({
 					start(controller) {
@@ -47,7 +47,7 @@ describe('Azure guarded HTTP client', () => {
 				}),
 				{ status: 200 },
 			);
-		}) as typeof fetch);
+		});
 		const response = await client.sendRequest(
 			request({ abortSignal: requestController.signal, streamResponseStatusCodes: new Set([200]) }),
 		);
@@ -67,12 +67,10 @@ describe('Azure guarded HTTP client', () => {
 			},
 			cancel,
 		});
-		const client = guardedHttpClient(
-			resolver,
-			(async () => new Response(response)) as typeof fetch,
-			undefined,
-			{ metadataMaxResponseBytes: 4, listMaxResponseBytes: 1024 },
-		);
+		const client = guardedHttpClient(resolver, async () => new Response(response), undefined, {
+			metadataMaxResponseBytes: 4,
+			listMaxResponseBytes: 1024,
+		});
 
 		await expect(client.sendRequest(request())).rejects.toMatchObject({ code: 'unsupported' });
 		expect(cancel).toHaveBeenCalledOnce();
@@ -81,7 +79,7 @@ describe('Azure guarded HTTP client', () => {
 	it('bounds list responses with the list cap instead of the metadata cap', async () => {
 		const client = guardedHttpClient(
 			resolver,
-			(async () => new Response('<EnumerationResults></EnumerationResults>')) as typeof fetch,
+			async () => new Response('<EnumerationResults></EnumerationResults>'),
 			undefined,
 			{ metadataMaxResponseBytes: 4, listMaxResponseBytes: 1024 },
 		);

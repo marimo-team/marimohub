@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Small authenticated control agent for a private ECS Fargate task."""
+"""Small authenticated control agent for a private sandbox."""
 
 from __future__ import annotations
 
@@ -10,10 +10,13 @@ import http.server
 import json
 import os
 import secrets
+import selectors
 import signal
 import socket
+import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -26,6 +29,8 @@ MAX_BODY_BYTES = 40 * 1024 * 1024
 MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_WRITE_BATCH_BYTES = 8 * 1024 * 1024
 MAX_OUTPUT_BYTES = ((MAX_FILE_BYTES + 2) // 3) * 4
+MAX_SHELL_BODY_BYTES = 90 * 1024 * 1024
+MAX_SHELL_OUTPUT_BYTES = 96 * 1024 * 1024
 MAX_LOG_BYTES = 64 * 1024
 
 
@@ -64,22 +69,47 @@ def _kill_group(process: subprocess.Popen[Any], sig: int = signal.SIGTERM) -> No
         return
 
 
-def _wait_process(process: subprocess.Popen[Any], timeout: float) -> int:
-    try:
-        return process.wait(timeout=None if timeout == 0 else timeout)
-    except subprocess.TimeoutExpired:
-        _kill_group(process, signal.SIGKILL)
-        process.wait()
-        return 124
+def _command_output(
+    process: subprocess.Popen[bytes], timeout: float, limit: int
+) -> tuple[int, bytes, bytes, bool]:
+    if process.stdout is None or process.stderr is None:
+        raise AgentError(500, "could not capture command output")
+    deadline = time.monotonic() + timeout if timeout else None
+    output, error = bytearray(), bytearray()
+    truncated = False
+    with process.stdout, process.stderr, selectors.DefaultSelector() as pipes:
+        pipes.register(process.stdout, selectors.EVENT_READ, output)
+        pipes.register(process.stderr, selectors.EVENT_READ, error)
+        try:
+            while pipes.get_map():
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    raise subprocess.TimeoutExpired(process.args, timeout)
+                # epoll accepts a signed 32-bit millisecond timeout.
+                interval = min(remaining, 86_400) if remaining is not None else None
+                for key, _ in pipes.select(interval):
+                    chunk = os.read(key.fd, 64 * 1024)
+                    if not chunk:
+                        pipes.unregister(key.fd)
+                        continue
+                    available = limit - len(key.data)
+                    key.data.extend(chunk[:available])
+                    truncated |= len(chunk) > available
+            remaining = None if deadline is None else max(0, deadline - time.monotonic())
+            code = process.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            # Reap an exited group leader before checking for surviving children.
+            process.poll()
+            _kill_group(process, signal.SIGKILL)
+            process.wait()
+            code = 124
+    return code, bytes(output), bytes(error), truncated
 
 
-class _BoundedCapture:
-    def __init__(self, stream: Any, limit: int, keep_tail: bool):
+class _LogTail:
+    def __init__(self, stream: Any):
         self._stream = stream
-        self._limit = limit
-        self._keep_tail = keep_tail
         self._data = bytearray()
-        self._truncated = False
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._drain, daemon=True)
         self._thread.start()
@@ -88,32 +118,17 @@ class _BoundedCapture:
         try:
             while chunk := self._stream.read1(64 * 1024):
                 with self._lock:
-                    if self._keep_tail:
-                        self._data.extend(chunk)
-                        excess = len(self._data) - self._limit
-                        if excess > 0:
-                            self._truncated = True
-                            del self._data[:excess]
-                    else:
-                        remaining = self._limit - len(self._data)
-                        if len(chunk) > remaining:
-                            self._truncated = True
-                        if remaining > 0:
-                            self._data.extend(chunk[:remaining])
+                    self._data.extend(chunk)
+                    del self._data[:-MAX_LOG_BYTES]
         finally:
             self._stream.close()
 
-    def wait(self, timeout: float | None = None) -> bool:
-        self._thread.join(timeout)
-        return not self._thread.is_alive()
+    def wait(self) -> None:
+        self._thread.join()
 
     def read(self) -> bytes:
         with self._lock:
             return bytes(self._data)
-
-    def truncated(self) -> bool:
-        with self._lock:
-            return self._truncated
 
 
 class ProcessTable:
@@ -187,8 +202,8 @@ class ProcessTable:
             raise AgentError(500, "could not capture process output")
         item = {
             "process": process,
-            "stdout_capture": _BoundedCapture(process.stdout, MAX_LOG_BYTES, True),
-            "stderr_capture": _BoundedCapture(process.stderr, MAX_LOG_BYTES, True),
+            "stdout_capture": _LogTail(process.stdout),
+            "stderr_capture": _LogTail(process.stderr),
             "capture_lock": threading.Lock(),
         }
         conflicting = False
@@ -294,48 +309,53 @@ class AgentState:
             self.forced.update(forced)
             self.defaults.update(defaults)
 
-    def execute(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, payload: dict[str, Any], shell: bool = False) -> dict[str, Any]:
         command = payload.get("command")
         if not isinstance(command, str) or not command:
             raise AgentError(400, "command is required")
-        cwd = payload.get("cwd", "/workspace")
+        cwd = os.getcwd() if shell else payload.get("cwd", "/workspace")
         if not isinstance(cwd, str):
             raise AgentError(400, "cwd must be a string")
+        limit = MAX_OUTPUT_BYTES
+        if shell:
+            requested = payload.get("maxOutputBytes", MAX_SHELL_OUTPUT_BYTES)
+            if type(requested) is not int or requested < 0:
+                raise AgentError(400, "invalid output limit")
+            limit = min(requested, MAX_SHELL_OUTPUT_BYTES)
         timeout = _bounded_timeout(payload.get("timeoutMs"))
+        input_file = None
         try:
+            if shell and "stdinBase64" in payload:
+                try:
+                    data = base64.b64decode(payload["stdinBase64"], validate=True)
+                except (ValueError, TypeError) as exc:
+                    raise AgentError(400, "invalid command input") from exc
+                input_file = tempfile.TemporaryFile()
+                input_file.write(data)
+                input_file.seek(0)
             process = subprocess.Popen(
-                ["sh", "-lc", command],
+                ["sh", "-lc" if not shell or payload.get("login") else "-c", command],
                 cwd=cwd,
                 env=self.environment(payload.get("env")),
-                stdin=subprocess.DEVNULL,
+                stdin=input_file if input_file else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 start_new_session=True,
             )
         except OSError as exc:
             raise AgentError(400, f"could not execute command: {exc.strerror or 'spawn failed'}") from exc
-        if process.stdout is None or process.stderr is None:
-            raise AgentError(500, "could not capture command output")
-        stdout_capture = _BoundedCapture(process.stdout, MAX_OUTPUT_BYTES, False)
-        stderr_capture = _BoundedCapture(process.stderr, MAX_OUTPUT_BYTES, False)
-        deadline = time.monotonic() + timeout if timeout else None
-        code = _wait_process(process, timeout)
-        for capture in (stdout_capture, stderr_capture):
-            remaining = max(0, deadline - time.monotonic()) if deadline is not None else None
-            if not capture.wait(remaining):
-                # Descendants can retain the pipes after the command's shell exits.
-                _kill_group(process, signal.SIGKILL)
-                code = 124
-                capture.wait()
-        if stdout_capture.truncated() or stderr_capture.truncated():
+        finally:
+            if input_file is not None:
+                input_file.close()
+        code, output, error, truncated = _command_output(process, timeout, limit)
+        if truncated:
             return {
                 "success": False,
                 "exitCode": code,
                 "stdout": "",
                 "stderr": "command output exceeds the agent limit",
+                "truncated": True,
             }
-        output = stdout_capture.read()
-        error = stderr_capture.read()
         return {
             "success": code == 0,
             "exitCode": code,
@@ -368,7 +388,7 @@ class AgentHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _body(self) -> dict[str, Any]:
+    def _body(self, limit: int = MAX_BODY_BYTES) -> dict[str, Any]:
         value = self.headers.get("Content-Length")
         if value is None:
             raise AgentError(411, "Content-Length is required")
@@ -376,7 +396,7 @@ class AgentHandler(http.server.BaseHTTPRequestHandler):
             length = int(value)
         except ValueError as exc:
             raise AgentError(400, "invalid Content-Length") from exc
-        if length < 0 or length > MAX_BODY_BYTES:
+        if length < 0 or length > limit:
             raise AgentError(413, "request body exceeds the agent limit")
         raw = self.rfile.read(length)
         if len(raw) != length:
@@ -397,7 +417,10 @@ class AgentHandler(http.server.BaseHTTPRequestHandler):
         self._auth()
         path, _, query = self.path.partition("?")
         if method == "GET" and path == "/health":
-            self._json(200, {"ok": True, "protocolVersion": PROTOCOL_VERSION, "agentVersion": "1"})
+            self._json(200, {"ok": True, "protocolVersion": PROTOCOL_VERSION, "agentVersion": "1", "shellExec": True})
+            return
+        if method == "POST" and path == "/shell":
+            self._json(200, self.state.execute(self._body(MAX_SHELL_BODY_BYTES), shell=True))
             return
         if method == "POST" and path in {"/exec", "/exec-stream"}:
             self._json(200, self.state.execute(self._body()))
@@ -550,19 +573,36 @@ class AgentHandler(http.server.BaseHTTPRequestHandler):
 
 
 class AgentServer(http.server.ThreadingHTTPServer):
-    def __init__(self, address: tuple[str, int], state: AgentState):
+    def __init__(
+        self, address: tuple[str, int], state: AgentState, *, tls_context: ssl.SSLContext | None = None
+    ):
+        self.address_family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
         super().__init__(address, AgentHandler)
+        if tls_context:
+            self.socket = tls_context.wrap_socket(
+                self.socket, server_side=True, do_handshake_on_connect=False
+            )
         self.state = state
         self.daemon_threads = True
 
 
-def run_server(host: str = "0.0.0.0", port: int | None = None, token: str | None = None) -> None:
+def pod_tls_context(token: str) -> ssl.SSLContext:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
+    context.set_ciphers("ECDHE-PSK-CHACHA20-POLY1305")
+    key = bytes.fromhex(token)
+    context.set_psk_server_callback(lambda identity: key if identity == "marimohub" else b"")
+    return context
+
+
+def run_server(
+    host: str = "0.0.0.0", port: int | None = None, token: str | None = None, *, pod: bool = False
+) -> None:
     selected_port = port if port is not None else int(os.environ.get("MARIMOHUB_AGENT_PORT", "2717"))
-    server = AgentServer((host, selected_port), AgentState(token))
-    try:
+    state = AgentState(token)
+    context = pod_tls_context(state.token) if pod else None
+    with AgentServer((host, selected_port), state, tls_context=context) as server:
         server.serve_forever()
-    finally:
-        server.server_close()
 
 
 def check_health(host: str = "127.0.0.1", port: int | None = None, token: str | None = None) -> bool:
@@ -587,13 +627,17 @@ def check_health(host: str = "127.0.0.1", port: int | None = None, token: str | 
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--token-fd":
+    if len(sys.argv) == 3 and sys.argv[1] in {"--token-fd", "--pod-token-fd"}:
         with os.fdopen(int(sys.argv[2]), "rb") as token_stream:
             inherited_token = token_stream.read().decode("utf-8")
-        run_server(token=inherited_token)
+        if sys.argv[1] == "--pod-token-fd":
+            run_server(host=os.environ["MARIMOHUB_AGENT_BIND_IP"], token=inherited_token, pod=True)
+        else:
+            run_server(token=inherited_token)
         raise SystemExit(0)
-    if sys.argv[1:]:
-        raise SystemExit("usage: fargate_agent.py")
+    use_init = sys.argv[1:] == ["--init"]
+    if sys.argv[1:] and not use_init:
+        raise SystemExit("usage: fargate_agent.py [--init]")
     token = os.environ.get("MARIMOHUB_AGENT_TOKEN", "")
     encoded_token = token.encode("utf-8")
     if len(encoded_token) > 4096:
@@ -608,10 +652,11 @@ if __name__ == "__main__":
         environment = dict(os.environ)
         environment.pop("MARIMOHUB_AGENT_TOKEN", None)
         environment.pop("MARIMOHUB_AGENT_SECRET", None)
-        os.execve(
-            sys.executable,
-            [sys.executable, os.path.abspath(__file__), "--token-fd", str(token_fd)],
-            environment,
-        )
+        token_flag = "--pod-token-fd" if use_init else "--token-fd"
+        command = [sys.executable, os.path.abspath(__file__), token_flag, str(token_fd)]
+        # PID 1's initial environment is visible through /proc even after unsetenv.
+        if use_init:
+            command = ["/usr/bin/tini", "--", *command]
+        os.execve(command[0], command, environment)
     finally:
         os.close(token_fd)

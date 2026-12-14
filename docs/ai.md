@@ -95,8 +95,9 @@ Only the person who starts a conversation can read or change it. Service account
 Attach up to four files per message (1.5 MiB each) with the paperclip, drag and drop, or paste.
 Click a thumbnail to enlarge an image. Chat sends PNG, JPEG, and WebP images to the model.
 
-Preview CSV and JSON in chat. With your approval, chat copies CSV, JSON, Parquet, or Excel files
-to a temporary path in a notebook session. Deleting the conversation removes its stored attachments.
+Preview CSV and JSON in chat. With your approval, chat can copy CSV, JSON, Parquet, or Excel
+files to a temporary path in a running notebook edit session. Deleting the conversation removes
+the chat copies.
 
 Chat can launch a new notebook and run its pending cells if you approve the required tools.
 Ask chat to leave it unrun to keep the notebook closed.

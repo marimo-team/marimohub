@@ -15,7 +15,7 @@
 		"build": "vp pack",
 		"check": "vp check",
 		"test": "vp run test:vitest",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "tsrs --noEmit"
 	},
 	"dependencies": {
 		"@marimo-hub/core": "workspace:*"

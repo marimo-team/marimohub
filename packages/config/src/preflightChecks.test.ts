@@ -325,7 +325,7 @@ describe('compute check', () => {
 				},
 			} as never,
 		});
-		const { by } = await run({ MARIMOHUB_COMPUTE_BACKEND: backend } as Env, deps);
+		const { by } = await run({ MARIMOHUB_COMPUTE_BACKEND: backend }, deps);
 
 		expect(by('compute')).toMatchObject({
 			status: 'fail',
@@ -599,7 +599,7 @@ describe('ai.upstream check', () => {
 				model: 'm',
 				signingSecret: 's',
 				...overrides,
-			} as ApiDeps['ai'],
+			},
 		});
 	const upstream = (status: number) =>
 		vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status }));

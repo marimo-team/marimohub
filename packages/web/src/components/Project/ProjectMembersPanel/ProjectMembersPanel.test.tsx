@@ -506,9 +506,9 @@ describe('ProjectMembersPanel — admin', () => {
 		await renderPanel('manager');
 
 		expect(screen.getByRole('combobox', { name: `Role for ${INVITED}` })).toBeInTheDocument();
-		const newRole = screen.getByRole('combobox', {
+		const newRole = screen.getByRole<HTMLSelectElement>('combobox', {
 			name: 'New member role',
-		}) as HTMLSelectElement;
+		});
 		expect([...newRole.options].map((option) => option.value)).toEqual([
 			'app-user',
 			'viewer',
@@ -574,7 +574,7 @@ describe('ProjectMembersPanel — admin', () => {
 	});
 
 	it('describes an open deployment (default_role editor)', async () => {
-		makeFetch({ capabilities: { ...CAPABILITIES, default_role: 'editor' } as Capabilities });
+		makeFetch({ capabilities: { ...CAPABILITIES, default_role: 'editor' } });
 		await renderPanel('admin');
 		expect(await screen.findByText(/Your default access: Editor/)).toBeInTheDocument();
 	});
@@ -676,7 +676,7 @@ describe('ProjectMembersPanel — current access', () => {
 				groups: [],
 				can_create_projects: true,
 			},
-			capabilities: { ...CAPABILITIES, default_role: 'editor' } as Capabilities,
+			capabilities: { ...CAPABILITIES, default_role: 'editor' },
 			directory: { ...DIRECTORY, [NINA.id]: NINA },
 		});
 		await renderPanel('editor');
@@ -732,7 +732,7 @@ describe('ProjectMembersPanel — current access', () => {
 			capabilities: {
 				...CAPABILITIES,
 				viewer_mode: 'ephemeral-sandbox',
-			} as Capabilities,
+			},
 			directory: {
 				...DIRECTORY,
 				'u-invitee': { id: 'u-invitee', email: INVITED, name: 'Pending Person' },
@@ -917,7 +917,7 @@ describe('project default access', () => {
 	);
 
 	it('shows project access instead of deployment access and hides editing from viewers', async () => {
-		makeFetch({ capabilities: { ...CAPABILITIES, default_role: 'editor' } as Capabilities });
+		makeFetch({ capabilities: { ...CAPABILITIES, default_role: 'editor' } });
 		await renderPanel('viewer', { default_role: 'none' });
 		expect(screen.getByText(/This project is members-only/)).toBeInTheDocument();
 		expect(

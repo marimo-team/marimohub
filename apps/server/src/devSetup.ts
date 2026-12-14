@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ApiDeps } from '@marimo-hub/api';
@@ -27,30 +27,31 @@ const DEV_USER = {
 	name: 'Local Dev Super Admin',
 } as const;
 
-function readDevKek(kekPath: string): string | undefined {
-	try {
-		return readFileSync(kekPath, 'utf8').trim() || undefined;
-	} catch {
-		return undefined;
-	}
+function readDevKek(kekPath: string): string {
+	const key = readFileSync(kekPath, 'utf8').trim();
+	if (!key) throw new Error(`Empty persisted development secrets key at ${kekPath}`);
+	return key;
 }
 
-// A committed KEK would let anyone with the source decrypt persisted dev
-// secrets, so generate a random one instead. Ephemeral storage gets a
-// per-process key; MARIMOHUB_DEV_PERSIST needs the same key across restarts,
-// so it is kept in the gitignored .context dir (created once, `wx` so a
-// concurrent startup keeps the winner's key).
 function devSecretsKek(durableStorage: boolean, kekPath: string): string {
 	if (!durableStorage) return randomBytes(32).toString('base64');
-	const existing = readDevKek(kekPath);
-	if (existing) return existing;
-	const kek = randomBytes(32).toString('base64');
-	mkdirSync(dirname(kekPath), { recursive: true });
 	try {
-		writeFileSync(kekPath, `${kek}\n`, { flag: 'wx', mode: 0o600 });
-		return kek;
-	} catch {
-		return readDevKek(kekPath) ?? kek;
+		return readDevKek(kekPath);
+	} catch (error) {
+		if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+	}
+	mkdirSync(dirname(kekPath), { recursive: true });
+	using staging = mkdtempDisposableSync(`${kekPath}-`);
+	const stagedKey = join(staging.path, 'key');
+	const key = randomBytes(32).toString('base64');
+	writeFileSync(stagedKey, `${key}\n`, { mode: 0o600 });
+	try {
+		// Publish the complete key only if another process hasn't already won.
+		linkSync(stagedKey, kekPath);
+		return key;
+	} catch (error) {
+		if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+		return readDevKek(kekPath);
 	}
 }
 

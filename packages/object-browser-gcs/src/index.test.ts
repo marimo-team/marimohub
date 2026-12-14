@@ -51,7 +51,7 @@ describe('GCS object browser', () => {
 				nextPageToken: 'opaque',
 			});
 		};
-		const page = await browser(fetchImpl as typeof fetch).listObjects(source, context, {
+		const page = await browser(fetchImpl).listObjects(source, context, {
 			bucket: 'lake',
 			prefix: 'folder/',
 			limit: 2,
@@ -64,7 +64,7 @@ describe('GCS object browser', () => {
 		);
 		expect(page.next_cursor).not.toBeNull();
 		await expect(
-			browser(fetchImpl as typeof fetch).listObjects(source, context, {
+			browser(fetchImpl).listObjects(source, context, {
 				bucket: 'lake',
 				prefix: 'folder/',
 				limit: 2,
@@ -74,32 +74,32 @@ describe('GCS object browser', () => {
 	});
 
 	it('sanitizes malformed and denied provider responses', async () => {
-		const denied = browser((async (input: URL | RequestInfo) => {
+		const denied = browser(async (input: URL | RequestInfo) => {
 			if (String(input).includes('metadata.google.internal')) {
 				return Response.json({ access_token: 'token', expires_in: 3600 });
 			}
 			return new Response('secret-provider-detail', { status: 403 });
-		}) as typeof fetch);
+		});
 		await expect(denied.listObjects(source, context, { bucket: 'lake', limit: 1 })).rejects.toEqual(
 			expect.objectContaining({ code: 'access_denied', message: 'Access to GCS was denied.' }),
 		);
 
-		const malformed = browser((async (input: URL | RequestInfo) => {
+		const malformed = browser(async (input: URL | RequestInfo) => {
 			if (String(input).includes('metadata.google.internal')) {
 				return Response.json({ access_token: 'token', expires_in: 3600 });
 			}
 			return Response.json({ items: 'not-an-array' });
-		}) as typeof fetch);
+		});
 		await expect(
 			malformed.listObjects(source, context, { bucket: 'lake', limit: 1 }),
 		).rejects.toEqual(expect.objectContaining({ code: 'unavailable' }));
 
-		const malformedItem = browser((async (input: URL | RequestInfo) => {
+		const malformedItem = browser(async (input: URL | RequestInfo) => {
 			if (String(input).includes('metadata.google.internal')) {
 				return Response.json({ access_token: 'token', expires_in: 3600 });
 			}
 			return Response.json({ items: [{}] });
-		}) as typeof fetch);
+		});
 		await expect(
 			malformedItem.listObjects(source, context, { bucket: 'lake', limit: 1 }),
 		).rejects.toEqual(
@@ -184,7 +184,7 @@ describe('GCS object browser', () => {
 				nextPageToken: 'older',
 			});
 		};
-		const page = await browser(fetchImpl as typeof fetch).listVersions(source, context, {
+		const page = await browser(fetchImpl).listVersions(source, context, {
 			bucket: 'lake',
 			key: 'report.csv',
 			limit: 2,
@@ -289,7 +289,7 @@ describe('GCS object uploads', () => {
 			type: 'pkcs8',
 		});
 		const requests: RequestInit[] = [];
-		const target = browser((async (url, init) => {
+		const target = browser(async (url, init) => {
 			if (String(url) === 'https://oauth2.googleapis.com/token')
 				return Response.json({ access_token: 'service-token', expires_in: 3600 });
 			requests.push(init!);
@@ -301,7 +301,7 @@ describe('GCS object uploads', () => {
 				status: requests.length === 2 ? 308 : 200,
 				headers: requests.length === 2 ? { range: 'bytes=0-8388607' } : {},
 			});
-		}) as typeof fetch);
+		});
 		const writable: GcsObjectStoreSource = {
 			...source,
 			allow_write: true,

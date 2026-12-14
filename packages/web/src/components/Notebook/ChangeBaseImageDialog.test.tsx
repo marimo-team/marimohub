@@ -154,7 +154,7 @@ describe('ChangeBaseImageDialog', () => {
 			}
 			throw new Error(`unexpected fetch: ${init?.method} ${url}`);
 		});
-		renderDialog(fetchImpl as ReturnType<typeof makeFetch>);
+		renderDialog(fetchImpl);
 
 		await screen.findByRole('radio', { name: /Default/ });
 		await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled());

@@ -17,3 +17,15 @@ The local stderr file retains those bytes until the pod is deleted.
 
 Raw stderr can contain user data and duplicate records sent through OTLP.
 Retention after pod deletion depends on an external log collector.
+
+## Local HTTP acceptance test
+
+With Docker, Minikube, kubectl, and workspace dependencies installed, run from the repository root:
+
+```sh
+minikube start -p mh-acceptance --driver=docker --cni=calico --keep-context
+examples/kubernetes/http-control/acceptance-test.sh mh-acceptance
+minikube delete -p mh-acceptance
+```
+
+The test needs a fresh profile so it can create the example namespaces. It runs the real adapter as the hub ServiceAccount, checks marimo health through the kernel Service, reconnects, and checks that the NetworkPolicy blocks control traffic from a sibling kernel.

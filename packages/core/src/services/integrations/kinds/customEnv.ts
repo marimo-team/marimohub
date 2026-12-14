@@ -22,7 +22,7 @@ const customEnvConfig = z.strictObject({
 			}),
 		)
 		.refine((items) => new Set(items.map(({ name }) => name)).size === items.length, {
-			message: 'Duplicate secret environment variable name',
+			error: 'Duplicate secret environment variable name',
 		})
 		.meta({ 'x-unique-by': 'name' })
 		.default([])
@@ -39,7 +39,7 @@ const customEnvConfig = z.strictObject({
 			}),
 		)
 		.refine((items) => new Set(items.map(({ name }) => name)).size === items.length, {
-			message: 'Duplicate JSON secret bundle name',
+			error: 'Duplicate JSON secret bundle name',
 		})
 		.meta({ 'x-unique-by': 'name' })
 		.default([])

@@ -12,7 +12,6 @@ import {
 	CWSandboxConfigurationError,
 	CWSandboxValidationError,
 } from '@coreweave/cwsandbox';
-import type { SandboxInfo } from '@coreweave/cwsandbox';
 import {
 	encodeFileWriteBatch,
 	NOT_A_DIRECTORY_EXIT_CODE,
@@ -2535,7 +2534,7 @@ describe('CoreWeaveCompute', () => {
 				},
 				fromId: async (id) => bareSandbox(id),
 				list: async () => ({
-					sandboxes: [{ sandboxId: 'cw-dead', status: 'terminated' } as SandboxInfo],
+					sandboxes: [{ sandboxId: 'cw-dead', status: 'terminated' }],
 				}),
 				delete: async () => {},
 			};

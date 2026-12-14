@@ -16,6 +16,7 @@ import { validateServerEnv } from './env';
 import { startServerLifecycle } from './serverLifecycle';
 import { logEvent } from './log';
 import { fanoutMetrics, OtelMetrics, WideEventMetrics } from './metrics';
+import { chatFeedbackExporter } from './chatFeedbackExporter';
 import { exportChatTrace } from './chatTraceExporter';
 import { buildVersion, startOtel } from './otel';
 import { onceAsync, settleAllWithin } from './promise';
@@ -178,8 +179,10 @@ export async function bootstrap(
 				await prepareDeps?.(deps);
 				if (validatedEnv.MARIMOHUB_SKILLS_DIR !== undefined)
 					deps.deploymentSkills = await readDeploymentSkills(validatedEnv.MARIMOHUB_SKILLS_DIR);
-				if (validatedEnv.OTEL_SDK_DISABLED?.toLowerCase() !== 'true')
+				if (validatedEnv.OTEL_SDK_DISABLED?.toLowerCase() !== 'true') {
+					deps.chatFeedbackExporter = chatFeedbackExporter;
 					deps.exportChatTrace = exportChatTrace;
+				}
 				deps.sandbox.thumbnailDeadline = () => thumbnailDeadline;
 				// Installed for metrics-only mode too: RED metrics still record, spans don't.
 				const tracing = otel

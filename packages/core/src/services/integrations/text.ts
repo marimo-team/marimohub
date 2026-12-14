@@ -8,7 +8,7 @@ export function textFileContent(
 ) {
 	return boundedText(TEXT_FILE_MAX_BYTES, description)
 		.min(1)
-		.refine((value) => value.trim().length > 0 && !value.includes('\0'), { message });
+		.refine((value) => value.trim().length > 0 && !value.includes('\0'), { error: message });
 }
 
 export function boundedText(bytes: number, description: string) {
@@ -16,7 +16,7 @@ export function boundedText(bytes: number, description: string) {
 		.string()
 		.max(bytes)
 		.refine((value) => new TextEncoder().encode(value).length <= bytes, {
-			message: `Must be at most ${bytes} UTF-8 bytes`,
+			error: `Must be at most ${bytes} UTF-8 bytes`,
 		})
 		.meta({
 			'x-max-utf8-bytes': bytes,

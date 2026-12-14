@@ -1284,6 +1284,23 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	'/api/v1/projects/{pid}/conversations/{cid}/messages/{mid}/rating': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		get?: never;
+		/** Set or clear your rating on an assistant reply */
+		put: operations['conversations.rateMessage'];
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	'/api/v1/projects/{pid}/conversations/{cid}/attachments/{fileId}': {
 		parameters: {
 			query?: never;
@@ -2233,6 +2250,23 @@ export interface paths {
 		head?: never;
 		/** Update an integration (manager only); a config change appends a version */
 		patch: operations['integrations.project.update'];
+		trace?: never;
+	};
+	'/api/v1/projects/{pid}/integrations/{iid}/inherited-settings': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		/** Read active inherited agent settings (project manager only) */
+		get: operations['integrations.project.inherited-settings'];
+		put?: never;
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
 		trace?: never;
 	};
 	'/api/v1/projects/{pid}/integrations/{iid}/versions': {
@@ -3222,6 +3256,7 @@ export interface components {
 			};
 			chat: {
 				available: boolean;
+				feedback?: boolean;
 			};
 			data_browser: {
 				available: boolean;
@@ -15014,6 +15049,98 @@ export interface operations {
 			};
 		};
 	};
+	'conversations.rateMessage': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path: {
+				pid: string;
+				cid: string;
+				mid: string;
+			};
+			cookie?: never;
+		};
+		requestBody: {
+			content: {
+				'application/json': {
+					/** @enum {string|null} */
+					rating: 'up' | 'down' | null;
+				};
+			};
+		};
+		responses: {
+			/** @description Saved rating */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data: {
+							/** @enum {string|null} */
+							rating: 'up' | 'down' | null;
+						};
+					};
+				};
+			};
+			/** @description Bad request */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Conflict */
+			409: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
 	'conversations.attachment': {
 		parameters: {
 			query?: never;
@@ -15185,6 +15312,8 @@ export interface operations {
 									/** @enum {string} */
 									role: 'user' | 'assistant';
 									metadata: {
+										/** @enum {string} */
+										rating?: 'up' | 'down';
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -15395,6 +15524,8 @@ export interface operations {
 									/** @enum {string} */
 									role: 'user' | 'assistant';
 									metadata: {
+										/** @enum {string} */
+										rating?: 'up' | 'down';
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -15678,6 +15809,8 @@ export interface operations {
 									/** @enum {string} */
 									role: 'user' | 'assistant';
 									metadata: {
+										/** @enum {string} */
+										rating?: 'up' | 'down';
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -15908,6 +16041,8 @@ export interface operations {
 									/** @enum {string} */
 									role: 'user' | 'assistant';
 									metadata: {
+										/** @enum {string} */
+										rating?: 'up' | 'down';
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -16124,6 +16259,8 @@ export interface operations {
 									/** @enum {string} */
 									role: 'user' | 'assistant';
 									metadata: {
+										/** @enum {string} */
+										rating?: 'up' | 'down';
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -16563,6 +16700,8 @@ export interface operations {
 									/** @enum {string} */
 									role: 'user' | 'assistant';
 									metadata: {
+										/** @enum {string} */
+										rating?: 'up' | 'down';
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -22744,6 +22883,115 @@ export interface operations {
 			};
 			/** @description Precondition failed (If-Match did not match the current version) */
 			412: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Request body too large */
+			413: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Internal server error */
+			500: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Service unavailable */
+			503: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
+	'integrations.project.inherited-settings': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path: {
+				pid: string;
+				iid: string;
+			};
+			cookie?: never;
+		};
+		requestBody?: never;
+		responses: {
+			/** @description Inherited settings */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data:
+							| {
+									/** @enum {string} */
+									kind: 'agent_context';
+									instructions?: string;
+									skills?: {
+										name: string;
+										content: string;
+									}[];
+							  }
+							| {
+									/** @enum {string} */
+									kind: 'mcp_server';
+									allowed_tools?: {
+										name: string;
+									}[];
+									send_user_identity?: boolean;
+							  };
+					};
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
 				headers: {
 					[name: string]: unknown;
 				};

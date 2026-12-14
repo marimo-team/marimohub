@@ -38,6 +38,8 @@ export const projectKeys = {
 	integrations: (projectId: string) => [...projectKeys.all, 'integrations', projectId] as const,
 	integration: (projectId: string, integrationId: string) =>
 		[...projectKeys.all, 'integrations', projectId, integrationId] as const,
+	inheritedSettings: (pid: string, iid: string) =>
+		[...projectKeys.integration(pid, iid), 'inherited-settings'] as const,
 };
 
 export const browseKeys = {

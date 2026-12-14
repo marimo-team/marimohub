@@ -32,7 +32,7 @@ const DAY_MS = Millis.days(1);
 const DateQuery = z
 	.string()
 	.regex(UTC_DATE_PATTERN)
-	.refine((value) => parseUtcDate(value) !== null, { message: 'Invalid UTC date' })
+	.refine((value) => parseUtcDate(value) !== null, { error: 'Invalid UTC date' })
 	.openapi({ example: '2026-07-01', description: 'UTC calendar date' });
 
 const GlobalEventQuery = PaginationQuery.extend({

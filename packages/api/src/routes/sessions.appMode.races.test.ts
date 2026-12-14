@@ -33,13 +33,13 @@ describe('Session routes (app mode) — deletion, provisioning and cap races', (
 		bucket = await createInitializedBucket();
 		const services = createServices(bucket);
 		const project = await services.projects.createProject({ name: 'P', description: 'd' }, ACTOR);
-		pid = project.id as ProjectId;
+		pid = project.id;
 		const notebook = await services.notebooks.createNotebook(
 			pid,
 			{ title: 'NB', description: 'd', code: 'import marimo as mo' },
 			ACTOR,
 		);
-		nid = notebook.id as NotebookId;
+		nid = notebook.id;
 		owner = createTestApi({ bucket, userId: ACTOR, compute: makeFakeCompute() }).request;
 	});
 
@@ -220,7 +220,7 @@ describe('Session routes (app mode) — deletion, provisioning and cap races', (
 		// both clear the count check before either writes its session record.
 		const [a, b] = await Promise.all([
 			capped('POST', sessionsPath(), { mode: 'app' }),
-			capped('POST', sessionsPath('', nb2.id as NotebookId), { mode: 'app' }),
+			capped('POST', sessionsPath('', nb2.id), { mode: 'app' }),
 		]);
 
 		expect([a.status, b.status].sort((x, y) => x - y)).toEqual([200, 429]);
@@ -231,7 +231,7 @@ describe('Session routes (app mode) — deletion, provisioning and cap races', (
 		const services = createServices(bucket);
 		const p2 = await services.projects.createProject({ name: 'P2', description: 'd' }, ACTOR);
 		const nb2 = await services.notebooks.createNotebook(
-			p2.id as ProjectId,
+			p2.id,
 			{ title: 'NB2', description: 'd', code: 'import marimo' },
 			ACTOR,
 		);

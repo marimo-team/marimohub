@@ -36,9 +36,7 @@ export default defineConfig({
 	vite: {
 		plugins: [
 			openApiArtifact,
-			// VitePress 1's bundled types predate the Vite 8 dependency override.
 			// Emits llms.txt, llms-full.txt, and a raw-markdown twin next to every page.
-			// oxlint-disable-next-line quality/no-chained-type-assertions
 			llmstxt({
 				domain: SITE,
 				// Keep the home page twin (it has real content below the hero), but drop
@@ -47,7 +45,7 @@ export default defineConfig({
 				ignoreFilesPerOutput: { llmsTxt: ['index.md'] },
 				// Mirrors srcExclude: setup/** and partials/** are @include-d into pages.
 				ignoreFiles: ['README.md', 'setup/**', 'partials/**'],
-			}) as unknown as Plugin[],
+			}),
 		],
 	},
 

@@ -60,7 +60,7 @@ const securityContext = z.object({
 					type: z.literal('Localhost'),
 					localhostProfile: nonemptyString.refine(
 						(path) => !path.startsWith('/') && !path.split('/').includes('..'),
-						{ message: 'must be a relative path without backsteps' },
+						{ error: 'must be a relative path without backsteps' },
 					),
 				})
 				.strict(),
@@ -87,13 +87,13 @@ const envVar = z
 			})
 			.strict()
 			.refine((value) => exactlyOneDefined(Object.values(value)), {
-				message: 'valueFrom requires exactly one source',
+				error: 'valueFrom requires exactly one source',
 			})
 			.optional(),
 	})
 	.strict()
 	.refine((v) => v.value === undefined || v.valueFrom === undefined, {
-		message: 'value and valueFrom are mutually exclusive',
+		error: 'value and valueFrom are mutually exclusive',
 	});
 const serviceAccountToken = z
 	.object({
@@ -106,7 +106,7 @@ const projection = z
 	.object({ serviceAccountToken: serviceAccountToken.optional() })
 	.catchall(object)
 	.refine((value) => exactlyOneDefined(Object.values(value)), {
-		message: 'projection requires exactly one source',
+		error: 'projection requires exactly one source',
 	});
 const volume = z
 	.object({
@@ -121,7 +121,7 @@ const volume = z
 	})
 	.catchall(object)
 	.refine((v) => Object.keys(v).filter((key) => key !== 'name').length === 1, {
-		message: 'volume requires exactly one source',
+		error: 'volume requires exactly one source',
 	});
 
 const container = z
@@ -144,7 +144,7 @@ const container = z
 					})
 					.strict()
 					.refine((value) => exactlyOneDefined([value.secretRef, value.configMapRef]), {
-						message: 'envFrom requires exactly one source',
+						error: 'envFrom requires exactly one source',
 					}),
 			)
 			.optional(),

@@ -410,6 +410,8 @@ components:
           properties:
             available:
               type: boolean
+            feedback:
+              type: boolean
           required:
             - available
         data_browser:
@@ -16201,12 +16203,120 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/conversations/{cid}/messages/{mid}/rating:
+    put:
+      operationId: conversations.rateMessage
+      x-cli-hidden: true
+      tags: &a6
+        - Conversations
+      summary: Set or clear your rating on an assistant reply
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+        - schema:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          required: true
+          name: cid
+          in: path
+        - schema:
+            type: string
+            minLength: 1
+            maxLength: 80
+          required: true
+          name: mid
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rating:
+                  type:
+                    - string
+                    - 'null'
+                  enum:
+                    - up
+                    - down
+                    - null
+              required:
+                - rating
+      responses:
+        '200':
+          description: Saved rating
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    properties:
+                      rating:
+                        type:
+                          - string
+                          - 'null'
+                        enum:
+                          - up
+                          - down
+                          - null
+                    required:
+                      - rating
+                required:
+                  - success
+                  - data
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/projects/{pid}/conversations/{cid}/attachments/{fileId}:
     get:
       operationId: conversations.attachment
       x-cli-hidden: true
-      tags: &a6
-        - Conversations
+      tags: *a6
       summary: Read a private conversation attachment
       parameters:
         - schema:
@@ -16449,6 +16559,11 @@ paths:
                                 metadata:
                                   type: object
                                   properties:
+                                    rating:
+                                      type: string
+                                      enum:
+                                        - up
+                                        - down
                                     attachments:
                                       type: array
                                       items:
@@ -16844,6 +16959,11 @@ paths:
                                 metadata:
                                   type: object
                                   properties:
+                                    rating:
+                                      type: string
+                                      enum:
+                                        - up
+                                        - down
                                     attachments:
                                       type: array
                                       items:
@@ -17255,6 +17375,11 @@ paths:
                                 metadata:
                                   type: object
                                   properties:
+                                    rating:
+                                      type: string
+                                      enum:
+                                        - up
+                                        - down
                                     attachments:
                                       type: array
                                       items:
@@ -17762,6 +17887,11 @@ paths:
                                 metadata:
                                   type: object
                                   properties:
+                                    rating:
+                                      type: string
+                                      enum:
+                                        - up
+                                        - down
                                     attachments:
                                       type: array
                                       items:
@@ -18167,6 +18297,11 @@ paths:
                                 metadata:
                                   type: object
                                   properties:
+                                    rating:
+                                      type: string
+                                      enum:
+                                        - up
+                                        - down
                                     attachments:
                                       type: array
                                       items:
@@ -18812,6 +18947,11 @@ paths:
                                 metadata:
                                   type: object
                                   properties:
+                                    rating:
+                                      type: string
+                                      enum:
+                                        - up
+                                        - down
                                     attachments:
                                       type: array
                                       items:
@@ -25743,6 +25883,135 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '412':
           description: Precondition failed (If-Match did not match the current version)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                description: Seconds to wait before retrying.
+                example: '5'
+              required: true
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/integrations/{iid}/inherited-settings:
+    get:
+      operationId: integrations.project.inherited-settings
+      tags:
+        - Integrations
+      summary: Read active inherited agent settings (project manager only)
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+        - schema:
+            type: string
+            pattern: ^intg-[0-9a-z]{16}$
+            example: intg-7h2k9qm4xz7rp3w8
+          required: true
+          name: iid
+          in: path
+      responses:
+        '200':
+          description: Inherited settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    oneOf:
+                      - type: object
+                        properties:
+                          kind:
+                            type: string
+                            enum:
+                              - agent_context
+                          instructions:
+                            type: string
+                          skills:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                name:
+                                  type: string
+                                content:
+                                  type: string
+                              required:
+                                - name
+                                - content
+                        required:
+                          - kind
+                      - type: object
+                        properties:
+                          kind:
+                            type: string
+                            enum:
+                              - mcp_server
+                          allowed_tools:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                name:
+                                  type: string
+                              required:
+                                - name
+                          send_user_identity:
+                            type: boolean
+                        required:
+                          - kind
+                required:
+                  - success
+                  - data
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
           content:
             application/json:
               schema:

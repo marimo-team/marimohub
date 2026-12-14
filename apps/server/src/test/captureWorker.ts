@@ -168,10 +168,11 @@ async function main() {
 	const output = await bucket.get(stored.capture(version.session_snapshot!.capture_id!).session);
 	const deps = await bucket.get(stored.deps);
 	session = await services.sessions.getSession(session.project_id, session.session_id);
+	const outputs: unknown = JSON.parse(await output!.text());
 	return {
 		code: await services.notebooks.getNotebookContent(session.project_id, session.notebook_id),
 		deps: await deps!.text(),
-		outputs: JSON.parse(await output!.text()),
+		outputs,
 		versionId: version.version_id,
 		receipt: session.last_durable_capture,
 		dirty: !!session.save_dirty,

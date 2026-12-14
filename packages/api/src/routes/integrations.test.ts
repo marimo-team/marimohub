@@ -845,12 +845,33 @@ describe('Org integrations routes', () => {
 		asUser = createTestApi({ bucket, userId: ACTOR, deps }).request;
 	});
 
-	async function createOrgPg(name = 'warehouse') {
+	async function createProject(name = 'P') {
 		return expectOk(
-			await asRoot('POST', '/org/integrations', { kind: 'postgres', name, config: PG_CONFIG }),
+			await asUser('POST', '/projects', { name, description: 'd' }),
+			'projects.create',
+			201,
+		);
+	}
+
+	async function createOrgIntegration(
+		kind: string,
+		name: string,
+		config: Record<string, unknown>,
+		request = asRoot,
+	) {
+		return expectOk(
+			await request('POST', '/org/integrations', { kind, name, config }),
 			'integrations.org.create',
 			201,
 		);
+	}
+
+	function createOrgPg() {
+		return createOrgIntegration('postgres', 'warehouse', PG_CONFIG);
+	}
+
+	function inheritedSettingsUrl(pid: string, iid: string) {
+		return `/projects/${pid}/integrations/${iid}/inherited-settings`;
 	}
 
 	it('every org route requires super admin (403 for everyone else)', async () => {
@@ -954,15 +975,132 @@ describe('Org integrations routes', () => {
 		expect(JSON.stringify(events)).not.toContain('sup3r-secret');
 	});
 
+	it('exposes only active inherited agent settings to project managers', async () => {
+		const { id: pid } = await createProject();
+		const url = (iid: string) => inheritedSettingsUrl(pid, iid);
+		const skills = [{ name: 'analytics', content: '# Analytics' }];
+		const agent = await createOrgIntegration('agent_context', 'team', {
+			instructions: 'Use polars.',
+			skills,
+			opencode_json: '{}',
+			claude_settings_json: '{}',
+		});
+		await expectError(await asUser('GET', url('intg-0000000000000000')), 404);
+		expect(
+			await expectOk(await asUser('GET', url(agent.id)), 'integrations.project.inherited-settings'),
+		).toEqual({ kind: 'agent_context', instructions: 'Use polars.', skills });
+		const mcp = await createOrgIntegration('mcp_server', 'tools', {
+			url: 'https://internal.example/mcp',
+			bearer_token: 'private',
+			allowed_tools: [{ name: 'search' }],
+			send_user_identity: true,
+		});
+		expect(
+			await expectOk(await asUser('GET', url(mcp.id)), 'integrations.project.inherited-settings'),
+		).toEqual({
+			kind: 'mcp_server',
+			allowed_tools: [{ name: 'search' }],
+			send_user_identity: true,
+		});
+		await expectError(await asUser('GET', url((await createOrgPg()).id)), 404);
+		await expectOk(await asRoot('PATCH', `/org/integrations/${mcp.id}`, { enabled: false }));
+		await expectError(await asUser('GET', url(mcp.id)), 404);
+		const local = await expectOk(
+			await asUser('POST', `/projects/${pid}/integrations`, {
+				name: 'team',
+				kind: 'agent_context',
+				config: { instructions: 'Project override' },
+			}),
+			'integrations.project.create',
+			201,
+		);
+		await expectError(await asUser('GET', url(agent.id)), 404);
+		await expectError(await asUser('GET', url(local.id)), 404);
+		await expectOk(
+			await asUser('PATCH', `/projects/${pid}/integrations/${local.id}`, { enabled: false }),
+		);
+		await expectError(await asUser('GET', url(agent.id)), 404);
+		await expectOk(await asUser('DELETE', `/projects/${pid}/integrations/${local.id}`));
+		await expectOk(await asUser('GET', url(agent.id)));
+		await expectOk(await asRoot('DELETE', `/org/integrations/${agent.id}`));
+		await expectError(await asUser('GET', url(agent.id)), 404);
+	});
+
+	it('checks the manager role on the requested project before reading inherited settings', async () => {
+		const first = await createProject('First');
+		const second = await createProject('Second');
+		const member = uid('user_member');
+		const request = createTestApi({ bucket, userId: member, deps }).request;
+		const agent = await createOrgIntegration('agent_context', 'team', {});
+		const url = (pid: string) => inheritedSettingsUrl(pid, agent.id);
+		const read = vi.spyOn(deps.integrations, 'getInheritedAgentDetail');
+		await expectOk(
+			await asUser('POST', `/projects/${first.id}/members`, { user_id: member, role: 'manager' }),
+			201,
+		);
+		await expectError(await request('GET', url(second.id)), 403);
+		for (const role of ['viewer', 'editor']) {
+			const user = uid(`user_${role}`);
+			await expectOk(
+				await asUser('POST', `/projects/${first.id}/members`, { user_id: user, role }),
+				201,
+			);
+			await expectError(
+				await createTestApi({ bucket, userId: user, deps }).request('GET', url(first.id)),
+				403,
+			);
+		}
+		expect(read).not.toHaveBeenCalled();
+		expect(
+			await expectOk(
+				await request('GET', url(first.id)),
+				'integrations.project.inherited-settings',
+			),
+		).toEqual({ kind: 'agent_context' });
+	});
+
+	it('omits external MCP credential references without resolving them', async () => {
+		const resolve = vi.fn(async () => 'private');
+		const withVault = {
+			...deps,
+			...integrationsDeps(bucket, {
+				resolvers: [
+					{
+						backend: 'vault',
+						title: 'Vault',
+						locatorPlaceholder: 'path',
+						locatorHelp: 'Secret path',
+						resolve,
+					},
+				],
+			}),
+		};
+		const root = createTestApi({ bucket, userId: ROOT, deps: withVault }).request;
+		const user = createTestApi({ bucket, userId: ACTOR, deps: withVault }).request;
+		const project = await createProject();
+		const server = await createOrgIntegration(
+			'mcp_server',
+			'tools',
+			{
+				url: 'https://internal.example/mcp',
+				bearer_token: {
+					$secret: { kind: 'reference', backend: 'vault', locator: 'org/mcp#token' },
+				},
+			},
+			root,
+		);
+		expect(
+			await expectOk(
+				await user('GET', inheritedSettingsUrl(project.id, server.id)),
+				'integrations.project.inherited-settings',
+			),
+		).toEqual({ kind: 'mcp_server' });
+		expect(resolve).not.toHaveBeenCalled();
+	});
+
 	it('project listings inherit org instances; a same-name project one marks them shadowed', async () => {
 		await createOrgPg();
-		const pid = (
-			await expectOk(
-				await asUser('POST', '/projects', { name: 'P', description: 'd' }),
-				'projects.create',
-				201,
-			)
-		).id;
+		const { id: pid } = await createProject();
 
 		let page = await expectOk(
 			await asUser('GET', `/projects/${pid}/integrations`),

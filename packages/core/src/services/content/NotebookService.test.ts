@@ -4158,7 +4158,7 @@ describe('NotebookService security labels', () => {
 					},
 					ACTOR,
 				);
-				nid = meta.id as NotebookId;
+				nid = meta.id;
 				await notebooks.synced.sync(pid, nid, {
 					repo: 'org/repo',
 					branch: 'main',

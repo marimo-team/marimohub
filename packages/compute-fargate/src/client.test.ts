@@ -70,7 +70,7 @@ describe('createFargateClient', () => {
 				],
 			},
 		});
-		const command = sdk.send.mock.calls[0]?.[0] as { input: Record<string, unknown> };
+		const command = sdk.send.mock.calls[0]?.[0];
 		expect(command.input).toMatchObject({
 			launchType: 'FARGATE',
 			startedBy: 'deployment-a',

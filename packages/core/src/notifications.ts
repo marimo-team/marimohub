@@ -2,15 +2,7 @@ import { z } from 'zod';
 import { SupportDiagnosticsSchema, SupportRequestSchema } from './support';
 import type { SupportDiagnostics } from './support';
 import { ASSIGNABLE_ROLES, ROLES } from './constants';
-import type {
-	AlertDestinationId,
-	JobId,
-	NotebookId,
-	ProjectId,
-	RunId,
-	SessionId,
-	UserId,
-} from './ids';
+import type { AlertDestinationId, NotebookId, ProjectId, SessionId, UserId } from './ids';
 import type { AuthUser } from './ports/auth';
 import {
 	AlertDestinationIdSchema,
@@ -390,9 +382,9 @@ function jobRunContent(
 		},
 		data: {
 			...notebookData(input),
-			job_id: input.job.id as JobId,
+			job_id: input.job.id,
 			job_name: input.job.name,
-			run_id: input.run.run_id as RunId,
+			run_id: input.run.run_id,
 			status: input.run.status,
 			trigger: input.run.trigger,
 			attempt: input.run.attempt,

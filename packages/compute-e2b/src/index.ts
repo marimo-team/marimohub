@@ -711,21 +711,27 @@ export function createE2bClient(
 			},
 			async runBackground(cmd, options) {
 				const h = await sbx.commands.run(cmd, { ...options, background: true });
-				return { kill: async () => void (await sbx.commands.kill?.(h.pid).catch(() => {})) };
+				return {
+					async kill() {
+						await sbx.commands.kill?.(h.pid).catch(() => {});
+					},
+				};
 			},
 		},
 		files: {
 			write: async (
 				pathOrFiles: string | readonly { path: string; data: string | ArrayBuffer }[],
 				content?: string | ArrayBuffer,
-			) =>
-				void (typeof pathOrFiles === 'string'
-					? await sbx.files.write(pathOrFiles, content!)
-					: await sbx.files.write([...pathOrFiles])),
+			) => {
+				if (typeof pathOrFiles === 'string') await sbx.files.write(pathOrFiles, content!);
+				else await sbx.files.write([...pathOrFiles]);
+			},
 			read: (path) => sbx.files.read(path),
 		},
 		getHost: (port) => sbx.getHost(port),
-		kill: async () => void (await sbx.kill()),
+		async kill() {
+			await sbx.kill();
+		},
 	});
 
 	return {

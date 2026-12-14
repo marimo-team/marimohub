@@ -130,7 +130,12 @@ export interface KubernetesResources {
 	profileLimits?: { cpu?: boolean; memory?: boolean };
 }
 
+export { DEFAULT_AGENT_PORT as CONTROL_PORT } from '@marimo-hub/compute-commons';
+export const CONTROL_AGENT = '/usr/local/bin/marimohub-sandbox-agent';
+
 export interface KubernetesConfig {
+	control?: 'exec' | 'http';
+	agentSecret?: string;
 	podTemplate?: KubernetesPodTemplate;
 	/** How the kernel is exposed. Proxy mode routes through the internal Service. */
 	exposureMode?: SandboxExposureMode;
@@ -199,6 +204,7 @@ export interface K8sExecResult {
 
 /** Everything `ensure()` needs to materialise a session's Pod/Service and optional Ingress. */
 export interface EnsureSandboxOptions {
+	httpControl?: boolean;
 	notebook?: SandboxNotebook;
 	/** Compute profile name, recorded on the Pod so resource usage can be grouped by profile. */
 	computeProfile?: string;
@@ -237,6 +243,8 @@ export interface EnsureSandboxOptions {
  * `Ready=False` must not be reported as readiness.
  */
 export interface K8sPodPhaseInfo {
+	controlSecret?: string;
+	podIP?: string;
 	managedBy?: string;
 	sandboxId?: string;
 	/** Pod phase (`Pending` | `Running` | `Succeeded` | `Failed` | `Unknown`). */
@@ -271,6 +279,7 @@ export interface K8sExecOptions {
  * seam: tests pass an in-memory fake, production passes the real client.
  */
 export interface K8sClient {
+	ensureControlSecret(name: string, uid: string, secretName: string, token: string): Promise<void>;
 	setNotebookIdentity(
 		name: string,
 		sandboxId: SandboxId,

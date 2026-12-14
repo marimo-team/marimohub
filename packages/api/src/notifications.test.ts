@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Notification, Notifier } from '@marimo-hub/core';
+import type { Notification } from '@marimo-hub/core';
 import {
 	BROADCAST_NOTIFICATION_FIXTURE,
 	MemoryBucket,
@@ -40,7 +40,7 @@ describe('scheduleNotification', () => {
 
 		scheduleNotification(
 			notificationDeps({
-				notifier: { deliver } as Notifier,
+				notifier: { deliver },
 				backgroundWork: host.work,
 			}),
 			'member.invited',
@@ -59,7 +59,7 @@ describe('scheduleNotification', () => {
 		const deliver = vi.fn(async () => 'partial' as const);
 
 		scheduleNotification(
-			notificationDeps({ notifier: { deliver } as Notifier }),
+			notificationDeps({ notifier: { deliver } }),
 			'member.invited',
 			{ request_id: 'request-partial' },
 			() => NOTIFICATION_FIXTURE,
@@ -84,7 +84,7 @@ describe('scheduleNotification', () => {
 		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
 		scheduleNotification(
-			notificationDeps({ notifier: { deliver } as Notifier }),
+			notificationDeps({ notifier: { deliver } }),
 			'member.invited',
 			{ request_id: 'request-1', event: 'untrusted-event', level: 'info' },
 			() => NOTIFICATION_FIXTURE,
@@ -111,7 +111,7 @@ describe('scheduleNotification', () => {
 		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
 		scheduleNotification(
-			notificationDeps({ notifier: { deliver } as Notifier }),
+			notificationDeps({ notifier: { deliver } }),
 			'session.takeover',
 			{},
 			() => {
@@ -133,7 +133,7 @@ describe('scheduleNotification', () => {
 		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
 		scheduleNotification(
-			notificationDeps({ notifier: { deliver } as Notifier }),
+			notificationDeps({ notifier: { deliver } }),
 			'member.added',
 			{},
 			async () => {
@@ -149,7 +149,7 @@ describe('scheduleNotification', () => {
 		const deliver = vi.fn(async () => 'delivered' as const);
 
 		scheduleNotification(
-			notificationDeps({ notifier: { deliver } as Notifier }),
+			notificationDeps({ notifier: { deliver } }),
 			'session.takeover',
 			{},
 			() => TAKEOVER_NOTIFICATIONS,
@@ -168,7 +168,7 @@ describe('scheduleNotification', () => {
 			.mockRejectedValueOnce(new Error('offline'));
 
 		scheduleNotification(
-			notificationDeps({ notifier: { deliver } as Notifier }),
+			notificationDeps({ notifier: { deliver } }),
 			'session.takeover',
 			{ request_id: 'request-variants' },
 			() => TAKEOVER_NOTIFICATIONS,
@@ -189,7 +189,7 @@ describe('scheduleNotification', () => {
 		});
 
 		scheduleNotification(
-			notificationDeps({ notifier: { deliver } as Notifier }),
+			notificationDeps({ notifier: { deliver } }),
 			'session.takeover',
 			{},
 			() => TAKEOVER_NOTIFICATIONS,

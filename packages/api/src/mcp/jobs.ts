@@ -185,7 +185,7 @@ export function registerJobTools(
 			schedule: JobScheduleShape.nullable().optional(),
 			enabled: z.boolean().optional(),
 		}).refine((input) => input.schedule !== undefined || input.enabled !== undefined, {
-			message: 'At least one of schedule or enabled is required.',
+			error: 'At least one of schedule or enabled is required.',
 		}),
 		'notebook.write',
 		async (input, { target, signal }) => {

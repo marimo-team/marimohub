@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'images/marimo-sandbox/**'
+      - 'packages/compute-fargate/agent/fargate_agent.py'
       - 'examples/sandbox-image/acceptance-test.sh'
       - 'packages/notebook-bridge/src/runtime.generated.ts'
       # Surface env names are a contract with the bundled marimo-pair skill.
@@ -14,6 +15,7 @@ on:
   pull_request:
     paths:
       - 'images/marimo-sandbox/**'
+      - 'packages/compute-fargate/agent/fargate_agent.py'
       - 'examples/sandbox-image/acceptance-test.sh'
       - 'packages/notebook-bridge/src/runtime.generated.ts'
       # Surface env names are a contract with the bundled marimo-pair skill.
@@ -80,7 +82,9 @@ jobs:
         with:
           builder: ${{ steps.buildx.outputs.name }}
           context: images/marimo-sandbox
-          build-contexts: notebook_bridge=packages/notebook-bridge
+          build-contexts: |
+            notebook_bridge=packages/notebook-bridge
+            sandbox_agent=packages/compute-fargate/agent
           build-args: CACHE_EPOCH=${{ steps.epoch.outputs.value }}
           target: ${{ matrix.variant.target }}
           platforms: linux/${{ matrix.platform.arch }}
@@ -95,6 +99,19 @@ jobs:
         run: examples/sandbox-image/acceptance-test.sh marimo-sandbox:ci images/marimo-sandbox
         env:
           SKIP_BUILD: '1'
+
+      - name: Verify the packaged Kubernetes control agent can initialize TLS
+        if: matrix.variant.target == 'release'
+        run: |
+          docker run --rm -i --network none marimo-sandbox:ci python - <<'PYTHON'
+          import os
+          import runpy
+
+          agent = "/usr/local/bin/marimohub-sandbox-agent"
+          assert os.access("/usr/bin/tini", os.X_OK)
+          assert os.access(agent, os.X_OK)
+          runpy.run_path(agent)["pod_tls_context"]("00" * 32)
+          PYTHON
 
       - name: Verify pre-installed bridge identity
         if: matrix.variant.target == 'release'
@@ -166,7 +183,9 @@ jobs:
         with:
           builder: ${{ steps.buildx.outputs.name }}
           context: images/marimo-sandbox
-          build-contexts: notebook_bridge=packages/notebook-bridge
+          build-contexts: |
+            notebook_bridge=packages/notebook-bridge
+            sandbox_agent=packages/compute-fargate/agent
           build-args: CACHE_EPOCH=${{ steps.epoch.outputs.value }}
           target: ${{ matrix.variant.target }}
           platforms: linux/${{ matrix.platform.arch }}
@@ -233,7 +252,7 @@ jobs:
             [[ "$target" != release ]] || variant=''
             printf '%s\n' \
               "$IMAGE:latest$variant" \
-              "$IMAGE:py3.13-marimo$MARIMO_VERSION$variant" \
+              "$IMAGE:py3.14-marimo$MARIMO_VERSION$variant" \
               "$IMAGE:sha-$REVISION$variant" \
               | scripts/publish-image-manifest.sh \
                 "$IMAGE@$(<"digests/$target-amd64")" "$IMAGE@$(<"digests/$target-arm64")"

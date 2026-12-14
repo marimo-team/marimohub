@@ -2,6 +2,7 @@ import { PanelLeft, Plus, ShieldCheck } from 'lucide-react';
 import { Navigate, useParams } from 'react-router-dom';
 import { Button, ConfirmDialog } from '@/components/ui';
 import { PageTitle } from '@/components/ui/PageTitle';
+import { useRateMessage } from '@/api/conversations';
 import { ChatMessages } from './ChatMessages';
 import { ChatEmptyState } from './ChatEmptyState';
 import { ContinuationControls } from './ContinuationControls';
@@ -16,6 +17,8 @@ import { useProjectChatController } from './useProjectChatController';
 
 function ProjectChat({ pid }: { pid: string }) {
 	const c = useProjectChatController(pid);
+	const rate = useRateMessage(pid);
+	const cid = c.cid;
 	if (c.capabilities && !c.capabilities.chat.available)
 		return <Navigate to={`/projects/${encodeURIComponent(pid)}`} replace />;
 	const composerElement = (
@@ -148,6 +151,12 @@ function ProjectChat({ pid }: { pid: string }) {
 								>
 									<ChatMessages
 										messages={c.messages}
+										onRate={
+											cid && c.capabilities?.chat.feedback !== false
+												? (mid, rating) => rate.mutate({ cid, mid, rating })
+												: undefined
+										}
+										ratingDisabled={c.busy || rate.isPending}
 										onReuse={(text) => c.pickPrompt(text)}
 										canReuse={!c.draft}
 										onDecide={c.decidePermission}
