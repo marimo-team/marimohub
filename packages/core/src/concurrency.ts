@@ -1,5 +1,7 @@
+import { observeRejection } from './async';
 import { errorFromAbortReason } from './internal/abort';
 import { assertPositiveInteger } from './internal/validation';
+import { runWorkers } from './internal/workers';
 
 /**
  * Counting semaphore that gates async work to at most `permits` in-flight
@@ -74,55 +76,45 @@ export class Semaphore {
 	}
 }
 
-/**
- * Map over `items` with bounded parallelism. Preserves input order in the
- * result. Rejects as soon as the first task rejects (like `Promise.all`);
- * remaining items still run in the background, but their results are dropped.
- * With drainOnError, finish every item before rejecting with the first error in input order.
- */
+export interface ConcurrencyOptions {
+	/** Cancellation stops queued work. Active tasks must observe the signal themselves. */
+	signal?: AbortSignal;
+	/** Finish every item before rejecting with the first error in input order. */
+	drainOnError?: boolean;
+}
+
+/** Preserve input order. By default a failed task rejects immediately while the rest continue. */
 // oxlint-disable-next-line marimo/prefer-object-params -- map-style helper, mirrors Array.prototype.map
 export function mapWithConcurrency<T, R>(
 	items: readonly T[],
 	concurrency: number,
 	fn: (item: T, index: number) => Promise<R>,
-	options?: { drainOnError?: boolean },
+	options?: ConcurrencyOptions,
 ): Promise<R[]> {
-	assertPositiveInteger('concurrency', concurrency);
-	if (items.length === 0) return Promise.resolve([]);
+	return runWorkers({
+		items,
+		concurrency,
+		run: fn,
+		signal: options?.signal,
+		onError: options?.drainOnError ? 'drain' : 'reject',
+		collect: true,
+	});
+}
 
-	// Preserve sparse inputs and snapshot queued values before callbacks can mutate them.
-	// oxlint-disable-next-line unicorn/prefer-spread -- spreading fills holes with undefined
-	const input = items.slice();
-	let results: R[] | undefined = Array.from({ length: input.length });
-	return new Promise<R[]>((resolve, reject) => {
-		let next = 0;
-		let failure: { index: number; error: unknown } | undefined;
-		const worker = async () => {
-			while (next < input.length) {
-				const index = next++;
-				if (!(index in input)) continue;
-				try {
-					const value = await fn(input[index], index);
-					if (results) results[index] = value;
-				} catch (error) {
-					results = undefined;
-					if (options?.drainOnError) {
-						if (!failure || index < failure.index) failure = { index, error };
-						continue;
-					}
-					// oxlint-disable-next-line typescript/prefer-promise-reject-errors -- preserve the original rejection like Promise.all
-					reject(error);
-				}
-			}
-		};
-		const workers = Array.from({ length: Math.min(concurrency, input.length) }, () =>
-			Promise.resolve().then(worker),
-		);
-		void Promise.all(workers).then(() => {
-			if (results) resolve(results);
-			// oxlint-disable-next-line typescript/prefer-promise-reject-errors -- preserve the original rejection
-			else if (failure) reject(failure.error);
-		}, reject);
+/** Same admission and failure semantics as mapWithConcurrency, without retaining callback results. */
+// oxlint-disable-next-line marimo/prefer-object-params -- mirrors mapWithConcurrency
+export function forEachWithConcurrency<T>(
+	items: readonly T[],
+	concurrency: number,
+	run: (item: T, index: number) => Promise<unknown>,
+	options?: ConcurrencyOptions,
+): Promise<void> {
+	return runWorkers({
+		items,
+		concurrency,
+		run,
+		signal: options?.signal,
+		onError: options?.drainOnError ? 'drain' : 'reject',
 	});
 }
 
@@ -133,8 +125,7 @@ export async function* prefetchOne<T>(source: AsyncIterable<T>): AsyncGenerator<
 		let current = await iterator.next();
 		while (!current.done) {
 			const pending = iterator.next();
-			// The consumer may exit or throw before it asks for the prefetched page.
-			void pending.catch(() => {});
+			observeRejection(pending);
 			yield current.value;
 			current = await pending;
 		}

@@ -1,3 +1,4 @@
+import { observeRejection } from '../../async';
 import {
 	WORKSPACE_LIMITS,
 	validateWorkspaceLimits,
@@ -13,7 +14,7 @@ import { batchByWeight } from '../../batching';
 import type { ByteBudget } from './byteBudget';
 import type { Bucket } from '../../ports/bucket';
 import { NotFoundError } from '../../errors';
-import { mapWithConcurrency, settleAllOrThrow } from '../../concurrency';
+import { forEachWithConcurrency, mapWithConcurrency, settleAllOrThrow } from '../../concurrency';
 import type { NotebookId, ProjectId } from '../../ids';
 import { paths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
@@ -360,7 +361,7 @@ export async function restoreWorkspace(
 			: undefined;
 		if (reserve && options.prefetchBudget && !reservation) return;
 		const loaded = fetchBatch(batch);
-		loaded.catch(() => {});
+		observeRejection(loaded);
 		return { loaded, reservation };
 	};
 	let pending: ReturnType<typeof startBatch>;
@@ -598,7 +599,7 @@ export async function captureWorkspace(
 
 	// Presence comes from the listing: skipped uploads retain the last good copy.
 	let capturedBytes = 0;
-	await mapWithConcurrency(selected, captureReadConcurrency(limits), async (rel) => {
+	await forEachWithConcurrency(selected, captureReadConcurrency(limits), async (rel) => {
 		const result = await readBoundedBytes(
 			sandbox,
 			`${workingDir}/${rel}`,
@@ -611,7 +612,7 @@ export async function captureWorkspace(
 		capturedBytes += result.bytes.byteLength;
 		await bucket.put(nb.workspaceFile(rel), result.bytes);
 	});
-	await mapWithConcurrency(directoryMarkers, CAPTURE_FILE_CONCURRENCY, async (marker) =>
+	await forEachWithConcurrency(directoryMarkers, CAPTURE_FILE_CONCURRENCY, (marker) =>
 		bucket.put(nb.workspaceFile(marker), new Uint8Array()),
 	);
 	for (const marker of directoryMarkers) present.add(marker);

@@ -5,7 +5,7 @@ import type { AuthorizationService } from '../services/authorization/Authorizati
 import { withDeadline } from '../async';
 import { BoundedLruMap } from '../cache';
 import { embedWithDeadline } from './embeddings';
-import { mapWithConcurrency } from '../concurrency';
+import { forEachWithConcurrency, mapWithConcurrency } from '../concurrency';
 import { SearchRequestSchema, SearchResponseSchema } from './contracts';
 import type {
 	SearchRetriever,
@@ -94,17 +94,16 @@ export class SearchService {
 		const limit = Math.min(ids.length, MAX_SEARCH_PROJECT_SCAN);
 		let offset = 0;
 		let unavailable = false;
+		const loadProject = (id: ProjectId) =>
+			this.authorizedProject(id, principal).catch(() => {
+				signal.throwIfAborted();
+				unavailable = true;
+				return null;
+			});
 		while (offset < limit && accessible.length <= MAX_SEARCH_PROJECTS) {
 			const batch = ids.slice(offset, Math.min(offset + PROJECT_SCAN_BATCH, limit));
 			offset += batch.length;
-			const loaded = await mapWithConcurrency(batch, PROJECT_SCAN_BATCH, async (id) => {
-				signal.throwIfAborted();
-				return this.authorizedProject(id, principal).catch(() => {
-					signal.throwIfAborted();
-					unavailable = true;
-					return null;
-				});
-			});
+			const loaded = await mapWithConcurrency(batch, PROJECT_SCAN_BATCH, loadProject, { signal });
 			accessible.push(...loaded.filter((project) => project !== null));
 		}
 		return {
@@ -166,7 +165,7 @@ export class SearchService {
 			if (unavailable) coverage({ source: 'search', status: 'unavailable' });
 			if (scanTruncated || projects.length > MAX_SEARCH_PROJECTS)
 				coverage({ source: 'projects', status: 'truncated' });
-			await mapWithConcurrency(projects.slice(0, MAX_SEARCH_PROJECTS), 2, async (project) => {
+			const searchProject = async (project: Project) => {
 				const projectId = project.id;
 				for (const source of selected) {
 					deadline.throwIfAborted();
@@ -231,6 +230,9 @@ export class SearchService {
 						});
 					}
 				}
+			};
+			await forEachWithConcurrency(projects.slice(0, MAX_SEARCH_PROJECTS), 2, searchProject, {
+				signal: deadline,
 			});
 		});
 		// Reserve half the deadline for final live checks, including sources that finished early.
@@ -243,11 +245,10 @@ export class SearchService {
 		const verified = new Set<(typeof best)[number]>();
 		const names = new Map<ProjectId, string>();
 		await timed(async (deadline) => {
-			await mapWithConcurrency([...new Set(best.map((b) => b.batch))], 2, async (batch) => {
+			const verifyBatch = async (batch: RankedBatch) => {
 				const entries = best.filter((b) => b.batch === batch);
 				const projectId = batch.project.id;
 				try {
-					deadline.throwIfAborted();
 					const currentProject = await this.authorizedProject(projectId, principal);
 					if (!currentProject) {
 						coverage({ source: batch.source.id, project_id: projectId, status: 'partial' });
@@ -272,6 +273,9 @@ export class SearchService {
 					deadline.throwIfAborted();
 					coverage({ source: batch.source.id, project_id: projectId, status: 'unavailable' });
 				}
+			};
+			await forEachWithConcurrency([...new Set(best.map((b) => b.batch))], 2, verifyBatch, {
+				signal: deadline,
 			});
 		});
 		response.items = best

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { withAbortSignal } from './async';
 import {
+	forEachWithConcurrency,
 	InFlightWork,
 	KeyedAdmission,
 	mapWithConcurrency,
@@ -104,6 +105,60 @@ describe('Semaphore', () => {
 		work.resolve();
 		await pending;
 		expect(semaphore.available).toBe(1);
+	});
+});
+
+describe('cancellable concurrency', () => {
+	it('honors cancellation before deferred dispatch, including empty queues', async () => {
+		const controller = new AbortController();
+		const reason = new Error('cancelled');
+		const run = vi.fn(async () => 1);
+		const work = mapWithConcurrency([1], 1, run, { signal: controller.signal });
+		controller.abort(reason);
+		await expect(work).rejects.toBe(reason);
+		await expect(forEachWithConcurrency([], 1, run, { signal: controller.signal })).rejects.toBe(
+			reason,
+		);
+		expect(run).not.toHaveBeenCalled();
+	});
+
+	it('stops admitting work on abort and drains active tasks without a listener per item', async () => {
+		const controller = new AbortController();
+		const registration = vi.spyOn(controller.signal, 'addEventListener');
+		const release = Promise.withResolvers<void>();
+		const reason = new Error('stop');
+		const started: number[] = [];
+		const work = forEachWithConcurrency(
+			[0, 1, 2],
+			2,
+			async (id) => {
+				started.push(id);
+				if (id === 0) await release.promise;
+				else controller.abort(reason);
+			},
+			{ signal: controller.signal, drainOnError: true },
+		);
+		const rejected = vi.fn();
+		const settled = work.catch(rejected);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(started).toEqual([0, 1]);
+		expect(rejected).not.toHaveBeenCalled();
+		expect(registration).not.toHaveBeenCalled();
+		release.resolve();
+		await settled;
+		expect(rejected).toHaveBeenCalledWith(reason);
+	});
+
+	it('snapshots the queue and discards callback results for side effects', async () => {
+		const items = [1, 2];
+		const run = vi.fn(async (value: number) => value);
+		const work = forEachWithConcurrency(items, 1, run);
+		items.pop();
+		await expect(work).resolves.toBeUndefined();
+		expect(run.mock.calls).toEqual([
+			[1, 0],
+			[2, 1],
+		]);
 	});
 });
 

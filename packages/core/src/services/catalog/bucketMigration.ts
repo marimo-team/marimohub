@@ -1,4 +1,4 @@
-import { mapWithConcurrency } from '../../concurrency';
+import { forEachWithConcurrency } from '../../concurrency';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 import type { Bucket } from '../../ports/bucket';
 import { assertValidBucketListLimit } from '../../ports/bucket';
@@ -22,16 +22,12 @@ export function bucketMigration(options: {
 			if (page.truncated && (!page.cursor || page.cursor === cursor))
 				throw new Error('Migration listing did not advance its cursor');
 			// Drain in-flight writes before the runner releases its lease after a failure.
-			await mapWithConcurrency(
+			await forEachWithConcurrency(
 				page.objects,
 				BUCKET_SCAN_CONCURRENCY,
-				({ key }) => {
-					signal?.throwIfAborted();
-					return options.migrate(key, signal);
-				},
-				{ drainOnError: true },
+				({ key }) => options.migrate(key, signal),
+				{ signal, drainOnError: true },
 			);
-			signal?.throwIfAborted();
 			return page.truncated
 				? { done: false, cursor: page.cursor, progress: { delta: page.objects.length } }
 				: { done: true, progress: { delta: page.objects.length } };

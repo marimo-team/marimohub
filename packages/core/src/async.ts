@@ -1,7 +1,39 @@
 import { errorFromAbortReason } from './internal/abort';
-import { assertPositiveInteger } from './internal/validation';
+import { runWorkers } from './internal/workers';
 
 export { PromiseMemo } from './cache';
+
+/** Observe speculative work immediately while preserving its rejection for the eventual await. */
+export function observeRejection(work: Promise<unknown> | undefined): void {
+	void work?.catch(() => {});
+}
+
+export function disposable(cleanup: () => void): Disposable {
+	let pending: (() => void) | undefined = cleanup;
+	return {
+		[Symbol.dispose]() {
+			const release = pending;
+			pending = undefined;
+			release?.();
+		},
+	};
+}
+
+/** Already-aborted signals invoke the callback synchronously. Dispose to unsubscribe. */
+export function onAbort(
+	signal: AbortSignal | undefined,
+	listener: () => void,
+): Disposable | undefined {
+	if (!signal) return;
+	if (signal.aborted) {
+		listener();
+		return;
+	}
+	// Each subscription owns its registration even when callbacks are shared.
+	const fire = () => listener();
+	signal.addEventListener('abort', fire, { once: true });
+	return disposable(() => signal.removeEventListener('abort', fire));
+}
 
 export interface DeadlineOptions {
 	timeoutMs: number;
@@ -38,16 +70,17 @@ export function withAbortSignal<T>(
 ): Promise<T> {
 	if (!signal) return Promise.resolve(work);
 	if (signal.aborted) {
-		void Promise.resolve(work).catch(() => {});
+		observeRejection(Promise.resolve(work));
 		return Promise.reject(callErrorFactory(abortError));
 	}
-	let onAbort: (() => void) | undefined;
+	// Keep this hot path allocation-light. Each race owns a unique listener.
+	let listener: (() => void) | undefined;
 	const aborted = new Promise<never>((_resolve, reject) => {
-		onAbort = () => reject(callErrorFactory(abortError));
-		signal.addEventListener('abort', onAbort, { once: true });
+		listener = () => reject(callErrorFactory(abortError));
+		signal.addEventListener('abort', listener, { once: true });
 	});
 	return Promise.race([work, aborted]).finally(() => {
-		if (onAbort) signal.removeEventListener('abort', onAbort);
+		if (listener) signal.removeEventListener('abort', listener);
 	});
 }
 
@@ -56,13 +89,13 @@ export function withDeadline<T>(
 	options: DeadlineOptions,
 ): Promise<T> {
 	const invalidTimeout = timerDelayError(options.timeoutMs);
-	if (invalidTimeout) return Promise.reject(invalidTimeout);
-	if (options.signal?.aborted) {
-		if (typeof work !== 'function') void Promise.resolve(work).catch(() => {});
+	if (invalidTimeout || options.signal?.aborted) {
+		if (typeof work !== 'function') observeRejection(Promise.resolve(work));
+		if (invalidTimeout) return Promise.reject(invalidTimeout);
 		return Promise.reject(
 			options.abortError
 				? callErrorFactory(options.abortError)
-				: errorFromAbortReason(options.signal.reason),
+				: errorFromAbortReason(options.signal?.reason),
 		);
 	}
 	const timeout = new AbortController();
@@ -75,7 +108,12 @@ export function withDeadline<T>(
 		? AbortSignal.any([options.signal, timeout.signal])
 		: timeout.signal;
 	const pending =
-		typeof work === 'function' ? Promise.resolve().then(() => work(signal)) : Promise.resolve(work);
+		typeof work === 'function'
+			? Promise.resolve().then(() => {
+					signal.throwIfAborted();
+					return work(signal);
+				})
+			: Promise.resolve(work);
 	return withAbortSignal(pending, signal, () => {
 		if (timeout.signal.aborted) return callErrorFactory(options.timeoutError);
 		return options.abortError
@@ -98,30 +136,13 @@ function callErrorFactory(factory: () => Error): Error {
  * every started item has settled, so a caller can retry or clean up without
  * racing its own in-flight work.
  */
-export async function forEachConcurrentUntilFailure<T>({
-	items,
-	concurrency,
-	run,
-}: {
+export async function forEachConcurrentUntilFailure<T>(options: {
 	items: readonly T[];
 	concurrency: number;
 	run: (item: T, index: number) => Promise<void>;
+	signal?: AbortSignal;
 }): Promise<void> {
-	assertPositiveInteger('concurrency', concurrency);
-	let failure: { error: unknown } | undefined;
-	let next = 0;
-	const worker = async (): Promise<void> => {
-		while (!failure && next < items.length) {
-			const index = next++;
-			try {
-				await run(items[index], index);
-			} catch (error) {
-				failure ??= { error };
-			}
-		}
-	};
-	await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
-	if (failure) throw failure.error;
+	await runWorkers({ ...options, onError: 'stop' });
 }
 
 /**

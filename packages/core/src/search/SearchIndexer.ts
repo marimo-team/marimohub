@@ -260,8 +260,8 @@ export class SearchIndexer {
 			await forEachConcurrentUntilFailure({
 				items: state.pages,
 				concurrency: 8,
+				signal,
 				run: async (id, position) => {
-					signal.throwIfAborted();
 					const body = await this.bucket.get(paths.page(id));
 					signal.throwIfAborted();
 					if (!body) throw missingPage;

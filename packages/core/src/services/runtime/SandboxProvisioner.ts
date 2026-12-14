@@ -23,7 +23,7 @@ import { allSettled } from 'better-all';
 import { agentContextInstallFailureMessage, prepareAgentHomeFiles } from './agentContextFiles';
 import type { Attributes, Span as OtelSpan } from '@opentelemetry/api';
 import { SpanStatusCode, trace } from '@opentelemetry/api';
-import { withDeadline } from '../../async';
+import { disposable, observeRejection, withDeadline } from '../../async';
 import { ByteBudget } from './byteBudget';
 import type { NotebookBridgeRuntime } from '../../ports/notebookBridge';
 import { notebookBridgePaths, resolveBridgeLauncher } from './notebookBridgePaths';
@@ -617,14 +617,12 @@ function drainTimingsInto(
 	phase: string,
 	span?: OtelSpan,
 ): Disposable {
-	return {
-		[Symbol.dispose]() {
-			for (const [name, ms] of Object.entries(sandbox.drainTimings?.() ?? {})) {
-				sw.timings[`${phase}_${name}`] = ms;
-				span?.setAttribute(`${name}_ms`, ms);
-			}
-		},
-	};
+	return disposable(() => {
+		for (const [name, ms] of Object.entries(sandbox.drainTimings?.() ?? {})) {
+			sw.timings[`${phase}_${name}`] = ms;
+			span?.setAttribute(`${name}_ms`, ms);
+		}
+	});
 }
 
 type TimeSandboxPhase = <T>(fn: () => Promise<T>) => Promise<T>;
@@ -864,13 +862,13 @@ export class SandboxProvisioner {
 		const ready = this.ensureReachable(sandbox, sw).finally(() => {
 			sw.timings.boot_overlap = Date.now() - started;
 		});
-		ready.catch(() => {});
+		observeRejection(ready);
 		return { sandbox, ready, timings: sw.timings };
 	}
 
 	prefetchWorkspace(sandbox: SandboxInstance, options: ProvisionOptions): WorkspacePrefetch {
 		const gate = Promise.withResolvers<SandboxInstance['writeFiles']>();
-		gate.promise.catch(() => {});
+		observeRejection(gate.promise);
 		const { layout, prefix } = workspaceLocation(options);
 		const loaded = this.loadWorkspace(
 			sandbox,
@@ -882,7 +880,7 @@ export class SandboxProvisioner {
 			},
 			async (files) => (await gate.promise)(files),
 		);
-		loaded.catch(() => {});
+		observeRejection(loaded);
 		return {
 			consume(waitUntilReady, writeFiles = sandbox.writeFiles.bind(sandbox)) {
 				gate.resolve(waitUntilReady().then(() => writeFiles));
@@ -897,7 +895,7 @@ export class SandboxProvisioner {
 
 	async provision(options: ProvisionOptions): Promise<ProvisionResult> {
 		const provisionStart = Date.now();
-		options.beforePrepare?.catch(() => {});
+		observeRejection(options.beforePrepare);
 		// A restored sandbox boots from the snapshot image; the workspace load below
 		// still refreshes the code from the bucket cache.
 		const createStart = Date.now();
@@ -1032,7 +1030,7 @@ export class SandboxProvisioner {
 		exposedUrl?: string;
 	}> {
 		const launchStrategy = Promise.resolve(options.launchStrategy ?? DEFAULT_LAUNCH_STRATEGY);
-		launchStrategy.catch(() => {});
+		observeRejection(launchStrategy);
 		const { layout, prefix } = workspaceLocation(options);
 		const mountPath = layout.workdir;
 		const sw = new Stopwatch();
@@ -1228,8 +1226,7 @@ export class SandboxProvisioner {
 						mountPath,
 						startupTimeoutMs === 0 ? 10_000 : Math.min(10_000, startupTimeoutMs),
 					);
-					// Setup may fail before awaiting this read.
-					pythonPath.catch(() => {});
+					observeRejection(pythonPath);
 				}
 			},
 			async bridge(): Promise<string | undefined> {

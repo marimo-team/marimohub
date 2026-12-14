@@ -1,3 +1,5 @@
+import { disposable } from '../../async';
+
 /**
  * Process-wide cap on bytes held in memory for optional work. A failed
  * reservation means "do it the slower, unbuffered way", never an error.
@@ -22,13 +24,8 @@ export class ByteBudget {
 		}
 		if (bytes > this.available) return undefined;
 		this.reserved += bytes;
-		let released = false;
-		return {
-			[Symbol.dispose]: () => {
-				if (released) return;
-				released = true;
-				this.reserved -= bytes;
-			},
-		};
+		return disposable(() => {
+			this.reserved -= bytes;
+		});
 	}
 }

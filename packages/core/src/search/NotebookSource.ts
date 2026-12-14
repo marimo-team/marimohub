@@ -16,7 +16,7 @@ import { NotebookMetaSchema, SourceSchema } from '../schema';
 import { paths } from '../paths';
 import { resolveNotebookWorkspace } from '../integrations/workspaceFiles';
 import { sha256Hex } from '../internal/sha256';
-import { mapWithConcurrency } from '../concurrency';
+import { forEachWithConcurrency, mapWithConcurrency } from '../concurrency';
 import type { SearchDocument, SearchSnapshot, SearchSource } from './contracts';
 
 const MAX_ARTIFACT_BYTES = 2 * 1024 * 1024;
@@ -152,8 +152,7 @@ export class NotebookSource implements SearchSource {
 		}
 		const reusable = previous ? documentsByNotebook(previous) : undefined;
 		let partial = false;
-		const groups = await mapWithConcurrency(batch, 4, async (entry) => {
-			signal.throwIfAborted();
+		const loadNotebook = async (entry: SnapshotNotebookEntry) => {
 			try {
 				const source = await this.source(project, entry.id, signal);
 				if (!source) return [];
@@ -233,7 +232,8 @@ export class NotebookSource implements SearchSource {
 				partial = true;
 				return [];
 			}
-		});
+		};
+		const groups = await mapWithConcurrency(batch, 4, loadNotebook, { signal });
 		return {
 			documents: groups.flat(),
 			cursor: more ? batch.at(-1)!.id : undefined,
@@ -257,24 +257,28 @@ export class NotebookSource implements SearchSource {
 			),
 		];
 		const allowed = new Map<string, string>();
-		await mapWithConcurrency(ids, 8, async (id) => {
-			signal.throwIfAborted();
-			try {
-				const current = await this.source(project, id, signal);
-				if (!current) return;
-				const decision = await this.authz.authorize(principal, 'project.read', {
-					kind: 'project',
-					project,
-					notebookLabels: current.meta.security_labels,
-				});
-				if (!decision.allowed) return;
-				signal.throwIfAborted();
-				allowed.set(id, current.fingerprint);
-			} catch (error) {
-				signal.throwIfAborted();
-				if (!(error instanceof NotFoundError)) throw error;
-			}
-		});
+		await forEachWithConcurrency(
+			ids,
+			8,
+			async (id) => {
+				try {
+					const current = await this.source(project, id, signal);
+					if (!current) return;
+					const decision = await this.authz.authorize(principal, 'project.read', {
+						kind: 'project',
+						project,
+						notebookLabels: current.meta.security_labels,
+					});
+					if (!decision.allowed) return;
+					signal.throwIfAborted();
+					allowed.set(id, current.fingerprint);
+				} catch (error) {
+					signal.throwIfAborted();
+					if (!(error instanceof NotFoundError)) throw error;
+				}
+			},
+			{ signal },
+		);
 		const validated = documents.filter(
 			(d) =>
 				d.resource.type === 'notebook' &&

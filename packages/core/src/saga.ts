@@ -1,4 +1,4 @@
-import { mapWithConcurrency } from './concurrency';
+import { forEachWithConcurrency } from './concurrency';
 import { BUCKET_WRITE_CONCURRENCY } from './constants';
 import type { Metrics } from './ports/metrics';
 
@@ -112,7 +112,7 @@ export function compensableWrite(
 ): SagaStep {
 	return {
 		do: async () => {
-			const pending = mapWithConcurrency(writes, concurrency, (write) => write(), {
+			const pending = forEachWithConcurrency(writes, concurrency, (write) => write(), {
 				drainOnError: true,
 			});
 			try {

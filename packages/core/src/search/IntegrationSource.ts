@@ -1,7 +1,7 @@
 import { MAX_SEARCH_TEXT_LENGTH, MAX_SEARCH_CURSOR_LENGTH } from './limits';
 import { sha256Hex } from '../internal/sha256';
 import { withDeadline } from '../async';
-import { mapWithConcurrency } from '../concurrency';
+import { forEachWithConcurrency } from '../concurrency';
 import type { IntegrationId, ProjectId } from '../ids';
 import { NotFoundError } from '../errors';
 import { z } from 'zod';
@@ -263,21 +263,25 @@ export class IntegrationSource implements SearchSource {
 			probe.hits.push({ document, ref });
 		}
 
-		await mapWithConcurrency([...probes.values()], SCHEMA_PROBE_CONCURRENCY, async (probe) => {
-			signal.throwIfAborted();
-			try {
-				const result = await this.probeSchema(project.id, probe, {
-					query_user: principal.email,
-					signal,
-				});
-				signal.throwIfAborted();
-				for (const { document } of result.hits) valid.add(document);
-				partial ||= result.partial;
-			} catch (error) {
-				signal.throwIfAborted();
-				if (!(error instanceof NotFoundError)) partial = true;
-			}
-		});
+		await forEachWithConcurrency(
+			[...probes.values()],
+			SCHEMA_PROBE_CONCURRENCY,
+			async (probe) => {
+				try {
+					const result = await this.probeSchema(project.id, probe, {
+						query_user: principal.email,
+						signal,
+					});
+					signal.throwIfAborted();
+					for (const { document } of result.hits) valid.add(document);
+					partial ||= result.partial;
+				} catch (error) {
+					signal.throwIfAborted();
+					if (!(error instanceof NotFoundError)) partial = true;
+				}
+			},
+			{ signal },
+		);
 		return { documents: candidates.filter((doc) => valid.has(doc)), partial };
 	}
 
