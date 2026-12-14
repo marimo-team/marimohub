@@ -1,61 +1,37 @@
-# Running a cell from a saved notebook
+# Run a cell from a saved notebook
 
-Hub's [lazy startup](./instant-notebook-preview.md) works with the released sandbox
-image. It uses **Start editor** for admission. A native **Run cell** needs both
-the marimo frontend and the server to support deferred startup. An older server
-can ignore the connection option and execute unrelated cells on attach.
+Hub’s [lazy startup](./instant-notebook-preview.md) uses **Start editor**.
+A native **Run** button requires deferred startup support in both the marimo
+frontend and the sandbox server. An older server can run the whole notebook
+on attach.
 
-## Embedding contract
+## Hub integration
 
-The marimo development branch accepts an edit-mode mount with a saved NotebookV1
-and optional SessionV1. The trusted page installs this callback before the marimo
-module runs. The HTML export stays in a separate opaque iframe with no access
-to admission or bearer tokens.
+Once both support deferred startup, mount the saved notebook in a trusted
+editor frame. Keep exported HTML in its own sandboxed frame, separate from
+credentials and admission.
 
-```ts
-window.__MARIMO_DEFERRED__ = {
-	notebookKey: savedRevision,
-	async open(signal) {
-		const editor = await startOrJoinEditor(signal);
-		return { notebookKey: editor.revision, url: editor.runtimeUrl };
-	},
-};
-```
-
-For Hub adoption, bind the key to the project, notebook and version. Keep the
-frame mounted as the hub checks ownership, handles a takeover or temporary
-editor choice and waits for the runtime URL. Reject a cancellation. A failed
-admission can be retried with a new gesture. Avoid mounting a second live editor
-or the eager proxy page, which could connect with automatic execution enabled.
-
-The frontend checks `GET /health?deferred=1` on the admitted server and connects
-only if the response includes `deferred: true`. Until both sides ship together,
-Hub keeps **Start editor** and uses the normal proxy after activation.
-
-The first Run opens the editor with `auto_instantiate=false` on the session
-connection. This suppresses startup execution for a new edit session. It leaves
-an existing kernel intact. The stream may report the document before a runtime
-exists. Once both are ready, marimo checks cell order, IDs, source, names and
-configuration across the notebook. It consumes the gesture before sending the
-live cell ETag, so a lost reply cannot trigger an automatic replay. If the
-document changed, the user can review the live cells and choose again.
+- Bind `notebookKey` to the project, notebook and saved version.
+- In `window.__MARIMO_DEFERRED__.open(signal)`, use normal editor admission,
+  including ownership checks and temporary sandbox or takeover choices.
+  Return the admitted key and runtime URL. Abort on navigation.
+- Keep the same frame mounted. Opening the eager proxy page as well could
+  trigger autorun. Let marimo verify the live notebook and submit the Run.
 
 ## Cold-start checks
 
-Two independent cells append to separate files. The integration test captures
-one server's notebook, opens another and retries the selected Run with the same
-request key. Counts include startup and retry.
+The [integration test](../packages/core/src/services/runtime/editorPage.integration.test.ts)
+captures a notebook, starts a fresh server and retries one Run with the same
+request key. Two independent cells record their executions, including autorun.
 
-| Connection      | Configured autorun | Selected | Unrelated |
-| --------------- | ------------------ | -------: | --------: |
-| Host API        | Either             |        1 |         0 |
-| Ordinary editor | Off                |        1 |         0 |
-| Ordinary editor | On                 |        2 |         1 |
-| Deferred editor | On                 |        1 |         0 |
+| Connection      | Autorun | Selected | Unrelated |
+| --------------- | ------- | -------: | --------: |
+| Host API        | Either  |        1 |         0 |
+| Ordinary editor | Off     |        1 |         0 |
+| Ordinary editor | On      |        2 |         1 |
+| Deferred editor | On      |        1 |         0 |
 
-The ordinary cases use marimo 0.26.1. For the deferred case, run the
-[editor page capture test](../docs/testing-locally.md) with
-`MARIMO_DEFERRED_EDITOR=1` and set `MARIMO_INTEGRATION_PYTHON` to an interpreter
-with a wheel built from the matching development server and frontend. An
-editable install adds `(editable)` to the page version, which the capture
-test compares with the package version.
+For the deferred case, run the [editor page capture test](../docs/testing-locally.md)
+with `MARIMO_DEFERRED_EDITOR=1` and `MARIMO_INTEGRATION_PYTHON` pointing to
+Python with the matching marimo wheel installed. Editable builds add
+`(editable)` to the page version and fail the package version check.

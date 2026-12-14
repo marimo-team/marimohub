@@ -18,7 +18,7 @@ import {
 	renderEditorPage,
 } from './editorPage';
 import { requestRuntimeHost } from './hostBridge';
-import type { HostRequest } from './hostBridge';
+import type { HostReply, HostRequest } from './hostBridge';
 import { createKernelAuthToken, KERNEL_AUTH_TOKEN_FILE } from './kernelAuth';
 
 const python = process.env.MARIMO_INTEGRATION_PYTHON;
@@ -164,6 +164,14 @@ async function server(
 	return { root, port, token, tokenFile, sandbox, path: join(root, 'notebook.py') };
 }
 
+function expectStatus(reply: HostReply, status: number) {
+	expect(reply.status, JSON.stringify(reply.body)).toBe(status);
+}
+
+function expectRuns(path: string, contents: string) {
+	return expect.poll(() => readFile(path, 'utf8'), { timeout: 10_000 }).toBe(contents);
+}
+
 async function connectRuntime(
 	fixture: Awaited<ReturnType<typeof server>>,
 	attach: 'host' | 'editor' | 'deferred',
@@ -175,8 +183,7 @@ async function connectRuntime(
 	const events = (kind: string) => request({ method: 'GET', path: `/events?kinds=${kind}` });
 
 	if (attach === 'host') {
-		const started = await mutate('PUT', '/runtime', 'start');
-		expect(started.status, JSON.stringify(started.body)).toBe(202);
+		expectStatus(await mutate('PUT', '/runtime', 'start'), 202);
 	} else {
 		const { notebook } = await request({ method: 'GET', path: '/catalog' });
 		const socket = new WebSocket(
@@ -200,8 +207,7 @@ async function connectRuntime(
 			return mutate('POST', '/runtime/runs', key, { cells: [{ id, etag }] });
 		},
 		async edit(change: Record<string, unknown>, key: string) {
-			const reply = await mutate('POST', '/edits', key, { changes: [change] });
-			expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+			expectStatus(await mutate('POST', '/edits', key, { changes: [change] }), 200);
 		},
 	};
 }
@@ -284,19 +290,16 @@ describe.skipIf(!python)('editor page capture with marimo', () => {
 			const { cells, run } = await connectRuntime(after, attach);
 			const live = cells.find((cell) => cell.id === saved.id)!;
 			expect(live).toMatchObject({ id: saved.id, code: saved.code });
-			const stale = await run({ id: saved.id, etag: `embedded:${saved.id}` }, 'stale');
-			expect(stale.status, JSON.stringify(stale.body)).toBe(412);
+			expectStatus(await run({ id: saved.id, etag: `embedded:${saved.id}` }, 'stale'), 412);
 			const ranOnAttach = attach === 'editor' && autoRun;
 			const startupRuns = ranOnAttach ? 'ran\n' : '';
-			await expect.poll(() => readFile(runs, 'utf8')).toBe(startupRuns);
+			await expectRuns(runs, startupRuns);
 			const first = await run(live, 'first-click');
-			expect(first.status, JSON.stringify(first.body)).toBe(202);
+			expectStatus(first, 202);
 			const retry = await run(live, 'first-click');
 			expect(first.body).toHaveProperty('id', expect.any(String));
 			expect(retry.body).toMatchObject({ id: (first.body as { id: string }).id });
-			await expect
-				.poll(() => readFile(runs, 'utf8'), { timeout: 10_000 })
-				.toBe(`${startupRuns}ran\n`);
+			await expectRuns(runs, `${startupRuns}ran\n`);
 			expect(await readFile(other, 'utf8')).toBe(ranOnAttach ? 'other\n' : '');
 		},
 		60_000,
@@ -307,20 +310,15 @@ describe.skipIf(!python)('editor page capture with marimo', () => {
 		const { cells, run, edit } = await connectRuntime(f, 'host');
 		const selected = cells.find((cell) => cell.name === 'selected')!;
 		const other = cells.find((cell) => cell.name === 'unrelated')!;
-		const first = await run(selected, 'gesture');
-		expect(first.status).toBe(202);
-		const changedRetry = await run(other, 'gesture');
-		expect(changedRetry.status, JSON.stringify(changedRetry.body)).toBe(409);
-		await expect
-			.poll(() => readFile(join(f.root, 'runs.txt'), 'utf8'), { timeout: 10_000 })
-			.toBe('ran\n');
+		expectStatus(await run(selected, 'gesture'), 202);
+		expectStatus(await run(other, 'gesture'), 409);
+		await expectRuns(join(f.root, 'runs.txt'), 'ran\n');
 
 		await edit(
 			{ kind: 'replace_cell', base_etag: selected.etag, cell: { id: selected.id, code: 'pass' } },
 			'edit',
 		);
-		const stale = await run(selected, 'late-gesture');
-		expect(stale.status, JSON.stringify(stale.body)).toBe(412);
+		expectStatus(await run(selected, 'late-gesture'), 412);
 		await edit({ kind: 'delete_cell', base_etag: other.etag, id: other.id }, 'remove');
 		const missing = await run(other, 'removed-gesture');
 		expect(missing).toMatchObject({
