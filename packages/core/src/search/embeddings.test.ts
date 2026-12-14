@@ -83,6 +83,27 @@ describe('candidate selection', () => {
 		embedding: vector && { space: 'model', vector },
 	});
 	const query = { space: 'model', vector: [1, 0] };
+	it('preserves the first equal scores when a later winner moves the cutoff', () => {
+		const docs = [
+			document(0, [1, 1]),
+			document(1, [1, 1]),
+			document(2, [1, 0]),
+			document(3, [1, 1]),
+		];
+		expect(topKBySimilarity(docs, query, 2).map((d) => d.id)).toEqual(['2', '0']);
+		expect(topKBySimilarity(docs, query, 0)).toEqual([]);
+	});
+	it('stops after the first eligible keyword match beyond the limit', () => {
+		function* matches(): Generator<SearchDocument> {
+			for (let i = 0; i < MAX_SEARCH_CANDIDATES; i++) yield document(i);
+			yield { ...document(-1), kind: 'output' };
+			yield document(MAX_SEARCH_CANDIDATES);
+			throw new Error('Read past the first excess match');
+		}
+		const result = selectSearchCandidates(matches(), [], { kinds: ['code'] });
+		expect(result.documents).toHaveLength(MAX_SEARCH_CANDIDATES);
+		expect(result.partial).toBe(true);
+	});
 	it('orders compatible documents by similarity and skips non-positive matches', () => {
 		const docs = [
 			document(0, [0, 1]),

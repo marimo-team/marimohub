@@ -446,6 +446,29 @@ describe('search build fencing', () => {
 		).rejects.toThrow('head exceeds budget');
 		expect(await index.head(scope, signal())).toEqual(previous);
 	});
+	it.each([8, 500])(
+		'orders %i documents by distinct hits and then snapshot position',
+		async (count) => {
+			const index = new BucketSearchIndex(new MemoryBucket());
+			const data = snapshot(count);
+			for (const [i, doc] of data.documents.entries()) {
+				doc.text = ['alpha', 'beta', 'alpha beta', 'alpha beta'][i % 4];
+				if (i % 4 === 2) doc.kind = 'output';
+			}
+			await index.publish(scope, data, null, signal());
+			const result = await index.candidates(
+				scope,
+				{ query: 'beta alpha beta', kinds: ['code'] },
+				signal(),
+			);
+			const expected = [
+				...data.documents.filter((_, i) => i % 4 === 3),
+				...data.documents.filter((_, i) => i % 4 < 2),
+			];
+			expect(result.documents.map((d) => d.id)).toEqual(expected.slice(0, 200).map((d) => d.id));
+			expect(result.partial).toBe(expected.length > 200);
+		},
+	);
 	it('filters incompatible semantic spaces before the candidate budget', async () => {
 		const index = new BucketSearchIndex(new MemoryBucket());
 		const data = snapshot(202);

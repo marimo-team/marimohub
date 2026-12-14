@@ -225,11 +225,13 @@ export interface EmbeddingProvider {
 	readonly space: string;
 	embed(texts: string[], signal: AbortSignal): Promise<number[][]>;
 }
+
+const TERM_PATTERN = /[\p{L}\p{M}\p{N}_]+/gu;
+
 export function termMatches(text: string) {
-	return text.matchAll(/[\p{L}\p{M}\p{N}_]+/gu);
+	return text.matchAll(TERM_PATTERN);
 }
+
 export function terms(text: string): string[] {
-	return [
-		...new Set([...termMatches(text.normalize('NFC').toLowerCase())].map((match) => match[0])),
-	];
+	return [...new Set(text.normalize('NFC').toLowerCase().match(TERM_PATTERN))];
 }
