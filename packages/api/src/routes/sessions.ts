@@ -1687,6 +1687,8 @@ async function completeNotebookSessionStart(
 }
 
 export interface SessionAdmission {
+	/** An authorized host may serve the saved editor while this session starts. */
+	savedEditorPage?: true;
 	session_id: SessionId;
 	kernel_auth_token?: string;
 	reused: boolean;
@@ -2048,16 +2050,25 @@ async function startNotebookSessionOnce(
 		);
 		if (!(principalDeadline(user) > Date.now()) || isPastAuthorizationDeadline(session, Date.now()))
 			throw new ForbiddenError('Session authorization expired during admission');
+		const kernelAuthToken =
+			can.attach &&
+			!can.appReadOnly &&
+			session.user_id === user.id &&
+			!body?.replace_app_session_id &&
+			authorizationService(deps).credentialAllowsAction(user, 'session.proxy')
+				? session.kernel_auth_token
+				: undefined;
 		input.onAdmitted({
 			session_id: session.session_id,
-			kernel_auth_token:
-				can.attach &&
-				!can.appReadOnly &&
-				session.user_id === user.id &&
-				!body?.replace_app_session_id &&
-				authorizationService(deps).credentialAllowsAction(user, 'session.proxy')
-					? session.kernel_auth_token
-					: undefined,
+			kernel_auth_token: kernelAuthToken,
+			...(kernelAuthToken &&
+				deps.sandbox.instantNotebookPreview &&
+				savedEditorPage &&
+				session.status === 'starting' &&
+				mode === 'edit' &&
+				!isPreview &&
+				!ephemeral &&
+				!session.ephemeral && { savedEditorPage: true as const }),
 			reused,
 		});
 		return can;

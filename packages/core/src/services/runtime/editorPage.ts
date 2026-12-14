@@ -29,6 +29,7 @@ export interface EditorPageCaptureConfig {
 
 /** The stored sidecar: marimo's own editor page with a slot for the saved session. */
 export const EditorPageSchema = z.object({
+	root_only: z.literal(true).optional(),
 	marimo_version: z.string().min(1),
 	source_sha256: z.string().regex(/^[a-f0-9]{64}$/),
 	html: z.string().min(1),
@@ -51,7 +52,7 @@ export const EditorPageSessionSchema = z.looseObject({
 	),
 });
 
-const CaptureReplySchema = EditorPageSchema.extend({
+const CaptureReplySchema = EditorPageSchema.omit({ root_only: true }).extend({
 	base_url: z.string(),
 	notebook: z.looseObject({ version: z.literal('1'), cells: z.array(z.unknown()) }),
 });
@@ -174,14 +175,15 @@ export function buildEditorPage(reply: unknown): EditorPage {
 	// Rendering fills each slot by text, so no slot may also occur in page or notebook content.
 	if ([html, cells].some((text) => RESERVED.some((slot) => text.includes(slot))))
 		throw new Error('Editor page contains a reserved slot');
-	if (!PLAIN_ROUTE.test(base_url)) throw new Error('Editor page has no relocatable route');
+	const root = base_url === '' || base_url === '/';
+	if (!root && !PLAIN_ROUTE.test(base_url)) throw new Error('Editor page has no relocatable route');
 	// marimo writes its own route into the page (server config, link previews). The route
 	// names one session, so the next session's route takes its place. This runs before the
 	// cells are added: a route that the author typed into a cell is the author's text.
-	let template = html.replaceAll(base_url, ROUTE_PLACEHOLDER);
+	let template = root ? html : html.replaceAll(base_url, ROUTE_PLACEHOLDER);
 	template = replaceOnce(template, /^(\s*"notebook": )null,$/, cells);
 	template = replaceOnce(template, /^(\s*"session": )null,$/, SESSION_PLACEHOLDER);
-	return { ...page, html: template };
+	return { ...page, ...(root && { root_only: true as const }), html: template };
 }
 
 /**
@@ -234,7 +236,7 @@ export function renderEditorPage(
 	assetUrl?: string,
 	reloadOnAttach = false,
 ): string | undefined {
-	if (!PLAIN_ROUTE.test(route)) return undefined;
+	if (page.root_only ? route !== '/' : !PLAIN_ROUTE.test(route)) return undefined;
 	// The page names the asset origin of the deployment that captured it. After that
 	// setting changes, its frontend may no longer exist there, and the page would stay blank.
 	if (assetUrl && !page.html.includes(assetUrl.replaceAll('{version}', page.marimo_version)))

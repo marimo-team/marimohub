@@ -1227,6 +1227,19 @@ describe('createFromEnv sandbox exposure mode', () => {
 			expect(deps.sandbox.instantNotebookPreview).toBe(true);
 		});
 
+		it('allows a host that serves the authenticated editor at a sandbox origin', () => {
+			const deps = createFromEnv(
+				{
+					...baseEnv,
+					MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW: 'true',
+					MARIMOHUB_COMPUTE_ASSET_URL: assetUrl,
+				},
+				undefined,
+				{ hostServesRootEditorPage: true },
+			);
+			expect(deps.sandbox.instantNotebookPreview).toBe(true);
+		});
+
 		it('requires proxy exposure, where the hub answers the editor URL', () => {
 			expect(() =>
 				createFromEnv({

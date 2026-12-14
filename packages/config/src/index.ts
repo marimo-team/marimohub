@@ -383,11 +383,12 @@ function parseInstantNotebookPreview(
 	env: Env,
 	exposure: string,
 	assetUrl: string | undefined,
+	hostServesRootEditorPage = false,
 ): boolean {
 	if (!parseBool(env, 'MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW', false)) return false;
 	// The saved page is served from the proxy route and must load its frontend
 	// before any sandbox exists.
-	if (exposure !== 'proxy')
+	if (exposure !== 'proxy' && !hostServesRootEditorPage)
 		throw new ConfigError(
 			'MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true requires MARIMOHUB_SANDBOX_EXPOSURE=proxy',
 			{
@@ -696,6 +697,8 @@ function parseSandboxExposure(env: Env): SandboxExposure {
 }
 
 export interface CreateFromEnvOptions {
+	/** The embedding host authenticates and serves saved pages on isolated sandbox origins. */
+	hostServesRootEditorPage?: boolean;
 	metadataFactory?: MetadataFactory;
 	decorateBucket?: (bucket: Bucket) => Bucket;
 	backgroundWork?: BackgroundWork;
@@ -934,6 +937,7 @@ export function createFromEnv(
 				env,
 				exposure.mode,
 				resolveMarimoAssetUrl(env),
+				options?.hostServesRootEditorPage,
 			),
 			sessionLifetime,
 			images: sandboxImages,
