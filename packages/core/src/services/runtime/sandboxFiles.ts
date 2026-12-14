@@ -13,7 +13,7 @@ import { batchByWeight } from '../../batching';
 import type { ByteBudget } from './byteBudget';
 import type { Bucket } from '../../ports/bucket';
 import { NotFoundError } from '../../errors';
-import { mapWithConcurrency, Semaphore, settleAllOrThrow } from '../../concurrency';
+import { mapWithConcurrency, settleAllOrThrow } from '../../concurrency';
 import type { NotebookId, ProjectId } from '../../ids';
 import { paths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
@@ -28,7 +28,7 @@ import { MAX_ARTIFACT_BYTES, MAX_WORKSPACE_BYTES } from '../../constants';
 import { shellQuote } from './shell';
 
 import { isRegenerableArtifactPath } from '../../integrations/workspaceIgnore';
-import { listAllKeys, listAllObjects } from '../catalog/storage';
+import { iterateBucketPages, listAllKeys } from '../catalog/storage';
 import type { CommitSessionInput, SessionArtifacts } from '../content/NotebookService';
 import { decodeUtf8PreservingBom } from '../../text';
 
@@ -237,87 +237,25 @@ export async function restoreWorkspace(
 	workingDir: string,
 	options: WorkspaceRestoreOptions = {},
 ): Promise<WorkspaceRestoreStats> {
-	// Select from the LISTING (sizes included) so an oversized object is skipped
-	// before `bucket.get()` buffers its body — the size check must never use the
-	// fetched object.
+	// Check listed sizes before any body read or sandbox write, including on later pages.
 	const limits = validateWorkspaceLimits(options.limits ?? WORKSPACE_LIMITS);
 	const writeFiles = options.writeFiles ?? sandbox.writeFiles.bind(sandbox);
-	const objects = await listAllObjects(bucket, sourcePrefix);
-	const existingPaths = new Set([
-		...objects.map((object) => object.key.slice(sourcePrefix.length)),
-		...(options.overlay ?? []).map((file) => file.path),
-	]);
-	const defaultFiles = (options.defaultFiles ?? []).flatMap(({ path, content }) => {
+	const overlay = options.overlay ?? [];
+	const overlayPaths = new Set(overlay.map(({ path }) => path));
+	const defaults = new Map<string, Uint8Array>();
+	const excluded = (path: string) =>
+		options.excludeRelativeRoots?.some((root) => path === root || path.startsWith(`${root}/`));
+	for (const { path, content } of options.defaultFiles ?? []) {
 		if (!isSafeWorkspacePath(path) || isWorkspaceInternalPath(path) || isGitHooksPath(path))
 			throw new Error(`restoreWorkspace: unsafe default path: ${path}`);
-		if (
-			existingPaths.has(path) ||
-			options.excludeRelativeRoots?.some((root) => path === root || path.startsWith(`${root}/`))
-		)
-			return [];
-		existingPaths.add(path);
-		return [{ path: `${workingDir}/${path}`, content }];
-	});
-	let wanted: { key: string; dest: string; size: number }[] = [];
-	const directories: string[] = [];
-	const overlayDestinations = new Set(options.overlay?.map(({ path }) => `${workingDir}/${path}`));
-	for (const obj of objects) {
-		const rel = obj.key.slice(sourcePrefix.length);
-		if (!rel) continue;
-		const markerDirectory = workspaceDirectoryFromMarkerPath(rel);
-		if (markerDirectory !== null) {
-			if (!markerDirectory || isGitHooksPath(markerDirectory)) continue;
-			if (
-				options.excludeRelativeRoots?.some(
-					(root) => markerDirectory === root || markerDirectory.startsWith(`${root}/`),
-				)
-			) {
-				continue;
-			}
-			if (!isSafeWorkspacePath(markerDirectory) || isWorkspaceInternalPath(markerDirectory)) {
-				if (options.requireComplete) {
-					throw new Error(`restoreWorkspace: unsafe workspace path: ${markerDirectory}`);
-				}
-				console.warn(`restoreWorkspace: unsafe workspace path; skipping ${markerDirectory}`);
-				continue;
-			}
-			directories.push(`${workingDir}/${markerDirectory}`);
-			continue;
-		}
-		if (
-			isGitHooksPath(rel) ||
-			options.excludeRelativeRoots?.some((root) => rel === root || rel.startsWith(`${root}/`))
-		) {
-			continue;
-		}
-		// A poisoned key (e.g. from a compromised/synced source) whose relative path
-		// carries `..`/absolute/backslash segments would escape workingDir once
-		// concatenated. Reject or skip it — the sandbox working dir is a hard boundary.
-		if (!isSafeWorkspacePath(rel) || isWorkspaceInternalPath(rel)) {
-			if (options.requireComplete) {
-				throw new Error(`restoreWorkspace: unsafe workspace path: ${rel}`);
-			}
-			console.warn(`restoreWorkspace: unsafe workspace path; skipping ${rel}`);
-			continue;
-		}
-		if (overlayDestinations.has(`${workingDir}/${rel}`)) continue;
-		if (obj.size > limits.maxFileBytes) {
-			if (options.requireComplete) {
-				throw new Error(
-					`restoreWorkspace: per-file cap (${limits.maxFileBytes}) exceeded: ${rel} (${obj.size} bytes)`,
-				);
-			}
-			console.warn(
-				`restoreWorkspace: per-file cap (${limits.maxFileBytes}) exceeded; skipping ${rel} (${obj.size} bytes)`,
-			);
-			continue;
-		}
-		wanted.push({ key: obj.key, dest: `${workingDir}/${rel}`, size: obj.size });
+		if (!overlayPaths.has(path) && !defaults.has(path) && !excluded(path))
+			defaults.set(path, content);
 	}
 
+	// Immutable source files take priority over ordinary files in the workspace budget.
 	let selectedCount = 0;
 	let selectedBytes = 0;
-	for (const { key } of options.overlay ?? []) {
+	for (const { key } of overlay) {
 		const object = await bucket.head(key);
 		if (!object) throw new NotFoundError(`Workspace source ${key} not found`);
 		selectedCount++;
@@ -329,24 +267,62 @@ export async function restoreWorkspace(
 		)
 			throw new Error('restoreWorkspace: source overlay exceeds workspace limits');
 	}
-	wanted = wanted.filter((object) => {
-		const exceeded =
-			selectedCount >= limits.maxFiles
-				? `file count cap (${limits.maxFiles})`
-				: selectedBytes + object.size > limits.maxTotalBytes
-					? `total-byte cap (${limits.maxTotalBytes})`
-					: undefined;
-		if (exceeded) {
-			const message = `restoreWorkspace: ${exceeded} exceeded: ${object.key}`;
-			if (options.requireComplete) throw new Error(message);
-			console.warn(message);
-			return false;
+
+	const wanted: { key: string; dest: string; size: number }[] = [];
+	const directories: string[] = [];
+	for await (const page of iterateBucketPages(bucket, { prefix: sourcePrefix })) {
+		for (const obj of page.objects) {
+			const rel = obj.key.slice(sourcePrefix.length);
+			// A skipped or oversized file still shadows a generated default.
+			defaults.delete(rel);
+			const markerDirectory = workspaceDirectoryFromMarkerPath(rel);
+			const path = markerDirectory ?? rel;
+			if (!path || isGitHooksPath(path) || excluded(path)) continue;
+			// Bucket keys are untrusted. Validate both files and directories before joining the mount path.
+			if (!isSafeWorkspacePath(path) || isWorkspaceInternalPath(path)) {
+				if (options.requireComplete)
+					throw new Error(`restoreWorkspace: unsafe workspace path: ${path}`);
+				console.warn(`restoreWorkspace: unsafe workspace path; skipping ${path}`);
+				continue;
+			}
+			if (markerDirectory !== null) {
+				directories.push(`${workingDir}/${path}`);
+				continue;
+			}
+			if (overlayPaths.has(rel)) continue;
+			if (obj.size > limits.maxFileBytes) {
+				if (options.requireComplete) {
+					throw new Error(
+						`restoreWorkspace: per-file cap (${limits.maxFileBytes}) exceeded: ${rel} (${obj.size} bytes)`,
+					);
+				}
+				console.warn(
+					`restoreWorkspace: per-file cap (${limits.maxFileBytes}) exceeded; skipping ${rel} (${obj.size} bytes)`,
+				);
+				continue;
+			}
+			const exceeded =
+				selectedCount >= limits.maxFiles
+					? `file count cap (${limits.maxFiles})`
+					: selectedBytes + obj.size > limits.maxTotalBytes
+						? `total-byte cap (${limits.maxTotalBytes})`
+						: undefined;
+			if (exceeded) {
+				const message = `restoreWorkspace: ${exceeded} exceeded: ${obj.key}`;
+				if (options.requireComplete) throw new Error(message);
+				console.warn(message);
+				continue;
+			}
+			selectedCount++;
+			selectedBytes += obj.size;
+			wanted.push({ key: obj.key, dest: `${workingDir}/${rel}`, size: obj.size });
 		}
-		selectedCount++;
-		selectedBytes += object.size;
-		return true;
-	});
-	const overlayFiles = await loadWorkspaceOverlay(bucket, workingDir, options.overlay);
+	}
+	const defaultFiles = Array.from(defaults, ([path, content]) => ({
+		path: `${workingDir}/${path}`,
+		content,
+	}));
+	const overlayFiles = await loadWorkspaceOverlay(bucket, workingDir, overlay);
 
 	// File writes create parents, but an empty workspace still needs a working directory.
 	if (wanted.length === 0 && overlayFiles.length === 0 && defaultFiles.length === 0) {
@@ -362,23 +338,22 @@ export async function restoreWorkspace(
 		wanted.length > 0
 			? batchByWeight(wanted, { weight: (item) => item.size, maxWeight: RESTORE_BATCH_BYTES })
 			: [[]];
-	const fetchBatch = (batch: (typeof batches)[number]) => {
-		const reads = new Semaphore(RESTORE_FETCH_CONCURRENCY);
-		return settleAllOrThrow(
-			batch.map((f) =>
-				reads.run(async () => {
-					const body = await bucket.get(f.key);
-					if (!body) {
-						if (options.requireComplete) {
-							throw new Error(`restoreWorkspace: listed object is missing: ${f.key}`);
-						}
-						return;
+	const fetchBatch = (batch: (typeof batches)[number]) =>
+		mapWithConcurrency(
+			batch,
+			RESTORE_FETCH_CONCURRENCY,
+			async (f) => {
+				const body = await bucket.get(f.key);
+				if (!body) {
+					if (options.requireComplete) {
+						throw new Error(`restoreWorkspace: listed object is missing: ${f.key}`);
 					}
-					return { path: f.dest, content: await body.bytes() };
-				}),
-			),
+					return;
+				}
+				return { path: f.dest, content: await body.bytes() };
+			},
+			{ drainOnError: true },
 		);
-	};
 	const startBatch = (batch: (typeof batches)[number], reserve: boolean) => {
 		const reservation = reserve
 			? options.prefetchBudget?.tryReserve(batch.reduce((sum, f) => sum + f.size, 0))

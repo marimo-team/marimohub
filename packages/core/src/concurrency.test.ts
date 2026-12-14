@@ -142,6 +142,38 @@ describe('mapWithConcurrency', () => {
 		expect(await result).toEqual(['a', 'b', 'c']);
 	});
 
+	it('drains queued work and reports the first failure in input order when requested', async () => {
+		const first = Promise.withResolvers<void>();
+		const last = Promise.withResolvers<void>();
+		const lastStarted = Promise.withResolvers<void>();
+		const started: number[] = [];
+		let settled = false;
+		const work = mapWithConcurrency(
+			[0, 1, 2, 3],
+			2,
+			async (index) => {
+				started.push(index);
+				if (index === 0) return first.promise;
+				if (index === 1) throw new Error('fast');
+				if (index === 3) {
+					lastStarted.resolve();
+					await last.promise;
+				}
+			},
+			{ drainOnError: true },
+		).finally(() => {
+			settled = true;
+		});
+		const rejected = expect(work).rejects.toThrow('first');
+		await lastStarted.promise;
+		expect(started).toEqual([0, 1, 2, 3]);
+		first.reject(new Error('first'));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(settled).toBe(false);
+		last.resolve();
+		await rejected;
+	});
+
 	it('rejects while another worker is blocked and still drains later failures', async () => {
 		const slow = Promise.withResolvers<void>();
 		const drained = Promise.withResolvers<void>();

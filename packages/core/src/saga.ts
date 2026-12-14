@@ -1,4 +1,4 @@
-import { Semaphore, settleAllOrThrow } from './concurrency';
+import { mapWithConcurrency } from './concurrency';
 import { BUCKET_WRITE_CONCURRENCY } from './constants';
 import type { Metrics } from './ports/metrics';
 
@@ -102,20 +102,8 @@ export function saga(observer: SagaObserver): Saga {
  * A saga step that runs a batch of blob `writes` with bounded parallelism and,
  * on any failure, runs `cleanup` before rethrowing.
  *
- * `settleAllOrThrow` semantics are deliberate: it waits for EVERY write to settle
- * before cleaning up, so a straggler put can't land *after* the compensating
- * delete and leak an orphan — the trap with `Promise.all`, which rejects on the
- * first failure while the rest are still in flight (and drops their rejections
- * as unhandled). The concurrency bound keeps an unbounded batch (a git-sync push
- * of many files) from firing thousands of simultaneous puts.
- *
- * `cleanup` is also the step's `compensate`, so a partial batch is undone whether
- * this step fails (self-clean — the saga never compensates the failing step) or a
- * LATER step does. On multiple write failures the first (in input order) is
- * rethrown. Cleanup errors are swallowed so they never mask the write failure.
- *
- * `writes` are deferred thunks (`() => bucket.put(...)`), NOT live promises, so
- * the semaphore actually gates when each put fires.
+ * Drain every deferred write before cleanup so a late put cannot recreate a deleted blob.
+ * The same cleanup compensates the step if a later step fails.
  */
 export function compensableWrite(
 	writes: (() => Promise<unknown>)[],
@@ -124,9 +112,11 @@ export function compensableWrite(
 ): SagaStep {
 	return {
 		do: async () => {
-			const sem = new Semaphore(concurrency);
+			const pending = mapWithConcurrency(writes, concurrency, (write) => write(), {
+				drainOnError: true,
+			});
 			try {
-				await settleAllOrThrow(writes.map((w) => sem.run(w)));
+				await pending;
 			} catch (error) {
 				await cleanup().catch(() => {});
 				throw error;

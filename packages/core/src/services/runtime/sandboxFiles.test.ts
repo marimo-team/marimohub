@@ -3073,6 +3073,43 @@ describe('workspace defaults', () => {
 		},
 	);
 
+	it('reserves overlay bytes and suppresses defaults across listing pages', async () => {
+		const bucket = new MemoryBucket();
+		const { instance, calls } = makeFakeSandbox();
+		await bucket.put('version/source', 'xx');
+		await bucket.put('workspace/a', 'aaa');
+		await bucket.put('workspace/notebook.py', 'stale');
+		await bucket.put('workspace/pyproject.toml', 'bb');
+		const list = bucket.list.bind(bucket);
+		const pages = vi
+			.spyOn(bucket, 'list')
+			.mockImplementation((options) => list({ ...options, limit: 1 }));
+		const get = vi.spyOn(bucket, 'get');
+		const options = {
+			defaultFiles,
+			limits: { maxFiles: 3, maxFileBytes: 10, maxTotalBytes: 4 },
+			overlay: [{ path: 'notebook.py', key: 'version/source' }],
+		};
+		await expect(
+			restoreWorkspace(instance, bucket, 'workspace/', MOUNT, {
+				...options,
+				requireComplete: true,
+			}),
+		).rejects.toThrow('total-byte cap');
+		expect(pages).toHaveBeenCalledOnce();
+		expect(get).not.toHaveBeenCalled();
+		expect(calls.writeFile).toEqual([]);
+		await restoreWorkspace(instance, bucket, 'workspace/', MOUNT, options);
+		expect(get.mock.calls.map(([key]) => key)).toEqual([
+			'version/source',
+			'workspace/pyproject.toml',
+		]);
+		expect(calls.writeFile).toEqual([
+			{ path: `${MOUNT}/notebook.py`, content: new TextEncoder().encode('xx') },
+			{ path: `${MOUNT}/pyproject.toml`, content: new TextEncoder().encode('bb') },
+		]);
+	});
+
 	it('does not replace a listed file skipped by workspace limits', async () => {
 		const bucket = new MemoryBucket();
 		const { instance, calls } = makeFakeSandbox();

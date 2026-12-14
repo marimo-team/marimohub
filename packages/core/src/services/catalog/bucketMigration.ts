@@ -1,4 +1,4 @@
-import { Semaphore, settleAllOrThrow } from '../../concurrency';
+import { mapWithConcurrency } from '../../concurrency';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 import type { Bucket } from '../../ports/bucket';
 import { assertValidBucketListLimit } from '../../ports/bucket';
@@ -21,10 +21,15 @@ export function bucketMigration(options: {
 			const page = await options.bucket.list({ prefix: options.prefix, cursor, limit });
 			if (page.truncated && (!page.cursor || page.cursor === cursor))
 				throw new Error('Migration listing did not advance its cursor');
-			const semaphore = new Semaphore(BUCKET_SCAN_CONCURRENCY);
 			// Drain in-flight writes before the runner releases its lease after a failure.
-			await settleAllOrThrow(
-				page.objects.map(({ key }) => semaphore.run(() => options.migrate(key, signal), signal)),
+			await mapWithConcurrency(
+				page.objects,
+				BUCKET_SCAN_CONCURRENCY,
+				({ key }) => {
+					signal?.throwIfAborted();
+					return options.migrate(key, signal);
+				},
+				{ drainOnError: true },
 			);
 			signal?.throwIfAborted();
 			return page.truncated

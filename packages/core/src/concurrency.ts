@@ -78,12 +78,14 @@ export class Semaphore {
  * Map over `items` with bounded parallelism. Preserves input order in the
  * result. Rejects as soon as the first task rejects (like `Promise.all`);
  * remaining items still run in the background, but their results are dropped.
+ * With drainOnError, finish every item before rejecting with the first error in input order.
  */
 // oxlint-disable-next-line marimo/prefer-object-params -- map-style helper, mirrors Array.prototype.map
 export function mapWithConcurrency<T, R>(
 	items: readonly T[],
 	concurrency: number,
 	fn: (item: T, index: number) => Promise<R>,
+	options?: { drainOnError?: boolean },
 ): Promise<R[]> {
 	assertPositiveInteger('concurrency', concurrency);
 	if (items.length === 0) return Promise.resolve([]);
@@ -94,6 +96,7 @@ export function mapWithConcurrency<T, R>(
 	let results: R[] | undefined = Array.from({ length: input.length });
 	return new Promise<R[]>((resolve, reject) => {
 		let next = 0;
+		let failure: { index: number; error: unknown } | undefined;
 		const worker = async () => {
 			while (next < input.length) {
 				const index = next++;
@@ -103,6 +106,10 @@ export function mapWithConcurrency<T, R>(
 					if (results) results[index] = value;
 				} catch (error) {
 					results = undefined;
+					if (options?.drainOnError) {
+						if (!failure || index < failure.index) failure = { index, error };
+						continue;
+					}
 					// oxlint-disable-next-line typescript/prefer-promise-reject-errors -- preserve the original rejection like Promise.all
 					reject(error);
 				}
@@ -113,6 +120,8 @@ export function mapWithConcurrency<T, R>(
 		);
 		void Promise.all(workers).then(() => {
 			if (results) resolve(results);
+			// oxlint-disable-next-line typescript/prefer-promise-reject-errors -- preserve the original rejection
+			else if (failure) reject(failure.error);
 		}, reject);
 	});
 }
