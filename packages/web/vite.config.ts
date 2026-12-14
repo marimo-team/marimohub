@@ -91,6 +91,12 @@ export default defineConfig({
 			output: {
 				codeSplitting: {
 					groups: [
+						// Keep shared route helpers together without pulling page-specific code into startup.
+						{
+							name: 'shared',
+							test: /packages\/web\/src\/(?:api|hooks|lib|context)\//,
+							minShareCount: 3,
+						},
 						{
 							name: 'icons',
 							test: /node_modules\/lucide-react\//,
