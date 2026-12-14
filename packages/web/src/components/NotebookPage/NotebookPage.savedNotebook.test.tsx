@@ -11,7 +11,17 @@ import {
 	sessionPosts,
 } from './NotebookPage.testWorld';
 
+const LAZY_EDITOR = { role: 'editor', previewStartup: 'lazy' } as const;
+const EXCLUSIVE_EDITOR = {
+	...LAZY_EDITOR,
+	editorSharing: 'exclusive',
+	editorOwner: { id: 'other', activity: 'active' },
+} as const;
 const URL = 'https://sandbox.example/proxy/token/';
+
+async function startEditor() {
+	fireEvent.click(await screen.findByRole('button', { name: 'Start editor' }));
+}
 
 function failPreviewReads(fetch: ReturnType<typeof makeFetch>, path: RegExp) {
 	vi.stubGlobal('fetch', (url: RequestInfo | URL, init?: RequestInit) =>
@@ -77,7 +87,7 @@ it('keeps the source visible during lazy admission until the editor frame is ava
 	const send = streamedStart('lazy');
 	renderPage();
 	const source = await screen.findByText('print("saved source")');
-	fireEvent.click(screen.getByRole('button', { name: 'Start editor' }));
+	await startEditor();
 	await screen.findByText('Starting editor…');
 	expect(source).toBeInTheDocument();
 	expect(screen.queryByRole('button', { name: 'Start editor' })).toBeNull();
@@ -127,7 +137,7 @@ it('falls back to the startup view when the saved notebook answers with an error
 it.each([null, '<html>saved outputs</html>'])(
 	'defers compute until Start editor with snapshot %s',
 	async (html) => {
-		const fetch = makeFetch({ role: 'editor', previewStartup: 'lazy', html });
+		const fetch = makeFetch({ ...LAZY_EDITOR, html });
 		renderPage();
 		const start = await screen.findByRole('button', { name: 'Start editor' });
 		if (html) await waitFor(() => expect(document.querySelector('iframe')?.srcdoc).toBe(html));
@@ -150,7 +160,7 @@ it.each([null, '<html>saved outputs</html>'])(
 );
 
 it('does not start a session when a reader scrolls and closes the preview', async () => {
-	const fetch = makeFetch({ role: 'editor', previewStartup: 'lazy', html: '<p>saved</p>' });
+	const fetch = makeFetch({ ...LAZY_EDITOR, html: '<p>saved</p>' });
 	const view = renderPage();
 	fireEvent.click(await screen.findByRole('button', { name: 'Source' }));
 	fireEvent.scroll(await screen.findByText('print("saved source")'));
@@ -167,7 +177,7 @@ it.each([
 ] as const)(
 	'preserves normal startup for $variant $sourceType $entryNotebook',
 	async ({ variant, sourceType, entryNotebook }) => {
-		const fetch = makeFetch({ role: 'editor', previewStartup: 'lazy', sourceType, entryNotebook });
+		const fetch = makeFetch({ ...LAZY_EDITOR, sourceType, entryNotebook });
 		renderPage(variant);
 		await waitFor(() => expect(sessionPosts(fetch)).toHaveLength(1));
 		expect(screen.queryByRole('button', { name: 'Start editor' })).toBeNull();
@@ -176,8 +186,7 @@ it.each([
 
 it('keeps a failed output and source read offline, then respects denied admission', async () => {
 	const impl = makeFetch({
-		role: 'editor',
-		previewStartup: 'lazy',
+		...LAZY_EDITOR,
 		createError: { code: 'FORBIDDEN', message: 'Editor access was revoked', status: 403 },
 	});
 	failPreviewReads(impl, /\/(html|versions\/ver-2)$/);
@@ -188,7 +197,7 @@ it('keeps a failed output and source read offline, then respects denied admissio
 	fireEvent.click(screen.getByRole('button', { name: 'Source' }));
 	await screen.findByText('Could not load the saved source.');
 	expect(sessionPosts(impl)).toHaveLength(0);
-	fireEvent.click(screen.getByRole('button', { name: 'Start editor' }));
+	await startEditor();
 	await screen.findByText('Editor access was revoked');
 	expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 	expect(document.querySelector('iframe')).toBeNull();
@@ -196,16 +205,11 @@ it('keeps a failed output and source read offline, then respects denied admissio
 });
 
 it('checks exclusive ownership only after activation and waits for the reader’s choice', async () => {
-	const fetch = makeFetch({
-		role: 'editor',
-		previewStartup: 'lazy',
-		editorSharing: 'exclusive',
-		editorOwner: { id: 'other', activity: 'active' },
-	});
+	const fetch = makeFetch(EXCLUSIVE_EDITOR);
 	renderPage();
 	await screen.findByText('print("saved source")');
 	expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/editor-session'))).toBe(false);
-	fireEvent.click(screen.getByRole('button', { name: 'Start editor' }));
+	await startEditor();
 	await screen.findByText(/owns the saved editing session/);
 	expect(sessionPosts(fetch)).toHaveLength(0);
 	expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/takeover'))).toBe(false);
@@ -229,7 +233,7 @@ it.each(['editor', 'viewer'] as const)(
 		if (role === 'viewer') {
 			expect(screen.queryByRole('button', { name: 'Start editor' })).toBeNull();
 		} else {
-			fireEvent.click(screen.getByRole('button', { name: 'Start editor' }));
+			await startEditor();
 			await screen.findByRole('button', { name: /Session Running/ });
 			expect(sessionPosts(impl)).toHaveLength(1);
 		}
@@ -237,7 +241,7 @@ it.each(['editor', 'viewer'] as const)(
 );
 
 it('requires a new gesture after navigating from a live editor to another notebook', async () => {
-	const impl = makeFetch({ role: 'editor', previewStartup: 'lazy', html: '<html>outputs</html>' });
+	const impl = makeFetch({ ...LAZY_EDITOR, html: '<html>outputs</html>' });
 	const fetch = vi.fn((url: RequestInfo | URL, init?: RequestInit) =>
 		impl(String(url).replace('/notebooks/next', `/notebooks/${NID}`), init),
 	);
@@ -245,7 +249,7 @@ it('requires a new gesture after navigating from a live editor to another notebo
 	renderPage('edit', {
 		controls: <Link to={`/projects/${PID}/notebooks/next`}>Next notebook</Link>,
 	});
-	fireEvent.click(await screen.findByRole('button', { name: 'Start editor' }));
+	await startEditor();
 	await screen.findByRole('button', { name: /Session Running/ });
 	fireEvent.click(screen.getByRole('link', { name: 'Next notebook' }));
 	await screen.findByRole('button', { name: 'Start editor' });
@@ -255,7 +259,7 @@ it('requires a new gesture after navigating from a live editor to another notebo
 	expect(sessionPosts(fetch).map(([url]) => String(url))).toEqual([
 		expect.stringContaining(`/notebooks/${NID}/sessions`),
 	]);
-	fireEvent.click(screen.getByRole('button', { name: 'Start editor' }));
+	await startEditor();
 	await screen.findByRole('button', { name: /Session Running/ });
 	expect(sessionPosts(fetch).map(([url]) => String(url))).toEqual([
 		expect.stringContaining(`/notebooks/${NID}/sessions`),
@@ -265,14 +269,11 @@ it('requires a new gesture after navigating from a live editor to another notebo
 
 it('keeps an exclusive editor locked when the ownership check fails and takeover is cancelled', async () => {
 	const fetch = makeFetch({
-		role: 'editor',
-		previewStartup: 'lazy',
-		editorSharing: 'exclusive',
-		editorOwner: { id: 'other', activity: 'active' },
+		...EXCLUSIVE_EDITOR,
 		editorStateFailures: 1,
 	});
 	renderPage();
-	fireEvent.click(await screen.findByRole('button', { name: 'Start editor' }));
+	await startEditor();
 	await screen.findByText('Unable to check who owns the editor sandbox.');
 	expect(sessionPosts(fetch)).toHaveLength(0);
 	fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -286,8 +287,7 @@ it('keeps an exclusive editor locked when the ownership check fails and takeover
 
 it('requires explicit retry after a lazy start fails, even with repeated activation', async () => {
 	const options: Parameters<typeof makeFetch>[0] = {
-		role: 'editor',
-		previewStartup: 'lazy',
+		...LAZY_EDITOR,
 		createError: { code: 'COMPUTE_UNAVAILABLE', message: 'No capacity', status: 503 },
 	};
 	const fetch = makeFetch(options);
