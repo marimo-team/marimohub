@@ -154,6 +154,54 @@ describe('integration search source', () => {
 		expect(second.cursor).toBeUndefined();
 		expect(second.partial).toBe(true);
 	});
+	it('skips integration discovery when the index has no hits', async () => {
+		const f = setup();
+		expect(await f.source.validate(f.project, [], principal, 'rank', signal)).toEqual({
+			documents: [],
+			partial: false,
+		});
+		expect(f.integrations.list).not.toHaveBeenCalled();
+	});
+
+	it('bounds parallel probes and keeps rank order across shared, out-of-order results', async () => {
+		const f = setup();
+		const gates = Array.from({ length: 6 }, () => Promise.withResolvers<void>());
+		const docs = gates.map((_, i) => tableDocument(f.entry, String(i)));
+		docs.splice(1, 0, { ...docs[0], id: 'duplicate' });
+		f.integrations.browseTableSchema.mockImplementation(async (...args: unknown[]) => {
+			await gates[Number(args[3])].promise;
+			return { columns: [] };
+		});
+		const result = f.source.validate(f.project, docs, principal, 'return', signal);
+		try {
+			await vi.waitFor(() => expect(f.integrations.browseTableSchema).toHaveBeenCalledTimes(4));
+			gates[2].resolve();
+			await vi.waitFor(() => expect(f.integrations.browseTableSchema).toHaveBeenCalledTimes(5));
+		} finally {
+			for (const gate of gates) gate.resolve();
+		}
+		expect(await result).toEqual({ documents: docs, partial: false });
+		expect(f.integrations.browseTableSchema).toHaveBeenCalledTimes(6);
+	});
+
+	it('does not start queued probes after cancellation', async () => {
+		const f = setup();
+		const controller = new AbortController();
+		const docs = Array.from({ length: 10 }, (_, i) => tableDocument(f.entry, String(i)));
+		const gate = Promise.withResolvers<void>();
+		f.integrations.browseTableSchema.mockImplementation(async () => {
+			await gate.promise;
+			return { columns: [] };
+		});
+		const result = f.source.validate(f.project, docs, principal, 'return', controller.signal);
+		const rejected = expect(result).rejects.toMatchObject({ name: 'AbortError' });
+		await vi.waitFor(() => expect(f.integrations.browseTableSchema).toHaveBeenCalledTimes(4));
+		controller.abort();
+		gate.resolve();
+		await rejected;
+		expect(f.integrations.browseTableSchema).toHaveBeenCalledTimes(4);
+	});
+
 	it('keeps validated schema hits when the probe budget is exhausted', async () => {
 		const f = setup();
 		const documents = Array.from({ length: 33 }, (_, i) => tableDocument(f.entry, `table${i}`));

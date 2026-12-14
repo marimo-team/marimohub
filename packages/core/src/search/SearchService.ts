@@ -53,6 +53,25 @@ export class SearchService {
 		)
 			throw new Error('Search requires at most four distinct sources');
 	}
+	private async queryEmbedding(query: string, signal: AbortSignal) {
+		if (!this.embeddings) return;
+		try {
+			let vector = this.queryEmbeddings.get(query);
+			if (!vector) {
+				const vectors = await embedWithDeadline(this.embeddings, [query], {
+					timeoutMs: 500,
+					signal,
+				});
+				vector = vectors[0];
+				this.queryEmbeddings.set(query, vector);
+			}
+			return { space: this.embeddings.space, vector };
+		} catch {
+			signal.throwIfAborted();
+			return;
+		}
+	}
+
 	private async authorizedProject(projectId: ProjectId, principal: AuthenticatedPrincipal) {
 		const project = await this.projects.getProject(projectId, { consistency: 'validated' });
 		const decision = await this.authz.authorize(principal, 'project.read', {
@@ -70,11 +89,11 @@ export class SearchService {
 		ids: readonly ProjectId[],
 		principal: AuthenticatedPrincipal,
 		signal: AbortSignal,
-		unavailable: () => void,
 	) {
 		const accessible: Project[] = [];
 		const limit = Math.min(ids.length, MAX_SEARCH_PROJECT_SCAN);
 		let offset = 0;
+		let unavailable = false;
 		while (offset < limit && accessible.length <= MAX_SEARCH_PROJECTS) {
 			const batch = ids.slice(offset, Math.min(offset + PROJECT_SCAN_BATCH, limit));
 			offset += batch.length;
@@ -82,7 +101,7 @@ export class SearchService {
 				signal.throwIfAborted();
 				return this.authorizedProject(id, principal).catch(() => {
 					signal.throwIfAborted();
-					unavailable();
+					unavailable = true;
 					return null;
 				});
 			});
@@ -90,6 +109,7 @@ export class SearchService {
 		}
 		return {
 			accessible,
+			unavailable,
 			scanTruncated: accessible.length <= MAX_SEARCH_PROJECTS && offset < ids.length,
 		};
 	}
@@ -130,28 +150,12 @@ export class SearchService {
 			const ids = request.project_id
 				? [request.project_id]
 				: await this.projects.accessCandidateIds(principal, this.authz);
-			let embedding: { space: string; vector: number[] } | undefined;
-			if (request.mode === 'hybrid') {
-				if (this.embeddings) {
-					try {
-						let vector = this.queryEmbeddings.get(request.q);
-						if (!vector) {
-							const vectors = await embedWithDeadline(this.embeddings, [request.q], {
-								timeoutMs: 500,
-								signal: deadline,
-							});
-							vector = vectors[0];
-							this.queryEmbeddings.set(request.q, vector);
-						}
-						embedding = { space: this.embeddings.space, vector };
-					} catch {
-						deadline.throwIfAborted();
-						coverage({ source: 'semantic', status: 'unavailable' });
-					}
-				} else {
-					coverage({ source: 'semantic', status: 'disabled' });
-				}
-			}
+			const [embedding, { accessible: projects, scanTruncated, unavailable }] = await Promise.all([
+				request.mode === 'hybrid' ? this.queryEmbedding(request.q, deadline) : undefined,
+				this.accessibleProjects(ids, principal, deadline),
+			]);
+			if (request.mode === 'hybrid' && !embedding)
+				coverage({ source: 'semantic', status: this.embeddings ? 'unavailable' : 'disabled' });
 			const selected = this.sources.filter(
 				(source) => !request.kinds || source.kinds.some((k) => request.kinds!.includes(k)),
 			);
@@ -159,12 +163,7 @@ export class SearchService {
 				if (!this.sources.some((s) => s.kinds.includes(kind))) {
 					coverage({ source: kind, status: 'disabled' });
 				}
-			const { accessible: projects, scanTruncated } = await this.accessibleProjects(
-				ids,
-				principal,
-				deadline,
-				() => coverage({ source: 'search', status: 'unavailable' }),
-			);
+			if (unavailable) coverage({ source: 'search', status: 'unavailable' });
 			if (scanTruncated || projects.length > MAX_SEARCH_PROJECTS)
 				coverage({ source: 'projects', status: 'truncated' });
 			await mapWithConcurrency(projects.slice(0, MAX_SEARCH_PROJECTS), 2, async (project) => {
@@ -181,12 +180,12 @@ export class SearchService {
 								);
 								providerSignal.throwIfAborted();
 								if (!found.indexedAt) return { status: 'not_indexed' as const };
-								const oversizedLinks = found.documents.some(
-									(d) => resourceHref(projectId, d).length > 4096,
+								const candidates = found.documents.filter(
+									(d) => resourceHref(projectId, d).length <= 4096,
 								);
 								const authorized = await source.validate(
 									project,
-									found.documents.filter((d) => resourceHref(projectId, d).length <= 4096),
+									candidates,
 									principal,
 									'rank',
 									providerSignal,
@@ -200,7 +199,9 @@ export class SearchService {
 								return {
 									batch: { project, source, indexedAt, rows },
 									status:
-										found.partial || oversizedLinks || authorized.partial
+										found.partial ||
+										candidates.length < found.documents.length ||
+										authorized.partial
 											? ('partial' as const)
 											: Date.now() - Date.parse(indexedAt) > STALE_AFTER_MS
 												? ('stale' as const)
