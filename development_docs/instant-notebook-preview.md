@@ -1,29 +1,21 @@
 # Instant notebook preview
 
-Reopen a notebook to read its saved code and outputs while the editor sandbox starts.
-The same page connects to the live editor when the kernel is ready. Running cells
-still requires the kernel.
+Reopen a saved local Python notebook to see its code and outputs while the kernel starts.
+Once connected, the same editor can run cells.
 
-## Enable the preview
+## Configuration
 
-Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` (default `false`). The hub requires
-`MARIMOHUB_SANDBOX_EXPOSURE=proxy` and `MARIMOHUB_COMPUTE_ASSET_URL` so it can
-serve the editor and load its frontend before a sandbox exists. Enabling the
-feature in subdomain mode or without an asset URL prevents the hub from starting.
-Use marimo 0.26.0 or later in every sandbox image.
+Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` and `MARIMOHUB_COMPUTE_ASSET_URL`.
+Use marimo 0.26.0 or later. A persistent editor becomes eligible after its first
+successful page capture. Apps, temporary editors, preview sessions, and Git-synced
+notebooks follow normal startup.
 
-The preview applies to persistent editors for local Python notebooks after their
-first successful page capture. Apps, notebook previews, temporary editors, and
-Git-synced notebooks use normal startup.
-
-### Embedding on isolated sandbox hosts
-
-A host that serves an authenticated editor at each sandbox origin's root can pass
-`hostServesRootEditorPage: true` to `createFromEnv`. The feature flag and shared
-asset URL still apply. After `launchNotebookSession` returns an admission with
-`savedEditorPage`, verify the session credential before reading the notebook's
-page. Render with `renderEditorPage(page, session, '/', assetUrl)`. Root captures
-can be reused only at another root. Fall back to live startup on a miss.
+- **Built-in proxy.** Set `MARIMOHUB_SANDBOX_EXPOSURE=proxy`.
+- **Isolated sandbox origins.** Pass `hostServesRootEditorPage: true` to
+  `createFromEnv`. When admission returns `savedEditorPage`, authenticate the
+  request before reading the page. Render it at the sandbox root with
+  `renderEditorPage(page, session, '/', assetUrl)`. Fall back to live startup
+  if the page is missing or incompatible.
 
 ## From save to live editor
 
@@ -40,8 +32,7 @@ can be reused only at another root. Fall back to live startup on a miss.
    waits for admission. The proxy fills the page with the current route and the
    saved version’s `session.json`.
 4. **Connect to the kernel.** The proxy holds the editor’s connection requests
-   until the sandbox runs. The live document then replaces the saved one in the
-   same frame. Editors start with `--no-skew-protection` because the saved page
+   until the sandbox runs, then the saved editor attaches in place. Editors start with `--no-skew-protection` because the saved page
    carries the previous server’s token.
 
 Before the session record exists, the proxy checks a signed, route-scoped

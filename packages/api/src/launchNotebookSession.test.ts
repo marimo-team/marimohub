@@ -60,8 +60,7 @@ async function fixture() {
 	return { input, instance, sessions: deps.services.sessions, duringExposure };
 }
 
-it('signals saved-page availability on host admission before readiness', async () => {
-	const { input, instance } = await fixture();
+async function enableSavedPage(input: Awaited<ReturnType<typeof fixture>>['input']) {
 	input.deps.sandbox.instantNotebookPreview = true;
 	const code = 'import marimo';
 	await input.deps.services.notebooks.commitSession(
@@ -70,6 +69,11 @@ it('signals saved-page availability on host admission before readiness', async (
 		{ code, page: await serializedEditorPage(code) },
 		ACTOR,
 	);
+}
+
+it('signals saved-page availability on host admission before readiness', async () => {
+	const { input, instance } = await fixture();
+	await enableSavedPage(input);
 	const gate = Promise.withResolvers<void>();
 	instance.ready = () => gate.promise;
 	const admission = await launchNotebookSession(input);
@@ -304,6 +308,7 @@ it.each(['session.attach', 'session.proxy'] as const)(
 	'withholds the kernel token without %s',
 	async (excluded) => {
 		const { input, sessions } = await fixture();
+		await enableSavedPage(input);
 		const actions = (
 			['session.start', 'project.read', 'session.proxy', 'session.attach'] as const
 		).filter((action) => action !== excluded);
@@ -323,6 +328,7 @@ it.each(['session.attach', 'session.proxy'] as const)(
 			},
 		});
 		expect(accepted.kernel_auth_token).toBeUndefined();
+		expect(accepted.savedEditorPage).toBeUndefined();
 		expect(
 			(await sessions.getSession(input.pid, accepted.session_id)).kernel_auth_token,
 		).toBeTruthy();
