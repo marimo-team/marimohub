@@ -10,6 +10,7 @@ const emptyCounts = {
 	list: 0,
 	put: 0,
 	delete: 0,
+	getStream: 0,
 	putStream: 0,
 	multipart_create: 0,
 	multipart_putPart: 0,

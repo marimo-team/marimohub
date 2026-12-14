@@ -317,23 +317,63 @@ export class NotebookWorkspaceService {
 		return this.statIn(context.prefix, relative);
 	}
 
+	private async downloadKey(projectId: ProjectId, notebookId: NotebookId, path: string) {
+		const context = await this.context(projectId, notebookId);
+		if (!context.prefix) throw new NotFoundError('Workspace file not found');
+		const relative = visibleWorkspacePath(context, path);
+		const key = context.publishedFiles.get(relative) ?? `${context.prefix}${relative}`;
+		if (key.endsWith('/')) throw new NotFoundError(`Workspace file ${relative} not found`);
+		return { relative, key };
+	}
+
+	private checkFileSize(size: number) {
+		if (!Number.isSafeInteger(size) || size < 0) throw new Error('Invalid workspace file size');
+		if (size > this.limits.maxFileBytes) {
+			throw new ResourceExhaustedError(`Workspace file exceeds ${this.limits.maxFileBytes} bytes`);
+		}
+	}
+
 	async read(
 		projectId: ProjectId,
 		notebookId: NotebookId,
 		path: string,
 	): Promise<{ item: WorkspaceFileItem; bytes: Uint8Array }> {
-		const context = await this.context(projectId, notebookId);
-		if (!context.prefix) throw new NotFoundError('Workspace file not found');
-		const relative = visibleWorkspacePath(context, path);
-		const key = context.publishedFiles.get(relative) ?? `${context.prefix}${relative}`;
+		const { relative, key } = await this.downloadKey(projectId, notebookId, path);
+		return this.readBytes(key, relative);
+	}
+
+	private async readBytes(key: string, relative: string) {
 		const head = await this.bucket.head(key);
-		if (!head || key.endsWith('/')) throw new NotFoundError(`Workspace file ${relative} not found`);
-		if (head.size > this.limits.maxFileBytes) {
-			throw new ResourceExhaustedError(`Workspace file exceeds ${this.limits.maxFileBytes} bytes`);
-		}
+		if (!head) throw new NotFoundError(`Workspace file ${relative} not found`);
+		this.checkFileSize(head.size);
 		const body = await this.bucket.get(key);
 		if (!body) throw new NotFoundError(`Workspace file ${relative} not found`);
-		return { item: fileItem(relative, head), bytes: await body.bytes() };
+		const bytes = await body.bytes();
+		this.checkFileSize(bytes.byteLength);
+		return { item: fileItem(relative, body), bytes };
+	}
+
+	async download(projectId: ProjectId, notebookId: NotebookId, path: string) {
+		const { relative, key } = await this.downloadKey(projectId, notebookId, path);
+		const object = await this.bucket.getStream?.(key);
+		if (object === undefined) {
+			const { item, bytes } = await this.readBytes(key, relative);
+			const body = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(bytes);
+					controller.close();
+				},
+			});
+			return { item, body };
+		}
+		if (!object) throw new NotFoundError(`Workspace file ${relative} not found`);
+		try {
+			this.checkFileSize(object.size);
+			return { item: fileItem(relative, object), body: object.body };
+		} catch (error) {
+			void object.body.cancel().catch(() => {});
+			throw error;
+		}
 	}
 
 	async search(

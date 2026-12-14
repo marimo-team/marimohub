@@ -10,6 +10,7 @@ const emptyCounts = {
 	list: 0,
 	put: 0,
 	delete: 0,
+	getStream: 0,
 	putStream: 0,
 	multipart_create: 0,
 	multipart_putPart: 0,
@@ -69,6 +70,10 @@ it('counts streaming and multipart calls, including failures, without counting a
 	try {
 		const raw = new MemoryBucket();
 		Object.assign(raw, {
+			async getStream() {
+				expect(this).toBe(raw);
+				return null;
+			},
 			async putStream(key: string, chunks: AsyncIterable<Uint8Array>, _size: number) {
 				expect(this).toBe(raw);
 				for await (const chunk of chunks) await raw.put(key, chunk);
@@ -95,6 +100,7 @@ it('counts streaming and multipart calls, including failures, without counting a
 		expect(bucket.multipart!.putPart).toBe(bucket.multipart!.putPart);
 		const app = new Hono().use('*', storage.middleware);
 		app.post('/upload', async (c) => {
+			await bucket.getStream!('stream');
 			await bucket.putStream!(
 				'stream',
 				(async function* () {
@@ -114,6 +120,7 @@ it('counts streaming and multipart calls, including failures, without counting a
 		const event = JSON.parse(String(log.mock.calls.at(-1)![0]));
 		expect(event).toHaveProperty('storage_ops', {
 			...emptyCounts,
+			getStream: 1,
 			putStream: 1,
 			multipart_create: 1,
 			multipart_putPart: 1,

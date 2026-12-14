@@ -592,6 +592,29 @@ describe('GcsStorage error propagation and edge cases', () => {
 		expect(res.cursor).toBeUndefined();
 	});
 
+	it.each([1, 3])('rejects streaming a two-byte body with declared size %i', async (size) => {
+		const bucket = new GcsStorage({
+			bucket: 'test',
+			fetchImpl: async () =>
+				new Response('xy', {
+					headers: { 'x-goog-generation': '9', 'content-length': String(size) },
+				}),
+		});
+		const object = await bucket.getStream('key');
+		await expect(new Response(object!.body).arrayBuffer()).rejects.toThrow('declared size');
+	});
+
+	it('cancels an unsized download before requesting a buffered fallback', async () => {
+		const cancel = vi.fn();
+		const bucket = new GcsStorage({
+			bucket: 'test',
+			fetchImpl: async () =>
+				new Response(new ReadableStream({ cancel }), { headers: { 'x-goog-generation': '9' } }),
+		});
+		expect(await bucket.getStream('key')).toBeUndefined();
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
 	it('get falls back to bodyBytes.length when content-length is missing', async () => {
 		const fetchImpl = vi.fn(
 			async () => new Response('payload!', { status: 200, headers: { 'x-goog-generation': '9' } }),

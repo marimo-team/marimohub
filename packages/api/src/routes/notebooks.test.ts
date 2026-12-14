@@ -149,6 +149,44 @@ describe('Notebook routes', () => {
 		expect(new Uint8Array(await content.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
 	});
 
+	it('streams workspace downloads and cancels the storage body on rejection or disconnect', async () => {
+		const created = await services.notebooks.createNotebook(
+			projectId,
+			{ title: 'Streaming', description: '', code: 'print(1)' },
+			ACTOR,
+		);
+		const url = `/api/v1${nb(`/${created.id}/workspace/files`)}?path=data.bin`;
+		const cancel = vi.fn();
+		let size = 2;
+		const getStream = vi.fn(async (key: string) => ({
+			key,
+			etag: 'v1',
+			uploaded: new Date(),
+			size,
+			body: new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(new Uint8Array([42]));
+				},
+				cancel,
+			}),
+		}));
+		Object.assign(bucket, { getStream });
+		const response = await app.request(url);
+		expect(response.status).toBe(200);
+		expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+		expect(getStream).toHaveBeenCalledWith(expect.stringMatching(/\/data\.bin$/));
+		const reader = response.body!.getReader();
+		expect((await reader.read()).value).toEqual(new Uint8Array([42]));
+		await reader.cancel();
+		expect(cancel).toHaveBeenCalledOnce();
+		const head = await app.request(url, { method: 'HEAD' });
+		expect(head.status).toBe(200);
+		expect(cancel).toHaveBeenCalledTimes(2);
+		size = MAX_WORKSPACE_FILE_BYTES + 1;
+		await expectError(await app.request(url), 429, 'RESOURCE_EXHAUSTED');
+		expect(cancel).toHaveBeenCalledTimes(3);
+	});
+
 	it('blocks REST source replacement during a persistent editor but allows metadata updates', async () => {
 		const created = await services.notebooks.createNotebook(
 			projectId,

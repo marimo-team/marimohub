@@ -109,8 +109,31 @@ export interface BucketMultipart {
 	abort(key: string, uploadId: string): Promise<void>;
 }
 
+export interface BucketObjectStream extends BucketObject {
+	body: ReadableStream<Uint8Array>;
+}
+
+export function exactByteCount(size: number): TransformStream<Uint8Array, Uint8Array> {
+	let remaining = size;
+	return new TransformStream({
+		transform(chunk, controller) {
+			remaining -= chunk.byteLength;
+			if (remaining < 0) throw new Error('Bucket stream exceeded its declared size');
+			controller.enqueue(chunk);
+		},
+		flush() {
+			if (remaining !== 0) throw new Error('Bucket stream ended before its declared size');
+		},
+	});
+}
+
 export interface Bucket {
 	multipart?: BucketMultipart;
+	/**
+	 * Consume or cancel the returned body. Null means missing, undefined requests a
+	 * buffered fallback when the provider cannot supply an exact length.
+	 */
+	getStream?(key: string): Promise<BucketObjectStream | null | undefined>;
 	/**
 	 * Consumes chunks incrementally and publishes only after the entire body succeeds.
 	 * `size` is the exact byte count; reject shorter or longer streams without publishing.

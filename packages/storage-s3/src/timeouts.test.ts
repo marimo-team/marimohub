@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 describe('S3 request deadlines', () => {
-	it.each(['get', 'head', 'put', 'delete', 'batchDelete', 'list'] as const)(
+	it.each(['get', 'getStream', 'head', 'put', 'delete', 'batchDelete', 'list'] as const)(
 		'aborts a stalled %s request and allows a later request',
 		async (operation) => {
 			vi.useFakeTimers();
@@ -30,6 +30,7 @@ describe('S3 request deadlines', () => {
 			const bucket = new S3Storage(config);
 			const operations = {
 				get: () => bucket.get('key'),
+				getStream: () => bucket.getStream('key'),
 				head: () => bucket.head('key'),
 				put: () => bucket.put('key', 'value'),
 				delete: () => bucket.delete('key'),
@@ -46,6 +47,34 @@ describe('S3 request deadlines', () => {
 			send.mockImplementation(async () => ({}));
 			await expect(bucket.head('key')).resolves.toMatchObject({ key: 'key' });
 			expect(vi.getTimerCount()).toBe(0);
+		},
+	);
+
+	it.each(['cancel', 'timeout'])(
+		'closes a streaming GET on %s after the first chunk',
+		async (action) => {
+			const disconnected = Promise.withResolvers<void>();
+			const server = createServer((request, response) => {
+				request.socket.once('close', () => disconnected.resolve());
+				response.writeHead(200, { 'Content-Length': '100' });
+				response.write('x');
+			});
+			server.listen(0, '127.0.0.1');
+			await once(server, 'listening');
+			const address = server.address();
+			if (!address || typeof address === 'string') throw new Error('Missing server address');
+			try {
+				const bucket = new S3Storage({ ...config, endpoint: `http://127.0.0.1:${address.port}` });
+				const stream = await bucket.getStream('file');
+				const reader = stream!.body.getReader();
+				expect(new TextDecoder().decode((await reader.read()).value)).toBe('x');
+				if (action === 'cancel') await reader.cancel();
+				else await expect(reader.read()).rejects.toMatchObject({ name: 'TimeoutError' });
+				await disconnected.promise;
+			} finally {
+				server.closeAllConnections();
+				await new Promise<void>((resolve) => server.close(() => resolve()));
+			}
 		},
 	);
 

@@ -26,6 +26,7 @@ import { ofetch } from 'ofetch';
 import type { $Fetch } from 'ofetch';
 import { PreconditionFailedError } from '@marimo-hub/core/errors';
 import {
+	exactByteCount,
 	parseBucketJson,
 	assertValidBucketListLimit,
 	compareBucketKeys,
@@ -160,7 +161,6 @@ export class GcsStorage implements Bucket {
 	private readonly injectedGetToken?: () => Promise<string | undefined>;
 	private readonly staticToken?: string;
 	private readonly sa?: GcsServiceAccountKey;
-	/** Cached minted token + its (skewed) expiry epoch-ms. */
 	private readonly tokenRefresh = new SingleFlight<GcsServiceAccountKey, string>();
 	private cachedToken?: { token: string; expiresAt: number };
 
@@ -261,35 +261,63 @@ export class GcsStorage implements Bucket {
 
 	// --- Bucket -------------------------------------------------------------
 
-	get(key: string): Promise<BucketObjectBody | null>;
-	get(key: string, options?: BucketGetOptions): Promise<BucketGetResult>;
-	async get(key: string, options?: BucketGetOptions): Promise<BucketGetResult> {
+	private async media(key: string, options?: BucketGetOptions) {
 		const condition = options?.ifNoneMatch
 			? `&ifGenerationNotMatch=${encodeURIComponent(options.ifNoneMatch)}`
 			: '';
 		const res = await this.client.raw(this.objectUrl(key, `?alt=media${condition}`), {
 			headers: await this.authHeaders(),
 		});
-		if (res.status === 404) return null;
+		if (res.status === 404) {
+			void res.body?.cancel().catch(() => {});
+			return null;
+		}
 		if (res.status === 304 && options?.ifNoneMatch)
-			return { key, etag: options.ifNoneMatch, notModified: true };
+			return { key, etag: options.ifNoneMatch, notModified: true as const };
 		if (!res.ok) return this.failNonOk(res, 'get', key);
 
-		const bodyBytes = new Uint8Array(await res.arrayBuffer());
-		let bodyText: string | undefined;
-		const decode = () => (bodyText ??= new TextDecoder().decode(bodyBytes));
 		// A later metadata lookup could label these bytes with a newer generation.
 		const generation = res.headers.get('x-goog-generation');
 		if (!generation) {
+			void res.body?.cancel().catch(() => {});
 			throw new Error(`GCS get failed for "${key}": missing x-goog-generation header`);
 		}
 		const uploaded = res.headers.get('last-modified');
-		const size = Number(res.headers.get('content-length') ?? bodyBytes.length);
 		return {
-			key,
-			etag: generation,
-			size,
-			uploaded: uploaded ? new Date(uploaded) : new Date(),
+			res,
+			metadata: { key, etag: generation, uploaded: uploaded ? new Date(uploaded) : new Date() },
+		};
+	}
+
+	async getStream(key: string) {
+		const media = await this.media(key);
+		if (!media?.res) return null;
+		const { res, metadata } = media;
+		const size = Number(res.headers.get('content-length') ?? Number.NaN);
+		if (
+			!res.body ||
+			!Number.isSafeInteger(size) ||
+			size < 0 ||
+			res.headers.has('content-encoding')
+		) {
+			void res.body?.cancel().catch(() => {});
+			return;
+		}
+		return { ...metadata, size, body: res.body.pipeThrough(exactByteCount(size)) };
+	}
+
+	get(key: string): Promise<BucketObjectBody | null>;
+	get(key: string, options?: BucketGetOptions): Promise<BucketGetResult>;
+	async get(key: string, options?: BucketGetOptions): Promise<BucketGetResult> {
+		const media = await this.media(key, options);
+		if (!media?.res) return media;
+		const { res, metadata } = media;
+		const bodyBytes = new Uint8Array(await res.arrayBuffer());
+		let bodyText: string | undefined;
+		const decode = () => (bodyText ??= new TextDecoder().decode(bodyBytes));
+		return {
+			...metadata,
+			size: Number(res.headers.get('content-length') ?? bodyBytes.length),
 			text: async () => decode(),
 			json: async () => parseBucketJson(decode()),
 			bytes: async () => bodyBytes,

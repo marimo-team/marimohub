@@ -171,6 +171,7 @@ export function makeHubStorage(
 		put: async (key, value, options) => requireTarget()[which].put(key, value, options),
 		delete: async (keys) => requireTarget()[which].delete(keys),
 		list: async (options) => requireTarget()[which].list(options),
+		getStream: raw.getStream ? async (key) => requireTarget()[which].getStream!(key) : undefined,
 		...(raw.putStream
 			? {
 					putStream: (async (key, chunks, size, options) =>

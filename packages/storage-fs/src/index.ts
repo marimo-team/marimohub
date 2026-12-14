@@ -79,6 +79,31 @@ function statEtag(stat: BigIntStats): string {
 	return `${stat.dev}-${stat.ino}-${stat.size}-${stat.mtimeNs}`;
 }
 
+function streamFile(handle: fsp.FileHandle, size: number): ReadableStream<Uint8Array> {
+	let remaining = size;
+	return new ReadableStream({
+		async pull(controller) {
+			try {
+				if (remaining > 0) {
+					const buffer = new Uint8Array(Math.min(remaining, 256 * 1024));
+					const { bytesRead } = await handle.read(buffer);
+					if (!bytesRead) throw new Error('Unexpected end of bucket file');
+					remaining -= bytesRead;
+					controller.enqueue(buffer.subarray(0, bytesRead));
+				}
+				if (!remaining) {
+					await handle.close();
+					controller.close();
+				}
+			} catch (error) {
+				await handle.close();
+				throw error;
+			}
+		},
+		cancel: () => handle.close(),
+	});
+}
+
 async function lstatIfPresent(filePath: string): Promise<BigIntStats | null> {
 	try {
 		return await fsp.lstat(filePath, { bigint: true });
@@ -179,7 +204,11 @@ export class FsStorage implements Bucket {
 
 	private async withObject<T>(
 		key: string,
-		read: (handle: fsp.FileHandle, stat: BigIntStats) => Promise<T>,
+		read: (
+			handle: fsp.FileHandle,
+			stat: BigIntStats,
+			stream: () => ReadableStream<Uint8Array>,
+		) => Promise<T>,
 	): Promise<T | null> {
 		const filePath = this.resolvePath(key);
 		for (let attempt = 0; attempt < 8; attempt++) {
@@ -190,6 +219,7 @@ export class FsStorage implements Bucket {
 				if (NOT_FOUND_CODES.has(errCode(err) ?? '')) return null;
 				throw err;
 			}
+			let streaming = false;
 			try {
 				const stat = await handle.stat({ bigint: true });
 				if (!stat.isFile()) return null;
@@ -217,9 +247,13 @@ export class FsStorage implements Bucket {
 					throw err;
 				}
 				if (realStat.ino !== stat.ino || realStat.dev !== stat.dev) continue;
-				return await read(handle, stat);
+				return await read(handle, stat, () => {
+					const body = streamFile(handle, Number(stat.size));
+					streaming = true;
+					return body;
+				});
 			} finally {
-				await handle.close();
+				if (!streaming) await handle.close();
 			}
 		}
 		throw new Error(`Object kept changing while opening "${key}"`);
@@ -243,6 +277,16 @@ export class FsStorage implements Bucket {
 				bytes: async () => body,
 			};
 		});
+	}
+
+	async getStream(key: string) {
+		return this.withObject(key, async (_handle, stat, stream) => ({
+			key,
+			etag: statEtag(stat),
+			size: Number(stat.size),
+			uploaded: stat.mtime,
+			body: stream(),
+		}));
 	}
 
 	async head(key: string): Promise<BucketObject | null> {

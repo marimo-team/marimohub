@@ -1252,8 +1252,10 @@ app.get('/projects/:pid/notebooks/:nid/workspace/files', async (c) => {
 		const project = await loadVisibleProject(deps.services.projects, pid, user, deps);
 		await loadAuthorizedNotebookMeta(deps, project, nid, user, 'project.read');
 	}
-	const file = await deps.services.notebooks.workspace.read(pid, nid, path);
-	return new Response(new Uint8Array(file.bytes), {
+	const file = await deps.services.notebooks.workspace.download(pid, nid, path);
+	const head = c.req.method === 'HEAD';
+	if (head) await file.body.cancel();
+	return new Response(head ? null : file.body, {
 		headers: {
 			'cache-control': 'private, no-store',
 			'content-disposition': objectContentDisposition(file.item.name, false),

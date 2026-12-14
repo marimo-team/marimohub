@@ -164,6 +164,7 @@ describe('storage round-trip model', () => {
 
 	it('preserves missing optional capabilities', () => {
 		const bucket = new RoundTripBucket(new MemoryBucket());
+		expect(bucket.getStream).toBeUndefined();
 		expect(bucket.putStream).toBeUndefined();
 		expect(bucket.multipart).toBeUndefined();
 	});
@@ -175,6 +176,11 @@ describe('storage round-trip model', () => {
 			yield new Uint8Array([1, 2]);
 		})();
 		const options = { customMetadata: { source: 'fixture' } };
+		inner.getStream = vi.fn(async function (this: Bucket, key) {
+			expect(this).toBe(inner);
+			expect(key).toBe('stream');
+			return null;
+		});
 		inner.putStream = vi.fn(async function (this: Bucket, key, stream, size, opts) {
 			expect(this).toBe(inner);
 			expect([key, stream, size, opts]).toEqual(['stream', chunks, 2, options]);
@@ -204,6 +210,7 @@ describe('storage round-trip model', () => {
 		expect(bucket.multipart?.isolatedSessions).toBe(true);
 		const bytes = new Uint8Array([1, 2]);
 		const { cost } = await bucket.measure(async () => {
+			expect(await bucket.getStream!('stream')).toBeNull();
 			expect(await bucket.putStream!('stream', chunks, 2, options)).toBe(object);
 			expect(await bucket.multipart!.create('key', options)).toEqual({ uploadId: 'upload' });
 			expect(await bucket.multipart!.putPart('key', 'upload', 1, bytes)).toBe(part);
@@ -211,9 +218,10 @@ describe('storage round-trip model', () => {
 			await bucket.multipart!.abort('key', 'upload');
 		});
 		expect(cost).toMatchObject({
-			requests: 5,
-			rounds: 5,
+			requests: 6,
+			rounds: 6,
 			byOperation: {
+				getStream: 1,
 				putStream: 1,
 				multipartCreate: 1,
 				multipartPutPart: 1,

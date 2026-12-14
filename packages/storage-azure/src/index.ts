@@ -1,4 +1,5 @@
 import { asRecord, isRecord, isStringRecord } from '@marimo-hub/core/validation';
+import { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { DefaultAzureCredential } from '@azure/identity';
 import { BlobServiceClient } from '@azure/storage-blob';
@@ -11,6 +12,7 @@ import type {
 import type { TokenCredential } from '@azure/core-auth';
 import { PreconditionFailedError } from '@marimo-hub/core/errors';
 import {
+	exactByteCount,
 	parseBucketJson,
 	assertValidBucketListLimit,
 	compareBucketKeys,
@@ -247,6 +249,34 @@ export class AzureStorage implements Bucket {
 				return { key, etag: options.ifNoneMatch, notModified: true };
 			}
 			throw err;
+		}
+	}
+
+	async getStream(key: string) {
+		try {
+			const response = await this.client.getBlobClient(key).download(0);
+			const source = response.readableStreamBody;
+			const size = response.contentLength;
+			if (!source) return;
+			const stream = source instanceof Readable ? source : Readable.from(source);
+			if (size === undefined) {
+				stream.destroy();
+				return;
+			}
+			const body = Readable.toWeb(stream, { strategy: { highWaterMark: 1 } });
+			if (!(body instanceof ReadableStream)) throw new TypeError('Expected a web stream');
+			return {
+				key,
+				etag: normalizeETag(response.etag),
+				size,
+				uploaded: response.lastModified ?? new Date(),
+				httpMetadata: { contentType: response.contentType },
+				customMetadata: response.metadata,
+				body: body.pipeThrough(exactByteCount(size)),
+			};
+		} catch (error) {
+			if (isNotFound(error)) return null;
+			throw error;
 		}
 	}
 

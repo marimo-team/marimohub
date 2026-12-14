@@ -142,6 +142,7 @@ function installFakeS3(opts: { ignoreIfMatch?: boolean } = {}) {
 						Body: {
 							transformToString: async () => new TextDecoder().decode(s.body),
 							transformToByteArray: async () => s.body,
+							transformToWebStream: () => new Response(new Uint8Array(s.body)).body,
 						},
 						ETag: `"${s.etag}"`,
 						ContentLength: s.body.length,

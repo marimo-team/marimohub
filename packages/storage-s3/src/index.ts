@@ -10,6 +10,7 @@
  * `verifyConditionalWrites()` (run at boot by apps/server).
  */
 import { asRecord } from '@marimo-hub/core/validation';
+import { Readable } from 'node:stream';
 import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
 import {
@@ -28,7 +29,11 @@ import {
 import type { PutObjectCommandInput } from '@aws-sdk/client-s3';
 import { assertTimerDelay, withDeadline } from '@marimo-hub/core/async';
 import { PreconditionFailedError } from '@marimo-hub/core/errors';
-import { parseBucketJson, assertValidBucketListLimit } from '@marimo-hub/core/ports/bucket';
+import {
+	exactByteCount,
+	parseBucketJson,
+	assertValidBucketListLimit,
+} from '@marimo-hub/core/ports/bucket';
 import type {
 	BucketMultipart,
 	Bucket,
@@ -36,6 +41,7 @@ import type {
 	BucketListResult,
 	BucketObject,
 	BucketObjectBody,
+	BucketObjectStream,
 	BucketGetOptions,
 	BucketGetResult,
 	BucketPutOptions,
@@ -259,6 +265,44 @@ export class S3Storage implements Bucket {
 			}
 			throw err;
 		}
+	}
+
+	getStream(key: string) {
+		// Return the headers immediately, keeping the request deadline through the last byte.
+		const opened = Promise.withResolvers<BucketObjectStream | null | undefined>();
+		void this.request(async (signal) => {
+			const res = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }), {
+				abortSignal: signal,
+			});
+			const source = res.Body;
+			const size = res.ContentLength;
+			if (!source || size === undefined || signal.aborted) {
+				if (source instanceof Readable) source.destroy();
+				else if (source) await source.transformToWebStream().cancel();
+				opened.resolve(undefined);
+				return;
+			}
+			const body =
+				source instanceof Readable
+					? Readable.toWeb(source, { strategy: { highWaterMark: 1 } })
+					: source.transformToWebStream();
+			if (!(body instanceof ReadableStream)) throw new TypeError('Expected a web stream');
+			const { readable, writable } = exactByteCount(size);
+			opened.resolve({
+				key,
+				size,
+				etag: stripETag(res.ETag),
+				uploaded: res.LastModified ?? new Date(),
+				httpMetadata: { contentType: res.ContentType },
+				customMetadata: res.Metadata,
+				body: readable,
+			});
+			await body.pipeTo(writable, { signal });
+		}).catch((error: unknown) => {
+			if (isNotFound(error)) opened.resolve(null);
+			else opened.reject(error);
+		});
+		return opened.promise;
 	}
 
 	head(key: string): Promise<BucketObject | null> {
