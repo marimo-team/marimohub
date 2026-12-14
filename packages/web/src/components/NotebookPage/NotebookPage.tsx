@@ -141,14 +141,13 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	const { data: capabilities, isError: capabilitiesError } = useCapabilitiesQuery();
 	const isViewer = project.your_role === 'viewer';
 	const usesEditorAdmission = !isApp && !isViewer;
-	const viewerGrants = capabilities
-		? (capabilities.viewer_session_modes ?? [])
-		: capabilitiesError
-			? []
-			: undefined;
-	const viewerHasEditKernel = !!viewerGrants?.includes('edit');
-	const staticView = !isApp && isViewer && viewerGrants !== undefined && !viewerHasEditKernel;
-	const resolvingMode = !isApp && isViewer && viewerGrants === undefined;
+	const capabilitiesResolved = capabilities !== undefined || capabilitiesError;
+	const resolvingMode = !isApp && isViewer && !capabilitiesResolved;
+	const staticView =
+		!isApp &&
+		isViewer &&
+		capabilitiesResolved &&
+		!capabilities?.viewer_session_modes?.includes('edit');
 	const userQuery = useUserQuery();
 	const me = userQuery.data;
 	const currentUserId = me?.id;
@@ -156,8 +155,6 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		usesEditorAdmission && window.parent !== window && window.name === CHAT_NOTEBOOK_FRAME
 			? currentUserId
 			: undefined;
-	const capabilitiesResolved = capabilities !== undefined || capabilitiesError;
-	const configuredEditorSharing = capabilities?.editor_sandbox_sharing ?? 'shared';
 	const { data: notebook } = useNotebookQuery(pid!, nid!, {
 		refetchIntervalMs: isApp ? undefined : (n) => (n?.source.type === 'git' ? 30_000 : undefined),
 	});
@@ -171,8 +168,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	const needsEditorState =
 		usesEditorAdmission &&
 		!awaitingActivation &&
-		capabilitiesResolved &&
-		configuredEditorSharing === 'exclusive';
+		capabilities?.editor_sandbox_sharing === 'exclusive';
 	const editorStateQuery = useEditorSessionQuery(pid!, nid!, needsEditorState, currentUserId);
 	const editorState = editorStateQuery.data;
 	const otherOwner =
@@ -181,14 +177,10 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		editorState?.holder?.user_id !== undefined &&
 		editorState.holder.user_id !== currentUserId;
 	const showEditorChoice = otherOwner && editIntent !== 'temporary';
-	const editorDecisionReady =
-		!usesEditorAdmission ||
-		(capabilitiesResolved &&
-			(!needsEditorState ||
-				(editorStateQuery.isSuccess && (!editorState?.holder || currentUserId !== undefined))));
-	const editorStateFailed = needsEditorState && editorStateQuery.isError;
-	const identityStateFailed =
-		needsEditorState && editorStateQuery.isSuccess && !!editorState?.holder && userQuery.isError;
+	const waitingForAdmission =
+		(!isApp && !capabilitiesResolved) ||
+		(needsEditorState &&
+			(!editorStateQuery.isSuccess || (!!editorState?.holder && currentUserId === undefined)));
 	const takeover = useTakeoverEditorSession(pid!, nid!);
 	const surfaceActions = useSurfaceActions(pid!, nid!);
 
@@ -213,11 +205,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		stop,
 		restart,
 	} = useNotebookSession(pid!, nid!, {
-		enabled:
-			!awaitingActivation &&
-			(isApp || !isViewer || viewerHasEditKernel) &&
-			editorDecisionReady &&
-			(!showEditorChoice || editIntent === 'temporary'),
+		enabled: !staticView && !awaitingActivation && !waitingForAdmission && !showEditorChoice,
 		mode: isApp ? 'app' : 'edit',
 		editIntent,
 		startupTimeoutSeconds: capabilities?.sandbox_startup_timeout_seconds,
@@ -434,20 +422,25 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	};
 	const sharedPersistentEditor =
 		!isApp && session?.editor_sandbox_sharing === 'shared' && !session.ephemeral;
-	const showEditorStateFailure = editorStateFailed && !session && !showEditorChoice;
+	const checkingOwner = needsEditorState && !session && !showEditorChoice;
+	const showEditorStateFailure = checkingOwner && editorStateQuery.isError;
 	const showIdentityStateFailure =
-		identityStateFailed && !session && !showEditorChoice && !showEditorStateFailure;
+		checkingOwner && editorStateQuery.isSuccess && !!editorState?.holder && userQuery.isError;
+	const canShowStartup =
+		!showsSavedNotebook &&
+		!showEditorChoice &&
+		!showEditorStateFailure &&
+		!showIdentityStateFailure;
 	const showLazyPreview =
 		awaitingActivation ||
 		(activationRequested &&
+			canShowStartup &&
 			!isRunning &&
-			!showsSavedNotebook &&
 			!error &&
 			!ended &&
-			!showEditorChoice &&
-			!showEditorStateFailure &&
-			!showIdentityStateFailure &&
 			(!session || isProvisioning));
+	const showStartup =
+		canShowStartup && !showLazyPreview && (isProvisioning || (!session && waitingForAdmission));
 	const sourceProvider = notebook?.source.type === 'git' ? notebook.source.provider : null;
 	const canOpenChangeRequest =
 		!isApp &&
@@ -480,7 +473,6 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		confirmEditStop,
 		confirmTakeover,
 		editStale,
-		editorDecisionReady,
 		editorState,
 		editorStateQuery,
 		ended,
@@ -526,6 +518,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		startWithDefault,
 		awaitingActivation,
 		showLazyPreview,
+		showStartup,
 		setActivationRequested,
 		staticView,
 		stopApplicationTab,
@@ -571,7 +564,6 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		confirmEditStop,
 		confirmTakeover,
 		editStale,
-		editorDecisionReady,
 		editorState,
 		editorStateQuery,
 		ended,
@@ -617,6 +609,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		startWithDefault,
 		awaitingActivation,
 		showLazyPreview,
+		showStartup,
 		setActivationRequested,
 		staticView,
 		stopApplicationTab,
@@ -854,38 +847,33 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 				</div>
 			)}
 
-			{(isProvisioning || (!session && (resolvingMode || !editorDecisionReady))) &&
-				!showsSavedNotebook &&
-				!showLazyPreview &&
-				!showEditorStateFailure &&
-				!showIdentityStateFailure &&
-				!showEditorChoice && (
-					// Revealed after a short wait: a start that shows the saved notebook or reuses a
-					// running session replaces this panel at once, and it must not flash first.
-					<div className="flex flex-1 animate-in flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground delay-300 fill-mode-backwards fade-in">
-						{startup && !isApp && !resolvingMode ? (
-							<StartupProgress progress={startup} />
-						) : (
-							<>
-								<div
-									className={cn(
-										'size-8 rounded-full border-[3px] border-border border-t-primary',
-										'animate-spin',
-									)}
-								/>
-								<output>
-									{isRecoveringStop
-										? 'Recovering editor session…'
-										: resolvingMode
-											? 'Loading...'
-											: isApp
-												? 'Starting app...'
-												: 'Starting sandbox...'}
-								</output>
-							</>
-						)}
-					</div>
-				)}
+			{showStartup && (
+				// Revealed after a short wait: a start that shows the saved notebook or reuses a
+				// running session replaces this panel at once, and it must not flash first.
+				<div className="flex flex-1 animate-in flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground delay-300 fill-mode-backwards fade-in">
+					{startup && !isApp && !resolvingMode ? (
+						<StartupProgress progress={startup} />
+					) : (
+						<>
+							<div
+								className={cn(
+									'size-8 rounded-full border-[3px] border-border border-t-primary',
+									'animate-spin',
+								)}
+							/>
+							<output>
+								{isRecoveringStop
+									? 'Recovering editor session…'
+									: resolvingMode
+										? 'Loading...'
+										: isApp
+											? 'Starting app...'
+											: 'Starting sandbox...'}
+							</output>
+						</>
+					)}
+				</div>
+			)}
 
 			{/* One subtree for both states keeps the frame mounted when the sandbox becomes ready. */}
 			{(isRunning || showsSavedNotebook) && (

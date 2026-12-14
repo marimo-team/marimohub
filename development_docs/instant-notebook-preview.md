@@ -1,31 +1,23 @@
 # Instant notebook preview
 
-Editors can read saved code and outputs before the sandbox is ready. Running a cell requires a live kernel.
+For local Python notebooks, two independent settings control when compute starts
+and what editors see while they wait.
 
-## Choose when the editor starts
+- `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP` starts or joins a session on open
+  (`eager`, the default) or on **Start editor** (`lazy`).
+- `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` shows the captured editor during
+  startup. It defaults to `false` and requires `MARIMOHUB_SANDBOX_EXPOSURE=proxy`,
+  a shared `MARIMOHUB_COMPUTE_ASSET_URL` and marimo 0.26.0 or later in every image.
 
-Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP=lazy` to let editors read a local
-Python notebook without claiming a session or starting compute. Opening, scrolling,
-switching between **Outputs** and **Source**, and closing the page need no sandbox.
-The hub shows the latest HTML export when available, labels stale outputs, and
-opens the current saved source if the export is missing or unavailable.
+Lazy mode shows the latest **Outputs**, flags stale exports and falls back to
+saved **Source**. Reading either view takes no sandbox. **Start editor** checks
+ownership and keeps the preview visible until a decision or editor frame is ready.
+If the capabilities request fails, editors can still start manually.
 
-**Start editor** checks ownership and starts or joins the session. The preview stays
-visible until the editor frame is available or admission needs a decision. Apps,
-Git-synced notebooks and non-Python entries keep normal startup. Viewer access follows
-the deployment's admission policy. If the capabilities request fails, a local Python
-editor can still start manually.
+Apps, Git-synced notebooks and non-Python entries keep their usual startup behavior.
+Viewer access follows the deployment’s admission policy.
 
-The default, `eager`, starts compute on open. Either startup policy works with or
-without editor page capture. See [deferred editor activation](./deferred-editor-activation.md)
-for the separate marimo integration needed to run a cell directly from a preview.
-
-## Show the saved editor during startup
-
-Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` (default `false`) to show the
-captured marimo editor while compute starts. This feature requires
-`MARIMOHUB_SANDBOX_EXPOSURE=proxy`, a shared `MARIMOHUB_COMPUTE_ASSET_URL`
-and marimo 0.26.0 or later in every sandbox image.
+For the proposed first-click **Run** flow, see [deferred editor activation](./deferred-editor-activation.md).
 
 ## From save to live editor
 
@@ -46,11 +38,11 @@ and marimo 0.26.0 or later in every sandbox image.
    same frame. Editors start with `--no-skew-protection` because the saved page
    carries the previous server’s token.
 
-Before the session record exists, the proxy checks a signed, route-scoped
-`HttpOnly` cookie that binds the user, project, notebook, and session. It expires after 60 seconds or when start authorization expires, whichever comes first.
-The proxy checks the current credential’s proxy permission, project scope, and labels on every grant request.
-An invalid or missing grant returns `404`. Once the record exists, it governs access.
-The cookie stays at the proxy.
+Until the session record governs access, the proxy checks a signed, route-scoped
+`HttpOnly` cookie bound to the user, project, notebook and session. It stays at
+the proxy and expires after 60 seconds or when start authorization expires,
+whichever comes first. Each request rechecks proxy permission, project scope
+and labels. A missing or invalid grant returns `404`.
 
 ## Startup limits
 
@@ -94,7 +86,7 @@ docker build --build-context notebook_bridge=packages/notebook-bridge \
   --target base -t marimo-sandbox:local images/marimo-sandbox
 ```
 
-Enable the preview and run the hub with `MARIMOHUB_COMPUTE_BACKEND=docker` and
+Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` and run the hub with `MARIMOHUB_COMPUTE_BACKEND=docker` and
 `MARIMOHUB_COMPUTE_IMAGE=marimo-sandbox:local`. Open a local Python notebook,
 run its cells, and wait for a periodic save. Stop the session and reopen the notebook.
 The saved cells and outputs appear while the new sandbox starts.
