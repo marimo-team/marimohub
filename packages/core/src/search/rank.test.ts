@@ -55,6 +55,10 @@ const corpus: SearchDocument[] = [
 ];
 
 describe('search relevance regression corpus', () => {
+	it('scores each normalized whole word once per field', () => {
+		const doc = { ...corpus[0], title: 'CAFÉ café', text: 'cafe\u0301 café net_revenue' };
+		expect(rank([doc], 'Café CAFÉ revenue')[0].lexical).toBe(4);
+	});
 	it.each([
 		{ query: 'annual revenue', expected: ['annual', 'table', 'code'] },
 		{ query: 'warehouse', expected: ['table'] },
@@ -106,6 +110,16 @@ describe('search destinations', () => {
 });
 
 describe('search snippets', () => {
+	it('excludes words crossing either edge of a late excerpt', () => {
+		const text = `${'a'.repeat(600)} hit 🙂 hit ${'b'.repeat(600)} hit`;
+		expect(snippet(text, 'hit')).toEqual({
+			text: ' hit 🙂 hit ',
+			highlights: [
+				{ start: 1, end: 4 },
+				{ start: 8, end: 11 },
+			],
+		});
+	});
 	it('keeps word boundaries and query offsets inside a bounded excerpt', () => {
 		const result = snippet(`${'prefix '.repeat(30)}revenue ${'suffix '.repeat(100)}`, 'revenue');
 		expect(result.text.length).toBeLessThanOrEqual(400);

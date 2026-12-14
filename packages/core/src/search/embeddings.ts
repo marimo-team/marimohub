@@ -56,17 +56,26 @@ export function topKBySimilarity(
 	embedding: NonNullable<SearchDocument['embedding']>,
 	k: number,
 ): SearchDocument[] {
-	return documents
-		.flatMap((document) => {
-			const vector = document.embedding;
-			if (vector?.space !== embedding.space || vector.vector.length !== embedding.vector.length)
-				return [];
-			const similarity = cosineSimilarity(vector.vector, embedding.vector);
-			return similarity > 0 ? [{ document, similarity }] : [];
-		})
-		.sort((a, b) => b.similarity - a.similarity)
-		.slice(0, k)
-		.map(({ document }) => document);
+	if (k <= 0) return [];
+	const best: { document: SearchDocument; similarity: number }[] = [];
+	for (const document of documents) {
+		const vector = document.embedding;
+		if (vector?.space !== embedding.space || vector.vector.length !== embedding.vector.length)
+			continue;
+		const similarity = cosineSimilarity(vector.vector, embedding.vector);
+		if (!(similarity > 0) || (best.length === k && similarity <= best[k - 1].similarity)) continue;
+		// Insert after equal scores to keep the original snapshot order at the cutoff.
+		let low = 0;
+		let high = best.length;
+		while (low < high) {
+			const mid = (low + high) >>> 1;
+			if (best[mid].similarity < similarity) high = mid;
+			else low = mid + 1;
+		}
+		best.splice(low, 0, { document, similarity });
+		if (best.length > k) best.pop();
+	}
+	return best.map(({ document }) => document);
 }
 
 /**
@@ -76,20 +85,25 @@ export function topKBySimilarity(
  * query terms matched); the cut keeps its prefix.
  */
 export function selectSearchCandidates(
-	keyword: readonly SearchDocument[],
+	keyword: Iterable<SearchDocument>,
 	documents: readonly SearchDocument[],
 	{ kinds, embedding }: Pick<SearchCandidatesRequest, 'kinds' | 'embedding'>,
 ): { documents: SearchDocument[]; partial: boolean } {
 	const admitted = (d: SearchDocument) => !kinds || kinds.includes(d.kind);
-	const lexical = keyword.filter(admitted);
+	const lexical: SearchDocument[] = [];
+	for (const document of keyword) {
+		if (!admitted(document)) continue;
+		if (!embedding && lexical.length === MAX_SEARCH_CANDIDATES)
+			return { documents: lexical, partial: true };
+		lexical.push(document);
+	}
+	if (!embedding) return { documents: lexical, partial: false };
 	const matched = new Set(lexical);
-	const semantic = embedding
-		? topKBySimilarity(
-				documents.filter((d) => admitted(d) && !matched.has(d)),
-				embedding,
-				MAX_SEARCH_CANDIDATES,
-			)
-		: [];
+	const semantic = topKBySimilarity(
+		documents.filter((d) => admitted(d) && !matched.has(d)),
+		embedding,
+		MAX_SEARCH_CANDIDATES,
+	);
 	const semanticCount = Math.min(
 		semantic.length,
 		Math.max(MAX_SEARCH_CANDIDATES / 2, MAX_SEARCH_CANDIDATES - lexical.length),

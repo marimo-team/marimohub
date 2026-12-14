@@ -38,7 +38,7 @@ import { parseStored, readStoredJson, WorkspaceMutationClaimSchema } from '../..
 import type { Source, WorkspaceMutationClaim } from '../../schema';
 import { acquireSingletonClaim, releaseSingletonClaim, withCasRetry } from '../catalog/cas';
 import type { SingletonClaimConfig } from '../catalog/cas';
-import { listAllObjects } from '../catalog/storage';
+import { iterateBucketPages, listAllObjects } from '../catalog/storage';
 import type { NotebookDetail } from './NotebookService';
 import { decodeUtf8PreservingBom } from '../../text';
 
@@ -225,8 +225,14 @@ export class NotebookWorkspaceService {
 					throw new BadRequestError('Invalid workspace cursor');
 				}
 			}
+			const [critical, result] = await Promise.all([
+				this.criticalFiles(context),
+				state.overlay < 0
+					? this.bucket.list({ prefix, delimiter: '/', cursor: state.raw, limit })
+					: undefined,
+			]);
 			const overlays = new Map<string, WorkspaceFileItem>();
-			for (const item of await this.criticalFiles(context)) {
+			for (const item of critical) {
 				if (directory && !item.path.startsWith(`${directory}/`)) continue;
 				const relative = item.path.slice(directory ? directory.length + 1 : 0);
 				const child = relative.split('/')[0];
@@ -234,8 +240,7 @@ export class NotebookWorkspaceService {
 				overlays.set(path, relative.includes('/') ? directoryItem(path) : item);
 			}
 			const entries = new Map<string, WorkspaceFileItem>();
-			if (state.overlay < 0) {
-				const result = await this.bucket.list({ prefix, delimiter: '/', cursor: state.raw, limit });
+			if (result) {
 				for (const object of result.objects) {
 					const relative = object.key.slice(context.prefix.length);
 					if (
@@ -391,36 +396,30 @@ export class NotebookWorkspaceService {
 		const matchesSearch = (candidate: string) =>
 			(!directory || candidate.startsWith(`${directory}/`)) &&
 			candidate.toLowerCase().includes(needle);
-		const objects = await listAllObjects(this.bucket, prefix);
 		const results = new Map<string, WorkspaceFileItem>();
-		for (const object of objects) {
-			const relative = object.key.slice(context.prefix.length);
-			if (!relative || relative === context.hiddenSnapshot) continue;
-			const markerDirectory = workspaceDirectoryFromMarkerPath(relative);
-			if (markerDirectory !== null) {
-				const directoryPath = markerDirectory;
-				if (matchesSearch(directoryPath)) {
-					results.set(directoryPath, directoryItem(directoryPath));
+		pages: for await (const page of iterateBucketPages(this.bucket, { prefix })) {
+			for (const object of page.objects) {
+				const relative = object.key.slice(context.prefix.length);
+				if (!relative || relative === context.hiddenSnapshot) continue;
+				const marker = workspaceDirectoryFromMarkerPath(relative);
+				if (marker !== null) {
+					if (matchesSearch(marker)) results.set(marker, directoryItem(marker));
+				} else {
+					for (
+						let slash = relative.indexOf('/');
+						slash >= 0;
+						slash = relative.indexOf('/', slash + 1)
+					) {
+						const parent = relative.slice(0, slash);
+						if (matchesSearch(parent) && results.get(parent)?.kind !== 'directory')
+							results.set(parent, directoryItem(parent));
+					}
+					if (matchesSearch(relative)) results.set(relative, fileItem(relative, object));
 				}
-				if (results.size >= MAX_WORKSPACE_SEARCH_RESULTS) break;
-				continue;
+				if (results.size >= MAX_WORKSPACE_SEARCH_RESULTS) break pages;
 			}
-			const segments = relative.split('/');
-			for (let index = 1; index < segments.length; index++) {
-				const directoryPath = segments.slice(0, index).join('/');
-				if (matchesSearch(directoryPath)) {
-					results.set(directoryPath, directoryItem(directoryPath));
-				}
-			}
-			if (matchesSearch(relative)) {
-				const canonical = context.publishedFiles.get(relative);
-				results.set(
-					relative,
-					fileItem(relative, canonical ? ((await this.bucket.head(canonical)) ?? object) : object),
-				);
-			}
-			if (results.size >= MAX_WORKSPACE_SEARCH_RESULTS) break;
 		}
+		// Overlay published metadata without changing a matching mirror's position.
 		for (const item of await this.criticalFiles(context)) {
 			if (matchesSearch(item.path)) results.set(item.path, item);
 		}
@@ -709,21 +708,25 @@ export class NotebookWorkspaceService {
 
 		const sourceKey = `${context.prefix}${source}`;
 		const direct = await this.bucket.head(context.publishedFiles.get(source) ?? sourceKey);
-		const files = direct
-			? new Map([[source, direct.size]])
-			: await this.workspaceFileSizes(context, `${source}/`);
-		if (context.hiddenSnapshot) files.delete(context.hiddenSnapshot);
-		if (files.size === 0) throw new NotFoundError(`Workspace entry ${source} not found`);
-		const additions = [...files].filter(([path]) => !isWorkspaceDirectoryMarkerPath(path));
-		await this.assertCapacity(
-			context,
-			additions.length,
-			additions.reduce((sum, [, size]) => sum + size, 0),
-		);
+		const files: string[] = [];
+		let addedFiles = 0;
+		let addedBytes = 0;
+		const include = (path: string, size: number) => {
+			if (path === context.hiddenSnapshot) return;
+			files.push(path);
+			if (!isWorkspaceDirectoryMarkerPath(path)) {
+				addedFiles++;
+				addedBytes += size;
+			}
+		};
+		if (direct) include(source, direct.size);
+		else await this.scanFileSizes(context, `${source}/`, include);
+		if (files.length === 0) throw new NotFoundError(`Workspace entry ${source} not found`);
+		await this.assertCapacity(context, addedFiles, addedBytes);
 
 		const written: string[] = [];
 		try {
-			for (const relative of files.keys()) {
+			for (const relative of files) {
 				if (written.length > 0 && written.length % WORKSPACE_MUTATION_HEARTBEAT_EVERY === 0) {
 					await lease.heartbeat();
 				}
@@ -992,18 +995,25 @@ export class NotebookWorkspaceService {
 		}
 	}
 
-	private async workspaceFileSizes(
+	private async scanFileSizes(
 		context: WorkspaceContext & { prefix: string },
-		relativePrefix = '',
-	): Promise<Map<string, number>> {
-		const sizes = new Map<string, number>();
-		for (const object of await listAllObjects(this.bucket, context.prefix + relativePrefix)) {
-			sizes.set(object.key.slice(context.prefix.length), object.size);
-		}
+		relativePrefix: string,
+		visit: (path: string, size: number) => void,
+	): Promise<void> {
+		const prefix = context.prefix + relativePrefix;
+		const published = new Map<string, number>();
 		for (const item of await this.criticalFiles(context)) {
-			if (item.path.startsWith(relativePrefix)) sizes.set(item.path, item.size!);
+			if (item.path.startsWith(relativePrefix)) published.set(item.path, item.size!);
 		}
-		return sizes;
+		for await (const page of iterateBucketPages(this.bucket, { prefix })) {
+			for (const object of page.objects) {
+				const path = object.key.slice(context.prefix.length);
+				visit(path, published.get(path) ?? object.size);
+				published.delete(path);
+			}
+		}
+		// A committed source may not have a workspace mirror yet.
+		for (const [path, size] of published) visit(path, size);
 	}
 
 	private async assertCapacity(
@@ -1011,12 +1021,16 @@ export class NotebookWorkspaceService {
 		addedFiles: number,
 		addedBytes: number,
 	): Promise<void> {
-		const sizes = await this.workspaceFileSizes(context);
-		const files = [...sizes].filter(([path]) => !isWorkspaceDirectoryMarkerPath(path));
-		if (files.length + addedFiles > this.limits.maxFiles)
+		let files = addedFiles;
+		let bytes = addedBytes;
+		await this.scanFileSizes(context, '', (path, size) => {
+			if (isWorkspaceDirectoryMarkerPath(path)) return;
+			files++;
+			bytes += size;
+		});
+		if (files > this.limits.maxFiles)
 			throw new ResourceExhaustedError(`Workspace exceeds ${this.limits.maxFiles} files`);
-		const currentBytes = files.reduce((sum, [, size]) => sum + size, 0);
-		if (currentBytes + addedBytes > this.limits.maxTotalBytes) {
+		if (bytes > this.limits.maxTotalBytes) {
 			throw new ResourceExhaustedError(`Workspace exceeds ${this.limits.maxTotalBytes} bytes`);
 		}
 	}

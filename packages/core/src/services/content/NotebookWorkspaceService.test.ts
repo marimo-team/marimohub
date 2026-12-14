@@ -19,7 +19,10 @@ import {
 	workspaceDirectoryMarkerPath,
 } from '../../integrations/remoteWorkspace';
 import { createServices } from '../index';
-import { WORKSPACE_MUTATION_HEARTBEAT_EVERY } from './NotebookWorkspaceService';
+import {
+	MAX_WORKSPACE_SEARCH_RESULTS,
+	WORKSPACE_MUTATION_HEARTBEAT_EVERY,
+} from './NotebookWorkspaceService';
 import type { NotebookWorkspaceService } from './NotebookWorkspaceService';
 
 const PROJECT_ID = ProjectId.create();
@@ -106,6 +109,58 @@ describe('NotebookWorkspaceService', () => {
 	beforeEach(() => {
 		bucket = new MemoryBucket();
 		({ service, owner } = makeWorkspaceService(bucket));
+	});
+
+	it('stops listing at the result limit but follows cursors for rare matches', async () => {
+		const nb = paths.project(PROJECT_ID).notebook(NOTEBOOK_ID);
+		const files = Array.from(
+			{ length: MAX_WORKSPACE_SEARCH_RESULTS + 5 },
+			(_, i) => `file-${String(i).padStart(3, '0')}.csv`,
+		);
+		for (const file of files) await bucket.put(nb.workspaceFile(file), 'x');
+		const list = bucket.list.bind(bucket);
+		const pages = vi
+			.spyOn(bucket, 'list')
+			.mockImplementation((options) => list({ ...options, limit: 101 }));
+		const matches = await service.search(PROJECT_ID, NOTEBOOK_ID, '.csv');
+		expect(matches.map((item) => item.path)).toEqual(files.slice(0, MAX_WORKSPACE_SEARCH_RESULTS));
+		expect(pages).toHaveBeenCalledTimes(2);
+		pages.mockClear();
+		const last = files.at(-1)!;
+		expect(await service.search(PROJECT_ID, NOTEBOOK_ID, last)).toMatchObject([{ path: last }]);
+		expect(pages).toHaveBeenCalledTimes(3);
+	});
+
+	it('counts published sizes once across pages with a stale mirror and a missing mirror', async () => {
+		const nb = paths.project(PROJECT_ID).notebook(NOTEBOOK_ID);
+		const id = VersionId.create();
+		const published = makeWorkspaceService(
+			bucket,
+			{
+				schema_version: 1,
+				type: 'local',
+				current_version_id: id,
+				publication: { generation: crypto.randomUUID(), versions: [] },
+			},
+			{ maxFiles: 4, maxFileBytes: 7, maxTotalBytes: 7 },
+		).service;
+		await bucket.put(nb.version(id).code, 'abc');
+		await bucket.put(nb.version(id).deps, 'de');
+		await bucket.put(nb.workspaceFile('notebook.py'), 'stale mirror');
+		await bucket.put(nb.workspaceFile(workspaceDirectoryMarkerPath('data')), '');
+		await bucket.put(nb.workspaceFile('other.py'), 'f');
+		const list = bucket.list.bind(bucket);
+		vi.spyOn(bucket, 'list').mockImplementation((options) => list({ ...options, limit: 1 }));
+		const head = vi.spyOn(bucket, 'head');
+		expect(await published.search(PROJECT_ID, NOTEBOOK_ID, '.py')).toMatchObject([
+			{ path: 'notebook.py', size: 3 },
+			{ path: 'other.py', size: 1 },
+		]);
+		expect(head.mock.calls.filter(([key]) => key === nb.version(id).code)).toHaveLength(1);
+		const write = (text: string) =>
+			published.write(PROJECT_ID, NOTEBOOK_ID, 'new.txt', encode(text), ACTOR);
+		await write('g');
+		await expect(write('gh')).rejects.toThrow('Workspace exceeds 7 bytes');
 	});
 
 	it('lists files and synthetic directories without exposing directory markers', async () => {
@@ -224,6 +279,20 @@ describe('NotebookWorkspaceService', () => {
 			);
 			return { pid: project.id, nid: notebook.id, workspace: notebooks.workspace };
 		}
+
+		it('lists the remaining published files without restarting storage pagination', async () => {
+			const { workspace, pid, nid } = await setup();
+			let page = await workspace.list(pid, nid, '', undefined, 1);
+			while (page.items.length === 0 && page.cursor)
+				page = await workspace.list(pid, nid, '', page.cursor, 1);
+			expect(page.items).toMatchObject([{ path: 'notebook.py' }]);
+			expect(page.cursor).toBeDefined();
+			const list = vi.spyOn(bucket, 'list');
+			const last = await workspace.list(pid, nid, '', page.cursor, 1);
+			expect(last.items).toMatchObject([{ path: 'pyproject.toml' }]);
+			expect(last.cursor).toBeUndefined();
+			expect(list).not.toHaveBeenCalled();
+		});
 
 		it('copies the current contents of an edited notebook source file', async () => {
 			const { workspace, pid, nid } = await setup();
