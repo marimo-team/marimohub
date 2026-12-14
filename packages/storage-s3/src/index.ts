@@ -60,7 +60,7 @@ export interface S3StorageConfig {
 	};
 	/** `true` for MinIO/Ceph and most non-AWS stores. */
 	forcePathStyle?: boolean;
-	/** Total budget per request, including retries and body reads; defaults to 60 seconds. */
+	/** Total S3 time per request, including retries and reads but excluding downstream pauses. Defaults to 60 seconds. */
 	requestTimeoutMs?: number;
 	/** Maximum connections per origin; defaults to 256. */
 	maxSockets?: number;
@@ -100,6 +100,51 @@ function* chunk<T>(items: T[], size: number): Generator<T[]> {
 	}
 }
 
+function requestTimeoutError() {
+	return new DOMException('S3 request timed out', 'TimeoutError');
+}
+
+function timedBody(body: ReadableStream<Uint8Array>, budgetMs: number) {
+	let remainingMs = budgetMs;
+	const reader = body.getReader();
+	let cancelled = false;
+	return new ReadableStream<Uint8Array>(
+		{
+			async pull(controller) {
+				const start = performance.now();
+				try {
+					if (remainingMs <= 0) throw requestTimeoutError();
+					const next = await withDeadline(reader.read(), {
+						timeoutMs: Math.ceil(remainingMs),
+						timeoutError: requestTimeoutError,
+					});
+					remainingMs -= performance.now() - start;
+					if (cancelled) return;
+					if (next.done) {
+						reader.releaseLock();
+						controller.close();
+					} else {
+						controller.enqueue(next.value);
+					}
+				} catch (error) {
+					if (cancelled) return;
+					void reader.cancel(error).catch(() => {});
+					reader.releaseLock();
+					throw error;
+				}
+			},
+			cancel(reason) {
+				cancelled = true;
+				const pending = reader.cancel(reason);
+				reader.releaseLock();
+				return pending;
+			},
+		},
+		// Do not start a timed read until the downstream consumer requests data.
+		{ highWaterMark: 0 },
+	);
+}
+
 export class S3Storage implements Bucket {
 	private readonly client: S3Client;
 	private readonly bucket: string;
@@ -132,7 +177,7 @@ export class S3Storage implements Bucket {
 	private request<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
 		return withDeadline(work, {
 			timeoutMs: this.requestTimeoutMs,
-			timeoutError: () => new DOMException('S3 request timed out', 'TimeoutError'),
+			timeoutError: requestTimeoutError,
 		});
 	}
 
@@ -267,42 +312,43 @@ export class S3Storage implements Bucket {
 		}
 	}
 
-	getStream(key: string) {
-		// Return the headers immediately, keeping the request deadline through the last byte.
-		const opened = Promise.withResolvers<BucketObjectStream | null | undefined>();
-		void this.request(async (signal) => {
-			const res = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }), {
-				abortSignal: signal,
+	async getStream(key: string): Promise<BucketObjectStream | null | undefined> {
+		const start = performance.now();
+		try {
+			return await this.request(async (signal) => {
+				const res = await this.client.send(
+					new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+					{
+						abortSignal: signal,
+					},
+				);
+				const source = res.Body;
+				const size = res.ContentLength;
+				if (!source || size === undefined || signal.aborted) {
+					if (source instanceof Readable) source.destroy();
+					else if (source) await source.transformToWebStream().cancel();
+					return;
+				}
+				const body =
+					source instanceof Readable
+						? Readable.toWeb(source, { strategy: { highWaterMark: 1 } })
+						: source.transformToWebStream();
+				if (!(body instanceof ReadableStream)) throw new TypeError('Expected a web stream');
+				const remainingMs = this.requestTimeoutMs - (performance.now() - start);
+				return {
+					key,
+					size,
+					etag: stripETag(res.ETag),
+					uploaded: res.LastModified ?? new Date(),
+					httpMetadata: { contentType: res.ContentType },
+					customMetadata: res.Metadata,
+					body: timedBody(body.pipeThrough(exactByteCount(size)), remainingMs),
+				};
 			});
-			const source = res.Body;
-			const size = res.ContentLength;
-			if (!source || size === undefined || signal.aborted) {
-				if (source instanceof Readable) source.destroy();
-				else if (source) await source.transformToWebStream().cancel();
-				opened.resolve(undefined);
-				return;
-			}
-			const body =
-				source instanceof Readable
-					? Readable.toWeb(source, { strategy: { highWaterMark: 1 } })
-					: source.transformToWebStream();
-			if (!(body instanceof ReadableStream)) throw new TypeError('Expected a web stream');
-			const { readable, writable } = exactByteCount(size);
-			opened.resolve({
-				key,
-				size,
-				etag: stripETag(res.ETag),
-				uploaded: res.LastModified ?? new Date(),
-				httpMetadata: { contentType: res.ContentType },
-				customMetadata: res.Metadata,
-				body: readable,
-			});
-			await body.pipeTo(writable, { signal });
-		}).catch((error: unknown) => {
-			if (isNotFound(error)) opened.resolve(null);
-			else opened.reject(error);
-		});
-		return opened.promise;
+		} catch (error) {
+			if (isNotFound(error)) return null;
+			throw error;
+		}
 	}
 
 	head(key: string): Promise<BucketObject | null> {
