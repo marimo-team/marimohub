@@ -16,6 +16,15 @@ The preview applies to persistent editors for local Python notebooks after their
 first successful page capture. Apps, notebook previews, temporary editors, and
 Git-synced notebooks use normal startup.
 
+### Embedding on isolated sandbox hosts
+
+A host that serves an authenticated editor at each sandbox origin's root can pass
+`hostServesRootEditorPage: true` to `createFromEnv`. The feature flag and shared
+asset URL still apply. After `launchNotebookSession` returns an admission with
+`savedEditorPage`, verify the session credential before reading the notebook's
+page. Render with `renderEditorPage(page, session, '/', assetUrl)`. Root captures
+can be reused only at another root. Fall back to live startup on a miss.
+
 ## From save to live editor
 
 1. **Capture the page.** Before a save freezes the sandbox, the hub fetches marimo’s

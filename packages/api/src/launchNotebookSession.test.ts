@@ -1,6 +1,12 @@
 import { expect, it, vi } from 'vitest';
 import { createServices, Millis, paths, SessionId } from '@marimo-hub/core';
-import { ACTOR, fakeComputeFrom, makeFakeSandbox, uid } from '@marimo-hub/core/testing';
+import {
+	serializedEditorPage,
+	ACTOR,
+	fakeComputeFrom,
+	makeFakeSandbox,
+	uid,
+} from '@marimo-hub/core/testing';
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
 import { createInitializedBucket, makeTestDeps } from './testing';
 import { launchNotebookSession } from './launchNotebookSession';
@@ -53,6 +59,27 @@ async function fixture() {
 	};
 	return { input, instance, sessions: deps.services.sessions, duringExposure };
 }
+
+it('signals saved-page availability on host admission before readiness', async () => {
+	const { input, instance } = await fixture();
+	input.deps.sandbox.instantNotebookPreview = true;
+	const code = 'import marimo';
+	await input.deps.services.notebooks.commitSession(
+		input.pid,
+		input.nid,
+		{ code, page: await serializedEditorPage(code) },
+		ACTOR,
+	);
+	const gate = Promise.withResolvers<void>();
+	instance.ready = () => gate.promise;
+	const admission = await launchNotebookSession(input);
+	try {
+		expect(admission.savedEditorPage).toBe(true);
+	} finally {
+		gate.resolve();
+		await admission.completion;
+	}
+});
 
 it.each(['edit', 'app'] as const)(
 	'returns the committed %s admission while readiness is pending',

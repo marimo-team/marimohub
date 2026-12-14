@@ -69,7 +69,20 @@ describe('buildEditorPage', () => {
 		expect(html).toContain('&quot;base_url&quot;: &quot;/hub/proxy/token-b&quot;');
 	});
 
-	it.each(['', '/', '/proxy/a b', '/proxy/a"b', '/proxy/a&b'])(
+	it.each(['', '/'])('preserves host-root URLs and code for base %j', (base_url) => {
+		const notebook = { version: '1', cells: [{ id: 'a', code: 'x = "a/b"' }] };
+		const page = buildEditorPage(
+			reply({ base_url, notebook, html: served({ head: '<base href="/" />' }) }),
+		);
+		const html = renderEditorPage(page, undefined, '/')!;
+		expect(html).toContain('<base href="/" />');
+		expect(html).toContain('https://cdn.example/assets/index.js');
+		expect(mountConfig(html).notebook).toEqual(notebook);
+		expect(renderEditorPage(page, undefined, ROUTE)).toBeUndefined();
+		expect(renderEditorPage(buildEditorPage(reply()), undefined, '/')).toBeUndefined();
+	});
+
+	it.each(['/proxy/a b', '/proxy/a"b', '/proxy/a&b'])(
 		'rejects a route that would need escaping: %j',
 		(route) => {
 			expect(() => buildEditorPage(reply({ base_url: route }))).toThrow();
