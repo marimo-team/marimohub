@@ -180,7 +180,10 @@ app.openapi(capabilitiesRoute, (c) => {
 			semantic: deps.search?.service.supportsSemantic ?? false,
 			kinds: [...new Set(deps.search?.service.sources.flatMap((source) => [...source.kinds]))],
 		},
-		chat: { available: chatAvailable(deps) },
+		chat: {
+			available: chatAvailable(deps),
+			...(deps.policy?.chatFeedback === false && { feedback: false }),
+		},
 		data_browser: {
 			available: Boolean(deps.dataBrowser),
 			preview: deps.dataBrowser?.preview ?? false,
@@ -196,9 +199,7 @@ app.openapi(capabilitiesRoute, (c) => {
 					(deps.policy.appPool?.userLeaseMs ?? DEFAULT_APP_POOL_POLICY.userLeaseMs) / 4,
 				) / 1000,
 		},
-		instant_notebook_preview_startup: deps.sandbox.instantNotebookPreview
-			? (deps.sandbox.instantNotebookPreviewStartup ?? 'eager')
-			: 'eager',
+		instant_notebook_preview_startup: deps.sandbox.instantNotebookPreviewStartup ?? 'eager',
 		editor_sandbox_sharing: deps.policy.editorSandboxSharing,
 		default_role: subjectDefaultRole(c.get('user'), deps.policy),
 		project_groups: { available: deps.policy.groupsCarried ?? false },

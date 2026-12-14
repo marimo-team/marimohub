@@ -138,6 +138,33 @@ describe('ChatPage', () => {
 		expect(await screen.findByRole('button', { name: 'Remove second.csv' })).toBeVisible();
 		expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 	});
+	it('keeps sent files out of another conversation when its stream reconnect fails', async () => {
+		const { user } = setup({
+			route: saved,
+			detailResponse: (cid) =>
+				jsonOk({
+					conversation: {
+						...record,
+						id: cid,
+						...(cid === 'conversation-2' && {
+							pending: { expires_at: new Date(Date.now() + 60_000).toISOString() },
+						}),
+					},
+				}),
+			reconnectResponse: () => jsonError('INTERNAL_ERROR', 'Reconnect failed'),
+		});
+		await screen.findByText('Persisted project findings');
+		await user.upload(
+			screen.getByLabelText('Choose attachments'),
+			new File(['a'], 'private.csv', { type: 'text/csv' }),
+		);
+		await screen.findByRole('button', { name: 'Remove private.csv' });
+		await user.click(screen.getByRole('button', { name: 'Send message' }));
+		await user.click(screen.getByRole('button', { name: 'Switch conversation' }));
+		expect(await screen.findByRole('alert')).toHaveTextContent('Reconnect failed');
+		expect(screen.queryByRole('button', { name: 'Remove private.csv' })).not.toBeInTheDocument();
+	});
+
 	it('starts a conversation from the empty state, streams the reply, and refreshes project data', async () => {
 		const { user, writes, client } = setup();
 		client.setQueryData(notebookKeys.detail('sales', 'existing'), { title: 'Cached notebook' });

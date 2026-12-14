@@ -63,6 +63,9 @@ function isUploadOptions(
 	);
 }
 
+// Azure requires all block IDs for a blob to have the same length, including legacy blocks.
+const STAGED_BLOCK_PREFIX = 'staged:'; // 7 bytes plus a 36-byte UUID
+
 function parseUploadId(uploadId: string) {
 	const value: unknown = JSON.parse(uploadId);
 	if (
@@ -177,23 +180,39 @@ export class AzureStorage implements Bucket {
 			return { uploadId: JSON.stringify({ id: crypto.randomUUID(), options }) };
 		},
 		putPart: async (key, uploadId, partNumber, bytes) => {
-			const { id } = parseUploadId(uploadId);
-			const etag = btoa(`${id}:${String(partNumber).padStart(6, '0')}`);
+			parseUploadId(uploadId);
+			const etag = btoa(STAGED_BLOCK_PREFIX + randomUUID());
 			await this.client.getBlockBlobClient(key).stageBlock(etag, bytes, bytes.byteLength);
-			return { partNumber, etag };
+			return { partNumber, etag, size: bytes.byteLength };
 		},
 		complete: async (key, uploadId, parts) => {
 			const { options } = parseUploadId(uploadId);
-			await this.client.getBlockBlobClient(key).commitBlockList(
+			const committed = await this.client.getBlockBlobClient(key).commitBlockList(
 				parts.map((part) => part.etag),
 				{
 					blobHTTPHeaders: { blobContentType: options?.httpMetadata?.contentType },
 					metadata: options?.customMetadata,
 				},
 			);
+			const etag = normalizeETag(committed.etag);
+			if (!etag) throw new Error('Azure did not return the completed object ETag');
+			if (
+				parts.every(
+					(part) => part.size !== undefined && atob(part.etag).startsWith(STAGED_BLOCK_PREFIX),
+				)
+			) {
+				return {
+					key,
+					etag,
+					size: parts.reduce((size, part) => size + part.size!, 0),
+					uploaded: committed.lastModified ?? new Date(),
+					httpMetadata: options?.httpMetadata,
+					customMetadata: options?.customMetadata,
+				};
+			}
 			const object = await this.head(key);
-			if (!object) throw new Error('Completed Azure object is missing');
-			return object;
+			if (object?.etag === etag) return object;
+			throw new Error('Completed Azure object has been replaced');
 		},
 		// Azure expires uncommitted blocks. Deleting the blob here could destroy an existing object.
 		abort: async () => {},

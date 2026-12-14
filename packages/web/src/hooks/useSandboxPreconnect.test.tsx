@@ -4,9 +4,9 @@ import { useSandboxPreconnect } from './useSandboxPreconnect';
 
 describe('sandbox preconnect', () => {
 	it('shares one hint per origin and removes it after the last session ends', () => {
-		const first = renderHook(({ url }) => useSandboxPreconnect(url), {
+		const first = renderHook<void, { url?: string }>(({ url }) => useSandboxPreconnect(url), {
 			initialProps: {
-				url: 'https://sandbox.example/one?access_token=secret' as string | undefined,
+				url: 'https://sandbox.example/one?access_token=secret',
 			},
 		});
 		const second = renderHook(() => useSandboxPreconnect('https://sandbox.example/two'));

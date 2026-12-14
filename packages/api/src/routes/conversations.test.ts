@@ -89,6 +89,77 @@ function permissionChunks(chunks: Record<string, unknown>[]): ConversationPermis
 }
 
 describe('project conversations', () => {
+	it('sets, changes and clears a private assistant rating across reads', async () => {
+		const { request, bucket } = await fixture(textStream('answer'));
+		const pid = await createProject(request);
+		const path = await startConversation(request, pid);
+		const { conversation } = await expectOk(
+			await request('POST', `${path}/messages`, { content: 'hello' }),
+			'conversations.send',
+		);
+		const [user, assistant] = conversation.messages;
+		const url = `${path}/messages/${assistant.id}/rating`;
+		for (const body of [{}, { rating: 'sideways' }, { rating: 1 }])
+			await expectError(await request('PUT', url, body), 422);
+		await expectError(
+			await request('PUT', `${path}/messages/missing/rating`, { rating: 'down' }),
+			404,
+		);
+		const other = createTestApi({
+			bucket,
+			userId: UserId.parse('other'),
+			deps: { ...chatAi(chatModel()), policy: { defaultRole: 'editor' } },
+		});
+		await expectError(await other.request('PUT', url, { rating: 'up' }), 404);
+		await expectError(
+			await request('PUT', `${path}/messages/${user.id}/rating`, { rating: 'up' }),
+			404,
+		);
+		const disabled = createTestApi({
+			bucket,
+			deps: { ...chatAi(chatModel()), policy: { chatFeedback: false } },
+		});
+		await expectError(await disabled.request('PUT', url, { rating: 'up' }), 404);
+		for (const rating of ['up', 'up', 'down', null]) {
+			await expectOk(await request('PUT', url, { rating }), 'conversations.rateMessage');
+			const saved = await expectOk(await request('GET', path), 'conversations.get');
+			expect(saved.conversation.messages.at(-1)?.metadata.rating).toBe(rating ?? undefined);
+		}
+	});
+
+	it('rejects a vote on an active reply while allowing feedback on a finished one', async () => {
+		const { request } = await fixture([textStream('done'), hangingStream()]);
+		const pid = await createProject(request);
+		const path = await startConversation(request, pid);
+		const { conversation } = await expectOk(
+			await request('POST', `${path}/messages`, { content: 'first' }),
+			'conversations.send',
+		);
+		const stream = request('POST', `${path}/stream`, { content: 'next' });
+		try {
+			const active = await waitForRecord(request, path, (record) => Boolean(record.pending));
+			await expectError(
+				await request('PUT', `${path}/messages/${active.messages.at(-1)!.id}/rating`, {
+					rating: 'down',
+				}),
+				409,
+			);
+			await expectOk(
+				await request('PUT', `${path}/messages/${conversation.messages.at(-1)!.id}/rating`, {
+					rating: 'up',
+				}),
+				'conversations.rateMessage',
+			);
+		} finally {
+			await request('POST', `${path}/stop`);
+			await readChunks(await stream);
+		}
+		expect(
+			(await expectOk(await request('GET', path), 'conversations.get')).conversation.messages[1]
+				.metadata.rating,
+		).toBe('up');
+	});
+
 	it('is unavailable without a configured chat model', async () => {
 		const bucket = await createInitializedBucket();
 		const api = createTestApi({ bucket });

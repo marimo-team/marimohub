@@ -9,8 +9,7 @@ The **`kubernetes`** compute backend runs each kernel in a native **Pod** behind
 on EKS, GKE, AKS, and self-managed clusters. For CoreWeave, see [CKS](./cks.md).
 
 > **Why native Pods and not the marimo-operator CRD?** marimohub copies notebook
-> files into the kernel and runs `uv run marimo edit` itself, which requires a Pod
-> it can `exec` into. The marimo-operator's declarative `MarimoNotebook` resource
+> files into the kernel and starts `uv run marimo edit` inside the Pod. The marimo-operator's declarative `MarimoNotebook` resource
 > runs marimo for you and exposes no exec/file API, so it doesn't fit.
 
 ## How it works
@@ -18,8 +17,8 @@ on EKS, GKE, AKS, and self-managed clusters. For CoreWeave, see [CKS](./cks.md).
 For each session the adapter (`@marimo-hub/compute-kubernetes`) creates, in the
 kernel namespace:
 
-- a **Pod** `mh-<id>` running the sandbox image with a keep-alive command;
-  marimo is started later by `exec`-ing `uv run marimo edit` into it,
+- a **Pod** `mh-<id>` running the sandbox image. The hub starts marimo through
+  the Kubernetes exec subresource (default) or the private HTTP control agent,
 - a **ClusterIP Service** `mh-<id>` targeting the kernel port (2718),
 - in `subdomain` exposure, an **Ingress** `mh-<id>` with host
   `<id>.<hostname>` routing to the Service.
@@ -45,6 +44,7 @@ Pods by the `app.kubernetes.io/managed-by=marimohub` label.
    controller default.
 4. **RBAC**: Grant the hub ServiceAccount the kernel namespace permissions in the
    [example Role](https://github.com/marimo-team/marimohub/blob/main/examples/kubernetes/rbac.yaml).
+   For clusters that prohibit `pods/exec`, use the [HTTP control configuration](../compute.md#http-control) and its Secret creation rule.
    The Pod `patch` permission labels claimed warm-pool Pods. Subdomain exposure uses the Ingress rule.
 
 ## Configuration

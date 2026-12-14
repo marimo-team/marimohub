@@ -1,5 +1,6 @@
 import { chatTraceConfig, traceDestination } from './kinds/chatTraces';
 import { mcpServerConfig } from './kinds/mcpServer';
+import { hasInheritedSettings } from '../../ports/integrations';
 import { resolveAgentContext } from './agentContext';
 import type { AgentContextSource } from './agentContext';
 import { changedConfigPaths } from './reconciliation';
@@ -518,7 +519,13 @@ class ScopedIntegrationsStore {
 	}
 
 	async get(scope: IntegrationScope, id: IntegrationId): Promise<IntegrationDetail> {
-		const head = await this.getHead(scope, id);
+		return this.detailForHead(scope, await this.getHead(scope, id));
+	}
+
+	async detailForHead(
+		scope: IntegrationScope,
+		head: IntegrationRecord,
+	): Promise<IntegrationDetail> {
 		const { version, config } = await this.loadCurrent(scope, head);
 		return this.toDetail(scope, head, version, config);
 	}
@@ -2615,6 +2622,21 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		return this.store.get(projectScope(projectId), id);
 	}
 
+	async getInheritedAgentDetail(
+		projectId: ProjectId,
+		id: IntegrationId,
+	): Promise<IntegrationDetail> {
+		const head = await this.store.findHead(ORG_SCOPE, id);
+		if (
+			head &&
+			hasInheritedSettings(head) &&
+			!(await this.isShadowed(projectScope(projectId), head.name))
+		) {
+			return this.store.detailForHead(ORG_SCOPE, head);
+		}
+		throw new NotFoundError('Inherited settings unavailable');
+	}
+
 	create(
 		projectId: ProjectId,
 		input: CreateIntegrationInput,
@@ -2847,12 +2869,11 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 			this.store.openObject(scope, id, context, request),
 		);
 	}
-	/**
-	 * Browse reaches the merged view members already have — project instances
-	 * plus inherited org ones — unlike `get`/`test`, which stay project-scope.
-	 * The id resolves project-first; an org instance shadowed by a same-name
-	 * project one reads as absent, matching what `resolveForSession` renders.
-	 */
+
+	private async isShadowed(scope: IntegrationScope, orgName: string) {
+		return (await this.store.listHeads(scope)).some((head) => head.name === orgName);
+	}
+
 	private async withBrowseScope<T>(
 		projectId: ProjectId,
 		id: IntegrationId,
@@ -2861,10 +2882,7 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		const scope = projectScope(projectId);
 		if (await this.store.findHead(scope, id)) return run(scope);
 		const org = await this.store.findHead(ORG_SCOPE, id);
-		if (org) {
-			const project = await this.store.listHeads(scope);
-			if (!project.some((h) => h.name === org.name)) return run(ORG_SCOPE);
-		}
+		if (org && !(await this.isShadowed(scope, org.name))) return run(ORG_SCOPE);
 		throw new NotFoundError(`Integration ${id} not found`);
 	}
 

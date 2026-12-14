@@ -3764,7 +3764,7 @@ describe('schema dialect', () => {
 	it('the walker itself rejects out-of-dialect nodes (guards the guard)', () => {
 		expect(() => walk({ type: 'array', items: { type: 'string' } }, '$', 'synthetic')).toThrow();
 		expect(() => walk({ type: 'tuple' }, '$', 'synthetic')).toThrow();
-		expect(() => walk({ [SECRET_MARK]: true, type: 'number' } as Node, '$', 'synthetic')).toThrow();
+		expect(() => walk({ [SECRET_MARK]: true, type: 'number' }, '$', 'synthetic')).toThrow();
 	});
 
 	it('every registered kind stays inside the supported dialect', () => {

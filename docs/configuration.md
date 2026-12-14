@@ -322,6 +322,8 @@ Native Kubernetes creates one keep-alive Pod and Service per session through `@k
 | `MARIMOHUB_COMPUTE_KUBERNETES_POD_TEMPLATE_FILE` | Path to a YAML or JSON partial Pod manifest, read at startup for new kernel Pods. Explicit configuration overrides template values. See [pod templates](./compute.md#pod-templates) for an example, precedence, and compatibility limits. | — | — | `/etc/marimohub/kernel-pod.yaml` |
 | `MARIMOHUB_COMPUTE_KUBERNETES_SERVICE_ACCOUNT` | ServiceAccount the kernel Pod runs as. Omit for the namespace default. | — | — | `marimo-kernel` |
 | `MARIMOHUB_COMPUTE_KUBERNETES_IMAGE_PULL_SECRET` | `imagePullSecrets` name for pulling a private kernel image. | — | — | `regcred` |
+| `MARIMOHUB_COMPUTE_KUBERNETES_CONTROL` | Use pods/exec (exec) or the private sandbox agent (http). | — | `exec` | — |
+| `MARIMOHUB_COMPUTE_KUBERNETES_AGENT_SECRET` 🔒 | Required for HTTP control. At least 32 bytes, shared by all hub replicas. | — | — | — |
 | `MARIMOHUB_COMPUTE_KUBERNETES_IMAGE_PULL_POLICY` | Kernel-container `imagePullPolicy`: `Always`, `IfNotPresent`, or `Never`. Defaults like Kubernetes: `Always` for a `:latest`/untagged image, `IfNotPresent` for a pinned tag or digest. Pin the image to skip the per-start registry round-trip. | — | `Always for :latest, else IfNotPresent` | `Always` |
 | `MARIMOHUB_COMPUTE_KUBERNETES_CPU` | CPU requested for each kernel Pod (Kubernetes quantity). | — | — | `2` |
 | `MARIMOHUB_COMPUTE_KUBERNETES_MEMORY` | Memory requested for each kernel Pod (Kubernetes quantity). | — | — | `4Gi` |
@@ -510,7 +512,7 @@ Server-wide settings; no backend selector.
 | `MARIMOHUB_SESSION_IDLE_TIMEOUT_SECONDS` | Reap a session when its heartbeat is stale for this period and it has no active connections. Apps inherit this value unless MARIMOHUB_SESSION_APP_IDLE_TIMEOUT_SECONDS is set. Modal uses 1.5x the effective timeout as a provider fallback. | — | `1800` | — |
 | `MARIMOHUB_SESSION_APP_IDLE_TIMEOUT_SECONDS` | Time an app sandbox remains empty after its last visit assignment expires, including reconnect grace, subject to connection protection. Falls back to MARIMOHUB_SESSION_IDLE_TIMEOUT_SECONDS (1800 seconds by default). Credential and provider lifetime limits still apply. | — | — | — |
 | `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW` | Show saved code and outputs while a persistent editor starts for a local Python notebook. Requires MARIMOHUB_SANDBOX_EXPOSURE=proxy, MARIMOHUB_COMPUTE_ASSET_URL, and marimo 0.26.0 or later in each sandbox image. | — | `false` | — |
-| `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP` | With instant preview enabled, eager starts compute on open. Lazy waits for Start editor. | — | `eager` | — |
+| `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP` | For local Python editors, eager starts compute on open. Set lazy to show saved outputs or source until Start editor, even when editor page capture is off. | — | `eager` | — |
 | `MARIMOHUB_HTML_SNAPSHOTS` | Set false to disable editor HTML snapshot capture, snapshot viewing, and automatic thumbnail rendering. | — | `true` | — |
 | `MARIMOHUB_AUTOMATIC_THUMBNAILS` | Render saved HTML on editor stop. Requires installed Playwright and Chromium. Never runs notebook code. Set false to disable. | — | `true` | — |
 | `MARIMOHUB_SESSION_SNAPSHOT_INTERVAL_SECONDS` | Target source-save interval. `0` disables periodic saves. Excludes workspace data and does not bound data loss. See [persistence and recovery](./persistence.md). | — | `120` | — |
@@ -518,6 +520,7 @@ Server-wide settings; no backend selector.
 | `MARIMOHUB_SESSION_CONNECTION_AWARE` | Ask the kernel for its active connection count before a lifetime/idle teardown, extending instead of reaping while editors are connected. Set `false` to reap strictly on schedule. | — | `true` | — |
 | `MARIMOHUB_SESSION_SWEEP_INTERVAL_SECONDS` | How often the session-lifecycle sweep runs (on the maintenance replica). | — | `60` | — |
 | `MARIMOHUB_CHAT_TRACE_ENDPOINTS` | Comma-separated list of exact HTTPS URLs permitted for project chat OTLP traces on the Node server. Empty disables export. | — | — | `https://trace.wandb.ai/agents/otel/v1/traces` |
+| `MARIMOHUB_CHAT_FEEDBACK` | Enable chat ratings and Weave feedback forwarding. | — | `true` | — |
 | `MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT` | Include messages, system instructions, and tool inputs and outputs in project chat traces. Set to false for metadata only. | — | `true` | — |
 | `MARIMOHUB_CHAT_MCP_ENDPOINTS` | Comma-separated list of exact HTTPS endpoint URLs permitted for external MCP server integrations. Empty disables external connections. | — | — | `https://wandb.example.com/mcp,https://publish.example.com/mcp` |
 | `MARIMOHUB_ALLOWED_ORIGINS` | Comma-separated extra Origins allowed for state-changing requests (CSRF; same-origin is always allowed). | — | — | `https://app.example.com` |

@@ -45,11 +45,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-run_detached() { # echoes container id; $@ = args after image
-	local cid
+run_detached() {
 	cid="$(docker run -d "$@")"
 	CONTAINERS+=("$cid")
-	echo "$cid"
 }
 
 # Poll the kernel's published port (mirrors the provisioner's waitForPort). With
@@ -115,11 +113,11 @@ dependencies = ["polars", "narwhals"]
 TOML
 }
 
-provision_python314_notebook() { # $1 = container id; $2 = image marimo version
+provision_python312_notebook() { # $1 = container id; $2 = image marimo version
 	local marimo_version="$2"
 	docker exec -i "$1" sh -lc 'cd /workspace && cat > notebook.py' <<PY
 # /// script
-# requires-python = ">=3.14"
+# requires-python = "==3.12.*"
 # dependencies = ["click", "marimo!=${marimo_version}"]
 # ///
 
@@ -127,9 +125,9 @@ import marimo
 PY
 	docker exec -i "$1" sh -lc 'cd /workspace && cat > pyproject.toml' <<'TOML'
 [project]
-name = "python-314-notebook"
+name = "python-312-notebook"
 version = "0.1.0"
-requires-python = ">=3.14"
+requires-python = "==3.12.*"
 dependencies = ["requests"]
 TOML
 }
@@ -154,7 +152,7 @@ launch_kernel() { # $1 = container id
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
 	echo "==> Building $IMAGE from $CONTEXT"
 	# Required by images/marimo-sandbox; unused by the standalone example.
-	docker build --build-context "notebook_bridge=$HERE/../../packages/notebook-bridge" -t "$IMAGE" "$CONTEXT"
+	docker build --build-context "sandbox_agent=$HERE/../../packages/compute-fargate/agent" --build-context "notebook_bridge=$HERE/../../packages/notebook-bridge" -t "$IMAGE" "$CONTEXT"
 fi
 
 # --- 1. contract: tools + writable non-root workdir --------------------------
@@ -176,7 +174,7 @@ echo "==> 2. Pre-installed env (fast startup)"
 docker run --rm "$IMAGE" sh -lc 'cd /workspace && uv run --no-sync python -c "import marimo, polars, narwhals"' \
 	|| fail "image does not pre-install marimo + base libraries into the project env"
 ok "marimo + base libs pre-installed (importable, no build → fast base-case startup)"
-cid="$(run_detached "$IMAGE" sleep infinity)"
+run_detached "$IMAGE" sleep infinity
 provision_notebook "$cid"
 # The launch setup step (`uv sync --inexact`) must add the notebook's deps without
 # removing the pre-installed base, and download little — the base is already there.
@@ -197,7 +195,7 @@ got="$(docker run --rm "$IMAGE" sh -lc 'cd /workspace && uv run --no-sync python
 [ "$got" = "$mv" ] || fail "pre-installed marimo is ${got:-none}, expected pinned $mv"
 ok "marimo pinned to $mv (pre-installed; launch never upgrades it)"
 
-# --- 2c. a requires-python bump replaces the warm env; marimo is image-owned -
+# --- 2c. a different requires-python replaces the warm env; marimo is image-owned -
 # Mirrors the active setup steps in marimoLaunch.ts (`uv sync
 # --no-install-package marimo`, then script pins with `--prune marimo`): the
 # image must let uv replace the whole environment (writable env parent), and
@@ -205,8 +203,8 @@ ok "marimo pinned to $mv (pre-installed; launch never upgrades it)"
 # image-owned, so neither the sync nor the notebook's own `marimo!=` pin may
 # put a different marimo there.
 echo "==> 2c. Python-version replacement (marimo stays image-owned)"
-cid="$(run_detached "$IMAGE" sleep infinity)"
-provision_python314_notebook "$cid" "$mv"
+run_detached "$IMAGE" sleep infinity
+provision_python312_notebook "$cid" "$mv"
 docker exec "$cid" sh -lc '
 	set -e
 	cd /workspace
@@ -217,15 +215,15 @@ docker exec "$cid" sh -lc '
 	uv pip install --python "$UV_PROJECT_ENVIRONMENT" \
 		-r "$UV_PROJECT_ENVIRONMENT/marimohub-script-requirements.txt"
 	uv run --no-sync python -c \
-		"import click,requests,sys; assert sys.version_info[:2] >= (3,14)"
+		"import click,requests,sys; assert sys.version_info[:2] == (3,12)"
 	! uv run --no-sync python -c "import marimo" 2>/dev/null
-' || fail "requires-python bump: env not replaced, script pins failed, or marimo leaked into the replaced env"
-ok "uv replaces the env for requires-python >= 3.14; marimo stays image-owned (never reinstalled)"
+' || fail "requires-python constraint: env not replaced, script pins failed, or marimo leaked into the replaced env"
+ok "uv replaces the env for requires-python ==3.12.*; marimo stays image-owned (never reinstalled)"
 docker rm -f "$cid" >/dev/null 2>&1
 
 # --- 3. provisioner flow: kernel serves HTTP 200 on 2718 ---------------------
 echo "==> 3. Kernel serves via the uv-sync-edit launch flow"
-cid="$(run_detached -p 127.0.0.1:2718:2718 "$IMAGE" sleep infinity)"
+run_detached -p 127.0.0.1:2718:2718 "$IMAGE" sleep infinity
 provision_notebook "$cid"
 launch_kernel "$cid"
 wait_http_200 2718 "$KERNEL_TOKEN" || { docker exec "$cid" sh -lc 'tail -20 /tmp/m.log' || true; fail "kernel did not serve authenticated HTTP 200 on 2718"; }
@@ -240,7 +238,7 @@ docker rm -f "$cid" >/dev/null 2>&1
 
 # --- 4. --convert rescues a non-marimo python file (no pyproject) ------------
 echo "==> 4. --convert opens a non-marimo file"
-cid="$(run_detached -p 127.0.0.1:2719:2718 "$IMAGE" sleep infinity)"
+run_detached -p 127.0.0.1:2719:2718 "$IMAGE" sleep infinity
 docker exec "$cid" sh -lc 'cd /workspace && printf "import marimo\n" > notebook.py'
 launch_kernel "$cid"
 wait_http_200 2719 "$KERNEL_TOKEN" || { docker exec "$cid" sh -lc 'tail -20 /tmp/m.log' || true; fail "--convert did not open the non-marimo file"; }
@@ -249,9 +247,10 @@ docker rm -f "$cid" >/dev/null 2>&1
 
 # --- 5. bare `docker run` (default CMD) serves -------------------------------
 echo "==> 5. Default CMD (bare docker run)"
-cid="$(run_detached -p 127.0.0.1:2720:2718 "$IMAGE")"
+run_detached -p 127.0.0.1:2720:2718 "$IMAGE"
 default_token="$(read_kernel_token "$cid" || true)"
-[ -n "$default_token" ] || fail "default CMD did not create its kernel token file"
+[[ "$default_token" =~ ^mhub_kernel_[A-Za-z0-9_-]{43}$ ]] || fail "default CMD did not create a valid kernel token"
+[ "$(docker exec "$cid" stat -c %a "$KERNEL_TOKEN_FILE")" = 600 ] || fail "kernel token file must be private"
 wait_http_200 2720 "$default_token" || { docker logs "$cid" 2>&1 | tail -20 || true; fail "default CMD did not serve authenticated HTTP 200"; }
 ! docker logs "$cid" 2>&1 | grep -q 'access_token=' || fail "default CMD exposed its kernel token in container logs"
 ok "bare 'docker run' starts an authenticated kernel without logging its token"

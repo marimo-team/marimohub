@@ -2,7 +2,6 @@ import { ProjectId, NotebookId, JobId, RunId } from '../../ids';
 import { describe, expect, it } from 'vitest';
 import type { AuthenticatedPrincipal } from '../../ports/auth';
 import type { SandboxInstance, SandboxProvider } from '../../ports/sandbox';
-import type { JobRun } from '../../schema';
 import { ACTOR, makeFakeSandbox } from '../../testing';
 import {
 	connectRunSandbox,
@@ -51,9 +50,9 @@ function sandboxReplying(stdout: string, success = true): SandboxInstance & { co
 describe('isLiveRun', () => {
 	it('requires a running run that executes under a host in a known sandbox', () => {
 		expect(isLiveRun(RUN)).toBe(true);
-		expect(isLiveRun({ ...RUN, status: 'succeeded' } as JobRun)).toBe(false);
-		expect(isLiveRun({ ...RUN, live: undefined } as JobRun)).toBe(false);
-		expect(isLiveRun({ ...RUN, sandbox_id: undefined } as JobRun)).toBe(false);
+		expect(isLiveRun({ ...RUN, status: 'succeeded' })).toBe(false);
+		expect(isLiveRun({ ...RUN, live: undefined })).toBe(false);
+		expect(isLiveRun({ ...RUN, sandbox_id: undefined })).toBe(false);
 	});
 });
 

@@ -1,4 +1,4 @@
-import { mkdtempDisposableSync } from 'node:fs';
+import { mkdtempDisposableSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -80,6 +80,14 @@ describe('local development setup', () => {
 
 		expect(first).toBeTruthy();
 		expect(first).toBe(second);
+	});
+
+	it('refuses to encrypt persistent secrets with a temporary key when the stored key is empty', () => {
+		using context = mkdtempDisposableSync(join(tmpdir(), 'hub-dev-'));
+		writeFileSync(join(context.path, 'dev-secrets-kek'), '');
+		expect(() => localDevEnv({ MARIMOHUB_DEV_PERSIST: 'true' }, context.path)).toThrow(
+			'Empty persisted development secrets key',
+		);
 	});
 
 	it('uses filesystem storage only when persistence is requested', () => {

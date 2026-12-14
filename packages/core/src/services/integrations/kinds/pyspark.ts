@@ -54,7 +54,7 @@ const pysparkConfig = z.strictObject({
 	metadata: z
 		.array(z.strictObject({ name: z.string().regex(METADATA_KEY_REGEX), value: zSecret() }))
 		.refine((items) => new Set(items.map(({ name }) => name)).size === items.length, {
-			message: 'Metadata names must be unique',
+			error: 'Metadata names must be unique',
 		})
 		.meta({ 'x-unique-by': 'name' })
 		.default([]),
@@ -62,7 +62,7 @@ const pysparkConfig = z.strictObject({
 	secret_spark_config: z
 		.array(z.strictObject({ name: z.string().regex(SPARK_CONFIG_KEY_REGEX), value: zSecret() }))
 		.refine((items) => new Set(items.map(({ name }) => name)).size === items.length, {
-			message: 'Secret Spark configuration names must be unique',
+			error: 'Secret Spark configuration names must be unique',
 		})
 		.meta({ 'x-unique-by': 'name' })
 		.default([]),

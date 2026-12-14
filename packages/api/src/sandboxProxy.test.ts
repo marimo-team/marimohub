@@ -80,7 +80,7 @@ describe('authorizeProxyRequest', () => {
 			{ name: 'Owned', description: 'd' },
 			ACTOR,
 		);
-		pid = project.id as ProjectId;
+		pid = project.id;
 		const notebook = await services.notebooks.createNotebook(
 			pid,
 			{ title: 'NB', description: 'd', code: 'import marimo as mo' },
@@ -1038,7 +1038,7 @@ describe('authorizeProxyRequest', () => {
 				mode: 'app',
 			});
 			await services.sessions.setRunning(pid, session.session_id, '/proxy/x/', false, ORIGIN);
-			appToken = await signProxyToken(pid, session.session_id as never, SECRET);
+			appToken = await signProxyToken(pid, session.session_id, SECRET);
 		});
 
 		const viewerDeps = (viewerMode?: 'static' | 'applications' | 'ephemeral-sandbox') => ({
@@ -1384,7 +1384,7 @@ describe('authorizeProxyRequest', () => {
 		});
 		// setRunning WITHOUT an origin url (5th arg omitted).
 		await services.sessions.setRunning(pid, session.session_id, '/proxy/x/', false);
-		const noOriginToken = await signProxyToken(pid, session.session_id as never, SECRET);
+		const noOriginToken = await signProxyToken(pid, session.session_id, SECRET);
 
 		const d = await authorizeProxyRequest(req(`/proxy/${noOriginToken}/`), deps(ACTOR));
 		expect(d).toMatchObject({ kind: 'reject', status: 503 });
@@ -1680,7 +1680,7 @@ describe('create-session in proxy mode', () => {
 			const bucket = await createInitializedBucket();
 			const services = createServices(bucket);
 			const project = await services.projects.createProject({ name: 'P', description: 'd' }, ACTOR);
-			const pid = project.id as ProjectId;
+			const pid = project.id;
 			const notebook = await services.notebooks.createNotebook(
 				pid,
 				{ title: 'NB', description: 'd', code: 'import marimo as mo' },

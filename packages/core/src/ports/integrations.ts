@@ -244,6 +244,16 @@ export interface IntegrationEntry {
 	ambient_env?: boolean;
 }
 
+export function hasInheritedSettings(
+	entry: Pick<IntegrationEntry, 'kind' | 'enabled' | 'shadowed'>,
+) {
+	return (
+		entry.enabled &&
+		!entry.shadowed &&
+		(entry.kind === 'agent_context' || entry.kind === 'mcp_server')
+	);
+}
+
 /** Detail projection whose secret fields are always redacted. */
 export interface IntegrationDetail extends IntegrationEntry {
 	config: Record<string, unknown>;

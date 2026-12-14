@@ -2433,6 +2433,36 @@
 			"accepts_idempotency_key": false
 		},
 		{
+			"id": "integrations.project.inherited-settings",
+			"command": ["integrations", "project", "inherited-settings"],
+			"method": "GET",
+			"path": "/api/v1/projects/{pid}/integrations/{iid}/inherited-settings",
+			"summary": "Read active inherited agent settings (project manager only)",
+			"parameters": [
+				{
+					"name": "iid",
+					"cli_name": "iid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
 			"id": "integrations.project.list",
 			"command": ["integrations", "project", "list"],
 			"method": "GET",

@@ -100,16 +100,16 @@ describe('createPackedWorkspaceArchive', () => {
 	});
 
 	it('packs object prototype names as ordinary paths', () => {
-		const archive = createPackedWorkspaceArchive({
-			workspace: new Map([
-				['__proto__', encode('prototype')],
-				['constructor', encode('constructor')],
-			]),
-		});
+		const workspace = new Map([
+			['__proto__', encode('prototype')],
+			['constructor', encode('constructor')],
+		]);
+		const archive = createPackedWorkspaceArchive({ workspace });
 
 		const files = unzipSync(archive);
-		expect(decode(Reflect.get(files, '__proto__'))).toBe('prototype');
-		expect(decode(Reflect.get(files, 'constructor'))).toBe('constructor');
+		for (const [path, contents] of workspace) {
+			expect(files[path]).toEqual(contents);
+		}
 	});
 
 	it('stores pre-compressed Git objects without deflating them again', () => {

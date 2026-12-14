@@ -35,7 +35,7 @@ function setup(
 	{
 		appUser = false,
 		heartbeatIntervalSeconds = 30,
-		heartbeat = 'running' as HeartbeatResponse,
+		heartbeat = 'running',
 		deleteStatus = 200,
 		startupTimeoutSeconds = 120,
 		pending = false,
@@ -47,6 +47,21 @@ function setup(
 		detailStatus = 200,
 		sourceType = 'branch',
 		managed = false,
+	}: {
+		appUser?: boolean;
+		heartbeatIntervalSeconds?: number;
+		heartbeat?: HeartbeatResponse;
+		deleteStatus?: number;
+		startupTimeoutSeconds?: number;
+		pending?: boolean;
+		failed?: boolean;
+		lazy?: boolean;
+		prepareStatus?: number;
+		canPrepare?: boolean;
+		queueOnPrepare?: boolean;
+		detailStatus?: number;
+		sourceType?: string;
+		managed?: boolean;
 	} = {},
 	admission?: Promise<Response>,
 ) {

@@ -1236,6 +1236,19 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						example: 'regcred',
 					},
 					{
+						id: 'MARIMOHUB_COMPUTE_KUBERNETES_CONTROL',
+						name: 'Kubernetes control mode',
+						description: 'Use pods/exec (exec) or the private sandbox agent (http).',
+						default: 'exec',
+					},
+					{
+						id: 'MARIMOHUB_COMPUTE_KUBERNETES_AGENT_SECRET',
+						name: 'Kubernetes agent master secret',
+						description:
+							'Required for HTTP control. At least 32 bytes, shared by all hub replicas.',
+						secret: true,
+					},
+					{
 						id: 'MARIMOHUB_COMPUTE_KUBERNETES_IMAGE_PULL_POLICY',
 						name: 'Kubernetes image pull policy',
 						description:
@@ -1860,7 +1873,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP',
 						name: 'Preview editor startup',
 						description:
-							'With instant preview enabled, eager starts compute on open. Lazy waits for Start editor.',
+							'For local Python editors, eager starts compute on open. Set lazy to show saved outputs or source until Start editor, even when editor page capture is off.',
 						default: 'eager',
 					},
 					{
@@ -1910,6 +1923,12 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						description:
 							'Comma-separated list of exact HTTPS URLs permitted for project chat OTLP traces on the Node server. Empty disables export.',
 						example: 'https://trace.wandb.ai/agents/otel/v1/traces',
+					},
+					{
+						id: 'MARIMOHUB_CHAT_FEEDBACK',
+						name: 'Project chat feedback',
+						description: 'Enable chat ratings and Weave feedback forwarding.',
+						default: 'true',
 					},
 					{
 						id: 'MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT',

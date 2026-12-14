@@ -238,7 +238,7 @@ const GenerateSqlBody = z
 		sql: z
 			.string()
 			.refine((value) => utf8ByteLength(value) <= MAX_DATA_QUERY_SQL_BYTES, {
-				message: `SQL exceeds the ${MAX_DATA_QUERY_SQL_BYTES}-byte limit.`,
+				error: `SQL exceeds the ${MAX_DATA_QUERY_SQL_BYTES}-byte limit.`,
 			})
 			.optional(),
 	})
@@ -1012,7 +1012,7 @@ app.openapi(
 						.min(1)
 						.max(1024)
 						.refine((value) => utf8ByteLength(value) <= 1024, {
-							message: 'Object key exceeds the 1,024-byte UTF-8 limit',
+							error: 'Object key exceeds the 1,024-byte UTF-8 limit',
 						}),
 					size: z.number().int().nonnegative().max(MAX_UPLOAD_BYTES),
 					content_type: z

@@ -83,7 +83,7 @@ const snapshotSchema = z
 			.describe('Read the snapshot current at this RFC 3339 timestamp instead of the latest.'),
 	})
 	.refine((snapshot) => snapshot.version === undefined || snapshot.timestamp === undefined, {
-		message: 'Set only one of snapshot.version or snapshot.timestamp',
+		error: 'Set only one of snapshot.version or snapshot.timestamp',
 	});
 
 const configSchema = z

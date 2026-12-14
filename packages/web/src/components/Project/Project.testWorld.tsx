@@ -27,19 +27,18 @@ export const project = (): ProjectDetail => ({
 	your_role: 'manager',
 });
 
-export const notebook = (): NotebookEntry =>
-	({
-		id: 'nb-1',
-		title: 'Forecast',
-		description: '',
-		tags: [],
-		status: 'active',
-		author: 'me',
-		source_type: 'local',
-		created_at: '2025-03-05T14:00:00Z',
-		updated_at: '2025-03-05T14:00:00Z',
-		last_run_at: null,
-	}) as NotebookEntry;
+export const notebook = (): NotebookEntry => ({
+	id: 'nb-1',
+	title: 'Forecast',
+	description: '',
+	tags: [],
+	status: 'active',
+	author: 'me',
+	source_type: 'local',
+	created_at: '2025-03-05T14:00:00Z',
+	updated_at: '2025-03-05T14:00:00Z',
+	last_run_at: null,
+});
 
 export const runningSession = (): Session => ({
 	session_id: 'sess-1',

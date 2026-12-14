@@ -30,6 +30,22 @@ function renderMessages(messages = [reply]) {
 }
 
 describe('ChatMessages', () => {
+	it('lets the user clear or change a saved assistant rating', async () => {
+		const user = setupUser();
+		const onRate = vi.fn();
+		const rated = {
+			...reply,
+			metadata: { created_at: new Date().toISOString(), rating: 'up' as const },
+		};
+		renderWithClient(<ChatMessages messages={[rated]} onDecide={onDecide} onRate={onRate} />);
+		await user.click(screen.getByRole('button', { name: 'Thumbs up', pressed: true }));
+		await user.click(screen.getByRole('button', { name: 'Thumbs down', pressed: false }));
+		expect(onRate.mock.calls).toEqual([
+			[reply.id, null],
+			[reply.id, 'down'],
+		]);
+	});
+
 	it('folds intermediate text and tools while keeping the final answer visible', async () => {
 		const user = setupUser();
 		renderMessages();

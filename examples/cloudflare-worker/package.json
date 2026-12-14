@@ -9,7 +9,7 @@
 		"deploy": "wrangler deploy",
 		"cf-typegen": "wrangler types",
 		"test": "vp run test:vitest",
-		"typecheck": "tsc --noEmit"
+		"typecheck": "tsrs --noEmit"
 	},
 	"dependencies": {
 		"@cloudflare/sandbox": "catalog:",

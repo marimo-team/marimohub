@@ -112,7 +112,7 @@ describe('safe session stop decisions', () => {
 		vi.spyOn(apiClient, 'GET').mockResolvedValue({
 			error: { success: false, error: { code: 'NOT_FOUND', message: 'Gone' } },
 			response: new Response(null, { status: 404 }),
-		} as never);
+		});
 		await expect(stopSessionSafely('p', 'n', 's')).resolves.toBeUndefined();
 	});
 	it('ends bounded pending polling without another mutation or a force decision', async () => {
@@ -153,7 +153,7 @@ describe('safe session stop decisions', () => {
 			.mockResolvedValueOnce({
 				error: { success: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Busy' } },
 				response: new Response(null, { status: 503 }),
-			} as never)
+			})
 			.mockResolvedValueOnce(
 				state({ ...retained, stop: { ...retained.stop!, outcome: 'stopped' } }),
 			);

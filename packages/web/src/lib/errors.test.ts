@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { toast } from 'sonner';
-import { ApiRequestError } from '@/api/client';
+import { ApiRequestError } from '@marimo-hub/client';
 import { errorMessage, toastError } from './errors';
 
 afterEach(() => {

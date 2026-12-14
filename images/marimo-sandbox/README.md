@@ -1,20 +1,14 @@
 # Maintained sandbox image
 
-The manifest tags `latest`, `py3.13-marimo<version>`, and `sha-<commit>` support
+The manifest tags `latest`, `py3.14-marimo<version>`, and `sha-<commit>` support
 `linux/amd64` and `linux/arm64`, as do their `-vscode`, `-opencode`, and `-tools` variants.
 The workflow builds each architecture as a single-architecture source tag,
 `sha-<commit>[-variant]-<arch>` (for example `sha-<commit>-vscode-arm64`), and creates the
 manifest tags from them. GHCR has no retention policy for source tags, so they accumulate with every publish.
 
-Build from the repository root with the required `notebook_bridge` context:
+For the Docker build command and optional targets, see [Build the maintained image](../../docs/sandbox-image.md#build-the-maintained-image).
 
-```sh
-docker build --build-context notebook_bridge=packages/notebook-bridge \
-  -t marimo-sandbox:local images/marimo-sandbox
-```
-
-For an optional target, add `--target vscode`, `--target opencode`, or `--target tools`.
-The publish workflow and acceptance script supply the context automatically:
+To build and test the image from the repository root, run
 
 ```sh
 examples/sandbox-image/acceptance-test.sh marimo-sandbox:local images/marimo-sandbox

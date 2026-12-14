@@ -128,13 +128,13 @@ describe('Session routes', () => {
 			{ name: 'Owned', description: 'd' },
 			ACTOR,
 		);
-		pid = project.id as ProjectId;
+		pid = project.id;
 		const notebook = await services.notebooks.createNotebook(
 			pid,
 			{ title: 'NB', description: 'd', code: 'import marimo as mo' },
 			ACTOR,
 		);
-		nid = notebook.id as NotebookId;
+		nid = notebook.id;
 
 		// A healthy fake compute backs the owner/stranger apps so provisioning succeeds.
 		owner = createTestApi({ bucket, userId: ACTOR, compute: makeFakeCompute() }).request;
@@ -222,7 +222,7 @@ describe('Session routes', () => {
 
 	async function startSession(): Promise<string> {
 		const data = await expectCreatedSession(await owner('POST', sessionsPath()));
-		return data.session_id as string;
+		return data.session_id;
 	}
 
 	it.each([
@@ -1669,7 +1669,7 @@ describe('Session routes', () => {
 				{ title: 'Local NB', description: 'd', code: INLINE_CODE },
 				ACTOR,
 			);
-			const { sb, post } = await startSessionApi(local.id as NotebookId);
+			const { sb, post } = await startSessionApi(local.id);
 			await expectOk(await post());
 			const setup = sb.calls.exec.find((command) => command.includes('uv export'))!;
 			expect(setup).toContain("uv export --script 'notebook.py'");
@@ -4450,9 +4450,9 @@ describe('Session routes', () => {
 
 			expect(create).toHaveBeenCalledOnce();
 			expect(await createServices(bucket).sessions.listSessions(nid)).toHaveLength(1);
-			expect(
-				await createServices(bucket).sessions.listSessions(otherNb.id as NotebookId),
-			).toMatchObject([{ status: 'failed', sandbox_reclaimed_at: expect.any(String) }]);
+			expect(await createServices(bucket).sessions.listSessions(otherNb.id)).toMatchObject([
+				{ status: 'failed', sandbox_reclaimed_at: expect.any(String) },
+			]);
 		},
 	);
 

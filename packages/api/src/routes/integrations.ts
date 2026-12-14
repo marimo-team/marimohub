@@ -319,6 +319,36 @@ const getIntegration = createRoute({
 	},
 });
 
+const InheritedSettingsSchema = z.discriminatedUnion('kind', [
+	z.object({
+		kind: z.literal('agent_context'),
+		instructions: z.string().optional(),
+		skills: z.array(z.object({ name: z.string(), content: z.string() })).optional(),
+	}),
+	z.object({
+		kind: z.literal('mcp_server'),
+		allowed_tools: z.array(z.object({ name: z.string() })).optional(),
+		send_user_identity: z.boolean().optional(),
+	}),
+]);
+
+const getInheritedSettings = createRoute({
+	method: 'get',
+	path: '/projects/{pid}/integrations/{iid}/inherited-settings',
+	operationId: 'integrations.project.inherited-settings',
+	tags: ['Integrations'],
+	summary: 'Read active inherited agent settings (project manager only)',
+	request: { params: IntegrationIdParam },
+	responses: {
+		200: jsonContent(
+			z.object({ success: z.literal(true), data: InheritedSettingsSchema }),
+			'Inherited settings',
+		),
+		...commonErrors(),
+		...errorResponses(403, 404),
+	},
+});
+
 const updateIntegration = createRoute({
 	method: 'patch',
 	path: '/projects/{pid}/integrations/{iid}',
@@ -809,6 +839,15 @@ app.openapi(getIntegration, async (c) => {
 	return c.json({ success: true, data: detailResponse(detail) }, 200);
 });
 
+app.openapi(getInheritedSettings, async (c) => {
+	const deps = c.get('deps');
+	const { pid, iid } = c.req.valid('param');
+	await assertProjectRole(deps.services.projects, pid, c.get('user'), 'integration.manage', deps);
+	const detail = await requireIntegrations(deps).getInheritedAgentDetail(pid, iid);
+	const data = InheritedSettingsSchema.parse({ ...detail.config, kind: detail.kind });
+	return c.json({ success: true, data }, 200);
+});
+
 app.openapi(updateIntegration, async (c) => {
 	const deps = c.get('deps');
 	const user = c.get('user');
@@ -972,7 +1011,7 @@ app.openapi(testIntegration, async (c) => {
 		deps,
 	);
 	assertTestBudget(user.id);
-	const body = c.req.valid('json') as TestIntegrationRequest;
+	const body: TestIntegrationRequest = c.req.valid('json');
 	const objectContext = await objectTestContext(
 		integrations.listKinds(),
 		body,
@@ -994,7 +1033,7 @@ app.openapi(queryReadiness, async (c) => {
 	const { pid } = c.req.valid('param');
 	const integrations = requireIntegrations(deps);
 	await assertProjectRole(deps.services.projects, pid, user, 'integration.manage', deps);
-	const body = c.req.valid('json') as QueryReadinessRequest;
+	const body: QueryReadinessRequest = c.req.valid('json');
 	return c.json({ success: true, data: integrations.queryReadiness(body) }, 200);
 });
 
@@ -1152,7 +1191,7 @@ app.openapi(testOrgIntegration, async (c) => {
 		'Requires org-integration.manage',
 	);
 	assertTestBudget(user.id);
-	const body = c.req.valid('json') as TestIntegrationRequest;
+	const body: TestIntegrationRequest = c.req.valid('json');
 	const objectContext = await objectTestContext(
 		integrations.listKinds(),
 		body,
@@ -1187,7 +1226,7 @@ app.openapi(queryOrgReadiness, async (c) => {
 		deps,
 		'Requires org-integration.manage',
 	);
-	const body = c.req.valid('json') as QueryReadinessRequest;
+	const body: QueryReadinessRequest = c.req.valid('json');
 	return c.json({ success: true, data: integrations.queryReadiness(body) }, 200);
 });
 

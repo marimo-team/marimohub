@@ -1,5 +1,5 @@
 import { toast } from 'sonner';
-import { ApiRequestError } from '@/api/client';
+import { ApiRequestError } from '@marimo-hub/client';
 
 /**
  * A displayable message for anything thrown. Rejections from the api hooks are

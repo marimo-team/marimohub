@@ -31,6 +31,8 @@ rules:
   - apiGroups: ['']
     resources: ['services']
     verbs: ['create', 'get', 'list', 'watch', 'update', 'delete']
+  # For HTTP control replace this rule with resources: ['secrets'], verbs: ['create'].
+  # Each immutable token Secret is garbage collected with its owner Pod.
   - apiGroups: ['']
     resources: ['pods/exec']
     verbs: ['create', 'get']

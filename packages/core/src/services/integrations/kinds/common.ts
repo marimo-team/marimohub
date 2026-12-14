@@ -60,7 +60,7 @@ export const secretHeadersField = () =>
 		)
 		.max(32)
 		.refine((items) => new Set(items.map(({ name }) => name.toLowerCase())).size === items.length, {
-			message: 'Duplicate HTTP header name (case-insensitive)',
+			error: 'Duplicate HTTP header name (case-insensitive)',
 		})
 		.meta({ 'x-unique-by': 'name', 'x-unique-case-insensitive': true });
 

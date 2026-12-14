@@ -11,7 +11,7 @@ export default defineConfig({
 				...testTasks['test:vitest'],
 				cache: { ...vitestTaskCache, input: [...vitestTaskCache.input, `!${siteOutput}`] },
 			},
-			'typecheck:docs': { command: 'tsc --noEmit', cache: { input: sourceInputs } },
+			'typecheck:docs': { command: 'tsrs --noEmit', cache: { input: sourceInputs } },
 			'build:docs': {
 				command: 'vitepress build',
 				cache: { input: sourceInputs, output: [siteOutput] },

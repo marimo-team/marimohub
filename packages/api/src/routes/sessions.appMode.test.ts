@@ -34,13 +34,13 @@ describe('Session routes (app mode)', () => {
 		bucket = await createInitializedBucket();
 		const services = createServices(bucket);
 		const project = await services.projects.createProject({ name: 'P', description: 'd' }, ACTOR);
-		pid = project.id as ProjectId;
+		pid = project.id;
 		const notebook = await services.notebooks.createNotebook(
 			pid,
 			{ title: 'NB', description: 'd', code: 'import marimo as mo' },
 			ACTOR,
 		);
-		nid = notebook.id as NotebookId;
+		nid = notebook.id;
 		owner = createTestApi({ bucket, userId: ACTOR, compute: makeFakeCompute() }).request;
 	});
 
@@ -735,11 +735,7 @@ describe('Session routes (app mode)', () => {
 			{ title: 'NB2', description: 'd', code: 'import marimo' },
 			ACTOR,
 		);
-		await expectError(
-			await capped('POST', sessionsPath('', nb2.id as NotebookId)),
-			429,
-			'RESOURCE_EXHAUSTED',
-		);
+		await expectError(await capped('POST', sessionsPath('', nb2.id)), 429, 'RESOURCE_EXHAUSTED');
 	});
 
 	it('the per-user cap bounds the apps a user has STARTED across projects', async () => {
@@ -748,7 +744,7 @@ describe('Session routes (app mode)', () => {
 		const services = createServices(bucket);
 		const p2 = await services.projects.createProject({ name: 'P2', description: 'd' }, ACTOR);
 		const nb2 = await services.notebooks.createNotebook(
-			p2.id as ProjectId,
+			p2.id,
 			{ title: 'NB2', description: 'd', code: 'import marimo' },
 			ACTOR,
 		);
@@ -967,7 +963,7 @@ describe('Session routes (app mode)', () => {
 		expect(attach.session_id).toBe(app.session_id);
 		// A second notebook's app exceeds the project cap.
 		await expectError(
-			await capped('POST', sessionsPath('', nb2.id as NotebookId), { mode: 'app' }),
+			await capped('POST', sessionsPath('', nb2.id), { mode: 'app' }),
 			429,
 			'RESOURCE_EXHAUSTED',
 		);
@@ -1009,7 +1005,7 @@ describe('Session routes (app mode)', () => {
 			},
 			ACTOR,
 		);
-		await services.notebooks.synced.sync(pid, meta.id as NotebookId, {
+		await services.notebooks.synced.sync(pid, meta.id, {
 			repo: 'owner/repo',
 			branch: 'main',
 			root_path: '',
@@ -1018,11 +1014,11 @@ describe('Session routes (app mode)', () => {
 		});
 
 		const app = await expectCreatedSession(
-			await owner('POST', sessionsPath('', meta.id as NotebookId), { mode: 'app' }),
+			await owner('POST', sessionsPath('', meta.id), { mode: 'app' }),
 		);
 		expect(app.mode).toBe('app');
 		expect(app.status).toBe('running');
-		const { source } = await services.notebooks.getNotebook(pid, meta.id as NotebookId);
+		const { source } = await services.notebooks.getNotebook(pid, meta.id);
 		expect(app.source_version_id).toBe(source.current_version_id);
 	});
 
@@ -1039,7 +1035,7 @@ describe('Session routes (app mode)', () => {
 			},
 			ACTOR,
 		);
-		const gitNid = meta.id as NotebookId;
+		const gitNid = meta.id;
 		await services.notebooks.synced.sync(pid, gitNid, {
 			repo: 'owner/repo',
 			branch: 'main',

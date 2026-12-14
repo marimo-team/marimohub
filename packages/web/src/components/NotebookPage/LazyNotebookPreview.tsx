@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { useNotebookVersionQuery } from '@/api/hooks';
+import { useNotebookHtmlQuery, useNotebookVersionQuery } from '@/api/hooks';
 import { Button } from '@/components/ui/Button';
-import { StaticNotebookView } from './StaticNotebookView';
+import { StaticNotebookContent } from './StaticNotebookView';
 
 export function LazyNotebookPreview({
 	projectId,
@@ -14,9 +14,12 @@ export function LazyNotebookPreview({
 	notebookId: string;
 	title: string;
 	versionId?: string;
-	onStart: () => void;
+	onStart?: () => void;
 }) {
-	const [showCode, setShowCode] = useState(false);
+	const [view, setView] = useState<'outputs' | 'source'>();
+	const outputs = useNotebookHtmlQuery(projectId, notebookId);
+	const showCode =
+		view === 'source' || (view === undefined && !!versionId && !outputs.isPending && !outputs.data);
 	const source = useNotebookVersionQuery(
 		projectId,
 		notebookId,
@@ -29,7 +32,7 @@ export function LazyNotebookPreview({
 					size="sm"
 					variant="ghost"
 					aria-pressed={!showCode}
-					onPress={() => setShowCode(false)}
+					onPress={() => setView('outputs')}
 				>
 					Outputs
 				</Button>
@@ -38,18 +41,22 @@ export function LazyNotebookPreview({
 					variant="ghost"
 					aria-pressed={showCode}
 					isDisabled={!versionId}
-					onPress={() => setShowCode(true)}
+					onPress={() => setView('source')}
 				>
 					Source
 				</Button>
-				<Button className="ml-auto" variant="primary" onPress={onStart}>
-					Start editor
-				</Button>
+				{onStart ? (
+					<Button className="ml-auto" variant="primary" onPress={onStart}>
+						Start editor
+					</Button>
+				) : (
+					<output className="ml-auto text-sm text-muted-foreground">Starting editor…</output>
+				)}
 			</div>
 			{showCode ? (
 				<div className="flex-1 overflow-auto p-4">
 					{source.data ? (
-						<pre className="text-sm">{source.data.code}</pre>
+						<pre className="font-mono text-sm leading-6">{source.data.code}</pre>
 					) : (
 						<output>
 							{source.isError ? 'Could not load the saved source.' : 'Loading saved source…'}
@@ -57,7 +64,8 @@ export function LazyNotebookPreview({
 					)}
 				</div>
 			) : (
-				<StaticNotebookView
+				<StaticNotebookContent
+					outputs={outputs}
 					projectId={projectId}
 					notebookId={notebookId}
 					title={title}

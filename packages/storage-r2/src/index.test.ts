@@ -38,10 +38,10 @@ function makeR2Object(key: string, stored: FakeStored): R2Object {
 		checksums: {} as R2Checksums,
 		httpMetadata: stored.httpMetadata ?? {},
 		customMetadata: stored.customMetadata ?? {},
-		range: undefined as unknown as R2Range,
+		range: undefined,
 		storageClass: 'Standard',
 		writeHttpMetadata: () => {},
-	} as unknown as R2Object;
+	};
 }
 
 function makeR2ObjectBody(key: string, stored: FakeStored): R2ObjectBody {

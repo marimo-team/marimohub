@@ -171,7 +171,7 @@ export interface ToolReference {
 }
 
 const REFERENCE_PATTERNS: readonly [ToolReference['kind'], RegExp][] = [
-	['notebook', /\bnb-[0-9a-z]{16}\b/g],
+	['notebook', /\b(?:nb-[0-9a-z]{16}|nb_\w{1,128})\b/g],
 	['job', /\bjob-[0-9a-z]{16}\b/g],
 	['session', /\bsess-[0-9a-z]{16}\b/g],
 ];
