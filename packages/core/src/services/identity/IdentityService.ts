@@ -19,7 +19,7 @@ import { paths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
 import type { Identity } from '../../schema';
 import { mutateObjectWithOutcome, withCasRetry } from '../catalog/cas';
-import { listAllObjects } from '../catalog/storage';
+import { scanBucketRecords } from '../catalog/storage';
 
 /**
  * Maps auth subjects to current profiles. As the sole writer, this service uses
@@ -42,7 +42,7 @@ export class IdentityService {
 
 	constructor(private readonly bucket: Bucket) {
 		this.directory = new StaleWhileRevalidateCache({
-			load: () => this.scanDirectory('search'),
+			load: () => this.scanDirectory(),
 			maxSize: 1,
 			ttl: () => ({ freshForMs: IdentityService.DIRECTORY_TTL_MS, staleForMs: Infinity }),
 			onBackgroundError: (error) => {
@@ -255,22 +255,24 @@ export class IdentityService {
 		const targets = new Set(emails.map(normalizeEmail).filter(Boolean));
 		if (targets.size === 0) return new Map();
 		const matches = new Map<string, Identity | null>();
-		for (const identity of await this.scanDirectory('invites')) {
+		for (const identity of await this.scanDirectory(targets)) {
 			const email = normalizeEmail(identity.email);
-			if (!targets.has(email)) continue;
 			matches.set(email, matches.has(email) ? null : identity);
 		}
 		return new Map([...matches].filter((entry): entry is [string, Identity] => entry[1] !== null));
 	}
 
-	private async scanDirectory(purpose: 'search' | 'invites'): Promise<Identity[]> {
-		const objects = await listAllObjects(this.bucket, paths.identitiesPrefix);
+	private async scanDirectory(inviteTargets?: ReadonlySet<string>): Promise<Identity[]> {
 		const next = new Map<string, { etag: string; identity: Identity | null }>();
-		const records = await mapWithConcurrency(objects, BUCKET_SCAN_CONCURRENCY, async (listed) => {
-			const cached = purpose === 'invites' ? this.inviteDirectory.get(listed.key) : undefined;
+		const select = (identity: Identity | null) => {
+			if (!inviteTargets || !identity) return identity;
+			return inviteTargets.has(normalizeEmail(identity.email)) ? structuredClone(identity) : null;
+		};
+		const records = await scanBucketRecords(this.bucket, paths.identitiesPrefix, async (listed) => {
+			const cached = inviteTargets ? this.inviteDirectory.get(listed.key) : undefined;
 			if (listed.etag && cached?.etag === listed.etag) {
 				next.set(listed.key, cached);
-				return cached.identity ? structuredClone(cached.identity) : null;
+				return select(cached.identity);
 			}
 			const object = await this.bucket.get(listed.key);
 			if (!object) return null;
@@ -278,27 +280,25 @@ export class IdentityService {
 			try {
 				identity = await readStored(IdentitySchema, object, listed.key);
 			} catch (error) {
-				if (purpose === 'invites' && !(error instanceof StoredObjectError)) throw error;
+				if (inviteTargets && !(error instanceof StoredObjectError)) throw error;
 				logOperationalError(
 					'stored_object_skipped',
 					{
-						operation:
-							purpose === 'invites' ? 'identity.invite_directory' : 'identity.directory_scan',
+						operation: inviteTargets ? 'identity.invite_directory' : 'identity.directory_scan',
 						object: listed.key,
 					},
 					error,
 				);
 				identity = null;
 			}
-			if (purpose === 'invites') {
+			if (inviteTargets) {
 				next.set(listed.key, { etag: object.etag, identity });
-				return identity ? structuredClone(identity) : null;
 			}
-			return identity;
+			return select(identity);
 		});
 		// Publish only a complete scan; deleted identities must leave the index too.
-		if (purpose === 'invites') this.inviteDirectory = next;
-		return records.filter((record): record is Identity => record !== null);
+		if (inviteTargets) this.inviteDirectory = next;
+		return records;
 	}
 
 	private async findByEmail(email: string): Promise<Identity[]> {

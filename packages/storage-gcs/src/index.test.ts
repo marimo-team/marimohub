@@ -315,7 +315,7 @@ describe('GcsStorage auth and request mapping', () => {
 		).toThrow(/Invalid GCS service account key/);
 	});
 
-	it('mints and caches a service-account token for subsequent requests', async () => {
+	it('shares one service-account token exchange across concurrent and subsequent requests', async () => {
 		const tokenRequests: RequestInit[] = [];
 		const storageRequests: RequestInit[] = [];
 		const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -337,7 +337,7 @@ describe('GcsStorage auth and request mapping', () => {
 			fetchImpl,
 		});
 
-		await bucket.list();
+		await Promise.all([bucket.list(), bucket.list()]);
 		await bucket.list();
 
 		expect(joseMock.importPKCS8).toHaveBeenCalledExactlyOnceWith('line1\nline2', 'RS256');
@@ -347,14 +347,15 @@ describe('GcsStorage auth and request mapping', () => {
 			'application/x-www-form-urlencoded',
 		);
 		expect(String(tokenRequests[0]?.body)).toContain('assertion=signed-assertion');
-		expect(storageRequests).toHaveLength(2);
+		expect(storageRequests).toHaveLength(3);
 		expect(storageRequests.map((r) => headerValue(r.headers, 'authorization'))).toEqual([
+			'Bearer minted-token',
 			'Bearer minted-token',
 			'Bearer minted-token',
 		]);
 	});
 
-	it('rejects a failed service-account token exchange', async () => {
+	it('allows retry after a failed service-account token exchange', async () => {
 		const fetchImpl = vi.fn(async (input: RequestInfo | URL) =>
 			String(input) === 'https://auth.example/token'
 				? new Response('bad credentials', { status: 400 })
@@ -371,6 +372,8 @@ describe('GcsStorage auth and request mapping', () => {
 		});
 
 		await expect(bucket.list()).rejects.toThrow(/GCS token exchange failed: 400 bad credentials/);
+		fetchImpl.mockResolvedValueOnce(json({ access_token: 'retry', expires_in: 3600 }));
+		await expect(bucket.list()).resolves.toMatchObject({ objects: [] });
 	});
 
 	it('rejects a malformed service-account token response', async () => {

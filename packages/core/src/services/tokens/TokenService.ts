@@ -1,8 +1,6 @@
 import { bearerToken } from '../../bearerToken';
 export { bearerToken } from '../../bearerToken';
 import type { Bucket, BucketObjectBody } from '../../ports/bucket';
-import { mapWithConcurrency } from '../../concurrency';
-import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 import {
 	BadRequestError,
 	NotFoundError,
@@ -18,7 +16,7 @@ import { paths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
 import { readStored, TokenSchema, toPublicToken } from '../../schema';
 import type { PublicToken, Token } from '../../schema';
-import { listAllKeys } from '../catalog/storage';
+import { scanBucketRecords } from '../catalog/storage';
 import type { IdentityService } from '../identity/IdentityService';
 import type { TokenGrant } from '../../tokenGrants';
 
@@ -200,15 +198,12 @@ export class TokenService {
 	 * per-user live-token cap does not bound its cost.
 	 */
 	async list(userId: UserId): Promise<PublicToken[]> {
-		const keys = await listAllKeys(this.bucket, paths.tokensPrefix);
-		const records = await mapWithConcurrency(keys, BUCKET_SCAN_CONCURRENCY, async (key) => {
+		const records = await scanBucketRecords(this.bucket, paths.tokensPrefix, async ({ key }) => {
 			const obj = await this.bucket.get(key);
-			return obj ? parseTokenBody(obj, key) : null;
+			const record = obj && (await parseTokenBody(obj, key));
+			return record?.user_id === userId ? toPublicToken(record) : null;
 		});
-		return records
-			.filter((r): r is Token => r?.user_id === userId)
-			.sort((a, b) => b.id.localeCompare(a.id)) // ULID ids sort by creation time
-			.map(toPublicToken);
+		return records.sort((a, b) => b.id.localeCompare(a.id)); // ULIDs sort by creation time
 	}
 
 	/**

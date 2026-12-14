@@ -17,7 +17,7 @@ import { noopMetrics } from '../../ports/metrics';
 import type { Metrics } from '../../ports/metrics';
 import { BUCKET_SCAN_CONCURRENCY, MARIMO_PORT, SANDBOX_STARTUP_PHASES } from '../../constants';
 import type { EditorSandboxSharing, SandboxStartupPhase, SessionMode } from '../../constants';
-import { KeyedSerialQueue, mapWithConcurrency } from '../../concurrency';
+import { KeyedSerialQueue, mapWithConcurrency, prefetchOne } from '../../concurrency';
 import { Millis, sleep } from '../../duration';
 import { EtagRecordCache } from '../../etagRecordCache';
 import {
@@ -77,7 +77,7 @@ import {
 	sessionPersistsEdits,
 } from './sessionState';
 import { sha256Hex } from '../../internal/sha256';
-import { deleteByPrefix, listAllObjects } from '../catalog/storage';
+import { deleteByPrefix, iterateBucketPages, scanBucketRecords } from '../catalog/storage';
 import { AppPoolStore } from './AppPoolStore';
 import { pullSourceRootPath, sandboxWorkspaceLayout } from './workspaceLayout';
 
@@ -1811,11 +1811,16 @@ export class SessionService {
 	}
 
 	/** Project-scoped scans cost O(that project's sessions), not O(all sessions). */
-	private async scanProject<T>(
+	private scanProject(
 		projectId: ProjectId,
-		handle: (session: Session, obj: BucketObject, etag: string) => T | Promise<T>,
-	): Promise<Awaited<T>[]> {
-		return this.scanPrefix(paths.sessionsForProject(projectId), handle);
+		filter: (session: Session) => boolean,
+	): Promise<Session[]> {
+		return this.scanPrefix(
+			paths.sessionsForProject(projectId),
+			(session) => session,
+			'skip',
+			filter,
+		);
 	}
 
 	/**
@@ -1834,7 +1839,8 @@ export class SessionService {
 		const bucket = this.bucket;
 		async function* pages(): AsyncGenerator<(BucketObject | BucketObjectBody)[]> {
 			if (!indexed) {
-				yield await listAllObjects(bucket, prefix, signal);
+				for await (const page of prefetchOne(iterateBucketPages(bucket, { prefix }, signal)))
+					yield page.objects;
 				return;
 			}
 			let cursor: string | undefined;
@@ -1899,9 +1905,8 @@ export class SessionService {
 	}
 
 	async inspectSessions(): Promise<{ sessions: Session[]; incomplete: boolean }> {
-		const objects = await listAllObjects(this.bucket, paths.sessionsPrefix);
 		let incomplete = false;
-		const records = await mapWithConcurrency(objects, BUCKET_SCAN_CONCURRENCY, async (object) => {
+		const records = await scanBucketRecords(this.bucket, paths.sessionsPrefix, async (object) => {
 			const record = await readForInspection(
 				this.bucket,
 				object.key,
@@ -1914,22 +1919,26 @@ export class SessionService {
 			}
 			return record;
 		});
-		return { sessions: records.filter((record) => record !== null), incomplete };
+		return { sessions: records, incomplete };
 	}
 
 	async listSessions(notebookId?: NotebookId): Promise<Session[]> {
-		const sessions = await this.scanSessions((session) => session);
-		return notebookId ? sessions.filter((s) => s.notebook_id === notebookId) : sessions;
+		return this.scanPrefix(
+			paths.sessionsPrefix,
+			(session) => session,
+			'skip',
+			(session) => !notebookId || session.notebook_id === notebookId,
+		);
 	}
 
 	async listByProject(projectId: ProjectId, notebookId?: NotebookId): Promise<Session[]> {
 		// Cleanup cannot prove reclamation when a session record is unreadable.
-		const sessions = await this.scanPrefix(
+		return this.scanPrefix(
 			paths.sessionsForProject(projectId),
 			(session) => session,
 			'throw',
+			(session) => !notebookId || session.notebook_id === notebookId,
 		);
-		return notebookId ? sessions.filter((session) => session.notebook_id === notebookId) : sessions;
 	}
 
 	/**
@@ -1942,8 +1951,7 @@ export class SessionService {
 	 */
 	async listActiveByProject(projectId: ProjectId): Promise<Session[]> {
 		const present = PRESENT_STATUSES as readonly Session['status'][];
-		const sessions = await this.scanProject(projectId, (session) => session);
-		return sessions.filter((s) => present.includes(s.status));
+		return this.scanProject(projectId, (s) => present.includes(s.status));
 	}
 
 	async listPresentForUser(userId: UserId, projectId: ProjectId): Promise<Session[]> {
@@ -1982,12 +1990,10 @@ export class SessionService {
 		projectId: ProjectId,
 		notebookId: NotebookId,
 	): Promise<Session[]> {
-		const sessions = await this.scanPrefix(
+		return this.scanPrefix(
 			paths.sessionsForProject(projectId),
 			(session) => session,
 			'throw',
-		);
-		return sessions.filter(
 			(session) =>
 				session.notebook_id === notebookId &&
 				sessionPersistsEdits(session) &&
@@ -2030,8 +2036,8 @@ export class SessionService {
 		const policy = MODE_POLICY[mode];
 		const userBlind = policy.reuseScope === 'per-notebook';
 		// Scoped to the project prefix; filter to the notebook in memory.
-		const sessions = await this.scanProject(projectId, (session) => session);
-		const candidates = sessions.filter(
+		const candidates = await this.scanProject(
+			projectId,
 			(s) =>
 				s.notebook_id === notebookId &&
 				sessionMode(s) === mode &&
@@ -2086,12 +2092,11 @@ export class SessionService {
 			}
 		}
 		const now = Date.now();
-		const sessions = temporary
-			? await this.listPresentForUser(userId, projectId)
-			: await this.scanProject(projectId, (session) => session);
-		const live = sessions.filter(
-			(s) => s.notebook_id === notebookId && sessionMode(s) === 'edit' && isReusableSession(s, now),
-		);
+		const reusable = (s: Session) =>
+			s.notebook_id === notebookId && sessionMode(s) === 'edit' && isReusableSession(s, now);
+		const live = temporary
+			? (await this.listPresentForUser(userId, projectId)).filter(reusable)
+			: await this.scanProject(projectId, reusable);
 		if (temporary) {
 			return {
 				sharing,
@@ -2422,8 +2427,10 @@ export class SessionService {
 
 	/** The sessions `countActiveAppsForProject` counts, in start order. */
 	async listActiveAppsForProject(projectId: ProjectId): Promise<Session[]> {
-		const sessions = await this.scanProject(projectId, (session) => session);
-		return sessions.filter((session) => countsTowardCap(session, 'project')).sort(byCapOrder);
+		const sessions = await this.scanProject(projectId, (session) =>
+			countsTowardCap(session, 'project'),
+		);
+		return sessions.sort(byCapOrder);
 	}
 
 	async clearReclaimProbeFailure(session: Session): Promise<void> {
@@ -2632,7 +2639,8 @@ export class SessionService {
 		// Upgrade compatibility: a lone pre-claim editor remains authoritative.
 		// Multiple unreclaimed sandboxes are ambiguous, so none may persist until
 		// an operator drains them instead of letting a lifecycle race pick a winner.
-		const candidates = (await this.scanProject(session.project_id, (item) => item)).filter(
+		const candidates = await this.scanProject(
+			session.project_id,
 			(item) =>
 				item.notebook_id === session.notebook_id &&
 				sessionMode(item) === 'edit' &&

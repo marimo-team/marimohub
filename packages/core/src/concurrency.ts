@@ -77,8 +77,7 @@ export class Semaphore {
 /**
  * Map over `items` with bounded parallelism. Preserves input order in the
  * result. Rejects as soon as the first task rejects (like `Promise.all`);
- * already-started tasks keep running to completion in the background but
- * their results are dropped.
+ * remaining items still run in the background, but their results are dropped.
  */
 // oxlint-disable-next-line marimo/prefer-object-params -- map-style helper, mirrors Array.prototype.map
 export function mapWithConcurrency<T, R>(
@@ -86,13 +85,53 @@ export function mapWithConcurrency<T, R>(
 	concurrency: number,
 	fn: (item: T, index: number) => Promise<R>,
 ): Promise<R[]> {
-	// Validate concurrency before the empty-input fast path so misconfiguration
-	// is never silently accepted.
-	const sem = new Semaphore(concurrency);
-	if (items.length === 0) {
-		return Promise.resolve([]);
+	assertPositiveInteger('concurrency', concurrency);
+	if (items.length === 0) return Promise.resolve([]);
+
+	// Preserve sparse inputs and snapshot queued values before callbacks can mutate them.
+	// oxlint-disable-next-line unicorn/prefer-spread -- spreading fills holes with undefined
+	const input = items.slice();
+	let results: R[] | undefined = Array.from({ length: input.length });
+	return new Promise<R[]>((resolve, reject) => {
+		let next = 0;
+		const worker = async () => {
+			while (next < input.length) {
+				const index = next++;
+				if (!(index in input)) continue;
+				try {
+					const value = await fn(input[index], index);
+					if (results) results[index] = value;
+				} catch (error) {
+					results = undefined;
+					// oxlint-disable-next-line typescript/prefer-promise-reject-errors -- preserve the original rejection like Promise.all
+					reject(error);
+				}
+			}
+		};
+		const workers = Array.from({ length: Math.min(concurrency, input.length) }, () =>
+			Promise.resolve().then(worker),
+		);
+		void Promise.all(workers).then(() => {
+			if (results) resolve(results);
+		}, reject);
+	});
+}
+
+/** Overlap one read with processing the current item. Only for read-only, independent pages. */
+export async function* prefetchOne<T>(source: AsyncIterable<T>): AsyncGenerator<T> {
+	const iterator = source[Symbol.asyncIterator]();
+	try {
+		let current = await iterator.next();
+		while (!current.done) {
+			const pending = iterator.next();
+			// The consumer may exit or throw before it asks for the prefetched page.
+			void pending.catch(() => {});
+			yield current.value;
+			current = await pending;
+		}
+	} finally {
+		await iterator.return?.();
 	}
-	return Promise.all(items.map((item, index) => sem.run(() => fn(item, index))));
 }
 
 /**

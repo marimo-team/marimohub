@@ -828,6 +828,7 @@ export const WRITE_CONCURRENCY = 8;
  * spread `String.fromCharCode`.
  */
 export function base64Encode(bytes: Uint8Array): string {
+	if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
 	const CHUNK = 0x8000;
 	let binary = '';
 	for (let i = 0; i < bytes.length; i += CHUNK) {

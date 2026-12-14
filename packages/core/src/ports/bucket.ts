@@ -131,7 +131,11 @@ export interface Bucket {
 }
 
 const encoder = new TextEncoder();
+const surrogate = /[\uD800-\uDFFF]/;
 export function compareBucketKeys(a: string, b: string): number {
+	// UTF-16 and UTF-8 sort identically for strings without surrogate code units.
+	if (a === b) return 0;
+	if (!surrogate.test(a) && !surrogate.test(b)) return a < b ? -1 : 1;
 	const x = encoder.encode(a);
 	const y = encoder.encode(b);
 	for (let i = 0; i < Math.min(x.length, y.length); i++) {

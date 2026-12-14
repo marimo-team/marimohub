@@ -19,6 +19,7 @@
  * service-account JWT exchanged for an access token (cached), or an injected token
  * provider (e.g. the GCE/GKE metadata server) / static token.
  */
+import { SingleFlight } from '@marimo-hub/core/cache';
 import { isRecord, isStringRecord } from '@marimo-hub/core/validation';
 import { importPKCS8, SignJWT } from 'jose';
 import { ofetch } from 'ofetch';
@@ -160,6 +161,7 @@ export class GcsStorage implements Bucket {
 	private readonly staticToken?: string;
 	private readonly sa?: GcsServiceAccountKey;
 	/** Cached minted token + its (skewed) expiry epoch-ms. */
+	private readonly tokenRefresh = new SingleFlight<GcsServiceAccountKey, string>();
 	private cachedToken?: { token: string; expiresAt: number };
 
 	constructor(config: GcsStorageConfig) {
@@ -194,15 +196,15 @@ export class GcsStorage implements Bucket {
 	private async resolveToken(): Promise<string | undefined> {
 		if (this.injectedGetToken) return this.injectedGetToken();
 		if (this.staticToken) return this.staticToken;
-		if (this.sa) return this.mintToken();
-		return undefined;
-	}
-
-	private async mintToken(): Promise<string> {
-		const sa = this.sa!;
+		const sa = this.sa;
+		if (!sa) return undefined;
 		if (this.cachedToken && this.cachedToken.expiresAt > Date.now()) {
 			return this.cachedToken.token;
 		}
+		return this.tokenRefresh.run(sa, () => this.mintToken(sa));
+	}
+
+	private async mintToken(sa: GcsServiceAccountKey): Promise<string> {
 		const tokenUri = sa.token_uri || DEFAULT_TOKEN_URI;
 		const pkcs8 = sa.private_key.replaceAll('\\n', '\n');
 		const key = await importPKCS8(pkcs8, 'RS256');

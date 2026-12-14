@@ -22,7 +22,8 @@
  * (`a` vs `a/b`); marimohub's key layout never does this.
  */
 import { randomUUID } from 'node:crypto';
-import { KeyedSerialQueue } from '@marimo-hub/core/concurrency';
+import { BUCKET_SCAN_CONCURRENCY } from '@marimo-hub/core/constants';
+import { KeyedSerialQueue, mapWithConcurrency } from '@marimo-hub/core/concurrency';
 import { constants, mkdirSync, realpathSync } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
 import * as fsp from 'node:fs/promises';
@@ -389,19 +390,36 @@ export class FsStorage implements Bucket {
 		}
 	}
 
-	private async walkKeys(): Promise<string[]> {
-		const entries = await fsp.readdir(this.root, { recursive: true, withFileTypes: true });
-		const keys: string[] = [];
+	private async *walkKeys(prefix: string, after?: string, parent = ''): AsyncGenerator<string> {
+		// Descend only through directory entries, never a caller-supplied path or symlink.
+		const entries = await fsp
+			.readdir(path.join(this.root, parent), { withFileTypes: true })
+			.catch((err: unknown) => {
+				if (parent && NOT_FOUND_CODES.has(errCode(err) ?? '')) return [];
+				throw err;
+			});
+		const children: string[] = [];
 		for (const entry of entries) {
-			// Symlinks are excluded here (isFile() is lstat-based for readdir entries),
-			// so a link inside the root never surfaces in listings.
-			if (!entry.isFile()) continue;
-			const rel = path.relative(this.root, path.join(entry.parentPath, entry.name));
-			const segKey = rel.split(path.sep).join('/');
-			if (segKey.split('/')[0] === TMP_DIR) continue;
-			keys.push(segKey);
+			if (!parent && entry.name === TMP_DIR) continue;
+			const key = parent + entry.name;
+			if (entry.isDirectory()) {
+				// Include the slash in the sort key so a.json precedes a/child.
+				const dir = `${key}/`;
+				if (!dir.startsWith(prefix) && !prefix.startsWith(dir)) continue;
+				if (after && !after.startsWith(dir) && compareBucketKeys(dir, after) < 0) continue;
+				children.push(dir);
+			} else if (
+				entry.isFile() &&
+				key.startsWith(prefix) &&
+				(!after || compareBucketKeys(key, after) > 0)
+			) {
+				children.push(key);
+			}
 		}
-		return keys;
+		for (const key of children.sort(compareBucketKeys)) {
+			if (key.endsWith('/')) yield* this.walkKeys(prefix, after, key);
+			else yield key;
+		}
 	}
 
 	async list(options?: BucketListOptions): Promise<BucketListResult> {
@@ -416,17 +434,12 @@ export class FsStorage implements Bucket {
 			.sort(compareBucketKeys)
 			.pop();
 
-		const sorted = (await this.walkKeys())
-			.filter((k) => k.startsWith(prefix))
-			.sort(compareBucketKeys);
-
 		const prefixes = new Set<string>();
 		const objectKeys: string[] = [];
 		let emitted = 0;
 		let lastConsumed: string | undefined;
 		let truncated = false;
-		for (const key of sorted) {
-			if (after && compareBucketKeys(key, after) <= 0) continue;
+		for await (const key of this.walkKeys(prefix, after)) {
 			if (delimiter) {
 				const rest = key.slice(prefix.length);
 				const idx = rest.indexOf(delimiter);
@@ -455,15 +468,12 @@ export class FsStorage implements Bucket {
 			lastConsumed = key;
 		}
 
-		const objects: BucketObject[] = [];
-		for (const key of objectKeys) {
-			const object = await this.head(key);
-			// A file deleted between the walk and this read is silently skipped.
-			if (object) objects.push(object);
-		}
-
+		const heads = await mapWithConcurrency(objectKeys, BUCKET_SCAN_CONCURRENCY, (key) =>
+			this.head(key),
+		);
 		return {
-			objects,
+			// Files can disappear between the walk and the metadata read.
+			objects: heads.filter((object) => object !== null),
 			truncated,
 			cursor: truncated ? lastConsumed : undefined,
 			delimitedPrefixes: [...prefixes].sort(compareBucketKeys),
