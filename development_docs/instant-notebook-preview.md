@@ -17,6 +17,8 @@ If the capabilities request fails, editors can still start manually.
 Apps, Git-synced notebooks and non-Python entries keep their usual startup behavior.
 Viewer access follows the deployment’s admission policy.
 
+For the proposed first-click **Run** flow, see [deferred editor activation](./deferred-editor-activation.md).
+
 ## From save to live editor
 
 1. **Capture the page.** Before a save freezes the sandbox, the hub fetches marimo’s
