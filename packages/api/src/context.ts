@@ -27,6 +27,7 @@ import type {
 	ComputeResources,
 	createServices,
 	EditorSandboxSharing,
+	InstantNotebookPreviewStartup,
 	FederationTarget,
 	ProjectIntegrationsService,
 	ChatTraceDestination,
@@ -205,6 +206,7 @@ export interface SandboxConfig {
 	 * on save. Requires proxy exposure and a shared asset origin. Config: MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW.
 	 */
 	instantNotebookPreview?: boolean;
+	instantNotebookPreviewStartup?: InstantNotebookPreviewStartup;
 	thumbnailDeadline?: () => number | undefined;
 	/**
 	 * Session lifetime policy. Optional — absent (library/Workers wiring, tests)

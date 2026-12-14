@@ -1,20 +1,21 @@
 # Instant notebook preview
 
-Reopen a notebook to read its saved code and outputs while the editor sandbox starts.
-The same page connects to the live editor when the kernel is ready. Running cells
-still requires the kernel.
+For local Python notebooks, two independent settings control when compute starts
+and what editors see while they wait.
 
-## Enable the preview
+- `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP` starts or joins a session on open
+  (`eager`, the default) or on **Start editor** (`lazy`).
+- `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` shows the captured editor during
+  startup. It defaults to `false` and requires `MARIMOHUB_SANDBOX_EXPOSURE=proxy`,
+  a shared `MARIMOHUB_COMPUTE_ASSET_URL` and marimo 0.26.0 or later in every image.
 
-Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` (default `false`). The hub requires
-`MARIMOHUB_SANDBOX_EXPOSURE=proxy` and `MARIMOHUB_COMPUTE_ASSET_URL` so it can
-serve the editor and load its frontend before a sandbox exists. Enabling the
-feature in subdomain mode or without an asset URL prevents the hub from starting.
-Use marimo 0.26.0 or later in every sandbox image.
+Lazy mode shows the latest **Outputs**, flags stale exports and falls back to
+saved **Source**. Reading either view takes no sandbox. **Start editor** checks
+ownership and keeps the preview visible until a decision or editor frame is ready.
+If the capabilities request fails, editors can still start manually.
 
-The preview applies to persistent editors for local Python notebooks after their
-first successful page capture. Apps, notebook previews, temporary editors, and
-Git-synced notebooks use normal startup.
+Apps, Git-synced notebooks and non-Python entries keep their usual startup behavior.
+Viewer access follows the deployment’s admission policy.
 
 ## From save to live editor
 
@@ -35,11 +36,11 @@ Git-synced notebooks use normal startup.
    same frame. Editors start with `--no-skew-protection` because the saved page
    carries the previous server’s token.
 
-Before the session record exists, the proxy checks a signed, route-scoped
-`HttpOnly` cookie that binds the user, project, notebook, and session. It expires after 60 seconds or when start authorization expires, whichever comes first.
-The proxy checks the current credential’s proxy permission, project scope, and labels on every grant request.
-An invalid or missing grant returns `404`. Once the record exists, it governs access.
-The cookie stays at the proxy.
+Until the session record governs access, the proxy checks a signed, route-scoped
+`HttpOnly` cookie bound to the user, project, notebook and session. It stays at
+the proxy and expires after 60 seconds or when start authorization expires,
+whichever comes first. Each request rechecks proxy permission, project scope
+and labels. A missing or invalid grant returns `404`.
 
 ## Startup limits
 
@@ -49,7 +50,7 @@ The cookie stays at the proxy.
 | Saved session missing, malformed, or larger than 16 MiB                                              | The preview shows code only.                                                                       |
 | Sandbox uses a different marimo release, startup exceeds 50 seconds, or a startup request is refused | The frame reloads once when the sandbox is ready. marimo can discard outputs from another release. |
 | A widget needs kernel state                                                                          | Run its cell again to interact with it.                                                            |
-| User refreshes the hub during startup                                                                | The hub shows the normal startup view. Only the start request receives the preview event.          |
+| User refreshes the hub during startup                                                                | Lazy mode reopens the offline preview. Only the start request receives the preview event.          |
 
 On local compute, each sandbox uses a different filesystem root. The frame reloads
 once at attach so marimo reads the new working directory and language-server paths.
@@ -83,7 +84,7 @@ docker build --build-context notebook_bridge=packages/notebook-bridge \
   --target base -t marimo-sandbox:local images/marimo-sandbox
 ```
 
-Enable the preview and run the hub with `MARIMOHUB_COMPUTE_BACKEND=docker` and
+Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` and run the hub with `MARIMOHUB_COMPUTE_BACKEND=docker` and
 `MARIMOHUB_COMPUTE_IMAGE=marimo-sandbox:local`. Open a local Python notebook,
 run its cells, and wait for a periodic save. Stop the session and reopen the notebook.
 The saved cells and outputs appear while the new sandbox starts.

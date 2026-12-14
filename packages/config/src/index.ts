@@ -45,6 +45,7 @@ import {
 	ProxyExposure,
 	ASSIGNABLE_ROLES,
 	EDITOR_SANDBOX_SHARING_VALUES,
+	INSTANT_NOTEBOOK_PREVIEW_STARTUP_VALUES,
 	runPreflight,
 	DataPreviewService,
 	DataQueryService,
@@ -930,6 +931,12 @@ export function createFromEnv(
 			appBaseUrl: env.MARIMOHUB_APP_BASE_URL,
 			persistWorkspace: parsePersistWorkspace(env),
 			automaticThumbnails: parseBool(env, 'MARIMOHUB_AUTOMATIC_THUMBNAILS', true),
+			instantNotebookPreviewStartup: parseEnumOr(
+				env,
+				'MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP',
+				INSTANT_NOTEBOOK_PREVIEW_STARTUP_VALUES,
+				'eager',
+			),
 			instantNotebookPreview: parseInstantNotebookPreview(
 				env,
 				exposure.mode,

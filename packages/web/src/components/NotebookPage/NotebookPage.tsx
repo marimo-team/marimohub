@@ -4,6 +4,7 @@ import { ReportProblemAction } from '@/components/Support/ReportProblemDialog';
 import { HelpMenu } from '@/components/Header/HelpMenu';
 import { AnnouncementBanner } from '@/components/Shell/AnnouncementBanner';
 import { hasNotebookPreviews } from '@/api/previews';
+import { LazyNotebookPreview } from './LazyNotebookPreview';
 import { StartupProgress } from './StartupProgress';
 import { PageTitle } from '@/components/ui/PageTitle';
 import { useMemo, useState } from 'react';
@@ -135,38 +136,39 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	const [selectedApplicationKey, setSelectedApplicationKey] = useState('notebook');
 	const [splitApplicationKey, setSplitApplicationKey] = useState<string | null>(null);
 
-	// The viewer branch (server-enforced regardless): editors get a session as
-	// always; a viewer gets an edit kernel only when the deployment's evaluated
-	// admission row (`capabilities.viewer_session_modes`) grants `edit`, and the
-	// static snapshot view otherwise. The session auto-start is held until the
-	// branch is decided so a viewer never fires a doomed request; a failed
-	// capabilities probe (or version skew with an older API) falls back to the
-	// grant-nothing row — the server default — never an infinite spinner. The
-	// app page skips the branch entirely — the server admits viewers per its
-	// row, and a disallowed viewer's create lands on the error panel (403, no
-	// retry loop).
+	// On the edit route, wait for viewer admission. A failed probe grants no viewer modes.
 	const { data: project } = useProjectQuery(pid!);
 	const { data: capabilities, isError: capabilitiesError } = useCapabilitiesQuery();
 	const isViewer = project.your_role === 'viewer';
-	const viewerGrants = capabilities
-		? (capabilities.viewer_session_modes ?? [])
-		: capabilitiesError
-			? []
-			: undefined;
-	const viewerHasEditKernel = !!viewerGrants?.includes('edit');
-	const staticView = !isApp && isViewer && viewerGrants !== undefined && !viewerHasEditKernel;
-	const resolvingMode = !isApp && isViewer && viewerGrants === undefined;
+	const usesEditorAdmission = !isApp && !isViewer;
+	const capabilitiesResolved = capabilities !== undefined || capabilitiesError;
+	const resolvingMode = !isApp && isViewer && !capabilitiesResolved;
+	const staticView =
+		!isApp &&
+		isViewer &&
+		capabilitiesResolved &&
+		!capabilities?.viewer_session_modes?.includes('edit');
 	const userQuery = useUserQuery();
 	const me = userQuery.data;
 	const currentUserId = me?.id;
 	const chatEditorUser =
-		!isApp && !isViewer && window.parent !== window && window.name === CHAT_NOTEBOOK_FRAME
+		usesEditorAdmission && window.parent !== window && window.name === CHAT_NOTEBOOK_FRAME
 			? currentUserId
 			: undefined;
-	const capabilitiesResolved = capabilities !== undefined || capabilitiesError;
-	const configuredEditorSharing = capabilities?.editor_sandbox_sharing ?? 'shared';
+	const { data: notebook } = useNotebookQuery(pid!, nid!, {
+		refetchIntervalMs: isApp ? undefined : (n) => (n?.source.type === 'git' ? 30_000 : undefined),
+	});
+	const [activationRequested, setActivationRequested] = useState(false);
+	const awaitingActivation =
+		usesEditorAdmission &&
+		!activationRequested &&
+		(capabilities?.instant_notebook_preview_startup === 'lazy' || capabilitiesError) &&
+		notebook?.source.type !== 'git' &&
+		(notebook?.source.entry_notebook ?? 'notebook.py').endsWith('.py');
 	const needsEditorState =
-		!isApp && !isViewer && capabilitiesResolved && configuredEditorSharing === 'exclusive';
+		usesEditorAdmission &&
+		!awaitingActivation &&
+		capabilities?.editor_sandbox_sharing === 'exclusive';
 	const editorStateQuery = useEditorSessionQuery(pid!, nid!, needsEditorState, currentUserId);
 	const editorState = editorStateQuery.data;
 	const otherOwner =
@@ -175,15 +177,10 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		editorState?.holder?.user_id !== undefined &&
 		editorState.holder.user_id !== currentUserId;
 	const showEditorChoice = otherOwner && editIntent !== 'temporary';
-	const editorDecisionReady =
-		isApp ||
-		isViewer ||
-		(capabilitiesResolved &&
-			(!needsEditorState ||
-				(editorStateQuery.isSuccess && (!editorState?.holder || currentUserId !== undefined))));
-	const editorStateFailed = needsEditorState && editorStateQuery.isError;
-	const identityStateFailed =
-		needsEditorState && editorStateQuery.isSuccess && !!editorState?.holder && userQuery.isError;
+	const waitingForAdmission =
+		(!isApp && !capabilitiesResolved) ||
+		(needsEditorState &&
+			(!editorStateQuery.isSuccess || (!!editorState?.holder && currentUserId === undefined)));
 	const takeover = useTakeoverEditorSession(pid!, nid!);
 	const surfaceActions = useSurfaceActions(pid!, nid!);
 
@@ -208,10 +205,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		stop,
 		restart,
 	} = useNotebookSession(pid!, nid!, {
-		enabled:
-			(isApp || !isViewer || viewerHasEditKernel) &&
-			editorDecisionReady &&
-			(!showEditorChoice || editIntent === 'temporary'),
+		enabled: !staticView && !awaitingActivation && !waitingForAdmission && !showEditorChoice,
 		mode: isApp ? 'app' : 'edit',
 		editIntent,
 		startupTimeoutSeconds: capabilities?.sandbox_startup_timeout_seconds,
@@ -226,9 +220,6 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		isApp,
 	);
 
-	const { data: notebook } = useNotebookQuery(pid!, nid!, {
-		refetchIntervalMs: isApp ? undefined : (n) => (n?.source.type === 'git' ? 30_000 : undefined),
-	});
 	const author = notebook?.meta.author;
 	// Prefer the canonical title once detail loads, so a rename reflects immediately.
 	const title = notebook?.meta.title ?? notebookTitle;
@@ -431,9 +422,25 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	};
 	const sharedPersistentEditor =
 		!isApp && session?.editor_sandbox_sharing === 'shared' && !session.ephemeral;
-	const showEditorStateFailure = editorStateFailed && !session && !showEditorChoice;
+	const checkingOwner = needsEditorState && !session && !showEditorChoice;
+	const showEditorStateFailure = checkingOwner && editorStateQuery.isError;
 	const showIdentityStateFailure =
-		identityStateFailed && !session && !showEditorChoice && !showEditorStateFailure;
+		checkingOwner && editorStateQuery.isSuccess && !!editorState?.holder && userQuery.isError;
+	const canShowStartup =
+		!showsSavedNotebook &&
+		!showEditorChoice &&
+		!showEditorStateFailure &&
+		!showIdentityStateFailure;
+	const showLazyPreview =
+		awaitingActivation ||
+		(activationRequested &&
+			canShowStartup &&
+			!isRunning &&
+			!error &&
+			!ended &&
+			(!session || isProvisioning));
+	const showStartup =
+		canShowStartup && !showLazyPreview && (isProvisioning || (!session && waitingForAdmission));
 	const sourceProvider = notebook?.source.type === 'git' ? notebook.source.provider : null;
 	const canOpenChangeRequest =
 		!isApp &&
@@ -466,7 +473,6 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		confirmEditStop,
 		confirmTakeover,
 		editStale,
-		editorDecisionReady,
 		editorState,
 		editorStateQuery,
 		ended,
@@ -510,6 +516,10 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		splitApplicationKey,
 		start,
 		startWithDefault,
+		awaitingActivation,
+		showLazyPreview,
+		showStartup,
+		setActivationRequested,
 		staticView,
 		stopApplicationTab,
 		surfaceActions,
@@ -554,7 +564,6 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		confirmEditStop,
 		confirmTakeover,
 		editStale,
-		editorDecisionReady,
 		editorState,
 		editorStateQuery,
 		ended,
@@ -598,6 +607,10 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		splitApplicationKey,
 		start,
 		startWithDefault,
+		awaitingActivation,
+		showLazyPreview,
+		showStartup,
+		setActivationRequested,
 		staticView,
 		stopApplicationTab,
 		surfaceActions,
@@ -689,7 +702,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 							canPublish={canOpenChangeRequest}
 						/>
 					)}
-					{!staticView && (
+					{!staticView && !awaitingActivation && (
 						<SessionControl
 							session={session}
 							profiles={computeProfiles}
@@ -745,6 +758,15 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 				onClose={thumbnailModal.close}
 			/>
 
+			{showLazyPreview && (
+				<LazyNotebookPreview
+					projectId={pid!}
+					notebookId={nid!}
+					title={title}
+					versionId={notebook?.source.current_version_id ?? undefined}
+					onStart={awaitingActivation ? () => setActivationRequested(true) : undefined}
+				/>
+			)}
 			{staticView && (
 				<StaticNotebookView
 					projectId={pid!}
@@ -825,38 +847,33 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 				</div>
 			)}
 
-			{(isProvisioning ||
-				(!session && (resolvingMode || (!isApp && !isViewer && !editorDecisionReady)))) &&
-				!showsSavedNotebook &&
-				!showEditorStateFailure &&
-				!showIdentityStateFailure &&
-				!showEditorChoice && (
-					// Revealed after a short wait: a start that shows the saved notebook or reuses a
-					// running session replaces this panel at once, and it must not flash first.
-					<div className="flex flex-1 animate-in flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground delay-300 fill-mode-backwards fade-in">
-						{startup && !isApp && !resolvingMode ? (
-							<StartupProgress progress={startup} />
-						) : (
-							<>
-								<div
-									className={cn(
-										'size-8 rounded-full border-[3px] border-border border-t-primary',
-										'animate-spin',
-									)}
-								/>
-								<output>
-									{isRecoveringStop
-										? 'Recovering editor session…'
-										: resolvingMode
-											? 'Loading...'
-											: isApp
-												? 'Starting app...'
-												: 'Starting sandbox...'}
-								</output>
-							</>
-						)}
-					</div>
-				)}
+			{showStartup && (
+				// Revealed after a short wait: a start that shows the saved notebook or reuses a
+				// running session replaces this panel at once, and it must not flash first.
+				<div className="flex flex-1 animate-in flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground delay-300 fill-mode-backwards fade-in">
+					{startup && !isApp && !resolvingMode ? (
+						<StartupProgress progress={startup} />
+					) : (
+						<>
+							<div
+								className={cn(
+									'size-8 rounded-full border-[3px] border-border border-t-primary',
+									'animate-spin',
+								)}
+							/>
+							<output>
+								{isRecoveringStop
+									? 'Recovering editor session…'
+									: resolvingMode
+										? 'Loading...'
+										: isApp
+											? 'Starting app...'
+											: 'Starting sandbox...'}
+							</output>
+						</>
+					)}
+				</div>
+			)}
 
 			{/* One subtree for both states keeps the frame mounted when the sandbox becomes ready. */}
 			{(isRunning || showsSavedNotebook) && (

@@ -1870,6 +1870,13 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						default: 'false',
 					},
 					{
+						id: 'MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW_STARTUP',
+						name: 'Preview editor startup',
+						description:
+							'Start compute for local Python notebooks on open (eager) or when the user selects Start editor (lazy). Independent of page capture.',
+						default: 'eager',
+					},
+					{
 						id: 'MARIMOHUB_HTML_SNAPSHOTS',
 						name: 'Notebook HTML snapshots',
 						description:

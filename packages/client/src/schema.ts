@@ -3271,6 +3271,8 @@ export interface components {
 				heartbeat_interval_seconds: number;
 			};
 			/** @enum {string} */
+			instant_notebook_preview_startup?: 'eager' | 'lazy';
+			/** @enum {string} */
 			editor_sandbox_sharing: 'shared' | 'exclusive';
 			/** @enum {string|null} */
 			default_role: 'manager' | 'editor' | 'viewer' | 'app-user' | null;

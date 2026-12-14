@@ -29,7 +29,13 @@ interface StaticNotebookViewProps {
  * unlike the live-kernel iframe (the server's CSP `sandbox` header is the
  * second layer).
  */
-export function StaticNotebookView({
+export function StaticNotebookView(props: StaticNotebookViewProps) {
+	const outputs = useNotebookHtmlQuery(props.projectId, props.notebookId, props.versionId);
+	return <StaticNotebookContent {...props} outputs={outputs} />;
+}
+
+export function StaticNotebookContent({
+	outputs,
 	projectId,
 	notebookId,
 	title,
@@ -37,13 +43,9 @@ export function StaticNotebookView({
 	variant = 'viewer',
 	versionId,
 	headVersionId,
-}: StaticNotebookViewProps) {
+}: StaticNotebookViewProps & { outputs: ReturnType<typeof useNotebookHtmlQuery> }) {
 	const location = useLocation();
-	const { data, isPending, isError, error } = useNotebookHtmlQuery(
-		projectId,
-		notebookId,
-		versionId,
-	);
+	const { data, isPending, isError, error } = outputs;
 
 	const snapshotsDisabled = isApiErrorCode(error, 'HTML_SNAPSHOTS_DISABLED');
 	const capturedFrom = data?.capturedAt ? ` from ${formatRelative(data.capturedAt)}` : '';
