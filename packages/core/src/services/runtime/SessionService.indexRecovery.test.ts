@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
 import { ACTOR, uid } from '../../testing';
-import { createNotebookId, createProjectId, createSessionId } from '../../ids';
+import { createNotebookId, createProjectId, createSessionId, createSandboxId } from '../../ids';
 import { paths } from '../../paths';
 import { SessionService } from './SessionService';
 import { SessionIndex } from './SessionIndex';
@@ -48,6 +48,24 @@ describe('session index recovery', () => {
 			await expect(sessions.createSession(input)).rejects.toThrow();
 		},
 	);
+
+	it('only revalidates live or unreclaimed references when building a missing index', async () => {
+		const { bucket, legacy, sessions, input, index } = fixture();
+		const retired = await legacy.createSession(input);
+		const pending = await legacy.createSession({ ...input, sandbox_id: createSandboxId() });
+		const key = paths.session(input.project_id, retired.session_id);
+		await bucket.put(key, JSON.stringify({ ...retired, status: 'terminated' }));
+		await bucket.put(
+			paths.session(input.project_id, pending.session_id),
+			JSON.stringify({ ...pending, status: 'terminated' }),
+		);
+		const get = vi.spyOn(bucket, 'get');
+		await sessions.listActiveForUser(ACTOR);
+		expect(get.mock.calls.filter(([k]) => k === key)).toHaveLength(1);
+		expect((await index.read(ACTOR))?.entries).toEqual([
+			{ project_id: input.project_id, session_id: pending.session_id },
+		]);
+	});
 
 	it('recovers legacy sessions before ranking a new start', async () => {
 		const { legacy, sessions, input, index } = fixture();

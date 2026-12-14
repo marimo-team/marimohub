@@ -28,6 +28,24 @@ function queryPort(bucket: MemoryBucket): IndexedSessionRecords {
 }
 
 describe('indexed session candidates', () => {
+	it('pushes notebook scope into the query and rejects unrelated candidates returned by the port', async () => {
+		const bucket = new MemoryBucket();
+		const baseline = new SessionService(bucket);
+		const input = {
+			project_id: ProjectId.create(),
+			notebook_id: NotebookId.create(),
+			user_id: UserId.parse('owner'),
+		};
+		const expected = await baseline.createSession(input);
+		await baseline.createSession({ ...input, notebook_id: NotebookId.create() });
+		const query = queryPort(bucket.clone());
+		const indexed = new SessionService(bucket, undefined, undefined, () => false, query);
+		expect(await indexed.listByProject(input.project_id, input.notebook_id)).toEqual([expected]);
+		expect(query.list).toHaveBeenCalledWith(
+			expect.objectContaining({ projectId: input.project_id, notebookId: input.notebook_id }),
+		);
+	});
+
 	it('preserves project listings and cap policy across all candidate pages without record GETs', async () => {
 		const bucket = new MemoryBucket();
 		const baseline = new SessionService(bucket);
