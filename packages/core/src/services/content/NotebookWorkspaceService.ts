@@ -364,12 +364,12 @@ export class NotebookWorkspaceService {
 					controller.close();
 				},
 			});
-			return { item, body };
+			return { item, body, size: bytes.byteLength };
 		}
 		if (!object) throw new NotFoundError(`Workspace file ${relative} not found`);
 		try {
 			this.checkFileSize(object.size);
-			return { item: fileItem(relative, object), body: object.body };
+			return { item: fileItem(relative, object), body: object.body, size: object.size };
 		} catch (error) {
 			void object.body.cancel().catch(() => {});
 			throw error;

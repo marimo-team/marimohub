@@ -1259,6 +1259,7 @@ app.get('/projects/:pid/notebooks/:nid/workspace/files', async (c) => {
 		headers: {
 			'cache-control': 'private, no-store',
 			'content-disposition': objectContentDisposition(file.item.name, false),
+			'content-length': String(file.size),
 			'content-type': safeObjectContentType(file.item.mimeType ?? '', false),
 			'x-content-type-options': 'nosniff',
 		},

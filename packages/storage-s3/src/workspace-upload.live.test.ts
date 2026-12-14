@@ -74,7 +74,13 @@ it.skipIf(!endpoint || !process.env.MARIMOHUB_TEST_LARGE_UPLOAD_BYTES)(
 			);
 			const actual = createHash('sha256');
 			for await (const chunk of object.Body as AsyncIterable<Uint8Array>) actual.update(chunk);
-			expect(actual.digest('hex')).toBe(expected.digest('hex'));
+			const digest = expected.digest('hex');
+			expect(actual.digest('hex')).toBe(digest);
+			const download = await service.download(pid, nid, 'large.bin');
+			expect(download.size).toBe(size);
+			const streamed = createHash('sha256');
+			for await (const chunk of download.body) streamed.update(chunk);
+			expect(streamed.digest('hex')).toBe(digest);
 			const second = await service.startUpload(pid, nid, { path: 'exceeds.bin', size: 1 }, actor);
 			await service.putUploadPart(pid, nid, second.id, 1, new Uint8Array([1]), actor);
 			await expect(service.completeUpload(pid, nid, second.id, actor)).rejects.toThrow(

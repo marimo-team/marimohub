@@ -115,14 +115,20 @@ export interface BucketObjectStream extends BucketObject {
 
 export function exactByteCount(size: number): TransformStream<Uint8Array, Uint8Array> {
 	let remaining = size;
+	// A client can declare success at Content-Length. Wait for the provider's
+	// end-of-stream checksum before releasing the final chunk.
+	let last: Uint8Array | undefined;
 	return new TransformStream({
 		transform(chunk, controller) {
+			if (!chunk.byteLength) return;
 			remaining -= chunk.byteLength;
 			if (remaining < 0) throw new Error('Bucket stream exceeded its declared size');
-			controller.enqueue(chunk);
+			if (remaining === 0) last = chunk;
+			else controller.enqueue(chunk);
 		},
-		flush() {
+		flush(controller) {
 			if (remaining !== 0) throw new Error('Bucket stream ended before its declared size');
+			if (last) controller.enqueue(last);
 		},
 	});
 }

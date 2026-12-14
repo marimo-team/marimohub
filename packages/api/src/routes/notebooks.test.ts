@@ -146,6 +146,7 @@ describe('Notebook routes', () => {
 		const content = await app.request(
 			`/api/v1${nb(`/${created.id}/workspace/files`)}?path=data.bin`,
 		);
+		expect(content.headers.get('content-length')).toBe('3');
 		expect(new Uint8Array(await content.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
 	});
 
@@ -174,6 +175,7 @@ describe('Notebook routes', () => {
 		const response = await app.request(url);
 		expect(response.status).toBe(200);
 		expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+		expect(response.headers.get('content-length')).toBe('2');
 		expect(getStream).toHaveBeenCalledWith(expect.stringMatching(/\/data\.bin$/));
 		const reader = response.body!.getReader();
 		expect((await reader.read()).value).toEqual(new Uint8Array([42]));
@@ -181,6 +183,8 @@ describe('Notebook routes', () => {
 		expect(cancel).toHaveBeenCalledOnce();
 		const head = await app.request(url, { method: 'HEAD' });
 		expect(head.status).toBe(200);
+		expect(head.headers.get('content-length')).toBe('2');
+		expect(head.body).toBeNull();
 		expect(cancel).toHaveBeenCalledTimes(2);
 		size = MAX_WORKSPACE_FILE_BYTES + 1;
 		await expectError(await app.request(url), 429, 'RESOURCE_EXHAUSTED');
