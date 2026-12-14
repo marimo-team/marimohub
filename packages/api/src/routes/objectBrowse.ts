@@ -63,77 +63,86 @@ export function streamObjectBody(
 	signal?: AbortSignal,
 	onCancel?: () => void,
 ): ReadableStream<Uint8Array> {
-	const reader = object.body.getReader();
-	let finished = false;
-	let closed = false;
-	let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+	return streamDownload(object.body, signal, {
+		onCancel,
+		onFinish() {
+			try {
+				object.close();
+			} finally {
+				try {
+					onFinish();
+				} finally {
+					release();
+				}
+			}
+		},
+	});
+}
+
+export function streamDownload(
+	body: ReadableStream<Uint8Array>,
+	signal?: AbortSignal,
+	{ onFinish, onCancel }: { onFinish?: () => void; onCancel?: () => void } = {},
+): ReadableStream<Uint8Array> {
+	const reader = body.getReader();
+	let stopped = false;
+	let streamController: ReadableStreamDefaultController<Uint8Array>;
 	const finish = () => {
-		if (finished) return;
-		finished = true;
+		stopped = true;
 		signal?.removeEventListener('abort', abort);
 		try {
 			reader.releaseLock();
 		} finally {
-			try {
-				onFinish();
-			} finally {
-				release();
-			}
+			onFinish?.();
 		}
 	};
-	const close = () => {
-		if (closed) return;
-		closed = true;
+	const cancel = async (reason: unknown) => {
+		if (stopped) return;
+		stopped = true;
 		try {
-			object.close();
+			await reader.cancel(reason);
 		} finally {
 			finish();
 		}
 	};
 	const abort = () => {
-		if (finished) return;
+		if (stopped) return;
 		const reason: unknown =
 			signal?.reason ?? new DOMException('The object download was aborted.', 'AbortError');
-		try {
-			streamController?.error(reason);
-		} finally {
-			void reader
-				.cancel(reason)
-				.catch(() => {})
-				.finally(close);
-		}
+		streamController.error(reason);
+		void cancel(reason).catch(() => {});
 	};
-	return new ReadableStream<Uint8Array>({
-		start(controller) {
-			streamController = controller;
-			if (signal?.aborted) abort();
-			else signal?.addEventListener('abort', abort, { once: true });
-		},
-		async pull(controller) {
-			try {
-				const next = await reader.read();
-				if (finished) return;
-				if (next.done) {
-					controller.close();
-					close();
-				} else {
-					controller.enqueue(next.value);
+	return new ReadableStream<Uint8Array>(
+		{
+			start(controller) {
+				streamController = controller;
+				if (signal?.aborted) abort();
+				else signal?.addEventListener('abort', abort, { once: true });
+			},
+			async pull(controller) {
+				try {
+					const next = await reader.read();
+					if (stopped) return;
+					if (next.done) {
+						controller.close();
+						finish();
+					} else {
+						controller.enqueue(next.value);
+					}
+				} catch (error) {
+					if (stopped) return;
+					controller.error(error);
+					finish();
 				}
-			} catch (error) {
-				if (finished) return;
-				controller.error(error);
-				close();
-			}
-		},
-		async cancel(reason) {
-			try {
+			},
+			cancel(reason) {
+				const pending = cancel(reason);
 				onCancel?.();
-				await reader.cancel(reason);
-			} finally {
-				close();
-			}
+				return pending;
+			},
 		},
-	});
+		{ highWaterMark: 0 },
+	);
 }
 
 export { objectContentDisposition } from '../contentDisposition';

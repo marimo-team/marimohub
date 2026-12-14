@@ -191,6 +191,43 @@ describe('Notebook routes', () => {
 		expect(cancel).toHaveBeenCalledTimes(3);
 	});
 
+	it.each(['before', 'after'])(
+		'cancels an unread download on disconnect %s storage opens',
+		async (when) => {
+			const created = await services.notebooks.createNotebook(
+				projectId,
+				{ title: 'Download', description: '', code: 'print(1)' },
+				ACTOR,
+			);
+			const cancel = vi.fn();
+			const started = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			Object.assign(bucket, {
+				async getStream(key: string) {
+					started.resolve();
+					await resume.promise;
+					return {
+						key,
+						etag: 'v1',
+						size: 2,
+						uploaded: new Date(),
+						body: new ReadableStream<Uint8Array>({ cancel }),
+					};
+				},
+			});
+			const controller = new AbortController();
+			const url = `/api/v1${nb(`/${created.id}/workspace/files`)}?path=data.bin`;
+			const pending = app.request(url, { signal: controller.signal });
+			await started.promise;
+			if (when === 'before') controller.abort();
+			resume.resolve();
+			const response = await pending;
+			if (when === 'after') controller.abort();
+			expect(cancel).toHaveBeenCalledOnce();
+			await expect(response.arrayBuffer()).rejects.toMatchObject({ name: 'AbortError' });
+		},
+	);
+
 	it('blocks REST source replacement during a persistent editor but allows metadata updates', async () => {
 		const created = await services.notebooks.createNotebook(
 			projectId,
