@@ -998,6 +998,7 @@ export const SessionStopAttemptSchema = z.object({
 	previous_id: z.uuid().optional(),
 	trigger: z.enum(['interactive', 'idle', 'lifetime', 'reconcile', 'takeover', 'security']),
 	force: z.boolean(),
+	require_workspace: z.literal(true).optional(),
 	requested_at: utcTimestamp(),
 	finalized_at: utcTimestamp().optional(),
 	eligible_heartbeat: utcTimestamp().optional(),

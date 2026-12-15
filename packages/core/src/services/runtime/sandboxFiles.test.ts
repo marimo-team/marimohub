@@ -3406,3 +3406,39 @@ describe('streamed restore failures', () => {
 		expect(cancel).toHaveBeenCalledTimes(getStream.mock.calls.length);
 	});
 });
+
+it.each([
+	['limit', 6],
+	['read', 6],
+	['truncated', 7],
+	['grown', 5],
+] as const)(
+	'preserves the stored file when required capture fails (%s)',
+	async (failure, listedBytes) => {
+		const { projectId, notebookId, nb } = nbCtx();
+		const bucket = new MemoryBucket();
+		await bucket.put(nb.workspaceFile('extra'), 'old');
+		const { instance } = makeFsSandbox({
+			files: { extra: 'latest' },
+			sizes: { extra: listedBytes },
+		});
+		if (failure === 'read') instance.readFileBounded = async () => readFileFailure('NOT_FOUND');
+		await expect(
+			captureWorkspace(
+				instance,
+				bucket,
+				projectId,
+				notebookId,
+				MOUNT,
+				'workspace',
+				undefined,
+				'notebook.py',
+				failure === 'limit' ? { ...WORKSPACE_LIMITS, maxFileBytes: 1 } : WORKSPACE_LIMITS,
+				true,
+				undefined,
+				true,
+			),
+		).rejects.toThrow(failure === 'limit' ? 'capture limits' : 'read failed');
+		expect(await (await bucket.get(nb.workspaceFile('extra')))?.text()).toBe('old');
+	},
+);

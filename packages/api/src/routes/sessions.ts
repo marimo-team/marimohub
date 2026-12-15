@@ -3571,11 +3571,17 @@ app.openapi(deleteSession, async (c) => {
 	const headerKey = c.req.valid('header')['idempotency-key'];
 	if (headerKey && query.request_key && headerKey !== query.request_key)
 		throw new BadRequestError('Conflicting stop request keys');
+	const requireWorkspace =
+		deps.sandbox.requireWorkspaceOnStop &&
+		deps.sandbox.persistWorkspace === 'workspace' &&
+		query.force !== 'true' &&
+		sessionPersistsEdits(existing);
 	const requested = await sessions.requestStop(pid, sid, {
 		key: headerKey ?? query.request_key,
 		requestedBy: user.id,
 		previousId: query.previous_attempt_id,
 		force: query.force === 'true',
+		requireWorkspace,
 	});
 	let invalidationError: unknown;
 	try {
@@ -3597,6 +3603,14 @@ app.openapi(deleteSession, async (c) => {
 		)
 			throw new SessionPersistenceRequiredError();
 		pending = result.stop?.outcome !== 'stopped' && !result.sandbox_reclaimed_at;
+		// Reclamation alone (for example, a vanished provider runtime) proves no save.
+		if (
+			requireWorkspace &&
+			!pending &&
+			existing.status !== 'failed' &&
+			(!result.stop?.require_workspace || !result.stop.version_id)
+		)
+			throw new SessionPersistenceRequiredError();
 	} else {
 		await deferTeardown(
 			deps,

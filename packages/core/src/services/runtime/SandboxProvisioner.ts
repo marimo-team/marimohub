@@ -2089,6 +2089,8 @@ export class SandboxProvisioner {
 			sandboxId?: SandboxId;
 			assertOwnership?: () => Promise<void>;
 			publicationToken?: LocalPublicationToken;
+			/** For final captures, read extra files from the paused workdir outside the checkpoint. */
+			requiredWorkspaceDir?: string;
 			/** A serialized editor page captured from the live server before the checkpoint. */
 			editorPage?: string;
 			/** Runs once the artifact bytes are in memory, before publication. */
@@ -2236,18 +2238,22 @@ export class SandboxProvisioner {
 			},
 			async workspace() {
 				if (opts?.includeWorkspace === false) return;
-				await captureWorkspace(
-					sandbox,
-					bucket,
-					projectId,
-					notebookId,
-					mountPath,
-					captureMode,
-					listing,
-					policy.entryNotebook,
-					notebooks.workspace.limits,
-					htmlSnapshots,
-					workspaceGeneration,
+				const required = opts?.requiredWorkspaceDir !== undefined;
+				await telemetry.time('workspace', () =>
+					captureWorkspace(
+						sandbox,
+						bucket,
+						projectId,
+						notebookId,
+						opts?.requiredWorkspaceDir ?? mountPath,
+						captureMode,
+						required ? undefined : listing,
+						policy.entryNotebook,
+						notebooks.workspace.limits,
+						htmlSnapshots,
+						workspaceGeneration,
+						required,
+					),
 				);
 			},
 		});

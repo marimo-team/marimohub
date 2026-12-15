@@ -524,9 +524,13 @@ export async function captureWorkspace(
 	configuredLimits: WorkspaceLimits = WORKSPACE_LIMITS,
 	htmlSnapshots = true,
 	workspaceGeneration?: string,
+	required = false,
 ): Promise<void> {
 	const limits = validateWorkspaceLimits(configuredLimits);
-	if (!supportsBoundedReads(sandbox)) return;
+	if (!supportsBoundedReads(sandbox)) {
+		if (required) throw new Error('Bounded workspace reads are unavailable');
+		return;
+	}
 	const nb = paths.project(projectId).notebook(notebookId).workspaceAt(workspaceGeneration);
 	const warnListingFailed = (code: string) =>
 		console.warn(
@@ -556,6 +560,7 @@ export async function captureWorkspace(
 
 	const listed = await listing();
 	if (!listed.success) {
+		if (required) throw new Error(`Workspace listing failed: ${listed.error.code}`);
 		warnListingFailed(listed.error.code);
 		return;
 	}
@@ -661,11 +666,14 @@ export async function captureWorkspace(
 		}
 	}
 
+	if (required && (selected.length !== present.size || retainedGitGroups.size > 0))
+		throw new Error('Workspace exceeds capture limits');
 	// Presence comes from the listing: skipped uploads retain the last good copy.
 	const canStream = !!(sandbox.readFileStream && (bucket.multipart || bucket.putStream));
-	const buffered: string[] = [];
+	const buffered: FileInfo[] = [];
 	let capturedBytes = 0;
-	for (const { relativePath: rel, size } of selected) {
+	for (const file of selected) {
+		const { relativePath: rel, size } = file;
 		if (shouldStream(size, canStream, 'capture')) {
 			capturedBytes += size;
 			await largeTransfers.run(() =>
@@ -677,7 +685,7 @@ export async function captureWorkspace(
 				),
 			);
 		} else {
-			buffered.push(rel);
+			buffered.push(file);
 		}
 	}
 	const readLimit = Math.min(
@@ -687,22 +695,32 @@ export async function captureWorkspace(
 	await forEachWithConcurrency(
 		buffered,
 		captureReadConcurrency(limits.maxTotalBytes, readLimit),
-		async (rel) => {
+		async ({ relativePath: rel, size }) => {
 			const result = await readBoundedBytes(
 				sandbox,
 				`${workingDir}/${rel}`,
 				Math.min(readLimit, limits.maxTotalBytes - capturedBytes),
 			);
-			if (!result?.success || capturedBytes + result.bytes.byteLength > limits.maxTotalBytes) {
+			// A paused workspace must still match the listing. Never publish a partial read.
+			if (
+				!result?.success ||
+				(required && result.bytes.byteLength !== size) ||
+				capturedBytes + result.bytes.byteLength > limits.maxTotalBytes
+			) {
+				if (required) throw new Error('Workspace file read failed');
 				console.warn(`captureWorkspace: could not read ${rel.slice(0, 256)}; skipping`);
 				return;
 			}
 			capturedBytes += result.bytes.byteLength;
 			await bucket.put(nb.workspaceFile(rel), result.bytes);
 		},
+		{ drainOnError: required },
 	);
-	await forEachWithConcurrency(directoryMarkers, CAPTURE_FILE_CONCURRENCY, (marker) =>
-		bucket.put(nb.workspaceFile(marker), new Uint8Array()),
+	await forEachWithConcurrency(
+		directoryMarkers,
+		CAPTURE_FILE_CONCURRENCY,
+		(marker) => bucket.put(nb.workspaceFile(marker), new Uint8Array()),
+		{ drainOnError: required },
 	);
 	for (const marker of directoryMarkers) present.add(marker);
 

@@ -131,6 +131,10 @@ export class SessionCaptureCoordinator {
 					background: !options.retainRuntime,
 				}),
 			);
+			// The paused workspace and immutable checkpoint have disjoint output paths.
+			// Join both before releasing the checkpoint. Background saves resume early.
+			const requiredWorkspaceDir =
+				options.retainRuntime && session.stop?.require_workspace ? workdir : undefined;
 			const result = await new SandboxProvisioner(compute).captureSessionResult(
 				sandbox,
 				notebooks,
@@ -138,10 +142,11 @@ export class SessionCaptureCoordinator {
 				session.project_id,
 				session.notebook_id,
 				session.user_id,
-				this.deps.persistWorkspace,
+				requiredWorkspaceDir ? 'workspace' : this.deps.persistWorkspace,
 				checkpoint.directory,
 				{
-					includeWorkspace: false,
+					includeWorkspace: requiredWorkspaceDir !== undefined,
+					requiredWorkspaceDir,
 					editorPage,
 					telemetry,
 					publicationToken,
@@ -179,7 +184,11 @@ export class SessionCaptureCoordinator {
 					};
 				}
 			}
-			if (options.includeWorkspace !== false && this.deps.persistWorkspace === 'workspace') {
+			if (
+				!requiredWorkspaceDir &&
+				options.includeWorkspace !== false &&
+				this.deps.persistWorkspace === 'workspace'
+			) {
 				try {
 					await telemetry.time('workspace', () =>
 						captureWorkspace(

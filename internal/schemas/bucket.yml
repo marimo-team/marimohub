@@ -8328,6 +8328,9 @@ components:
                 - security
             force:
               type: boolean
+            require_workspace:
+              type: boolean
+              const: true
             requested_at:
               type: string
               format: date-time
@@ -8432,6 +8435,9 @@ components:
                   - security
               force:
                 type: boolean
+              require_workspace:
+                type: boolean
+                const: true
               requested_at:
                 type: string
                 format: date-time
