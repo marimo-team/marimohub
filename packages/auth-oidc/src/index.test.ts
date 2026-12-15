@@ -44,6 +44,7 @@ vi.mock('oauth4webapi', () => oauthMock);
 
 const SESSION_SECRET = 'test-session-secret-at-least-32-bytes-long';
 const SESSION_COOKIE = 'mh_session';
+const LOGOUT_COOKIE = 'mh_oidc_logout';
 const TXN_COOKIE = 'mh_oidc_txn';
 const BASE_CONFIG = {
 	issuer: 'https://issuer.example.com',
@@ -153,6 +154,10 @@ function cookiePair(res: Response, name: string): string {
 	const match = setCookie.match(new RegExp(`${name}=[^;,]+`));
 	if (!match) throw new Error(`Missing ${name} cookie in: ${setCookie}`);
 	return match[0];
+}
+
+function logoutCookies(callback: Response): string {
+	return [cookiePair(callback, SESSION_COOKIE), cookiePair(callback, LOGOUT_COOKIE)].join('; ');
 }
 
 async function beginOidcTransaction(
@@ -938,6 +943,7 @@ describe('OIDC routes', () => {
 		});
 
 		expect(res.headers.get('location')).toBe('/?auth_error=domain_not_allowed');
+		expect(res.headers.get('set-cookie')).not.toContain(LOGOUT_COOKIE);
 		expect(res.headers.get('set-cookie') ?? '').not.toMatch(/mh_session=[^;,]+/);
 	});
 
@@ -1591,6 +1597,7 @@ describe('OIDC routes', () => {
 		expect(utf8ByteLength(token)).toBeLessThanOrEqual(3800);
 		expect(utf8ByteLength(sessionCookie)).toBeLessThan(4096);
 		expect(utf8ByteLength(sessionSetCookie!)).toBeLessThan(4096);
+		expect(cookiePair(res, LOGOUT_COOKIE)).toBeTruthy();
 		await expect(authenticator.authenticate(requestWithCookie(token))).resolves.toMatchObject({
 			id: subject,
 			email,
@@ -1651,16 +1658,178 @@ describe('OIDC routes', () => {
 		expect(res.headers.get('set-cookie') ?? '').not.toMatch(/mh_session=[^;,]+/);
 	});
 
-	it('logs out through the issuer end-session endpoint when one is discovered', async () => {
+	it('sends the original ID token and configured Hub URL to the issuer on logout', async () => {
 		const { routes } = makeOidc();
+		const callback = await completeOidcTransaction(routes);
+		const cookie = logoutCookies(callback);
+		expect(cookie).not.toContain('id-token');
+		expect(cookie).not.toContain('access-token');
 
-		const res = await routes.request('/api/auth/logout');
+		const replica = makeOidc();
+		const res = await replica.routes.request(
+			'https://other.example/api/auth/logout?redirect_url=/other',
+			{
+				headers: { cookie },
+			},
+		);
 		const location = new URL(res.headers.get('location') ?? '');
 
 		expect(res.status).toBe(302);
 		expect(location.origin + location.pathname).toBe('https://issuer.example.com/logout');
-		expect(location.searchParams.get('client_id')).toBe('client-id');
-		expect(res.headers.get('set-cookie') ?? '').toContain(`${SESSION_COOKIE}=`);
+		expect(Object.fromEntries(location.searchParams)).toEqual({
+			client_id: 'client-id',
+			id_token_hint: 'id-token',
+			post_logout_redirect_uri: 'https://hub.example.com/',
+		});
+		expect(res.headers.get('cache-control')).toBe('no-store');
+		expect(res.headers.getSetCookie()).toEqual([
+			expect.stringContaining('mh_session=; Max-Age=0; Path=/'),
+			expect.stringContaining('mh_oidc_logout=; Max-Age=0; Path=/api/auth/logout'),
+		]);
+	});
+
+	it('scopes the encrypted cookie and return URI to the public base path', async () => {
+		const { routes } = makeOidc({
+			redirectUri: 'https://hub.example.com/hub/api/auth/callback',
+			postLoginRedirect: '/hub',
+			sessionTtlSeconds: 600,
+		});
+		const callback = await completeOidcTransaction(routes);
+		const hint = callback.headers
+			.getSetCookie()
+			.find((value) => value.startsWith(`${LOGOUT_COOKIE}=`));
+		for (const attribute of [
+			'Path=/hub/api/auth/logout',
+			'Max-Age=600',
+			'Secure',
+			'HttpOnly',
+			'SameSite=Lax',
+		]) {
+			expect(hint).toContain(attribute);
+		}
+
+		const res = await routes.request('/api/auth/logout');
+		const location = new URL(res.headers.get('location') ?? '');
+		expect(location.searchParams.get('post_logout_redirect_uri')).toBe(
+			'https://hub.example.com/hub',
+		);
+		expect(location.searchParams.has('id_token_hint')).toBe(false);
+		expect(res.headers.get('set-cookie')).toContain('Path=/hub/api/auth/logout');
+	});
+
+	it('omits untrusted hints without blocking sign-out', async () => {
+		const { routes } = makeOidc();
+		const callback = await completeOidcTransaction(routes);
+		const session = cookiePair(callback, SESSION_COOKIE);
+		const hint = cookiePair(callback, LOGOUT_COOKIE);
+		const other = await signSession({ sub: 'other', email: 'other@example.com' });
+		for (const cookie of [
+			hint,
+			session,
+			`${session}; ${hint}invalid`,
+			`mh_session=${other}; ${hint}`,
+		]) {
+			const res = await routes.request('/api/auth/logout', { headers: { cookie } });
+			const location = new URL(res.headers.get('location') ?? '');
+			expect(Object.fromEntries(location.searchParams)).toEqual({
+				client_id: 'client-id',
+				post_logout_redirect_uri: 'https://hub.example.com/',
+			});
+		}
+	});
+
+	it('stops forwarding a valid hint at the exact session expiry', async () => {
+		const { routes } = makeOidc({ sessionTtlSeconds: 300 });
+		const now = Date.now();
+		try {
+			vi.setSystemTime(now);
+			const cookie = logoutCookies(await completeOidcTransaction(routes));
+			vi.setSystemTime(now + 300_000);
+			const res = await routes.request('/api/auth/logout', { headers: { cookie } });
+			expect(new URL(res.headers.get('location')!).searchParams.has('id_token_hint')).toBe(false);
+			expect(res.headers.get('set-cookie')).toContain('mh_session=; Max-Age=0');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('ignores stale provider hints while preserving unrelated endpoint parameters', async () => {
+		oauthMock.processDiscoveryResponse.mockReturnValue({
+			issuer: BASE_CONFIG.issuer,
+			end_session_endpoint:
+				'https://issuer.example.com/logout?tenant=hub&id_token_hint=stale&post_logout_redirect_uri=https://other.example/',
+		});
+		const { routes } = makeOidc();
+		const res = await routes.request('/api/auth/logout?id_token_hint=untrusted');
+		expect(Object.fromEntries(new URL(res.headers.get('location')!).searchParams)).toEqual({
+			tenant: 'hub',
+			client_id: BASE_CONFIG.clientId,
+			post_logout_redirect_uri: 'https://hub.example.com/',
+		});
+	});
+
+	it('keeps login usable and clears any stale hint when encryption fails', async () => {
+		const { routes, authenticator } = makeOidc();
+		const derive = vi
+			.spyOn(crypto.subtle, 'deriveKey')
+			.mockRejectedValueOnce(new Error('unavailable'));
+		try {
+			const callback = await completeOidcTransaction(routes);
+			expect(callback.headers.get('location')).toBe('/');
+			expect(callback.headers.get('set-cookie')).toContain('mh_oidc_logout=; Max-Age=0');
+			const token = cookiePair(callback, SESSION_COOKIE).split('=')[1];
+			await expect(authenticator.authenticate(requestWithCookie(token))).resolves.toMatchObject({
+				id: 'user-1',
+			});
+		} finally {
+			derive.mockRestore();
+		}
+	});
+
+	it.each([
+		{ issuer: 'https://new-issuer.example.com' },
+		{ clientId: 'new-client' },
+		{ sessionSecret: `${SESSION_SECRET}-rotated` },
+	])('does not forward a previous hint after changing %o', async (overrides) => {
+		const cookie = logoutCookies(await completeOidcTransaction(makeOidc().routes));
+		const { routes } = makeOidc(overrides);
+		const res = await routes.request('/api/auth/logout', { headers: { cookie } });
+		expect(new URL(res.headers.get('location')!).searchParams.has('id_token_hint')).toBe(false);
+	});
+
+	// With dir/A256GCM, 2,789 bytes produce a 3,800-byte compact JWE.
+	it.each([2789, 2790])(
+		'keeps login usable at the logout cookie boundary (%i bytes)',
+		async (length) => {
+			const idToken = 'x'.repeat(length);
+			oauthMock.processAuthorizationCodeResponse.mockResolvedValueOnce({
+				id_token: idToken,
+				access_token: 'access-token',
+				token_type: 'bearer',
+			});
+			const { routes } = makeOidc();
+			const callback = await completeOidcTransaction(routes);
+			const session = cookiePair(callback, SESSION_COOKIE);
+			if (length === 2790) {
+				expect(callback.headers.get('set-cookie')).toContain('mh_oidc_logout=; Max-Age=0');
+				return;
+			}
+			const hint = cookiePair(callback, LOGOUT_COOKIE);
+			expect(hint.split('=')[1]).toHaveLength(3800);
+			const res = await routes.request('/api/auth/logout', {
+				headers: { cookie: `${session}; ${hint}` },
+			});
+			expect(new URL(res.headers.get('location')!).searchParams.get('id_token_hint')).toBe(idToken);
+		},
+	);
+
+	it('clears local cookies even if discovery fails on logout', async () => {
+		oauthMock.discoveryRequest.mockRejectedValueOnce(new Error('unavailable'));
+		const { routes } = makeOidc();
+		const res = await routes.request('/api/auth/logout');
+		expect(res.headers.get('location')).toBe('/');
+		expect(res.headers.get('set-cookie')).toContain('mh_session=; Max-Age=0');
+		expect(res.headers.get('set-cookie')).toContain('mh_oidc_logout=; Max-Age=0');
 	});
 
 	it('falls back to the post-login redirect when no end-session endpoint exists', async () => {
@@ -1672,6 +1841,8 @@ describe('OIDC routes', () => {
 		});
 		const { routes } = makeOidc({ postLoginRedirect: '/signed-out' });
 
+		const callback = await completeOidcTransaction(routes);
+		expect(callback.headers.get('set-cookie')).not.toContain(LOGOUT_COOKIE);
 		const res = await routes.request('/api/auth/logout');
 
 		expect(res.status).toBe(302);
@@ -2145,6 +2316,7 @@ describe('OIDC login discovery failure', () => {
 		['credentials', 'https://user:password@issuer.example.com/logout'],
 		['non-HTTP(S)', 'data:text/plain,logout'],
 	])('does not redirect to a discovered %s logout endpoint', async (_label, endpoint) => {
+		const cookie = logoutCookies(await completeOidcTransaction(makeOidc().routes));
 		oauthMock.processDiscoveryResponse.mockReturnValue({
 			issuer: 'https://issuer.example.com',
 			authorization_endpoint: 'https://issuer.example.com/authorize',
@@ -2154,7 +2326,9 @@ describe('OIDC login discovery failure', () => {
 		});
 		const { routes } = makeOidc({ postLoginRedirect: '/signed-out' });
 
-		const res = await routes.request('/api/auth/logout');
+		const res = await routes.request('/api/auth/logout', { headers: { cookie } });
+		expect(res.headers.get('set-cookie')).toContain('mh_session=; Max-Age=0');
+		expect(res.headers.get('set-cookie')).toContain('mh_oidc_logout=; Max-Age=0');
 
 		expect(res.status).toBe(302);
 		expect(res.headers.get('location')).toBe('/signed-out');
@@ -2422,6 +2596,7 @@ describe('OIDC login policy', () => {
 		const res = await completeOidcTransaction(routes);
 
 		expect(res.headers.get('location')).toBe('/?auth_error=policy_denied');
+		expect(res.headers.get('set-cookie')).not.toContain(LOGOUT_COOKIE);
 		expect(res.headers.get('set-cookie') ?? '').not.toMatch(/mh_session=[^;,]+/);
 		const lines = warnedLines();
 		expect(lines.some((line) => line.includes('oidc_login_policy_denied'))).toBe(true);

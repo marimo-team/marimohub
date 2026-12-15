@@ -17,7 +17,7 @@ import { asRecord } from '@marimo-hub/core/validation';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { jwtVerify, SignJWT } from 'jose';
+import { CompactEncrypt, compactDecrypt, jwtVerify, SignJWT } from 'jose';
 import * as oauth from 'oauth4webapi';
 import { AUTH_ENTITLEMENTS, normalizeAuthGroups } from '@marimo-hub/core/ports/auth';
 import { logEvent } from '@marimo-hub/core/logs';
@@ -102,12 +102,13 @@ export const OIDC_SESSION_TTL_SECONDS = {
 } as const;
 
 const SESSION_COOKIE = 'mh_session';
+const LOGOUT_COOKIE = 'mh_oidc_logout';
 const TXN_COOKIE = 'mh_oidc_txn';
 
 /** Generous bound for an in-app deep link; anything longer is dropped, not truncated. */
 const MAX_RETURN_TO_LENGTH = 512;
 // Leaves room for the cookie name and attributes under common 4096-byte limits.
-const MAX_SESSION_JWT_BYTES = 3800;
+const MAX_COOKIE_VALUE_BYTES = 3800;
 const AUTH_ENTITLEMENT_SET: ReadonlySet<string> = new Set(AUTH_ENTITLEMENTS);
 /** Stable operational event per non-allow login-policy outcome. */
 const LOGIN_POLICY_EVENTS = {
@@ -238,11 +239,55 @@ export function createOidcAuth(config: OidcConfig): { authenticator: Authenticat
 	) {
 		throw new Error('OIDC redirect URI must be an HTTPS URL without credentials or a fragment');
 	}
+	const logoutPath = new URL('logout', redirectUrl).pathname;
+	const postLogoutUri = new URL(postLoginRedirect, redirectUrl.origin);
+	postLogoutUri.hash = '';
 	const sessionIssuer = issuerUrl.href;
 	const client: oauth.Client = { client_id: config.clientId };
 	const clientAuth = oauth.ClientSecretPost(config.clientSecret);
 
 	const authServer = createOidcDiscovery(issuerUrl, (metadata) => metadata);
+
+	// Bind the encrypted ID token to the exact signed session. A stale cookie
+	// from a previous login must never sign out a different account.
+	async function logoutKey(session: string): Promise<CryptoKey> {
+		const encoder = new TextEncoder();
+		const key = await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveKey']);
+		return crypto.subtle.deriveKey(
+			{
+				name: 'HKDF',
+				hash: 'SHA-256',
+				salt: encoder.encode(session),
+				info: encoder.encode('marimohub/oidc-logout/v1'),
+			},
+			key,
+			{ name: 'AES-GCM', length: 256 },
+			false,
+			['encrypt', 'decrypt'],
+		);
+	}
+
+	async function encryptLogoutHint(session: string, idToken: string): Promise<string | undefined> {
+		try {
+			const encrypted = await new CompactEncrypt(new TextEncoder().encode(idToken))
+				.setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
+				.encrypt(await logoutKey(session));
+			if (encrypted.length <= MAX_COOKIE_VALUE_BYTES) return encrypted;
+			logEvent({ level: 'warn', event: 'oidc_logout_hint_too_large' });
+		} catch {
+			logEvent({ level: 'warn', event: 'oidc_logout_hint_encryption_failed' });
+		}
+		return undefined;
+	}
+
+	function verifySession(session: string) {
+		return jwtVerify(session, secret, {
+			algorithms: ['HS256'],
+			typ: 'mh-session+jwt',
+			issuer: sessionIssuer,
+			audience: config.clientId,
+		});
+	}
 
 	async function mintSession(
 		user: AuthUser,
@@ -271,19 +316,19 @@ export function createOidcAuth(config: OidcConfig): { authenticator: Authenticat
 		const issuedAt = Math.floor(Date.now() / 1000);
 		const expiresAt = issuedAt + sessionTtl;
 		let token = await mintSession(user, user.name, user.pictureUrl, issuedAt, expiresAt);
-		if (utf8ByteLength(token) <= MAX_SESSION_JWT_BYTES) return token;
+		if (utf8ByteLength(token) <= MAX_COOKIE_VALUE_BYTES) return token;
 
 		if (user.pictureUrl !== undefined) {
 			token = await mintSession(user, user.name, undefined, issuedAt, expiresAt);
-			if (utf8ByteLength(token) <= MAX_SESSION_JWT_BYTES) return token;
+			if (utf8ByteLength(token) <= MAX_COOKIE_VALUE_BYTES) return token;
 		}
 
 		if (user.name !== undefined) {
 			token = await mintSession(user, undefined, undefined, issuedAt, expiresAt);
-			if (utf8ByteLength(token) <= MAX_SESSION_JWT_BYTES) return token;
+			if (utf8ByteLength(token) <= MAX_COOKIE_VALUE_BYTES) return token;
 		}
 
-		throw new Error(`OIDC session JWT exceeds ${MAX_SESSION_JWT_BYTES} bytes`);
+		throw new Error(`OIDC session JWT exceeds ${MAX_COOKIE_VALUE_BYTES} bytes`);
 	}
 
 	const authenticator: Authenticator = {
@@ -292,12 +337,7 @@ export function createOidcAuth(config: OidcConfig): { authenticator: Authenticat
 			const match = cookie.match(new RegExp(`(?:^|; )${SESSION_COOKIE}=([^;]+)`));
 			if (!match) return null;
 			try {
-				const { payload } = await jwtVerify(decodeURIComponent(match[1]), secret, {
-					algorithms: ['HS256'],
-					typ: 'mh-session+jwt',
-					issuer: sessionIssuer,
-					audience: config.clientId,
-				});
+				const { payload } = await verifySession(decodeURIComponent(match[1]));
 				if (!validSubject(payload.sub) || !validEmail(payload.email)) return null;
 				const name = displayNameClaim(payload.name);
 				const pictureUrl = pictureUrlClaim(payload.picture_url);
@@ -482,6 +522,7 @@ export function createOidcAuth(config: OidcConfig): { authenticator: Authenticat
 		}
 
 		const as = await authServer();
+		let idToken: string | undefined;
 		let claims: oauth.IDToken | undefined;
 		let userInfo: oauth.UserInfoResponse | undefined;
 		try {
@@ -502,6 +543,7 @@ export function createOidcAuth(config: OidcConfig): { authenticator: Authenticat
 				requireIdToken: true,
 			});
 			claims = oauth.getValidatedIdTokenClaims(result);
+			idToken = result.id_token;
 			if (!claims || !validSubject(claims.sub)) throw new Error('invalid subject');
 			if (as.userinfo_endpoint) {
 				const userInfoResponse = await oauth.userInfoRequest(as, client, result.access_token);
@@ -594,32 +636,54 @@ export function createOidcAuth(config: OidcConfig): { authenticator: Authenticat
 			groups: groups?.length ?? null,
 			unretainable: admission.groupStats?.unretainable ?? 0,
 		});
-		setCookie(c, SESSION_COOKIE, session, {
+		const cookieOptions = {
 			httpOnly: true,
 			secure: true,
 			sameSite: 'Lax',
-			path: '/',
 			maxAge: sessionTtl,
-		});
+		} as const;
+		setCookie(c, SESSION_COOKIE, session, { ...cookieOptions, path: '/' });
+		if (as.end_session_endpoint && idToken) {
+			const encrypted = await encryptLogoutHint(session, idToken);
+			if (encrypted) {
+				setCookie(c, LOGOUT_COOKIE, encrypted, { ...cookieOptions, path: logoutPath });
+			} else {
+				deleteCookie(c, LOGOUT_COOKIE, { path: logoutPath });
+			}
+		}
 		deleteCookie(c, TXN_COOKIE, { path: '/' });
 		return c.redirect(returnTo ?? postLoginRedirect);
 	});
 
 	routes.get('/api/auth/logout', async (c) => {
-		deleteCookie(c, SESSION_COOKIE, { path: '/' });
-		const as = await authServer();
+		c.header('Cache-Control', 'no-store');
+		const session = deleteCookie(c, SESSION_COOKIE, { path: '/' });
+		const encrypted = deleteCookie(c, LOGOUT_COOKIE, { path: logoutPath });
 		let url: URL | undefined;
 		try {
-			url = discoveredEndpoint(as, 'end_session_endpoint');
+			url = discoveredEndpoint(await authServer(), 'end_session_endpoint');
 		} catch (err) {
 			logOperationalError('oidc_end_session_endpoint_invalid', {}, err);
 			return c.redirect(postLoginRedirect);
 		}
-		if (url) {
-			url.searchParams.set('client_id', config.clientId);
-			return c.redirect(url.toString());
+		if (!url) return c.redirect(postLoginRedirect);
+
+		url.searchParams.set('client_id', config.clientId);
+		url.searchParams.set('post_logout_redirect_uri', postLogoutUri.href);
+		url.searchParams.delete('id_token_hint');
+		if (session && encrypted) {
+			try {
+				await verifySession(session);
+				const { plaintext } = await compactDecrypt(encrypted, await logoutKey(session), {
+					keyManagementAlgorithms: ['dir'],
+					contentEncryptionAlgorithms: ['A256GCM'],
+				});
+				url.searchParams.set('id_token_hint', new TextDecoder().decode(plaintext));
+			} catch {
+				// Expired or mismatched cookies must not block sign-out.
+			}
 		}
-		return c.redirect(postLoginRedirect);
+		return c.redirect(url.toString());
 	});
 
 	return { authenticator, routes };
