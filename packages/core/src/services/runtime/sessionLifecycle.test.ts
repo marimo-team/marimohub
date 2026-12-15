@@ -122,6 +122,67 @@ describe('SessionLifecycleService', () => {
 	const getStored = (s: Session) => sessions.getSession(s.project_id, s.session_id);
 
 	it.each(['idle', 'lifetime', 'expired'] as const)(
+		'runs the host callback before %s editor teardown',
+		async (trigger) => {
+			const session = await putSession({
+				sandbox_url: 'https://kernel.example',
+				status: trigger === 'expired' ? 'expired' : 'running',
+				expires_at: trigger === 'lifetime' ? iso(-1) : undefined,
+				last_heartbeat: trigger === 'idle' ? iso(-IDLE_TIMEOUT_MS - 1) : iso(0),
+			});
+			let destroyed: number | undefined;
+			const beforeEditorExpiry = vi.fn(async () => {
+				destroyed = sandboxCalls.destroy;
+			});
+			await makeService({ beforeEditorExpiry }).sweep(now);
+
+			expect(beforeEditorExpiry).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ session_id: session.session_id }),
+				expect.objectContaining({ readFile: expect.any(Function) }),
+				expect.any(AbortSignal),
+			);
+			expect(destroyed).toBe(0);
+			expect(sandboxCalls.destroy).toBe(1);
+		},
+	);
+
+	it.each([{ ephemeral: true }, { mode: 'app' as const }, { authorization_expires_at: iso(-1) }])(
+		'skips the expiry callback for %o',
+		async (attributes) => {
+			await putSession({ ...attributes, expires_at: iso(-1) });
+			const beforeEditorExpiry = vi.fn();
+			await makeService({ beforeEditorExpiry }).sweep(now);
+
+			expect(beforeEditorExpiry).not.toHaveBeenCalled();
+			expect(sandboxCalls.destroy).toBe(1);
+		},
+	);
+
+	it('resumes an explicit stop without also invoking the expiry callback', async () => {
+		const session = await putSession();
+		await sessions.requestStop(projectId, session.session_id, {});
+		const beforeEditorExpiry = vi.fn();
+		await makeService({ beforeEditorExpiry }).sweep(now);
+		expect(beforeEditorExpiry).not.toHaveBeenCalled();
+		expect(sandboxCalls.destroy).toBe(1);
+	});
+
+	it('expires the editor even when host work never resolves', async () => {
+		vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+		vi.setSystemTime(now);
+		await putSession({ expires_at: iso(-1) });
+		const beforeEditorExpiry = vi.fn(
+			(_session: Session, _sandbox: SandboxInstance, _signal: AbortSignal) =>
+				new Promise<void>(() => {}),
+		);
+		const sweep = makeService({ beforeEditorExpiry }).sweep(now);
+		await vi.advanceTimersByTimeAsync(5000);
+		await sweep;
+		expect(beforeEditorExpiry.mock.calls[0][2].aborted).toBe(true);
+		expect(sandboxCalls.destroy).toBe(1);
+	});
+
+	it.each(['idle', 'lifetime', 'expired'] as const)(
 		'retains required workspace files on %s retirement when listing fails',
 		async (trigger) => {
 			const { instance, calls } = makeFsSandbox({

@@ -1,3 +1,4 @@
+import { withDeadline } from '../../async';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import type { Metrics } from '../../ports/metrics';
@@ -171,6 +172,12 @@ export interface SessionRetirerDeps extends EditorPageCaptureConfig {
 	bucket: Bucket;
 	persistWorkspace: 'source' | 'workspace';
 	requireWorkspaceOnStop?: boolean;
+	/** Best-effort host state flush before automatic expiry. Must tolerate retries and honor cancellation. */
+	beforeEditorExpiry?: (
+		session: Session,
+		sandbox: SandboxInstance,
+		signal: AbortSignal,
+	) => Promise<void>;
 	automaticThumbnails?: boolean;
 	thumbnailDeadline?: () => number | undefined;
 	workdir?: string;
@@ -204,6 +211,35 @@ export class SessionRetirer {
 			this.deps.persistWorkspace === 'workspace' &&
 			sessionPersistsEdits(session)
 		);
+	}
+
+	private async beforeEditorExpiry(session: Session, sandbox: SandboxInstance) {
+		const run = this.deps.beforeEditorExpiry;
+		const trigger = session.stop?.trigger;
+		if (
+			!run ||
+			isPastAuthorizationDeadline(session, Date.now()) ||
+			!(
+				trigger === 'idle' ||
+				trigger === 'lifetime' ||
+				(trigger === 'reconcile' && session.status === 'expired')
+			)
+		)
+			return;
+
+		try {
+			await withDeadline((signal) => run(session, sandbox, signal), {
+				timeoutMs: Millis.seconds(3),
+				timeoutError: () => new Error('Editor expiry hook timed out'),
+			});
+		} catch {
+			// Host errors can contain private state. Still capture the notebook and retire the runtime.
+			logEvent({
+				level: 'warn',
+				event: 'editor_expiry_hook_failed',
+				session_id: session.session_id,
+			});
+		}
 	}
 
 	async reconcileRetained(session: Session): Promise<Session> {
@@ -401,6 +437,7 @@ export class SessionRetirer {
 				} else if (sessionPersistsEdits(session)) {
 					await update({ outcome: 'capturing' });
 					await fencePublication();
+					await this.beforeEditorExpiry(session, sandbox);
 					await this.stopSecondarySurfaces(sandbox, session);
 					if (
 						options.thumbnail &&

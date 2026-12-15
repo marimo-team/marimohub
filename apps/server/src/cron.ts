@@ -134,6 +134,7 @@ export function startMaintenance(
 		deps.services.jobRuns,
 		{
 			requireWorkspaceOnStop: deps.sandbox.requireWorkspaceOnStop,
+			beforeEditorExpiry: deps.sandbox.beforeEditorExpiry,
 			automaticThumbnails: deps.sandbox.automaticThumbnails,
 			captureEditorPages: deps.sandbox.instantNotebookPreview,
 			editorPageBridgeLauncher: deps.sandbox.notebookBridge?.launcher,
@@ -314,6 +315,7 @@ export function startSessionLifecycle(
 		...lifetime,
 		persistWorkspace: deps.sandbox.persistWorkspace,
 		requireWorkspaceOnStop: deps.sandbox.requireWorkspaceOnStop,
+		beforeEditorExpiry: deps.sandbox.beforeEditorExpiry,
 		automaticThumbnails: deps.sandbox.automaticThumbnails,
 		captureEditorPages: deps.sandbox.instantNotebookPreview,
 		editorPageBridgeLauncher: deps.sandbox.notebookBridge?.launcher,
