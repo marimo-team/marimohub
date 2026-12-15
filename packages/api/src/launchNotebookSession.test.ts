@@ -13,7 +13,7 @@ import { launchNotebookSession } from './launchNotebookSession';
 import { startNotebookSession } from './routes/sessionStart';
 
 async function fixture() {
-	const { instance } = makeFakeSandbox();
+	const { instance, calls } = makeFakeSandbox();
 	const deps = makeTestDeps(await createInitializedBucket(), {
 		compute: fakeComputeFrom(instance),
 	});
@@ -57,7 +57,7 @@ async function fixture() {
 			return prepare(context);
 		});
 	};
-	return { input, instance, sessions: deps.services.sessions, duringExposure };
+	return { input, instance, calls, sessions: deps.services.sessions, duringExposure };
 }
 
 async function enableSavedPage(input: Awaited<ReturnType<typeof fixture>>['input']) {
@@ -70,6 +70,46 @@ async function enableSavedPage(input: Awaited<ReturnType<typeof fixture>>['input
 		ACTOR,
 	);
 }
+
+it.each(['edit', 'app'] as const)(
+	'applies host settings to a new %s without leaking editor preferences',
+	async (mode) => {
+		const { input, calls } = await fixture();
+		const hostEditorConfig = vi.fn(async (id: SessionId) => ({
+			display: { default_width: 'full' },
+			sharing: { html: true },
+			ai: { rules: id },
+		}));
+		const launch = () =>
+			launchNotebookSession({
+				...input,
+				body: { mode },
+				hostEditorConfig,
+				hostEnv: { MARIMO_MANAGE_SCRIPT_METADATA: 'true', XDG_CONFIG_HOME: '/unexpected' },
+			});
+		const first = await launch();
+		await first.completion;
+		const config = calls.writeFile.filter((file) => file.path.endsWith('/marimo/marimo.toml'));
+		expect(config).toHaveLength(1);
+		expect(config[0].content).toContain('html = false');
+		expect(config[0].content).toContain(
+			mode === 'edit' ? 'default_width = "full"' : 'default_width = "medium"',
+		);
+		expect(calls.setEnvVars).toContainEqual(
+			expect.objectContaining({
+				MARIMO_MANAGE_SCRIPT_METADATA: 'true',
+				XDG_CONFIG_HOME: '/tmp/marimohub-config',
+			}),
+		);
+		if (mode === 'edit') {
+			expect(config[0].content).toContain(first.session_id);
+			const reuse = await launch();
+			await reuse.completion;
+			expect(reuse.reused).toBe(true);
+			expect(hostEditorConfig).toHaveBeenCalledOnce();
+		} else expect(hostEditorConfig).not.toHaveBeenCalled();
+	},
+);
 
 it('signals saved-page availability on host admission before readiness', async () => {
 	const { input, instance } = await fixture();

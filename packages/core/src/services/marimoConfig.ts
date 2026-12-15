@@ -40,6 +40,10 @@ function emptyTable(): TomlTable {
 	return table;
 }
 
+export function parseMarimoToml(content: string): TomlTable {
+	return parse(content);
+}
+
 export function serializeMarimoToml(table: TomlTable): string {
 	return Object.keys(table).length === 0 ? '' : stringify(table);
 }
@@ -144,7 +148,7 @@ export function prepareMarimoPresentation(
 		!options.restored
 	)
 		return env;
-	const config = existing ? parse(existing.content) : {};
+	const config = existing ? parseMarimoToml(existing.content) : {};
 	if (presentation?.cssFiles?.length) {
 		const display = isTomlTable(config.display) ? config.display : {};
 		config.display = { ...display, custom_css: presentation.cssFiles.map(resolvePath) };

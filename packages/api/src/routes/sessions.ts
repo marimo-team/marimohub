@@ -1695,6 +1695,10 @@ export interface SessionAdmission {
 }
 
 export interface NotebookSessionLaunch {
+	/** Trusted process settings for new sandboxes. Hub-owned variables take precedence. */
+	hostEnv?: Readonly<Record<string, string>>;
+	/** Personal preferences for a new persistent editor, before deployment policy. */
+	hostEditorConfig?: (id: SessionId) => Promise<ReturnType<MarimoConfigContributor>>;
 	/** Exact profile name for new compute in this mode. Requires project ownership. Reuse keeps the running profile. */
 	hostComputeProfile?: string;
 	/** Host user who initiated a new session under a shared principal. */
@@ -2543,10 +2547,12 @@ async function startNotebookSessionOnce(
 			});
 
 		const resolveMarimoConfigEnv = async () => {
-			const contributors: MarimoConfigContributor[] = [
-				marimoNotebookDefaults,
-				marimoSharingDisabled,
-			];
+			const contributors: MarimoConfigContributor[] = [marimoNotebookDefaults];
+			if (mode === 'edit' && !ephemeral && input.hostEditorConfig) {
+				const preferences = await input.hostEditorConfig(sessionId);
+				contributors.push(() => preferences);
+			}
+			contributors.push(marimoSharingDisabled);
 			if (MODE_POLICY[mode].injectEditorConfig && userHome) {
 				contributors.push(() => ({
 					file_browser: { folders: [{ path: userHome.path, name: 'Personal files' }] },
@@ -2631,6 +2637,7 @@ async function startNotebookSessionOnce(
 			}).then((layers) =>
 				composeSessionEnv({
 					...layers,
+					hostEnv: input.hostEnv,
 					endpointDelivery: credentialsEndpoint !== undefined,
 				}),
 			);
