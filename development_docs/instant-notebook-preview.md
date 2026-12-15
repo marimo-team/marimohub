@@ -1,14 +1,13 @@
 # Instant notebook preview
 
-Reopen a saved local Python notebook to see its code and outputs while the kernel starts.
+Show a saved notebook or a blank starter while the kernel starts.
 Once connected, the same editor can run cells.
 
 ## Configuration
 
 Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` and `MARIMOHUB_COMPUTE_ASSET_URL`.
-Use marimo 0.26.0 or later. A persistent editor becomes eligible after its first
-successful page capture. Apps, temporary editors, preview sessions, and Git-synced
-notebooks follow normal startup.
+Use marimo 0.26.0 or later. Persistent editors normally need a saved page.
+Apps, temporary editors, preview sessions, and Git-synced notebooks follow normal startup.
 
 - **Built-in proxy.** Set `MARIMOHUB_SANDBOX_EXPOSURE=proxy`.
 - **Isolated sandbox origins.** Pass `hostServesRootEditorPage: true` to
@@ -16,6 +15,18 @@ notebooks follow normal startup.
   request before reading the page. Render it at the sandbox root with
   `renderEditorPage(page, session, '/', assetUrl)`. Fall back to live startup
   if the page is missing or incompatible.
+
+## Starter pages on isolated origins
+
+Pass the same trusted `hostEditorPage` to `launchNotebookSession` and
+`notebooks.getEditorPage(projectId, notebookId, hostEditorPage)`. Keep credentials,
+user settings and outputs out of the template. Enable editing only after the live
+snapshot arrives so it cannot overwrite early input.
+
+Hub matches `source_sha256` against the exact UTF-8 source at creation or the
+first code update to an empty notebook. Only local notebooks with host-assigned
+IDs qualify. Imports, declared dependencies, later edits and session captures
+disable the starter. The built-in proxy serves saved pages only.
 
 ## From save to live editor
 

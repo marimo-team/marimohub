@@ -596,6 +596,9 @@ while an editor sandbox starts ([instant notebook preview](./instant-notebook-pr
 and session capture sidecars. The descriptor never appears in `version.json` or
 the API.
 
+The current version’s optional `starter_sha256` lets a host match a starter page
+without reading the source. Capture clears the hash. The template stays with the host.
+
 ### Per-user session index
 
 `SessionService` owns `_system/session-index/users/{encoded-user-id}.json`.

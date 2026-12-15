@@ -1,5 +1,7 @@
 import { expect, it, vi } from 'vitest';
-import { createServices, Millis, paths, SessionId } from '@marimo-hub/core';
+import type { NotebookId } from '@marimo-hub/core';
+import { sha256Hex } from '@marimo-hub/core/sha256';
+import { createNotebookId, createServices, Millis, paths, SessionId } from '@marimo-hub/core';
 import {
 	serializedEditorPage,
 	ACTOR,
@@ -12,7 +14,7 @@ import { createInitializedBucket, makeTestDeps } from './testing';
 import { launchNotebookSession } from './launchNotebookSession';
 import { startNotebookSession } from './routes/sessionStart';
 
-async function fixture() {
+async function fixture(requestedId?: NotebookId) {
 	const { instance, calls } = makeFakeSandbox();
 	const deps = makeTestDeps(await createInitializedBucket(), {
 		compute: fakeComputeFrom(instance),
@@ -34,6 +36,7 @@ async function fixture() {
 		project.id,
 		{ title: 'Notebook', description: '', code: 'import marimo' },
 		ACTOR,
+		requestedId,
 	);
 	const input = {
 		deps,
@@ -125,6 +128,30 @@ it.each(['edit', 'app', 'temporary'] as const)(
 			expect(reuse.reused).toBe(true);
 			expect(preferences).toHaveBeenCalledOnce();
 		} else expect(preferences).not.toHaveBeenCalled();
+	},
+);
+
+it.each([
+	['edit', true, 'import marimo', true],
+	['edit', true, 'other source', false],
+	['edit', false, 'import marimo', false],
+	['app', true, 'import marimo', false],
+] as const)(
+	'advertises only a matching host page for an enabled editor (%s, %s, %s)',
+	async (mode, enabled, source, expected) => {
+		const { input } = await fixture(createNotebookId());
+		input.deps.sandbox.instantNotebookPreview = enabled;
+		const admission = await launchNotebookSession({
+			...input,
+			body: { mode },
+			hostEditorPage: {
+				marimo_version: '0.26.0',
+				html: '<html/>',
+				source_sha256: await sha256Hex(source),
+			},
+		});
+		await admission.completion;
+		expect(admission.savedEditorPage).toBe(expected || undefined);
 	},
 );
 

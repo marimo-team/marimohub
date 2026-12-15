@@ -1,17 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createNotebookId } from '../../ids';
 import { ACTOR, setupTestEnv } from '../../testing/fixtures';
 import { currentPublication } from './localPublication';
 import { serializedEditorPage } from '../../testing/editorPage';
 import { sha256Hex } from '../../internal/sha256';
+import type { EditorPage } from '../runtime/editorPage';
 import { MAX_EDITOR_PAGE_BYTES, MAX_EDITOR_PAGE_SESSION_BYTES } from '../runtime/editorPage';
 
-async function setup() {
+async function setup(hostCode?: string) {
 	const env = await setupTestEnv();
 	const project = await env.projects.createProject({ name: 'Pages', description: '' }, ACTOR);
 	const notebook = await env.notebooks.createNotebook(
 		project.id,
-		{ title: 'N', description: '', code: 'old' },
+		{ title: 'N', description: '', code: hostCode ?? 'old' },
 		ACTOR,
+		hostCode === undefined ? undefined : createNotebookId(),
 	);
 	return {
 		...env,
@@ -28,7 +31,7 @@ async function setup() {
 				},
 				ACTOR,
 			),
-		read: () => env.notebooks.getEditorPage(project.id, notebook.id),
+		read: (hostPage?: EditorPage) => env.notebooks.getEditorPage(project.id, notebook.id, hostPage),
 		pageKeys: async () =>
 			(await env.bucket.list({ prefix: `projects/${project.id}/` })).objects
 				.map((object) => object.key)
@@ -37,6 +40,80 @@ async function setup() {
 }
 
 describe('editor pages', () => {
+	const starter = async (source: string): Promise<EditorPage> => ({
+		marimo_version: '0.26.0',
+		source_sha256: await sha256Hex(source),
+		html: '<html>starter</html>',
+	});
+
+	it('matches a trusted starter to the exact initial source without reading sidecars', async () => {
+		const env = await setup('old');
+		const page = await starter('old');
+		expect(await env.read()).toBeNull();
+		expect(await env.read(await starter('old\n'))).toBeNull();
+		const get = vi.spyOn(env.bucket, 'get');
+		expect(await env.read(page)).toEqual({ page, session: undefined });
+		expect(get.mock.calls.some(([key]) => key.includes('/versions/'))).toBe(false);
+	});
+
+	it('rejects malformed and oversized host pages, counting UTF-8 bytes', async () => {
+		const env = await setup('old');
+		const page = await starter('old');
+		expect(await env.read({ ...page, html: '' })).toBeNull();
+		expect(await env.read({ ...page, html: 'é'.repeat(MAX_EDITOR_PAGE_BYTES / 2 + 1) })).toBeNull();
+	});
+
+	it('tracks the first seed of an empty notebook and retires it on edit', async () => {
+		const env = await setup('');
+		const page = await starter('seed');
+		const update = (code: string) =>
+			env.notebooks.updateNotebook(env.project.id, env.notebook.id, { code }, ACTOR);
+		expect(await env.read(page)).toBeNull();
+		await update('seed');
+		expect((await env.read(page))?.page).toEqual(page);
+		await env.notebooks.workspace.write(
+			env.project.id,
+			env.notebook.id,
+			'notebook.py',
+			new TextEncoder().encode('edited'),
+			ACTOR,
+		);
+		expect(await env.read(page)).toBeNull();
+		await update('seed');
+		expect(await env.read(page)).toBeNull();
+	});
+
+	it('skips ordinary creates and workspaces imported with a host ID', async () => {
+		const env = await setup();
+		expect(await env.read(await starter('old'))).toBeNull();
+		const notebook = await env.notebooks.createNotebook(
+			env.project.id,
+			{
+				title: 'Import',
+				description: '',
+				code: 'old',
+				workspaceFiles: [{ path: 'data.txt', bytes: new Uint8Array() }],
+			},
+			ACTOR,
+			createNotebookId(),
+		);
+		expect(
+			await env.notebooks.getEditorPage(env.project.id, notebook.id, await starter('old')),
+		).toBeNull();
+	});
+
+	it('retires the starter after a capture even if the page is unavailable', async () => {
+		const env = await setup('old');
+		const page = await starter('old');
+		await env.save('old', { page: undefined });
+		expect(await env.read(page)).toBeNull();
+		await env.save('old');
+		expect((await env.read(page))?.page.html).toBe('<html></html>');
+		const [key] = await env.pageKeys();
+		await env.bucket.delete(key);
+		expect(await env.read(page)).toBeNull();
+	});
+
 	it('publishes the page with the version it was captured for', async () => {
 		const env = await setup();
 		await env.save('saved', { session: '{"version":"1","cells":[]}' });

@@ -19,6 +19,7 @@ import type {
 	AuthenticatedPrincipal,
 	AuthUser,
 	EditorClaim,
+	EditorPage,
 	EditorSandboxSharing,
 	NotebookId,
 	NotebookMeta,
@@ -59,6 +60,7 @@ import {
 	createSandboxId,
 	createSessionId,
 	currentPublication,
+	matchingStarterPage,
 	editorPageGrantCookie,
 	ProxyExposure,
 	signEditorPageGrant,
@@ -1689,7 +1691,7 @@ async function completeNotebookSessionStart(
 }
 
 export interface SessionAdmission {
-	/** An authorized host may serve the saved editor while this session starts. */
+	/** An authorized host may serve a captured page or its matching starter during startup. */
 	savedEditorPage?: true;
 	session_id: SessionId;
 	kernel_auth_token?: string;
@@ -1697,6 +1699,8 @@ export interface SessionAdmission {
 }
 
 export interface NotebookSessionLaunch {
+	/** Trusted starter template. Supply the same page to NotebookService.getEditorPage. */
+	hostEditorPage?: EditorPage;
 	/** In-process defaults for new sandboxes. Hub policy takes precedence. */
 	hostIntegrations?: readonly HostIntegration[];
 	/** Exact profile name for new compute in this mode. Requires project ownership. Reuse keeps the running profile. */
@@ -1915,8 +1919,8 @@ async function startNotebookSessionOnce(
 		exposure instanceof ProxyExposure &&
 		mode === 'edit' &&
 		!isPreview;
-	const hasPublishedPage =
-		notebook.source.type === 'local' && !!currentPublication(notebook.source)?.page_snapshot;
+	let localPublication =
+		notebook.source.type === 'local' ? currentPublication(notebook.source) : undefined;
 
 	// Sessions must end before their credentials, security context, or preview expires.
 	const authorizationExpiresAt = earliestDeadline(
@@ -1928,7 +1932,7 @@ async function startNotebookSessionOnce(
 	if (
 		canAnnounceEditorPage &&
 		canSetGrantCookie &&
-		hasPublishedPage &&
+		localPublication?.page_snapshot &&
 		!existingEditorClaim?.session_id &&
 		!existingEditorClaim?.transfer &&
 		!authorization.ephemeral &&
@@ -2067,7 +2071,9 @@ async function startNotebookSessionOnce(
 			kernel_auth_token: kernelAuthToken,
 			...(kernelAuthToken &&
 				deps.sandbox.instantNotebookPreview &&
-				savedEditorPage &&
+				!sourceVersionId &&
+				(localPublication?.page_snapshot ||
+					matchingStarterPage(localPublication, input.hostEditorPage)) &&
 				session.status === 'starting' &&
 				mode === 'edit' &&
 				!isPreview &&
@@ -2146,17 +2152,10 @@ async function startNotebookSessionOnce(
 		workspacePrefix,
 		localVersion:
 			notebook.source.type === 'local'
-				? notebookPaths.version(sourceVersionId ?? notebook.source.current_version_id)
+				? notebookPaths.version(notebook.source.current_version_id)
 				: undefined,
-		localCapture:
-			notebook.source.type === 'local'
-				? notebook.source.publication?.versions.find(
-						(version) =>
-							version.version_id === (sourceVersionId ?? notebook.source.current_version_id),
-					)
-				: undefined,
+		localCapture: localPublication,
 	});
-	let savedEditorPage = !sourceVersionId && hasPublishedPage;
 
 	const sandboxExposure = sandbox.exposure;
 	const hostname = sandbox.hostname || request.hostname;
@@ -2979,14 +2978,13 @@ async function startNotebookSessionOnce(
 										: await notebooks.fenceSessionPublications(pid, nid);
 									if (fenced.type !== 'local')
 										throw new ConflictError('Notebook source changed during admission');
-									const publication = currentPublication(fenced);
+									localPublication = currentPublication(fenced);
 									launchSource = resolveNotebookLaunchSource({
 										entryNotebook: workspacePolicy.entryNotebook,
 										workspacePrefix,
 										localVersion: notebookPaths.version(fenced.current_version_id),
-										localCapture: publication,
+										localCapture: localPublication,
 									});
-									savedEditorPage = !!publication?.page_snapshot;
 									if (envResolution)
 										envResolution.launchStrategy = resolveLaunchStrategyForSession({
 											entryNotebookKey: launchSource.entryNotebookKey,
@@ -3002,7 +3000,13 @@ async function startNotebookSessionOnce(
 							throw result.reason;
 						}
 					}
-					if (canAnnounceEditorPage && !announcedSessionId && !ephemeral && savedEditorPage)
+					if (
+						canAnnounceEditorPage &&
+						!announcedSessionId &&
+						!sourceVersionId &&
+						!ephemeral &&
+						localPublication?.page_snapshot
+					)
 						onEditorPage(
 							await exposure.clientUrl({
 								projectId: pid,

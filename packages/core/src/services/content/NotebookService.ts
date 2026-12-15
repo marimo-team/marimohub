@@ -148,6 +148,8 @@ import { decodeUtf8PreservingBom } from '../../text';
 import {
 	EditorPageSchema,
 	EditorPageSessionSchema,
+	fitsEditorPageLimit,
+	matchingStarterPage,
 	MAX_EDITOR_PAGE_BYTES,
 	MAX_EDITOR_PAGE_SESSION_BYTES,
 } from '../runtime/editorPage';
@@ -799,9 +801,10 @@ export class NotebookService {
 		let recoveryGeneration: string | undefined =
 			requestedId && streams.length > 0 ? ulid() : undefined;
 		const nb = paths.project(projectId).notebook(notebookId);
+		const initial: LocalPublicationVersion = { version_id: versionId };
 		const source = {
 			...localSource(versionId, input.entry_notebook),
-			publication: { generation: crypto.randomUUID(), versions: [{ version_id: versionId }] },
+			publication: { generation: crypto.randomUUID(), versions: [initial] },
 		};
 		if (requestedId) {
 			await this.assertNotebookIdNotRetired(projectId, notebookId);
@@ -809,6 +812,14 @@ export class NotebookService {
 			if (!project || project.status === 'deleted') throw new NotFoundError('Project not found');
 			if (project.notebooks.some((entry) => entry.id === notebookId))
 				throw new ConflictError('Notebook already exists');
+			if (
+				!input.entry_notebook &&
+				!input.workspaceFiles &&
+				!input.workspaceStreams &&
+				input.deps === undefined &&
+				fitsEditorPageLimit(input.code)
+			)
+				initial.starter_sha256 = await sha256Hex(input.code);
 			const fileHashes = await mapWithConcurrency(input.workspaceFiles ?? [], 2, async (file) => [
 				file.path,
 				await sha256Hex(file.bytes),
@@ -1387,10 +1398,17 @@ export class NotebookService {
 				this.bucket.put(ver.deps, deps, { onlyIfNotExists: true }),
 				this.bucket.put(ver.meta, JSON.stringify(version), { onlyIfNotExists: true }),
 			]);
-			await publishLocalSource(this.bucket, token, versionId, [
-				{ version_id: versionId },
-				...token.versions,
-			]);
+			// Some hosts create an empty notebook and seed it in a separate PATCH.
+			const publication: LocalPublicationVersion = { version_id: versionId };
+			if (
+				!forceVersion &&
+				currentCode === '' &&
+				!deps &&
+				currentPublication(source)?.starter_sha256 &&
+				fitsEditorPageLimit(code)
+			)
+				publication.starter_sha256 = await sha256Hex(code);
+			await publishLocalSource(this.bucket, token, versionId, [publication, ...token.versions]);
 
 			// Prune old versions after the new one is written. This is best-effort
 			// and non-fatal: the save has already committed the new version above,
@@ -1523,6 +1541,7 @@ export class NotebookService {
 		const now = new Date().toISOString();
 		const captureId = crypto.randomUUID();
 		const publication: LocalPublicationVersion = { ...previous, version_id: versionId };
+		delete publication.starter_sha256;
 		if (changed) publication.content_updated_at = nextIsoTimestamp(meta.updated_at, now);
 		const html = this.htmlSnapshots ? input.html : undefined;
 		let capturedHtml = html !== undefined;
@@ -1657,7 +1676,7 @@ export class NotebookService {
 		page: string | undefined,
 		code: string,
 	): Promise<string | undefined> {
-		if (page === undefined || byteLength(page) > MAX_EDITOR_PAGE_BYTES) return;
+		if (page === undefined || !fitsEditorPageLimit(page)) return;
 		try {
 			const { source_sha256 } = EditorPageSchema.parse(JSON.parse(page));
 			if (source_sha256 === (await sha256Hex(code))) return page;
@@ -1668,11 +1687,12 @@ export class NotebookService {
 
 	/**
 	 * The current version's editor page and saved session, for a session that is still
-	 * starting. Null when the version has no page. Reads no compute.
+	 * starting. A host may supply a trusted template for a matching starter. Reads no compute.
 	 */
 	async getEditorPage(
 		projectId: ProjectId,
 		notebookId: NotebookId,
+		hostEditorPage?: EditorPage,
 	): Promise<{ page: EditorPage; session: unknown } | null> {
 		// This read is on the path to the first paint, so it skips the README and revalidates
 		// cached records instead of downloading them.
@@ -1683,6 +1703,8 @@ export class NotebookService {
 		if (source.type !== 'local' || meta.preview || meta.status === 'deleted') return null;
 		const versionId = source.current_version_id;
 		const published = currentPublication(source);
+		const starter = matchingStarterPage(published, hostEditorPage);
+		if (starter) return { page: starter, session: undefined };
 		const descriptor = published?.page_snapshot;
 		if (!descriptor?.capture_id || descriptor.size_bytes > MAX_EDITOR_PAGE_BYTES) return null;
 		const version = paths.project(projectId).notebook(notebookId).version(versionId);
