@@ -199,7 +199,7 @@ export interface SandboxConfig {
 	 * of the working dir into `workspace/` on teardown and restores it next session.
 	 */
 	persistWorkspace: 'source' | 'workspace';
-	/** Keep interactive editors recoverable if their final workspace mirror is incomplete. */
+	/** Retain editors on incomplete workspace capture during explicit stops, expiry and reclamation. */
 	requireWorkspaceOnStop?: boolean;
 	automaticThumbnails?: boolean;
 	/**

@@ -41,6 +41,7 @@ export interface SessionLifecycleConfig extends EditorPageCaptureConfig {
 	/** Consult the kernel before a lifetime/idle teardown; off = reap on schedule. */
 	connectionAware: boolean;
 	persistWorkspace: 'source' | 'workspace';
+	requireWorkspaceOnStop?: boolean;
 	automaticThumbnails?: boolean;
 	thumbnailDeadline?: () => number | undefined;
 	workdir?: string;
@@ -110,6 +111,7 @@ export class SessionLifecycleService {
 			editorPageBridgeLauncher: cfg.editorPageBridgeLauncher,
 			thumbnailDeadline: cfg.thumbnailDeadline,
 			workdir: cfg.workdir,
+			requireWorkspaceOnStop: cfg.requireWorkspaceOnStop,
 			probe,
 			connectionAware: cfg.connectionAware,
 		});
@@ -389,6 +391,7 @@ export class SessionLifecycleService {
 			if (s.stop && Date.now() - Date.parse(s.stop.updated_at) < backoff) return false;
 			const requested = await this.sessions.requestStop(s.project_id, s.session_id, {
 				eligibility: s,
+				requireWorkspace: this.retirer.requiresWorkspace(s),
 				trigger: s.expires_at && Date.now() >= Date.parse(s.expires_at) ? 'lifetime' : 'idle',
 				...(s.stop ? { key: crypto.randomUUID(), previousId: s.stop.id } : {}),
 			});

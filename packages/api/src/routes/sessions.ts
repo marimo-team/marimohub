@@ -3585,11 +3585,8 @@ app.openapi(deleteSession, async (c) => {
 	const headerKey = c.req.valid('header')['idempotency-key'];
 	if (headerKey && query.request_key && headerKey !== query.request_key)
 		throw new BadRequestError('Conflicting stop request keys');
-	const requireWorkspace =
-		deps.sandbox.requireWorkspaceOnStop &&
-		deps.sandbox.persistWorkspace === 'workspace' &&
-		query.force !== 'true' &&
-		sessionPersistsEdits(existing);
+	const retirer = sessionRetirer(deps);
+	const requireWorkspace = query.force !== 'true' && retirer.requiresWorkspace(existing);
 	const requested = await sessions.requestStop(pid, sid, {
 		key: headerKey ?? query.request_key,
 		requestedBy: user.id,
@@ -3610,7 +3607,7 @@ app.openapi(deleteSession, async (c) => {
 	}
 	let pending = !wait;
 	if (wait) {
-		const result = await sessionRetirer(deps).stop(requested);
+		const result = await retirer.stop(requested);
 		if (
 			!result.sandbox_reclaimed_at &&
 			(result.stop?.outcome === 'retained' || result.stop?.outcome === 'uncertain')
@@ -3630,7 +3627,7 @@ app.openapi(deleteSession, async (c) => {
 			deps,
 			'session.stop',
 			async () => {
-				await sessionRetirer(deps).stop(requested);
+				await retirer.stop(requested);
 			},
 			{ project_id: pid, session_id: sid },
 		);

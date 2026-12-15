@@ -102,6 +102,7 @@ export class ReconciliationService {
 			SessionRetirerDeps,
 			| 'captureEditorPages'
 			| 'editorPageBridgeLauncher'
+			| 'requireWorkspaceOnStop'
 			| 'automaticThumbnails'
 			| 'thumbnailDeadline'
 			| 'backgroundWork'
