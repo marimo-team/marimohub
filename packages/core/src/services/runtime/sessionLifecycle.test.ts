@@ -12,6 +12,7 @@ import type { Session } from '../../schema';
 import {
 	fakeComputeFrom,
 	makeFakeSandbox,
+	makeFsSandbox,
 	makeLocalSource,
 	makeSession,
 	MemoryBucket,
@@ -119,6 +120,52 @@ describe('SessionLifecycleService', () => {
 	}
 
 	const getStored = (s: Session) => sessions.getSession(s.project_id, s.session_id);
+
+	it.each(['idle', 'lifetime', 'expired'] as const)(
+		'retains required workspace files on %s retirement when listing fails',
+		async (trigger) => {
+			const { instance, calls } = makeFsSandbox({
+				files: { 'notebook.py': '# saved', 'data.csv': 'new' },
+			});
+			compute = fakeComputeFrom(instance);
+			const list = vi.spyOn(instance, 'listFiles').mockResolvedValue(listFilesFailure());
+			const key = paths.project(projectId).notebook(notebookId).workspaceFile('data.csv');
+			await bucket.put(key, 'old');
+			const session = await putSession({
+				sandbox_url: 'https://kernel.example',
+				status: trigger === 'expired' ? 'expired' : 'running',
+				expires_at: trigger === 'lifetime' ? iso(-1) : undefined,
+				last_heartbeat: trigger === 'idle' ? iso(-IDLE_TIMEOUT_MS - 1) : iso(0),
+			});
+			const svc = makeService({ persistWorkspace: 'workspace', requireWorkspaceOnStop: true });
+			await svc.sweep(now);
+
+			expect(calls.destroy).toBe(0);
+			expect((await getStored(session)).stop).toMatchObject({
+				outcome: 'retained',
+				failure: { code: 'WORKSPACE_CAPTURE_FAILED' },
+			});
+			expect(await (await bucket.get(key))?.text()).toBe('old');
+
+			// Terminal records need explicit recovery. Live editors retry after backoff.
+			if (trigger === 'expired') return;
+			list.mockRestore();
+			vi.setSystemTime(now + EXTENSION_MS);
+			await svc.sweep();
+			expect(await (await bucket.get(key))?.text()).toBe('new');
+			expect(calls.destroy).toBe(1);
+		},
+	);
+
+	it.each([
+		{ persistWorkspace: 'workspace', requireWorkspaceOnStop: false },
+		{ persistWorkspace: 'source', requireWorkspaceOnStop: true },
+	] as const)('still stops without a required workspace in $persistWorkspace mode', async (cfg) => {
+		const session = await putSession({ expires_at: iso(-1) });
+		await makeService(cfg).sweep(now);
+		expect((await getStored(session)).stop?.require_workspace).toBeUndefined();
+		expect(sandboxCalls.destroy).toBe(1);
+	});
 
 	it('finishes an interrupted stop after sandbox reclamation has been recorded', async () => {
 		const session = await putSession({ mode: 'app' });
@@ -306,7 +353,10 @@ describe('SessionLifecycleService', () => {
 				last_snapshot_at: iso(0),
 			});
 
-			const result = await makeService().sweep(now);
+			const result = await makeService({
+				persistWorkspace: 'workspace',
+				requireWorkspaceOnStop: true,
+			}).sweep(now);
 
 			expect(probe).not.toHaveBeenCalled();
 			expect(result.extended).toBe(0);

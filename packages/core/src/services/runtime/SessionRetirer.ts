@@ -170,6 +170,7 @@ export interface SessionRetirerDeps extends EditorPageCaptureConfig {
 	compute: SandboxProvider;
 	bucket: Bucket;
 	persistWorkspace: 'source' | 'workspace';
+	requireWorkspaceOnStop?: boolean;
 	automaticThumbnails?: boolean;
 	thumbnailDeadline?: () => number | undefined;
 	workdir?: string;
@@ -195,6 +196,14 @@ export class SessionRetirer {
 
 	constructor(private readonly deps: SessionRetirerDeps) {
 		this.telemetry = new CaptureTelemetry(deps.metrics);
+	}
+
+	requiresWorkspace(session: Session): boolean {
+		return (
+			!!this.deps.requireWorkspaceOnStop &&
+			this.deps.persistWorkspace === 'workspace' &&
+			sessionPersistsEdits(session)
+		);
 	}
 
 	async reconcileRetained(session: Session): Promise<Session> {
@@ -836,6 +845,7 @@ export class SessionRetirer {
 				? await this.deps.sessions.requestStop(session.project_id, session.session_id, {
 						trigger: 'reconcile',
 						requestedBy,
+						requireWorkspace: this.requiresWorkspace(session),
 						...(retryRequest && { ...retryRequest, force: save === false }),
 						unreachableEditorGraceMs: active === null ? UNREACHABLE_EDITOR_GRACE_MS : undefined,
 					})

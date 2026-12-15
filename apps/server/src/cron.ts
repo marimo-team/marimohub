@@ -133,6 +133,7 @@ export function startMaintenance(
 		// Job sandboxes have no session record; without this Rule 3 would reap them.
 		deps.services.jobRuns,
 		{
+			requireWorkspaceOnStop: deps.sandbox.requireWorkspaceOnStop,
 			automaticThumbnails: deps.sandbox.automaticThumbnails,
 			captureEditorPages: deps.sandbox.instantNotebookPreview,
 			editorPageBridgeLauncher: deps.sandbox.notebookBridge?.launcher,
@@ -312,6 +313,7 @@ export function startSessionLifecycle(
 	const svc = new SessionLifecycleService(sessions, notebooks, deps.compute, deps.bucket, {
 		...lifetime,
 		persistWorkspace: deps.sandbox.persistWorkspace,
+		requireWorkspaceOnStop: deps.sandbox.requireWorkspaceOnStop,
 		automaticThumbnails: deps.sandbox.automaticThumbnails,
 		captureEditorPages: deps.sandbox.instantNotebookPreview,
 		editorPageBridgeLauncher: deps.sandbox.notebookBridge?.launcher,
