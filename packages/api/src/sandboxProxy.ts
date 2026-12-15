@@ -22,6 +22,7 @@ import {
 	sessionPersistsEdits,
 	sleep as defaultSleep,
 	SingleFlight,
+	withAbortSignal,
 	withDeadline,
 	verifyEditorPageGrant,
 	verifyProxyToken,
@@ -49,8 +50,9 @@ export type ProxyDecision =
 	| { kind: 'pass' } // Not a proxy path — let the normal app handle it.
 	| {
 			kind: 'reject';
-			status: 401 | 403 | 404 | 410 | 503;
+			status: 400 | 401 | 403 | 404 | 410 | 503;
 			code:
+				| 'BAD_REQUEST'
 				| 'UNAUTHORIZED'
 				| 'USER_SUSPENDED'
 				| 'FORBIDDEN'
@@ -236,11 +238,11 @@ export async function authorizeProxyRequest(
 	}
 
 	// Suspension verification can outlast the cached admission.
-	getFreshAdmission(cache, key);
+	const fresh = getFreshAdmission(cache, key);
 
 	let admission: Admission;
 	try {
-		const loaded = await cache.getOrLoad(key, async () => {
+		const load = async () => {
 			// Suspension latency must not extend the speculative read's freshness window.
 			const freshSessionRead =
 				sessionRead && Date.now() < startedAt + ADMISSION_TTL_MS
@@ -266,9 +268,12 @@ export async function authorizeProxyRequest(
 					...principalDeadlines,
 				),
 			};
-		});
+		};
+		// One disconnected caller must not cancel the shared admission load.
+		const loaded = fresh ?? (await withAbortSignal(cache.getOrLoad(key, load), request.signal));
 		admission = loaded.admission;
 	} catch (error) {
+		if (request.signal.aborted) return rejectProxy(400, 'BAD_REQUEST', 'Request cancelled');
 		if (!(error instanceof AdmissionRejectedError)) throw error;
 		// Callers with different policies share one load, so each applies its own policy here.
 		const { decision } = error;

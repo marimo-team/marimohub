@@ -86,9 +86,9 @@ Session index: on and backfilled. Access summaries: refreshed with matching gene
 | POST …/sessions/{sid}/heartbeat (edit) | cold | deferred | 0 | 0 | 0 | — | — |
 | POST …/sessions/{sid}/heartbeat (edit) | warm | response | 4 | 3 | 75 | get: 1, get304: 3 | 1, 2, 1 |
 | POST …/sessions/{sid}/heartbeat (edit) | warm | deferred | 0 | 0 | 0 | — | — |
-| PATCH …/notebooks/{nid} {code} (no live editor) | cold | response | 232 | 38 | 950 | get: 219, head: 1, list: 1, put: 11 | 1×9, 3, 1×2, 16×12, 11, 1×6, 3, 1×6 |
+| PATCH …/notebooks/{nid} {code} (no live editor) | cold | response | 232 | 37 | 925 | get: 219, head: 1, list: 1, put: 11 | 1×9, 3, 1×2, 16×12, 11, 2, 1×4, 3, 1×6 |
 | PATCH …/notebooks/{nid} {code} (no live editor) | cold | deferred | 5 | 5 | 125 | get: 2, list: 2, put: 1 | 1×5 |
-| PATCH …/notebooks/{nid} {code} (no live editor) | warm | response | 25 | 21 | 525 | get: 12, get304: 1, list: 1, put: 11 | 1×5, 3, 1×8, 3, 1×6 |
+| PATCH …/notebooks/{nid} {code} (no live editor) | warm | response | 25 | 20 | 500 | get: 12, get304: 1, list: 1, put: 11 | 1×5, 3, 1×2, 2, 1×4, 3, 1×6 |
 | PATCH …/notebooks/{nid} {code} (no live editor) | warm | deferred | 5 | 5 | 125 | get: 2, list: 2, put: 1 | 1×5 |
 | periodic save: notebooks.commitSession (live editor) | cold | response | 20 | 13 | 325 | get: 10, head: 3, put: 7 | 3, 1, 2, 3×2, 1×8 |
 | periodic save: notebooks.commitSession (live editor) | cold | deferred | 5 | 5 | 125 | get: 2, list: 2, put: 1 | 1×5 |

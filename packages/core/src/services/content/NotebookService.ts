@@ -250,7 +250,7 @@ export class NotebookService {
 			this.bucket.get(depsKey),
 		]);
 		const code = codeObject ? decodeUtf8PreservingBom(await codeObject.bytes()) : undefined;
-		const deps = depsObject ? await depsObject.text() : '';
+		const deps = depsObject ? decodeUtf8PreservingBom(await depsObject.bytes()) : '';
 		// Version payloads are immutable. Bound retained strings to 16 MiB per service.
 		if (code !== undefined && depsObject && (code.length + deps.length) * 2 <= 128 * 1024)
 			this.versionContents.set(key, { code, deps });
@@ -710,15 +710,9 @@ export class NotebookService {
 		return result;
 	}
 
-	/**
-	 * The deps to persist for a save: the caller's `input.deps`, or — when they
-	 * sent none — the currently-stored deps, so a code-only save never wipes the
-	 * notebook's pyproject.toml.
-	 */
-	private async resolveDeps(depsKey: string, incoming: string | undefined): Promise<string> {
-		if (incoming !== undefined) return incoming;
+	private async readDeps(depsKey: string): Promise<string> {
 		const existing = await this.bucket.get(depsKey);
-		return existing ? existing.text() : '';
+		return existing ? decodeUtf8PreservingBom(await existing.bytes()) : '';
 	}
 
 	async createNotebook(
@@ -969,11 +963,10 @@ export class NotebookService {
 			source,
 			meta.workspace_generation,
 		);
-		const [code, depsObj] = await Promise.all([
+		const [code, deps] = await Promise.all([
 			this.readNotebookCode(notebookId, source, codeKey),
-			this.bucket.get(localDepsKey),
+			this.readDeps(localDepsKey),
 		]);
-		const deps = depsObj ? await depsObj.text() : '';
 
 		return this.createNotebookWithLabels(
 			projectId,
@@ -1169,8 +1162,9 @@ export class NotebookService {
 	): Promise<NotebookMeta> {
 		const { meta: existing } = detail;
 		let { source } = detail;
+		const updatingSource = input.code !== undefined || input.deps !== undefined;
 		const token =
-			source.type === 'local' && (input.code !== undefined || input.deps !== undefined)
+			source.type === 'local' && updatingSource
 				? await this.beginSessionCapture(projectId, notebookId)
 				: undefined;
 		if (token) {
@@ -1184,48 +1178,50 @@ export class NotebookService {
 		// Preserve stale If-Match precedence for remote-source content updates; the CAS
 		// callback repeats the authoritative check against the latest metadata.
 		assertVersionMatch(existing.updated_at, expectedVersion);
-		if (source.type !== 'local' && (input.code !== undefined || input.deps !== undefined)) {
+		if (source.type !== 'local' && updatingSource) {
 			throw new ConflictError('Remote-backed notebook source is updated only by sync');
 		}
-		if (input.code !== undefined || input.deps !== undefined)
-			await this.assertSourceUpdateAllowed(projectId, notebookId);
+		if (updatingSource) await this.assertSourceUpdateAllowed(projectId, notebookId);
 
 		const nb = paths.project(projectId).notebook(notebookId);
-		const { codeKey, localDepsKey } = resolveNotebookWorkspace(
+		const { codeKey, localDepsKey, prefix } = resolveNotebookWorkspace(
 			nb,
 			source,
 			existing.workspace_generation,
 		);
-		const readCode = () => this.readNotebookCode(notebookId, source, codeKey);
-		const [codeChanged, depsChanged, readmeChanged] = await Promise.all([
-			input.code !== undefined
-				? readCode().then((code) => forceVersion || input.code !== code)
-				: false,
-			input.deps !== undefined
-				? this.resolveDeps(localDepsKey, undefined).then((deps) => input.deps !== deps)
-				: false,
+		const [currentCode, currentDeps, readmeChanged] = await Promise.all([
+			updatingSource ? this.readNotebookCode(notebookId, source, codeKey) : undefined,
+			updatingSource ? this.readDeps(localDepsKey) : undefined,
 			input.readme !== undefined
 				? this.bucket
 						.get(nb.readme)
 						.then(async (object) => input.readme !== (object ? await object.text() : ''))
 				: false,
 		]);
-		let sourceChanged = codeChanged || depsChanged;
-		if (
-			source.type === 'local' &&
-			(input.code !== undefined || input.deps !== undefined) &&
-			!sourceChanged
-		) {
-			const version = nb.version(source.current_version_id);
-			const [stored, versionMeta, code, deps] = await Promise.all([
-				this.readVersionContents(version.code, version.deps),
-				this.bucket.head(version.meta),
-				input.code ?? readCode(),
-				this.resolveDeps(localDepsKey, input.deps),
-			]);
-			// Equal workspace files can survive a partially failed version publication.
-			sourceChanged =
-				!versionMeta || !stored.complete || stored.code !== code || stored.deps !== deps;
+		let replacement: { code: string; deps: string } | undefined;
+		if (source.type === 'local' && currentCode !== undefined && currentDeps !== undefined) {
+			const code = input.code ?? currentCode;
+			const deps = input.deps ?? currentDeps;
+			let changed = forceVersion || code !== currentCode || deps !== currentDeps;
+			if (!changed) {
+				const version = nb.version(source.current_version_id);
+				const [stored, versionMeta] = await Promise.all([
+					this.readVersionContents(version.code, version.deps),
+					this.bucket.head(version.meta),
+				]);
+				// Equal workspace files can survive a partially failed version publication.
+				changed = !versionMeta || !stored.complete || stored.code !== code || stored.deps !== deps;
+			}
+			if (changed) {
+				await this.workspace.assertSourceCapacity(
+					prefix!,
+					localEntryNotebook(source),
+					byteLength(code),
+					byteLength(deps),
+					byteLength(currentCode) + byteLength(currentDeps),
+				);
+				replacement = { code, deps };
+			}
 		}
 		await assertWritable?.();
 		const updated = await mutateObject(
@@ -1261,7 +1257,7 @@ export class NotebookService {
 							: (input.app_compute_profile ?? current.app_compute_profile),
 				};
 				const metadataChanged = JSON.stringify(next) !== JSON.stringify(current);
-				if (!metadataChanged && !sourceChanged && !readmeChanged) return null;
+				if (!metadataChanged && !replacement && !readmeChanged) return null;
 				return {
 					...next,
 					updated_at: nextIsoTimestamp(current.updated_at, new Date().toISOString()),
@@ -1276,14 +1272,9 @@ export class NotebookService {
 			await this.bucket.put(nb.readme, input.readme);
 		}
 
-		if (sourceChanged && source.type === 'local' && token) {
-			const code = input.code ?? (await readCode());
+		if (replacement && source.type === 'local' && token) {
+			const { code, deps } = replacement;
 			const versionId = createVersionId();
-
-			// Read once, before the Promise.all, so the read does not race the write
-			// of the same key inside the batch.
-			const deps = await this.resolveDeps(localDepsKey, input.deps);
-
 			const version = buildVersion({
 				versionId,
 				notebookId,
@@ -1349,7 +1340,7 @@ export class NotebookService {
 		}
 
 		const code = decodeUtf8PreservingBom(await codeObj.bytes());
-		const deps = await depsObj.text();
+		const deps = decodeUtf8PreservingBom(await depsObj.bytes());
 		return this.workspace.withMutation(projectId, notebookId, {}, (lease) =>
 			this.updateNotebookFrom(
 				detail,

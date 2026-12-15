@@ -99,6 +99,10 @@ interface WorkspaceContext {
 	publishedFiles: ReadonlyMap<string, string>;
 }
 
+type WorkspaceSizeContext =
+	| (WorkspaceContext & { prefix: string })
+	| { prefix: string; sourceSizes: ReadonlyMap<string, number> };
+
 function visibleWorkspacePath(context: WorkspaceContext, path: string): string {
 	const relative = normalizeWorkspacePathInput(path);
 	if (relative === context.hiddenSnapshot)
@@ -451,16 +455,13 @@ export class NotebookWorkspaceService {
 	): Promise<WorkspaceFileItem> {
 		const context = await this.mutableContext(projectId, notebookId, 'write', path);
 		const relative = normalizeWorkspacePathInput(path);
-		if (bytes.byteLength > this.limits.maxFileBytes) {
-			throw new ResourceExhaustedError(`Workspace file exceeds ${this.limits.maxFileBytes} bytes`);
-		}
+		this.checkFileSize(bytes.byteLength);
 		const key = `${context.prefix}${relative}`;
 		const existing = await this.bucket.head(context.publishedFiles.get(relative) ?? key);
 		if ((!existing && (await this.exists(context.prefix, relative))) || (createOnly && existing)) {
 			throw new ConflictError(`Workspace entry ${relative} already exists`);
 		}
 		await this.assertParentDirectories(context.prefix, relative);
-		await this.assertCapacity(context, existing ? 0 : 1, bytes.byteLength - (existing?.size ?? 0));
 
 		if (
 			relative === workspaceSourcePolicy(context.detail.source).entryNotebook ||
@@ -475,6 +476,11 @@ export class NotebookWorkspaceService {
 				lease.heartbeat,
 			);
 		} else {
+			await this.assertCapacity(
+				context,
+				existing ? 0 : 1,
+				bytes.byteLength - (existing?.size ?? 0),
+			);
 			try {
 				await this.bucket.put(key, bytes, {
 					httpMetadata: { contentType: workspaceMimeType(relative) },
@@ -996,14 +1002,18 @@ export class NotebookWorkspaceService {
 	}
 
 	private async scanFileSizes(
-		context: WorkspaceContext & { prefix: string },
+		context: WorkspaceSizeContext,
 		relativePrefix: string,
 		visit: (path: string, size: number) => void,
 	): Promise<void> {
 		const prefix = context.prefix + relativePrefix;
 		const published = new Map<string, number>();
-		for (const item of await this.criticalFiles(context)) {
-			if (item.path.startsWith(relativePrefix)) published.set(item.path, item.size!);
+		if ('sourceSizes' in context) {
+			for (const [path, size] of context.sourceSizes) published.set(path, size);
+		} else {
+			for (const item of await this.criticalFiles(context)) {
+				if (item.path.startsWith(relativePrefix)) published.set(item.path, item.size!);
+			}
 		}
 		for await (const page of iterateBucketPages(this.bucket, { prefix })) {
 			for (const object of page.objects) {
@@ -1016,8 +1026,27 @@ export class NotebookWorkspaceService {
 		for (const [path, size] of published) visit(path, size);
 	}
 
+	/** Under the mutation lease, count the proposed source pair instead of its old mirrors. */
+	async assertSourceCapacity(
+		prefix: string,
+		entry: string,
+		codeBytes: number,
+		depsBytes: number,
+		previousBytes: number,
+	) {
+		this.checkFileSize(codeBytes);
+		this.checkFileSize(depsBytes);
+		// Replacing the two source files can only increase workspace usage if their sum grows.
+		if (codeBytes + depsBytes <= previousBytes) return;
+		const sourceSizes = new Map([
+			[entry, codeBytes],
+			['pyproject.toml', depsBytes],
+		]);
+		await this.assertCapacity({ prefix, sourceSizes }, 0, 0);
+	}
+
 	private async assertCapacity(
-		context: WorkspaceContext & { prefix: string },
+		context: WorkspaceSizeContext,
 		addedFiles: number,
 		addedBytes: number,
 	): Promise<void> {
