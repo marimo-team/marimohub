@@ -39,6 +39,7 @@ export { sweepAppPools } from './appPools';
 export type { ThemeConfig } from '@marimo-hub/core/theme';
 
 export { preparePreviews, sweepPreviews } from './previews';
+export type { HostIntegration } from './hostIntegrations';
 export { launchNotebookSession } from './launchNotebookSession';
 export type {
 	NotebookSessionLaunch,

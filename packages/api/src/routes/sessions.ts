@@ -1,6 +1,8 @@
 import { Millis } from '@marimo-hub/core/duration';
 import { supportsSandboxPublishRequest } from './publishRequestSupport';
 import { sha256Hex } from '@marimo-hub/core/sha256';
+import { composeHostIntegrations } from '../hostIntegrations';
+import type { HostIntegration } from '../hostIntegrations';
 import { notebookCssCacheFor, notebookCssUrl } from '../notebookCss';
 import { DEFAULT_THEME_CONFIG } from '@marimo-hub/core/theme';
 import { resolveSessionLinks } from '@marimo-hub/core/session-links';
@@ -1695,6 +1697,8 @@ export interface SessionAdmission {
 }
 
 export interface NotebookSessionLaunch {
+	/** In-process defaults for new sandboxes. Hub policy takes precedence. */
+	hostIntegrations?: readonly HostIntegration[];
 	/** Exact profile name for new compute in this mode. Requires project ownership. Reuse keeps the running profile. */
 	hostComputeProfile?: string;
 	/** Host user who initiated a new session under a shared principal. */
@@ -2542,11 +2546,16 @@ async function startNotebookSessionOnce(
 				},
 			});
 
+		const host = input.hostIntegrations?.length
+			? composeHostIntegrations(input.hostIntegrations, mode === 'edit' && !ephemeral)
+			: undefined;
 		const resolveMarimoConfigEnv = async () => {
-			const contributors: MarimoConfigContributor[] = [
-				marimoNotebookDefaults,
-				marimoSharingDisabled,
-			];
+			const contributors: MarimoConfigContributor[] = [marimoNotebookDefaults];
+			if (host?.configs.length) {
+				const tables = await Promise.all(host.configs.map(async (config) => config(sessionId)));
+				for (const table of tables) contributors.push(() => table);
+			}
+			contributors.push(marimoSharingDisabled);
 			if (MODE_POLICY[mode].injectEditorConfig && userHome) {
 				contributors.push(() => ({
 					file_browser: { folders: [{ path: userHome.path, name: 'Personal files' }] },
@@ -2591,7 +2600,7 @@ async function startNotebookSessionOnce(
 				: '';
 			return mergeSessionEnv(
 				marimoConfigToSessionEnv(contributors),
-				marimoBrandDisplay(theme, css),
+				marimoBrandDisplay(theme, host?.css ? [css, host.css].filter(Boolean).join('\n') : css),
 			);
 		};
 
@@ -2631,6 +2640,7 @@ async function startNotebookSessionOnce(
 			}).then((layers) =>
 				composeSessionEnv({
 					...layers,
+					hostEnv: host?.env,
 					endpointDelivery: credentialsEndpoint !== undefined,
 				}),
 			);

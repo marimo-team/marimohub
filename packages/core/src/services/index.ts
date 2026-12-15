@@ -477,6 +477,7 @@ export type { AiSessionConfig, AiTokenClaims } from './ai/aiSessionConfig';
 export { isAnthropicBedrockModel } from './ai/bedrockModels';
 export {
 	assembleMarimoToml,
+	parseMarimoToml,
 	marimoConfigToSessionEnv,
 	marimoBrandDisplay,
 	marimoNotebookDefaults,

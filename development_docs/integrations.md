@@ -539,3 +539,29 @@ The suite executes the generated bootstrap in real Python and marimo processes a
 It covers marimo sessions, absent and old OTel packages, typed attributes, retries, partial acceptance, and bounded shutdown.
 OTel packages are test dependencies only. Compatibility cases install OTel 1.20.0 into disposable environments.
 CI enables this suite. Without `MARIMO_INTEGRATION_PYTHON`, tests are skipped.
+
+## Embedded notebook launches
+
+A trusted embedding host can supply `hostIntegrations` to the in-process
+`launchNotebookSession` API. These are code-defined defaults for that launch.
+They have no stored version, management route or secret resolution. Use
+organization or project integrations for administrator-managed configuration.
+
+```ts
+const hostIntegrations: HostIntegration[] = [
+	{ css: notebookStyles },
+	{ env: notebookDefaults },
+	{ editor: { config: () => loadPreferences(userId) } },
+	{ editor: { env: editorDefaults, config: (sessionId) => sessionConfig(sessionId) } },
+];
+```
+
+Common CSS is appended to deployment branding before project styles. Environment
+variables and TOML tables merge in registration order, with later values winning.
+Project variables and Hub-owned environment values take precedence over host
+defaults. Hub applies its sharing, home and AI policy after host TOML.
+
+Only a new persistent editor receives the `editor` contributions. Config callbacks
+can fetch preferences concurrently during provisioning. Reusing a running session
+keeps the original settings. Keep credentials and personal data out of shared CSS
+and environment defaults.

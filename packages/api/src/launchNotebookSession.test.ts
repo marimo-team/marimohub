@@ -13,7 +13,7 @@ import { launchNotebookSession } from './launchNotebookSession';
 import { startNotebookSession } from './routes/sessionStart';
 
 async function fixture() {
-	const { instance } = makeFakeSandbox();
+	const { instance, calls } = makeFakeSandbox();
 	const deps = makeTestDeps(await createInitializedBucket(), {
 		compute: fakeComputeFrom(instance),
 	});
@@ -57,7 +57,7 @@ async function fixture() {
 			return prepare(context);
 		});
 	};
-	return { input, instance, sessions: deps.services.sessions, duringExposure };
+	return { input, instance, calls, sessions: deps.services.sessions, duringExposure };
 }
 
 async function enableSavedPage(input: Awaited<ReturnType<typeof fixture>>['input']) {
@@ -70,6 +70,63 @@ async function enableSavedPage(input: Awaited<ReturnType<typeof fixture>>['input
 		ACTOR,
 	);
 }
+
+it.each(['edit', 'app', 'temporary'] as const)(
+	'applies host settings to a new %s without leaking editor preferences',
+	async (mode) => {
+		const { input, calls } = await fixture();
+		input.deps.policy.editorSandboxSharing = 'exclusive';
+		const preferences = vi.fn(async () => ({
+			display: { default_width: 'full' },
+			sharing: { html: true },
+			ai: { rules: 'overridden' },
+		}));
+		const launch = () =>
+			launchNotebookSession({
+				...input,
+				body: mode === 'temporary' ? { mode: 'edit', edit_intent: 'temporary' } : { mode },
+				hostIntegrations: [
+					{ css: '.first {}' },
+					{ env: { MARIMO_MANAGE_SCRIPT_METADATA: 'true', XDG_CONFIG_HOME: '/unexpected' } },
+					{ editor: { config: preferences } },
+					{
+						css: '.second {}',
+						editor: {
+							env: { EDITOR_ONLY: 'active' },
+							config: (id: SessionId) => ({ ai: { rules: id } }),
+						},
+					},
+				],
+			});
+		const first = await launch();
+		await first.completion;
+		const config = calls.writeFile.filter((file) => file.path.endsWith('/marimo/marimo.toml'));
+		expect(config).toHaveLength(1);
+		expect(config[0].content).toContain('html = false');
+		expect(config[0].content).toContain(
+			mode === 'edit' ? 'default_width = "full"' : 'default_width = "medium"',
+		);
+		expect(calls.setEnvVars).toContainEqual(
+			expect.objectContaining({
+				MARIMO_MANAGE_SCRIPT_METADATA: 'true',
+				XDG_CONFIG_HOME: '/tmp/marimohub-config',
+			}),
+		);
+		expect(calls.writeFile.find((file) => file.path.endsWith('/brand.css'))?.content).toContain(
+			'.first {}\n.second {}',
+		);
+		expect(config[0].content).toContain('custom_css');
+		const vars = Object.assign({}, ...calls.setEnvVars);
+		expect(vars.EDITOR_ONLY).toBe(mode === 'edit' ? 'active' : undefined);
+		if (mode === 'edit') {
+			expect(config[0].content).toContain(first.session_id);
+			const reuse = await launch();
+			await reuse.completion;
+			expect(reuse.reused).toBe(true);
+			expect(preferences).toHaveBeenCalledOnce();
+		} else expect(preferences).not.toHaveBeenCalled();
+	},
+);
 
 it('signals saved-page availability on host admission before readiness', async () => {
 	const { input, instance } = await fixture();

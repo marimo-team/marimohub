@@ -622,6 +622,14 @@ describe('composeSessionEnv', () => {
 		});
 		expect(layers).toEqual(original);
 	});
+	it('keeps project overrides and endpoint credential filtering above host defaults', () => {
+		const env = composeSessionEnv({
+			hostEnv: { COMMON: 'on', REGION: 'default', AWS_ACCESS_KEY_ID: 'static' },
+			integrationEnv: { vars: { REGION: 'project' }, files: [], attachments: [], warnings: [] },
+			endpointDelivery: true,
+		});
+		expect(env?.vars).toEqual({ COMMON: 'on', REGION: 'project' });
+	});
 	it('layers GitHub token variables over integrations, alone or beside WIF', () => {
 		const githubVars = {
 			MARIMOHUB_GITHUB_TOKEN_URL: 'https://hub.example/api/github/v1/token',
