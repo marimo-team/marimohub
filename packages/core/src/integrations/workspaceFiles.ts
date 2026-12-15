@@ -1,6 +1,25 @@
+import { BadRequestError, ResourceExhaustedError } from '../errors';
 import type { NotebookPaths } from '../paths';
 import type { Source } from '../schema';
-import { normalizeWorkspaceFilePath, workspaceSourcePolicy } from './remoteWorkspace';
+import {
+	normalizeWorkspaceFilePath,
+	workspaceSourcePolicy,
+	WORKSPACE_BUFFER_LIMIT,
+} from './remoteWorkspace';
+
+export function assertSourceBufferLimit(codeBytes: number, depsBytes: number) {
+	if (Math.max(codeBytes, depsBytes) > WORKSPACE_BUFFER_LIMIT)
+		throw new ResourceExhaustedError('Source files may not exceed 64 MiB');
+}
+
+export function assertNoFileDirectoryConflicts(paths: ReadonlySet<string>) {
+	for (const path of paths) {
+		for (let index = path.indexOf('/'); index !== -1; index = path.indexOf('/', index + 1)) {
+			if (paths.has(path.slice(0, index)))
+				throw new BadRequestError(`File conflicts with directory: ${path}`);
+		}
+	}
+}
 
 export function resolveNotebookWorkspace(nb: NotebookPaths, source: Source, generation?: string) {
 	const local = nb.workspaceAt(generation);

@@ -37,6 +37,24 @@ describe.each(['binary', 'ranges'])('%s sandbox transport', (mode) => {
 			: writeFileRanges(path, chunks, size, execute);
 	const data = Buffer.alloc(3 * 1024 * 1024 + 1, 255);
 
+	if (mode === 'ranges') {
+		it('keeps the old file when exec closes without a status before the rename', async () => {
+			await writeFile(path, 'old');
+			async function* source() {
+				yield Buffer.from('new');
+			}
+			await expect(
+				writeFileRanges(path, source(), 3, (command, input) =>
+					command.includes(' publish ')
+						? Promise.resolve({ success: true, stdout: '' })
+						: execute(command, input),
+				),
+			).rejects.toThrow('Incomplete sandbox restore');
+			expect(await readFile(path, 'utf8')).toBe('old');
+			expect(await readdir(root)).toEqual(["data's file"]);
+		});
+	}
+
 	it('round trips bytes across chunk boundaries', async () => {
 		await write(
 			(async function* () {

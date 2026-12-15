@@ -29,7 +29,11 @@ import { assertNotMoving, readNotebookMove } from './notebookMoveRecord';
 import { fileParts, putStreamFile, readWorkspaceBytes } from './streamFile';
 import { ResumableUploads } from './ResumableUploads';
 import type { WorkspaceLimits } from '../../integrations/remoteWorkspace';
-import { resolveNotebookWorkspace } from '../../integrations/workspaceFiles';
+import {
+	assertNoFileDirectoryConflicts,
+	assertSourceBufferLimit,
+	resolveNotebookWorkspace,
+} from '../../integrations/workspaceFiles';
 import { MetadataCache } from './metadataCache';
 import type { ReadConsistency } from './metadataCache';
 import { NotebookImportService } from './NotebookImportService';
@@ -2298,6 +2302,9 @@ function initialWorkspace(input: CreateNotebookInput, limits: WorkspaceLimits) {
 		open: file.open.bind(file),
 		digests: [] as string[],
 	}));
+	const codeBytes = byteLength(input.code);
+	const depsBytes = byteLength(input.deps ?? '');
+	assertSourceBufferLimit(codeBytes, depsBytes);
 	const seen = new Set<string>();
 	let total = 0;
 	const count = (path: string, size: number) => {
@@ -2314,10 +2321,11 @@ function initialWorkspace(input: CreateNotebookInput, limits: WorkspaceLimits) {
 		)
 			throw new ResourceExhaustedError('Initial files exceed workspace limits');
 	};
-	count(entryNotebook, byteLength(input.code));
-	count('pyproject.toml', byteLength(input.deps ?? ''));
+	count(entryNotebook, codeBytes);
+	count('pyproject.toml', depsBytes);
 	for (const file of workspaceFiles) count(file.path, file.bytes.length);
 	for (const file of streams) count(file.path, file.size);
+	assertNoFileDirectoryConflicts(seen);
 	return { entryNotebook, workspaceFiles, streams };
 }
 

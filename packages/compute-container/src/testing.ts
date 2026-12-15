@@ -87,6 +87,14 @@ export function containerCliContract(
 			},
 		);
 
+		it('keeps buffered transfers available for runners without a binary', () => {
+			const { runner } = createRecordingContainerRunner(defaultContainerCliHandler);
+			const sandbox = makeProvider({}, runner).create(SANDBOX_ID);
+			expect(sandbox.readFileStream).toBeUndefined();
+			expect(sandbox.writeFileStream).toBeUndefined();
+			expect(sandbox.readFileBounded).toBeTypeOf('function');
+		});
+
 		it('refuses to recreate a missing container for a streamed restore', async () => {
 			const { runner, calls } = createRecordingContainerRunner(defaultContainerCliHandler);
 			const sandbox = makeProvider({}, { ...runner, binary: 'unused-container-cli' }).create(

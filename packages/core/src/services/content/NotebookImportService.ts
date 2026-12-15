@@ -16,6 +16,7 @@ import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 import { sha256Hex } from '../../internal/sha256';
 import { readStored, NotebookMetaSchema, NotebookIdSchema, UserIdSchema } from '../../schema';
 import type { NotebookMeta } from '../../schema';
+import { assertNoFileDirectoryConflicts } from '../../integrations/workspaceFiles';
 import { parseWorkspaceArchive } from '../../integrations/workspaceArchive';
 import {
 	folderImportFileLimit,
@@ -435,11 +436,8 @@ export class NotebookImportService {
 				throw new BadRequestError(
 					`Exclude generated or Git metadata before importing: ${file.path}`,
 				);
-			const segments = file.path.split('/');
-			for (let index = 1; index < segments.length; index++)
-				if (paths.has(segments.slice(0, index).join('/')))
-					throw new BadRequestError(`File conflicts with directory: ${file.path}`);
 		}
+		assertNoFileDirectoryConflicts(paths);
 		if (files.length === 0) throw new BadRequestError('Folder contains no included files');
 		return files;
 	}

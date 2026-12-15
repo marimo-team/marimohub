@@ -1015,6 +1015,71 @@ describe('NotebookService', () => {
 		});
 	});
 
+	it.each([
+		['data', 'data/nested/file'],
+		['data/nested/file', 'data'],
+		['notebook.py/data'],
+		['pyproject.toml/data'],
+		['assets'],
+	])('rejects file/directory conflicts before claiming an ID for %s', async (...pathsToStream) => {
+		const id = createNotebookId();
+		const open = vi.fn(async function* () {
+			yield new Uint8Array(1);
+		});
+		await expect(
+			notebooks.createNotebook(
+				projectId,
+				{
+					title: 'Conflict',
+					description: '',
+					code: '',
+					workspaceFiles: [{ path: 'assets/icon', bytes: new Uint8Array(1) }],
+					workspaceStreams: pathsToStream.map((path) => ({ path, size: 1, open })),
+				},
+				ACTOR,
+				id,
+			),
+		).rejects.toThrow('File conflicts with directory');
+		expect(open).not.toHaveBeenCalled();
+		expect(await bucket.head(paths.project(projectId).notebook(id).source)).toBeNull();
+	});
+
+	it('rejects oversized source overlays even when large data streams are enabled', async () => {
+		const service = new NotebookService(
+			bucket,
+			catalog,
+			undefined,
+			sessions,
+			undefined,
+			undefined,
+			{
+				maxFiles: 10,
+				maxTotalBytes: 1024 ** 3,
+				maxFileBytes: 1024 ** 3,
+			},
+		);
+		const id = createNotebookId();
+		const open = vi.fn(async function* () {
+			yield new Uint8Array(1);
+		});
+		await expect(
+			service.createNotebook(
+				projectId,
+				{
+					title: 'Large',
+					description: '',
+					code: '',
+					deps: 'é'.repeat(32 * 1024 ** 2 + 1),
+					workspaceStreams: [{ path: 'data', size: 1, open }],
+				},
+				ACTOR,
+				id,
+			),
+		).rejects.toThrow('Source files may not exceed 64 MiB');
+		expect(open).not.toHaveBeenCalled();
+		expect(await bucket.head(paths.project(projectId).notebook(id).source)).toBeNull();
+	});
+
 	it('recovers a streamed create only with matching content, independent of chunk boundaries', async () => {
 		const id = createNotebookId();
 		let reads = 0;

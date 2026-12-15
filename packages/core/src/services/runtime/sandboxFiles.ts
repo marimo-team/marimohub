@@ -11,7 +11,12 @@ import {
 	workspaceDirectoryMarkerPath,
 } from '../../integrations/remoteWorkspace';
 import type { WorkspaceLimits } from '../../integrations/remoteWorkspace';
-import { putStreamFile, transferFile, readWorkspaceBytes } from '../content/streamFile';
+import {
+	bufferedStream,
+	putStreamFile,
+	transferFile,
+	readWorkspaceBytes,
+} from '../content/streamFile';
 import { batchByWeight } from '../../batching';
 import type { ByteBudget } from './byteBudget';
 import type { Bucket } from '../../ports/bucket';
@@ -437,7 +442,11 @@ export async function restoreWorkspace(
 	for (const file of streamed) {
 		await withRetry(() =>
 			largeTransfers.run(async () => {
-				const object = await bucket.getStream!(file.key);
+				let object = await bucket.getStream!(file.key);
+				if (object === undefined && limits.maxFileBytes <= WORKSPACE_BUFFER_LIMIT) {
+					const body = await readWorkspaceBytes(bucket, file.key, file.size, limits);
+					if (body) object = { ...body.object, body: bufferedStream(body.bytes) };
+				}
 				if (!object)
 					throw new Error(`Large workspace object unavailable for streaming: ${file.key}`);
 				try {
