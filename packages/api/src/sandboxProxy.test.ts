@@ -127,6 +127,30 @@ describe('authorizeProxyRequest', () => {
 		return { d, recorded, sessionReads };
 	}
 
+	it('releases a disconnected HTTP request while the initial session read is stalled', async () => {
+		const d = deps(ACTOR);
+		const app = createApi(d);
+		const started = Promise.withResolvers<void>();
+		const read = vi.spyOn(d.services.sessions, 'getSession').mockImplementation(() => {
+			started.resolve();
+			return new Promise<never>(() => {});
+		});
+		const controller = new AbortController();
+		const pending = app.request(`/proxy/${token}/`, { signal: controller.signal });
+		await Promise.race([started.promise, pending]);
+		expect(read).toHaveBeenCalledOnce();
+		controller.abort();
+		// The HTTP handler can reject or return an error. It must detach from the stalled read.
+		const settled = Promise.resolve(pending).then(
+			() => true,
+			() => true,
+		);
+		const nextTurn = new Promise<boolean>((resolve) => {
+			setImmediate(() => resolve(false));
+		});
+		expect(await Promise.race([settled, nextTurn])).toBe(true);
+	});
+
 	it('starts a cold session read while the suspension check is pending', async () => {
 		const { d, sessionReads } = recordedDeps();
 		const suspension = Promise.withResolvers<boolean>();
