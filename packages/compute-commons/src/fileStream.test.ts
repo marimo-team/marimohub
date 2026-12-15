@@ -1,0 +1,88 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, realpath, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { beforeEach, afterEach, it, expect, describe } from 'vitest';
+import { readBinaryFile, writeBinaryFile, readFileRanges, writeFileRanges } from './fileStream';
+
+function execute(command: string, input?: Uint8Array) {
+	const result = spawnSync('sh', ['-c', command], { input, maxBuffer: 4 * 1024 * 1024 });
+	return Promise.resolve({ success: result.status === 0, stdout: result.stdout.toString() });
+}
+
+describe.each(['binary', 'ranges'])('%s sandbox transport', (mode) => {
+	let root: string;
+	let path: string;
+	beforeEach(async () => {
+		root = await realpath(await mkdtemp(join(tmpdir(), 'hub-transfer-')));
+		path = join(root, "data's file");
+	});
+	afterEach(async () => rm(root, { recursive: true, force: true }));
+	const read = (size: number) =>
+		mode === 'binary'
+			? readBinaryFile(['python3'], path, size)
+			: readFileRanges(path, size, (cmd) => execute(cmd));
+	const write = (chunks: AsyncIterable<Uint8Array>, size: number) =>
+		mode === 'binary'
+			? writeBinaryFile(['python3'], path, chunks, size)
+			: writeFileRanges(path, chunks, size, execute);
+	const data = Buffer.alloc(3 * 1024 * 1024 + 1, 255);
+
+	it('round trips bytes across chunk boundaries', async () => {
+		await write(
+			(async function* () {
+				yield data.subarray(0, 45);
+				yield data.subarray(45);
+			})(),
+			data.length,
+		);
+		const parts = [];
+		for await (const chunk of read(data.length)) parts.push(chunk);
+		expect(Buffer.concat(parts).equals(data)).toBe(true);
+	});
+
+	it('cleans staging on an error after the last byte', async () => {
+		await writeFile(path, 'old');
+		await expect(
+			write(
+				(async function* () {
+					yield data;
+					throw new Error('checksum');
+				})(),
+				data.length,
+			),
+		).rejects.toThrow('checksum');
+		expect(await readFile(path, 'utf8')).toBe('old');
+		expect(await readdir(root)).toEqual(["data's file"]);
+	});
+	it('rejects equal-length replacements during capture', async () => {
+		await writeFile(path, data);
+		const collect = async () => {
+			let changed = false;
+			for await (const _chunk of read(data.length)) {
+				if (!changed) {
+					await rm(path);
+					await writeFile(path, data);
+					changed = true;
+				}
+			}
+		};
+		await expect(collect()).rejects.toThrow();
+	});
+	it('rejects symlink parents for both directions', async () => {
+		await writeFile(path, 'original');
+		await symlink(root, join(root, 'link'));
+		const original = path;
+		path = join(root, 'link', "data's file");
+		await expect(read(8).next()).rejects.toThrow();
+		await expect(
+			write(
+				(async function* () {
+					yield data;
+				})(),
+				data.length,
+			),
+		).rejects.toThrow();
+		expect(await readFile(original, 'utf8')).toBe('original');
+	});
+});

@@ -234,6 +234,10 @@ export interface SandboxInstance {
 	readFile(path: string): Promise<ReadFileResult>;
 	/** Reject symlinks/nonregular files; cap transport bytes and cancel on deadline/overflow. */
 	readFileBounded?(path: string, options: BoundedReadOptions): Promise<ReadFileResult>;
+	/** Reject unsafe or changing files and check for late errors before ending the iterator. */
+	readFileStream?(path: string, size: number): AsyncIterable<Uint8Array>;
+	/** Stage beside the destination and replace only after clean EOF and an exact size match. */
+	writeFileStream?(path: string, chunks: AsyncIterable<Uint8Array>, size: number): Promise<void>;
 	/**
 	 * Up to 16 paths, with the single-file safety checks and results in input order.
 	 * Enforce maxTotalBytes and the shared deadline before returning any successful batch.

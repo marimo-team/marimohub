@@ -48,6 +48,7 @@
  * the caller's cluster, so CKS deployments must keep `runnerId` set (the
  * config layer defaults it).
  */
+import { readFileRanges, writeFileRanges } from '@marimo-hub/compute-commons/node';
 import {
 	CWSandboxConfigurationError,
 	CWSandboxFailedError,
@@ -1104,6 +1105,12 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 		return iterableToStream(proc.stdout);
 	}
 
+	readFileStream(path: string, size: number) {
+		return readFileRanges(path, size, this.exec.bind(this));
+	}
+	writeFileStream(path: string, chunks: AsyncIterable<Uint8Array>, size: number) {
+		return writeFileRanges(path, chunks, size, this.execInput.bind(this));
+	}
 	async readFileBounded(path: string, options: BoundedReadOptions): Promise<ReadFileResult> {
 		return readBoundedFile(path, options, (command, limits) => this.exec(command, limits));
 	}

@@ -3,6 +3,7 @@
  * State stays in the selected engine, so operations re-resolve containers by name
  * and teardown continues to work across server restarts.
  */
+import { readBinaryFile, writeBinaryFile } from '@marimo-hub/compute-commons/node';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { START_PROCESS, KILL_PROCESS } from './process';
@@ -107,6 +108,7 @@ interface ContainerSandboxProcess extends SandboxProcess {
  * hermetic while production spawns the selected engine binary on PATH.
  */
 export interface ContainerRunner {
+	readonly binary?: string;
 	run(
 		args: string[],
 		options?: { stdin?: string | Uint8Array; timeout?: number; maxOutputBytes?: number },
@@ -115,6 +117,7 @@ export interface ContainerRunner {
 
 export function spawnContainerRunner(bin: string): ContainerRunner {
 	return {
+		binary: bin,
 		run(args, options) {
 			return new Promise((resolve) => {
 				const child = spawn(bin, args);
@@ -311,6 +314,20 @@ class ContainerSandboxInstance implements SandboxInstance {
 		});
 	}
 
+	async *readFileStream(path: string, size: number) {
+		if (!this.runner.binary) throw new Error('Container runner does not support binary transfers');
+		yield* readBinaryFile([this.runner.binary, 'exec', this.name, 'python3'], path, size);
+	}
+	async writeFileStream(path: string, chunks: AsyncIterable<Uint8Array>, size: number) {
+		if (!this.runner.binary) throw new Error('Container runner does not support binary transfers');
+		await this.ensure();
+		await writeBinaryFile(
+			[this.runner.binary, 'exec', '-i', this.name, 'python3'],
+			path,
+			chunks,
+			size,
+		);
+	}
 	async readFileBounded(path: string, options: BoundedReadOptions): Promise<ReadFileResult> {
 		return readBoundedFile(path, options, (command, limits) => this.exec(command, limits));
 	}

@@ -1,6 +1,11 @@
 /** Native kernel Pods with exec or HTTP control. Reconnect uses the sandbox ID to find the same Pod. */
 import { requestSandboxAgent } from '@marimo-hub/compute-commons/agent';
-import { deriveAgentToken, validateAgentSecret } from '@marimo-hub/compute-commons/node';
+import {
+	readFileRanges,
+	writeFileRanges,
+	deriveAgentToken,
+	validateAgentSecret,
+} from '@marimo-hub/compute-commons/node';
 import { isIP } from 'node:net';
 import { isRecord } from '@marimo-hub/core/validation';
 import {
@@ -702,6 +707,12 @@ class KubernetesSandboxInstance implements SandboxInstance {
 		});
 	}
 
+	readFileStream(path: string, size: number) {
+		return readFileRanges(path, size, this.exec.bind(this));
+	}
+	writeFileStream(path: string, chunks: AsyncIterable<Uint8Array>, size: number) {
+		return writeFileRanges(path, chunks, size, this.execInput.bind(this));
+	}
 	async readFileBounded(path: string, options: BoundedReadOptions): Promise<ReadFileResult> {
 		return readBoundedFile(path, options, (command, limits) => this.exec(command, limits));
 	}
