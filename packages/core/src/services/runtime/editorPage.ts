@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { LocalPublicationVersion } from '../../schema';
 import { withDeadline } from '../../async';
 import { MARIMO_PORT } from '../../constants';
 import { logOperationalError } from '../../operationalLog';
@@ -35,6 +36,31 @@ export const EditorPageSchema = z.object({
 	html: z.string().min(1),
 });
 export type EditorPage = z.infer<typeof EditorPageSchema>;
+
+export function fitsEditorPageLimit(text: string): boolean {
+	// Each UTF-16 code unit needs at most three UTF-8 bytes. Avoid a buffer on the launch path.
+	return (
+		text.length * 3 <= MAX_EDITOR_PAGE_BYTES ||
+		(text.length <= MAX_EDITOR_PAGE_BYTES &&
+			new TextEncoder().encode(text).length <= MAX_EDITOR_PAGE_BYTES)
+	);
+}
+
+export function matchingStarterPage(
+	publication: LocalPublicationVersion | undefined,
+	page?: EditorPage,
+): EditorPage | undefined {
+	if (
+		!publication?.starter_sha256 ||
+		publication.page_snapshot ||
+		publication.session_snapshot ||
+		publication.html_snapshot ||
+		publication.starter_sha256 !== page?.source_sha256
+	)
+		return;
+	const parsed = EditorPageSchema.safeParse(page);
+	if (parsed.success && fitsEditorPageLimit(parsed.data.html)) return parsed.data;
+}
 
 /**
  * The session shape marimo's mount accepts. It rejects any other value and renders an error
@@ -287,7 +313,7 @@ export async function captureEditorPage(
 			return;
 		}
 		const page = JSON.stringify(buildEditorPage(reply));
-		if (new TextEncoder().encode(page).byteLength > MAX_EDITOR_PAGE_BYTES) {
+		if (!fitsEditorPageLimit(page)) {
 			count({ outcome: 'skipped', reason: 'page_too_large' });
 			return;
 		}

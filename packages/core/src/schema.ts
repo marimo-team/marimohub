@@ -640,6 +640,11 @@ export const PublicationArtifactSchema = z.object({
 export const LocalPublicationVersionSchema = z.object({
 	version_id: VersionIdSchema,
 	content_updated_at: utcTimestamp().optional(),
+	// The initial source or first seed of an empty notebook, before its first capture.
+	starter_sha256: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/)
+		.optional(),
 	html_snapshot: PublicationArtifactSchema.optional(),
 	session_snapshot: PublicationArtifactSchema.optional(),
 	// The marimo editor page for this source, served while a sandbox starts.

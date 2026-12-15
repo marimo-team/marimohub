@@ -375,7 +375,7 @@ export type {
 	SessionScopedAction,
 } from './authorization/actions';
 export { signProxyToken, verifyProxyToken } from './runtime/proxyToken';
-export { renderEditorPage } from './runtime/editorPage';
+export { matchingStarterPage, renderEditorPage } from './runtime/editorPage';
 export {
 	editorPageGrantCookie,
 	editorPageGrantFromCookies,

@@ -596,6 +596,11 @@ while an editor sandbox starts ([instant notebook preview](./instant-notebook-pr
 and session capture sidecars. The descriptor never appears in `version.json` or
 the API.
 
+An optional `starter_sha256` on the local publication version lets an embedding
+host match its own starter template without downloading code. Only the current
+version qualifies. A session capture removes the digest from that version.
+The host template itself is never stored in the bucket.
+
 ### Per-user session index
 
 `SessionService` owns `_system/session-index/users/{encoded-user-id}.json`.

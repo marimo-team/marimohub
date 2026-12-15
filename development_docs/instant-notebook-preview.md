@@ -6,9 +6,8 @@ Once connected, the same editor can run cells.
 ## Configuration
 
 Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` and `MARIMOHUB_COMPUTE_ASSET_URL`.
-Use marimo 0.26.0 or later. A persistent editor becomes eligible after its first
-successful page capture. Apps, temporary editors, preview sessions, and Git-synced
-notebooks follow normal startup.
+Use marimo 0.26.0 or later. Persistent editors normally need a saved page.
+Apps, temporary editors, preview sessions, and Git-synced notebooks follow normal startup.
 
 - **Built-in proxy.** Set `MARIMOHUB_SANDBOX_EXPOSURE=proxy`.
 - **Isolated sandbox origins.** Pass `hostServesRootEditorPage: true` to
@@ -16,6 +15,20 @@ notebooks follow normal startup.
   request before reading the page. Render it at the sandbox root with
   `renderEditorPage(page, session, '/', assetUrl)`. Fall back to live startup
   if the page is missing or incompatible.
+
+## Preview a new notebook
+
+For local notebooks created with a host-assigned ID, supply a trusted, prebuilt
+`EditorPage` as `hostEditorPage` to `launchNotebookSession`. Pass the same template to
+`notebooks.getEditorPage(projectId, notebookId, hostEditorPage)`. Keep user settings,
+credentials and outputs out of the shared template. Authenticate and personalize
+each response as for a saved page.
+
+The template’s `source_sha256` must match the exact UTF-8 source at creation or the
+first code update to an empty notebook. Hub checks the current publication again
+when serving the page. A source edit or session capture retires the starter, even
+when capture produced no page. Imported workspaces and notebooks with dependencies
+skip the starter. The built-in proxy continues to serve only captured pages.
 
 ## From save to live editor
 
