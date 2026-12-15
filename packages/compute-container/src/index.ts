@@ -209,6 +209,8 @@ let procSeq = 0;
 class ContainerSandboxInstance implements SandboxInstance {
 	readonly supportsBucketMount = false;
 	private readonly name: string;
+	readonly readFileStream?: SandboxInstance['readFileStream'];
+	readonly writeFileStream?: SandboxInstance['writeFileStream'];
 	private started = false;
 	private readonly hostPorts = new Map<number, number>();
 
@@ -220,6 +222,16 @@ class ContainerSandboxInstance implements SandboxInstance {
 		private readonly existingOnly = false,
 	) {
 		this.name = `${NAME_PREFIX}${id}`;
+		const { binary } = runner;
+		if (binary) {
+			this.readFileStream = (path, size) =>
+				readBinaryFile([binary, 'exec', this.name, 'python3'], path, size);
+			this.writeFileStream = async (path, chunks, size) => {
+				// Retrying one file in a new container would silently lose the rest of the workspace.
+				await this.ensure({ allowCreate: !this.started });
+				await writeBinaryFile([binary, 'exec', '-i', this.name, 'python3'], path, chunks, size);
+			};
+		}
 	}
 
 	/** Ensure the container exists and is running; create it (idempotently) if not. */
@@ -319,21 +331,6 @@ class ContainerSandboxInstance implements SandboxInstance {
 		});
 	}
 
-	async *readFileStream(path: string, size: number) {
-		if (!this.runner.binary) throw new Error('Container runner does not support binary transfers');
-		yield* readBinaryFile([this.runner.binary, 'exec', this.name, 'python3'], path, size);
-	}
-	async writeFileStream(path: string, chunks: AsyncIterable<Uint8Array>, size: number) {
-		if (!this.runner.binary) throw new Error('Container runner does not support binary transfers');
-		// Retrying one file in a new container would silently lose the rest of the workspace.
-		await this.ensure({ allowCreate: !this.started });
-		await writeBinaryFile(
-			[this.runner.binary, 'exec', '-i', this.name, 'python3'],
-			path,
-			chunks,
-			size,
-		);
-	}
 	async readFileBounded(path: string, options: BoundedReadOptions): Promise<ReadFileResult> {
 		return readBoundedFile(path, options, (command, limits) => this.exec(command, limits));
 	}

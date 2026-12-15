@@ -3251,6 +3251,48 @@ describe('large workspace transfers', () => {
 		expect(await stored('large')).toBe('old');
 		expect(await stored('other')).toBe('preserve');
 	});
+	it('uses a size-checked buffered GET when the provider cannot stream a default-sized file', async () => {
+		const bucket = new MemoryBucket();
+		const { instance, calls } = makeFakeSandbox();
+		const data = new Uint8Array(part.length + 1);
+		data[part.length] = 42;
+		await bucket.put('workspace/data', data);
+		Object.assign(bucket, { getStream: vi.fn().mockResolvedValue(undefined) });
+		let lastByte: number | undefined;
+		instance.writeFileStream = async (path, chunks) => {
+			expect(path).toBe('/workspace/data');
+			for await (const chunk of chunks) lastByte = chunk.at(-1);
+		};
+		const result = await restoreWorkspace(instance, bucket, 'workspace/', MOUNT, {
+			requireComplete: true,
+		});
+		expect(result).toEqual({ objectCount: 1, bytes: data.length });
+		expect(calls.writeFiles).toHaveLength(0);
+		expect(lastByte).toBe(42);
+	});
+
+	it.each(['missing', 'unbounded'] as const)(
+		'avoids buffered GETs for %s objects',
+		async (reason) => {
+			const bucket = new MemoryBucket();
+			const { instance } = makeFakeSandbox();
+			await bucket.put('workspace/data', new Uint8Array(part.length + 1));
+			Object.assign(bucket, { getStream: async () => (reason === 'missing' ? null : undefined) });
+			const get = vi.spyOn(bucket, 'get');
+			instance.writeFileStream = vi.fn();
+			await expect(
+				restoreWorkspace(instance, bucket, 'workspace/', MOUNT, {
+					requireComplete: true,
+					limits:
+						reason === 'missing'
+							? WORKSPACE_LIMITS
+							: { ...WORKSPACE_LIMITS, maxFileBytes: WORKSPACE_FILE_BYTES_CEILING },
+				}),
+			).rejects.toThrow('unavailable for streaming');
+			expect(get).not.toHaveBeenCalled();
+		},
+	);
+
 	it('cancels storage when the sandbox disappears before reading', async () => {
 		const { instance } = makeFakeSandbox();
 		const bucket = new MemoryBucket();

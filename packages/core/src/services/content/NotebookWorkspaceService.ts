@@ -1,5 +1,5 @@
 import { exactByteCount } from '../../ports/bucket';
-import { assertWorkspaceStorage, readWorkspaceBytes } from './streamFile';
+import { assertWorkspaceStorage, bufferedStream, readWorkspaceBytes } from './streamFile';
 import { ResumableUploads, uploadStatus } from './ResumableUploads';
 import { KeyedSerialQueue } from '../../concurrency';
 import { z } from 'zod';
@@ -29,6 +29,7 @@ import { VersionId } from '../../ids';
 import type { NotebookId, ProjectId, UserId } from '../../ids';
 
 import {
+	assertSourceBufferLimit,
 	normalizeWorkspaceDirectoryInput,
 	normalizeWorkspacePathInput,
 	resolveNotebookWorkspace,
@@ -373,13 +374,7 @@ export class NotebookWorkspaceService {
 			if (this.bucket.getStream && requireLength)
 				throw new ResourceExhaustedError('Workspace file requires a streaming length');
 			const { item, bytes } = await this.readBytes(key, relative);
-			const body = new ReadableStream<Uint8Array>({
-				start(controller) {
-					controller.enqueue(bytes);
-					controller.close();
-				},
-			});
-			return { item, body, size: bytes.byteLength };
+			return { item, body: bufferedStream(bytes), size: bytes.byteLength };
 		}
 		if (!object) throw new NotFoundError(`Workspace file ${relative} not found`);
 		try {
@@ -1051,8 +1046,7 @@ export class NotebookWorkspaceService {
 	) {
 		this.checkFileSize(codeBytes);
 		this.checkFileSize(depsBytes);
-		if (Math.max(codeBytes, depsBytes) > WORKSPACE_BUFFER_LIMIT)
-			throw new ResourceExhaustedError('Source files may not exceed 64 MiB');
+		assertSourceBufferLimit(codeBytes, depsBytes);
 		// Replacing the two source files can only increase workspace usage if their sum grows.
 		if (codeBytes + depsBytes <= previousBytes) return;
 		const sourceSizes = new Map([

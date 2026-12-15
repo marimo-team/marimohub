@@ -153,6 +153,7 @@ if action == 'cancel':
     cancel(tmp)
 elif action == 'publish':
     publish(tmp, expected)
+    print('published')
 else:
     offset = int(action)
     flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_APPEND
@@ -230,11 +231,14 @@ export async function writeFileRanges(
 			}
 		}
 		if (used || !size) await send();
-		if (
-			offset !== size ||
-			!(await execInput(`${command} publish ${shellQuote(version)}`, new Uint8Array(), limits))
-				.success
-		)
+		if (offset !== size) throw new Error('Incomplete sandbox restore');
+		// Kubernetes exec can report success on socket close without a terminal status.
+		const result = await execInput(
+			`${command} publish ${shellQuote(version)}`,
+			new Uint8Array(),
+			limits,
+		);
+		if (!result.success || result.stdout.trim() !== 'published')
 			throw new Error('Incomplete sandbox restore');
 	} catch (error) {
 		await execInput(`${command} cancel -`, new Uint8Array(), limits).catch(() => {});

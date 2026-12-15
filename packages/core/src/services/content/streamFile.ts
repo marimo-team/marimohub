@@ -114,6 +114,15 @@ export async function putStreamFile(
 	return bucket.put(key, await collectBytes(chunks, size), options);
 }
 
+export function bufferedStream(bytes: Uint8Array) {
+	return new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(bytes);
+			controller.close();
+		},
+	});
+}
+
 // A stale LIST or HEAD must not turn a small buffered read into a large GET.
 export async function readWorkspaceBytes(
 	bucket: Bucket,
