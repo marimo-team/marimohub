@@ -9,6 +9,7 @@
  * in-memory adapters honor. Verify support on a target store with
  * `verifyConditionalWrites()` (run at boot by apps/server).
  */
+import { chunk } from '@marimo-hub/core/batching';
 import { asRecord } from '@marimo-hub/core/validation';
 import { Readable } from 'node:stream';
 import { Agent as HttpAgent } from 'node:http';
@@ -92,12 +93,6 @@ function isPreconditionFailed(err: unknown): boolean {
 
 function isConditionalRequestConflict(err: unknown): boolean {
 	return asRecord(err)?.name === 'ConditionalRequestConflict';
-}
-
-function* chunk<T>(items: T[], size: number): Generator<T[]> {
-	for (let i = 0; i < items.length; i += size) {
-		yield items.slice(i, i + size);
-	}
 }
 
 function requestTimeoutError() {
@@ -435,7 +430,6 @@ export class S3Storage implements Bucket {
 			// object does not block retention cleanup; request failures and timeouts stop the loop.
 			const errors: { Key?: string; Code?: string; Message?: string }[] = [];
 			for (const batch of chunk(key, 1000)) {
-				if (batch.length === 0) continue;
 				const res = await this.request((abortSignal) =>
 					this.client.send(
 						new DeleteObjectsCommand({

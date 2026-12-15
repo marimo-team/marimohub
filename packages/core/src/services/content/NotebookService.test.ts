@@ -1115,6 +1115,36 @@ describe('NotebookService', () => {
 	});
 
 	describe('listWorkspaceFiles', () => {
+		it('rejects oversized listings before fetching the next page or reading files', async () => {
+			const created = await notebooks.createNotebook(
+				projectId,
+				{ title: 'NB', description: 'D', code: 'print(1)' },
+				ACTOR,
+			);
+			const nb = paths.project(projectId).notebook(created.id);
+			const key = nb.workspaceFile('data.bin');
+			await bucket.put(key, 'x');
+			const list = bucket.list.bind(bucket);
+			const pages = vi.spyOn(bucket, 'list').mockImplementation(async (options) => {
+				const page = await list(options);
+				if (options?.prefix !== nb.workspacePrefix) return page;
+				return {
+					...page,
+					objects: page.objects.map((item) => ({ ...item, size: Number.MAX_SAFE_INTEGER })),
+					truncated: !options.cursor,
+					cursor: options.cursor ? undefined : 'next',
+				};
+			});
+			const get = vi.spyOn(bucket, 'get');
+			await expect(notebooks.listWorkspaceFiles(projectId, created.id)).rejects.toThrow(
+				'too large to buffer',
+			);
+			expect(
+				pages.mock.calls.filter(([options]) => options?.prefix === nb.workspacePrefix),
+			).toHaveLength(1);
+			expect(get.mock.calls.some(([path]) => path === key)).toBe(false);
+		});
+
 		it('returns every workspace file with a path relative to the workspace root', async () => {
 			const created = await notebooks.createNotebook(
 				projectId,
@@ -3699,6 +3729,24 @@ describe('NotebookService', () => {
 			expect(uploads).toHaveBeenCalledTimes(BUCKET_SCAN_CONCURRENCY + 1);
 			expect(peak).toBe(BUCKET_SCAN_CONCURRENCY);
 			expect(active).toBe(0);
+		});
+
+		it('reports the rotation position after advancing and wrapping', async () => {
+			const { ids } = await gcFixture(3);
+			const metrics = { increment: vi.fn(), gauge: vi.fn() };
+			const service = new NotebookService(bucket, catalog, metrics);
+			for (const [index, position] of [
+				[0, 2],
+				[2, 1],
+			]) {
+				await bucket.put(
+					'_system/notebook-gc-cursor.json',
+					JSON.stringify({ after: `${projectId}/${ids[index]}` }),
+				);
+				metrics.gauge.mockClear();
+				await service.sweepDeletedNotebooks();
+				expect(metrics.gauge).toHaveBeenCalledWith('notebook_gc.rotation.position', position);
+			}
 		});
 
 		it('revisits the completed batch after a failed cursor checkpoint and restart', async () => {

@@ -19,6 +19,7 @@
  * service-account JWT exchanged for an access token (cached), or an injected token
  * provider (e.g. the GCE/GKE metadata server) / static token.
  */
+import { chunk } from '@marimo-hub/core/batching';
 import { SingleFlight } from '@marimo-hub/core/cache';
 import { isRecord, isStringRecord } from '@marimo-hub/core/validation';
 import { importPKCS8, SignJWT } from 'jose';
@@ -137,12 +138,6 @@ function isGcsObjectResource(value: unknown): value is GcsObjectResource {
 function parseObjectResource(value: unknown): GcsObjectResource {
 	if (!isGcsObjectResource(value)) throw new Error('Malformed GCS object metadata');
 	return value;
-}
-
-function chunk<T>(items: T[], size: number): T[][] {
-	const out: T[][] = [];
-	for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
-	return out;
 }
 
 export class GcsStorage implements Bucket {

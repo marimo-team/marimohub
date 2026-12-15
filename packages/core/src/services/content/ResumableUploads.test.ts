@@ -22,6 +22,27 @@ function setup() {
 	return { bucket, service };
 }
 describe('resumable workspace uploads', () => {
+	it('stops listing as soon as an active upload blocks a move', async () => {
+		const bucket = new MemoryBucket();
+		const uploads = new ResumableUploads(bucket, 'uploads/');
+		await uploads.start(
+			{
+				path: 'file.bin',
+				size: 1,
+				content_type: 'application/octet-stream',
+				create_only: false,
+			},
+			actor,
+			100,
+		);
+		const list = bucket.list.bind(bucket);
+		const pages = vi
+			.spyOn(bucket, 'list')
+			.mockImplementation((options) => list({ ...options, limit: 1 }));
+		await expect(uploads.assertReadyForMove()).rejects.toThrow('Finish or cancel');
+		expect(pages).toHaveBeenCalledOnce();
+	});
+
 	it('does not carry stale upload reservations into the destination', async () => {
 		const bucket = new MemoryBucket();
 		const source = new ResumableUploads(bucket, 'source/uploads/');

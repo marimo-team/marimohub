@@ -1,3 +1,4 @@
+import { chunk } from '@marimo-hub/core/batching';
 import { requestSandboxAgent } from '@marimo-hub/compute-commons/agent';
 import { validateAgentSecret } from '@marimo-hub/compute-commons/node';
 import { randomUUID } from 'node:crypto';
@@ -187,22 +188,15 @@ async function findOwnedTasks(
 	config: FargateConfig,
 	sandboxId?: SandboxId,
 ): Promise<FargateTask[]> {
-	const arns: string[] = [];
-	const seenArns = new Set<string>();
+	const arns = new Set<string>();
 	let nextToken: string | undefined;
 	do {
 		const page = await client.listTasks(config.cluster, config.owner, nextToken);
-		for (const arn of page.taskArns ?? []) {
-			if (!seenArns.has(arn)) {
-				seenArns.add(arn);
-				arns.push(arn);
-			}
-		}
+		for (const arn of page.taskArns ?? []) arns.add(arn);
 		nextToken = page.nextToken;
 	} while (nextToken);
 	const tasks: FargateTask[] = [];
-	for (let offset = 0; offset < arns.length; offset += 100) {
-		const requested = arns.slice(offset, offset + 100);
+	for (const requested of chunk(arns, 100)) {
 		const described = await client.describeTasks(config.cluster, requested, true);
 		if (described.failures && described.failures.length > 0) {
 			throw new Error(

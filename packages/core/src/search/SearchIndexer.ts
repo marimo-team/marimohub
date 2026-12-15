@@ -1,3 +1,5 @@
+import { pruneSearchObjects } from './cleanup';
+import { chunk } from '../batching';
 import type { Snapshot } from '../schema';
 import type { Metrics } from '../ports/metrics';
 import { noopMetrics } from '../ports/metrics';
@@ -47,7 +49,6 @@ type IncrementalSearchSource = SearchSource & {
 
 const MAX_TICK_STEPS = 32;
 const TICK_BUDGET_MS = 100;
-const CLEANUP_DELETE_BATCH_SIZE = 10;
 
 type Embedding = NonNullable<SearchDocument['embedding']>;
 
@@ -380,11 +381,9 @@ export class SearchIndexer {
 			if (group) group.push(doc);
 			else pending.set(doc.text, [doc]);
 		}
-		const missing = [...pending.keys()];
 		let partial = false;
-		for (let offset = 0; offset < missing.length; offset += MAX_EMBEDDING_BATCH_SIZE) {
+		for (const batch of chunk(pending.keys(), MAX_EMBEDDING_BATCH_SIZE)) {
 			signal.throwIfAborted();
-			const batch = missing.slice(offset, offset + MAX_EMBEDDING_BATCH_SIZE);
 			try {
 				const vectors = await embedWithDeadline(provider, batch, { timeoutMs: 2000, signal });
 				batch.forEach((text, i) => {
@@ -502,32 +501,18 @@ export class SearchIndexer {
 		await this.index.prune?.(scope, signal);
 		signal.throwIfAborted();
 		if (!object || !state) return;
-		const pages = await this.bucket.list({ prefix: paths.pages, limit: 100 });
-		signal.throwIfAborted();
-		const expired = pages.objects.filter(
-			(page) =>
-				Date.now() - page.uploaded.getTime() > 24 * 3_600_000 &&
-				!state.pages.some((id) => page.key === paths.page(id)),
-		);
-		if (expired.length === 0) return;
-		signal.throwIfAborted();
-		try {
-			await this.bucket.put(
-				paths.checkpoint,
-				encodeCheckpoint({ ...state, generation: crypto.randomUUID() }),
-				{ onlyIfEtagMatches: object.etag },
-			);
-		} catch (error) {
-			if (error instanceof PreconditionFailedError) return;
-			throw error;
-		}
-		for (let offset = 0; offset < expired.length; offset += CLEANUP_DELETE_BATCH_SIZE) {
-			signal.throwIfAborted();
-			await this.bucket.delete(
-				expired.slice(offset, offset + CLEANUP_DELETE_BATCH_SIZE).map((page) => page.key),
-			);
-		}
-		signal.throwIfAborted();
+		await pruneSearchObjects({
+			bucket: this.bucket,
+			prefix: paths.pages,
+			retain: null,
+			signal,
+			fence: () =>
+				this.bucket.put(
+					paths.checkpoint,
+					encodeCheckpoint({ ...state, generation: crypto.randomUUID() }),
+					{ onlyIfEtagMatches: object.etag },
+				),
+		});
 	}
 }
 

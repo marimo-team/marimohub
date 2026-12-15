@@ -52,7 +52,7 @@ export function cosineSimilarity(a: readonly number[], b: readonly number[]): nu
 
 /** Positive-similarity documents in the query's embedding space, most similar first. */
 export function topKBySimilarity(
-	documents: readonly SearchDocument[],
+	documents: Iterable<SearchDocument>,
 	embedding: NonNullable<SearchDocument['embedding']>,
 	k: number,
 ): SearchDocument[] {
@@ -91,19 +91,25 @@ export function selectSearchCandidates(
 ): { documents: SearchDocument[]; partial: boolean } {
 	const admitted = (d: SearchDocument) => !kinds || kinds.includes(d.kind);
 	const lexical: SearchDocument[] = [];
+	const matched = embedding ? new Set<SearchDocument>() : undefined;
+	let overflow = false;
 	for (const document of keyword) {
 		if (!admitted(document)) continue;
-		if (!embedding && lexical.length === MAX_SEARCH_CANDIDATES)
-			return { documents: lexical, partial: true };
-		lexical.push(document);
+		// Even matches beyond the cutoff must be excluded from semantic retrieval.
+		matched?.add(document);
+		if (lexical.length < MAX_SEARCH_CANDIDATES) lexical.push(document);
+		else {
+			overflow = true;
+			if (!embedding) break;
+		}
 	}
-	if (!embedding) return { documents: lexical, partial: false };
-	const matched = new Set(lexical);
-	const semantic = topKBySimilarity(
-		documents.filter((d) => admitted(d) && !matched.has(d)),
-		embedding,
-		MAX_SEARCH_CANDIDATES,
-	);
+	if (!embedding) return { documents: lexical, partial: overflow };
+	function* unmatched() {
+		for (const document of documents) {
+			if (admitted(document) && !matched!.has(document)) yield document;
+		}
+	}
+	const semantic = topKBySimilarity(unmatched(), embedding, MAX_SEARCH_CANDIDATES);
 	const semanticCount = Math.min(
 		semantic.length,
 		Math.max(MAX_SEARCH_CANDIDATES / 2, MAX_SEARCH_CANDIDATES - lexical.length),
@@ -111,6 +117,6 @@ export function selectSearchCandidates(
 	const lexicalCount = Math.min(lexical.length, MAX_SEARCH_CANDIDATES - semanticCount);
 	return {
 		documents: [...lexical.slice(0, lexicalCount), ...semantic.slice(0, semanticCount)],
-		partial: lexical.length > lexicalCount,
+		partial: overflow || lexical.length > lexicalCount,
 	};
 }

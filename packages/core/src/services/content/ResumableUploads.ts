@@ -17,11 +17,12 @@ import type { Bucket, BucketObject, BucketMultipartOptions } from '../../ports/b
 import { readStored, StoredObjectError } from '../../schema';
 import { UPLOAD_PART_BYTES, UploadStatusSchema } from '../../uploads';
 import { withCasRetry } from '../catalog/cas';
-import { deleteByPrefix, listAllObjects } from '../catalog/storage';
+import { deleteByPrefix, iterateBucketPages } from '../catalog/storage';
 
 export const UPLOAD_RETENTION_MS = 24 * 60 * 60 * 1000;
 const RECEIPT_RETENTION_MS = 7 * UPLOAD_RETENTION_MS;
 const MAX_ACTIVE_UPLOADS = 16;
+const UploadIdSchema = z.uuid();
 const UploadPartSchema = z.object({
 	number: z.number().int().positive(),
 	sha256: z.string().regex(/^[0-9a-f]{64}$/),
@@ -29,7 +30,7 @@ const UploadPartSchema = z.object({
 	etag: z.string().min(1).optional(),
 });
 export const UploadRecordSchema = z.object({
-	id: z.uuid(),
+	id: UploadIdSchema,
 	path: z.string(),
 	size: z.number().int().nonnegative(),
 	part_size: z.number().int().positive(),
@@ -48,7 +49,7 @@ export const UploadRecordSchema = z.object({
 export type UploadRecord = z.infer<typeof UploadRecordSchema>;
 export const UploadIndexSchema = z.object({
 	uploads: z
-		.array(z.object({ id: z.uuid(), size: z.number(), expires_at: z.number() }))
+		.array(z.object({ id: UploadIdSchema, size: z.number(), expires_at: z.number() }))
 		.max(MAX_ACTIVE_UPLOADS),
 });
 
@@ -72,14 +73,21 @@ function partSize(record: UploadRecord, number: number) {
 
 /** Each owner supplies a scoped prefix; no key or backend upload ID comes from a client. */
 export class ResumableUploads {
+	private recordPages() {
+		// Receipts live at the root. Roll up the staged parts under each upload ID.
+		return iterateBucketPages(this.bucket, { prefix: this.prefix, delimiter: '/' });
+	}
+
 	async assertReadyForMove(): Promise<void> {
-		for (const object of await listAllObjects(this.bucket, this.prefix)) {
-			if (!object.key.endsWith('.json') || object.key === `${this.prefix}index.json`) continue;
-			const head = await this.bucket.get(object.key);
-			if (!head) continue;
-			const upload = await readStored(UploadRecordSchema, head, head.key);
-			if (upload.status === 'uploading' || upload.status === 'publishing')
-				throw new ConflictError('Finish or cancel workspace uploads before moving');
+		for await (const page of this.recordPages()) {
+			for (const object of page.objects) {
+				if (!object.key.endsWith('.json') || object.key === `${this.prefix}index.json`) continue;
+				const head = await this.bucket.get(object.key);
+				if (!head) continue;
+				const upload = await readStored(UploadRecordSchema, head, head.key);
+				if (upload.status === 'uploading' || upload.status === 'publishing')
+					throw new ConflictError('Finish or cancel workspace uploads before moving');
+			}
 		}
 	}
 
@@ -110,7 +118,7 @@ export class ResumableUploads {
 		private readonly prefix: string,
 	) {}
 	private key(id: string) {
-		if (!z.uuid().safeParse(id).success) throw new BadRequestError('Invalid upload ID');
+		if (!UploadIdSchema.safeParse(id).success) throw new BadRequestError('Invalid upload ID');
 		return `${this.prefix}${id}.json`;
 	}
 	private partsPrefix(id: string) {
@@ -438,9 +446,14 @@ export class ResumableUploads {
 		await this.release(id);
 	}
 	private async recordIds() {
-		return (await listAllObjects(this.bucket, this.prefix))
-			.map((object) => object.key.slice(this.prefix.length).replace(/\.json$/, ''))
-			.filter((id) => z.uuid().safeParse(id).success);
+		const ids: string[] = [];
+		for await (const page of this.recordPages()) {
+			for (const { key } of page.objects) {
+				const id = key.slice(this.prefix.length).replace(/\.json$/, '');
+				if (UploadIdSchema.safeParse(id).success) ids.push(id);
+			}
+		}
+		return ids;
 	}
 	async cancelAll() {
 		for (const id of await this.recordIds()) {

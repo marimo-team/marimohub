@@ -53,7 +53,7 @@ import {
 import type { GitProviderHosts } from '../../integrations/gitRepo';
 import { ThumbnailService } from './ThumbnailService';
 import type { Bucket } from '../../ports/bucket';
-import { mapWithConcurrency } from '../../concurrency';
+import { forEachWithConcurrency, mapWithConcurrency } from '../../concurrency';
 import {
 	BUCKET_SCAN_CONCURRENCY,
 	MAX_WORKSPACE_BYTES,
@@ -127,7 +127,13 @@ import {
 	notebookCatalogPatch,
 } from './notebookMeta';
 import { SyncedNotebookService } from './SyncedNotebookService';
-import { deleteByPrefix, listAllKeys, listAllObjects, listAllPrefixes } from '../catalog/storage';
+import {
+	deleteByPrefix,
+	iterateBucketPages,
+	listAllKeys,
+	listAllPrefixes,
+	scanBucketRecords,
+} from '../catalog/storage';
 import { loadNotebookCatalogPatch } from './catalogProjection';
 import { readFsSnapshot } from './filesystemSnapshots';
 import { createListFilter } from './listFilters';
@@ -707,7 +713,6 @@ export class NotebookService {
 			meta.workspace_generation,
 		);
 		if (!prefix) return [];
-		const objects = await listAllObjects(this.bucket, prefix);
 
 		const hidden = hiddenWorkspaceSnapshot(source, this.htmlSnapshots);
 		let total = 0;
@@ -724,12 +729,14 @@ export class NotebookService {
 				);
 		};
 		const files = [];
-		for (const { key, size } of objects) {
-			const path = key.slice(prefix.length);
-			if (path === hidden || isWorkspaceDirectoryMarkerPath(path) || publishedFiles.has(path))
-				continue;
-			reserve(size);
-			files.push({ key, size, path });
+		for await (const page of iterateBucketPages(this.bucket, { prefix })) {
+			for (const { key, size } of page.objects) {
+				const path = key.slice(prefix.length);
+				if (path === hidden || isWorkspaceDirectoryMarkerPath(path) || publishedFiles.has(path))
+					continue;
+				reserve(size);
+				files.push({ key, size, path });
+			}
 		}
 		const read = await mapWithConcurrency(
 			files,
@@ -2110,11 +2117,10 @@ export class NotebookService {
 		await new AppPoolStore(this.bucket, this.metrics).retireForDeletion(projectId, notebookId);
 
 		await this.deepLinks.releaseNotebook(projectId, notebookId);
-		const markerKeys = await listAllKeys(this.bucket, paths.jobRunMarkersForProject(projectId));
-		const notebookMarkerKeys = await mapWithConcurrency(
-			markerKeys,
-			BUCKET_SCAN_CONCURRENCY,
-			async (key) => {
+		const matchingMarkers = await scanBucketRecords(
+			this.bucket,
+			paths.jobRunMarkersForProject(projectId),
+			async ({ key }) => {
 				const obj = await this.bucket.get(key);
 				if (!obj) return null;
 				try {
@@ -2130,7 +2136,6 @@ export class NotebookService {
 				}
 			},
 		);
-		const matchingMarkers = notebookMarkerKeys.filter((key): key is string => key !== null);
 		if (matchingMarkers.length > 0) await this.bucket.delete(matchingMarkers);
 		await this.bucket.delete(paths.appClaim(projectId, notebookId));
 		await this.bucket.delete(paths.editorClaim(projectId, notebookId));
@@ -2151,47 +2156,52 @@ export class NotebookService {
 		const cursor = await readRetentionCursor(this.bucket, NOTEBOOK_GC_CURSOR_KEY);
 		const now = Date.now();
 		if (cursor.next_at !== undefined && cursor.next_at > now) return;
-		const notebooks = projects.flatMap((project) =>
-			project.notebooks.map((notebook) => ({
-				projectId: project.id,
-				notebookId: notebook.id,
-				key: `${project.id}/${notebook.id}`,
-			})),
-		);
-		if (notebooks.length === 0) return;
-		const batchSize = Math.ceil(notebooks.length / GC_CYCLES_PER_DAY);
-		const batch = retentionBatch(notebooks, cursor.after, batchSize);
+		const total = projects.reduce((count, project) => count + project.notebooks.length, 0);
+		if (total === 0) return;
+		const batchSize = Math.ceil(total / GC_CYCLES_PER_DAY);
+		let preceding = 0;
+		function* notebooks() {
+			for (const project of projects) {
+				for (const notebook of project.notebooks) {
+					const key = `${project.id}/${notebook.id}`;
+					if (key <= cursor.after) preceding++;
+					yield { projectId: project.id, notebookId: notebook.id, key };
+				}
+			}
+		}
+		const batch = retentionBatch(notebooks(), cursor.after, batchSize);
 		const last = batch.at(-1)!.key;
-		this.metrics.gauge('notebook_gc.rotation.total', notebooks.length);
-		this.metrics.gauge(
-			'notebook_gc.rotation.position',
-			notebooks.filter((notebook) => notebook.key <= last).length,
-		);
+		this.metrics.gauge('notebook_gc.rotation.total', total);
+		this.metrics.gauge('notebook_gc.rotation.position', (preceding % total) + batch.length);
 		this.metrics.increment('notebook_gc.visited', batch.length);
-		await mapWithConcurrency(batch, BUCKET_SCAN_CONCURRENCY, async ({ projectId, notebookId }) => {
-			await this.pruneVersions(projectId, notebookId, MAX_VERSIONS);
-			await this.workspace.sweepUploads(projectId, notebookId).catch((error: unknown) => {
-				logOperationalError(
-					'workspace_uploads.cleanup_failed',
-					{ operation: 'prune', project_id: projectId, notebook_id: notebookId },
-					error,
-				);
-			});
-			await this.thumbnails.prune(projectId, notebookId).catch((error: unknown) => {
-				logOperationalError(
-					'thumbnails.cleanup_failed',
-					{ operation: 'prune', project_id: projectId, notebook_id: notebookId },
-					error,
-				);
-			});
-		});
+		await forEachWithConcurrency(
+			batch,
+			BUCKET_SCAN_CONCURRENCY,
+			async ({ projectId, notebookId }) => {
+				await this.pruneVersions(projectId, notebookId, MAX_VERSIONS);
+				await this.workspace.sweepUploads(projectId, notebookId).catch((error: unknown) => {
+					logOperationalError(
+						'workspace_uploads.cleanup_failed',
+						{ operation: 'prune', project_id: projectId, notebook_id: notebookId },
+						error,
+					);
+				});
+				await this.thumbnails.prune(projectId, notebookId).catch((error: unknown) => {
+					logOperationalError(
+						'thumbnails.cleanup_failed',
+						{ operation: 'prune', project_id: projectId, notebook_id: notebookId },
+						error,
+					);
+				});
+			},
+		);
 		await writeRetentionCursor(
 			this.bucket,
 			NOTEBOOK_GC_CURSOR_KEY,
 			last,
 			cursor,
 			Math.max(cursor.next_at ?? now, now - Millis.hours(1)) +
-				Millis.days(1) / Math.ceil(notebooks.length / batchSize),
+				Millis.days(1) / Math.ceil(total / batchSize),
 		);
 	}
 
@@ -2215,7 +2225,7 @@ export class NotebookService {
 		const now = Date.now();
 
 		const projects = snapshot.projects.filter((project) => project.status !== 'deleted');
-		await mapWithConcurrency(projects, BUCKET_SCAN_CONCURRENCY, async (project) => {
+		await forEachWithConcurrency(projects, BUCKET_SCAN_CONCURRENCY, async (project) => {
 			await new ResumableUploads(this.bucket, paths.project(project.id).objectUploadsPrefix)
 				.sweep()
 				.catch((error: unknown) =>
@@ -2234,12 +2244,18 @@ export class NotebookService {
 			});
 		});
 		await this.sweepNotebookArtifacts(projects);
-		const stale = projects.flatMap((project) =>
-			project.notebooks
-				.filter((nb) => nb.status === 'deleted' && now - Date.parse(nb.updated_at) >= retentionMs)
-				.map((nb) => ({ projectId: project.id, notebookId: nb.id })),
-		);
-		if (stale.length === 0) return { purged: 0, orphanedSnapshots: [] };
+		const expired = (nb: SnapshotNotebookEntry) =>
+			nb.status === 'deleted' && now - Date.parse(nb.updated_at) >= retentionMs;
+		if (!projects.some((project) => project.notebooks.some(expired)))
+			return { purged: 0, orphanedSnapshots: [] };
+		function* stale() {
+			for (const project of projects) {
+				for (const nb of project.notebooks) {
+					if (expired(nb))
+						yield { projectId: project.id, notebookId: nb.id, key: `${project.id}/${nb.id}` };
+				}
+			}
+		}
 
 		const orphanedSnapshots: FsSnapshot[] = [];
 		const deadline = Date.now() + Millis.minutes(5);
@@ -2248,11 +2264,7 @@ export class NotebookService {
 		let after = cursor.after;
 		let purged = 0;
 		const jobRuns = new JobRunService(this.bucket, this.metrics);
-		for (const { projectId, notebookId, key } of retentionBatch(
-			stale.map((item) => ({ ...item, key: `${item.projectId}/${item.notebookId}` })),
-			cursor.after,
-			25,
-		)) {
+		for (const { projectId, notebookId, key } of retentionBatch(stale(), cursor.after, 25)) {
 			if (Date.now() >= deadline) break;
 			try {
 				const fs = await this.getFsSnapshot(projectId, notebookId);

@@ -12,7 +12,7 @@ import { NotebookMetaSchema, ProjectSchema, readStored } from '../../schema';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 import { mapWithConcurrency } from '../../concurrency';
 import { putIfAbsent, withCasRetry } from '../catalog/cas';
-import { listAllKeys, listAllPrefixes } from '../catalog/storage';
+import { listAllKeys, listAllPrefixes, scanBucketRecords } from '../catalog/storage';
 
 function sameTarget(a: DeepLinkTarget, b: DeepLinkTarget): boolean {
 	return a.kind === b.kind && a.project_id === b.project_id && a.notebook_id === b.notebook_id;
@@ -173,15 +173,13 @@ export class DeepLinkService {
 
 	async list(target: DeepLinkTarget): Promise<DeepLink[]> {
 		const prefix = paths.project(target.project_id).notebook(target.notebook_id).deepLinksPrefix;
-		const keys = await listAllKeys(this.bucket, prefix);
-		const candidates = await mapWithConcurrency(keys, BUCKET_SCAN_CONCURRENCY, async (key) => {
+		return scanBucketRecords(this.bucket, prefix, async ({ key }) => {
 			const slug = key.slice(prefix.length).replace(/\.json$/, '');
 			const current = await this.read(slug);
 			return current && !('released' in current.record) && sameTarget(current.record.target, target)
 				? current.record
 				: null;
 		});
-		return candidates.filter((link): link is DeepLink => link !== null);
 	}
 
 	async releaseNotebook(projectId: ProjectId, notebookId: NotebookId): Promise<void> {

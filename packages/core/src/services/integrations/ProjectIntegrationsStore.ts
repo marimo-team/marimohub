@@ -132,7 +132,7 @@ import {
 } from '../../schema';
 import type { IntegrationRecord, IntegrationVersionRecord } from '../../schema';
 import { nextIsoTimestamp } from '../../utcDate';
-import { listAllObjects } from '../catalog/storage';
+import { iterateBucketPages, listAllObjects } from '../catalog/storage';
 import {
 	acquireSingletonClaim,
 	mutateObject,
@@ -2099,26 +2099,21 @@ class ScopedIntegrationsStore {
 		)
 			throw new ValidationError('Invalid integration discovery budget');
 		const prefix = scope.prefix;
-		const dirs: string[] = [];
-		let cursor: string | undefined;
-		do {
-			options?.signal?.throwIfAborted();
-			const page = await this.bucket.list({
-				prefix,
-				delimiter: '/',
-				cursor,
-				limit: (options?.maxHeads ?? MAX_INTEGRATIONS_PER_SCOPE) + 2,
-			});
-			dirs.push(...page.delimitedPrefixes);
-			if (
-				options?.maxHeads !== undefined &&
-				dirs.filter((dir) => !dir.endsWith('/_names/')).length > options.maxHeads
-			)
-				throw new ResourceExhaustedError('Integration discovery budget exceeded');
-			cursor = page.truncated ? page.cursor : undefined;
-		} while (cursor);
+		const instanceDirs: string[] = [];
+		const limit = (options?.maxHeads ?? MAX_INTEGRATIONS_PER_SCOPE) + 2;
+		for await (const page of iterateBucketPages(
+			this.bucket,
+			{ prefix, delimiter: '/', limit },
+			options?.signal,
+		)) {
+			for (const dir of page.delimitedPrefixes) {
+				if (dir.endsWith('/_names/')) continue;
+				instanceDirs.push(dir);
+				if (options?.maxHeads !== undefined && instanceDirs.length > options.maxHeads)
+					throw new ResourceExhaustedError('Integration discovery budget exceeded');
+			}
+		}
 
-		const instanceDirs = dirs.filter((dir) => !dir.endsWith('/_names/'));
 		const heads = await mapWithConcurrency(instanceDirs, BUCKET_SCAN_CONCURRENCY, async (dir) => {
 			options?.signal?.throwIfAborted();
 			const body = await this.bucket.get(`${dir}integration.json`);

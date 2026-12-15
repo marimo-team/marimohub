@@ -42,7 +42,7 @@ import { parseStored, readStoredJson, WorkspaceMutationClaimSchema } from '../..
 import type { Source, WorkspaceMutationClaim } from '../../schema';
 import { acquireSingletonClaim, releaseSingletonClaim, withCasRetry } from '../catalog/cas';
 import type { SingletonClaimConfig } from '../catalog/cas';
-import { iterateBucketPages, listAllObjects } from '../catalog/storage';
+import { iterateBucketPages, listAllKeys } from '../catalog/storage';
 import type { NotebookDetail } from './NotebookService';
 import { decodeUtf8PreservingBom } from '../../text';
 
@@ -735,12 +735,12 @@ export class NotebookWorkspaceService {
 			await this.bucket.delete(key);
 			return;
 		}
-		const objects = await listAllObjects(this.bucket, `${key}/`);
-		if (objects.length === 0) throw new NotFoundError(`Workspace entry ${relative} not found`);
-		for (let index = 0; index < objects.length; index += WORKSPACE_MUTATION_HEARTBEAT_EVERY) {
+		const keys = await listAllKeys(this.bucket, `${key}/`);
+		if (keys.length === 0) throw new NotFoundError(`Workspace entry ${relative} not found`);
+		for (let index = 0; index < keys.length; index += WORKSPACE_MUTATION_HEARTBEAT_EVERY) {
 			if (index > 0) await lease.heartbeat();
-			const batch = objects.slice(index, index + WORKSPACE_MUTATION_HEARTBEAT_EVERY);
-			await this.bucket.delete(batch.map((object) => object.key));
+			const batch = keys.slice(index, index + WORKSPACE_MUTATION_HEARTBEAT_EVERY);
+			await this.bucket.delete(batch);
 		}
 	}
 

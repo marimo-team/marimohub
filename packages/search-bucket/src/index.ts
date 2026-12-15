@@ -1,3 +1,4 @@
+import { pruneSearchObjects } from '@marimo-hub/core/search/cleanup';
 import { sleep } from '@marimo-hub/core/duration';
 import type { Metrics } from '@marimo-hub/core/ports/metrics';
 import { noopMetrics } from '@marimo-hub/core/ports/metrics';
@@ -33,7 +34,6 @@ import type {
 } from '@marimo-hub/core/search/contracts';
 
 const MAX_PENDING_LOADS = 64;
-const CLEANUP_DELETE_BATCH_SIZE = 10;
 
 interface Cached {
 	snapshot: SearchSnapshot;
@@ -267,26 +267,13 @@ export class BucketSearchIndex implements SearchRetriever, SearchSnapshotStore {
 		const { revision, head } = await this.loadHead(scope, signal);
 		signal.throwIfAborted();
 		if (!head) return;
-		const page = await this.bucket.list({ prefix: paths.snapshots, limit: 100 });
-		signal.throwIfAborted();
-		const expired = page.objects.filter(
-			(item) => item.key !== head.key && Date.now() - item.uploaded.getTime() > 24 * 3_600_000,
-		);
-		if (expired.length === 0) return;
-		signal.throwIfAborted();
-		try {
-			await this.writeHead(scope, { ...head, fence: crypto.randomUUID() }, revision, signal);
-		} catch (error) {
-			if (error instanceof PreconditionFailedError) return;
-			throw error;
-		}
-		for (let offset = 0; offset < expired.length; offset += CLEANUP_DELETE_BATCH_SIZE) {
-			signal.throwIfAborted();
-			await this.bucket.delete(
-				expired.slice(offset, offset + CLEANUP_DELETE_BATCH_SIZE).map((item) => item.key),
-			);
-		}
-		signal.throwIfAborted();
+		await pruneSearchObjects({
+			bucket: this.bucket,
+			prefix: paths.snapshots,
+			retain: head.key,
+			signal,
+			fence: () => this.writeHead(scope, { ...head, fence: crypto.randomUUID() }, revision, signal),
+		});
 	}
 
 	async candidates(

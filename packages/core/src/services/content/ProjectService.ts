@@ -1,3 +1,4 @@
+import { chunk } from '../../batching';
 import {
 	readRetentionCursor,
 	writeRetentionCursor,
@@ -31,7 +32,7 @@ import {
 	normalizeEmail,
 } from '../../identityMatch';
 import type { MemberSelector } from '../../identityMatch';
-import { mapWithConcurrency } from '../../concurrency';
+import { forEachWithConcurrency, mapWithConcurrency } from '../../concurrency';
 import { BUCKET_SCAN_CONCURRENCY, METADATA_CACHE_MAX_ENTRIES } from '../../constants';
 import type { AssignableRole, Role } from '../../constants';
 import { Millis } from '../../duration';
@@ -265,16 +266,19 @@ export class ProjectService {
 	async accessCandidateIds(
 		subject: AuthorizationSubject,
 		authz: AuthorizationService,
+		limit = Infinity,
 	): Promise<readonly ProjectId[]> {
 		const entry = await this.catalog.getCurrentSnapshotEntry();
 		const candidates = authz.isSuperAdmin(subject)
 			? undefined
 			: entry.accessCandidatesFor(subject, authz.hasDefaultProjectRole(subject));
-		return entry.snapshot.projects
-			.filter(
-				(project) => project.status === 'active' && (!candidates || candidates.has(project.id)),
-			)
-			.map((project) => project.id);
+		const ids: ProjectId[] = [];
+		for (const project of entry.snapshot.projects) {
+			if (ids.length >= limit) break;
+			if (project.status === 'active' && (!candidates || candidates.has(project.id)))
+				ids.push(project.id);
+		}
+		return ids;
 	}
 
 	/** Apply role, token, and label restrictions before the caller paginates. */
@@ -379,16 +383,19 @@ export class ProjectService {
 		const fallback = subjectDefaultRole(subject, policy);
 		if (!(await this.bucket.head(paths.catalog))) return fallback === 'app-user';
 		const snapshotEntry = await this.catalog.getCurrentSnapshotEntry();
-		const active = snapshotEntry.snapshot.projects.filter((entry) => entry.status !== 'deleted');
-		if (active.some((entry) => entry.owner === subject.id)) return false;
+		const { projects } = snapshotEntry.snapshot;
+		if (projects.some((entry) => entry.status !== 'deleted' && entry.owner === subject.id))
+			return false;
 		const candidates = snapshotEntry.accessCandidatesFor(subject, fallback !== null);
-		const relevant = active.filter((entry) => candidates.has(entry.id));
+		function* relevantProjects() {
+			for (const entry of projects) {
+				if (entry.status !== 'deleted' && candidates.has(entry.id)) yield entry;
+			}
+		}
 		let foundAppRole = fallback === 'app-user';
-		for (let offset = 0; offset < relevant.length; offset += BUCKET_SCAN_CONCURRENCY) {
-			const roles = await mapWithConcurrency(
-				relevant.slice(offset, offset + BUCKET_SCAN_CONCURRENCY),
-				BUCKET_SCAN_CONCURRENCY,
-				(entry) => this.entryRole(entry, { subject, policy }),
+		for (const batch of chunk(relevantProjects(), BUCKET_SCAN_CONCURRENCY)) {
+			const roles = await mapWithConcurrency(batch, BUCKET_SCAN_CONCURRENCY, (entry) =>
+				this.entryRole(entry, { subject, policy }),
 			);
 			if (roles.some((role) => roleAtLeast(role, 'viewer'))) return false;
 			foundAppRole ||= roles.includes('app-user');
@@ -1189,27 +1196,23 @@ export class ProjectService {
 	): Promise<number> {
 		const snapshot = await this.catalog.getCurrentSnapshot();
 		const now = Date.now();
-		const candidates = await mapWithConcurrency(
-			snapshot.projects,
-			BUCKET_SCAN_CONCURRENCY,
-			async (entry) => {
-				try {
-					const project = await this.findProject(entry.id);
-					return !project ||
-						(project.status === 'deleted' && now - Date.parse(project.updated_at) >= retentionMs)
-						? entry
-						: null;
-				} catch (error) {
-					logOperationalError(
-						'projects.cleanup_failed',
-						{ operation: 'readMetadata', project_id: entry.id },
-						error,
-					);
-					return null;
-				}
-			},
-		);
-		const stale = candidates.filter((entry) => entry !== null);
+		const stale: { key: ProjectId }[] = [];
+		await forEachWithConcurrency(snapshot.projects, BUCKET_SCAN_CONCURRENCY, async (entry) => {
+			try {
+				const project = await this.findProject(entry.id);
+				if (
+					!project ||
+					(project.status === 'deleted' && now - Date.parse(project.updated_at) >= retentionMs)
+				)
+					stale.push({ key: entry.id });
+			} catch (error) {
+				logOperationalError(
+					'projects.cleanup_failed',
+					{ operation: 'readMetadata', project_id: entry.id },
+					error,
+				);
+			}
+		});
 		if (stale.length === 0) return 0;
 
 		let purged = 0;
@@ -1217,22 +1220,18 @@ export class ProjectService {
 		const cursorKey = '_system/project-purge-cursor.json';
 		const cursor = await readRetentionCursor(this.bucket, cursorKey);
 		let after = cursor.after;
-		for (const p of retentionBatch(
-			stale.map((item) => ({ ...item, key: item.id })),
-			cursor.after,
-			25,
-		)) {
+		for (const { key } of retentionBatch(stale, cursor.after, 25)) {
 			if (Date.now() >= deadline) break;
 			try {
-				if (await this.hardDeleteProject(p.id, 5, deleteSnapshot)) purged++;
+				if (await this.hardDeleteProject(key, 5, deleteSnapshot)) purged++;
 			} catch (error) {
 				logOperationalError(
 					'projects.cleanup_failed',
-					{ operation: 'purge', project_id: p.id },
+					{ operation: 'purge', project_id: key },
 					error,
 				);
 			}
-			after = p.key;
+			after = key;
 		}
 		await writeRetentionCursor(this.bucket, cursorKey, after, cursor);
 		return purged;

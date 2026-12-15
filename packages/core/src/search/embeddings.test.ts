@@ -134,6 +134,21 @@ describe('candidate selection', () => {
 			partial: false,
 		});
 	});
+	it('keeps excess keyword hits out of semantic slots even when they score highest', () => {
+		const keyword = Array.from({ length: MAX_SEARCH_CANDIDATES + 1 }, (_, i) =>
+			document(i, [1, 0]),
+		);
+		const extra = document(-1, [1, 1]);
+		const result = selectSearchCandidates(keyword.values(), [...keyword, extra], {
+			embedding: query,
+		});
+		expect(result.documents).toEqual([...keyword.slice(0, MAX_SEARCH_CANDIDATES - 1), extra]);
+		expect(result.partial).toBe(true);
+		expect(selectSearchCandidates(keyword.values(), keyword, { embedding: query })).toEqual({
+			documents: keyword.slice(0, MAX_SEARCH_CANDIDATES),
+			partial: true,
+		});
+	});
 	it('applies the kinds filter to keyword and semantic candidates', () => {
 		const code = document(0, [1, 0]);
 		const output = { ...document(1, [1, 0]), kind: 'output' as const };

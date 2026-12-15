@@ -11,7 +11,7 @@ import {
 	UserIdSchema,
 	readStored,
 } from '../../schema';
-import { listAllObjects } from '../catalog/storage';
+import { iterateBucketPages } from '../catalog/storage';
 
 /** How long one executor may run a move without renewing; a retry takes over after expiry. */
 export const NOTEBOOK_MOVE_LEASE_MS = 60_000;
@@ -53,9 +53,13 @@ export async function readNotebookMove(bucket: Bucket, key: string) {
 
 /** Catalog recovery rebuilds project indexes and must not race an unpublished move. */
 export async function assertNoPendingNotebookMoves(bucket: Bucket): Promise<void> {
-	for (const object of await listAllObjects(bucket, paths.notebookMoves)) {
-		const stored = await readNotebookMove(bucket, object.key);
-		if (stored && stored.move.phase !== 'complete')
-			throw new ConflictError('Complete or cancel pending notebook moves before catalog recovery');
+	for await (const page of iterateBucketPages(bucket, { prefix: paths.notebookMoves })) {
+		for (const object of page.objects) {
+			const stored = await readNotebookMove(bucket, object.key);
+			if (stored && stored.move.phase !== 'complete')
+				throw new ConflictError(
+					'Complete or cancel pending notebook moves before catalog recovery',
+				);
+		}
 	}
 }
