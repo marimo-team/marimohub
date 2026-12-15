@@ -6,7 +6,16 @@ import type { SandboxInstance } from '../../ports/sandbox';
 import { notebookBridgePaths } from './notebookBridgePaths';
 import { shellQuote } from './shell';
 
+const size = z.int().nonnegative();
+const artifactSizes = z.object({
+	code: size,
+	deps: size.optional(),
+	session: size.optional(),
+	html: size.optional(),
+});
+
 export interface RuntimeCheckpoint {
+	artifactSizes?: z.infer<typeof artifactSizes>;
 	token: string;
 	directory: string;
 }
@@ -33,6 +42,8 @@ const replySchema = z.object({
 	token: z.uuid().optional(),
 	generation: z.number().int().nonnegative().optional(),
 	checkpoint: z.string().optional(),
+	// Older bridges omit this hint. Malformed hints fall back to a directory listing.
+	artifact_sizes: artifactSizes.optional().catch(undefined),
 	supported: z.boolean().optional(),
 });
 
@@ -126,7 +137,7 @@ export class RuntimeCaptureClient {
 			});
 			if (reply.state !== 'paused' || reply.token !== token || !reply.checkpoint)
 				throw new RuntimeCaptureError('CAPTURE_UNAVAILABLE');
-			return { token, directory };
+			return { token, directory, artifactSizes: reply.artifact_sizes };
 		} catch (cause) {
 			if (cause instanceof RuntimeMissingError) throw cause;
 			const resumed = await this.resume({ token, directory }).then(

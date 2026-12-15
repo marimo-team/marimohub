@@ -62,6 +62,7 @@ def write_file(target, chunks):
             output.write(data)
         output.flush()
         os.fsync(output.fileno())
+    return total
 
 
 class CaptureGate:
@@ -190,13 +191,13 @@ class CaptureGate:
             source_bytes = read_file(workdir, entry)
         except FileNotFoundError:
             raise CaptureUnsupported('SOURCE_MISSING') from None
-        write_file(checkpoint / entry, [source_bytes])
+        sizes = {"code": write_file(checkpoint / entry, [source_bytes])}
         try:
             deps = read_file(workdir, Path("pyproject.toml"))
         except FileNotFoundError:
             deps = None
         if deps is not None:
-            write_file(checkpoint / "pyproject.toml", [deps])
+            sizes["deps"] = write_file(checkpoint / "pyproject.toml", [deps])
         native_path = entry.parent / "__marimo__" / "session" / (entry.name + ".json")
         if matches:
             session = matches[0]
@@ -205,7 +206,7 @@ class CaptureGate:
             snapshot = serializer(session.session_view, session.document.cell_ids,
                                   drop_virtual_file_outputs=True,
                                   script_metadata_hash=metadata_hash(str(source)), **display)
-            write_file(checkpoint / native_path, json.JSONEncoder().iterencode(snapshot))
+            sizes["session"] = write_file(checkpoint / native_path, json.JSONEncoder().iterencode(snapshot))
         else:
             try:
                 content = read_file(workdir, native_path)
@@ -213,14 +214,14 @@ class CaptureGate:
                 content = None
             if content is not None:
                 json.loads(content)
-                write_file(checkpoint / native_path, [content])
+                sizes["session"] = write_file(checkpoint / native_path, [content])
         if request.get("include_html", True):
             html = entry.parent / "__marimo__" / (source.stem + ".html")
             try:
-                write_file(checkpoint / html, [read_file(workdir, html)])
+                sizes["html"] = write_file(checkpoint / html, [read_file(workdir, html)])
             except (OSError, CaptureUnsupported):
                 (checkpoint / html).unlink(missing_ok=True)
-        return {"ok": True, "capabilities": ["http-drain", "native-snapshot", "writer-pause"]}
+        return {"ok": True, "artifact_sizes": sizes, "capabilities": ["http-drain", "native-snapshot", "writer-pause"]}
 
     async def control(self, reader, writer):
         pause = False

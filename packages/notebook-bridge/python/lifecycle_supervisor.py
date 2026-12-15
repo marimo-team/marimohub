@@ -298,6 +298,8 @@ class Supervisor:
                     if set(self.frozen) - before - {self.worker}:
                         raise LifecycleError("CAPTURE_WRITERS_CHANGED")
                     attempt['capabilities'] = reply.get('capabilities')
+                    if 'artifact_sizes' in reply:
+                        attempt['artifact_sizes'] = reply['artifact_sizes']
                 self.save_attempt('paused')
                 with guard():
                     attempt['state'] = 'paused'

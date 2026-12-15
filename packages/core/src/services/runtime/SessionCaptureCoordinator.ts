@@ -148,6 +148,7 @@ export class SessionCaptureCoordinator {
 					includeWorkspace: requiredWorkspaceDir !== undefined,
 					requiredWorkspaceDir,
 					editorPage,
+					checkpointSizes: checkpoint.artifactSizes,
 					telemetry,
 					publicationToken,
 					// A background save must not keep the kernel frozen through bucket and catalog writes.
