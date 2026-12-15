@@ -427,7 +427,12 @@ export class SessionRetirer {
 						},
 					});
 					if (result.runtimeState === 'missing') return await finishMissingRuntime();
-					if (options.preserveEditorClaim && result.workspace.status === 'failed') {
+					if (
+						(options.preserveEditorClaim && result.workspace.status === 'failed') ||
+						(session.stop!.require_workspace &&
+							result.critical.status === 'durable' &&
+							result.workspace.status !== 'captured')
+					) {
 						const resumed = result.runtime
 							? await runtime.resume(result.runtime).then(
 									() => true,

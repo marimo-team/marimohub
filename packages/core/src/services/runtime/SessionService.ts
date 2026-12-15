@@ -1194,6 +1194,7 @@ export class SessionService {
 			requestedBy?: UserId;
 			previousId?: string;
 			force?: boolean;
+			requireWorkspace?: boolean;
 			trigger?: SessionStopAttempt['trigger'];
 			unreachableEditorGraceMs?: number;
 			eligibility?: StopEligibility;
@@ -1259,6 +1260,10 @@ export class SessionService {
 					previous_id: request.previousId,
 					trigger: request.trigger ?? 'interactive',
 					force: !!request.force,
+					// A retry or a different worker must not weaken the original save requirement.
+					...(!request.force && (request.requireWorkspace || previous?.require_workspace)
+						? { require_workspace: true as const }
+						: {}),
 					eligible_heartbeat: current.last_heartbeat,
 					eligible_expires_at: current.expires_at,
 					requested_at: now,

@@ -3406,3 +3406,30 @@ describe('streamed restore failures', () => {
 		expect(cancel).toHaveBeenCalledTimes(getStream.mock.calls.length);
 	});
 });
+
+it.each(['limit', 'read'])(
+	'rejects a required mirror that would keep stale bytes after a %s failure',
+	async (failure) => {
+		const { projectId, notebookId, nb } = nbCtx();
+		const bucket = new MemoryBucket();
+		await bucket.put(nb.workspaceFile('extra'), 'old');
+		const { instance } = makeFsSandbox({ files: { extra: 'latest' } });
+		if (failure === 'read') instance.readFileBounded = async () => readFileFailure('NOT_FOUND');
+		await expect(
+			captureWorkspace(
+				instance,
+				bucket,
+				projectId,
+				notebookId,
+				MOUNT,
+				'workspace',
+				undefined,
+				'notebook.py',
+				failure === 'limit' ? { ...WORKSPACE_LIMITS, maxFileBytes: 1 } : WORKSPACE_LIMITS,
+				true,
+				undefined,
+				true,
+			),
+		).rejects.toThrow(failure === 'limit' ? 'capture limits' : 'read failed');
+	},
+);

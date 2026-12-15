@@ -1,3 +1,5 @@
+import { RuntimeCaptureClient } from '@marimo-hub/core/runtime-capture';
+import { mockRuntimeCapture } from '../testing/runtimeCapture';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SessionCaptureCoordinator, createSandboxId } from '@marimo-hub/core';
 
@@ -5,10 +7,22 @@ import { ACTOR, fakeComputeFrom, makeFakeSandbox, uid } from '@marimo-hub/core/t
 import { createInitializedBucket, createTestApi, expectOk, expectError } from '../testing';
 
 afterEach(() => vi.restoreAllMocks());
-async function fixture() {
+async function fixture(requireWorkspaceOnStop = false) {
 	const bucket = await createInitializedBucket();
 	const fake = makeFakeSandbox();
-	const api = createTestApi({ bucket, compute: fakeComputeFrom(fake.instance) });
+	const api = createTestApi({
+		bucket,
+		compute: fakeComputeFrom(fake.instance),
+		deps: {
+			sandbox: {
+				bucket: { name: 'test', endpoint: '' },
+				hostname: 'localhost',
+				workdir: '/workspace',
+				persistWorkspace: requireWorkspaceOnStop ? 'workspace' : 'source',
+				requireWorkspaceOnStop,
+			},
+		},
+	});
 	const { projects, notebooks, sessions } = api.deps.services;
 	const project = await projects.createProject({ name: 'Stop', description: '' }, ACTOR);
 	const notebook = await notebooks.createNotebook(
@@ -136,4 +150,46 @@ it('requires the same stop permission for forced deletion', async () => {
 	expect(
 		(await env.sessions.getSession(env.project.id, env.session.session_id)).stop,
 	).toBeUndefined();
+});
+
+it('joins required workspace copying and checkpoint publication before retiring the editor', async () => {
+	mockRuntimeCapture();
+	const env = await fixture(true);
+	env.capture.mockRestore();
+	vi.mocked(RuntimeCaptureClient.prototype.prepare).mockImplementation(async () => ({
+		directory: '/checkpoint',
+		token: crypto.randomUUID(),
+	}));
+	await env.instance.writeFiles([{ path: '/checkpoint/notebook.py', content: '# latest' }]);
+	const release = Promise.withResolvers<void>();
+	const commit = env.api.deps.services.notebooks.commitSession.bind(
+		env.api.deps.services.notebooks,
+	);
+	const publication = vi
+		.spyOn(env.api.deps.services.notebooks, 'commitSession')
+		.mockImplementation(async (...args) => {
+			await release.promise;
+			return commit(...args);
+		});
+	const list = vi
+		.spyOn(env.instance, 'listFiles')
+		.mockResolvedValue({ success: false, files: [], error: { code: 'BACKEND_ERROR' } });
+	const stopping = env.stop('first');
+	try {
+		await vi.waitFor(() => expect(publication).toHaveBeenCalledOnce());
+		expect(list).toHaveBeenCalledWith('/workspace', expect.objectContaining({ recursive: true }));
+		expect(env.calls.destroy).toBe(0);
+	} finally {
+		release.resolve();
+	}
+	await expectError(await stopping, 409, 'SESSION_PERSISTENCE_REQUIRED');
+	const stored = await env.sessions.getSession(env.project.id, env.session.session_id);
+	expect(stored.stop).toMatchObject({
+		outcome: 'retained',
+		failure: { code: 'WORKSPACE_CAPTURE_FAILED' },
+	});
+	expect(env.calls.destroy).toBe(0);
+	list.mockRestore();
+	await expectOk(await env.stop('retry', `&previous_attempt_id=${stored.stop!.id}`));
+	expect(env.calls.destroy).toBe(1);
 });

@@ -199,6 +199,8 @@ export interface SandboxConfig {
 	 * of the working dir into `workspace/` on teardown and restores it next session.
 	 */
 	persistWorkspace: 'source' | 'workspace';
+	/** Keep interactive editors recoverable if their final workspace mirror is incomplete. */
+	requireWorkspaceOnStop?: boolean;
 	automaticThumbnails?: boolean;
 	/**
 	 * Serve a notebook's saved editor page while its sandbox starts, and capture that page
