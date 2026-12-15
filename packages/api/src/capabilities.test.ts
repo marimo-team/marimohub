@@ -374,3 +374,30 @@ it('advertises configured workspace limits from the service', async () => {
 	);
 	await expectError(response, 413, 'PAYLOAD_TOO_LARGE');
 });
+
+it('keeps direct requests at 25 MiB with a 1 GiB workspace limit', async () => {
+	const bucket = new MemoryBucket();
+	const workspaceLimits = { maxFileBytes: 1024 ** 3, maxTotalBytes: 1024 ** 3, maxFiles: 15000 };
+	const app = createApi(
+		makeTestDeps(bucket, {
+			authenticator: authed,
+			services: createServices(bucket, undefined, { workspaceLimits }),
+		}),
+	);
+	expect(await expectOk(await app.request('/api/v1/capabilities'))).toMatchObject({
+		workspace_limits: {
+			single_put_max_bytes: 25 * 1024 ** 2,
+			max_file_bytes: 1024 ** 3,
+			max_total_bytes: 1024 ** 3,
+			max_files: 15000,
+		},
+	});
+	await expectError(
+		await app.request(
+			'/api/v1/projects/proj-0000000000000000/notebooks/nb-0000000000000000/workspace/files?path=data',
+			{ method: 'PUT', body: 'x', headers: { 'content-length': String(25 * 1024 ** 2 + 1) } },
+		),
+		413,
+		'PAYLOAD_TOO_LARGE',
+	);
+});

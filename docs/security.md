@@ -308,20 +308,15 @@ Authenticated callers can always resolve their own profile.
 
 ## Sandbox artifact reads
 
-Artifact capture accepts regular files only and rejects symlinks in every path component.
-Source-artifact reads have a fixed 25 MiB limit.
-Workspace reads use `MARIMOHUB_WORKSPACE_MAX_FILE_BYTES`: 25 MiB by default, up to 64 MiB.
-Each read has a 10-second command deadline.
-The transport stops on overflow or timeout. Earlier file sizes do not replace the transport limit.
-Workspace capture also enforces its total byte limit against the captured bytes.
-A refused workspace read preserves the last stored copy.
-Capture buffers whole files. See [Workspace limits](./editor-sessions.md#workspace-limits).
+Capture accepts only regular files and rejects symlinks in every path component.
+Source artifacts have a fixed 25 MiB limit. [Workspace limits](./editor-sessions.md#workspace-limits) apply to actual bytes read, both per file and in total.
+Streaming capture checks file identity, size and timestamps before committing.
 
-External compute adapters need `SandboxInstance.readFileBounded` to support artifact and workspace capture.
-The method must enforce byte limits during transport and cancel the transport on overflow or timeout.
-An adapter without this method can still run sessions. Capture logs a warning once per sandbox instance and skips artifact reads, workspace uploads, and workspace cleanup.
-Existing stored content is preserved, but new sandbox changes are not captured until the adapter supports bounded reads.
-Capture never falls back to an unbounded read.
+Reads stop on overflow or timeout. Buffered reads allow 10 seconds per command, remote range reads 30 seconds per command, and binary streams 10 minutes per file.
+A failed read preserves the last stored copy.
+
+Compute adapters must enforce these bounds in `SandboxInstance.readFileBounded`.
+Without it, sessions can run, but Hub logs a warning once per sandbox and skips artifact reads, workspace uploads and cleanup. Stored files remain intact. New sandbox changes are lost when the session ends.
 
 ## Integration trust
 

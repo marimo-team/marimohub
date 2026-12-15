@@ -123,26 +123,54 @@ do not delete it to retry the move.
 
 | Environment variable                 | Default                     | Allowed values        |
 | ------------------------------------ | --------------------------- | --------------------- |
-| `MARIMOHUB_WORKSPACE_MAX_FILE_BYTES` | 26,214,400 bytes (25 MiB)   | 1 byte to 64 MiB      |
+| `MARIMOHUB_WORKSPACE_MAX_FILE_BYTES` | 26,214,400 bytes (25 MiB)   | 1 byte to 1 GiB       |
 | `MARIMOHUB_WORKSPACE_MAX_BYTES`      | 104,857,600 bytes (100 MiB) | Positive safe integer |
 | `MARIMOHUB_WORKSPACE_MAX_FILES`      | 1,000 files                 | Positive safe integer |
 
-The total includes source files. Directory markers do not count.
-Oversized request bodies return `413`. Resumable uploads that exceed file, total-size, or file-count limits return `429`.
-The browser reads these limits from `workspace_limits` in `/api/v1/capabilities`.
+The browser reads `workspace_limits` from `/api/v1/capabilities`. The file count excludes directory markers.
 
-The 64 MiB per-file ceiling applies to all workspace adapters and library configuration.
-Single-request uploads, downloads, sandbox restore, and capture buffer whole files, so higher limits increase memory use and session start time.
-Custom adapters without multipart or stream support also buffer complete files during resumable upload assembly.
-Their upload limit is the smaller of 64 MiB and `MARIMOHUB_WORKSPACE_MAX_FILE_BYTES`.
-Restore batches and prefetch budgets do not reduce per-file memory use.
-Git fetch, folder archive, packed sandbox archive restore, and session source-artifact limits remain fixed.
-[Object uploads](./data-browser.md) have a separate 5 GiB limit.
+This example persists up to 15,000 files and 1 GiB total. **Source files count toward the total.**
+To store a full 1 GiB data file alongside the notebook and `pyproject.toml`, raise `MARIMOHUB_WORKSPACE_MAX_BYTES` above 1 GiB.
+
+```sh
+MARIMOHUB_WORKSPACE_MAX_FILE_BYTES=1073741824
+MARIMOHUB_WORKSPACE_MAX_BYTES=1073741824
+MARIMOHUB_WORKSPACE_MAX_FILES=15000
+MARIMOHUB_PERSIST_WORKSPACE=workspace
+```
+
+| Compute backend                 | Transfer method                   | Maximum file |
+| ------------------------------- | --------------------------------- | ------------ |
+| Local, Docker, Podman           | Binary streams                    | 1 GiB        |
+| Kubernetes, CoreWeave           | 2 MiB chunks over remote commands | 1 GiB        |
+| Modal, E2B, Fargate, Cloudflare | Buffered copies                   | 64 MiB       |
+
+All built-in storage backends stream restores and downloads.
+
+| Storage backend | Capture method   |
+| --------------- | ---------------- |
+| Filesystem      | Atomic rename    |
+| S3, R2          | Multipart upload |
+| Azure           | Staged blocks    |
+| GCS             | Resumable upload |
+
+Configure storage cleanup for incomplete multipart uploads after controller crashes.
+
+Streaming backends transfer files over 8 MiB one at a time per workspace, up to four at once per controller.
+
+- **Capture** keeps stored copies of files that exceed limits. If a stream fails, Hub keeps the prior copy, skips deletions and retains earlier successful writes.
+- **Restore** needs temporary disk space for one streamed file. It replaces the destination only after the full transfer succeeds. An incomplete restore blocks editor startup.
+- **Copy, rename, buffered library reads and direct writes** allow up to 64 MiB per file. ZIP export and workspace duplication also limit the total to 100 MiB. Download larger files individually.
+- Git fetches, folder and sandbox archives, and session artifacts have separate limits. [Object uploads](./data-browser.md) allow up to 5 GiB.
+
+For files over 64 MiB, custom storage needs `getStream` plus `putStream` or `multipart`. Custom compute needs `readFileBounded`, `readFileStream` and `writeFileStream`.
+
+To stream initial files, pass `workspaceStreams` to `createNotebook`. Each entry supplies a relative `path`, exact byte `size` and an `open()` method that returns an async iterable of byte chunks. With a requested notebook ID, each call to `open()` must return identical bytes.
 
 ### Resumable uploads
 
-Files larger than the single-request limit use 8 MiB parts, with preparation, upload, and save progress.
-That limit is the smaller of 25 MiB and the configured file limit.
+The browser uses 8 MiB parts above the single-request limit (the smaller of 25 MiB and the configured file limit).
+Oversized requests return `413`. Resumable uploads that exceed workspace limits return `429`.
 After a reload or connection failure, select the same file in the same tab.
 The browser checks its contents and sends only missing parts. Closing the tab removes local resume information.
 
@@ -160,13 +188,10 @@ To discard saved progress, click **Restart upload** and confirm after you check 
 
 S3 and R2 workspace uploads send parts directly into a destination upload session. Saving commits the uploaded parts without another full transfer.
 Other adapters stage parts and assemble them when saving.
-See the [API reference](./api.md) for start, part, progress, complete, and cancel operations under `…/workspace/uploads`.
 
-The API exposes the same operations under
-`/api/v1/projects/{pid}/notebooks/{nid}/workspace/`, including
-`GET …/workspace/search?query=<text>` for a case-insensitive path search
-(up to 200 results) and `GET …/workspace/entries?path=/&limit=<n>` for paged
-directory listings. See the [API reference](./api.md).
+The [workspace API](./api.md) under `/api/v1/projects/{pid}/notebooks/{nid}/workspace/` supports
+resumable uploads (`uploads`), case-insensitive path search (`search?query=<text>`, up to 200 results)
+and paged directory listings (`entries?path=/&limit=<n>`).
 
 ## Takeover safety
 

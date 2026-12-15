@@ -12,7 +12,7 @@ describe('workspace limits', () => {
 				MARIMOHUB_WORKSPACE_MAX_BYTES: '9000000000',
 				MARIMOHUB_WORKSPACE_MAX_FILES: '2000',
 			}),
-		).toEqual({ maxFileBytes: 64 * 1024 ** 2, maxTotalBytes: 9000000000, maxFiles: 2000 });
+		).toEqual({ maxFileBytes: 1024 ** 3, maxTotalBytes: 9000000000, maxFiles: 2000 });
 		expect(WORKSPACE_LIMITS.maxFileBytes).toBe(25 * 1024 * 1024);
 		expect(MAX_UPLOAD_BYTES).toBe(5 * 1024 ** 3);
 	});
@@ -29,6 +29,17 @@ describe('workspace limits', () => {
 			expect(parseWorkspaceLimits({ [variable]: value })).toEqual(WORKSPACE_LIMITS);
 		}
 	});
+	it.each(['cloudflare', 'modal', 'e2b', 'fargate'])(
+		'retains the buffered ceiling for %s',
+		(backend) => {
+			expect(() =>
+				parseWorkspaceLimits({
+					MARIMOHUB_COMPUTE_BACKEND: backend,
+					MARIMOHUB_WORKSPACE_MAX_FILE_BYTES: String(64 * 1024 ** 2 + 1),
+				}),
+			).toThrow('67108864');
+		},
+	);
 	it('accepts safe integer limits for total bytes and file count', () => {
 		expect(
 			parseWorkspaceLimits({

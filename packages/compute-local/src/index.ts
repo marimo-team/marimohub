@@ -36,7 +36,7 @@ import {
 	withEnvPrefix,
 	WRITE_CONCURRENCY,
 } from '@marimo-hub/compute-commons';
-import { Utf8TailBuffer } from '@marimo-hub/compute-commons/node';
+import { readBinaryFile, writeBinaryFile, Utf8TailBuffer } from '@marimo-hub/compute-commons/node';
 import { NotFoundError } from '@marimo-hub/core/errors';
 import { KERNEL_AUTH_TOKEN_FILE } from '@marimo-hub/core/kernel-auth';
 import { MARIMO_VERSION_COMMAND } from '@marimo-hub/core/marimo-launch';
@@ -498,6 +498,28 @@ class LocalSandboxInstance implements SandboxInstance {
 		return stream;
 	}
 
+	private async streamPath(p: string) {
+		this.assertActive();
+		const mapped = this.mapPath(p);
+		await this.ensureRoot();
+		return path.join(
+			await realpath(path.dirname(this.root)),
+			path.basename(this.root),
+			path.relative(this.root, mapped),
+		);
+	}
+	async *readFileStream(p: string, size: number) {
+		yield* readBinaryFile(['python3'], await this.streamPath(p), size);
+	}
+	async writeFileStream(p: string, chunks: AsyncIterable<Uint8Array>, size: number) {
+		const pending = writeBinaryFile(['python3'], await this.streamPath(p), chunks, size);
+		this.pendingWrites.add(pending);
+		try {
+			await pending;
+		} finally {
+			this.pendingWrites.delete(pending);
+		}
+	}
 	async readFileBounded(p: string, options: BoundedReadOptions): Promise<ReadFileResult> {
 		let mapped: string;
 		try {

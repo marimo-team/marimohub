@@ -1,16 +1,15 @@
+import { putStreamFile } from './streamFile';
+import { WORKSPACE_BUFFER_LIMIT } from '../../integrations/remoteWorkspace';
 import { z } from 'zod';
 import type { Bucket } from '../../ports/bucket';
 import { bucketMetadataFingerprint } from '../../ports/bucket';
 import { ConflictError, PreconditionFailedError } from '../../errors';
-import { toHex } from '../../internal/hex';
+import { sha256Hex } from '../../internal/sha256';
 import { forEachConcurrentUntilFailure } from '../../async';
 import { iterateBucketPages } from '../catalog/storage';
 
 // Each copy holds a whole object in memory, so keep a Worker's peak to a few objects.
 const MOVE_COPY_CONCURRENCY = 4;
-
-const digest = async (bytes: Uint8Array) =>
-	toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes))));
 
 export async function copyMoveObject(
 	bucket: Bucket,
@@ -40,7 +39,7 @@ export async function copyMoveObject(
 			!existingMetadata ||
 			existingMetadata.etag !== existing.etag ||
 			bucketMetadataFingerprint(existingMetadata) !== bucketMetadataFingerprint(metadata) ||
-			(await digest(await existing.bytes())) !== (await digest(bytes))
+			(await sha256Hex(await existing.bytes())) !== (await sha256Hex(bytes))
 		)
 			throw new ConflictError('The move destination contains different data');
 	}
@@ -51,6 +50,8 @@ export async function copyMovePrefix(
 	source: string,
 	destination: string,
 	options: {
+		/** Only private, unpublished generations permit unconditional multipart completion. */
+		freshWorkspace?: boolean;
 		include?: (relative: string) => boolean;
 		transform?: (relative: string, bytes: Uint8Array) => Uint8Array;
 	} = {},
@@ -63,6 +64,22 @@ export async function copyMovePrefix(
 			run: async (object) => {
 				const relative = object.key.slice(source.length);
 				if (options.include && !options.include(relative)) return;
+				if (options.freshWorkspace && object.size > WORKSPACE_BUFFER_LIMIT) {
+					const stream = await bucket.getStream?.(object.key);
+					if (!stream) throw new ConflictError('Large workspace move requires streaming storage');
+					try {
+						const metadata = await bucket.head(object.key);
+						if (!metadata || metadata.etag !== stream.etag || object.size !== stream.size)
+							throw new ConflictError('The move source changed while copying');
+						await putStreamFile(bucket, destination + relative, stream.body, stream.size, {
+							httpMetadata: metadata.httpMetadata,
+							customMetadata: metadata.customMetadata,
+						});
+					} finally {
+						await stream.body.cancel().catch(() => {});
+					}
+					return;
+				}
 				await copyMoveObject(
 					bucket,
 					object.key,

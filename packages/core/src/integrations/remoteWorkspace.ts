@@ -51,8 +51,8 @@ export interface WorkspaceLimits {
 	readonly maxFiles: number;
 }
 
-// Sandbox capture buffers a complete base64 response as well as its decoded bytes.
-export const WORKSPACE_FILE_BYTES_CEILING = 64 * 1024 * 1024;
+export const WORKSPACE_BUFFER_LIMIT = 64 * 1024 * 1024;
+export const WORKSPACE_FILE_BYTES_CEILING = 1024 ** 3;
 
 export const WORKSPACE_LIMITS: WorkspaceLimits = {
 	maxFileBytes: MAX_WORKSPACE_FILE_BYTES,

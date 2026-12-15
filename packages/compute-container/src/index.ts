@@ -3,6 +3,7 @@
  * State stays in the selected engine, so operations re-resolve containers by name
  * and teardown continues to work across server restarts.
  */
+import { readBinaryFile, writeBinaryFile } from '@marimo-hub/compute-commons/node';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { START_PROCESS, KILL_PROCESS } from './process';
@@ -107,6 +108,7 @@ interface ContainerSandboxProcess extends SandboxProcess {
  * hermetic while production spawns the selected engine binary on PATH.
  */
 export interface ContainerRunner {
+	readonly binary?: string;
 	run(
 		args: string[],
 		options?: { stdin?: string | Uint8Array; timeout?: number; maxOutputBytes?: number },
@@ -115,6 +117,7 @@ export interface ContainerRunner {
 
 export function spawnContainerRunner(bin: string): ContainerRunner {
 	return {
+		binary: bin,
 		run(args, options) {
 			return new Promise((resolve) => {
 				const child = spawn(bin, args);
@@ -206,6 +209,7 @@ let procSeq = 0;
 class ContainerSandboxInstance implements SandboxInstance {
 	readonly supportsBucketMount = false;
 	private readonly name: string;
+	private started = false;
 	private readonly hostPorts = new Map<number, number>();
 
 	constructor(
@@ -219,10 +223,13 @@ class ContainerSandboxInstance implements SandboxInstance {
 	}
 
 	/** Ensure the container exists and is running; create it (idempotently) if not. */
-	private async ensure(): Promise<void> {
+	private async ensure({ allowCreate = true } = {}): Promise<void> {
 		const inspect = await this.runner.run(['inspect', '-f', '{{.State.Running}}', this.name]);
-		if (inspect.exitCode === 0 && inspect.stdout.trim() === 'true') return;
-		if (this.existingOnly) {
+		if (inspect.exitCode === 0 && inspect.stdout.trim() === 'true') {
+			this.started = true;
+			return;
+		}
+		if (this.existingOnly || !allowCreate) {
 			throw new Error(`Existing sandbox ${this.id} is not running or cannot be inspected`);
 		}
 
@@ -259,6 +266,7 @@ class ContainerSandboxInstance implements SandboxInstance {
 				`${this.config.engine} run failed for sandbox ${this.id}: ${res.stderr || res.stdout}`,
 			);
 		}
+		this.started = true;
 	}
 
 	private readonly environment = new ShellEnvironment(async (path, content) => {
@@ -311,6 +319,21 @@ class ContainerSandboxInstance implements SandboxInstance {
 		});
 	}
 
+	async *readFileStream(path: string, size: number) {
+		if (!this.runner.binary) throw new Error('Container runner does not support binary transfers');
+		yield* readBinaryFile([this.runner.binary, 'exec', this.name, 'python3'], path, size);
+	}
+	async writeFileStream(path: string, chunks: AsyncIterable<Uint8Array>, size: number) {
+		if (!this.runner.binary) throw new Error('Container runner does not support binary transfers');
+		// Retrying one file in a new container would silently lose the rest of the workspace.
+		await this.ensure({ allowCreate: !this.started });
+		await writeBinaryFile(
+			[this.runner.binary, 'exec', '-i', this.name, 'python3'],
+			path,
+			chunks,
+			size,
+		);
+	}
 	async readFileBounded(path: string, options: BoundedReadOptions): Promise<ReadFileResult> {
 		return readBoundedFile(path, options, (command, limits) => this.exec(command, limits));
 	}

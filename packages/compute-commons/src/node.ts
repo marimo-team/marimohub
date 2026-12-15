@@ -31,3 +31,5 @@ export function deriveAgentToken(secret: string, identity: string): string {
 	validateAgentSecret(secret, 'Sandbox agent secret');
 	return createHmac('sha256', secret).update(identity).digest('hex');
 }
+
+export { readBinaryFile, writeBinaryFile, readFileRanges, writeFileRanges } from './fileStream';

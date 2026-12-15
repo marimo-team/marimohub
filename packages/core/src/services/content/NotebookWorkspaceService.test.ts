@@ -1092,9 +1092,23 @@ describe('configured workspace limits', () => {
 		).toThrow('Workspace maxFileBytes');
 	});
 
-	it('snapshots library limits and bounds upload admission at 64 MiB', async () => {
-		const limits = { ...WORKSPACE_LIMITS, maxFileBytes: WORKSPACE_FILE_BYTES_CEILING };
-		const { service } = makeWorkspaceService(new MemoryBucket(), undefined, limits);
+	it('snapshots library limits and bounds upload admission at 1 GiB', async () => {
+		const limits = {
+			...WORKSPACE_LIMITS,
+			maxFileBytes: WORKSPACE_FILE_BYTES_CEILING,
+			maxTotalBytes: WORKSPACE_FILE_BYTES_CEILING,
+		};
+		const bucket = new MemoryBucket();
+		const { service } = makeWorkspaceService(bucket, undefined, limits);
+		await expect(
+			service.startUpload(
+				PROJECT_ID,
+				NOTEBOOK_ID,
+				{ path: 'unsupported', size: WORKSPACE_FILE_BYTES_CEILING },
+				ACTOR,
+			),
+		).rejects.toThrow('Storage does not support');
+		Object.assign(bucket, { getStream: vi.fn(), putStream: vi.fn() });
 		limits.maxFileBytes++;
 		await expect(
 			service.startUpload(
@@ -1119,6 +1133,30 @@ describe('configured workspace limits', () => {
 			),
 		).resolves.toMatchObject({ size: WORKSPACE_FILE_BYTES_CEILING });
 		expect(service.limits.maxFileBytes).toBe(WORKSPACE_FILE_BYTES_CEILING);
+	});
+
+	it('rejects a large-file adapter that streams past the advertised length', async () => {
+		const bucket = new MemoryBucket();
+		const { service } = makeWorkspaceService(bucket, undefined, {
+			...WORKSPACE_LIMITS,
+			maxFileBytes: WORKSPACE_FILE_BYTES_CEILING,
+		});
+		Object.assign(bucket, {
+			getStream: async (key: string) => ({
+				key,
+				etag: 'v1',
+				uploaded: new Date(),
+				size: 1,
+				body: new ReadableStream({
+					start(controller) {
+						controller.enqueue(encode('xx'));
+						controller.close();
+					},
+				}),
+			}),
+		});
+		const file = await service.download(PROJECT_ID, NOTEBOOK_ID, 'file');
+		await expect(file.body.getReader().read()).rejects.toThrow('exceeded');
 	});
 
 	it('enforces file, total and count caps with replacement accounting', async () => {
