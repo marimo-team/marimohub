@@ -7,6 +7,37 @@ import { makeFakeSandbox } from '../../testing';
 import { RuntimeCaptureClient, RuntimeCaptureError } from './runtimeCapture';
 
 describe('runtime checkpoint client', () => {
+	it.each([
+		[
+			{ code: 0, session: 12 },
+			{ code: 0, session: 12 },
+		],
+		[undefined, undefined],
+		[{ code: -1 }, undefined],
+		[{ code: 1, html: 1.25 }, undefined],
+		[{ session: 5 }, undefined],
+		[null, undefined],
+	] as const)('accepts optional checkpoint size hints %j', async (sizes, expected) => {
+		const { instance } = makeFakeSandbox();
+		instance.requestLifecycle = async (_, request) =>
+			JSON.stringify(
+				request.action === 'status'
+					? { ok: true, generation: 1 }
+					: {
+							ok: true,
+							state: 'paused',
+							token: request.token,
+							checkpoint: '/checkpoint',
+							artifact_sizes: sizes,
+						},
+			);
+		const prepared = await new RuntimeCaptureClient(instance, createSandboxId()).prepare(
+			'/workspace',
+			'notebook.py',
+		);
+		expect(prepared.artifactSizes).toEqual(expected);
+	});
+
 	it('retains an unsupported but running editor without attempting a pause', async () => {
 		const { instance } = makeFakeSandbox();
 		const exec = vi

@@ -1,4 +1,5 @@
 import { asRecord } from '../../internal/validation';
+import type { RuntimeCheckpoint } from './runtimeCapture';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import type { LocalPublicationToken } from '../content/localPublication';
 import { EmailAddressSchema } from '../../schema';
@@ -2093,6 +2094,7 @@ export class SandboxProvisioner {
 			requiredWorkspaceDir?: string;
 			/** A serialized editor page captured from the live server before the checkpoint. */
 			editorPage?: string;
+			checkpointSizes?: RuntimeCheckpoint['artifactSizes'];
 			/** Runs once the artifact bytes are in memory, before publication. */
 			onArtifactsRead?: () => Promise<unknown>;
 			publicationAuthority?: CapturePublicationAuthority;
@@ -2148,13 +2150,16 @@ export class SandboxProvisioner {
 		const fingerprints = cacheKey ? await probe() : undefined;
 		const reusable = fingerprints ? reusableSessionArtifacts(fingerprints, previous) : undefined;
 		const artifactPaths = sessionArtifactPaths(mountPath, policy.entryNotebook);
+		// A frozen checkpoint supplies byte counts directly. These hints only select the
+		// read strategy; the provider and decoder still enforce the byte limits.
+		const sizes = opts?.checkpointSizes;
 		const hints =
-			fingerprints && reusable
+			sizes || (fingerprints && reusable)
 				? {
 						sizes: new Map(
 							SESSION_ARTIFACT_FIELDS.flatMap((field) => {
-								const value = fingerprints[field];
-								return value ? [[artifactPaths[field], value.size] as const] : [];
+								const bytes = sizes ? sizes[field] : fingerprints?.[field]?.size;
+								return bytes === undefined ? [] : [[artifactPaths[field], bytes] as const];
 							}),
 						),
 						reusable,

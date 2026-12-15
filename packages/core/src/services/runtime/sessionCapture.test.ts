@@ -117,6 +117,59 @@ async function coordinatorFixture(
 }
 
 describe('capture preparation', () => {
+	it.each([true, false])(
+		'uses checkpoint sizes without listing and enforces bounded reads (failure: %s)',
+		async (fail) => {
+			const f = await coordinatorFixture();
+			f.prepare.mockResolvedValue({
+				token: crypto.randomUUID(),
+				directory: '/workspace',
+				artifactSizes: { code: 8 },
+			});
+			const listing = vi.spyOn(f.instance, 'listFiles');
+			const batch = vi.fn(async (paths: string[]) =>
+				paths.map((_, i) =>
+					i === 0
+						? fail
+							? readFileFailure('BACKEND_ERROR')
+							: { success: true as const, content: '# edited' }
+						: readFileFailure('NOT_FOUND'),
+				),
+			);
+			f.instance.readFilesBounded = batch;
+			const result = await f.coordinator.capture(f.session, f.instance, {
+				includeWorkspace: false,
+			});
+			expect(result.critical.status).toBe(fail ? 'failed' : 'durable');
+			expect(listing).not.toHaveBeenCalled();
+			expect(batch).toHaveBeenCalledExactlyOnceWith(
+				expect.any(Array),
+				expect.objectContaining({
+					maxBytes: MAX_ARTIFACT_BYTES,
+					maxTotalBytes: MAX_ARTIFACT_BYTES,
+				}),
+			);
+			expect(await f.notebooks.getNotebookContent(f.project.id, f.notebook.id)).toBe(
+				fail ? '# original' : '# edited',
+			);
+			expect(f.resume).toHaveBeenCalledOnce();
+		},
+	);
+	it('keeps large checkpoints on individual bounded reads', async () => {
+		const f = await coordinatorFixture();
+		f.prepare.mockResolvedValue({
+			token: crypto.randomUUID(),
+			directory: '/workspace',
+			artifactSizes: { code: MAX_ARTIFACT_BYTES, session: 1 },
+		});
+		const batch = vi.fn();
+		f.instance.readFilesBounded = batch;
+		const result = await f.coordinator.capture(f.session, f.instance, { includeWorkspace: false });
+		expect(result.critical.status).toBe('durable');
+		expect(batch).not.toHaveBeenCalled();
+		expect(f.calls.readFile).toContain('/workspace/notebook.py');
+	});
+
 	async function pageFixture() {
 		const f = await coordinatorFixture();
 		const page = await serializedEditorPage('# edited');
