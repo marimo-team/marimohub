@@ -764,7 +764,7 @@ export async function readSessionArtifacts(
 	mountPath: string,
 	listing: WorkspaceListing = sharedWorkspaceListing(sandbox, mountPath),
 	entryNotebook = DEFAULT_LOCAL_ENTRY_NOTEBOOK,
-	hints?: { sizes: ReadonlyMap<string, number>; reusable: CommitSessionInput },
+	hints?: { sizes: ReadonlyMap<string, number>; reusable?: CommitSessionInput },
 	strict = false,
 	htmlSnapshots = true,
 ): Promise<CommitSessionInput> {
@@ -781,7 +781,8 @@ export async function readSessionArtifacts(
 	);
 	// Keep large captures on individual reads to bound the aggregate response.
 	const canBatch =
-		listed?.success &&
+		sandbox.readFilesBounded &&
+		(listed?.success || (hints && !hints.reusable)) &&
 		artifactSizes.every(
 			(size): size is number => typeof size === 'number' && Number.isSafeInteger(size) && size >= 0,
 		) &&
@@ -808,7 +809,7 @@ export async function readSessionArtifacts(
 		return decoded;
 	});
 	const read = async (field: keyof SessionArtifacts) => {
-		if (hints && Object.hasOwn(hints.reusable, field)) return hints.reusable[field];
+		if (hints?.reusable && Object.hasOwn(hints.reusable, field)) return hints.reusable[field];
 		const result = decodedBatch
 			? decodedBatch[fields.indexOf(field)]
 			: await readCappedBytes(sandbox, files[field], sizes);
