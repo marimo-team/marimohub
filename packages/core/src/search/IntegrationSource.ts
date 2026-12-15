@@ -1,6 +1,8 @@
 import { MAX_SEARCH_TEXT_LENGTH, MAX_SEARCH_CURSOR_LENGTH } from './limits';
 import { sha256Hex } from '../internal/sha256';
 import { withDeadline } from '../async';
+import { forEachWithConcurrency } from '../concurrency';
+import type { IntegrationId, ProjectId } from '../ids';
 import { NotFoundError } from '../errors';
 import { z } from 'zod';
 import type { ProjectIntegrationsService } from '../services/integrations/contracts';
@@ -9,6 +11,19 @@ import type { AuthenticatedPrincipal } from '../ports/auth';
 import type { Project } from '../schema';
 import { IntegrationIdSchema } from '../schema';
 import type { SearchDocument, SearchSource } from './contracts';
+
+const MAX_SCHEMA_PROBES = 32;
+const SCHEMA_PROBE_CONCURRENCY = 4;
+
+interface SchemaProbe {
+	id: IntegrationId;
+	namespace: string[];
+	table?: string;
+	hits: {
+		document: SearchDocument;
+		ref: Extract<SearchDocument['resource'], { type: 'integration' }>;
+	}[];
+}
 
 const TaskSchema = z.object({
 	id: IntegrationIdSchema,
@@ -199,113 +214,109 @@ export class IntegrationSource implements SearchSource {
 		phase: 'rank' | 'return',
 		signal: AbortSignal,
 	) {
+		signal.throwIfAborted();
+		if (documents.length === 0) return { documents: [], partial: false };
 		if (
 			!(await this.authz.authorize(principal, 'integration.use', { kind: 'project', project }))
 				.allowed
 		)
 			return { documents: [], partial: false };
-		const entries = (await this.integrations.list(project.id, { maxHeads: 500, signal })).filter(
-			(e) => e.enabled && !e.shadowed,
-		);
-		const valid: SearchDocument[] = [];
-		const tables = new Map<
-			string,
-			Awaited<ReturnType<ProjectIntegrationsService['browseTableSchema']>> | null
-		>();
-		const namespaces = new Map<string, string[][] | null>();
-		const truncatedNamespaces = new Set<string>();
-		let probes = 0;
-		let partial = false;
-		// A failed probe drops only the documents that depend on it.
-		const probe = async <T>(work: () => Promise<T>): Promise<T | null> => {
-			try {
-				return await work();
-			} catch (error) {
-				signal.throwIfAborted();
-				if (!(error instanceof NotFoundError)) partial = true;
-				return null;
-			}
-		};
-		for (const doc of documents) {
-			signal.throwIfAborted();
-			const ref = doc.resource;
-			if (
-				ref.type !== 'integration' ||
-				!entries.some(
-					(e) =>
-						e.id === ref.integration_id &&
-						`${e.current_version}:${e.updated_at}` === doc.fingerprint,
-				)
-			)
-				continue;
-			if (doc.kind === 'datasource') {
-				valid.push(doc);
-				continue;
-			}
-			if (!this.schemas) continue;
-			// Upstream probes are expensive, so `rank` admits docs without them. A stale doc can then
-			// take a top-k slot that `return` drops; SearchService cuts to `limit` before that check,
-			// so the response shrinks rather than refilling. This keeps one round of probes per query.
-			if (phase === 'rank') {
-				valid.push(doc);
-				continue;
-			}
-			const key = JSON.stringify([ref.integration_id, ref.namespace, ref.table]);
-			if (ref.table && ref.namespace) {
-				let schema = tables.get(key);
-				if (schema === undefined) {
-					if (probes === 32) {
-						partial = true;
-						continue;
-					}
-					probes++;
-					const { namespace, table } = ref;
-					schema = await probe(() =>
-						this.integrations.browseTableSchema(project.id, ref.integration_id, namespace, table, {
-							query_user: principal.email,
-							signal,
-						}),
-					);
-					tables.set(key, schema);
-				}
-				if (
-					!schema ||
-					(ref.column &&
-						!schema.columns.some(
-							(c) =>
-								c.name === ref.column &&
-								`${c.name}: ${c.type}`.slice(0, MAX_SEARCH_TEXT_LENGTH) === doc.text,
-						))
-				)
-					continue;
-				valid.push(doc);
-			} else if (ref.namespace) {
-				const parent = ref.namespace.slice(0, -1);
-				const key = JSON.stringify([ref.integration_id, parent]);
-				let names = namespaces.get(key);
-				if (names === undefined) {
-					if (probes === 32) {
-						partial = true;
-						continue;
-					}
-					probes++;
-					const page = await probe(() =>
-						this.integrations.browseNamespaces(project.id, ref.integration_id, {
-							parent: parent.length > 0 ? parent : undefined,
-							limit: 100,
-							query_user: principal.email,
-							signal,
-						}),
-					);
-					names = page?.items ?? null;
-					if (page?.next_cursor) truncatedNamespaces.add(key);
-					namespaces.set(key, names);
-				}
-				if (!names) continue;
-				if (names.some((n) => JSON.stringify(n) === JSON.stringify(ref.namespace))) valid.push(doc);
-				else if (truncatedNamespaces.has(key)) partial = true;
-			}
+		const entries = await this.integrations.list(project.id, { maxHeads: 500, signal });
+		signal.throwIfAborted();
+		const active = new Set<string>();
+		for (const entry of entries) {
+			if (entry.enabled && !entry.shadowed)
+				active.add(`${entry.id}:${entry.current_version}:${entry.updated_at}`);
 		}
-		return { documents: valid, partial };
+		const candidates = documents.filter(
+			({ resource, fingerprint, kind }) =>
+				resource.type === 'integration' &&
+				active.has(`${resource.integration_id}:${fingerprint}`) &&
+				(kind === 'datasource' || this.schemas),
+		);
+		// Only the final page needs live catalog probes. Stale hits can shrink that page.
+		if (phase === 'rank' || !this.schemas || candidates.length === 0)
+			return { documents: candidates, partial: false };
+
+		const valid = new Set<SearchDocument>();
+		const probes = new Map<string, SchemaProbe>();
+		let partial = false;
+		// Allocate the shared budget in rank order, independent of response timing.
+		for (const document of candidates) {
+			if (document.kind === 'datasource') {
+				valid.add(document);
+				continue;
+			}
+			const ref = document.resource;
+			if (ref.type !== 'integration' || !ref.namespace) continue;
+			const namespace = ref.table ? ref.namespace : ref.namespace.slice(0, -1);
+			const key = JSON.stringify([ref.integration_id, namespace, ref.table || null]);
+			let probe = probes.get(key);
+			if (!probe) {
+				if (probes.size === MAX_SCHEMA_PROBES) {
+					partial = true;
+					continue;
+				}
+				probe = { id: ref.integration_id, namespace, table: ref.table, hits: [] };
+				probes.set(key, probe);
+			}
+			probe.hits.push({ document, ref });
+		}
+
+		await forEachWithConcurrency(
+			[...probes.values()],
+			SCHEMA_PROBE_CONCURRENCY,
+			async (probe) => {
+				try {
+					const result = await this.probeSchema(project.id, probe, {
+						query_user: principal.email,
+						signal,
+					});
+					signal.throwIfAborted();
+					for (const { document } of result.hits) valid.add(document);
+					partial ||= result.partial;
+				} catch (error) {
+					signal.throwIfAborted();
+					if (!(error instanceof NotFoundError)) partial = true;
+				}
+			},
+			{ signal },
+		);
+		return { documents: candidates.filter((doc) => valid.has(doc)), partial };
+	}
+
+	private async probeSchema(
+		projectId: ProjectId,
+		{ id, namespace, table, hits }: SchemaProbe,
+		options: { query_user: string; signal: AbortSignal },
+	) {
+		if (table) {
+			const schema = await this.integrations.browseTableSchema(
+				projectId,
+				id,
+				namespace,
+				table,
+				options,
+			);
+			if (!schema) return { hits: [], partial: false };
+			const matches = hits.filter(
+				({ document, ref }) =>
+					!ref.column ||
+					schema.columns.some(
+						(c) =>
+							c.name === ref.column &&
+							`${c.name}: ${c.type}`.slice(0, MAX_SEARCH_TEXT_LENGTH) === document.text,
+					),
+			);
+			return { hits: matches, partial: false };
+		}
+		const page = await this.integrations.browseNamespaces(projectId, id, {
+			parent: namespace.length > 0 ? namespace : undefined,
+			limit: 100,
+			...options,
+		});
+		const names = new Set(page.items.map((name) => JSON.stringify(name)));
+		const matches = hits.filter(({ ref }) => names.has(JSON.stringify(ref.namespace)));
+		return { hits: matches, partial: Boolean(page.next_cursor) && matches.length < hits.length };
 	}
 }

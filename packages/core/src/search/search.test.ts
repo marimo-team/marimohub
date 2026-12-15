@@ -137,6 +137,40 @@ describe('authorized search', () => {
 			]);
 		},
 	);
+	it('overlaps embedding and access checks, then waits for both before retrieval', async () => {
+		const f = await setup();
+		const embedding = Promise.withResolvers<number[][]>();
+		const access = Promise.withResolvers<typeof f.project>();
+		const embed = vi.fn(() => embedding.promise);
+		const projects = vi
+			.spyOn(f.services.projects, 'getProject')
+			.mockReturnValueOnce(access.promise);
+		const candidates = vi.spyOn(f.index, 'candidates');
+		const search = new SearchService(
+			f.index,
+			[f.source],
+			f.services.catalog,
+			f.services.projects,
+			f.authz,
+			{ space: 'model', embed },
+		);
+		const query = { ...f.query, mode: 'hybrid' as const };
+		const response = search.search(owner, query);
+		try {
+			await vi.waitFor(() => {
+				expect(embed).toHaveBeenCalledOnce();
+				expect(projects).toHaveBeenCalledOnce();
+			});
+			expect(candidates).not.toHaveBeenCalled();
+		} finally {
+			embedding.resolve([[1, 0]]);
+			access.resolve(f.project);
+		}
+		expect((await response).items).toHaveLength(1);
+		expect((await search.search(outsider, query)).items).toEqual([]);
+		expect(embed).toHaveBeenCalledOnce();
+		expect(candidates).toHaveBeenCalledOnce();
+	});
 	it('passes the query vector to a retrieval-only backend without snapshot methods', async () => {
 		const f = await setup();
 		const candidates = vi.fn(f.index.candidates.bind(f.index));

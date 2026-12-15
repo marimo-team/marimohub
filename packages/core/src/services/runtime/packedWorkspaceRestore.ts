@@ -178,7 +178,6 @@ export async function restorePackedWorkspace(
 	prefetchBudget?: ByteBudget,
 ): Promise<PackedWorkspaceRestoreResult> {
 	let cleanup: (() => Promise<unknown>) | undefined;
-	let prefetched: Disposable | undefined;
 	try {
 		const normalizedWorkingDir = normalizeWorkingDir(workingDir);
 		if (!isSafeWorkspaceRootPath(workspaceSubdirectory)) {
@@ -192,22 +191,21 @@ export async function restorePackedWorkspace(
 		if (object.size > MAX_PACKED_ARCHIVE_BYTES) {
 			throw new Error('Packed workspace archive exceeds the transport limit');
 		}
-		if (waitUntilReady && prefetchBudget) {
-			prefetched = prefetchBudget.tryReserve(object.size);
+		{
+			using reservation = waitUntilReady ? prefetchBudget?.tryReserve(object.size) : undefined;
 			// Over budget: hold the bytes only for the transfer, not the boot.
-			if (!prefetched) await waitUntilReady();
+			if (waitUntilReady && prefetchBudget && !reservation) await waitUntilReady();
+			const archive = await object.bytes();
+			if (archive.byteLength !== object.size) {
+				throw new Error('Packed workspace archive size changed while reading');
+			}
+			await waitUntilReady?.();
+			cleanup = () => sandbox.exec(`rm -rf -- ${shellQuote(temporaryRoot)}`);
+			await sandbox.writeFiles([
+				{ path: archivePath, content: archive },
+				{ path: scriptPath, content: EXTRACT_PACKED_WORKSPACE },
+			]);
 		}
-		const archive = await object.bytes();
-		if (archive.byteLength !== object.size) {
-			throw new Error('Packed workspace archive size changed while reading');
-		}
-		await waitUntilReady?.();
-		cleanup = () => sandbox.exec(`rm -rf -- ${shellQuote(temporaryRoot)}`);
-		await sandbox.writeFiles([
-			{ path: archivePath, content: archive },
-			{ path: scriptPath, content: EXTRACT_PACKED_WORKSPACE },
-		]);
-		prefetched?.[Symbol.dispose]();
 		const result = await sandbox.exec(
 			`python3 ${shellQuote(scriptPath)} ${shellQuote(archivePath)} ${shellQuote(temporaryRoot)} ${shellQuote(normalizedWorkingDir)} ${requireGit ? '1' : '0'} ${shellQuote(workspaceSubdirectory)}`,
 		);
@@ -219,9 +217,8 @@ export async function restorePackedWorkspace(
 					: 'Packed workspace extraction failed',
 			);
 		}
-		return { status: 'restored', archiveBytes: archive.byteLength };
+		return { status: 'restored', archiveBytes: object.size };
 	} catch (error) {
-		prefetched?.[Symbol.dispose]();
 		// Cleanup is set only once readiness resolved, so it never races the boot.
 		await cleanup?.().catch(() => {});
 		return { status: 'failed', error };

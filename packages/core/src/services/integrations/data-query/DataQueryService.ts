@@ -1,5 +1,5 @@
 import { KeyedAdmission } from '../../../concurrency';
-import { MAX_TIMER_DELAY_MS } from '../../../async';
+import { MAX_TIMER_DELAY_MS, onAbort } from '../../../async';
 import { ResourceExhaustedError, UnavailableError, ValidationError } from '../../../errors';
 import type { UserId } from '../../../ids';
 import { assertPositiveIntegers } from '../../../internal/validation';
@@ -100,10 +100,10 @@ export class DataQueryService extends DrainableService {
 		let executor: DisposableDataQueryExecutor | undefined;
 		let terminated = false;
 		let rejectStop!: (error: UnavailableError) => void;
-		let stopError: UnavailableError | undefined;
 		const stopped = new Promise<never>((_resolve, reject) => {
 			rejectStop = reject;
 		});
+		let stopError: UnavailableError | undefined;
 		const terminate = () => {
 			if (terminated || !executor) return;
 			terminated = true;
@@ -113,11 +113,9 @@ export class DataQueryService extends DrainableService {
 				// The query is already unusable; teardown errors must not defeat the deadline.
 			}
 		};
-		let stoppedAlready = false;
 		const active: ActiveQuery = {
 			stop: (error) => {
-				if (stoppedAlready) return;
-				stoppedAlready = true;
+				if (stopError) return;
 				stopError = error;
 				controller.abort();
 				terminate();
@@ -125,9 +123,9 @@ export class DataQueryService extends DrainableService {
 			},
 		};
 		this.active.add(active);
-		const onAbort = () => active.stop(new UnavailableError('The data query was cancelled.'));
-		externalSignal?.addEventListener('abort', onAbort, { once: true });
-		if (externalSignal?.aborted) onAbort();
+		using _abort = onAbort(externalSignal, () =>
+			active.stop(new UnavailableError('The data query was cancelled.')),
+		);
 		const timer = setTimeout(
 			() => active.stop(new UnavailableError('The data query timed out.')),
 			this.options.executionTimeoutMs,
@@ -185,7 +183,6 @@ export class DataQueryService extends DrainableService {
 			throw error;
 		} finally {
 			clearTimeout(timer);
-			externalSignal?.removeEventListener('abort', onAbort);
 			controller.abort();
 			terminate();
 			this.active.delete(active);

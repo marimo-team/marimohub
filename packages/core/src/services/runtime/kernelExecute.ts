@@ -1,7 +1,7 @@
 import { asRecord, isRecord } from '../../internal/validation';
 import { utf8HeadBytes, utf8Tail } from '../../text';
 import { z } from 'zod';
-import { withAbortSignal } from '../../async';
+import { onAbort, withAbortSignal } from '../../async';
 import type { Session } from '../../schema';
 import { kernelBasePathFromUrl } from './sandboxExposure';
 
@@ -211,9 +211,7 @@ export async function executeInKernel(
 ): Promise<KernelExecuteResult> {
 	const controller = new AbortController();
 	let timedOut = false;
-	const onAbort = () => controller.abort(options.signal?.reason);
-	options.signal?.addEventListener('abort', onAbort, { once: true });
-	if (options.signal?.aborted) onAbort();
+	using _abort = onAbort(options.signal, () => controller.abort(options.signal?.reason));
 	const timer = setTimeout(() => {
 		timedOut = true;
 		controller.abort();
@@ -287,7 +285,6 @@ export async function executeInKernel(
 		if (!(error instanceof Error && error.name === 'AbortError')) throw error;
 	} finally {
 		clearTimeout(timer);
-		options.signal?.removeEventListener('abort', onAbort);
 	}
 	return {
 		completed,
