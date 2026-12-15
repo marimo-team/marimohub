@@ -44,6 +44,9 @@ If your provider advertises `end_session_endpoint`, register the Hub’s
 `MARIMOHUB_AUTH_OIDC_REDIRECT_URI` with the path of `MARIMOHUB_APP_BASE_URL`,
 for example `https://hub.example.com/` or `https://hub.example.com/hub`.
 
+Keep the `Sec-Fetch-Site` request header when proxying `/api/auth/logout`
+so the Hub can verify that sign-out started on the same origin.
+
 **Sign out** ends the Hub session. If the endpoint is available, the Hub
 asks the provider to sign you out and return you to that URI. The provider
 may keep you signed in if the ID token is unavailable or too large.

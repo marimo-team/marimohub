@@ -138,8 +138,9 @@ The adapter then mints the `mh_session` cookie. Protocol code uses
 
 **Routes** are public and mount before the authentication guard.
 `GET /api/auth/login` starts the flow. `/api/auth/callback` exchanges the code
-and sets `mh_session`. `/api/auth/logout` clears both session and logout cookies,
-then redirects to the provider’s `end_session_endpoint` with `client_id`,
+and sets `mh_session`. `/api/auth/logout` requires a same-origin request
+(`Sec-Fetch-Site` or `Origin`). It clears both cookies and redirects to the
+provider’s `end_session_endpoint` with `client_id`,
 `post_logout_redirect_uri`, and an optional `id_token_hint`. Without a usable
 endpoint, it redirects to the app.
 
@@ -157,10 +158,10 @@ It is HttpOnly, Secure, and SameSite=Lax. Its default lifetime is 8 hours, or
 verifier, state, and nonce. Rotating `MARIMOHUB_AUTH_SESSION_SECRET` invalidates
 all sessions.
 
-The logout-only cookie `mh_oidc_logout` stores the ID token as a compact JWE.
-Its key derives from the session secret and signed session JWT. The cookie
-expires with the session. Logout omits the hint if session verification or
-decryption fails, or if the JWE exceeds 3,800 bytes.
+The `SameSite=Strict` cookie `mh_oidc_logout` stores the ID token as a compact
+JWE bound to the signed session. The callback omits it if the cookies and
+redirect target would leave less than 512 bytes for other headers in a 4 KiB
+proxy buffer. Logout verifies the session before decrypting the hint.
 
 The session JWT cannot exceed 3,800 bytes. If necessary, the signer omits
 `picture_url` first and `name` second. It never omits required identity or

@@ -16,7 +16,7 @@
 import { asRecord } from '@marimo-hub/core/validation';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { deleteCookie, generateCookie, getCookie, setCookie } from 'hono/cookie';
 import { CompactEncrypt, compactDecrypt, jwtVerify, SignJWT } from 'jose';
 import * as oauth from 'oauth4webapi';
 import { AUTH_ENTITLEMENTS, normalizeAuthGroups } from '@marimo-hub/core/ports/auth';
@@ -108,7 +108,10 @@ const TXN_COOKIE = 'mh_oidc_txn';
 /** Generous bound for an in-app deep link; anything longer is dropped, not truncated. */
 const MAX_RETURN_TO_LENGTH = 512;
 // Leaves room for the cookie name and attributes under common 4096-byte limits.
-const MAX_COOKIE_VALUE_BYTES = 3800;
+const MAX_SESSION_JWT_BYTES = 3800;
+// Reserve room in a 4 KiB proxy buffer for the status line, header names,
+// transaction cookie deletion and headers added by the HTTP server.
+const CALLBACK_HEADER_BUDGET = 4096 - 512;
 const AUTH_ENTITLEMENT_SET: ReadonlySet<string> = new Set(AUTH_ENTITLEMENTS);
 /** Stable operational event per non-allow login-policy outcome. */
 const LOGIN_POLICY_EVENTS = {
@@ -239,7 +242,10 @@ export function createOidcAuth(config: OidcConfig): { authenticator: Authenticat
 	) {
 		throw new Error('OIDC redirect URI must be an HTTPS URL without credentials or a fragment');
 	}
-	const logoutPath = new URL('logout', redirectUrl).pathname;
+	const logoutPathname = new URL('logout', redirectUrl).pathname;
+	// A semicolon cannot appear in Path. Omitting it lets the browser scope
+	// both writes and deletions to the shared callback/logout directory.
+	const logoutPath = logoutPathname.includes(';') ? '' : logoutPathname;
 	const postLogoutUri = new URL(postLoginRedirect, redirectUrl.origin);
 	postLogoutUri.hash = '';
 	const sessionIssuer = issuerUrl.href;
@@ -267,17 +273,28 @@ export function createOidcAuth(config: OidcConfig): { authenticator: Authenticat
 		);
 	}
 
-	async function encryptLogoutHint(session: string, idToken: string): Promise<string | undefined> {
+	async function setLogoutCookie(c: Context, session: string, idToken: string, budget: number) {
 		try {
 			const encrypted = await new CompactEncrypt(new TextEncoder().encode(idToken))
 				.setProtectedHeader({ alg: 'dir', enc: 'A256GCM' })
 				.encrypt(await logoutKey(session));
-			if (encrypted.length <= MAX_COOKIE_VALUE_BYTES) return encrypted;
+			const cookie = generateCookie(LOGOUT_COOKIE, encrypted, {
+				httpOnly: true,
+				secure: true,
+				sameSite: 'Strict',
+				path: logoutPath,
+				maxAge: sessionTtl,
+			});
+			if (utf8ByteLength(cookie) <= budget) {
+				c.header('Set-Cookie', cookie, { append: true });
+				return;
+			}
 			logEvent({ level: 'warn', event: 'oidc_logout_hint_too_large' });
 		} catch {
 			logEvent({ level: 'warn', event: 'oidc_logout_hint_encryption_failed' });
 		}
-		return undefined;
+		const clear = generateCookie(LOGOUT_COOKIE, '', { path: logoutPath, maxAge: 0 });
+		if (utf8ByteLength(clear) <= budget) c.header('Set-Cookie', clear, { append: true });
 	}
 
 	function verifySession(session: string) {
@@ -316,19 +333,19 @@ export function createOidcAuth(config: OidcConfig): { authenticator: Authenticat
 		const issuedAt = Math.floor(Date.now() / 1000);
 		const expiresAt = issuedAt + sessionTtl;
 		let token = await mintSession(user, user.name, user.pictureUrl, issuedAt, expiresAt);
-		if (utf8ByteLength(token) <= MAX_COOKIE_VALUE_BYTES) return token;
+		if (utf8ByteLength(token) <= MAX_SESSION_JWT_BYTES) return token;
 
 		if (user.pictureUrl !== undefined) {
 			token = await mintSession(user, user.name, undefined, issuedAt, expiresAt);
-			if (utf8ByteLength(token) <= MAX_COOKIE_VALUE_BYTES) return token;
+			if (utf8ByteLength(token) <= MAX_SESSION_JWT_BYTES) return token;
 		}
 
 		if (user.name !== undefined) {
 			token = await mintSession(user, undefined, undefined, issuedAt, expiresAt);
-			if (utf8ByteLength(token) <= MAX_COOKIE_VALUE_BYTES) return token;
+			if (utf8ByteLength(token) <= MAX_SESSION_JWT_BYTES) return token;
 		}
 
-		throw new Error(`OIDC session JWT exceeds ${MAX_COOKIE_VALUE_BYTES} bytes`);
+		throw new Error(`OIDC session JWT exceeds ${MAX_SESSION_JWT_BYTES} bytes`);
 	}
 
 	const authenticator: Authenticator = {
@@ -636,27 +653,38 @@ export function createOidcAuth(config: OidcConfig): { authenticator: Authenticat
 			groups: groups?.length ?? null,
 			unretainable: admission.groupStats?.unretainable ?? 0,
 		});
-		const cookieOptions = {
+		const target = returnTo ?? postLoginRedirect;
+		const sessionCookie = generateCookie(SESSION_COOKIE, session, {
 			httpOnly: true,
 			secure: true,
 			sameSite: 'Lax',
+			path: '/',
 			maxAge: sessionTtl,
-		} as const;
-		setCookie(c, SESSION_COOKIE, session, { ...cookieOptions, path: '/' });
+		});
+		c.header('Set-Cookie', sessionCookie, { append: true });
 		if (as.end_session_endpoint && idToken) {
-			const encrypted = await encryptLogoutHint(session, idToken);
-			if (encrypted) {
-				setCookie(c, LOGOUT_COOKIE, encrypted, { ...cookieOptions, path: logoutPath });
-			} else {
-				deleteCookie(c, LOGOUT_COOKIE, { path: logoutPath });
-			}
+			const remaining =
+				CALLBACK_HEADER_BUDGET - utf8ByteLength(sessionCookie) - utf8ByteLength(target);
+			await setLogoutCookie(c, session, idToken, remaining);
 		}
 		deleteCookie(c, TXN_COOKIE, { path: '/' });
-		return c.redirect(returnTo ?? postLoginRedirect);
+		return c.redirect(target);
 	});
 
 	routes.get('/api/auth/logout', async (c) => {
 		c.header('Cache-Control', 'no-store');
+		const site = c.req.header('Sec-Fetch-Site');
+		const origin = c.req.header('Origin');
+		if (
+			(site !== undefined && site !== 'same-origin') ||
+			(origin !== undefined && origin !== redirectUrl.origin) ||
+			(!site && !origin)
+		) {
+			return c.json(
+				{ success: false, error: { code: 'FORBIDDEN', message: 'Sign out from the Hub' } },
+				403,
+			);
+		}
 		const session = deleteCookie(c, SESSION_COOKIE, { path: '/' });
 		const encrypted = deleteCookie(c, LOGOUT_COOKIE, { path: logoutPath });
 		let url: URL | undefined;

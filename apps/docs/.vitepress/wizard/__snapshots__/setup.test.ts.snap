@@ -35,6 +35,8 @@ must use HTTPS and cannot contain embedded credentials.</p>
 <strong>post-logout redirect URI</strong> on your OIDC client. Combine the origin of
 <code>MARIMOHUB_AUTH_OIDC_REDIRECT_URI</code> with the path of <code>MARIMOHUB_APP_BASE_URL</code>,
 for example <code>https://hub.example.com/</code> or <code>https://hub.example.com/hub</code>.</p>
+<p>Keep the <code>Sec-Fetch-Site</code> request header when proxying <code>/api/auth/logout</code>
+so the Hub can verify that sign-out started on the same origin.</p>
 <p><strong>Sign out</strong> ends the Hub session. If the endpoint is available, the Hub
 asks the provider to sign you out and return you to that URI. The provider
 may keep you signed in if the ID token is unavailable or too large.
