@@ -1919,7 +1919,7 @@ async function startNotebookSessionOnce(
 		exposure instanceof ProxyExposure &&
 		mode === 'edit' &&
 		!isPreview;
-	let editorPublication =
+	let localPublication =
 		notebook.source.type === 'local' ? currentPublication(notebook.source) : undefined;
 
 	// Sessions must end before their credentials, security context, or preview expires.
@@ -1932,7 +1932,7 @@ async function startNotebookSessionOnce(
 	if (
 		canAnnounceEditorPage &&
 		canSetGrantCookie &&
-		editorPublication?.page_snapshot &&
+		localPublication?.page_snapshot &&
 		!existingEditorClaim?.session_id &&
 		!existingEditorClaim?.transfer &&
 		!authorization.ephemeral &&
@@ -2072,8 +2072,8 @@ async function startNotebookSessionOnce(
 			...(kernelAuthToken &&
 				deps.sandbox.instantNotebookPreview &&
 				!sourceVersionId &&
-				(editorPublication?.page_snapshot ||
-					matchingStarterPage(editorPublication, input.hostEditorPage)) &&
+				(localPublication?.page_snapshot ||
+					matchingStarterPage(localPublication, input.hostEditorPage)) &&
 				session.status === 'starting' &&
 				mode === 'edit' &&
 				!isPreview &&
@@ -2152,15 +2152,9 @@ async function startNotebookSessionOnce(
 		workspacePrefix,
 		localVersion:
 			notebook.source.type === 'local'
-				? notebookPaths.version(sourceVersionId ?? notebook.source.current_version_id)
+				? notebookPaths.version(notebook.source.current_version_id)
 				: undefined,
-		localCapture:
-			notebook.source.type === 'local'
-				? notebook.source.publication?.versions.find(
-						(version) =>
-							version.version_id === (sourceVersionId ?? notebook.source.current_version_id),
-					)
-				: undefined,
+		localCapture: localPublication,
 	});
 
 	const sandboxExposure = sandbox.exposure;
@@ -2984,14 +2978,13 @@ async function startNotebookSessionOnce(
 										: await notebooks.fenceSessionPublications(pid, nid);
 									if (fenced.type !== 'local')
 										throw new ConflictError('Notebook source changed during admission');
-									const publication = currentPublication(fenced);
+									localPublication = currentPublication(fenced);
 									launchSource = resolveNotebookLaunchSource({
 										entryNotebook: workspacePolicy.entryNotebook,
 										workspacePrefix,
 										localVersion: notebookPaths.version(fenced.current_version_id),
-										localCapture: publication,
+										localCapture: localPublication,
 									});
-									editorPublication = publication;
 									if (envResolution)
 										envResolution.launchStrategy = resolveLaunchStrategyForSession({
 											entryNotebookKey: launchSource.entryNotebookKey,
@@ -3012,7 +3005,7 @@ async function startNotebookSessionOnce(
 						!announcedSessionId &&
 						!sourceVersionId &&
 						!ephemeral &&
-						editorPublication?.page_snapshot
+						localPublication?.page_snapshot
 					)
 						onEditorPage(
 							await exposure.clientUrl({
