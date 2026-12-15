@@ -1802,10 +1802,8 @@ app.openapi(duplicateNotebook, async (c) => {
 // middleware still apply (it is mounted under `/api`). Read-only, like the other
 // notebook GETs, so gated only at `viewer` (visibility) like them.
 //
-// The whole workspace is read into memory and zipped synchronously (`zipSync`).
-// Workspaces are small (notebook + data files), so this is fine; `zipSync` is
-// preferred over the async `zip()` because the latter's Worker path is unreliable
-// in the bundled, no-`node_modules` server image.
+// listWorkspaceFiles bounds the input for zipSync. The async zip() Worker path
+// is unreliable in the bundled server image.
 app.get('/projects/:pid/notebooks/:nid/workspace.zip', async (c) => {
 	const deps = c.get('deps');
 	const { notebooks, projects } = deps.services;

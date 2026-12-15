@@ -1015,6 +1015,40 @@ describe('NotebookService', () => {
 		});
 	});
 
+	it('recovers a streamed create only with matching content, independent of chunk boundaries', async () => {
+		const id = createNotebookId();
+		let reads = 0;
+		const input = {
+			title: 'Stream',
+			description: '',
+			code: '',
+			workspaceStreams: [
+				{
+					path: 'data.bin',
+					size: 2,
+					async *open() {
+						if (++reads === 2) yield new Uint8Array([2, 1]);
+						else if (reads === 1) {
+							yield new Uint8Array([1]);
+							yield new Uint8Array([2]);
+						} else yield new Uint8Array([1, 2]);
+					},
+				},
+			],
+		};
+		await expect(notebooks.createNotebook(projectId, input, ACTOR, id)).rejects.toThrow(
+			'changed during creation',
+		);
+		expect(await notebooks.listNotebooks(projectId)).toHaveLength(0);
+		await expect(
+			notebooks.createNotebook(projectId, { ...input, title: 'different' }, ACTOR, id),
+		).rejects.toThrow(ConflictError);
+		await notebooks.createNotebook(projectId, input, ACTOR, id);
+		expect((await notebooks.workspace.read(projectId, id, 'data.bin')).bytes).toEqual(
+			new Uint8Array([1, 2]),
+		);
+	});
+
 	describe('listWorkspaceFiles', () => {
 		it('returns every workspace file with a path relative to the workspace root', async () => {
 			const created = await notebooks.createNotebook(

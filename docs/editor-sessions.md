@@ -123,7 +123,7 @@ do not delete it to retry the move.
 
 | Environment variable                 | Default                     | Allowed values        |
 | ------------------------------------ | --------------------------- | --------------------- |
-| `MARIMOHUB_WORKSPACE_MAX_FILE_BYTES` | 26,214,400 bytes (25 MiB)   | 1 byte to 64 MiB      |
+| `MARIMOHUB_WORKSPACE_MAX_FILE_BYTES` | 26,214,400 bytes (25 MiB)   | 1 byte to 1 GiB       |
 | `MARIMOHUB_WORKSPACE_MAX_BYTES`      | 104,857,600 bytes (100 MiB) | Positive safe integer |
 | `MARIMOHUB_WORKSPACE_MAX_FILES`      | 1,000 files                 | Positive safe integer |
 
@@ -131,11 +131,43 @@ The total includes source files. Directory markers do not count.
 Oversized request bodies return `413`. Resumable uploads that exceed file, total-size, or file-count limits return `429`.
 The browser reads these limits from `workspace_limits` in `/api/v1/capabilities`.
 
-The 64 MiB per-file ceiling applies to all workspace adapters and library configuration.
-Single-request uploads, downloads, sandbox restore, and capture buffer whole files, so higher limits increase memory use and session start time.
-Custom adapters without multipart or stream support also buffer complete files during resumable upload assembly.
-Their upload limit is the smaller of 64 MiB and `MARIMOHUB_WORKSPACE_MAX_FILE_BYTES`.
-Restore batches and prefetch budgets do not reduce per-file memory use.
+For a workspace with up to 15,000 files and 1 GiB of data, set the following values.
+The total includes the notebook and `pyproject.toml`. Increase the total if you need room for a full 1 GiB file alongside nonempty source files.
+
+```sh
+MARIMOHUB_WORKSPACE_MAX_FILE_BYTES=1073741824
+MARIMOHUB_WORKSPACE_MAX_BYTES=1073741824
+MARIMOHUB_WORKSPACE_MAX_FILES=15000
+MARIMOHUB_PERSIST_WORKSPACE=workspace
+```
+
+| Compute backend                 | Workspace transfers                                            | Maximum file |
+| ------------------------------- | -------------------------------------------------------------- | ------------ |
+| Local, Docker, Podman           | Binary Python process pipes                                    | 1 GiB        |
+| Kubernetes, CoreWeave           | 2 MiB reads encoded for text stdout and binary writes to stdin | 1 GiB        |
+| Modal, E2B, Fargate, Cloudflare | Buffered copy fallback                                         | 64 MiB       |
+
+| Storage backend | Capture                          | Restore and download |
+| --------------- | -------------------------------- | -------------------- |
+| Filesystem      | Temporary file and atomic rename | File stream          |
+| S3, R2          | Multipart upload                 | Object stream        |
+| Azure           | Staged blocks                    | Blob stream          |
+| GCS             | Resumable upload                 | Media stream         |
+
+Files over 8 MiB transfer one at a time per workspace on streaming backends. Each controller process runs up to four large sandbox transfers at once.
+Capture checks the file for changes and waits for the read to finish before committing.
+A failed transfer preserves the previous object and stops mirror deletion. Earlier successful file writes can remain.
+Files above configured limits retain their stored copies during capture. Editor startup fails if the full workspace cannot be restored.
+Restore needs disk space for a temporary sibling file. It replaces the destination only after an exact-length transfer succeeds.
+Allow enough time for startup and teardown, especially on remote command transports.
+Configure provider lifecycle cleanup for incomplete multipart uploads left by controller crashes.
+
+Custom storage needs `getStream` and either `putStream` or `multipart` for large files.
+Custom compute needs `readFileBounded`, `readFileStream` and `writeFileStream`. Buffered paths reject files above 64 MiB.
+Use individual file downloads for large workspaces. Workspace ZIP export and full workspace duplication buffer up to 100 MiB total and 64 MiB per file.
+Workspace file copy and rename, buffered library reads and direct library writes are limited to 64 MiB per file.
+Library callers can pass `workspaceStreams` to `createNotebook`. Each entry has a relative `path`, exact byte `size` and an `open()` function returning an async iterable of byte chunks.
+With a requested notebook ID, `open()` must return the same content for fingerprinting and writing.
 Git fetch, folder archive, packed sandbox archive restore, and session source-artifact limits remain fixed.
 [Object uploads](./data-browser.md) have a separate 5 GiB limit.
 

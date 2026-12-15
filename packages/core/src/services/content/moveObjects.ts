@@ -1,3 +1,5 @@
+import { putStreamFile } from './streamFile';
+import { WORKSPACE_BUFFER_LIMIT } from '../../integrations/remoteWorkspace';
 import { z } from 'zod';
 import type { Bucket } from '../../ports/bucket';
 import { bucketMetadataFingerprint } from '../../ports/bucket';
@@ -51,6 +53,8 @@ export async function copyMovePrefix(
 	source: string,
 	destination: string,
 	options: {
+		/** Only private, unpublished generations permit unconditional multipart completion. */
+		freshWorkspace?: boolean;
 		include?: (relative: string) => boolean;
 		transform?: (relative: string, bytes: Uint8Array) => Uint8Array;
 	} = {},
@@ -63,6 +67,22 @@ export async function copyMovePrefix(
 			run: async (object) => {
 				const relative = object.key.slice(source.length);
 				if (options.include && !options.include(relative)) return;
+				if (options.freshWorkspace && object.size > WORKSPACE_BUFFER_LIMIT) {
+					const stream = await bucket.getStream?.(object.key);
+					if (!stream) throw new ConflictError('Large workspace move requires streaming storage');
+					try {
+						const metadata = await bucket.head(object.key);
+						if (!metadata || metadata.etag !== stream.etag || object.size !== stream.size)
+							throw new ConflictError('The move source changed while copying');
+						await putStreamFile(bucket, destination + relative, stream.body, stream.size, {
+							httpMetadata: metadata.httpMetadata,
+							customMetadata: metadata.customMetadata,
+						});
+					} finally {
+						await stream.body.cancel().catch(() => {});
+					}
+					return;
+				}
 				await copyMoveObject(
 					bucket,
 					object.key,

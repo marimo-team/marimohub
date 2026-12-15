@@ -310,12 +310,13 @@ Authenticated callers can always resolve their own profile.
 
 Artifact capture accepts regular files only and rejects symlinks in every path component.
 Source-artifact reads have a fixed 25 MiB limit.
-Workspace reads use `MARIMOHUB_WORKSPACE_MAX_FILE_BYTES`: 25 MiB by default, up to 64 MiB.
-Each read has a 10-second command deadline.
+Workspace reads use `MARIMOHUB_WORKSPACE_MAX_FILE_BYTES`: 25 MiB by default, up to 1 GiB with streaming adapters.
+Buffered reads have a 10-second command deadline. Binary transfers have a 10-minute sandbox deadline.
+Remote range transfers have a 30-second deadline per command.
 The transport stops on overflow or timeout. Earlier file sizes do not replace the transport limit.
 Workspace capture also enforces its total byte limit against the captured bytes.
 A refused workspace read preserves the last stored copy.
-Capture buffers whole files. See [Workspace limits](./editor-sessions.md#workspace-limits).
+Streaming capture checks file identity, size and modification timestamps before completing the upload. See [Workspace limits](./editor-sessions.md#workspace-limits).
 
 External compute adapters need `SandboxInstance.readFileBounded` to support artifact and workspace capture.
 The method must enforce byte limits during transport and cancel the transport on overflow or timeout.
