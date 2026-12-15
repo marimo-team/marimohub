@@ -111,6 +111,48 @@ describe('NotebookWorkspaceService', () => {
 		({ service, owner } = makeWorkspaceService(bucket));
 	});
 
+	it('plans replacements using the final size, freeing space before growing files', async () => {
+		const { service } = makeWorkspaceService(bucket, undefined, {
+			maxFileBytes: 8,
+			maxTotalBytes: 9,
+			maxFiles: 2,
+		});
+		const nb = paths.project(PROJECT_ID).notebook(NOTEBOOK_ID);
+		await bucket.put(nb.workspaceFile('a'), 'a');
+		await bucket.put(nb.workspaceFile('b'), '12345678');
+		const grow = new File(['12345678'], 'a');
+		const shrink = new File(['b'], 'b');
+		const plan = (...files: File[]) => service.planUploads(PROJECT_ID, NOTEBOOK_ID, files);
+		expect((await plan(grow, shrink)).map((file) => file.name)).toEqual(['b', 'a']);
+		await expect(plan(grow, new File(['bb'], 'b'))).rejects.toThrow('exceeds 9 bytes');
+		await expect(plan(shrink, new File([], 'c'))).rejects.toThrow('exceeds 2 files');
+		await expect(plan(new File([], 'a/data'))).rejects.toThrow(ConflictError);
+	});
+
+	it('rejects file and directory conflicts, including an empty directory marker', async () => {
+		const nb = paths.project(PROJECT_ID).notebook(NOTEBOOK_ID);
+		await bucket.put(nb.workspaceFile(workspaceDirectoryMarkerPath('data')), '');
+		const plan = (...paths: string[]) =>
+			service.planUploads(
+				PROJECT_ID,
+				NOTEBOOK_ID,
+				paths.map((path) => new File([], path)),
+			);
+		await expect(plan('data')).rejects.toThrow(ConflictError);
+		await expect(plan('other/a.csv', 'other')).rejects.toThrow(ConflictError);
+		await expect(plan('a', 'a')).rejects.toThrow(ConflictError);
+	});
+
+	it('validates source text but does not buffer data files when planning uploads', async () => {
+		const binary = new Uint8Array([0xc3, 0x28]);
+		const data = new File([binary], 'data.bin');
+		const read = vi.spyOn(data, 'arrayBuffer');
+		await expect(
+			service.planUploads(PROJECT_ID, NOTEBOOK_ID, [data, new File([binary], 'notebook.py')]),
+		).rejects.toThrow('UTF-8');
+		expect(read).not.toHaveBeenCalled();
+	});
+
 	it('stops listing at the result limit but follows cursors for rare matches', async () => {
 		const nb = paths.project(PROJECT_ID).notebook(NOTEBOOK_ID);
 		const files = Array.from(
