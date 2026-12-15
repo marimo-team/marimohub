@@ -670,9 +670,10 @@ export async function captureWorkspace(
 		throw new Error('Workspace exceeds capture limits');
 	// Presence comes from the listing: skipped uploads retain the last good copy.
 	const canStream = !!(sandbox.readFileStream && (bucket.multipart || bucket.putStream));
-	const buffered: string[] = [];
+	const buffered: FileInfo[] = [];
 	let capturedBytes = 0;
-	for (const { relativePath: rel, size } of selected) {
+	for (const file of selected) {
+		const { relativePath: rel, size } = file;
 		if (shouldStream(size, canStream, 'capture')) {
 			capturedBytes += size;
 			await largeTransfers.run(() =>
@@ -684,7 +685,7 @@ export async function captureWorkspace(
 				),
 			);
 		} else {
-			buffered.push(rel);
+			buffered.push(file);
 		}
 	}
 	const readLimit = Math.min(
@@ -694,13 +695,18 @@ export async function captureWorkspace(
 	await forEachWithConcurrency(
 		buffered,
 		captureReadConcurrency(limits.maxTotalBytes, readLimit),
-		async (rel) => {
+		async ({ relativePath: rel, size }) => {
 			const result = await readBoundedBytes(
 				sandbox,
 				`${workingDir}/${rel}`,
 				Math.min(readLimit, limits.maxTotalBytes - capturedBytes),
 			);
-			if (!result?.success || capturedBytes + result.bytes.byteLength > limits.maxTotalBytes) {
+			// A paused workspace must still match the listing. Never publish a partial read.
+			if (
+				!result?.success ||
+				(required && result.bytes.byteLength !== size) ||
+				capturedBytes + result.bytes.byteLength > limits.maxTotalBytes
+			) {
 				if (required) throw new Error('Workspace file read failed');
 				console.warn(`captureWorkspace: could not read ${rel.slice(0, 256)}; skipping`);
 				return;

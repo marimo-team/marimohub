@@ -3407,13 +3407,21 @@ describe('streamed restore failures', () => {
 	});
 });
 
-it.each(['limit', 'read'])(
-	'rejects a required mirror that would keep stale bytes after a %s failure',
-	async (failure) => {
+it.each([
+	['limit', 6],
+	['read', 6],
+	['truncated', 7],
+	['grown', 5],
+] as const)(
+	'preserves the stored file when required capture fails (%s)',
+	async (failure, listedBytes) => {
 		const { projectId, notebookId, nb } = nbCtx();
 		const bucket = new MemoryBucket();
 		await bucket.put(nb.workspaceFile('extra'), 'old');
-		const { instance } = makeFsSandbox({ files: { extra: 'latest' } });
+		const { instance } = makeFsSandbox({
+			files: { extra: 'latest' },
+			sizes: { extra: listedBytes },
+		});
 		if (failure === 'read') instance.readFileBounded = async () => readFileFailure('NOT_FOUND');
 		await expect(
 			captureWorkspace(
@@ -3431,5 +3439,6 @@ it.each(['limit', 'read'])(
 				true,
 			),
 		).rejects.toThrow(failure === 'limit' ? 'capture limits' : 'read failed');
+		expect(await (await bucket.get(nb.workspaceFile('extra')))?.text()).toBe('old');
 	},
 );

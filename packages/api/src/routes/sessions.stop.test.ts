@@ -152,15 +152,25 @@ it('requires the same stop permission for forced deletion', async () => {
 	).toBeUndefined();
 });
 
-it('joins required workspace copying and checkpoint publication before retiring the editor', async () => {
+async function requiredStop() {
 	mockRuntimeCapture();
 	const env = await fixture(true);
 	env.capture.mockRestore();
-	vi.mocked(RuntimeCaptureClient.prototype.prepare).mockImplementation(async () => ({
-		directory: '/checkpoint',
-		token: crypto.randomUUID(),
-	}));
+	vi.mocked(RuntimeCaptureClient.prototype.prepare).mockImplementation(async () => {
+		const token = crypto.randomUUID();
+		vi.mocked(RuntimeCaptureClient.prototype.status).mockResolvedValue({
+			ok: true,
+			state: 'stopped',
+			token,
+		});
+		return { directory: '/checkpoint', token };
+	});
 	await env.instance.writeFiles([{ path: '/checkpoint/notebook.py', content: '# latest' }]);
+	return env;
+}
+
+it('joins required workspace copying and checkpoint publication before retiring the editor', async () => {
+	const env = await requiredStop();
 	const release = Promise.withResolvers<void>();
 	const commit = env.api.deps.services.notebooks.commitSession.bind(
 		env.api.deps.services.notebooks,
@@ -192,4 +202,76 @@ it('joins required workspace copying and checkpoint publication before retiring 
 	list.mockRestore();
 	await expectOk(await env.stop('retry', `&previous_attempt_id=${stored.stop!.id}`));
 	expect(env.calls.destroy).toBe(1);
+});
+
+it('drains the workspace copy before resuming after uncertain publication', async () => {
+	const env = await requiredStop();
+	const release = Promise.withResolvers<void>();
+	const list = env.instance.listFiles.bind(env.instance);
+	const listing = vi.spyOn(env.instance, 'listFiles').mockImplementation(async (path, options) => {
+		if (path === '/workspace') await release.promise;
+		return list(path, options);
+	});
+	const commit = vi
+		.spyOn(env.api.deps.services.notebooks, 'commitSession')
+		.mockRejectedValueOnce(new Error('lost publication response'));
+	const stopping = env.stop('publish');
+	try {
+		await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
+		expect(listing).toHaveBeenCalledWith('/workspace', expect.anything());
+		await expectOk(await env.stop('publish'), 202);
+		expect(RuntimeCaptureClient.prototype.resume).not.toHaveBeenCalled();
+		expect(env.calls.destroy).toBe(0);
+	} finally {
+		release.resolve();
+	}
+	await expectError(await stopping, 409, 'SESSION_PERSISTENCE_REQUIRED');
+	expect(RuntimeCaptureClient.prototype.resume).toHaveBeenCalledOnce();
+	expect(RuntimeCaptureClient.prototype.commitStop).not.toHaveBeenCalled();
+	expect(env.calls.destroy).toBe(0);
+	const stored = await env.sessions.getSession(env.project.id, env.session.session_id);
+	expect(stored.stop).toMatchObject({ outcome: 'uncertain', require_workspace: true });
+	await expectOk(await env.stop('retry', `&previous_attempt_id=${stored.stop!.id}`));
+	expect(env.calls.destroy).toBe(1);
+});
+
+it('does not accept reclamation without a required save receipt', async () => {
+	const env = await requiredStop();
+	await env.sessions.markSandboxReclaimed(
+		env.project.id,
+		env.session.session_id,
+		new Date().toISOString(),
+	);
+	await expectError(await env.stop('missing'), 409, 'SESSION_PERSISTENCE_REQUIRED');
+	expect(RuntimeCaptureClient.prototype.prepare).not.toHaveBeenCalled();
+});
+
+it('retries failed destruction without recapturing or releasing the claim early', async () => {
+	const env = await requiredStop();
+	vi.spyOn(env.instance, 'destroy').mockRejectedValueOnce(new Error('unavailable'));
+	await expectOk(await env.stop('destroy'), 202);
+	const claim = () => env.sessions.getEditorClaim(env.project.id, env.notebook.id);
+	expect((await claim())?.session_id).toBe(env.session.session_id);
+	await expectOk(await env.stop('destroy'));
+	await expectOk(await env.stop('destroy'));
+	expect((await claim())?.session_id).toBeNull();
+	expect(RuntimeCaptureClient.prototype.prepare).toHaveBeenCalledOnce();
+	expect(env.calls.destroy).toBe(1);
+});
+
+it('refuses to retire a different checkpoint during stop recovery', async () => {
+	const env = await requiredStop();
+	vi.spyOn(env.instance, 'destroy').mockRejectedValueOnce(new Error('unavailable'));
+	await expectOk(await env.stop('destroy'), 202);
+	vi.mocked(RuntimeCaptureClient.prototype.status).mockResolvedValue({
+		ok: true,
+		state: 'paused',
+		token: crypto.randomUUID(),
+	});
+	await expectError(await env.stop('destroy'), 409, 'SESSION_PERSISTENCE_REQUIRED');
+	expect(RuntimeCaptureClient.prototype.commitStop).toHaveBeenCalledOnce();
+	expect(env.calls.destroy).toBe(0);
+	expect((await env.sessions.getEditorClaim(env.project.id, env.notebook.id))?.session_id).toBe(
+		env.session.session_id,
+	);
 });
