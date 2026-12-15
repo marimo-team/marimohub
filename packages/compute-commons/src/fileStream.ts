@@ -22,15 +22,15 @@ for part in filter(None, parts[:-1]):
             pass
     child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     os.close(parent)
-    parent = child`;
+    parent = child
+def stamp(s):
+    return ':'.join(map(str, (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)))`;
 
 const OPEN_FILE = `${OPEN_PARENT}
 fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parent)
 info = os.fstat(fd)
 if not stat.S_ISREG(info.st_mode) or info.st_size != size:
-    raise ValueError("invalid file or size")
-def stamp(s):
-    return (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)`;
+    raise ValueError("invalid file or size")`;
 const READ = `${OPEN_FILE}
 remaining = size
 while remaining:
@@ -59,6 +59,11 @@ try:
             remaining -= len(data)
         if sys.stdin.buffer.read(2) != b'!':
             raise ValueError("incomplete transfer")
+        output.flush()
+        staged = os.fstat(fd)
+    current = os.stat(tmp, dir_fd=parent, follow_symlinks=False)
+    if stamp(current) != stamp(staged) or current.st_size != size or current.st_nlink != 1:
+        raise ValueError("staged file changed")
     os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
 finally:
     try:
@@ -126,11 +131,11 @@ with os.fdopen(fd, 'rb', closefd=False) as source:
     data = source.read(length)
 if len(data) != length or stamp(info) != stamp(os.fstat(fd)) or stamp(info) != stamp(os.stat(path, follow_symlinks=False)):
     raise ValueError("file changed during capture")
-print(':'.join(map(str, stamp(info))))
+print(stamp(info))
 sys.stdout.write(base64.b64encode(data).decode('ascii'))`;
 
 const STAGE = `${OPEN_PARENT}
-tmp, action = sys.argv[4:6]
+tmp, action, expected = sys.argv[4:7]
 if action == 'cancel':
     try:
         os.unlink(tmp, dir_fd=parent)
@@ -138,7 +143,7 @@ if action == 'cancel':
         pass
 elif action == 'publish':
     info = os.stat(tmp, dir_fd=parent, follow_symlinks=False)
-    if not stat.S_ISREG(info.st_mode) or info.st_size != size or info.st_nlink != 1:
+    if not stat.S_ISREG(info.st_mode) or info.st_size != size or info.st_nlink != 1 or stamp(info) != expected:
         raise ValueError("incomplete transfer")
     os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
 else:
@@ -151,10 +156,14 @@ else:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size != offset or info.st_nlink != 1:
             raise ValueError("staged file changed")
-        data = sys.stdin.buffer.read(int(sys.argv[6])+1)
-        if len(data) != int(sys.argv[6]):
+        if offset and stamp(info) != expected:
+            raise ValueError("staged file changed")
+        data = sys.stdin.buffer.read(int(sys.argv[7])+1)
+        if len(data) != int(sys.argv[7]):
             raise EOFError()
-        output.write(data)`;
+        output.write(data)
+        output.flush()
+        print(stamp(os.fstat(fd)))`;
 
 const RANGE_BYTES = 2 * 1024 * 1024;
 const limits = { timeout: 30_000, maxOutputBytes: 4096 };
@@ -190,15 +199,18 @@ export async function writeFileRanges(
 ) {
 	const command = `python3 -I -c ${shellQuote(STAGE)} ${shellQuote(path)} ${size} write .restore-${crypto.randomUUID()}`;
 	const buffer = new Uint8Array(RANGE_BYTES);
+	// Each remote command reopens the temporary file. Check the previous write's identity and timestamps.
+	let version = '-';
 	let offset = 0,
 		used = 0;
 	const send = async () => {
 		const result = await execInput(
-			`${command} ${offset} ${used}`,
+			`${command} ${offset} ${shellQuote(version)} ${used}`,
 			buffer.subarray(0, used),
 			limits,
 		);
-		if (!result.success) throw new Error('Sandbox range write failed');
+		version = result.stdout.trim();
+		if (!result.success || !version) throw new Error('Sandbox range write failed');
 		offset += used;
 		used = 0;
 	};
@@ -216,11 +228,12 @@ export async function writeFileRanges(
 		if (used || !size) await send();
 		if (
 			offset !== size ||
-			!(await execInput(`${command} publish`, new Uint8Array(), limits)).success
+			!(await execInput(`${command} publish ${shellQuote(version)}`, new Uint8Array(), limits))
+				.success
 		)
 			throw new Error('Incomplete sandbox restore');
 	} catch (error) {
-		await execInput(`${command} cancel`, new Uint8Array(), limits).catch(() => {});
+		await execInput(`${command} cancel -`, new Uint8Array(), limits).catch(() => {});
 		throw error;
 	}
 }

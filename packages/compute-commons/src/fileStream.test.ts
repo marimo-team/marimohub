@@ -1,5 +1,14 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, realpath, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+	mkdtemp,
+	readFile,
+	realpath,
+	readdir,
+	rename,
+	rm,
+	symlink,
+	writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, afterEach, it, expect, describe } from 'vitest';
@@ -39,6 +48,36 @@ describe.each(['binary', 'ranges'])('%s sandbox transport', (mode) => {
 		const parts = [];
 		for await (const chunk of read(data.length)) parts.push(chunk);
 		expect(Buffer.concat(parts).equals(data)).toBe(true);
+	});
+
+	it('refuses a same-size replacement of the staging file', async () => {
+		await writeFile(path, 'old');
+		async function* source() {
+			yield data.subarray(0, 2 * 1024 * 1024);
+			const temporary = (await readdir(root)).find((name) => name.startsWith('.restore-'));
+			if (!temporary) throw new Error('missing staging file');
+			const staged = join(root, temporary);
+			await rename(staged, join(root, 'displaced'));
+			await writeFile(staged, Buffer.alloc(mode === 'ranges' ? 2 * 1024 * 1024 : data.length));
+			yield data.subarray(2 * 1024 * 1024);
+		}
+		await expect(write(source(), data.length)).rejects.toThrow();
+		expect(await readFile(path, 'utf8')).toBe('old');
+		expect((await readdir(root)).sort()).toEqual(["data's file", 'displaced']);
+	});
+
+	it.each([-1, 1])('preserves the destination when the size is off by %i byte', async (delta) => {
+		await writeFile(path, 'old');
+		await expect(
+			write(
+				(async function* () {
+					yield data;
+				})(),
+				data.length + delta,
+			),
+		).rejects.toThrow();
+		expect(await readFile(path, 'utf8')).toBe('old');
+		expect(await readdir(root)).toEqual(["data's file"]);
 	});
 
 	it('cleans staging on an error after the last byte', async () => {

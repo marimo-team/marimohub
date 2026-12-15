@@ -87,6 +87,21 @@ export function containerCliContract(
 			},
 		);
 
+		it('refuses to recreate a missing container for a streamed restore', async () => {
+			const { runner, calls } = createRecordingContainerRunner(defaultContainerCliHandler);
+			const sandbox = makeProvider({}, { ...runner, binary: 'unused-container-cli' }).create(
+				SANDBOX_ID,
+			);
+			await sandbox.exec('true');
+			const chunks = (async function* () {
+				yield new Uint8Array(1);
+			})();
+			await expect(sandbox.writeFileStream!('/workspace/data', chunks, 1)).rejects.toThrow(
+				'not running',
+			);
+			expect(calls.filter((call) => call.args[0] === 'run')).toHaveLength(1);
+		});
+
 		it('strict attachment reconnects and refuses to restart a container that later stops', async () => {
 			let running = true;
 			const { runner, calls } = createRecordingContainerRunner((args) => {

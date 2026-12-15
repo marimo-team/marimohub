@@ -3220,6 +3220,37 @@ describe('large workspace transfers', () => {
 			expect(await (await bucket.get(other))?.text()).toBe('preserve');
 		},
 	);
+	it('rejects a storage writer that reads the declared bytes but skips EOF', async () => {
+		const size = part.length + 1;
+		const { instance, bucket, nb, stored, capture } = captureFixture({
+			files: { large: 'data' },
+			sizes: { large: size },
+		});
+		const old = await bucket.put(nb.workspaceFile('large'), 'old');
+		await bucket.put(nb.workspaceFile('other'), 'preserve');
+		const closed = vi.fn();
+		instance.readFileStream = async function* () {
+			try {
+				yield part;
+				yield new Uint8Array(1);
+				throw new Error('file changed');
+			} finally {
+				closed();
+			}
+		};
+		Object.assign(bucket, {
+			async putStream(_key: string, source: AsyncIterable<Uint8Array>) {
+				const reader = source[Symbol.asyncIterator]();
+				await reader.next();
+				await reader.next();
+				return old;
+			},
+		});
+		await expect(capture()).rejects.toThrow('incomplete file transfer');
+		expect(closed).toHaveBeenCalledOnce();
+		expect(await stored('large')).toBe('old');
+		expect(await stored('other')).toBe('preserve');
+	});
 	it('cancels storage when the sandbox disappears before reading', async () => {
 		const { instance } = makeFakeSandbox();
 		const bucket = new MemoryBucket();
@@ -3277,4 +3308,59 @@ it('bounds simultaneous large restores before opening storage streams', async ()
 	expect(peak).toBe(4);
 	expect(active).toBe(0);
 	expect(results.every((result) => result.bytes === object.size)).toBe(true);
+});
+
+describe('streamed restore failures', () => {
+	const first = new Uint8Array(8 * 1024 * 1024);
+	const object = {
+		key: 'workspace/data',
+		size: first.length + 1,
+		etag: 'v1',
+		uploaded: new Date(),
+	};
+	function fixture() {
+		const bucket = new MemoryBucket();
+		const { instance } = makeFakeSandbox();
+		const cancel = vi.fn();
+		const getStream = vi.fn(async () => ({
+			...object,
+			body: new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(first);
+				},
+				cancel,
+			}),
+		}));
+		Object.assign(bucket, {
+			list: async () => ({ objects: [object], truncated: false }),
+			getStream,
+		});
+		return {
+			instance,
+			cancel,
+			getStream,
+			restore: () => restoreWorkspace(instance, bucket, 'workspace/', MOUNT),
+		};
+	}
+	it.each(['returns', 'throws'])(
+		'releases a partially consumed storage stream when the adapter %s',
+		async (mode) => {
+			const { instance, cancel, getStream, restore } = fixture();
+			instance.writeFileStream = async (_path, chunks) => {
+				await chunks[Symbol.asyncIterator]().next();
+				if (mode === 'throws') throw Object.assign(new Error('disconnected'), { retryable: false });
+			};
+			await expect(restore()).rejects.toThrow(mode === 'throws' ? 'disconnected' : 'incomplete');
+			expect(cancel).toHaveBeenCalledTimes(getStream.mock.calls.length);
+		},
+	);
+	it('cancels each attempt when storage disagrees with the listing', async () => {
+		const { instance, cancel, getStream, restore } = fixture();
+		const open = getStream.getMockImplementation()!;
+		getStream.mockImplementation(async () => ({ ...(await open()), size: object.size + 1 }));
+		instance.writeFileStream = vi.fn();
+		await expect(restore()).rejects.toThrow('size changed');
+		expect(instance.writeFileStream).not.toHaveBeenCalled();
+		expect(cancel).toHaveBeenCalledTimes(getStream.mock.calls.length);
+	});
 });

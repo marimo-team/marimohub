@@ -209,6 +209,7 @@ let procSeq = 0;
 class ContainerSandboxInstance implements SandboxInstance {
 	readonly supportsBucketMount = false;
 	private readonly name: string;
+	private started = false;
 	private readonly hostPorts = new Map<number, number>();
 
 	constructor(
@@ -222,10 +223,13 @@ class ContainerSandboxInstance implements SandboxInstance {
 	}
 
 	/** Ensure the container exists and is running; create it (idempotently) if not. */
-	private async ensure(): Promise<void> {
+	private async ensure({ allowCreate = true } = {}): Promise<void> {
 		const inspect = await this.runner.run(['inspect', '-f', '{{.State.Running}}', this.name]);
-		if (inspect.exitCode === 0 && inspect.stdout.trim() === 'true') return;
-		if (this.existingOnly) {
+		if (inspect.exitCode === 0 && inspect.stdout.trim() === 'true') {
+			this.started = true;
+			return;
+		}
+		if (this.existingOnly || !allowCreate) {
 			throw new Error(`Existing sandbox ${this.id} is not running or cannot be inspected`);
 		}
 
@@ -262,6 +266,7 @@ class ContainerSandboxInstance implements SandboxInstance {
 				`${this.config.engine} run failed for sandbox ${this.id}: ${res.stderr || res.stdout}`,
 			);
 		}
+		this.started = true;
 	}
 
 	private readonly environment = new ShellEnvironment(async (path, content) => {
@@ -320,7 +325,8 @@ class ContainerSandboxInstance implements SandboxInstance {
 	}
 	async writeFileStream(path: string, chunks: AsyncIterable<Uint8Array>, size: number) {
 		if (!this.runner.binary) throw new Error('Container runner does not support binary transfers');
-		await this.ensure();
+		// Retrying one file in a new container would silently lose the rest of the workspace.
+		await this.ensure({ allowCreate: !this.started });
 		await writeBinaryFile(
 			[this.runner.binary, 'exec', '-i', this.name, 'python3'],
 			path,

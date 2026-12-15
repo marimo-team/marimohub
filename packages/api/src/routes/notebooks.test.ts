@@ -191,6 +191,52 @@ describe('Notebook routes', () => {
 		expect(cancel).toHaveBeenCalledTimes(3);
 	});
 
+	it.each(['disconnect', 'early EOF'])('fails a 1 GiB download on %s mid-read', async (failure) => {
+		const size = 1024 ** 3;
+		const large = createTestApi({
+			bucket,
+			deps: {
+				services: createServices(bucket, undefined, {
+					workspaceLimits: { maxFileBytes: size, maxTotalBytes: size, maxFiles: 15000 },
+				}),
+			},
+		});
+		const created = await services.notebooks.createNotebook(
+			projectId,
+			{ title: 'Download', description: '', code: '' },
+			ACTOR,
+		);
+		const cancel = vi.fn();
+		let source!: ReadableStreamDefaultController<Uint8Array>;
+		Object.assign(bucket, {
+			async getStream(key: string) {
+				const body = new ReadableStream<Uint8Array>({
+					start(controller) {
+						source = controller;
+						controller.enqueue(new Uint8Array([42]));
+					},
+					cancel,
+				});
+				return { key, size, uploaded: new Date(), etag: 'v1', body };
+			},
+		});
+		const controller = new AbortController();
+		const url = `/api/v1${nb(`/${created.id}/workspace/files`)}?path=data.bin`;
+		const response = await large.app.request(url, { signal: controller.signal });
+		expect(response.headers.get('content-length')).toBe(String(size));
+		const reader = response.body!.getReader();
+		expect((await reader.read()).value).toEqual(new Uint8Array([42]));
+		const pending = reader.read();
+		if (failure === 'disconnect') {
+			controller.abort();
+			await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+			expect(cancel).toHaveBeenCalledOnce();
+		} else {
+			source.close();
+			await expect(pending).rejects.toThrow('ended before');
+		}
+	});
+
 	it.each(['before', 'after'])(
 		'cancels an unread download on disconnect %s storage opens',
 		async (when) => {

@@ -11,7 +11,7 @@ import {
 	workspaceDirectoryMarkerPath,
 } from '../../integrations/remoteWorkspace';
 import type { WorkspaceLimits } from '../../integrations/remoteWorkspace';
-import { putStreamFile, exactChunks, readWorkspaceBytes } from '../content/streamFile';
+import { putStreamFile, transferFile, readWorkspaceBytes } from '../content/streamFile';
 import { batchByWeight } from '../../batching';
 import type { ByteBudget } from './byteBudget';
 import type { Bucket } from '../../ports/bucket';
@@ -443,7 +443,9 @@ export async function restoreWorkspace(
 				try {
 					if (object.size !== file.size)
 						throw new Error('Workspace object size changed during restore');
-					await sandbox.writeFileStream!(file.dest, exactChunks(object.body, file.size), file.size);
+					await transferFile(object.body, file.size, (source) =>
+						sandbox.writeFileStream!(file.dest, source, file.size),
+					);
 				} finally {
 					await object.body.cancel().catch(() => {});
 				}

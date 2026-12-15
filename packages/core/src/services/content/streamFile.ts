@@ -11,7 +11,7 @@ export function assertWorkspaceStorage(bucket: Bucket, size: number) {
 		throw new ResourceExhaustedError('Storage does not support large workspace files');
 }
 
-export async function* exactChunks(chunks: AsyncIterable<Uint8Array>, size: number) {
+async function* exactChunks(chunks: AsyncIterable<Uint8Array>, size: number, onEnd?: () => void) {
 	let remaining = size;
 	for await (const chunk of chunks) {
 		remaining -= chunk.byteLength;
@@ -19,6 +19,26 @@ export async function* exactChunks(chunks: AsyncIterable<Uint8Array>, size: numb
 		if (chunk.byteLength) yield chunk;
 	}
 	if (remaining !== 0) throw new Error('File ended before its declared size');
+	onEnd?.();
+}
+
+// A writer that stops after the declared bytes can miss a late checksum or process error.
+export async function transferFile<T>(
+	chunks: AsyncIterable<Uint8Array>,
+	size: number,
+	write: (source: AsyncIterable<Uint8Array>) => Promise<T>,
+): Promise<T> {
+	let complete = false;
+	const source = exactChunks(chunks, size, () => {
+		complete = true;
+	});
+	try {
+		const result = await write(source);
+		if (!complete) throw new Error('Writer returned with an incomplete file transfer');
+		return result;
+	} finally {
+		await source.return();
+	}
 }
 
 // The consumer must finish each part before advancing. Reuse one buffer across provider calls.
@@ -49,7 +69,7 @@ export async function putStreamFile(
 ) {
 	assertWorkspaceStorage(bucket, size);
 	if (bucket.putStream && size > 0)
-		return bucket.putStream(key, exactChunks(chunks, size), size, options);
+		return transferFile(chunks, size, (source) => bucket.putStream!(key, source, size, options));
 	const upload = bucket.multipart;
 	if (!upload || !size) {
 		if (size > UPLOAD_PART_BYTES)
