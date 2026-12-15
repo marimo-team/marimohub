@@ -1005,9 +1005,22 @@ export class NotebookService {
 		actor: UserId,
 		beforeAppend?: () => Promise<void>,
 	): Promise<NotebookMeta> {
-		const meta = await this.getNotebookMeta(projectId, notebookId);
+		const [meta, source] = await Promise.all([
+			this.getNotebookMeta(projectId, notebookId, { consistency: 'validated' }),
+			this.getNotebookSource(projectId, notebookId, { consistency: 'validated' }),
+		]);
 		// A replay after the user deleted the notebook must not report it as imported.
 		if (meta.status === 'deleted') throw new NotFoundError(`Notebook ${notebookId} not found`);
+		if (source.type !== 'local') throw new ConflictError('Expected a staged local notebook');
+		const version = paths
+			.project(projectId)
+			.notebook(notebookId)
+			.version(source.current_version_id);
+		const required = await Promise.all(
+			[version.meta, version.code, version.deps].map((key) => this.bucket.head(key)),
+		);
+		if (required.some((object) => !object))
+			throw new ConflictError('Staged notebook version is incomplete');
 		await this.catalog.appendNotebookEntry(
 			'notebook.import',
 			actor,
@@ -2292,29 +2305,27 @@ function initialWorkspace(input: CreateNotebookInput, limits: WorkspaceLimits) {
 	const codeBytes = byteLength(input.code);
 	const depsBytes = byteLength(input.deps ?? '');
 	assertSourceBufferLimit(codeBytes, depsBytes);
-	if (streams.length > 0) {
-		const seen = new Set<string>();
-		let total = 0;
-		const count = (path: string, size: number) => {
-			normalizeWorkspaceFilePath(path);
-			if (seen.has(path)) throw new BadRequestError(`Duplicate workspace file: ${path}`);
-			seen.add(path);
-			total += size;
-			if (
-				!Number.isSafeInteger(size) ||
-				size < 0 ||
-				size > limits.maxFileBytes ||
-				total > limits.maxTotalBytes ||
-				seen.size > limits.maxFiles
-			)
-				throw new ResourceExhaustedError('Initial files exceed workspace limits');
-		};
-		count(entryNotebook, codeBytes);
-		count('pyproject.toml', depsBytes);
-		for (const file of workspaceFiles) count(file.path, file.bytes.length);
-		for (const file of streams) count(file.path, file.size);
-		assertNoFileDirectoryConflicts(seen);
-	}
+	const seen = new Set<string>();
+	let total = 0;
+	const count = (path: string, size: number) => {
+		normalizeWorkspaceFilePath(path);
+		if (seen.has(path)) throw new BadRequestError(`Duplicate workspace file: ${path}`);
+		seen.add(path);
+		total += size;
+		if (
+			!Number.isSafeInteger(size) ||
+			size < 0 ||
+			size > limits.maxFileBytes ||
+			total > limits.maxTotalBytes ||
+			seen.size > limits.maxFiles
+		)
+			throw new ResourceExhaustedError('Initial files exceed workspace limits');
+	};
+	count(entryNotebook, codeBytes);
+	count('pyproject.toml', depsBytes);
+	for (const file of workspaceFiles) count(file.path, file.bytes.length);
+	for (const file of streams) count(file.path, file.size);
+	assertNoFileDirectoryConflicts(seen);
 	return { entryNotebook, workspaceFiles, streams };
 }
 
