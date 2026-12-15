@@ -113,6 +113,11 @@ function visibleWorkspacePath(context: WorkspaceContext, path: string): string {
 	return relative;
 }
 
+function* parentDirectories(path: string) {
+	for (let slash = path.indexOf('/'); slash !== -1; slash = path.indexOf('/', slash + 1))
+		yield path.slice(0, slash);
+}
+
 interface ParsedWorkspaceMutationClaim {
 	holder: string | null;
 	expiresAt: number | null;
@@ -437,6 +442,59 @@ export class NotebookWorkspaceService {
 			if (matchesSearch(item.path)) results.set(item.path, item);
 		}
 		return [...results.values()].slice(0, MAX_WORKSPACE_SEARCH_RESULTS);
+	}
+
+	/** Preflight a batch without buffering data files. Each write still checks its own lease and limits. */
+	async planUploads(
+		projectId: ProjectId,
+		notebookId: NotebookId,
+		files: readonly File[],
+	): Promise<File[]> {
+		if (files.length === 0) return [];
+		const context = await this.mutableContext(projectId, notebookId, 'write', files[0].name);
+		const entry = workspaceSourcePolicy(context.detail.source).entryNotebook;
+		const proposed = new Map<string, File>();
+		const parents = new Set<string>();
+		let bytes = 0;
+		for (const file of files) {
+			const path = visibleWorkspacePath(context, file.name);
+			if (proposed.has(path)) throw new ConflictError(`Duplicate workspace path: ${path}`);
+			this.checkFileSize(file.size);
+			assertWorkspaceStorage(this.bucket, file.size);
+			if (path === entry || path === 'pyproject.toml') {
+				if (file.size > WORKSPACE_BUFFER_LIMIT)
+					throw new ResourceExhaustedError('Source files may not exceed 64 MiB');
+				assertTextSource(path, new Uint8Array(await file.arrayBuffer()));
+			}
+			proposed.set(path, file);
+			bytes += file.size;
+			for (const parent of parentDirectories(path)) parents.add(parent);
+		}
+		for (const parent of parents) {
+			if (proposed.has(parent))
+				throw new ConflictError(`Workspace entry ${parent} cannot also be a directory`);
+		}
+
+		const shrinking = new Set<File>();
+		let count = proposed.size;
+		await this.scanFileSizes(context, '', (path, size) => {
+			for (const parent of parentDirectories(path)) {
+				if (proposed.has(parent))
+					throw new ConflictError(`Workspace directory ${parent} already exists`);
+			}
+			if (isWorkspaceDirectoryMarkerPath(path)) return;
+			if (parents.has(path)) throw new ConflictError(`Workspace entry ${path} is not a directory`);
+			const replacement = proposed.get(path);
+			if (replacement) {
+				if (replacement.size < size) shrinking.add(replacement);
+			} else {
+				count++;
+				bytes += size;
+			}
+		});
+		this.checkCapacity(count, bytes);
+		// Release space before any growth so the intermediate states fit too.
+		return [...shrinking, ...files.filter((file) => !shrinking.has(file))];
 	}
 
 	async write(
@@ -1007,9 +1065,7 @@ export class NotebookWorkspaceService {
 	}
 
 	private async assertParentDirectories(prefix: string, relative: string): Promise<void> {
-		const segments = relative.split('/');
-		for (let index = 1; index < segments.length; index++) {
-			const parent = segments.slice(0, index).join('/');
+		for (const parent of parentDirectories(relative)) {
 			if (await this.bucket.head(`${prefix}${parent}`)) {
 				throw new ConflictError(`Workspace entry ${parent} is not a directory`);
 			}
@@ -1074,6 +1130,10 @@ export class NotebookWorkspaceService {
 			files++;
 			bytes += size;
 		});
+		this.checkCapacity(files, bytes);
+	}
+
+	private checkCapacity(files: number, bytes: number) {
 		if (files > this.limits.maxFiles)
 			throw new ResourceExhaustedError(`Workspace exceeds ${this.limits.maxFiles} files`);
 		if (bytes > this.limits.maxTotalBytes) {
