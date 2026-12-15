@@ -30,7 +30,11 @@ const OPEN_FILE = `${OPEN_PARENT}
 fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parent)
 info = os.fstat(fd)
 if not stat.S_ISREG(info.st_mode) or info.st_size != size:
-    raise ValueError("invalid file or size")`;
+    raise ValueError("invalid file or size")
+def check_source():
+    if stamp(info) != stamp(os.fstat(fd)) or stamp(info) != stamp(os.stat(path, follow_symlinks=False)):
+        raise ValueError("file changed during capture")`;
+
 const READ = `${OPEN_FILE}
 remaining = size
 while remaining:
@@ -40,11 +44,25 @@ while remaining:
     sys.stdout.buffer.write(data)
     remaining -= len(data)
 sys.stdout.buffer.flush()
-if stamp(info) != stamp(os.fstat(fd)) or stamp(info) != stamp(os.stat(path, follow_symlinks=False)):
-    raise ValueError("file changed during capture")`;
+check_source()`;
+
+const STAGING = `${OPEN_PARENT}
+def check_stage(info, length, expected):
+    if not stat.S_ISREG(info.st_mode) or info.st_size != length or info.st_nlink != 1:
+        raise ValueError("staged file changed")
+    if expected is not None and stamp(info) != expected:
+        raise ValueError("staged file changed")
+def publish(tmp, expected):
+    check_stage(os.stat(tmp, dir_fd=parent, follow_symlinks=False), size, expected)
+    os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
+def cancel(tmp):
+    try:
+        os.unlink(tmp, dir_fd=parent)
+    except FileNotFoundError:
+        pass`;
 
 // A transport EOF alone cannot distinguish a successful read from a late storage error.
-const WRITE = `${OPEN_PARENT}
+const WRITE = `${STAGING}
 import secrets
 tmp = '.restore-' + secrets.token_hex(16)
 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
@@ -61,15 +79,9 @@ try:
             raise ValueError("incomplete transfer")
         output.flush()
         staged = os.fstat(fd)
-    current = os.stat(tmp, dir_fd=parent, follow_symlinks=False)
-    if stamp(current) != stamp(staged) or current.st_size != size or current.st_nlink != 1:
-        raise ValueError("staged file changed")
-    os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
+    publish(tmp, stamp(staged))
 finally:
-    try:
-        os.unlink(tmp, dir_fd=parent)
-    except FileNotFoundError:
-        pass`;
+    cancel(tmp)`;
 
 function transfer(command: readonly string[], mode: 'read' | 'write', path: string, size: number) {
 	const child = spawn(
@@ -129,23 +141,18 @@ offset, length = map(int, sys.argv[4:6])
 os.lseek(fd, offset, os.SEEK_SET)
 with os.fdopen(fd, 'rb', closefd=False) as source:
     data = source.read(length)
-if len(data) != length or stamp(info) != stamp(os.fstat(fd)) or stamp(info) != stamp(os.stat(path, follow_symlinks=False)):
-    raise ValueError("file changed during capture")
+if len(data) != length:
+    raise EOFError()
+check_source()
 print(stamp(info))
 sys.stdout.write(base64.b64encode(data).decode('ascii'))`;
 
-const STAGE = `${OPEN_PARENT}
+const WRITE_RANGE = `${STAGING}
 tmp, action, expected = sys.argv[4:7]
 if action == 'cancel':
-    try:
-        os.unlink(tmp, dir_fd=parent)
-    except FileNotFoundError:
-        pass
+    cancel(tmp)
 elif action == 'publish':
-    info = os.stat(tmp, dir_fd=parent, follow_symlinks=False)
-    if not stat.S_ISREG(info.st_mode) or info.st_size != size or info.st_nlink != 1 or stamp(info) != expected:
-        raise ValueError("incomplete transfer")
-    os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
+    publish(tmp, expected)
 else:
     offset = int(action)
     flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_APPEND
@@ -153,13 +160,10 @@ else:
         flags |= os.O_CREAT | os.O_EXCL
     fd = os.open(tmp, flags, 0o600, dir_fd=parent)
     with os.fdopen(fd, 'ab') as output:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size != offset or info.st_nlink != 1:
-            raise ValueError("staged file changed")
-        if offset and stamp(info) != expected:
-            raise ValueError("staged file changed")
-        data = sys.stdin.buffer.read(int(sys.argv[7])+1)
-        if len(data) != int(sys.argv[7]):
+        check_stage(os.fstat(fd), offset, expected if offset else None)
+        length = int(sys.argv[7])
+        data = sys.stdin.buffer.read(length + 1)
+        if len(data) != length:
             raise EOFError()
         output.write(data)
         output.flush()
@@ -197,7 +201,7 @@ export async function writeFileRanges(
 	size: number,
 	execInput: ExecInput,
 ) {
-	const command = `python3 -I -c ${shellQuote(STAGE)} ${shellQuote(path)} ${size} write .restore-${crypto.randomUUID()}`;
+	const command = `python3 -I -c ${shellQuote(WRITE_RANGE)} ${shellQuote(path)} ${size} write .restore-${crypto.randomUUID()}`;
 	const buffer = new Uint8Array(RANGE_BYTES);
 	// Each remote command reopens the temporary file. Check the previous write's identity and timestamps.
 	let version = '-';

@@ -1,3 +1,6 @@
+import { WORKSPACE_BUFFER_LIMIT } from '../../integrations/remoteWorkspace';
+import { sha256Hex } from '../../internal/sha256';
+import { collectBytes, putMultipart, transferFile } from './streamFile';
 import { copyMovePrefix, moveJson } from './moveObjects';
 import { z } from 'zod';
 import {
@@ -63,10 +66,8 @@ export function uploadStatus(record: UploadRecord): z.infer<typeof UploadStatusS
 	};
 }
 
-async function partHash(bytes: Uint8Array): Promise<string> {
-	return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes)))]
-		.map((value) => value.toString(16).padStart(2, '0'))
-		.join('');
+function partSize(record: UploadRecord, number: number) {
+	return Math.min(record.part_size, record.size - (number - 1) * record.part_size);
 }
 
 /** Each owner supplies a scoped prefix; no key or backend upload ID comes from a client. */
@@ -202,7 +203,7 @@ export class ResumableUploads {
 	}
 	async putPart(id: string, number: number, bytes: Uint8Array, actor: UserId) {
 		const record = await this.get(id, actor);
-		const expected = Math.min(record.part_size, record.size - (number - 1) * record.part_size);
+		const expected = partSize(record, number);
 		if (
 			!Number.isSafeInteger(number) ||
 			number < 1 ||
@@ -211,7 +212,7 @@ export class ResumableUploads {
 		)
 			throw new BadRequestError('Upload part number or size does not match the upload');
 		if (record.status !== 'uploading') throw new ConflictError('Upload no longer accepts parts');
-		const sha256 = await partHash(bytes);
+		const sha256 = await sha256Hex(bytes);
 		if (record.backend?.direct) return this.putNativePart(id, number, bytes, sha256, actor);
 		const key = `${this.partsPrefix(id)}${number}`;
 		try {
@@ -221,7 +222,7 @@ export class ResumableUploads {
 			const existing = await this.bucket.get(key);
 			if (!existing || existing.size !== bytes.byteLength)
 				throw new ConflictError('Upload part already contains different bytes');
-			const hash = await partHash(await existing.bytes());
+			const hash = await sha256Hex(await existing.bytes());
 			if (hash !== sha256) throw new ConflictError('Upload part already contains different bytes');
 		}
 		return withCasRetry(this.bucket, async (writer) => {
@@ -278,20 +279,22 @@ export class ResumableUploads {
 			return uploadStatus(current);
 		});
 	}
-	async *chunks(record: UploadRecord): AsyncGenerator<Uint8Array> {
+	async *chunks(
+		record: UploadRecord,
+		assertMutable?: () => Promise<void>,
+	): AsyncGenerator<Uint8Array> {
 		for (const part of record.parts) {
 			if (!part.key) throw new ConflictError('Upload part has no staged bytes');
 			const object = await this.bucket.get(part.key);
 			if (!object) throw new ConflictError('Upload part is missing; upload the file again');
 			const bytes = await object.bytes();
-			const expected = Math.min(
-				record.part_size,
-				record.size - (part.number - 1) * record.part_size,
-			);
-			if (bytes.byteLength !== expected || (await partHash(bytes)) !== part.sha256)
+			const expected = partSize(record, part.number);
+			if (bytes.byteLength !== expected || (await sha256Hex(bytes)) !== part.sha256)
 				throw new ConflictError('Upload part is corrupt; upload the file again');
+			await assertMutable?.();
 			yield bytes;
 		}
+		await assertMutable?.();
 	}
 	async complete(
 		id: string,
@@ -365,57 +368,35 @@ export class ResumableUploads {
 				record.parts.map((part) => ({
 					partNumber: part.number,
 					etag: part.etag!,
-					size: Math.min(record.part_size, record.size - (part.number - 1) * record.part_size),
+					size: partSize(record, part.number),
 				})),
 			);
 		}
 		if (this.bucket.multipart && record.size > 0) {
-			const multipart = this.bucket.multipart;
-			const { uploadId } = await multipart.create(key, options);
-			try {
-				const current = await this.load(record.id);
-				if (current.record.status !== 'publishing' || current.record.expires_at <= Date.now())
-					throw new ConflictError('Upload publication expired or was cancelled');
-				await this.bucket.put(
-					this.key(record.id),
-					JSON.stringify({ ...current.record, backend: { key, id: uploadId } }),
-					{ onlyIfEtagMatches: current.head.etag },
-				);
-				const parts = [];
-				let partNumber = 0;
-				for await (const bytes of this.chunks(record)) {
-					await assertMutable();
-					parts.push(await multipart.putPart(key, uploadId, ++partNumber, bytes));
-				}
-				await assertMutable();
-				return await multipart.complete(key, uploadId, parts);
-			} catch (error) {
-				await multipart.abort(key, uploadId).catch(() => {});
-				throw error;
-			}
-		}
-		const chunks = this.chunks(record);
-		if (this.bucket.putStream)
-			return this.bucket.putStream(
+			return putMultipart(
+				this.bucket.multipart,
 				key,
-				(async function* () {
-					for await (const chunk of chunks) {
-						await assertMutable();
-						yield chunk;
-					}
-					await assertMutable();
-				})(),
-				record.size,
+				this.chunks(record, assertMutable),
 				options,
+				async (uploadId) => {
+					const current = await this.load(record.id);
+					if (current.record.status !== 'publishing' || current.record.expires_at <= Date.now())
+						throw new ConflictError('Upload publication expired or was cancelled');
+					await this.bucket.put(
+						this.key(record.id),
+						JSON.stringify({ ...current.record, backend: { key, id: uploadId } }),
+						{ onlyIfEtagMatches: current.head.etag },
+					);
+				},
 			);
-		if (record.size > 64 * 1024 * 1024)
-			throw new ResourceExhaustedError('This storage adapter supports uploads up to 64 MiB');
-		const bytes = new Uint8Array(record.size);
-		let offset = 0;
-		for await (const chunk of this.chunks(record)) {
-			bytes.set(chunk, offset);
-			offset += chunk.length;
 		}
+		if (this.bucket.putStream)
+			return transferFile(this.chunks(record, assertMutable), record.size, (source) =>
+				this.bucket.putStream!(key, source, record.size, options),
+			);
+		if (record.size > WORKSPACE_BUFFER_LIMIT)
+			throw new ResourceExhaustedError('This storage adapter supports uploads up to 64 MiB');
+		const bytes = await collectBytes(this.chunks(record), record.size);
 		await assertMutable();
 		return this.bucket.put(key, bytes, options);
 	}

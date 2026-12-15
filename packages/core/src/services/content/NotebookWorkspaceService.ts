@@ -360,21 +360,17 @@ export class NotebookWorkspaceService {
 		this.checkFileSize(head.size);
 		if (head.size > WORKSPACE_BUFFER_LIMIT)
 			throw new ResourceExhaustedError('Use streaming download for files over 64 MiB');
-		const body = await readWorkspaceBytes(
-			this.bucket,
-			key,
-			head.size,
-			this.limits.maxFileBytes > WORKSPACE_BUFFER_LIMIT,
-		);
+		const body = await readWorkspaceBytes(this.bucket, key, head.size, this.limits);
 		if (!body) throw new NotFoundError(`Workspace file ${relative} not found`);
 		return { item: fileItem(relative, body.object), bytes: body.bytes };
 	}
 
 	async download(projectId: ProjectId, notebookId: NotebookId, path: string) {
 		const { relative, key } = await this.downloadKey(projectId, notebookId, path);
+		const requireLength = this.limits.maxFileBytes > WORKSPACE_BUFFER_LIMIT;
 		const object = await this.bucket.getStream?.(key);
 		if (object === undefined) {
-			if (this.bucket.getStream && this.limits.maxFileBytes > WORKSPACE_BUFFER_LIMIT)
+			if (this.bucket.getStream && requireLength)
 				throw new ResourceExhaustedError('Workspace file requires a streaming length');
 			const { item, bytes } = await this.readBytes(key, relative);
 			const body = new ReadableStream<Uint8Array>({
@@ -388,10 +384,9 @@ export class NotebookWorkspaceService {
 		if (!object) throw new NotFoundError(`Workspace file ${relative} not found`);
 		try {
 			this.checkFileSize(object.size);
-			const body =
-				this.limits.maxFileBytes > WORKSPACE_BUFFER_LIMIT
-					? object.body.pipeThrough(exactByteCount(object.size))
-					: object.body;
+			const body = requireLength
+				? object.body.pipeThrough(exactByteCount(object.size))
+				: object.body;
 			return { item: fileItem(relative, object), body, size: object.size };
 		} catch (error) {
 			void object.body.cancel().catch(() => {});
@@ -580,10 +575,7 @@ export class NotebookWorkspaceService {
 			const uploads = this.uploads(projectId, notebookId);
 			const result = await uploads.complete(id, actor, async (record) => {
 				const context = await this.mutableContext(projectId, notebookId, 'write', record.path);
-				if (record.size > this.limits.maxFileBytes)
-					throw new ResourceExhaustedError(
-						`Workspace file exceeds ${this.limits.maxFileBytes} bytes`,
-					);
+				this.checkFileSize(record.size);
 				assertWorkspaceStorage(this.bucket, record.size);
 				const key = `${context.prefix}${record.path}`;
 				if (record.backend?.direct && record.backend.key !== key)
@@ -762,7 +754,7 @@ export class NotebookWorkspaceService {
 					this.bucket,
 					context.publishedFiles.get(relative) ?? context.prefix + relative,
 					size,
-					this.limits.maxFileBytes > WORKSPACE_BUFFER_LIMIT,
+					this.limits,
 				);
 				if (!body) throw new ConflictError(`Workspace entry ${source} changed during copy`);
 				await this.bucket.put(targetKey, body.bytes, { onlyIfNotExists: true });

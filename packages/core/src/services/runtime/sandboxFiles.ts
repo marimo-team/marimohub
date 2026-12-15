@@ -51,12 +51,12 @@ const CAPTURE_FILE_CONCURRENCY = 8;
 const largeTransfers = new Semaphore(4);
 
 // Reserve a full per-file budget for each read/upload slot, regardless of listed size.
-function captureReadConcurrency(limits: WorkspaceLimits): number {
+function captureReadConcurrency(maxTotalBytes: number, readLimit: number): number {
 	return Math.max(
 		1,
 		Math.min(
 			CAPTURE_FILE_CONCURRENCY,
-			Math.floor(Math.min(MAX_WORKSPACE_BYTES, limits.maxTotalBytes) / limits.maxFileBytes),
+			Math.floor(Math.min(MAX_WORKSPACE_BYTES, maxTotalBytes) / readLimit),
 		),
 	);
 }
@@ -88,7 +88,13 @@ const SANDBOX_WRITE_ATTEMPTS = 3;
  * Bound each write batch; one additional batch can load while it writes.
  * Larger files stream separately or occupy their own batch on buffered adapters.
  */
-const RESTORE_BATCH_BYTES = 8 * 1024 * 1024;
+const WORKSPACE_BATCH_BYTES = 8 * 1024 * 1024;
+
+function shouldStream(size: number, supported: boolean, operation: 'restore' | 'capture') {
+	if (!supported && size > WORKSPACE_BUFFER_LIMIT)
+		throw new Error(`Large workspace ${operation} requires streaming storage and compute`);
+	return supported && size > WORKSPACE_BATCH_BYTES;
+}
 
 /**
  * An adapter that already spent its own retry budget marks the final error `retryable: false`,
@@ -283,6 +289,7 @@ export async function restoreWorkspace(
 
 	const wanted: { key: string; dest: string; size: number }[] = [];
 	const streamed: typeof wanted = [];
+	const canStream = !!(sandbox.writeFileStream && bucket.getStream);
 	const directories: string[] = [];
 	for await (const page of iterateBucketPages(bucket, { prefix: sourcePrefix })) {
 		for (const obj of page.objects) {
@@ -331,9 +338,7 @@ export async function restoreWorkspace(
 			}
 			selectedCount++;
 			selectedBytes += obj.size;
-			const stream = obj.size > RESTORE_BATCH_BYTES && sandbox.writeFileStream && bucket.getStream;
-			if (!stream && obj.size > WORKSPACE_BUFFER_LIMIT)
-				throw new Error('Large workspace restore requires streaming storage and compute');
+			const stream = shouldStream(obj.size, canStream, 'restore');
 			(stream ? streamed : wanted).push({
 				key: obj.key,
 				dest: `${workingDir}/${rel}`,
@@ -364,19 +369,14 @@ export async function restoreWorkspace(
 	let ready = !options.waitUntilReady;
 	const batches =
 		wanted.length > 0
-			? batchByWeight(wanted, { weight: (item) => item.size, maxWeight: RESTORE_BATCH_BYTES })
+			? batchByWeight(wanted, { weight: (item) => item.size, maxWeight: WORKSPACE_BATCH_BYTES })
 			: [[]];
 	const fetchBatch = (batch: (typeof batches)[number]) =>
 		mapWithConcurrency(
 			batch,
 			RESTORE_FETCH_CONCURRENCY,
 			async (f) => {
-				const body = await readWorkspaceBytes(
-					bucket,
-					f.key,
-					f.size,
-					limits.maxFileBytes > WORKSPACE_BUFFER_LIMIT,
-				);
+				const body = await readWorkspaceBytes(bucket, f.key, f.size, limits);
 				if (!body) {
 					if (options.requireComplete) {
 						throw new Error(`restoreWorkspace: listed object is missing: ${f.key}`);
@@ -562,13 +562,12 @@ export async function captureWorkspace(
 	const retainedGitGroups = new Set<string>();
 
 	// Reserve budgets from listed sizes before concurrent reads and uploads.
-	const selected: string[] = [];
-	const large = new Map<string, number>();
+	const selected: FileInfo[] = [];
 	const directoryMarkers: string[] = [];
-	const candidates: { rel: string; size: number; tier: number }[] = [];
+	const candidates: { file: FileInfo; tier: number }[] = [];
 	const gitGroups = new Map<
 		string,
-		{ files: string[]; directoryMarkers: string[]; bytes: number; fitsPerFileCap: boolean }
+		{ files: FileInfo[]; directoryMarkers: string[]; bytes: number; fitsPerFileCap: boolean }
 	>();
 	const gitGroupFor = (group: string) => {
 		let entry = gitGroups.get(group);
@@ -592,22 +591,22 @@ export async function captureWorkspace(
 		if (file.type !== 'file') continue;
 		if (!Number.isSafeInteger(file.size) || file.size < 0)
 			throw new Error('Invalid sandbox file size');
-		if (file.size > RESTORE_BATCH_BYTES) large.set(rel, file.size);
 		present.add(rel);
 		if (group !== null) {
 			const entry = gitGroupFor(group);
-			entry.files.push(rel);
+			entry.files.push(file);
 			entry.bytes += file.size;
 			if (file.size > limits.maxFileBytes) entry.fitsPerFileCap = false;
 			continue;
 		}
-		candidates.push({ rel, size: file.size, tier: captureTier(rel) });
+		candidates.push({ file, tier: captureTier(rel) });
 	}
 	// Stable sort keeps listing order within a tier.
 	candidates.sort((left, right) => left.tier - right.tier);
 
 	let totalBytes = 0;
-	for (const { rel, size } of candidates) {
+	for (const { file } of candidates) {
+		const { relativePath: rel, size } = file;
 		if (selected.length >= limits.maxFiles) {
 			console.warn(
 				`captureWorkspace: file count cap (${limits.maxFiles}) reached; skipping ${rel}`,
@@ -626,7 +625,7 @@ export async function captureWorkspace(
 			);
 			continue;
 		}
-		selected.push(rel);
+		selected.push(file);
 		totalBytes += size;
 	}
 
@@ -654,12 +653,11 @@ export async function captureWorkspace(
 	}
 
 	// Presence comes from the listing: skipped uploads retain the last good copy.
-	const canStream = sandbox.readFileStream && (bucket.multipart || bucket.putStream);
+	const canStream = !!(sandbox.readFileStream && (bucket.multipart || bucket.putStream));
 	const buffered: string[] = [];
 	let capturedBytes = 0;
-	for (const rel of selected) {
-		const size = large.get(rel);
-		if (size && canStream) {
+	for (const { relativePath: rel, size } of selected) {
+		if (shouldStream(size, canStream, 'capture')) {
 			capturedBytes += size;
 			await largeTransfers.run(() =>
 				putStreamFile(
@@ -670,18 +668,16 @@ export async function captureWorkspace(
 				),
 			);
 		} else {
-			if (size && size > WORKSPACE_BUFFER_LIMIT)
-				throw new Error('Large workspace capture requires streaming storage and compute');
 			buffered.push(rel);
 		}
 	}
 	const readLimit = Math.min(
 		limits.maxFileBytes,
-		canStream ? RESTORE_BATCH_BYTES : WORKSPACE_BUFFER_LIMIT,
+		canStream ? WORKSPACE_BATCH_BYTES : WORKSPACE_BUFFER_LIMIT,
 	);
 	await forEachWithConcurrency(
 		buffered,
-		captureReadConcurrency({ ...limits, maxFileBytes: readLimit }),
+		captureReadConcurrency(limits.maxTotalBytes, readLimit),
 		async (rel) => {
 			const result = await readBoundedBytes(
 				sandbox,

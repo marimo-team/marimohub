@@ -1,6 +1,12 @@
-import type { Bucket, BucketUploadPart, BucketMultipartOptions } from '../../ports/bucket';
+import type {
+	Bucket,
+	BucketMultipart,
+	BucketUploadPart,
+	BucketMultipartOptions,
+} from '../../ports/bucket';
 import { UPLOAD_PART_BYTES } from '../../uploads';
 import { ResourceExhaustedError } from '../../errors';
+import type { WorkspaceLimits } from '../../integrations/remoteWorkspace';
 import { WORKSPACE_BUFFER_LIMIT } from '../../integrations/remoteWorkspace';
 
 export function assertWorkspaceStorage(bucket: Bucket, size: number) {
@@ -60,6 +66,37 @@ export async function* fileParts(chunks: AsyncIterable<Uint8Array>, size: number
 	if (used) yield buffer.subarray(0, used);
 }
 
+export async function putMultipart(
+	upload: BucketMultipart,
+	key: string,
+	chunks: AsyncIterable<Uint8Array>,
+	options?: BucketMultipartOptions,
+	onCreate?: (uploadId: string) => Promise<void>,
+) {
+	const { uploadId } = await upload.create(key, options);
+	try {
+		await onCreate?.(uploadId);
+		const parts: BucketUploadPart[] = [];
+		for await (const part of chunks) {
+			parts.push(await upload.putPart(key, uploadId, parts.length + 1, part));
+		}
+		return await upload.complete(key, uploadId, parts);
+	} catch (error) {
+		await upload.abort(key, uploadId).catch(() => {});
+		throw error;
+	}
+}
+
+export async function collectBytes(chunks: AsyncIterable<Uint8Array>, size: number) {
+	const bytes = new Uint8Array(size);
+	let offset = 0;
+	for await (const chunk of exactChunks(chunks, size)) {
+		bytes.set(chunk, offset);
+		offset += chunk.length;
+	}
+	return bytes;
+}
+
 export async function putStreamFile(
 	bucket: Bucket,
 	key: string,
@@ -70,25 +107,11 @@ export async function putStreamFile(
 	assertWorkspaceStorage(bucket, size);
 	if (bucket.putStream && size > 0)
 		return transferFile(chunks, size, (source) => bucket.putStream!(key, source, size, options));
-	const upload = bucket.multipart;
-	if (!upload || !size) {
-		if (size > UPLOAD_PART_BYTES)
-			throw new ResourceExhaustedError('Storage does not support streaming writes');
-		let bytes: Uint8Array = new Uint8Array();
-		for await (const part of fileParts(chunks, size)) bytes = part;
-		return bucket.put(key, bytes, options);
-	}
-	const { uploadId } = await upload.create(key, options);
-	try {
-		const parts: BucketUploadPart[] = [];
-		for await (const part of fileParts(chunks, size)) {
-			parts.push(await upload.putPart(key, uploadId, parts.length + 1, part));
-		}
-		return await upload.complete(key, uploadId, parts);
-	} catch (error) {
-		await upload.abort(key, uploadId).catch(() => {});
-		throw error;
-	}
+	if (bucket.multipart && size > 0)
+		return putMultipart(bucket.multipart, key, fileParts(chunks, size), options);
+	if (size > UPLOAD_PART_BYTES)
+		throw new ResourceExhaustedError('Storage does not support streaming writes');
+	return bucket.put(key, await collectBytes(chunks, size), options);
 }
 
 // A stale LIST or HEAD must not turn a small buffered read into a large GET.
@@ -96,21 +119,15 @@ export async function readWorkspaceBytes(
 	bucket: Bucket,
 	key: string,
 	size: number,
-	stream = false,
+	limits: WorkspaceLimits,
 ) {
-	if (stream && bucket.getStream) {
+	if (limits.maxFileBytes > WORKSPACE_BUFFER_LIMIT && bucket.getStream) {
 		const object = await bucket.getStream(key);
 		if (object === null) return;
 		if (!object) throw new Error('Workspace object lacks a streaming length');
 		try {
 			if (object.size !== size) throw new Error('Workspace object size changed');
-			const bytes = new Uint8Array(size);
-			let offset = 0;
-			for await (const chunk of exactChunks(object.body, size)) {
-				bytes.set(chunk, offset);
-				offset += chunk.length;
-			}
-			return { object, bytes };
+			return { object, bytes: await collectBytes(object.body, size) };
 		} finally {
 			await object.body.cancel().catch(() => {});
 		}

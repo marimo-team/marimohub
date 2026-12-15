@@ -20,6 +20,7 @@ import {
 	captureWorkspace,
 	restoreWorkspace,
 } from '@marimo-hub/core';
+import type { TestContext } from 'vitest';
 import { expect, it, vi } from 'vitest';
 
 const endpoint = process.env.MARIMOHUB_TEST_S3_ENDPOINT;
@@ -58,7 +59,7 @@ async function measure(name: string, work: () => Promise<unknown>) {
 
 const skipLive = !endpoint || !process.env.MARIMOHUB_TEST_SANDBOX_BYTES;
 
-async function fixture() {
+async function fixture(onTestFinished: TestContext['onTestFinished']) {
 	const config = {
 		bucket: `stream-${crypto.randomUUID()}`,
 		endpoint,
@@ -76,7 +77,7 @@ async function fixture() {
 
 	const uploads = async () =>
 		(await client.send(new ListMultipartUploadsCommand({ Bucket: config.bucket }))).Uploads ?? [];
-	const cleanup = async () => {
+	onTestFinished(async () => {
 		try {
 			for (const upload of await uploads()) {
 				await client.send(
@@ -93,15 +94,19 @@ async function fixture() {
 		} finally {
 			client.destroy();
 		}
+	});
+	const createSandbox = () => {
+		const sandbox = compute.create(createSandboxId());
+		onTestFinished(() => sandbox.destroy());
+		return sandbox;
 	};
-	return { bucket, compute, uploads, cleanup };
+	return { bucket, compute, uploads, createSandbox };
 }
 
 it.skipIf(skipLive)(
 	'persists binary changes across fresh Docker sandboxes with MinIO',
 	async ({ onTestFinished }) => {
-		const { bucket, compute, cleanup } = await fixture();
-		onTestFinished(cleanup);
+		const { bucket, compute } = await fixture(onTestFinished);
 		const actor = UserId.parse('stream-test');
 		const catalog = new CatalogService(bucket);
 		await catalog.initialize(actor);
@@ -205,8 +210,7 @@ it.skipIf(skipLive).for(['truncated file', 'lost acknowledgement'])(
 	'aborts a multipart capture after the first MinIO part on %s',
 	{ timeout: 60_000 },
 	async (failure, { onTestFinished }) => {
-		const { bucket, compute, uploads, cleanup } = await fixture();
-		onTestFinished(cleanup);
+		const { bucket, createSandbox, uploads } = await fixture(onTestFinished);
 		const pid = createProjectId();
 		const nid = createNotebookId();
 		const nb = paths.project(pid).notebook(nid);
@@ -214,8 +218,7 @@ it.skipIf(skipLive).for(['truncated file', 'lost acknowledgement'])(
 		const other = nb.workspaceFile('absent');
 		await bucket.put(key, 'previous');
 		await bucket.put(other, 'keep');
-		const sandbox = compute.create(createSandboxId());
-		onTestFinished(() => sandbox.destroy());
+		const sandbox = createSandbox();
 		expect(
 			(await sandbox.exec('mkdir -p /workspace && truncate -s 24M /workspace/data.bin')).success,
 		).toBe(true);
@@ -240,15 +243,24 @@ it.skipIf(skipLive).for(['truncated file', 'lost acknowledgement'])(
 	},
 );
 
+async function restoreFixture(onTestFinished: TestContext['onTestFinished']) {
+	const { bucket, createSandbox } = await fixture(onTestFinished);
+	const bytes = new Uint8Array(8 * MiB + 1).fill(42);
+	await bucket.put('workspace/data.bin', bytes);
+	const sandbox = createSandbox();
+	const restore = (target = sandbox) =>
+		restoreWorkspace(target, bucket, 'workspace/', '/workspace', { requireComplete: true });
+	const checkFile = async (target = sandbox) => {
+		const result = await target.exec('sha256sum /workspace/data.bin');
+		expect(result.stdout.split(' ')[0]).toBe(createHash('sha256').update(bytes).digest('hex'));
+	};
+	return { bucket, sandbox, createSandbox, restore, checkFile, size: bytes.length };
+}
+
 it.skipIf(skipLive)(
 	'keeps the old Docker file through failed restores and retries from byte zero',
 	async ({ onTestFinished }) => {
-		const { bucket, compute, cleanup } = await fixture();
-		onTestFinished(cleanup);
-		const sandbox = compute.create(createSandboxId());
-		onTestFinished(() => sandbox.destroy());
-		const bytes = new Uint8Array(8 * MiB + 1).fill(42);
-		await bucket.put('workspace/data.bin', bytes);
+		const { bucket, sandbox, restore, checkFile, size } = await restoreFixture(onTestFinished);
 		expect(
 			(await sandbox.exec('mkdir -p /workspace && printf old > /workspace/data.bin')).success,
 		).toBe(true);
@@ -267,17 +279,13 @@ it.skipIf(skipLive)(
 				),
 			};
 		});
-		const restore = () =>
-			restoreWorkspace(sandbox, bucket, 'workspace/', '/workspace', { requireComplete: true });
 		await expect(restore()).rejects.toThrow('late checksum failure');
 		expect(get).toHaveBeenCalledTimes(3);
 		expect((await sandbox.exec('cat /workspace/data.bin')).stdout).toBe('old');
 		expect((await sandbox.exec('ls -A /workspace')).stdout.trim()).toBe('data.bin');
 		get.mockRestore();
-		await expect(restore()).resolves.toEqual({ objectCount: 1, bytes: bytes.length });
-		expect((await sandbox.exec('sha256sum /workspace/data.bin')).stdout.split(' ')[0]).toBe(
-			createHash('sha256').update(bytes).digest('hex'),
-		);
+		await expect(restore()).resolves.toEqual({ objectCount: 1, bytes: size });
+		await checkFile();
 	},
 	60_000,
 );
@@ -285,12 +293,8 @@ it.skipIf(skipLive)(
 it.skipIf(skipLive)(
 	'fails the whole restore if Docker exits after earlier files were written',
 	async ({ onTestFinished }) => {
-		const { bucket, compute, cleanup } = await fixture();
-		onTestFinished(cleanup);
-		const sandbox = compute.create(createSandboxId());
-		onTestFinished(() => sandbox.destroy());
-		const bytes = new Uint8Array(8 * MiB + 1).fill(77);
-		await bucket.put('workspace/data.bin', bytes);
+		const { bucket, sandbox, createSandbox, restore, checkFile } =
+			await restoreFixture(onTestFinished);
 		await bucket.put('workspace/first.txt', 'keep');
 		const write = sandbox.writeFileStream!.bind(sandbox);
 		let stopped = false;
@@ -308,17 +312,12 @@ it.skipIf(skipLive)(
 			}
 			return write(path, interrupted(), size);
 		});
-		await expect(
-			restoreWorkspace(sandbox, bucket, 'workspace/', '/workspace', { requireComplete: true }),
-		).rejects.toThrow();
+		await expect(restore()).rejects.toThrow();
 		expect(stopped).toBe(true);
-		const fresh = compute.create(createSandboxId());
-		onTestFinished(() => fresh.destroy());
-		await restoreWorkspace(fresh, bucket, 'workspace/', '/workspace', { requireComplete: true });
+		const fresh = createSandbox();
+		await restore(fresh);
 		expect((await fresh.exec('cat /workspace/first.txt')).stdout).toBe('keep');
-		expect((await fresh.exec('sha256sum /workspace/data.bin')).stdout.split(' ')[0]).toBe(
-			createHash('sha256').update(bytes).digest('hex'),
-		);
+		await checkFile(fresh);
 	},
 	60_000,
 );

@@ -157,6 +157,12 @@ export const DEFAULT_DELETED_NOTEBOOK_RETENTION_MS = Millis.days(30);
 const NOTEBOOK_GC_CURSOR_KEY = '_system/notebook-gc-cursor.json';
 const GC_CYCLES_PER_DAY = 24;
 
+interface WorkspaceStream {
+	path: string;
+	size: number;
+	open: () => AsyncIterable<Uint8Array>;
+}
+
 export interface CreateNotebookInput {
 	title: string;
 	description: string;
@@ -173,7 +179,7 @@ export interface CreateNotebookInput {
 	entry_notebook?: string;
 	workspaceFiles?: { path: string; bytes: Uint8Array }[];
 	/** Requested IDs require a replayable source for fingerprinting before the creation claim. */
-	workspaceStreams?: { path: string; size: number; open: () => AsyncIterable<Uint8Array> }[];
+	workspaceStreams?: WorkspaceStream[];
 }
 
 export interface UpdateNotebookInput {
@@ -701,10 +707,7 @@ export class NotebookService {
 
 		const hidden = hiddenWorkspaceSnapshot(source, this.htmlSnapshots);
 		let total = 0;
-		for (const { key, size } of objects) {
-			const path = key.slice(prefix.length);
-			if (path === hidden || isWorkspaceDirectoryMarkerPath(path) || publishedFiles.has(path))
-				continue;
+		const reserve = (size: number) => {
 			total += size;
 			if (
 				!Number.isSafeInteger(size) ||
@@ -715,33 +718,28 @@ export class NotebookService {
 				throw new ResourceExhaustedError(
 					'Workspace too large to buffer. Download individual files instead.',
 				);
+		};
+		const files = [];
+		for (const { key, size } of objects) {
+			const path = key.slice(prefix.length);
+			if (path === hidden || isWorkspaceDirectoryMarkerPath(path) || publishedFiles.has(path))
+				continue;
+			reserve(size);
+			files.push({ key, size, path });
 		}
 		const read = await mapWithConcurrency(
-			objects,
+			files,
 			BUCKET_SCAN_CONCURRENCY,
-			async ({ key, size }) => {
-				const path = key.slice(prefix.length);
-				if (path === hidden || isWorkspaceDirectoryMarkerPath(path) || publishedFiles.has(path))
-					return;
-				const obj = await readWorkspaceBytes(
-					this.bucket,
-					key,
-					size,
-					this.workspace.limits.maxFileBytes > WORKSPACE_BUFFER_LIMIT,
-				);
-				if (!obj) return;
-				return { path, bytes: obj.bytes };
+			async ({ key, size, path }) => {
+				const obj = await readWorkspaceBytes(this.bucket, key, size, this.workspace.limits);
+				if (obj) return { path, bytes: obj.bytes };
 			},
 		);
 		const result = read.filter((f): f is { path: string; bytes: Uint8Array } => f !== undefined);
 		for (const [path, key] of publishedFiles) {
 			const object = await this.bucket.get(key);
 			if (!object) throw new NotFoundError(`Committed notebook file ${path} not found`);
-			total += object.size;
-			if (total > MAX_WORKSPACE_BYTES)
-				throw new ResourceExhaustedError(
-					'Workspace too large to buffer. Download individual files instead.',
-				);
+			reserve(object.size);
 			result.push({ path, bytes: await object.bytes() });
 		}
 		return result;
@@ -782,51 +780,10 @@ export class NotebookService {
 				: NotebookId.parse(requestedId);
 		let versionId = createVersionId();
 		let now = new Date().toISOString();
-		const entryNotebook = localEntryNotebook(input);
-		const workspaceFiles = (input.workspaceFiles ?? []).filter(
-			(file) => file.path !== entryNotebook && file.path !== 'pyproject.toml',
+		const { entryNotebook, workspaceFiles, streams } = initialWorkspace(
+			input,
+			this.workspace.limits,
 		);
-		const streams = (input.workspaceStreams ?? []).map((file) => ({
-			...file,
-			open: file.open.bind(file),
-		}));
-		const limits = this.workspace.limits;
-		if (streams.length > 0) {
-			const seen = new Set<string>();
-			let total = 0;
-			const count = (path: string, size: number) => {
-				normalizeWorkspaceFilePath(path);
-				if (seen.has(path)) throw new BadRequestError(`Duplicate workspace file: ${path}`);
-				seen.add(path);
-				total += size;
-				if (
-					!Number.isSafeInteger(size) ||
-					size < 0 ||
-					size > limits.maxFileBytes ||
-					total > limits.maxTotalBytes ||
-					seen.size > limits.maxFiles
-				)
-					throw new ResourceExhaustedError('Initial files exceed workspace limits');
-			};
-			count(entryNotebook, byteLength(input.code));
-			count('pyproject.toml', byteLength(input.deps ?? ''));
-			for (const file of workspaceFiles) count(file.path, file.bytes.length);
-			for (const file of streams) count(file.path, file.size);
-		}
-		const hashes = new Map<string, string[]>();
-		async function* verified(file: (typeof streams)[number]) {
-			const expected = hashes.get(file.path);
-			if (!expected) {
-				yield* file.open();
-				return;
-			}
-			let index = 0;
-			for await (const part of fileParts(file.open(), file.size)) {
-				if ((await sha256Hex(part)) !== expected[index++])
-					throw new ConflictError('Initial file changed during creation');
-				yield part;
-			}
-		}
 		// Multipart completion cannot use create-if-absent. Each writer gets a private generation.
 		let recoveryGeneration: string | undefined =
 			requestedId && streams.length > 0 ? ulid() : undefined;
@@ -846,12 +803,10 @@ export class NotebookService {
 				await sha256Hex(file.bytes),
 			]);
 			for (const file of streams) {
-				const digests: string[] = [];
 				for await (const part of fileParts(file.open(), file.size))
-					digests.push(await sha256Hex(part));
-				hashes.set(file.path, digests);
+					file.digests.push(await sha256Hex(part));
 			}
-			const workspaceStreams = streams.map(({ path, size }) => [path, size, hashes.get(path)]);
+			const workspaceStreams = streams.map(({ path, size, digests }) => [path, size, digests]);
 			const fingerprint = await sha256Hex(
 				canonicalJson([
 					projectId,
@@ -916,7 +871,7 @@ export class NotebookService {
 				await putStreamFile(
 					this.bucket,
 					workspace.workspaceFile(file.path),
-					verified(file),
+					initialFileBytes(file, requestedId ? file.digests : undefined),
 					file.size,
 				);
 			}
@@ -2319,7 +2274,55 @@ export class NotebookService {
 	}
 }
 
-/** UTF-8 byte length of a string, for snapshot `size_bytes` descriptors. */
+function initialWorkspace(input: CreateNotebookInput, limits: WorkspaceLimits) {
+	const entryNotebook = localEntryNotebook(input);
+	const workspaceFiles = (input.workspaceFiles ?? []).filter(
+		(file) => file.path !== entryNotebook && file.path !== 'pyproject.toml',
+	);
+	const streams = (input.workspaceStreams ?? []).map((file) => ({
+		path: file.path,
+		size: file.size,
+		open: file.open.bind(file),
+		digests: [] as string[],
+	}));
+	if (streams.length > 0) {
+		const seen = new Set<string>();
+		let total = 0;
+		const count = (path: string, size: number) => {
+			normalizeWorkspaceFilePath(path);
+			if (seen.has(path)) throw new BadRequestError(`Duplicate workspace file: ${path}`);
+			seen.add(path);
+			total += size;
+			if (
+				!Number.isSafeInteger(size) ||
+				size < 0 ||
+				size > limits.maxFileBytes ||
+				total > limits.maxTotalBytes ||
+				seen.size > limits.maxFiles
+			)
+				throw new ResourceExhaustedError('Initial files exceed workspace limits');
+		};
+		count(entryNotebook, byteLength(input.code));
+		count('pyproject.toml', byteLength(input.deps ?? ''));
+		for (const file of workspaceFiles) count(file.path, file.bytes.length);
+		for (const file of streams) count(file.path, file.size);
+	}
+	return { entryNotebook, workspaceFiles, streams };
+}
+
+async function* initialFileBytes(file: WorkspaceStream, expected?: readonly string[]) {
+	if (!expected) {
+		yield* file.open();
+		return;
+	}
+	let index = 0;
+	for await (const part of fileParts(file.open(), file.size)) {
+		if ((await sha256Hex(part)) !== expected[index++])
+			throw new ConflictError('Initial file changed during creation');
+		yield part;
+	}
+}
+
 function byteLength(s: string): number {
 	return new TextEncoder().encode(s).length;
 }

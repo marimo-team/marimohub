@@ -412,6 +412,24 @@ describe('upload failure recovery', () => {
 		await expect(start(0)).resolves.toMatchObject({ size: 0 });
 	});
 
+	it('rejects a storage writer that skips the final mutation check', async () => {
+		const { bucket, uploads, start } = uploadStore();
+		const upload = await start();
+		await uploads.putPart(upload.id, 1, new Uint8Array([1]), actor);
+		Object.assign(bucket, {
+			async putStream(_key: string, chunks: AsyncIterable<Uint8Array>) {
+				await chunks[Symbol.asyncIterator]().next();
+			},
+		});
+		await expect(
+			uploads.complete(upload.id, actor, async (record) => async () => {
+				await uploads.publishToBucket(record, 'destination');
+				return {};
+			}),
+		).rejects.toThrow('incomplete file transfer');
+		expect((await uploads.get(upload.id, actor)).status).toBe('publishing');
+	});
+
 	it('aborts native assembly when a part fails and never completes it', async () => {
 		const { bucket, start } = uploadStore();
 		const multipart = {
