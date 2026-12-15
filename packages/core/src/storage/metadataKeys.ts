@@ -58,6 +58,8 @@ function uploadPlacement(key: string): StoragePlacement | undefined {
 
 export function classifyMetadataKey(key: string): StoragePlacement {
 	if (key === METADATA_BACKEND_KEY) return 'control';
+	// Embedded hosts can retain personal editor preferences across metadata migrations.
+	if (/^user-configs\/[A-Za-z0-9_-]{1,128}\/marimo\.toml$/.test(key)) return 'artifact';
 	// Storage adapters' conditional-write probes go straight to the raw bucket and can outlive a crash.
 	if (/^_system\/\.cas-probe(?:-[^/]+)?$/.test(key)) return 'artifact';
 	if (systemRecords.some((rule) => rule.test(key))) return 'metadata';

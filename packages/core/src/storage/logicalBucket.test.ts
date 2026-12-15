@@ -12,6 +12,16 @@ const metaKey = 'projects/p/notebooks/n/meta.json';
 const artifactKey = 'projects/p/notebooks/n/workspace/data.json';
 
 describe('logical storage', () => {
+	it('keeps host editor settings in object storage with split metadata', async () => {
+		const { raw, logicalBucket, metadata } = fixture();
+		const key = 'user-configs/user_1/marimo.toml';
+		await logicalBucket.put(key, '[display]');
+		expect(await (await logicalBucket.get(key))?.text()).toBe('[display]');
+		expect(await raw.head(key)).not.toBeNull();
+		expect(await metadata.head(key)).toBeNull();
+		expect(() => logicalBucket.get('user-configs/user_1/unknown')).toThrow('Unclassified');
+	});
+
 	it('preserves bucket-only identity and arbitrary keys', async () => {
 		const bucket = new MemoryBucket();
 		const storage = bucketStorage(bucket);
