@@ -71,21 +71,32 @@ async function enableSavedPage(input: Awaited<ReturnType<typeof fixture>>['input
 	);
 }
 
-it.each(['edit', 'app'] as const)(
+it.each(['edit', 'app', 'temporary'] as const)(
 	'applies host settings to a new %s without leaking editor preferences',
 	async (mode) => {
 		const { input, calls } = await fixture();
-		const hostEditorConfig = vi.fn(async (id: SessionId) => ({
+		input.deps.policy.editorSandboxSharing = 'exclusive';
+		const preferences = vi.fn(async () => ({
 			display: { default_width: 'full' },
 			sharing: { html: true },
-			ai: { rules: id },
+			ai: { rules: 'overridden' },
 		}));
 		const launch = () =>
 			launchNotebookSession({
 				...input,
-				body: { mode },
-				hostEditorConfig,
-				hostEnv: { MARIMO_MANAGE_SCRIPT_METADATA: 'true', XDG_CONFIG_HOME: '/unexpected' },
+				body: mode === 'temporary' ? { mode: 'edit', edit_intent: 'temporary' } : { mode },
+				hostIntegrations: [
+					{ css: '.first {}' },
+					{ env: { MARIMO_MANAGE_SCRIPT_METADATA: 'true', XDG_CONFIG_HOME: '/unexpected' } },
+					{ editor: { config: preferences } },
+					{
+						css: '.second {}',
+						editor: {
+							env: { EDITOR_ONLY: 'active' },
+							config: (id: SessionId) => ({ ai: { rules: id } }),
+						},
+					},
+				],
 			});
 		const first = await launch();
 		await first.completion;
@@ -101,13 +112,19 @@ it.each(['edit', 'app'] as const)(
 				XDG_CONFIG_HOME: '/tmp/marimohub-config',
 			}),
 		);
+		expect(calls.writeFile.find((file) => file.path.endsWith('/brand.css'))?.content).toContain(
+			'.first {}\n.second {}',
+		);
+		expect(config[0].content).toContain('custom_css');
+		const vars = Object.assign({}, ...calls.setEnvVars);
+		expect(vars.EDITOR_ONLY).toBe(mode === 'edit' ? 'active' : undefined);
 		if (mode === 'edit') {
 			expect(config[0].content).toContain(first.session_id);
 			const reuse = await launch();
 			await reuse.completion;
 			expect(reuse.reused).toBe(true);
-			expect(hostEditorConfig).toHaveBeenCalledOnce();
-		} else expect(hostEditorConfig).not.toHaveBeenCalled();
+			expect(preferences).toHaveBeenCalledOnce();
+		} else expect(preferences).not.toHaveBeenCalled();
 	},
 );
 
