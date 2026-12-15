@@ -77,3 +77,15 @@ it('round-trips next_at and rewrites a cursor whose deadline changed', async () 
 	await writeRetentionCursor(bucket, key, 'a', cursor, 20);
 	expect((await readRetentionCursor(bucket, key)).next_at).toBe(20);
 });
+
+it('does not pad a short retention batch with items from the next pass', () => {
+	const items = ['f', 'a', 'd', 'c', 'e', 'b'].map((key) => ({ key }));
+	expect(retentionBatch(items.values(), 'e', 3)).toEqual([{ key: 'f' }]);
+	expect(retentionBatch(items.values(), 'f', 3)).toEqual([
+		{ key: 'a' },
+		{ key: 'b' },
+		{ key: 'c' },
+	]);
+	expect(retentionBatch(items.values(), 'b', 2)).toEqual([{ key: 'c' }, { key: 'd' }]);
+	expect(retentionBatch([], '', 3)).toEqual([]);
+});

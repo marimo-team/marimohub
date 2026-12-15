@@ -44,7 +44,7 @@ import type { SessionService } from '../runtime/SessionService';
 import { sessionPersistsEdits } from '../runtime/sessionState';
 import { sandboxWorkspaceLayout } from '../runtime/workspaceLayout';
 import { putIfAbsent, putIfMatch, withCasRetry } from '../catalog/cas';
-import { listAllObjects } from '../catalog/storage';
+import { iterateBucketPages } from '../catalog/storage';
 import { WORKSPACE_LIMITS } from '../../integrations/remoteWorkspace';
 import { captureWorkingBranchChanges, computeChangesDigest } from './proposalCapture';
 import { decodeProposalContent, proposalRepositoryPath, proposalSha256 } from './proposalUtils';
@@ -777,21 +777,26 @@ export class WorkingBranchService {
 			.project(pid)
 			.notebook(nid)
 			.version(receipt.base_version_id).workspacePrefix;
-		const sizes = new Map(
-			baselineSizes ??
-				(await listAllObjects(this.deps.bucket, prefix)).map((file) => [
-					file.key.slice(prefix.length),
-					file.size,
-				]),
-		);
+		const sizes = new Map(baselineSizes);
+		if (!baselineSizes) {
+			for await (const page of iterateBucketPages(this.deps.bucket, { prefix })) {
+				for (const file of page.objects) sizes.set(file.key.slice(prefix.length), file.size);
+			}
+		}
 		for (const change of receipt.changes) {
 			if (change.operation === 'delete') sizes.delete(change.path);
 			else sizes.set(change.path, change.size_bytes);
 		}
+		let total = 0;
+		let largest = 0;
+		for (const size of sizes.values()) {
+			total += size;
+			largest = Math.max(largest, size);
+		}
 		if (
 			sizes.size > WORKSPACE_LIMITS.maxFiles ||
-			[...sizes.values()].some((size) => size > WORKSPACE_LIMITS.maxFileBytes) ||
-			[...sizes.values()].reduce((total, size) => total + size, 0) > WORKSPACE_LIMITS.maxTotalBytes
+			largest > WORKSPACE_LIMITS.maxFileBytes ||
+			total > WORKSPACE_LIMITS.maxTotalBytes
 		) {
 			return finish({
 				...receipt,

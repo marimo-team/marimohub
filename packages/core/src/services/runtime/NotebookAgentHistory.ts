@@ -1,3 +1,4 @@
+import { chunk } from '../../batching';
 import { logOperationalError } from '../../operationalLog';
 import { logEvent } from '../../logs';
 import { BoundedLruMap } from '../../cache';
@@ -356,8 +357,7 @@ export class NotebookAgentHistory {
 			if (Object.keys(manifest).length > MAX_AGENT_HISTORY_ENTRIES)
 				throw new Error('Personal agent history exceeds the capture limit');
 			let bytes = checkLimits(entries);
-			for (let i = 0; i < pending.length; i += OPENCODE_BATCH_SIZE) {
-				const keys = pending.slice(i, i + OPENCODE_BATCH_SIZE);
+			for (const keys of chunk(pending, OPENCODE_BATCH_SIZE)) {
 				const batch = entriesSchema.parse(
 					await runHistoryCommand(
 						sandbox,

@@ -4,7 +4,7 @@ import { noopMetrics } from '../../ports/metrics';
 import type { Metrics } from '../../ports/metrics';
 import type { ProjectAlertDispatcher } from '../../ports/projectAlerts';
 import type { SandboxProvider } from '../../ports/sandbox';
-import { InFlightWork, mapWithConcurrency } from '../../concurrency';
+import { InFlightWork, forEachWithConcurrency, mapWithConcurrency } from '../../concurrency';
 import { Millis } from '../../duration';
 import { NotFoundError, UnavailableError, ValidationError } from '../../errors';
 import { createRunId, SandboxId, SYSTEM_ACTOR } from '../../ids';
@@ -196,8 +196,10 @@ export class JobScheduler {
 		const now = this.now();
 		const snapshot = await this.deps.catalog.getCurrentSnapshot();
 		const fireReads = new PromiseMemo();
-		const idle: IndexedJob[] = [];
-		const due = indexedJobs(snapshot).flatMap((job) => {
+		this.nextIdleRecoveryAt ??= now + this.deps.config.catchupWindowMs;
+		const idle: IndexedJob[] | undefined = now >= this.nextIdleRecoveryAt ? [] : undefined;
+		const due: (IndexedJob & { occurrence: number; occurrenceId: string })[] = [];
+		for (const job of indexedJobs(snapshot)) {
 			const { entry, projectId, notebookId } = job;
 			let occurrence: number | null;
 			try {
@@ -217,17 +219,16 @@ export class JobScheduler {
 					},
 					error,
 				);
-				return [];
+				continue;
 			}
 			if (occurrence === null) {
-				idle.push(job);
-				return [];
+				idle?.push(job);
+				continue;
 			}
 			const occurrenceId = `${projectId}/${notebookId}/${entry.id}/${occurrence}`;
-			return this.completedOccurrences.has(occurrenceId)
-				? []
-				: [{ ...job, occurrence, occurrenceId }];
-		});
+			if (!this.completedOccurrences.has(occurrenceId))
+				due.push({ ...job, occurrence, occurrenceId });
+		}
 		const operations = await mapWithConcurrency(due, 4, ({ projectId, notebookId, entry }) =>
 			this.deps.runs.lastJobOperation(projectId, notebookId, entry.id).catch((): undefined => {}),
 		);
@@ -239,7 +240,7 @@ export class JobScheduler {
 					: [],
 			),
 		);
-		await mapWithConcurrency(beforeFire.complete ? due : [], 4, async (indexed, i) => {
+		await forEachWithConcurrency(beforeFire.complete ? due : [], 4, async (indexed, i) => {
 			const { projectId, notebookId, entry, occurrence, occurrenceId } = indexed;
 			try {
 				const fired = await this.fire(
@@ -270,7 +271,8 @@ export class JobScheduler {
 			}
 		});
 
-		result.errors += await this.recoverIdleIndexes(idle, now, fireReads);
+		if (idle && idle.length > 0)
+			result.errors += await this.recoverIdleIndexes(idle, now, fireReads);
 
 		const active = await this.deps.runs.listActiveSnapshot();
 		if (!beforeFire.complete || !active.complete) {
@@ -428,14 +430,14 @@ export class JobScheduler {
 		now: number,
 		cache: PromiseMemo,
 	): Promise<number> {
-		this.nextIdleRecoveryAt ??= now + this.deps.config.catchupWindowMs;
-		if (idle.length === 0 || now < this.nextIdleRecoveryAt) return 0;
+		if (this.nextIdleRecoveryAt !== undefined && now < this.nextIdleRecoveryAt) return 0;
 		this.nextIdleRecoveryAt = now + this.deps.config.catchupWindowMs;
 		const start = this.idleRecoveryPosition % idle.length;
-		const batch = [...idle.slice(start), ...idle.slice(0, start)].slice(0, IDLE_RECOVERY_BATCH);
+		const count = Math.min(idle.length, IDLE_RECOVERY_BATCH);
+		const batch = Array.from({ length: count }, (_, i) => idle[(start + i) % idle.length]);
 		this.idleRecoveryPosition = start + batch.length;
 		let errors = 0;
-		await mapWithConcurrency(batch, 4, async ({ projectId, notebookId, entry }) => {
+		await forEachWithConcurrency(batch, 4, async ({ projectId, notebookId, entry }) => {
 			try {
 				const job = await this.loadJob(projectId, notebookId, entry.id, cache);
 				if (job && this.lostPublication(job, entry, now)) await this.deps.jobs.republishIndex(job);
@@ -816,13 +818,14 @@ export class JobScheduler {
 		const snapshot = await this.deps.catalog.getCurrentSnapshot();
 		let runsPruned = 0;
 		const cursor = await this.deps.runs.readPruneCursor();
-		const jobs = [...indexedJobs(snapshot)].map((job) => ({
-			...job,
-			key: `${job.projectId}/${job.notebookId}/${job.entry.id}`,
-		}));
+		function* jobs() {
+			for (const job of indexedJobs(snapshot)) {
+				yield { ...job, key: `${job.projectId}/${job.notebookId}/${job.entry.id}` };
+			}
+		}
 		const deadline = Date.now() + Millis.minutes(5);
 		let after = cursor.after;
-		for (const { projectId, notebookId, entry, key } of retentionBatch(jobs, cursor.after, 128)) {
+		for (const { projectId, notebookId, entry, key } of retentionBatch(jobs(), cursor.after, 128)) {
 			if (Date.now() >= deadline) break;
 			try {
 				runsPruned += await this.deps.runs.pruneJob(

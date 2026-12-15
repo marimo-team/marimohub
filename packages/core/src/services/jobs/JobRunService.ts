@@ -59,6 +59,7 @@ import {
 	iterateBucketPages,
 	listAllKeys,
 	listAllPrefixes,
+	scanBucketRecords,
 } from '../catalog/storage';
 import { occurrenceKeyToInstant } from './cron';
 import { isTerminalRunStatus, nextRunStatus } from './runState';
@@ -909,14 +910,11 @@ export class JobRunService {
 	}
 
 	async listActiveSnapshot(projectId?: ProjectId): Promise<ActiveRunSnapshot> {
-		const keys = await listAllKeys(
-			this.bucket,
-			projectId ? paths.jobRunMarkersForProject(projectId) : paths.jobRunMarkersPrefix,
-		);
+		const prefix = projectId ? paths.jobRunMarkersForProject(projectId) : paths.jobRunMarkersPrefix;
 		let complete = true;
-		const active = await mapWithConcurrency(keys, BUCKET_SCAN_CONCURRENCY, async (key) => {
+		const entries = await scanBucketRecords(this.bucket, prefix, async ({ key }) => {
 			const markerObj = await this.bucket.get(key);
-			if (!markerObj) return;
+			if (!markerObj) return null;
 			let marker: JobRunMarker;
 			try {
 				marker = await readStored(JobRunMarkerSchema, markerObj, key);
@@ -927,7 +925,7 @@ export class JobRunService {
 					{ operation: 'job.run.marker.read', object: key },
 					err,
 				);
-				return;
+				return null;
 			}
 			const recordKey = this.runPaths(marker).record;
 			const recordObj = await this.bucket.get(recordKey);
@@ -944,7 +942,7 @@ export class JobRunService {
 				return { marker, run: null };
 			}
 		});
-		return { entries: active.filter((entry) => entry !== undefined), complete };
+		return { entries, complete };
 	}
 
 	async listActive(projectId?: ProjectId): Promise<ActiveRun[]> {

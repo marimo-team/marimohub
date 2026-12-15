@@ -1,3 +1,4 @@
+import { takeOrdered } from '../internal/selection';
 import type { AuthenticatedPrincipal } from '../ports/auth';
 import type { CatalogService } from '../services/catalog/CatalogService';
 import type { ProjectService } from '../services/content/ProjectService';
@@ -148,7 +149,11 @@ export class SearchService {
 		await timed(async (deadline) => {
 			const ids = request.project_id
 				? [request.project_id]
-				: await this.projects.accessCandidateIds(principal, this.authz);
+				: await this.projects.accessCandidateIds(
+						principal,
+						this.authz,
+						MAX_SEARCH_PROJECT_SCAN + 1,
+					);
 			const [embedding, { accessible: projects, scanTruncated, unavailable }] = await Promise.all([
 				request.mode === 'hybrid' ? this.queryEmbedding(request.q, deadline) : undefined,
 				this.accessibleProjects(ids, principal, deadline),
@@ -236,12 +241,16 @@ export class SearchService {
 			});
 		});
 		// Reserve half the deadline for final live checks, including sources that finished early.
-		const best = batches
-			.flatMap((batch) => batch.rows.map((row) => ({ batch, row })))
-			.sort(
-				(a, b) => b.row.score - a.row.score || a.row.document.id.localeCompare(b.row.document.id),
-			)
-			.slice(0, request.limit);
+		function* rankedRows() {
+			for (const batch of batches) {
+				for (const row of batch.rows) yield { batch, row };
+			}
+		}
+		const best = takeOrdered(
+			rankedRows(),
+			request.limit,
+			(a, b) => b.row.score - a.row.score || a.row.document.id.localeCompare(b.row.document.id),
+		);
 		const verified = new Set<(typeof best)[number]>();
 		const names = new Map<ProjectId, string>();
 		await timed(async (deadline) => {

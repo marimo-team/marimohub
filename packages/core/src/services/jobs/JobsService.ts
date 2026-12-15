@@ -116,18 +116,16 @@ export interface JobPage {
 }
 
 /** Every job the snapshot indexes, skipping soft-deleted projects and notebooks. */
-export function indexedJobs(snapshot: Snapshot): IndexedJob[] {
-	const jobs: IndexedJob[] = [];
+export function* indexedJobs(snapshot: Snapshot): Generator<IndexedJob> {
 	for (const project of snapshot.projects) {
 		if (project.status === 'deleted') continue;
 		for (const notebook of project.notebooks) {
 			if (notebook.status === 'deleted') continue;
 			for (const entry of notebook.jobs ?? []) {
-				jobs.push({ projectId: project.id, notebookId: notebook.id, entry });
+				yield { projectId: project.id, notebookId: notebook.id, entry };
 			}
 		}
 	}
-	return jobs;
 }
 
 /**

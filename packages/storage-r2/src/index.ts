@@ -1,3 +1,4 @@
+import { chunk } from '@marimo-hub/core/batching';
 import { PreconditionFailedError } from '@marimo-hub/core/errors';
 import { assertValidBucketListLimit } from '@marimo-hub/core/ports/bucket';
 import type {
@@ -119,8 +120,8 @@ export class R2BucketAdapter implements Bucket {
 	async delete(key: string | string[]): Promise<void> {
 		if (Array.isArray(key)) {
 			// The Workers binding accepts at most 1000 keys per delete call.
-			for (let offset = 0; offset < key.length; offset += 1000) {
-				await this.r2.delete(key.slice(offset, offset + 1000));
+			for (const batch of chunk(key, 1000)) {
+				await this.r2.delete(batch);
 			}
 			return;
 		}

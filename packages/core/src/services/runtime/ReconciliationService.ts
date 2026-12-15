@@ -1,3 +1,4 @@
+import { chunk } from '../../batching';
 import type { SessionRetirerDeps, ReclaimOutcome } from './SessionRetirer';
 import { WarmPoolStore } from './WarmPoolStore';
 import { THUMBNAIL_MAINTENANCE_BUDGET_MS } from './captureThumbnail';
@@ -211,9 +212,8 @@ export class ReconciliationService {
 			startAfter: this.claimCursors.get(prefix),
 			limit: CLAIM_CLEANUP_PAGE_SIZE,
 		});
-		for (let start = 0; start < page.objects.length; start += 8) {
+		for (const batch of chunk(page.objects, 8)) {
 			if (Date.now() >= deadline) return;
-			const batch = page.objects.slice(start, start + 8);
 			await mapWithConcurrency(batch, 8, async (listed) => {
 				try {
 					const match = /^_system\/(editors|apps)\/([^/]+)\/([^/]+)\.json$/.exec(listed.key);

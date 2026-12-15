@@ -1,3 +1,4 @@
+import { compareAfter, takeOrdered } from '../../internal/selection';
 import type {
 	IndexedSessionRecords,
 	MetadataTransactions,
@@ -21,7 +22,12 @@ import { noopMetrics } from '../../ports/metrics';
 import type { Metrics } from '../../ports/metrics';
 import { BUCKET_SCAN_CONCURRENCY, MARIMO_PORT, SANDBOX_STARTUP_PHASES } from '../../constants';
 import type { EditorSandboxSharing, SandboxStartupPhase, SessionMode } from '../../constants';
-import { KeyedSerialQueue, mapWithConcurrency, prefetchOne } from '../../concurrency';
+import {
+	KeyedSerialQueue,
+	forEachWithConcurrency,
+	mapWithConcurrency,
+	prefetchOne,
+} from '../../concurrency';
 import { Millis, sleep } from '../../duration';
 import { EtagRecordCache } from '../../etagRecordCache';
 import {
@@ -2321,24 +2327,31 @@ export class SessionService {
 		records: readonly Session[],
 		options: { failOnError?: boolean; maxUsers?: number } = {},
 	): Promise<void> {
-		const users = new Map<UserId, SessionReference[]>();
-		for (const session of [...records].sort(byCapOrder)) {
-			const entries = users.get(session.user_id) ?? [];
-			if (needsSessionIndexEntry(session))
-				entries.push({ session_id: session.session_id, project_id: session.project_id });
-			users.set(session.user_id, entries);
+		const users = new Set<UserId>();
+		for (const session of records) users.add(session.user_id);
+		const after = this.indexRepairCursor ?? '';
+		const selected = takeOrdered(users, options.maxUsers ?? 32, (a, b) =>
+			compareAfter(a, b, after),
+		);
+		if (selected.length === 0) return;
+		this.indexRepairCursor = selected.at(-1);
+		// Include users with only retired records so their old index entries can be removed.
+		const groups = new Map<UserId, Session[]>();
+		for (const userId of selected) groups.set(userId, []);
+		for (const session of records) {
+			const group = groups.get(session.user_id);
+			if (group && needsSessionIndexEntry(session)) group.push(session);
 		}
-		const ordered = [...users].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-		const limit = options.maxUsers ?? 32;
-		const after = ordered.findIndex(
-			([userId]) => !this.indexRepairCursor || userId > this.indexRepairCursor,
-		);
-		const start = after === -1 ? 0 : after;
-		const selected = [...ordered.slice(start), ...ordered.slice(0, start)].slice(0, limit);
-		if (selected.length > 0) this.indexRepairCursor = selected[selected.length - 1][0];
-		await mapWithConcurrency(selected, BUCKET_SCAN_CONCURRENCY, ([userId, scanned]) =>
-			this.writeIndex(() => this.reconcileUserIndex(userId, scanned, true), options.failOnError),
-		);
+		await forEachWithConcurrency(selected, BUCKET_SCAN_CONCURRENCY, (userId) => {
+			const scanned = groups
+				.get(userId)!
+				.sort(byCapOrder)
+				.map(({ session_id, project_id }) => ({ session_id, project_id }));
+			return this.writeIndex(
+				() => this.reconcileUserIndex(userId, scanned, true),
+				options.failOnError,
+			);
+		});
 	}
 
 	private async reconcileUserIndex(

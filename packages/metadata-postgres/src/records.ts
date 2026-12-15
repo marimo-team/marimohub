@@ -1,3 +1,4 @@
+import { chunk } from '@marimo-hub/core/batching';
 import { PreconditionFailedError } from '@marimo-hub/core/errors';
 import {
 	assertValidBucketListLimit,
@@ -154,10 +155,10 @@ export async function deleteRecords(
 ): Promise<void> {
 	const selected = typeof keys === 'string' ? [keys] : keys;
 	selected.forEach(validateKey);
-	for (let offset = 0; offset < selected.length; offset += 1000) {
+	for (const batch of chunk(selected, 1000)) {
 		await client.query(
 			'DELETE FROM hub_metadata.records WHERE namespace=$1 AND key=ANY($2::text[])',
-			[namespace, selected.slice(offset, offset + 1000)],
+			[namespace, batch],
 		);
 	}
 }

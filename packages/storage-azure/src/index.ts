@@ -1,3 +1,4 @@
+import { chunk } from '@marimo-hub/core/batching';
 import { asRecord, isRecord, isStringRecord } from '@marimo-hub/core/validation';
 import { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
@@ -342,8 +343,7 @@ export class AzureStorage implements Bucket {
 	async delete(key: string | string[]): Promise<void> {
 		const keys = Array.isArray(key) ? key : [key];
 		const failures: unknown[] = [];
-		for (let offset = 0; offset < keys.length; offset += 32) {
-			const batch = keys.slice(offset, offset + 32);
+		for (const batch of chunk(keys, 32)) {
 			const results = await Promise.allSettled(
 				batch.map((item) =>
 					this.client.getBlobClient(item).deleteIfExists({ deleteSnapshots: 'include' }),
