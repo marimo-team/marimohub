@@ -103,6 +103,7 @@ export class ReconciliationService {
 			| 'captureEditorPages'
 			| 'editorPageBridgeLauncher'
 			| 'requireWorkspaceOnStop'
+			| 'beforeEditorExpiry'
 			| 'automaticThumbnails'
 			| 'thumbnailDeadline'
 			| 'backgroundWork'

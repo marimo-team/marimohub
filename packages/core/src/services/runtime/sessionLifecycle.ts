@@ -17,6 +17,7 @@ import { createSlidingWindowBudget } from '../../rateLimit';
 import type { Session } from '../../schema';
 import type { NotebookService } from '../content/NotebookService';
 import { SessionCaptureCoordinator } from './SessionCaptureCoordinator';
+import type { SessionRetirerDeps } from './SessionRetirer';
 import { isLivePersistingEditor, SessionRetirer } from './SessionRetirer';
 import { isTerminal, sessionMode, sessionModePolicy, sessionPersistsEdits } from './sessionState';
 import { isPastAuthorizationDeadline } from './SessionService';
@@ -42,6 +43,7 @@ export interface SessionLifecycleConfig extends EditorPageCaptureConfig {
 	connectionAware: boolean;
 	persistWorkspace: 'source' | 'workspace';
 	requireWorkspaceOnStop?: boolean;
+	beforeEditorExpiry?: SessionRetirerDeps['beforeEditorExpiry'];
 	automaticThumbnails?: boolean;
 	thumbnailDeadline?: () => number | undefined;
 	workdir?: string;
@@ -112,6 +114,7 @@ export class SessionLifecycleService {
 			thumbnailDeadline: cfg.thumbnailDeadline,
 			workdir: cfg.workdir,
 			requireWorkspaceOnStop: cfg.requireWorkspaceOnStop,
+			beforeEditorExpiry: cfg.beforeEditorExpiry,
 			probe,
 			connectionAware: cfg.connectionAware,
 		});

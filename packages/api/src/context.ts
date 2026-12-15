@@ -41,6 +41,7 @@ import type {
 	SandboxProvider,
 	SandboxUserHome,
 	SessionMode,
+	SessionRetirerDeps,
 	Seconds,
 	SourceControlRegistry,
 	ViewerMode,
@@ -201,6 +202,7 @@ export interface SandboxConfig {
 	persistWorkspace: 'source' | 'workspace';
 	/** Retain editors on incomplete workspace capture during explicit stops, expiry and reclamation. */
 	requireWorkspaceOnStop?: boolean;
+	beforeEditorExpiry?: SessionRetirerDeps['beforeEditorExpiry'];
 	automaticThumbnails?: boolean;
 	/**
 	 * Serve a notebook's saved editor page while its sandbox starts, and capture that page
