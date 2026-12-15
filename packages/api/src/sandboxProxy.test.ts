@@ -140,15 +140,10 @@ describe('authorizeProxyRequest', () => {
 		await Promise.race([started.promise, pending]);
 		expect(read).toHaveBeenCalledOnce();
 		controller.abort();
-		// The HTTP handler can reject or return an error. It must detach from the stalled read.
-		const settled = Promise.resolve(pending).then(
-			() => true,
-			() => true,
-		);
-		const nextTurn = new Promise<boolean>((resolve) => {
-			setImmediate(() => resolve(false));
+		const nextTurn = new Promise<string>((resolve) => {
+			setImmediate(() => resolve('still waiting for getSession'));
 		});
-		expect(await Promise.race([settled, nextTurn])).toBe(true);
+		await expect(Promise.race([pending, nextTurn])).resolves.toMatchObject({ status: 400 });
 	});
 
 	it('starts a cold session read while the suspension check is pending', async () => {

@@ -32,7 +32,7 @@ async function fixture(limits: Partial<WorkspaceLimits> = {}) {
 		expect(res.status).toBe(200);
 		return new Uint8Array(await res.arrayBuffer());
 	};
-	const patch = (code: string) => request('PATCH', path, { code });
+	const patch = (code: string, deps?: string) => request('PATCH', path, { code, deps });
 	return { put, get, patch };
 }
 
@@ -83,4 +83,13 @@ it('keeps quoted and literal percent filenames distinct', async () => {
 	expect((await put(literal, utf8('second'))).ok).toBe(true);
 	expect(await get(quoted)).toEqual(utf8('first'));
 	expect(await get(literal)).toEqual(utf8('second'));
+});
+
+it('counts the proposed code and dependencies together in UTF-8 bytes', async () => {
+	const { get, patch } = await fixture({ maxTotalBytes: 10 });
+	expect((await patch('# 123456', '#a')).ok).toBe(true);
+	expect((await patch('# 1', '# π123')).ok).toBe(true);
+	expect((await patch('# 1', '# π1234')).status).toBe(429);
+	expect(await get('notebook.py')).toEqual(utf8('# 1'));
+	expect(await get('pyproject.toml')).toEqual(utf8('# π123'));
 });

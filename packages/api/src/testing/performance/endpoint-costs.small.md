@@ -84,9 +84,9 @@ Cold uses fresh services; warm repeats on the same services. Each scenario start
 | POST …/sessions/{sid}/heartbeat (edit) | cold | deferred | 0 | 0 | 0 | — | — |
 | POST …/sessions/{sid}/heartbeat (edit) | warm | response | 4 | 3 | 75 | get: 1, get304: 3 | 1, 2, 1 |
 | POST …/sessions/{sid}/heartbeat (edit) | warm | deferred | 0 | 0 | 0 | — | — |
-| PATCH …/notebooks/{nid} {code} (no live editor) | cold | response | 237 | 43 | 1075 | get: 221, head: 1, list: 3, put: 12 | 1×9, 3, 1×2, 16×12, 11, 1×6, 3, 1×11 |
+| PATCH …/notebooks/{nid} {code} (no live editor) | cold | response | 237 | 42 | 1050 | get: 221, head: 1, list: 3, put: 12 | 1×9, 3, 1×2, 16×12, 11, 2, 1×4, 3, 1×11 |
 | PATCH …/notebooks/{nid} {code} (no live editor) | cold | deferred | 0 | 0 | 0 | — | — |
-| PATCH …/notebooks/{nid} {code} (no live editor) | warm | response | 30 | 26 | 650 | get: 14, get304: 1, list: 3, put: 12 | 1×5, 3, 1×8, 3, 1×11 |
+| PATCH …/notebooks/{nid} {code} (no live editor) | warm | response | 30 | 25 | 625 | get: 14, get304: 1, list: 3, put: 12 | 1×5, 3, 1×2, 2, 1×4, 3, 1×11 |
 | PATCH …/notebooks/{nid} {code} (no live editor) | warm | deferred | 0 | 0 | 0 | — | — |
 | periodic save: notebooks.commitSession (live editor) | cold | response | 25 | 18 | 450 | get: 12, head: 3, list: 2, put: 8 | 3, 1, 2, 3×2, 1×13 |
 | periodic save: notebooks.commitSession (live editor) | cold | deferred | 0 | 0 | 0 | — | — |
