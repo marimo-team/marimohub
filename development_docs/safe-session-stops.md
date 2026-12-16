@@ -96,7 +96,9 @@ and preserves all retained or pinned references.
 The capture adapter supports the marimo versions listed in
 [Session stop and recovery](../docs/operations.md#session-stop-and-recovery).
 The Linux supervisor runs outside the frozen writer tree. Prepare drains accepted
-mutations and pauses the marimo process tree. The checkpoint deadline is 60 seconds.
+mutations and pauses the marimo process tree. A checkpoint expires after 60 seconds.
+During a required workspace copy, transfer progress can renew the pause after an
+ownership check, up to ten minutes from prepare. Stalled transfers cannot renew it.
 On expiry or abort, the capture fails and the processes resume.
 Periodic snapshots, proxy save hints, and host `/save` pause the tree only while they read
 the checkpoint artifacts. The tree resumes before any bucket or catalog write.
@@ -132,7 +134,8 @@ Each lifecycle sweep reports `sessions.save.dirty_count` and `sessions.save.dirt
 for unreclaimed sessions with outstanding save intent. Age measures time since the
 oldest outstanding generation was acknowledged.
 `hint_failed` counts persistence, scheduling, and thrown capture failures.
-The corresponding `session_save_{intent,schedule,capture}_failed` logs identify the session and cause. The durable-capture
+The corresponding `session_save_{intent,schedule,capture}_failed` logs identify the session and cause. For required copies, check `workspace_status` separately.
+A durable source receipt alone does not confirm the workspace copy. The durable-capture
 metrics count proxy save captures, host protocol saves, periodic snapshots, and stop captures.
 `sessions.stop.retained` and `sessions.stop.forced` count outcomes; the
 `sessions.stop.pending_age_ms`, `sessions.stop.retained_age_ms`, and matching `_count`

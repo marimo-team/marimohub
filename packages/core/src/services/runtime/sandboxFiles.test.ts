@@ -46,6 +46,21 @@ function captureFixture(options: Parameters<typeof makeFsSandbox>[0] = {}) {
 		nb,
 		capture: (mode: 'workspace' | 'source' = 'workspace') =>
 			captureWorkspace(sandbox.instance, bucket, projectId, notebookId, MOUNT, mode),
+		captureRequired: () =>
+			captureWorkspace(
+				sandbox.instance,
+				bucket,
+				projectId,
+				notebookId,
+				MOUNT,
+				'workspace',
+				undefined,
+				undefined,
+				undefined,
+				true,
+				undefined,
+				true,
+			),
 		stored: async (rel: string) => (await bucket.get(nb.workspaceFile(rel)))?.text(),
 	};
 }
@@ -3442,3 +3457,80 @@ it.each([
 		expect(await (await bucket.get(nb.workspaceFile('extra')))?.text()).toBe('old');
 	},
 );
+
+it('captures nine files within two command slots and restores every byte', async () => {
+	const files = Object.fromEntries(
+		Array.from({ length: 9 }, (_, i) => [`data/${i}`, new Uint8Array(4096).fill(i)]),
+	);
+	const { instance, fs, bucket, nb, captureRequired } = captureFixture({ files });
+	const read = instance.readFileBounded!;
+	let active = 0;
+	instance.readFileBounded = async (path, options) => {
+		if (active >= 2) return readFileFailure();
+		active++;
+		try {
+			return await read(path, options);
+		} finally {
+			active--;
+		}
+	};
+	const batch = vi.fn<NonNullable<SandboxInstance['readFilesBounded']>>(async (paths, options) =>
+		Promise.all(paths.map((path) => read(path, options))),
+	);
+	instance.readFilesBounded = batch;
+	await captureRequired();
+	const fresh = makeFsSandbox();
+	await restoreWorkspace(fresh.instance, bucket, nb.workspacePrefix, MOUNT, {
+		requireComplete: true,
+	});
+	expect(fresh.fs).toEqual(fs);
+	expect(batch).toHaveBeenCalledOnce();
+	expect(active).toBe(0);
+});
+
+it('rejects a short read batch before publication and preserves stale objects', async () => {
+	const { instance, bucket, nb, captureRequired } = captureFixture({ files: { a: 'a', b: 'b' } });
+	await bucket.put(nb.workspaceFile('old'), 'saved');
+	instance.readFilesBounded = async () => [{ success: true, content: 'a' }];
+	await expect(captureRequired()).rejects.toThrow('read failed');
+	expect(await bucket.head(nb.workspaceFile('a'))).toBeNull();
+	expect(await bucket.head(nb.workspaceFile('old'))).toBeTruthy();
+});
+
+it('retries transient read admission but stops scheduling after a permanent failure', async () => {
+	const { instance, bucket, nb, captureRequired } = captureFixture({
+		files: Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`item-${i}`, 'x'])),
+	});
+	const read = vi
+		.fn<NonNullable<SandboxInstance['readFilesBounded']>>()
+		.mockImplementationOnce(async (paths) =>
+			paths.map(() => ({
+				success: false,
+				content: '',
+				error: { code: 'READ_FAILED', reason: 'transport_error' },
+			})),
+		)
+		.mockImplementation(async () => []);
+	instance.readFilesBounded = read;
+	await bucket.put(nb.workspaceFile('old'), 'kept');
+	await expect(captureRequired()).rejects.toMatchObject({
+		details: { workspace_phase: 'read', workspace_reason: 'incomplete_batch', workspace_files: 0 },
+	});
+	expect(read).toHaveBeenCalledTimes(3);
+	expect(await bucket.head(nb.workspaceFile('old'))).toBeTruthy();
+});
+
+it.each([
+	['io_error', 'io_error'],
+	['private diagnostic', 'other'],
+])('limits required read diagnostics to known reasons (%s)', async (reason, expected) => {
+	const { instance, captureRequired } = captureFixture({ files: { a: 'a' } });
+	instance.readFileBounded = async () => ({
+		success: false,
+		content: '',
+		error: { code: 'READ_FAILED', reason },
+	});
+	await expect(captureRequired()).rejects.toMatchObject({
+		details: { workspace_phase: 'read', workspace_reason: expected },
+	});
+});

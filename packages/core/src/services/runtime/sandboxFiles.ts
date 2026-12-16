@@ -1,3 +1,4 @@
+import { runWorkers } from '../../internal/workers';
 import { observeRejection } from '../../async';
 import {
 	WORKSPACE_LIMITS,
@@ -55,6 +56,8 @@ const RESTORE_FETCH_CONCURRENCY = 32;
 const CAPTURE_FILE_CONCURRENCY = 8;
 // Acquire before opening either endpoint so queued sessions hold no connections or buffers.
 const largeTransfers = new Semaphore(4);
+// Leave command capacity for lifecycle operations while a workspace is in flight.
+const WORKSPACE_TRANSFERS = 2;
 
 // Reserve a full per-file budget for each read/upload slot, regardless of listed size.
 function captureReadConcurrency(maxTotalBytes: number, readLimit: number): number {
@@ -454,30 +457,35 @@ export async function restoreWorkspace(
 			pending.reservation?.[Symbol.dispose]();
 		}
 	}
-	for (const file of streamed) {
-		await withRetry(() =>
-			largeTransfers.run(async () => {
-				let object = await bucket.getStream!(file.key);
-				if (object === undefined && limits.maxFileBytes <= WORKSPACE_BUFFER_LIMIT) {
-					const body = await readWorkspaceBytes(bucket, file.key, file.size, limits);
-					if (body) object = { ...body.object, body: bufferedStream(body.bytes) };
-				}
-				if (!object)
-					throw new Error(`Large workspace object unavailable for streaming: ${file.key}`);
-				try {
-					if (object.size !== file.size)
-						throw new Error('Workspace object size changed during restore');
-					await transferFile(object.body, file.size, (source) =>
-						sandbox.writeFileStream!(file.dest, source, file.size),
-					);
-				} finally {
-					await object.body.cancel().catch(() => {});
-				}
-			}),
-		);
-		objectCount++;
-		bytes += file.size;
-	}
+	await runWorkers({
+		items: streamed,
+		concurrency: WORKSPACE_TRANSFERS,
+		onError: 'stop',
+		run: async (file) => {
+			await withRetry(() =>
+				largeTransfers.run(async () => {
+					let object = await bucket.getStream!(file.key);
+					if (object === undefined && limits.maxFileBytes <= WORKSPACE_BUFFER_LIMIT) {
+						const body = await readWorkspaceBytes(bucket, file.key, file.size, limits);
+						if (body) object = { ...body.object, body: bufferedStream(body.bytes) };
+					}
+					if (!object)
+						throw new Error(`Large workspace object unavailable for streaming: ${file.key}`);
+					try {
+						if (object.size !== file.size)
+							throw new Error('Workspace object size changed during restore');
+						await transferFile(object.body, file.size, (source) =>
+							sandbox.writeFileStream!(file.dest, source, file.size),
+						);
+					} finally {
+						await object.body.cancel().catch(() => {});
+					}
+				}),
+			);
+			objectCount++;
+			bytes += file.size;
+		},
+	});
 	return { objectCount, bytes };
 }
 
@@ -505,6 +513,89 @@ function taggedCaches(listed: readonly FileInfo[]) {
 		(directory) => directory === '' || !isTaggedCache(parentDirectory(directory)),
 	);
 	return { files, isTaggedCache, taggedRoots: taggedDirectories.has('') ? [''] : outermost };
+}
+
+class WorkspaceReadError extends Error {
+	override readonly name = 'WorkspaceReadError';
+	readonly reason: string;
+	constructor(reason: string) {
+		super('Workspace file read failed');
+		// External adapters may include private diagnostics in their reason field.
+		this.reason = [
+			'incomplete_batch',
+			'invalid_response',
+			'size_mismatch',
+			'transport_error',
+			'timeout',
+			'size_limit',
+			'output_limit',
+			'invalid_batch',
+			'invalid_base64',
+			'exec_failed',
+			'invalid_options',
+			'invalid_path',
+			'not_regular',
+			'io_error',
+			'permission_denied',
+			'not_found',
+			'NOT_FOUND',
+			'BACKEND_ERROR',
+			'READ_FAILED',
+		].includes(reason)
+			? reason
+			: 'other';
+	}
+}
+
+async function readWorkspaceBatch(sandbox: SandboxInstance, workingDir: string, batch: FileInfo[]) {
+	const paths = batch.map((file) => `${workingDir}/${file.relativePath}`);
+	const maxBytes = Math.max(...batch.map((file) => file.size));
+	const maxTotalBytes = batch.reduce((sum, file) => sum + file.size, 0);
+	const options = { maxBytes, maxTotalBytes, timeoutMs: CAPTURE_READ_TIMEOUT_MS };
+	const results = await withRetry(async () => {
+		const values =
+			batch.length > 1
+				? await sandbox.readFilesBounded!(paths, options)
+				: [await sandbox.readFileBounded!(paths[0], options)];
+		if (values.some((value) => !value.success && value.error.reason === 'transport_error'))
+			throw new WorkspaceReadError('transport_error');
+		return values;
+	});
+	if (results.length !== batch.length) throw new WorkspaceReadError('incomplete_batch');
+	return batch.map((file, i) => {
+		const result = decodeBoundedBytes(results[i], file.size);
+		if (!result?.success)
+			throw new WorkspaceReadError(
+				result?.error.reason ?? result?.error.code ?? 'invalid_response',
+			);
+		if (result.bytes.length !== file.size) throw new WorkspaceReadError('size_mismatch');
+		return result.bytes;
+	});
+}
+
+export class WorkspaceCaptureError extends Error {
+	override readonly name = 'WorkspaceCaptureError';
+	constructor(
+		readonly details: {
+			workspace_phase: string;
+			workspace_reason?: string;
+			workspace_files: number;
+			workspace_bytes: number;
+		},
+		cause: unknown,
+	) {
+		super(cause instanceof Error ? cause.message : 'Workspace capture failed', { cause });
+	}
+}
+
+async function* withProgress(
+	source: AsyncIterable<Uint8Array>,
+	progress?: () => Promise<void> | void,
+) {
+	for await (const chunk of source) {
+		await progress?.();
+		yield chunk;
+	}
 }
 
 /**
@@ -545,6 +636,7 @@ export async function captureWorkspace(
 		artifacts: CommitSessionInput;
 		inheritedSessionBytes?: number;
 	}>,
+	progress?: () => Promise<void> | void,
 ): Promise<void> {
 	const limits = validateWorkspaceLimits(configuredLimits);
 	if (!supportsBoundedReads(sandbox)) {
@@ -580,12 +672,26 @@ export async function captureWorkspace(
 		return;
 	}
 
-	const listed = await listing();
+	const listed = await listing().catch((cause: unknown) => {
+		if (!required) throw cause;
+		return listFilesFailure('BACKEND_ERROR');
+	});
+
 	if (!listed.success) {
-		if (required) throw new Error(`Workspace listing failed: ${listed.error.code}`);
+		if (required)
+			throw new WorkspaceCaptureError(
+				{
+					workspace_phase: 'listing',
+					workspace_reason: listed.error.code,
+					workspace_files: 0,
+					workspace_bytes: 0,
+				},
+				new Error(`Workspace listing failed: ${listed.error.code}`),
+			);
 		warnListingFailed(listed.error.code);
 		return;
 	}
+
 	const { files, isTaggedCache, taggedRoots } = taggedCaches(listed.files);
 	for (const directory of taggedRoots) {
 		console.warn(
@@ -737,70 +843,137 @@ export async function captureWorkspace(
 	// Presence comes from the listing: skipped uploads retain the last good copy.
 	const canStream = !!(sandbox.readFileStream && (bucket.multipart || bucket.putStream));
 	const buffered: FileInfo[] = [];
-	let capturedBytes = 0;
-	for (const file of selected) {
-		const { relativePath: rel, size } = file;
-		if (shouldStream(size, canStream, 'capture')) {
-			capturedBytes += size;
-			await largeTransfers.run(() =>
-				putStreamFile(
-					bucket,
-					nb.workspaceFile(rel),
-					sandbox.readFileStream!(`${workingDir}/${rel}`, size),
-					size,
+	const streamed: FileInfo[] = [];
+	for (const file of selected)
+		(shouldStream(file.size, canStream, 'capture') ? streamed : buffered).push(file);
+	let phase = 'stream',
+		completed = 0,
+		capturedBytes = 0;
+	try {
+		await runWorkers({
+			items: streamed,
+			concurrency: WORKSPACE_TRANSFERS,
+			onError: 'stop',
+			run: async ({ relativePath: rel, size }) => {
+				await largeTransfers.run(() =>
+					putStreamFile(
+						bucket,
+						nb.workspaceFile(rel),
+						withProgress(sandbox.readFileStream!(`${workingDir}/${rel}`, size), progress),
+						size,
+					),
+				);
+				capturedBytes += size;
+				completed++;
+			},
+		});
+		const readLimit = Math.min(
+			limits.maxFileBytes,
+			canStream ? WORKSPACE_BATCH_BYTES : WORKSPACE_BUFFER_LIMIT,
+		);
+		phase = 'read';
+		if (required) {
+			// The remote reader takes one quoted JSON argument. Bound it separately
+			// from the decoded output, even for many zero-byte files.
+			const encoder = new TextEncoder();
+			const batches = batchByWeight(buffered, {
+				maxItems: sandbox.readFilesBounded ? 16 : 1,
+				maxWeight: 32 * 1024,
+				weight: ({ relativePath }) =>
+					encoder.encode(shellQuote(JSON.stringify(`${workingDir}/${relativePath}`))).length,
+			}).flatMap((group) =>
+				batchByWeight(group, { maxWeight: WORKSPACE_BATCH_BYTES, weight: (file) => file.size }),
+			);
+			await runWorkers({
+				items: batches,
+				concurrency: Math.min(
+					WORKSPACE_TRANSFERS,
+					captureReadConcurrency(limits.maxTotalBytes, readLimit),
 				),
-			);
+				onError: 'stop',
+				run: async (batch) => {
+					await progress?.();
+					const decoded = await readWorkspaceBatch(sandbox, workingDir, batch);
+					await runWorkers({
+						items: batch,
+						concurrency: CAPTURE_FILE_CONCURRENCY / WORKSPACE_TRANSFERS,
+						onError: 'stop',
+						run: async (file, i) => {
+							try {
+								await bucket.put(nb.workspaceFile(file.relativePath), decoded[i]);
+							} catch (cause) {
+								throw new WorkspaceCaptureError(
+									{
+										workspace_phase: 'put',
+										workspace_files: completed,
+										workspace_bytes: capturedBytes,
+									},
+									cause,
+								);
+							}
+							completed++;
+							capturedBytes += file.size;
+						},
+					});
+				},
+			});
 		} else {
-			buffered.push(file);
-		}
-	}
-	const readLimit = Math.min(
-		limits.maxFileBytes,
-		canStream ? WORKSPACE_BATCH_BYTES : WORKSPACE_BUFFER_LIMIT,
-	);
-	await forEachWithConcurrency(
-		buffered,
-		captureReadConcurrency(limits.maxTotalBytes, readLimit),
-		async ({ relativePath: rel, size }) => {
-			const result = await readBoundedBytes(
-				sandbox,
-				`${workingDir}/${rel}`,
-				Math.min(readLimit, limits.maxTotalBytes - capturedBytes),
+			await forEachWithConcurrency(
+				buffered,
+				captureReadConcurrency(limits.maxTotalBytes, readLimit),
+				async ({ relativePath: rel }) => {
+					const result = await readBoundedBytes(
+						sandbox,
+						`${workingDir}/${rel}`,
+						Math.min(readLimit, limits.maxTotalBytes - capturedBytes),
+					);
+					if (!result?.success || capturedBytes + result.bytes.byteLength > limits.maxTotalBytes) {
+						console.warn(`captureWorkspace: could not read ${rel.slice(0, 256)}; skipping`);
+						return;
+					}
+					capturedBytes += result.bytes.byteLength;
+					await bucket.put(nb.workspaceFile(rel), result.bytes);
+				},
 			);
-			// A paused workspace must still match the listing. Never publish a partial read.
-			if (
-				!result?.success ||
-				(required && result.bytes.byteLength !== size) ||
-				capturedBytes + result.bytes.byteLength > limits.maxTotalBytes
-			) {
-				if (required) throw new Error('Workspace file read failed');
-				console.warn(`captureWorkspace: could not read ${rel.slice(0, 256)}; skipping`);
-				return;
-			}
-			capturedBytes += result.bytes.byteLength;
-			await bucket.put(nb.workspaceFile(rel), result.bytes);
-		},
-		{ drainOnError: required },
-	);
-	await forEachWithConcurrency(
-		directoryMarkers,
-		CAPTURE_FILE_CONCURRENCY,
-		(marker) => bucket.put(nb.workspaceFile(marker), new Uint8Array()),
-		{ drainOnError: required },
-	);
-	for (const marker of directoryMarkers) present.add(marker);
+		}
+		phase = 'markers';
+		await progress?.();
+		await runWorkers({
+			items: directoryMarkers,
+			concurrency: CAPTURE_FILE_CONCURRENCY,
+			onError: 'stop',
+			run: async (marker) => {
+				await progress?.();
+				await bucket.put(nb.workspaceFile(marker), new Uint8Array());
+			},
+		});
+		for (const marker of directoryMarkers) present.add(marker);
 
-	existingKeys ??= await listAllKeys(bucket, nb.workspacePrefix);
-	const staleKeys = existingKeys.filter((key) => {
-		const rel = key.slice(nb.workspacePrefix.length);
-		if (!rel || rel === excludedHtml || isMirrorProtected(rel, entryNotebook)) return false;
-		if (isGitHooksPath(rel)) return true;
-		const group = gitGroupOf(rel);
-		if (group !== null && retainedGitGroups.has(group)) return false;
-		return !present.has(rel);
-	});
-	if (staleKeys.length > 0) {
-		await bucket.delete(staleKeys);
+		phase = 'cleanup';
+		await progress?.();
+		existingKeys ??= await listAllKeys(bucket, nb.workspacePrefix);
+		const staleKeys = existingKeys.filter((key) => {
+			const rel = key.slice(nb.workspacePrefix.length);
+			if (!rel || rel === excludedHtml || isMirrorProtected(rel, entryNotebook)) return false;
+			if (isGitHooksPath(rel)) return true;
+			const group = gitGroupOf(rel);
+			if (group !== null && retainedGitGroups.has(group)) return false;
+			return !present.has(rel);
+		});
+		if (staleKeys.length > 0) {
+			await bucket.delete(staleKeys);
+		}
+	} catch (cause) {
+		if (!required || cause instanceof WorkspaceCaptureError) throw cause;
+		throw new WorkspaceCaptureError(
+			{
+				workspace_phase: phase,
+				...(cause instanceof WorkspaceReadError ? { workspace_reason: cause.reason } : {}),
+				workspace_files: completed,
+				workspace_bytes: capturedBytes,
+			},
+			cause,
+		);
 	}
 }
 

@@ -16,7 +16,11 @@ import type {
 	ServiceUrl,
 } from '@coreweave/cwsandbox';
 import { CWSandboxTimeoutError } from '@coreweave/cwsandbox';
-import { scriptContractLaunch } from '@marimo-hub/core/testing/compute-contract';
+import { NOT_A_DIRECTORY_EXIT_CODE, NOT_A_DIRECTORY_MARKER } from '@marimo-hub/compute-commons';
+import {
+	isContractNonDirectoryFindCommand,
+	scriptContractLaunch,
+} from '@marimo-hub/core/testing/compute-contract';
 import type { CoreWeaveClient } from './index';
 
 export function procResult(over: Partial<ProcessResult> = {}): ProcessResult {
@@ -66,13 +70,14 @@ export function fakeProcess(state?: FakeProcessState): CommandProcess {
 	};
 }
 
-/**
- * `startImpl` piece for the compute contract's `launchProcess` cases: the
- * adapter watches the started command's live streams for supervisor markers, so
- * the fake emits the scripted transcript on stderr and stays "running".
- * Returns undefined for anything that is not a contract launch.
- */
-export function contractLaunchProcess(command: readonly string[]): CommandProcess | undefined {
+export function contractProcess(command: readonly string[]): CommandProcess | undefined {
+	if (isContractNonDirectoryFindCommand(command.at(-1)))
+		return {
+			...fakeProcess({ exitCode: NOT_A_DIRECTORY_EXIT_CODE }),
+			stderr: (async function* () {
+				yield NOT_A_DIRECTORY_MARKER;
+			})(),
+		};
 	const launch = scriptContractLaunch(command.at(-1));
 	if (!launch) return undefined;
 	async function* transcript(): AsyncGenerator<string> {

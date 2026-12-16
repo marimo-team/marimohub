@@ -73,6 +73,18 @@ class SupervisorTests(unittest.TestCase):
     def operation(self, action):
         return self.supervisor.handle({'action': action, 'token': self.token})
 
+    def test_only_current_paused_token_can_renew_within_hard_limit(self):
+        self.prepare()
+        self.now = 45
+        with self.assertRaisesRegex(LifecycleError, 'CAPTURE_EXPIRED'):
+            self.supervisor.handle({'action': 'renew', 'token': str(uuid.uuid4())})
+        for self.now in range(45, 600, 45):
+            self.assertEqual(self.operation('renew')['state'], 'paused')
+        self.now = 600
+        with self.assertRaisesRegex(LifecycleError, 'CAPTURE_EXPIRED'):
+            self.operation('renew')
+        self.assertTrue(self.tree.resumed)
+
     def test_prepare_forwards_checkpoint_sizes_on_retry(self):
         sizes = {'code': 5, 'session': 2}
         self.supervisor.checkpoint = lambda *args: {'ok': True, 'artifact_sizes': sizes}

@@ -12,11 +12,7 @@ import {
 	CWSandboxConfigurationError,
 	CWSandboxValidationError,
 } from '@coreweave/cwsandbox';
-import {
-	encodeFileWriteBatch,
-	NOT_A_DIRECTORY_EXIT_CODE,
-	NOT_A_DIRECTORY_MARKER,
-} from '@marimo-hub/compute-commons';
+import { encodeFileWriteBatch } from '@marimo-hub/compute-commons';
 import type { SandboxId } from '@marimo-hub/core/ids';
 import { NotFoundError } from '@marimo-hub/core/errors';
 import { withDeadline } from '@marimo-hub/core/async';
@@ -24,13 +20,12 @@ import type { SandboxProvider } from '@marimo-hub/core/ports/sandbox';
 import {
 	computeContract,
 	CONTRACT_LAUNCH_READY_COMMAND,
-	isContractNonDirectoryFindCommand,
 } from '@marimo-hub/core/testing/compute-contract';
 import { listFilesFailure } from '@marimo-hub/core/ports/sandbox';
 import { expectExecResult, expectFileResult } from '@marimo-hub/core/testing/result-assertions';
 import { coreWeaveProfileResources, CoreWeaveCompute } from './index';
 import type { CoreWeaveClient, CoreWeaveConfig, CoreWeaveSandbox } from './index';
-import { contractLaunchProcess, fakeProcess, makeWorld, procResult } from './testWorld';
+import { contractProcess, fakeProcess, makeWorld, procResult } from './testWorld';
 import { instrumentCoreWeaveClient } from './tracing';
 
 /**
@@ -2317,9 +2312,18 @@ describe('CoreWeaveCompute', () => {
 
 	describe('listFiles()', () => {
 		const findOutput = (lines: string[]) => `${lines.join('\0')}\0`;
-		const onlyFind = (stdout: string, exitCode = 0) => ({
-			runImpl: async (cmd: readonly string[]) =>
-				cmd.join(' ').includes('find') ? procResult({ stdout, exitCode }) : procResult(),
+		const onlyFind = (stdout: string, exitCode = 0, complete = true) => ({
+			startImpl: async () => ({
+				...fakeProcess({ exitCode }),
+				stdout: (async function* () {
+					yield stdout + (complete ? '\0LIST_COMPLETE' : '');
+				})(),
+			}),
+		});
+		it('rejects a listing cut off between records even on exit zero', async () => {
+			const world = makeWorld(onlyFind(findOutput(['f\t5\t/workspace/a']), 0, false));
+			const res = await makeCompute(world).create(SANDBOX_ID).listFiles('/workspace');
+			expect(res).toEqual(listFilesFailure('LIST_FAILED'));
 		});
 
 		it('parses find output into FileInfo, mapping types and filtering hidden files', async () => {
@@ -2600,17 +2604,9 @@ computeContract(
 					if (command.at(-1)?.includes('mh-contract-fail')) {
 						return procResult({ exitCode: 1, failed: true, ok: false, stderr: 'failed' });
 					}
-					if (isContractNonDirectoryFindCommand(command.at(-1))) {
-						return procResult({
-							exitCode: NOT_A_DIRECTORY_EXIT_CODE,
-							failed: true,
-							ok: false,
-							stderr: NOT_A_DIRECTORY_MARKER,
-						});
-					}
 					return procResult();
 				},
-				startImpl: async (command) => contractLaunchProcess(command) ?? fakeProcess(),
+				startImpl: async (command) => contractProcess(command) ?? fakeProcess(),
 			}),
 			{ ...baseConfig, extraPorts: [8443] },
 		),
@@ -3323,7 +3319,7 @@ it('shares ingress failure between concurrent callers and retries the next expos
 
 it('counts environment and launch streams once on a cold start and drains a warm claim', async () => {
 	const world = makeWorld({
-		startImpl: async (command) => contractLaunchProcess(command) ?? fakeProcess(),
+		startImpl: async (command) => contractProcess(command) ?? fakeProcess(),
 	});
 	const compute = makeCompute(world);
 	const instance = compute.create(SANDBOX_ID, { reuse: false });

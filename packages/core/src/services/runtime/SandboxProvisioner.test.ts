@@ -2806,6 +2806,53 @@ describe('SandboxProvisioner', () => {
 			expect(calls.startProcess[0].cmd).toContain(`--asset-url='${assetUrl}'`);
 		});
 
+		it('restores two streams on a claimed sandbox before starting the kernel deadline', async () => {
+			vi.useFakeTimers();
+			try {
+				const { instance, calls } = makeFakeSandbox();
+				const bucketHandle = new MemoryBucket();
+				const nb = paths.project(projectId).notebook(notebookId);
+				const bytes = new Uint8Array(9 * 1024 * 1024);
+				for (const path of ['a.bin', 'b.bin'])
+					await bucketHandle.put(nb.workspaceFile(path), bytes);
+				Object.assign(bucketHandle, {
+					getStream: async (key: string) => ({
+						...(await bucketHandle.head(key)),
+						body: new ReadableStream({
+							start(controller) {
+								controller.enqueue(bytes);
+								controller.close();
+							},
+						}),
+					}),
+				});
+				let restored = 0;
+				instance.writeFileStream = async (_path, chunks) => {
+					for await (const chunk of chunks) restored += chunk.byteLength;
+					await new Promise((resolve) => setTimeout(resolve, 65_000));
+				};
+				const provision = new SandboxProvisioner(fakeComputeFrom(instance)).provision({
+					sandboxId,
+					projectId,
+					notebookId,
+					hostname: 'localhost',
+					bucket: { ...bucketConfig, mountable: false },
+					bucketHandle,
+					workspaceLoadMode: 'copy-only',
+					existingSandbox: instance,
+					startupTimeoutMs: Millis.seconds(60),
+				});
+				await vi.advanceTimersByTimeAsync(64_999);
+				expect(restored).toBe(2 * bytes.length);
+				expect(calls.startProcess).toHaveLength(0);
+				await vi.advanceTimersByTimeAsync(1);
+				await provision;
+				expect(calls.waitForPortOptions).toEqual([{ timeout: 60_000 }]);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		it('gives the remaining startup timeout to the kernel port wait', async () => {
 			const defaulted = makeFakeSandbox();
 			await new SandboxProvisioner(fakeComputeFrom(defaulted.instance)).provision({
