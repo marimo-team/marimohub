@@ -36,18 +36,22 @@ If no loaded project has a path tag, the list stays flat.
 Projects tagged exactly with the current namespace appear before its child namespaces.
 The browser loads all results before it shows the namespaces.
 
-## Set project tags
+## Edit tags
 
-Project managers can edit tags in **Edit Project → Tags**.
-Press Enter or comma to add a tag. Select a tag and press Backspace or Delete to remove it.
-The input trims new tags and ignores empty values. Ordinary tags remain valid.
+- **Projects** — Managers and admins use **Edit Project → Tags**.
+- **Notebooks** — Editors and above choose **Edit tags** from the notebook’s **…** menu on the project page or the title menu in the editor.
+
+Press Enter or comma to add a tag. Select a tag and press Backspace or Delete to remove it. Choose **Save**.
+Each project or notebook supports up to 50 tags of 1–256 characters. The input trims new tags and skips empty values.
+
+### Set project tags
 
 ```bash
 mohub projects update --pid <PROJECT_ID> --tags acme/research/vision --tags shared
 mohub projects list --all --tag-namespace acme/research
 ```
 
-API updates use `PATCH /api/v1/projects/{pid}`:
+Use `PATCH /api/v1/projects/{pid}` with a JSON body.
 
 ```json
 { "tags": ["acme/research/vision", "shared"] }
@@ -63,10 +67,8 @@ Invalid values return `422 VALIDATION_ERROR`.
 A project matches if any tag is in the namespace and all other filters (`status`, exact `tag`, and `q`) match.
 Project list responses include tags.
 
-MCP `list_catalog` accepts `project_tag_namespace` for this filter. Its `tag` parameter filters notebook tags.
-Notebook list endpoints do not accept `tag_namespace`.
-
-A project or notebook can have up to 50 tags. Each tag has 1 to 256 characters.
+Notebook filters match exact tags, including paths like `team/repo`. Notebook list endpoints do not accept `tag_namespace`.
+In MCP `list_catalog`, use `project_tag_namespace` for projects and `tag` for notebooks.
 
 ## Access by namespace
 

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
+import { deferred } from '@/test/deferred';
+import { replaceTagInput } from '@/test/tagInput';
 import { setupUser } from '@/test/render';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { NotebookMenu } from './NotebookMenu';
@@ -112,6 +114,37 @@ describe('Notebook header', () => {
 		});
 	});
 
+	it('waits for notebook metadata and discards unsaved tag edits on reopen', async () => {
+		const user = setupUser();
+		const notebook = deferred();
+		const fetch = makeFetch({
+			role: 'editor',
+			tags: ['Research, Inc.'],
+			notebookPromise: notebook.promise,
+		});
+		renderPage();
+		await screen.findByRole('button', { name: /Session Running/ });
+		await user.click(screen.getByRole('button', { name: /— notebook menu/ }));
+		expect(screen.getByRole('menuitem', { name: 'Rename notebook…' })).toBeVisible();
+		expect(screen.queryByRole('menuitem', { name: 'Edit tags…' })).toBeNull();
+		notebook.resolve();
+		await user.click(await screen.findByRole('menuitem', { name: 'Edit tags…' }));
+		const dialog = within(await screen.findByRole('dialog', { name: 'Edit notebook tags' }));
+		const tags = dialog.getByRole('textbox', { name: 'Tags' });
+		expect(tags).toHaveTextContent('Research, Inc.');
+		await user.click(tags);
+		replaceTagInput(tags, 'draft');
+		expect(tags).toHaveTextContent('draft');
+		await user.click(dialog.getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		await user.click(screen.getByRole('button', { name: 'Forecast — notebook menu' }));
+		await user.click(screen.getByRole('menuitem', { name: 'Edit tags…' }));
+		const reopened = await screen.findByRole('textbox', { name: 'Tags' });
+		expect(reopened).toHaveTextContent('Research, Inc.');
+		expect(reopened).not.toHaveTextContent('draft');
+		expect(fetch.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
+	});
+
 	it('groups notebook actions with attribution and opens the rename dialog', async () => {
 		const user = setupUser();
 		makeFetch({ role: 'editor' });
@@ -175,7 +208,7 @@ describe('Notebook header', () => {
 		await screen.findByRole('button', { name: 'Session Running · Temporary — details' });
 		expect(screen.getByText(/session is temporary and your changes won't be saved/)).toBeVisible();
 		await user.click(screen.getByRole('button', { name: 'Forecast — notebook menu' }));
-		expect(screen.queryByRole('menuitem', { name: /Rename|thumbnail/ })).toBeNull();
+		expect(screen.queryByRole('menuitem', { name: /Rename|Edit tags|thumbnail/ })).toBeNull();
 		expect(screen.getByRole('menuitem', { name: 'Jobs & schedules' })).toBeVisible();
 	});
 

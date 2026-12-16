@@ -2,7 +2,7 @@ import { SessionKeptRunningError } from '@/api/sessionStop';
 import { NOTEBOOK_STATUS_FILTERS } from '@/api/routePrefetch';
 import { MoveNotebookDialog } from '@/components/Notebook/MoveNotebookDialog';
 import { TagFieldValue } from '@/lib/tagFieldValue';
-import { isPathTag } from '@marimo-hub/core/tag-paths';
+import { TagsField } from '@/components/form/fields/TagsField';
 import { hasNotebookPreviews } from '@/api/previews';
 import { cachedProjectName, useCancelNotebookMove, useMoveNotebook } from '@/api/notebookMoves';
 import { useProjectThumbnails } from '@/api/thumbnails';
@@ -37,6 +37,7 @@ import {
 	Plus,
 	Power,
 	RefreshCw,
+	Tags,
 	Trash2,
 	Upload,
 	X,
@@ -53,7 +54,6 @@ import {
 	Page,
 	Protect,
 	SessionStatusDot,
-	TagField,
 } from '@/components/ui';
 import {
 	FormDialog,
@@ -84,6 +84,7 @@ import {
 } from '@/api/hooks';
 import { AppSessionIndicator } from './AppSessionIndicator';
 import { NotebookCollection } from './NotebookCollection';
+import { EditNotebookTagsDialog } from '@/components/Notebook/EditNotebookTagsDialog';
 import { RenameNotebookDialog } from '@/components/Notebook/RenameNotebookDialog';
 import { ChangeBaseImageDialog } from '@/components/Notebook/ChangeBaseImageDialog';
 import { baseImageOptions, DEFAULT_BASE_IMAGE } from '@/components/Notebook/baseImage';
@@ -177,6 +178,7 @@ function useProjectContent() {
 	const [uploadedCode, setUploadedCode] = useState<string | null>(null);
 	const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
 	const deleteModal = useDialogTarget<NotebookEntry>();
+	const tagsModal = useDialogTarget<NotebookEntry>();
 	const renameModal = useDialogTarget<NotebookEntry>();
 	const moveModal = useDialogTarget<NotebookEntry>();
 	const baseImageModal = useDialogTarget<NotebookEntry>();
@@ -485,6 +487,7 @@ function useProjectContent() {
 
 	const handleNotebookAction = (nb: NotebookEntry, key: string, stoppableEdit?: Session) => {
 		if (key === 'thumbnail') thumbnailModal.open(nb);
+		else if (key === 'tags') tagsModal.open(nb);
 		else if (key === 'rename') renameModal.open(nb);
 		else if (key === 'move') moveModal.open(nb);
 		else if (key === 'resume-move' && nb.moving)
@@ -527,6 +530,7 @@ function useProjectContent() {
 		return [
 			[
 				{ id: 'rename', can: canEdit, label: 'Rename', icon: Pencil },
+				{ id: 'tags', can: canEdit, label: 'Edit tags', icon: Tags },
 				{ id: 'thumbnail', can: canEdit, label: 'Edit thumbnail', icon: FileText },
 				{ id: 'duplicate', can: canEdit, label: 'Duplicate', icon: Copy },
 				{
@@ -929,6 +933,15 @@ function useProjectContent() {
 				/>
 			)}
 
+			{tagsModal.target && (
+				<EditNotebookTagsDialog
+					isOpen={tagsModal.isOpen}
+					onClose={tagsModal.close}
+					projectId={pid!}
+					notebook={tagsModal.target}
+				/>
+			)}
+
 			{renameModal.target && (
 				<RenameNotebookDialog
 					isOpen={renameModal.isOpen}
@@ -1059,19 +1072,7 @@ function useProjectContent() {
 					{(f) => <f.TextField label="Description" placeholder="Optional description" />}
 				</editProjectForm.AppField>
 				<editProjectForm.AppField name="tags">
-					{(f) => (
-						<TagField
-							label="Tags"
-							value={f.state.value}
-							onChange={f.handleChange}
-							onBlur={f.handleBlur}
-							description={
-								f.state.value.tags.some((tag) => tag.includes('/') && !isPathTag(tag))
-									? "Some tags won't be treated as a namespace (use lowercase segments like team/repo)."
-									: 'Press Enter or comma to add a tag. Use team/repo for namespaces.'
-							}
-						/>
-					)}
+					{() => <TagsField namespaces />}
 				</editProjectForm.AppField>
 			</FormDialog>
 

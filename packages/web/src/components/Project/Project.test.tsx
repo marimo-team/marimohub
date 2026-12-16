@@ -1,8 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
+import { deferred } from '@/test/deferred';
+import { replaceTagInput } from '@/test/tagInput';
 import { makeCapabilities } from '@/test/apiStub';
 import { installMatchMedia, jsonError, setupUser } from '@/test/render';
-import { PID, makeFetch, notebook, renderProject, stoppableSession } from './Project.testWorld';
+import {
+	PID,
+	chooseNotebookAction,
+	makeFetch,
+	notebook,
+	renderProject,
+	stoppableSession,
+} from './Project.testWorld';
 
 afterEach(() => localStorage.removeItem('notebook-view'));
 
@@ -329,22 +338,76 @@ describe('Project — Delete Project (type-to-confirm)', () => {
 	});
 });
 
-function replaceTagInput(input: HTMLElement, text: string) {
-	const range = document.createRange();
-	range.selectNodeContents(input);
-	window.getSelection()!.removeAllRanges();
-	window.getSelection()!.addRange(range);
-	// TokenField edits through beforeinput, which userEvent does not dispatch in jsdom.
-	fireEvent(
-		input,
-		new InputEvent('beforeinput', {
-			bubbles: true,
-			cancelable: true,
-			inputType: 'insertText',
-			data: text,
-		}),
+describe('Project — Edit notebook tags', () => {
+	async function openTagEditor(initial: string[] = []) {
+		const user = setupUser();
+		const calls = makeFetch({ role: 'editor', notebooks: [{ ...notebook(), tags: initial }] });
+		await renderProject();
+		await chooseNotebookAction(user, 'Edit tags');
+		const dialog = within(await screen.findByRole('dialog', { name: 'Edit notebook tags' }));
+		const tags = dialog.getByRole('textbox', { name: 'Tags' });
+		const save = dialog.getByRole('button', { name: 'Save' });
+		const patch = () => calls.find((call) => call.method === 'PATCH');
+		return { user, dialog, tags, save, patch };
+	}
+
+	it.each([
+		{ initial: [], input: 'team/a, shared, team/a', expected: ['team/a', 'shared'] },
+		{ initial: ['old'], input: 'new', expected: ['new'] },
+		{ initial: ['old'], input: ' , ', expected: [] },
+	])(
+		'saves only notebook tags when changing $initial to $expected',
+		async ({ initial, input, expected }) => {
+			const { user, tags, save, patch } = await openTagEditor(initial);
+			expect(tags).toHaveTextContent(initial.join(''));
+			await user.click(tags);
+			replaceTagInput(tags, input);
+			await user.click(save);
+			await waitFor(() => {
+				expect(patch()?.url).toContain(`/projects/${PID}/notebooks/nb-1`);
+				expect(patch()?.body).toEqual({ tags: expected });
+			});
+		},
 	);
-}
+
+	it('keeps the draft on a server failure and allows retrying the same tags', async () => {
+		const { user, dialog, tags, save, patch } = await openTagEditor(['ops']);
+		expect(save).toBeDisabled();
+		await user.click(tags);
+		replaceTagInput(tags, 'team/a,Data Team');
+		const response = deferred<Response>();
+		vi.mocked(fetch).mockReturnValueOnce(response.promise);
+		await user.click(save);
+		expect(save).toBeDisabled();
+		expect(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+		response.resolve(jsonError('INTERNAL_ERROR', 'Could not save notebook tags', 500));
+		expect(await screen.findByText('Could not save notebook tags')).toBeVisible();
+		expect(tags).toHaveTextContent('team/a');
+		expect(tags).toHaveTextContent('Data Team');
+		await user.click(save);
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		expect(patch()?.body).toEqual({
+			tags: ['team/a', 'Data Team'],
+		});
+	});
+
+	it('lets the editor correct an overlong tag after a validation error', async () => {
+		const { user, tags, save, patch } = await openTagEditor();
+		await user.click(tags);
+		replaceTagInput(tags, 'a'.repeat(257));
+		vi.mocked(fetch).mockResolvedValueOnce(jsonError('VALIDATION_ERROR', 'Tag too long', 422));
+		await user.click(save);
+		expect(await screen.findByText('Tag too long')).toBeVisible();
+		expect(tags).toHaveTextContent('a'.repeat(257));
+		await user.click(tags);
+		replaceTagInput(tags, 'a'.repeat(256));
+		await user.click(save);
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		expect(patch()?.body).toEqual({
+			tags: ['a'.repeat(256)],
+		});
+	});
+});
 
 describe('Project — Edit Project', () => {
 	it('seeds the current values and PATCHes the edited name', async () => {

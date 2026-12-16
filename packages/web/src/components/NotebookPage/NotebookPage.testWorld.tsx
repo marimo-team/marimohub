@@ -57,6 +57,7 @@ interface FetchOptions {
 	sourceType?: 'local' | 'git';
 	workingBranch?: boolean;
 	entryNotebook?: string;
+	tags?: string[];
 	notebookPromise?: Promise<void>;
 	/** When set, POST .../sessions fails with this error code at this status. */
 	createError?: { code: string; message: string; status: number };
@@ -246,6 +247,7 @@ export function makeFetch(opts: FetchOptions) {
 				meta: {
 					id: NID,
 					title: 'Forecast',
+					tags: opts.tags ?? [],
 					author: 'me',
 					...(opts.computeProfile ? { compute_profile: opts.computeProfile } : {}),
 					app_compute_profile: opts.appComputeProfile,

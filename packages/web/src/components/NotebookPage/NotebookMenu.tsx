@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { CalendarClock, GitBranch, Image, Pencil } from 'lucide-react';
+import { CalendarClock, GitBranch, Image, Pencil, Tags } from 'lucide-react';
 import { useHref, useNavigate } from 'react-router-dom';
 import { RouterProvider } from 'react-aria-components';
 import { GitSourceDetails } from '@/components/Notebook/GitSourcePopover';
@@ -36,6 +36,7 @@ interface NotebookMenuProps {
 	canSync: boolean;
 	showJobs: boolean;
 	showPreviews?: boolean;
+	onEditTags?: () => void;
 	onRename?: () => void;
 	onEditThumbnail?: () => void;
 }
@@ -50,6 +51,7 @@ export function NotebookMenu({
 	showJobs,
 	showPreviews = false,
 	onRename,
+	onEditTags,
 	onEditThumbnail,
 }: NotebookMenuProps) {
 	const navigate = useNavigate();
@@ -65,6 +67,7 @@ export function NotebookMenu({
 				icon: GitBranch,
 			},
 			{ id: 'rename', can: !!onRename, label: 'Rename notebook…', icon: Pencil },
+			{ id: 'tags', can: !!onEditTags, label: 'Edit tags…', icon: Tags },
 			{
 				id: 'jobs',
 				can: showJobs,
@@ -100,6 +103,7 @@ export function NotebookMenu({
 					groups={groups}
 					onAction={(action) => {
 						if (action === 'rename') onRename?.();
+						else if (action === 'tags') onEditTags?.();
 						else if (action === 'thumbnail') onEditThumbnail?.();
 						else if (action === 'source') source.open();
 					}}

@@ -1737,6 +1737,7 @@ export function useUpdateNotebook(projectId: string) {
 		}: {
 			notebookId: string;
 			title?: string;
+			tags?: string[];
 			base_image?: string | null;
 			app_base_image?: string | null;
 			compute_profile?: string | null;
