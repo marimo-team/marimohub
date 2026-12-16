@@ -703,7 +703,7 @@ export async function forwardHttp(
 	});
 }
 
-const MAX_PENDING_SAVE_CAPTURES = 64;
+const FALLBACK_SAVE_CAPTURE_LIMIT = 64;
 const MAX_SAVE_CAPTURE_ATTEMPTS = 4;
 const SAVE_CAPTURE_RETRY_MS = 100;
 
@@ -756,21 +756,21 @@ export async function observeRuntimeSave(
 	const backgroundWork = deps.backgroundWork;
 	if (!backgroundWork) return;
 	const pending = pendingSaveCaptures(deps);
-	const existing = pending.get(decision.sessionId);
+	const existing = pending.get(sessionId);
 	if (existing) {
 		existing.again = true;
 		return;
 	}
-	if (pending.size >= MAX_PENDING_SAVE_CAPTURES) {
+	if (!backgroundWork.tryDefer && pending.size >= FALLBACK_SAVE_CAPTURE_LIMIT) {
 		metric('sessions.save.capture_deferred');
 		return;
 	}
 	const queued = { again: false };
-	pending.set(decision.sessionId, queued);
+	pending.set(sessionId, queued);
 	let attempts = 0;
 	let failures = 0;
 	const release = () => {
-		if (pending.get(decision.sessionId) === queued) pending.delete(decision.sessionId);
+		if (pending.get(sessionId) === queued) pending.delete(sessionId);
 	};
 	const schedulingFailed = (error: unknown) => {
 		release();
@@ -796,30 +796,33 @@ export async function observeRuntimeSave(
 		return latest.status === 'running' && !!latest.save_dirty;
 	};
 	const schedule = (delay = 0) => {
+		const run = async () => {
+			let followUp = false;
+			try {
+				if (delay) await defaultSleep(delay);
+				attempts++;
+				followUp = await captureNext();
+			} catch (error) {
+				reportFailure('capture', error);
+				failures++;
+				followUp = true;
+			}
+			// Requeue to share worker capacity. The lifecycle sweep retries exhausted bursts.
+			if (attempts < MAX_SAVE_CAPTURE_ATTEMPTS && (followUp || queued.again)) {
+				schedule(failures ? SAVE_CAPTURE_RETRY_MS * 2 ** (failures - 1) : 0);
+			} else {
+				release();
+			}
+		};
 		try {
-			void Promise.resolve(
-				backgroundWork.defer('session.save_capture', async () => {
-					let followUp = false;
-					try {
-						if (delay)
-							await new Promise((resolve) => {
-								setTimeout(resolve, delay);
-							});
-						attempts++;
-						followUp = await captureNext();
-					} catch (error) {
-						reportFailure('capture', error);
-						failures++;
-						followUp = true;
-					}
-					// Requeue to share worker capacity. The lifecycle sweep retries exhausted bursts.
-					if (attempts < MAX_SAVE_CAPTURE_ATTEMPTS && (followUp || queued.again)) {
-						schedule(failures ? SAVE_CAPTURE_RETRY_MS * 2 ** (failures - 1) : 0);
-					} else {
-						release();
-					}
-				}),
-			).catch(schedulingFailed);
+			const label = 'session.save_capture';
+			// Never bypass a saturated host queue by starting captures inline.
+			if (!backgroundWork.tryDefer) {
+				void Promise.resolve(backgroundWork.defer(label, run)).catch(schedulingFailed);
+			} else if (!backgroundWork.tryDefer(label, run)) {
+				release();
+				metric('sessions.save.capture_deferred');
+			}
 		} catch (error) {
 			schedulingFailed(error);
 		}

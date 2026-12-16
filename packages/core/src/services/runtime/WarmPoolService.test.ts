@@ -505,8 +505,8 @@ describe('warm sandbox pools', () => {
 		expect(w.created).toEqual([]);
 	});
 
-	it('counts in-flight creations toward a deployment-wide target', async () => {
-		const w = setup({ size: 2 });
+	it.each([2, 5])('shares the creation budget across replicas with target %i', async (size) => {
+		const w = setup({ size });
 		let release!: () => void;
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
@@ -526,10 +526,18 @@ describe('warm sandbox pools', () => {
 		await vi.waitFor(async () =>
 			expect((await w.members()).filter((m) => m.state === 'creating')).toHaveLength(2),
 		);
-		await w.replica().sweep();
-		expect(w.created).toHaveLength(0);
-		release();
-		await first;
+		try {
+			vi.mocked(w.compute.create)
+				.mockClear()
+				.mockImplementation(() => {
+					throw new Error('unexpected creation');
+				});
+			await w.replica().sweep();
+			expect(w.compute.create).not.toHaveBeenCalled();
+		} finally {
+			release();
+			await first;
+		}
 		expect(w.created).toHaveLength(2);
 		expect((await w.members()).map((m) => m.state)).toEqual(['ready', 'ready']);
 	});
@@ -764,6 +772,42 @@ describe('warm sandbox pools', () => {
 			expect(await w.service.store.getMember(id)).toBeUndefined();
 		},
 	);
+
+	it('checks assigned sessions with bounded concurrency and prunes reclaimed claims in one write', async () => {
+		const w = setup({ size: 6 });
+		for (let i = 0; i < 3; i++) await w.service.sweep();
+		for (let i = 0; i < 6; i++) {
+			const request = w.request();
+			const claim = (await claimWarm(w.service, request))!;
+			const { project_id, session_id } = request.destination;
+			await w.sessions.createSession({
+				...request.destination,
+				user_id: ACTOR,
+				sandbox_id: claim.member.sandbox_id,
+			});
+			await w.service.handoff(claim);
+			if (i > 0)
+				await w.sessions.markSandboxReclaimed(project_id, session_id, new Date().toISOString());
+		}
+		const get = w.sessions.getSession.bind(w.sessions);
+		let active = 0;
+		let peak = 0;
+		vi.spyOn(w.sessions, 'getSession').mockImplementation(async (pid, sid) => {
+			peak = Math.max(peak, ++active);
+			try {
+				return await get(pid, sid);
+			} finally {
+				active--;
+			}
+		});
+		const writes = vi.spyOn(w.bucket, 'put');
+		await w.replica({ enabled: false }).sweep();
+		expect(peak).toBeGreaterThan(1);
+		expect(peak).toBeLessThanOrEqual(4);
+		expect(writes).toHaveBeenCalledOnce();
+		expect(await w.members()).toMatchObject([{ sandbox_id: w.created[0] }]);
+		expect(w.destroyed).toEqual([]);
+	});
 
 	it('retains assigned ownership when the destination read fails', async () => {
 		const w = setup();
@@ -1194,6 +1238,18 @@ describe('warm pool failure boundaries', () => {
 			expect(await w.members()).toEqual([]);
 		},
 	);
+
+	it('shares refill slots across profiles even when the first stays empty', async () => {
+		const profiles = ['small', 'large', 'gpu'].map((key) => ({ key, name: key, resources: {} }));
+		const w = setup({ size: 5, profiles });
+		await w.service.sweep();
+		expect(await w.members()).toHaveLength(2);
+		expect(await w.service.reserve({ ...w.request(), profile: 'small' })).toBeDefined();
+		await w.service.sweep();
+		for (const profile of profiles) {
+			expect(await w.service.reserve({ ...w.request(), profile: profile.name })).toBeDefined();
+		}
+	});
 
 	it('fills each selected profile without exceeding shared targets across replicas', async () => {
 		const profiles = ['small', 'large', 'gpu'].map((name) => ({

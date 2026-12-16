@@ -51,10 +51,12 @@ Persistence failures leave the runtime response unchanged and emit `session_save
 A hub host protocol save (`/api/host/v1`) persists the generation and captures before it
 responds. A capture that is not durable returns a conflict; the intent stays for the sweep.
 
-The local queue admits at most 64 sessions. Each burst makes at most four capture
-attempts, with 100, 200, and 400 ms delays after consecutive failures. A capture that
-lost editor ownership is not retried.
-Overflow, scheduling failure, and process exit leave recorded intent in the session.
+Each Node server process runs up to eight proxy save captures and queues 512 more.
+Hosts without bounded admission track up to 64 sessions per dependency bundle.
+Saves coalesce per session. Follow-ups join the queue at the back, with at most four
+attempts per burst and delays of 100, 200 and 400 ms after consecutive failures.
+Losing editor ownership ends retries. Queue overflow, scheduling failure and process
+exit leave recorded intent in the session.
 
 Any replica's lifecycle sweep can discover that intent, even with periodic snapshots
 disabled. The sweep processes at most eight sessions concurrently, oldest attempt first.
@@ -104,7 +106,10 @@ For the deployment and backup rules, see
 Monitor `sessions.save.acknowledged`, `sessions.save.hint_failed`,
 `sessions.save.capture_deferred`, `sessions.capture.durable`, and
 `sessions.capture.durable_lag_ms`.
-`capture_deferred` counts saves that exceed local queue capacity.
+`capture_deferred` counts initial and follow-up attempts refused by the local queue.
+Each lifecycle sweep reports `sessions.save.dirty_count` and `sessions.save.dirty_age_ms`
+for unreclaimed sessions with outstanding save intent. Age measures time since the
+oldest outstanding generation was acknowledged.
 `hint_failed` counts persistence, scheduling, and thrown capture failures.
 The corresponding `session_save_{intent,schedule,capture}_failed` logs identify the session and cause. The durable-capture
 metrics count proxy save captures, host protocol saves, periodic snapshots, and stop captures.

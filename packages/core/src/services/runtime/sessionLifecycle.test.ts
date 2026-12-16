@@ -1081,6 +1081,45 @@ describe('SessionLifecycleService', () => {
 			expect((await getStored(s)).save_dirty).toBeUndefined();
 		});
 
+		it('reports the oldest dirty generation and clears backlog gauges on the next sweep', async () => {
+			const metrics = { increment: vi.fn(), gauge: vi.fn() };
+			const service = makeService({ metrics, snapshotIntervalMs: 0 });
+			for (const offset of [-42_000, -1_000]) {
+				const editor = await putSession({
+					notebook_id: createNotebookId(),
+					sandbox_id: createSandboxId(),
+				});
+				await sessions.acknowledgeRuntimeSave(projectId, editor.session_id, iso(offset));
+			}
+			await putSession({
+				notebook_id: createNotebookId(),
+				status: 'terminated',
+				sandbox_reclaimed_at: iso(-1),
+				save_dirty: { id: crypto.randomUUID(), acknowledged_at: iso(-50_000) },
+			});
+			expect((await service.sweep(now)).snapshotted).toBe(2);
+			expect(metrics.gauge).toHaveBeenCalledWith('sessions.save.dirty_count', 2);
+			expect(metrics.gauge).toHaveBeenCalledWith('sessions.save.dirty_age_ms', 42_000);
+			await service.sweep(now);
+			expect(metrics.gauge).toHaveBeenCalledWith('sessions.save.dirty_count', 0);
+			expect(metrics.gauge).toHaveBeenCalledWith('sessions.save.dirty_age_ms', 0);
+		});
+
+		it('drains save intent even if dirty gauges fail', async () => {
+			const gauge = vi.fn((name: string) => {
+				if (name === 'sessions.save.dirty_count') throw new Error('exporter offline');
+			});
+			const editor = await putSession();
+			await sessions.acknowledgeRuntimeSave(projectId, editor.session_id);
+			const service = makeService({
+				metrics: { gauge, increment: vi.fn() },
+				snapshotIntervalMs: 0,
+			});
+			expect((await service.sweep(now)).snapshotted).toBe(1);
+			expect(gauge).toHaveBeenCalledWith('sessions.save.dirty_count', 1);
+			expect((await getStored(editor)).save_dirty).toBeUndefined();
+		});
+
 		it('retains a failed capture through restart and retries after the persisted delay', async () => {
 			const s = await putSession({ last_snapshot_at: iso(-1000) });
 			const dirty = await sessions.acknowledgeRuntimeSave(s.project_id, s.session_id);

@@ -25,6 +25,10 @@ If the probe fails or the claim expires, the route replaces the starting session
 The old member remains owned until cleanup succeeds.
 
 Maintenance runs every five seconds under its own lease. Capacity gauges update each sweep; each service instance logs capacity at most once per minute.
+The maintenance owner rotates refill slots across eligible profile and image pairs.
+The shared record limits outstanding creation reservations to two across sweeps.
+Maintenance checks up to four assigned sessions concurrently and removes reclaimed claims in one conditional write.
+Failed reads preserve ownership for the next sweep.
 A healthy idle sweep reads the pool once and performs no writes. Health checks run every five minutes.
 Health-check retirement follows the rules in [Readiness budgets](../docs/warm-pools.md#readiness-budgets).
 Adapters must throw `NotFoundError` when a sandbox is missing, not running, or not theirs.

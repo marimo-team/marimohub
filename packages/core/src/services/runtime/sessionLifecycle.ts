@@ -144,6 +144,15 @@ export class SessionLifecycleService {
 				);
 				this.cfg.metrics?.gauge(`sessions.stop.${outcome}_count`, matching.length);
 			}
+			let dirtyCount = 0;
+			let dirtyAge = 0;
+			for (const session of sessions) {
+				if (!session.save_dirty || session.sandbox_reclaimed_at) continue;
+				dirtyCount++;
+				dirtyAge = Math.max(dirtyAge, now - Date.parse(session.save_dirty.acknowledged_at));
+			}
+			this.cfg.metrics?.gauge('sessions.save.dirty_count', dirtyCount);
+			this.cfg.metrics?.gauge('sessions.save.dirty_age_ms', dirtyAge);
 		} catch {}
 
 		await this.sessions.reconcileSessionIndexes(sessions);
