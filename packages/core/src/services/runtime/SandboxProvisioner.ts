@@ -2180,21 +2180,25 @@ export class SandboxProvisioner {
 			);
 		const cache = this.artifactCache;
 		let publicationDispatched = false;
+		const checkpoint = (async () => {
+			const token =
+				opts?.publicationToken ?? (await notebooks.beginSessionCapture(projectId, notebookId));
+			await opts?.assertOwnership?.();
+			let artifacts = await telemetry.time('artifact_read', () => readArtifacts(hints));
+			let verified = fingerprints;
+			if (fingerprints && reusable && Object.keys(reusable).length > 0) {
+				verified = await probe();
+				if (!verified || !sameArtifactFingerprints(verified, fingerprints)) {
+					artifacts = await readArtifacts();
+					verified = undefined;
+				}
+			}
+			return { token, artifacts, verified };
+		})();
 		// The optional workspace projection cannot mask a critical publication result.
 		const { commit, workspace } = await allSettled({
 			async commit() {
-				const token =
-					opts?.publicationToken ?? (await notebooks.beginSessionCapture(projectId, notebookId));
-				await opts?.assertOwnership?.();
-				let artifacts = await telemetry.time('artifact_read', () => readArtifacts(hints));
-				let verified = fingerprints;
-				if (fingerprints && reusable && Object.keys(reusable).length > 0) {
-					verified = await probe();
-					if (!verified || !sameArtifactFingerprints(verified, fingerprints)) {
-						artifacts = await readArtifacts();
-						verified = undefined;
-					}
-				}
+				const { token, artifacts, verified } = await checkpoint;
 				await opts?.onArtifactsRead?.();
 				for (const artifact of SESSION_ARTIFACT_FIELDS) {
 					const content = artifacts[artifact];
@@ -2261,6 +2265,7 @@ export class SandboxProvisioner {
 						htmlSnapshots,
 						workspaceGeneration,
 						required,
+						required ? checkpoint : undefined,
 					),
 				);
 			},

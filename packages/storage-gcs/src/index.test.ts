@@ -284,13 +284,16 @@ describe('GcsStorage auth and request mapping', () => {
 		expect(headerValue(calls[0]?.headers, 'authorization')).toBe('Bearer static-token');
 	});
 
-	it('lets getToken take precedence and omit auth when it returns undefined', async () => {
+	it('honors getToken rotation without falling back to the static token', async () => {
 		const calls: RequestInit[] = [];
 		const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
 			calls.push(init ?? {});
 			return json({ items: [] });
 		});
-		const getToken = vi.fn(async (): Promise<string | undefined> => undefined);
+		const getToken = vi
+			.fn(async (): Promise<string | undefined> => undefined)
+			.mockResolvedValueOnce('first')
+			.mockResolvedValueOnce('rotated');
 		const bucket = new GcsStorage({
 			bucket: 'test',
 			accessToken: 'static-token',
@@ -299,9 +302,14 @@ describe('GcsStorage auth and request mapping', () => {
 		});
 
 		await bucket.list();
+		await bucket.list();
+		await bucket.list();
 
-		expect(getToken).toHaveBeenCalledOnce();
-		expect(headerValue(calls[0]?.headers, 'authorization')).toBeNull();
+		expect(calls.map((r) => headerValue(r.headers, 'authorization'))).toEqual([
+			'Bearer first',
+			'Bearer rotated',
+			null,
+		]);
 	});
 
 	it('throws early for malformed service account configuration', () => {
@@ -315,14 +323,15 @@ describe('GcsStorage auth and request mapping', () => {
 		).toThrow(/Invalid GCS service account key/);
 	});
 
-	it('shares one service-account token exchange across concurrent and subsequent requests', async () => {
+	it('shares one service-account token exchange per refresh window', async () => {
+		using now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
 		const tokenRequests: RequestInit[] = [];
 		const storageRequests: RequestInit[] = [];
 		const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = String(input);
 			if (url === 'https://auth.example/token') {
 				tokenRequests.push(init ?? {});
-				return json({ access_token: 'minted-token', expires_in: 3600 });
+				return json({ access_token: `token-${tokenRequests.length}`, expires_in: 3600 });
 			}
 			storageRequests.push(init ?? {});
 			return json({ items: [] });
@@ -338,6 +347,7 @@ describe('GcsStorage auth and request mapping', () => {
 		});
 
 		await Promise.all([bucket.list(), bucket.list()]);
+		now.mockReturnValue(Date.now() + (3600 - 60) * 1000 - 1);
 		await bucket.list();
 
 		expect(joseMock.importPKCS8).toHaveBeenCalledExactlyOnceWith('line1\nline2', 'RS256');
@@ -347,11 +357,15 @@ describe('GcsStorage auth and request mapping', () => {
 			'application/x-www-form-urlencoded',
 		);
 		expect(String(tokenRequests[0]?.body)).toContain('assertion=signed-assertion');
-		expect(storageRequests).toHaveLength(3);
+		now.mockReturnValue(Date.now() + 1);
+		await Promise.all([bucket.list(), bucket.list()]);
+		expect(tokenRequests).toHaveLength(2);
 		expect(storageRequests.map((r) => headerValue(r.headers, 'authorization'))).toEqual([
-			'Bearer minted-token',
-			'Bearer minted-token',
-			'Bearer minted-token',
+			'Bearer token-1',
+			'Bearer token-1',
+			'Bearer token-1',
+			'Bearer token-2',
+			'Bearer token-2',
 		]);
 	});
 

@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { decodeUtf8PreservingBom } from '@marimo-hub/core/text';
 import type { Env } from './env';
 import { ConfigError } from './errors';
@@ -7,9 +7,14 @@ import { CONFIG_SECRET_FILES } from './spec';
 function readSecretFile(path: string, variable: string): string {
 	let value: string;
 	try {
-		// Follow mounted symlinks, but avoid blocking startup on a pipe or device.
-		if (!statSync(path).isFile()) throw new Error('Expected a regular file');
-		value = decodeUtf8PreservingBom(readFileSync(path), { fatal: true }).replace(/\r?\n$/, '');
+		// A mounted symlink may rotate between validation and read. Pin its target.
+		const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
+		try {
+			if (!fstatSync(fd).isFile()) throw new Error('Expected a regular file');
+			value = decodeUtf8PreservingBom(readFileSync(fd), { fatal: true }).replace(/\r?\n$/, '');
+		} finally {
+			closeSync(fd);
+		}
 	} catch {
 		throw new ConfigError(`Cannot read ${variable} as a regular UTF-8 file.`, { variable });
 	}

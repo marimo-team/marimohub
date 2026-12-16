@@ -195,7 +195,7 @@ export class SessionLifecycleService {
 		await mapWithConcurrency(candidates, SESSION_SWEEP_CONCURRENCY, async (s) => {
 			try {
 				if (isPastAuthorizationDeadline(s, now)) {
-					const requested = await this.sessions.requestStop(s.project_id, s.session_id, {
+					const requested = await this.retirer.requestStop(s, {
 						trigger: 'security',
 						force: true,
 					});
@@ -381,7 +381,7 @@ export class SessionLifecycleService {
 		if (captureBeforeDestroy && sessionPersistsEdits(s)) {
 			// Confirmed absence has nothing left to save, so retained failures must not block cleanup.
 			if (sandboxGone && s.stop) {
-				const requested = await this.sessions.requestStop(s.project_id, s.session_id, {
+				const requested = await this.retirer.requestStop(s, {
 					trigger: 'reconcile',
 					key: crypto.randomUUID(),
 					previousId: s.stop.id,
@@ -401,9 +401,8 @@ export class SessionLifecycleService {
 			const count = consecutive === -1 ? failures.length : consecutive;
 			const backoff = Math.min(Millis.hours(1), Millis.minutes(1) * 2 ** Math.min(count, 6));
 			if (s.stop && Date.now() - Date.parse(s.stop.updated_at) < backoff) return false;
-			const requested = await this.sessions.requestStop(s.project_id, s.session_id, {
+			const requested = await this.retirer.requestStop(s, {
 				eligibility: s,
-				requireWorkspace: this.retirer.requiresWorkspace(s),
 				trigger: s.expires_at && Date.now() >= Date.parse(s.expires_at) ? 'lifetime' : 'idle',
 				...(s.stop ? { key: crypto.randomUUID(), previousId: s.stop.id } : {}),
 			});

@@ -1,14 +1,19 @@
 # Safe session stops
 
-A normal stop requires durable source, dependencies, and native session outputs for
-persistent local editors. Missing or unreadable required artifacts retain the runtime.
-HTML, thumbnails, filesystem images, and the ordinary workspace mirror are optional.
-Takeover also requires the workspace capture before it releases the editor claim.
-Timeouts and missing notebook files do not confirm sandbox absence.
+A normal stop retains a persistent local editor until its source, dependencies
+and native session outputs are durable. HTML, thumbnails and filesystem images
+are optional.
+
+With `persistWorkspace: 'workspace'`, takeover also requires a successful workspace
+copy. Other stops copy it on a best-effort basis. Embedding hosts can set
+`sandbox.requireWorkspaceOnStop: true` to require the copy for HTTP and MCP stops,
+dead editor replacement, automatic expiry and reclamation. Explicit discard and
+[authorization expiry](../docs/operations.md#session-stop-and-recovery) still permit teardown.
 
 ## Sandbox absence
 
-If the provider confirms sandbox absence, the next lifecycle sweep releases the editor
+Timeouts and missing notebook files do not confirm sandbox absence.
+If the provider confirms absence, the next lifecycle sweep releases the editor
 claim and capacity. This includes `retained` and `uncertain` stops, even after non-retryable failures.
 The sweep records a new stop attempt with trigger `reconcile` and links it to the previous attempt.
 It fences notebook publication, marks the sandbox reclaimed, and finishes as `stopped`.

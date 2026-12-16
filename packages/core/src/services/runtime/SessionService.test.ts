@@ -84,6 +84,36 @@ describe('SessionService', () => {
 		await sessions.assertInitiatorCapacity({ ...target, notebook_id: createNotebookId() }, limits);
 	});
 
+	it.each([
+		{ maxNotebooks: 1, maxGpuNotebooks: 2 },
+		{ maxNotebooks: 2, maxGpuNotebooks: 1 },
+	])(
+		'does not let racing app and editor starts share an unreserved slot with %o',
+		async (limits) => {
+			const input = {
+				initiator_id: ACTOR,
+				project_id: projectId,
+				notebook_id: notebookId,
+				user_id: uid('owner'),
+				compute_resources: { gpu: 'ANY' },
+			};
+			await sessions.createSession({ ...input, sandbox_id: createSandboxId() });
+			const target = { ...input, notebook_id: createNotebookId() };
+			// Without metadata transactions each replica publishes its starting record before checking.
+			const other = new SessionService(bucket);
+			const [app, editor] = await Promise.all([
+				sessions.createSession({ ...target, mode: 'app', sandbox_id: createSandboxId() }),
+				other.createSession({ ...target, mode: 'edit', sandbox_id: createSandboxId() }),
+			]);
+			await expect(sessions.assertInitiatorCapacity(app, limits)).rejects.toMatchObject({
+				status: 429,
+			});
+			await expect(other.assertInitiatorCapacity(editor, limits)).rejects.toMatchObject({
+				status: 429,
+			});
+		},
+	);
+
 	it('uses the creation ETag for promotion and the request snapshot for a fresh heartbeat', async () => {
 		const created = await sessions.createSessionWithEtag({
 			project_id: projectId,

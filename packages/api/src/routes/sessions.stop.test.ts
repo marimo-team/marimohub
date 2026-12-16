@@ -1,4 +1,5 @@
 import { RuntimeCaptureClient } from '@marimo-hub/core/runtime-capture';
+import { connectMcpClient, mcpPrincipal } from '../testing/mcp';
 import { mockRuntimeCapture } from '../testing/runtimeCapture';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SessionCaptureCoordinator, createSandboxId } from '@marimo-hub/core';
@@ -7,13 +8,14 @@ import { ACTOR, fakeComputeFrom, makeFakeSandbox, uid } from '@marimo-hub/core/t
 import { createInitializedBucket, createTestApi, expectOk, expectError } from '../testing';
 
 afterEach(() => vi.restoreAllMocks());
-async function fixture(requireWorkspaceOnStop = false) {
+async function fixture(requireWorkspaceOnStop = false, kernel: 'dead' | 'alive' = 'alive') {
 	const bucket = await createInitializedBucket();
 	const fake = makeFakeSandbox();
 	const api = createTestApi({
 		bucket,
 		compute: fakeComputeFrom(fake.instance),
 		deps: {
+			kernelProbe: async () => kernel,
 			sandbox: {
 				bucket: { name: 'test', endpoint: '' },
 				hostname: 'localhost',
@@ -152,9 +154,9 @@ it('requires the same stop permission for forced deletion', async () => {
 	).toBeUndefined();
 });
 
-async function requiredStop() {
+async function requiredStop(kernel: 'dead' | 'alive' = 'alive') {
 	mockRuntimeCapture();
-	const env = await fixture(true);
+	const env = await fixture(true, kernel);
 	env.capture.mockRestore();
 	vi.mocked(RuntimeCaptureClient.prototype.prepare).mockImplementation(async () => {
 		const token = crypto.randomUUID();
@@ -168,6 +170,43 @@ async function requiredStop() {
 	await env.instance.writeFiles([{ path: '/checkpoint/notebook.py', content: '# latest' }]);
 	return env;
 }
+
+it.each(['MCP stop', 'dead editor replacement'])(
+	'retains the editor when required workspace capture fails during %s',
+	async (operation) => {
+		const env = await requiredStop('dead');
+		const list = env.instance.listFiles.bind(env.instance);
+		vi.spyOn(env.instance, 'listFiles').mockImplementation(async (path, options) => {
+			if (path === '/workspace') throw new Error('Workspace unavailable');
+			return list(path, options);
+		});
+		if (operation === 'MCP stop') {
+			const client = await connectMcpClient(env.api.deps, { ...mcpPrincipal, id: ACTOR });
+			const result = await client.callTool({
+				name: 'stop_session',
+				arguments: { project: env.project.id, session_id: env.session.session_id },
+			});
+			expect(result.structuredContent).toMatchObject({
+				stopped: false,
+				stop_outcome: 'retained',
+				failure: { code: 'WORKSPACE_CAPTURE_FAILED' },
+			});
+		} else {
+			await expectError(
+				await env.api.request(
+					'POST',
+					`/projects/${env.project.id}/notebooks/${env.notebook.id}/sessions`,
+				),
+				409,
+				'SESSION_PERSISTENCE_REQUIRED',
+			);
+		}
+		expect(env.calls.destroy).toBe(0);
+		expect(await env.sessions.getEditorClaim(env.project.id, env.notebook.id)).toMatchObject({
+			session_id: env.session.session_id,
+		});
+	},
+);
 
 it('joins required workspace copying and checkpoint publication before retiring the editor', async () => {
 	const env = await requiredStop();

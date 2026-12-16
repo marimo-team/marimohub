@@ -26,7 +26,7 @@ import { RuntimeCaptureClient, RuntimeMissingError } from './runtimeCapture';
 import { isInactive, sessionPersistsEdits } from './sessionState';
 import { isPastAuthorizationDeadline } from './SessionService';
 import { pullSourceRootPath, sandboxWorkspaceLayout } from './workspaceLayout';
-import type { SessionService, TakeoverDrainStage } from './SessionService';
+import type { SessionService, SessionStopRequest, TakeoverDrainStage } from './SessionService';
 import { stopSurfaceProcessCommand, surfaceCancelFile, surfacePidFile } from './surfaces/state';
 import { SECONDARY_SURFACE_IDS } from './surfaces/types';
 
@@ -213,6 +213,13 @@ export class SessionRetirer {
 		);
 	}
 
+	requestStop(session: Session, request: Omit<SessionStopRequest, 'requireWorkspace'> = {}) {
+		return this.deps.sessions.requestStop(session.project_id, session.session_id, {
+			...request,
+			requireWorkspace: this.requiresWorkspace(session),
+		});
+	}
+
 	private async beforeEditorExpiry(session: Session, sandbox: SandboxInstance) {
 		const run = this.deps.beforeEditorExpiry;
 		const trigger = session.stop?.trigger;
@@ -274,7 +281,7 @@ export class SessionRetirer {
 	}
 
 	private async stopMissingRetained(session: Session): Promise<Session> {
-		const requested = await this.deps.sessions.requestStop(session.project_id, session.session_id, {
+		const requested = await this.requestStop(session, {
 			trigger: 'reconcile',
 			...retryStopRequest(session.stop!),
 		});
@@ -607,11 +614,7 @@ export class SessionRetirer {
 	): Promise<void> {
 		if (opts.teardown === false) return;
 		if (sessionPersistsEdits(session) && opts.captureBeforeDestroy !== false) {
-			const requested = await this.deps.sessions.requestStop(
-				session.project_id,
-				session.session_id,
-				{ trigger: 'reconcile' },
-			);
+			const requested = await this.requestStop(session, { trigger: 'reconcile' });
 			const result = await this.stop(requested, {
 				thumbnail: opts.thumbnail ?? 'bounded',
 				thumbnailDeadlineAt: opts.thumbnailDeadlineAt,
@@ -758,7 +761,7 @@ export class SessionRetirer {
 	): Promise<void> {
 		if (!session.sandbox_id || session.sandbox_reclaimed_at) return;
 		await lease.assertLease();
-		const requested = await this.deps.sessions.requestStop(session.project_id, session.session_id, {
+		const requested = await this.requestStop(session, {
 			trigger: 'takeover',
 			...(isRetainedStop(session.stop) && retryStopRequest(session.stop)),
 		});
@@ -879,10 +882,9 @@ export class SessionRetirer {
 		const retryRequest = retry && retryStopRequest(retry);
 		const requested =
 			(capture && existing) || retryRequest
-				? await this.deps.sessions.requestStop(session.project_id, session.session_id, {
+				? await this.requestStop(session, {
 						trigger: 'reconcile',
 						requestedBy,
-						requireWorkspace: this.requiresWorkspace(session),
 						...(retryRequest && { ...retryRequest, force: save === false }),
 						unreachableEditorGraceMs: active === null ? UNREACHABLE_EDITOR_GRACE_MS : undefined,
 					})

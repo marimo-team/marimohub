@@ -1,5 +1,9 @@
-import { exactByteCount } from '../../ports/bucket';
-import { assertWorkspaceStorage, bufferedStream, readWorkspaceBytes } from './streamFile';
+import {
+	assertWorkspaceStorage,
+	bufferedStream,
+	downloadStream,
+	readWorkspaceBytes,
+} from './streamFile';
 import { ResumableUploads, uploadStatus } from './ResumableUploads';
 import { KeyedSerialQueue } from '../../concurrency';
 import { z } from 'zod';
@@ -103,8 +107,10 @@ interface WorkspaceContext {
 	publishedFiles: ReadonlyMap<string, string>;
 }
 
+type MutableWorkspaceContext = WorkspaceContext & { prefix: string };
+
 type WorkspaceSizeContext =
-	| (WorkspaceContext & { prefix: string })
+	| MutableWorkspaceContext
 	| { prefix: string; sourceSizes: ReadonlyMap<string, number> };
 
 function visibleWorkspacePath(context: WorkspaceContext, path: string): string {
@@ -384,9 +390,7 @@ export class NotebookWorkspaceService {
 		if (!object) throw new NotFoundError(`Workspace file ${relative} not found`);
 		try {
 			this.checkFileSize(object.size);
-			const body = requireLength
-				? object.body.pipeThrough(exactByteCount(object.size))
-				: object.body;
+			const body = downloadStream(object.body, object.size);
 			return { item: fileItem(relative, object), body, size: object.size };
 		} catch (error) {
 			void object.body.cancel().catch(() => {});
@@ -418,12 +422,7 @@ export class NotebookWorkspaceService {
 				if (marker !== null) {
 					if (matchesSearch(marker)) results.set(marker, directoryItem(marker));
 				} else {
-					for (
-						let slash = relative.indexOf('/');
-						slash >= 0;
-						slash = relative.indexOf('/', slash + 1)
-					) {
-						const parent = relative.slice(0, slash);
+					for (const parent of parentDirectories(relative)) {
 						if (matchesSearch(parent) && results.get(parent)?.kind !== 'directory')
 							results.set(parent, directoryItem(parent));
 					}
@@ -521,11 +520,7 @@ export class NotebookWorkspaceService {
 		if (bytes.length > WORKSPACE_BUFFER_LIMIT)
 			throw new ResourceExhaustedError('Use resumable uploads for files over 64 MiB');
 		const key = `${context.prefix}${relative}`;
-		const existing = await this.bucket.head(context.publishedFiles.get(relative) ?? key);
-		if ((!existing && (await this.exists(context.prefix, relative))) || (createOnly && existing)) {
-			throw new ConflictError(`Workspace entry ${relative} already exists`);
-		}
-		await this.assertParentDirectories(context.prefix, relative);
+		const existing = await this.checkDestination(context, relative, createOnly);
 
 		if (
 			relative === workspaceSourcePolicy(context.detail.source).entryNotebook ||
@@ -576,7 +571,7 @@ export class NotebookWorkspaceService {
 		const policy = workspaceSourcePolicy(context.detail.source);
 		if (path === policy.entryNotebook || path === 'pyproject.toml')
 			throw new BadRequestError('Use the file editor to replace notebook source files');
-		if (input.create_only && (await this.exists(context.prefix, path)))
+		if (input.create_only && (await this.lookup(context.prefix, path)))
 			throw new ConflictError(`Workspace entry ${path} already exists`);
 		const maxFile = this.limits.maxFileBytes;
 		if (input.size > maxFile)
@@ -633,13 +628,7 @@ export class NotebookWorkspaceService {
 				const key = `${context.prefix}${record.path}`;
 				if (record.backend?.direct && record.backend.key !== key)
 					throw new ConflictError('Upload destination changed; start a new upload');
-				const existing = await this.bucket.head(key);
-				if (
-					(!existing && (await this.exists(context.prefix, record.path))) ||
-					(record.create_only && existing)
-				)
-					throw new ConflictError(`Workspace entry ${record.path} already exists`);
-				await this.assertParentDirectories(context.prefix, record.path);
+				const existing = await this.checkDestination(context, record.path, record.create_only);
 				await this.assertCapacity(context, existing ? 0 : 1, record.size - (existing?.size ?? 0));
 				await lease.heartbeat();
 				return async () => {
@@ -689,10 +678,7 @@ export class NotebookWorkspaceService {
 		const context = await this.mutableContext(projectId, notebookId, 'create', path);
 		const relative = normalizeWorkspacePathInput(path);
 		this.assertTargetUnprotected(context.detail.source, 'create', relative);
-		if (await this.exists(context.prefix, relative)) {
-			throw new ConflictError(`Workspace entry ${relative} already exists`);
-		}
-		await this.assertParentDirectories(context.prefix, relative);
+		await this.checkDestination(context, relative, true);
 		try {
 			await this.bucket.put(
 				`${context.prefix}${workspaceDirectoryMarkerPath(relative)}`,
@@ -770,10 +756,7 @@ export class NotebookWorkspaceService {
 		if (source === target || target.startsWith(`${source}/`)) {
 			throw new BadRequestError('Cannot copy a workspace entry into itself');
 		}
-		if (await this.exists(context.prefix, target)) {
-			throw new ConflictError(`Workspace entry ${target} already exists`);
-		}
-		await this.assertParentDirectories(context.prefix, target);
+		await this.checkDestination(context, target, true);
 
 		const sourceKey = `${context.prefix}${source}`;
 		const direct = await this.bucket.head(context.publishedFiles.get(source) ?? sourceKey);
@@ -1013,7 +996,7 @@ export class NotebookWorkspaceService {
 		notebookId: NotebookId,
 		operation: WorkspaceOperation,
 		path: string,
-	): Promise<WorkspaceContext & { prefix: string }> {
+	): Promise<MutableWorkspaceContext> {
 		const context = await this.context(projectId, notebookId);
 		const relative = visibleWorkspacePath(context, path);
 		if (!context.prefix || workspaceOperationDenied(context.detail.source, operation, relative)) {
@@ -1047,24 +1030,45 @@ export class NotebookWorkspaceService {
 	}
 
 	private async statIn(prefix: string, relative: string): Promise<WorkspaceFileItem> {
-		const object = await this.bucket.head(`${prefix}${relative}`);
+		const item = await this.lookup(prefix, relative);
+		if (!item) throw new NotFoundError(`Workspace entry ${relative} not found`);
+		return item;
+	}
+
+	private async lookup(prefix: string, relative: string, key = prefix + relative) {
+		const object = await this.bucket.head(key);
 		if (object) return fileItem(relative, object);
-		if (await this.exists(prefix, relative)) return directoryItem(relative);
-		throw new NotFoundError(`Workspace entry ${relative} not found`);
-	}
-
-	private async exists(prefix: string, relative: string): Promise<boolean> {
-		if (await this.bucket.head(`${prefix}${relative}`)) return true;
 		const result = await this.bucket.list({ prefix: `${prefix}${relative}/`, limit: 1 });
-		return result.objects.length > 0 || result.delimitedPrefixes.length > 0;
+		if (result.objects.length > 0 || result.delimitedPrefixes.length > 0)
+			return directoryItem(relative);
 	}
 
-	private async assertParentDirectories(prefix: string, relative: string): Promise<void> {
+	private async checkDestination(
+		context: MutableWorkspaceContext,
+		relative: string,
+		createOnly: boolean,
+	) {
+		const existing = await this.lookup(
+			context.prefix,
+			relative,
+			context.publishedFiles.get(relative),
+		);
+		if (existing && (createOnly || existing.kind === 'directory'))
+			throw new ConflictError(`Workspace entry ${relative} already exists`);
+		// A published source reserves its path even before the workspace mirror is written.
+		for (const path of context.publishedFiles.keys()) {
+			if (path.startsWith(`${relative}/`))
+				throw new ConflictError(`Workspace directory ${relative} already exists`);
+		}
 		for (const parent of parentDirectories(relative)) {
-			if (await this.bucket.head(`${prefix}${parent}`)) {
+			if (
+				context.publishedFiles.has(parent) ||
+				(await this.bucket.head(`${context.prefix}${parent}`))
+			) {
 				throw new ConflictError(`Workspace entry ${parent} is not a directory`);
 			}
 		}
+		return existing;
 	}
 
 	private async scanFileSizes(

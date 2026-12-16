@@ -303,6 +303,17 @@ function hasUnreclaimedSandbox(session: Session): boolean {
 
 type StopEligibility = Pick<Session, 'status' | 'expires_at' | 'last_heartbeat'>;
 
+export interface SessionStopRequest {
+	key?: string;
+	requestedBy?: UserId;
+	previousId?: string;
+	force?: boolean;
+	requireWorkspace?: boolean;
+	trigger?: SessionStopAttempt['trigger'];
+	unreachableEditorGraceMs?: number;
+	eligibility?: StopEligibility;
+}
+
 function sameStopEligibility(current: Session, observed: StopEligibility): boolean {
 	return (
 		current.status === observed.status &&
@@ -509,19 +520,20 @@ export class SessionService {
 				s.session_id !== input.session_id &&
 				hasUnreclaimedSandbox(s),
 		});
-		const notebooks = new Set<string>();
+		// Another start for this target can be visible before either wins admission.
+		const target = JSON.stringify([input.project_id, input.notebook_id]);
+		const notebooks = new Set([target]);
 		const gpu = new Set<string>();
 		for (const s of sessions) {
 			const key = JSON.stringify([s.project_id, s.notebook_id]);
 			notebooks.add(key);
 			if (s.compute_resources?.gpu) gpu.add(key);
 		}
-		const target = JSON.stringify([input.project_id, input.notebook_id]);
-		if (!notebooks.has(target) && notebooks.size >= limits.maxNotebooks)
+		if (notebooks.size > limits.maxNotebooks)
 			throw new ResourceExhaustedError(
 				`Running notebook limit reached (${limits.maxNotebooks}). Stop another notebook first.`,
 			);
-		if (input.compute_resources?.gpu && !gpu.has(target) && gpu.size >= limits.maxGpuNotebooks)
+		if (input.compute_resources?.gpu && gpu.add(target).size > limits.maxGpuNotebooks)
 			throw new ResourceExhaustedError(
 				`GPU notebook limit reached (${limits.maxGpuNotebooks}). Stop another GPU notebook first.`,
 			);
@@ -1243,16 +1255,7 @@ export class SessionService {
 	async requestStop(
 		projectId: ProjectId,
 		id: SessionId,
-		request: {
-			key?: string;
-			requestedBy?: UserId;
-			previousId?: string;
-			force?: boolean;
-			requireWorkspace?: boolean;
-			trigger?: SessionStopAttempt['trigger'];
-			unreachableEditorGraceMs?: number;
-			eligibility?: StopEligibility;
-		} = {},
+		request: SessionStopRequest = {},
 	): Promise<Session> {
 		const attemptId = crypto.randomUUID();
 		return this.mutate(projectId, id, (current) => {

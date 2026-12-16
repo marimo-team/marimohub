@@ -191,6 +191,34 @@ describe('Notebook routes', () => {
 		expect(cancel).toHaveBeenCalledTimes(3);
 	});
 
+	it('does not prefetch a paused download and withholds the final chunk on checksum failure', async () => {
+		const created = await services.notebooks.createNotebook(
+			projectId,
+			{ title: 'Download', description: '', code: '' },
+			ACTOR,
+		);
+		const url = `/api/v1${nb(`/${created.id}/workspace/files`)}?path=data.bin`;
+		let pulls = 0;
+		const body = new ReadableStream<Uint8Array>(
+			{
+				pull(controller) {
+					if (++pulls > 2) throw new Error('checksum mismatch');
+					controller.enqueue(Uint8Array.of(pulls));
+				},
+			},
+			{ highWaterMark: 0 },
+		);
+		Object.assign(bucket, {
+			getStream: async (key: string) => ({ key, size: 2, uploaded: new Date(), etag: 'v1', body }),
+		});
+		const response = await app.request(url);
+		expect(pulls).toBe(0);
+		const reader = response.body!.getReader();
+		expect((await reader.read()).value).toEqual(Uint8Array.of(1));
+		expect(pulls).toBe(1);
+		await expect(reader.read()).rejects.toThrow('checksum mismatch');
+	});
+
 	it.each(['disconnect', 'early EOF'])('fails a 1 GiB download on %s mid-read', async (failure) => {
 		const size = 1024 ** 3;
 		const large = createTestApi({
