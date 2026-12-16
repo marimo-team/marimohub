@@ -1107,7 +1107,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 				);
 				return execResult(result.exitCode === 0, stdout, stderr);
 			} finally {
-				void cancelLaunchProcess(proc);
+				await cancelLaunchProcess(proc);
 			}
 		}
 		const command = await this.withEnv(cmd);
@@ -1362,15 +1362,20 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 	}
 
 	async listFiles(path: string, options?: ListFilesOptions): Promise<ListFilesResult> {
-		// Best-effort: the SDK files namespace has no list, so shell out via `find`.
-		// Used by `captureWorkspace` on teardown to enumerate the working dir under
-		// PERSIST_WORKSPACE=workspace.
+		// A truncated listing would turn unseen entries into mirror deletions.
+		const end = '\0LIST_COMPLETE';
 		try {
-			const res = await this.exec(buildFindFilesCommand(path, options));
+			const res = await this.exec(
+				`${buildFindFilesCommand(path, options)} && printf '\\0LIST_COMPLETE'`,
+				{ timeout: 30000, maxOutputBytes: 16 * 1024 * 1024 },
+			);
 			if (!res.success) {
 				return listFilesFailure(classifyListFilesFailure(res));
 			}
-			return { success: true, files: parseFindFilesOutput(res.stdout, path, options) };
+			if (!res.stdout.endsWith(end)) return listFilesFailure('LIST_FAILED');
+			const listing = res.stdout.slice(0, -end.length);
+			if (listing && !listing.endsWith('\0')) return listFilesFailure('LIST_FAILED');
+			return { success: true, files: parseFindFilesOutput(listing, path, options) };
 		} catch {
 			return listFilesFailure('BACKEND_ERROR');
 		}

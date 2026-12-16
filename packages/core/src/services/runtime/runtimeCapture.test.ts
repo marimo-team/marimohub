@@ -284,3 +284,26 @@ it('retains native runtime error codes without fallback', async () => {
 	await expect(runtime.status()).rejects.toMatchObject({ code: 'CAPTURE_BUSY' });
 	expect(exec).not.toHaveBeenCalled();
 });
+
+it('renews only on progress, coalesces readers and fails closed on ownership loss', async () => {
+	using clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+	const { instance } = makeFakeSandbox();
+	const token = crypto.randomUUID();
+	const request = vi.fn(async () => JSON.stringify({ ok: true, state: 'paused', token }));
+	instance.requestLifecycle = request;
+	const owner = vi.fn(async () => {});
+	const progress = new RuntimeCaptureClient(instance, createSandboxId()).workspaceProgress(
+		token,
+		owner,
+	);
+	await progress();
+	expect(request).not.toHaveBeenCalled();
+	clock.mockReturnValue(20000);
+	await Promise.all([progress(), progress()]);
+	expect(request).toHaveBeenCalledOnce();
+	expect(request).toHaveBeenCalledWith(expect.any(String), { action: 'renew', token });
+	owner.mockRejectedValue(new Error('lease lost'));
+	clock.mockReturnValue(40000);
+	await expect(progress()).rejects.toThrow('lease lost');
+	expect(request).toHaveBeenCalledOnce();
+});

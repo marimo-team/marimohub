@@ -1,16 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
-import { NOT_A_DIRECTORY_EXIT_CODE, NOT_A_DIRECTORY_MARKER } from '@marimo-hub/compute-commons';
 import { Seconds } from '@marimo-hub/core/duration';
 import type { SandboxId } from '@marimo-hub/core/ids';
-import {
-	computeContract,
-	isContractNonDirectoryFindCommand,
-} from '@marimo-hub/core/testing/compute-contract';
+import { computeContract } from '@marimo-hub/core/testing/compute-contract';
 import { expectExecResult } from '@marimo-hub/core/testing/result-assertions';
 import { CoreWeaveCompute } from './index';
 import { createWandbCompute, serviceUrlResolver } from './wandb';
 import type { WandbConfig } from './wandb';
-import { contractLaunchProcess, fakeProcess, makeWorld, procResult } from './testWorld';
+import { contractProcess, fakeProcess, makeWorld, procResult } from './testWorld';
 
 const SANDBOX_ID = 'sb-abc' as SandboxId;
 
@@ -152,17 +148,9 @@ computeContract(
 					if (command.at(-1) === 'false') {
 						return procResult({ exitCode: 1, failed: true, ok: false, stderr: 'failed' });
 					}
-					if (isContractNonDirectoryFindCommand(command.at(-1))) {
-						return procResult({
-							exitCode: NOT_A_DIRECTORY_EXIT_CODE,
-							failed: true,
-							ok: false,
-							stderr: NOT_A_DIRECTORY_MARKER,
-						});
-					}
 					return procResult();
 				},
-				startImpl: async (command) => contractLaunchProcess(command) ?? fakeProcess(),
+				startImpl: async (command) => contractProcess(command) ?? fakeProcess(),
 			}).client,
 		),
 	{ mountFallsBack: true, semantics: { failingCommand: 'false', launch: {} } },

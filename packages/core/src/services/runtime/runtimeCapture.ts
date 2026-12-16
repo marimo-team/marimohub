@@ -169,6 +169,24 @@ export class RuntimeCaptureClient {
 		}
 	}
 
+	// Parallel file transfers share one renewal, with no timer left after capture.
+	workspaceProgress(token: string, assertOwnership: () => Promise<void>) {
+		let next = performance.now() + 15000;
+		let pending: Promise<void> | undefined;
+		const renew = async () => {
+			await assertOwnership();
+			const reply = await this.request({ action: 'renew', token });
+			if (reply.state !== 'paused' || reply.token !== token)
+				throw new RuntimeCaptureError('CAPTURE_EXPIRED');
+			next = performance.now() + 15000;
+			pending = undefined;
+		};
+		return () => {
+			if (performance.now() < next) return;
+			return (pending ??= renew());
+		};
+	}
+
 	status() {
 		return this.request({ action: 'status' });
 	}

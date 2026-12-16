@@ -15,7 +15,7 @@ import { RuntimeCaptureClient, RuntimeCaptureError, RuntimeMissingError } from '
 import { effectivePersistenceMode } from './sessionPersistence';
 import { sessionPersistsEdits } from './sessionState';
 import { workspaceSourcePolicy } from '../../integrations/remoteWorkspace';
-import { captureWorkspace } from './sandboxFiles';
+import { captureWorkspace, WorkspaceCaptureError } from './sandboxFiles';
 import type { SessionCaptureResult } from './sessionCapture';
 import { logOperationalError } from '../../operationalLog';
 import { logEvent } from '../../logs';
@@ -175,6 +175,9 @@ export class SessionCaptureCoordinator {
 				{
 					includeWorkspace: requiredWorkspaceDir !== undefined,
 					requiredWorkspaceDir,
+					workspaceProgress: requiredWorkspaceDir
+						? runtime.workspaceProgress(checkpoint.token, assertOwnership)
+						: undefined,
 					editorPage,
 					checkpointSizes: checkpoint.artifactSizes,
 					telemetry,
@@ -301,6 +304,10 @@ export class SessionCaptureCoordinator {
 						: {}),
 					critical_status: outcome.critical.status,
 					workspace_status: outcome.workspace.status,
+					...(outcome.workspace.status === 'failed' &&
+					outcome.workspace.cause instanceof WorkspaceCaptureError
+						? outcome.workspace.cause.details
+						: {}),
 					...(failure ? { code: failure.code, retryable: failure.retryable } : {}),
 					last_durable_capture_at: session.last_durable_capture?.at ?? null,
 					durable_capture_age_ms: session.last_durable_capture

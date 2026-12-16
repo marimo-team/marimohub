@@ -696,6 +696,8 @@ class CopyWorkspaceLoadStrategy implements WorkspaceLoadStrategy {
 	readonly supportsPrefetch = true;
 
 	async load({
+		projectId,
+		notebookId,
 		defaultFiles,
 		sandbox,
 		bucketHandle,
@@ -714,6 +716,7 @@ class CopyWorkspaceLoadStrategy implements WorkspaceLoadStrategy {
 				new Error('bucket handle is required for copy-only workspace loading'),
 			);
 		}
+		const started = performance.now();
 		try {
 			const stats = await restoreWorkspace(sandbox, bucketHandle, workspacePrefix, mountPath, {
 				defaultFiles,
@@ -728,6 +731,16 @@ class CopyWorkspaceLoadStrategy implements WorkspaceLoadStrategy {
 			});
 			return { usedFallback: true, overlayApplied: true, stats };
 		} catch (err) {
+			logEvent(
+				{
+					level: 'warn',
+					event: 'workspace_copy_failed',
+					project_id: projectId,
+					notebook_id: notebookId,
+					duration_ms: Math.round(performance.now() - started),
+				},
+				{ channel: 'warn' },
+			);
 			throw provisionFailure('restoring the notebook workspace into the sandbox', err);
 		}
 	}
@@ -2096,6 +2109,7 @@ export class SandboxProvisioner {
 			publicationToken?: LocalPublicationToken;
 			/** For final captures, read extra files from the paused workdir outside the checkpoint. */
 			requiredWorkspaceDir?: string;
+			workspaceProgress?: () => Promise<void> | void;
 			/** A serialized editor page captured from the live server before the checkpoint. */
 			editorPage?: string;
 			checkpointSizes?: RuntimeCheckpoint['artifactSizes'];
@@ -2281,6 +2295,7 @@ export class SandboxProvisioner {
 						workspaceGeneration,
 						required,
 						required ? workspaceCheckpoint : undefined,
+						opts?.workspaceProgress,
 					),
 				);
 			},

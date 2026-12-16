@@ -271,7 +271,9 @@ class Supervisor:
                 raise LifecycleError('CAPTURE_BUSY')
             self.generation += 1
             checkpoint = self.directory / "captures" / token
-            attempt = {"token": token, "state": "preparing", "deadline": self.clock() + 60, "checkpoint": str(checkpoint)}
+            now = self.clock()
+            attempt = {"token": token, "state": "preparing", "deadline": now + 60,
+                       "hard_deadline": now + 600, "checkpoint": str(checkpoint)}
             self.attempt = attempt
         try:
             try:
@@ -356,6 +358,12 @@ class Supervisor:
             if not self.attempt or self.attempt["token"] != token:
                 raise LifecycleError("CAPTURE_EXPIRED")
             attempt = self.attempt
+            if action == "renew":
+                now = self.clock()
+                if attempt["state"] != "paused" or now >= attempt["deadline"]:
+                    raise LifecycleError("CAPTURE_EXPIRED")
+                attempt["deadline"] = min(now + 60, attempt["hard_deadline"])
+                return {"ok": True, "state": "paused", "token": token}
         if action == "abort":
             self.abort(attempt)
             return {"ok": True, "state": "running"}
