@@ -793,7 +793,10 @@ export async function observeRuntimeSave(
 		const sandbox = reconnectSessionSandbox(deps.compute, current, deps.metrics, 'poll');
 		if (!sandbox) return false;
 		const started = performance.now();
-		const { critical } = await coordinator.capture(current, sandbox, { includeWorkspace: false });
+		const { critical } = await coordinator.capture(current, sandbox, {
+			includeWorkspace: false,
+			trigger: 'save',
+		});
 		if (critical.status === 'failed' || critical.status === 'uncertain') {
 			failures++;
 			return critical.retryable;

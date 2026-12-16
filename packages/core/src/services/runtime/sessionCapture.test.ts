@@ -595,6 +595,7 @@ describe('capture failure diagnostics and recovery', () => {
 				expect.objectContaining({
 					event: 'session_capture_incomplete',
 					code,
+					failure_phase: failure,
 					critical_status: 'uncertain',
 				}),
 			);
@@ -704,7 +705,11 @@ describe('capture failure diagnostics and recovery', () => {
 		});
 		expect((await f.storedSession()).last_durable_capture).toBeDefined();
 		const event = f.incompleteEvents()[0];
-		expect(event).toMatchObject({ critical_status: 'durable', workspace_status: 'failed' });
+		expect(event).toMatchObject({
+			critical_status: 'durable',
+			workspace_status: 'failed',
+			failure_phase: 'workspace',
+		});
 		expect(event).not.toHaveProperty('code');
 		expect(JSON.stringify(event)).not.toContain('private workspace error');
 		expect(f.resume).toHaveBeenCalledOnce();

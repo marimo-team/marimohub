@@ -43,7 +43,17 @@ The teardown workspace copy is not an atomic checkpoint.
 ## Diagnose failed saves
 
 Check `session_capture_incomplete` for failure codes, workspace status, and time since the prior acknowledged capture.
-A null age means no capture was acknowledged. Resume failures use `session_capture_resume_failed`.
+A null age means the session had no acknowledged capture when the attempt began. Resume failures use `session_capture_resume_failed`.
+
+For `PUBLICATION_UNCERTAIN`, check `capture_mode`, `capture_trigger`, `failure_phase` and `publication_failure`.
+At `source_publish`, `active_stop`, `ownership_lost`, `stale_head` and `version_pruned` identify rejected writes.
+A `transaction_aborted` result confirms an abort. A `commit_unknown` result means storage may have committed the write despite a missing confirmation.
+Investigate `metadata_corrupt` as a metadata integrity error. Treat `unknown` as unresolved. Check the durable record before assuming a retry succeeded.
+
+Match `session_id` and, when present, `stop_attempt_id` to `session_stop_saved` for the version recorded by a successful stop.
+After a deliberate retry, `previous_stop_attempt_id` links the saved stop to its predecessor.
+The warning's `save_dirty_id` identifies the observed save intent. Its `publication_generation` identifies the source head read before capture.
+A stop can publish the same version again with a new generation.
 
 The session's `last_durable_capture` records the last acknowledged save and version.
 `last_capture_attempt_at` records attempts only. Inspect `stop` for retained or uncertain stop outcomes.

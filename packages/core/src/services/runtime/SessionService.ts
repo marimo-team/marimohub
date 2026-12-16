@@ -8,7 +8,11 @@ import { metadataScope } from '../../ports/metadata';
 import { SessionCapacity } from './lifecycleMetrics';
 import { admissionCaps, assertAdmissionRank, EditorClaimLostError } from './admission';
 import type { EditorAdmissionPolicy } from './admission';
-import { readLocalPublication, publishLocalSource } from '../content/localPublication';
+import {
+	readLocalPublication,
+	publishLocalSource,
+	PublicationConflictError,
+} from '../content/localPublication';
 import type { LocalPublicationToken } from '../content/localPublication';
 import { withAbortSignal } from '../../async';
 import { SingleFlight } from '../../cache';
@@ -1039,7 +1043,7 @@ export class SessionService {
 				await owner.assertCaptureOwnership(session, stopLease);
 				const cutoff = await owner.getVersionPruneCutoff(token.projectId, token.notebookId);
 				if (cutoff && versionId <= cutoff)
-					throw new ConflictError('Captured version has been pruned');
+					throw new PublicationConflictError('Captured version has been pruned', 'version_pruned');
 				await publishLocalSource(tx.records, token, versionId, versions);
 				await owner.recordDurableCapture(session, at, versionId);
 			},
@@ -2716,16 +2720,26 @@ export class SessionService {
 		const activeStop =
 			current.stop && !['retained', 'uncertain', 'stopped'].includes(current.stop.outcome);
 		if (
-			(activeStop &&
-				(!stopLease ||
-					current.stop?.id !== stopLease.attemptId ||
-					current.stop.lease_id !== stopLease.leaseId ||
-					Date.parse(current.stop.lease_expires_at ?? '') <= Date.now())) ||
+			activeStop &&
+			(!stopLease ||
+				current.stop?.id !== stopLease.attemptId ||
+				current.stop.lease_id !== stopLease.leaseId ||
+				Date.parse(current.stop.lease_expires_at ?? '') <= Date.now())
+		)
+			throw new PublicationConflictError(
+				'The session no longer owns notebook capture',
+				'active_stop',
+				current.stop?.id,
+			);
+		if (
 			current.sandbox_id !== session.sandbox_id ||
 			current.sandbox_reclaimed_at ||
 			!(await this.ownsEditorClaim(current))
 		)
-			throw new ConflictError('The session no longer owns notebook capture');
+			throw new PublicationConflictError(
+				'The session no longer owns notebook capture',
+				'ownership_lost',
+			);
 	}
 
 	async ownsEditorClaim(session: Session): Promise<boolean> {

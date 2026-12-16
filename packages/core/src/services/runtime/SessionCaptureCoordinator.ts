@@ -1,5 +1,6 @@
 import { captureEditorPage } from './editorPage';
-import { currentPublication } from '../content/localPublication';
+import { MetadataStorageError } from '../../ports/metadata';
+import { currentPublication, PublicationConflictError } from '../content/localPublication';
 import type { EditorPageCaptureConfig } from './editorPage';
 import { deferOrAwait } from '../../ports/backgroundWork';
 import type { BackgroundWork } from '../../ports/backgroundWork';
@@ -21,6 +22,16 @@ import { logEvent } from '../../logs';
 import type { Metrics } from '../../ports/metrics';
 import { ConflictError } from '../../errors';
 
+function publicationFailure(cause: unknown) {
+	if (cause instanceof PublicationConflictError) return cause.reason;
+	if (cause instanceof MetadataStorageError) {
+		if (cause.kind === 'serialization') return 'transaction_aborted';
+		if (cause.kind === 'commit-unknown') return 'commit_unknown';
+		return 'metadata_corrupt';
+	}
+	return 'unknown';
+}
+
 export class SessionCaptureCoordinator {
 	constructor(
 		private readonly deps: EditorPageCaptureConfig & {
@@ -40,6 +51,7 @@ export class SessionCaptureCoordinator {
 		sandbox: SandboxInstance,
 		options: {
 			retainRuntime?: boolean;
+			trigger?: 'save' | 'host_save' | 'sweep';
 			/** 'required' captures the paused workspace and reports incomplete reads as failures. */
 			includeWorkspace?: boolean | 'required';
 			assertOwnership?: () => Promise<void>;
@@ -57,6 +69,7 @@ export class SessionCaptureCoordinator {
 		let outcome: SessionCaptureResult | undefined;
 		let resumed: Promise<SessionCaptureResult['runtimeState']> | undefined;
 		let ownershipLost = false;
+		let publicationGeneration: string | undefined;
 		const resume = () =>
 			(resumed ??= telemetry
 				.time('resume', () => runtime!.resume(checkpoint!))
@@ -83,6 +96,7 @@ export class SessionCaptureCoordinator {
 					workspace: skipped,
 				};
 			const { source } = publicationToken;
+			publicationGeneration = source.publication?.generation;
 			const assertOwnership = () =>
 				options.assertOwnership?.() ?? sessions.assertCaptureOwnership(session);
 			await telemetry.time('ownership', assertOwnership).catch((error: unknown) => {
@@ -272,6 +286,19 @@ export class SessionCaptureCoordinator {
 					session_id: session.session_id,
 					project_id: session.project_id,
 					notebook_id: session.notebook_id,
+					capture_mode: options.retainRuntime ? 'stop' : 'background',
+					capture_trigger: options.retainRuntime ? session.stop?.trigger : options.trigger,
+					save_dirty_id: session.save_dirty?.id,
+					publication_generation: publicationGeneration,
+					last_durable_version_id: session.last_durable_capture?.version_id,
+					stop_attempt_id:
+						failure?.cause instanceof PublicationConflictError && failure.cause.stopAttemptId
+							? failure.cause.stopAttemptId
+							: options.stopLease?.attemptId,
+					failure_phase: failure ? telemetry.failurePhase(failure.cause) : 'workspace',
+					...(failure?.code === 'PUBLICATION_UNCERTAIN'
+						? { publication_failure: publicationFailure(failure.cause) }
+						: {}),
 					critical_status: outcome.critical.status,
 					workspace_status: outcome.workspace.status,
 					...(failure ? { code: failure.code, retryable: failure.retryable } : {}),

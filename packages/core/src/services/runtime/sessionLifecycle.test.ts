@@ -1063,7 +1063,10 @@ describe('SessionLifecycleService', () => {
 			expect(render).not.toHaveBeenCalled();
 			expect(notebooks.commitSession).toHaveBeenCalledOnce();
 			// Source-only: the workspace mirror is refreshed at teardown, not per snapshot.
-			expect(captureSpy).toHaveBeenCalledWith(s, expect.anything(), { includeWorkspace: false });
+			expect(captureSpy).toHaveBeenCalledWith(s, expect.anything(), {
+				includeWorkspace: false,
+				trigger: 'sweep',
+			});
 			expect((await getStored(s)).last_snapshot_at).toBe(iso(0));
 			expect(sandboxCalls.destroy).toBe(0);
 		});

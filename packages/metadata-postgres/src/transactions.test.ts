@@ -1,3 +1,4 @@
+import { MetadataStorageError } from '@marimo-hub/core/ports/metadata';
 import { runScopedTransaction } from './scopedTransactions';
 import type { Pool } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
@@ -77,9 +78,9 @@ describe('scoped transaction retries', () => {
 		const work = vi.fn(async () => {
 			throw Object.assign(new Error('retry'), { code: '40001' });
 		});
-		await expect(runScopedTransaction(pool, identity, ['scope'], work)).rejects.toMatchObject({
-			kind: 'serialization',
-		});
+		const result = runScopedTransaction(pool, identity, ['scope'], work);
+		await expect(result).rejects.toBeInstanceOf(MetadataStorageError);
+		await expect(result).rejects.toMatchObject({ kind: 'serialization' });
 		expect(work).toHaveBeenCalledTimes(3);
 		expect(query.mock.calls.filter(([sql]) => sql === 'ROLLBACK')).toHaveLength(3);
 	});
@@ -89,9 +90,9 @@ describe('scoped transaction retries', () => {
 		});
 		const pool = { connect: async () => ({ query, release: vi.fn() }) } as unknown as Pool;
 		const work = vi.fn(async () => 'done');
-		await expect(runScopedTransaction(pool, identity, ['scope'], work)).rejects.toMatchObject({
-			kind: 'commit-unknown',
-		});
+		const result = runScopedTransaction(pool, identity, ['scope'], work);
+		await expect(result).rejects.toBeInstanceOf(MetadataStorageError);
+		await expect(result).rejects.toMatchObject({ kind: 'commit-unknown' });
 		expect(work).toHaveBeenCalledOnce();
 	});
 });
