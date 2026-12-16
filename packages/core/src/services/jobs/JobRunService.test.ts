@@ -930,6 +930,24 @@ describe('JobRunService', () => {
 		).toEqual([...retained, jobPaths.runIndex(missing), jobPaths.runIndex(corrupt)]);
 	});
 
+	it('cannot prune a retained run through an expired record with the wrong run ID', async () => {
+		const now = Date.now();
+		const expired = await finalizedRun(now - 10_000);
+		const retained = await finalizedRun(now);
+		const jobPaths = paths.project(pid).notebook(nid).job(job.id);
+		await env.bucket.put(
+			jobPaths.run(expired.run_id).record,
+			JSON.stringify({ ...expired, run_id: retained.run_id }),
+		);
+
+		expect(await runs.pruneJob(job, 1000, now)).toBe(0);
+		expect(await runs.getRun(pid, nid, job.id, retained.run_id)).toEqual(retained);
+		await expect(runs.getRun(pid, nid, job.id, expired.run_id)).rejects.toMatchObject({
+			code: 'SERVICE_UNAVAILABLE',
+		});
+		expect(await runs.listRuns(pid, nid, job.id)).toEqual([retained]);
+	});
+
 	it('uses a strict cutoff and retains older runs that finished recently', async () => {
 		const now = Date.now();
 		const cutoff = now - 60_000;
@@ -1110,6 +1128,15 @@ describe('JobRunService', () => {
 			expect(
 				error.mock.calls.some(([line]) => String(line).includes('job_run_marker_prune_failed')),
 			).toBe(true);
+		});
+
+		it('preserves a marker that points at another run during finalization', async () => {
+			const run = await enqueue();
+			const other = await enqueue();
+			const key = paths.jobRunMarker(pid, run.run_id);
+			await env.bucket.put(key, JSON.stringify(await runs.getMarker(other)));
+			await expect(runs.deleteMarker(run)).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+			expect(await env.bucket.head(key)).not.toBeNull();
 		});
 
 		it('reports incomplete ownership and preserves corrupt markers', async () => {

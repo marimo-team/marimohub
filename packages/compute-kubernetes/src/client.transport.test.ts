@@ -5,6 +5,7 @@ import { KubeConfig } from '@kubernetes/client-node';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { NotebookId, ProjectId, SandboxId } from '@marimo-hub/core/ids';
 import { createK8sClient } from './client';
+import { KubernetesCompute } from './index';
 import { parsePodTemplate, validatePodTemplate } from './podTemplate';
 import { projectedToken } from './podTemplate.testUtils';
 import { MANAGED_BY_LABEL, MANAGED_BY_VALUE, SANDBOX_ID_ANNOTATION } from './shared';
@@ -146,10 +147,11 @@ describe('Kubernetes SDK HTTP transport', () => {
 	it.each([400, 403, 422, 429, 500, 503])(
 		'propagates API rejection %i without treating the Pod as created',
 		async (code) => {
-			const { client } = await cluster(code);
+			const { client, requests } = await cluster(code);
 			await expect(
 				client.ensure({ ...options, podTemplate: { spec: { serviceAccountName: 'missing' } } }),
 			).rejects.toMatchObject({ code });
+			expect(requests.map((r) => r.path)).toEqual(['/api/v1/namespaces/kernels/pods']);
 		},
 	);
 
@@ -159,7 +161,7 @@ describe('Kubernetes SDK HTTP transport', () => {
 			const { client, requests, reads } = await cluster(201, undefined, code);
 			await expect(client.ensure(options)).rejects.toMatchObject({ code });
 			expect(reads).toContain(`/api/v1/namespaces/kernels/pods/${options.name}`);
-			expect(requests.filter((r) => r.path.endsWith('/pods'))).toEqual([]);
+			expect(requests).toEqual([]);
 		},
 	);
 
@@ -264,7 +266,19 @@ describe('Kubernetes SDK HTTP transport', () => {
 	])('refuses to reuse %s', async (_name, metadata, message) => {
 		const { client, requests } = await cluster(201, ownedPod(metadata));
 		await expect(client.ensure(options)).rejects.toThrow(message);
-		expect(requests.filter((r) => r.path.endsWith('/pods'))).toEqual([]);
+		expect(requests).toEqual([]);
+	});
+
+	it('rejects warm reconnects while a terminating Pod still reports Running', async () => {
+		const { client, requests } = await cluster(201, {
+			...ownedPod({ deletionTimestamp: '2026-11-18T00:00:00Z' }),
+			status: { phase: 'Running' },
+		});
+		const sandbox = new KubernetesCompute({ namespace: options.namespace }, client).connectExisting(
+			options.sandboxId,
+		);
+		await expect(sandbox.ready!()).rejects.toThrow(/no longer running/);
+		expect(requests).toEqual([]);
 	});
 
 	it('treats a create that loses the race to another writer as a reconnect', async () => {

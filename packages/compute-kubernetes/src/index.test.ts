@@ -474,6 +474,30 @@ describe('KubernetesCompute', () => {
 			expect(world.execCalls).toHaveLength(2);
 		});
 
+		it.each([{ managedBy: 'another-controller' }, { sandboxId: 'another-sandbox' as SandboxId }])(
+			'refuses exec if Pod ownership changes before readiness %j',
+			async (ownership) => {
+				const world = makeWorld({ bootInfo: ownership });
+				await expect(makeCompute(world).create(SANDBOX_ID).exec('true')).rejects.toThrow(
+					/does not belong/,
+				);
+				expect(world.execCalls).toEqual([]);
+			},
+		);
+
+		it('refuses a replacement between Pod admission and the first boot poll', async () => {
+			const world = makeWorld();
+			vi.spyOn(world.client, 'ensure').mockResolvedValueOnce({ createdPod: true, uid: 'original' });
+			vi.spyOn(world.client, 'getPhase').mockResolvedValueOnce({
+				managedBy: MANAGED_BY_VALUE,
+				sandboxId: SANDBOX_ID,
+				uid: 'replacement',
+				phase: 'Running',
+			});
+			await expect(makeCompute(world).create(SANDBOX_ID).exec('true')).rejects.toThrow(/replaced/);
+			expect(world.execCalls).toEqual([]);
+		});
+
 		it('retries a failed shared creation on the next use', async () => {
 			const world = makeWorld();
 			const ensure = vi.spyOn(world.client, 'ensure');
@@ -1277,6 +1301,8 @@ describe('KubernetesCompute', () => {
 		it('refreshes the conditions once when Ready lags the Running snapshot', async () => {
 			const world = makeWorld({ imagePullMessage });
 			const base = {
+				managedBy: MANAGED_BY_VALUE,
+				sandboxId: SANDBOX_ID,
 				phase: 'Running',
 				uid: 'uid-1',
 				createdAt: new Date(1000),
@@ -1295,6 +1321,8 @@ describe('KubernetesCompute', () => {
 		it('discards a Ready refresh from a different Pod incarnation', async () => {
 			const world = makeWorld({ imagePullMessage });
 			const base = {
+				managedBy: MANAGED_BY_VALUE,
+				sandboxId: SANDBOX_ID,
 				phase: 'Running',
 				uid: 'uid-1',
 				createdAt: new Date(1000),

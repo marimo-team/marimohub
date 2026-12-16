@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { CHAT_LIMITS, ChatPermissionStore, ConversationService } from '@marimo-hub/core/chat';
 import {
+	IdentityService,
 	ProjectId,
 	defaultRegistry,
 	OrgIntegrationsStore,
@@ -29,6 +30,7 @@ import {
 	deleteConversation,
 	executeTurn,
 	getConversation,
+	reconnectTurn,
 	stopConversation,
 } from './operations';
 
@@ -254,6 +256,93 @@ async function contextFixture(model = chatModel(textStream('Done'))) {
 	};
 }
 
+it('releases a stopped turn while inherited instructions are still loading', async () => {
+	const { integrations, input, model } = await contextFixture();
+	const reading = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	vi.spyOn(integrations, 'resolveAgentContext').mockImplementationOnce(async () => {
+		reading.resolve();
+		await release.promise;
+		return { skills: [], instructions: '' };
+	});
+	try {
+		const stopped = expect(executeTurn(input)).rejects.toThrow(/stopped/i);
+		await reading.promise;
+		await stopConversation(input);
+		await stopped;
+		const { conversation } = await getConversation(input);
+		expect(conversation.pending).toBeUndefined();
+		expect(conversation.continuation?.reason).toBe('stopped');
+		expect(model.doStreamCalls).toHaveLength(0);
+	} finally {
+		release.resolve();
+	}
+});
+
+it('does not leave a live stream when authorization expires while staging attachments', async () => {
+	const { input, model } = await contextFixture();
+	const expires = Date.now() + 60_000;
+	const clock = vi.spyOn(Date, 'now');
+	const { bucket } = input.deps;
+	const put = bucket.put.bind(bucket);
+	const write = vi.spyOn(bucket, 'put').mockImplementation(async (key, body, options) => {
+		if (key.includes('/attachments/')) clock.mockReturnValue(expires);
+		return put(key, body, options);
+	});
+	try {
+		await expect(
+			executeTurn({
+				...input,
+				principal: { ...input.principal, entitlementsExpiresAt: new Date(expires).toISOString() },
+				attachments: [{ name: 'data.csv', mediaType: 'text/csv', data: 'YQ==' }],
+			}),
+		).rejects.toThrow('expired');
+		expect(await reconnectTurn(input)).toBeNull();
+		expect(model.doStreamCalls).toHaveLength(0);
+	} finally {
+		clock.mockRestore();
+		write.mockRestore();
+	}
+});
+
+it('withholds images from the provider if the caller loses access while they load', async () => {
+	const { input, model } = await contextFixture();
+	const tokens = input.deps.services.tokens;
+	const issued = await tokens.create({ name: 'chat' }, ACTOR);
+	const caller = await tokens.verify(issued.token);
+	if (!caller) throw new Error('Expected active PAT');
+	const original = ConversationService.prototype.attachment;
+	const read = vi
+		.spyOn(ConversationService.prototype, 'attachment')
+		.mockImplementationOnce(async function (this: ConversationService, ...args) {
+			await tokens.revoke(ACTOR, issued.record.id);
+			return original.apply(this, args);
+		});
+	try {
+		await expect(
+			executeTurn({
+				...input,
+				principal: caller,
+				attachments: [{ name: 'plot.png', mediaType: 'image/png', data: 'iVBORw0KGgo=' }],
+			}),
+		).rejects.toThrow('revoked');
+		expect(model.doStreamCalls).toHaveLength(0);
+	} finally {
+		read.mockRestore();
+	}
+});
+
+it('includes up to four images, prioritizing the newest messages', async () => {
+	const { input, model } = await contextFixture(chatModel(textStream('First'), textStream('Next')));
+	const image = { name: 'plot.png', mediaType: 'image/png' as const, data: 'iVBORw0KGgo=' };
+	await executeTurn({ ...input, attachments: Array.from({ length: 4 }, () => image) });
+	await executeTurn({ ...input, attachments: [image] });
+	const prompts = model.doStreamCalls[1].prompt.filter((message) => message.role === 'user');
+	expect(
+		prompts.map(({ content }) => content.filter((part) => part.type === 'file').length),
+	).toEqual([3, 1]);
+});
+
 it('releases a stopped turn while an image attachment read is stalled', async () => {
 	const { input, model } = await contextFixture();
 	const reading = Promise.withResolvers<void>();
@@ -453,18 +542,22 @@ it.each([
 	expect(result.conversation.continuation).toBeUndefined();
 });
 
-it('withholds skill contents when access is suspended during the model call', async () => {
-	let suspended = false;
+it('withholds skill contents after another replica suspends a previously active user', async () => {
+	let suspend: (() => Promise<unknown>) | undefined;
 	const model = new MockLanguageModelV3({
 		modelId: 'configured-model',
 		doStream: async () => {
-			if (suspended) return textStream('Finished');
-			suspended = true;
+			if (!suspend) return textStream('Finished');
+			await suspend();
+			suspend = undefined;
 			return toolCallStream('load_agent_skill', { name: testSkill.name });
 		},
 	});
 	const { input, loadedSkillNames } = await tracedSkillFixture(model);
-	vi.spyOn(input.deps.services.identities, 'isSuspended').mockImplementation(async () => suspended);
+	const replica = new IdentityService(input.deps.bucket);
+	await replica.upsert(principal);
+	expect(await input.deps.services.identities.isSuspended(ACTOR)).toBe(false);
+	suspend = () => replica.setSuspension(ACTOR, true);
 
 	await expect(executeTurn(input)).rejects.toThrow('suspended');
 	expect(await loadedSkillNames()).toEqual([]);

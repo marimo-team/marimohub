@@ -249,7 +249,6 @@ class KubernetesSandboxInstance implements SandboxInstance {
 	private readonly surfacePorts: readonly number[];
 	private readonly subdomainExposure: boolean;
 	private controlToken?: string;
-	private controlUid?: string;
 	private resolved = false;
 	private ensuring?: Promise<void>;
 	private execCount = 0;
@@ -323,7 +322,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 
 	private async ensurePod(): Promise<void> {
 		this.controlToken = undefined;
-		this.controlUid = undefined;
+		this.bootInfo = undefined;
 		this.environment.invalidate();
 		const options: EnsureSandboxOptions = {
 			httpControl: this.config.control === 'http',
@@ -348,7 +347,6 @@ class KubernetesSandboxInstance implements SandboxInstance {
 		};
 		if (this.existingOnly) {
 			const pod = await this.existingPod();
-			this.checkControlMode(pod);
 			await this.client.reconcileRoutes(options);
 			const confirmed = await this.existingPod();
 			if (pod.uid !== confirmed.uid) {
@@ -356,16 +354,15 @@ class KubernetesSandboxInstance implements SandboxInstance {
 			}
 			this.bootInfo = confirmed;
 			if (this.config.control === 'http') {
-				this.controlUid = confirmed.uid;
 				await this.waitForRunning();
 			}
 			this.resolved = true;
 			return;
 		}
 		const t0 = Date.now();
-		const { createdPod } = await this.client.ensure(options);
+		const { createdPod, uid } = await this.client.ensure(options);
 		const t1 = Date.now();
-		await this.waitForRunning();
+		await this.waitForRunning(uid);
 		this.resolved = true;
 		await this.recordEnsure(createdPod, t1 - t0, Date.now() - t1);
 	}
@@ -373,9 +370,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 	private async existingPod(): Promise<K8sPodPhaseInfo> {
 		const pod = await this.client.getPhase(this.name);
 		if (!pod) throw new NotFoundError(`Kubernetes sandbox ${this.id} is no longer running`);
-		if (pod.managedBy !== MANAGED_BY_VALUE || pod.sandboxId !== this.id) {
-			throw new NotFoundError(`Kubernetes Pod ${this.name} does not belong to sandbox ${this.id}`);
-		}
+		this.checkPod(pod);
 		if (pod.phase === 'Succeeded' || pod.phase === 'Failed') {
 			throw new NotFoundError(`Kubernetes sandbox ${this.id} is no longer running`);
 		}
@@ -481,7 +476,10 @@ class KubernetesSandboxInstance implements SandboxInstance {
 		await this.ensure();
 	}
 
-	private checkControlMode(info: K8sPodPhaseInfo) {
+	private checkPod(info: K8sPodPhaseInfo) {
+		if (info.managedBy !== MANAGED_BY_VALUE || info.sandboxId !== this.id) {
+			throw new NotFoundError(`Kubernetes Pod ${this.name} does not belong to sandbox ${this.id}`);
+		}
 		if (Boolean(info.controlSecret) !== (this.config.control === 'http'))
 			throw new Error(
 				'Kubernetes sandbox control mode changed. Drain active sandboxes before switching control modes.',
@@ -490,15 +488,8 @@ class KubernetesSandboxInstance implements SandboxInstance {
 
 	private async agentReady(info: K8sPodPhaseInfo): Promise<boolean> {
 		const { uid, controlSecret, podIP } = info;
-		if (
-			!uid ||
-			info.managedBy !== MANAGED_BY_VALUE ||
-			info.sandboxId !== this.id ||
-			!controlSecret?.match(/^mh-control-[0-9a-f-]{36}$/)
-		)
+		if (!uid || !controlSecret?.match(/^mh-control-[0-9a-f-]{36}$/))
 			throw new Error('Invalid Kubernetes sandbox identity for HTTP control');
-		if (this.controlUid && uid !== this.controlUid)
-			throw new Error('Kubernetes sandbox was replaced during startup');
 		if (!this.controlToken) {
 			const token = deriveAgentToken(
 				this.config.agentSecret!,
@@ -507,7 +498,6 @@ class KubernetesSandboxInstance implements SandboxInstance {
 			if (info.phase !== 'Running')
 				await this.client.ensureControlSecret(this.name, uid, controlSecret, token);
 			this.controlToken = token;
-			this.controlUid = uid;
 		}
 		if (info.phase !== 'Running' || !podIP || !isIP(podIP)) return false;
 		let result: unknown;
@@ -548,24 +538,28 @@ class KubernetesSandboxInstance implements SandboxInstance {
 		return result.ok;
 	}
 
-	private async waitForRunning(): Promise<void> {
+	private async waitForRunning(uid?: string): Promise<void> {
 		const timeout = this.config.podReadyTimeout ?? Millis.minutes(2);
 		await pollUntilReady(
 			async () => {
 				this.counters.status_polls++;
 				const info = await this.client.getPhase(this.name);
-				// Keep the snapshot: the boot breakdown (uid, schedule/ready times)
-				// comes from this poll, so no extra read holds up readiness later.
-				this.bootInfo = info ?? this.bootInfo;
-				const phase = info?.phase;
+				const expectedUid = uid ?? this.bootInfo?.uid;
+				if (!info) {
+					if (expectedUid)
+						throw new NotFoundError(`Kubernetes sandbox ${this.id} is no longer running`);
+					return false;
+				}
+				this.checkPod(info);
+				if (expectedUid && info.uid !== expectedUid)
+					throw new NotFoundError(`Kubernetes sandbox ${this.id} was replaced during startup`);
+				this.bootInfo = info;
+				const phase = info.phase;
 				// A terminal phase is unrecoverable — throw to abort the wait at once.
 				if (phase === 'Failed' || phase === 'Succeeded') {
 					throw new Error(`pod ${this.name} entered terminal phase ${phase} before becoming ready`);
 				}
-				if (!info && this.controlUid)
-					throw new NotFoundError(`Kubernetes sandbox ${this.id} is no longer running`);
-				if (info) this.checkControlMode(info);
-				if (info && this.config.control === 'http') return this.agentReady(info);
+				if (this.config.control === 'http') return this.agentReady(info);
 				return phase === 'Running';
 			},
 			{

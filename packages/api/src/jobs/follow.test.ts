@@ -250,6 +250,20 @@ describe('following a live run', () => {
 		expect(cursors.slice(0, 3)).toEqual(['', 'e:1', 'e:2']);
 	});
 
+	it('serves HEAD without starting a relay or consuming a follower slot', async () => {
+		const run = await liveRun();
+		const who = api();
+		const { token } = await view(run, who);
+		const response = await who.app.request(`${RUN_FOLLOW_PATH}/sse`, {
+			method: 'HEAD',
+			headers: { Authorization: `Bearer ${token}` },
+		});
+		await services.jobRuns.transition(run, 'succeed');
+		expect(response.status).toBe(200);
+		expect(response.headers.get('Content-Type')).toBe('text/event-stream');
+		expect(cursors).toEqual([]);
+	});
+
 	it('resumes a reconnecting follower from its Last-Event-ID', async () => {
 		const run = await liveRun();
 		const who = api();
@@ -309,7 +323,8 @@ describe('following a live run', () => {
 
 		const owner = api();
 		const mine = await view(run, owner);
-		await owner.deps.services.identities.setSuspension(ACTOR, true);
+		await owner.deps.services.identities.isSuspended(ACTOR);
+		await services.identities.setSuspension(ACTOR, true);
 		expect((await stream(owner.app, mine.token)).status).toBe(404);
 		expect(cursors).toEqual([]);
 	});
@@ -350,6 +365,19 @@ describe('following a live run', () => {
 	describe('unhappy paths', () => {
 		it('refuses a view of a run that is past its deadline', async () => {
 			const run = await liveRun(true, { deadlineMs: -1_000 });
+
+			await expectError(await api().request('POST', followPath(run)), 409, 'RUN_NOT_FOLLOWABLE');
+		});
+
+		it('withholds the view if its credential expires during the sandbox read', async () => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			const run = await liveRun(true, { deadlineMs: 1_000 });
+			const { instance } = makeFakeSandbox();
+			instance.readFile = async () => {
+				vi.setSystemTime(Date.parse(run.deadline_at!));
+				return { success: true, content: SHELL };
+			};
+			compute = { ...compute, connectExisting: () => instance };
 
 			await expectError(await api().request('POST', followPath(run)), 409, 'RUN_NOT_FOLLOWABLE');
 		});
@@ -506,6 +534,7 @@ describe('following a live run', () => {
 			batches = [
 				events(
 					{ event: 'notebook', data: 'not json' },
+					{ event: 'note\nbook', data: 'not json' },
 					{ event: 'notebook', data: '{"notebook":"x"}' },
 					{ event: 'notebook', data: 'null' },
 					{ event: 'out\nput', id: 'e:1\r\nevent: close', data: 'line one\nline\rtwo' },

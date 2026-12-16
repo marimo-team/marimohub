@@ -441,8 +441,11 @@ it('leaves catalog initialization to a human when a service account attempts a l
 it('rejects a suspended owner before allocating a session', async () => {
 	const { input, sessions } = await fixture();
 	await input.deps.services.identities.upsert(input.user);
-	await input.deps.services.identities.setSuspension(input.user.id, true);
+	expect(await input.deps.services.identities.isSuspended(input.user.id)).toBe(false);
+	await createServices(input.deps.bucket).identities.setSuspension(input.user.id, true);
+	const prepare = vi.spyOn(input.deps.sandbox.exposure, 'prepare');
 	await expect(launchNotebookSession(input)).rejects.toThrow('suspended');
+	expect(prepare).not.toHaveBeenCalled();
 	expect(await sessions.listSessions()).toHaveLength(0);
 });
 

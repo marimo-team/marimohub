@@ -1,3 +1,4 @@
+import { timeoutError } from './runState';
 import type { NotebookBridgeRuntime } from '../../ports/notebookBridge';
 import { mergeSessionEnv } from '../runtime/sandboxEnvironment';
 import type { Bucket } from '../../ports/bucket';
@@ -177,10 +178,6 @@ class RunDeadlineError extends Error {
 		super('run exceeded its deadline');
 		this.name = 'RunDeadlineError';
 	}
-}
-
-function timeoutError(timeoutSeconds: number): RunError {
-	return { code: 'RUN_TIMED_OUT', message: `The run exceeded its ${timeoutSeconds}s timeout` };
 }
 
 export interface ExportOutcome {

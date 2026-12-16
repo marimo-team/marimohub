@@ -1,6 +1,7 @@
 import { asRecord } from '../../internal/validation';
 import type { RuntimeCheckpoint } from './runtimeCapture';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
+import { currentPublication } from '../content/localPublication';
 import type { LocalPublicationToken } from '../content/localPublication';
 import { EmailAddressSchema } from '../../schema';
 import type { Session, FsSnapshot } from '../../schema';
@@ -2196,7 +2197,10 @@ export class SandboxProvisioner {
 			return { token, artifacts, verified };
 		})();
 		// The optional workspace projection cannot mask a critical publication result.
-		const { commit, workspace } = await allSettled({
+		const { commit, workspace } = await allSettled<{
+			commit: () => Promise<CriticalCaptureResult>;
+			workspace: () => Promise<void>;
+		}>({
 			async commit() {
 				const { token, artifacts, verified } = await checkpoint;
 				await opts?.onArtifactsRead?.();
@@ -2251,6 +2255,17 @@ export class SandboxProvisioner {
 			async workspace() {
 				if (opts?.includeWorkspace === false) return;
 				const required = opts?.requiredWorkspaceDir !== undefined;
+				const workspaceCheckpoint = async () => {
+					const { token, artifacts } = await checkpoint;
+					const previous = currentPublication(token.source)?.session_snapshot;
+					// An unchanged version inherits its previous snapshot if the checkpoint omits it.
+					if (artifacts.session === undefined && previous) {
+						const result = await this.$.commit;
+						if (result.status === 'durable' && !result.publication.newVersion)
+							return { token, artifacts, inheritedSessionBytes: previous.size_bytes };
+					}
+					return { token, artifacts };
+				};
 				await telemetry.time('workspace', () =>
 					captureWorkspace(
 						sandbox,
@@ -2265,7 +2280,7 @@ export class SandboxProvisioner {
 						htmlSnapshots,
 						workspaceGeneration,
 						required,
-						required ? checkpoint : undefined,
+						required ? workspaceCheckpoint : undefined,
 					),
 				);
 			},

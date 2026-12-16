@@ -92,8 +92,9 @@ if the notebook session remains active.
 With managed AI enabled, users can start conversations on the project's **Chat** page.
 Only the person who starts a conversation can read or change it. Service accounts cannot use chat.
 
-Attach up to four files per message (1.5 MiB each) with the paperclip, drag and drop, or paste.
-Click a thumbnail to enlarge an image. Chat sends PNG, JPEG, and WebP images to the model.
+Attach up to four files per message (1.5 MiB each) by clicking the paperclip, dragging or pasting.
+Click a thumbnail to enlarge it. Each turn sends the model up to four PNG, JPEG or WebP images,
+starting with the current message and working backward.
 
 Preview CSV and JSON in chat. With your approval, chat can copy CSV, JSON, Parquet, or Excel
 files to a temporary path in a running notebook edit session. Deleting the conversation removes
@@ -106,9 +107,10 @@ Ask chat to leave it unrun to keep the notebook closed.
 in the same session. The pane opens in Preview on first use and remembers your choice in this browser.
 If switching fails, choose **Show full editor**.
 
-Chat offers the hub's [MCP tools](./mcp.md) under your project permissions.
-Most hub reads run without consent. [Data previews](./mcp.md#discover-data)
-ask first because they can start compute and send data to the model provider.
+Chat rechecks your account and project permissions before contacting the model, running
+[MCP tools](./mcp.md) and saving the answer. Most reads need no approval.
+[Data previews](./mcp.md#discover-data) ask first because they can start compute and send
+data to the model provider.
 
 Chat rejects code or source over 20,000 characters so the consent card can show it
 in full. **Always allow** saves your approval for one tool in this project, including
@@ -139,10 +141,9 @@ saved task to continue or dismiss.
 If Python execution fails, the model receives up to the last 3,000 characters of
 redacted stderr, including any traceback there. The transcript shows a short error summary.
 
-The model reads earlier turns as text and can call tools for fresh results. The
-transcript shows redacted tool previews that omit code and large outputs and mask
-credentials and URLs. Saved tasks keep bounded tool results with credentials masked
-so the model can resume. Open a tool call to see the notebooks and jobs it touched.
+The model can call tools to refresh results. Tool previews omit code and large outputs
+and mask credentials and URLs. Open a tool call to see which notebooks and jobs it touched.
+Saved tasks retain limited results with credentials masked so the model can resume.
 
 | Variable                                       | Default | Description                                                         |
 | ---------------------------------------------- | ------- | ------------------------------------------------------------------- |

@@ -114,20 +114,18 @@ export function principalDeadline(principal: AuthenticatedPrincipal): number {
 export async function delegatedPrincipalFailure(
 	deps: Pick<ApiDeps, 'services'>,
 	principal: AuthenticatedPrincipal,
-	options?: { freshSuspension?: boolean },
 ): Promise<'revoked' | 'suspended' | 'expired' | undefined> {
 	const { credential, id } = principal;
-	if (!(principalDeadline(principal) > Date.now())) return 'expired';
+	const deadline = principalDeadline(principal);
+	if (!(deadline > Date.now())) return 'expired';
 	if (
 		credential.kind === 'personal-access-token' &&
 		!(await deps.services.tokens.isActiveFor(id, credential.id))
 	)
 		return 'revoked';
-	const suspended = options?.freshSuspension
-		? (await deps.services.identities.get(id))?.suspended_at !== undefined
-		: await deps.services.identities.isSuspended(id);
-	if (suspended) return 'suspended';
-	return undefined;
+	// Another replica can suspend an account while delegated work is in flight.
+	if (await deps.services.identities.isSuspended(id, { fresh: true })) return 'suspended';
+	return deadline > Date.now() ? undefined : 'expired';
 }
 
 /** Why a principal cannot use a bearer-token-only surface, or `undefined` when it can. */

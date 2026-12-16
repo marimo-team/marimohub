@@ -327,8 +327,9 @@ export function localDevEnv(
 		MARIMOHUB_DATA_PREVIEW_IMAGE:
 			env.MARIMOHUB_DATA_PREVIEW_IMAGE ?? 'ghcr.io/marimo-team/marimo-sandbox:latest',
 		MARIMOHUB_SECRETS_KEK:
-			env.MARIMOHUB_SECRETS_KEK ??
-			devSecretsKek(durableStorage, join(contextDir, 'dev-secrets-kek')),
+			env.MARIMOHUB_SECRETS_KEK_FILE === undefined && env.MARIMOHUB_SECRETS_KEK === undefined
+				? devSecretsKek(durableStorage, join(contextDir, 'dev-secrets-kek'))
+				: env.MARIMOHUB_SECRETS_KEK,
 	};
 }
 

@@ -54,8 +54,12 @@ export async function loadAuthorizedChatProject({
 	signal,
 }: ConversationOperationContext): Promise<Project> {
 	await assertChatPrincipalCurrent(deps, principal, signal);
-	const project = await loadVisibleProject(deps.services.projects, pid, principal, deps);
+	const project = await withAbortSignal(
+		loadVisibleProject(deps.services.projects, pid, principal, deps),
+		signal,
+	);
 	signal?.throwIfAborted();
+	chatPrincipalDeadline(principal);
 	return project;
 }
 

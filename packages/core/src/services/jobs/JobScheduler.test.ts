@@ -1590,8 +1590,11 @@ describe('JobScheduler', () => {
 			).toEqual(['provisioning', 'skipped']);
 		});
 
-		it('still lands timed_out when the watchdog cannot destroy the sandbox', async () => {
-			const job = await createJob({ schedule: undefined });
+		it('holds capacity and delays retries until watchdog cleanup succeeds after restart', async () => {
+			const job = await createJob({
+				schedule: undefined,
+				retry: { max_retries: 1, backoff_seconds: 0 },
+			});
 			const run = await env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
 			await env.jobRuns.transition(run, 'provision', () => ({
 				sandbox_id: SB,
@@ -1606,9 +1609,25 @@ describe('JobScheduler', () => {
 					}) as unknown as SandboxInstance,
 				proxy: async () => null,
 			};
-			const s = scheduler(fakeRunner(env), { compute: failing });
-			expect((await s.tick()).timedOut).toBe(1);
+			const queued = await env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
+			const config = { ...CONFIG, maxConcurrentRuns: 1 };
+			const s = scheduler(fakeRunner(env), { compute: failing, config });
+			expect(await s.tick()).toMatchObject({ timedOut: 1, errors: 1, dispatched: 0 });
 			expect((await env.jobRuns.getRun(pid, nid, job.id, run.run_id)).status).toBe('timed_out');
+			expect(await env.jobRuns.getMarker(run)).not.toBeNull();
+			expect(await s.tick()).toMatchObject({ errors: 1, dispatched: 0 });
+			expect(await env.jobRuns.listRuns(pid, nid, job.id)).toHaveLength(2);
+
+			const runner = fakeRunner(env);
+			const restarted = scheduler(runner, { config });
+			expect(await restarted.tick()).toMatchObject({ errors: 0, dispatched: 1 });
+			await settle(restarted);
+			expect(compute.destroyed).toEqual([SB]);
+			expect(await env.jobRuns.getMarker(run)).toBeNull();
+			expect(runner.executed[0].run_id).toBe(queued.run_id);
+			expect(await env.jobRuns.listRuns(pid, nid, job.id)).toContainEqual(
+				expect.objectContaining({ retry_of: run.run_id, status: 'queued' }),
+			);
 		});
 
 		it('reclaims an overdue provisioning run that never recorded a sandbox', async () => {

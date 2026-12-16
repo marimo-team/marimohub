@@ -22,7 +22,7 @@ import { occurrenceKey, parseCron, previousOccurrence } from './cron';
 import { indexedJobs } from './JobsService';
 import type { IndexedJob, JobsService } from './JobsService';
 import type { JobRunService } from './JobRunService';
-import { isSandboxHoldingRunStatus, isTerminalRunStatus } from './runState';
+import { isSandboxHoldingRunStatus, isTerminalRunStatus, timeoutError } from './runState';
 
 const projectReads = PromiseMemo.namespace<Awaited<ReturnType<ProjectService['getProject']>>>();
 const notebookReads =
@@ -89,6 +89,10 @@ const DANGLING_GRACE_MS = Millis.minutes(10);
 
 interface LocalExecution {
 	finalizedExternally: boolean;
+}
+
+function sandboxToReclaim(run: JobRun) {
+	return run.status === 'cancelled' || run.status === 'timed_out' ? run.sandbox_id : undefined;
 }
 
 export function jobRunFinishEvent(run: JobRun) {
@@ -316,7 +320,7 @@ export class JobScheduler {
 					result.markersPruned++;
 				} catch (err) {
 					result.errors++;
-					if (run.status === 'cancelled' && run.sandbox_id) running.push(run);
+					if (sandboxToReclaim(run)) running.push(run);
 					logOperationalError(
 						'job_finalization_failed',
 						{ operation: 'job.scheduler.finalize', run_id: run.run_id },
@@ -360,10 +364,10 @@ export class JobScheduler {
 				continue;
 			}
 			try {
-				if (await this.watchdog(run, now)) {
-					result.timedOut++;
-					continue;
-				}
+				const timeout = await this.watchdog(run, now);
+				if (timeout) result.timedOut++;
+				if (timeout === 'reclaimed') continue;
+				if (timeout === 'pending') result.errors++;
 			} catch (error) {
 				result.errors++;
 				logOperationalError(
@@ -611,17 +615,19 @@ export class JobScheduler {
 	 * first — the authoritative bound, since exec RPC limits vary by adapter — then
 	 * CAS `timed_out`. Also covers a scheduler process that died mid-execution.
 	 */
-	private async watchdog(run: JobRun, now: number): Promise<boolean> {
-		if (!isSandboxHoldingRunStatus(run.status)) return false;
+	private async watchdog(run: JobRun, now: number): Promise<'reclaimed' | 'pending' | undefined> {
+		if (!isSandboxHoldingRunStatus(run.status)) return;
 		const grace = this.deps.config.watchdogGraceMs ?? DEFAULT_WATCHDOG_GRACE_MS;
 		const deadline = run.deadline_at
 			? Date.parse(run.deadline_at)
 			: Date.parse(run.queued_at) + this.deps.config.maxTimeoutMs;
-		if (now < deadline + grace) return false;
+		if (now < deadline + grace) return;
+		let cleanupFailed = false;
 		if (run.sandbox_id) {
 			try {
 				await this.deps.compute.create(SandboxId.parse(run.sandbox_id)).destroy();
 			} catch (err) {
+				cleanupFailed = true;
 				logOperationalError(
 					'job_watchdog_destroy_failed',
 					{ operation: 'job.scheduler.watchdog', run_id: run.run_id, sandbox_id: run.sandbox_id },
@@ -634,10 +640,7 @@ export class JobScheduler {
 			'timeout',
 			() => ({
 				finished_at: new Date(now).toISOString(),
-				error: {
-					code: 'RUN_TIMED_OUT',
-					message: `The run exceeded its ${run.timeout_seconds}s timeout and was reclaimed`,
-				},
+				error: timeoutError(run.timeout_seconds),
 			}),
 		);
 		if (transitioned) {
@@ -656,9 +659,10 @@ export class JobScheduler {
 				run_id: run.run_id,
 				sandbox_id: run.sandbox_id ?? null,
 			});
-			await this.finalize(reclaimed);
+			if (cleanupFailed) return 'pending';
+			await this.finalize(reclaimed, run.sandbox_id);
+			return 'reclaimed';
 		}
-		return transitioned;
 	}
 
 	private dispatch(run: JobRun): void {
@@ -680,7 +684,7 @@ export class JobScheduler {
 		void this.inFlight.track(execution);
 	}
 
-	private async finalize(finished: JobRun): Promise<void> {
+	private async finalize(finished: JobRun, destroyed?: JobRun['sandbox_id']): Promise<void> {
 		if (!isTerminalRunStatus(finished.status)) return;
 		await this.deps.runs.withJobMutation(
 			{
@@ -688,15 +692,17 @@ export class JobScheduler {
 				notebook_id: finished.notebook_id,
 				id: finished.job_id,
 			},
-			async () => this.finalizeLocked(finished),
+			async () => this.finalizeLocked(finished, destroyed),
 		);
 	}
 
-	private async finalizeLocked(finished: JobRun): Promise<void> {
+	private async finalizeLocked(finished: JobRun, destroyed?: JobRun['sandbox_id']): Promise<void> {
 		const marker = await this.deps.runs.getMarker(finished);
 		if (!marker) return;
-		if (finished.status === 'cancelled' && finished.sandbox_id) {
-			await this.deps.compute.create(SandboxId.parse(finished.sandbox_id)).destroy();
+		// A failed destroy must keep the marker and capacity until cleanup succeeds.
+		const sandboxId = sandboxToReclaim(finished);
+		if (sandboxId && sandboxId !== destroyed) {
+			await this.deps.compute.create(SandboxId.parse(sandboxId)).destroy();
 		}
 		// A locator write that fails must retry on the next tick before any alert is sent.
 		await this.deps.runs.publishProjectRun(finished);
