@@ -357,7 +357,7 @@ describe('NotebookWorkspaceService', () => {
 				{ title: 'N', description: '', code: 'x' },
 				ACTOR,
 			);
-			return { pid: project.id, nid: notebook.id, workspace: notebooks.workspace };
+			return { pid: project.id, nid: notebook.id, notebooks, workspace: notebooks.workspace };
 		}
 
 		it('lists the remaining published files without restarting storage pagination', async () => {
@@ -383,6 +383,33 @@ describe('NotebookWorkspaceService', () => {
 
 			expect((await workspace.read(pid, nid, 'backup.py')).bytes).toEqual(source.bytes);
 		});
+
+		it.each([false, true])(
+			'reserves the published session when admitting files (mirror: %s)',
+			async (mirror) => {
+				const { notebooks, workspace, pid, nid } = await setup();
+				await notebooks.commitSession(pid, nid, { code: 'x', deps: '', session: '1234' }, ACTOR);
+				if (mirror)
+					await bucket.put(
+						paths.project(pid).notebook(nid).workspaceFile('__marimo__/session/notebook.py.json'),
+						'1',
+					);
+				await expect(
+					workspace.planUploads(pid, nid, [new File(['123456'], 'data')]),
+				).rejects.toThrow('exceeds 10 bytes');
+				await expect(workspace.write(pid, nid, 'data', encode('123456'), ACTOR)).rejects.toThrow(
+					'exceeds 10 bytes',
+				);
+				await expect(workspace.write(pid, nid, '__marimo__', encode('x'), ACTOR)).rejects.toThrow(
+					ConflictError,
+				);
+				const path = '__marimo__/session/notebook.py.json';
+				await expect(workspace.createDirectory(pid, nid, path)).rejects.toThrow(ConflictError);
+				await workspace.write(pid, nid, path, encode('1'), ACTOR);
+				await workspace.write(pid, nid, 'data', encode('12345'), ACTOR);
+				expect((await workspace.read(pid, nid, 'data')).bytes).toEqual(encode('12345'));
+			},
+		);
 
 		it('counts the published source size when admitting a completed upload', async () => {
 			const { workspace, pid, nid } = await setup();
@@ -901,7 +928,7 @@ describe('NotebookWorkspaceService', () => {
 
 			observing.claimWrites = [];
 			await service.delete(PROJECT_ID, NOTEBOOK_ID, 'target');
-			expect(observing.claimWrites).toHaveLength(3);
+			expect(observing.claimWrites).toHaveLength(4);
 			expect((await service.list(PROJECT_ID, NOTEBOOK_ID)).items.map((item) => item.path)).toEqual([
 				'source',
 			]);
@@ -940,6 +967,25 @@ describe('NotebookWorkspaceService', () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it.each(['file', 'directory'])(
+		'keeps new source writes after a lease takeover during a %s move',
+		async (kind) => {
+			const observing = new ClaimObservingBucket();
+			const { service } = makeWorkspaceService(observing);
+			const nb = paths.project(PROJECT_ID).notebook(NOTEBOOK_ID);
+			const source = nb.workspaceFile(kind === 'file' ? 'source' : 'source/data');
+			await observing.put(source, 'original');
+			observing.targetPuts = 0;
+			observing.stealClaimAfterPuts = 1;
+			observing.intruderWrites = [[source, 'new']];
+			await expect(service.move(PROJECT_ID, NOTEBOOK_ID, 'source', 'target')).rejects.toThrow(
+				ConflictError,
+			);
+			expect(await (await observing.get(source))?.text()).toBe('new');
+			expect((await readClaim(observing)).holder).toBe('intruder');
+		},
+	);
 
 	it('does not lose a concurrent child write during a directory move', async () => {
 		const other = makeWorkspaceService(bucket).service;

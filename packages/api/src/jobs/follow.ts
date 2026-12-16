@@ -33,6 +33,7 @@ import {
 	principalDeadline,
 	resolvePublicBaseUrlFor,
 } from '../shared';
+import { withRequestMemo } from '../requestMemo';
 import { loadReadableRun, requireJobs } from './operations';
 
 export const RUN_FOLLOW_PATH = '/api/run-follow/v1';
@@ -82,7 +83,9 @@ export async function runFollowView(
 		url: `${resolvePublicBaseUrlFor(request, deps.sandbox.appBaseUrl)}${RUN_FOLLOW_PATH}`,
 		token,
 	});
-	return html === undefined ? null : { html, expires_at: new Date(expiresAt).toISOString() };
+	return html === undefined || Date.now() >= expiresAt
+		? null
+		: { html, expires_at: new Date(expiresAt).toISOString() };
 }
 
 /** The follower's live access to the run: the access that reading the run's output needs. */
@@ -91,7 +94,7 @@ async function authorizeFollower(deps: ApiDeps, claims: RunFollowTokenClaims): P
 		throw new NotFoundError('Run not found');
 	}
 	const { run } = await loadReadableRun(
-		deps,
+		withRequestMemo(deps),
 		claims.principal,
 		claims.projectId,
 		claims.notebookId,
@@ -103,8 +106,10 @@ async function authorizeFollower(deps: ApiDeps, claims: RunFollowTokenClaims): P
 
 /** One SSE frame, or undefined for an event that cannot be relayed safely. */
 function frame(event: RunFollowEvent): string | undefined {
+	const field = (value: string) => value.replaceAll(/[\r\n]/g, '');
+	const name = field(event.event);
 	let data = event.data;
-	if (event.event === 'notebook') {
+	if (name === 'notebook') {
 		// A follower can never operate the run, whatever its marimo host offers its own clients.
 		// The host runs beside notebook code, so its output is not trusted to be well formed.
 		try {
@@ -116,13 +121,12 @@ function frame(event: RunFollowEvent): string | undefined {
 			return;
 		}
 	}
-	const field = (value: string) => value.replaceAll(/[\r\n]/g, '');
 	const id = event.id ? `id: ${field(event.id)}\n` : '';
 	const lines = data
 		.split('\n')
 		.map((line) => `data: ${line.replaceAll('\r', '')}`)
 		.join('\n');
-	return `${id}event: ${field(event.event)}\n${lines}\n\n`;
+	return `${id}event: ${name}\n${lines}\n\n`;
 }
 
 const streamsPerRun = new Map<string, number>();
@@ -247,6 +251,10 @@ export function createRunFollowApp(deps: ApiDeps) {
 		if (!isLiveRun(run) || !connectRunSandbox(deps.compute, run)) throw new RunNotFollowableError();
 		if ((streamsPerRun.get(claims.runId) ?? 0) >= MAX_STREAMS_PER_RUN) {
 			return fail(c, 'RESOURCE_EXHAUSTED', 'Too many followers of this run', 429);
+		}
+		// Hono routes HEAD through GET and discards the body without cancelling it.
+		if (c.req.method === 'HEAD') {
+			return c.body(null, 200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
 		}
 		const response = followStream(deps, claims, run, c.req.raw);
 		response.headers.set('Access-Control-Allow-Origin', '*');

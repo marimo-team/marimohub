@@ -1,4 +1,4 @@
-import { RunId, JobId } from '@marimo-hub/core/ids';
+import { createRunId, RunId, JobId } from '@marimo-hub/core/ids';
 import type { NotebookId } from '@marimo-hub/core/ids';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -843,6 +843,39 @@ describe('Job routes', () => {
 	}, 30_000);
 
 	describe('queue admission boundaries', () => {
+		it.each(['marker', 'record', 'malformed'] as const)(
+			'rejects new work without losing accepted requests when a run has an invalid %s',
+			async (kind) => {
+				const job = await createJob();
+				const url = `${base()}/${job.id}/runs`;
+				const headers = { 'idempotency-key': 'accepted' };
+				const accepted = await expectOk(
+					await request('POST', url, undefined, headers),
+					'jobs.runs.trigger',
+					201,
+				);
+				const rid = RunId.parse(accepted.run_id);
+				const key =
+					kind === 'marker'
+						? paths.jobRunMarker(pid, rid)
+						: paths.project(pid).notebook(nid).job(job.id).run(rid).record;
+				const original = await (await bucket.get(key))!.text();
+				const broken = kind === 'malformed' ? '{' : original.replace(rid, createRunId());
+				await bucket.put(key, broken);
+
+				await expectError(await request('POST', url), 503, 'SERVICE_UNAVAILABLE');
+				await bucket.put(key, original);
+				const replay = await expectOk(
+					await request('POST', url, undefined, headers),
+					'jobs.runs.trigger',
+					201,
+				);
+				expect(replay.run_id).toBe(rid);
+				expect(await expectPage(await request('GET', url))).toHaveLength(1);
+				await expectOk(await request('POST', url), 201);
+			},
+		);
+
 		it('preserves queued runs when the limit decreases and admits again only below it', async () => {
 			const job = await createJob();
 			const url = `${base()}/${job.id}/runs`;

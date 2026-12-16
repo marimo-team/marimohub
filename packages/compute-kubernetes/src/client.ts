@@ -25,6 +25,7 @@ import type {
 	V1Status,
 } from '@kubernetes/client-node';
 import { isRecord } from '@marimo-hub/core/validation';
+import { settleAllOrThrow } from '@marimo-hub/core/concurrency';
 import { NotFoundError } from '@marimo-hub/core/errors';
 import { SandboxId } from '@marimo-hub/core/ids';
 import {
@@ -410,9 +411,9 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 		ingress: V1Ingress | undefined,
 	): Promise<void> {
 		const { core, net } = await apis();
-		await Promise.all([
+		await settleAllOrThrow([
 			reconcileService(core, service),
-			ingress ? reconcileIngress(net, ingress) : undefined,
+			ingress ? reconcileIngress(net, ingress) : Promise.resolve(),
 		]);
 	}
 
@@ -473,48 +474,47 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 				o.ports.some((p) => p.host) ? ingressManifest(o) : undefined,
 			);
 		},
-		async ensure(o: EnsureSandboxOptions): Promise<{ createdPod: boolean }> {
+		async ensure(o: EnsureSandboxOptions) {
 			const pod = podManifest(o);
 			const service = serviceManifest(o);
 			const ingress = o.ports.some((p) => p.host) ? ingressManifest(o) : undefined;
 			const { core } = await apis();
 			// Avoid Pod admission on reconnects; tolerate a concurrent create after the read.
-			const ensurePod = async (): Promise<boolean> => {
-				let existing = await readOptional(() =>
-					core.readNamespacedPod({ name: o.name, namespace }),
-				);
-				if (!existing) {
-					if (await createTolerant(() => core.createNamespacedPod({ namespace, body: pod })))
-						return true;
-					existing = await core.readNamespacedPod({ name: o.name, namespace });
+			const key = { name: o.name, namespace };
+			let actual = await readOptional(() => core.readNamespacedPod(key));
+			let createdPod = false;
+			if (!actual) {
+				try {
+					actual = await core.createNamespacedPod({ namespace, body: pod });
+					createdPod = true;
+				} catch (err) {
+					if (!hasCode(err, 409)) throw err;
+					actual = await core.readNamespacedPod(key);
 				}
-				if (!ownsPod(existing, o.sandboxId)) {
-					throw new NotFoundError(
-						`Kubernetes Pod ${o.name} does not belong to sandbox ${o.sandboxId}`,
-					);
-				}
-				if (existing.metadata?.deletionTimestamp) {
-					throw new NotFoundError(`Kubernetes sandbox ${o.sandboxId} is no longer running`);
-				}
-				return false;
-			};
-			// Routes can reconcile before the Pod exists, including newly reserved ports.
-			if (o.ports.some(({ port }) => port === CONTROL_PORT)) {
-				const createdPod = await ensurePod();
-				const actual = await core.readNamespacedPod({ name: o.name, namespace });
-				if (actual.spec?.containers.some((c) => c.command?.includes(CONTROL_AGENT)))
-					throw new Error('Cannot route the Kubernetes control port');
-				await reconcileRoutes(service, ingress);
-				return { createdPod };
 			}
-			const [createdPod] = await Promise.all([ensurePod(), reconcileRoutes(service, ingress)]);
-			return { createdPod };
+			// A rejected Pod admission or ownership check must leave routing untouched.
+			if (!ownsPod(actual, o.sandboxId)) {
+				throw new NotFoundError(
+					`Kubernetes Pod ${o.name} does not belong to sandbox ${o.sandboxId}`,
+				);
+			}
+			if (actual.metadata?.deletionTimestamp)
+				throw new NotFoundError(`Kubernetes sandbox ${o.sandboxId} is no longer running`);
+			if (
+				o.ports.some(({ port }) => port === CONTROL_PORT) &&
+				actual.spec?.containers.some((c) => c.command?.includes(CONTROL_AGENT))
+			)
+				throw new Error('Cannot route the Kubernetes control port');
+			await reconcileRoutes(service, ingress);
+			return { createdPod, uid: actual.metadata?.uid };
 		},
 
 		async getPhase(name: string): Promise<K8sPodPhaseInfo | undefined> {
 			const { core } = await apis();
 			try {
 				const pod = await core.readNamespacedPod({ name, namespace });
+				if (pod.metadata?.deletionTimestamp)
+					throw new NotFoundError(`Kubernetes Pod ${name} is no longer running`);
 				const transition = (type: string) =>
 					pod.status?.conditions?.find((c) => c.type === type && c.status === 'True')
 						?.lastTransitionTime;
@@ -704,7 +704,7 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 					core.deleteNamespacedPod({ name, namespace, body: { preconditions } }),
 				);
 			}
-			await Promise.all([
+			await settleAllOrThrow([
 				ingressPreconditions
 					? deleteTolerant(() =>
 							net.deleteNamespacedIngress({
@@ -713,7 +713,7 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 								body: { preconditions: ingressPreconditions },
 							}),
 						)
-					: undefined,
+					: Promise.resolve(),
 				servicePreconditions
 					? deleteTolerant(() =>
 							core.deleteNamespacedService({
@@ -722,7 +722,7 @@ export function createK8sClient(config: KubernetesConfig): K8sClient {
 								body: { preconditions: servicePreconditions },
 							}),
 						)
-					: undefined,
+					: Promise.resolve(),
 			]);
 		},
 

@@ -127,9 +127,19 @@ do not delete it to retry the move.
 | `MARIMOHUB_WORKSPACE_MAX_BYTES`      | 104,857,600 bytes (100 MiB) | Positive safe integer |
 | `MARIMOHUB_WORKSPACE_MAX_FILES`      | 1,000 files                 | Positive safe integer |
 
-The browser reads `workspace_limits` from `/api/v1/capabilities`. The file count excludes directory markers.
+The browser reads `workspace_limits` from `/api/v1/capabilities`. The limits include the
+entry notebook, `pyproject.toml` and saved marimo session. Uploads count the larger of the
+saved session and its workspace copy once. Directory markers do not count.
 
-This example persists up to 15,000 files and 1 GiB total. **Source files count toward the total.**
+Workspace capture skips Git hooks and caches such as `.venv/`, `__pycache__/`,
+`node_modules/` and `.pytest_cache/`. Stored caches still count toward restore limits.
+
+A regular `CACHEDIR.TAG` excludes its directory tree before limits apply. Workspace
+capture deletes stored runtime files in that tree, even when the tag is at the workspace
+root. It preserves published source files, protected caches and hidden HTML snapshots.
+Source-only cleanup leaves tagged directories intact.
+
+This example allows 15,000 files and 1 GiB total.
 To store a full 1 GiB data file alongside the notebook and `pyproject.toml`, raise `MARIMOHUB_WORKSPACE_MAX_BYTES` above 1 GiB.
 
 ```sh
@@ -159,7 +169,8 @@ Configure storage cleanup for incomplete multipart uploads after controller cras
 
 Streaming backends transfer files over 8 MiB one at a time per workspace, up to four at once per controller.
 
-- **Capture** keeps stored copies of files that exceed limits. If a stream fails, Hub keeps the prior copy, skips deletions and retains earlier successful writes.
+- **Required capture** fails if the files to restore, including retained caches and hidden snapshots, exceed the limits. Reduce the workspace size and retry.
+- **Best-effort capture** keeps prior copies of oversized files. If a stream fails, the hub retains earlier writes and the failed file's prior copy, then skips deletions.
 - **Restore** needs temporary disk space for one streamed file. It replaces the destination only after the full transfer succeeds. An incomplete restore blocks editor startup.
 - **Copy, rename, buffered library reads and direct writes** allow up to 64 MiB per file. ZIP export and workspace duplication also limit the total to 100 MiB. Download larger files individually.
 - Git fetches, folder and sandbox archives, and session artifacts have separate limits. [Object uploads](./data-browser.md) allow up to 5 GiB.

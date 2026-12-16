@@ -617,10 +617,7 @@ export class ConversationService {
 			options.resume ? previous.continuation!.unresolved_calls.map((call) => call.id) : [],
 		);
 		const timestamp = new Date(this.now()).toISOString();
-		const pending = {
-			id: ulid(),
-			expires_at: new Date(this.now() + this.leaseDurationMs).toISOString(),
-		};
+		const turnId = ulid();
 		const files = uploads.map((upload) => {
 			const bytes = decodeChatFile(upload);
 			return {
@@ -642,7 +639,6 @@ export class ConversationService {
 					: previous.title,
 			auto_title: undefined,
 			updated_at: timestamp,
-			pending,
 			permission_decisions: undefined,
 			last_error: undefined,
 			continuation: {
@@ -695,6 +691,10 @@ export class ConversationService {
 						claimed.messages = [...latest.conversation.messages, ...newMessages];
 						etag = latest.body.etag;
 					}
+					claimed.pending = {
+						id: turnId,
+						expires_at: new Date(this.now() + this.leaseDurationMs).toISOString(),
+					};
 					claimMayHaveCommitted = true;
 					await cas.put(key, JSON.stringify(claimed), { onlyIfEtagMatches: etag });
 				},
@@ -730,7 +730,7 @@ export class ConversationService {
 				if (!current) throw new PreconditionFailedError('Conversation was deleted');
 				const latest = await readStored(StoredConversationSchema, current, key);
 				// A lapsed lease is no longer ours even if nobody reclaimed it yet.
-				if (latest.deleted_at || latest.pending?.id !== pending.id || !this.live(latest.pending)) {
+				if (latest.deleted_at || latest.pending?.id !== turnId || !this.live(latest.pending)) {
 					stop.abort(new ChatTurnStoppedError('The turn claim changed.'));
 					throw new PreconditionFailedError('Turn claim changed');
 				}
@@ -781,7 +781,7 @@ export class ConversationService {
 					if (event.type === 'paused') next = { ...state, status: 'paused', reason: event.reason };
 					else if (event.type === 'tool_started') {
 						const call = ConversationObservationSchema.omit({ result: true }).parse({
-							id: `${pending.id}:${event.id}`,
+							id: `${turnId}:${event.id}`,
 							name: event.name,
 						});
 						next.unresolved_calls = [
@@ -790,7 +790,7 @@ export class ConversationService {
 						];
 					} else {
 						const observation = ConversationObservationSchema.parse({
-							id: `${pending.id}:${event.id}`,
+							id: `${turnId}:${event.id}`,
 							name: event.name,
 							result: event.result,
 						});
@@ -824,7 +824,7 @@ export class ConversationService {
 					if (stop.signal.aborted) return;
 					if (!current) return stop.abort(new ChatTurnStoppedError('The turn claim changed.'));
 					const latest = await readStored(StoredConversationSchema, current, key);
-					if (latest.deleted_at || latest.pending?.id !== pending.id || !this.live(latest.pending))
+					if (latest.deleted_at || latest.pending?.id !== turnId || !this.live(latest.pending))
 						stop.abort(new ChatTurnStoppedError('The turn claim changed.'));
 					else if (latest.pending.stop_requested) stop.abort(new ChatTurnStoppedError());
 				})
@@ -875,8 +875,7 @@ export class ConversationService {
 			try {
 				await headWrites;
 				await this.mutate(pid, owner, id, (head) => {
-					if (head.pending?.id !== pending.id)
-						throw new PreconditionFailedError('Turn claim changed');
+					if (head.pending?.id !== turnId) throw new PreconditionFailedError('Turn claim changed');
 					head.pending = undefined;
 					head.permission_decisions = undefined;
 					head.updated_at = stamp();

@@ -104,7 +104,9 @@ The hub reuses a Pod under these conditions.
 - Its `app.kubernetes.io/managed-by` label is `marimohub`.
 - At least one sandbox ID annotation is present. Every ID present matches the requested sandbox.
 
-Services and Ingresses reconcile their routes on every ensure.
+The hub updates the Service and Ingress only after these checks pass. While waiting for
+readiness, it rechecks ownership and aborts if the Pod UID changes. Warm reconnects
+reject terminating Pods even when their phase is `Running`.
 
 #### Pod templates
 

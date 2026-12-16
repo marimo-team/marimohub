@@ -249,18 +249,19 @@ export interface WorkspaceRestoreOptions {
 	excludeRelativeRoots?: readonly string[];
 }
 
-function addOverlayFile(
+function reserveWorkspaceFile(
 	budget: { files: number; bytes: number },
 	size: number,
 	limits: WorkspaceLimits,
 	message: string,
+	maxFileBytes = Math.min(WORKSPACE_BUFFER_LIMIT, limits.maxFileBytes),
 ) {
 	budget.files++;
 	budget.bytes += size;
 	if (
 		!Number.isSafeInteger(size) ||
 		size < 0 ||
-		size > Math.min(WORKSPACE_BUFFER_LIMIT, limits.maxFileBytes) ||
+		size > maxFileBytes ||
 		budget.files > limits.maxFiles ||
 		budget.bytes > limits.maxTotalBytes
 	)
@@ -298,7 +299,7 @@ export async function restoreWorkspace(
 	for (const { key } of overlay) {
 		const object = await bucket.head(key);
 		if (!object) throw new NotFoundError(`Workspace source ${key} not found`);
-		addOverlayFile(
+		reserveWorkspaceFile(
 			budget,
 			object.size,
 			limits,
@@ -539,7 +540,11 @@ export async function captureWorkspace(
 	htmlSnapshots = true,
 	workspaceGeneration?: string,
 	required = false,
-	checkpoint?: Promise<{ token: LocalPublicationToken; artifacts: CommitSessionInput }>,
+	checkpoint?: () => Promise<{
+		token: LocalPublicationToken;
+		artifacts: CommitSessionInput;
+		inheritedSessionBytes?: number;
+	}>,
 ): Promise<void> {
 	const limits = validateWorkspaceLimits(configuredLimits);
 	if (!supportsBoundedReads(sandbox)) {
@@ -683,29 +688,50 @@ export async function captureWorkspace(
 		}
 	}
 
+	let existingKeys: string[] | undefined;
 	if (required) {
 		if (selected.length !== present.size || retainedGitGroups.size > 0)
 			throw new Error('Workspace exceeds capture limits');
+		const budget = { files: selected.length, bytes: totalBytes };
+		const exceeded = 'Workspace exceeds capture limits';
 		if (checkpoint) {
 			// Native outputs can exist only in the checkpoint. Count each restored path once.
-			const { token, artifacts } = await checkpoint;
+			const { token, artifacts, inheritedSessionBytes } = await checkpoint();
 			const encoder = new TextEncoder();
 			const deps =
 				artifacts.deps === undefined
 					? ((await bucket.head(notebook.version(token.source.current_version_id).deps))?.size ?? 0)
 					: encoder.encode(artifacts.deps).length;
-			const mirror =
+			const sessionBytes =
 				artifacts.session === undefined
+					? inheritedSessionBytes
+					: encoder.encode(artifacts.session).length;
+			const mirror =
+				sessionBytes === undefined
 					? undefined
 					: selected.find((file) => file.relativePath === artifactPaths.session);
-			const budget = {
-				files: selected.length - (mirror ? 1 : 0),
-				bytes: totalBytes - (mirror?.size ?? 0),
-			};
+			if (mirror) {
+				budget.files--;
+				budget.bytes -= mirror.size;
+			}
 			const sizes = [encoder.encode(artifacts.code).length, deps];
-			if (artifacts.session !== undefined) sizes.push(encoder.encode(artifacts.session).length);
-			for (const size of sizes)
-				addOverlayFile(budget, size, limits, 'Workspace exceeds capture limits');
+			if (sessionBytes !== undefined) sizes.push(sessionBytes);
+			for (const size of sizes) reserveWorkspaceFile(budget, size, limits, exceeded);
+		}
+		// Protected stored files survive cleanup even when absent from the paused sandbox.
+		existingKeys = [];
+		for await (const page of iterateBucketPages(bucket, { prefix: nb.workspacePrefix })) {
+			for (const { key, size } of page.objects) {
+				existingKeys.push(key);
+				const rel = key.slice(nb.workspacePrefix.length);
+				if (
+					(rel === excludedHtml || isRegenerableArtifactPath(rel)) &&
+					!isRootSourceFile(rel, entryNotebook) &&
+					!isGitHooksPath(rel) &&
+					workspaceDirectoryFromMarkerPath(rel) === null
+				)
+					reserveWorkspaceFile(budget, size, limits, exceeded, limits.maxFileBytes);
+			}
 		}
 	}
 	// Presence comes from the listing: skipped uploads retain the last good copy.
@@ -764,7 +790,7 @@ export async function captureWorkspace(
 	);
 	for (const marker of directoryMarkers) present.add(marker);
 
-	const existingKeys = await listAllKeys(bucket, nb.workspacePrefix);
+	existingKeys ??= await listAllKeys(bucket, nb.workspacePrefix);
 	const staleKeys = existingKeys.filter((key) => {
 		const rel = key.slice(nb.workspacePrefix.length);
 		if (!rel || rel === excludedHtml || isMirrorProtected(rel, entryNotebook)) return false;

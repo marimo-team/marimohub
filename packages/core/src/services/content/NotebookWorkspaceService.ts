@@ -4,6 +4,7 @@ import {
 	downloadStream,
 	readWorkspaceBytes,
 } from './streamFile';
+import { currentPublication } from './localPublication';
 import { ResumableUploads, uploadStatus } from './ResumableUploads';
 import { KeyedSerialQueue } from '../../concurrency';
 import { z } from 'zod';
@@ -12,6 +13,7 @@ import {
 	WORKSPACE_BUFFER_LIMIT,
 	validateWorkspaceLimits,
 	hiddenWorkspaceSnapshot,
+	workspaceArtifactPaths,
 	isProtectedWorkspacePath,
 	isWorkspaceDirectoryMarkerPath,
 	workspaceDirectoryFromMarkerPath,
@@ -112,6 +114,23 @@ type MutableWorkspaceContext = WorkspaceContext & { prefix: string };
 type WorkspaceSizeContext =
 	| MutableWorkspaceContext
 	| { prefix: string; sourceSizes: ReadonlyMap<string, number> };
+
+function sessionOverlay(context: WorkspaceSizeContext) {
+	if ('sourceSizes' in context) return;
+	const { source } = context.detail;
+	if (source.type !== 'local') return;
+	const snapshot = currentPublication(source)?.session_snapshot;
+	if (snapshot)
+		return {
+			path: workspaceArtifactPaths(workspaceSourcePolicy(source).entryNotebook).session,
+			size: snapshot.size_bytes,
+		};
+}
+
+// A session mirror can outlive the source version that shadows it. Reserve the larger copy once.
+function budgetedSize(session: ReturnType<typeof sessionOverlay>, path: string, bytes: number) {
+	return session?.path === path ? Math.max(session.size, bytes) : bytes;
+}
 
 function visibleWorkspacePath(context: WorkspaceContext, path: string): string {
 	const relative = normalizeWorkspacePathInput(path);
@@ -448,6 +467,7 @@ export class NotebookWorkspaceService {
 		const context = await this.mutableContext(projectId, notebookId, 'write', files[0].name);
 		const entry = workspaceSourcePolicy(context.detail.source).entryNotebook;
 		const proposed = new Map<string, File>();
+		const session = sessionOverlay(context);
 		const parents = new Set<string>();
 		let bytes = 0;
 		for (const file of files) {
@@ -461,7 +481,7 @@ export class NotebookWorkspaceService {
 				assertTextSource(path, new Uint8Array(await file.arrayBuffer()));
 			}
 			proposed.set(path, file);
-			bytes += file.size;
+			bytes += budgetedSize(session, path, file.size);
 			for (const parent of parentDirectories(path)) parents.add(parent);
 		}
 		for (const parent of parents) {
@@ -480,7 +500,7 @@ export class NotebookWorkspaceService {
 			if (parents.has(path)) throw new ConflictError(`Workspace entry ${path} is not a directory`);
 			const replacement = proposed.get(path);
 			if (replacement) {
-				if (replacement.size < size) shrinking.add(replacement);
+				if (budgetedSize(session, path, replacement.size) < size) shrinking.add(replacement);
 			} else {
 				count++;
 				bytes += size;
@@ -535,11 +555,8 @@ export class NotebookWorkspaceService {
 				lease.heartbeat,
 			);
 		} else {
-			await this.assertCapacity(
-				context,
-				existing ? 0 : 1,
-				bytes.byteLength - (existing?.size ?? 0),
-			);
+			await this.assertWriteCapacity(context, relative, bytes.byteLength, existing);
+			await lease.heartbeat();
 			try {
 				await this.bucket.put(key, bytes, {
 					httpMetadata: { contentType: workspaceMimeType(relative) },
@@ -629,7 +646,7 @@ export class NotebookWorkspaceService {
 				if (record.backend?.direct && record.backend.key !== key)
 					throw new ConflictError('Upload destination changed; start a new upload');
 				const existing = await this.checkDestination(context, record.path, record.create_only);
-				await this.assertCapacity(context, existing ? 0 : 1, record.size - (existing?.size ?? 0));
+				await this.assertWriteCapacity(context, record.path, record.size, existing);
 				await lease.heartbeat();
 				return async () => {
 					const object = await uploads.publishToBucket(
@@ -718,13 +735,14 @@ export class NotebookWorkspaceService {
 		const key = `${context.prefix}${relative}`;
 		const direct = await this.bucket.head(key);
 		if (direct) {
+			await lease.heartbeat();
 			await this.bucket.delete(key);
 			return;
 		}
 		const keys = await listAllKeys(this.bucket, `${key}/`);
 		if (keys.length === 0) throw new NotFoundError(`Workspace entry ${relative} not found`);
 		for (let index = 0; index < keys.length; index += WORKSPACE_MUTATION_HEARTBEAT_EVERY) {
-			if (index > 0) await lease.heartbeat();
+			await lease.heartbeat();
 			const batch = keys.slice(index, index + WORKSPACE_MUTATION_HEARTBEAT_EVERY);
 			await this.bucket.delete(batch);
 		}
@@ -1056,6 +1074,14 @@ export class NotebookWorkspaceService {
 		if (existing && (createOnly || existing.kind === 'directory'))
 			throw new ConflictError(`Workspace entry ${relative} already exists`);
 		// A published source reserves its path even before the workspace mirror is written.
+		const session = sessionOverlay(context);
+		if (
+			session &&
+			((createOnly && relative === session.path) ||
+				session.path.startsWith(`${relative}/`) ||
+				relative.startsWith(`${session.path}/`))
+		)
+			throw new ConflictError(`Workspace entry ${relative} conflicts with the saved session`);
 		for (const path of context.publishedFiles.keys()) {
 			if (path.startsWith(`${relative}/`))
 				throw new ConflictError(`Workspace directory ${relative} already exists`);
@@ -1078,6 +1104,9 @@ export class NotebookWorkspaceService {
 	): Promise<void> {
 		const prefix = context.prefix + relativePrefix;
 		const published = new Map<string, number>();
+		// The launch overlay can exist without a mirror. Subtree copies read actual files.
+		const session = relativePrefix === '' ? sessionOverlay(context) : undefined;
+		let missingSession = session;
 		if ('sourceSizes' in context) {
 			for (const [path, size] of context.sourceSizes) published.set(path, size);
 		} else {
@@ -1088,11 +1117,12 @@ export class NotebookWorkspaceService {
 		for await (const page of iterateBucketPages(this.bucket, { prefix })) {
 			for (const object of page.objects) {
 				const path = object.key.slice(context.prefix.length);
-				visit(path, published.get(path) ?? object.size);
+				visit(path, budgetedSize(session, path, published.get(path) ?? object.size));
+				if (path === session?.path) missingSession = undefined;
 				published.delete(path);
 			}
 		}
-		// A committed source may not have a workspace mirror yet.
+		if (missingSession) visit(missingSession.path, missingSession.size);
 		for (const [path, size] of published) visit(path, size);
 	}
 
@@ -1114,6 +1144,23 @@ export class NotebookWorkspaceService {
 			['pyproject.toml', depsBytes],
 		]);
 		await this.assertCapacity({ prefix, sourceSizes }, 0, 0);
+	}
+
+	private async assertWriteCapacity(
+		context: MutableWorkspaceContext,
+		path: string,
+		size: number,
+		existing?: WorkspaceFileItem,
+	) {
+		const session = sessionOverlay(context);
+		if (session?.path === path) {
+			return this.assertCapacity(
+				context,
+				0,
+				Math.max(session.size, size) - Math.max(session.size, existing?.size ?? 0),
+			);
+		}
+		return this.assertCapacity(context, existing ? 0 : 1, size - (existing?.size ?? 0));
 	}
 
 	private async assertCapacity(

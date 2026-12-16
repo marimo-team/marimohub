@@ -123,6 +123,10 @@ beforeEach(() => {
 		fn.mockReset().mockResolvedValue({});
 	}
 	k8sMock.kubeConfigs.length = 0;
+	k8sMock.core.createNamespacedPod.mockImplementation(async ({ body }: { body: K8s.V1Pod }) => ({
+		...body,
+		metadata: { ...body.metadata, uid: 'new-uid' },
+	}));
 	k8sMock.core.readNamespacedPod.mockResolvedValue(OWNED_POD);
 	k8sMock.core.readNamespacedService.mockResolvedValue(OWNED_SERVICE);
 	k8sMock.net.readNamespacedIngress.mockResolvedValue(OWNED_INGRESS);
@@ -281,7 +285,7 @@ describe('createK8sClient', () => {
 		k8sMock.core.readNamespacedPod.mockResolvedValue(pod);
 		k8sMock.core.listNamespacedPod.mockResolvedValue({ items: [pod] });
 		const client = createK8sClient({ namespace: 'kernels' });
-		await expect(client.ensure(sandbox)).resolves.toEqual({ createdPod: false });
+		await expect(client.ensure(sandbox)).resolves.toEqual({ createdPod: false, uid: 'pod-uid' });
 		expect(await client.getPhase('mh-sb')).toMatchObject({ sandboxId: SANDBOX_ID });
 		expect(await client.list()).toMatchObject([{ sandboxId: SANDBOX_ID }]);
 		await client.delete('mh-sb', { ingress: false, sandboxId: SANDBOX_ID });
@@ -338,6 +342,7 @@ describe('createK8sClient', () => {
 			k8sMock.core.listNamespacedPod.mockResolvedValue({ items: [pod] });
 			const client = createK8sClient({ namespace: 'kernels' });
 			await expect(client.ensure(sandbox)).rejects.toThrow(/does not belong/);
+			expect(k8sMock.core.createNamespacedService).not.toHaveBeenCalled();
 			expect(await client.list()).toEqual([]);
 			await expect(
 				client.delete('mh-sb', { ingress: false, sandboxId: SANDBOX_ID }),
@@ -529,7 +534,7 @@ describe('createK8sClient', () => {
 				ports: [{ port: 2718, host: '' }],
 				namespace: 'kernels',
 			}),
-		).resolves.toEqual({ createdPod: false });
+		).resolves.toEqual({ createdPod: false, uid: 'pod-uid' });
 		expect(k8sMock.core.readNamespacedPod).toHaveBeenCalledWith({
 			name: 'mh-sb',
 			namespace: 'kernels',
@@ -548,10 +553,10 @@ describe('createK8sClient', () => {
 			namespace: 'kernels',
 		};
 
-		await expect(client.ensure(options)).resolves.toEqual({ createdPod: true });
-		await expect(client.ensure(options)).resolves.toEqual({ createdPod: false });
+		await expect(client.ensure(options)).resolves.toEqual({ createdPod: true, uid: 'new-uid' });
+		await expect(client.ensure(options)).resolves.toEqual({ createdPod: false, uid: 'pod-uid' });
 		podAbsent();
-		await expect(client.ensure(options)).resolves.toEqual({ createdPod: true });
+		await expect(client.ensure(options)).resolves.toEqual({ createdPod: true, uid: 'new-uid' });
 		expect(k8sMock.core.readNamespacedPod).toHaveBeenCalledTimes(3);
 		expect(k8sMock.core.createNamespacedPod).toHaveBeenCalledTimes(2);
 	});
@@ -572,6 +577,28 @@ describe('createK8sClient', () => {
 		expect(k8sMock.core.createNamespacedPod).not.toHaveBeenCalled();
 	});
 
+	it('drains a slow Ingress write before reporting a Service failure to cleanup', async () => {
+		const pending = Promise.withResolvers<void>();
+		const error = new Error('service denied');
+		const order: string[] = [];
+		k8sMock.core.createNamespacedService.mockRejectedValueOnce(error);
+		k8sMock.net.createNamespacedIngress.mockImplementationOnce(async () => {
+			await pending.promise;
+			order.push('ingress');
+		});
+		const client = createK8sClient({ namespace: sandbox.namespace });
+		const result = client
+			.ensure({ ...sandbox, ports: [{ port: 2718, host: 'sb.example.com' }] })
+			.catch((cause: unknown) => {
+				order.push('cleanup');
+				return cause;
+			});
+		await vi.waitFor(() => expect(k8sMock.net.createNamespacedIngress).toHaveBeenCalledOnce());
+		pending.resolve();
+		expect(await result).toBe(error);
+		expect(order).toEqual(['ingress', 'cleanup']);
+	});
+
 	it('creates the Pod when it does not exist yet', async () => {
 		k8sMock.core.readNamespacedPod.mockRejectedValueOnce({ code: 404 });
 		const client = createK8sClient({ namespace: 'kernels' });
@@ -584,7 +611,7 @@ describe('createK8sClient', () => {
 				ports: [{ port: 2718, host: '' }],
 				namespace: 'kernels',
 			}),
-		).resolves.toEqual({ createdPod: true });
+		).resolves.toEqual({ createdPod: true, uid: 'new-uid' });
 		expect(k8sMock.core.createNamespacedPod).toHaveBeenCalledOnce();
 	});
 
@@ -610,7 +637,7 @@ describe('createK8sClient', () => {
 				imagePullSecret: 'regcred',
 				resources: { cpu: '2', memory: '4Gi', gpu: '1' },
 			}),
-		).resolves.toEqual({ createdPod: false });
+		).resolves.toEqual({ createdPod: false, uid: 'pod-uid' });
 
 		expect(k8sMock.kubeConfigs).toHaveLength(1);
 		const pod = k8sMock.core.createNamespacedPod.mock.calls[0]?.[0].body;
@@ -908,7 +935,7 @@ describe('createK8sClient', () => {
 				ports: [{ port: 2718, host: 'sb.example.com' }],
 				namespace: 'kernels',
 			}),
-		).resolves.toEqual({ createdPod: true });
+		).resolves.toEqual({ createdPod: true, uid: 'new-uid' });
 		expect(k8sMock.net.readNamespacedIngress).toHaveBeenCalledTimes(2);
 		expect(k8sMock.net.replaceNamespacedIngress).toHaveBeenCalledTimes(2);
 		expect(k8sMock.net.replaceNamespacedIngress.mock.calls[1]?.[0].body.metadata).toMatchObject({
@@ -1019,7 +1046,7 @@ describe('createK8sClient', () => {
 				ports: [{ port: 2718, host: '' }],
 				namespace: 'default',
 			}),
-		).resolves.toEqual({ createdPod: true });
+		).resolves.toEqual({ createdPod: true, uid: 'new-uid' });
 
 		expect(k8sMock.net.createNamespacedIngress).not.toHaveBeenCalled();
 	});

@@ -1,3 +1,4 @@
+import { workspaceArtifactPaths } from '../../integrations/remoteWorkspace';
 import type { VersionPaths } from '../../paths';
 import type { LocalPublicationVersion } from '../../schema';
 
@@ -16,9 +17,7 @@ export function resolveNotebookLaunchSource(opts: {
 }): NotebookLaunchSource {
 	if (opts.localVersion) {
 		const session = opts.localCapture?.session_snapshot;
-		const segments = opts.entryNotebook.split('/');
-		const filename = segments.pop()!;
-		const sessionPath = [...segments, '__marimo__', 'session', `${filename}.json`].join('/');
+		const sessionPath = workspaceArtifactPaths(opts.entryNotebook).session;
 		return {
 			entryNotebookKey: opts.localVersion.code,
 			...(opts.localCapture && !session ? { workspaceRemovePaths: [sessionPath] } : {}),

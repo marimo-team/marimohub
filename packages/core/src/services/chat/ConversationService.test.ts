@@ -82,6 +82,23 @@ describe('ConversationService', () => {
 		},
 	);
 
+	it('starts the turn lease after slow attachment uploads', async () => {
+		const bucket = new MemoryBucket();
+		let now = Date.now();
+		const service = new ConversationService(bucket, () => now, { leaseDurationMs: 60_000 });
+		const { id } = await service.create(pid, alice);
+		const prefix = paths.conversationAttachments(pid, alice, id);
+		const put = bucket.put.bind(bucket);
+		vi.spyOn(bucket, 'put').mockImplementation(async (key, bytes, options) => {
+			if (key.startsWith(prefix)) now += 65_000;
+			return put(key, bytes, options);
+		});
+		const saved = await service.send(pid, alice, id, 'Analyze', answer('Ready'), {
+			attachments: [{ name: 'data.csv', mediaType: 'text/csv', data: 'YQ==' }],
+		});
+		expect(messageText(saved.messages.at(-1)!)).toBe('Ready');
+	});
+
 	it('retains readable attachments when the conversation claim was saved but its acknowledgement was lost', async () => {
 		const bucket = new MemoryBucket();
 		const service = new ConversationService(bucket);

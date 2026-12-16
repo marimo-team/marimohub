@@ -133,8 +133,8 @@ export class IdentityService {
 		}
 	}
 
-	async isSuspended(id: UserId): Promise<boolean> {
-		return this.suspensions.get(id);
+	async isSuspended(id: UserId, options?: { fresh?: boolean }): Promise<boolean> {
+		return options?.fresh ? this.loadSuspension(id) : this.suspensions.get(id);
 	}
 
 	async setSuspension(id: UserId, suspended: boolean): Promise<Identity> {

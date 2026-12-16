@@ -1,4 +1,5 @@
-import { mkdtempDisposableSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdtempDisposableSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -62,6 +63,21 @@ describe('local development setup', () => {
 			MARIMOHUB_EXPERIMENTS: '',
 			MARIMOHUB_SECRETS_KEK: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
 		});
+	});
+
+	it('uses a mounted KEK without creating a second key for persistent storage', () => {
+		using context = mkdtempDisposableSync(join(tmpdir(), 'hub-dev-'));
+		const path = join(context.path, 'mounted-key');
+		writeFileSync(path, randomBytes(32).toString('hex'));
+		const env = localDevEnv(
+			{ MARIMOHUB_DEV_PERSIST: 'true', MARIMOHUB_SECRETS_KEK_FILE: path },
+			context.path,
+		);
+		expect(createFromEnv(env).orgIntegrations).toBeDefined();
+		expect(existsSync(join(context.path, 'dev-secrets-kek'))).toBe(false);
+		expect(() => createFromEnv({ ...env, MARIMOHUB_SECRETS_KEK: 'inline' })).toThrow(
+			'Set only one',
+		);
 	});
 
 	it('generates a fresh KEK per process for ephemeral storage', () => {

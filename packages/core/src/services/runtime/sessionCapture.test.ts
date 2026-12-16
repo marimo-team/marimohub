@@ -572,15 +572,23 @@ describe('capture failure diagnostics and recovery', () => {
 		{ maxFiles: 4, maxTotalBytes: 19, status: 'failed' },
 		{ maxFiles: 4, maxTotalBytes: 20, status: 'captured' },
 		{ maxFiles: 4, maxTotalBytes: 20, status: 'captured', mirror: true },
+		{ maxFiles: 4, maxTotalBytes: 21, status: 'failed', retained: true },
+		{ maxFiles: 5, maxTotalBytes: 20, status: 'failed', retained: true },
+		{ maxFiles: 5, maxTotalBytes: 21, status: 'captured', retained: true },
+		{ maxFiles: 3, maxTotalBytes: 20, status: 'failed', prior: 'unchanged' },
+		{ maxFiles: 3, maxTotalBytes: 20, status: 'captured', prior: 'changed' },
 	])(
 		'counts checkpoint overlays in the required workspace budget (%o)',
-		async ({ maxFiles, maxTotalBytes, status, mirror }) => {
+		async ({ maxFiles, maxTotalBytes, status, mirror, retained, prior }) => {
 			const f = await coordinatorFixture();
 			f.prepare.mockResolvedValue({ token: 'checkpoint', directory: '/checkpoint' });
 			await f.instance.writeFiles([
 				{ path: '/checkpoint/notebook.py', content: '# edited' },
-				{ path: '/checkpoint/__marimo__/session/notebook.py.json', content: '{}' },
+				...(prior
+					? []
+					: [{ path: '/checkpoint/__marimo__/session/notebook.py.json', content: '{}' }]),
 			]);
+			if (retained) await f.bucket.put(f.nb.workspaceFile('.venv/data'), '1');
 			if (mirror)
 				await f.instance.writeFiles([
 					{ path: '/workspace/__marimo__/session/notebook.py.json', content: '{"old":1}' },
@@ -589,7 +597,11 @@ describe('capture failure diagnostics and recovery', () => {
 			await f.notebooks.commitSession(
 				f.project.id,
 				f.notebook.id,
-				{ code: '# original', deps: '[project]' },
+				{
+					code: prior === 'unchanged' ? '# edited' : '# original',
+					deps: '[project]',
+					session: prior ? '{}' : undefined,
+				},
 				ACTOR,
 			);
 			const { notebooks } = createServices(f.bucket, undefined, {

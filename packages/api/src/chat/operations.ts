@@ -6,6 +6,7 @@ import {
 	ConversationService,
 } from '@marimo-hub/core/chat';
 import type { ChatUpload, Conversation, PermissionDecision } from '@marimo-hub/core/chat';
+import { withAbortSignal } from '@marimo-hub/core';
 import type { NotebookId } from '@marimo-hub/core';
 import { DomainError, UnavailableError } from '@marimo-hub/core/errors';
 import { DEFAULT_CHAT_CONFIG } from '../context';
@@ -221,14 +222,14 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 			messages: Conversation['messages'],
 			turn: Parameters<Parameters<ConversationService['send']>[4]>[1],
 		) => {
-			input.onStarted?.();
-			const live = registerLiveTurn(pid, cid, controller);
-			const onClientAbort = () =>
-				controller.abort(new UnavailableError('The request was cancelled'));
 			const deadline = Math.max(
 				0,
 				Math.min(taskTimeoutMs, chatPrincipalDeadline(principal) - Date.now()),
 			);
+			input.onStarted?.();
+			const live = registerLiveTurn(pid, cid, controller);
+			const onClientAbort = () =>
+				controller.abort(new UnavailableError('The request was cancelled'));
 			const timer = setTimeout(
 				() => controller.abort(new UnavailableError('The response timed out. Please retry.')),
 				deadline,
@@ -242,12 +243,15 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 				trace = await startChatTrace(deps, pid, cid, principal.id, turn.assistantMessageId);
 				trace?.turnInput(input.resume ? turn.continuation?.task : input.content);
 				signal.throwIfAborted();
-				const notebooks = await deps.services.notebooks.listNotebooks(pid, {
-					subject: principal,
-					policy: deps.policy,
-					resourceSecurity: deps.resourceSecurity,
-				});
-				const current = await service.get(pid, principal.id, cid);
+				const notebooks = await withAbortSignal(
+					deps.services.notebooks.listNotebooks(pid, {
+						subject: principal,
+						policy: deps.policy,
+						resourceSecurity: deps.resourceSecurity,
+					}),
+					signal,
+				);
+				const current = await withAbortSignal(service.get(pid, principal.id, cid), signal);
 				const context = JSON.stringify({
 					project: { name: project.name, description: project.description.slice(0, 2000) },
 					working_notebook: current.working_notebook ?? null,
@@ -268,7 +272,9 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 						deps,
 						model,
 						context,
-						agentContext: await deps.integrations?.resolveAgentContext(pid),
+						agentContext: deps.integrations
+							? await withAbortSignal(deps.integrations.resolveAgentContext(pid), signal)
+							: undefined,
 						readAttachment: (id) => service.attachment(pid, principal.id, cid, id),
 						messages,
 						turn,
@@ -314,7 +320,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 				}
 				// Access may have changed during a long turn; never publish an answer the
 				// caller could no longer have asked for. A fresh scope skips the turn-start context.
-				await authorizeConversation({ ...input, deps: withRequestMemo(deps), signal: undefined });
+				await authorizeConversation({ ...input, deps: withRequestMemo(deps), signal });
 				return parts;
 			} catch (error) {
 				if (turn.stopSignal.aborted || controller.signal.reason instanceof ChatTurnStoppedError)

@@ -15,6 +15,7 @@ import {
 	Millis,
 	NotFoundError,
 	ResourceExhaustedError,
+	UnavailableError,
 	toPublicJobDefinition,
 	withAbortSignal,
 } from '@marimo-hub/core';
@@ -188,8 +189,10 @@ export async function triggerJobRun(
 		const enqueue = async () => {
 			const config = requireJobs(deps);
 			const queueLimit = config.maxQueuedRunsPerJob ?? DEFAULT_MAX_QUEUED_RUNS_PER_JOB;
-			const active = (await deps.services.jobRuns.listActive(project.id)).flatMap(
-				({ marker, run }) => (marker.job_id === job.id && run ? [run] : []),
+			const snapshot = await deps.services.jobRuns.listActiveSnapshot(project.id);
+			if (!snapshot.complete) throw new UnavailableError('Cannot verify the project run queue');
+			const active = snapshot.entries.flatMap(({ marker, run }) =>
+				marker.notebook_id === notebook.id && marker.job_id === job.id && run ? [run] : [],
 			);
 			if (
 				!editor &&

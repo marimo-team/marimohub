@@ -2082,7 +2082,7 @@ async function startNotebookSessionOnce(
 		const [projectNow, meta, failure] = await Promise.all([
 			projects.getProject(pid, { consistency: 'validated' }),
 			notebooks.getNotebookMeta(pid, nid, { consistency: 'validated' }),
-			delegatedPrincipalFailure(deps, user, { freshSuspension: true }),
+			delegatedPrincipalFailure(deps, user),
 		]);
 		if (meta.status === 'deleted' || projectNow.status === 'deleted')
 			throw new NotFoundError('Notebook not found');

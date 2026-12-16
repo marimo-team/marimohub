@@ -488,6 +488,8 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 				});
 			},
 		});
+		// Attachment reads and external tool discovery can outlast the initial authorization.
+		await session.authorizeCall(turnSignal);
 		const result = await agent.stream({ messages: history, abortSignal: turnSignal });
 		const uiStream = toUIMessageStream({
 			stream: result.stream,

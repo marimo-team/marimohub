@@ -291,7 +291,7 @@ export interface K8sClient {
 	 * Read the Pod and create it only if absent; reconcile Service and Ingress routes.
 	 * `createdPod` is false on reconnect, including a create lost to another writer.
 	 */
-	ensure(options: EnsureSandboxOptions): Promise<{ createdPod: boolean }>;
+	ensure(options: EnsureSandboxOptions): Promise<{ createdPod: boolean; uid?: string }>;
 	/** Repair Service/Ingress routing without creating or replacing the Pod. */
 	reconcileRoutes(options: EnsureSandboxOptions): Promise<void>;
 	/** Pod phase + boot timestamps, or `undefined` if the Pod does not exist. */

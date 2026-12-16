@@ -1,5 +1,5 @@
 import { createStateMachine } from '../../fsm';
-import type { RunStatus } from '../../schema';
+import type { RunError, RunStatus } from '../../schema';
 
 // Run lifecycle as a `createStateMachine` config, shared by every writer (the
 // runner, the scheduler's watchdog, the cancel route). Every transition is a CAS
@@ -13,6 +13,10 @@ export type RunEvent =
 	| 'fail'
 	| 'timeout' // the deadline passed (runner-observed or watchdog)
 	| 'cancel';
+
+export function timeoutError(timeoutSeconds: number): RunError {
+	return { code: 'RUN_TIMED_OUT', message: `The run exceeded its ${timeoutSeconds}s timeout` };
+}
 
 export const TERMINAL_RUN_STATUSES = [
 	'succeeded',
