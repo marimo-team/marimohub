@@ -944,8 +944,7 @@ export class NotebookService {
 				} catch (error) {
 					if (!(error instanceof PreconditionFailedError)) throw error;
 					if (recoveryGeneration) await deleteByPrefix(this.bucket, workspace.workspacePrefix);
-					// The winning writer may still be preparing to append. Finish its publication
-					// so an identical create reports conflict only after the notebook is visible.
+					// The other writer may have stored metadata without publishing to the catalog.
 					prepared = await this.bucket.get(nb.meta);
 					if (!prepared) throw new ConflictError('Notebook already exists');
 				}
