@@ -303,6 +303,46 @@ describe('Notebook routes', () => {
 		const create = (title: string, description: string, tags: string[]) =>
 			request('POST', nb(''), { title, description, tags, code: 'import marimo' });
 
+		it('keeps the saved tags and filter results after rejected edits', async () => {
+			const created = await expectOk(
+				await create('Revenue', '', ['finance']),
+				'notebooks.create',
+				201,
+			);
+			const path = nb(`/${created.id}`);
+			const viewer = createTestApi({
+				bucket,
+				userId: uid('user_viewer'),
+				deps: { policy: { defaultRole: 'viewer' } },
+			}).request;
+			await expectError(await viewer('PATCH', path, { tags: [] }), 403, 'FORBIDDEN');
+			for (const tags of [[''], ['a'.repeat(257)], Array.from({ length: 51 }, (_, i) => `t${i}`)]) {
+				await expectError(await request('PATCH', path, { tags }), 422, 'VALIDATION_ERROR');
+			}
+			expect(await expectOk(await request('GET', path))).toMatchObject({
+				meta: { tags: ['finance'] },
+			});
+			expect(await expectPage(await request('GET', nb('?tag=finance')))).toMatchObject([
+				{ id: created.id },
+			]);
+		});
+
+		it('updates exact tag filters when saving the maximum tags and clearing them', async () => {
+			const created = await expectOk(await create('Revenue', '', []), 'notebooks.create', 201);
+			const path = nb(`/${created.id}`);
+			const tags = Array.from({ length: 50 }, (_, i) => `${i}`.padEnd(256, 'a'));
+			expect(await expectOk(await request('PATCH', path, { tags }))).toMatchObject({ tags });
+			const filtered = nb(`?tag=${tags[0]}`);
+			expect(await expectPage(await request('GET', filtered))).toMatchObject([
+				{ id: created.id, tags },
+			]);
+			await expectOk(await request('PATCH', path, { tags: [] }));
+			expect(await expectPage(await request('GET', filtered))).toEqual([]);
+			expect(await expectOk(await request('GET', path))).toMatchObject({
+				meta: { tags: [], title: 'Revenue' },
+			});
+		});
+
 		it('filters by status, exact tag, and case-insensitive title or description text', async () => {
 			const finance = await expectOk(
 				await create('Revenue Review', 'Monthly totals', ['finance']),

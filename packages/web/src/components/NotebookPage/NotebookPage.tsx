@@ -54,6 +54,11 @@ import { NotebookFrame } from './NotebookFrame';
 import { lazyDialog } from '@/components/ui/lazyDialog';
 import { ThumbnailDialog } from '@/components/Notebook/ThumbnailDialog';
 
+const EditNotebookTagsDialog = lazyDialog(async () => {
+	const module = await import('@/components/Notebook/EditNotebookTagsDialog');
+	return { default: module.EditNotebookTagsDialog };
+});
+
 const RenameNotebookDialog = lazyDialog(async () => {
 	const module = await import('@/components/Notebook/RenameNotebookDialog');
 	return { default: module.RenameNotebookDialog };
@@ -122,6 +127,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	const locationTitle = asRecord(location.state)?.title;
 	const notebookTitle =
 		(typeof locationTitle === 'string' ? locationTitle : undefined) ?? target?.title ?? 'Notebook';
+	const tagsModal = useDisclosure();
 	const renameModal = useDisclosure();
 	const thumbnailModal = useDisclosure();
 	// Stop/Restart disconnect everyone using the shared app, so both confirm first.
@@ -489,6 +495,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		openSecondaryFrame,
 		pid,
 		renameModal,
+		tagsModal,
 		thumbnailModal,
 		resolvingMode,
 		restart,
@@ -577,6 +584,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		openSecondaryFrame,
 		pid,
 		renameModal,
+		tagsModal,
 		thumbnailModal,
 		resolvingMode,
 		restart,
@@ -609,9 +617,9 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		users,
 	} = model;
 	const workingBranch = notebook?.source.type === 'git' && !!notebook.source.working_branch;
+	const canEditNotebook = !isApp && canEditProject(model.linkRole ?? null);
 	const canWriteWorkingBranch =
-		!isApp &&
-		canEditProject(model.linkRole ?? null) &&
+		canEditNotebook &&
 		!!sourceProvider &&
 		!!capabilities?.source_control?.working_branch_providers?.includes(sourceProvider);
 	const canReviewPublishRequest = workingBranch ? canWriteWorkingBranch : canOpenChangeRequest;
@@ -646,6 +654,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 						showJobs={!isApp && !!capabilities?.jobs?.available}
 						showPreviews={notebook?.source.type === 'git' && hasNotebookPreviews(capabilities)}
 						onRename={!isApp && !isViewer ? renameModal.open : undefined}
+						onEditTags={canEditNotebook && notebook ? tagsModal.open : undefined}
 						onEditThumbnail={canEditThumbnail ? thumbnailModal.open : undefined}
 					/>
 					{isApp && (
@@ -1003,6 +1012,15 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 					</div>
 					{supportAction}
 				</div>
+			)}
+
+			{canEditNotebook && notebook && (
+				<EditNotebookTagsDialog
+					isOpen={tagsModal.isOpen}
+					onClose={tagsModal.close}
+					projectId={pid!}
+					notebook={notebook.meta}
+				/>
 			)}
 
 			{!isApp && (

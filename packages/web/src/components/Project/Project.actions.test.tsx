@@ -32,7 +32,7 @@ describe('Project — Notebook Actions: configuration', () => {
 		await user.click(screen.getByRole('button', { name: /Notebook actions for/ }));
 		const menu = within(await screen.findByRole('menu'));
 		expect(menu.getByRole('menuitem', { name: 'Version history' })).toBeVisible();
-		for (const name of ['Rename', 'Duplicate', 'Delete', 'Change base image']) {
+		for (const name of ['Rename', 'Edit tags', 'Duplicate', 'Delete', 'Change base image']) {
 			expect(menu.queryByRole('menuitem', { name }) !== null, name).toBe(canEdit);
 		}
 	});
@@ -52,6 +52,7 @@ describe('Project — Notebook Actions: configuration', () => {
 				.map((item) => item.textContent),
 		).toEqual([
 			'Rename',
+			'Edit tags',
 			'Edit thumbnail',
 			'Duplicate',
 			'Move to project…',
