@@ -1423,7 +1423,9 @@ The Node server exports one trace per project chat turn, grouped by conversation
 
 Weave project members can see the rating and hub user ID for turns exported to `/agents/otel/v1/traces`. Ratings save locally before forwarding. A full queue drops the update, and a disabled or changed integration stops forwarding for that turn. Untraced replies and plain OTLP destinations keep ratings local.
 
-By default, each active destination receives potentially sensitive chat messages, system instructions, and tool inputs and outputs. For metadata-only traces across all projects, set `MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT=false` and restart the Node server. Metadata includes timing, models, token counts, tool names, call IDs, and outcomes. [GenAI conventions v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0)
+By default, traces include potentially sensitive messages, system instructions, and tool inputs and outputs. For metadata-only traces across all projects, set `MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT=false` and restart the Node server.
+
+Metadata includes timing, models, token counts, tool names, call IDs, and outcomes. Group `load_agent_skill` spans by `marimohub.skill.name` to count loads per skill, even with content capture off. [GenAI conventions v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0)
 
 A project integration overrides an organization destination of the same name, even if the project integration is disabled.
 

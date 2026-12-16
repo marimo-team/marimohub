@@ -2,6 +2,7 @@ import type { LanguageModelCallStartEvent, LanguageModelCallEndEvent } from 'ai'
 import { redactSecrets } from './toolPreview';
 import { messageText } from '@marimo-hub/core/chat';
 import type { ConversationMessage } from '@marimo-hub/core/chat';
+import { isRecord } from '@marimo-hub/core/validation';
 import type { ProjectId, UserId } from '@marimo-hub/core';
 import type { ApiDeps } from '../context';
 import { listTraceDestinations, queueTraceWork } from './traceDestinations';
@@ -158,6 +159,8 @@ export class ChatTrace {
 			'gen_ai.tool.name': name,
 			'gen_ai.tool.call.id': id,
 		});
+		if (name === 'load_agent_skill' && isRecord(args) && typeof args.name === 'string')
+			span.attributes['marimohub.skill.name'] = args.name;
 		if (this.captureContent) span.attributes['gen_ai.tool.call.arguments'] = encodeContent(args);
 		return (outcome: 'complete' | 'error' | 'uncertain', result?: unknown) => {
 			if (this.captureContent && result !== undefined)
