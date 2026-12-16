@@ -493,6 +493,7 @@ export {
 export {
 	isPastAuthorizationDeadline,
 	SessionService,
+	type InitiatorLimits,
 	type SessionStartupStatus,
 	sessionWorkspaceDir,
 } from './runtime/SessionService';

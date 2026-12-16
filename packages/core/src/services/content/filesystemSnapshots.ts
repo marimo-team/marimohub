@@ -42,6 +42,7 @@ type CreateOrRestoreSandboxOptions = Pick<
 	| 'userHome'
 	| 'sessionIdleTimeoutMs'
 	| 'owner'
+	| 'annotations'
 	| 'notebook'
 	| 'onProgress'
 >;
@@ -106,6 +107,7 @@ export function createOrRestoreSandbox(
 			? { sessionIdleTimeoutMs: options.sessionIdleTimeoutMs }
 			: {}),
 		...(options.owner ? { owner: options.owner } : {}),
+		...(options.annotations ? { annotations: options.annotations } : {}),
 		...(options.notebook ? { notebook: options.notebook } : {}),
 	};
 	// reuse: false — this id is brand new, so the adapter's reconnect lookup can

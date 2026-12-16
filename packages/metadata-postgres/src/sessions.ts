@@ -22,6 +22,7 @@ export async function listSessions(
 		query.expiresBefore ?? null,
 		query.authorizationExpiresBefore ?? null,
 		query.unreclaimedOnly ?? false,
+		...(query.initiatorId ? [query.initiatorId] : []),
 	]);
 	const cursor = decodeCursor(query.cursor, binding);
 	const args: unknown[] = [namespace, cursor?.after ?? ''];
@@ -45,6 +46,10 @@ export async function listSessions(
 			args.push(value);
 			predicates.push(`${column}<hub_metadata.session_time($${args.length})`);
 		}
+	}
+	if (query.initiatorId !== undefined) {
+		args.push(query.initiatorId);
+		predicates.push(`convert_from(body, 'UTF8')::jsonb ->> 'initiator_id' = $${args.length}`);
 	}
 	if (query.unreclaimedOnly)
 		predicates.push('session_sandbox_id IS NOT NULL AND session_reclaimed_at IS NULL');

@@ -31,6 +31,7 @@ import {
 import { Millis, sleep } from '../../duration';
 import { EtagRecordCache } from '../../etagRecordCache';
 import {
+	ResourceExhaustedError,
 	ConflictError,
 	StartupCompletionExpiredError,
 	EditSessionChangedError,
@@ -162,7 +163,13 @@ function runningSession(
 	};
 }
 
+export interface InitiatorLimits {
+	maxNotebooks: number;
+	maxGpuNotebooks: number;
+}
+
 export interface CreateSessionInput {
+	initiatorLimits?: InitiatorLimits;
 	initiator_id?: UserId;
 	origin?: Session['origin'];
 	idle_timeout_ms?: number;
@@ -264,7 +271,10 @@ const byCapOrder = (a: Session, b: Session) =>
 	a.started_at.localeCompare(b.started_at) ||
 	a.session_id.localeCompare(b.session_id);
 
-type ScanScope = Pick<SessionRecordQuery, 'notebookId' | 'userId'>;
+type ScanScope = Pick<
+	SessionRecordQuery,
+	'notebookId' | 'userId' | 'initiatorId' | 'unreclaimedOnly'
+>;
 
 type CapScope = 'user' | 'project';
 
@@ -479,6 +489,43 @@ export class SessionService {
 		return (await this.createSessionWithEtag(input)).value;
 	}
 
+	// An app and an editor for the same notebook share a slot. Count actual
+	// allocations across projects, including those still waiting for teardown.
+	async assertInitiatorCapacity(
+		input: Pick<
+			CreateSessionInput,
+			'session_id' | 'initiator_id' | 'project_id' | 'notebook_id' | 'compute_resources'
+		>,
+		limits: InitiatorLimits,
+	): Promise<void> {
+		const initiatorId = input.initiator_id;
+		if (!initiatorId) throw new ConflictError('Session initiator required');
+		const sessions = await this.scanPrefix(paths.sessionsPrefix, (s) => s, {
+			scope: { initiatorId, unreclaimedOnly: true },
+			invalidRecords: 'throw',
+			filter: (s) =>
+				s.initiator_id === initiatorId &&
+				s.session_id !== input.session_id &&
+				hasUnreclaimedSandbox(s),
+		});
+		const notebooks = new Set<string>();
+		const gpu = new Set<string>();
+		for (const s of sessions) {
+			const key = JSON.stringify([s.project_id, s.notebook_id]);
+			notebooks.add(key);
+			if (s.compute_resources?.gpu) gpu.add(key);
+		}
+		const target = JSON.stringify([input.project_id, input.notebook_id]);
+		if (!notebooks.has(target) && notebooks.size >= limits.maxNotebooks)
+			throw new ResourceExhaustedError(
+				`Running notebook limit reached (${limits.maxNotebooks}). Stop another notebook first.`,
+			);
+		if (input.compute_resources?.gpu && !gpu.has(target) && gpu.size >= limits.maxGpuNotebooks)
+			throw new ResourceExhaustedError(
+				`GPU notebook limit reached (${limits.maxGpuNotebooks}). Stop another GPU notebook first.`,
+			);
+	}
+
 	async createSessionWithEtag(
 		input: CreateSessionInput,
 		admission?: EditorAdmissionPolicy,
@@ -488,6 +535,9 @@ export class SessionService {
 			return this.transactions.run(
 				[
 					metadataScope('user', input.user_id),
+					...(input.initiatorLimits && input.initiator_id
+						? [metadataScope('user', input.initiator_id)]
+						: []),
 					metadataScope('project', input.project_id),
 					metadataScope('notebook', input.project_id, input.notebook_id),
 				],
@@ -521,6 +571,8 @@ export class SessionService {
 						)
 							throw new ConflictError('Session policy changed; retry admission');
 					}
+					if (input.initiatorLimits)
+						await owner.assertInitiatorCapacity(input, input.initiatorLimits);
 					const created = await owner.createSessionWithEtag(stable);
 					if (admission) {
 						for (const cap of admissionCaps('edit', admission)) {

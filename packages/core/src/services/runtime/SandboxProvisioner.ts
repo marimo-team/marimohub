@@ -261,6 +261,7 @@ export interface BucketConfig {
 
 export type BootOptions = Pick<
 	ProvisionOptions,
+	| 'annotations'
 	| 'onProgress'
 	| 'sandboxId'
 	| 'projectId'
@@ -289,6 +290,7 @@ export interface WorkspacePrefetch {
 }
 
 export interface ProvisionOptions {
+	annotations?: Record<string, string>;
 	personalAgentHistory?: {
 		store: Pick<NotebookAgentHistory, 'restoreAndClaim'>;
 		snapshot?: FsSnapshot;
@@ -974,6 +976,7 @@ export class SandboxProvisioner {
 					...(options.userId ? { userId: options.userId } : {}),
 				},
 				notebook: options.notebook,
+				...(options.annotations ? { annotations: options.annotations } : {}),
 			},
 		);
 	}

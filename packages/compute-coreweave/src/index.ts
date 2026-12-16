@@ -328,8 +328,11 @@ const AWS_CONFIG_BOOTSTRAP =
 export function coreWeaveProfileResources(
 	resources: ComputeResources | undefined,
 	base?: ResourceOptions,
+	multiplier = 1,
 ): ResourceOptions | undefined {
 	if (!resources) return base;
+	if (!Number.isSafeInteger(multiplier) || multiplier < 1)
+		throw new RangeError('Profile limit multiplier must be a positive integer');
 	const { cpu, memoryBytes, gpu } = resources;
 	const [type, count = '1'] = gpu?.split(':') ?? [];
 	const allocation = type
@@ -338,14 +341,16 @@ export function coreWeaveProfileResources(
 	if (cpu === undefined && memoryBytes === undefined) {
 		return type ? { ...base, ...allocation } : base;
 	}
-	const values = {
-		...(cpu !== undefined && { cpu: String(cpu) }),
-		...(memoryBytes !== undefined && { memory: `${Math.ceil(memoryBytes / 1024 ** 2)}Mi` }),
-	};
+	const values = (factor: number) => ({
+		...(cpu !== undefined && { cpu: String(cpu * factor) }),
+		...(memoryBytes !== undefined && {
+			memory: `${Math.ceil((memoryBytes * factor) / 1024 ** 2)}Mi`,
+		}),
+	});
 	const { gpu: baseGpu, ...prior } = base ?? {};
 	return {
-		requests: { ...('requests' in prior ? prior.requests : prior), ...values },
-		limits: { ...('limits' in prior ? prior.limits : prior), ...values },
+		requests: { ...('requests' in prior ? prior.requests : prior), ...values(1) },
+		limits: { ...('limits' in prior ? prior.limits : prior), ...values(multiplier) },
 		...(baseGpu && { gpu: baseGpu }),
 		...allocation,
 	};
@@ -423,6 +428,9 @@ export interface CoreWeaveConfig {
 	resolveExposedUrl?: (sandbox: CoreWeaveSandbox, port: number) => Promise<string>;
 	/** Optional CPU/memory request (and limit) for each sandbox. */
 	resources?: ResourceOptions;
+	/** Multiply profile CPU and memory limits without changing placement or GPU count. */
+	profileLimitMultiplier?: number;
+	annotations?: Record<string, string>;
 	/**
 	 * Hard cap on sandbox lifetime. Belt-and-suspenders orphan protection.
 	 * The CoreWeave SDK takes seconds directly (unlike e2b, which wants ms).
@@ -605,7 +613,7 @@ async function waitUntilRunning(
 
 let PROC_SEQ = 0;
 
-function reconnectSandboxId(reference: string, hubId: SandboxId): string | undefined {
+export function reconnectSandboxId(reference: string, hubId: SandboxId): string | undefined {
 	try {
 		if (reference.length > 4096) throw new Error('Reference exceeds size limit');
 		const value: unknown = JSON.parse(reference);
@@ -788,6 +796,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 		logEvent(
 			{
 				event: 'coreweave_ensure',
+				backend_id: sandbox.sandboxId,
 				sandbox_id: this.id,
 				reconnected: !fresh,
 				...(this.reconnectId ? { reconnect_by_reference: true } : {}),
@@ -895,6 +904,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 			containerImage: this.config.image ?? DEFAULT_CONTAINER_IMAGE,
 			services: this.kernelServices(),
 			tags: [this.config.ownerTag ?? DEFAULT_OWNER_TAG, this.idTag],
+			...(this.config.annotations ? { annotations: this.config.annotations } : {}),
 			// Targets the caller's CKS cluster (the SDK co-emits CKS mode).
 			// Without it a v1 create schedules on the managed serverless pool.
 			...(this.config.runnerId ? { runnerIds: [this.config.runnerId] } : {}),
@@ -932,6 +942,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 			...(this.config.resources ? { resources: this.config.resources } : {}),
 			services: this.kernelServices(),
 			tags: [this.config.ownerTag ?? DEFAULT_OWNER_TAG, this.idTag],
+			...(this.config.annotations ? { annotations: this.config.annotations } : {}),
 			...(this.config.runnerId ? { runnerIds: [this.config.runnerId] } : {}),
 			...(this.config.maxLifetimeSeconds
 				? { maxLifetimeSeconds: this.config.maxLifetimeSeconds }
@@ -1812,12 +1823,22 @@ export class CoreWeaveCompute implements SandboxProvider {
 			// bootstrap would abort in-sandbox, after the boot wait.
 			throw new Error('A CoreWeave user-home template is required for personal storage');
 		}
-		const resources = coreWeaveProfileResources(options?.resources, this.config.resources);
+		const resources = coreWeaveProfileResources(
+			options?.resources,
+			this.config.resources,
+			this.config.profileLimitMultiplier,
+		);
 		const config =
-			options?.image || resources !== this.config.resources || options?.userHome
+			options?.annotations ||
+			options?.image ||
+			resources !== this.config.resources ||
+			options?.userHome
 				? {
 						...this.config,
 						...(options?.image ? { image: options.image } : {}),
+						...(options?.annotations
+							? { annotations: { ...this.config.annotations, ...options.annotations } }
+							: {}),
 						...(options?.userHome ? { templateId: this.config.userHomeTemplateId } : {}),
 						resources,
 					}

@@ -3823,3 +3823,23 @@ it('waits for the successful sibling before falling back only the missing receiv
 	await writing;
 	expect(fake.batchWrites.flat()).toEqual(files.slice(0, 128));
 });
+
+it.each([undefined, 'template'])(
+	'passes trusted annotations and separate burst limits through create (%s)',
+	async (templateId) => {
+		const world = makeWorld();
+		const compute = makeCompute(world, { ...baseConfig, templateId, profileLimitMultiplier: 5 });
+		await compute.create(SANDBOX_ID, {
+			annotations: { 'example.org/allocation': 'a' },
+			resources: { cpu: 1.5, memoryBytes: 2 * 1024 ** 3, gpu: 'ANY' },
+		}).ready!();
+		const request = templateId ? world.createdFromTemplate[0].options : world.created[0];
+		expect(request.annotations).toEqual({ 'example.org/allocation': 'a' });
+		expect(request.resources).toEqual({
+			requests: { cpu: '1.5', memory: '2048Mi' },
+			limits: { cpu: '7.5', memory: '10240Mi' },
+			gpu: { count: 1 },
+		});
+		expect(request.tags).toEqual(['marimohub', ID_TAG]);
+	},
+);

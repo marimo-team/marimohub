@@ -371,6 +371,8 @@ export interface SandboxStartupSnapshot extends SandboxStartupProgress {
 }
 
 export interface CreateSandboxOptions {
+	/** Trusted pod annotations for a fresh allocation. Never supplied by the HTTP client. */
+	annotations?: Record<string, string>;
 	/** Best-effort startup updates; adapters may ignore this hook. */
 	onProgress?: (progress: SandboxStartupProgress) => void;
 	notebook?: SandboxNotebook;
