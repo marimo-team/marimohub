@@ -168,7 +168,7 @@ export class RuntimeCaptureClient {
 	// The supervisor atomically journals commit-stop before killing the frozen tree.
 	async hasStopReceipt(token: string): Promise<boolean> {
 		const result = await this.sandbox.readFileBounded?.(
-			this.bridgeDirectory + '/lifecycle/stop.json',
+			`${this.bridgeDirectory}/lifecycle/stop.json`,
 			{ maxBytes: 64 * 1024, timeoutMs: 3000 },
 		);
 		if (!result?.success) return false;

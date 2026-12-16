@@ -854,3 +854,34 @@ it('retries confirmed stop after restart and waits for provider absence across w
 	expect(env.capture).toHaveBeenCalledOnce();
 	expect(env.commitStop).toHaveBeenCalledOnce();
 });
+
+it('does not accept a stop receipt across a racing dirty generation', async () => {
+	const env = await preparedStopFixture();
+	env.commitStop.mockRejectedValue(new RuntimeCaptureError('CAPTURE_UNAVAILABLE'));
+	const pending = await env.retirer.stop(env.requested);
+	vi.spyOn(RuntimeCaptureClient.prototype, 'status').mockRejectedValue(
+		new RuntimeCaptureError('CAPTURE_UNAVAILABLE'),
+	);
+	vi.spyOn(RuntimeCaptureClient.prototype, 'hasStopReceipt').mockImplementationOnce(async () => {
+		await env.sessions.acknowledgeRuntimeSave(env.project.id, pending.session_id);
+		return true;
+	});
+	const result = await env.freshWorker().retirer.stop(pending);
+	expect(result.save_dirty).toBeDefined();
+	expect(result.stop?.outcome).toBe('durable');
+	expect(env.calls.destroy).toBe(0);
+});
+
+it('finishes a lost commit after independent confirmation that compute disappeared', async () => {
+	const env = await preparedStopFixture();
+	env.commitStop.mockRejectedValue(new RuntimeCaptureError('CAPTURE_UNAVAILABLE'));
+	const pending = await env.retirer.stop(env.requested);
+	vi.spyOn(RuntimeCaptureClient.prototype, 'status').mockRejectedValue(
+		new RuntimeCaptureError('CAPTURE_UNAVAILABLE'),
+	);
+	env.instance.isAbsent = async () => true;
+	const result = await env.freshWorker().retirer.stop(pending);
+	expect(result.status).toBe('terminated');
+	expect(result.sandbox_reclaimed_at).toBeDefined();
+	expect(env.calls.destroy).toBe(0);
+});

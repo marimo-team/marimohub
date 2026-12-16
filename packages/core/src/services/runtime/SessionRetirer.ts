@@ -356,10 +356,13 @@ export class SessionRetirer {
 					renewal = undefined;
 				});
 		}, Millis.seconds(30));
-		const update = async (patch: Parameters<SessionService['updateStop']>[2]) => {
+		const update = async (
+			patch: Parameters<SessionService['updateStop']>[2],
+			receiptToken?: string,
+		) => {
 			if (leaseLost) throw new ConflictError('The stop attempt lease was lost');
 			await options.assertOwnership?.();
-			session = await sessions.updateStop(session!, leaseId, patch);
+			session = await sessions.updateStop(session!, leaseId, patch, receiptToken);
 			const stop = session.stop!;
 			if (
 				stop.outcome === 'stopped' ||
@@ -462,8 +465,9 @@ export class SessionRetirer {
 							throw error;
 						}
 					} else {
-						const state = await this.recoverCheckpoint(runtime, session);
-						if (state !== 'stopped') {
+						const state = await this.recoverCheckpoint(runtime, sandbox, stop);
+						if (state === 'missing') return await finishMissingRuntime();
+						if (state === 'running' || state === 'unknown') {
 							await update({
 								outcome: 'retained',
 								runtime_state: state,
@@ -471,7 +475,10 @@ export class SessionRetirer {
 							});
 							return session;
 						}
-						await update({ outcome: 'stopping', runtime_state: 'stopped' });
+						await update(
+							{ outcome: 'stopping', runtime_state: 'stopped' },
+							state === 'receipt' ? stop.runtime_token : undefined,
+						);
 					}
 				} else if (sessionPersistsEdits(session)) {
 					await update({ outcome: 'capturing' });
@@ -595,7 +602,8 @@ export class SessionRetirer {
 					if (error instanceof NotFoundError) return await finishMissingRuntime();
 					throw error;
 				}
-				await this.verifyAbsent(sandbox, session.sandbox_id);
+				if ((await this.providerAbsent(sandbox, session.sandbox_id)) === false)
+					throw new Error('Sandbox deletion is still pending');
 				await update({});
 				await sessions.markSandboxReclaimed(
 					session.project_id,
@@ -642,10 +650,10 @@ export class SessionRetirer {
 		}
 	}
 
-	private async verifyAbsent(sandbox: SandboxInstance, id: NonNullable<Session['sandbox_id']>) {
+	private async providerAbsent(sandbox: SandboxInstance, id: NonNullable<Session['sandbox_id']>) {
 		const compute = this.deps.compute;
 		if (!sandbox.isAbsent && !compute.listActive) return;
-		const absent = await withDeadline(
+		return withDeadline(
 			async () =>
 				sandbox.isAbsent
 					? sandbox.isAbsent()
@@ -655,14 +663,13 @@ export class SessionRetirer {
 				timeoutError: () => new Error('Provider absence check timed out'),
 			},
 		);
-		if (!absent) throw new Error('Sandbox deletion is still pending');
 	}
 
 	private async recoverCheckpoint(
 		runtime: RuntimeCaptureClient,
-		session: Session,
-	): Promise<'running' | 'stopped' | 'unknown'> {
-		const stop = session.stop!;
+		sandbox: SandboxInstance,
+		stop: SessionStopAttempt,
+	): Promise<'stopped' | 'receipt' | 'missing' | 'running' | 'unknown'> {
 		const token = stop.runtime_token!;
 		let state;
 		try {
@@ -671,20 +678,15 @@ export class SessionRetirer {
 				timeoutError: () => new RuntimeCaptureError('CAPTURE_UNAVAILABLE'),
 			});
 		} catch (error) {
-			if (error instanceof NotFoundError) throw new RuntimeMissingError(error.message);
+			if (error instanceof NotFoundError) return 'missing';
 			if (
 				error instanceof RuntimeCaptureError &&
 				error.code === 'CAPTURE_UNAVAILABLE' &&
-				stop.outcome === 'durable' &&
-				stop.runtime_state === 'paused' &&
-				stop.captured_at &&
-				stop.version_id &&
-				!session.save_dirty &&
-				session.last_durable_capture?.at === stop.captured_at &&
-				session.last_durable_capture.version_id === stop.version_id &&
-				(await runtime.hasStopReceipt(token))
-			)
-				return 'stopped';
+				error.runtimeState === 'unknown'
+			) {
+				if (await this.providerAbsent(sandbox, runtime.sandboxId)) return 'missing';
+				if (await runtime.hasStopReceipt(token)) return 'receipt';
+			}
 			throw error;
 		}
 		if (state.token !== token || !['paused', 'stopped'].includes(state.state ?? ''))
