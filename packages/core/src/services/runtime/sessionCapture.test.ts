@@ -20,7 +20,7 @@ import {
 } from '../../testing';
 import { paths } from '../../paths';
 import { MAX_ARTIFACT_BYTES } from '../../constants';
-import { execResult, readFileFailure } from '../../ports/sandbox';
+import { execResult, listFilesFailure, readFileFailure } from '../../ports/sandbox';
 import { SandboxProvisioner } from './SandboxProvisioner';
 
 async function fixture(
@@ -537,6 +537,33 @@ describe('capture failure diagnostics and recovery', () => {
 					.status,
 			).toBe('durable');
 			expect((await f.storedSession()).last_durable_capture).toBeDefined();
+		},
+	);
+
+	it.each([false, true])(
+		'resumes after a required live workspace capture (listing failure: %s)',
+		async (fail) => {
+			const f = await coordinatorFixture();
+			f.prepare.mockResolvedValue({
+				token: 'checkpoint',
+				directory: '/workspace',
+				artifactSizes: { code: 8 },
+			});
+			const list = vi.spyOn(f.instance, 'listFiles');
+			if (fail) list.mockResolvedValue(listFilesFailure('BACKEND_ERROR'));
+			const result = await f.coordinator.capture(f.session, f.instance, {
+				includeWorkspace: 'required',
+			});
+			expect(result).toMatchObject({
+				critical: { status: 'durable' },
+				workspace: { status: fail ? 'failed' : 'captured' },
+				runtimeState: 'running',
+			});
+			expect(list).toHaveBeenCalledBefore(f.resume);
+			expect(f.resume).toHaveBeenCalledOnce();
+			expect(await (await f.bucket.get(f.nb.workspaceFile('data.csv')))?.text()).toBe(
+				fail ? undefined : '1',
+			);
 		},
 	);
 

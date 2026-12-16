@@ -571,3 +571,7 @@ notebook ID per user, authorize each access and manage retention. Hub persists
 workspace edits and checks the initiator on reuse. Isolated sessions omit
 personal homes, editor defaults, project credentials, secondary surfaces and
 filesystem snapshots.
+
+Before copying a live workspace, use `sessionCaptureCoordinator(deps).capture`
+with `includeWorkspace: 'required'`. Check for both a durable notebook and a
+captured workspace. File reads can fail even when notebook publication succeeds.

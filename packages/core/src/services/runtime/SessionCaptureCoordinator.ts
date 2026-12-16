@@ -39,7 +39,8 @@ export class SessionCaptureCoordinator {
 		sandbox: SandboxInstance,
 		options: {
 			retainRuntime?: boolean;
-			includeWorkspace?: boolean;
+			/** 'required' captures the paused workspace and reports incomplete reads as failures. */
+			includeWorkspace?: boolean | 'required';
 			assertOwnership?: () => Promise<void>;
 			stopLease?: { attemptId: string; leaseId: string };
 		} = {},
@@ -126,15 +127,16 @@ export class SessionCaptureCoordinator {
 					// The page is optional. Its capture must never fail the save.
 				}
 			}
+			const requireWorkspace =
+				options.includeWorkspace === 'required' ||
+				(options.retainRuntime && session.stop?.require_workspace);
+			const background = !options.retainRuntime && !requireWorkspace;
 			checkpoint = await telemetry.time('prepare', () =>
-				runtime!.prepare(workdir, entry, notebooks.htmlSnapshots, {
-					background: !options.retainRuntime,
-				}),
+				runtime!.prepare(workdir, entry, notebooks.htmlSnapshots, { background }),
 			);
 			// The paused workspace and immutable checkpoint have disjoint output paths.
 			// Join both before releasing the checkpoint. Background saves resume early.
-			const requiredWorkspaceDir =
-				options.retainRuntime && session.stop?.require_workspace ? workdir : undefined;
+			const requiredWorkspaceDir = requireWorkspace ? workdir : undefined;
 			const result = await new SandboxProvisioner(compute).captureSessionResult(
 				sandbox,
 				notebooks,
@@ -152,7 +154,7 @@ export class SessionCaptureCoordinator {
 					telemetry,
 					publicationToken,
 					// A background save must not keep the kernel frozen through bucket and catalog writes.
-					onArtifactsRead: options.retainRuntime ? undefined : resume,
+					onArtifactsRead: background ? resume : undefined,
 					...(sessions.supportsAtomicMetadata && (!options.assertOwnership || options.stopLease)
 						? { publicationAuthority: { session, stopLease: options.stopLease } }
 						: {}),
