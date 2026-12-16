@@ -2,6 +2,7 @@ import {
 	DEFAULT_SANDBOX_STARTUP_TIMEOUT_MS,
 	ResourceExhaustedError,
 	deferOrAwait,
+	noopMetrics,
 	startupFailure,
 } from '@marimo-hub/core';
 import type { Session } from '@marimo-hub/core';
@@ -84,6 +85,7 @@ export class SessionStartMetrics {
 			this.finish(result.status === 'running' ? 'success' : 'failure');
 			return;
 		}
+		if (!deps.metrics || deps.metrics === noopMetrics) return;
 		const initial = this.reused;
 		const deadline =
 			performance.now() + (deps.sandbox.startupTimeoutMs || DEFAULT_SANDBOX_STARTUP_TIMEOUT_MS);
