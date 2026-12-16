@@ -167,6 +167,8 @@ Never select bucket mode as an outage fallback against stale metadata.
 Only config imports the PostgreSQL adapter. Core services use `HubStorage` and metadata ports.
 The logical bucket routes keys through a versioned placement manifest. Unknown keys and backend control records fail closed.
 Embedding hosts can store sanitized editor preferences at `user-configs/{user_id}/marimo.toml` in the logical bucket. These files stay in artifact storage. The host owns user authorization and TOML validation. User IDs use 1–128 ASCII letters, digits, underscores or hyphens.
+
+Hosts can retain private source at `retained-source/{project_id}/{notebook_id}/notebook.py` using valid Hub IDs. Only this file is classified as an artifact. Project and notebook cleanup leave it intact. The host must restrict bucket access, enforce retention and expiry, and keep this prefix out of download and preview routes.
 External adapters need placement rules and owner schemas. SQL reads never fall back to old bucket metadata.
 
 Each SQL operation holds a shared advisory lock on its namespace until its transaction ends. Freeze and activation take the same lock exclusively. Reads therefore take no row lock and assign no transaction ID.

@@ -22,6 +22,27 @@ describe('logical storage', () => {
 		expect(() => logicalBucket.get('user-configs/user_1/unknown')).toThrow('Unclassified');
 	});
 
+	it('routes only retained source for valid project and notebook IDs to artifacts', async () => {
+		const { raw, logicalBucket, metadata } = fixture();
+		const prefix = 'retained-source/proj-0123456789abcdef';
+		for (const id of ['nb_legacy', 'nb-0123456789abcdef']) {
+			const key = `${prefix}/${id}/notebook.py`;
+			await logicalBucket.put(key, 'source', { onlyIfNotExists: true });
+			expect(await (await raw.get(key))?.text()).toBe('source');
+			expect(await metadata.head(key)).toBeNull();
+			await logicalBucket.delete(key);
+			expect(await raw.head(key)).toBeNull();
+		}
+		for (const key of [
+			'retained-source/../nb_legacy/notebook.py',
+			`${prefix}/../notebook.py`,
+			`${prefix}/nb_legacy/data.csv`,
+			`${prefix}/nb_legacy/sub/notebook.py`,
+		]) {
+			expect(() => logicalBucket.get(key)).toThrow('Unclassified');
+		}
+	});
+
 	it('preserves bucket-only identity and arbitrary keys', async () => {
 		const bucket = new MemoryBucket();
 		const storage = bucketStorage(bucket);
