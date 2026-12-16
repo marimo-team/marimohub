@@ -446,40 +446,20 @@ export class SessionRetirer {
 					await update({ outcome: 'stopping' });
 				} else if (session.stop!.runtime_token) {
 					const stop = session.stop!;
-					if (stop.outcome === 'stopping' && stop.runtime_state === 'stopped') {
-						// The bridge may no longer exist. Resolve only the original allocation.
-						try {
-							if (this.deps.compute.connectExisting) {
-								await withDeadline<unknown>(
-									sandbox.ready
-										? sandbox.ready()
-										: sandbox.exec('true', { timeout: Millis.seconds(3) }),
-									{
-										timeoutMs: Millis.seconds(5),
-										timeoutError: () => new Error('Stop reconnect timed out'),
-									},
-								);
-							}
-						} catch (error) {
-							if (error instanceof NotFoundError) return await finishMissingRuntime();
-							throw error;
-						}
-					} else {
-						const state = await this.recoverCheckpoint(runtime, sandbox, stop);
-						if (state === 'missing') return await finishMissingRuntime();
-						if (state === 'running' || state === 'unknown') {
-							await update({
-								outcome: 'retained',
-								runtime_state: state,
-								failure: { code: 'CAPTURE_EXPIRED', retryable: true },
-							});
-							return session;
-						}
-						await update(
-							{ outcome: 'stopping', runtime_state: 'stopped' },
-							state === 'receipt' ? stop.runtime_token : undefined,
-						);
+					const state = await this.recoverCheckpoint(runtime, sandbox, stop);
+					if (state === 'missing') return await finishMissingRuntime();
+					if (state === 'running' || state === 'unknown') {
+						await update({
+							outcome: 'retained',
+							runtime_state: state,
+							failure: { code: 'CAPTURE_EXPIRED', retryable: true },
+						});
+						return session;
 					}
+					await update(
+						{ outcome: 'stopping', runtime_state: 'stopped' },
+						state === 'receipt' ? stop.runtime_token : undefined,
+					);
 				} else if (sessionPersistsEdits(session)) {
 					await update({ outcome: 'capturing' });
 					await fencePublication();
@@ -671,11 +651,12 @@ export class SessionRetirer {
 		stop: SessionStopAttempt,
 	): Promise<'stopped' | 'receipt' | 'missing' | 'running' | 'unknown'> {
 		const token = stop.runtime_token!;
+		const confirmed = stop.outcome === 'stopping' && stop.runtime_state === 'stopped';
 		let state;
 		try {
 			state = await withDeadline(runtime.status(), {
 				timeoutMs: Millis.seconds(10),
-				timeoutError: () => new RuntimeCaptureError('CAPTURE_UNAVAILABLE'),
+				timeoutError: () => new Error('Stop recovery status timed out'),
 			});
 		} catch (error) {
 			if (error instanceof NotFoundError) return 'missing';
@@ -684,6 +665,9 @@ export class SessionRetirer {
 				error.code === 'CAPTURE_UNAVAILABLE' &&
 				error.runtimeState === 'unknown'
 			) {
+				// A confirmed stop survives bridge loss, but never overrides a live
+				// response identifying different writers.
+				if (confirmed) return 'stopped';
 				if (await this.providerAbsent(sandbox, runtime.sandboxId)) return 'missing';
 				if (await runtime.hasStopReceipt(token)) return 'receipt';
 			}
@@ -691,7 +675,8 @@ export class SessionRetirer {
 		}
 		if (state.token !== token || !['paused', 'stopped'].includes(state.state ?? ''))
 			return state.state === 'running' ? 'running' : 'unknown';
-		await runtime.commitStop({ token, directory: stop.runtime_directory! });
+		if (!confirmed || state.state !== 'stopped')
+			await runtime.commitStop({ token, directory: stop.runtime_directory! });
 		return 'stopped';
 	}
 

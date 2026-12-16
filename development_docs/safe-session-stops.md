@@ -111,7 +111,9 @@ If lifecycle status is unavailable, recovery requires the supervisor's matching
 `stop.json` and the same durable capture time and version, with no newer dirty save.
 Source visibility alone cannot authorize destruction. Missing or unreadable receipts
 leave the attempt pending. Once the Hub records stopped writers, retries can finish
-provider cleanup without the bridge. An asynchronous delete still needs provider
+provider cleanup if the bridge reports capture unavailable. A timed-out probe
+stays pending and a conflicting live checkpoint blocks cleanup.
+An asynchronous delete still needs provider
 confirmation before the Hub releases ownership.
 
 For the deployment and backup rules, see

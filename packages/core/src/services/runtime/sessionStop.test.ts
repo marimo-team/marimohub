@@ -885,3 +885,26 @@ it('finishes a lost commit after independent confirmation that compute disappear
 	expect(result.sandbox_reclaimed_at).toBeDefined();
 	expect(env.calls.destroy).toBe(0);
 });
+
+it('leaves a stalled recovery pending and releases the lease for a fresh status check', async () => {
+	const env = await preparedStopFixture();
+	vi.spyOn(env.instance, 'destroy').mockRejectedValueOnce(new Error('delete failed'));
+	const pending = await env.retirer.stop(env.requested);
+	const late = Promise.withResolvers<{ ok: true; state: string; token: string }>();
+	vi.spyOn(RuntimeCaptureClient.prototype, 'status')
+		.mockReturnValueOnce(late.promise)
+		.mockResolvedValue({ ok: true, state: 'stopped', token: env.checkpoint.token });
+	vi.useFakeTimers();
+	try {
+		const retry = env.freshWorker().retirer.stop(pending);
+		await vi.advanceTimersByTimeAsync(10000);
+		expect((await retry).sandbox_reclaimed_at).toBeUndefined();
+		late.resolve({ ok: true, state: 'paused', token: crypto.randomUUID() });
+		expect(env.calls.destroy).toBe(0);
+		const recovered = await env.freshWorker().retirer.stop(pending);
+		expect(recovered.status).toBe('terminated');
+		expect(env.calls.destroy).toBe(1);
+	} finally {
+		vi.useRealTimers();
+	}
+});
