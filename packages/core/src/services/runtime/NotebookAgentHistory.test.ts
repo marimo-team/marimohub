@@ -64,8 +64,10 @@ it('restores only the same notebook and user and fences a displaced editor', asy
 	for (const ignored of [
 		{ ...owner, editor_sandbox_sharing: 'shared' as const },
 		{ ...owner, ephemeral: true },
+		{ ...owner, isolated_editor: true as const },
 	]) {
 		await history.restoreAndClaim(ignored, instance, workspace);
+		await history.save(ignored, instance, 'checkpoint');
 	}
 	expect((await bucket.list()).objects).toHaveLength(0);
 	await restore(owner);

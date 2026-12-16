@@ -16,7 +16,12 @@ export type {
 } from './context';
 export { DEFAULT_CHAT_CONFIG, DEFAULT_JOBS_CONFIG } from './context';
 export { resolveJobSandboxEnv } from './sandboxEnv';
-export { createApp, assertProjectRole, sizedJsonResponses } from './shared';
+export {
+	createApp,
+	assertProjectRole,
+	sessionCaptureCoordinator,
+	sizedJsonResponses,
+} from './shared';
 export { scheduleProjectAlert } from './notifications';
 export {
 	authorizeProxyRequest,
