@@ -204,7 +204,7 @@ export function startMaintenance(
 					proposal_payloads_pruned: proposalPayloadsPruned,
 					working_branch_payloads_pruned: workingBranchPayloadsPruned,
 					invite_rows_claimed: inviteRowsClaimed,
-					orphans_reaped: reconcile.skipped ? null : reconcile.orphansReaped,
+					orphans_reaped: reconcile.orphansReaped,
 				};
 			},
 			onSuccess: (counts) => {

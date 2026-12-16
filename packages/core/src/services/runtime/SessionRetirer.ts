@@ -284,28 +284,33 @@ export class SessionRetirer {
 					token: session.stop.runtime_token,
 					directory: session.stop.runtime_directory!,
 				});
-			if ((await runtime.status()).state === 'running')
-				return await this.deps.sessions.confirmRetainedRuntimeResumed(session);
+			if ((await runtime.status()).state !== 'running') return session;
 		} catch (error) {
 			// Provider-confirmed absence: `stop` fences publication before releasing ownership.
 			if (error instanceof NotFoundError) return this.stopMissingRetained(session);
-			/* The runtime watchdog remains responsible for an unconfirmed pause. */
+			// The runtime watchdog remains responsible for an unconfirmed pause.
+			return session;
 		}
-		return session;
+		return this.deps.sessions.confirmRetainedRuntimeResumed(session);
 	}
 
 	private async stopMissingRetained(session: Session): Promise<Session> {
+		const retry = retryStopRequest(session.stop!);
 		const requested = await this.requestStop(session, {
 			trigger: 'reconcile',
-			...retryStopRequest(session.stop!),
+			eligibility: session,
+			...retry,
 		});
-		return this.stop(requested);
+		if (requested.stop?.request_key !== retry.key) return requested;
+		return this.stop(requested, { sandboxGone: true });
 	}
 
 	async stop(
 		selected: Session,
 		options: {
 			preserveEditorClaim?: boolean;
+			/** Provider-confirmed absence for this stop attempt only. */
+			sandboxGone?: boolean;
 			replacement?: boolean;
 			assertOwnership?: () => Promise<void>;
 			thumbnail?: ThumbnailPolicy;
@@ -390,6 +395,7 @@ export class SessionRetirer {
 		};
 		try {
 			if (!session.sandbox_reclaimed_at && session.sandbox_id) {
+				if (options.sandboxGone) return await finishMissingRuntime();
 				let sandbox: ReturnType<SandboxProvider['create']>;
 				try {
 					sandbox =
@@ -582,7 +588,8 @@ export class SessionRetirer {
 					if (error instanceof NotFoundError) return await finishMissingRuntime();
 					throw error;
 				}
-				if ((await this.providerAbsent(sandbox, session.sandbox_id)) === false)
+				const absent = await this.providerAbsent(sandbox, session.sandbox_id);
+				if (absent === false || (sandbox.isAbsent && absent !== true))
 					throw new Error('Sandbox deletion is still pending');
 				await update({});
 				await sessions.markSandboxReclaimed(
@@ -902,11 +909,49 @@ export class SessionRetirer {
 		};
 		let blocked = reclaimBlockedReason(session, now, options);
 		const stop = session.sandbox_reclaimed_at ? undefined : session.stop;
-		const retry = requestedBy && isRetainedStop(stop) ? stop : undefined;
+		let confirmedAbsent = sandboxGone;
+		let retry = requestedBy && isRetainedStop(stop) ? stop : undefined;
+		let existing: SandboxInstance | undefined;
+		// A resumed runtime can disappear after a failed save. Its recorded state
+		// is not provider evidence, and enumeration may be unavailable.
+		if (
+			!requestedBy &&
+			!sandboxGone &&
+			session.status === 'expired' &&
+			session.sandbox_id &&
+			isRetainedStop(stop)
+		) {
+			try {
+				existing = reconnectSessionSandbox(
+					this.deps.compute,
+					session,
+					this.deps.metrics,
+					'teardown',
+				);
+				if (existing?.isAbsent) {
+					const absent = await this.providerAbsent(existing, session.sandbox_id);
+					if (typeof absent !== 'boolean') return this.skipReclaim(session, 'attachment_failed');
+					if (absent) confirmedAbsent = true;
+					else if (
+						stop.runtime_state === 'running' &&
+						stop.failure?.retryable !== false &&
+						!blocked &&
+						reclaimCaptures(session, now, options) &&
+						(await this.deps.sessions.ownsEditorClaim(session))
+					) {
+						// Automatic retries must observe an idle editor and save again.
+						options.requireIdle = true;
+						retry = stop;
+					}
+				}
+			} catch {
+				return this.skipReclaim(session, 'attachment_failed');
+			}
+		}
 		if (stop && !retry) {
 			if (requestedBy && blocked) return this.skipReclaim(session, blocked);
 			if (isRetainedStop(stop)) {
-				const reconciled = sandboxGone
+				const reconciled = confirmedAbsent
 					? await this.stopMissingRetained(session)
 					: await this.reconcileRetained(session);
 				if (reconciled.stop?.outcome === 'stopped') return { reclaimed: true, saved: false };
@@ -929,8 +974,7 @@ export class SessionRetirer {
 		}
 		const capture = reclaimCaptures(session, now, options);
 		const probe = reclaimProbes(session, now, options);
-		let existing: ReturnType<SandboxProvider['create']> | undefined;
-		if ((capture || probe) && session.sandbox_id) {
+		if (!existing && (capture || probe) && session.sandbox_id) {
 			// create().read/exec may launch a replacement when the original is gone.
 			try {
 				existing = reconnectSessionSandbox(
@@ -965,8 +1009,10 @@ export class SessionRetirer {
 				);
 			} catch (error) {
 				if (!(error instanceof NotFoundError)) throw error;
+				if (retry) return this.skipReclaim(session, 'kernel_unreachable');
 				return this.destroyForReclaim(session, existing);
 			}
+			if (retry && active === null) return this.skipReclaim(session, 'kernel_unreachable');
 			if (active !== null && active > 0) {
 				await this.deps.sessions.clearReclaimProbeFailure(session);
 				return this.skipReclaim(session, 'kernel_active');
@@ -978,7 +1024,7 @@ export class SessionRetirer {
 				? await this.requestStop(session, {
 						trigger: 'reconcile',
 						requestedBy,
-						...(retryRequest && { ...retryRequest, force: save === false }),
+						...(retryRequest && { ...retryRequest, eligibility: session, force: save === false }),
 						unreachableEditorGraceMs: active === null ? UNREACHABLE_EDITOR_GRACE_MS : undefined,
 					})
 				: undefined;
