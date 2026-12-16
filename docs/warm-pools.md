@@ -66,12 +66,14 @@ The test creates billable sandboxes, reconnects through another provider instanc
 
 Warm claims and maintenance health checks run two deadlines in sequence:
 
-1. Reconnect to the existing sandbox: five seconds.
+1. Reconnect to the existing sandbox within two seconds for a claim or five seconds for a maintenance check.
 2. Run `true` to check command execution: two seconds. This deadline starts after the reconnect succeeds.
 
-A readiness check therefore takes at most seven seconds.
+The combined probe budgets are four seconds for a claim and seven seconds for maintenance.
 Initial sandbox creation uses the configured creation deadline, not the reconnect deadline.
-A failed claim retires the member and falls back to a cold launch, so an unhealthy member delays session start by up to seven seconds.
+Before cold fallback, the Hub records the failed claim as retiring and allows 250 ms for provider cleanup.
+Maintenance retries unfinished cleanup against the original sandbox ID.
+Admission, storage, cold boot and kernel port readiness take additional time.
 A health check retires the member at once when the provider reports the sandbox missing or in a terminal state. A paused or still-booting sandbox counts as a transient failure.
 A check also retires the member at once when `true` exits with a failure.
 After any other reconnect or command failure, including a timeout, the check keeps the member and tries again five minutes later.
