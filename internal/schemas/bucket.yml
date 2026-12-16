@@ -8583,6 +8583,9 @@ components:
           type: string
         initiator_id:
           type: string
+        isolated_editor:
+          type: boolean
+          const: true
         status:
           type: string
           enum:

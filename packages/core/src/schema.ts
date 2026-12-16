@@ -1102,6 +1102,8 @@ export const SessionSchema = z.looseObject({
 	project_id: ProjectIdSchema,
 	user_id: UserIdSchema,
 	initiator_id: UserIdSchema.optional(),
+	/** Host-owned, persistent workspace without personal or project credentials. */
+	isolated_editor: z.literal(true).optional(),
 	status: z.enum(SESSION_STATUSES),
 	started_at: utcTimestamp(),
 	last_heartbeat: utcTimestamp(),

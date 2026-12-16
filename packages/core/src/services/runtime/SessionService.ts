@@ -171,6 +171,7 @@ export interface InitiatorLimits {
 export interface CreateSessionInput {
 	initiatorLimits?: InitiatorLimits;
 	initiator_id?: UserId;
+	isolated_editor?: true;
 	origin?: Session['origin'];
 	idle_timeout_ms?: number;
 	notebook_id: NotebookId;
@@ -631,6 +632,7 @@ export class SessionService {
 			project_id: input.project_id,
 			user_id: input.user_id,
 			...(input.initiator_id !== undefined && { initiator_id: input.initiator_id }),
+			...(input.isolated_editor && { isolated_editor: true as const }),
 			status: 'starting',
 			status_changed_at: now,
 			started_at: now,

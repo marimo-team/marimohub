@@ -1230,6 +1230,19 @@ describe('SessionRetirer', () => {
 		expect((await sessions.getSession(projectId, session.session_id)).status).toBe('terminating');
 	});
 
+	it('saves isolated notebook edits without retaining the sandbox filesystem', async () => {
+		const { instance, calls } = makeFakeSandbox();
+		const compute = snapshotProvider(instance);
+		const snapshot = vi.spyOn(compute, 'captureSnapshot');
+		const session = await persistentSession({ isolated_editor: true, initiator_id: uid('alice') });
+		await sessions.beginTerminating(projectId, session.session_id);
+		await retirer(compute).retire(session, { thumbnail: 'skip' });
+
+		expect(notebooks.commitSession).toHaveBeenCalledOnce();
+		expect(snapshot).not.toHaveBeenCalled();
+		expect(calls.destroy).toBe(1);
+	});
+
 	it('captures an owner-scoped filesystem snapshot during takeover', async () => {
 		const thumbnail = vi.spyOn(thumbnailCapture, 'captureThumbnail');
 		const { instance, calls } = makeFakeSandbox();

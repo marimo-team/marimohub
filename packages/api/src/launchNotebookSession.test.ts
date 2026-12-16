@@ -18,7 +18,7 @@ import {
 	uid,
 } from '@marimo-hub/core/testing';
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
-import { createInitializedBucket, makeTestDeps } from './testing';
+import { createInitializedBucket, makeTestDeps, makeTestWif } from './testing';
 import { launchNotebookSession } from './launchNotebookSession';
 import { startNotebookSession } from './routes/sessionStart';
 
@@ -217,6 +217,78 @@ it.each(['edit', 'app'] as const)(
 		);
 	},
 );
+
+it('keeps an isolated host workspace writable without injecting editor or project credentials', async () => {
+	const { input, calls, sessions } = await fixture();
+	const resolve = vi.fn(() => ({ key: 'personal', path: '/mnt/home' }));
+	const exchange = vi.fn(async () => ({ accessKeyId: 'AK', secretAccessKey: 'SK' }));
+	input.deps.wif = makeTestWif({ defaultEnabled: true, exchange });
+	input.deps.sandbox.userHome = { resolve };
+	const preferences = vi.fn(() => ({ display: { default_width: 'full' } }));
+	const request = {
+		...input,
+		isolatedEditor: true,
+		initiatorId: uid('first'),
+		hostIntegrations: [{ editor: { config: preferences, env: { PERSONAL: 'secret' } } }],
+	};
+	const first = await launchNotebookSession(request);
+	await first.completion;
+	const stored = await sessions.getSession(input.pid, first.session_id);
+	expect(stored).toMatchObject({
+		isolated_editor: true,
+		initiator_id: uid('first'),
+		editor_sandbox_sharing: 'exclusive',
+		restricted_viewer_credentials: true,
+	});
+	expect(stored.ephemeral).toBeFalsy();
+	expect(stored.publish_request_key_hash).toBeUndefined();
+	expect(exchange).not.toHaveBeenCalled();
+	expect(resolve).not.toHaveBeenCalled();
+	expect(preferences).not.toHaveBeenCalled();
+	expect(Object.assign({}, ...calls.setEnvVars)).not.toHaveProperty('PERSONAL');
+	await expect(
+		launchNotebookSession({ ...request, initiatorId: uid('second') }),
+	).rejects.toMatchObject({ status: 403 });
+	await expect(launchNotebookSession(input)).rejects.toMatchObject({ status: 403 });
+	const reused = await launchNotebookSession(request);
+	expect(reused).toMatchObject({ session_id: first.session_id, reused: true });
+	await reused.completion;
+});
+
+it('does not reuse an ordinary editor when an isolated host workspace is requested', async () => {
+	const { input, sessions } = await fixture();
+	const request = { ...input, initiatorId: uid('first') };
+	const first = await launchNotebookSession(request);
+	await first.completion;
+	await expect(launchNotebookSession({ ...request, isolatedEditor: true })).rejects.toMatchObject({
+		status: 403,
+	});
+	expect((await sessions.getSession(input.pid, first.session_id)).status).toBe('running');
+});
+
+it('rejects incompatible isolated launches before starting compute', async () => {
+	const { input, sessions } = await fixture();
+	const isolated = { ...input, isolatedEditor: true };
+	await expect(launchNotebookSession(isolated)).rejects.toMatchObject({ status: 400 });
+	for (const body of [{ mode: 'app' }, { edit_intent: 'temporary' }] as const) {
+		await expect(
+			launchNotebookSession({ ...isolated, body, initiatorId: uid('first') }),
+		).rejects.toMatchObject({ status: 400 });
+	}
+	await expect(
+		launchNotebookSession({
+			...isolated,
+			initiatorId: uid('first'),
+			body: { mode: 'edit', surfaces: ['opencode'] },
+		}),
+	).rejects.toMatchObject({ status: 403 });
+	const user = { ...input.user, id: uid('editor') };
+	await input.deps.services.projects.addMember(input.pid, { user_id: user.id }, 'editor', ACTOR);
+	await expect(
+		launchNotebookSession({ ...isolated, user, initiatorId: user.id }),
+	).rejects.toMatchObject({ status: 403 });
+	expect(await sessions.listSessions()).toHaveLength(0);
+});
 
 it.each(['edit', 'app'] as const)(
 	'provisions the host-selected %s profile from its allowlist',

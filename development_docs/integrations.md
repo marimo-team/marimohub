@@ -565,3 +565,10 @@ Only a new persistent editor receives the `editor` contributions. Config callbac
 can fetch preferences concurrently during provisioning. Reusing a running session
 keeps the original settings. Keep credentials and personal data out of shared CSS
 and environment defaults.
+
+When users share a project principal, the host can launch an edit with
+`isolatedEditor: true` and `initiatorId` as the project owner. Give each initiator
+a dedicated local notebook. The host controls access and retention. Workspace edits
+persist, but personal homes, editor defaults, project credentials, secondary
+surfaces and full filesystem snapshots are disabled. Only the same initiator can
+reuse that isolated editor.

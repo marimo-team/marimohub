@@ -26,6 +26,18 @@ export interface SessionActor {
  */
 export type SessionAction = 'attach' | 'stop' | 'surface';
 
+/** The session fields admission decisions read. */
+export type SessionAdmissionRecord = Pick<
+	Session,
+	| 'mode'
+	| 'ephemeral'
+	| 'isolated_editor'
+	| 'user_id'
+	| 'editor_sandbox_sharing'
+	| 'restricted_viewer_credentials'
+	| 'personal_oauth'
+>;
+
 /**
  * May the actor START a session of `mode`? Editor+ always; a viewer exactly
  * when the deployment's viewer tier grants the mode (`VIEWER_SESSION_MODES`).
@@ -54,15 +66,7 @@ export function canStartSessionMode(
 export function sessionCan(
 	action: SessionAction,
 	actor: SessionActor,
-	session: Pick<
-		Session,
-		| 'mode'
-		| 'ephemeral'
-		| 'user_id'
-		| 'editor_sandbox_sharing'
-		| 'restricted_viewer_credentials'
-		| 'personal_oauth'
-	>,
+	session: SessionAdmissionRecord,
 ): boolean {
 	if (
 		action !== 'stop' &&
@@ -71,7 +75,12 @@ export function sessionCan(
 	)
 		return false;
 	if (action === 'surface') {
-		if (!roleAtLeast(actor.role, 'editor') || sessionMode(session) !== 'edit') return false;
+		if (
+			session.isolated_editor ||
+			!roleAtLeast(actor.role, 'editor') ||
+			sessionMode(session) !== 'edit'
+		)
+			return false;
 		return sessionCan('attach', actor, session);
 	}
 	if (roleAtLeast(actor.role, 'editor')) {
@@ -110,15 +119,7 @@ export function isPersonalOAuthCredential(kind: CredentialKind | undefined): boo
 /** Both grants at once — the `can` object shipped on every session response. */
 export function sessionGrants(
 	actor: SessionActor,
-	session: Pick<
-		Session,
-		| 'mode'
-		| 'ephemeral'
-		| 'user_id'
-		| 'editor_sandbox_sharing'
-		| 'restricted_viewer_credentials'
-		| 'personal_oauth'
-	>,
+	session: SessionAdmissionRecord,
 ): { attach: boolean; stop: boolean; surface: boolean } {
 	return {
 		attach: sessionCan('attach', actor, session),

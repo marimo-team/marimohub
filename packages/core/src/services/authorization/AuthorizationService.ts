@@ -30,14 +30,14 @@ import type {
 import type { ResourceSecurityLabels } from '../../securityLabels';
 import { MAX_SECURITY_COMPARTMENTS, SECURITY_LABEL_TOKEN } from '../../securityLabels';
 import type { EditorSandboxSharing, Role, SessionMode, ViewerMode } from '../../constants';
-import type { Project, Session } from '../../schema';
+import type { Project } from '../../schema';
 import {
 	serviceAccountGrantAllowsAction,
 	tokenGrantAllowsAction,
 	tokenGrantAllowsProject,
 } from '../../tokenGrants';
 import { canStartSessionMode, sessionCan } from '../runtime/sessionAuthz';
-import type { SessionAction } from '../runtime/sessionAuthz';
+import type { SessionAction, SessionAdmissionRecord } from '../runtime/sessionAuthz';
 import { ACTION_RULES } from './actions';
 
 import type {
@@ -76,16 +76,7 @@ export type AuthorizationPolicy = AuthzPolicy & {
  */
 export type AuthorizationSubject = AuthSubject | AuthenticatedPrincipal;
 
-/** The session fields admission decisions read. */
-export type SessionAdmissionRecord = Pick<
-	Session,
-	| 'mode'
-	| 'ephemeral'
-	| 'user_id'
-	| 'editor_sandbox_sharing'
-	| 'restricted_viewer_credentials'
-	| 'personal_oauth'
->;
+export type { SessionAdmissionRecord } from '../runtime/sessionAuthz';
 
 /**
  * Optional notebook security-label override carried alongside a project-scoped

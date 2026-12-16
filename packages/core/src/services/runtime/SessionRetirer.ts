@@ -1048,6 +1048,7 @@ export class SessionRetirer {
 				Math.min(thumbnailDeadlineAt ?? Infinity, this.deps.thumbnailDeadline?.() ?? Infinity),
 			);
 		}
+		if (session.isolated_editor) return;
 		await captureFilesystemSnapshot(
 			this.deps.compute,
 			this.deps.notebooks,

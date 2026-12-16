@@ -747,8 +747,10 @@ export async function authorizeSessionStart(
 	mode: SessionMode,
 	deps: AuthzDeps,
 	notebookLabels: ResourceSecurityLabels | null = null,
+	isolatedEditor = false,
 ): Promise<{
 	role: Role | null;
+	isolatedEditor: boolean;
 	ephemeral: boolean;
 	profileOverrideEligible: boolean;
 	restrictedViewerCredentials: boolean;
@@ -771,6 +773,8 @@ export async function authorizeSessionStart(
 		}
 		throw new ForbiddenError(`Requires 'editor' role on project ${project.id}`);
 	}
+	if (isolatedEditor && project.owner !== user.id)
+		throw new ForbiddenError('Isolated editors require a project owner');
 	const ephemeral = role === 'viewer' && MODE_POLICY[mode].viewerSession === 'ephemeral';
 	return {
 		role,
@@ -780,7 +784,8 @@ export async function authorizeSessionStart(
 		// must provision identically no matter who starts it. Only a viewer's own
 		// ephemeral throwaway is forced onto the deployment default.
 		profileOverrideEligible: !ephemeral,
-		restrictedViewerCredentials: ephemeral,
+		isolatedEditor,
+		restrictedViewerCredentials: ephemeral || isolatedEditor,
 		...(decision.subjectContextExpiresAt !== undefined
 			? { subjectContextExpiresAt: decision.subjectContextExpiresAt }
 			: {}),
@@ -793,9 +798,16 @@ async function recheckSessionAuthorization(
 	mode: SessionMode,
 	deps: AuthzDeps,
 	labels: ResourceSecurityLabels | null,
-	expected: { ephemeral: boolean; restrictedViewerCredentials: boolean },
+	expected: { ephemeral: boolean; restrictedViewerCredentials: boolean; isolatedEditor: boolean },
 ) {
-	const current = await authorizeSessionStart(project, user, mode, deps, labels);
+	const current = await authorizeSessionStart(
+		project,
+		user,
+		mode,
+		deps,
+		labels,
+		expected.isolatedEditor,
+	);
 	if (
 		current.ephemeral !== expected.ephemeral ||
 		current.restrictedViewerCredentials !== expected.restrictedViewerCredentials
@@ -1612,6 +1624,7 @@ async function validateStartupCompletion(
 		notebook.security_labels ?? null,
 		{
 			ephemeral: false,
+			isolatedEditor: !!session.isolated_editor,
 			restrictedViewerCredentials: !!session.restricted_viewer_credentials,
 		},
 	);
@@ -1711,6 +1724,8 @@ export interface NotebookSessionLaunch {
 	/** Only a trusted embedding host may set limits and creation metadata. */
 	initiatorLimits?: InitiatorLimits;
 	sandboxAnnotations?: (sessionId: SessionId) => Record<string, string>;
+	/** Dedicated local notebook per initiator. Persist its workspace without granting credentials. */
+	isolatedEditor?: boolean;
 	deps: ResolvedApiDeps;
 	user: AuthenticatedPrincipal;
 	pid: ProjectId;
@@ -1836,6 +1851,10 @@ async function startNotebookSessionOnce(
 	const { deps, user, pid, nid, body, request } = input;
 	const { sessions, projects, notebooks } = deps.services;
 	const mode: SessionMode = body?.mode ?? 'edit';
+	const isolatedEditor = input.isolatedEditor === true;
+	if (isolatedEditor && (!input.initiatorId || mode !== 'edit' || body?.edit_intent)) {
+		throw new BadRequestError('Isolated editors require a persistent edit and an initiator');
+	}
 	const lifetime = input.lifetime;
 	if (lifetime) {
 		const policy = deps.sandbox.sessionLifetime;
@@ -1872,7 +1891,7 @@ async function startNotebookSessionOnce(
 	if (project.status === 'deleted') {
 		throw new NotFoundError(`Project ${pid} not found`);
 	}
-	let authorization = await authorizeSessionStart(project, user, mode, deps);
+	let authorization = await authorizeSessionStart(project, user, mode, deps, null, isolatedEditor);
 	const appUser = authorization.role === 'app-user';
 	if (
 		appUser &&
@@ -1893,6 +1912,8 @@ async function startNotebookSessionOnce(
 	)
 		throw new NotFoundError('Notebook not found');
 	const isPreview = !!notebook.meta.preview;
+	if (isolatedEditor && (isPreview || notebook.source.type !== 'local'))
+		throw new BadRequestError('Isolated editors require a local notebook');
 	if (notebook.meta.status === 'deleted') {
 		throw new NotFoundError(`Notebook ${nid} not found`);
 	}
@@ -1903,6 +1924,7 @@ async function startNotebookSessionOnce(
 			mode,
 			deps,
 			notebook.meta.security_labels,
+			isolatedEditor,
 		);
 	}
 	const previewRecord = isPreview
@@ -1956,9 +1978,10 @@ async function startNotebookSessionOnce(
 		);
 	}
 	input.onAuthorized?.();
-	const sharing = isPreview
-		? 'exclusive'
-		: effectiveEditorSharing(existingEditorClaim, deps.policy.editorSandboxSharing);
+	const sharing =
+		isPreview || isolatedEditor
+			? 'exclusive'
+			: effectiveEditorSharing(existingEditorClaim, deps.policy.editorSandboxSharing);
 	const replacingAfterTakeover =
 		existingEditorClaim?.transfer?.phase === 'ready' &&
 		existingEditorClaim.transfer.requested_by === user.id;
@@ -1983,6 +2006,7 @@ async function startNotebookSessionOnce(
 		sessionGrantsFor(project, user, session, deps, notebook.meta.security_labels ?? null);
 	const surfaceGrantRead = grants({
 		mode,
+		isolated_editor: isolatedEditor || undefined,
 		ephemeral,
 		user_id: user.id,
 		editor_sandbox_sharing: sharing,
@@ -2019,7 +2043,7 @@ async function startNotebookSessionOnce(
 		);
 	const readRestoreSnapshot = () =>
 		// A restored filesystem boots the captured editor image.
-		!appImage && !ephemeral && workspacePolicy.restoreFilesystemSnapshot
+		!appImage && !ephemeral && !isolatedEditor && workspacePolicy.restoreFilesystemSnapshot
 			? resolveRestoreSnapshot(compute, notebooks, pid, nid, {
 					sharing: mode === 'edit' ? sharing : 'shared',
 					userId: user.id,
@@ -2049,10 +2073,14 @@ async function startNotebookSessionOnce(
 			throw new NotFoundError('Notebook not found');
 		assertStartupWorkspace(meta, notebook.meta);
 		if (failure) throw new ForbiddenError(`Session authorization is ${failure}`);
-		await recheckSessionAuthorization(projectNow, user, mode, fresh, meta.security_labels ?? null, {
-			ephemeral: authorization.ephemeral,
-			restrictedViewerCredentials: authorization.restrictedViewerCredentials,
-		});
+		await recheckSessionAuthorization(
+			projectNow,
+			user,
+			mode,
+			fresh,
+			meta.security_labels ?? null,
+			authorization,
+		);
 		const can = await sessionGrantsFor(
 			projectNow,
 			user,
@@ -2098,6 +2126,7 @@ async function startNotebookSessionOnce(
 		surfaceConfig(deps, id);
 	}
 	const userHome =
+		!isolatedEditor &&
 		!isPreview &&
 		mode === 'edit' &&
 		sharing === 'exclusive' &&
@@ -2107,6 +2136,11 @@ async function startNotebookSessionOnce(
 	const profileOverrideEligible = authorization.profileOverrideEligible;
 	const restrictedViewerCredentials = authorization.restrictedViewerCredentials;
 	const authorizeReuse = (session: Session) => {
+		if (
+			!!session.isolated_editor !== isolatedEditor ||
+			(isolatedEditor && session.initiator_id !== input.initiatorId)
+		)
+			throw new ForbiddenError('The editor belongs to a different launch context');
 		assertEditorCredential(session, user);
 		return authorizationExpiresAt
 			? sessions.tightenAuthorizationDeadline(pid, session.session_id, authorizationExpiresAt)
@@ -2427,7 +2461,11 @@ async function startNotebookSessionOnce(
 	let workspacePrefetch: ReturnType<SandboxProvisioner['prefetchWorkspace']> | undefined;
 	let publicationReady = mode !== 'edit' || ephemeral || notebook.source.type !== 'local';
 	const publishRequestKey =
-		mode === 'edit' && !ephemeral && !origin && supportsSandboxPublishRequest(deps, notebook.source)
+		mode === 'edit' &&
+		!ephemeral &&
+		!isolatedEditor &&
+		!origin &&
+		supportsSandboxPublishRequest(deps, notebook.source)
 			? `${PUBLISH_REQUEST_KEY_PREFIX}${crypto.randomUUID()}`
 			: undefined;
 	const kernelAuthToken = sandbox.auth === 'on' ? createKernelAuthToken() : undefined;
@@ -2551,7 +2589,10 @@ async function startNotebookSessionOnce(
 			});
 
 		const host = input.hostIntegrations?.length
-			? composeHostIntegrations(input.hostIntegrations, mode === 'edit' && !ephemeral)
+			? composeHostIntegrations(
+					input.hostIntegrations,
+					mode === 'edit' && !ephemeral && !isolatedEditor,
+				)
 			: undefined;
 		const resolveMarimoConfigEnv = async () => {
 			const contributors: MarimoConfigContributor[] = [marimoNotebookDefaults];
@@ -2565,7 +2606,7 @@ async function startNotebookSessionOnce(
 					file_browser: { folders: [{ path: userHome.path, name: 'Personal files' }] },
 				}));
 			}
-			if (MODE_POLICY[mode].injectEditorConfig && deps.ai) {
+			if (MODE_POLICY[mode].injectEditorConfig && !isolatedEditor && deps.ai) {
 				try {
 					const token = await mintAiSessionToken(
 						deps.ai.signingSecret,
@@ -2649,7 +2690,7 @@ async function startNotebookSessionOnce(
 				}),
 			);
 			const gitIdentity =
-				mode === 'edit' && sandbox.gitIdentity === 'user'
+				mode === 'edit' && !isolatedEditor && sandbox.gitIdentity === 'user'
 					? deps.services.identities.get(user.id).then((identity) => {
 							return {
 								name: identity?.name ?? user.name ?? user.email,
@@ -2753,10 +2794,9 @@ async function startNotebookSessionOnce(
 			entryNotebook: workspacePolicy.entryNotebook,
 			launchStrategy: envResolution!.launchStrategy,
 			launchMode: mode,
-			// Viewer sandboxes copy files: mounts expose bucket credentials and write
-			// through to the source, bypassing persistence guards and racing editors.
+			// A mount exposes bucket credentials and writes through to the source.
 			workspaceLoadMode:
-				ephemeral || MODE_POLICY[mode].workspaceLoad === 'copy-only'
+				isolatedEditor || ephemeral || MODE_POLICY[mode].workspaceLoad === 'copy-only'
 					? 'copy-only'
 					: workspacePolicy.loadMode,
 			workspacePrefix,
@@ -2888,6 +2928,7 @@ async function startNotebookSessionOnce(
 							user_id: user.id,
 							initiator_id: input.initiatorId,
 							initiatorLimits: input.initiatorLimits,
+							isolated_editor: isolatedEditor || undefined,
 							sandbox_id: sandboxId,
 							kernel_auth_token: kernelAuthToken,
 							personal_oauth: personalOAuth ? true : undefined,
@@ -3313,10 +3354,7 @@ async function startNotebookSessionOnce(
 					mode,
 					deps,
 					rechecks.notebook.security_labels ?? null,
-					{
-						ephemeral: authorization.ephemeral,
-						restrictedViewerCredentials,
-					},
+					authorization,
 				);
 			})
 			.step('app_pool_complete', async () => {

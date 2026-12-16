@@ -7,7 +7,7 @@ type EditorConfig = (id: SessionId) => Config | Promise<Config>;
 export interface HostIntegration {
 	css?: string;
 	env?: Readonly<Record<string, string>>;
-	/** Only for new, persistent editors. Never evaluated for apps or temporary sessions. */
+	/** Only for new persistent editors without isolation. */
 	editor?: {
 		env?: Readonly<Record<string, string>>;
 		config?: EditorConfig;
@@ -18,7 +18,7 @@ export interface HostIntegration {
 // Leave reads lazy until provisioning starts alongside the sandbox boot.
 export function composeHostIntegrations(
 	integrations: readonly HostIntegration[],
-	persistentEditor: boolean,
+	includeEditorDefaults: boolean,
 ) {
 	const css: string[] = [];
 	const configs: EditorConfig[] = [];
@@ -26,7 +26,7 @@ export function composeHostIntegrations(
 	Object.setPrototypeOf(env, null);
 	for (const integration of integrations) {
 		if (integration.css) css.push(integration.css);
-		const editor = persistentEditor ? integration.editor : undefined;
+		const editor = includeEditorDefaults ? integration.editor : undefined;
 		Object.assign(env, integration.env, editor?.env);
 		if (editor?.config) configs.push(editor.config);
 	}

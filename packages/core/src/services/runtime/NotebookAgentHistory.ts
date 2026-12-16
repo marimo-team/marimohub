@@ -49,7 +49,11 @@ export const AgentHistoryRecordSchema = z.object({
 const MAX_TRANSFER_OUTPUT_BYTES = 32 * 1024 * 1024;
 
 function persistsPersonalHistory(session: Session) {
-	return session.editor_sandbox_sharing === 'exclusive' && sessionPersistsEdits(session);
+	return (
+		!session.isolated_editor &&
+		session.editor_sandbox_sharing === 'exclusive' &&
+		sessionPersistsEdits(session)
+	);
 }
 
 function historyKey(session: Session) {
