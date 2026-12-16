@@ -205,6 +205,72 @@ describe('capture preparation', () => {
 		);
 	});
 
+	it.each(['success', 'status failure', 'stale generation'] as const)(
+		'checks runtime status during a pending save page read before pausing (%s)',
+		async (outcome) => {
+			const f = await pageFixture();
+			f.prepare.mockRestore();
+			f.resume.mockRestore();
+			const dirty = await f.sessions.acknowledgeRuntimeSave(f.project.id, f.session.session_id);
+			const page = Promise.withResolvers<string | undefined>();
+			const reading = Promise.withResolvers<void>();
+			f.capture.mockImplementationOnce(() => {
+				reading.resolve();
+				return page.promise;
+			});
+			const requests: Record<string, unknown>[] = [];
+			f.instance.requestLifecycle = async (_, request) => {
+				requests.push(request);
+				if (request.action === 'status') {
+					if (outcome === 'status failure') throw new Error('disconnected');
+					return JSON.stringify({ ok: true, generation: 7 });
+				}
+				if (request.action === 'prepare') {
+					if (outcome === 'stale generation')
+						return JSON.stringify({ ok: false, code: 'CAPTURE_EXPIRED' });
+					return JSON.stringify({
+						ok: true,
+						state: 'paused',
+						token: request.token,
+						checkpoint: '/checkpoint',
+						artifact_sizes: { code: 8 },
+					});
+				}
+				return JSON.stringify({ ok: true, state: 'running' });
+			};
+			f.instance.readFilesBounded = async (paths) =>
+				paths.map((_, i) =>
+					i === 0 ? { success: true, content: '# edited' } : readFileFailure('NOT_FOUND'),
+				);
+			const pending = f.coordinator.capture(dirty, f.instance, { includeWorkspace: false });
+			await reading.promise;
+			const newer = await f.sessions.acknowledgeRuntimeSave(f.project.id, f.session.session_id);
+			const beforePage = [...requests];
+			page.resolve(await serializedEditorPage('# edited'));
+			const result = await pending;
+			expect(beforePage).toEqual([{ action: 'status' }]);
+			if (outcome === 'status failure') expect(requests).toHaveLength(1);
+			else
+				expect(requests).toMatchObject([
+					{ action: 'status' },
+					{ action: 'prepare', generation: 7, background: true },
+					{ action: 'abort', token: requests[1].token },
+				]);
+			expect((await f.storedSession()).save_dirty).toEqual(newer.save_dirty);
+			if (outcome === 'success') {
+				expect(result.critical.status).toBe('durable');
+				expect((await f.notebooks.getEditorPage(f.project.id, f.notebook.id))?.page.html).toBe(
+					'<html></html>',
+				);
+			} else {
+				expect(result.critical).toMatchObject({ status: 'failed', retryable: true });
+				expect(await f.notebooks.getNotebookContent(f.project.id, f.notebook.id)).toBe(
+					'# original',
+				);
+			}
+		},
+	);
+
 	it('keeps the published page while the source is unchanged', async () => {
 		const f = await pageFixture();
 		await f.coordinator.capture(f.session, f.instance);
