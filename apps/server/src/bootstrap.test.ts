@@ -1337,6 +1337,22 @@ describe('bootstrap', () => {
 		);
 	});
 
+	it('exits before serving and redacts both sources of conflicting S3 credentials', async () => {
+		const harness = makeHarness(deps);
+		const env = {
+			...BASE_ENV,
+			MARIMOHUB_STORAGE_S3_SECRET_ACCESS_KEY: 'private-inline-key',
+			MARIMOHUB_STORAGE_S3_SECRET_ACCESS_KEY_FILE: '/run/secrets/private-path',
+		};
+		await bootstrap(env, { ...harness.overrides, createDeps: undefined });
+		expect(harness.exit).toHaveBeenCalledWith(1);
+		expect(harness.serveFn).not.toHaveBeenCalled();
+		const output = vi.mocked(console.error).mock.calls.flat().join(' ');
+		expect(output).toContain('MARIMOHUB_STORAGE_S3_SECRET_ACCESS_KEY_FILE');
+		expect(output).not.toContain('private-inline-key');
+		expect(output).not.toContain('private-path');
+	});
+
 	it('awaits asynchronous dependency creation before serving', async () => {
 		const harness = makeHarness(deps);
 		harness.createDeps.mockImplementationOnce(async () => deps);

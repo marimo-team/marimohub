@@ -10,6 +10,7 @@ import { parseBool, parseEnumOr, parseIntEnv, requiredVar } from './env';
 import type { Env } from './env';
 import { ConfigError } from './errors';
 import type { LoadedAdapterLibraries } from './library';
+import { resolveSecretFiles } from './secretFiles';
 import { CONFIG_SPEC } from './spec';
 
 const STORAGE_CONFIG = CONFIG_SPEC.find((g) => g.selector === 'MARIMOHUB_STORAGE_BACKEND');
@@ -34,33 +35,26 @@ export function storageBackend(env: Env): string {
 	);
 }
 
-function s3Credentials(env: Env) {
-	return env.MARIMOHUB_STORAGE_S3_ACCESS_KEY_ID && env.MARIMOHUB_STORAGE_S3_SECRET_ACCESS_KEY
-		? {
-				accessKeyId: env.MARIMOHUB_STORAGE_S3_ACCESS_KEY_ID,
-				secretAccessKey: env.MARIMOHUB_STORAGE_S3_SECRET_ACCESS_KEY,
-			}
-		: undefined;
+function s3Credentials(env: Env, target: 'storage' | 'sandbox') {
+	const accessKeyId = env.MARIMOHUB_STORAGE_S3_ACCESS_KEY_ID;
+	const secretAccessKey = env.MARIMOHUB_STORAGE_S3_SECRET_ACCESS_KEY;
+	if (accessKeyId && secretAccessKey) return { accessKeyId, secretAccessKey };
+	if (target === 'sandbox' || (!accessKeyId && !secretAccessKey)) return;
+	// Partial credentials would silently select a different identity via the AWS SDK.
+	throw new ConfigError(
+		'Partial S3 credentials: set both MARIMOHUB_STORAGE_S3_ACCESS_KEY_ID and ' +
+			'MARIMOHUB_STORAGE_S3_SECRET_ACCESS_KEY, or neither to use the AWS credential chain.',
+		{ variable: 'MARIMOHUB_STORAGE_S3_ACCESS_KEY_ID', docs: 'docs/configuration.md#storage' },
+	);
 }
 
-export function makeStorage(env: Env, libraries?: LoadedAdapterLibraries): Bucket {
+// Recovery commands construct storage directly, outside createFromEnv.
+export function makeStorage(input: Env, libraries?: LoadedAdapterLibraries): Bucket {
+	const env = resolveSecretFiles(input, (id) => id.startsWith('MARIMOHUB_STORAGE_'));
 	const backend = storageBackend(env);
 	switch (backend) {
 		case 's3': {
-			// Static creds are all-or-nothing. If only one half is set, silently
-			// dropping it (and falling back to the ambient AWS chain — a different
-			// identity) is a misconfiguration that fails in confusing ways at runtime.
-			// Fail closed at boot instead.
-			if (
-				Boolean(env.MARIMOHUB_STORAGE_S3_ACCESS_KEY_ID) !==
-				Boolean(env.MARIMOHUB_STORAGE_S3_SECRET_ACCESS_KEY)
-			) {
-				throw new ConfigError(
-					'Partial S3 credentials: set BOTH MARIMOHUB_STORAGE_S3_ACCESS_KEY_ID and ' +
-						'MARIMOHUB_STORAGE_S3_SECRET_ACCESS_KEY, or neither (to use the ambient AWS credential chain).',
-					{ variable: 'MARIMOHUB_STORAGE_S3_ACCESS_KEY_ID', docs: 'docs/configuration.md#storage' },
-				);
-			}
+			const credentials = s3Credentials(env, 'storage');
 			const maxSockets = parseIntEnv(env, 'MARIMOHUB_STORAGE_S3_MAX_SOCKETS');
 			if (maxSockets !== undefined && (!Number.isSafeInteger(maxSockets) || maxSockets < 1)) {
 				throw new ConfigError('MARIMOHUB_STORAGE_S3_MAX_SOCKETS must be a positive safe integer', {
@@ -76,7 +70,7 @@ export function makeStorage(env: Env, libraries?: LoadedAdapterLibraries): Bucke
 				}),
 				endpoint: env.MARIMOHUB_STORAGE_S3_ENDPOINT,
 				region: env.MARIMOHUB_STORAGE_S3_REGION,
-				credentials: s3Credentials(env),
+				credentials,
 				forcePathStyle: parseBool(env, 'MARIMOHUB_STORAGE_S3_FORCE_PATH_STYLE'),
 			});
 		}
@@ -183,11 +177,12 @@ export function makeStorage(env: Env, libraries?: LoadedAdapterLibraries): Bucke
 }
 
 /** The S3 connection info a sandbox uses to read/write notebook files. */
-export function makeSandboxBucketConfig(env: Env): BucketConfig {
+export function makeSandboxBucketConfig(input: Env): BucketConfig {
+	const env = resolveSecretFiles(input, (id) => id.startsWith('MARIMOHUB_STORAGE_S3_'));
 	return {
 		name: env.MARIMOHUB_STORAGE_S3_BUCKET ?? '',
 		endpoint: env.MARIMOHUB_STORAGE_S3_ENDPOINT ?? '',
 		...(storageBackend(env) === 'library' ? { mountable: false } : {}),
-		credentials: s3Credentials(env),
+		credentials: s3Credentials(env, 'sandbox'),
 	};
 }

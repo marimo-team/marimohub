@@ -12,7 +12,7 @@ description: Authoritative generated reference for every marimohub configuration
 
 Every marimohub configuration variable, grouped by category and backend. A category can use a selector or document variables that apply together. Notifications use a comma-separated backend list for fan-out.
 
-🔒 marks a sensitive value (a secret).
+🔒 marks a secret. On the Node server and in admin commands, append `_FILE` to the variable name to supply a file path instead of a value. Set only one form. Use a nonblank UTF-8 file. marimohub strips one trailing newline (LF or CRLF) at startup. Restart after rotation.
 
 ## Theme
 

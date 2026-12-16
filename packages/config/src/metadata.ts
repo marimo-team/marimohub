@@ -18,6 +18,7 @@ import {
 import { UnavailableError } from '@marimo-hub/core/errors';
 import { createLogicalStorage } from '@marimo-hub/core/storage/logical-bucket';
 import { classifyMetadataKey } from '@marimo-hub/core/storage/metadata-keys';
+import { resolveSecretFiles } from './secretFiles';
 import { ConfigError } from './errors';
 import type { Env } from './env';
 import { parseBool, parseEnumOr, requiredVar } from './env';
@@ -77,7 +78,8 @@ export function metadataPostgresUrl(
 	variable: string,
 	required = false,
 ): string | undefined {
-	const value = required ? requiredVar(env, variable, {}) : env[variable];
+	const resolved = resolveSecretFiles(env, (id) => id === variable);
+	const value = required ? requiredVar(resolved, variable, {}) : resolved[variable];
 	if (!value) return undefined;
 	let url: URL;
 	try {

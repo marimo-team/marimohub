@@ -3099,9 +3099,14 @@ See the [secret-source guide](./integration-secrets.md).`,
 	},
 ];
 
-/** Every env-var id the registry declares (backend vars only, no selectors). */
-export const CONFIG_VAR_IDS: ReadonlySet<string> = new Set(
-	CONFIG_SPEC.flatMap((g) => g.backends.flatMap((b) => b.vars.map((v) => v.id))),
+const configVars = CONFIG_SPEC.flatMap((group) =>
+	group.backends.flatMap((backend) => backend.vars),
+);
+
+export const CONFIG_VAR_IDS: ReadonlySet<string> = new Set(configVars.map((v) => v.id));
+
+export const CONFIG_SECRET_FILES: ReadonlyMap<string, string> = new Map(
+	configVars.filter((v) => v.secret).map((v) => [`${v.id}_FILE`, v.id]),
 );
 
 /** The `*_BACKEND` selector ids the registry declares. */
@@ -3109,11 +3114,8 @@ export const CONFIG_SELECTOR_IDS: ReadonlySet<string> = new Set(
 	CONFIG_SPEC.map((g) => g.selector).filter(Boolean),
 );
 
-/**
- * Every env-var id the docs cover — backend vars plus selectors. The drift test
- * asserts this equals the set of `MARIMOHUB_*`/`PORT` literals the wiring reads.
- */
 export const CONFIG_DOCUMENTED_IDS: ReadonlySet<string> = new Set([
 	...CONFIG_SELECTOR_IDS,
 	...CONFIG_VAR_IDS,
+	...CONFIG_SECRET_FILES.keys(),
 ]);
