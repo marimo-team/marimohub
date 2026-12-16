@@ -1,5 +1,5 @@
 import { RuntimeCaptureClient } from './runtimeCapture';
-import { execResult, readFileFailure } from '../../ports/sandbox';
+import { execResult, listFilesFailure, readFileFailure } from '../../ports/sandbox';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNotebookId, createProjectId, createSandboxId, createVersionId } from '../../ids';
 import { NotFoundError, SessionPersistenceRequiredError } from '../../errors';
@@ -10,6 +10,7 @@ import {
 	ACTOR,
 	fakeComputeFrom,
 	makeFakeSandbox as makeEmptySandbox,
+	makeFsSandbox,
 	makeLocalSource,
 	makeNotebookMeta,
 	makeSession,
@@ -199,6 +200,40 @@ describe('SessionRetirer', () => {
 		expect(create).toHaveBeenCalledOnce();
 		expect(calls.destroy).toBe(1);
 	});
+
+	it.each(['retire', 'takeover'] as const)(
+		'retains the editor on an incomplete required workspace listing during %s',
+		async (operation) => {
+			const { instance, calls } = makeFsSandbox({
+				files: { 'notebook.py': '# saved', 'data.csv': 'new' },
+			});
+			vi.spyOn(instance, 'listFiles').mockResolvedValue(listFilesFailure());
+			const service = new SessionRetirer({
+				sessions,
+				notebooks,
+				compute: fakeComputeFrom(instance),
+				bucket,
+				persistWorkspace: 'workspace',
+				requireWorkspaceOnStop: true,
+			});
+			const session = await persistentSession();
+			if (operation === 'takeover') {
+				await reserveTakeover(session, 'workspace-retry');
+				await expect(
+					service.retireForTakeover(session, uid('user_01HXY00000000000000000001')),
+				).rejects.toThrow('The editor could not be saved and remains retained');
+			} else {
+				await expect(service.retire(session, { thumbnail: 'skip' })).rejects.toBeInstanceOf(
+					SessionPersistenceRequiredError,
+				);
+			}
+			expect(calls.destroy).toBe(0);
+			expect((await sessions.getSession(projectId, session.session_id)).stop).toMatchObject({
+				outcome: 'retained',
+				failure: { code: 'WORKSPACE_CAPTURE_FAILED' },
+			});
+		},
+	);
 
 	it('uses the persisted reference for capture and destruction', async () => {
 		const { instance, calls } = makeFakeSandbox();

@@ -35,7 +35,12 @@ import type { MemoryBucket } from '@marimo-hub/core/testing';
 import { createApi } from './createApi';
 import { createInitializedBucket, makeTestDeps } from './testing';
 import { mcpTokenBindings } from './testing/mcp';
-import { authorizeProxyRequest, forwardHttp, sandboxProxyMiddleware } from './sandboxProxy';
+import {
+	authorizeProxyRequest,
+	authorizeProxyUpgrade,
+	forwardHttp,
+	sandboxProxyMiddleware,
+} from './sandboxProxy';
 
 const SECRET = 'a-test-signing-secret-at-least-32-bytes-long!!';
 const STRANGER = uid('user_stranger');
@@ -286,10 +291,16 @@ describe('authorizeProxyRequest', () => {
 			try {
 				await authorizeProxyRequest(proxyRequest(), d);
 				clock.mockReturnValue(now + 999);
-				await authorizeProxyRequest(proxyRequest(), d);
+				expect(await authorizeProxyUpgrade(proxyRequest(), d)).toMatchObject({
+					kind: 'forward',
+					authorizationDeadline: now + 1000,
+				});
 				expect(sessionReads()).toBe(1);
 				clock.mockReturnValue(now + 1000);
-				await authorizeProxyRequest(proxyRequest(), d);
+				expect(await authorizeProxyRequest(proxyRequest(), d)).toMatchObject({
+					kind: 'reject',
+					status: 401,
+				});
 				expect(sessionReads()).toBe(2);
 			} finally {
 				clock.mockRestore();

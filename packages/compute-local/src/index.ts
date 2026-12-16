@@ -387,7 +387,7 @@ class LocalSandboxInstance implements SandboxInstance {
 		this.assertActive();
 		if (this.initialized) await stat(this.root);
 		else {
-			await mkdir(this.root, { recursive: true });
+			await this.trackWrite(mkdir(this.root, { recursive: true }));
 			this.initialized = true;
 		}
 		this.assertActive();
@@ -509,16 +509,14 @@ class LocalSandboxInstance implements SandboxInstance {
 		);
 	}
 	async *readFileStream(p: string, size: number) {
-		yield* readBinaryFile(['python3'], await this.streamPath(p), size);
+		const target = await this.streamPath(p);
+		this.assertActive();
+		yield* readBinaryFile(['python3'], target, size);
 	}
 	async writeFileStream(p: string, chunks: AsyncIterable<Uint8Array>, size: number) {
-		const pending = writeBinaryFile(['python3'], await this.streamPath(p), chunks, size);
-		this.pendingWrites.add(pending);
-		try {
-			await pending;
-		} finally {
-			this.pendingWrites.delete(pending);
-		}
+		const target = await this.streamPath(p);
+		this.assertActive();
+		await this.trackWrite(writeBinaryFile(['python3'], target, chunks, size));
 	}
 	async readFileBounded(p: string, options: BoundedReadOptions): Promise<ReadFileResult> {
 		let mapped: string;
@@ -602,6 +600,10 @@ class LocalSandboxInstance implements SandboxInstance {
 			// `encoding` applies to string content only; bytes are written verbatim.
 			await writeFile(abs, f.content, typeof f.content === 'string' ? 'utf-8' : null);
 		});
+		await this.trackWrite(pending);
+	}
+
+	private async trackWrite(pending: Promise<unknown>): Promise<void> {
 		this.pendingWrites.add(pending);
 		try {
 			await pending;

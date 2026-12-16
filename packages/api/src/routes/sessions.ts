@@ -982,9 +982,10 @@ async function retireSelectedSession(
 	const { sessions } = deps.services;
 	const { project_id: pid, notebook_id: nid, session_id: sid } = selected;
 	if (sessionPersistsEdits(selected)) {
-		const requested = await sessions.requestStop(pid, sid);
+		const retirer = sessionRetirer(deps);
+		const requested = await retirer.requestStop(selected);
 		if (options.wait) {
-			const result = await sessionRetirer(deps).stop(requested);
+			const result = await retirer.stop(requested);
 			if (result.stop?.outcome !== 'stopped' && !result.sandbox_reclaimed_at)
 				throw new SessionPersistenceRequiredError();
 		} else
@@ -992,7 +993,7 @@ async function retireSelectedSession(
 				deps,
 				'session.stop',
 				async () => {
-					await sessionRetirer(deps).stop(requested);
+					await retirer.stop(requested);
 				},
 				{ project_id: pid, session_id: sid },
 			);
@@ -3654,12 +3655,11 @@ app.openapi(deleteSession, async (c) => {
 		throw new BadRequestError('Conflicting stop request keys');
 	const retirer = sessionRetirer(deps);
 	const requireWorkspace = query.force !== 'true' && retirer.requiresWorkspace(existing);
-	const requested = await sessions.requestStop(pid, sid, {
+	const requested = await retirer.requestStop(existing, {
 		key: headerKey ?? query.request_key,
 		requestedBy: user.id,
 		previousId: query.previous_attempt_id,
 		force: query.force === 'true',
-		requireWorkspace,
 	});
 	let invalidationError: unknown;
 	try {

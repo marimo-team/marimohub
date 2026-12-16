@@ -42,6 +42,7 @@ import { shellQuote } from './shell';
 
 import { isRegenerableArtifactPath } from '../../integrations/workspaceIgnore';
 import { iterateBucketPages, listAllKeys } from '../catalog/storage';
+import type { LocalPublicationToken } from '../content/localPublication';
 import type { CommitSessionInput, SessionArtifacts } from '../content/NotebookService';
 import { decodeUtf8PreservingBom } from '../../text';
 
@@ -248,6 +249,24 @@ export interface WorkspaceRestoreOptions {
 	excludeRelativeRoots?: readonly string[];
 }
 
+function addOverlayFile(
+	budget: { files: number; bytes: number },
+	size: number,
+	limits: WorkspaceLimits,
+	message: string,
+) {
+	budget.files++;
+	budget.bytes += size;
+	if (
+		!Number.isSafeInteger(size) ||
+		size < 0 ||
+		size > Math.min(WORKSPACE_BUFFER_LIMIT, limits.maxFileBytes) ||
+		budget.files > limits.maxFiles ||
+		budget.bytes > limits.maxTotalBytes
+	)
+		throw new Error(message);
+}
+
 /**
  * Copy workspace objects as raw bytes in batches. Overlays replace matching files in the first batch.
  * File writes create parent directories. Directory markers restore empty directories.
@@ -275,21 +294,16 @@ export async function restoreWorkspace(
 	}
 
 	// Immutable source files take priority over ordinary files in the workspace budget.
-	let selectedCount = 0;
-	let selectedBytes = 0;
+	const budget = { files: 0, bytes: 0 };
 	for (const { key } of overlay) {
 		const object = await bucket.head(key);
 		if (!object) throw new NotFoundError(`Workspace source ${key} not found`);
-		selectedCount++;
-		selectedBytes += object.size;
-		if (
-			!Number.isSafeInteger(object.size) ||
-			object.size < 0 ||
-			object.size > Math.min(WORKSPACE_BUFFER_LIMIT, limits.maxFileBytes) ||
-			selectedCount > limits.maxFiles ||
-			selectedBytes > limits.maxTotalBytes
-		)
-			throw new Error('restoreWorkspace: source overlay exceeds workspace limits');
+		addOverlayFile(
+			budget,
+			object.size,
+			limits,
+			'restoreWorkspace: source overlay exceeds workspace limits',
+		);
 	}
 
 	const wanted: { key: string; dest: string; size: number }[] = [];
@@ -330,9 +344,9 @@ export async function restoreWorkspace(
 				continue;
 			}
 			const exceeded =
-				selectedCount >= limits.maxFiles
+				budget.files >= limits.maxFiles
 					? `file count cap (${limits.maxFiles})`
-					: selectedBytes + obj.size > limits.maxTotalBytes
+					: budget.bytes + obj.size > limits.maxTotalBytes
 						? `total-byte cap (${limits.maxTotalBytes})`
 						: undefined;
 			if (exceeded) {
@@ -341,8 +355,8 @@ export async function restoreWorkspace(
 				console.warn(message);
 				continue;
 			}
-			selectedCount++;
-			selectedBytes += obj.size;
+			budget.files++;
+			budget.bytes += obj.size;
 			const stream = shouldStream(obj.size, canStream, 'restore');
 			(stream ? streamed : wanted).push({
 				key: obj.key,
@@ -525,19 +539,22 @@ export async function captureWorkspace(
 	htmlSnapshots = true,
 	workspaceGeneration?: string,
 	required = false,
+	checkpoint?: Promise<{ token: LocalPublicationToken; artifacts: CommitSessionInput }>,
 ): Promise<void> {
 	const limits = validateWorkspaceLimits(configuredLimits);
 	if (!supportsBoundedReads(sandbox)) {
 		if (required) throw new Error('Bounded workspace reads are unavailable');
 		return;
 	}
-	const nb = paths.project(projectId).notebook(notebookId).workspaceAt(workspaceGeneration);
+	const notebook = paths.project(projectId).notebook(notebookId);
+	const nb = notebook.workspaceAt(workspaceGeneration);
 	const warnListingFailed = (code: string) =>
 		console.warn(
 			`captureWorkspace: listing ${workingDir} failed (${code}); skipping capture + cleanup`,
 		);
 
-	const excludedHtml = htmlSnapshots ? undefined : workspaceArtifactPaths(entryNotebook).html;
+	const artifactPaths = workspaceArtifactPaths(entryNotebook);
+	const excludedHtml = htmlSnapshots ? undefined : artifactPaths.html;
 	if (mode === 'source') {
 		const deletable = (await listAllKeys(bucket, nb.workspacePrefix)).filter((key) => {
 			const rel = key.slice(nb.workspacePrefix.length);
@@ -666,8 +683,31 @@ export async function captureWorkspace(
 		}
 	}
 
-	if (required && (selected.length !== present.size || retainedGitGroups.size > 0))
-		throw new Error('Workspace exceeds capture limits');
+	if (required) {
+		if (selected.length !== present.size || retainedGitGroups.size > 0)
+			throw new Error('Workspace exceeds capture limits');
+		if (checkpoint) {
+			// Native outputs can exist only in the checkpoint. Count each restored path once.
+			const { token, artifacts } = await checkpoint;
+			const encoder = new TextEncoder();
+			const deps =
+				artifacts.deps === undefined
+					? ((await bucket.head(notebook.version(token.source.current_version_id).deps))?.size ?? 0)
+					: encoder.encode(artifacts.deps).length;
+			const mirror =
+				artifacts.session === undefined
+					? undefined
+					: selected.find((file) => file.relativePath === artifactPaths.session);
+			const budget = {
+				files: selected.length - (mirror ? 1 : 0),
+				bytes: totalBytes - (mirror?.size ?? 0),
+			};
+			const sizes = [encoder.encode(artifacts.code).length, deps];
+			if (artifacts.session !== undefined) sizes.push(encoder.encode(artifacts.session).length);
+			for (const size of sizes)
+				addOverlayFile(budget, size, limits, 'Workspace exceeds capture limits');
+		}
+	}
 	// Presence comes from the listing: skipped uploads retain the last good copy.
 	const canStream = !!(sandbox.readFileStream && (bucket.multipart || bucket.putStream));
 	const buffered: FileInfo[] = [];

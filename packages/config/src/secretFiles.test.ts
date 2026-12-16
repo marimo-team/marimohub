@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { createProjectId, createSessionId, ProxyExposure } from '@marimo-hub/core';
 import { ConfigError } from './errors';
 import { createFromEnv, createFromEnvAsync } from './index';
 import { metadataPostgresUrl } from './metadata';
@@ -125,15 +126,40 @@ describe('file-backed secrets', () => {
 		expect(env).toEqual(original);
 	});
 
-	it('follows a mounted symlink and picks up rotation only on a fresh load', () => {
-		const target = secret('target', 'first\n');
+	it('uses a rotated signing key for new proxy configurations only after reload', async () => {
 		const link = join(dir, 'mounted key');
-		symlinkSync(target, link);
-		const env = { [key]: '', [file]: link };
-		const loaded = resolveSecretFiles(env);
-		writeFileSync(target, 'rötated 🔑');
-		expect(resolveSecretFiles(loaded)[key]).toBe('first');
-		expect(resolveSecretFiles(env)[key]).toBe('rötated 🔑');
+		symlinkSync(secret('target', 'a'.repeat(48)), link);
+		const env = {
+			MARIMOHUB_AUTH_BACKEND: 'dev',
+			MARIMOHUB_COMPUTE_BACKEND: 'none',
+			MARIMOHUB_STORAGE_S3_BUCKET: 'test',
+			MARIMOHUB_SANDBOX_EXPOSURE: 'proxy',
+			MARIMOHUB_AUTH_SESSION_SECRET: '',
+			MARIMOHUB_AUTH_SESSION_SECRET_FILE: link,
+			MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW: 'true',
+			MARIMOHUB_COMPUTE_ASSET_URL: 'https://cdn.example.com/marimo@{version}/dist',
+		};
+		expect(() => createFromEnv(env)).toThrow('MARIMOHUB_SANDBOX_PROXY_ACK_UNTRUSTED');
+		const load = () => {
+			const { sandbox } = createFromEnv({ ...env, MARIMOHUB_SANDBOX_PROXY_ACK_UNTRUSTED: 'true' });
+			expect(sandbox.exposure).toBeInstanceOf(ProxyExposure);
+			return sandbox.exposure as ProxyExposure;
+		};
+		const route = {
+			projectId: createProjectId(),
+			sessionId: createSessionId(),
+			appBaseUrl: 'https://hub.example.com',
+		};
+		const loaded = load();
+		const original = await loaded.clientUrl(route);
+		const replacement = join(dir, 'replacement');
+		const rotated = 'rötated 🔑'.repeat(5);
+		symlinkSync(secret('rotated', `${rotated}\n`), replacement);
+		renameSync(replacement, link);
+		expect(await loaded.clientUrl(route)).toBe(original);
+		const reloaded = await load().clientUrl(route);
+		expect(reloaded).not.toBe(original);
+		expect(reloaded).toBe(await new ProxyExposure(rotated).clientUrl(route));
 	});
 
 	it('reports invalid structured secrets without exposing the raw file', () => {

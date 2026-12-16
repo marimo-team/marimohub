@@ -43,31 +43,30 @@ session owners, app users, and shared-app viewers allowed by the [viewer mode](/
 
 ### `proxy`: forwarded through the app
 
-Kernel traffic is forwarded **through the app** at
-`https://hub.example.com/proxy/<token>/…`, so each request goes through
-marimohub's auth and a per-session role check; `<token>` is an HMAC of the
-session id signed with `MARIMOHUB_AUTH_SESSION_SECRET`. No separate kernel domain
-is needed. Each process caches a successful editor admission for up to 5 seconds,
-so stopping a session or revoking a role can take that long to block the next
-request or WebSocket upgrade from an editor that was already admitted. An
-established WebSocket is not re-authorized; it closes at its authorization
-deadline when the session has one. The token signature, sign-in, and suspension
-checks still run on every request.
+Use proxy mode only if you trust every notebook author. Kernels share the app's
+origin, so notebook JavaScript can act as anyone who opens the notebook (XSS).
+This includes [app users](/apps) and viewers with `MARIMOHUB_VIEWER_MODE` set to
+`applications` or `ephemeral-sandbox`.
 
-The cost: the kernel is **same-origin** with the app, so a malicious notebook can
-script the control plane (XSS). Proxy mode is for **trusted environments only**
-and **refuses to start** without an explicit acknowledgement:
+The Node server requires `MARIMOHUB_AUTH_SESSION_SECRET` and an explicit acknowledgement
+of this risk. It ignores `MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME`. Cloudflare Workers use
+`subdomain`.
 
 ```bash
 MARIMOHUB_SANDBOX_EXPOSURE=proxy
-MARIMOHUB_SANDBOX_PROXY_ACK_UNTRUSTED=true   # required — acknowledges same-origin/XSS
-# optional public URL for browser links
-MARIMOHUB_APP_BASE_URL=https://hub.example.com
+MARIMOHUB_SANDBOX_PROXY_ACK_UNTRUSTED=true
+MARIMOHUB_APP_BASE_URL=https://hub.example.com  # optional public URL for browser links
 ```
 
-The separate-domain guard doesn't apply here, and
-`MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME` is unused. Proxy mode runs on the Node
-server; the Cloudflare Workers deployment uses `subdomain`.
+At `https://hub.example.com/proxy/<token>/…`, the token carries the signed project
+and session IDs. The proxy checks the signature, sign-in and suspension on every
+request. Each process caches successful editor admissions for up to five seconds.
+After a stop or role revocation, an admitted editor may still make requests or
+open WebSockets during that window.
+
+Open WebSockets close at the earliest known expiry of the session authorization,
+credential, entitlements or subject security context. The server does not recheck
+permissions while the socket is open.
 
 Kubernetes proxy mode uses each kernel's internal Service URL. It does not query,
 create, or delete Ingresses. Before you change from subdomain exposure, complete
@@ -75,19 +74,12 @@ the required [session drain](/deploying/kubernetes#changing-from-subdomain-to-pr
 A session Ingress from an earlier release otherwise stays public and becomes
 orphaned.
 
-Note the interaction with [notebook apps](/apps): the same-origin risk you
-acknowledge is that notebook-authored JS can script the control plane as
-whoever opens the kernel. App-user assignments and either
-`MARIMOHUB_VIEWER_MODE=applications` or `MARIMOHUB_VIEWER_MODE=ephemeral-sandbox`
-extend this risk to people who use apps that other authors wrote.
-If you combine proxy mode with app access, trust every notebook author in the deployment.
-
 HTTP and WebSocket proxies remove hub credentials before they forward requests to kernels or secondary editor surfaces.
 The filter includes cookies, Authorization, Cloudflare Access headers, the IAP assertion, and configured `MARIMOHUB_AUTH_PROXY_HEADER` names.
 Library deployments must supply custom identity headers through `sandbox.credentialHeaders`.
-One header is added rather than removed: when jobs are on, app sessions carry an encrypted
+With jobs enabled, the proxy adds an encrypted
 [app-jobs credential](https://github.com/marimo-team/marimohub/blob/main/development_docs/app-jobs.md)
-that authenticates only `/api/app-jobs/v1` and does not expose the visitor's identity.
+to app sessions. It authenticates only `/api/app-jobs/v1` and does not expose the visitor's identity.
 
 ## Native kernel authentication
 

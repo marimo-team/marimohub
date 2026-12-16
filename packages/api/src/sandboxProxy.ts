@@ -40,6 +40,7 @@ import {
 	assertSessionPreviewActive,
 	authorizationService,
 	fail,
+	principalDeadline,
 	rejectsMcpOnlyCredential,
 	resolvePublicBaseUrlFor,
 	sessionCaptureCoordinator,
@@ -78,8 +79,8 @@ type Starting = {
 	sessionId: SessionId;
 	projectId: ProjectId;
 	notebookId: NotebookId;
-	/** Set while the start request has not created the session record. Epoch milliseconds. */
-	recordExpectedUntil?: number;
+	authorizationDeadline: number;
+	awaitingRecord?: true;
 };
 
 type Rejection = Extract<ProxyDecision, { kind: 'reject' }>;
@@ -214,6 +215,7 @@ export async function authorizeProxyRequest(
 		user.groups,
 		user.entitlementsExpiresAt,
 	]);
+	const credentialDeadline = principalDeadline(user);
 	const startedAt = Date.now();
 	const cached = getFreshAdmission(cache, key, startedAt);
 	// A request joining an in-flight load reuses that load's session read.
@@ -257,15 +259,11 @@ export async function authorizeProxyRequest(
 				freshSessionRead,
 			);
 			if (result.kind !== 'forward') throw new AdmissionRejectedError(result);
-			const principalDeadlines = [user.entitlementsExpiresAt, user.credential.expiresAt]
-				.filter((expiry): expiry is string => expiry !== undefined)
-				.map((expiry) => Date.parse(expiry))
-				.filter(Number.isFinite);
 			return {
 				admission: result,
 				expiresAt: Math.min(
 					startedAt + (result.cacheable ? ADMISSION_TTL_MS : 0),
-					...principalDeadlines,
+					credentialDeadline,
 				),
 			};
 		};
@@ -280,7 +278,10 @@ export async function authorizeProxyRequest(
 		if (decision.kind === 'starting')
 			return admitStarting ? decision : rejectProxy(410, 'GONE', 'Session is no longer running');
 		if ('missingSession' in decision) {
-			const grant = admitStarting && !surfaceId ? await editorPageGrant(request, secret) : null;
+			const grant =
+				admitStarting && deps.sandbox.instantNotebookPreview === true && !surfaceId
+					? await editorPageGrant(request, secret)
+					: null;
 			// Before admission, the signed grant supplies the session identity for the proxy check.
 			if (
 				grant?.sessionId === sessionId &&
@@ -293,28 +294,28 @@ export async function authorizeProxyRequest(
 					ephemeral: false,
 				});
 				if ('kind' in access) return access;
-				const expiresAt = Math.min(
-					grant.expiresAt,
-					...[user.credential.expiresAt, user.entitlementsExpiresAt, access.subjectContextExpiresAt]
-						.filter((expiry): expiry is string => expiry !== undefined)
-						.map(Date.parse),
-				);
+				const expiresAt = Math.min(grant.expiresAt, access.deadline);
 				if (!(Date.now() < expiresAt)) return rejectProxy(404, 'NOT_FOUND', 'Session not found');
 				return {
 					kind: 'starting',
 					sessionId,
 					projectId,
 					notebookId: grant.notebookId,
-					recordExpectedUntil: expiresAt,
+					authorizationDeadline: expiresAt,
+					awaitingRecord: true,
 				};
 			}
 			return rejectProxy(decision.status, decision.code, decision.message);
 		}
 		return decision;
 	}
+	if (!(Date.now() < credentialDeadline)) {
+		cache.delete(key);
+		return rejectProxy(401, 'UNAUTHORIZED', 'Authentication expired');
+	}
 	if (
 		admission.authorizationDeadline !== undefined &&
-		Date.now() >= admission.authorizationDeadline
+		!(Date.now() < admission.authorizationDeadline)
 	) {
 		cache.delete(key);
 		return rejectProxy(410, 'GONE', 'Session authorization has expired');
@@ -336,9 +337,7 @@ export async function authorizeProxyRequest(
 		const endpoint = appJobsEndpoint(deps, request);
 		const refreshUntil = Math.min(
 			Date.now() + APP_JOB_CREDENTIAL_REFRESH_WINDOW_MS,
-			...[user.credential.expiresAt, user.entitlementsExpiresAt]
-				.filter((v): v is string => !!v)
-				.map(Date.parse),
+			credentialDeadline,
 		);
 		appJobAccess = {
 			appJobsEndpoint: endpoint,
@@ -413,7 +412,13 @@ async function authorizeSessionProxy(
 		);
 	}
 
-	return decision;
+	const contextDeadline = decision.subjectContextExpiresAt;
+	return {
+		deadline: Math.min(
+			principalDeadline(user),
+			contextDeadline === undefined ? Infinity : Date.parse(contextDeadline),
+		),
+	};
 }
 
 async function loadAdmission(
@@ -448,10 +453,11 @@ async function loadAdmission(
 	if (session.status !== 'running' && !starting) {
 		return rejectProxy(410, 'GONE', 'Session is no longer running');
 	}
-	const authorizationDeadline = session.authorization_expires_at
-		? Date.parse(session.authorization_expires_at)
-		: undefined;
-	if (authorizationDeadline !== undefined && Date.now() >= authorizationDeadline) {
+	const authorizationDeadline =
+		session.authorization_expires_at === undefined
+			? Infinity
+			: Date.parse(session.authorization_expires_at);
+	if (!(Date.now() < authorizationDeadline)) {
 		return rejectProxy(410, 'GONE', 'Session authorization has expired');
 	}
 
@@ -483,12 +489,15 @@ async function loadAdmission(
 	);
 	if ('kind' in access) return access;
 
+	const effectiveDeadline = Math.min(authorizationDeadline, access.deadline);
+
 	if (starting || !originUrl)
 		return {
 			kind: 'starting',
 			sessionId,
 			projectId: session.project_id,
 			notebookId: sessionResourceNotebookId(session),
+			authorizationDeadline: effectiveDeadline,
 		};
 
 	let assignmentGenerations: string[] | undefined;
@@ -510,16 +519,6 @@ async function loadAdmission(
 			return rejectProxy(503, 'SERVICE_UNAVAILABLE', 'Session authorization could not be verified');
 		}
 	}
-	// Sockets must close at the earlier session or subject-context deadline.
-	const contextDeadline =
-		access.subjectContextExpiresAt !== undefined
-			? Date.parse(access.subjectContextExpiresAt)
-			: undefined;
-	const effectiveDeadline =
-		authorizationDeadline !== undefined && contextDeadline !== undefined
-			? Math.min(authorizationDeadline, contextDeadline)
-			: (authorizationDeadline ?? contextDeadline);
-
 	// Legacy records without proxy_path use the configured VS Code flavor.
 	const proxyPath =
 		surfaceState?.proxy_path ??
@@ -537,7 +536,7 @@ async function loadAdmission(
 		...(!surfaceId && session.kernel_auth_token
 			? { kernelAuthToken: session.kernel_auth_token }
 			: {}),
-		...(effectiveDeadline !== undefined ? { authorizationDeadline: effectiveDeadline } : {}),
+		...(effectiveDeadline !== Infinity ? { authorizationDeadline: effectiveDeadline } : {}),
 	};
 }
 
@@ -867,7 +866,11 @@ async function waitForSessionStart(
 					const state = await pollStartup(deps, starting);
 					if (state === 'finished') return true;
 					// A grant can arrive before admission creates the session record.
-					if (state === 'missing' && Date.now() >= (starting.recordExpectedUntil ?? 0)) return true;
+					if (
+						state === 'missing' &&
+						(!starting.awaitingRecord || Date.now() >= starting.authorizationDeadline)
+					)
+						return true;
 				}
 				return false;
 			},
@@ -882,10 +885,6 @@ async function waitForSessionStart(
 	}
 }
 
-function authorizeProxyDuringStartup(request: Request, deps: ApiDeps) {
-	return authorizeProxyRequest(request, deps, true, deps.sandbox.instantNotebookPreview === true);
-}
-
 /**
  * Authorize a WebSocket upgrade. A page shown during startup opens its socket at once, so the
  * handshake of a starting session waits like that page's other requests instead of failing.
@@ -894,7 +893,7 @@ export async function authorizeProxyUpgrade(
 	request: Request,
 	deps: ApiDeps,
 ): Promise<ProxyDecision> {
-	const decision = await authorizeProxyDuringStartup(request, deps);
+	const decision = await authorizeProxyRequest(request, deps, true, true);
 	if (decision.kind !== 'starting') return decision;
 	if (await waitForSessionStart(deps, decision, request.signal))
 		return authorizeProxyRequest(request, deps);
@@ -951,8 +950,7 @@ async function serveSavedEditorPage(
 				timeoutError: () => new Error('Saved editor page read timed out'),
 			},
 		);
-		if (starting.recordExpectedUntil !== undefined && Date.now() >= starting.recordExpectedUntil)
-			return startingDocument();
+		if (!(Date.now() < starting.authorizationDeadline)) return startingDocument();
 
 		// marimo's own route for this session: the deployment prefix, then the proxy prefix.
 		const prefix = new URL(resolvePublicBaseUrlFor(request, deps.sandbox.appBaseUrl)).pathname;
@@ -1012,7 +1010,7 @@ async function answerStartingSession(
 export function sandboxProxyMiddleware(deps: ApiDeps): MiddlewareHandler<HonoEnv> {
 	return async (c, next) => {
 		if (deps.sandbox.exposure?.mode !== 'proxy') return next();
-		let decision = await authorizeProxyDuringStartup(c.req.raw, deps);
+		let decision = await authorizeProxyRequest(c.req.raw, deps, true, true);
 		if (decision.kind === 'starting') {
 			const response = await answerStartingSession(deps, c.req.raw, decision);
 			if (response) return response;

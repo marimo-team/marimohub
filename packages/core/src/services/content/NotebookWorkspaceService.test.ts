@@ -173,6 +173,44 @@ describe('NotebookWorkspaceService', () => {
 		expect(pages).toHaveBeenCalledTimes(3);
 	});
 
+	it('keeps published files and their parent directories distinct even without workspace mirrors', async () => {
+		const nb = paths.project(PROJECT_ID).notebook(NOTEBOOK_ID);
+		const id = VersionId.create();
+		const upload = await service.startUpload(
+			PROJECT_ID,
+			NOTEBOOK_ID,
+			{ path: 'src', size: 0 },
+			ACTOR,
+		);
+		owner.detail = fakeNotebookDetail({
+			schema_version: 1,
+			type: 'local',
+			entry_notebook: 'src/main.py',
+			current_version_id: id,
+			publication: { generation: crypto.randomUUID(), versions: [] },
+		});
+		await bucket.put(nb.version(id).code, 'print(1)');
+		await bucket.put(nb.version(id).deps, '');
+		for (const path of ['src', 'src/main.py/data', 'pyproject.toml/data']) {
+			await expect(
+				service.planUploads(PROJECT_ID, NOTEBOOK_ID, [new File([], path)]),
+			).rejects.toThrow(ConflictError);
+			await expect(
+				service.write(PROJECT_ID, NOTEBOOK_ID, path, encode('x'), ACTOR),
+			).rejects.toThrow(ConflictError);
+		}
+		await expect(service.completeUpload(PROJECT_ID, NOTEBOOK_ID, upload.id, ACTOR)).rejects.toThrow(
+			ConflictError,
+		);
+		await expect(
+			service.createDirectory(PROJECT_ID, NOTEBOOK_ID, 'src/main.py/folder'),
+		).rejects.toThrow(ConflictError);
+		await expect(
+			service.copy(PROJECT_ID, NOTEBOOK_ID, 'src/main.py', 'pyproject.toml/copy'),
+		).rejects.toThrow(ConflictError);
+		expect((await bucket.list({ prefix: nb.workspacePrefix })).objects).toEqual([]);
+	});
+
 	it('counts published sizes once across pages with a stale mirror and a missing mirror', async () => {
 		const nb = paths.project(PROJECT_ID).notebook(NOTEBOOK_ID);
 		const id = VersionId.create();
@@ -1177,29 +1215,32 @@ describe('configured workspace limits', () => {
 		expect(service.limits.maxFileBytes).toBe(WORKSPACE_FILE_BYTES_CEILING);
 	});
 
-	it('rejects a large-file adapter that streams past the advertised length', async () => {
-		const bucket = new MemoryBucket();
-		const { service } = makeWorkspaceService(bucket, undefined, {
-			...WORKSPACE_LIMITS,
-			maxFileBytes: WORKSPACE_FILE_BYTES_CEILING,
-		});
-		Object.assign(bucket, {
-			getStream: async (key: string) => ({
-				key,
-				etag: 'v1',
-				uploaded: new Date(),
-				size: 1,
-				body: new ReadableStream({
-					start(controller) {
-						controller.enqueue(encode('xx'));
-						controller.close();
-					},
+	it.each([MAX_WORKSPACE_FILE_BYTES, WORKSPACE_FILE_BYTES_CEILING])(
+		'rejects excess streamed bytes with maxFileBytes=%i',
+		async (maxFileBytes) => {
+			const bucket = new MemoryBucket();
+			const { service } = makeWorkspaceService(bucket, undefined, {
+				...WORKSPACE_LIMITS,
+				maxFileBytes,
+			});
+			Object.assign(bucket, {
+				getStream: async (key: string) => ({
+					key,
+					etag: 'v1',
+					uploaded: new Date(),
+					size: 1,
+					body: new ReadableStream({
+						start(controller) {
+							controller.enqueue(encode('xx'));
+							controller.close();
+						},
+					}),
 				}),
-			}),
-		});
-		const file = await service.download(PROJECT_ID, NOTEBOOK_ID, 'file');
-		await expect(file.body.getReader().read()).rejects.toThrow('exceeded');
-	});
+			});
+			const file = await service.download(PROJECT_ID, NOTEBOOK_ID, 'file');
+			await expect(file.body.getReader().read()).rejects.toThrow('exceeded');
+		},
+	);
 
 	it('enforces file, total and count caps with replacement accounting', async () => {
 		const bucket = new MemoryBucket();

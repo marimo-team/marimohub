@@ -567,6 +567,51 @@ describe('capture failure diagnostics and recovery', () => {
 		},
 	);
 
+	it.each([
+		{ maxFiles: 3, maxTotalBytes: 20, status: 'failed' },
+		{ maxFiles: 4, maxTotalBytes: 19, status: 'failed' },
+		{ maxFiles: 4, maxTotalBytes: 20, status: 'captured' },
+		{ maxFiles: 4, maxTotalBytes: 20, status: 'captured', mirror: true },
+	])(
+		'counts checkpoint overlays in the required workspace budget (%o)',
+		async ({ maxFiles, maxTotalBytes, status, mirror }) => {
+			const f = await coordinatorFixture();
+			f.prepare.mockResolvedValue({ token: 'checkpoint', directory: '/checkpoint' });
+			await f.instance.writeFiles([
+				{ path: '/checkpoint/notebook.py', content: '# edited' },
+				{ path: '/checkpoint/__marimo__/session/notebook.py.json', content: '{}' },
+			]);
+			if (mirror)
+				await f.instance.writeFiles([
+					{ path: '/workspace/__marimo__/session/notebook.py.json', content: '{"old":1}' },
+				]);
+			// The checkpoint has no pyproject.toml, so the next launch inherits these nine bytes.
+			await f.notebooks.commitSession(
+				f.project.id,
+				f.notebook.id,
+				{ code: '# original', deps: '[project]' },
+				ACTOR,
+			);
+			const { notebooks } = createServices(f.bucket, undefined, {
+				workspaceLimits: { maxFileBytes: 20, maxFiles, maxTotalBytes },
+			});
+			const coordinator = new SessionCaptureCoordinator({
+				...f,
+				notebooks,
+				compute: fakeComputeFrom(f.instance),
+				persistWorkspace: 'workspace',
+			});
+			const result = await coordinator.capture(f.session, f.instance, {
+				includeWorkspace: 'required',
+			});
+			expect(result.critical.status).toBe('durable');
+			expect(result.workspace.status).toBe(status);
+			expect(await (await f.bucket.get(f.nb.workspaceFile('data.csv')))?.text()).toBe(
+				status === 'captured' ? '1' : undefined,
+			);
+		},
+	);
+
 	it('records critical durability despite workspace failure and reports the separate failure', async () => {
 		const f = await coordinatorFixture();
 		const put = f.bucket.put.bind(f.bucket);

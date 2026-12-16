@@ -1,3 +1,4 @@
+import { checkedByteCount } from '../../internal/byteCount';
 import type {
 	Bucket,
 	BucketMultipart,
@@ -112,6 +113,49 @@ export async function putStreamFile(
 	if (size > UPLOAD_PART_BYTES)
 		throw new ResourceExhaustedError('Storage does not support streaming writes');
 	return bucket.put(key, await collectBytes(chunks, size), options);
+}
+
+// pipeThrough would start a provider read deadline while the client is paused.
+export function downloadStream(body: ReadableStream<Uint8Array>, size: number) {
+	const reader = body.getReader();
+	const count = checkedByteCount(size);
+	let cancelled = false;
+	return new ReadableStream<Uint8Array>(
+		{
+			async pull(controller) {
+				try {
+					while (true) {
+						const next = await reader.read();
+						if (cancelled) return;
+						if (next.done) {
+							const last = count.finish();
+							if (last) controller.enqueue(last);
+							controller.close();
+							reader.releaseLock();
+							return;
+						}
+						const ready = count.push(next.value);
+						if (ready) {
+							controller.enqueue(ready);
+							return;
+						}
+					}
+				} catch (error) {
+					if (cancelled) return;
+					void reader.cancel(error).catch(() => {});
+					reader.releaseLock();
+					throw error;
+				}
+			},
+			cancel(reason) {
+				cancelled = true;
+				const pending = reader.cancel(reason);
+				reader.releaseLock();
+				return pending;
+			},
+		},
+		{ highWaterMark: 0 },
+	);
 }
 
 export function bufferedStream(bytes: Uint8Array) {

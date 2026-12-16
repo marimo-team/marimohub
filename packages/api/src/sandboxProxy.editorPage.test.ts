@@ -629,6 +629,42 @@ describe('sandbox proxy for a starting editor', () => {
 			expect(response.status).toBe(410);
 		});
 
+		it.each(['session', 'credential', 'entitlements'] as const)(
+			'withholds the saved page on %s expiry during the read',
+			async (kind) => {
+				await savePage();
+				const { deps, get } = app();
+				const now = Date.now();
+				const expiresAt = new Date(now + 1000).toISOString();
+				if (kind === 'session') {
+					await services.sessions.tightenAuthorizationDeadline(pid, sessionId, expiresAt);
+				} else {
+					const user = (await deps.authenticator.authenticate(
+						new Request('https://hub.example.com'),
+					))!;
+					vi.spyOn(deps.authenticator, 'authenticate').mockResolvedValue({
+						...user,
+						...(kind === 'credential'
+							? { credential: { ...user.credential, expiresAt } }
+							: { entitlementsExpiresAt: expiresAt }),
+					});
+				}
+				const page = await services.notebooks.getEditorPage(pid, nid);
+				const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+				try {
+					vi.spyOn(deps.services.notebooks, 'getEditorPage').mockImplementation(async () => {
+						clock.mockReturnValue(now + 1000);
+						return page;
+					});
+					const response = await get('/');
+					expect(response.status).toBe(503);
+					expect(await response.text()).not.toContain('data-marimohub="editor-page"');
+				} finally {
+					clock.mockRestore();
+				}
+			},
+		);
+
 		it('withholds the page for a token signed for another project', async () => {
 			await savePage();
 			const other = await services.projects.createProject(
@@ -804,6 +840,11 @@ describe('sandbox proxy for a starting editor', () => {
 				headers: { cookie },
 			});
 			expect(await authorizeProxyRequest(request, app().deps)).toMatchObject({
+				kind: 'reject',
+				status: 404,
+			});
+			const disabled = app({ instantNotebookPreview: false });
+			expect(await authorizeProxyRequest(request, disabled.deps, true, true)).toMatchObject({
 				kind: 'reject',
 				status: 404,
 			});

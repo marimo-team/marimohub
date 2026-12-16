@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, openSync, closeSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { expect, it } from 'vitest';
 import { MAX_EXECUTE_CODE_BYTES } from './server';
 import { shellProgram } from './shellProgram';
@@ -60,5 +61,5 @@ it('times out when a descendant holds the output pipes after Bash exits', () => 
 	});
 	expect(run.status).toBe(1);
 	expect(run.stdout).toBe('started\n');
-	expect(run.stderr).toContain('TimeoutError: Bash command timed out');
+	expect(stripVTControlCharacters(run.stderr)).toContain('TimeoutError: Bash command timed out');
 });

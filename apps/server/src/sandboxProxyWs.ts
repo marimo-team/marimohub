@@ -21,7 +21,7 @@ function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
 	socket.destroy();
 }
 
-function toWebRequest(req: http.IncomingMessage): Request {
+function toWebRequest(req: http.IncomingMessage, signal: AbortSignal): Request {
 	const host = req.headers.host ?? 'localhost';
 	const headers = new Headers();
 	for (const [key, value] of Object.entries(req.headers)) {
@@ -30,7 +30,7 @@ function toWebRequest(req: http.IncomingMessage): Request {
 		else headers.set(key, value);
 	}
 	// Scheme is irrelevant to the authorizer (it reads path + cookies); `http` is fine.
-	return new Request(`http://${host}${req.url ?? '/'}`, { method: 'GET', headers });
+	return new Request(`http://${host}${req.url ?? '/'}`, { method: 'GET', headers, signal });
 }
 
 export interface SandboxProxyHandle {
@@ -68,15 +68,20 @@ export function attachSandboxProxyUpgrade(
 		clientSocket.on('error', onError);
 		const untrack = track(clientSocket);
 
+		const controller = new AbortController();
 		let request: Request;
 		try {
-			request = toWebRequest(req);
+			request = toWebRequest(req, controller.signal);
 		} catch {
 			rejectUpgrade(clientSocket, 400, 'Bad Request');
 			return;
 		}
+		const abort = () => controller.abort();
+		clientSocket.once('close', abort);
 		authorizeProxyUpgrade(request, deps)
 			.then(async (decision) => {
+				clientSocket.off('close', abort);
+				if (clientSocket.destroyed) return;
 				if (decision.kind === 'pass') {
 					await onUnmatched?.(req, clientSocket, head);
 					clientSocket.off('close', untrack);

@@ -10,7 +10,11 @@ payload = json.load(sys.stdin)
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     environment = root / 'environment'
-    subprocess.run(['uv', 'venv', '--offline', '--no-config', '--python', '3.12', str(environment)], check=True, capture_output=True)
+    subprocess.run(
+        ['uv', 'venv', '--offline', '--no-config', '--python', '>=3.12', str(environment)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
     python = environment / 'bin' / 'python'
     site = Path(subprocess.check_output(
         [str(python), '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'],

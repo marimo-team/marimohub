@@ -121,6 +121,21 @@ describe('SessionLifecycleService', () => {
 
 	const getStored = (s: Session) => sessions.getSession(s.project_id, s.session_id);
 
+	it('saves extra files for a folder import when the default is source only', async () => {
+		const { instance, calls } = makeFsSandbox({
+			files: { 'main.py': '# saved', 'data.csv': 'updated' },
+		});
+		compute = fakeComputeFrom(instance);
+		vi.mocked(notebooks.prepareSessionCapture).mockResolvedValue({
+			source: { ...makeLocalSource(), entry_notebook: 'main.py' },
+		} as never);
+		await putSession({ last_heartbeat: iso(-IDLE_TIMEOUT_MS - 1) });
+		await makeService().sweep(now);
+		const key = paths.project(projectId).notebook(notebookId).workspaceFile('data.csv');
+		expect(await (await bucket.get(key))?.text()).toBe('updated');
+		expect(calls.destroy).toBe(1);
+	});
+
 	it.each(['idle', 'lifetime', 'expired'] as const)(
 		'runs the host callback before %s editor teardown',
 		async (trigger) => {

@@ -499,13 +499,14 @@ export function createMcpServer(
 				const existing = await deps.services.sessions.getSession(project.id, sessionId);
 				const labels = await assertSessionNotebookVisible(deps, project, existing, principal);
 				await assertSessionControl(project, existing, principal, deps, labels);
-				const requested = await deps.services.sessions.requestStop(project.id, sessionId, {
+				const retirer = sessionRetirer(deps);
+				const requested = await retirer.requestStop(existing, {
 					key: request_key,
 					previousId: previous_attempt_id,
 					force,
 					requestedBy: principal.id,
 				});
-				const stopped = await sessionRetirer(deps).stop(requested);
+				const stopped = await retirer.stop(requested);
 				return result({
 					project_id: project.id,
 					notebook_id: stopped.notebook_id,

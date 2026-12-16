@@ -145,14 +145,15 @@ MARIMOHUB_PERSIST_WORKSPACE=workspace
 | Kubernetes, CoreWeave           | 2 MiB chunks over remote commands | 1 GiB        |
 | Modal, E2B, Fargate, Cloudflare | Buffered copies                   | 64 MiB       |
 
-All built-in storage backends stream restores and downloads.
+Persistent storage backends stream restores and downloads.
 
-| Storage backend | Capture method   |
-| --------------- | ---------------- |
-| Filesystem      | Atomic rename    |
-| S3, R2          | Multipart upload |
-| Azure           | Staged blocks    |
-| GCS             | Resumable upload |
+| Storage backend              | Capture method            |
+| ---------------------------- | ------------------------- |
+| Filesystem                   | Atomic rename             |
+| S3, R2                       | Multipart upload          |
+| Azure                        | Staged blocks             |
+| GCS                          | Resumable upload          |
+| In-memory (development only) | Buffered, 64 MiB per file |
 
 Configure storage cleanup for incomplete multipart uploads after controller crashes.
 

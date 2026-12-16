@@ -41,8 +41,7 @@ function proxyDeps(bucket = new MemoryBucket()) {
 	return deps;
 }
 
-async function runningProxySession(
-	origin: string,
+async function startingProxySession(
 	options: {
 		authorizationExpiresAt?: string;
 		kernelAuthToken?: string | null;
@@ -68,11 +67,26 @@ async function runningProxySession(
 		authorization_expires_at: authorizationExpiresAt,
 		...(kernelAuthToken !== null ? { kernel_auth_token: kernelAuthToken } : {}),
 	});
-	await services.sessions.setRunning(pid, session.session_id, '/proxy/x/', false, origin);
 	const token = await signProxyToken(pid, session.session_id, SECRET);
 	const deps = proxyDeps(bucket);
 	deps.authenticator = authAs(ACTOR);
 	return { deps, token, services, session };
+}
+
+async function runningProxySession(
+	origin: string,
+	options?: Parameters<typeof startingProxySession>[0],
+) {
+	const fixture = await startingProxySession(options);
+	const { session, services } = fixture;
+	await services.sessions.setRunning(
+		session.project_id,
+		session.session_id,
+		'/proxy/x/',
+		false,
+		origin,
+	);
+	return fixture;
 }
 
 /** Collect bytes written to a client socket, in flowing mode. */
@@ -140,6 +154,27 @@ describe('attachSandboxProxyUpgrade', () => {
 
 		await vi.waitFor(() => expect(socket.destroyed).toBe(true));
 		expect(out.text()).toMatch(/^HTTP\/1\.1 403 USER_SUSPENDED/);
+	});
+
+	it('stops polling a starting editor after the client disconnects', async () => {
+		const { deps, token } = await startingProxySession();
+		deps.sandbox.instantNotebookPreview = true;
+		const poll = Promise.withResolvers<void>();
+		const sleep = vi
+			.fn()
+			.mockReturnValueOnce(poll.promise)
+			.mockRejectedValue(new Error('unexpected poll'));
+		deps.sleep = sleep;
+		const server = fakeUpgradeServer();
+		const proxy = attachSandboxProxyUpgrade(server, deps);
+		const socket = new PassThrough();
+		server.listeners[0](fakeIncomingMessage(`/proxy/${token}/ws`), socket, Buffer.alloc(0));
+		await vi.waitFor(() => expect(sleep).toHaveBeenCalledOnce());
+		socket.destroy();
+		await vi.waitFor(() => expect(proxy.size).toBe(0));
+		poll.resolve();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(sleep).toHaveBeenCalledOnce();
 	});
 
 	it('rejects when authorization expires between request validation and the upstream dial', async () => {

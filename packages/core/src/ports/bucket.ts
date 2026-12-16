@@ -1,3 +1,5 @@
+import { checkedByteCount } from '../internal/byteCount';
+
 export interface BucketObject {
 	/** Metadata exposed by adapters that retain it; list results can omit these fields. */
 	httpMetadata?: BucketPutOptions['httpMetadata'];
@@ -114,20 +116,14 @@ export interface BucketObjectStream extends BucketObject {
 }
 
 export function exactByteCount(size: number): TransformStream<Uint8Array, Uint8Array> {
-	let remaining = size;
-	// A client can declare success at Content-Length. Wait for the provider's
-	// end-of-stream checksum before releasing the final chunk.
-	let last: Uint8Array | undefined;
+	const count = checkedByteCount(size);
 	return new TransformStream({
 		transform(chunk, controller) {
-			if (!chunk.byteLength) return;
-			remaining -= chunk.byteLength;
-			if (remaining < 0) throw new Error('Bucket stream exceeded its declared size');
-			if (remaining === 0) last = chunk;
-			else controller.enqueue(chunk);
+			const ready = count.push(chunk);
+			if (ready) controller.enqueue(ready);
 		},
 		flush(controller) {
-			if (remaining !== 0) throw new Error('Bucket stream ended before its declared size');
+			const last = count.finish();
 			if (last) controller.enqueue(last);
 		},
 	});

@@ -11,6 +11,7 @@ import type { NotebookService } from '../content/NotebookService';
 import type { SessionService } from './SessionService';
 import { SandboxProvisioner } from './SandboxProvisioner';
 import { RuntimeCaptureClient, RuntimeCaptureError, RuntimeMissingError } from './runtimeCapture';
+import { effectivePersistenceMode } from './sessionPersistence';
 import { sessionPersistsEdits } from './sessionState';
 import { workspaceSourcePolicy } from '../../integrations/remoteWorkspace';
 import { captureWorkspace } from './sandboxFiles';
@@ -190,7 +191,11 @@ export class SessionCaptureCoordinator {
 			if (
 				!requiredWorkspaceDir &&
 				options.includeWorkspace !== false &&
-				this.deps.persistWorkspace === 'workspace'
+				effectivePersistenceMode({
+					source,
+					persistEdits: true,
+					persistWorkspace: this.deps.persistWorkspace,
+				}) === 'workspace'
 			) {
 				try {
 					await telemetry.time('workspace', () =>

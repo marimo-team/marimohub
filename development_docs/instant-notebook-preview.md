@@ -1,15 +1,15 @@
 # Instant notebook preview
 
-Show a saved notebook or a blank starter while the kernel starts.
-Once connected, the same editor can run cells.
+Persistent local editors can show a saved page while the kernel starts.
+Isolated origins can also show a blank starter. Apps, temporary editors, preview
+sessions and Git-synced notebooks follow normal startup.
 
 ## Configuration
 
-Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` and `MARIMOHUB_COMPUTE_ASSET_URL`.
-Use marimo 0.26.0 or later. Persistent editors normally need a saved page.
-Apps, temporary editors, preview sessions, and Git-synced notebooks follow normal startup.
+Use marimo 0.26.0 or later. Set `MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW=true` and
+`MARIMOHUB_COMPUTE_ASSET_URL`.
 
-- **Built-in proxy.** Set `MARIMOHUB_SANDBOX_EXPOSURE=proxy`.
+- **Built-in proxy.** Follow the [same-origin proxy requirements](../docs/security.md#proxy-forwarded-through-the-app).
 - **Isolated sandbox origins.** Pass `hostServesRootEditorPage: true` to
   `createFromEnv`. When admission returns `savedEditorPage`, authenticate the
   request before reading the page. Render it at the sandbox root with
@@ -26,49 +26,46 @@ snapshot arrives so it cannot overwrite early input.
 Hub matches `source_sha256` against the exact UTF-8 source at creation or the
 first code update to an empty notebook. Only local notebooks with host-assigned
 IDs qualify. Imports, declared dependencies, later edits and session captures
-disable the starter. The built-in proxy serves saved pages only.
+disable the starter.
 
 ## From save to live editor
 
-1. **Capture the page.** Before a save freezes the sandbox, the hub fetches marimo’s
-   editor HTML and parses the notebook with the server’s Python interpreter. It
-   captures on the first save of a session, when the source changes, or when the
-   version lacks a page. Capture has a five-second limit. A failed capture lets the save continue.
-2. **Publish with the source.** If the source hash matches the saved code,
-   `NotebookService.commitSession` stores the template at
-   `versions/{vid}/captures/{capture-id}/page.json` and records `page_snapshot`
-   in `source.json`. The page follows the same publication and cleanup rules as saved outputs.
-3. **Open the preview.** After authorization, the hub sends an `editor-page` event
-   with the session’s proxy URL. If another editor holds the notebook, the event
-   waits for admission. The proxy fills the page with the current route and the
-   saved version’s `session.json`.
-4. **Connect to the kernel.** The proxy holds the editor’s connection requests
-   until the sandbox runs, then the saved editor attaches in place. Editors start with `--no-skew-protection` because the saved page
-   carries the previous server’s token.
+1. **Capture.** Before freezing the sandbox, the hub fetches marimo’s editor HTML
+   and parses the notebook with the server’s Python interpreter. It does this for
+   a pending save or a page that is missing or predates the session. Failure or a
+   five-second timeout lets the save continue.
+2. **Publish.** If the source hash matches the saved code, `NotebookService.commitSession`
+   stores `versions/{vid}/captures/{capture-id}/page.json` and records `page_snapshot`
+   in `source.json`. Saved output cleanup covers the page.
+3. **Preview.** After authorization, an `editor-page` event supplies the session’s
+   proxy URL. If another editor holds the notebook, the event waits for admission.
+   The proxy fills the page with the current route and saved `session.json`.
+4. **Connect.** The proxy holds connection requests until the sandbox runs.
+   Editors use `--no-skew-protection` because saved pages carry the previous server’s token.
 
-Before the session record exists, the proxy checks a signed, route-scoped
-`HttpOnly` cookie that binds the user, project, notebook, and session. It expires after 60 seconds or when start authorization expires, whichever comes first.
-The proxy checks the current credential’s proxy permission, project scope, and labels on every grant request.
-An invalid or missing grant returns `404`. Once the record exists, it governs access.
-The cookie stays at the proxy.
+Until the session record exists, the proxy requires a signed, route-scoped
+`HttpOnly` cookie binding user, project, notebook and session. The grant expires
+after 60 seconds or at start authorization expiry, whichever comes first.
+Missing or invalid grants return `404`. The proxy checks proxy permission, project
+scope and labels on every grant request and never forwards the cookie.
+Once the record exists, [normal proxy authorization](../docs/security.md#proxy-forwarded-through-the-app) applies.
 
 ## Startup limits
 
-| Condition                                                                                            | What happens                                                                                       |
-| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| No usable page, or the asset URL changed since capture                                               | The frame retries every two seconds until the live editor answers.                                 |
-| Saved session missing, malformed, or larger than 16 MiB                                              | The preview shows code only.                                                                       |
-| Sandbox uses a different marimo release, startup exceeds 50 seconds, or a startup request is refused | The frame reloads once when the sandbox is ready. marimo can discard outputs from another release. |
-| A widget needs kernel state                                                                          | Run its cell again to interact with it.                                                            |
-| User refreshes the hub during startup                                                                | The hub shows the normal startup view. Only the start request receives the preview event.          |
+| Condition                                                                                            | What happens                                                                                            |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Page unavailable, asset URL changed or read exceeds two seconds                                      | The frame retries every two seconds until the live editor answers.                                      |
+| Authorization expires during the read                                                                | The proxy sends the retry page without saved code or outputs. The next request must pass authorization. |
+| Saved session missing, malformed, or larger than 16 MiB                                              | The preview shows code only.                                                                            |
+| Sandbox uses a different marimo release, startup exceeds 50 seconds, or a startup request is refused | The frame reloads once when the sandbox is ready. marimo can discard outputs from another release.      |
+| A widget needs kernel state                                                                          | Run its cell again to interact with it.                                                                 |
+| User refreshes the hub during startup                                                                | The hub shows the normal startup view. Only the start request receives the preview event.               |
 
 On local compute, each sandbox uses a different filesystem root. The frame reloads
 once at attach so marimo reads the new working directory and language-server paths.
-If reading the saved page or outputs takes over two seconds, the frame receives the retry document.
 
-Each pending HTTP request or WebSocket upgrade waits up to 20 seconds before the
-proxy returns `503`. Concurrent requests share each session read on a hub replica. A stalled read
-counts toward each request’s timeout.
+Each pending HTTP request or WebSocket upgrade gets 20 seconds before a `503`.
+Concurrent requests on one replica share session reads, including time spent waiting for storage.
 If startup fails or the notebook or session is deleted, requests return `410` or `404`.
 
 ## Diagnose a missing preview

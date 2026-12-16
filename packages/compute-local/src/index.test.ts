@@ -425,6 +425,29 @@ describe('LocalCompute file ops', () => {
 		);
 	});
 
+	it('removes a sandbox destroyed during its first streamed write', async () => {
+		const tmp = await mkdtemp(path.join(os.tmpdir(), 'marimohub-local-root-'));
+		const root = path.join(tmp, 'new', 'nested', 'root');
+		const local = new LocalCompute({ root });
+		const id = 'sb-stream-destroy' as SandboxId;
+		try {
+			const sb = local.create(id);
+			async function* chunks() {
+				yield new Uint8Array([1]);
+			}
+			const write = () => sb.writeFileStream!('/workspace/data', chunks(), 1);
+			const writing = write();
+			const destroying = sb.destroy();
+			await expect(writing).rejects.toThrow(/destroyed/);
+			await destroying;
+			await expect(write()).rejects.toThrow(/destroyed/);
+			await expect(access(path.join(root, `marimohub-sandbox-${id}`))).rejects.toThrow();
+		} finally {
+			await local[Symbol.asyncDispose]();
+			await rm(tmp, { recursive: true, force: true });
+		}
+	});
+
 	it('waits for active writes before destroying and rejects later writes', async () => {
 		const id = `sb-write-destroy-${Math.random().toString(36).slice(2, 10)}` as SandboxId;
 		created.push(id);
