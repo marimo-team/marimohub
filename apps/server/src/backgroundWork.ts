@@ -1,5 +1,5 @@
 import { context } from '@opentelemetry/api';
-import { InFlightWork } from '@marimo-hub/core';
+import { InFlightWork, sleep } from '@marimo-hub/core';
 import type { BackgroundWork, Metrics } from '@marimo-hub/core';
 
 interface Limits {
@@ -107,7 +107,7 @@ export class DeferredWorkQueue implements BackgroundWork {
 			for (;;) {
 				const ms = Math.ceil(notBefore() - performance.now());
 				if (!Number.isFinite(ms) || ms <= 0) return;
-				await new Promise<void>((resolve) => setTimeout(resolve, ms));
+				await sleep(ms);
 			}
 		} finally {
 			task.waiting = false;
