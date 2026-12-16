@@ -5,6 +5,7 @@ import type {
 	SessionRecordQuery,
 } from '../../ports/metadata';
 import { metadataScope } from '../../ports/metadata';
+import { SessionCapacity } from './lifecycleMetrics';
 import { admissionCaps, assertAdmissionRank, EditorClaimLostError } from './admission';
 import type { EditorAdmissionPolicy } from './admission';
 import { readLocalPublication, publishLocalSource } from '../content/localPublication';
@@ -532,10 +533,12 @@ export class SessionService {
 		if (notebooks.size > limits.maxNotebooks)
 			throw new ResourceExhaustedError(
 				`Running notebook limit reached (${limits.maxNotebooks}). Stop another notebook first.`,
+				'initiator',
 			);
 		if (input.compute_resources?.gpu && gpu.add(target).size > limits.maxGpuNotebooks)
 			throw new ResourceExhaustedError(
 				`GPU notebook limit reached (${limits.maxGpuNotebooks}). Stop another GPU notebook first.`,
+				'gpu',
 			);
 	}
 
@@ -3227,6 +3230,7 @@ export class SessionService {
 	}
 
 	async expireStale(): Promise<number> {
+		const capacity = new SessionCapacity();
 		const now = Date.now();
 		const readPool = new AppPoolStore(this.bucket).reader();
 
@@ -3234,18 +3238,23 @@ export class SessionService {
 		// PUTs are independent (each keyed by its own ETag), so the reaper pass no
 		// longer scales linearly with the session count.
 		const results = await this.scanSessions(async (session, obj, etag) => {
-			if (session.stop && session.sandbox_id && !session.sandbox_reclaimed_at)
-				return { expired: 0, live: 1 };
-			if (isTerminal(session.status)) return { expired: 0, live: 0 };
+			const stopping = !!session.stop && hasUnreclaimedSandbox(session);
+			if (isTerminal(session.status) || stopping) {
+				capacity.add(session, isTerminal(session.status) ? 'unreclaimed' : session.status);
+				return { expired: 0, live: stopping ? 1 : 0 };
+			}
 			// Pool reconciliation owns idle and startup expiry for managed apps.
 			if (sessionMode(session) === 'app' && session.status !== 'terminating') {
 				const pool = await readPool(session.project_id, session.notebook_id);
-				if (pool?.members.some((member) => member.session_id === session.session_id))
+				if (pool?.members.some((member) => member.session_id === session.session_id)) {
+					capacity.add(session, session.status);
 					return { expired: 0, live: 1 };
+				}
 			}
 
 			const stale = now - new Date(session.last_heartbeat).getTime() > HEARTBEAT_TTL_MS;
 			if (!stale) {
+				capacity.add(session, session.status);
 				const isLive = session.status === 'starting' || session.status === 'running';
 				return { expired: 0, live: isLive ? 1 : 0 };
 			}
@@ -3267,6 +3276,7 @@ export class SessionService {
 						onlyIfEtagMatches: etag,
 					},
 				);
+				capacity.add(session, 'unreclaimed');
 				await this.removeFinishedIndexEntry({ ...session, status: target });
 				return { expired: 1, live: 0 };
 			} catch (err) {
@@ -3281,6 +3291,7 @@ export class SessionService {
 		// `live` is the live-sandbox/session count an operator can't otherwise
 		// infer; cost should be derived from the compute provider (see operations.md).
 		this.metrics.gauge('sessions.live', live);
+		capacity.publish(this.metrics);
 		if (expired > 0) this.metrics.increment('sessions.expired', expired);
 
 		return expired;

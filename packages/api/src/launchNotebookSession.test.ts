@@ -185,6 +185,8 @@ it.each(['edit', 'app'] as const)(
 	'returns the committed %s admission while readiness is pending',
 	async (mode) => {
 		const { input, instance, sessions } = await fixture();
+		const metrics = { increment: vi.fn(), gauge: vi.fn(), histogram: vi.fn() };
+		input.deps.metrics = metrics;
 		const gate = Promise.withResolvers<void>();
 		instance.ready = () => gate.promise;
 		const launch = (actor: string) =>
@@ -204,6 +206,9 @@ it.each(['edit', 'app'] as const)(
 			const second = await launch('second');
 			expect(second).toMatchObject({ session_id: first.session_id, reused: true });
 			await second.completion;
+			expect(
+				metrics.increment.mock.calls.filter(([name]) => name === 'sessions.start'),
+			).toHaveLength(0);
 		} finally {
 			gate.resolve();
 		}
@@ -211,6 +216,14 @@ it.each(['edit', 'app'] as const)(
 			session_id: first.session_id,
 			status: 'running',
 		});
+		await expect
+			.poll(() =>
+				metrics.increment.mock.calls
+					.filter(([name]) => name === 'sessions.start')
+					.map(([, , tags]) => tags.path)
+					.sort((a: string, b: string) => a.localeCompare(b)),
+			)
+			.toEqual(['cold', 'reuse']);
 		const running = await sessions.getSession(input.pid, first.session_id);
 		expect(running.initiator_id).toBe(uid('first'));
 		expect(Date.parse(running.expires_at!)).toBeGreaterThanOrEqual(
@@ -629,28 +642,121 @@ it.each(['app', 'edit', 'isolated'] as const)(
 	},
 );
 
-it('leaves ready capacity alone when an initiator is already full', async () => {
+it('excludes an intermediate reuse when a host switches compute', async () => {
 	const { input } = await fixture();
-	const pool = new WarmPoolService(
-		new WarmPoolStore(input.deps.bucket, 'kubernetes'),
-		input.deps.compute,
-		input.deps.services.sessions,
-		{
-			enabled: true,
-			size: 1,
-			profiles: [{ key: 'default', resources: {} }],
-			creationTimeoutMs: 300_000,
-			minimumRemainingMs: 60_000,
-		},
+	input.deps.sandbox.computeProfiles = [
+		{ name: 'cpu', resources: { cpu: 1 } },
+		{ name: 'gpu', resources: { gpu: 'ANY' } },
+	];
+	await (
+		await launchNotebookSession({ ...input, hostComputeProfile: 'cpu' })
+	).completion;
+	const metrics = { increment: vi.fn(), gauge: vi.fn() };
+	input.deps.metrics = metrics;
+	const hostStart = {
+		startedAt: performance.now(),
+		replaceOnProfileMismatch: true,
+		replacing: false,
+	};
+	const lookup = await launchNotebookSession({ ...input, hostStart, hostComputeProfile: 'gpu' });
+	expect((await lookup.completion).compute_profile).toBe('cpu');
+	expect(
+		metrics.increment.mock.calls.filter(
+			([name]) => name === 'sessions.start' || name === 'sessions.admission',
+		),
+	).toEqual([]);
+	await input.deps.services.sessions.markTerminated(input.pid, lookup.session_id);
+	await input.deps.services.sessions.releaseEditorFor(
+		await input.deps.services.sessions.getSession(input.pid, lookup.session_id),
 	);
-	const reserve = vi.spyOn(pool, 'reserve');
-	await expect(
-		launchNotebookSession({
+	await (
+		await launchNotebookSession({
 			...input,
-			deps: { ...input.deps, warmPool: pool },
-			initiatorId: ACTOR,
-			initiatorLimits: { maxNotebooks: 0, maxGpuNotebooks: 0 },
-		}),
-	).rejects.toMatchObject({ status: 429 });
-	expect(reserve).not.toHaveBeenCalled();
+			hostStart: { ...hostStart, replacing: true },
+			hostComputeProfile: 'gpu',
+		})
+	).completion;
+	expect(metrics.increment).toHaveBeenCalledWith('sessions.admission', 1, {
+		decision: 'replace',
+		reason: 'replacement',
+		mode: 'edit',
+	});
+	expect(metrics.increment).toHaveBeenCalledWith(
+		'sandbox.provision',
+		1,
+		expect.objectContaining({ gpu: true }),
+	);
+	expect(metrics.increment.mock.calls.filter(([name]) => name === 'sessions.start')).toHaveLength(
+		1,
+	);
+});
+
+it.each(['initiator', 'gpu'] as const)(
+	'leaves ready capacity alone at the %s limit',
+	async (reason) => {
+		const { input } = await fixture();
+		const pool = new WarmPoolService(
+			new WarmPoolStore(input.deps.bucket, 'kubernetes'),
+			input.deps.compute,
+			input.deps.services.sessions,
+			{
+				enabled: true,
+				size: 1,
+				profiles: [{ key: 'default', resources: {} }],
+				creationTimeoutMs: 300_000,
+				minimumRemainingMs: 60_000,
+			},
+		);
+		const metrics = { increment: vi.fn(), gauge: vi.fn(), histogram: vi.fn() };
+		input.deps.metrics = metrics;
+		const reserve = vi.spyOn(pool, 'reserve');
+		if (reason === 'gpu') input.deps.sandbox.resources = { gpu: 'A100' };
+		await expect(
+			launchNotebookSession({
+				...input,
+				deps: { ...input.deps, warmPool: pool },
+				initiatorId: ACTOR,
+				initiatorLimits: { maxNotebooks: reason === 'gpu' ? 1 : 0, maxGpuNotebooks: 0 },
+			}),
+		).rejects.toMatchObject({ status: 429 });
+		expect(reserve).not.toHaveBeenCalled();
+		expect(metrics.increment).toHaveBeenCalledWith('sessions.admission', 1, {
+			mode: 'edit',
+			decision: 'deny',
+			reason,
+		});
+		expect(metrics.increment).toHaveBeenCalledWith('sessions.start', 1, {
+			mode: 'edit',
+			path: 'none',
+			outcome: 'denied',
+		});
+	},
+);
+
+it('counts a cancelled launch before admission and a timeout after admission exactly once each', async () => {
+	const { input, instance } = await fixture();
+	const metrics = { increment: vi.fn(), gauge: vi.fn(), histogram: vi.fn() };
+	input.deps.metrics = metrics;
+	await expect(
+		launchNotebookSession({ ...input, request: { ...input.request, signal: AbortSignal.abort() } }),
+	).rejects.toThrow();
+	instance.ready = async () => {
+		throw new Error('provider timed out: private identifier');
+	};
+	const receipt = await launchNotebookSession(input);
+	await expect(receipt.completion).rejects.toThrow();
+	expect(
+		metrics.increment.mock.calls
+			.filter(([name]) => name === 'sessions.start')
+			.map(([, , tags]) => tags.outcome),
+	).toEqual(['cancelled', 'timeout']);
+	expect(metrics.increment).toHaveBeenCalledWith(
+		'sandbox.provision',
+		1,
+		expect.objectContaining({ phase: 'allocating', cause: 'timeout', outcome: 'timeout' }),
+	);
+	expect(JSON.stringify(metrics.increment.mock.calls)).not.toContain('private identifier');
+	expect(metrics.histogram.mock.calls.some(([name]) => name === 'sessions.ready_seconds')).toBe(
+		false,
+	);
 });

@@ -112,6 +112,46 @@ describe('ReconciliationService', () => {
 		return session;
 	}
 
+	it('counts devices separately, resets gauges and excludes reclaimed orphans', async () => {
+		const metrics = { increment: vi.fn(), gauge: vi.fn(), histogram: vi.fn() };
+		sessions = new SessionService(bucket, metrics);
+		const service = new ReconciliationService(
+			sessions,
+			notebooks,
+			compute,
+			bucket,
+			'source',
+			undefined,
+			undefined,
+			{ metrics },
+		);
+		const live = await putSession({
+			status: 'running',
+			sandbox_id: healthyId,
+			last_heartbeat: iso(0),
+			compute_resources: { gpu: 'A100:4' },
+		});
+		const tags = { mode: 'edit', state: 'running', compute: 'gpu' };
+		await sessions.expireStale();
+		expect(metrics.gauge).toHaveBeenCalledWith('sessions.active', 1, tags);
+		expect(metrics.gauge).toHaveBeenCalledWith('sandbox.gpu_allocated', 4, tags);
+		compute.active = [{ id: orphanId, createdAt: iso(-60000) }];
+		await service.reconcile({ orphanGraceMs: 120000 });
+		expect(metrics.gauge).toHaveBeenCalledWith('sandbox.orphans', 1);
+		expect(metrics.increment).toHaveBeenCalledWith('sessions.stop', 1, {
+			mode: 'edit',
+			reason: 'provider_loss',
+			outcome: 'lost',
+		});
+		await sessions.markSandboxReclaimed(projectId, live.session_id, iso(0));
+		metrics.gauge.mockClear();
+		await sessions.expireStale();
+		await service.reconcile({ orphanGraceMs: 0 });
+		expect(metrics.gauge).toHaveBeenCalledWith('sandbox.orphans', 0);
+		expect(metrics.gauge).toHaveBeenCalledWith('sessions.active', 0, tags);
+		expect(metrics.gauge).toHaveBeenCalledWith('sandbox.gpu_allocated', 0, tags);
+	});
+
 	it.each(['coreweave', 'kubernetes', 'external-provider'])(
 		'protects %s warm sandboxes and fails closed on unreadable ownership',
 		async (backend) => {

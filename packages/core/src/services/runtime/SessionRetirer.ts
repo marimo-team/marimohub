@@ -1,6 +1,7 @@
 import { withDeadline } from '../../async';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import type { BackgroundWork } from '../../ports/backgroundWork';
+import { recordStop } from './lifecycleMetrics';
 import type { Metrics } from '../../ports/metrics';
 import type { EditorPageCaptureConfig } from './editorPage';
 import { kernelActiveConnections } from './kernelActiveConnections';
@@ -197,6 +198,19 @@ export class TakeoverRetirementError extends Error {
 	}
 }
 
+function stopReason(stop: SessionStopAttempt, missing: boolean, replacement = false) {
+	if (missing) return 'provider_loss';
+	if (replacement || stop.trigger === 'takeover') return 'replacement';
+	return stop.trigger === 'interactive' ? 'user' : stop.trigger;
+}
+
+function stopOutcome(stop: SessionStopAttempt, missing: boolean) {
+	if (stop.outcome === 'retained' || stop.outcome === 'uncertain') return stop.outcome;
+	if (stop.force) return 'forced';
+	if (stop.captured_at) return 'saved';
+	return missing ? 'lost' : 'discarded';
+}
+
 /** Centralizes capture, destruction, and claim release for session teardown. */
 export class SessionRetirer {
 	private readonly telemetry: CaptureTelemetry;
@@ -292,6 +306,7 @@ export class SessionRetirer {
 		selected: Session,
 		options: {
 			preserveEditorClaim?: boolean;
+			replacement?: boolean;
 			assertOwnership?: () => Promise<void>;
 			thumbnail?: ThumbnailPolicy;
 			thumbnailDeadlineAt?: number;
@@ -345,6 +360,16 @@ export class SessionRetirer {
 			if (leaseLost) throw new ConflictError('The stop attempt lease was lost');
 			await options.assertOwnership?.();
 			session = await sessions.updateStop(session!, leaseId, patch);
+			const stop = session.stop!;
+			if (
+				stop.outcome === 'stopped' ||
+				stop.outcome === 'retained' ||
+				stop.outcome === 'uncertain'
+			) {
+				const reason = stopReason(stop, missingRuntimeConfirmed, options.replacement);
+				const outcome = stopOutcome(stop, missingRuntimeConfirmed);
+				recordStop(this.deps.metrics, session, reason, outcome);
+			}
 		};
 		const finishMissingRuntime = async () => {
 			// Storage uncertainty must resume confirmed-absence cleanup, not abandon it.
@@ -605,6 +630,7 @@ export class SessionRetirer {
 	async retire(
 		session: Session,
 		opts: {
+			reason?: 'replacement' | 'idle' | 'lifetime' | 'security' | 'provider_loss';
 			teardown?: boolean;
 			markTerminated?: boolean;
 			captureBeforeDestroy?: boolean;
@@ -624,6 +650,19 @@ export class SessionRetirer {
 			return;
 		}
 		const sandboxDestroyed = await this.destroySandbox(session);
+		if (opts.reason)
+			recordStop(
+				this.deps.metrics,
+				session,
+				opts.reason,
+				!sandboxDestroyed
+					? 'uncertain'
+					: opts.reason === 'provider_loss'
+						? 'lost'
+						: opts.reason === 'security'
+							? 'forced'
+							: 'discarded',
+			);
 		if (opts.markTerminated !== false) {
 			await this.deps.sessions
 				.markTerminated(session.project_id, session.session_id)

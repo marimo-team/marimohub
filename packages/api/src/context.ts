@@ -479,6 +479,8 @@ export interface LoopHealthReport {
  * context (`c.get('deps')`) instead of instantiating adapters from `c.env`.
  */
 export interface ApiDeps {
+	/** Telemetry attribution for an embedding host's stop-and-relaunch workflow. */
+	isReplacementStop?(request: Request): boolean;
 	/** Optional host-selected identities, evaluated after create authorization. */
 	creationIds?: {
 		project?(actor: UserId): ProjectId | undefined;

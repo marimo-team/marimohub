@@ -282,7 +282,10 @@ export class RuntimeCaptureSetupError extends DomainError {
 export class ResourceExhaustedError extends DomainError {
 	readonly code = 'RESOURCE_EXHAUSTED';
 	readonly status = 429;
-	constructor(message = 'Resource limit exceeded') {
+	constructor(
+		message = 'Resource limit exceeded',
+		readonly limit: 'principal' | 'initiator' | 'gpu' | 'project' | 'capacity' = 'capacity',
+	) {
 		super(message);
 		this.name = 'ResourceExhaustedError';
 	}

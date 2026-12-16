@@ -1,3 +1,4 @@
+export { ProvisionAttempt, startupFailure } from './runtime/lifecycleMetrics';
 export { admissionCaps, assertAdmissionRank, EditorClaimLostError } from './runtime/admission';
 import type { HubStorage } from '../ports/metadata';
 export { SourceControlAccountService } from './identity/SourceControlAccountService';

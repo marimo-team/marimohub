@@ -1,3 +1,4 @@
+import { SessionStartMetrics } from '../sessionStartMetrics';
 import { Millis } from '@marimo-hub/core/duration';
 import { supportsSandboxPublishRequest } from './publishRequestSupport';
 import { sha256Hex } from '@marimo-hub/core/sha256';
@@ -41,6 +42,8 @@ import {
 	PUBLISH_REQUEST_API_PATH,
 	PUBLISH_REQUEST_KEY_PREFIX,
 	EditorClaimLostError,
+	ProvisionAttempt,
+	startupFailure,
 	admissionCaps,
 	assertAdmissionRank,
 	previewAvailable,
@@ -869,16 +872,22 @@ function capsFor(
 async function checkCapQueues(
 	caps: ReturnType<typeof capsFor>,
 	excludedSessionId: SessionId | undefined,
-	check: (cap: { max: number; message: string; sessions: Session[] }) => void,
+	check: (cap: {
+		max: number;
+		limit: 'principal' | 'project';
+		message: string;
+		sessions: Session[];
+	}) => void,
 ): Promise<void> {
 	const results = await Promise.allSettled(
-		caps.flatMap(({ max, message, queue }) => {
+		caps.flatMap(({ max, message, queue, scope }) => {
 			if (!max || max <= 0) return [];
 			return [
 				Promise.resolve()
 					.then(queue)
 					.then((sessions) => ({
 						max,
+						limit: scope === 'project' ? ('project' as const) : ('principal' as const),
 						message: message(max),
 						sessions: sessions.filter((session) => session.session_id !== excludedSessionId),
 					})),
@@ -901,7 +910,7 @@ async function enforceSessionCap(
 ): Promise<void> {
 	const caps = capsFor(deps, mode, pid, userId).filter((cap) => cap.preflight);
 	await checkCapQueues(caps, excludedSessionId, (cap) => {
-		if (cap.sessions.length >= cap.max) throw new ResourceExhaustedError(cap.message);
+		if (cap.sessions.length >= cap.max) throw new ResourceExhaustedError(cap.message, cap.limit);
 	});
 }
 
@@ -920,7 +929,7 @@ async function assertCapAfterCreate(
 ): Promise<void> {
 	const caps = capsFor(deps, mode, pid, userId, onSource);
 	await checkCapQueues(caps, excludedSessionId, (cap) => {
-		assertAdmissionRank(cap.sessions, sessionId, cap.max, cap.message);
+		assertAdmissionRank(cap.sessions, sessionId, cap.max, cap.message, cap.limit);
 	});
 }
 
@@ -985,7 +994,7 @@ async function retireSelectedSession(
 		const retirer = sessionRetirer(deps);
 		const requested = await retirer.requestStop(selected);
 		if (options.wait) {
-			const result = await retirer.stop(requested);
+			const result = await retirer.stop(requested, { replacement: true });
 			if (result.stop?.outcome !== 'stopped' && !result.sandbox_reclaimed_at)
 				throw new SessionPersistenceRequiredError();
 		} else
@@ -993,7 +1002,7 @@ async function retireSelectedSession(
 				deps,
 				'session.stop',
 				async () => {
-					await retirer.stop(requested);
+					await retirer.stop(requested, { replacement: true });
 				},
 				{ project_id: pid, session_id: sid },
 			);
@@ -1025,6 +1034,7 @@ async function retireSelectedSession(
 			}
 			await sessionRetirer(deps).retire(session, {
 				teardown: transitioned,
+				reason: 'replacement',
 				thumbnail: options.thumbnail,
 			});
 			return true;
@@ -1723,6 +1733,8 @@ export interface SessionAdmission {
 }
 
 export interface NotebookSessionLaunch {
+	/** A host compute switch spans the initial lookup and the replacement launch. */
+	hostStart?: { startedAt: number; replacing: boolean; replaceOnProfileMismatch: boolean };
 	/** Trusted starter template. Supply the same page to NotebookService.getEditorPage. */
 	hostEditorPage?: EditorPage;
 	/** In-process defaults for new sandboxes. Hub policy takes precedence. */
@@ -1767,6 +1779,7 @@ export async function startNotebookSession(
 	},
 ): Promise<SessionCreateResult> {
 	const startedAt = Date.now();
+	const telemetry = new SessionStartMetrics(input);
 	let authReuseMs = 0;
 	let provisionAttempted = false;
 	let stopWaitMs = 0;
@@ -1784,6 +1797,7 @@ export async function startNotebookSession(
 		try {
 			return await startNotebookSessionOnce(
 				input,
+				telemetry,
 				canSetGrantCookie,
 				() => {
 					provisionAttempted = true;
@@ -1836,11 +1850,13 @@ export async function startNotebookSession(
 			return start(false);
 		});
 		observer.tag('success', true);
+		telemetry.completed(result);
 		observer.tag('reused', result.reused);
 		observer.tag('session_id', result.session_id);
 		return result;
 	} catch (error) {
 		observer.tag('success', false);
+		telemetry.failed(error);
 		observer.tag('error', error instanceof Error ? error.name : 'unknown');
 		throw error;
 	} finally {
@@ -1853,6 +1869,7 @@ export async function startNotebookSession(
 
 async function startNotebookSessionOnce(
 	input: Parameters<typeof startNotebookSession>[0],
+	telemetry: SessionStartMetrics,
 	canSetGrantCookie: boolean,
 	observeProvision: () => ReturnType<typeof logObserver>,
 	recordAuthReuse: () => void,
@@ -2390,9 +2407,11 @@ async function startNotebookSessionOnce(
 				: undefined;
 		const dead = !!kernelUrl && (await deps.kernelProbe(kernelUrl)) === 'dead';
 		if (!authorizationExpired && (!mayRetire || (!dead && !classMismatch))) {
+			if (reusable.status === 'running') telemetry.kernelReady();
 			reusable = await finalizeSurfaces(reusable, { includeEager: recoveredStartup });
 			// Probing and surface startup can overlap a stop or an authorization update.
 			if (mode === 'edit') reusable = await revalidateEditorReuse(reusable);
+			telemetry.reused = reusable;
 			const currentGrants = (await accept(reusable, true)) ?? reusableGrants;
 			const response = toSessionResponse(reusable, currentGrants, deps.theme?.session_links);
 			return {
@@ -2470,6 +2489,8 @@ async function startNotebookSessionOnce(
 	const sessionId = admission?.member.session_id ?? announcedSessionId ?? createSessionId();
 	let warmClaim: WarmPoolClaim | undefined;
 	let warmProbe: Promise<void> | undefined;
+	let attempt: ProvisionAttempt | undefined;
+	let admitted = false;
 	let bootedSandbox: ReturnType<SandboxProvisioner['boot']> | undefined;
 	let workspacePrefetch: ReturnType<SandboxProvisioner['prefetchWorkspace']> | undefined;
 	let publicationReady = !persistentEditor || notebook.source.type !== 'local';
@@ -2494,6 +2515,7 @@ async function startNotebookSessionOnce(
 			: undefined,
 	);
 	const startup = sessionStartupReporter((progress, sourceSandboxId) => {
+		if (sourceSandboxId === sandboxId) attempt?.progress(progress.phase);
 		progressStore.report({ ...progress, sandbox_id: sourceSandboxId });
 		onProgress?.(progress);
 	});
@@ -2806,7 +2828,17 @@ async function startNotebookSessionOnce(
 			workspaceOverlay: launchSource.workspaceOverlay,
 			workspaceRemovePaths: launchSource.workspaceRemovePaths,
 		});
+		const beginAttempt = (path: 'warm' | 'cold') => {
+			telemetry.path = path;
+			attempt = new ProvisionAttempt(deps.metrics, {
+				source: 'user',
+				gpu: !!appliedComputeProfile.resources?.gpu,
+				path,
+				attempt: attempt ? 'retry' : 'first',
+			});
+		};
 		const bootSandbox = () => {
+			beginAttempt('cold');
 			bootedSandbox = provisioner.boot(provisionOptions());
 			sandboxMayExist = true;
 		};
@@ -2896,6 +2928,7 @@ async function startNotebookSessionOnce(
 					destination: { project_id: pid, notebook_id: nid, session_id: sessionId },
 				});
 				if (!warmClaim) return;
+				beginAttempt('warm');
 				const probeStarted = Date.now();
 				warmProbe = deps.warmPool!.probe(warmClaim).finally(() => {
 					observer.tag('warm_probe_ms', Date.now() - probeStarted);
@@ -3092,6 +3125,8 @@ async function startNotebookSessionOnce(
 			})
 			.step('admitted_sandbox_boot', {
 				do: () => {
+					admitted = true;
+					telemetry.admit(!!(replacementTarget || reusableCandidate || replacingAfterTakeover));
 					progressStore.enable();
 					if (!warmClaim && !bootedSandbox) {
 						bootSandbox();
@@ -3114,7 +3149,8 @@ async function startNotebookSessionOnce(
 							kernelAuthToken,
 							appBaseUrl,
 						};
-						const replaceWarmSandbox = async (reason: string) => {
+						const replaceWarmSandbox = async (reason: string, error: unknown) => {
+							attempt?.finish(reason === 'claim_expired' ? 'claim_expired' : 'probe', error);
 							const expired = warmClaim!;
 							await workspacePrefetch?.cancel();
 							workspacePrefetch = undefined;
@@ -3143,6 +3179,7 @@ async function startNotebookSessionOnce(
 							} catch (error) {
 								await replaceWarmSandbox(
 									error instanceof WarmPoolClaimExpiredError ? 'claim_expired' : 'probe_failed',
+									error,
 								);
 							}
 						}
@@ -3197,9 +3234,10 @@ async function startNotebookSessionOnce(
 						};
 						const provision = await runProvision().catch(async (error: unknown) => {
 							if (!warmClaim || !(error instanceof WarmPoolClaimExpiredError)) throw error;
-							await replaceWarmSandbox('claim_expired');
+							await replaceWarmSandbox('claim_expired', error);
 							return runProvision();
 						});
+						attempt?.finish('none');
 						({ url, usedFallback } = provision);
 						provisionedSandbox = provision.sandbox;
 						for (const [phase, ms] of Object.entries(provision.timings)) {
@@ -3323,6 +3361,7 @@ async function startNotebookSessionOnce(
 			// Deletion can miss a starting sandbox. Rechecks after mark_running close that race.
 			// The project needs a separate check because its notebooks remain readable until GC.
 			.step('running_rechecks', async () => {
+				telemetry.kernelReady();
 				if (recoverableStartup) return;
 				const rechecks = await all({
 					claim: async () => {
@@ -3373,6 +3412,7 @@ async function startNotebookSessionOnce(
 			})
 			.run();
 	} catch (err) {
+		attempt?.finish(admitted ? 'provider' : 'admission', err);
 		if (completionAttempted) {
 			observer.tag('provision_error_code', toSessionError(err).code);
 			throw err;
@@ -3428,6 +3468,7 @@ async function startNotebookSessionOnce(
 				if (sharing === 'exclusive' && winner.user_id !== user.id) {
 					throw new EditSessionOwnedError(`Editing is currently owned by ${winner.user_id}`);
 				}
+				telemetry.reused = winner;
 				const winnerGrants = (await accept(winner, true)) ?? (await grants(winner));
 				return {
 					...toSessionResponse(winner, winnerGrants, deps.theme?.session_links),
@@ -3477,6 +3518,7 @@ async function startNotebookSessionOnce(
 				(mode === 'app' &&
 					!authorizationService(deps).credentialAllowsAction(user, 'project.read')))
 		) {
+			telemetry.failureBeforeRedaction = startupFailure(err);
 			throw new UnavailableError('The app could not start. Contact its owner.');
 		}
 		throw err;
@@ -3654,6 +3696,7 @@ app.openapi(deleteSession, async (c) => {
 	if (headerKey && query.request_key && headerKey !== query.request_key)
 		throw new BadRequestError('Conflicting stop request keys');
 	const retirer = sessionRetirer(deps);
+	const replacement = deps.isReplacementStop?.(c.req.raw);
 	const requireWorkspace = query.force !== 'true' && retirer.requiresWorkspace(existing);
 	const requested = await retirer.requestStop(existing, {
 		key: headerKey ?? query.request_key,
@@ -3674,7 +3717,7 @@ app.openapi(deleteSession, async (c) => {
 	}
 	let pending = !wait;
 	if (wait) {
-		const result = await retirer.stop(requested);
+		const result = await retirer.stop(requested, { replacement });
 		if (
 			!result.sandbox_reclaimed_at &&
 			(result.stop?.outcome === 'retained' || result.stop?.outcome === 'uncertain')
@@ -3694,7 +3737,7 @@ app.openapi(deleteSession, async (c) => {
 			deps,
 			'session.stop',
 			async () => {
-				await retirer.stop(requested);
+				await retirer.stop(requested, { replacement });
 			},
 			{ project_id: pid, session_id: sid },
 		);

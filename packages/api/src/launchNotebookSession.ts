@@ -1,3 +1,4 @@
+import { SessionStartMetrics } from './sessionStartMetrics';
 import { ForbiddenError } from '@marimo-hub/core';
 import { withRequestMemo } from './requestMemo';
 import { startNotebookSession } from './routes/sessions';
@@ -23,13 +24,18 @@ export async function launchNotebookSession(
 ): Promise<SessionAdmission & { completion: Promise<SessionCreateResult> }> {
 	const deps = withRequestMemo(input.deps);
 	const { user } = input;
-	input.request.signal?.throwIfAborted();
-	if (rejectsMcpOnlyCredential(user))
-		throw new ForbiddenError('MCP tokens cannot launch embedded sessions');
-	const failure = await delegatedPrincipalFailure(deps, user);
-	if (failure) throw new ForbiddenError(`Session authorization is ${failure}`);
-	if (user.credential.kind !== 'service-account') await initializeForSubject(deps, user);
-	input.request.signal?.throwIfAborted();
+	try {
+		input.request.signal?.throwIfAborted();
+		if (rejectsMcpOnlyCredential(user))
+			throw new ForbiddenError('MCP tokens cannot launch embedded sessions');
+		const failure = await delegatedPrincipalFailure(deps, user);
+		if (failure) throw new ForbiddenError(`Session authorization is ${failure}`);
+		if (user.credential.kind !== 'service-account') await initializeForSubject(deps, user);
+		input.request.signal?.throwIfAborted();
+	} catch (error) {
+		new SessionStartMetrics(input).failed(error);
+		throw error;
+	}
 	const admitted = Promise.withResolvers<SessionAdmission>();
 	const completion = startNotebookSession({
 		...input,

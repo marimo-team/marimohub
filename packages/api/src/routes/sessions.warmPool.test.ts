@@ -34,6 +34,7 @@ async function setup(
 		images,
 	}: { providerLifetimeMs?: number; mode?: 'edit' | 'app'; images?: string[] } = {},
 ) {
+	const metrics = { increment: vi.fn(), gauge: vi.fn(), histogram: vi.fn() };
 	const bucket = await createInitializedBucket();
 	const services = createServices(bucket);
 	const project = await services.projects.createProject({ name: 'Warm', description: '' }, ACTOR);
@@ -67,6 +68,7 @@ async function setup(
 			minimumRemainingMs: 60_000,
 			providerLifetimeMs,
 		},
+		metrics,
 	);
 	const sandbox: Partial<SandboxConfig> = mode
 		? {
@@ -78,6 +80,7 @@ async function setup(
 		bucket,
 		compute,
 		deps: {
+			metrics,
 			warmPool,
 			...(mode || images
 				? {
@@ -94,7 +97,19 @@ async function setup(
 		},
 	});
 	const path = `/projects/${project.id}/notebooks/${notebook.id}/sessions`;
-	return { bucket, services, project, notebook, fake, create, compute, warmPool, api, path };
+	return {
+		metrics,
+		bucket,
+		services,
+		project,
+		notebook,
+		fake,
+		create,
+		compute,
+		warmPool,
+		api,
+		path,
+	};
 }
 
 async function setupWarmReplacement() {
@@ -526,6 +541,19 @@ describe('session warm sandbox assignment', () => {
 			const reused = await expectCreatedSession(await w.api.request('POST', w.path, { mode }));
 			expect(reused.session_id).toBe(session.session_id);
 			expect(reused.reused).toBe(true);
+			expect(w.metrics.increment.mock.calls.filter(([name]) => name === 'sessions.start')).toEqual(
+				['warm', 'reuse'].map((path) => ['sessions.start', 1, { mode, path, outcome: 'success' }]),
+			);
+			expect(w.metrics.increment).toHaveBeenCalledWith(
+				'sandbox.provision',
+				1,
+				expect.objectContaining({ source: 'pool', outcome: 'success' }),
+			);
+			expect(w.metrics.histogram).toHaveBeenCalledWith(
+				'sessions.ready_seconds',
+				expect.any(Number),
+				{ mode, path: 'reuse' },
+			);
 			expect(claim).not.toHaveBeenCalled();
 		},
 	);
@@ -550,6 +578,17 @@ describe('session warm sandbox assignment', () => {
 			const response = await expectCreatedSession(await w.api.request('POST', w.path, { mode }));
 			const session = await w.services.sessions.getSession(w.project.id, response.session_id);
 			expect(session.sandbox_id).not.toBe(oldId);
+			expect(w.metrics.increment.mock.calls.filter(([name]) => name === 'sessions.start')).toEqual([
+				['sessions.start', 1, { mode, path: 'cold', outcome: 'success' }],
+			]);
+			expect(
+				w.metrics.increment.mock.calls
+					.filter(([name, , tags]) => name === 'sandbox.provision' && tags.source === 'user')
+					.map(([, , tags]) => tags),
+			).toEqual([
+				expect.objectContaining({ attempt: 'first', outcome: 'failure', path: 'warm' }),
+				expect.objectContaining({ attempt: 'retry', outcome: 'success', path: 'cold' }),
+			]);
 			expect(session.status).toBe('running');
 			expect(session.sandbox_reclaimed_at).toBeUndefined();
 			expect(w.fake.calls.writeFiles).toEqual([]);
