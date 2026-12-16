@@ -449,6 +449,49 @@ describe('NotebookService', () => {
 			},
 		);
 
+		it('publishes the winning workspace before an identical concurrent create reports conflict', async () => {
+			const id = NotebookId.parse('nb_concurrent');
+			const nb = paths.project(projectId).notebook(id);
+			const input = { title: 'Concurrent', description: '', code: 'x = 1' };
+			const otherCatalog = new CatalogService(bucket);
+			const other = new NotebookService(bucket, otherCatalog);
+			const writing = Promise.withResolvers<void>();
+			const prepared = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+
+			// Let the retry win the metadata write, then pause it before the catalog append.
+			const put = bucket.put.bind(bucket);
+			vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				if (key === nb.meta) {
+					writing.resolve();
+					await prepared.promise;
+				}
+				return put(key, value, options);
+			});
+			const append = otherCatalog.appendNotebookEntry.bind(otherCatalog);
+			vi.spyOn(otherCatalog, 'appendNotebookEntry').mockImplementationOnce(async (...args) => {
+				prepared.resolve();
+				await release.promise;
+				return append(...args);
+			});
+			const first = notebooks.createNotebook(projectId, input, ACTOR, id);
+			await writing.promise;
+			vi.mocked(bucket.put).mockRestore();
+			const retry = other.createNotebook(projectId, input, ACTOR, id);
+			try {
+				const meta = await first;
+				expect(meta.workspace_generation).toBeDefined();
+				expect((await otherCatalog.getCurrentSnapshot()).projects[0].notebooks).toMatchObject([
+					{ id },
+				]);
+				expect(await other.getNotebookContent(projectId, id)).toBe(input.code);
+			} finally {
+				release.resolve();
+				await retry.catch(() => {});
+			}
+			await expect(retry).rejects.toThrow(ConflictError);
+		});
+
 		it('keeps a delayed creator out of the workspace published by a retry', async () => {
 			const id = NotebookId.parse('nb_delayed');
 			const nb = paths.project(projectId).notebook(id);
