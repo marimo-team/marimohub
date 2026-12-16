@@ -1687,6 +1687,20 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 		return { url };
 	}
 
+	async isAbsent(): Promise<boolean> {
+		this.assertValidReference();
+		if (!this.reconnectId) return !(await this.findByOurId());
+		try {
+			const current = await this.client.fromId(this.reconnectId);
+			return (
+				current.sandboxId === this.reconnectId && !!current.status && isDeadStatus(current.status)
+			);
+		} catch (error) {
+			if (error instanceof CWSandboxNotFoundError) return true;
+			throw error;
+		}
+	}
+
 	async destroy(): Promise<void> {
 		// A late publication must settle before ingress removal.
 		await Promise.allSettled(this.exposures.values());

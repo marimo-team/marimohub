@@ -101,7 +101,12 @@ Commit-stop durably rejects future resume before stopping writers. A delayed tok
 cannot commit after expiry. Hub recovery reconciles the recorded runtime token before
 provider destruction. A dead supervisor recovery resumes an uncommitted checkpoint and
 disables further capture until the runtime is replaced; a committed receipt never resumes.
-Unreadable local receipts fail closed.
+If lifecycle status is unavailable, recovery requires the supervisor's matching
+`stop.json` and the same durable capture time and version, with no newer dirty save.
+Source visibility alone cannot authorize destruction. Missing or unreadable receipts
+leave the attempt pending. Once the Hub records stopped writers, retries can finish
+provider cleanup without the bridge. An asynchronous delete still needs provider
+confirmation before the Hub releases ownership.
 
 For the deployment and backup rules, see
 [Session stop and recovery](../docs/operations.md#session-stop-and-recovery).

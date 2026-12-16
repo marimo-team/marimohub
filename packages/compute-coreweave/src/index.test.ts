@@ -2005,6 +2005,24 @@ describe('CoreWeaveCompute', () => {
 			expect(recreated.runCalls.at(-1)![2]).toContain(`. '${newPath}'`);
 		});
 
+		it('verifies provider absence without creating a replacement', async () => {
+			const world = makeWorld();
+			const compute = makeCompute(world);
+			const instance = compute.create(SANDBOX_ID);
+			await instance.ready!();
+			const attached = compute.connectExisting(SANDBOX_ID, {
+				reconnectReference: instance.reconnectReference,
+			});
+			expect(await attached.isAbsent!()).toBe(false);
+			await instance.destroy();
+			vi.spyOn(world.client, 'fromId')
+				.mockRejectedValueOnce(new Error('transport failed'))
+				.mockRejectedValueOnce(new CWSandboxNotFoundError('gone'));
+			await expect(attached.isAbsent!()).rejects.toThrow('transport failed');
+			expect(await attached.isAbsent!()).toBe(true);
+			expect(world.created).toHaveLength(1);
+		});
+
 		it('deletes the cached sandbox handle', async () => {
 			const world = makeWorld();
 			const inst = makeCompute(world).create(SANDBOX_ID);

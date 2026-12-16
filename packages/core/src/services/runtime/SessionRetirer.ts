@@ -23,7 +23,7 @@ import { logEvent } from '../../logs';
 import { captureFilesystemSnapshot } from '../content/filesystemSnapshots';
 import type { NotebookService } from '../content/NotebookService';
 import { SessionCaptureCoordinator } from './SessionCaptureCoordinator';
-import { RuntimeCaptureClient, RuntimeMissingError } from './runtimeCapture';
+import { RuntimeCaptureClient, RuntimeCaptureError, RuntimeMissingError } from './runtimeCapture';
 import { isInactive, sessionPersistsEdits } from './sessionState';
 import { isPastAuthorizationDeadline } from './SessionService';
 import { pullSourceRootPath, sandboxWorkspaceLayout } from './workspaceLayout';
@@ -442,30 +442,37 @@ export class SessionRetirer {
 					await fencePublication();
 					await update({ outcome: 'stopping' });
 				} else if (session.stop!.runtime_token) {
-					// Recovery uses the token recorded before commit-stop was dispatched.
-					let state: Awaited<ReturnType<RuntimeCaptureClient['status']>>;
-					try {
-						state = await runtime.status();
-					} catch (error) {
-						if (error instanceof NotFoundError) return await finishMissingRuntime();
-						throw error;
+					const stop = session.stop!;
+					if (stop.outcome === 'stopping' && stop.runtime_state === 'stopped') {
+						// The bridge may no longer exist. Resolve only the original allocation.
+						try {
+							if (this.deps.compute.connectExisting) {
+								await withDeadline<unknown>(
+									sandbox.ready
+										? sandbox.ready()
+										: sandbox.exec('true', { timeout: Millis.seconds(3) }),
+									{
+										timeoutMs: Millis.seconds(5),
+										timeoutError: () => new Error('Stop reconnect timed out'),
+									},
+								);
+							}
+						} catch (error) {
+							if (error instanceof NotFoundError) return await finishMissingRuntime();
+							throw error;
+						}
+					} else {
+						const state = await this.recoverCheckpoint(runtime, session);
+						if (state !== 'stopped') {
+							await update({
+								outcome: 'retained',
+								runtime_state: state,
+								failure: { code: 'CAPTURE_EXPIRED', retryable: true },
+							});
+							return session;
+						}
+						await update({ outcome: 'stopping', runtime_state: 'stopped' });
 					}
-					if (
-						state.token !== session.stop!.runtime_token ||
-						!['paused', 'stopped'].includes(state.state ?? '')
-					) {
-						await update({
-							outcome: 'retained',
-							runtime_state: state.state === 'running' ? 'running' : 'unknown',
-							failure: { code: 'CAPTURE_EXPIRED', retryable: true },
-						});
-						return session;
-					}
-					await runtime.commitStop({
-						token: session.stop!.runtime_token,
-						directory: session.stop!.runtime_directory!,
-					});
-					await update({ outcome: 'stopping', runtime_state: 'stopped' });
 				} else if (sessionPersistsEdits(session)) {
 					await update({ outcome: 'capturing' });
 					await fencePublication();
@@ -576,11 +583,20 @@ export class SessionRetirer {
 				await this.finishAgentHistory(session, session.stop!.force ? undefined : sandbox);
 
 				try {
-					await this.telemetry.time('destroy', () => sandbox.destroy());
+					await this.telemetry.time('destroy', () =>
+						withDeadline(sandbox.destroy(), {
+							timeoutMs: options.preserveEditorClaim
+								? RECLAIM_TEARDOWN_GRACE_MS
+								: Millis.minutes(1),
+							timeoutError: () => new Error('Sandbox destruction timed out'),
+						}),
+					);
 				} catch (error) {
 					if (error instanceof NotFoundError) return await finishMissingRuntime();
 					throw error;
 				}
+				await this.verifyAbsent(sandbox, session.sandbox_id);
+				await update({});
 				await sessions.markSandboxReclaimed(
 					session.project_id,
 					session.session_id,
@@ -624,6 +640,57 @@ export class SessionRetirer {
 			await renewal;
 			await sessions.releaseStopLease(session, leaseId).catch(() => {});
 		}
+	}
+
+	private async verifyAbsent(sandbox: SandboxInstance, id: NonNullable<Session['sandbox_id']>) {
+		const compute = this.deps.compute;
+		if (!sandbox.isAbsent && !compute.listActive) return;
+		const absent = await withDeadline(
+			async () =>
+				sandbox.isAbsent
+					? sandbox.isAbsent()
+					: !(await compute.listActive!()).some((item) => item.id === id),
+			{
+				timeoutMs: Millis.seconds(5),
+				timeoutError: () => new Error('Provider absence check timed out'),
+			},
+		);
+		if (!absent) throw new Error('Sandbox deletion is still pending');
+	}
+
+	private async recoverCheckpoint(
+		runtime: RuntimeCaptureClient,
+		session: Session,
+	): Promise<'running' | 'stopped' | 'unknown'> {
+		const stop = session.stop!;
+		const token = stop.runtime_token!;
+		let state;
+		try {
+			state = await withDeadline(runtime.status(), {
+				timeoutMs: Millis.seconds(10),
+				timeoutError: () => new RuntimeCaptureError('CAPTURE_UNAVAILABLE'),
+			});
+		} catch (error) {
+			if (error instanceof NotFoundError) throw new RuntimeMissingError(error.message);
+			if (
+				error instanceof RuntimeCaptureError &&
+				error.code === 'CAPTURE_UNAVAILABLE' &&
+				stop.outcome === 'durable' &&
+				stop.runtime_state === 'paused' &&
+				stop.captured_at &&
+				stop.version_id &&
+				!session.save_dirty &&
+				session.last_durable_capture?.at === stop.captured_at &&
+				session.last_durable_capture.version_id === stop.version_id &&
+				(await runtime.hasStopReceipt(token))
+			)
+				return 'stopped';
+			throw error;
+		}
+		if (state.token !== token || !['paused', 'stopped'].includes(state.state ?? ''))
+			return state.state === 'running' ? 'running' : 'unknown';
+		await runtime.commitStop({ token, directory: stop.runtime_directory! });
+		return 'stopped';
 	}
 
 	/** Persistent editors use durable stop attempts; discard and security cleanup skip capture. */
