@@ -490,3 +490,24 @@ it('leaves a deferred generation to a concurrent stop without occupying a captur
 		vi.useRealTimers();
 	}
 });
+
+it('skips the quiet window when capture can finish sooner', async () => {
+	vi.useFakeTimers();
+	const { gate, createEditor, queue, capture } = saveFixture();
+	try {
+		gate.resolve();
+		const first = await createEditor();
+		await first.save();
+		await vi.advanceTimersByTimeAsync(400);
+		await queue.drain();
+		expect(capture).toHaveBeenCalledOnce();
+		const second = await createEditor();
+		await second.save();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(capture).toHaveBeenCalledTimes(2);
+		await queue.drain();
+	} finally {
+		capture.mockRestore();
+		vi.useRealTimers();
+	}
+});

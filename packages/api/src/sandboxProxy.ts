@@ -708,9 +708,11 @@ const SAVE_CAPTURE_RETRY_MS = 100;
 
 const SAVE_QUIET_MS = 400;
 const SAVE_MAX_WAIT_MS = 1000;
-const pendingSaveCaptures = deploymentState(
-	() => new Map<string, { again: boolean; lastSave: number }>(),
-);
+const saveCaptures = deploymentState(() => ({
+	pending: new Map<string, { again: boolean; lastSave: number }>(),
+	// Until a successful sample, bound duplicate work on a cold server.
+	coalesce: true,
+}));
 
 /** Native editor saves, including runtimes mounted under a base URL. */
 export function isRuntimeSaveRequest(request: Request, targetUrl: string): boolean {
@@ -758,7 +760,8 @@ export async function observeRuntimeSave(
 	}
 	const backgroundWork = deps.backgroundWork;
 	if (!backgroundWork) return;
-	const pending = pendingSaveCaptures(deps);
+	const captures = saveCaptures(deps);
+	const { pending } = captures;
 	const existing = pending.get(sessionId);
 	if (existing) {
 		existing.lastSave = performance.now();
@@ -789,21 +792,23 @@ export async function observeRuntimeSave(
 			return false;
 		const sandbox = reconnectSessionSandbox(deps.compute, current, deps.metrics, 'poll');
 		if (!sandbox) return false;
+		const started = performance.now();
 		const { critical } = await coordinator.capture(current, sandbox, { includeWorkspace: false });
 		if (critical.status === 'failed' || critical.status === 'uncertain') {
 			failures++;
 			return critical.retryable;
 		}
 		if (critical.status !== 'durable') return false;
+		captures.coalesce = performance.now() - started >= SAVE_QUIET_MS;
 		failures = 0;
 		const latest = await getSession();
 		return latest.status === 'running' && !!latest.save_dirty;
 	};
 	const schedule = (delay = 0) => {
 		const scheduled = performance.now();
-		const initial = attempts === 0;
+		const waitForQuiet = attempts === 0 && captures.coalesce;
 		const notBefore = () =>
-			initial
+			waitForQuiet
 				? Math.min(queued.lastSave + SAVE_QUIET_MS, scheduled + SAVE_MAX_WAIT_MS)
 				: scheduled + delay;
 		const run = async () => {
