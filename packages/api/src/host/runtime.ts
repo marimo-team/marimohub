@@ -244,6 +244,7 @@ export async function callRuntime(
 				session.session_id,
 			);
 			const captured = await sessionCaptureCoordinator(deps).capture(dirty, sandbox, {
+				trigger: 'host_save',
 				includeWorkspace: false,
 			});
 			if (captured.critical.status === 'not_required')

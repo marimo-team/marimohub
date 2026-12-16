@@ -2,6 +2,11 @@ import type { Metrics, MetricTags } from '../ports/metrics';
 
 export class CaptureTelemetry {
 	private readonly started = performance.now();
+	private failures?: WeakMap<Error, string>;
+
+	failurePhase(cause: unknown) {
+		return cause instanceof Error ? this.failures?.get(cause) : undefined;
+	}
 
 	constructor(
 		private readonly metrics?: Metrics,
@@ -41,6 +46,13 @@ export class CaptureTelemetry {
 			const result = await operation();
 			outcome = 'success';
 			return result;
+		} catch (error) {
+			// Match the innermost phase to its error even when workspace capture fails concurrently.
+			if (error instanceof Error) {
+				this.failures ??= new WeakMap();
+				if (!this.failures.has(error)) this.failures.set(error, phase);
+			}
+			throw error;
 		} finally {
 			this.histogram('phase_ms', performance.now() - start, { phase, outcome });
 		}

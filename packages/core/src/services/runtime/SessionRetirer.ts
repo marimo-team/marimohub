@@ -377,6 +377,18 @@ export class SessionRetirer {
 				const reason = stopReason(stop, missingRuntimeConfirmed, options.replacement);
 				const outcome = stopOutcome(stop, missingRuntimeConfirmed);
 				recordStop(this.deps.metrics, session, reason, outcome);
+				if (outcome === 'saved' && stop.version_id)
+					logEvent({
+						event: 'session_stop_saved',
+						session_id: session.session_id,
+						project_id: session.project_id,
+						notebook_id: session.notebook_id,
+						stop_attempt_id: stop.id,
+						previous_stop_attempt_id: stop.previous_id,
+						trigger: stop.trigger,
+						version_id: stop.version_id,
+						captured_at: stop.captured_at,
+					});
 			}
 		};
 		const finishMissingRuntime = async () => {

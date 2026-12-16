@@ -1,3 +1,4 @@
+import { MetadataStorageError as CoreMetadataStorageError } from '@marimo-hub/core/ports/metadata';
 import { DomainError, UnavailableError } from '@marimo-hub/core/errors';
 
 export class MetadataUnavailableError extends UnavailableError {
@@ -8,12 +9,12 @@ export class MetadataUnavailableError extends UnavailableError {
 	}
 }
 
-export class MetadataStorageError extends Error {
+export class MetadataStorageError extends CoreMetadataStorageError {
 	constructor(
-		readonly kind: 'corrupt' | 'serialization' | 'commit-unknown',
+		kind: CoreMetadataStorageError['kind'],
 		readonly sqlState?: string,
 	) {
-		super(`Metadata storage ${kind}`);
+		super(kind);
 		this.name = 'MetadataStorageError';
 	}
 }

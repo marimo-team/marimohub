@@ -18,6 +18,17 @@ import { listAllPrefixes } from '../catalog/storage';
 import { mapWithConcurrency } from '../../concurrency';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 
+export class PublicationConflictError extends ConflictError {
+	constructor(
+		message: string,
+		readonly reason: 'active_stop' | 'ownership_lost' | 'stale_head' | 'version_pruned',
+		readonly stopAttemptId?: string,
+	) {
+		super(message);
+		this.name = 'PublicationConflictError';
+	}
+}
+
 /** NotebookService's source-head token. Acquire before reading runtime artifacts. */
 export interface LocalPublicationToken {
 	workspaceGeneration?: string;
@@ -145,8 +156,9 @@ export async function publishLocalSource(
 		);
 	} catch (error) {
 		if (error instanceof PreconditionFailedError)
-			throw new ConflictError(
+			throw new PublicationConflictError(
 				'Notebook publication changed during capture; capture again before retrying',
+				'stale_head',
 			);
 		throw error;
 	}

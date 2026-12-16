@@ -346,7 +346,10 @@ export class SessionLifecycleService {
 				const snapshotDue =
 					snapshotDueByCadence && (await this.sessions.ownsEditorClaim(s).catch(() => false));
 				if (snapshotDue && sandbox && !sandboxGone) {
-					const captured = await this.capture.capture(s, sandbox, { includeWorkspace: false });
+					const captured = await this.capture.capture(s, sandbox, {
+						includeWorkspace: false,
+						trigger: 'sweep',
+					});
 					if (captured.critical.status === 'durable') result.snapshotted++;
 					else if (captured.critical.status === 'not_required') {
 						await this.sessions.markSnapshotted(

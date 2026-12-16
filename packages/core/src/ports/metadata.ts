@@ -36,6 +36,13 @@ export function bucketStorage(bucket: Bucket): HubStorage {
 	return { artifacts: bucket, metadata: bucket, logicalBucket: bucket };
 }
 
+export class MetadataStorageError extends Error {
+	constructor(readonly kind: 'corrupt' | 'serialization' | 'commit-unknown') {
+		super(`Metadata storage ${kind}`);
+		this.name = 'MetadataStorageError';
+	}
+}
+
 export interface MetadataTransaction {
 	records: MetadataStore;
 	sessions: IndexedSessionRecords;
