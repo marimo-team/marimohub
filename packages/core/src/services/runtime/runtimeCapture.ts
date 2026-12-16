@@ -1,4 +1,4 @@
-import { withDeadline } from '../../async';
+import { observeRejection, withDeadline } from '../../async';
 import { Millis, sleep } from '../../duration';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import { z } from 'zod';
@@ -55,6 +55,7 @@ const replySchema = z.object({
 
 export class RuntimeCaptureClient {
 	private readonly bridgeDirectory: string;
+	private pendingStatus?: ReturnType<RuntimeCaptureClient['status']>;
 
 	constructor(
 		private readonly sandbox: SandboxInstance,
@@ -116,13 +117,20 @@ export class RuntimeCaptureClient {
 		return reply;
 	}
 
+	prefetchStatus(): void {
+		this.pendingStatus ??= this.status();
+		observeRejection(this.pendingStatus);
+	}
+
 	async prepare(
 		workdir: string,
 		entry: string,
 		htmlSnapshots = true,
 		options: { background?: boolean } = {},
 	): Promise<RuntimeCheckpoint> {
-		const status = await this.request({ action: 'status' });
+		const pending = this.pendingStatus;
+		this.pendingStatus = undefined;
+		const status = await (pending ?? this.status());
 		if (status.supported === false)
 			throw new RuntimeCaptureError(
 				'CAPTURE_RUNTIME_UNSUPPORTED',

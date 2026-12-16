@@ -102,6 +102,10 @@ export class SessionCaptureCoordinator {
 			runtime = new RuntimeCaptureClient(sandbox, session.sandbox_id, telemetry);
 			const workdir = this.deps.workdir ?? '/workspace';
 			const entry = workspaceSourcePolicy(source).entryNotebook;
+			const requireWorkspace =
+				options.includeWorkspace === 'required' ||
+				(options.retainRuntime && session.stop?.require_workspace);
+			const background = !options.retainRuntime && !requireWorkspace;
 			// The checkpoint freezes the marimo server, which must answer this capture. A page
 			// is kept while its source is unchanged, but only within the session that rendered
 			// it: the next session can run another marimo release or configuration.
@@ -113,6 +117,9 @@ export class SessionCaptureCoordinator {
 				entry.endsWith('.py') &&
 				(session.save_dirty || !published || published.captured_at < session.started_at)
 			) {
+				// Status can overlap the live page read. Prepare still checks the generation
+				// before freezing the server, and stops always read fresh status.
+				if (background && session.save_dirty) runtime.prefetchStatus();
 				const bridge = launcher ? { sandboxId: session.sandbox_id, launcher } : undefined;
 				try {
 					editorPage = await telemetry.time('editor_page', () =>
@@ -125,10 +132,6 @@ export class SessionCaptureCoordinator {
 					// The page is optional. Its capture must never fail the save.
 				}
 			}
-			const requireWorkspace =
-				options.includeWorkspace === 'required' ||
-				(options.retainRuntime && session.stop?.require_workspace);
-			const background = !options.retainRuntime && !requireWorkspace;
 			const prepare = () =>
 				runtime!.prepare(workdir, entry, notebooks.htmlSnapshots, { background });
 			checkpoint = await telemetry.time('prepare', async () => {

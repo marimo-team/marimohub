@@ -2765,6 +2765,25 @@ describe('CoreWeave warm sandbox reconnect', () => {
 		expect(world.created).toHaveLength(1);
 	});
 
+	it('shares a reconnect between concurrent commands and retries a failed lookup', async () => {
+		const world = makeWorld();
+		const source = makeCompute(world).create(SANDBOX_ID, { reuse: false });
+		await source.ready!();
+		const sandbox = makeCompute(world).connectExisting(SANDBOX_ID, {
+			reconnectReference: source.reconnectReference,
+		});
+		const get = vi.spyOn(world.client, 'fromId').mockRejectedValueOnce(new Error('unavailable'));
+		const pair = () => Promise.allSettled([sandbox.exec('first'), sandbox.exec('second')]);
+		expect(await pair()).toMatchObject([{ status: 'rejected' }, { status: 'rejected' }]);
+		expect(get).toHaveBeenCalledOnce();
+		expect(await pair()).toMatchObject([
+			{ status: 'fulfilled', value: { success: true } },
+			{ status: 'fulfilled', value: { success: true } },
+		]);
+		expect(get).toHaveBeenCalledTimes(2);
+		expect(world.created).toHaveLength(1);
+	});
+
 	it('reports direct Get time separately from creation and discovery', async () => {
 		vi.useFakeTimers();
 		try {

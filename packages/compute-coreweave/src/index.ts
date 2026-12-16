@@ -654,6 +654,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 	private readonly idTag: string;
 	private readonly kernelPort: number;
 	private sandbox?: CoreWeaveSandbox;
+	private reconnecting?: Promise<CoreWeaveSandbox>;
 	private readonly reconnectId?: string;
 	private readonly invalidReference: boolean = false;
 	private lastEnsureTimings?: Timings;
@@ -721,6 +722,14 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 		// the member after repeated failures.
 		this.assertValidReference();
 		if (this.sandbox) return this.sandbox;
+		if (!this.existingOnly) return this.resolveSandbox();
+		// A page read and a lifecycle probe can be the first commands on the same handle.
+		return (this.reconnecting ??= this.resolveSandbox().finally(() => {
+			this.reconnecting = undefined;
+		}));
+	}
+
+	private async resolveSandbox(): Promise<CoreWeaveSandbox> {
 		this.environment.invalidate();
 		// find = the reconnect lookup, create = the API accepting the start request,
 		// boot = reaching `running` (cold start + image pull). create and boot are
