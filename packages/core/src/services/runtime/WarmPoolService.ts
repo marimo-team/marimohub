@@ -2,7 +2,7 @@ import type { NotebookBridgeRuntime } from '../../ports/notebookBridge';
 import { notebookBridgePaths } from './notebookBridgePaths';
 import { shellQuote } from './shell';
 import { withDeadline } from '../../async';
-import { mapWithConcurrency } from '../../concurrency';
+import { forEachWithConcurrency, mapWithConcurrency } from '../../concurrency';
 import { ConflictError, NotFoundError } from '../../errors';
 import { createSandboxId } from '../../ids';
 import { logOperationalError } from '../../operationalLog';
@@ -88,6 +88,7 @@ function countsTowardTarget(member: WarmPoolMember): boolean {
 
 export class WarmPoolService {
 	private lastCapacityLogAt = -Infinity;
+	private nextProfile = 0;
 	private readonly healthRetryAt = new Map<string, number>();
 	constructor(
 		readonly store: WarmPoolStore,
@@ -232,36 +233,26 @@ export class WarmPoolService {
 			}
 			return record;
 		});
+		const assigned: WarmPoolMember[] = [];
 		let changed = false;
 		for (const pool of snapshot.pools) {
 			for (const member of pool.members) {
 				try {
 					if (member.state !== 'ready') changed = true;
 					if (member.state === 'claimed') {
+						if (member.assigned) {
+							assigned.push(member);
+							continue;
+						}
 						const destination = member.destination!;
-						const session = await this.sessions
-							.getSession(destination.project_id, destination.session_id)
-							.catch((error: unknown) => {
-								if (error instanceof NotFoundError) return;
-								throw error;
-							});
+						const session = await this.claimSession(member);
 						if (session?.sandbox_id === member.sandbox_id) {
 							// A visible session owns teardown, even when the publisher died before handoff.
 							if (!session.sandbox_reclaimed_at) continue;
-							if (member.assigned) {
-								await this.store.removeMember(member);
-								continue;
-							}
-							// The session relinquished an unassigned sandbox without destroying it. Its
-							// releaser may still return it to the pool; after the claim expires, destroy it.
+							// Its releaser may still return an unassigned sandbox until the claim expires.
 							if (member.operation_until > this.now()) continue;
 							await this.retire(member);
 							await this.cleanup(member);
-							continue;
-						}
-						if (!session && member.assigned) {
-							// Assignment follows publication; retention only removes reclaimed sessions.
-							await this.store.removeMember(member);
 							continue;
 						}
 						const app = await this.appPools?.read(destination.project_id, destination.notebook_id);
@@ -332,6 +323,7 @@ export class WarmPoolService {
 				}
 			}
 		}
+		await this.pruneAssigned(assigned);
 		const needsFill =
 			this.config.enabled &&
 			(changed ||
@@ -379,37 +371,85 @@ export class WarmPoolService {
 		}
 	}
 
-	private reserveCreations() {
-		return this.store.mutate((record) => {
-			const reservations: { profile: WarmPoolProfile; member: WarmPoolMember }[] = [];
-			for (const profile of this.config.profiles) {
-				const target = this.targetSize(profile);
-				if (target === 0) continue;
-				const pool = getOrCreateWarmPool(record, profile.key);
-				if (pool.retry_at > this.now()) continue;
-				const available = pool.members.filter(countsTowardTarget).length;
-				for (
-					let index = available;
-					index < target && reservations.length < MAX_CONCURRENT_CREATIONS;
-					index++
-				) {
-					const now = this.now();
-					const member: WarmPoolMember = {
-						sandbox_id: createSandboxId(),
-						state: 'creating',
-						token: crypto.randomUUID(),
-						created_at: now,
-						checked_at: 0,
-						assigned: false,
-						operation_until: now + this.config.creationTimeoutMs,
-						ready_until: this.readyUntil(now),
-					};
-					pool.members.push(member);
-					reservations.push({ profile, member });
-				}
+	private async claimSession(member: WarmPoolMember) {
+		const { project_id, session_id } = member.destination!;
+		try {
+			return await this.sessions.getSession(project_id, session_id);
+		} catch (error) {
+			if (!(error instanceof NotFoundError)) throw error;
+		}
+	}
+
+	private async pruneAssigned(assigned: WarmPoolMember[]) {
+		// Assigned claims remain in the pool record for the entire session lifetime.
+		const reclaimed = new Map<string, string>();
+		await forEachWithConcurrency(assigned, 4, async (member) => {
+			try {
+				const session = await this.claimSession(member);
+				// Assignment follows publication. Retention only removes reclaimed sessions.
+				if (!session || (session.sandbox_id === member.sandbox_id && session.sandbox_reclaimed_at))
+					reclaimed.set(member.sandbox_id, member.token);
+			} catch (error) {
+				this.report('cleanup_failed', error);
 			}
-			return reservations;
 		});
+		if (reclaimed.size === 0) return;
+		await this.store
+			.mutate((record) => {
+				for (const pool of record.pools) {
+					pool.members = pool.members.filter(
+						(member) =>
+							member.state !== 'claimed' ||
+							!member.assigned ||
+							reclaimed.get(member.sandbox_id) !== member.token,
+					);
+				}
+			})
+			.catch((error: unknown) => this.report('cleanup_failed', error));
+	}
+
+	private async reserveCreations() {
+		const { profiles } = this.config;
+		const start = this.nextProfile;
+		const result = await this.store.mutate((record) => {
+			const reservations: { profile: WarmPoolProfile; member: WarmPoolMember }[] = [];
+			// A previous maintenance owner may still be booting its reservations.
+			let remaining = MAX_CONCURRENT_CREATIONS;
+			for (const pool of record.pools) {
+				remaining -= pool.members.filter((member) => member.state === 'creating').length;
+			}
+			let next = start;
+			let skipped = 0;
+			while (remaining > 0 && skipped < profiles.length) {
+				const profile = profiles[next];
+				skipped++;
+				next = (next + 1) % profiles.length;
+				const target = this.targetSize(profile);
+				if (!target) continue;
+				const pool = getOrCreateWarmPool(record, profile.key);
+				if (pool.retry_at > this.now() || pool.members.filter(countsTowardTarget).length >= target)
+					continue;
+				skipped = 0;
+				remaining--;
+				const now = this.now();
+				const member: WarmPoolMember = {
+					sandbox_id: createSandboxId(),
+					state: 'creating',
+					token: crypto.randomUUID(),
+					created_at: now,
+					checked_at: 0,
+					assigned: false,
+					operation_until: now + this.config.creationTimeoutMs,
+					ready_until: this.readyUntil(now),
+				};
+				pool.members.push(member);
+				reservations.push({ profile, member });
+			}
+			return { reservations, next };
+		});
+		// Advance only after the reservation CAS succeeds.
+		this.nextProfile = result.next;
+		return result.reservations;
 	}
 
 	private readyUntil(createdAt: number): number {

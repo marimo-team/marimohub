@@ -538,10 +538,11 @@ It measures attempts, not successful provider connections.
 `session_provision.cap_source` identifies the admission read path: `index` or `scan`.
 `notebook.artifact_uploads_skipped` counts unchanged HTML and session snapshots omitted from storage writes.
 
-The Node deferred-work queue reserves 16 execution slots for session teardown.
+Each Node process reserves 16 workers for deferred session teardown and eight for proxy save captures.
 Long-lived conversations and surface startup promises remain tracked without occupying ordinary queue slots.
-Teardown overflow remains tracked without blocking the response. Other queue overflow retains inline fallback.
-Queue gauges with `lane=teardown` report the reserved lane; per-label gauges identify individual task types.
+Teardown overflow remains tracked without blocking the response.
+When 512 captures are waiting, additional saves leave their recorded intent for the lifecycle sweep.
+Queue gauges use `lane=teardown` and `lane=capture` for reserved capacity. Per-label gauges identify task types.
 Shutdown still uses its configured deadline. It cannot guarantee completion during a prolonged provider outage.
 
 The server records RED metrics per request — the `http.server.request.duration`

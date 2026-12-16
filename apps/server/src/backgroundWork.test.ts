@@ -1,11 +1,161 @@
-import { deferOrAwait } from '@marimo-hub/core';
+import { observeRuntimeSave } from '@marimo-hub/api';
+import { makeTestDeps } from '@marimo-hub/api/testing';
+import { MemoryBucket, makeFakeCompute, makeSession } from '@marimo-hub/core/testing';
+import {
+	createProjectId,
+	createSandboxId,
+	createVersionId,
+	deferOrAwait,
+	paths,
+	SessionCaptureCoordinator,
+	SessionLifecycleService,
+} from '@marimo-hub/core';
 import { context, createContextKey, trace } from '@opentelemetry/api';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { describe, expect, it, vi } from 'vitest';
 import { DeferredWorkQueue } from './backgroundWork';
 import { WideEventMetrics } from './metrics';
 
+function saveFixture() {
+	const metrics = new WideEventMetrics();
+	const queue = new DeferredWorkQueue(metrics);
+	const bucket = new MemoryBucket();
+	const deps = makeTestDeps(bucket, { backgroundWork: queue, metrics, compute: makeFakeCompute() });
+	const projectId = createProjectId();
+	const targetUrl = 'https://runtime.test/api/kernel/save';
+	const request = new Request(targetUrl, { method: 'POST' });
+	const createEditor = async () => {
+		const editor = makeSession({
+			project_id: projectId,
+			sandbox_id: createSandboxId(),
+			last_heartbeat: new Date().toISOString(),
+		});
+		const sessionId = editor.session_id;
+		await bucket.put(paths.session(projectId, sessionId), JSON.stringify(editor));
+		return {
+			sessionId,
+			stop: () => deps.services.sessions.requestStop(projectId, sessionId, { key: 'stop' }),
+			save: () =>
+				observeRuntimeSave(deps, request, new Response(), {
+					kind: 'forward',
+					projectId,
+					sessionId,
+					targetUrl,
+				}),
+			read: () => deps.services.sessions.getSession(projectId, sessionId),
+		};
+	};
+	const gate = Promise.withResolvers<void>();
+	const capture = vi
+		.spyOn(SessionCaptureCoordinator.prototype, 'capture')
+		.mockImplementation(async (session) => {
+			await gate.promise;
+			const capturedAt = new Date().toISOString();
+			const versionId = createVersionId();
+			await deps.services.sessions.recordDurableCapture(session, capturedAt, versionId);
+			return {
+				critical: {
+					status: 'durable',
+					capturedAt,
+					publication: {
+						versionId,
+						newVersion: true,
+						capturedHtml: false,
+						capturedSession: false,
+					},
+				},
+				workspace: { status: 'skipped' },
+			};
+		});
+	return { metrics, queue, createEditor, gate, capture, deps };
+}
+
 describe('DeferredWorkQueue', () => {
+	it('drains hot editor follow-ups after waiting peers and isolates teardown', async () => {
+		const { metrics, queue, createEditor, gate, capture } = saveFixture();
+		try {
+			const editors = await Promise.all(Array.from({ length: 100 }, createEditor));
+			for (const editor of editors) await editor.save();
+			const other = vi.fn(async () => {});
+			void queue.defer('session.stop', other);
+			void queue.defer('audit', other);
+			await vi.waitFor(() => expect(other).toHaveBeenCalledTimes(2));
+			expect(capture).toHaveBeenCalledTimes(8);
+			await editors[0].save();
+			await editors[0].save();
+			const stopped = editors[editors.length - 1];
+			await stopped.stop();
+			expect(metrics.collect()).toMatchObject({
+				'gauge.background.queue_depth{"lane":"capture"}': 92,
+				'gauge.background.running{"lane":"capture"}': 8,
+			});
+			gate.resolve();
+			await queue.drain();
+			expect(capture.mock.calls.map(([s]) => s.session_id)).toEqual([
+				...editors.slice(0, -1).map((e) => e.sessionId),
+				editors[0].sessionId,
+			]);
+			expect((await editors[0].read()).save_dirty).toBeUndefined();
+			expect((await stopped.read()).save_dirty).toBeDefined();
+			expect(metrics.collect()['gauge.background.queue_depth{"lane":"capture"}']).toBe(0);
+			expect(metrics.collect()['counter.sessions.save.capture_deferred']).toBeUndefined();
+		} finally {
+			gate.resolve();
+			await queue.drain();
+			capture.mockRestore();
+		}
+	});
+
+	it('leaves a refused save and follow-up for the lifecycle sweep when all slots are occupied', async () => {
+		const { metrics, queue, createEditor, gate, capture, deps } = saveFixture();
+		const hold = Promise.withResolvers<void>();
+		try {
+			const hot = await createEditor();
+			const overflow = await createEditor();
+			await hot.save();
+			await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce());
+			// One capture is running. Hold the remaining workers and fill the waiting queue.
+			for (let i = 0; i < 7 + 512; i++)
+				expect(queue.tryDefer('session.save_capture', () => hold.promise)).toBe(true);
+			await overflow.save();
+			await hot.save();
+			const newest = (await hot.read()).save_dirty;
+			expect(newest).toBeDefined();
+			gate.resolve();
+			await vi.waitFor(() =>
+				expect(metrics.collect()['counter.sessions.save.capture_deferred']).toBe(2),
+			);
+			hold.resolve();
+			await queue.drain();
+			expect(capture).toHaveBeenCalledOnce();
+			expect((await hot.read()).save_dirty).toEqual(newest);
+			expect((await overflow.read()).save_dirty).toBeDefined();
+
+			const { sessions, notebooks } = deps.services;
+			const lifecycle = new SessionLifecycleService(
+				sessions,
+				notebooks,
+				deps.compute,
+				deps.bucket,
+				{
+					idleTimeoutMsByMode: { edit: 60_000, app: 60_000 },
+					snapshotIntervalMs: 0,
+					extensionMs: 60_000,
+					connectionAware: false,
+					persistWorkspace: 'source',
+				},
+			);
+			expect((await lifecycle.sweep()).snapshotted).toBe(2);
+			expect((await hot.read()).save_dirty).toBeUndefined();
+			expect((await overflow.read()).save_dirty).toBeUndefined();
+		} finally {
+			hold.resolve();
+			gate.resolve();
+			await queue.drain();
+			capture.mockRestore();
+		}
+	});
+
 	it('starts teardown independently of long-lived turns and saturated ordinary work', async () => {
 		const queue = new DeferredWorkQueue(new WideEventMetrics(), { concurrency: 1 });
 		const gate = Promise.withResolvers<void>();

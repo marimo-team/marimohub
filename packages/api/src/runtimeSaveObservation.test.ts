@@ -173,6 +173,20 @@ it('persists overflow intent independently of the bounded worker pool', async ()
 	expect(env.capture).toHaveBeenCalledTimes(64);
 });
 
+it('leaves intent on a full host and readmits a later save without running inline', async () => {
+	const env = fixture();
+	const tryDefer = vi.fn().mockReturnValue(false);
+	env.deps.backgroundWork = { ...env.background.work, tryDefer };
+	await env.save();
+	expect(env.acknowledge).toHaveBeenCalledOnce();
+	expect(env.metrics.increment).toHaveBeenCalledWith('sessions.save.capture_deferred');
+	expect(env.background.pending()).toBe(0);
+	env.deps.backgroundWork = env.background.work;
+	await env.save();
+	await env.background.runAll();
+	expect(env.capture).toHaveBeenCalledOnce();
+});
+
 it('persists intent without a background host', async () => {
 	const env = fixture();
 	env.deps.backgroundWork = undefined;
@@ -181,15 +195,16 @@ it('persists intent without a background host', async () => {
 	expect(env.capture).not.toHaveBeenCalled();
 });
 
-it.each(['throw', 'reject'] as const)(
-	'retains intent when scheduling fails to %s',
+it.each(['throw', 'reject', 'throw on admission'] as const)(
+	'retains intent after a scheduling failure (%s)',
 	async (failure) => {
 		const env = fixture();
+		const unavailable = () => {
+			throw new Error('queue unavailable');
+		};
 		env.deps.backgroundWork = {
-			defer: () => {
-				if (failure === 'throw') throw new Error('queue unavailable');
-				return Promise.reject(new Error('queue unavailable'));
-			},
+			tryDefer: failure === 'throw on admission' ? unavailable : undefined,
+			defer: failure === 'reject' ? async () => unavailable() : unavailable,
 		};
 		await env.save();
 		expect(env.acknowledge).toHaveBeenCalledOnce();

@@ -16,22 +16,24 @@ const DEFAULT_LIMITS: Limits = {
 	perLabelQueueSize: 32,
 };
 
+type ReservedLane = 'teardown' | 'capture';
 type Task = { label: string; run: () => Promise<unknown> };
 
 const LONG_LIVED = new Set(['conversation.turn', 'surface.start']);
 
-/** Isolates teardown capacity and tracks long-lived work without occupying worker slots. */
+/** Isolates teardown and save capacity and tracks long-lived work without occupying worker slots. */
 export class DeferredWorkQueue implements BackgroundWork {
 	private readonly tasks: Task[] = [];
 	private readonly active = new Map<string, number>();
 	private running = 0;
 	private readonly limits: Limits;
 	private readonly cleanup?: DeferredWorkQueue;
+	private readonly captures?: DeferredWorkQueue;
 
 	constructor(
 		private readonly metrics: Metrics,
 		limits: Partial<Limits> = {},
-		private readonly cleanupLane = false,
+		private readonly lane?: ReservedLane,
 		private readonly pending = new InFlightWork(),
 	) {
 		this.limits = { ...DEFAULT_LIMITS, ...limits };
@@ -40,18 +42,19 @@ export class DeferredWorkQueue implements BackgroundWork {
 				throw new RangeError('Queue limits must be positive integers');
 		}
 		this.record();
-		if (!cleanupLane)
-			this.cleanup = new DeferredWorkQueue(
-				metrics,
-				{
-					concurrency: 16,
-					perLabelConcurrency: 16,
-					queueSize: 256,
-					perLabelQueueSize: 256,
-				},
-				true,
-				this.pending,
-			);
+		if (!lane) {
+			this.cleanup = this.reservedLane('teardown', 16, 256);
+			this.captures = this.reservedLane('capture', 8, 512);
+		}
+	}
+
+	private reservedLane(lane: ReservedLane, concurrency: number, queueSize: number) {
+		return new DeferredWorkQueue(
+			this.metrics,
+			{ concurrency, perLabelConcurrency: concurrency, queueSize, perLabelQueueSize: queueSize },
+			lane,
+			this.pending,
+		);
 	}
 
 	defer(label: string, run: () => Promise<unknown>): void | Promise<void> {
@@ -74,7 +77,8 @@ export class DeferredWorkQueue implements BackgroundWork {
 	}
 
 	tryDefer(label: string, run: () => Promise<unknown>): boolean {
-		return this.admit({ label, run: context.bind(context.active(), run) });
+		const queue = label === 'session.save_capture' && this.captures ? this.captures : this;
+		return queue.admit({ label, run: context.bind(context.active(), run) });
 	}
 
 	private admit(task: Task): boolean {
@@ -104,6 +108,8 @@ export class DeferredWorkQueue implements BackgroundWork {
 	}
 
 	private queuedCount(label: string): number {
+		// Each reserved lane serves exactly one task label.
+		if (this.lane) return this.tasks.length;
 		return this.tasks.filter((task) => task.label === label).length;
 	}
 
@@ -140,7 +146,7 @@ export class DeferredWorkQueue implements BackgroundWork {
 	private record(label?: string): void {
 		// Telemetry failures must not strand queued work or leak an active slot.
 		try {
-			const lane = this.cleanupLane ? { lane: 'teardown' } : undefined;
+			const lane = this.lane ? { lane: this.lane } : undefined;
 			this.metrics.gauge('background.queue_depth', this.tasks.length, lane);
 			this.metrics.gauge('background.running', this.running, lane);
 			if (label !== undefined) {
