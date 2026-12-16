@@ -754,7 +754,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 			(sandbox.sandboxId !== this.reconnectId ||
 				(sandbox.tags?.length && !sandbox.tags.includes(this.idTag)))
 		) {
-			throw new NotFoundError('CoreWeave saved sandbox is no longer available');
+			throw new Error('CoreWeave saved sandbox is no longer available (identity mismatch)');
 		}
 		if (
 			(this.reconnectId && sandbox.status !== 'running') ||
@@ -867,7 +867,9 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 	/** Find a live sandbox tagged with our id (tags are a request-side filter only). */
 	private async findByOurId(): Promise<SandboxInfo | undefined> {
 		// Listing is active-only by default (`showTerminated` opts in to more).
-		const { sandboxes } = await this.client.list({ tags: [this.idTag] });
+		const { sandboxes, nextPageToken } = await this.client.list({ tags: [this.idTag] });
+		// We cannot infer absence or safely choose a replacement from a partial lookup.
+		if (nextPageToken) throw new Error('Incomplete CoreWeave sandbox lookup');
 		return sandboxes.find((s) => !isDeadStatus(s.status));
 	}
 
@@ -1692,9 +1694,13 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 		if (!this.reconnectId) return !(await this.findByOurId());
 		try {
 			const current = await this.client.fromId(this.reconnectId);
-			return (
-				current.sandboxId === this.reconnectId && !!current.status && isDeadStatus(current.status)
-			);
+			if (
+				current.sandboxId !== this.reconnectId ||
+				(current.tags?.length && !current.tags.includes(this.idTag)) ||
+				!current.status
+			)
+				throw new Error('Cannot verify CoreWeave sandbox identity or status');
+			return isDeadStatus(current.status);
 		} catch (error) {
 			if (error instanceof CWSandboxNotFoundError) return true;
 			throw error;

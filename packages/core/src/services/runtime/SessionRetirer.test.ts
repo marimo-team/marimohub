@@ -544,6 +544,115 @@ describe('SessionRetirer', () => {
 		);
 	});
 
+	async function retainedEditor(state: 'running' | 'unknown' = 'running') {
+		const now = new Date().toISOString();
+		return expiredEditor({
+			stop: {
+				id: crypto.randomUUID(),
+				outcome: state === 'running' ? 'retained' : 'uncertain',
+				force: false,
+				trigger: 'idle',
+				requested_at: now,
+				updated_at: now,
+				runtime_state: state,
+			},
+		});
+	}
+
+	it.each(['running', 'unknown'] as const)(
+		'rechecks expired %s stops across outages and restarts',
+		async (state) => {
+			const session = await retainedEditor(state);
+			const { instance, calls } = makeFakeSandbox();
+			const compute = fakeComputeFrom(instance);
+			instance.isAbsent = vi
+				.fn()
+				.mockRejectedValueOnce(new Error('timeout'))
+				.mockResolvedValue(true);
+			const capture = vi.spyOn(SessionCaptureCoordinator.prototype, 'capture');
+			expect((await retirer(compute).reclaim(session)).reclaimed).toBe(false);
+			expect(await sessions.ownsEditorClaim(session)).toBe(true);
+			await Promise.all([retirer(compute).reclaim(session), retirer(compute).reclaim(session)]);
+			const current = await sessions.getSession(projectId, session.session_id);
+			expect(current.stop).toMatchObject({ outcome: 'stopped', previous_id: session.stop!.id });
+			expect(current.sandbox_reclaimed_at).toBeDefined();
+			expect(await sessions.ownsEditorClaim(current)).toBe(false);
+			expect(await retirer(compute).reclaim(session)).toEqual({ reclaimed: true, saved: false });
+			expect(capture).not.toHaveBeenCalled();
+			expect(calls.destroy).toBe(0);
+		},
+	);
+
+	it('retries an idle retained capture, keeping ownership through capture and deletion failures', async () => {
+		const session = await retainedEditor();
+		const { instance, calls } = makeFakeSandbox();
+		const compute = fakeComputeFrom(instance);
+		let absent = false;
+		instance.isAbsent = async () => absent;
+		const capture = vi
+			.spyOn(SessionCaptureCoordinator.prototype, 'capture')
+			.mockResolvedValueOnce({
+				critical: {
+					status: 'failed',
+					code: 'SOURCE_UNAVAILABLE',
+					retryable: true,
+					cause: new Error('offline'),
+				},
+				workspace: { status: 'skipped' },
+				runtimeState: 'running',
+			})
+			.mockResolvedValue(captured());
+		const retry = () =>
+			new SessionRetirer({
+				sessions,
+				notebooks,
+				compute,
+				bucket,
+				persistWorkspace: 'source',
+				probe: async () => 0,
+			}).reclaim(session, { requireIdle: true });
+		expect((await retry()).reclaimed).toBe(false);
+		expect(calls.destroy).toBe(0);
+		expect(await sessions.ownsEditorClaim(session)).toBe(true);
+		await Promise.all([retry(), retry()]);
+		expect(capture).toHaveBeenCalledTimes(2);
+		expect(calls.destroy).toBe(1);
+		expect(await sessions.ownsEditorClaim(session)).toBe(true);
+		absent = true;
+		expect(await retry()).toEqual({ reclaimed: true, saved: true });
+		expect(capture).toHaveBeenCalledTimes(2);
+		expect(await sessions.ownsEditorClaim(session)).toBe(false);
+	});
+
+	it('rejects provider evidence for a previous sandbox binding', async () => {
+		const session = await retainedEditor();
+		const { instance, calls } = makeFakeSandbox();
+		const replacement = { ...session, sandbox_id: createSandboxId() };
+		instance.isAbsent = async () => {
+			await bucket.put(paths.session(projectId, session.session_id), JSON.stringify(replacement));
+			return true;
+		};
+		expect((await retirer(fakeComputeFrom(instance)).reclaim(session)).reclaimed).toBe(false);
+		const current = await sessions.getSession(projectId, session.session_id);
+		expect(current.sandbox_id).toBe(replacement.sandbox_id);
+		expect(current.sandbox_reclaimed_at).toBeUndefined();
+		expect(await sessions.ownsEditorClaim(current)).toBe(true);
+		expect(calls.destroy).toBe(0);
+	});
+
+	it('never retries a retained save over a replacement editor', async () => {
+		const session = await retainedEditor();
+		await sessions.releaseEditorFor(session);
+		const replacement = await persistentSession();
+		const { instance, calls } = makeFakeSandbox();
+		instance.isAbsent = async () => false;
+		const capture = vi.spyOn(SessionCaptureCoordinator.prototype, 'capture');
+		expect((await retirer(fakeComputeFrom(instance)).reclaim(session)).reclaimed).toBe(false);
+		expect(capture).not.toHaveBeenCalled();
+		expect(calls.destroy).toBe(0);
+		expect(await sessions.ownsEditorClaim(replacement)).toBe(true);
+	});
+
 	it.each(['retained', 'uncertain'] as const)(
 		'only explicit admin reclaim can discard an expired %s stop',
 		async (outcome) => {

@@ -21,6 +21,7 @@ import { BatchLogRecordProcessor, LoggerProvider } from '@opentelemetry/sdk-logs
 import type { IMetricReader, ViewOptions } from '@opentelemetry/sdk-metrics';
 import {
 	AggregationType,
+	InstrumentType,
 	MeterProvider,
 	PeriodicExportingMetricReader,
 } from '@opentelemetry/sdk-metrics';
@@ -36,6 +37,7 @@ import { logEvent } from './log';
  */
 export const httpDurationView: ViewOptions = {
 	instrumentName: 'http.server.request.duration',
+	instrumentType: InstrumentType.HISTOGRAM,
 	aggregation: {
 		type: AggregationType.EXPLICIT_BUCKET_HISTOGRAM,
 		options: {

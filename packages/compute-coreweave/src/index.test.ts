@@ -2005,6 +2005,15 @@ describe('CoreWeaveCompute', () => {
 			expect(recreated.runCalls.at(-1)![2]).toContain(`. '${newPath}'`);
 		});
 
+		it('does not infer absence from a partial tag lookup', async () => {
+			const world = makeWorld();
+			vi.spyOn(world.client, 'list').mockResolvedValue({ sandboxes: [], nextPageToken: 'next' });
+			const attached = makeCompute(world).connectExisting(SANDBOX_ID);
+			await expect(attached.isAbsent!()).rejects.toThrow('Incomplete');
+			await expect(attached.ready!()).rejects.toThrow('Incomplete');
+			expect(world.created).toHaveLength(0);
+		});
+
 		it('verifies provider absence without creating a replacement', async () => {
 			const world = makeWorld();
 			const compute = makeCompute(world);
@@ -2868,7 +2877,12 @@ describe('CoreWeave warm sandbox reconnect', () => {
 				compute(world)
 					.connectExisting(SANDBOX_ID, { reconnectReference: source.reconnectReference })
 					.exec('true'),
-			).rejects.toBeInstanceOf(NotFoundError);
+			).rejects.toThrow('identity mismatch');
+			await expect(
+				compute(world).connectExisting(SANDBOX_ID, {
+					reconnectReference: source.reconnectReference,
+				}).isAbsent!(),
+			).rejects.toThrow('Cannot verify');
 			expect(world.registry.get('cw-1')!.fake.runCalls).toEqual([]);
 			expect(world.listCalls).toEqual([]);
 		},

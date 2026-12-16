@@ -607,7 +607,11 @@ class. `sandbox.gpu_allocated` counts requested devices on unreclaimed session
 sandboxes, including those awaiting cleanup. `warm_pool.gpu_allocated` tracks
 ready and creating pool members separately. `sandbox.orphans` counts unowned
 sandboxes remaining after reconciliation, including those in the grace period.
-Missing provider or ownership data leaves the orphan gauge unchanged.
+Read this count only alongside the same instance's
+`sandbox.orphan_discovery_timestamp_seconds`. A positive Unix timestamp marks
+a complete scan. Zero means enumeration is unsupported and -1 means a failed
+or incomplete scan. Ignore stale counts after two missed maintenance cycles.
+GPU requests on terminal records do not establish live device usage.
 
 ### Session cleanup signals
 

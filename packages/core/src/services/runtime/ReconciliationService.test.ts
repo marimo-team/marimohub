@@ -112,6 +112,33 @@ describe('ReconciliationService', () => {
 		return session;
 	}
 
+	it('separates GPU requests on retained records from live sessions', async () => {
+		const metrics = { increment: vi.fn(), gauge: vi.fn(), histogram: vi.fn() };
+		sessions = new SessionService(bucket, metrics);
+		const now = iso(0);
+		await putSession({
+			status: 'expired',
+			sandbox_id: terminalId,
+			compute_resources: { gpu: 'A100:2' },
+			stop: {
+				id: crypto.randomUUID(),
+				trigger: 'idle',
+				force: false,
+				outcome: 'retained',
+				runtime_state: 'running',
+				requested_at: now,
+				updated_at: now,
+			},
+		});
+		await sessions.expireStale();
+		expect(metrics.gauge).toHaveBeenCalledWith('sessions.live', 0);
+		expect(metrics.gauge).toHaveBeenCalledWith('sandbox.gpu_allocated', 2, {
+			mode: 'edit',
+			state: 'unreclaimed',
+			compute: 'gpu',
+		});
+	});
+
 	it('counts devices separately, resets gauges and excludes reclaimed orphans', async () => {
 		const metrics = { increment: vi.fn(), gauge: vi.fn(), histogram: vi.fn() };
 		sessions = new SessionService(bucket, metrics);
@@ -148,6 +175,16 @@ describe('ReconciliationService', () => {
 		await sessions.expireStale();
 		await service.reconcile({ orphanGraceMs: 0 });
 		expect(metrics.gauge).toHaveBeenCalledWith('sandbox.orphans', 0);
+		expect(metrics.gauge).toHaveBeenCalledWith(
+			'sandbox.orphan_discovery_timestamp_seconds',
+			expect.any(Number),
+		);
+		vi.spyOn(compute, 'listActive').mockRejectedValueOnce(new Error('inventory failed'));
+		await expect(service.reconcile()).rejects.toThrow('inventory failed');
+		expect(metrics.gauge).toHaveBeenLastCalledWith(
+			'sandbox.orphan_discovery_timestamp_seconds',
+			-1,
+		);
 		expect(metrics.gauge).toHaveBeenCalledWith('sessions.active', 0, tags);
 		expect(metrics.gauge).toHaveBeenCalledWith('sandbox.gpu_allocated', 0, tags);
 	});
@@ -183,7 +220,7 @@ describe('ReconciliationService', () => {
 				orphanId,
 			]);
 			await bucket.put(paths.warmPool(backend), '{broken');
-			expect((await reconciler.reconcile({ orphanGraceMs: 1_000 })).orphansReaped).toBe(0);
+			expect((await reconciler.reconcile({ orphanGraceMs: 1_000 })).orphansReaped).toBeNull();
 		},
 	);
 
@@ -194,7 +231,7 @@ describe('ReconciliationService', () => {
 			if (options?.prefix === paths.warmPoolsPrefix) throw new Error('ownership listing failed');
 			return list(options);
 		});
-		expect((await reconciler.reconcile({ orphanGraceMs: 1_000 })).orphansReaped).toBe(0);
+		expect((await reconciler.reconcile({ orphanGraceMs: 1_000 })).orphansReaped).toBeNull();
 		expect(compute.destroyed).toEqual([]);
 	});
 
@@ -263,7 +300,7 @@ describe('ReconciliationService', () => {
 
 		const result = await aware.reconcile();
 
-		expect(result.orphansReaped).toBe(0);
+		expect(result.orphansReaped).toBeNull();
 		expect(compute.destroyed).toEqual([]);
 		expect(result.skipped).toBe(false);
 	});
@@ -286,7 +323,7 @@ describe('ReconciliationService', () => {
 
 		const result = await aware.reconcile({ orphanGraceMs: 1_000 });
 
-		expect(result.orphansReaped).toBe(0);
+		expect(result.orphansReaped).toBeNull();
 		expect(compute.destroyed).toEqual([]);
 	});
 
@@ -308,7 +345,7 @@ describe('ReconciliationService', () => {
 
 		const result = await aware.reconcile({ orphanGraceMs: 1_000 });
 
-		expect(result.orphansReaped).toBe(0);
+		expect(result.orphansReaped).toBeNull();
 		expect(compute.destroyed).toEqual([]);
 	});
 
@@ -344,16 +381,28 @@ describe('ReconciliationService', () => {
 				return null;
 			},
 		};
-		const r = new ReconciliationService(sessions, notebooks, noList, bucket, 'source');
+		const metrics = { increment: vi.fn(), gauge: vi.fn(), histogram: vi.fn() };
+		const r = new ReconciliationService(
+			sessions,
+			notebooks,
+			noList,
+			bucket,
+			'source',
+			undefined,
+			undefined,
+			{ metrics },
+		);
 
 		const result = await r.reconcile();
+		expect(metrics.gauge).toHaveBeenCalledWith('sandbox.orphan_discovery_timestamp_seconds', 0);
+		expect(metrics.gauge).not.toHaveBeenCalledWith('sandbox.orphans', expect.anything());
 		expect(result).toEqual({
 			skipped: true,
 			reclaimed: 0,
 			unreclaimedTerminal: 0,
 			oldestUnreclaimedAgeMs: null,
 			markedDead: 0,
-			orphansReaped: 0,
+			orphansReaped: null,
 			orphanSandboxIds: [],
 			markedDeadSessions: [],
 		});

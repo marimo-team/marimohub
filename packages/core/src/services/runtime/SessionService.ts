@@ -302,7 +302,10 @@ function hasUnreclaimedSandbox(session: Session): boolean {
 	return !!session.sandbox_id && !session.sandbox_reclaimed_at;
 }
 
-type StopEligibility = Pick<Session, 'status' | 'expires_at' | 'last_heartbeat'>;
+type StopEligibility = Pick<
+	Session,
+	'status' | 'expires_at' | 'last_heartbeat' | 'sandbox_id' | 'reconnect_reference'
+>;
 
 export interface SessionStopRequest {
 	key?: string;
@@ -318,6 +321,8 @@ export interface SessionStopRequest {
 function sameStopEligibility(current: Session, observed: StopEligibility): boolean {
 	return (
 		current.status === observed.status &&
+		current.sandbox_id === observed.sandbox_id &&
+		current.reconnect_reference === observed.reconnect_reference &&
 		current.last_heartbeat === observed.last_heartbeat &&
 		current.expires_at === observed.expires_at
 	);
@@ -1267,9 +1272,9 @@ export class SessionService {
 			// A retained runtime can resume without changing its stop ID.
 			if (
 				request.trigger === 'reconcile' &&
-				request.requestedBy &&
 				request.previousId &&
-				(!isInactive(current.status) || previous?.id !== request.previousId)
+				((request.requestedBy && !isInactive(current.status)) ||
+					previous?.id !== request.previousId)
 			)
 				return null;
 			if (request.unreachableEditorGraceMs !== undefined) {
@@ -3256,7 +3261,7 @@ export class SessionService {
 			const stopping = !!session.stop && hasUnreclaimedSandbox(session);
 			if (isTerminal(session.status) || stopping) {
 				capacity.add(session, isTerminal(session.status) ? 'unreclaimed' : session.status);
-				return { expired: 0, live: stopping ? 1 : 0 };
+				return { expired: 0, live: isTerminal(session.status) ? 0 : 1 };
 			}
 			// Pool reconciliation owns idle and startup expiry for managed apps.
 			if (sessionMode(session) === 'app' && session.status !== 'terminating') {
@@ -3303,8 +3308,7 @@ export class SessionService {
 		const expired = results.reduce((sum, r) => sum + r.expired, 0);
 		const live = results.reduce((sum, r) => sum + r.live, 0);
 
-		// `live` is the live-sandbox/session count an operator can't otherwise
-		// infer; cost should be derived from the compute provider (see operations.md).
+		// Terminal records retain capacity claims but are not live sessions.
 		this.metrics.gauge('sessions.live', live);
 		capacity.publish(this.metrics);
 		if (expired > 0) this.metrics.increment('sessions.expired', expired);
