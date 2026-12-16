@@ -1288,7 +1288,7 @@ export async function getEditorSessionState(
 				status: holder.status,
 				started_at: holder.started_at,
 				activity:
-					holder.user_id === user.id
+					holder.user_id === user.id || holder.isolated_editor
 						? { state: holder.status === 'starting' ? ('starting' as const) : ('unknown' as const) }
 						: (cachedEditorActivity(holder) ?? (await inspectEditorActivity(deps, holder))),
 			}
@@ -1298,7 +1298,11 @@ export async function getEditorSessionState(
 		holder: holderView,
 		...(recoverable ? { recoverable_session_id: claimedSession.session_id } : {}),
 		can_take_over:
-			sharing === 'exclusive' && !!holder && holder.user_id !== user.id && !claim?.transfer,
+			sharing === 'exclusive' &&
+			!!holder &&
+			!holder.isolated_editor &&
+			holder.user_id !== user.id &&
+			!claim?.transfer,
 		...(claim?.transfer ? { transfer: { status: claim.transfer.phase } } : {}),
 	};
 }
@@ -1442,7 +1446,12 @@ export async function takeOverNotebookEditor(input: {
 				);
 			}
 		}
-		if (holder.notebook_id !== nid || holder.user_id === user.id || holder.ephemeral) {
+		if (
+			holder.notebook_id !== nid ||
+			holder.user_id === user.id ||
+			holder.ephemeral ||
+			holder.isolated_editor
+		) {
 			await deps.services.sessions.cancelRequestedTakeover(pid, nid, body.takeover_id);
 			throw new ConflictError('The selected session cannot be taken over');
 		}
@@ -1937,6 +1946,9 @@ async function startNotebookSessionOnce(
 	if (previewRecord && !previewAvailable(previewRecord))
 		throw new NotFoundError('Preview not found');
 	const existingEditorClaim = mode === 'edit' ? await sessions.getEditorClaim(pid, nid) : undefined;
+	// A transfer is reserved for another editor. Never consume it under a shared host principal.
+	if (isolatedEditor && existingEditorClaim?.transfer) throw new TakeoverInProgressError();
+	const takeoverUser = isolatedEditor ? undefined : user.id;
 	const { onEditorPage } = input;
 	const exposure = deps.sandbox.exposure;
 	const canAnnounceEditorPage =
@@ -1996,6 +2008,8 @@ async function startNotebookSessionOnce(
 		throw new BadRequestError('Temporary editor sessions are only available in exclusive mode');
 	}
 	const ephemeral = authorization.ephemeral || editorTemporary || (isPreview && mode === 'edit');
+	const includeEditorDefaults = MODE_POLICY[mode].injectEditorConfig && !isolatedEditor;
+	const persistentEditor = mode === 'edit' && !ephemeral;
 	const { compute, bucket: bucketHandle, sandbox } = deps;
 	const workspacePolicy = workspaceSourcePolicy(notebook.source);
 	const syncedVersionId = workspacePolicy.persistSessionEdits
@@ -2126,9 +2140,8 @@ async function startNotebookSessionOnce(
 		surfaceConfig(deps, id);
 	}
 	const userHome =
-		!isolatedEditor &&
+		includeEditorDefaults &&
 		!isPreview &&
-		mode === 'edit' &&
 		sharing === 'exclusive' &&
 		roleAtLeast(authorization.role, 'editor')
 			? deps.sandbox.userHome?.resolve(user)
@@ -2410,8 +2423,7 @@ async function startNotebookSessionOnce(
 	}
 
 	if (
-		mode === 'edit' &&
-		!ephemeral &&
+		persistentEditor &&
 		(await sessions.isClaimRetiring(pid, nid, user.id, { claim: existingEditorClaim }))
 	) {
 		deps.metrics?.increment('sessions.editor_claim.lost', 1, { phase: 'preflight' });
@@ -2459,10 +2471,9 @@ async function startNotebookSessionOnce(
 	let warmProbe: Promise<void> | undefined;
 	let bootedSandbox: ReturnType<SandboxProvisioner['boot']> | undefined;
 	let workspacePrefetch: ReturnType<SandboxProvisioner['prefetchWorkspace']> | undefined;
-	let publicationReady = mode !== 'edit' || ephemeral || notebook.source.type !== 'local';
+	let publicationReady = !persistentEditor || notebook.source.type !== 'local';
 	const publishRequestKey =
-		mode === 'edit' &&
-		!ephemeral &&
+		persistentEditor &&
 		!isolatedEditor &&
 		!origin &&
 		supportsSandboxPublishRequest(deps, notebook.source)
@@ -2488,21 +2499,12 @@ async function startNotebookSessionOnce(
 	let createdSession: KnownObject<Session> | undefined;
 	let session: Session | undefined;
 	let sessionRecordAttempted = false;
-	const recoverableStartup =
-		mode === 'edit' &&
-		!ephemeral &&
-		!origin &&
-		!replacingAfterTakeover &&
-		compute.connectExisting !== undefined;
+	const directEditorAdmission = persistentEditor && !origin && !replacingAfterTakeover;
+	const recoverableStartup = directEditorAdmission && compute.connectExisting !== undefined;
 	let completionAttempted = false;
 	let sandboxMayExist = false;
 	let workspaceStarted = false;
-	const atomicEditorAdmission =
-		sessions.supportsAtomicMetadata &&
-		mode === 'edit' &&
-		!ephemeral &&
-		!origin &&
-		!replacingAfterTakeover;
+	const atomicEditorAdmission = directEditorAdmission && sessions.supportsAtomicMetadata;
 	const deferBootForAdmission =
 		input.initiatorLimits !== undefined ||
 		atomicEditorAdmission ||
@@ -2589,10 +2591,7 @@ async function startNotebookSessionOnce(
 			});
 
 		const host = input.hostIntegrations?.length
-			? composeHostIntegrations(
-					input.hostIntegrations,
-					mode === 'edit' && !ephemeral && !isolatedEditor,
-				)
+			? composeHostIntegrations(input.hostIntegrations, includeEditorDefaults && !ephemeral)
 			: undefined;
 		const resolveMarimoConfigEnv = async () => {
 			const contributors: MarimoConfigContributor[] = [marimoNotebookDefaults];
@@ -2601,12 +2600,12 @@ async function startNotebookSessionOnce(
 				for (const table of tables) contributors.push(() => table);
 			}
 			contributors.push(marimoSharingDisabled);
-			if (MODE_POLICY[mode].injectEditorConfig && userHome) {
+			if (userHome) {
 				contributors.push(() => ({
 					file_browser: { folders: [{ path: userHome.path, name: 'Personal files' }] },
 				}));
 			}
-			if (MODE_POLICY[mode].injectEditorConfig && !isolatedEditor && deps.ai) {
+			if (includeEditorDefaults && deps.ai) {
 				try {
 					const token = await mintAiSessionToken(
 						deps.ai.signingSecret,
@@ -2690,7 +2689,7 @@ async function startNotebookSessionOnce(
 				}),
 			);
 			const gitIdentity =
-				mode === 'edit' && !isolatedEditor && sandbox.gitIdentity === 'user'
+				includeEditorDefaults && sandbox.gitIdentity === 'user'
 					? deps.services.identities.get(user.id).then((identity) => {
 							return {
 								name: identity?.name ?? user.name ?? user.email,
@@ -2774,13 +2773,14 @@ async function startNotebookSessionOnce(
 			savedEditorPage: sandbox.instantNotebookPreview,
 			htmlSnapshots: notebooks.htmlSnapshots,
 			notebookBridge: sandbox.notebookBridge,
-			runtimeCapture: mode === 'edit' && !ephemeral && notebook.source.type === 'local',
+			runtimeCapture: persistentEditor && notebook.source.type === 'local',
 			bridgeParentOrigin: new URL(appBaseUrl).origin,
 			startupTimeoutMs: sandbox.startupTimeoutMs,
 			onProgress: startup.forSandbox(sandboxId),
 			kernelAuthToken,
 			// A second editor writes the notebook file, so marimo must reload it.
-			marimoWatch: mode === 'edit' && SECONDARY_SURFACE_IDS.some((id) => sandbox.surfaces?.[id]),
+			marimoWatch:
+				includeEditorDefaults && SECONDARY_SURFACE_IDS.some((id) => sandbox.surfaces?.[id]),
 			restoreFilesystemSnapshotId: restoreFilesystemSnapshot?.snapshot_id,
 			image,
 			resources: appliedComputeProfile.resources,
@@ -3030,9 +3030,15 @@ async function startNotebookSessionOnce(
 							}),
 						editor: () =>
 							timed('editor_claim', async () => {
-								if (mode !== 'edit' || ephemeral) return;
+								if (!persistentEditor) return;
 								if (!atomicEditorAdmission) {
-									const result = await sessions.claimEditor(pid, nid, sessionId, sharing, user.id);
+									const result = await sessions.claimEditor(
+										pid,
+										nid,
+										sessionId,
+										sharing,
+										takeoverUser,
+									);
 									if (!result.claimed && result.claim.session_id)
 										throw new EditorClaimLostError(result.claim.session_id);
 								}
@@ -3319,7 +3325,7 @@ async function startNotebookSessionOnce(
 				if (recoverableStartup) return;
 				const rechecks = await all({
 					claim: async () => {
-						if (mode !== 'edit' || ephemeral) return;
+						if (!persistentEditor) return;
 						if (replacingAfterTakeover && existingEditorClaim?.transfer) {
 							await sessions.completeTakeover(
 								pid,
@@ -3329,7 +3335,7 @@ async function startNotebookSessionOnce(
 							);
 							return;
 						}
-						return sessions.claimEditor(pid, nid, session!.session_id, sharing, user.id);
+						return sessions.claimEditor(pid, nid, session!.session_id, sharing, takeoverUser);
 					},
 					notebook: () =>
 						(isPreview

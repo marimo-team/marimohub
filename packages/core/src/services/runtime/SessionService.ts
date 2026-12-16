@@ -590,7 +590,7 @@ export class SessionService {
 							input.notebook_id,
 							created.value.session_id,
 							input.editor_sandbox_sharing ?? 'shared',
-							input.user_id,
+							input.isolated_editor ? undefined : input.user_id,
 						);
 						if (!claim.claimed && claim.claim.session_id)
 							throw new EditorClaimLostError(claim.claim.session_id);

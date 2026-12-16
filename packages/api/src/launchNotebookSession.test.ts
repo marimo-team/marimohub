@@ -20,7 +20,11 @@ import {
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
 import { createInitializedBucket, makeTestDeps, makeTestWif } from './testing';
 import { launchNotebookSession } from './launchNotebookSession';
-import { startNotebookSession } from './routes/sessionStart';
+import {
+	getEditorSessionState,
+	startNotebookSession,
+	takeOverNotebookEditor,
+} from './routes/sessionStart';
 
 async function fixture(requestedId?: NotebookId) {
 	const { instance, calls } = makeFakeSandbox();
@@ -218,6 +222,12 @@ it.each(['edit', 'app'] as const)(
 	},
 );
 
+async function addEditor(input: Awaited<ReturnType<typeof fixture>>['input']) {
+	const user = { ...input.user, id: uid('editor') };
+	await input.deps.services.projects.addMember(input.pid, { user_id: user.id }, 'editor', ACTOR);
+	return user;
+}
+
 it('keeps an isolated host workspace writable without injecting editor or project credentials', async () => {
 	const { input, calls, sessions } = await fixture();
 	const resolve = vi.fn(() => ({ key: 'personal', path: '/mnt/home' }));
@@ -266,6 +276,70 @@ it('does not reuse an ordinary editor when an isolated host workspace is request
 	expect((await sessions.getSession(input.pid, first.session_id)).status).toBe('running');
 });
 
+it('rejects a different initiator even if its launch loses the editor claim race', async () => {
+	const { input, sessions } = await fixture();
+	const request = { ...input, isolatedEditor: true, initiatorId: uid('first') };
+	const winner = await launchNotebookSession(request);
+	await winner.completion;
+	// Both launches saw an empty notebook before the winning claim was written.
+	vi.spyOn(sessions, 'findReusableEditor').mockResolvedValueOnce({ sharing: 'exclusive' });
+	await expect(
+		launchNotebookSession({ ...request, initiatorId: uid('second') }),
+	).rejects.toMatchObject({ status: 403 });
+	expect(await sessions.getEditorClaim(input.pid, input.nid)).toMatchObject({
+		session_id: winner.session_id,
+	});
+	expect((await sessions.getSession(input.pid, winner.session_id)).status).toBe('running');
+});
+
+it('prevents another project editor from taking over an isolated host session', async () => {
+	const { input, sessions } = await fixture();
+	const user = await addEditor(input);
+	const editor = await launchNotebookSession({
+		...input,
+		isolatedEditor: true,
+		initiatorId: uid('first'),
+	});
+	await editor.completion;
+	const state = await getEditorSessionState(input.deps, user, input.pid, input.nid);
+	expect(state.can_take_over).toBe(false);
+	await expect(
+		takeOverNotebookEditor({
+			...input,
+			user,
+			body: {
+				takeover_id: 'denied',
+				expected_holder_session_id: editor.session_id,
+				expected_activity: 'unknown',
+				acknowledge_disruption: true,
+			},
+		}),
+	).rejects.toMatchObject({ status: 409 });
+	expect((await sessions.getEditorClaim(input.pid, input.nid))?.transfer).toBeUndefined();
+	expect((await sessions.getSession(input.pid, editor.session_id)).status).toBe('running');
+});
+
+it('cannot use a pending replacement to turn another notebook into an isolated editor', async () => {
+	const { input, sessions } = await fixture();
+	const user = await addEditor(input);
+	input.deps.policy.editorSandboxSharing = 'exclusive';
+	const editor = await launchNotebookSession({ ...input, user });
+	await editor.completion;
+	await sessions.reserveTakeover(input.pid, input.nid, {
+		takeoverId: 'replacement',
+		requestedBy: ACTOR,
+		expectedHolder: editor.session_id,
+		expectedActivity: 'idle',
+	});
+	await sessions.setTakeoverPhase(input.pid, input.nid, 'replacement', 'ready');
+	await expect(
+		launchNotebookSession({ ...input, isolatedEditor: true, initiatorId: uid('first') }),
+	).rejects.toMatchObject({ status: 409 });
+	expect(
+		(await sessions.getEditorClaim(input.pid, input.nid))?.transfer?.replacement_session_id,
+	).toBeUndefined();
+});
+
 it('rejects incompatible isolated launches before starting compute', async () => {
 	const { input, sessions } = await fixture();
 	const isolated = { ...input, isolatedEditor: true };
@@ -282,8 +356,7 @@ it('rejects incompatible isolated launches before starting compute', async () =>
 			body: { mode: 'edit', surfaces: ['opencode'] },
 		}),
 	).rejects.toMatchObject({ status: 403 });
-	const user = { ...input.user, id: uid('editor') };
-	await input.deps.services.projects.addMember(input.pid, { user_id: user.id }, 'editor', ACTOR);
+	const user = await addEditor(input);
 	await expect(
 		launchNotebookSession({ ...isolated, user, initiatorId: user.id }),
 	).rejects.toMatchObject({ status: 403 });
@@ -319,8 +392,7 @@ it.each(['edit', 'app'] as const)(
 
 it('allows an editor to launch with the default profile and reserves host selection for the owner', async () => {
 	const { input, sessions } = await fixture();
-	const user = { ...input.user, id: uid('editor') };
-	await input.deps.services.projects.addMember(input.pid, { user_id: user.id }, 'editor', ACTOR);
+	const user = await addEditor(input);
 	input.deps.sandbox.computeProfiles = [{ name: 'cpu', resources: { cpu: 2 } }];
 	await expect(
 		launchNotebookSession({ ...input, user, hostComputeProfile: 'cpu' }),
@@ -519,14 +591,15 @@ it('recovers the original deadline after the launch owner loses the completion w
 	});
 });
 
-it.each(['app', 'edit'] as const)(
+it.each(['app', 'edit', 'isolated'] as const)(
 	'checks initiator capacity before boot and annotates only a new %s allocation',
 	async (mode) => {
 		const { input } = await fixture();
 		const create = vi.spyOn(input.deps.compute, 'create');
 		const request = {
 			...input,
-			body: { mode },
+			body: { mode: mode === 'isolated' ? ('edit' as const) : mode },
+			isolatedEditor: mode === 'isolated',
 			initiatorId: uid('operator'),
 			initiatorLimits: { maxNotebooks: 1, maxGpuNotebooks: 1 },
 			sandboxAnnotations: (id: SessionId) => ({ 'example.org/session': id }),

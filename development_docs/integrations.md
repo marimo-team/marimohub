@@ -561,14 +561,13 @@ variables and TOML tables merge in registration order, with later values winning
 Project variables and Hub-owned environment values take precedence over host
 defaults. Hub applies its sharing, home and AI policy after host TOML.
 
-Only a new persistent editor receives the `editor` contributions. Config callbacks
-can fetch preferences concurrently during provisioning. Reusing a running session
-keeps the original settings. Keep credentials and personal data out of shared CSS
-and environment defaults.
+Only new, non-isolated persistent editors receive `editor` contributions.
+Reused sessions keep their original settings. Keep personal data and credentials
+out of shared CSS and environment defaults.
 
-When users share a project principal, the host can launch an edit with
-`isolatedEditor: true` and `initiatorId` as the project owner. Give each initiator
-a dedicated local notebook. The host controls access and retention. Workspace edits
-persist, but personal homes, editor defaults, project credentials, secondary
-surfaces and full filesystem snapshots are disabled. Only the same initiator can
-reuse that isolated editor.
+For an isolated editor, launch as the project owner with `isolatedEditor: true`.
+Set `initiatorId` to the host user's ID. The host must assign a separate local
+notebook ID per user, authorize each access and manage retention. Hub persists
+workspace edits and checks the initiator on reuse. Isolated sessions omit
+personal homes, editor defaults, project credentials, secondary surfaces and
+filesystem snapshots.
