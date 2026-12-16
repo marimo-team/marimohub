@@ -208,6 +208,7 @@ describe('SessionRetirer', () => {
 				files: { 'notebook.py': '# saved', 'data.csv': 'new' },
 			});
 			vi.spyOn(instance, 'listFiles').mockResolvedValue(listFilesFailure());
+			const metrics = { increment: vi.fn(), gauge: vi.fn(), histogram: vi.fn() };
 			const service = new SessionRetirer({
 				sessions,
 				notebooks,
@@ -215,6 +216,7 @@ describe('SessionRetirer', () => {
 				bucket,
 				persistWorkspace: 'workspace',
 				requireWorkspaceOnStop: true,
+				metrics,
 			});
 			const session = await persistentSession();
 			if (operation === 'takeover') {
@@ -232,8 +234,44 @@ describe('SessionRetirer', () => {
 				outcome: 'retained',
 				failure: { code: 'WORKSPACE_CAPTURE_FAILED' },
 			});
+			expect(metrics.increment).toHaveBeenCalledWith(
+				'sessions.stop',
+				1,
+				expect.objectContaining({ outcome: 'retained' }),
+			);
+			expect(metrics.histogram).not.toHaveBeenCalledWith(
+				'sessions.age_at_stop_seconds',
+				expect.anything(),
+				expect.anything(),
+			);
 		},
 	);
+
+	it.each([true, false])('records one terminal stop after a replay (force=%s)', async (force) => {
+		const metrics = { increment: vi.fn(), gauge: vi.fn(), histogram: vi.fn() };
+		const { instance } = makeFakeSandbox();
+		const service = new SessionRetirer({
+			sessions,
+			notebooks,
+			compute: fakeComputeFrom(instance),
+			bucket,
+			persistWorkspace: 'source',
+			metrics,
+		});
+		const session = await persistentSession();
+		const requested = await service.requestStop(session, { force });
+		const stopped = await service.stop(requested);
+		await service.stop(stopped);
+		const tags = { mode: 'edit', reason: 'user', outcome: force ? 'forced' : 'saved' };
+		expect(metrics.increment.mock.calls.filter(([name]) => name === 'sessions.stop')).toEqual([
+			['sessions.stop', 1, tags],
+		]);
+		expect(metrics.histogram).toHaveBeenCalledWith(
+			'sessions.age_at_stop_seconds',
+			expect.any(Number),
+			tags,
+		);
+	});
 
 	it('uses the persisted reference for capture and destruction', async () => {
 		const { instance, calls } = makeFakeSandbox();

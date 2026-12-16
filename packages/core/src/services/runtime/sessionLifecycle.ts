@@ -412,7 +412,17 @@ export class SessionLifecycleService {
 			.beginTerminating(s.project_id, s.session_id, undefined, undefined, s)
 			.catch(() => null);
 		if (!claimed?.transitioned) return false;
-		await this.retirer.retire(s, { captureBeforeDestroy, thumbnailDeadlineAt });
+		await this.retirer.retire(s, {
+			captureBeforeDestroy,
+			thumbnailDeadlineAt,
+			reason: !captureBeforeDestroy
+				? 'security'
+				: sandboxGone
+					? 'provider_loss'
+					: s.expires_at && Date.now() >= Date.parse(s.expires_at)
+						? 'lifetime'
+						: 'idle',
+		});
 		return !!(await this.sessions.getSession(s.project_id, s.session_id)).sandbox_reclaimed_at;
 	}
 }

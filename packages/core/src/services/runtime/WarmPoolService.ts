@@ -6,7 +6,9 @@ import { forEachWithConcurrency, mapWithConcurrency } from '../../concurrency';
 import { ConflictError, NotFoundError } from '../../errors';
 import { createSandboxId } from '../../ids';
 import { logOperationalError } from '../../operationalLog';
+import { trace } from '@opentelemetry/api';
 import { logEvent } from '../../logs';
+import { gpuDevices, ProvisionAttempt } from './lifecycleMetrics';
 import { noopMetrics } from '../../ports/metrics';
 import type { Metrics } from '../../ports/metrics';
 import { sameComputeResources } from '../../ports/sandbox';
@@ -194,6 +196,9 @@ export class WarmPoolService {
 			member.assigned = true;
 		});
 		if (!assigned) throw new WarmPoolClaimExpiredError();
+		const binding = { session_id: session.session_id, sandbox_id: claim.member.sandbox_id };
+		logEvent({ event: 'warm_pool_bound', ...binding });
+		trace.getActiveSpan()?.addEvent('warm_pool_bound', binding);
 	}
 
 	async releaseUnused(claim: WarmPoolClaim): Promise<boolean> {
@@ -337,8 +342,10 @@ export class WarmPoolService {
 		if (needsFill) {
 			changed = true;
 			const reservations = await this.reserveCreations();
-			await mapWithConcurrency(reservations, MAX_CONCURRENT_CREATIONS, ({ profile, member }) =>
-				this.fill(profile, member),
+			await mapWithConcurrency(
+				reservations,
+				MAX_CONCURRENT_CREATIONS,
+				({ profile, member, retry }) => this.fill(profile, member, retry),
 			);
 		}
 		const current = changed ? await this.store.read() : snapshot;
@@ -363,6 +370,15 @@ export class WarmPoolService {
 			}
 		}
 		for (const state of ['ready', 'creating'] as const) {
+			const devices = this.config.profiles.reduce((sum, profile) => {
+				const pool = current.pools.find((item) => item.key === profile.key);
+				return (
+					sum +
+					gpuDevices(profile.resources?.gpu) *
+						(pool?.members.filter((member) => member.state === state).length ?? 0)
+				);
+			}, 0);
+			this.metrics.gauge('warm_pool.gpu_allocated', devices, { state });
 			this.metrics.gauge(
 				`warm_pool.${state}`,
 				current.pools.flatMap((pool) => pool.members).filter((member) => member.state === state)
@@ -412,7 +428,8 @@ export class WarmPoolService {
 		const { profiles } = this.config;
 		const start = this.nextProfile;
 		const result = await this.store.mutate((record) => {
-			const reservations: { profile: WarmPoolProfile; member: WarmPoolMember }[] = [];
+			const reservations: { profile: WarmPoolProfile; member: WarmPoolMember; retry: boolean }[] =
+				[];
 			// A previous maintenance owner may still be booting its reservations.
 			let remaining = MAX_CONCURRENT_CREATIONS;
 			for (const pool of record.pools) {
@@ -443,7 +460,7 @@ export class WarmPoolService {
 					ready_until: this.readyUntil(now),
 				};
 				pool.members.push(member);
-				reservations.push({ profile, member });
+				reservations.push({ profile, member, retry: pool.failures > 0 });
 			}
 			return { reservations, next };
 		});
@@ -464,7 +481,17 @@ export class WarmPoolService {
 		);
 	}
 
-	private async fill(profile: WarmPoolProfile, member: WarmPoolMember): Promise<void> {
+	private async fill(
+		profile: WarmPoolProfile,
+		member: WarmPoolMember,
+		retry: boolean,
+	): Promise<void> {
+		const attempt = new ProvisionAttempt(this.metrics, {
+			source: 'pool',
+			path: 'cold',
+			gpu: !!profile.resources?.gpu,
+			attempt: retry ? 'retry' : 'first',
+		});
 		let abandoned = false;
 		let booted = false;
 		let sandbox: SandboxInstance | undefined;
@@ -528,6 +555,7 @@ export class WarmPoolService {
 				timeoutMs: this.config.creationTimeoutMs,
 				timeoutError: () => new Error('Warm sandbox creation timed out'),
 			});
+			attempt.finish('none');
 			booted = true;
 			const reference = this.readReference(instance);
 			const published = await this.store.updateMember(member, 'creating', (current) => {
@@ -555,6 +583,7 @@ export class WarmPoolService {
 			this.metrics.increment('warm_pool.created');
 		} catch (error) {
 			abandoned = true;
+			attempt.finish('provider', error);
 			this.report(booted ? 'publish_failed' : 'create_failed', error);
 			if (!booted) {
 				await this.store

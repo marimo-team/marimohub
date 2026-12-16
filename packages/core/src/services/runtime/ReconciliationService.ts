@@ -1,3 +1,4 @@
+import { recordStop } from './lifecycleMetrics';
 import { chunk } from '../../batching';
 import type { SessionRetirerDeps, ReclaimOutcome } from './SessionRetirer';
 import { WarmPoolStore } from './WarmPoolStore';
@@ -98,7 +99,7 @@ export class ReconciliationService {
 		 * so without this Rule 3 would reap every run longer than the grace window.
 		 */
 		private readonly jobRuns?: ActiveSandboxSource,
-		retirementOptions?: Pick<
+		private readonly retirementOptions?: Pick<
 			SessionRetirerDeps,
 			| 'captureEditorPages'
 			| 'editorPageBridgeLauncher'
@@ -405,6 +406,7 @@ export class ReconciliationService {
 						session,
 					);
 					if (failed.transitioned) {
+						recordStop(this.retirementOptions?.metrics, session, 'provider_loss', 'lost');
 						markedDead++;
 						markedDeadSessions.push(session);
 						await this.sessions.releaseAppFor(session);
@@ -421,11 +423,13 @@ export class ReconciliationService {
 
 		// Ids for which we hold (or just wrote) a first-seen marker this pass, so the
 		// stale ones (reaped / recorded / vanished) can be pruned below.
+		let orphans = 0;
 		const pendingUndated = new Set<string>();
 
 		for (const sandbox of active) {
 			if (!reapOrphans) break;
 			if (ownedSandboxIds.has(sandbox.id)) continue;
+			orphans++;
 
 			// Rule 3 — a live sandbox with no record at all is an invisible orphan that
 			// leaks billable compute forever. Reap it once past the grace window.
@@ -455,7 +459,10 @@ export class ReconciliationService {
 			}
 		}
 
-		if (reapOrphans) await this.pruneOrphanMarkers(pendingUndated);
+		if (reapOrphans) {
+			await this.pruneOrphanMarkers(pendingUndated);
+			this.retirementOptions?.metrics?.gauge('sandbox.orphans', orphans - orphansReaped);
+		}
 
 		return {
 			skipped: false,

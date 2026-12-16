@@ -40,10 +40,11 @@ export function assertAdmissionRank(
 	sessionId: SessionId,
 	max: number,
 	message: string,
+	limit: 'principal' | 'project' = 'principal',
 ): void {
 	const rank = sessions.findIndex((session) => session.session_id === sessionId);
 	if (rank === -1) throw new ConflictError('Session admission changed. Retry shortly.');
-	if (rank >= max) throw new ResourceExhaustedError(message);
+	if (rank >= max) throw new ResourceExhaustedError(message, limit);
 }
 
 export class EditorClaimLostError extends ConflictError {

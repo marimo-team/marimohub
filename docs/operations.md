@@ -582,6 +582,33 @@ the mode:
 Any other `OTEL_METRICS_EXPORTER` value disables metrics;
 `OTEL_SDK_DISABLED=true` turns everything off.
 
+### Session starts and capacity
+
+For the launch success rate, divide successful `sessions.start` increments by
+all `sessions.start` increments over the same interval. Group by `mode` and
+keep the denominator consistent when excluding denials or cancellations.
+
+- `sessions.admission` counts decisions (`allow`, `replace`, `deny`) by reason.
+  An admitted start can still fail.
+- `sessions.start` records one result per logical start (`success`, `failure`,
+  `timeout`, `cancelled`, `denied`). Reuse of a starting session waits for
+  readiness before counting success. `sessions.ready_seconds` measures successful
+  starts by path (`warm`, `cold`, `reuse`).
+- `sandbox.provision` counts attempts. A failed warm claim followed by a cold
+  retry produces two attempts and one start. Filter to `source=user` to exclude
+  pool refills. Use `sandbox.provision_seconds` for attempt duration and
+  `sandbox.startup_phase_seconds` for allocation, workspace and kernel startup.
+- `sessions.stop` distinguishes saved, forced, discarded, lost, retained and
+  uncertain outcomes. Retained and uncertain attempts leave the session's
+  lifetime unresolved and do not contribute to `sessions.age_at_stop_seconds`.
+
+The maintenance scan reports `sessions.active` by state, mode and compute
+class. `sandbox.gpu_allocated` counts requested devices on unreclaimed session
+sandboxes, including those awaiting cleanup. `warm_pool.gpu_allocated` tracks
+ready and creating pool members separately. `sandbox.orphans` counts unowned
+sandboxes remaining after reconciliation, including those in the grace period.
+Missing provider or ownership data leaves the orphan gauge unchanged.
+
 ### Session cleanup signals
 
 | Metric                                        | Type    | Meaning                                                                                   |

@@ -675,6 +675,7 @@ describe('Session routes', () => {
 			attachments: [],
 			warnings: [],
 		}));
+		const metrics = { increment: vi.fn(), gauge: vi.fn() };
 		const apiWith = (maxAppsPerProject?: number) => {
 			const compute = makeFakeCompute();
 			const create = vi.spyOn(compute, 'create');
@@ -683,6 +684,7 @@ describe('Session routes', () => {
 				userId: ACTOR,
 				compute,
 				deps: {
+					metrics,
 					...(maxAppsPerProject ? { policy: { maxAppsPerProject } } : {}),
 					integrations: { resolveForSession } as never,
 					wif: makeTestWif({
@@ -713,6 +715,12 @@ describe('Session routes', () => {
 		expect(exchange).not.toHaveBeenCalled();
 		expect(resolveForSession).not.toHaveBeenCalled();
 		expect(capped.create).not.toHaveBeenCalled();
+		expect(metrics.increment).toHaveBeenCalledWith('sessions.admission', 1, {
+			mode: 'app',
+			decision: 'deny',
+			reason: 'project',
+		});
+		expect(metrics.increment.mock.calls.some(([name]) => name === 'sandbox.provision')).toBe(false);
 
 		// The same start without the cap does resolve both, so the assertions above are not vacuous.
 		const uncapped = apiWith();

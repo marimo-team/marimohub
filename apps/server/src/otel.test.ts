@@ -213,8 +213,8 @@ describe('startOtel', () => {
 		expect(register).not.toHaveBeenCalled();
 	});
 
-	it('starts logs-only and exports the otel_started record to the configured endpoint', async () => {
-		vi.stubEnv('OTEL_EXPORTER_OTLP_ENDPOINT', 'http://localhost:4318');
+	it('exports a logs-only startup record with only the endpoint origin', async () => {
+		vi.stubEnv('OTEL_EXPORTER_OTLP_ENDPOINT', 'http://localhost:4318/private/collector');
 		vi.stubEnv('OTEL_TRACES_EXPORTER', 'none');
 		vi.stubEnv('OTEL_METRICS_EXPORTER', 'none');
 		const register = vi.spyOn(NodeTracerProvider.prototype, 'register');

@@ -6,6 +6,9 @@ import {
 } from '@opentelemetry/sdk-metrics';
 import type { MetricData } from '@opentelemetry/sdk-metrics';
 import { describe, expect, it, vi } from 'vitest';
+import { launchNotebookSession } from '@marimo-hub/api';
+import { makeTestDeps, createInitializedBucket } from '@marimo-hub/api/testing';
+import { ACTOR, makeFakeSandbox, fakeComputeFrom } from '@marimo-hub/core/testing';
 import type { Metrics } from '@marimo-hub/core';
 import { fanoutMetrics, OtelMetrics, WideEventMetrics } from './metrics';
 
@@ -63,6 +66,64 @@ describe('OtelMetrics', () => {
 		});
 		return { exporter, provider, metrics: new OtelMetrics(provider) };
 	}
+
+	it('exports one provision and two logical starts for a cold launch followed by reuse', async () => {
+		const { exporter, provider, metrics } = setup();
+		try {
+			const deps = makeTestDeps(await createInitializedBucket(), {
+				compute: fakeComputeFrom(makeFakeSandbox().instance),
+			});
+			deps.metrics = metrics;
+			const project = await deps.services.projects.createProject(
+				{ name: 'Example', description: '' },
+				ACTOR,
+			);
+			const notebook = await deps.services.notebooks.createNotebook(
+				project.id,
+				{ title: 'Example', description: '', code: 'import marimo' },
+				ACTOR,
+			);
+			for (const reused of [false, true]) {
+				const receipt = await launchNotebookSession({
+					deps,
+					pid: project.id,
+					nid: notebook.id,
+					body: undefined,
+					user: { id: ACTOR, email: 'user@example.com', credential: { kind: 'development' } },
+					request: {
+						method: 'POST',
+						path: '/private-path',
+						hostname: 'localhost',
+						appBaseUrl: 'http://localhost',
+					},
+				});
+				expect((await receipt.completion).reused).toBe(reused);
+			}
+			const data = await collect(provider, exporter);
+			expect(data.get('sessions.start')?.dataPoints.map((p) => [p.attributes, p.value])).toEqual(
+				['cold', 'reuse'].map((path) => [{ mode: 'edit', outcome: 'success', path }, 1]),
+			);
+			expect(data.get('sandbox.provision')?.dataPoints).toHaveLength(1);
+			expect(
+				data.get('sandbox.startup_phase_seconds')?.dataPoints.map((p) => p.attributes.phase),
+			).toEqual(['allocating', 'workspace', 'starting']);
+			expect(data.get('sessions.ready_seconds')?.dataPoints).toHaveLength(2);
+			for (const name of [
+				'sessions.admission',
+				'sessions.start',
+				'sessions.ready_seconds',
+				'sandbox.provision',
+				'sandbox.provision_seconds',
+				'sandbox.startup_phase_seconds',
+			]) {
+				const labels = JSON.stringify(data.get(name)?.dataPoints.map((point) => point.attributes));
+				for (const secret of [ACTOR, project.id, notebook.id, 'private-path'])
+					expect(labels).not.toContain(secret);
+			}
+		} finally {
+			await provider.shutdown();
+		}
+	});
 
 	it('accumulates counters per name with tags', async () => {
 		const { exporter, provider, metrics } = setup();
