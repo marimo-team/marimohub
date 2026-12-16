@@ -5,6 +5,7 @@ export type MetadataStore = Pick<Bucket, 'get' | 'head' | 'put' | 'delete' | 'li
 
 export interface SessionRecordQuery {
 	userId?: UserId;
+	initiatorId?: UserId;
 	projectId?: ProjectId;
 	notebookId?: NotebookId;
 	heartbeatBefore?: string;

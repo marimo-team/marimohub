@@ -33,6 +33,7 @@ import type {
 	SandboxInstance,
 	SessionRender,
 	UserId,
+	InitiatorLimits,
 	WorkloadRef,
 } from '@marimo-hub/core';
 import { SANDBOX_STARTUP_PHASES, STARTUP_DETAIL_MAX_LENGTH } from '@marimo-hub/core/constants';
@@ -1707,6 +1708,9 @@ export interface NotebookSessionLaunch {
 	hostComputeProfile?: string;
 	/** Host user who initiated a new session under a shared principal. */
 	initiatorId?: UserId;
+	/** Only a trusted embedding host may set limits and creation metadata. */
+	initiatorLimits?: InitiatorLimits;
+	sandboxAnnotations?: (sessionId: SessionId) => Record<string, string>;
 	deps: ResolvedApiDeps;
 	user: AuthenticatedPrincipal;
 	pid: ProjectId;
@@ -2462,6 +2466,7 @@ async function startNotebookSessionOnce(
 		!origin &&
 		!replacingAfterTakeover;
 	const deferBootForAdmission =
+		input.initiatorLimits !== undefined ||
 		atomicEditorAdmission ||
 		capsFor(deps, mode, pid, user.id).some(
 			({ max, preflight }) => !preflight && max !== undefined && max > 0,
@@ -2713,6 +2718,7 @@ async function startNotebookSessionOnce(
 		};
 		const provisionOptions = (): Parameters<SandboxProvisioner['provision']>[0] => ({
 			onSandboxDestroyed: recordSandboxCleanup,
+			annotations: input.sandboxAnnotations?.(sessionId),
 			sandboxId,
 			projectId: pid,
 			userId: user.id,
@@ -2828,6 +2834,18 @@ async function startNotebookSessionOnce(
 				envResolution = startEnvResolution();
 			})
 			.step('warm_sandbox', async () => {
+				// Avoid tying up a ready allocation for an already full initiator.
+				if (deps.warmPool && input.initiatorLimits) {
+					await sessions.assertInitiatorCapacity(
+						{
+							project_id: pid,
+							notebook_id: nid,
+							initiator_id: input.initiatorId,
+							compute_resources: appliedComputeProfile.record,
+						},
+						input.initiatorLimits,
+					);
+				}
 				warmClaim = await deps.warmPool?.reserve({
 					profile: requestedComputeProfile.name,
 					resources: requestedComputeProfile.resources,
@@ -2869,6 +2887,7 @@ async function startNotebookSessionOnce(
 							project_id: pid,
 							user_id: user.id,
 							initiator_id: input.initiatorId,
+							initiatorLimits: input.initiatorLimits,
 							sandbox_id: sandboxId,
 							kernel_auth_token: kernelAuthToken,
 							personal_oauth: personalOAuth ? true : undefined,
@@ -2927,6 +2946,7 @@ async function startNotebookSessionOnce(
 							)
 						: await create();
 				observer.tag('session_id', session.session_id);
+				if (session.initiator_id) observer.tag('initiator_id', session.initiator_id);
 				prefetchWorkspace();
 			})
 			.step('admission', {
@@ -2943,6 +2963,9 @@ async function startNotebookSessionOnce(
 							observer.tag(`${name}_ms`, Date.now() - started);
 						}
 					};
+					// Transactional stores check under the initiator lock before publication.
+					if (input.initiatorLimits && !sessions.supportsAtomicMetadata)
+						await sessions.assertInitiatorCapacity(session!, input.initiatorLimits);
 					// Settle every writer before compensation; cap errors retain precedence.
 					const checks = await allSettled({
 						cap: () =>

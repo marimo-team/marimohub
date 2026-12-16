@@ -340,6 +340,31 @@ export function metadataCompositionContract(
 
 export function atomicMetadataContract(makeStorage: () => Promise<HubStorage>): void {
 	describe('atomic metadata domain operations', () => {
+		it('serializes the last GPU notebook slot across principals and replicas', async () => {
+			const storage = await makeStorage();
+			const initiator_id = UserId.parse('operator');
+			const results = await Promise.allSettled(
+				['first', 'second'].map((owner) =>
+					createServices(storage).sessions.createSession({
+						project_id: ProjectId.create(),
+						notebook_id: NotebookId.create(),
+						user_id: UserId.parse(owner),
+						initiator_id,
+						initiatorLimits: { maxNotebooks: 2, maxGpuNotebooks: 1 },
+						sandbox_id: SandboxId.create(),
+						compute_resources: { gpu: 'ANY' },
+					}),
+				),
+			);
+			expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+			expect(results).toContainEqual(
+				expect.objectContaining({
+					status: 'rejected',
+					reason: expect.objectContaining({ status: 429 }),
+				}),
+			);
+			expect(await createServices(storage).sessions.listSessions()).toHaveLength(1);
+		});
 		async function fixture() {
 			const storage = await makeStorage();
 			const services = createServices(storage);

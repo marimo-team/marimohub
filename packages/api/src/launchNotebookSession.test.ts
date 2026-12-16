@@ -1,7 +1,15 @@
 import { expect, it, vi } from 'vitest';
 import type { NotebookId } from '@marimo-hub/core';
 import { sha256Hex } from '@marimo-hub/core/sha256';
-import { createNotebookId, createServices, Millis, paths, SessionId } from '@marimo-hub/core';
+import {
+	createNotebookId,
+	createServices,
+	Millis,
+	paths,
+	SessionId,
+	WarmPoolService,
+	WarmPoolStore,
+} from '@marimo-hub/core';
 import {
 	serializedEditorPage,
 	ACTOR,
@@ -437,4 +445,64 @@ it('recovers the original deadline after the launch owner loses the completion w
 		expires_at: startup_completion!.expires_at,
 		idle_timeout_ms: input.lifetime.idleTimeoutMs,
 	});
+});
+
+it.each(['app', 'edit'] as const)(
+	'checks initiator capacity before boot and annotates only a new %s allocation',
+	async (mode) => {
+		const { input } = await fixture();
+		const create = vi.spyOn(input.deps.compute, 'create');
+		const request = {
+			...input,
+			body: { mode },
+			initiatorId: uid('operator'),
+			initiatorLimits: { maxNotebooks: 1, maxGpuNotebooks: 1 },
+			sandboxAnnotations: (id: SessionId) => ({ 'example.org/session': id }),
+		};
+		const first = await launchNotebookSession(request);
+		await first.completion;
+		expect(create).toHaveBeenCalledWith(
+			expect.anything(),
+			expect.objectContaining({ annotations: { 'example.org/session': first.session_id } }),
+		);
+		const reuse = await launchNotebookSession(request);
+		expect(reuse.reused).toBe(true);
+		await reuse.completion;
+		const other = await input.deps.services.notebooks.createNotebook(
+			input.pid,
+			{ title: 'Other', description: '', code: 'import marimo' },
+			ACTOR,
+		);
+		create.mockClear();
+		await expect(launchNotebookSession({ ...request, nid: other.id })).rejects.toMatchObject({
+			status: 429,
+		});
+		expect(create).not.toHaveBeenCalled();
+	},
+);
+
+it('leaves ready capacity alone when an initiator is already full', async () => {
+	const { input } = await fixture();
+	const pool = new WarmPoolService(
+		new WarmPoolStore(input.deps.bucket, 'kubernetes'),
+		input.deps.compute,
+		input.deps.services.sessions,
+		{
+			enabled: true,
+			size: 1,
+			profiles: [{ key: 'default', resources: {} }],
+			creationTimeoutMs: 300_000,
+			minimumRemainingMs: 60_000,
+		},
+	);
+	const reserve = vi.spyOn(pool, 'reserve');
+	await expect(
+		launchNotebookSession({
+			...input,
+			deps: { ...input.deps, warmPool: pool },
+			initiatorId: ACTOR,
+			initiatorLimits: { maxNotebooks: 0, maxGpuNotebooks: 0 },
+		}),
+	).rejects.toMatchObject({ status: 429 });
+	expect(reserve).not.toHaveBeenCalled();
 });
