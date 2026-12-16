@@ -2,13 +2,14 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import { EXPERIMENTS } from './experiments';
-import { CONFIG_SPEC, CONFIG_DOCUMENTED_IDS, CONFIG_VAR_IDS } from './spec';
+import { CONFIG_SPEC, CONFIG_DOCUMENTED_IDS, CONFIG_SECRET_FILES, CONFIG_VAR_IDS } from './spec';
 import type { ConfigVar } from './spec';
 
 // Files that read the env surface; scanned for MARIMOHUB_*/PORT literals.
 const WIRING_SOURCES = [
 	fileURLToPath(new URL('../../../apps/server/src/metadata-migrate-schema.ts', import.meta.url)),
 	fileURLToPath(new URL('../../../apps/server/src/metadata-inspect.ts', import.meta.url)),
+	fileURLToPath(new URL('./secretFiles.ts', import.meta.url)),
 	fileURLToPath(new URL('./metadata.ts', import.meta.url)),
 	fileURLToPath(new URL('./ambientS3.ts', import.meta.url)),
 	fileURLToPath(new URL('./search.ts', import.meta.url)),
@@ -57,7 +58,8 @@ const IGNORED = new Set([
 ]);
 
 function scanReferencedIds(): Set<string> {
-	const found = new Set<string>();
+	// The resolver reads these names dynamically.
+	const found = new Set(CONFIG_SECRET_FILES.keys());
 	for (const path of WIRING_SOURCES) {
 		const src = readFileSync(path, 'utf8');
 		// Prefix selectors ending in an underscore are not variable names.

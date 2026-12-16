@@ -83,6 +83,7 @@ import {
 	oidcLoginPolicyTimeoutSeconds,
 	projectCreationRestricted,
 } from './auth';
+import { resolveSecretFiles } from './secretFiles';
 import { buildConfigSummary } from './configSummary';
 import { computeBackend, makeCompute, resolveSandboxImages } from './compute';
 import {
@@ -712,6 +713,14 @@ export function createFromEnv(
 	metrics?: Metrics,
 	options?: CreateFromEnvOptions,
 ): ApiDeps {
+	return createFromResolvedEnv(resolveSecretFiles(env), metrics, options);
+}
+
+function createFromResolvedEnv(
+	env: Env,
+	metrics?: Metrics,
+	options?: CreateFromEnvOptions,
+): ApiDeps {
 	// Warns on unknown experiment IDs; no experiment currently gates behavior.
 	parseExperiments(env);
 	const theme = parseTheme(env);
@@ -1042,6 +1051,7 @@ export async function createFromEnvAsync(
 	metrics?: Metrics,
 	options?: CreateFromEnvOptions,
 ): Promise<ApiDeps> {
-	const libraries = await loadAdapterLibraries(env);
-	return createFromEnv(env, metrics, { ...options, libraries });
+	const resolved = resolveSecretFiles(env);
+	const libraries = await loadAdapterLibraries(resolved);
+	return createFromResolvedEnv(resolved, metrics, { ...options, libraries });
 }

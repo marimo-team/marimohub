@@ -422,6 +422,9 @@ MARIMOHUB_STORAGE_S3_REGION=us-east-1
 MARIMOHUB_STORAGE_S3_ACCESS_KEY_ID=…       # secret — or use the SDK default chain
 MARIMOHUB_STORAGE_S3_SECRET_ACCESS_KEY=…   # secret
 </code></pre>
+<p>For Docker Swarm, mount the raw secret key and replace the last line with
+<code>MARIMOHUB_STORAGE_S3_SECRET_ACCESS_KEY_FILE=/run/secrets/s3-key</code>.
+You can also mount the access key ID via <code>MARIMOHUB_STORAGE_S3_ACCESS_KEY_ID_FILE</code>.</p>
 <div class="custom-block warning"><p class="custom-block-title">Your store must support conditional writes</p>
 <p>marimohub uses S3 <code>If-Match</code> to update notebooks safely and refuses to start on
 a store that doesn't honor it. AWS S3, R2, Tigris, CoreWeave CAIOS, and recent
