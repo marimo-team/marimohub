@@ -64,21 +64,21 @@ The test creates billable sandboxes, reconnects through another provider instanc
 
 ### Readiness budgets
 
-Warm claims and maintenance health checks run two deadlines in sequence:
+The command probe starts only after reconnect succeeds.
 
-1. Reconnect to the existing sandbox within two seconds for a claim or five seconds for a maintenance check.
-2. Run `true` to check command execution: two seconds. This deadline starts after the reconnect succeeds.
+| Check         | Reconnect | Run `true` | Total budget |
+| ------------- | --------- | ---------- | ------------ |
+| Session claim | 2 s       | 2 s        | 4 s          |
+| Maintenance   | 5 s       | 2 s        | 7 s          |
 
-The combined probe budgets are four seconds for a claim and seven seconds for maintenance.
-Initial sandbox creation uses the configured creation deadline, not the reconnect deadline.
-Before cold fallback, the Hub records the failed claim as retiring and allows 250 ms for provider cleanup.
+On a failed claim, the Hub records the member as retiring and waits up to 250 ms for provider cleanup before starting a cold replacement.
 Maintenance retries unfinished cleanup against the original sandbox ID.
-Admission, storage, cold boot and kernel port readiness take additional time.
-A health check retires the member at once when the provider reports the sandbox missing or in a terminal state. A paused or still-booting sandbox counts as a transient failure.
-A check also retires the member at once when `true` exits with a failure.
-After any other reconnect or command failure, including a timeout, the check keeps the member and tries again five minutes later.
-A second consecutive failure retires it. The pool record stores the count, so a new maintenance process continues it.
-A late result cannot revive a retired claim. A stale health check cannot retire a member that a session claimed in the meantime.
+Admission, storage, cold boot and kernel port readiness take additional time. Creation has its own configured deadline.
+
+Maintenance immediately retires a missing or terminal sandbox, or one where `true` exits unsuccessfully.
+For other failures, including timeouts and paused or booting sandboxes, maintenance retries after five minutes.
+A second consecutive failure retires the member. The pool persists the count across replicas.
+Late results cannot revive a retired claim or retire a member claimed during a health check.
 
 For readiness failures, `warm_pool_claim_failed` logs include `sandbox_id`, `elapsed_ms`, and `readiness_reason`.
 The reasons are `reconnect_timeout`, `reconnect_failed`, `command_timeout`, `command_transport_failed`, and `command_failed`.
