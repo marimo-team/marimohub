@@ -58,10 +58,10 @@ responds. A capture that is not durable returns a conflict; the intent stays for
 
 Each Node server process runs up to eight proxy save captures and queues 512 more.
 Hosts without bounded admission track up to 64 sessions per dependency bundle.
-The Node queue waits for 400 ms of quiet per editor, capped at one second from
+The Node queue waits for 500 ms of quiet per editor, capped at one second from
 initial admission. It skips this delay when the last successful proxy capture
-in the process took less than 400 ms. An isolated save can incur the full
-400 ms delay before the first sample or after a slow capture.
+in the process took less than 500 ms. An isolated save can incur the full
+500 ms delay before the first sample or after a slow capture.
 Delayed captures and retry timers count toward queue capacity and shutdown drain
 without holding a worker. Other hosts can dispatch immediately.
 Follow-ups join the queue at the back, with at most four

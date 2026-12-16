@@ -706,7 +706,7 @@ const FALLBACK_SAVE_CAPTURE_LIMIT = 64;
 const MAX_SAVE_CAPTURE_ATTEMPTS = 4;
 const SAVE_CAPTURE_RETRY_MS = 100;
 
-const SAVE_QUIET_MS = 400;
+const SAVE_QUIET_MS = 500;
 const SAVE_MAX_WAIT_MS = 1000;
 const saveCaptures = deploymentState(() => ({
 	pending: new Map<string, { again: boolean; lastSave: number }>(),

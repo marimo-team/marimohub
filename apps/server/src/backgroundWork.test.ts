@@ -447,11 +447,11 @@ it.each([8, 16, 32])(
 			gate.resolve();
 			const editors = await Promise.all(Array.from({ length: count }, createEditor));
 			for (let round = 0; round < 3; round++) {
-				if (round) await vi.advanceTimersByTimeAsync(350);
+				if (round) await vi.advanceTimersByTimeAsync(round === 1 ? 350 : 440);
 				await Promise.all(editors.map((editor) => editor.save()));
 			}
 			const draining = queue.drain();
-			await vi.advanceTimersByTimeAsync(299);
+			await vi.advanceTimersByTimeAsync(209);
 			expect(capture).not.toHaveBeenCalled();
 			await vi.advanceTimersByTimeAsync(1);
 			expect(capture).toHaveBeenCalledTimes(8);
@@ -481,7 +481,7 @@ it('leaves a deferred generation to a concurrent stop without occupying a captur
 		for (let i = 0; i < 8; i++) expect(queue.tryDefer('session.save_capture', peer)).toBe(true);
 		await vi.advanceTimersByTimeAsync(0);
 		expect(peer).toHaveBeenCalledTimes(8);
-		await vi.advanceTimersByTimeAsync(400);
+		await vi.advanceTimersByTimeAsync(500);
 		await queue.drain();
 		expect(capture).not.toHaveBeenCalled();
 		expect((await editor.read()).save_dirty).toBeDefined();
@@ -498,7 +498,7 @@ it('skips the quiet window when capture can finish sooner', async () => {
 		gate.resolve();
 		const first = await createEditor();
 		await first.save();
-		await vi.advanceTimersByTimeAsync(400);
+		await vi.advanceTimersByTimeAsync(500);
 		await queue.drain();
 		expect(capture).toHaveBeenCalledOnce();
 		const second = await createEditor();
