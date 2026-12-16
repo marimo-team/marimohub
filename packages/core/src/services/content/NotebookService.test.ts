@@ -449,6 +449,91 @@ describe('NotebookService', () => {
 			},
 		);
 
+		const concurrentId = NotebookId.parse('nb_concurrent');
+		async function concurrentCreates(winner: 'original' | 'retry') {
+			const nb = paths.project(projectId).notebook(concurrentId);
+			const input = { title: 'Concurrent', description: '', code: 'x = 1' };
+			const other = new NotebookService(bucket, new CatalogService(bucket));
+			const firstWrite = Promise.withResolvers<void>();
+			const bothWriting = Promise.withResolvers<void>();
+			const stored = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const put = bucket.put.bind(bucket);
+			let writes = 0;
+			vi.spyOn(bucket, 'put').mockImplementation(async (...args) => {
+				if (args[0] !== nb.meta || !args[2]?.onlyIfNotExists) return put(...args);
+				const attempt = ++writes === 1 ? 'original' : 'retry';
+				if (attempt === 'original') firstWrite.resolve();
+				else bothWriting.resolve();
+				await bothWriting.promise;
+				// Allow both writers to prepare files, then hold the winner after the write.
+				if (attempt !== winner) await stored.promise;
+				const result = await put(...args);
+				stored.resolve();
+				await release.promise;
+				return result;
+			});
+			const original = notebooks.createNotebook(projectId, input, ACTOR, concurrentId);
+			await firstWrite.promise;
+			const retry = other.createNotebook(projectId, input, ACTOR, concurrentId);
+			const [publisher, delayed] = winner === 'original' ? [retry, original] : [original, retry];
+			const workspaceCode = async (meta: NotebookMeta) => {
+				const code = nb.workspaceAt(meta.workspace_generation).workspaceFile('notebook.py');
+				return (await bucket.get(code))?.text();
+			};
+			return { publisher, delayed, release: release.resolve, workspaceCode };
+		}
+
+		it.each(['original', 'retry'] as const)(
+			'publishes the workspace when the %s wins metadata but stalls before appending',
+			async (winner) => {
+				const { publisher, delayed, release, workspaceCode } = await concurrentCreates(winner);
+				const meta = await publisher.finally(release);
+				await expect(delayed).rejects.toThrow(ConflictError);
+				expect(Boolean(meta.workspace_generation)).toBe(winner === 'retry');
+				expect((await catalog.getCurrentSnapshot()).projects[0].notebooks).toMatchObject([
+					{ id: meta.id },
+				]);
+				expect(await workspaceCode(meta)).toBe('x = 1');
+			},
+		);
+
+		it.each(['reread', 'append'])(
+			'preserves the workspace after a competing %s failure',
+			async (stage) => {
+				const error = new Error('interrupted');
+				if (stage === 'append')
+					vi.spyOn(catalog, 'appendNotebookEntry').mockRejectedValueOnce(error);
+				else {
+					const nb = paths.project(projectId).notebook(concurrentId);
+					const get = bucket.get.bind(bucket);
+					const fault = vi.spyOn(bucket, 'get').mockImplementation(async (key, options) => {
+						if (key === nb.meta && (await bucket.head(key))) {
+							fault.mockRestore();
+							throw error;
+						}
+						return get(key, options);
+					});
+				}
+				const { publisher, delayed, release, workspaceCode } = await concurrentCreates('retry');
+				await expect(publisher.finally(release)).rejects.toThrow('interrupted');
+				expect(await workspaceCode(await delayed)).toBe('x = 1');
+			},
+		);
+
+		it('prevents a delayed append from republishing a retired notebook', async () => {
+			const { publisher, delayed, release } = await concurrentCreates('original');
+			try {
+				const meta = await publisher;
+				await notebooks.deleteNotebook(projectId, meta.id, ACTOR);
+				expect((await notebooks.sweepDeletedNotebooks(0)).purged).toBe(1);
+			} finally {
+				release();
+			}
+			await expect(delayed).rejects.toThrow('retired');
+			expect((await catalog.getCurrentSnapshot()).projects[0].notebooks).toEqual([]);
+		});
+
 		it('keeps a delayed creator out of the workspace published by a retry', async () => {
 			const id = NotebookId.parse('nb_delayed');
 			const nb = paths.project(projectId).notebook(id);

@@ -925,7 +925,7 @@ export class NotebookService {
 			);
 		if (requestedId) {
 			// A delayed retry must never write into a workspace another attempt has published.
-			const prepared = recoveryGeneration && (await this.bucket.get(nb.meta));
+			let prepared = recoveryGeneration ? await this.bucket.get(nb.meta) : null;
 			if (!prepared) {
 				try {
 					await forEachConcurrentUntilFailure({
@@ -944,9 +944,12 @@ export class NotebookService {
 				} catch (error) {
 					if (!(error instanceof PreconditionFailedError)) throw error;
 					if (recoveryGeneration) await deleteByPrefix(this.bucket, workspace.workspacePrefix);
-					throw new ConflictError('Notebook already exists');
+					// The other writer may have stored metadata without publishing to the catalog.
+					prepared = await this.bucket.get(nb.meta);
+					if (!prepared) throw new ConflictError('Notebook already exists');
 				}
-			} else {
+			}
+			if (prepared) {
 				const stored = await readStored(NotebookMetaSchema, prepared, nb.meta);
 				meta.workspace_generation = stored.workspace_generation;
 				if (canonicalJson(meta) !== canonicalJson(stored))
