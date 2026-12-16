@@ -706,7 +706,11 @@ const FALLBACK_SAVE_CAPTURE_LIMIT = 64;
 const MAX_SAVE_CAPTURE_ATTEMPTS = 4;
 const SAVE_CAPTURE_RETRY_MS = 100;
 
-const pendingSaveCaptures = deploymentState(() => new Map<string, { again: boolean }>());
+const SAVE_QUIET_MS = 400;
+const SAVE_MAX_WAIT_MS = 1000;
+const pendingSaveCaptures = deploymentState(
+	() => new Map<string, { again: boolean; lastSave: number }>(),
+);
 
 /** Native editor saves, including runtimes mounted under a base URL. */
 export function isRuntimeSaveRequest(request: Request, targetUrl: string): boolean {
@@ -757,6 +761,7 @@ export async function observeRuntimeSave(
 	const pending = pendingSaveCaptures(deps);
 	const existing = pending.get(sessionId);
 	if (existing) {
+		existing.lastSave = performance.now();
 		existing.again = true;
 		return;
 	}
@@ -764,7 +769,7 @@ export async function observeRuntimeSave(
 		metric('sessions.save.capture_deferred');
 		return;
 	}
-	const queued = { again: false };
+	const queued = { again: false, lastSave: performance.now() };
 	pending.set(sessionId, queued);
 	let attempts = 0;
 	let failures = 0;
@@ -795,10 +800,23 @@ export async function observeRuntimeSave(
 		return latest.status === 'running' && !!latest.save_dirty;
 	};
 	const schedule = (delay = 0) => {
+		const scheduled = performance.now();
+		const initial = attempts === 0;
+		const notBefore = () =>
+			initial
+				? Math.min(queued.lastSave + SAVE_QUIET_MS, scheduled + SAVE_MAX_WAIT_MS)
+				: scheduled + delay;
 		const run = async () => {
 			let followUp = false;
 			try {
-				if (delay) await defaultSleep(delay);
+				const remaining = Math.ceil(scheduled + delay - performance.now());
+				if (delay && remaining > 0) await defaultSleep(remaining);
+				try {
+					deps.metrics?.histogram?.(
+						'sessions.capture.queue_wait_ms',
+						performance.now() - scheduled,
+					);
+				} catch {}
 				attempts++;
 				followUp = await captureNext();
 			} catch (error) {
@@ -818,7 +836,7 @@ export async function observeRuntimeSave(
 			// Never bypass a saturated host queue by starting captures inline.
 			if (!backgroundWork.tryDefer) {
 				void Promise.resolve(backgroundWork.defer(label, run)).catch(schedulingFailed);
-			} else if (!backgroundWork.tryDefer(label, run)) {
+			} else if (!backgroundWork.tryDefer(label, run, notBefore)) {
 				release();
 				metric('sessions.save.capture_deferred');
 			}

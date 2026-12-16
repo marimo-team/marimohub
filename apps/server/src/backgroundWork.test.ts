@@ -16,7 +16,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DeferredWorkQueue } from './backgroundWork';
 import { WideEventMetrics } from './metrics';
 
-function saveFixture() {
+function saveFixture(beforeReceipt?: () => Promise<void>) {
 	const metrics = new WideEventMetrics();
 	const queue = new DeferredWorkQueue(metrics);
 	const bucket = new MemoryBucket();
@@ -50,6 +50,7 @@ function saveFixture() {
 		.spyOn(SessionCaptureCoordinator.prototype, 'capture')
 		.mockImplementation(async (session) => {
 			await gate.promise;
+			await beforeReceipt?.();
 			const capturedAt = new Date().toISOString();
 			const versionId = createVersionId();
 			await deps.services.sessions.recordDurableCapture(session, capturedAt, versionId);
@@ -80,7 +81,7 @@ describe('DeferredWorkQueue', () => {
 			void queue.defer('session.stop', other);
 			void queue.defer('audit', other);
 			await vi.waitFor(() => expect(other).toHaveBeenCalledTimes(2));
-			expect(capture).toHaveBeenCalledTimes(8);
+			await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(8));
 			await editors[0].save();
 			await editors[0].save();
 			const stopped = editors[editors.length - 1];
@@ -433,4 +434,59 @@ it('rejects explicit admission at capacity without executing inline, then drains
 	expect(queue.tryDefer('migration.attempt', overflow)).toBe(true);
 	await queue.drain();
 	expect(overflow).toHaveBeenCalledOnce();
+});
+
+it.each([8, 16, 32])(
+	'captures each editor once across three rapid saves for %i editors',
+	async (count) => {
+		vi.useFakeTimers();
+		const { queue, createEditor, capture, gate, metrics } = saveFixture(
+			() => new Promise<void>((resolve) => setTimeout(resolve, 1600)),
+		);
+		try {
+			gate.resolve();
+			const editors = await Promise.all(Array.from({ length: count }, createEditor));
+			for (let round = 0; round < 3; round++) {
+				if (round) await vi.advanceTimersByTimeAsync(350);
+				await Promise.all(editors.map((editor) => editor.save()));
+			}
+			const draining = queue.drain();
+			await vi.advanceTimersByTimeAsync(299);
+			expect(capture).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(capture).toHaveBeenCalledTimes(8);
+			await vi.advanceTimersByTimeAsync((1600 * count) / 8);
+			await draining;
+			expect(capture).toHaveBeenCalledTimes(count);
+			expect(metrics.collect()['histogram.sessions.capture.queue_wait_ms.max']).toBe(
+				1000 + 1600 * (count / 8 - 1),
+			);
+			for (const editor of editors) expect((await editor.read()).save_dirty).toBeUndefined();
+		} finally {
+			capture.mockRestore();
+			vi.useRealTimers();
+		}
+	},
+);
+
+it('leaves a deferred generation to a concurrent stop without occupying a capture worker', async () => {
+	vi.useFakeTimers();
+	const { queue, createEditor, capture, gate } = saveFixture();
+	try {
+		gate.resolve();
+		const editor = await createEditor();
+		await editor.save();
+		await editor.stop();
+		const peer = vi.fn(async () => {});
+		for (let i = 0; i < 8; i++) expect(queue.tryDefer('session.save_capture', peer)).toBe(true);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(peer).toHaveBeenCalledTimes(8);
+		await vi.advanceTimersByTimeAsync(400);
+		await queue.drain();
+		expect(capture).not.toHaveBeenCalled();
+		expect((await editor.read()).save_dirty).toBeDefined();
+	} finally {
+		capture.mockRestore();
+		vi.useRealTimers();
+	}
 });

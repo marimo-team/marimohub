@@ -58,7 +58,10 @@ responds. A capture that is not durable returns a conflict; the intent stays for
 
 Each Node server process runs up to eight proxy save captures and queues 512 more.
 Hosts without bounded admission track up to 64 sessions per dependency bundle.
-Saves coalesce per session. Follow-ups join the queue at the back, with at most four
+The Node queue waits for 400 ms of quiet per editor, capped at one second from
+initial admission. This adds up to 400 ms to an isolated save. Delayed captures
+and retry timers count toward queue capacity and shutdown drain without holding
+a worker. Other hosts can dispatch immediately. Follow-ups join the queue at the back, with at most four
 attempts per burst and delays of 100, 200 and 400 ms after consecutive failures.
 Losing editor ownership ends retries. Queue overflow, scheduling failure and process
 exit leave recorded intent in the session.
@@ -131,6 +134,7 @@ Capture histograms use the `sessions.capture.` prefix:
 
 | Suffix                                    | Measurement                                                                                                                       |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `queue_wait_ms`                           | Proxy task admission to dispatch, including coalescing and retry delays.                                                          |
 | `phase_ms`                                | Operation duration, labelled by `phase` and `outcome`, including failures.                                                        |
 | `artifact_bytes`                          | UTF-8 artifact payload size, labelled by `artifact`.                                                                              |
 | `uploaded_bytes`                          | Successfully uploaded payload size, labelled by `artifact`. Unchanged artifacts emit no sample.                                   |
