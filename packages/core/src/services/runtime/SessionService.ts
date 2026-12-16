@@ -1422,6 +1422,7 @@ export class SessionService {
 				| 'version_id'
 			>
 		>,
+		receiptToken?: string,
 	): Promise<Session> {
 		return this.mutate(session.project_id, session.session_id, (current) => {
 			const stop = current.stop;
@@ -1432,6 +1433,20 @@ export class SessionService {
 				Date.parse(stop.lease_expires_at ?? '') <= Date.now()
 			)
 				throw new ConflictError('The stop attempt lease is no longer owned by this request');
+			// A save can arrive while another replica reads the supervisor's journal.
+			// Check the capture pair in the same CAS that authorizes cleanup.
+			if (
+				receiptToken !== undefined &&
+				(stop.runtime_token !== receiptToken ||
+					stop.outcome !== 'durable' ||
+					stop.runtime_state !== 'paused' ||
+					!stop.captured_at ||
+					!stop.version_id ||
+					current.save_dirty ||
+					current.last_durable_capture?.at !== stop.captured_at ||
+					current.last_durable_capture.version_id !== stop.version_id)
+			)
+				throw new ConflictError('The stop receipt no longer matches the durable capture');
 			const ended = update.outcome && ['stopped', 'retained', 'uncertain'].includes(update.outcome);
 			const resumed = ended && update.outcome !== 'stopped' && update.runtime_state === 'running';
 			return {

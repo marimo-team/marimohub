@@ -21,8 +21,9 @@ Notebook files, credentials, and kernels load after assignment.
    A concurrent stop or expired claim prevents this return.
    Maintenance leaves a relinquished, unassigned claim to its releaser until the claim expires. Then it destroys the sandbox.
 
-If the probe fails or the claim expires, the route replaces the starting session's sandbox ID and repeats URL preparation.
-The old member remains owned until cleanup succeeds.
+Provisioning reuses the successful claim probe and still waits for the kernel port.
+If the probe fails or the claim expires, the route retires the claim before assigning a fresh sandbox ID and repeating URL preparation.
+The pool retains the original ID until cleanup succeeds.
 
 Maintenance runs every five seconds under its own lease. Capacity gauges update each sweep; each service instance logs capacity at most once per minute.
 The maintenance owner rotates refill slots across eligible profile and image pairs.
@@ -31,7 +32,7 @@ Maintenance checks up to four assigned sessions concurrently and removes reclaim
 Failed reads preserve ownership for the next sweep.
 A healthy idle sweep reads the pool once and performs no writes. Health checks run every five minutes.
 Health-check retirement follows the rules in [Readiness budgets](../docs/warm-pools.md#readiness-budgets).
-Adapters must throw `NotFoundError` when a sandbox is missing, not running, or not theirs.
+Adapters use `NotFoundError` for missing, terminal or foreign sandboxes. Paused and booting sandboxes remain retryable.
 Other reconnect and command transport errors, including timeouts, count as transient, and [`health_failures`](./bucket_spec.md#warm-pool-records) counts them.
 The retry delay is in memory, so the stored count bounds retries across maintenance processes.
 Each assignment still requires a fresh probe.

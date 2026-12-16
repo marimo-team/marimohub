@@ -26,7 +26,9 @@ import type { WarmPoolStore, WarmPoolMember } from './WarmPoolStore';
 export const WARM_POOL_MAX_IDLE_MS = 6 * 60 * 60_000;
 const LEGACY_WARM_POOL_MAX_IDLE_MS = 30 * 60_000;
 const CLAIM_TIMEOUT_MS = 60_000;
-const RECONNECT_TIMEOUT_MS = 5_000;
+const CLAIM_RECONNECT_TIMEOUT_MS = 2_000;
+const HEALTH_RECONNECT_TIMEOUT_MS = 5_000;
+const REPLACEMENT_CLEANUP_MS = 250;
 const PROBE_TIMEOUT_MS = 2_000;
 const HEALTH_INTERVAL_MS = 5 * 60_000;
 // Other replicas cannot see the in-memory retry delay, so retire members that keep failing.
@@ -161,7 +163,7 @@ export class WarmPoolService {
 	async probe(claim: WarmPoolClaim): Promise<void> {
 		const started = this.now();
 		try {
-			await this.reconnectAndProbe(claim.sandbox);
+			await this.reconnectAndProbe(claim.sandbox, CLAIM_RECONNECT_TIMEOUT_MS);
 			if (this.isExpired(claim.member)) throw new WarmPoolClaimExpiredError();
 			this.clearClaimDiagnostics(claim.sandbox);
 			this.metrics.increment('warm_pool.hit', 1, { profile: claim.profile ?? 'default' });
@@ -208,6 +210,23 @@ export class WarmPoolService {
 			member.token = crypto.randomUUID();
 			delete member.destination;
 		});
+	}
+
+	async retireForReplacement(claim: WarmPoolClaim): Promise<void> {
+		const { member } = claim;
+		// A failed probe may already have retired the member. Only a durable
+		// retirement lets the session transfer cleanup responsibility to maintenance.
+		if (!(await this.retire(member))) {
+			const current = await this.store.getMember(member.sandbox_id);
+			if (!current) return;
+			if (current.token !== member.token || current.state !== 'retiring')
+				throw new ConflictError('The warm sandbox claim changed before replacement');
+		}
+		try {
+			await this.cleanup(member, undefined, REPLACEMENT_CLEANUP_MS);
+		} catch (error) {
+			this.report('cleanup_failed', error, { sandbox_id: member.sandbox_id });
+		}
 	}
 
 	async abandon(claim: WarmPoolClaim): Promise<void> {
@@ -292,7 +311,7 @@ export class WarmPoolService {
 								} catch (error) {
 									throw new WarmPoolReadinessError('reconnect_failed', error);
 								}
-								await this.reconnectAndProbe(sandbox);
+								await this.reconnectAndProbe(sandbox, HEALTH_RECONNECT_TIMEOUT_MS);
 								const reference = this.readReference(sandbox);
 								await this.store.updateMember(member, 'ready', (current) => {
 									current.checked_at = this.now();
@@ -631,7 +650,7 @@ export class WarmPoolService {
 		return this.now() >= Math.min(member.operation_until, member.ready_until);
 	}
 
-	private async reconnectAndProbe(sandbox: SandboxInstance): Promise<void> {
+	private async reconnectAndProbe(sandbox: SandboxInstance, timeoutMs: number): Promise<void> {
 		// Lazy adapters resolve discovery and transport before the command probe's budget starts.
 		await withDeadline(
 			async () => {
@@ -642,7 +661,7 @@ export class WarmPoolService {
 				}
 			},
 			{
-				timeoutMs: RECONNECT_TIMEOUT_MS,
+				timeoutMs,
 				timeoutError: () => new WarmPoolReadinessError('reconnect_timeout'),
 			},
 		);
@@ -690,11 +709,24 @@ export class WarmPoolService {
 		});
 	}
 
-	private async cleanup(member: WarmPoolMember, sandbox?: SandboxInstance): Promise<void> {
+	private async cleanup(
+		member: WarmPoolMember,
+		sandbox?: SandboxInstance,
+		timeoutMs = 60_000,
+	): Promise<void> {
 		// Re-read: a health check or old sweep must not delete a concurrently claimed member.
 		const current = await this.store.getMember(member.sandbox_id);
 		if (current?.state !== 'retiring' || current.token !== member.token) return;
-		await (sandbox ?? this.compute.create(member.sandbox_id)).destroy();
+		const target = sandbox ?? this.compute.create(member.sandbox_id);
+		await withDeadline(
+			async (signal) => {
+				await target.destroy();
+				signal.throwIfAborted();
+				if (target.isAbsent && !(await target.isAbsent()))
+					throw new Error('Warm sandbox deletion is still pending');
+			},
+			{ timeoutMs, timeoutError: () => new Error('Warm sandbox cleanup pending') },
+		);
 		if (current.destination) {
 			const { project_id, session_id } = current.destination;
 			try {

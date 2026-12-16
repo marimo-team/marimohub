@@ -1,5 +1,5 @@
 import { context } from '@opentelemetry/api';
-import { InFlightWork } from '@marimo-hub/core';
+import { InFlightWork, sleep } from '@marimo-hub/core';
 import type { BackgroundWork, Metrics } from '@marimo-hub/core';
 
 interface Limits {
@@ -17,7 +17,7 @@ const DEFAULT_LIMITS: Limits = {
 };
 
 type ReservedLane = 'teardown' | 'capture';
-type Task = { label: string; run: () => Promise<unknown> };
+type Task = { label: string; run: () => Promise<unknown>; waiting?: boolean };
 
 const LONG_LIVED = new Set(['conversation.turn', 'surface.start']);
 
@@ -76,13 +76,14 @@ export class DeferredWorkQueue implements BackgroundWork {
 		}
 	}
 
-	tryDefer(label: string, run: () => Promise<unknown>): boolean {
+	tryDefer(label: string, run: () => Promise<unknown>, notBefore?: () => number): boolean {
 		const queue = label === 'session.save_capture' && this.captures ? this.captures : this;
-		return queue.admit({ label, run: context.bind(context.active(), run) });
+		return queue.admit({ label, run: context.bind(context.active(), run) }, notBefore);
 	}
 
-	private admit(task: Task): boolean {
-		if (this.canStart(task.label)) {
+	private admit(task: Task, notBefore?: () => number): boolean {
+		const delay = notBefore && notBefore() > performance.now();
+		if (!delay && this.canStart(task.label)) {
 			this.start(task);
 			return true;
 		}
@@ -92,8 +93,26 @@ export class DeferredWorkQueue implements BackgroundWork {
 		)
 			return false;
 		this.tasks.push(task);
+		if (delay) {
+			task.waiting = true;
+			// Delayed tasks count against admission and drain, but never occupy workers.
+			void this.pending.track(this.wake(task, notBefore)).catch(() => {});
+		}
 		this.record(task.label);
 		return true;
+	}
+
+	private async wake(task: Task, notBefore: () => number) {
+		try {
+			for (;;) {
+				const ms = Math.ceil(notBefore() - performance.now());
+				if (!Number.isFinite(ms) || ms <= 0) return;
+				await sleep(ms);
+			}
+		} finally {
+			task.waiting = false;
+			this.pump();
+		}
 	}
 
 	async drain(): Promise<void> {
@@ -136,7 +155,7 @@ export class DeferredWorkQueue implements BackgroundWork {
 
 	private pump(): void {
 		while (this.running < this.limits.concurrency) {
-			const index = this.tasks.findIndex((task) => this.canStart(task.label));
+			const index = this.tasks.findIndex((task) => !task.waiting && this.canStart(task.label));
 			if (index === -1) return;
 			const [task] = this.tasks.splice(index, 1);
 			this.start(task);

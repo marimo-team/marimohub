@@ -548,7 +548,6 @@ export class RecordingCompute implements SandboxProvider {
 	}
 
 	private instance(id: SandboxId): SandboxInstance {
-		const destroyed = this.destroyed;
 		// The reconciler's save-on-reap reads session artifacts off the sandbox
 		// before destroying it; the fake reports no files so `commitSession` runs
 		// with empty artifacts. `destroy()` records the teardown.
@@ -565,8 +564,9 @@ export class RecordingCompute implements SandboxProvider {
 			async listFiles() {
 				return listFilesFailure();
 			},
-			async destroy() {
-				destroyed.push(id);
+			destroy: async () => {
+				this.destroyed.push(id);
+				this.active = this.active.filter((item) => item.id !== id);
 			},
 		};
 	}

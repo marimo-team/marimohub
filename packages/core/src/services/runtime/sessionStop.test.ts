@@ -790,3 +790,121 @@ it('fences publication before releasing a receipt finalized by sandbox reclamati
 	expect(order).toEqual(['fence', 'release']);
 	expect(await env.sessions.ownsEditorClaim(stopped)).toBe(false);
 });
+
+it.each(['matching', 'missing', 'stale', 'newer save'] as const)(
+	'recovers a lost commit with unavailable lifecycle and %s stop receipt',
+	async (receipt) => {
+		const env = await preparedStopFixture();
+		await env.instance.writeFiles([{ path: '/checkpoint/notebook.py', content: '# latest' }]);
+		env.commitStop.mockRejectedValue(new RuntimeCaptureError('CAPTURE_UNAVAILABLE'));
+		const pending = await env.retirer.stop(env.requested);
+		expect(pending.stop?.outcome).toBe('durable');
+		vi.spyOn(RuntimeCaptureClient.prototype, 'status').mockRejectedValue(
+			new RuntimeCaptureError('CAPTURE_UNAVAILABLE'),
+		);
+		if (receipt !== 'missing')
+			await env.instance.writeFiles([
+				{
+					path: `/tmp/marimohub-bridge/${env.session.sandbox_id}/lifecycle/stop.json`,
+					content: JSON.stringify({
+						state: 'stopped',
+						token: receipt === 'stale' ? crypto.randomUUID() : env.checkpoint.token,
+						processes: {},
+					}),
+				},
+			]);
+		if (receipt === 'newer save')
+			await env.sessions.acknowledgeRuntimeSave(env.project.id, env.session.session_id);
+		const worker = env.freshWorker();
+		const result = await worker.retirer.reclaim(pending);
+		expect(result.reclaimed).toBe(receipt === 'matching');
+		expect(env.calls.destroy).toBe(receipt === 'matching' ? 1 : 0);
+		expect(await worker.sessions.ownsEditorClaim(pending)).toBe(receipt !== 'matching');
+		expect(await env.notebooks.getNotebookContent(env.project.id, env.notebook.id)).toBe(
+			'# latest',
+		);
+		expect(env.capture).toHaveBeenCalledOnce();
+	},
+);
+
+it('retries confirmed stop after restart and waits for provider absence across workers', async () => {
+	const env = await preparedStopFixture();
+	vi.spyOn(env.instance, 'destroy')
+		.mockRejectedValueOnce(new Error('lost response'))
+		.mockResolvedValue();
+	const pending = await env.retirer.stop(env.requested);
+	expect(pending.stop?.runtime_state).toBe('stopped');
+	vi.spyOn(RuntimeCaptureClient.prototype, 'status').mockRejectedValue(
+		new RuntimeCaptureError('CAPTURE_UNAVAILABLE'),
+	);
+	const active = vi
+		.fn()
+		.mockResolvedValueOnce([{ id: env.session.sandbox_id }])
+		.mockResolvedValue([]);
+	Object.assign(env.compute, { listActive: active });
+	const first = await env.freshWorker().retirer.stop(pending);
+	expect(first.sandbox_reclaimed_at).toBeUndefined();
+	expect(await env.sessions.ownsEditorClaim(first)).toBe(true);
+	expect(active).toHaveBeenCalledOnce();
+	await Promise.all([env.freshWorker().retirer.stop(first), env.freshWorker().retirer.stop(first)]);
+	const stopped = await env.sessions.getSession(env.project.id, first.session_id);
+	expect(stopped.status).toBe('terminated');
+	expect(stopped.sandbox_reclaimed_at).toBeDefined();
+	expect(await env.sessions.ownsEditorClaim(stopped)).toBe(false);
+	expect(env.capture).toHaveBeenCalledOnce();
+	expect(env.commitStop).toHaveBeenCalledOnce();
+});
+
+it('does not accept a stop receipt across a racing dirty generation', async () => {
+	const env = await preparedStopFixture();
+	env.commitStop.mockRejectedValue(new RuntimeCaptureError('CAPTURE_UNAVAILABLE'));
+	const pending = await env.retirer.stop(env.requested);
+	vi.spyOn(RuntimeCaptureClient.prototype, 'status').mockRejectedValue(
+		new RuntimeCaptureError('CAPTURE_UNAVAILABLE'),
+	);
+	vi.spyOn(RuntimeCaptureClient.prototype, 'hasStopReceipt').mockImplementationOnce(async () => {
+		await env.sessions.acknowledgeRuntimeSave(env.project.id, pending.session_id);
+		return true;
+	});
+	const result = await env.freshWorker().retirer.stop(pending);
+	expect(result.save_dirty).toBeDefined();
+	expect(result.stop?.outcome).toBe('durable');
+	expect(env.calls.destroy).toBe(0);
+});
+
+it('finishes a lost commit after independent confirmation that compute disappeared', async () => {
+	const env = await preparedStopFixture();
+	env.commitStop.mockRejectedValue(new RuntimeCaptureError('CAPTURE_UNAVAILABLE'));
+	const pending = await env.retirer.stop(env.requested);
+	vi.spyOn(RuntimeCaptureClient.prototype, 'status').mockRejectedValue(
+		new RuntimeCaptureError('CAPTURE_UNAVAILABLE'),
+	);
+	env.instance.isAbsent = async () => true;
+	const result = await env.freshWorker().retirer.stop(pending);
+	expect(result.status).toBe('terminated');
+	expect(result.sandbox_reclaimed_at).toBeDefined();
+	expect(env.calls.destroy).toBe(0);
+});
+
+it('leaves a stalled recovery pending and releases the lease for a fresh status check', async () => {
+	const env = await preparedStopFixture();
+	vi.spyOn(env.instance, 'destroy').mockRejectedValueOnce(new Error('delete failed'));
+	const pending = await env.retirer.stop(env.requested);
+	const late = Promise.withResolvers<{ ok: true; state: string; token: string }>();
+	vi.spyOn(RuntimeCaptureClient.prototype, 'status')
+		.mockReturnValueOnce(late.promise)
+		.mockResolvedValue({ ok: true, state: 'stopped', token: env.checkpoint.token });
+	vi.useFakeTimers();
+	try {
+		const retry = env.freshWorker().retirer.stop(pending);
+		await vi.advanceTimersByTimeAsync(10000);
+		expect((await retry).sandbox_reclaimed_at).toBeUndefined();
+		late.resolve({ ok: true, state: 'paused', token: crypto.randomUUID() });
+		expect(env.calls.destroy).toBe(0);
+		const recovered = await env.freshWorker().retirer.stop(pending);
+		expect(recovered.status).toBe('terminated');
+		expect(env.calls.destroy).toBe(1);
+	} finally {
+		vi.useRealTimers();
+	}
+});

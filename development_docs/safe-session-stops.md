@@ -56,12 +56,16 @@ Persistence failures leave the runtime response unchanged and emit `session_save
 A hub host protocol save (`/api/host/v1`) persists the generation and captures before it
 responds. A capture that is not durable returns a conflict; the intent stays for the sweep.
 
-Each Node server process runs up to eight proxy save captures and queues 512 more.
-Hosts without bounded admission track up to 64 sessions per dependency bundle.
-Saves coalesce per session. Follow-ups join the queue at the back, with at most four
-attempts per burst and delays of 100, 200 and 400 ms after consecutive failures.
-Losing editor ownership ends retries. Queue overflow, scheduling failure and process
-exit leave recorded intent in the session.
+Each Node process runs up to eight proxy captures and queues 512 more.
+It coalesces saves per editor until 500 ms of quiet or one second after admission,
+whichever comes first. It skips this delay when the last successful proxy capture
+in the same dependency bundle took less than 500 ms. Hosts without bounded
+admission track up to 64 sessions per bundle.
+
+Follow-ups join the queue at the back. A burst gets at most four attempts,
+with delays of 100, 200 and 400 ms after consecutive failures. In Node, delayed work counts toward queue
+capacity and shutdown drain without occupying a worker. Losing ownership ends
+retries. Overflow, scheduling failure and process exit leave the intent intact.
 
 Any replica's lifecycle sweep can discover that intent, even with periodic snapshots
 disabled. The sweep processes at most eight sessions concurrently, oldest attempt first.
@@ -97,11 +101,23 @@ On expiry or abort, the capture fails and the processes resume.
 Periodic snapshots, proxy save hints, and host `/save` pause the tree only while they read
 the checkpoint artifacts. The tree resumes before any bucket or catalog write.
 A stop capture keeps the tree paused through publication until the stop commits.
-Commit-stop durably rejects future resume before stopping writers. A delayed token
-cannot commit after expiry. Hub recovery reconciles the recorded runtime token before
-provider destruction. A dead supervisor recovery resumes an uncommitted checkpoint and
-disables further capture until the runtime is replaced; a committed receipt never resumes.
-Unreadable local receipts fail closed.
+Commit-stop rejects expired tokens and durably prevents resume before stopping writers.
+If the supervisor dies, recovery resumes an uncommitted checkpoint and disables capture
+until the runtime is replaced. Committed checkpoints never resume.
+
+A stop retry checks the recorded token against the runtime. A matching paused
+checkpoint can still commit. A conflicting live response blocks cleanup and a
+status timeout leaves the stop pending.
+
+If the bridge reports `CAPTURE_UNAVAILABLE` with unknown runtime state, the Hub
+can continue cleanup when it has already recorded stopped writers. Otherwise,
+a sandbox that still exists requires a matching supervisor receipt (`stop.json`).
+The Hub checks the durable capture time, version and absence of dirty saves in
+the same conditional write that authorizes cleanup. Visible source alone is
+insufficient. Missing or unreadable receipts leave the stop pending.
+
+If the provider confirms the sandbox is gone, the Hub fences publication and
+releases ownership. An asynchronous delete alone does not confirm reclamation.
 
 For the deployment and backup rules, see
 [Session stop and recovery](../docs/operations.md#session-stop-and-recovery).
@@ -126,6 +142,7 @@ Capture histograms use the `sessions.capture.` prefix:
 
 | Suffix                                    | Measurement                                                                                                                       |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `queue_wait_ms`                           | Proxy task admission to dispatch, including coalescing and retry delays.                                                          |
 | `phase_ms`                                | Operation duration, labelled by `phase` and `outcome`, including failures.                                                        |
 | `artifact_bytes`                          | UTF-8 artifact payload size, labelled by `artifact`.                                                                              |
 | `uploaded_bytes`                          | Successfully uploaded payload size, labelled by `artifact`. Unchanged artifacts emit no sample.                                   |

@@ -165,6 +165,29 @@ export class RuntimeCaptureClient {
 		return this.request({ action: 'status' });
 	}
 
+	// The supervisor atomically journals commit-stop before killing the frozen tree.
+	async hasStopReceipt(token: string): Promise<boolean> {
+		const result = await this.sandbox.readFileBounded?.(
+			`${this.bridgeDirectory}/lifecycle/stop.json`,
+			{ maxBytes: 64 * 1024, timeoutMs: 3000 },
+		);
+		if (!result?.success) return false;
+		try {
+			const receipt: unknown = JSON.parse(
+				result.encoding === 'base64' ? atob(result.content) : result.content,
+			);
+			return z
+				.object({
+					state: z.literal('stopped'),
+					token: z.literal(token),
+					processes: z.record(z.string(), z.unknown()),
+				})
+				.safeParse(receipt).success;
+		} catch {
+			return false;
+		}
+	}
+
 	async waitForResume(): Promise<void> {
 		await withDeadline(
 			async (signal) => {

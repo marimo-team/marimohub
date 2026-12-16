@@ -10,8 +10,9 @@ import type { Metrics } from './metrics';
  * Hosts retain tasks until completion and drain them before disposing resources.
  */
 export interface BackgroundWork {
-	/** Return false when the bounded host queue is full. */
-	tryDefer?(label: string, task: () => Promise<unknown>): boolean;
+	/** Return false when the bounded host queue is full. Hosts may delay dispatch
+	 * until the supplied performance.now() timestamp, rechecking it on wake. */
+	tryDefer?(label: string, task: () => Promise<unknown>, notBefore?: () => number): boolean;
 	defer(label: string, task: () => Promise<unknown>): void | Promise<void>;
 }
 

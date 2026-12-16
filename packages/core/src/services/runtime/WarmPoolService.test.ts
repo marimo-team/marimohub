@@ -1352,7 +1352,7 @@ describe('warm pool failure boundaries', () => {
 
 	it.each([
 		{ reconnectMs: 1_500, commandMs: 1_000 },
-		{ reconnectMs: 4_999, commandMs: 1_999 },
+		{ reconnectMs: 1_999, commandMs: 1_999 },
 	])(
 		'allows a $reconnectMs ms reconnect followed by a $commandMs ms command',
 		async ({ reconnectMs, commandMs }) => {
@@ -1423,10 +1423,10 @@ describe('warm pool failure boundaries', () => {
 				const exec = vi.spyOn(sandbox, 'exec');
 				const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 				const claim = claimWarm(w.service, w.request());
-				await vi.advanceTimersByTimeAsync(4_999);
+				await vi.advanceTimersByTimeAsync(1_999);
 				expect((await w.members())[0].state).toBe('claimed');
 				expect(log).not.toHaveBeenCalled();
-				w.advance(5_000);
+				w.advance(2_000);
 				await vi.advanceTimersByTimeAsync(1);
 				expect(await claim).toBeUndefined();
 				expect((await w.members())[0].state).toBe('retiring');
@@ -1442,7 +1442,7 @@ describe('warm pool failure boundaries', () => {
 					);
 				expect(failure).toMatchObject({
 					sandbox_id: (await w.members())[0].sandbox_id,
-					elapsed_ms: 5_000,
+					elapsed_ms: 2_000,
 					error: { name: 'WarmPoolReadinessError', reason: 'reconnect_timeout' },
 				});
 				ready();

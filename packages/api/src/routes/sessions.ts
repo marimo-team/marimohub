@@ -3154,7 +3154,9 @@ async function startNotebookSessionOnce(
 							const expired = warmClaim!;
 							await workspacePrefetch?.cancel();
 							workspacePrefetch = undefined;
-							await deps.warmPool!.abandon(expired).catch(() => {});
+							const retireStarted = Date.now();
+							await deps.warmPool!.retireForReplacement(expired);
+							observer.tag('warm_retire_ms', Date.now() - retireStarted);
 							// Pool cleanup must never target the cold replacement.
 							sandboxId = createSandboxId();
 							sandboxMayExist = false;
@@ -3208,8 +3210,9 @@ async function startNotebookSessionOnce(
 											session,
 											snapshot: restoreFilesystemSnapshot,
 										},
-										existingSandbox: warmClaim?.sandbox,
-										bootedSandbox,
+										bootedSandbox: warmClaim
+											? { sandbox: warmClaim.sandbox, ready: warmProbe!, timings: {} }
+											: bootedSandbox,
 										workspacePrefetch,
 										beforePrepare: this.$.handoff,
 										baseUrl,

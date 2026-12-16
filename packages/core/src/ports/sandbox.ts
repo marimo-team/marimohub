@@ -297,6 +297,8 @@ export interface SandboxInstance {
 	/** Called before launch if prepareExposure does not return a URL, then after readiness. */
 	exposePort(port: number, options: ExposePortOptions): Promise<ExposePortResult>;
 	destroy(): Promise<void>;
+	/** For asynchronous deletes, confirm provider absence without creating or starting compute. */
+	isAbsent?(): Promise<boolean>;
 	/**
 	 * Return and CLEAR phase timings the adapter recorded internally — e.g. an
 	 * adapter that resolves its sandbox lazily can report what the first call
