@@ -1,3 +1,5 @@
+import { withDeadline } from '../../async';
+import { Millis, sleep } from '../../duration';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import { z } from 'zod';
 import { NotFoundError } from '../../errors';
@@ -26,6 +28,10 @@ export class RuntimeMissingError extends NotFoundError {
 }
 
 export class RuntimeCaptureError extends Error {
+	static isBusy(error: unknown): boolean {
+		return error instanceof RuntimeCaptureError && error.code === 'CAPTURE_BUSY';
+	}
+
 	constructor(
 		readonly code: string,
 		readonly runtimeState: 'running' | 'unknown' = 'unknown',
@@ -139,7 +145,8 @@ export class RuntimeCaptureClient {
 				throw new RuntimeCaptureError('CAPTURE_UNAVAILABLE');
 			return { token, directory, artifactSizes: reply.artifact_sizes };
 		} catch (cause) {
-			if (cause instanceof RuntimeMissingError) throw cause;
+			// A busy supervisor rejected this token. Only an admitted prepare needs recovery.
+			if (cause instanceof RuntimeMissingError || RuntimeCaptureError.isBusy(cause)) throw cause;
 			const resumed = await this.resume({ token, directory }).then(
 				() => true,
 				(error: unknown) => {
@@ -156,6 +163,29 @@ export class RuntimeCaptureClient {
 
 	status() {
 		return this.request({ action: 'status' });
+	}
+
+	async waitForResume(): Promise<void> {
+		await withDeadline(
+			async (signal) => {
+				for (let delay = 50; ; delay = Math.min(delay * 2, 500)) {
+					try {
+						const { state } = await this.status();
+						if (state === 'running') return;
+						if (state !== 'preparing' && state !== 'paused' && state !== 'resuming')
+							throw new RuntimeCaptureError('CAPTURE_UNAVAILABLE');
+					} catch (error) {
+						// Recovery can also report contention on a status request.
+						if (!RuntimeCaptureError.isBusy(error)) throw error;
+					}
+					await sleep(delay, signal);
+				}
+			},
+			{
+				timeoutMs: Millis.seconds(10),
+				timeoutError: () => new RuntimeCaptureError('CAPTURE_BUSY'),
+			},
+		);
 	}
 
 	async resume(checkpoint: RuntimeCheckpoint): Promise<void> {

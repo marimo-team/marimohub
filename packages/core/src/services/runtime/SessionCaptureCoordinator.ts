@@ -83,15 +83,12 @@ export class SessionCaptureCoordinator {
 					workspace: skipped,
 				};
 			const { source } = publicationToken;
-			await telemetry
-				.time(
-					'ownership',
-					() => options.assertOwnership?.() ?? sessions.assertCaptureOwnership(session),
-				)
-				.catch((error: unknown) => {
-					ownershipLost = error instanceof ConflictError;
-					throw error;
-				});
+			const assertOwnership = () =>
+				options.assertOwnership?.() ?? sessions.assertCaptureOwnership(session);
+			await telemetry.time('ownership', assertOwnership).catch((error: unknown) => {
+				ownershipLost = error instanceof ConflictError;
+				throw error;
+			});
 			await telemetry.time('attempt', () => sessions.recordCaptureAttempt(session));
 			if (
 				!options.retainRuntime &&
@@ -132,9 +129,20 @@ export class SessionCaptureCoordinator {
 				options.includeWorkspace === 'required' ||
 				(options.retainRuntime && session.stop?.require_workspace);
 			const background = !options.retainRuntime && !requireWorkspace;
-			checkpoint = await telemetry.time('prepare', () =>
-				runtime!.prepare(workdir, entry, notebooks.htmlSnapshots, { background }),
-			);
+			const prepare = () =>
+				runtime!.prepare(workdir, entry, notebooks.htmlSnapshots, { background });
+			checkpoint = await telemetry.time('prepare', async () => {
+				try {
+					return await prepare();
+				} catch (error) {
+					if (!options.retainRuntime || !RuntimeCaptureError.isBusy(error)) throw error;
+					// Stop fences new saves, but an admitted capture may still own the bridge.
+					// Only a fresh checkpoint under the stop lease can authorize teardown.
+					await runtime!.waitForResume();
+					await assertOwnership();
+					return prepare();
+				}
+			});
 			// The paused workspace and immutable checkpoint have disjoint output paths.
 			// Join both before releasing the checkpoint. Background saves resume early.
 			const requiredWorkspaceDir = requireWorkspace ? workdir : undefined;
