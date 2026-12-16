@@ -125,8 +125,8 @@ jobs:
 
   runtime-integrations:
     name: Runtime integrations
-    # The Chromium AppArmor profile and Playwright install-deps target Ubuntu 24.04.
-    runs-on: ${{ vars.CI_RUNNER_LARGE || vars.CI_RUNNER_SMALL || 'ubuntu-24.04' }}
+    # Shared runners can use Ubuntu 26.04, which Playwright 1.58 rejects for Chromium.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
