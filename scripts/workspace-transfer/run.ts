@@ -26,19 +26,23 @@ const { values, positionals } = parseArgs({
 	allowPositionals: true,
 });
 const [scenario = 'smoke'] = positionals;
-assert(positionals.length <= 1 && ['smoke', 'large', 'many', 'full'].includes(scenario));
 assert(!(values.live && values.rustfs));
 assert(!(values.direct && values.controller));
 const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const MiB = 1024 ** 2;
 const cases = { smoke: [4, 8 * MiB + 1], large: [4, 225 * MiB], many: [13500, 4096] };
+assert(positionals.length <= 1 && (scenario === 'full' || Object.hasOwn(cases, scenario)));
+const seed = 42;
 const mount = '/workspace';
 const limits = { maxFiles: 14000, maxFileBytes: 256 * MiB, maxTotalBytes: 1024 * MiB };
 
 async function sample(name: keyof typeof cases, direct: boolean) {
 	const [count, size] = cases[name];
 	const bytes = count * size;
-	const phases: Record<string, unknown> = {};
+	const phases: Record<
+		string,
+		{ success: boolean; ms: number; logicalMiBps?: number; ops: Record<string, number> }
+	> = {};
 	const calls: Record<string, number> = {};
 	const result: Record<string, unknown> = {
 		revision,
@@ -48,7 +52,7 @@ async function sample(name: keyof typeof cases, direct: boolean) {
 		count,
 		size,
 		bytes,
-		seed: 42,
+		seed,
 		phases,
 	};
 	const root = realpathSync(mkdtempSync(join(tmpdir(), 'transfer-')));
@@ -82,6 +86,7 @@ async function sample(name: keyof typeof cases, direct: boolean) {
 					sandbox.resolveProcessPath!(mount),
 					String(count),
 					String(size),
+					String(seed),
 				],
 				{
 					encoding: 'utf8',
@@ -105,7 +110,7 @@ async function sample(name: keyof typeof cases, direct: boolean) {
 				const ms = performance.now() - start;
 				const ops = Object.fromEntries(
 					Object.entries(counts())
-						.map(([key, n]) => [key, n - (before[key] ?? 0)])
+						.map(([key, n]) => [key, n - (before[key] ?? 0)] as const)
 						.filter(([, n]) => n),
 				);
 				phases[label] = {
@@ -131,7 +136,8 @@ async function sample(name: keyof typeof cases, direct: boolean) {
 				undefined,
 				true,
 			);
-		async function reopen(label: string, manifest: string) {
+		async function roundTrip(label: 'first' | 'changed', manifest: string) {
+			await time(`${label}Stop`, stop);
 			await sandbox.destroy();
 			sandbox = fresh();
 			assert(!existsSync(sandbox.resolveProcessPath!(mount)));
@@ -146,26 +152,22 @@ async function sample(name: keyof typeof cases, direct: boolean) {
 		phase = 'generate';
 		const original = files('generate');
 		result.manifest = original;
-		await time('firstStop', stop);
-		await reopen('first', original);
+		await roundTrip('first', original);
 		if (name !== 'many') {
 			phase = 'path';
-			assert.equal(calls[direct ? 'signedPut' : 'controllerRead'], count);
-			assert.equal(calls[direct ? 'signedGet' : 'controllerWrite'], count);
+			assert.equal(phases.firstStop.ops[direct ? 'signedPut' : 'controllerRead'], count);
+			assert.equal(phases.firstReopen.ops[direct ? 'signedGet' : 'controllerWrite'], count);
 		}
 		if (name !== 'large') {
-			const before = counters();
 			await time('unchangedStop', stop);
-			const after = counters();
-			assert.equal(after.PutObject, before.PutObject);
-			assert.equal(after.CreateMultipartUpload, before.CreateMultipartUpload);
+			const { ops } = phases.unchangedStop;
+			assert(!ops.PutObject && !ops.CreateMultipartUpload && !ops.signedPut);
 			phase = 'change';
 			const changed = files('change');
 			assert.notEqual(original, changed);
 			result.changedManifest = changed;
-			await time('changedStop', stop);
-			await reopen('changed', changed);
-			if (direct && name === 'smoke') assert.equal(calls.signedPut, count + 3);
+			await roundTrip('changed', changed);
+			if (direct && name === 'smoke') assert.equal(phases.changedStop.ops.signedPut, 3);
 		}
 		await time('tombstone', () => notebooks.deleteNotebook(pid, nid, actor), false);
 		assert.equal((await notebooks.listNotebooks(pid)).length, 0);

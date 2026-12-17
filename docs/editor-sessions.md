@@ -169,7 +169,7 @@ Configure storage cleanup for incomplete multipart uploads after controller cras
 
 Workspace capture and restore stream files over 8 MiB, up to two at a time per workspace and four per controller.
 
-With `MARIMOHUB_STORAGE_S3_DIRECT_TRANSFERS` enabled, the sandbox can upload a signed part directly to storage. The controller checks its size and SHA-256 using `ListParts` before conditional publication. If the listing omits the checksum, the controller aborts that upload and streams the file into a fresh upload. This costs a second transfer. The controller verifies each part receipt and the original file fingerprint. A mismatched checksum stops capture.
+With `MARIMOHUB_STORAGE_S3_DIRECT_TRANSFERS` enabled, supported sandboxes upload directly to S3. The controller checks the part size and SHA-256 via `ListParts`. A mismatch stops capture. If only the checksum is missing, the controller aborts the upload before retrying through its own stream. It verifies each part and the full file hash before conditional publication.
 
 - **Required capture** fails if the files to restore, including retained caches and hidden snapshots, exceed the limits. Reduce the workspace size and retry.
 - **Best-effort capture** keeps prior copies of oversized files. If a stream fails, the hub retains earlier writes and the failed file's prior copy, then skips deletions.

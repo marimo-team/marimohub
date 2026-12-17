@@ -111,7 +111,13 @@ export async function readStoredObjects<T>(
 	return parsed.filter((value): value is Awaited<T> => value !== undefined);
 }
 
-async function* deletionPages(bucket: Bucket, prefix: string) {
+// Finish listing before mutating: an adapter may use offset-based cursors.
+async function deleteMatchingKeys(
+	bucket: Bucket,
+	prefix: string,
+	include: (key: string) => boolean,
+) {
+	const keys: string[] = [];
 	if (!prefix.endsWith('/')) throw new Error('Recursive deletion requires a directory prefix');
 	const cursors = new Set<string>();
 	for await (const page of iterateBucketPages(bucket, { prefix })) {
@@ -121,34 +127,26 @@ async function* deletionPages(bucket: Bucket, prefix: string) {
 			cursors.add(page.cursor);
 		}
 		if (page.delimitedPrefixes.length > 0) throw new Error('Incomplete delete listing');
-		if (page.objects.some(({ key }) => !key.startsWith(prefix)))
-			throw new Error('Delete listing escaped its prefix');
-		yield page.objects;
+		for (const { key } of page.objects) {
+			if (!key.startsWith(prefix)) throw new Error('Delete listing escaped its prefix');
+			if (include(key)) keys.push(key);
+		}
 	}
+	if (keys.length > 0) await bucket.delete(keys);
+	return keys.length;
 }
 
-// Finish listing before mutating: an adapter may use offset-based cursors.
 export async function deleteByPrefix(
 	bucket: Bucket,
 	prefix: string,
 	deleteLast: readonly string[] = [],
 ): Promise<number> {
-	const keys: string[] = [];
-	for await (const objects of deletionPages(bucket, prefix)) {
-		for (const { key } of objects) {
-			if (!deleteLast.includes(key)) keys.push(key);
-		}
-	}
-	if (keys.length > 0) await bucket.delete(keys);
-	if (deleteLast.length === 0) return keys.length;
+	const deleted = await deleteMatchingKeys(bucket, prefix, (key) => !deleteLast.includes(key));
+	if (deleteLast.length === 0) return deleted;
 
-	const remaining: string[] = [];
-	for await (const objects of deletionPages(bucket, prefix)) {
-		for (const { key } of objects) {
-			if (!deleteLast.includes(key)) throw new Error('Subtree changed during deletion');
-			remaining.push(key);
-		}
-	}
-	if (remaining.length > 0) await bucket.delete(remaining);
-	return keys.length + remaining.length;
+	const remaining = await deleteMatchingKeys(bucket, prefix, (key) => {
+		if (!deleteLast.includes(key)) throw new Error('Subtree changed during deletion');
+		return true;
+	});
+	return deleted + remaining;
 }

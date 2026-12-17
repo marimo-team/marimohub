@@ -4,7 +4,7 @@ import hashlib
 import pathlib
 import sys
 
-action, workspace, count, size = sys.argv[1:]
+action, workspace, count, size, seed = sys.argv[1:]
 count, size = int(count), int(size)
 folder = pathlib.Path(workspace) / "public" / "files"
 
@@ -13,7 +13,7 @@ if action == "generate":
     for i in range(count):
         with (folder / f"b{i:05}.bin").open("xb") as output:
             for k in range(0, size, 1048576):
-                block = hashlib.shake_256(f"42/{i}/{k}".encode())
+                block = hashlib.shake_256(f"{seed}/{i}/{k}".encode())
                 output.write(block.digest(min(1048576, size - k)))
 elif action == "change":
     (folder / "b00000.bin").write_bytes(b"a" * size)
