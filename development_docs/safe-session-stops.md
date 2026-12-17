@@ -124,6 +124,34 @@ releases ownership. An asynchronous delete alone does not confirm reclamation.
 For the deployment and backup rules, see
 [Session stop and recovery](../docs/operations.md#session-stop-and-recovery).
 
+## Workspace transfers
+
+Capture takes the notebook workspace mutation lease before reading the mirror. A
+required capture keeps at most two sandbox read commands active. On CoreWeave and
+container sandboxes each command reads up to 256 paths within a 32 KiB quoted
+argument and 8 MiB decoded payload. Up to three batches per sandbox and four per
+controller can be in flight, with eight uploads per batch. Larger files use a
+separate limit of two transfers per sandbox and four per controller.
+
+Capture hashes file contents on every stop. The optional capture index binds each
+digest to the workspace prefix, path, size and current storage ETag. A failed
+capture can leave individual successful writes visible. It skips mirror deletions
+and index publication if any file could not be captured. A later capture rechecks
+the stored objects before reusing any digest.
+
+For files over 8 MiB, CoreWeave can transfer directly to S3 when
+`MARIMOHUB_STORAGE_S3_DIRECT_TRANSFERS=true`. The sandbox must reach the bucket
+over HTTPS. The store must support SHA-256 part checksums, listing parts and
+conditional multipart completion. The controller signs a single upload part or
+an ETag-bound GET for two minutes. Only the controller can complete an upload.
+The sandbox has 35 seconds per direct command. Failed transfers fail closed.
+Configure storage lifecycle cleanup for incomplete multipart uploads left by
+controller crashes.
+
+Without both capabilities, the controller streams bounded parts. It hashes
+fixed-size blocks for comparison and rereads a same-size changed file to upload
+it. Switching between digest formats can require one fresh upload.
+
 ## Operations
 
 Monitor `sessions.save.acknowledged`, `sessions.save.hint_failed`,

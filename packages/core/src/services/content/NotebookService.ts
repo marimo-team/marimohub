@@ -322,7 +322,7 @@ export class NotebookService {
 		await copyMovePrefix(this.bucket, `${from.base}/`, `${to.base}/`, {
 			include: (key) =>
 				!metaFiles.includes(key) &&
-				!/^(workspace\/|workspace-generations\/|agent-history\/|jobs\/|job-index\/|proposals\/|thumbnail.json$|thumbnails\/|thumbnail-attempts\/|deep-links\/|uploads\/|workspace_mutation_claim.json$|integration_sync_token.json$|fs_snapshot.json$)/.test(
+				!/^(workspace\/|workspace-generations\/|agent-history\/|jobs\/|job-index\/|proposals\/|thumbnail.json$|thumbnails\/|thumbnail-attempts\/|deep-links\/|uploads\/|workspace_capture_index\.json$|workspace_mutation_claim.json$|integration_sync_token.json$|fs_snapshot.json$)/.test(
 					key,
 				),
 		});

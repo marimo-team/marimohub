@@ -40,6 +40,7 @@ const DROPPED = new Set([
 	'fs_snapshot.json',
 	'integration_sync_token.json',
 	'workspace_mutation_claim.json',
+	'workspace_capture_index.json',
 	'thumbnail-attempts/{sandbox_id}.json',
 	'uploads/index.json',
 ]);

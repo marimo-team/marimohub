@@ -129,7 +129,28 @@ export function exactByteCount(size: number): TransformStream<Uint8Array, Uint8A
 	});
 }
 
+/** One short-lived HTTPS request. Treat the URL and headers as secrets. */
+export interface SignedObjectRequest {
+	url: string;
+	headers: Record<string, string>;
+}
+
+export interface DirectTransfers {
+	download(key: string, etag: string): Promise<SignedObjectRequest>;
+	/** Stage one part and verify its size and SHA-256 before conditional publication.
+	 * An absent ETag means create only. Rejecting send must discard the upload.
+	 */
+	upload(
+		key: string,
+		size: number,
+		sha256: string,
+		etag: string | undefined,
+		send: (request: SignedObjectRequest) => Promise<void>,
+	): Promise<BucketObject>;
+}
+
 export interface Bucket {
+	directTransfers?: DirectTransfers;
 	multipart?: BucketMultipart;
 	/**
 	 * Consume or cancel the returned body. Null means missing, undefined requests a

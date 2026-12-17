@@ -9,6 +9,7 @@ export interface BoundedBatchReadOptions extends BoundedReadOptions {
 	maxTotalBytes: number;
 }
 
+export const MAX_READ_BATCH_FILES = 256;
 const DIAGNOSTIC_LIMIT = 2048;
 const FAILURE_PREFIX = 'MARIMOHUB_BOUNDED_READ:';
 const READER_REASONS = new Set([
@@ -33,6 +34,9 @@ class BatchLimit(Exception):
 def timeout(*_):
     print('${FAILURE_PREFIX}timeout', file=sys.stderr, flush=True)
     sys.exit(1)
+
+def stamp(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 def read_file(path, limit, budget=None):
     parts = path.split('/')
@@ -62,6 +66,9 @@ def read_file(path, limit, budget=None):
             raise ReadFailure('size_limit')
         if budget is not None and len(data) > budget:
             raise BatchLimit()
+        if (len(data) != info.st_size or stamp(info) != stamp(os.fstat(fd))
+                or stamp(info) != stamp(os.stat(path, follow_symlinks=False))):
+            raise ReadFailure('io_error')
         return data
     except FileNotFoundError:
         raise ReadFailure('not_found') from None
@@ -96,10 +103,10 @@ try:
         try:
             data = read_file(path, limit, budget)
         except ReadFailure as error:
-            json.dump({'reason': str(error)}, sys.stdout, separators=(',', ':'))
+            json.dump({'index': index, 'reason': str(error)}, sys.stdout, separators=(',', ':'))
             continue
         budget -= len(data)
-        sys.stdout.write('{"content":"')
+        sys.stdout.write('{"index":%d,"content":"' % index)
         sys.stdout.write(base64.b64encode(data).decode('ascii'))
         sys.stdout.write('"}')
         del data
@@ -153,7 +160,7 @@ export async function readBoundedFiles(
 	const totalBudget = Math.min(options.maxTotalBytes, paths.length * options.maxBytes);
 	const maxOutputBytes = 4 * Math.ceil(totalBudget / 3) + paths.length * 128 + 2;
 	if (
-		paths.length > 16 ||
+		paths.length > MAX_READ_BATCH_FILES ||
 		paths.some((path) => typeof path !== 'string' || path.length > 4096) ||
 		!Number.isSafeInteger(options.maxBytes) ||
 		options.maxBytes < 0 ||
@@ -169,8 +176,10 @@ export async function readBoundedFiles(
 	let result: ReadExecResult;
 	try {
 		const timeout = Math.ceil(options.timeoutMs);
+		const argument = shellQuote(JSON.stringify(paths));
+		if (new TextEncoder().encode(argument).length > 32 * 1024) return failed('invalid_options');
 		result = await execute(
-			`python3 -I -c ${shellQuote(READ_FILES)} ${shellQuote(JSON.stringify(paths))} ${options.maxBytes} ${options.maxTotalBytes} ${timeout}`,
+			`python3 -I -c ${shellQuote(READ_FILES)} ${argument} ${options.maxBytes} ${options.maxTotalBytes} ${timeout}`,
 			{ timeout, maxOutputBytes },
 		);
 	} catch (error) {
@@ -200,13 +209,21 @@ export async function readBoundedFiles(
 	const batch: unknown[] = entries;
 	let totalBytes = 0;
 	for (const entry of batch) {
-		if (entry === null || typeof entry !== 'object' || Object.keys(entry).length !== 1)
+		if (
+			entry === null ||
+			typeof entry !== 'object' ||
+			Object.keys(entry).length !== 2 ||
+			!('index' in entry) ||
+			entry.index !== files.length
+		)
 			return failed('invalid_batch');
 		if ('reason' in entry && typeof entry.reason === 'string' && READER_REASONS.has(entry.reason)) {
 			files.push(boundedReadFailure(entry.reason));
 		} else if ('content' in entry && typeof entry.content === 'string') {
 			if (entry.content.length > encodedBytes) return failed('output_limit');
 			try {
+				if (entry.content.length % 4 !== 0 || /\s/.test(entry.content))
+					return failed('invalid_base64');
 				const bytes = atob(entry.content).length;
 				if (bytes > options.maxBytes) return failed('size_limit');
 				totalBytes += bytes;

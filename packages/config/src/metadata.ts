@@ -182,6 +182,12 @@ export function makeHubStorage(
 					>,
 				}
 			: {}),
+		directTransfers: raw.directTransfers
+			? {
+					download: async (...args) => requireTarget()[which].directTransfers!.download(...args),
+					upload: async (...args) => requireTarget()[which].directTransfers!.upload(...args),
+				}
+			: undefined,
 		...(raw.multipart
 			? {
 					multipart: {

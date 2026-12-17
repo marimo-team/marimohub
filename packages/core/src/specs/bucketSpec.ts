@@ -1,3 +1,4 @@
+import { WorkspaceCaptureIndexSchema } from '../services/runtime/workspaceCaptureIndex';
 import { WorkspaceManifestSchema } from '../services/content/workspaceManifest';
 import {
 	WorkingBranchRecordSchema,
@@ -498,6 +499,15 @@ const objects: BucketObject[] = [
 		schema: ProposalPayloadMarkerSchema,
 		summary: 'Immutable retention marker for ephemeral proposal change content.',
 		mutability: 'immutable',
+		tag: 'notebook',
+	},
+	{
+		name: 'WorkspaceCaptureIndex',
+		key: notebook.workspaceCaptureIndex,
+		schema: WorkspaceCaptureIndexSchema,
+		summary: 'Optional content digests tied to the stored workspace generation and object ETags.',
+		mutability: 'cas',
+		owner: 'captureWorkspace',
 		tag: 'notebook',
 	},
 	{

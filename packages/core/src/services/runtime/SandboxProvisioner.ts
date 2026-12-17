@@ -83,6 +83,7 @@ import type { CapturePublicationAuthority, NotebookService } from '../content/No
 import {
 	SESSION_ARTIFACT_FIELDS,
 	captureWorkspace,
+	withWorkspaceCaptureLease,
 	loadWorkspaceOverlay,
 	readSessionArtifacts,
 	sessionArtifactPaths,
@@ -2281,21 +2282,28 @@ export class SandboxProvisioner {
 					return { token, artifacts };
 				};
 				await telemetry.time('workspace', () =>
-					captureWorkspace(
-						sandbox,
-						bucket,
+					withWorkspaceCaptureLease(
+						notebooks.workspace,
 						projectId,
 						notebookId,
-						opts?.requiredWorkspaceDir ?? mountPath,
-						captureMode,
-						required ? undefined : listing,
-						policy.entryNotebook,
-						notebooks.workspace.limits,
-						htmlSnapshots,
-						workspaceGeneration,
-						required,
-						required ? workspaceCheckpoint : undefined,
 						opts?.workspaceProgress,
+						(progress) =>
+							captureWorkspace(
+								sandbox,
+								bucket,
+								projectId,
+								notebookId,
+								opts?.requiredWorkspaceDir ?? mountPath,
+								captureMode,
+								required ? undefined : listing,
+								policy.entryNotebook,
+								notebooks.workspace.limits,
+								htmlSnapshots,
+								workspaceGeneration,
+								required,
+								required ? workspaceCheckpoint : undefined,
+								progress,
+							),
 					),
 				);
 			},

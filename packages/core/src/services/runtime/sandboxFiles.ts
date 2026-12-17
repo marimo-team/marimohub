@@ -1,3 +1,6 @@
+import { runWorkspaceCapturePipeline, WORKSPACE_BATCH_BYTES } from './workspaceCapturePipeline';
+import { openWorkspaceCaptureIndex } from './workspaceCaptureIndex';
+import { captureStream } from './workspaceStreamCapture';
 import { runWorkers } from '../../internal/workers';
 import { observeRejection } from '../../async';
 import {
@@ -12,22 +15,13 @@ import {
 	workspaceDirectoryMarkerPath,
 } from '../../integrations/remoteWorkspace';
 import type { WorkspaceLimits } from '../../integrations/remoteWorkspace';
-import {
-	bufferedStream,
-	putStreamFile,
-	transferFile,
-	readWorkspaceBytes,
-} from '../content/streamFile';
+import { bufferedStream, transferFile, readWorkspaceBytes } from '../content/streamFile';
 import { batchByWeight } from '../../batching';
 import type { ByteBudget } from './byteBudget';
-import type { Bucket } from '../../ports/bucket';
+import type { Bucket, BucketObject } from '../../ports/bucket';
 import { NotFoundError } from '../../errors';
-import {
-	Semaphore,
-	forEachWithConcurrency,
-	mapWithConcurrency,
-	settleAllOrThrow,
-} from '../../concurrency';
+import { Semaphore, mapWithConcurrency, settleAllOrThrow } from '../../concurrency';
+import type { NotebookWorkspaceService } from '../content/NotebookWorkspaceService';
 import type { NotebookId, ProjectId } from '../../ids';
 import { paths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
@@ -42,7 +36,7 @@ import { MAX_ARTIFACT_BYTES, MAX_WORKSPACE_BYTES } from '../../constants';
 import { shellQuote } from './shell';
 
 import { isRegenerableArtifactPath } from '../../integrations/workspaceIgnore';
-import { iterateBucketPages, listAllKeys } from '../catalog/storage';
+import { iterateBucketPages } from '../catalog/storage';
 import type { LocalPublicationToken } from '../content/localPublication';
 import type { CommitSessionInput, SessionArtifacts } from '../content/NotebookService';
 import { decodeUtf8PreservingBom } from '../../text';
@@ -86,18 +80,12 @@ function supportsBoundedReads(sandbox: SandboxInstance): boolean {
 }
 
 /**
- * Attempts for an idempotent sandbox write. A backend stream can reset mid-call
+ * Attempts for an idempotent sandbox transfer. A backend stream can reset mid-call
  * (see RUNBOOK H1: a transient gRPC `ECONNRESET` took down a replica); replaying
  * the same bytes to the same path is safe, so a failed restore should not sink
  * the whole session.
  */
-const SANDBOX_WRITE_ATTEMPTS = 3;
-
-/**
- * Bound each write batch; one additional batch can load while it writes.
- * Larger files stream separately or occupy their own batch on buffered adapters.
- */
-const WORKSPACE_BATCH_BYTES = 8 * 1024 * 1024;
+const SANDBOX_TRANSFER_ATTEMPTS = 3;
 
 function shouldStream(size: number, supported: boolean, operation: 'restore' | 'capture') {
 	if (!supported && size > WORKSPACE_BUFFER_LIMIT)
@@ -119,12 +107,13 @@ function isRetryable(error: unknown): boolean {
 }
 
 /** Retry an idempotent op through transient backend faults, with linear backoff. */
-async function withRetry<T>(op: () => Promise<T>, attempts = SANDBOX_WRITE_ATTEMPTS): Promise<T> {
+async function withRetry<T>(op: () => Promise<T>, signal?: AbortSignal): Promise<T> {
 	for (let attempt = 1; ; attempt++) {
+		signal?.throwIfAborted();
 		try {
 			return await op();
 		} catch (err) {
-			if (attempt >= attempts || !isRetryable(err)) throw err;
+			if (attempt >= SANDBOX_TRANSFER_ATTEMPTS || !isRetryable(err)) throw err;
 			await new Promise((resolve) => {
 				setTimeout(resolve, 100 * attempt);
 			});
@@ -271,6 +260,21 @@ function reserveWorkspaceFile(
 		throw new Error(message);
 }
 
+// Neither a partial inventory nor an object outside this prefix can authorize
+// a signed read, an incremental skip or a mirror deletion.
+async function* workspacePages(bucket: Bucket, prefix: string) {
+	const cursors = new Set<string>();
+	for await (const page of iterateBucketPages(bucket, { prefix })) {
+		if (
+			page.objects.some((object) => !object.key.startsWith(prefix)) ||
+			(page.truncated && (!page.cursor || cursors.has(page.cursor)))
+		)
+			throw new Error('Invalid workspace listing');
+		if (page.cursor) cursors.add(page.cursor);
+		yield page;
+	}
+}
+
 /**
  * Copy workspace objects as raw bytes in batches. Overlays replace matching files in the first batch.
  * File writes create parent directories. Directory markers restore empty directories.
@@ -310,11 +314,11 @@ export async function restoreWorkspace(
 		);
 	}
 
-	const wanted: { key: string; dest: string; size: number }[] = [];
+	const wanted: { key: string; dest: string; size: number; etag: string }[] = [];
 	const streamed: typeof wanted = [];
 	const canStream = !!(sandbox.writeFileStream && bucket.getStream);
 	const directories: string[] = [];
-	for await (const page of iterateBucketPages(bucket, { prefix: sourcePrefix })) {
+	for await (const page of workspacePages(bucket, sourcePrefix)) {
 		for (const obj of page.objects) {
 			const rel = obj.key.slice(sourcePrefix.length);
 			// A skipped or oversized file still shadows a generated default.
@@ -364,6 +368,7 @@ export async function restoreWorkspace(
 			const stream = shouldStream(obj.size, canStream, 'restore');
 			(stream ? streamed : wanted).push({
 				key: obj.key,
+				etag: obj.etag,
 				dest: `${workingDir}/${rel}`,
 				size: obj.size,
 			});
@@ -406,6 +411,8 @@ export async function restoreWorkspace(
 					}
 					return;
 				}
+				if (options.requireComplete && f.etag && body.object.etag !== f.etag)
+					throw new Error('Workspace object changed during restore');
 				return { path: f.dest, content: body.bytes };
 			},
 			{ drainOnError: true },
@@ -464,6 +471,10 @@ export async function restoreWorkspace(
 		run: async (file) => {
 			await withRetry(() =>
 				largeTransfers.run(async () => {
+					if (bucket.directTransfers && sandbox.directFiles && file.etag) {
+						const request = await bucket.directTransfers.download(file.key, file.etag);
+						return sandbox.directFiles.download(file.dest, file.size, request);
+					}
 					let object = await bucket.getStream!(file.key);
 					if (object === undefined && limits.maxFileBytes <= WORKSPACE_BUFFER_LIMIT) {
 						const body = await readWorkspaceBytes(bucket, file.key, file.size, limits);
@@ -474,6 +485,8 @@ export async function restoreWorkspace(
 					try {
 						if (object.size !== file.size)
 							throw new Error('Workspace object size changed during restore');
+						if (file.etag && file.etag !== object.etag)
+							throw new Error('Workspace object changed during restore');
 						await transferFile(object.body, file.size, (source) =>
 							sandbox.writeFileStream!(file.dest, source, file.size),
 						);
@@ -547,7 +560,12 @@ class WorkspaceReadError extends Error {
 	}
 }
 
-async function readWorkspaceBatch(sandbox: SandboxInstance, workingDir: string, batch: FileInfo[]) {
+async function readWorkspaceBatch(
+	sandbox: SandboxInstance,
+	workingDir: string,
+	batch: FileInfo[],
+	signal?: AbortSignal,
+) {
 	const paths = batch.map((file) => `${workingDir}/${file.relativePath}`);
 	const maxBytes = Math.max(...batch.map((file) => file.size));
 	const maxTotalBytes = batch.reduce((sum, file) => sum + file.size, 0);
@@ -557,10 +575,11 @@ async function readWorkspaceBatch(sandbox: SandboxInstance, workingDir: string, 
 			batch.length > 1
 				? await sandbox.readFilesBounded!(paths, options)
 				: [await sandbox.readFileBounded!(paths[0], options)];
+		if (!Array.isArray(values)) throw new WorkspaceReadError('invalid_response');
 		if (values.some((value) => !value.success && value.error.reason === 'transport_error'))
 			throw new WorkspaceReadError('transport_error');
 		return values;
-	});
+	}, signal);
 	if (results.length !== batch.length) throw new WorkspaceReadError('incomplete_batch');
 	return batch.map((file, i) => {
 		const result = decodeBoundedBytes(results[i], file.size);
@@ -588,14 +607,21 @@ export class WorkspaceCaptureError extends Error {
 	}
 }
 
-async function* withProgress(
-	source: AsyncIterable<Uint8Array>,
-	progress?: () => Promise<void> | void,
+// The mirror includes unconditional deletes and some providers only support
+// unconditional multipart completion. Serialize those with API mutations too.
+export async function withWorkspaceCaptureLease(
+	workspace: NotebookWorkspaceService,
+	projectId: ProjectId,
+	notebookId: NotebookId,
+	renew: (() => Promise<void> | void) | undefined,
+	capture: (progress: () => Promise<void> | void) => Promise<void>,
 ) {
-	for await (const chunk of source) {
-		await progress?.();
-		yield chunk;
-	}
+	await workspace.withMutation(projectId, notebookId, {}, (lease) =>
+		capture(() => {
+			lease.assertHeld();
+			return renew?.();
+		}),
+	);
 }
 
 /**
@@ -612,7 +638,7 @@ async function* withProgress(
  * ones captured before tag detection, which restore would otherwise re-tag and
  * pin) are removed like missing files.
  *
- * Cleanup deletes missing files in `workspace` mode and all unprotected runtime
+ * Cleanup deletes missing files after complete `workspace` captures and all unprotected runtime
  * files outside tagged caches in `source` mode. A failed listing prevents
  * uploads and cleanup; a thrown listing rejects `workspace` mode only. Pass
  * `listing` to share one listing with `readSessionArtifacts`; `source` mode
@@ -653,10 +679,14 @@ export async function captureWorkspace(
 	const artifactPaths = workspaceArtifactPaths(entryNotebook);
 	const excludedHtml = htmlSnapshots ? undefined : artifactPaths.html;
 	if (mode === 'source') {
-		const deletable = (await listAllKeys(bucket, nb.workspacePrefix)).filter((key) => {
-			const rel = key.slice(nb.workspacePrefix.length);
-			return rel !== '' && rel !== excludedHtml && !isMirrorProtected(rel, entryNotebook);
-		});
+		const deletable: string[] = [];
+		for await (const page of workspacePages(bucket, nb.workspacePrefix)) {
+			for (const { key } of page.objects) {
+				const rel = key.slice(nb.workspacePrefix.length);
+				if (rel && rel !== excludedHtml && !isMirrorProtected(rel, entryNotebook))
+					deletable.push(key);
+			}
+		}
 		if (deletable.length === 0) return;
 		const listed = await listing().catch(() => listFilesFailure('BACKEND_ERROR'));
 		if (!listed.success) {
@@ -668,7 +698,10 @@ export async function captureWorkspace(
 		const staleKeys = deletable.filter(
 			(key) => !isTaggedCache(key.slice(nb.workspacePrefix.length)),
 		);
-		if (staleKeys.length > 0) await bucket.delete(staleKeys);
+		if (staleKeys.length > 0) {
+			await progress?.();
+			await bucket.delete(staleKeys);
+		}
 		return;
 	}
 
@@ -701,7 +734,7 @@ export async function captureWorkspace(
 		);
 	}
 	const present = new Set<string>();
-	const retainedGitGroups = new Set<string>();
+	let skippedGit = false;
 
 	// Reserve budgets from listed sizes before concurrent reads and uploads.
 	const selected: FileInfo[] = [];
@@ -787,19 +820,19 @@ export async function captureWorkspace(
 		} else {
 			// A stale but complete repository beats a deleted one, so the stored
 			// copy is kept whole rather than mirror-deleted.
-			retainedGitGroups.add(group);
+			skippedGit = true;
 			console.warn(
 				`captureWorkspace: ${group.slice(0, 256)} (${entry.files.length} files, ${entry.bytes} bytes) does not fit the remaining workspace budget; keeping the stored copy`,
 			);
 		}
 	}
 
-	let existingKeys: string[] | undefined;
+	let complete = selected.length === present.size && !skippedGit;
+	let budget: { files: number; bytes: number } | undefined;
+	const exceeded = 'Workspace exceeds capture limits';
 	if (required) {
-		if (selected.length !== present.size || retainedGitGroups.size > 0)
-			throw new Error('Workspace exceeds capture limits');
-		const budget = { files: selected.length, bytes: totalBytes };
-		const exceeded = 'Workspace exceeds capture limits';
+		if (!complete) throw new Error(exceeded);
+		budget = { files: selected.length, bytes: totalBytes };
 		if (checkpoint) {
 			// Native outputs can exist only in the checkpoint. Count each restored path once.
 			const { token, artifacts, inheritedSessionBytes } = await checkpoint();
@@ -824,22 +857,31 @@ export async function captureWorkspace(
 			if (sessionBytes !== undefined) sizes.push(sessionBytes);
 			for (const size of sizes) reserveWorkspaceFile(budget, size, limits, exceeded);
 		}
-		// Protected stored files survive cleanup even when absent from the paused sandbox.
-		existingKeys = [];
-		for await (const page of iterateBucketPages(bucket, { prefix: nb.workspacePrefix })) {
-			for (const { key, size } of page.objects) {
-				existingKeys.push(key);
-				const rel = key.slice(nb.workspacePrefix.length);
-				if (
-					(rel === excludedHtml || isRegenerableArtifactPath(rel)) &&
-					!isRootSourceFile(rel, entryNotebook) &&
-					!isGitHooksPath(rel) &&
-					workspaceDirectoryFromMarkerPath(rel) === null
-				)
-					reserveWorkspaceFile(budget, size, limits, exceeded, limits.maxFileBytes);
-			}
+	}
+	// Protected stored files survive cleanup even when absent from the paused sandbox.
+	const existing = new Map<string, BucketObject>();
+	for await (const page of workspacePages(bucket, nb.workspacePrefix)) {
+		for (const object of page.objects) {
+			const { key, size } = object;
+			existing.set(key, object);
+			if (!budget) continue;
+			const rel = key.slice(nb.workspacePrefix.length);
+			if (
+				(rel === excludedHtml || isRegenerableArtifactPath(rel)) &&
+				!isRootSourceFile(rel, entryNotebook) &&
+				!isGitHooksPath(rel) &&
+				workspaceDirectoryFromMarkerPath(rel) === null
+			)
+				reserveWorkspaceFile(budget, size, limits, exceeded, limits.maxFileBytes);
 		}
 	}
+	const index = await openWorkspaceCaptureIndex(
+		bucket,
+		projectId,
+		notebookId,
+		workspaceGeneration,
+		existing,
+	);
 	// Presence comes from the listing: skipped uploads retain the last good copy.
 	const canStream = !!(sandbox.readFileStream && (bucket.multipart || bucket.putStream));
 	const buffered: FileInfo[] = [];
@@ -855,13 +897,9 @@ export async function captureWorkspace(
 			concurrency: WORKSPACE_TRANSFERS,
 			onError: 'stop',
 			run: async ({ relativePath: rel, size }) => {
+				const key = nb.workspaceFile(rel);
 				await largeTransfers.run(() =>
-					putStreamFile(
-						bucket,
-						nb.workspaceFile(rel),
-						withProgress(sandbox.readFileStream!(`${workingDir}/${rel}`, size), progress),
-						size,
-					),
+					captureStream(bucket, sandbox, index, key, `${workingDir}/${rel}`, size, progress),
 				);
 				capturedBytes += size;
 				completed++;
@@ -873,68 +911,51 @@ export async function captureWorkspace(
 		);
 		phase = 'read';
 		if (required) {
-			// The remote reader takes one quoted JSON argument. Bound it separately
-			// from the decoded output, even for many zero-byte files.
-			const encoder = new TextEncoder();
-			const batches = batchByWeight(buffered, {
-				maxItems: sandbox.readFilesBounded ? 16 : 1,
-				maxWeight: 32 * 1024,
-				weight: ({ relativePath }) =>
-					encoder.encode(shellQuote(JSON.stringify(`${workingDir}/${relativePath}`))).length,
-			}).flatMap((group) =>
-				batchByWeight(group, { maxWeight: WORKSPACE_BATCH_BYTES, weight: (file) => file.size }),
-			);
-			await runWorkers({
-				items: batches,
-				concurrency: Math.min(
-					WORKSPACE_TRANSFERS,
-					captureReadConcurrency(limits.maxTotalBytes, readLimit),
-				),
-				onError: 'stop',
-				run: async (batch) => {
-					await progress?.();
-					const decoded = await readWorkspaceBatch(sandbox, workingDir, batch);
-					await runWorkers({
-						items: batch,
-						concurrency: CAPTURE_FILE_CONCURRENCY / WORKSPACE_TRANSFERS,
-						onError: 'stop',
-						run: async (file, i) => {
-							try {
-								await bucket.put(nb.workspaceFile(file.relativePath), decoded[i]);
-							} catch (cause) {
-								throw new WorkspaceCaptureError(
-									{
-										workspace_phase: 'put',
-										workspace_files: completed,
-										workspace_bytes: capturedBytes,
-									},
-									cause,
-								);
-							}
-							completed++;
-							capturedBytes += file.size;
-						},
-					});
+			await runWorkspaceCapturePipeline({
+				sandbox,
+				workingDir,
+				files: buffered,
+				readConcurrency: captureReadConcurrency(limits.maxTotalBytes, readLimit),
+				progress,
+				read: (batch, signal) => readWorkspaceBatch(sandbox, workingDir, batch, signal),
+				put: async (file, bytes) => {
+					try {
+						await index.put(nb.workspaceFile(file.relativePath), bytes);
+					} catch (cause) {
+						throw new WorkspaceCaptureError(
+							{
+								workspace_phase: 'put',
+								workspace_files: completed,
+								workspace_bytes: capturedBytes,
+							},
+							cause,
+						);
+					}
+					completed++;
+					capturedBytes += file.size;
 				},
 			});
 		} else {
-			await forEachWithConcurrency(
-				buffered,
-				captureReadConcurrency(limits.maxTotalBytes, readLimit),
-				async ({ relativePath: rel }) => {
+			await runWorkers({
+				items: buffered,
+				concurrency: captureReadConcurrency(limits.maxTotalBytes, readLimit),
+				onError: 'stop',
+				run: async ({ relativePath: rel }) => {
+					await progress?.();
 					const result = await readBoundedBytes(
 						sandbox,
 						`${workingDir}/${rel}`,
 						Math.min(readLimit, limits.maxTotalBytes - capturedBytes),
 					);
 					if (!result?.success || capturedBytes + result.bytes.byteLength > limits.maxTotalBytes) {
+						complete = false;
 						console.warn(`captureWorkspace: could not read ${rel.slice(0, 256)}; skipping`);
 						return;
 					}
 					capturedBytes += result.bytes.byteLength;
-					await bucket.put(nb.workspaceFile(rel), result.bytes);
+					await index.put(nb.workspaceFile(rel), result.bytes);
 				},
-			);
+			});
 		}
 		phase = 'markers';
 		await progress?.();
@@ -944,25 +965,24 @@ export async function captureWorkspace(
 			onError: 'stop',
 			run: async (marker) => {
 				await progress?.();
-				await bucket.put(nb.workspaceFile(marker), new Uint8Array());
+				await index.put(nb.workspaceFile(marker), new Uint8Array());
 			},
 		});
 		for (const marker of directoryMarkers) present.add(marker);
 
+		if (!complete) return;
 		phase = 'cleanup';
 		await progress?.();
-		existingKeys ??= await listAllKeys(bucket, nb.workspacePrefix);
-		const staleKeys = existingKeys.filter((key) => {
+		const staleKeys = [...existing.keys()].filter((key) => {
 			const rel = key.slice(nb.workspacePrefix.length);
 			if (!rel || rel === excludedHtml || isMirrorProtected(rel, entryNotebook)) return false;
 			if (isGitHooksPath(rel)) return true;
-			const group = gitGroupOf(rel);
-			if (group !== null && retainedGitGroups.has(group)) return false;
 			return !present.has(rel);
 		});
 		if (staleKeys.length > 0) {
 			await bucket.delete(staleKeys);
 		}
+		await index.finish();
 	} catch (cause) {
 		if (!required || cause instanceof WorkspaceCaptureError) throw cause;
 		throw new WorkspaceCaptureError(

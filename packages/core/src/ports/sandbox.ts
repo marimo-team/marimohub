@@ -1,3 +1,4 @@
+import type { SignedObjectRequest } from './bucket';
 import type { NotebookId, ProjectId, SandboxId, UserId } from '../ids';
 import type { SandboxStartupPhase } from '../constants';
 import type { Millis } from '../duration';
@@ -234,12 +235,28 @@ export interface SandboxInstance {
 	readFile(path: string): Promise<ReadFileResult>;
 	/** Reject symlinks/nonregular files; cap transport bytes and cancel on deadline/overflow. */
 	readFileBounded?(path: string, options: BoundedReadOptions): Promise<ReadFileResult>;
+	/** Scoped requests travel via private stdin only. Never return provider diagnostics.
+	 * Upload must check that the fingerprinted source is still current.
+	 * Download must validate the exact length before atomic replacement.
+	 */
+	directFiles?: {
+		fingerprint(path: string, size: number): Promise<{ version: string; sha256: string }>;
+		upload(
+			path: string,
+			size: number,
+			version: string,
+			request: SignedObjectRequest,
+		): Promise<void>;
+		download(path: string, size: number, request: SignedObjectRequest): Promise<void>;
+	};
 	/** Reject unsafe or changing files and check for late errors before ending the iterator. */
 	readFileStream?(path: string, size: number): AsyncIterable<Uint8Array>;
 	/** Stage beside the destination and replace only after clean EOF and an exact size match. */
 	writeFileStream?(path: string, chunks: AsyncIterable<Uint8Array>, size: number): Promise<void>;
+	/** Maximum paths per bounded read. Defaults to 16 for adapters with the original contract. */
+	readonly maxReadBatchFiles?: number;
 	/**
-	 * Up to 16 paths, with the single-file safety checks and results in input order.
+	 * Up to maxReadBatchFiles paths, with the single-file safety checks and results in input order.
 	 * Enforce maxTotalBytes and the shared deadline before returning any successful batch.
 	 * Missing files are per-file results; transport/protocol/aggregate failures fail every result.
 	 */

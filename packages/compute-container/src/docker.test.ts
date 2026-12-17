@@ -60,7 +60,10 @@ describe('DockerCompute', () => {
 		const { runner, calls } = fakeRunner((args) => {
 			if (args[0] === 'exec' && args.at(-1)?.includes('paths, limit, budget'))
 				return {
-					stdout: JSON.stringify([{ content: btoa('code') }, { reason: 'not_found' }]),
+					stdout: JSON.stringify([
+						{ index: 0, content: btoa('code') },
+						{ index: 1, reason: 'not_found' },
+					]),
 					stderr: '',
 					exitCode: 0,
 				};

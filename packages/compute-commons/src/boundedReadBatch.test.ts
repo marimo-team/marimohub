@@ -65,6 +65,19 @@ describe('batched bounded reads', () => {
 		]);
 		expect(transport).toHaveBeenCalledOnce();
 	});
+	it('reads a full batch including quoted and non-ASCII filenames in the requested order', async () => {
+		const root = await fixture();
+		const paths = Array.from({ length: 256 }, (_, i) => join(root, `#${i} ' "\n雪 $PATH`));
+		for (const [i, path] of paths.entries()) await writeFile(path, Uint8Array.of(i));
+		const transport = vi.fn(run);
+		const results = await readBoundedFiles(
+			paths,
+			{ maxBytes: 1, maxTotalBytes: 256, timeoutMs: 5000 },
+			transport,
+		);
+		expect(transport).toHaveBeenCalledOnce();
+		expect(results.map((file) => atob(file.content).charCodeAt(0))).toEqual(paths.map((_, i) => i));
+	});
 	it('rejects oversized, directory, traversal, symlink, and FIFO paths without masking a good sibling', async () => {
 		const root = await fixture();
 		await writeFile(join(root, 'large'), '12345');
@@ -98,7 +111,8 @@ describe('batched bounded reads', () => {
 		{ paths: ['/a'], maxBytes: 1, maxTotalBytes: 1.5, timeoutMs: 100 },
 		{ paths: ['/a'], maxBytes: 1, timeoutMs: 0 },
 		{ paths: ['/a'], maxBytes: 1, timeoutMs: Infinity },
-		{ paths: Array(17).fill('/a'), maxBytes: 1, timeoutMs: 100 },
+		{ paths: Array(32).fill(`/${"'".repeat(1000)}`), maxBytes: 1, timeoutMs: 100 },
+		{ paths: Array(257).fill('/a'), maxBytes: 1, timeoutMs: 100 },
 		{ paths: ['/a', '/b'], maxBytes: Number.MAX_SAFE_INTEGER, timeoutMs: 100 },
 	])('rejects invalid aggregate input before transport: %j', async ({ paths, ...options }) => {
 		const transport = vi.fn();
@@ -110,16 +124,43 @@ describe('batched bounded reads', () => {
 		expect(transport).not.toHaveBeenCalled();
 	});
 	it.each([
+		{
+			stdout: '[{"index":1,"content":"Yg=="},{"index":0,"content":"YQ=="}]',
+			reason: 'invalid_batch',
+		},
+		{
+			stdout: '[{"index":0,"content":"Yg=="},{"index":0,"content":"YQ=="}]',
+			reason: 'invalid_batch',
+		},
+		{ stdout: '[{"index":0,"content":"YQ"},{"index":1,"content":""}]', reason: 'invalid_base64' },
 		{ stdout: '[]', reason: 'invalid_batch' },
-		{ stdout: '[{"content":"eA=="},', reason: 'invalid_batch' },
+		{ stdout: '[{"index":0,"content":"eA=="},', reason: 'invalid_batch' },
 		{ stdout: '[null,null]', reason: 'invalid_batch' },
-		{ stdout: '[{"content":1},{"reason":"not_found"}]', reason: 'invalid_batch' },
-		{ stdout: '[{"content":"","extra":true},{"reason":"not_found"}]', reason: 'invalid_batch' },
-		{ stdout: '[{"content":"é"},{"reason":"not_found"}]', reason: 'invalid_batch' },
-		{ stdout: '[{"content":"eA=="}]', reason: 'invalid_batch' },
-		{ stdout: '[{"content":"!!!!"},{"reason":"not_found"}]', reason: 'invalid_base64' },
-		{ stdout: '[{"content":"MTIzNDU="},{"reason":"not_found"}]', reason: 'size_limit' },
-		{ stdout: '[{"reason":"made_up"},{"reason":"not_found"}]', reason: 'invalid_batch' },
+		{
+			stdout: '[{"index":0,"content":1},{"index":1,"reason":"not_found"}]',
+			reason: 'invalid_batch',
+		},
+		{
+			stdout: '[{"index":0,"content":"","extra":true},{"index":1,"reason":"not_found"}]',
+			reason: 'invalid_batch',
+		},
+		{
+			stdout: '[{"index":0,"content":"é"},{"index":1,"reason":"not_found"}]',
+			reason: 'invalid_batch',
+		},
+		{ stdout: '[{"index":0,"content":"eA=="}]', reason: 'invalid_batch' },
+		{
+			stdout: '[{"index":0,"content":"!!!!"},{"index":1,"reason":"not_found"}]',
+			reason: 'invalid_base64',
+		},
+		{
+			stdout: '[{"index":0,"content":"MTIzNDU="},{"index":1,"reason":"not_found"}]',
+			reason: 'size_limit',
+		},
+		{
+			stdout: '[{"index":0,"reason":"made_up"},{"index":1,"reason":"not_found"}]',
+			reason: 'invalid_batch',
+		},
 		{ stdout: 'x'.repeat(1000), reason: 'output_limit' },
 	])(
 		'rejects malformed/oversized transport rather than accepting partial capture: $reason',
@@ -151,7 +192,7 @@ describe('batched bounded reads', () => {
 	it('keeps the aggregate output limit bounded, including encoding and per-result envelopes', async () => {
 		const transport = vi.fn(async () => ({
 			success: true,
-			stdout: '[{"content":""},{"content":""}]',
+			stdout: '[{"index":0,"content":""},{"index":1,"content":""}]',
 			stderr: '',
 		}));
 		await readBoundedFiles(
@@ -187,7 +228,7 @@ describe('batched bounded reads', () => {
 			{ maxBytes: 4, maxTotalBytes: 8, timeoutMs: 100 },
 			async () => ({
 				success: true,
-				stdout: '[{"content":""},{"content":""}]',
+				stdout: '[{"index":0,"content":""},{"index":1,"content":""}]',
 				stderr: 'é'.repeat(128),
 			}),
 		);
@@ -198,7 +239,7 @@ describe('batched bounded reads', () => {
 	it('enforces the decoded aggregate limit even when every file is within its own cap', async () => {
 		const transport = async () => ({
 			success: true,
-			stdout: '[{"content":"MTIzNA=="},{"content":"MTIzNA=="}]',
+			stdout: '[{"index":0,"content":"MTIzNA=="},{"index":1,"content":"MTIzNA=="}]',
 			stderr: '',
 		});
 		const results = await readBoundedFiles(
@@ -235,7 +276,9 @@ describe('batched bounded reads', () => {
 		const maxBytes = 25 * 1024 * 1024;
 		const transport = vi.fn(async () => ({
 			success: true,
-			stdout: JSON.stringify(Array.from({ length: 4 }, () => ({ reason: 'not_found' }))),
+			stdout: JSON.stringify(
+				Array.from({ length: 4 }, (_, index) => ({ index, reason: 'not_found' })),
+			),
 			stderr: '',
 		}));
 		await readBoundedFiles(
@@ -261,6 +304,33 @@ describe('batched bounded reads', () => {
 		expect(
 			await readBoundedFile(join(root, 'link'), { maxBytes: 4, timeoutMs: 2000 }, run),
 		).toMatchObject({ success: false, error: { reason: 'io_error' } });
+	});
+
+	it('rejects a same-size replacement during a bounded read', async () => {
+		const root = await fixture();
+		const path = join(root, 'source');
+		await writeFile(path, 'a');
+		await writeFile(`${path}.new`, 'b');
+		const replace = `import os, sys, json
+program = sys.argv[1]
+sys.argv = sys.argv[1:]
+original = os.fdopen
+def swap(*args, **kwargs):
+    path = json.loads(sys.argv[1])[0]
+    os.replace(path + '.new', path)
+    return original(*args, **kwargs)
+os.fdopen = swap
+exec(compile(program, '<bounded-read>', 'exec'))`;
+		const result = await readBoundedFiles(
+			[path],
+			{ maxBytes: 1, maxTotalBytes: 1, timeoutMs: 2000 },
+			(command, options) =>
+				run(
+					`python3() { shift 2; program=$1; shift; command python3 -I -c ${shellQuote(replace)} "$program" "$@"; }; ${command}`,
+					options,
+				),
+		);
+		expect(result).toMatchObject([{ success: false, error: { reason: 'io_error' } }]);
 	});
 
 	it('expires the native batch deadline during a slow read without accepting the partial output', async () => {

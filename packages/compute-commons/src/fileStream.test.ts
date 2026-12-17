@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { exec } from 'node:child_process';
 import {
 	mkdtemp,
 	readFile,
@@ -15,8 +15,18 @@ import { beforeEach, afterEach, it, expect, describe } from 'vitest';
 import { readBinaryFile, writeBinaryFile, readFileRanges, writeFileRanges } from './fileStream';
 
 function execute(command: string, input?: Uint8Array) {
-	const result = spawnSync('sh', ['-c', command], { input, maxBuffer: 4 * 1024 * 1024 });
-	return Promise.resolve({ success: result.status === 0, stdout: result.stdout.toString() });
+	// Drain stdout while delivering large range inputs. Synchronous pipes can
+	// stall on the final read waiting for EOF.
+	return new Promise<{ success: boolean; stdout: string }>((resolve) => {
+		let inputFailed = false;
+		const child = exec(command, { maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+			resolve({ success: !error && !inputFailed, stdout });
+		});
+		child.stdin!.on('error', () => {
+			inputFailed = true;
+		});
+		child.stdin!.end(input);
+	});
 }
 
 describe.each(['binary', 'ranges'])('%s sandbox transport', (mode) => {

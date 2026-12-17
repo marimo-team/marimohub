@@ -60,6 +60,7 @@ Any S3-compatible store: CoreWeave CAIOS, AWS S3, MinIO, Tigris, Ceph, or Cloudf
 | `MARIMOHUB_STORAGE_S3_ACCESS_KEY_ID` 🔒 | Access key id. Set both key id and secret together to use static credentials, or neither to use the SDK default credential chain. Setting only one is rejected at startup. | — | — | — |
 | `MARIMOHUB_STORAGE_S3_SECRET_ACCESS_KEY` 🔒 | Secret access key (paired with the access key id above). | — | — | — |
 | `MARIMOHUB_STORAGE_S3_MAX_SOCKETS` | Maximum HTTP and HTTPS connections per origin. Must be a positive safe integer. | — | `256` | — |
+| `MARIMOHUB_STORAGE_S3_DIRECT_TRANSFERS` | Use short-lived signed requests for large workspace files on supported sandboxes. Requires sandbox HTTPS access to S3, SHA-256 part checksums, ListParts and conditional multipart completion. | — | `false` | — |
 | `MARIMOHUB_STORAGE_S3_FORCE_PATH_STYLE` | Use path-style bucket addressing (required by MinIO/Ceph). | — | `false` | `true` |
 
 ### Google Cloud Storage

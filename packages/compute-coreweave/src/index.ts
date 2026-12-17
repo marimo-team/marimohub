@@ -48,7 +48,7 @@
  * the caller's cluster, so CKS deployments must keep `runnerId` set (the
  * config layer defaults it).
  */
-import { readFileRanges, writeFileRanges } from '@marimo-hub/compute-commons/node';
+import { directFiles, readFileRanges, writeFileRanges } from '@marimo-hub/compute-commons/node';
 import {
 	CWSandboxConfigurationError,
 	CWSandboxFailedError,
@@ -94,6 +94,7 @@ import {
 	WRITE_BATCH_CONCURRENCY,
 	readBoundedFile,
 	readBoundedFiles,
+	MAX_READ_BATCH_FILES,
 	collectBoundedOutput,
 	LAUNCH_MARKER_GRACE_MS,
 	launchTimeoutResult,
@@ -1127,6 +1128,8 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 		return iterableToStream(proc.stdout);
 	}
 
+	readonly directFiles = directFiles(this.execInput.bind(this));
+
 	readFileStream(path: string, size: number) {
 		return readFileRanges(path, size, this.exec.bind(this));
 	}
@@ -1136,6 +1139,8 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 	async readFileBounded(path: string, options: BoundedReadOptions): Promise<ReadFileResult> {
 		return readBoundedFile(path, options, (command, limits) => this.exec(command, limits));
 	}
+
+	readonly maxReadBatchFiles = MAX_READ_BATCH_FILES;
 
 	async readFilesBounded(
 		paths: readonly string[],
