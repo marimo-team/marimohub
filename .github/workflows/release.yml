@@ -84,7 +84,12 @@ jobs:
         run: |
           rustup show
           rustup target add "${{ matrix.target }}"
+      - name: Install dist on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/install-dist-windows.ps1
       - name: Install dist
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           curl --proto '=https' --tlsv1.2 -LsSf --retry 5 --retry-all-errors --retry-delay 2 \
