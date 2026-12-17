@@ -469,32 +469,38 @@ export async function restoreWorkspace(
 		concurrency: WORKSPACE_TRANSFERS,
 		onError: 'stop',
 		run: async (file) => {
-			await withRetry(() =>
-				largeTransfers.run(async () => {
-					if (bucket.directTransfers && sandbox.directFiles && file.etag) {
-						const request = await bucket.directTransfers.download(file.key, file.etag);
-						return sandbox.directFiles.download(file.dest, file.size, request);
-					}
-					let object = await bucket.getStream!(file.key);
-					if (object === undefined && limits.maxFileBytes <= WORKSPACE_BUFFER_LIMIT) {
-						const body = await readWorkspaceBytes(bucket, file.key, file.size, limits);
-						if (body) object = { ...body.object, body: bufferedStream(body.bytes) };
-					}
-					if (!object)
-						throw new Error(`Large workspace object unavailable for streaming: ${file.key}`);
-					try {
-						if (object.size !== file.size)
-							throw new Error('Workspace object size changed during restore');
-						if (file.etag && file.etag !== object.etag)
-							throw new Error('Workspace object changed during restore');
-						await transferFile(object.body, file.size, (source) =>
-							sandbox.writeFileStream!(file.dest, source, file.size),
-						);
-					} finally {
-						await object.body.cancel().catch(() => {});
-					}
-				}),
-			);
+			const direct = bucket.directTransfers;
+			const files = sandbox.directFiles;
+			if (direct && files && file.etag) {
+				await largeTransfers.run(async () => {
+					const request = await withRetry(() => direct.download(file.key, file.etag));
+					// Replaying a dispatched download would accept a replaced destination as its baseline.
+					await files.download(file.dest, file.size, request);
+				});
+			} else {
+				await withRetry(() =>
+					largeTransfers.run(async () => {
+						let object = await bucket.getStream!(file.key);
+						if (object === undefined && limits.maxFileBytes <= WORKSPACE_BUFFER_LIMIT) {
+							const body = await readWorkspaceBytes(bucket, file.key, file.size, limits);
+							if (body) object = { ...body.object, body: bufferedStream(body.bytes) };
+						}
+						if (!object)
+							throw new Error(`Large workspace object unavailable for streaming: ${file.key}`);
+						try {
+							if (object.size !== file.size)
+								throw new Error('Workspace object size changed during restore');
+							if (file.etag && file.etag !== object.etag)
+								throw new Error('Workspace object changed during restore');
+							await transferFile(object.body, file.size, (source) =>
+								sandbox.writeFileStream!(file.dest, source, file.size),
+							);
+						} finally {
+							await object.body.cancel().catch(() => {});
+						}
+					}),
+				);
+			}
 			objectCount++;
 			bytes += file.size;
 		},
@@ -940,14 +946,18 @@ export async function captureWorkspace(
 				items: buffered,
 				concurrency: captureReadConcurrency(limits.maxTotalBytes, readLimit),
 				onError: 'stop',
-				run: async ({ relativePath: rel }) => {
+				run: async ({ relativePath: rel, size }) => {
 					await progress?.();
 					const result = await readBoundedBytes(
 						sandbox,
 						`${workingDir}/${rel}`,
 						Math.min(readLimit, limits.maxTotalBytes - capturedBytes),
 					);
-					if (!result?.success || capturedBytes + result.bytes.byteLength > limits.maxTotalBytes) {
+					if (
+						!result?.success ||
+						result.bytes.byteLength < size ||
+						capturedBytes + result.bytes.byteLength > limits.maxTotalBytes
+					) {
 						complete = false;
 						console.warn(`captureWorkspace: could not read ${rel.slice(0, 256)}; skipping`);
 						return;

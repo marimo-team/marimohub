@@ -145,3 +145,51 @@ it.each([true, false])(
 		expect(active).toBe(0);
 	},
 );
+
+it('preserves previous chunks when a storage writer reads ahead before flushing', async () => {
+	const pid = createProjectId(),
+		nid = createNotebookId();
+	const nb = paths.project(pid).notebook(nid);
+	const bytes = new Uint8Array(8 * 1024 * 1024 + 1);
+	bytes[bytes.length - 1] = 42;
+	const { instance } = makeFsSandbox({ files: { large: bytes } });
+	instance.readFileStream = async function* () {
+		yield bytes;
+	};
+	const bucket: Bucket = new MemoryBucket();
+	bucket.putStream = async (key, chunks, _size, options) => {
+		const pending = await Array.fromAsync(chunks);
+		return bucket.put(key, Buffer.concat(pending), options);
+	};
+	await captureWorkspace(instance, bucket, pid, nid, mount, 'workspace');
+	expect(hash(await (await bucket.get(nb.workspaceFile('large')))!.bytes())).toBe(hash(bytes));
+});
+
+it('does not replay a dispatched download over a concurrently replaced destination', async () => {
+	const bucket: Bucket = new MemoryBucket();
+	const { instance, fs } = makeFsSandbox();
+	await bucket.put('workspace/large', new Uint8Array(8 * 1024 * 1024 + 1));
+	bucket.getStream = vi.fn();
+	instance.writeFileStream = vi.fn();
+	bucket.directTransfers = {
+		upload: vi.fn(),
+		download: async () => ({ url: 'unused', headers: {} }),
+	};
+	const changed = Uint8Array.of(9);
+	const download = vi
+		.fn()
+		.mockImplementationOnce(async () => {
+			fs.set('large', changed);
+			throw new Error('destination changed');
+		})
+		.mockImplementation(async () => {
+			fs.set('large', new Uint8Array());
+		});
+	instance.directFiles = { download, upload: vi.fn(), fingerprint: vi.fn() };
+	await expect(restoreWorkspace(instance, bucket, 'workspace/', mount)).rejects.toThrow(
+		'destination changed',
+	);
+	expect(download).toHaveBeenCalledOnce();
+	expect(fs.get('large')).toBe(changed);
+	expect(bucket.getStream).not.toHaveBeenCalled();
+});

@@ -15,7 +15,7 @@ if not path.startswith('/') or '..' in parts or not parts[-1]:
 name = parts[-1]
 parent = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
 for part in filter(None, parts[:-1]):
-    if sys.argv[3] == 'write':
+    if sys.argv[3] == 'write' and sys.argv[5:6] != ['cancel']:
         try:
             os.mkdir(part, dir_fd=parent)
         except FileExistsError:
@@ -59,6 +59,8 @@ def check_stage(info, length, expected):
     if expected is not None and stamp(info) != expected:
         raise ValueError("staged file changed")
 def publish(tmp, expected):
+    if not os.path.samestat(os.fstat(parent), os.stat(os.path.dirname(path), follow_symlinks=False)):
+        raise ValueError("destination directory changed")
     check_stage(os.stat(tmp, dir_fd=parent, follow_symlinks=False), size, expected)
     os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
 def cancel(tmp):
@@ -191,13 +193,17 @@ export async function* readFileRanges(path: string, size: number, exec: Exec) {
 			`python3 -I -c ${shellQuote(RANGE)} ${shellQuote(path)} ${size} read ${offset} ${length}`,
 			{ ...limits, maxOutputBytes: encoded + 4096 },
 		);
-		const [stamp, data] = result.stdout.split('\n');
-		if (!result.success || !stamp || data?.length !== encoded)
+		const separator = result.stdout.indexOf('\n');
+		const stamp = result.stdout.slice(0, separator);
+		const data = result.stdout.slice(separator + 1);
+		if (!result.success || separator <= 0 || data.length !== encoded)
 			throw new Error('Incomplete sandbox range');
 		if (version !== undefined && version !== stamp) throw new Error('File changed during capture');
 		version = stamp;
 		const bytes = Buffer.from(data, 'base64');
-		if (bytes.length !== length) throw new Error('Invalid sandbox range');
+		// Buffer.from tolerates trailing junk, missing padding and non-canonical bits.
+		if (bytes.length !== length || bytes.toString('base64') !== data)
+			throw new Error('Invalid sandbox range');
 		yield bytes;
 	}
 }

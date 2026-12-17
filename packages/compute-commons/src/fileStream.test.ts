@@ -153,3 +153,14 @@ describe.each(['binary', 'ranges'])('%s sandbox transport', (mode) => {
 		expect(await readFile(original, 'utf8')).toBe('original');
 	});
 });
+
+it.each(['YQ==\nextra', 'YQ!!', 'YQ=\n', 'YR=='])(
+	'rejects malformed or trailing range data %j',
+	async (body) => {
+		const stream = readFileRanges('/work/data', 1, async () => ({
+			success: true,
+			stdout: `1:2:1:3:4\n${body}`,
+		}));
+		await expect(stream.next()).rejects.toThrow();
+	},
+);

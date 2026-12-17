@@ -1506,20 +1506,22 @@ describe('captureWorkspace', () => {
 		it('skips files that would exceed the total-byte cap and warns', async () => {
 			const { projectId, notebookId } = nbCtx();
 			const bucket = new MemoryBucket();
-			// Five files declared at 24 MiB each (under the 25 MiB per-file cap; 5 × 24
-			// = 120 MiB > 100 MiB total). The cap keys off the *listed* size, so declare
-			// the sizes rather than allocating 120 MiB of payload to base64-round-trip.
-			const files: Record<string, Uint8Array> = {};
-			const sizes: Record<string, number> = {};
-			for (let i = 0; i < 5; i++) {
-				files[`f${i}.bin`] = bytesOfSize(1);
-				sizes[`f${i}.bin`] = 24 * 1024 * 1024;
-			}
-			const { instance } = makeFsSandbox({ files, sizes });
-
-			await captureWorkspace(instance, bucket, projectId, notebookId, MOUNT, 'workspace');
-
-			// 4 files fit (96 MiB); the 5th would cross 100 MiB and is skipped.
+			const files = Object.fromEntries(
+				Array.from({ length: 5 }, (_, i) => [`f${i}.bin`, bytesOfSize(24)]),
+			);
+			const { instance, calls } = makeFsSandbox({ files });
+			await captureWorkspace(
+				instance,
+				bucket,
+				projectId,
+				notebookId,
+				MOUNT,
+				'workspace',
+				undefined,
+				undefined,
+				{ ...WORKSPACE_LIMITS, maxTotalBytes: 100, maxFileBytes: 25 },
+			);
+			expect(calls.readFile).toHaveLength(4);
 			const listed = await bucket.list({
 				prefix: paths.project(projectId).notebook(notebookId).workspacePrefix,
 			});
@@ -3707,4 +3709,14 @@ it('serializes concurrent captures through cleanup and releases the lease after 
 	expect(await (await bucket.get(nb.workspaceMutationClaim))!.json()).toMatchObject({
 		holder: null,
 	});
+});
+
+it('preserves the last copy and skips cleanup on a short best-effort read', async () => {
+	const { instance, bucket, nb, capture, stored } = captureFixture({ files: { data: 'abcdef' } });
+	await bucket.put(nb.workspaceFile('data'), 'previous');
+	await bucket.put(nb.workspaceFile('other'), 'keep');
+	instance.readFileBounded = async () => ({ success: true, content: 'abc' });
+	await capture();
+	expect(await stored('data')).toBe('previous');
+	expect(await stored('other')).toBe('keep');
 });

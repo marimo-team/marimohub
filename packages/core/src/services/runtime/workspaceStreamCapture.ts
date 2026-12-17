@@ -49,11 +49,12 @@ export async function captureStream(
 		}
 	}
 	const hashes: string[] = [];
-	async function* parts() {
+	async function* parts(copy = false) {
 		hashes.length = 0;
 		for await (const part of fileParts(read(), size)) {
 			hashes.push(await sha256Hex(part));
-			yield part;
+			// fileParts reuses one buffer. A streaming adapter can retain chunks for read-ahead.
+			yield copy ? Uint8Array.from(part) : part;
 		}
 		await progress?.();
 	}
@@ -70,7 +71,7 @@ export async function captureStream(
 
 	// A changed stream needs a second read. Record the bytes actually sent.
 	const object = bucket.putStream
-		? await transferFile(parts(), size, (source) =>
+		? await transferFile(parts(true), size, (source) =>
 				bucket.putStream!(key, source, size, index.condition(key)),
 			)
 		: await putMultipart(bucket.multipart!, key, parts());

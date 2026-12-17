@@ -1,6 +1,7 @@
 import { execFileSync, exec } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { renameSync, mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -77,6 +78,11 @@ beforeAll(async () => {
 				});
 				return;
 			}
+			if (endpoint === '/swap-parent') {
+				renameSync(join(root, 'target'), join(root, 'moved'));
+				mkdirSync(join(root, 'target'));
+				writeFileSync(join(root, 'target/data'), 'replacement');
+			}
 			if (endpoint === '/expired') res.writeHead(403).end();
 			else if (endpoint === '/redirect') res.writeHead(302, { Location: url }).end();
 			else
@@ -150,3 +156,12 @@ it.each(['leaf', 'parent', 'traversal'])(
 		expect(await readFile(path, 'utf8')).toBe('one');
 	},
 );
+
+it('rejects a destination directory moved during download and cleans its staging file', async () => {
+	const dest = join(root, 'target/data');
+	await expect(
+		files.download(dest, bytes.length, { url: url.replace('/data', '/swap-parent'), headers }),
+	).rejects.toThrow();
+	expect(await readFile(dest, 'utf8')).toBe('replacement');
+	expect(await readdir(join(root, 'moved'))).toEqual([]);
+});
