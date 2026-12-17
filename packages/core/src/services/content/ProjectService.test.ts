@@ -381,6 +381,27 @@ describe('ProjectService', () => {
 			expect(project.tags).toEqual([]);
 		});
 
+		it('keeps the project readable when the catalog commits but its response is lost', async () => {
+			const put = bucket.put.bind(bucket);
+			const lost = new Error('lost response');
+			const spy = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await put(key, value, options);
+				if (key === paths.catalog) {
+					spy.mockRestore();
+					throw lost;
+				}
+				return result;
+			});
+
+			try {
+				await projects.createProject({ name: 'New', description: '' }, ACTOR);
+			} catch (error) {
+				expect(error).toBe(lost);
+			}
+			const [entry] = await projects.listProjects();
+			await expect(projects.getProject(entry.id)).resolves.toMatchObject({ name: 'New' });
+		});
+
 		it('rolls back the project blob when the catalog write fails', async () => {
 			const before = (await listAllKeys(bucket, '')).sort();
 			vi.spyOn(catalog, 'mutateSnapshot').mockRejectedValueOnce(new Error('catalog boom'));
@@ -1397,6 +1418,16 @@ describe('ProjectService', () => {
 			const stored = await projects.getProject(created.id);
 			expect(stored.status).toBe('deleted');
 			expect(await listAllKeys(bucket, `projects/${created.id}/`)).not.toEqual([]);
+		});
+
+		it('hides the deleted project on retry after a failed catalog write', async () => {
+			const project = await projects.createProject({ name: 'Doomed', description: '' }, ACTOR);
+			failFinalProjection(catalog);
+			await expect(projects.deleteProject(project.id, ACTOR)).rejects.toThrow('projection failed');
+			expect((await projects.getProject(project.id)).status).toBe('deleted');
+
+			await projects.deleteProject(project.id, ACTOR);
+			expect(await projects.listProjects({ subject: SUBJECT })).toEqual([]);
 		});
 
 		it('is idempotent — a repeated delete is a no-op', async () => {

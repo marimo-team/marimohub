@@ -323,6 +323,34 @@ describe('useNotebookQuery', () => {
 describe('useNotebookHtmlQuery', () => {
 	const htmlPath = `/api/v1/projects/${PID}/notebooks/${NID}/html`;
 
+	it('shows the first captured outputs when reopening snapshots after kernel shutdown', async () => {
+		let stopped = false;
+		stubFetch(async (url, init) => {
+			if (init?.method === 'DELETE') {
+				stopped = true;
+				return jsonOk({ status: 'terminated' });
+			}
+			expect(url).toBe(htmlPath);
+			return stopped
+				? new Response('<p>New output</p>')
+				: jsonError('NO_HTML_SNAPSHOT', 'no outputs', 404);
+		});
+		const useSnapshot = () => useNotebookHtmlQuery(PID, NID);
+		const first = renderHookWithClient(useSnapshot, { toaster: false });
+		await waitFor(() => expect(first.result.current.data).toBeNull());
+		first.unmount();
+
+		const options = { client: first.client, toaster: false };
+		const stop = renderHookWithClient(() => useStopSession(PID, NID), options);
+		await act(async () => {
+			await stop.result.current.mutateAsync('session-1');
+		});
+		expect(stopped).toBe(true);
+		const reopened = renderHookWithClient(useSnapshot, options);
+		await waitFor(() => expect(reopened.result.current.isFetching).toBe(false));
+		expect(reopened.result.current.data?.html).toBe('<p>New output</p>');
+	});
+
 	it('resolves null when the notebook simply has no snapshot yet', async () => {
 		const fetchMock = stubFetch(async () => jsonError('NO_HTML_SNAPSHOT', 'no outputs', 404));
 

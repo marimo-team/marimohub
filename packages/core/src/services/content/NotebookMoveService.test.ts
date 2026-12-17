@@ -520,6 +520,14 @@ describe('NotebookMoveService', () => {
 		expect(await moveRecord(bucket, notebook.id)).toBeNull();
 	});
 
+	it('removes the completed move record when the destination project is purged', async () => {
+		const { bucket, services, to, notebook, input } = await setup();
+		await services.moves.move(input);
+		await services.projects.deleteProject(to.id, ACTOR);
+		await services.projects.hardDeleteProject(to.id);
+		expect(await moveRecord(bucket, notebook.id)).toBeNull();
+	});
+
 	it('requests fresh crawls for both projects in the publishing snapshot write', async () => {
 		const { services, from, to, input } = await setup();
 		await services.moves.move(input);

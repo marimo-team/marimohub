@@ -666,6 +666,48 @@ describe('NotebookService', () => {
 			);
 		});
 
+		it('keeps the notebook readable when the catalog commits but its response is lost', async () => {
+			const put = bucket.put.bind(bucket);
+			const lost = new Error('lost response');
+			const spy = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await put(key, value, options);
+				if (key === paths.catalog) {
+					spy.mockRestore();
+					throw lost;
+				}
+				return result;
+			});
+
+			try {
+				await notebooks.createNotebook(
+					projectId,
+					{ title: 'New', description: '', code: 'x = 1' },
+					ACTOR,
+				);
+			} catch (error) {
+				expect(error).toBe(lost);
+			}
+			const [entry] = await notebooks.listNotebooks(projectId);
+			await expect(notebooks.getNotebookContent(projectId, entry.id)).resolves.toBe('x = 1');
+		});
+
+		it('rejects publication when the project is deleted while notebook files are staged', async () => {
+			const append = catalog.appendNotebookEntry.bind(catalog);
+			vi.spyOn(catalog, 'appendNotebookEntry').mockImplementationOnce(async (...args) => {
+				await projects.deleteProject(projectId, ACTOR);
+				return append(...args);
+			});
+
+			await expect(
+				notebooks.createNotebook(
+					projectId,
+					{ title: 'New', description: '', code: 'x = 1' },
+					ACTOR,
+				),
+			).rejects.toThrow(NotFoundError);
+			expect(await notebooks.listNotebooks(projectId)).toEqual([]);
+		});
+
 		it('rolls back content blobs when the catalog write fails', async () => {
 			const before = (await listAllKeys(bucket, '')).sort();
 			vi.spyOn(catalog, 'mutateSnapshot').mockRejectedValueOnce(new Error('catalog boom'));
@@ -4020,6 +4062,23 @@ describe('NotebookService', () => {
 			expect(
 				(await catalog.getCurrentSnapshot()).projects[0].notebooks.map((notebook) => notebook.id),
 			).toEqual([ids[1]]);
+		});
+
+		it('purges a soft-deleted notebook even if the delete failed to update the catalog', async () => {
+			const notebook = await notebooks.createNotebook(
+				projectId,
+				{ title: 'Doomed', description: '', code: 'v1' },
+				ACTOR,
+			);
+			vi.spyOn(catalog, 'updateNotebookEntry').mockRejectedValueOnce(new Error('catalog offline'));
+			await expect(notebooks.deleteNotebook(projectId, notebook.id, ACTOR)).rejects.toThrow(
+				'catalog offline',
+			);
+			expect((await notebooks.getNotebookMeta(projectId, notebook.id)).status).toBe('deleted');
+
+			const restarted = new NotebookService(bucket, catalog);
+			expect((await restarted.sweepDeletedNotebooks(0)).purged).toBe(1);
+			expect(await restarted.listNotebooks(projectId)).toEqual([]);
 		});
 
 		it('purges only soft-deleted notebooks past the grace period', async () => {

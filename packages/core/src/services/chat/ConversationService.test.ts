@@ -604,6 +604,51 @@ describe('ConversationService', () => {
 		expect(saved.continuation?.status).toBe('needs_review');
 	});
 
+	it('can continue normally after a reviewed task hits the context limit', async () => {
+		const service = new ConversationService(new MemoryBucket());
+		const { id } = await service.create(pid, alice);
+		await service.send(pid, alice, id, 'deploy', async (_messages, turn) => {
+			await turn.checkpoint({ type: 'tool_started', id: 'c1', name: 'run_job' });
+			return [text('Check the job outcome.')];
+		});
+		const reviewed = await service.resume(
+			pid,
+			alice,
+			id,
+			async (_messages, turn) => {
+				await turn.checkpoint({ type: 'paused', reason: 'context_limit' });
+				return [text('Reached the context limit.')];
+			},
+			{ acknowledgeUncertain: true },
+		);
+		expect(reviewed.continuation?.status).toBe('paused');
+		await expect(service.resume(pid, alice, id, answer('Done'))).resolves.toMatchObject({
+			messages: expect.arrayContaining([expect.objectContaining({ parts: [text('Done')] })]),
+		});
+	});
+
+	it('requires review when a runner disappears between a pause checkpoint and final save', async () => {
+		let now = Date.now();
+		const service = new ConversationService(new MemoryBucket(), () => now, {
+			leaseDurationMs: 60_000,
+		});
+		const { id } = await service.create(pid, alice);
+		const held = heldTurn();
+		const stale = service.send(pid, alice, id, 'deploy', held.complete);
+		const turn = await held.entered;
+		await turn.checkpoint({ type: 'tool_started', id: 'c1', name: 'run_job' });
+		await turn.checkpoint({ type: 'paused', reason: 'tool_limit' });
+		now += 61_000;
+		const recovered = await service.get(pid, alice, id);
+		held.release.resolve([text('late answer')]);
+		await expect(stale).rejects.toBeInstanceOf(PreconditionFailedError);
+		expect(recovered.continuation).toMatchObject({
+			status: 'needs_review',
+			unresolved_calls: [{ name: 'run_job' }],
+		});
+		expect(recovered.pending).toBeUndefined();
+	});
+
 	it('keeps acknowledged uncertain calls listed when the resumed turn fails too', async () => {
 		const service = new ConversationService(new MemoryBucket());
 		const created = await service.create(pid, alice);
