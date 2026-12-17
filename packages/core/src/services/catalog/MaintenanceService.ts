@@ -1,3 +1,4 @@
+import { retentionCutoff } from './retentionCursor';
 import { isRecord } from '../../internal/validation';
 import { z } from 'zod';
 import { mapWithConcurrency } from '../../concurrency';
@@ -24,6 +25,7 @@ const SNAPSHOT_CURSOR_KEY = '_system/snapshot-expiry-cursor.json';
 const SnapshotKeySchema = z.string().startsWith(paths.snapshotsPrefix);
 export const SnapshotExpiryCursorSchema = z.object({
 	after: SnapshotKeySchema.optional(),
+	continuation: z.string().min(1).optional(),
 	cutoff: z.number(),
 	retentionMs: z.number().nonnegative(),
 	keepLast: z.number().int().nonnegative(),
@@ -49,28 +51,15 @@ export class MaintenanceService {
 		private readonly metrics: Metrics = noopMetrics,
 	) {}
 
-	/**
-	 * Delete immutable index snapshots older than the retention window, keeping a
-	 * floor of the most recent `keepLast`.
-	 *
-	 * INVARIANT (corruption safety): the snapshot named by `catalog.json`
-	 * (current) and its `previous_snapshot_id` are NEVER candidates for deletion,
-	 * so retention can never orphan the live pointer. Snapshot IDs are random
-	 * (`snap-…`), not time-sortable, so recency is taken from each object's
-	 * `uploaded` timestamp — never from key ordering.
-	 */
+	/** Keep both catalog pointers and the newest keepLast snapshots by upload time. */
 	async expireSnapshots(opts?: ExpireSnapshotsOptions): Promise<number> {
 		const retentionMs = opts?.retentionMs ?? DEFAULT_SNAPSHOT_RETENTION_MS;
 		const keepLast = opts?.keepLast ?? DEFAULT_KEEP_LAST;
 		const pageSize = opts?.pageSize ?? 500;
 		const maxPages = opts?.maxPages ?? 10;
-		if (
-			!Number.isFinite(retentionMs) ||
-			retentionMs < 0 ||
-			!Number.isInteger(keepLast) ||
-			keepLast < 0
-		)
-			throw new RangeError('Snapshot retention and keepLast must be nonnegative');
+		const scanCutoff = retentionCutoff(retentionMs);
+		if (!Number.isInteger(keepLast) || keepLast < 0)
+			throw new RangeError('keepLast must be a nonnegative integer');
 		if (![pageSize, maxPages].every((value) => Number.isInteger(value) && value > 0))
 			throw new RangeError('Snapshot pageSize and maxPages must be positive integers');
 
@@ -87,9 +76,13 @@ export class MaintenanceService {
 				if (!(error instanceof SyntaxError)) throw error;
 			}
 		}
-		if (!cursor?.after || cursor.retentionMs !== retentionMs || cursor.keepLast !== keepLast) {
+		if (
+			(!cursor?.after && !cursor?.continuation) ||
+			cursor.retentionMs !== retentionMs ||
+			cursor.keepLast !== keepLast
+		) {
 			cursor = {
-				cutoff: Date.now() - retentionMs,
+				cutoff: scanCutoff,
 				retentionMs,
 				keepLast,
 				recent: [],
@@ -103,6 +96,7 @@ export class MaintenanceService {
 			const listing = await this.bucket.list({
 				prefix: paths.snapshotsPrefix,
 				startAfter: cursor.after,
+				cursor: cursor.continuation,
 				limit: pageSize,
 			});
 			const catalogObj = await this.bucket.get(paths.catalog);
@@ -151,7 +145,9 @@ export class MaintenanceService {
 			}
 			cursor = {
 				...cursor,
-				after: listing.truncated ? objects.at(-1)!.key : undefined,
+				after: listing.truncated ? (objects.at(-1)?.key ?? cursor.after) : undefined,
+				// A truncated page may have no surviving keys to use as a lower bound.
+				continuation: listing.truncated && objects.length === 0 ? listing.cursor : undefined,
 				recent: candidates.slice(0, keepLast),
 				count: cursor.count + objects.length - expired.length,
 				bytes:
@@ -187,7 +183,7 @@ export class MaintenanceService {
 	 */
 	async pruneEvents(opts?: PruneEventsOptions): Promise<number> {
 		const retentionMs = opts?.retentionMs ?? DEFAULT_EVENT_RETENTION_MS;
-		const cutoff = Date.now() - retentionMs;
+		const cutoff = retentionCutoff(retentionMs);
 
 		const delimitedPrefixes = await listAllPrefixes(this.bucket, paths.eventsPrefix);
 

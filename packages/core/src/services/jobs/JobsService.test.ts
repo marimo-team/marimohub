@@ -1,3 +1,4 @@
+import { loseNextPutResponse } from '../../testing/loseNextPutResponse';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	NotFoundError,
@@ -240,6 +241,56 @@ describe('JobsService', () => {
 	describe('unhappy paths', () => {
 		afterEach(() => {
 			vi.restoreAllMocks();
+		});
+
+		it('keeps the job cap in sync with listed jobs after a lost create acknowledgement', async () => {
+			const lost = loseNextPutResponse(env.bucket, paths.catalog);
+			const limits = { maxPerNotebook: 1 };
+			await env.jobs
+				.createJob(pid, nid, { name: 'nightly' }, ACTOR, limits)
+				.catch((error: unknown) => {
+					expect(error).toBe(lost);
+				});
+			if ((await env.jobs.listJobs(pid, nid)).length === 0) {
+				await env.jobs.createJob(pid, nid, { name: 'replacement' }, ACTOR, limits);
+			}
+			expect(await env.jobs.listJobs(pid, nid)).toHaveLength(1);
+		});
+
+		it('keeps the schedule index consistent after a lost update acknowledgement', async () => {
+			const job = await env.jobs.createJob(
+				pid,
+				nid,
+				{ name: 'nightly', schedule: { cron: '0 6 * * *', timezone: 'UTC' } },
+				ACTOR,
+			);
+			const lost = loseNextPutResponse(env.bucket, paths.catalog);
+			await env.jobs
+				.updateJob(pid, nid, job.id, { enabled: false }, ACTOR)
+				.catch((error: unknown) => {
+					expect(error).toBe(lost);
+				});
+
+			const head = await env.jobs.getJob(pid, nid, job.id);
+			const snapshot = await env.catalog.getCurrentSnapshot();
+			expect([...indexedJobs(snapshot)].map(({ entry }) => entry)).toEqual([jobIndexEntry(head)]);
+		});
+
+		it('allows a notebook move after losing the acknowledgement of a job head deletion', async () => {
+			const job = await env.jobs.createJob(pid, nid, { name: 'nightly' }, ACTOR);
+			await env.jobs.beginDelete(pid, nid, job.id, ACTOR);
+			const head = paths.project(pid).notebook(nid).job(job.id).head;
+			const remove = env.bucket.delete.bind(env.bucket);
+			vi.spyOn(env.bucket, 'delete').mockImplementation(async (keys) => {
+				await remove(keys);
+				if (keys === head) throw new Error('delete response lost');
+			});
+			await env.jobs.finishDelete(pid, nid, job.id).catch((error: unknown) => {
+				expect(error).toHaveProperty('message', 'delete response lost');
+			});
+
+			await expect(env.jobs.getJob(pid, nid, job.id)).rejects.toBeInstanceOf(NotFoundError);
+			await expect(env.jobs.assertReadyForMove(pid, nid)).resolves.toBeUndefined();
 		});
 
 		it('skips a corrupt definition when listing and logs it', async () => {

@@ -61,7 +61,7 @@ import {
 	listAllPrefixes,
 	scanBucketRecords,
 } from '../catalog/storage';
-import { occurrenceKeyToInstant } from './cron';
+import { occurrenceKey, occurrenceKeyToInstant } from './cron';
 import { isTerminalRunStatus, nextRunStatus } from './runState';
 import type { RunEvent } from './runState';
 
@@ -891,17 +891,37 @@ export class JobRunService {
 			(await putIfAbsent(this.bucket, key, JSON.stringify(occurrence)))
 		)
 			return { claimed: true };
+		return { claimed: false, existing: await this.readOccurrence(key) };
+	}
+
+	private async readOccurrence(key: string): Promise<JobOccurrence | null> {
 		const existing = await this.bucket.get(key);
-		if (!existing) return { claimed: false, existing: null };
+		if (!existing) return null;
 		try {
-			return { claimed: false, existing: await readStored(JobOccurrenceSchema, existing, key) };
+			return await readStored(JobOccurrenceSchema, existing, key);
 		} catch (err) {
 			logOperationalError(
 				'corrupt_job_occurrence_ignored',
 				{ operation: 'job.occurrence.read', object: key },
 				err,
 			);
-			return { claimed: false, existing: null };
+			return null;
+		}
+	}
+
+	async *incompleteOccurrences(job: JobDefinition, from: number, before: number) {
+		const path = paths.project(job.project_id).notebook(job.notebook_id).job(job.id);
+		const prefix = path.occurrencesPrefix;
+		const startAfter = path.occurrence(occurrenceKey(from - 1));
+		for await (const page of iterateBucketPages(this.bucket, { prefix, startAfter })) {
+			for (const { key } of page.objects) {
+				const instant = occurrenceKeyToInstant(key.slice(prefix.length).replace(/\.json$/, ''));
+				if (instant === null || instant < from) continue;
+				if (instant >= before) return;
+				const claim = await this.readOccurrence(key);
+				if (claim && !(await this.runExists(job.project_id, job.notebook_id, job.id, claim.run_id)))
+					yield { instant, claim };
+			}
 		}
 	}
 

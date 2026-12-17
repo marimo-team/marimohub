@@ -23,7 +23,8 @@ export function NotebookPane({
 	onChange: (notebookId: string | null) => Promise<unknown>;
 	onClose: () => void;
 }) {
-	const [choice, setChoice] = useState(workingNotebook ?? notebooks[0]?.id ?? '');
+	const [selectedId, setSelectedId] = useState(workingNotebook);
+	const choice = notebooks.find(({ id }) => id === selectedId)?.id ?? notebooks[0]?.id ?? '';
 	const [choosing, setChoosing] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const current = notebooks.find((notebook) => notebook.id === workingNotebook);
@@ -43,7 +44,7 @@ export function NotebookPane({
 		}
 	};
 	const startChoosing = () => {
-		setChoice(workingNotebook ?? notebooks[0]?.id ?? '');
+		setSelectedId(workingNotebook);
 		setChoosing(true);
 	};
 	const picker = (
@@ -66,7 +67,7 @@ export function NotebookPane({
 					<select
 						aria-label="Notebook to open"
 						value={choice}
-						onChange={(event) => setChoice(event.target.value)}
+						onChange={(event) => setSelectedId(event.target.value)}
 						className="w-full max-w-xs rounded-md border bg-background px-2.5 py-1.5 text-[13px] max-md:min-h-11"
 					>
 						{notebooks.map((notebook) => (

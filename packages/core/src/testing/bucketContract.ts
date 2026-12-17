@@ -277,6 +277,19 @@ export function bucketContract(
 			expect(result.objects.map((object) => object.key)).toEqual(['sa/c']);
 		});
 
+		it('gives the page cursor precedence over startAfter', async () => {
+			for (const key of ['resume/a', 'resume/b', 'resume/c']) await bucket.put(key, 'x');
+			const options = { prefix: 'resume/', limit: 1 };
+			const first = await bucket.list(options);
+			expect(first.cursor).toBeDefined();
+			const second = await bucket.list({
+				...options,
+				cursor: first.cursor,
+				startAfter: 'resume/b',
+			});
+			expect(second.objects.map(({ key }) => key)).toEqual(['resume/b']);
+		});
+
 		it('paginates a delimited listing larger than the limit to completion', async () => {
 			for (const key of ['dp/a/1', 'dp/a/2', 'dp/b/1', 'dp/c/1', 'dp/d/1', 'dp/top']) {
 				await bucket.put(key, 'x');

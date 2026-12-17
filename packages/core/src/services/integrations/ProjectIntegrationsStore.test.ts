@@ -1,3 +1,4 @@
+import { loseNextPutResponse } from '../../testing/loseNextPutResponse';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
@@ -1281,6 +1282,52 @@ describe('ProjectIntegrationsStore', () => {
 	});
 
 	describe('name uniqueness claims', () => {
+		it('does not restore a duplicate name when another create races a rename rollback', async () => {
+			const store = makeStore(bucket);
+			const input = { kind: 'echo', name: 'prod', config: { token: 'old' } };
+			const created = await store.create(pid, input, ACTOR);
+			const nextVersion = paths.project(pid).integration(created.id).version(2);
+			const put = bucket.put.bind(bucket);
+			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				if (key !== nextVersion) return put(key, value, options);
+				writes.mockRestore();
+				await makeStore(bucket)
+					.create(pid, input, ACTOR)
+					.catch((error: unknown) => {
+						expect(error).toBeInstanceOf(ValidationError);
+					});
+				throw new UnavailableError('version write failed');
+			});
+
+			await expect(
+				store.update(pid, created.id, { name: 'stage', config: { token: 'new' } }, ACTOR),
+			).rejects.toThrow('version write failed');
+			const names = (await store.list(pid)).map((entry) => entry.name);
+			expect(names).toEqual([...new Set(names)]);
+		});
+
+		it('keeps a combined rename and config edit atomic when the first head response is lost', async () => {
+			const store = makeStore(bucket);
+			const created = await store.create(
+				pid,
+				{ kind: 'echo', name: 'prod', config: { token: 'old' } },
+				ACTOR,
+			);
+			const head = paths.project(pid).integration(created.id).head;
+			const lost = loseNextPutResponse(bucket, head, new UnavailableError('rename response lost'));
+
+			await store
+				.update(pid, created.id, { name: 'stage', config: { token: 'new' } }, ACTOR)
+				.catch((error: unknown) => {
+					expect(error).toBe(lost);
+				});
+			const detail = await makeStore(bucket).get(pid, created.id);
+			expect([
+				['prod', 1],
+				['stage', 2],
+			]).toContainEqual([detail.name, detail.current_version]);
+		});
+
 		it('concurrent same-name creates: exactly one wins, the loser leaves no objects', async () => {
 			const store = makeStore(bucket);
 			const results = await Promise.allSettled([

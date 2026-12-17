@@ -1,3 +1,4 @@
+import { loseNextPutResponse } from '../../testing/loseNextPutResponse';
 import { APP_PRESENCE_PERSIST_INTERVAL_MS } from '../../constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -759,6 +760,61 @@ describe('app pool admission and lifecycle', () => {
 			]);
 		},
 	);
+
+	it('releases a new visit slot when the session read after admission fails', async () => {
+		policy.maxVisitsPerSession = 2;
+		policy.maxSessionsPerVersion = 1;
+		const first = await ready(await admit());
+		const failure = new UnavailableError('session unavailable');
+		const getSession = sessions.getSession.bind(sessions);
+		vi.spyOn(sessions, 'getSession')
+			.mockImplementationOnce(getSession)
+			.mockRejectedValueOnce(failure);
+		await expect(
+			pool.admit({
+				projectId: pid,
+				notebookId: nid,
+				userId: UserId.parse('bob'),
+				versionId: v1,
+				visitId: 'tab',
+				startupMs: 900_000,
+				readSession: true,
+			}),
+		).rejects.toBe(failure);
+		await expect(admit('carol')).resolves.toMatchObject({
+			member: { session_id: first.member.session_id },
+		});
+	});
+
+	it('preserves reconnect grace when the post-admission source check fails', async () => {
+		const first = await ready(await admit());
+		await depart(first);
+		await ready(await admit('bob', v2));
+		const sourceKey = paths.project(pid).notebook(nid).source;
+		const get = bucket.get.bind(bucket);
+		const failure = new UnavailableError('source unavailable');
+		let reads = 0;
+		vi.spyOn(bucket, 'get').mockImplementation(async (key) => {
+			if (key === sourceKey && ++reads === 2) throw failure;
+			return get(key);
+		});
+
+		await expect(admit('alice', v2)).rejects.toBe(failure);
+		now += 1;
+		const retry = await admit('alice', v2);
+		expect(retry.member.session_id).toBe(first.member.session_id);
+	});
+
+	it('allows provisioning on retry after the reservation commits but its response is lost', async () => {
+		policy.maxSessionsPerVersion = 1;
+		const lost = loseNextPutResponse(bucket, paths.appPool(pid, nid));
+
+		const admission = await admit().catch((error: unknown) => {
+			expect(error).toBe(lost);
+			return admit();
+		});
+		expect(admission.kind).toBe('reserve');
+	});
 
 	it('preserves a newer assignment when stale admission compensation loses a race', async () => {
 		const first = await ready(await admit());

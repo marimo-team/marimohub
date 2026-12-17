@@ -56,6 +56,17 @@ describe('MaintenanceLock', () => {
 		expect(get).toHaveBeenCalledOnce();
 	});
 
+	it('does not start work on a delayed acquisition after another replica takes over', async () => {
+		const put = bucket.put.bind(bucket);
+		vi.spyOn(bucket, 'put').mockImplementationOnce(async (...args) => {
+			const result = await put(...args);
+			clock.set(1001);
+			expect(await new MaintenanceLock(bucket).acquire('B', 3000)).toBe(true);
+			return result;
+		});
+		expect(await lock.acquire('A', 1000)).toBe(false);
+	});
+
 	it('acquires a free lease', async () => {
 		expect(await lock.acquire('A', 1000)).toBe(true);
 		expect(await bucket.get(paths.maintenanceLock)).not.toBeNull();

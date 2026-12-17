@@ -331,6 +331,20 @@ describe('ChatPage', () => {
 	});
 
 	describe('notebook pane', () => {
+		it('submits the visible choice when the saved notebook is missing from the picker', async () => {
+			const { user, writes } = setup({ route: saved, workingNotebook: 'notebook-removed' });
+			await user.click(await screen.findByRole('button', { name: 'Change' }));
+			const picker = screen.getByRole('combobox', { name: 'Notebook to open' });
+			expect(picker).toHaveDisplayValue('Sales report');
+			await user.click(screen.getByRole('button', { name: 'Open notebook' }));
+
+			await waitFor(() => expect(writes).toHaveLength(1));
+			expect(writes[0]).toMatchObject({
+				method: 'PATCH',
+				body: { working_notebook: 'notebook-1' },
+			});
+		});
+
 		it('keeps the starting screen for an existing chat with no messages', async () => {
 			const { user, writes } = setup({
 				route: saved,
@@ -359,6 +373,23 @@ describe('ChatPage', () => {
 			await user.click(screen.getByRole('button', { name: 'Open notebook' }));
 			await screen.findByRole('button', { name: 'Hide notebook Sales report' });
 			expect(textbox()).toHaveValue('Explain this notebook');
+		});
+
+		it('does not show a late notebook chat creation error in another conversation', async () => {
+			const pending = deferred<Response>();
+			const { user, writes } = setup({
+				createResponse: pending.promise,
+				detailResponse: (cid) => jsonOk({ conversation: { ...record, id: cid } }),
+			});
+			await user.click(await screen.findByRole('button', { name: 'Add context' }));
+			await user.click(screen.getByRole('menuitem', { name: 'Open notebook beside chat' }));
+			await waitFor(() => expect(writes).toHaveLength(1));
+			await user.click(screen.getByRole('button', { name: 'Switch conversation' }));
+			await screen.findByText('Persisted project findings');
+
+			await act(async () => pending.resolve(jsonError('UNAVAILABLE', 'Notebook chat failed')));
+			expect(screen.getByTestId('location')).toHaveTextContent('conversation=conversation-2');
+			expect(screen.queryByText('Notebook chat failed')).not.toBeInTheDocument();
 		});
 
 		it('keeps the draft and reports a failure to open a notebook chat', async () => {

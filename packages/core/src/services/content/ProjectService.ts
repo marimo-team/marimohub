@@ -9,6 +9,7 @@ import { WorkingBranchStore } from './workingBranchRecords';
 import { readFsSnapshot } from './filesystemSnapshots';
 import { PROJECT_ACCESS_VERSION } from './projectAccess';
 import type { MigrationBatch, MigrationContext } from '../catalog/MigrationService';
+import { removeCompletedNotebookMove } from './notebookMoveRecord';
 import { ResumableUploads } from './ResumableUploads';
 import { cachedRead } from '../../async';
 import { MetadataCache } from './metadataCache';
@@ -478,7 +479,12 @@ export class ProjectService {
 						preparedEtag = existing.etag;
 					}
 				},
-				compensate: requestedId ? undefined : () => this.bucket.delete(key),
+				compensate: requestedId
+					? undefined
+					: async () => {
+							if (!(await this.catalog.getCurrentSnapshotEntry()).byProjectId.has(id))
+								await this.bucket.delete(key);
+						},
 			})
 			.step('catalog', () =>
 				this.catalog.mutateSnapshot(
@@ -1078,16 +1084,14 @@ export class ProjectService {
 				);
 			}
 		};
-		const snapshot = written
-			? await this.catalog.updateProjectEntry(
-					'project.delete',
-					actor,
-					id,
-					async (entry) =>
-						(await loadProjectCatalogPatch(this.bucket, id, entry)) ??
-						projectCatalogPatch(updated, entry),
-				)
-			: null;
+		const snapshot = await this.catalog.updateProjectEntry(
+			'project.delete',
+			actor,
+			id,
+			async (entry) =>
+				(await loadProjectCatalogPatch(this.bucket, id, entry)) ??
+				projectCatalogPatch(updated, entry),
+		);
 
 		await this.retireAppPoolsForDeletion(id);
 		await new WorkingBranchStore(this.bucket).retireProject(id);
@@ -1095,7 +1099,7 @@ export class ProjectService {
 		await this.deepLinks.releaseProject(id).catch((error: unknown) => {
 			logOperationalError('deep_links.cleanup_failed', { operation: 'releaseProject' }, error);
 		});
-		return snapshot ? { project: updated, mutationId: snapshot.snapshot_id } : null;
+		return written ? { project: updated, mutationId: snapshot.snapshot_id } : null;
 	}
 
 	private async retireAppPoolsForDeletion(projectId: ProjectId): Promise<void> {
@@ -1149,9 +1153,11 @@ export class ProjectService {
 		await deleteByPrefix(this.bucket, paths.jobDeletionClaimsForProject(id));
 
 		const notebooks = await listAllPrefixes(this.bucket, `projects/${id}/notebooks/`);
-		await mapWithConcurrency(notebooks, BUCKET_SCAN_CONCURRENCY, (prefix) =>
-			new ResumableUploads(this.bucket, `${prefix}uploads/`).cancelAll(),
-		);
+		await mapWithConcurrency(notebooks, BUCKET_SCAN_CONCURRENCY, async (prefix) => {
+			const notebookId = prefix.split('/').at(-2);
+			if (NotebookId.is(notebookId)) await removeCompletedNotebookMove(this.bucket, id, notebookId);
+			await new ResumableUploads(this.bucket, `${prefix}uploads/`).cancelAll();
+		});
 		await new ResumableUploads(this.bucket, paths.project(id).objectUploadsPrefix).cancelAll();
 		const prefix = paths.project(id).meta.replace(/project\.json$/, '');
 		for (let page = 0; ; page++) {

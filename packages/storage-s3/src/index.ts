@@ -569,7 +569,7 @@ export class S3Storage implements Bucket {
 					Prefix: options?.prefix,
 					Delimiter: options?.delimiter,
 					MaxKeys: options?.limit,
-					StartAfter: options?.startAfter,
+					StartAfter: options?.cursor ? undefined : options?.startAfter,
 					ContinuationToken: options?.cursor,
 				}),
 				{ abortSignal },

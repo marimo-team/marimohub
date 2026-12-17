@@ -301,8 +301,7 @@ describe('session MCP tools', () => {
 					response = result;
 				});
 			try {
-				await vi.advanceTimersByTimeAsync(0);
-				expect(waitForPort).toHaveBeenCalledOnce();
+				await vi.waitFor(() => expect(waitForPort).toHaveBeenCalledOnce());
 				const starting = await deps.services.sessions.listSessions();
 				expect(starting).toHaveLength(1);
 				expect(starting[0]).toMatchObject({ status: 'starting', sandbox_id: expect.any(String) });
@@ -394,8 +393,7 @@ describe('session MCP tools', () => {
 						launch: true,
 					},
 				});
-				await vi.advanceTimersByTimeAsync(0);
-				expect(bootstrapKernel).toHaveBeenCalledOnce();
+				await vi.waitFor(() => expect(bootstrapKernel).toHaveBeenCalledOnce());
 				const heartbeats = heartbeat.mock.calls.length;
 				controller.abort();
 				expect(await pending).toMatchObject({

@@ -25,7 +25,7 @@ import { sha256Hex } from '../../internal/sha256';
 import { deferOrAwait } from '../../ports/backgroundWork';
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import { copyMoveObject, copyMovePrefix, moveJson } from './moveObjects';
-import { assertNotMoving, readNotebookMove } from './notebookMoveRecord';
+import { assertNotMoving, removeCompletedNotebookMove } from './notebookMoveRecord';
 import { fileParts, putStreamFile, readWorkspaceBytes } from './streamFile';
 import { ResumableUploads } from './ResumableUploads';
 import type { WorkspaceLimits } from '../../integrations/remoteWorkspace';
@@ -107,6 +107,7 @@ import type { ResourceSecurityLabels } from '../../securityLabels';
 import type {
 	Session,
 	FsSnapshot,
+	NotebookCreateFields,
 	NotebookMeta,
 	PublicNotebookEntry,
 	Snapshot,
@@ -121,7 +122,7 @@ import { projectsById } from '../catalog/snapshotCache';
 import { mutateObject, mutateObjectWithOutcome } from '../catalog/cas';
 import {
 	buildNotebookEntry,
-	buildNotebookMeta,
+	buildNotebookMetadata,
 	buildVersion,
 	localSource,
 	notebookCatalogPatch,
@@ -175,18 +176,9 @@ interface WorkspaceStream {
 	open: () => AsyncIterable<Uint8Array>;
 }
 
-export interface CreateNotebookInput {
-	title: string;
-	description: string;
+export interface CreateNotebookInput extends NotebookCreateFields {
 	code: string;
-	tags?: string[];
-	readme?: string;
 	deps?: string;
-	runtime?: { python_version?: string; marimo_version?: string };
-	base_image?: string;
-	app_base_image?: string;
-	compute_profile?: string;
-	app_compute_profile?: string;
 	/** Explicit entrypoints opt local notebooks into full workspace persistence. */
 	entry_notebook?: string;
 	workspaceFiles?: { path: string; bytes: Uint8Array }[];
@@ -858,20 +850,13 @@ export class NotebookService {
 			}
 		}
 
-		const meta = buildNotebookMeta({
+		const { meta, readme } = await buildNotebookMetadata({
 			notebookId,
 			projectId,
 			actor,
 			now,
 			status: 'active',
-			title: input.title,
-			description: input.description,
-			tags: input.tags,
-			runtime: input.runtime,
-			baseImage: input.base_image,
-			appBaseImage: input.app_base_image,
-			computeProfile: input.compute_profile,
-			appComputeProfile: input.app_compute_profile,
+			input,
 			securityLabels,
 		});
 
@@ -903,7 +888,7 @@ export class NotebookService {
 				workspace.workspaceFile(file.path),
 				file.bytes,
 			]),
-			[nb.readme, input.readme ?? `# ${input.title}\n\n${input.description}\n`],
+			[nb.readme, readme],
 			[codeKey, input.code],
 			[workspace.workspaceFile('pyproject.toml'), input.deps ?? ''],
 			[ver.code, input.code],
@@ -952,6 +937,7 @@ export class NotebookService {
 			if (prepared) {
 				const stored = await readStored(NotebookMetaSchema, prepared, nb.meta);
 				meta.workspace_generation = stored.workspace_generation;
+				if (!stored.readme_sha256) delete meta.readme_sha256;
 				if (canonicalJson(meta) !== canonicalJson(stored))
 					throw new ConflictError('Notebook already exists');
 			}
@@ -969,12 +955,14 @@ export class NotebookService {
 							}),
 							...(streams.length > 0 ? [writeStreams] : []),
 						],
-						() =>
-							this.bucket.delete([
+						async () => {
+							if (await this.catalog.findNotebookEntry(projectId, notebookId)) return;
+							await this.bucket.delete([
 								nb.meta,
 								...files.map(([key]) => key),
 								...streams.map((file) => workspace.workspaceFile(file.path)),
-							]),
+							]);
+						},
 					),
 				)
 				.step('metadata', async () => {
@@ -1299,14 +1287,10 @@ export class NotebookService {
 			source,
 			existing.workspace_generation,
 		);
-		const [currentCode, currentDeps, readmeChanged] = await Promise.all([
+		const readmeChanged = input.readme !== undefined && input.readme !== (detail.readme ?? '');
+		const [currentCode, currentDeps] = await Promise.all([
 			updatingSource ? this.readNotebookCode(notebookId, source, codeKey) : undefined,
 			updatingSource ? this.readDeps(localDepsKey) : undefined,
-			input.readme !== undefined
-				? this.bucket
-						.get(nb.readme)
-						.then(async (object) => input.readme !== (object ? await object.text() : ''))
-				: false,
 		]);
 		let replacement: { code: string; deps: string } | undefined;
 		if (source.type === 'local' && currentCode !== undefined && currentDeps !== undefined) {
@@ -1333,6 +1317,10 @@ export class NotebookService {
 				replacement = { code, deps };
 			}
 		}
+		const readmeHash =
+			input.readme !== undefined && (readmeChanged || existing.readme_sha256)
+				? await sha256Hex(input.readme)
+				: undefined;
 		await assertWritable?.();
 		const updated = await mutateObject(
 			this.bucket,
@@ -1346,6 +1334,7 @@ export class NotebookService {
 				}
 				const next = {
 					...current,
+					readme_sha256: readmeHash ?? current.readme_sha256,
 					title: input.title ?? current.title,
 					description: input.description ?? current.description,
 					tags: input.tags ?? current.tags,
@@ -1755,10 +1744,7 @@ export class NotebookService {
 			);
 		try {
 			if (unchanged) {
-				const snapshot = await this.catalog.getCurrentSnapshotEntry();
-				const entry = snapshot.byProjectId
-					.get(projectId)
-					?.notebooks.find((notebook) => notebook.id === notebookId);
+				const entry = await this.catalog.findNotebookEntry(projectId, notebookId);
 				if (!entry) return;
 				// Metadata can advance while the catalog lookup is in flight.
 				const patch = await loadNotebookCatalogPatch(this.bucket, projectId, notebookId, entry);
@@ -2165,10 +2151,7 @@ export class NotebookService {
 		await this.bucket.delete(paths.appClaim(projectId, notebookId));
 		await this.bucket.delete(paths.editorClaim(projectId, notebookId));
 		await this.bucket.delete(paths.versionPruneCutoff(projectId, notebookId));
-		const move = await readNotebookMove(this.bucket, paths.notebookMove(notebookId));
-		// Only a completed record is the notebook's own; a pending move is another writer's.
-		if (move?.move.phase === 'complete' && move.move.destination === projectId)
-			await this.bucket.delete(paths.notebookMove(notebookId));
+		await removeCompletedNotebookMove(this.bucket, projectId, notebookId);
 		await deleteByPrefix(this.bucket, paths.jobOperationClaimsForNotebook(projectId, notebookId));
 		await deleteByPrefix(this.bucket, paths.jobDeletionClaimsForNotebook(projectId, notebookId));
 
@@ -2177,12 +2160,13 @@ export class NotebookService {
 		await deleteByPrefix(this.bucket, `${nb.base}/`);
 	}
 
-	private async sweepNotebookArtifacts(projects: Snapshot['projects']): Promise<void> {
+	private async sweepNotebookArtifacts(projects: Snapshot['projects']): Promise<boolean> {
+		let repaired = false;
 		const cursor = await readRetentionCursor(this.bucket, NOTEBOOK_GC_CURSOR_KEY);
 		const now = Date.now();
-		if (cursor.next_at !== undefined && cursor.next_at > now) return;
+		if (cursor.next_at !== undefined && cursor.next_at > now) return false;
 		const total = projects.reduce((count, project) => count + project.notebooks.length, 0);
-		if (total === 0) return;
+		if (total === 0) return false;
 		const batchSize = Math.ceil(total / GC_CYCLES_PER_DAY);
 		let preceding = 0;
 		function* notebooks() {
@@ -2190,7 +2174,7 @@ export class NotebookService {
 				for (const notebook of project.notebooks) {
 					const key = `${project.id}/${notebook.id}`;
 					if (key <= cursor.after) preceding++;
-					yield { projectId: project.id, notebookId: notebook.id, key };
+					yield { projectId: project.id, notebookId: notebook.id, status: notebook.status, key };
 				}
 			}
 		}
@@ -2202,7 +2186,24 @@ export class NotebookService {
 		await forEachWithConcurrency(
 			batch,
 			BUCKET_SCAN_CONCURRENCY,
-			async ({ projectId, notebookId }) => {
+			async ({ projectId, notebookId, status }) => {
+				// Repair interrupted deletes in the bounded rotation instead of scanning every head.
+				if (status !== 'deleted') {
+					const key = paths.project(projectId).notebook(notebookId).meta;
+					try {
+						const meta = await this.bucket.get(key);
+						if (meta && (await readStored(NotebookMetaSchema, meta, key)).status === 'deleted') {
+							await this.deleteNotebook(projectId, notebookId, SYSTEM_ACTOR);
+							repaired = true;
+						}
+					} catch (error) {
+						logOperationalError(
+							'notebook_delete_repair_failed',
+							{ operation: 'notebook.gc', object: key },
+							error,
+						);
+					}
+				}
 				await this.pruneVersions(projectId, notebookId, MAX_VERSIONS);
 				await this.workspace.sweepUploads(projectId, notebookId).catch((error: unknown) => {
 					logOperationalError(
@@ -2228,6 +2229,7 @@ export class NotebookService {
 			Math.max(cursor.next_at ?? now, now - Millis.hours(1)) +
 				Millis.days(1) / Math.ceil(total / batchSize),
 		);
+		return repaired;
 	}
 
 	/**
@@ -2249,7 +2251,7 @@ export class NotebookService {
 		const snapshot = await this.catalog.getCurrentSnapshot();
 		const now = Date.now();
 
-		const projects = snapshot.projects.filter((project) => project.status !== 'deleted');
+		let projects = snapshot.projects.filter((project) => project.status !== 'deleted');
 		await forEachWithConcurrency(projects, BUCKET_SCAN_CONCURRENCY, async (project) => {
 			await new ResumableUploads(this.bucket, paths.project(project.id).objectUploadsPrefix)
 				.sweep()
@@ -2268,7 +2270,10 @@ export class NotebookService {
 				);
 			});
 		});
-		await this.sweepNotebookArtifacts(projects);
+		if (await this.sweepNotebookArtifacts(projects))
+			projects = (await this.catalog.getCurrentSnapshot()).projects.filter(
+				(project) => project.status !== 'deleted',
+			);
 		const expired = (nb: SnapshotNotebookEntry) =>
 			nb.status === 'deleted' && now - Date.parse(nb.updated_at) >= retentionMs;
 		if (!projects.some((project) => project.notebooks.some(expired)))

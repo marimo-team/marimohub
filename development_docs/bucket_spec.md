@@ -1025,7 +1025,13 @@ result, a copied envelope cannot decrypt at a different path. A copy decrypts
 and encrypts each managed value for its destination. It keeps reference markers
 unchanged. The store rejects secret boxes outside registered secret fields.
 
-**The name claim** (`_names/{name}.json`, name URI-encoded) anchors "one instance per name" the same way the app claim anchors "one app per notebook": `{ integration_id, claimed_at }`, acquired via `acquireSingletonClaim` (create-if-absent, ETag-CAS replace when stale) and released by CAS-ing `integration_id` to the free marker `null`, never a bare delete. A staged create holds its name through publication. Competing creates can reclaim the name after the stage is fenced or removed. Readers see the new integration only after its owner publishes the head. A rename claims the new name (reverting the head on conflict, so a combined rename+config PATCH that loses commits nothing) and then frees the old; delete frees the name last. Sole writer: `ProjectIntegrationsStore`. `_names/` cannot collide with an instance directory (ids are always `intg-…`), and listings skip it.
+**Name claims** live at `_names/{name}.json` with a URI-encoded name.
+`ProjectIntegrationsStore` reserves each name with `acquireSingletonClaim`.
+A staged create holds its claim until publication or cleanup. A rename keeps
+the old name reserved in `rename_from` while it claims the new name. Only the
+matching `rename_token` can finish or roll back that rename. A successful
+rename releases the old name. Deletion releases the name last. Release sets
+`integration_id` to `null` by CAS so a delayed writer cannot erase a newer claim.
 
 **The organization tier** stores the same head, version, and name-claim records
 under `_system/integrations/`. `OrgIntegrationsStore` is the only writer, and
@@ -1127,13 +1133,11 @@ status. See
   `runs/{rid}/` prefixes. A live run (`MARIMOHUB_JOBS_LIVE_RUNS=on`) also carries
   `live: { workdir }` and an optional `reconnect_reference`, written by the
   `start` transition. They locate the sandbox for followers and hold no credential.
-- `occurrences/{key}.json` — create-if-absent, immutable. The key is the UTC
-  minute of the occurrence, so replicas with skewed clocks compute the same key
-  and collide on the conditional PUT: the fire-exactly-once anchor. A crash
-  between the claim and the run record leaves a claim naming a run that does
-  not exist; the next tick re-writes that record idempotently with the claimed
-  `run` or `skip` outcome (the claim is the commit point, the record write is
-  retryable).
+- `occurrences/{key}.json` — the first conditional PUT for a UTC minute
+  commits the run ID and the `run` or `skip` decision. If the scheduler stops
+  before writing `run.json`, it can repair the missing record within the
+  catch-up window, even after the next scheduled minute. It checks earlier
+  claims before applying the current minute's concurrency policy.
 - `run-index/{reverse-ulid}.json` — empty, create-if-absent history entries.
   Complementing each Crockford Base32 digit makes ascending object-key order
   equal newest-first run order, so a cursor page reads only that page's run
@@ -1269,83 +1273,48 @@ GET _system/snapshots/snap-7h2k9qm4xz7rp3w8.json
 
 ### 7.2 Read: Open a Notebook
 
-```
-// Step 1: Fetch metadata in parallel
-GET projects/{pid}/notebooks/{nid}/meta.json
-GET projects/{pid}/notebooks/{nid}/README.md
-GET projects/{pid}/notebooks/{nid}/source.json
+Read `meta.json`, `README.md` and `source.json` in parallel. When metadata
+includes `readme_sha256`, the detail endpoint sends the strong `updated_at`
+ETag only if the README matches that digest. This prevents a concurrent edit
+from assigning the same edit token to two different README bodies.
 
-// Step 2: Resolve code based on source.type
-if source.type === "local":
-  GET projects/{pid}/notebooks/{nid}/workspace/notebook.py
-if source.type === "git" and source.current_version_id === null:
-  return NOT_FOUND (the synced notebook has not been synced)
-if source.type === "git":
-  GET projects/{pid}/notebooks/{nid}/versions/{source.current_version_id}/workspace/{source.entry_notebook}
-```
+`source.json` selects the code to read.
 
-For a `git` source, `source.entry_notebook` is the validated notebook path from
-`source.json`, relative to `source.root_path`. A successful push confirms that
-this path exists in the immutable workspace before it updates
-`source.current_version_id`.
+- A local publication points to `versions/{current_version_id}/notebook.py`.
+  Without a publication, read the entry notebook from the active workspace.
+- A Git source points to `versions/{current_version_id}/workspace/{entry_notebook}`.
+  The entry path is relative to `root_path`. Until the first sync, code reads
+  return `NOT_FOUND`.
 
 ### 7.3 Write: Create or Update a Local Notebook
 
-Every write follows the same atomic sequence. Steps 1–2 are safe to retry independently. Step 5 is the commit.
+Creation stages the notebook files and metadata, then appends the notebook
+to an active project through `CatalogService.mutateSnapshot`. A catalog
+update reads the current pointer and snapshot, writes a new immutable
+snapshot, and swaps `_system/catalog.json` using the pointer's ETag.
 
-```
-// Step 1: Write notebook content files
-PUT projects/{pid}/notebooks/{nid}/meta.json
-PUT projects/{pid}/notebooks/{nid}/README.md
-PUT projects/{pid}/notebooks/{nid}/source.json
-PUT projects/{pid}/notebooks/{nid}/workspace/notebook.py       // local only
-PUT projects/{pid}/notebooks/{nid}/workspace/pyproject.toml
+- On a precondition failure, the writer can discard its unpublished snapshot
+  and retry against the latest catalog.
+- If the response is lost, the swap may have committed. The writer keeps the
+  snapshot. Creation checks the current catalog before removing staged files.
 
-// Step 2: Write immutable version snapshot
-PUT projects/{pid}/notebooks/{nid}/versions/{vid}/notebook.py
-PUT projects/{pid}/notebooks/{nid}/versions/{vid}/pyproject.toml
-PUT projects/{pid}/notebooks/{nid}/versions/{vid}/version.json
-
-// Step 3: Read catalog + current snapshot
-GET _system/catalog.json  →  save ETag as current_etag
-GET _system/snapshots/{current_snapshot_id}.json
-
-// Step 4: Write new snapshot
-PUT _system/snapshots/{new_snapshot_id}.json
-
-// Step 5: Atomic catalog swap (conditional PUT)
-PUT _system/catalog.json  If-Match: {current_etag}
-
-// If 412 Precondition Failed:
-//   DELETE _system/snapshots/{new_snapshot_id}.json   ← remove the orphan
-//   then retry from Step 3
-
-// Step 6: Write event object (best-effort, non-blocking)
-PUT _system/events/{today}/{event-id}.json
-```
-
-A Git sync uses a different content write. It stores the fetched or uploaded
-tree under a new `versions/{vid}/workspace/` prefix. Pull mode also stores Git
-metadata under `versions/{vid}/git/`. The sync then advances
-`source.current_version_id` with ETag CAS. See §4.6.
-
-> **Conflict Safety:** If two writers race on Step 5, one receives `412 Precondition Failed` and retries from Step 3. Steps 1–2 are idempotent — re-running them on retry is safe; the content files are already written before the conflict window opens. The loser also deletes the snapshot it wrote in Step 4 before retrying, so a failed attempt never leaves an orphan. Note that the content files in Step 1 are written _before and outside_ the conditional swap: two concurrent saves to the **same** notebook are last-writer-wins on the live `workspace/notebook.py`, while the immutable `versions/{vid}/` objects remain the authoritative per-version record.
+A local code or dependency edit writes an immutable version and publishes
+it by CAS on `source.json`. The catalog entry can be reconciled after that
+commit. Version pruning runs separately and protects the current version.
+A Git sync follows the same publication rule for the workspace described
+in §4.6. If publication fails, cleanup checks the source pointer before
+removing the staged version.
 
 ### 7.4 Delete: Remove a Notebook
 
-```
-// Step 1: Soft-delete — mark status: 'deleted' in new snapshot
-//   All objects remain intact for 30-day grace period
+Soft deletion marks `meta.json` as deleted and updates the catalog entry
+and project count. If the catalog update fails, the notebook's next turn
+in the daily artifact sweep repairs it. The grace period starts at the
+deletion timestamp in metadata.
 
-// Step 2: Atomic catalog swap (same as 7.3 Steps 3–5)
-
-// Step 3 (deferred, after grace period): Hard delete
-DELETE projects/{pid}/notebooks/{nid}/meta.json
-DELETE projects/{pid}/notebooks/{nid}/README.md
-DELETE projects/{pid}/notebooks/{nid}/source.json
-// + all workspace/* objects (notebook.py, pyproject.toml, any runtime files)
-// + all versions/{vid}/* objects
-```
+After the grace period (30 days by default), maintenance removes the
+notebook's files, versions and completed move record, then drops its
+catalog entry. Project cleanup handles notebooks in deleted projects.
 
 ---
 

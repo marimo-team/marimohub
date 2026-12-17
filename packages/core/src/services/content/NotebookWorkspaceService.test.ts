@@ -904,6 +904,38 @@ describe('NotebookWorkspaceService', () => {
 		}
 	});
 
+	it.each(['copy', 'createDirectory'] as const)(
+		'does not create children below a file written by a new lease holder during %s',
+		async (operation) => {
+			vi.useFakeTimers();
+			try {
+				const other = makeWorkspaceService(bucket).service;
+				const nb = paths.project(PROJECT_ID).notebook(NOTEBOOK_ID);
+				await bucket.put(nb.workspaceFile('source/data'), 'original');
+				const prefix = `${nb.workspaceFile('target')}/`;
+				const list = bucket.list.bind(bucket);
+				const spy = vi.spyOn(bucket, 'list').mockImplementation(async (options) => {
+					const page = await list(options);
+					if (options?.prefix === prefix) {
+						spy.mockRestore();
+						vi.setSystemTime(Date.now() + 3 * 60_000);
+						await other.write(PROJECT_ID, NOTEBOOK_ID, 'target', encode('new'), ACTOR, true);
+					}
+					return page;
+				});
+
+				const result =
+					operation === 'copy'
+						? service.copy(PROJECT_ID, NOTEBOOK_ID, 'source', 'target')
+						: service.createDirectory(PROJECT_ID, NOTEBOOK_ID, 'target');
+				await expect.soft(result).rejects.toThrow(ConflictError);
+				expect((await bucket.list({ prefix })).objects).toEqual([]);
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
 	it('renews the lease while copying and deleting many objects', async () => {
 		vi.useFakeTimers();
 		try {

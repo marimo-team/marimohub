@@ -1,3 +1,4 @@
+import { loseNextPutResponse } from '../../testing/loseNextPutResponse';
 import { z } from 'zod';
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
@@ -379,6 +380,18 @@ describe('ProjectService', () => {
 		it('defaults tags to empty array', async () => {
 			const project = await projects.createProject({ name: 'P', description: 'D' }, ACTOR);
 			expect(project.tags).toEqual([]);
+		});
+
+		it('keeps the project readable when the catalog commits but its response is lost', async () => {
+			const lost = loseNextPutResponse(bucket, paths.catalog);
+
+			try {
+				await projects.createProject({ name: 'New', description: '' }, ACTOR);
+			} catch (error) {
+				expect(error).toBe(lost);
+			}
+			const [entry] = await projects.listProjects();
+			await expect(projects.getProject(entry.id)).resolves.toMatchObject({ name: 'New' });
 		});
 
 		it('rolls back the project blob when the catalog write fails', async () => {
@@ -1397,6 +1410,16 @@ describe('ProjectService', () => {
 			const stored = await projects.getProject(created.id);
 			expect(stored.status).toBe('deleted');
 			expect(await listAllKeys(bucket, `projects/${created.id}/`)).not.toEqual([]);
+		});
+
+		it('hides the deleted project on retry after a failed catalog write', async () => {
+			const project = await projects.createProject({ name: 'Doomed', description: '' }, ACTOR);
+			failFinalProjection(catalog);
+			await expect(projects.deleteProject(project.id, ACTOR)).rejects.toThrow('projection failed');
+			expect((await projects.getProject(project.id)).status).toBe('deleted');
+
+			await projects.deleteProject(project.id, ACTOR);
+			expect(await projects.listProjects({ subject: SUBJECT })).toEqual([]);
 		});
 
 		it('is idempotent — a repeated delete is a no-op', async () => {

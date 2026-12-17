@@ -1,3 +1,4 @@
+import { sha256Hex } from '@marimo-hub/core/sha256';
 import { utcTimestamp } from '@marimo-hub/core/string-formats';
 import { UploadPartBody, UploadResponseSchema } from '../uploads';
 import { createRoute, z } from '@hono/zod-openapi';
@@ -1582,7 +1583,12 @@ app.openapi(getNotebook, async (c) => {
 		readme: detail.readme,
 		source: toPublicSource(detail.source),
 	};
-	c.header('ETag', etagFor(detail.meta.updated_at));
+	// A concurrent PATCH can expose the new metadata before its README is visible.
+	if (
+		!detail.meta.readme_sha256 ||
+		(detail.readme !== null && detail.meta.readme_sha256 === (await sha256Hex(detail.readme)))
+	)
+		c.header('ETag', etagFor(detail.meta.updated_at));
 	return c.json({ success: true, data }, 200);
 });
 

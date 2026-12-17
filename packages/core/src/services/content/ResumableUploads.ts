@@ -143,6 +143,48 @@ export class ResumableUploads {
 			status: 'uploading',
 			context,
 		};
+		try {
+			await this.reserve(record, maxBytes);
+			if (destination && input.size > 0 && this.bucket.multipart?.isolatedSessions) {
+				const { uploadId } = await this.bucket.multipart.create(
+					destination.key,
+					destination.options,
+				);
+				record.backend = { key: destination.key, id: uploadId, direct: true };
+			}
+			const key = this.key(record.id);
+			const body = JSON.stringify(record);
+			try {
+				await this.bucket.put(key, body, { onlyIfNotExists: true });
+			} catch (error) {
+				// Recover a lost acknowledgment before aborting a committed multipart session.
+				const stored = await this.bucket
+					.get(key)
+					.then((object) => object?.text())
+					.catch(() => null);
+				if (stored !== body) throw error;
+			}
+		} catch (error) {
+			if (record.backend) {
+				await this.bucket
+					.multipart!.abort(record.backend.key, record.backend.id)
+					.catch((cleanupError: unknown) => {
+						logOperationalError('upload_abort_failed', { upload_id: record.id }, cleanupError);
+					});
+			}
+			// The index write itself may have committed without an acknowledgment.
+			await this.release(record.id).catch((cleanupError: unknown) => {
+				logOperationalError(
+					'upload_admission_release_failed',
+					{ upload_id: record.id },
+					cleanupError,
+				);
+			});
+			throw error;
+		}
+		return uploadStatus(record);
+	}
+	private async reserve(record: UploadRecord, maxBytes: number) {
 		const indexKey = `${this.prefix}index.json`;
 		await withCasRetry(this.bucket, async (writer) => {
 			const head = await this.bucket.get(indexKey);
@@ -150,7 +192,7 @@ export class ResumableUploads {
 			const active = index.uploads.filter((upload) => upload.expires_at > Date.now());
 			if (
 				active.length >= MAX_ACTIVE_UPLOADS ||
-				active.reduce((sum, upload) => sum + upload.size, 0) + input.size > maxBytes
+				active.reduce((sum, upload) => sum + upload.size, 0) + record.size > maxBytes
 			)
 				throw new ResourceExhaustedError(
 					'Too many unfinished uploads; finish or cancel an upload first',
@@ -163,34 +205,6 @@ export class ResumableUploads {
 				head ? { onlyIfEtagMatches: head.etag } : { onlyIfNotExists: true },
 			);
 		});
-		try {
-			if (destination && input.size > 0 && this.bucket.multipart?.isolatedSessions) {
-				const { uploadId } = await this.bucket.multipart.create(
-					destination.key,
-					destination.options,
-				);
-				record.backend = { key: destination.key, id: uploadId, direct: true };
-			}
-			await this.bucket.put(this.key(record.id), JSON.stringify(record), { onlyIfNotExists: true });
-		} catch (error) {
-			if (record.backend) {
-				await this.bucket
-					.multipart!.abort(record.backend.key, record.backend.id)
-					.catch((cleanupError: unknown) => {
-						logOperationalError('upload_abort_failed', { upload_id: record.id }, cleanupError);
-					});
-			}
-			// A failed start never exposes its ID, even if storage committed the record.
-			await this.release(record.id).catch((cleanupError: unknown) => {
-				logOperationalError(
-					'upload_admission_release_failed',
-					{ upload_id: record.id },
-					cleanupError,
-				);
-			});
-			throw error;
-		}
-		return uploadStatus(record);
 	}
 	private async load(id: string) {
 		const key = this.key(id);
@@ -417,6 +431,7 @@ export class ResumableUploads {
 			const head = await this.bucket.get(key);
 			if (!head) return;
 			const index = await readStored(UploadIndexSchema, head, key);
+			if (!index.uploads.some((upload) => upload.id === id)) return;
 			await writer.put(
 				key,
 				JSON.stringify({ uploads: index.uploads.filter((upload) => upload.id !== id) }),

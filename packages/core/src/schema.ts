@@ -597,6 +597,8 @@ export const NotebookMetaSchema = z.object({
 	 * notebook inherits the project labels unchanged.
 	 */
 	security_labels: ResourceSecurityLabelsSchema.optional(),
+	/** Binds the detail ETag to the README, which lives in a separate object. */
+	readme_sha256: z.string().optional(),
 	/** Set while a cross-project move is in progress; the notebook is unreadable until cleared. */
 	move_id: z.string().optional(),
 	/** Selects the local workspace copied by the move that published this notebook. */
@@ -605,13 +607,25 @@ export const NotebookMetaSchema = z.object({
 
 export type NotebookMeta = z.infer<typeof NotebookMetaSchema>;
 
+export interface NotebookCreateFields {
+	title: string;
+	description: string;
+	tags?: string[];
+	readme?: string;
+	runtime?: Runtime;
+	base_image?: string;
+	app_base_image?: string;
+	compute_profile?: string;
+	app_compute_profile?: string;
+}
+
 export const PreviewRuntimeMetaSchema = NotebookMetaSchema.extend({
 	preview: NotebookMetaSchema.shape.preview.unwrap(),
 });
 
 export type PublicNotebookMeta = Omit<
 	NotebookMeta,
-	'schema_version' | 'preview' | 'move_id' | 'workspace_generation'
+	'schema_version' | 'preview' | 'move_id' | 'workspace_generation' | 'readme_sha256'
 >;
 export function toPublicNotebookMeta(meta: NotebookMeta): PublicNotebookMeta {
 	const {
@@ -619,6 +633,7 @@ export function toPublicNotebookMeta(meta: NotebookMeta): PublicNotebookMeta {
 		preview: _preview,
 		move_id: _move_id,
 		workspace_generation: _workspace_generation,
+		readme_sha256: _readme_sha256,
 		...rest
 	} = meta;
 	return rest;
@@ -911,6 +926,9 @@ export const IntegrationRecordSchema = z.looseObject({
 	kind: z.string(),
 	/** Instance name used to derive rendered paths and environment variables. */
 	name: z.string(),
+	/** The previous name remains reserved until this rename commits or rolls back. */
+	rename_from: z.string().optional(),
+	rename_token: z.string().optional(),
 	/** Disabled integrations are omitted from session rendering. */
 	enabled: z.boolean(),
 	current_version: z.number().int().positive(),

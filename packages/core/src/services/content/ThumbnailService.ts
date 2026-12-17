@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { Bucket } from '../../ports/bucket';
 import type { NotebookId, ProjectId, VersionId } from '../../ids';
 import { paths } from '../../paths';
-import { NotFoundError, PreconditionFailedError } from '../../errors';
+import { MoveInProgressError, NotFoundError, PreconditionFailedError } from '../../errors';
 import { ProjectSchema, readStored } from '../../schema';
 import { withCasRetry } from '../catalog/cas';
 import { listAllObjects } from '../catalog/storage';
@@ -13,6 +13,11 @@ import type { NotebookService } from './NotebookService';
 import { validateThumbnailPng } from './thumbnailPng';
 import { sha256Hex } from '../../internal/sha256';
 import { Millis } from '../../duration';
+
+// A cancelled move makes the original thumbnail visible again.
+function targetDeleted(error: unknown): boolean {
+	return error instanceof NotFoundError && !(error instanceof MoveInProgressError);
+}
 
 const ImageSchema = z.object({ id: z.uuid(), captured_at: utcTimestamp() });
 export const AutomaticThumbnailSchema = ImageSchema.extend({
@@ -120,7 +125,7 @@ export class ThumbnailService {
 		try {
 			await this.update(pid, nid, (record) => ({ ...record, custom: image }));
 		} catch (error) {
-			if (error instanceof NotFoundError)
+			if (targetDeleted(error))
 				await this.bucket.delete(paths.project(pid).notebook(nid).thumbnailImage(image.id));
 			throw error;
 		}
@@ -159,7 +164,7 @@ export class ThumbnailService {
 			await this.assertActive(pid, nid);
 		} catch (error) {
 			// A first publication can race the subtree wipe without an existing ETag to fence it.
-			if (error instanceof NotFoundError)
+			if (targetDeleted(error))
 				await this.bucket.delete(paths.project(pid).notebook(nid).thumbnail);
 			throw error;
 		}
@@ -286,6 +291,7 @@ export class ThumbnailService {
 			await this.checkPublication(pid, nid);
 			return true;
 		} catch (error) {
+			if (error instanceof MoveInProgressError) return false;
 			if (error instanceof PreconditionFailedError || error instanceof NotFoundError) {
 				keepImage = false;
 				return false;

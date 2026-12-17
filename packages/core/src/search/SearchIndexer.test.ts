@@ -12,7 +12,7 @@ import {
 } from '../testing/fixtures';
 import { AuthorizationService } from '../services/authorization/AuthorizationService';
 import { paths } from '../paths';
-import { createVersionId } from '../ids';
+import { createVersionId, NotebookId } from '../ids';
 import { NotebookSource } from './NotebookSource';
 import { SearchIndexer } from './SearchIndexer';
 import { SearchService } from './SearchService';
@@ -26,7 +26,11 @@ afterEach(() => {
 });
 const signal = () => new AbortController().signal;
 
-async function seed(projectCount: number, notebooksPerProject: number) {
+async function seed(
+	projectCount: number,
+	notebooksPerProject: number,
+	createId: (index: number) => NotebookId = () => NotebookId.create(),
+) {
 	const bucket = new MemoryBucket();
 	const services = createServices(bucket);
 	await services.catalog.initialize(searchOwner.id);
@@ -39,7 +43,7 @@ async function seed(projectCount: number, notebooksPerProject: number) {
 		await bucket.put(paths.project(project.id).meta, JSON.stringify(project));
 		const notebooks = [];
 		for (let j = 0; j < notebooksPerProject; j++) {
-			const notebook = makeNotebookMeta({ project_id: project.id });
+			const notebook = makeNotebookMeta({ id: createId(j), project_id: project.id });
 			const keys = paths.project(project.id).notebook(notebook.id);
 			await bucket.put(keys.meta, JSON.stringify(notebook));
 			await bucket.put(
@@ -224,6 +228,18 @@ it('reuses documents and vectors across pages but refreshes edited notebooks', a
 	expect(await step()).toBe(false);
 	expect(await step()).toBe(true);
 	expect(embed).not.toHaveBeenCalled();
+});
+
+it('indexes new notebooks after a full page of legacy notebook IDs', async () => {
+	const currentId = NotebookId.create();
+	const f = await seed(1, 26, (i) => (i < 25 ? NotebookId.parse(`nb_legacy_${i}`) : currentId));
+	const indexer = f.indexer();
+	const step = () => indexer.step(f.entries[0].id, f.source, signal());
+	expect(await step()).toBe(false);
+	expect(await step()).toBe(true);
+	const snapshot = (await f.snapshot())!;
+	expect(snapshot.partial).toBe(false);
+	expect(snapshot.documents.map((doc) => doc.id)).toContain(`${currentId}:notebook`);
 });
 
 it('uses the current catalog when a notebook is deleted between crawl pages', async () => {

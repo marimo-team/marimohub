@@ -1000,6 +1000,28 @@ describe('SurfaceManager', () => {
 		).toEqual({ status: 'stopped' });
 	});
 
+	it('recovers an abandoned surface stop after the final state write fails', async () => {
+		const { manager, session, sessions } = await setup();
+		await manager.ensure(session, 'vscode', options());
+		vi.spyOn(sessions, 'setSurfaceStateForStopAttempt').mockRejectedValueOnce(
+			new Error('Storage unavailable'),
+		);
+		await expect(manager.stop(session, 'vscode')).rejects.toThrow('Storage unavailable');
+		const current = await sessions.getSession(session.project_id, session.session_id);
+		expect(current.surfaces?.vscode?.status).toBe('stopping');
+
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			vi.setSystemTime(Date.now() + 60 * 60_000);
+			await manager.stop(current, 'vscode');
+			expect(
+				(await sessions.getSession(session.project_id, session.session_id)).surfaces?.vscode,
+			).toEqual({ status: 'stopped' });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('does not report a failed stop command as stopped', async () => {
 		const { instance, manager, session, sessions } = await setup();
 		await manager.ensure(session, 'vscode', options());

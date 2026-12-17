@@ -516,24 +516,34 @@ export function useUpdateProject() {
 					body,
 				}),
 			),
-		({ projectId, default_role }) => [
+		({ projectId, default_role, name }) => [
 			projectKeys.list(),
 			projectKeys.detail(projectId),
-			...(default_role === undefined ? [] : [userKeys.me(), appKeys.all]),
+			...(default_role !== undefined
+				? [userKeys.me(), appKeys.all]
+				: name !== undefined
+					? [appKeys.lists(), appKeys.details(projectId)]
+					: []),
 		],
 	);
 }
 
 export function useDeleteProject() {
-	return useApiMutation(
-		(projectId: string) =>
+	const client = useQueryClient();
+	const invalidate = useInvalidate();
+	return useMutation({
+		mutationFn: (projectId: string) =>
 			apiData(
 				apiClient.DELETE('/api/v1/projects/{pid}', {
 					params: { path: { pid: projectId } },
 				}),
 			),
-		() => [projectKeys.list(), appKeys.all, userKeys.me()],
-	);
+		onSuccess: (_data, projectId) => {
+			// The source gate grants access immediately from cached project details.
+			client.removeQueries({ queryKey: projectKeys.detail(projectId) });
+			invalidate(projectKeys.list(), appKeys.all, userKeys.me());
+		},
+	});
 }
 
 export type CreateProjectAlertDestination =
@@ -1749,7 +1759,11 @@ export function useUpdateNotebook(projectId: string) {
 					body,
 				}),
 			),
-		({ notebookId }) => [notebookKeys.list(projectId), notebookKeys.detail(projectId, notebookId)],
+		({ notebookId, title }) => [
+			notebookKeys.list(projectId),
+			notebookKeys.detail(projectId, notebookId),
+			...(title === undefined ? [] : [appKeys.lists(), appKeys.detail(projectId, notebookId)]),
+		],
 	);
 }
 
@@ -2470,6 +2484,11 @@ export function useStopSession(
 		async (target: StopTarget) => {
 			await stopSessionSafely(projectId, notebookId, target).finally(() =>
 				invalidate(sessionKeys.listByProject(projectId), sessionKeys.editor(projectId, notebookId)),
+			);
+			invalidate(
+				notebookKeys.html(projectId, notebookId),
+				notebookKeys.detail(projectId, notebookId),
+				notebookKeys.versions(projectId, notebookId),
 			);
 		},
 		undefined,

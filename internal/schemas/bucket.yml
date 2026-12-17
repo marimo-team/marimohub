@@ -3746,6 +3746,8 @@ components:
                 - classification
                 - compartments
               additionalProperties: false
+            readme_sha256:
+              type: string
             move_id:
               type: string
             workspace_generation:
@@ -6306,6 +6308,8 @@ components:
             - classification
             - compartments
           additionalProperties: false
+        readme_sha256:
+          type: string
         move_id:
           type: string
         workspace_generation:
@@ -6407,6 +6411,8 @@ components:
             - classification
             - compartments
           additionalProperties: false
+        readme_sha256:
+          type: string
         move_id:
           type: string
         workspace_generation:
@@ -8175,6 +8181,10 @@ components:
           type: string
         name:
           type: string
+        rename_from:
+          type: string
+        rename_token:
+          type: string
         enabled:
           type: boolean
         current_version:
@@ -9351,6 +9361,8 @@ components:
                 - classification
                 - compartments
               additionalProperties: false
+            readme_sha256:
+              type: string
             move_id:
               type: string
             workspace_generation:

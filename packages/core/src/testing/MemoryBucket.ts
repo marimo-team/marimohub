@@ -126,12 +126,7 @@ export class MemoryBucket implements Bucket {
 		const prefix = options?.prefix ?? '';
 		const delimiter = options?.delimiter;
 		const limit = options?.limit ?? 1000;
-		// Both `cursor` (resume token) and `startAfter` are exclusive lower bounds on
-		// the key; honor whichever is larger.
-		const after = [options?.cursor, options?.startAfter]
-			.filter(Boolean)
-			.sort(compareBucketKeys)
-			.pop();
+		const after = options?.cursor ?? options?.startAfter;
 
 		// Migration pages must not re-sort or revisit the entire fixture on each request.
 		const sorted = (this.sortedKeys ??= [...this.store.keys()].sort(compareBucketKeys));

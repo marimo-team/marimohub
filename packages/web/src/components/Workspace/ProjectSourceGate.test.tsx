@@ -4,7 +4,13 @@ import { Link, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryErrorResetBoundary } from '@tanstack/react-query';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { makeUser, stubApi } from '@/test/apiStub';
-import { createTestQueryClient, jsonError, renderWithClient } from '@/test/render';
+import {
+	createTestQueryClient,
+	jsonError,
+	renderHookWithClient,
+	renderWithClient,
+} from '@/test/render';
+import { useDeleteProject } from '@/api/hooks';
 import type { ProjectRole } from '@/types';
 import { appKeys, projectKeys, userKeys } from '@/api/queryKeys';
 import { lastProjectKey } from './lastProject';
@@ -116,6 +122,30 @@ describe('ProjectSourceGate', () => {
 			expect(screen.queryByText(/page$/)).not.toBeInTheDocument();
 		},
 	);
+});
+
+it('redirects back to the project list when revisiting a just-deleted project', async () => {
+	stubApi({
+		'DELETE /api/v1/projects/p': { deleted: true },
+		'GET /api/v1/projects/p': jsonError('NOT_FOUND', 'Project not found', 404),
+		'/api/v1/apps': jsonError('NOT_FOUND', 'Project not found', 404),
+	});
+	const { client, result } = renderHookWithClient(useDeleteProject, { toaster: false });
+	client.setQueryData(projectKeys.detail('p'), { id: 'p', name: 'Project', your_role: 'admin' });
+	await act(async () => {
+		await result.current.mutateAsync('p');
+	});
+
+	renderWithClient(
+		<Routes>
+			<Route path="/projects/:pid" element={<ProjectSourceGate />}>
+				<Route index element={<p>Project source</p>} />
+			</Route>
+			<Route path="/projects" element={<p>Project list</p>} />
+		</Routes>,
+		{ route: '/projects/p', toaster: false, client },
+	);
+	expect(await screen.findByText('Project list')).toBeVisible();
 });
 
 it('falls back to app access after source access is revoked', async () => {

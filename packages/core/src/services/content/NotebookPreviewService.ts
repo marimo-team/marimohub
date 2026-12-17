@@ -819,6 +819,8 @@ export class NotebookPreviewService {
 			try {
 				await this.store.reserveArtifact(record, runtimeId, MAX_WORKSPACE_BYTES, claim.expires_at);
 			} catch (error) {
+				// An uncertain reservation may still land. Keep its revision discoverable by pruning.
+				if (!(error instanceof ResourceExhaustedError)) throw error;
 				await this.mutateLeased(record, token, (current) => ({
 					...current,
 					revisions: current.revisions.filter((revision) => revision.notebook_id !== runtimeId),

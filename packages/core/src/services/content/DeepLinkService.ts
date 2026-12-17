@@ -1,3 +1,4 @@
+import { readNotebookMove } from './notebookMoveRecord';
 import { ulid } from 'ulidx';
 import type { Bucket } from '../../ports/bucket';
 import type { Metrics } from '../../ports/metrics';
@@ -71,7 +72,7 @@ export class DeepLinkService {
 		return { record: await readStored(DeepLinkRecordSchema, object, key), etag: object.etag };
 	}
 
-	private async targetExists(target: DeepLinkTarget): Promise<boolean> {
+	private async targetExists(target: DeepLinkTarget, registering = false): Promise<boolean> {
 		const projectKey = paths.project(target.project_id).meta;
 		const notebookKey = paths.project(target.project_id).notebook(target.notebook_id).meta;
 		const [project, notebook] = await Promise.all([
@@ -83,6 +84,7 @@ export class DeepLinkService {
 			readStored(ProjectSchema, project, projectKey),
 			readStored(NotebookMetaSchema, notebook, notebookKey),
 		]);
+		if (registering && notebookMeta.move_id) return false;
 		return projectMeta.status !== 'deleted' && notebookMeta.status !== 'deleted';
 	}
 
@@ -110,7 +112,7 @@ export class DeepLinkService {
 
 	async register(slug: string, target: DeepLinkTarget, actor: UserId): Promise<DeepLink> {
 		this.slug(slug);
-		if (!(await this.targetExists(target))) throw new NotFoundError('Notebook not found');
+		if (!(await this.targetExists(target, true))) throw new NotFoundError('Notebook not found');
 		// Index first: a crash can leave a candidate, but never an undiscoverable live registration.
 		await putIfAbsent(
 			this.bucket,
@@ -146,8 +148,9 @@ export class DeepLinkService {
 			},
 			{ onConflict: () => this.metrics.increment('deep_links.registration_conflicts') },
 		);
-		if (!(await this.targetExists(target))) {
-			await this.release(slug, target, link.registration_id);
+		if (!(await this.targetExists(target, true))) {
+			if (link.registration_id === next.registration_id)
+				await this.release(slug, target, link.registration_id);
 			throw new NotFoundError('Notebook not found');
 		}
 		return link;
@@ -195,7 +198,13 @@ export class DeepLinkService {
 		const notebooks = await listAllPrefixes(this.bucket, prefix);
 		await mapWithConcurrency(notebooks, BUCKET_SCAN_CONCURRENCY, async (key) => {
 			const id = key.slice(prefix.length).replace(/\/$/, '');
-			if (NotebookId.is(id)) await this.releaseNotebook(projectId, id);
+			if (!NotebookId.is(id)) return;
+			const record = await readNotebookMove(this.bucket, paths.notebookMove(id));
+			if (record?.move.phase === 'published' && record.move.source === projectId) {
+				await this.moveNotebook(projectId, record.move.destination, id);
+				return;
+			}
+			await this.releaseNotebook(projectId, id);
 		});
 	}
 }

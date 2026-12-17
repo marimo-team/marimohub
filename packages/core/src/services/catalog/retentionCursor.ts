@@ -5,6 +5,12 @@ import { logOperationalError } from '../../operationalLog';
 import { parseStored, readStoredJson } from '../../schema';
 import { putIfMatch } from './cas';
 
+export function retentionCutoff(retentionMs: number): number {
+	if (!Number.isFinite(retentionMs) || retentionMs < 0)
+		throw new RangeError('Retention must be finite and nonnegative');
+	return Date.now() - retentionMs;
+}
+
 export const CursorSchema = z.object({
 	after: z.string().max(1024),
 	next_at: z.number().optional(),

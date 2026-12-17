@@ -4,6 +4,7 @@ import { stubApi } from '@/test/apiStub';
 import { jsonError, jsonOk, renderHookWithClient } from '@/test/render';
 import { deferred } from '@/test/deferred';
 import { useAppsQuery, useProjectAppsQuery } from './apps';
+import { useUpdateNotebook } from './hooks';
 import { appKeys } from './queryKeys';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -13,6 +14,34 @@ const page = {
 	next_cursor: null,
 	project: { id: 'p', name: 'Project', your_role: 'app-user' },
 };
+
+it('shows a renamed notebook under its new title when returning to the apps gallery', async () => {
+	let title = 'Original';
+	stubApi({
+		'/api/v1/apps': () => ({
+			items: [{ project_id: 'p', notebook_id: 'n', title }],
+			next_cursor: null,
+		}),
+		'PATCH /api/v1/projects/p/notebooks/n': () => {
+			title = 'Renamed';
+			return { id: 'n', title };
+		},
+	});
+	const gallery = renderHookWithClient(() => useAppsQuery(), { toaster: false });
+	await waitFor(() =>
+		expect(gallery.result.current.data?.pages[0].items[0].title).toBe('Original'),
+	);
+	gallery.unmount();
+
+	const options = { client: gallery.client, toaster: false };
+	const rename = renderHookWithClient(() => useUpdateNotebook('p'), options);
+	await act(async () => {
+		await rename.result.current.mutateAsync({ notebookId: 'n', title: 'Renamed' });
+	});
+	const reopened = renderHookWithClient(() => useAppsQuery(), options);
+	await waitFor(() => expect(reopened.result.current.isFetching).toBe(false));
+	expect(reopened.result.current.data?.pages[0].items[0].title).toBe('Renamed');
+});
 
 describe('project access cache', () => {
 	it('does not dispatch a request if the gate unmounts before dispatch', async () => {

@@ -1,6 +1,13 @@
+import { sha256Hex } from '../../internal/sha256';
 import { validateLocalEntryNotebook } from '../../integrations/remoteWorkspace';
 import type { NotebookId, ProjectId, UserId, VersionId } from '../../ids';
-import type { NotebookMeta, SnapshotNotebookEntry, Source, Version } from '../../schema';
+import type {
+	NotebookCreateFields,
+	NotebookMeta,
+	SnapshotNotebookEntry,
+	Source,
+	Version,
+} from '../../schema';
 import type { SecurityLabelProjectionOptions } from './catalogProjection';
 
 interface BuildNotebookMetaArgs {
@@ -9,41 +16,34 @@ interface BuildNotebookMetaArgs {
 	actor: UserId;
 	now: string;
 	status: NotebookMeta['status'];
-	title: string;
-	description: string;
-	tags?: string[];
-	runtime?: NotebookMeta['runtime'];
-	baseImage?: string;
-	appBaseImage?: string;
-	computeProfile?: string;
-	appComputeProfile?: string;
+	input: NotebookCreateFields;
 	securityLabels?: NotebookMeta['security_labels'];
 }
 
-/**
- * Build the `notebook.json` meta blob shared by the local and synced create
- * paths — the two differ only in the initial `status` (`active` vs `draft`).
- */
-export function buildNotebookMeta(args: BuildNotebookMetaArgs): NotebookMeta {
-	return {
+export async function buildNotebookMetadata(args: BuildNotebookMetaArgs) {
+	const { input } = args;
+	const readme = input.readme ?? `# ${input.title}\n\n${input.description}\n`;
+	const meta: NotebookMeta = {
 		schema_version: 1,
 		id: args.notebookId,
 		project_id: args.projectId,
-		title: args.title,
-		description: args.description,
+		title: input.title,
+		description: input.description,
+		readme_sha256: await sha256Hex(readme),
 		status: args.status,
 		author: args.actor,
 		created_at: args.now,
 		updated_at: args.now,
 		last_run_at: null,
-		tags: args.tags ?? [],
-		runtime: args.runtime,
-		base_image: args.baseImage,
-		app_base_image: args.appBaseImage,
-		compute_profile: args.computeProfile,
-		app_compute_profile: args.appComputeProfile,
+		tags: input.tags ?? [],
+		runtime: input.runtime,
+		base_image: input.base_image,
+		app_base_image: input.app_base_image,
+		compute_profile: input.compute_profile,
+		app_compute_profile: input.app_compute_profile,
 		...(args.securityLabels ? { security_labels: args.securityLabels } : {}),
 	};
+	return { meta, readme };
 }
 
 interface BuildVersionArgs {

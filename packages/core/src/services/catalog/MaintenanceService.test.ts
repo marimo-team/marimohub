@@ -47,6 +47,23 @@ describe('MaintenanceService', () => {
 			expect(list).not.toHaveBeenCalled();
 		});
 
+		it('continues snapshot expiry through an empty page with a continuation token', async () => {
+			const current = createSnapshotId();
+			const stale = createSnapshotId();
+			await putSnapshotAt(stale, 0);
+			await putSnapshotAt(current, 100 * DAY_MS);
+			await bucket.put(paths.catalog, JSON.stringify(makeCatalog(current)));
+			const list = bucket.list.bind(bucket);
+			vi.spyOn(bucket, 'list').mockImplementation(async (options) => {
+				if (options?.prefix !== paths.snapshotsPrefix) return list(options);
+				if (options.cursor === 'next') return list({ ...options, cursor: undefined });
+				return { objects: [], delimitedPrefixes: [], truncated: true, cursor: 'next' };
+			});
+			await maintenance.expireSnapshots({ keepLast: 0 });
+			expect(await bucket.head(paths.snapshot(stale))).toBeNull();
+			expect(await bucket.head(paths.snapshot(current))).not.toBeNull();
+		});
+
 		it('preserves a staged snapshot when expiry overlaps its catalog commit', async () => {
 			const catalog = new CatalogService(bucket);
 			await catalog.initialize(ACTOR);
@@ -468,6 +485,16 @@ describe('MaintenanceService', () => {
 	});
 
 	describe('pruneEvents', () => {
+		it('preserves current audit events when the retention period is NaN', async () => {
+			clock.set(Date.parse('2026-01-01T12:00:00Z'));
+			const key = paths.event('2026-01-01', 'recent');
+			await bucket.put(key, '{}');
+			await maintenance.pruneEvents({ retentionMs: Number.NaN }).catch((error: unknown) => {
+				expect(error).toBeInstanceOf(RangeError);
+			});
+			expect(await bucket.head(key)).not.toBeNull();
+		});
+
 		it('deletes old day folders across every listing page', async () => {
 			clock.set(Date.parse('2025-06-17T00:00:00.000Z'));
 			for (let day = 1; day <= 5; day++) {

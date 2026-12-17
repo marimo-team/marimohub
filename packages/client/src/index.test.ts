@@ -323,6 +323,18 @@ describe('dispatchRequest binary bodies', () => {
 });
 
 describe('Retry-After', () => {
+	it('preserves the retry delay on a non-JSON rate limit response from a proxy', async () => {
+		stubFetch(
+			async () =>
+				new Response('Too many requests', { status: 429, headers: { 'Retry-After': '60' } }),
+		);
+
+		await expect(apiData(apiClient.GET('/api/v1/me'))).rejects.toMatchObject({
+			status: 429,
+			retryAfterMs: 60_000,
+		});
+	});
+
 	it.each([
 		{ header: '15', expected: 15_000 },
 		{ header: '0', expected: 0 },

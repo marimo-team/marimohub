@@ -714,6 +714,55 @@ describe('WorkingBranchService', { timeout: 60_000 }, () => {
 			'later',
 		);
 	});
+	it('does not dispatch a save that expires during commit preparation on retry', async () => {
+		write('dashboard.py', 'saved');
+		const prepare = vi.mocked(writer.prepareCommit).getMockImplementation()!;
+		vi.mocked(writer.prepareCommit).mockRejectedValueOnce(new Error('provider unavailable'));
+		await expect(save('expiry')).rejects.toThrow('provider unavailable');
+		const { last_save } = await service.status(pid, nid);
+		const expires = Date.parse(last_save!.expires_at);
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(expires - 1000);
+		vi.mocked(writer.prepareCommit).mockImplementationOnce(async (input) => {
+			const result = await prepare(input);
+			clock.mockReturnValue(expires + 1000);
+			return result;
+		});
+
+		const retried = await save('expiry');
+		expect(writer.advanceBranch).not.toHaveBeenCalled();
+		expect(retried.state).toBe('expired');
+	});
+
+	it('retains a PR closure observed while confirming a previously dispatched commit', async () => {
+		write('dashboard.py', 'saved');
+		vi.mocked(writer.advanceBranch).mockImplementationOnce(async ({ commit }) => {
+			h.head = commit;
+			throw new Error('lost response');
+		});
+		expect((await save('first')).state).toBe('ref_dispatched');
+		const pull = {
+			number: 1,
+			url: 'https://github.com/owner/repo/pull/1',
+			headBranch: `marimohub/${pid}/${nid}`,
+			baseBranch: 'main',
+		};
+		vi.mocked(writer.inspectBranch).mockResolvedValueOnce({
+			headCommit: h.head,
+			containsCommit: true,
+			changeRequest: { ...pull, state: 'closed' },
+		});
+		expect((await save('first')).state).toBe('complete');
+
+		vi.mocked(writer.inspectBranch).mockResolvedValue({
+			headCommit: h.head,
+			containsCommit: false,
+			changeRequest: { ...pull, state: 'open' },
+		});
+		write('dashboard.py', 'after reopen');
+		expect((await save('second')).state).toBe('conflict');
+		expect(writer.advanceBranch).toHaveBeenCalledOnce();
+	});
+
 	it('reconciles a lost ref-update response without another commit or capture', async () => {
 		write('dashboard.py', 'saved');
 		vi.mocked(writer.advanceBranch).mockImplementationOnce(async ({ commit }) => {

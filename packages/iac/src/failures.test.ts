@@ -156,6 +156,28 @@ describe('transport failures', () => {
 			expect(fetch).not.toHaveBeenCalled();
 		},
 	);
+	it('retries an uncertain upsert with the original declaration and override policy', async () => {
+		const fetch = vi
+			.fn<typeof globalThis.fetch>()
+			.mockResolvedValueOnce(ok(planned))
+			.mockRejectedValueOnce(new Error('lost response'))
+			.mockResolvedValueOnce(ok(planned))
+			.mockResolvedValueOnce(ok(outcome));
+		const input = { ...spec, config: { instructions: 'original' } };
+		const settings = { allowOrgOverride: false };
+		const pending = scope(fetch).upsert(input, settings);
+		input.config.instructions = 'changed';
+		settings.allowOrgOverride = true;
+
+		await pending;
+
+		expect(fetch).toHaveBeenCalledTimes(4);
+		const bodies = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+		expect(bodies[1]).toMatchObject({
+			desired: { config: { instructions: 'original' }, allowOrgOverride: false },
+		});
+		expect(bodies[3]).toEqual(bodies[1]);
+	});
 	it('retains mutation uncertainty when a later read fails', async () => {
 		const fetch = vi
 			.fn<typeof globalThis.fetch>()
@@ -348,6 +370,44 @@ describe('local input and plan boundaries', () => {
 				expected: { state: 'absent' },
 			});
 		expect(fetch).toHaveBeenCalledTimes(3);
+	});
+	it('rejects a plan for a different integration before presenting it for review', async () => {
+		const fetch = vi
+			.fn<typeof globalThis.fetch>()
+			.mockResolvedValueOnce(ok({ ...planned, name: 'other' }));
+		await expect(scope(fetch).plan([spec])).rejects.toMatchObject({
+			code: 'PARSE_ERROR',
+			uncertain: false,
+		});
+	});
+	it('does not report a different integration as a completed apply', async () => {
+		const fetch = vi
+			.fn<typeof globalThis.fetch>()
+			.mockResolvedValueOnce(ok(planned))
+			.mockResolvedValueOnce(ok({ ...outcome, name: 'other' }));
+		const target = scope(fetch);
+		const plan = await target.plan([spec]);
+		await expect(target.apply(plan)).rejects.toMatchObject({
+			report: { completed: [], failed: { name: spec.name, uncertain: true } },
+		});
+	});
+	it('rejects a replacement integration with the reviewed name but a different ID', async () => {
+		const fetch = vi
+			.fn<typeof globalThis.fetch>()
+			.mockResolvedValueOnce(
+				ok({
+					...planned,
+					action: 'update',
+					precondition: { state: 'existing', id: 'reviewed', revision: '1' },
+				}),
+			)
+			.mockResolvedValueOnce(ok({ ...outcome, action: 'updated', id: 'replacement' }));
+		const target = scope(fetch);
+		const plan = await target.plan([spec]);
+		await expect(target.apply(plan)).rejects.toMatchObject({
+			code: 'PARSE_ERROR',
+			report: { completed: [], failed: { name: spec.name, uncertain: true } },
+		});
 	});
 	it('projects safe response fields rather than leaking unknown server data', async () => {
 		const fetch = vi

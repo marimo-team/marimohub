@@ -182,7 +182,8 @@ export function useProjectChatController(pid: string) {
 		chat.clearQueue();
 	};
 	const report = (cause: unknown, fallback: string) => {
-		if (mounted.current) setError(cause instanceof Error ? cause.message : fallback);
+		if (mounted.current && activeCid.current === cid)
+			setError(cause instanceof Error ? cause.message : fallback);
 	};
 	const stopTurn = async () => {
 		if (!cid) return;
