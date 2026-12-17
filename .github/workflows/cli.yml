@@ -80,6 +80,14 @@ jobs:
       - name: Install Rust
         working-directory: apps/cli
         run: rustup show
+      - name: Install dist on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/install-dist-windows.ps1
+      - name: Verify dist in Git Bash
+        if: runner.os == 'Windows'
+        shell: bash
+        run: dist --version
       - name: Check
         working-directory: apps/cli
         run: cargo check --all-targets --locked
