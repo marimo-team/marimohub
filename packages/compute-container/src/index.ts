@@ -175,13 +175,15 @@ export function spawnContainerRunner(bin: string): ContainerRunner {
 export interface ContainerConfig {
 	/** Image with marimo + uv + python. Default `ghcr.io/marimo-team/marimo:latest`. */
 	image?: string;
-	/** Hostname the returned kernel URL points at (what the browser hits). Default `localhost`. */
+	/** Hostname for published ports. Default `localhost`. */
 	host?: string;
 	/** Host interface the container port is published on. Default `127.0.0.1`. */
 	bindHost?: string;
 	/** Optional container network to attach sandboxes to. */
 	network?: string;
-	/** Secondary ports to publish when creating each container. */
+	/** Network routing uses container DNS and never publishes ports on the host. */
+	routing?: 'published' | 'network';
+	/** Secondary ports reserved when creating each container. */
 	surfacePorts?: readonly number[];
 	/**
 	 * Labels containers `marimohub.owner=<tag>` and scopes discovery to it, so hubs
@@ -264,11 +266,12 @@ class ContainerSandboxInstance implements SandboxInstance {
 			'--label',
 			`${SANDBOX_LABEL}=${this.id}`,
 			...(this.config.ownerTag ? ['--label', `${OWNER_LABEL}=${this.config.ownerTag}`] : []),
-			...[KERNEL_PORT, ...this.config.surfacePorts].flatMap((port) => [
-				'-p',
-				`${this.config.bindHost}::${port}`,
-			]),
 		];
+		if (this.config.routing === 'published') {
+			for (const port of [KERNEL_PORT, ...this.config.surfacePorts]) {
+				args.push('-p', `${this.config.bindHost}::${port}`);
+			}
+		}
 		args.push(...containerResourceArgs(this.resources));
 		if (this.config.network) args.push('--network', this.config.network);
 		args.push(this.config.image, 'sleep', 'infinity');
@@ -587,6 +590,9 @@ class ContainerSandboxInstance implements SandboxInstance {
 		if (port !== KERNEL_PORT && !this.config.surfacePorts.includes(port)) {
 			throw new Error(`${this.config.engine} sandbox port ${port} was not reserved at creation`);
 		}
+		if (this.config.routing === 'network') {
+			return { url: `http://${this.name}:${port}` };
+		}
 		const hostPort = await this.resolveHostPort(port);
 		return { url: `http://${this.config.host}:${hostPort}` };
 	}
@@ -606,11 +612,21 @@ export class ContainerCompute implements SandboxProvider {
 	readonly capabilities: { multiPort: boolean };
 	private readonly config: ResolvedConfig;
 
+	static isNamedNetwork(engine: string, network: string | undefined): boolean {
+		// Both CLIs also accept network modes and namespace selectors in --network.
+		if (!network || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(network)) return false;
+		if (['bridge', 'default', 'host', 'none'].includes(network)) return false;
+		return engine !== 'podman' || !['private', 'slirp4netns', 'pasta', 'podman'].includes(network);
+	}
+
 	constructor(
 		engine: string,
 		config: ContainerConfig = {},
 		private readonly runner: ContainerRunner = spawnContainerRunner(engine),
 	) {
+		if (config.routing === 'network' && !ContainerCompute.isNamedNetwork(engine, config.network)) {
+			throw new Error(`${engine} network routing requires a user-defined network`);
+		}
 		const surfacePorts = [...new Set(config.surfacePorts)].filter((port) => port !== KERNEL_PORT);
 		for (const port of surfacePorts) {
 			if (!isTcpPort(port)) {
@@ -624,6 +640,7 @@ export class ContainerCompute implements SandboxProvider {
 			host: config.host || 'localhost',
 			bindHost: config.bindHost || '127.0.0.1',
 			network: config.network,
+			routing: config.routing ?? 'published',
 			surfacePorts,
 			ownerTag: config.ownerTag || undefined,
 		};
@@ -645,7 +662,7 @@ export class ContainerCompute implements SandboxProvider {
 	}
 
 	async proxy(_request: Request): Promise<Response | null> {
-		// The browser reaches the kernel directly at http://host:port; nothing to proxy.
+		// The hub handles proxy exposure using the URL returned by exposePort.
 		return null;
 	}
 

@@ -22,10 +22,9 @@ At boot the server shells out `docker info` as a preflight: a missing CLI
 (`spawn docker ENOENT`) or an unreachable daemon is reported as a **non-fatal**
 `preflight_check` log line with the fix, before anyone opens a notebook.
 
-For browsers on another machine, keep the loopback binding and use
-[`MARIMOHUB_SANDBOX_EXPOSURE=proxy`](/security#proxy-forwarded-through-the-app)
-so kernel traffic goes through the hub's authentication and per-session
-authorization.
+For remote browsers, use [proxy exposure](/security#proxy-forwarded-through-the-app).
+Keep the loopback binding when the hub runs on the host. For a containerized hub,
+see [routing over a shared network](/compute#routing-over-a-shared-network).
 
 ::: danger Direct kernel exposure
 [Native kernel authentication](/security#native-kernel-authentication) is off by default.

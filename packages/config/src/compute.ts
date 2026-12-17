@@ -23,7 +23,7 @@ import {
 	validateIngressHostnameTemplate,
 	validateLabels,
 } from '@marimo-hub/compute-kubernetes';
-import { parseBool, parseEnum, parseIntEnv, parseList, requiredVar } from './env';
+import { parseBool, parseEnum, parseEnumOr, parseIntEnv, parseList, requiredVar } from './env';
 import type { Env } from './env';
 import { ConfigError } from './errors';
 import type { LoadedAdapterLibraries } from './library';
@@ -572,19 +572,53 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 							host: 'MARIMOHUB_COMPUTE_DOCKER_HOST',
 							bindHost: 'MARIMOHUB_COMPUTE_DOCKER_BIND_HOST',
 							network: 'MARIMOHUB_COMPUTE_DOCKER_NETWORK',
+							routing: 'MARIMOHUB_COMPUTE_DOCKER_ROUTING',
+							ackSharedNetwork: 'MARIMOHUB_COMPUTE_DOCKER_ACK_SHARED_NETWORK',
 							ownerTag: 'MARIMOHUB_COMPUTE_DOCKER_OWNER_TAG',
 						}
 					: {
 							host: 'MARIMOHUB_COMPUTE_PODMAN_HOST',
 							bindHost: 'MARIMOHUB_COMPUTE_PODMAN_BIND_HOST',
 							network: 'MARIMOHUB_COMPUTE_PODMAN_NETWORK',
+							routing: 'MARIMOHUB_COMPUTE_PODMAN_ROUTING',
+							ackSharedNetwork: 'MARIMOHUB_COMPUTE_PODMAN_ACK_SHARED_NETWORK',
 							ownerTag: 'MARIMOHUB_COMPUTE_PODMAN_OWNER_TAG',
 						};
+			const routing = parseEnumOr(env, variables.routing, ['published', 'network'], 'published');
+			const network = env[variables.network];
+			if (routing === 'network') {
+				if (opts?.sandboxExposureMode !== 'proxy') {
+					throw new ConfigError(
+						`${variables.routing}=network requires MARIMOHUB_SANDBOX_EXPOSURE=proxy`,
+						{
+							variable: variables.routing,
+							docs: 'docs/security.md',
+						},
+					);
+				}
+				if (!Container.isNamedNetwork(backend, network)) {
+					throw new ConfigError(`${variables.routing}=network requires a user-defined network`, {
+						variable: variables.network,
+						remediation: `Set ${variables.network} to a DNS-enabled network shared with the hub.`,
+					});
+				}
+				if (env[variables.ackSharedNetwork] !== 'true') {
+					throw new ConfigError(
+						'Containers on a shared network can reach other kernels and may bypass the hub’s authentication proxy.',
+						{
+							variable: variables.ackSharedNetwork,
+							remediation: `Set ${variables.ackSharedNetwork}=true only after securing the shared network.`,
+							docs: 'docs/security.md#shared-container-networks',
+						},
+					);
+				}
+			}
 			return new Container({
 				image: defaultImage,
 				host: env[variables.host],
 				bindHost: env[variables.bindHost],
-				network: env[variables.network],
+				network,
+				routing,
 				ownerTag: containerOwnerTag(env, variables.ownerTag),
 				surfacePorts: surfacePorts(opts?.surfaces),
 			});

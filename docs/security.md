@@ -81,6 +81,31 @@ With jobs enabled, the proxy adds an encrypted
 [app-jobs credential](https://github.com/marimo-team/marimohub/blob/main/development_docs/app-jobs.md)
 to app sessions. It authenticates only `/api/app-jobs/v1` and does not expose the visitor's identity.
 
+## Shared container networks
+
+[Shared network routing](/compute#routing-over-a-shared-network) requires
+a separate acknowledgement from proxy exposure. Acknowledging the risk does
+not configure firewall rules or verify isolation.
+
+Containers on the same network can typically reach each other's listening ports,
+even when no ports are published. A notebook can contact another user's kernel
+or editor without passing through the hub's session checks. This risk also
+applies to shared networks with published routing.
+
+If the hub trusts unsigned `proxy-header` identity headers, a sandbox that can
+reach its HTTP listener directly can impersonate a user by supplying those
+headers. Stripping headers at the reverse proxy only protects requests that
+pass through it.
+
+- Use a dedicated network. Restrict traffic so the hub can initiate connections
+  to sandboxes, while sandboxes cannot initiate connections to each other or
+  to the hub's trusted HTTP listener. Verify these rules from a sandbox.
+- If you cannot block direct access to the hub, use an authentication backend
+  that verifies credentials, such as OIDC, instead of unsigned proxy headers.
+- Enable [native kernel authentication](#native-kernel-authentication) with
+  `MARIMOHUB_SANDBOX_AUTH=on`. It protects marimo kernels only. Secure secondary
+  editors separately.
+
 ## Native kernel authentication
 
 `MARIMOHUB_SANDBOX_AUTH` controls native marimo authentication for new editor and

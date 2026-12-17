@@ -53,6 +53,47 @@ export interface ConfigGroup {
 	backends: ConfigBackend[];
 }
 
+function containerNetworkVars(engine: 'Docker' | 'Podman'): ConfigVar[] {
+	const prefix = `MARIMOHUB_COMPUTE_${engine.toUpperCase()}`;
+	return [
+		{
+			id: `${prefix}_HOST`,
+			name: `${engine} kernel host`,
+			description:
+				'Hostname used by the hub in proxy mode or the browser in direct mode. Ignored with network routing.',
+			default: 'localhost',
+		},
+		{
+			id: `${prefix}_BIND_HOST`,
+			name: `${engine} bind host`,
+			description: 'Host interface for published ports. Ignored with network routing.',
+			default: '127.0.0.1',
+		},
+		{
+			id: `${prefix}_NETWORK`,
+			name: `${engine} network`,
+			description: `Attach sandboxes to this ${engine} network. Network routing requires a user-defined network with DNS shared with the hub.`,
+			example: 'marimohub',
+		},
+		{
+			id: `${prefix}_ROUTING`,
+			name: `${engine} port routing`,
+			description:
+				'Use `published` for host ports or `network` for container DNS without host ports. Network routing requires proxy exposure and shared network acknowledgement.',
+			default: 'published',
+			optIn: true,
+		},
+		{
+			id: `${prefix}_ACK_SHARED_NETWORK`,
+			name: 'Acknowledge shared network risks',
+			description:
+				'Set to `true` for network routing only after securing access between containers and to the hub. See [shared container networks](./security.md#shared-container-networks).',
+			default: 'false',
+			optIn: true,
+		},
+	];
+}
+
 const OIDC_SESSION_TTL_RANGE = '300 to 2592000 seconds (30 days)';
 
 const AUTH_ALLOWED_EMAIL_DOMAINS: ConfigVar = {
@@ -983,24 +1024,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 				description:
 					'Runs each kernel in a container on a Docker daemon (local socket or remote `DOCKER_HOST`). Uses the shared `MARIMOHUB_COMPUTE_IMAGE`.',
 				vars: [
-					{
-						id: 'MARIMOHUB_COMPUTE_DOCKER_HOST',
-						name: 'Docker kernel host',
-						description: 'Hostname the returned kernel URL points at (what the browser hits).',
-						default: 'localhost',
-					},
-					{
-						id: 'MARIMOHUB_COMPUTE_DOCKER_BIND_HOST',
-						name: 'Docker bind host',
-						description: 'Host interface the container port is published on.',
-						default: '127.0.0.1',
-					},
-					{
-						id: 'MARIMOHUB_COMPUTE_DOCKER_NETWORK',
-						name: 'Docker network',
-						description: 'Optional Docker network to attach sandboxes to.',
-						example: 'marimohub',
-					},
+					...containerNetworkVars('Docker'),
 					{
 						id: 'MARIMOHUB_COMPUTE_DOCKER_OWNER_TAG',
 						name: 'Docker owner tag',
@@ -1018,24 +1042,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 				description:
 					'Runs each kernel in a container through the Podman CLI. Supports local, rootless, or remote Podman when the server user has a configured connection. Uses the shared `MARIMOHUB_COMPUTE_IMAGE`.',
 				vars: [
-					{
-						id: 'MARIMOHUB_COMPUTE_PODMAN_HOST',
-						name: 'Podman kernel host',
-						description: 'Hostname the returned kernel URL points at (what the browser hits).',
-						default: 'localhost',
-					},
-					{
-						id: 'MARIMOHUB_COMPUTE_PODMAN_BIND_HOST',
-						name: 'Podman bind host',
-						description: 'Host interface the container port is published on.',
-						default: '127.0.0.1',
-					},
-					{
-						id: 'MARIMOHUB_COMPUTE_PODMAN_NETWORK',
-						name: 'Podman network',
-						description: 'Optional Podman network to attach sandboxes to.',
-						example: 'marimohub',
-					},
+					...containerNetworkVars('Podman'),
 					{
 						id: 'MARIMOHUB_COMPUTE_PODMAN_OWNER_TAG',
 						name: 'Podman owner tag',

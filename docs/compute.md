@@ -186,6 +186,38 @@ sandboxes at the largest profile can exceed the host's capacity.
 
 <!--@include: ./setup/compute/library.md-->
 
+## Routing over a shared network
+
+Docker and Podman publish sandbox ports on host loopback by default. If the hub
+also runs in a container, it can instead reach kernels and secondary editors by
+container name without publishing host ports.
+
+::: warning Review shared network access first
+Sandboxes may reach each other's kernels or bypass the hub's authentication
+proxy. Apply the [shared network safeguards](/security#shared-container-networks)
+before acknowledging this risk.
+:::
+
+Configure [proxy exposure](/security#proxy-forwarded-through-the-app) and attach
+the hub to a [Docker bridge](https://docs.docker.com/engine/network/drivers/bridge/),
+an [attachable Swarm overlay](https://docs.docker.com/engine/network/drivers/overlay/),
+or a [Podman bridge with DNS enabled](https://docs.podman.io/en/latest/markdown/podman-network-create.1.html).
+Swarm still runs standalone containers on the selected daemon.
+
+Use the network's actual name, including any Compose prefix. For Podman, replace
+`DOCKER` with `PODMAN` in the variable names.
+
+```bash
+MARIMOHUB_COMPUTE_DOCKER_NETWORK=marimohub-sandboxes
+MARIMOHUB_COMPUTE_DOCKER_ROUTING=network
+MARIMOHUB_COMPUTE_DOCKER_ACK_SHARED_NETWORK=true
+MARIMOHUB_SANDBOX_AUTH=on
+```
+
+Setting `*_NETWORK` alone keeps `published` routing. Network routing ignores
+`*_HOST` and `*_BIND_HOST`. Stop existing sessions before switching modes because
+running containers retain their original port bindings.
+
 ## Validate it
 
 After deploy:

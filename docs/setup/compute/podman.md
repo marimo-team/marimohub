@@ -19,10 +19,9 @@ on every hub. An untagged hub discovers and cleans up every hub's sandboxes.
 See [Multiple hubs on one host](/deploying/single-instance#multiple-hubs-on-one-host)
 for examples and migration steps.
 
-For browsers on another machine, keep the loopback binding and use
-[`MARIMOHUB_SANDBOX_EXPOSURE=proxy`](/security#proxy-forwarded-through-the-app)
-so kernel traffic goes through the hub's authentication and per-session
-authorization.
+For remote browsers, use [proxy exposure](/security#proxy-forwarded-through-the-app).
+Keep the loopback binding when the hub runs on the host. For a containerized hub,
+see [routing over a shared network](/compute#routing-over-a-shared-network).
 
 ::: danger Direct kernel exposure
 [Native kernel authentication](/security#native-kernel-authentication) is off by default.
