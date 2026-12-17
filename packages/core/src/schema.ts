@@ -597,6 +597,8 @@ export const NotebookMetaSchema = z.object({
 	 * notebook inherits the project labels unchanged.
 	 */
 	security_labels: ResourceSecurityLabelsSchema.optional(),
+	/** Binds the detail ETag to the README, which lives in a separate object. */
+	readme_sha256: z.string().optional(),
 	/** Set while a cross-project move is in progress; the notebook is unreadable until cleared. */
 	move_id: z.string().optional(),
 	/** Selects the local workspace copied by the move that published this notebook. */
@@ -611,7 +613,7 @@ export const PreviewRuntimeMetaSchema = NotebookMetaSchema.extend({
 
 export type PublicNotebookMeta = Omit<
 	NotebookMeta,
-	'schema_version' | 'preview' | 'move_id' | 'workspace_generation'
+	'schema_version' | 'preview' | 'move_id' | 'workspace_generation' | 'readme_sha256'
 >;
 export function toPublicNotebookMeta(meta: NotebookMeta): PublicNotebookMeta {
 	const {
@@ -619,6 +621,7 @@ export function toPublicNotebookMeta(meta: NotebookMeta): PublicNotebookMeta {
 		preview: _preview,
 		move_id: _move_id,
 		workspace_generation: _workspace_generation,
+		readme_sha256: _readme_sha256,
 		...rest
 	} = meta;
 	return rest;

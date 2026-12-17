@@ -115,7 +115,13 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 
 	it('NotebookMeta omits its internal storage and move fields', () => {
 		const coreKeys = shapeKeys(CoreNotebookMetaSchema);
-		const internal = ['schema_version', 'preview', 'move_id', 'workspace_generation'];
+		const internal = [
+			'schema_version',
+			'preview',
+			'move_id',
+			'workspace_generation',
+			'readme_sha256',
+		];
 		expect(coreKeys).toEqual(expect.arrayContaining(internal));
 		expect(coreKeys.filter((key) => !internal.includes(key))).toEqual(
 			shapeKeys(NotebookMetaResponseSchema),

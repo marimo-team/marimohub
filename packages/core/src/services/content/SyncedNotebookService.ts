@@ -32,6 +32,8 @@ import { paths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
 import type { VersionPaths } from '../../paths';
 import { compensableWrite, metricsObserver, saga } from '../../saga';
+import { sha256Hex } from '../../internal/sha256';
+import { nextIsoTimestamp } from '../../utcDate';
 import { NotebookMetaSchema, parseStored, readStored, SourceSchema } from '../../schema';
 import type { CatalogService } from '../catalog/CatalogService';
 import { mutateObject } from '../catalog/cas';
@@ -101,6 +103,8 @@ export class SyncedNotebookService {
 			appComputeProfile: input.app_compute_profile,
 		});
 
+		const readme = input.readme ?? `# ${input.title}\n\n${input.description}\n`;
+		meta.readme_sha256 = await sha256Hex(readme);
 		const tokenRecord = syncToken ? await createSyncTokenRecord(syncToken, now) : undefined;
 
 		const nb = paths.project(projectId).notebook(notebookId);
@@ -108,7 +112,7 @@ export class SyncedNotebookService {
 			for (const [key, value] of [
 				[nb.meta, JSON.stringify(meta)],
 				[nb.source, JSON.stringify(source)],
-				[nb.readme, input.readme ?? `# ${input.title}\n\n${input.description}\n`],
+				[nb.readme, readme],
 			]) {
 				try {
 					await this.bucket.put(key, value, { onlyIfNotExists: true });
@@ -142,17 +146,16 @@ export class SyncedNotebookService {
 				compensableWrite(
 					[
 						() => this.bucket.put(nb.meta, JSON.stringify(meta)),
-						() =>
-							this.bucket.put(
-								nb.readme,
-								input.readme ?? `# ${input.title}\n\n${input.description}\n`,
-							),
+						() => this.bucket.put(nb.readme, readme),
 						() => this.bucket.put(nb.source, JSON.stringify(source)),
 						...(tokenRecord
 							? [() => this.bucket.put(nb.integrationSyncToken, JSON.stringify(tokenRecord))]
 							: []),
 					],
-					() => this.bucket.delete(contentKeys),
+					async () => {
+						if (!(await this.catalog.findNotebookEntry(projectId, notebookId)))
+							await this.bucket.delete(contentKeys);
+					},
 				),
 			)
 			.step('catalog', () =>
@@ -227,7 +230,7 @@ export class SyncedNotebookService {
 			(raw) => parseStored(NotebookMetaSchema, raw, nb.meta),
 			(current) => {
 				assertNotMoving(current, notebookId);
-				return { ...current, updated_at: now };
+				return { ...current, updated_at: nextIsoTimestamp(current.updated_at, now) };
 			},
 		);
 		await this.catalog.updateNotebookEntry(
@@ -332,7 +335,13 @@ export class SyncedNotebookService {
 					(meta) => {
 						assertNotMoving(meta, notebookId);
 						if (meta.status === 'deleted') throw new NotFoundError('Notebook was deleted');
-						return meta.status === 'active' ? null : { ...meta, status: 'active' as const };
+						return meta.status === 'active'
+							? null
+							: {
+									...meta,
+									status: 'active' as const,
+									updated_at: nextIsoTimestamp(meta.updated_at, new Date().toISOString()),
+								};
 					},
 				);
 			}
@@ -447,7 +456,16 @@ export class SyncedNotebookService {
 									this.bucket.put(versionPaths.gitFile(path), bytes),
 						),
 					],
-					() => this.deleteVersion(versionPaths),
+					async () => {
+						// A lost CAS response can leave this version live.
+						const object = await this.bucket.get(nb.source);
+						if (
+							object &&
+							(await readStored(SourceSchema, object, nb.source)).current_version_id === versionId
+						)
+							return;
+						await this.deleteVersion(versionPaths);
+					},
 				),
 			)
 			// `mutateObject` returns the concurrent winner when this commit already won.
@@ -508,7 +526,12 @@ export class SyncedNotebookService {
 				if (current.status === 'deleted') {
 					throw new NotFoundError(`Notebook ${notebookId} not found`);
 				}
-				return { ...current, status: 'active' as const, updated_at: new Date().toISOString() };
+				const syncedAt = nextIsoTimestamp(existing.updated_at, new Date().toISOString());
+				return {
+					...current,
+					status: 'active' as const,
+					updated_at: current.updated_at > syncedAt ? current.updated_at : syncedAt,
+				};
 			},
 		);
 

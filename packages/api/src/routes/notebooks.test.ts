@@ -2542,18 +2542,22 @@ describe('Notebook routes', () => {
 		const readme = paths.project(projectId).notebook(id).readme;
 		const put = bucket.put.bind(bucket);
 		let during: Response | undefined;
+		let published: Response | undefined;
 		vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
 			if (key === readme) during = await request('GET', path);
-			return put(key, value, options);
+			const result = await put(key, value, options);
+			if (key === readme) published = await request('GET', path);
+			return result;
 		});
 		await expectOk(await request('PATCH', path, { readme: 'edited' }), 'notebooks.update');
 		const after = await request('GET', path);
 		const latest = await expectOk(after, 'notebooks.get');
 		expect(latest.readme).toBe('edited');
-		expect(during).toBeDefined();
-		if (during?.ok && during.headers.get('ETag') === after.headers.get('ETag')) {
-			expect((await expectOk(during, 'notebooks.get')).readme).toBe(latest.readme);
-		}
+		expect((await expectOk(during!, 'notebooks.get')).readme).toBe('original');
+		expect(during?.headers.get('ETag')).not.toBe(after.headers.get('ETag'));
+		expect((await expectOk(published!, 'notebooks.get')).readme).toBe('edited');
+		expect(after.headers.get('ETag')).toBe(`"${latest.meta.updated_at}"`);
+		expect(published?.headers.get('ETag')).toBe(after.headers.get('ETag'));
 	});
 
 	it('GET exposes an ETag; PUT/DELETE honor If-Match', async () => {

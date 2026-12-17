@@ -3746,6 +3746,8 @@ components:
                 - classification
                 - compartments
               additionalProperties: false
+            readme_sha256:
+              type: string
             move_id:
               type: string
             workspace_generation:
@@ -6306,6 +6308,8 @@ components:
             - classification
             - compartments
           additionalProperties: false
+        readme_sha256:
+          type: string
         move_id:
           type: string
         workspace_generation:
@@ -6407,6 +6411,8 @@ components:
             - classification
             - compartments
           additionalProperties: false
+        readme_sha256:
+          type: string
         move_id:
           type: string
         workspace_generation:
@@ -9355,6 +9361,8 @@ components:
                 - classification
                 - compartments
               additionalProperties: false
+            readme_sha256:
+              type: string
             move_id:
               type: string
             workspace_generation:

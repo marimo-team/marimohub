@@ -96,7 +96,8 @@ export class CatalogService {
 			this.bucket.list({ prefix: 'projects/', limit: 1 }),
 			this.bucket.list({ prefix: paths.snapshotsPrefix, limit: INITIALIZE_SNAPSHOT_SCAN_LIMIT }),
 		]);
-		const hasProjects = projects.objects.length > 0 || projects.delimitedPrefixes.length > 0;
+		const hasProjects =
+			projects.truncated || projects.objects.length > 0 || projects.delimitedPrefixes.length > 0;
 		if (hasProjects || !(await this.onlyEmptyInitializeSnapshots(snapshots))) {
 			if (await this.bucket.head(paths.catalog)) return this.getCurrentSnapshot();
 			// A concurrent initializer may be between its snapshot put and its catalog put.
@@ -186,6 +187,11 @@ export class CatalogService {
 
 	async getCurrentSnapshotEntry() {
 		return this.readSnapshotEntry(await this.readCurrentCatalog());
+	}
+
+	async findNotebookEntry(projectId: ProjectId, notebookId: NotebookId) {
+		const snapshot = await this.getCurrentSnapshotEntry();
+		return snapshot.byProjectId.get(projectId)?.notebooks.find((entry) => entry.id === notebookId);
 	}
 
 	async candidatesFor(user: { id: UserId; email: string; groups?: readonly string[] }) {
@@ -509,7 +515,7 @@ export class CatalogService {
 	 *
 	 * `ifAbsent` makes a replayed append idempotent: when the entry already exists
 	 * it returns the current snapshot without committing (or auditing) a new one,
-	 * and a missing or deleted project is a `NotFoundError` instead of a no-op.
+	 * but a missing or deleted project always fails.
 	 */
 	async appendNotebookEntry(
 		operation: string,
@@ -524,16 +530,12 @@ export class CatalogService {
 				actor,
 				async (snap) => {
 					const project = projectsById(snap).get(projectId);
-					if (options.ifAbsent) {
-						if (!project || project.status === 'deleted')
-							throw new NotFoundError('Project not found');
-						if (project.notebooks.some((notebook) => notebook.id === entry.id)) {
-							if (options.ifAbsent === 'conflict')
-								throw new ConflictError('Notebook already exists');
-							throw new NotebookEntryExistsError(snap);
-						}
+					if (!project || project.status === 'deleted')
+						throw new NotFoundError('Project not found');
+					if (options.ifAbsent && project.notebooks.some((notebook) => notebook.id === entry.id)) {
+						if (options.ifAbsent === 'conflict') throw new ConflictError('Notebook already exists');
+						throw new NotebookEntryExistsError(snap);
 					}
-					if (project === undefined) return snap;
 					await options.beforeAppend?.();
 					return {
 						...snap,

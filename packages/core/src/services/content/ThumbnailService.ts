@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { Bucket } from '../../ports/bucket';
 import type { NotebookId, ProjectId, VersionId } from '../../ids';
 import { paths } from '../../paths';
-import { NotFoundError, PreconditionFailedError } from '../../errors';
+import { MoveInProgressError, NotFoundError, PreconditionFailedError } from '../../errors';
 import { ProjectSchema, readStored } from '../../schema';
 import { withCasRetry } from '../catalog/cas';
 import { listAllObjects } from '../catalog/storage';
@@ -120,7 +120,7 @@ export class ThumbnailService {
 		try {
 			await this.update(pid, nid, (record) => ({ ...record, custom: image }));
 		} catch (error) {
-			if (error instanceof NotFoundError)
+			if (error instanceof NotFoundError && !(error instanceof MoveInProgressError))
 				await this.bucket.delete(paths.project(pid).notebook(nid).thumbnailImage(image.id));
 			throw error;
 		}
@@ -159,7 +159,7 @@ export class ThumbnailService {
 			await this.assertActive(pid, nid);
 		} catch (error) {
 			// A first publication can race the subtree wipe without an existing ETag to fence it.
-			if (error instanceof NotFoundError)
+			if (error instanceof NotFoundError && !(error instanceof MoveInProgressError))
 				await this.bucket.delete(paths.project(pid).notebook(nid).thumbnail);
 			throw error;
 		}
@@ -286,6 +286,7 @@ export class ThumbnailService {
 			await this.checkPublication(pid, nid);
 			return true;
 		} catch (error) {
+			if (error instanceof MoveInProgressError) return false;
 			if (error instanceof PreconditionFailedError || error instanceof NotFoundError) {
 				keepImage = false;
 				return false;

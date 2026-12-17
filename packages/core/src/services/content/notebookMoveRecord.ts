@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { NotebookId, ProjectId } from '../../ids';
 import type { Bucket } from '../../ports/bucket';
 import { ConflictError, MoveInProgressError } from '../../errors';
 import { paths } from '../../paths';
@@ -49,6 +50,18 @@ export async function readNotebookMove(bucket: Bucket, key: string) {
 	const object = await bucket.get(key);
 	if (!object) return null;
 	return { etag: object.etag, move: await readStored(NotebookMoveSchema, object, key) };
+}
+
+export async function removeCompletedNotebookMove(
+	bucket: Bucket,
+	projectId: ProjectId,
+	notebookId: NotebookId,
+) {
+	const key = paths.notebookMove(notebookId);
+	const record = await readNotebookMove(bucket, key);
+	// A pending move still belongs to its executor, even after publication.
+	if (record?.move.phase === 'complete' && record.move.destination === projectId)
+		await bucket.delete(key);
 }
 
 /** Catalog recovery rebuilds project indexes and must not race an unpublished move. */
