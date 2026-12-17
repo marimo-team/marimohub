@@ -283,6 +283,31 @@ describe('makeCompute backend selection', () => {
 			).toBe(routing);
 		});
 
+		it.each([6000, 6667, 10080])(
+			'rejects Fetch-blocked VS Code port %i only with network routing',
+			(port) => {
+				const surfaces = surfacesFromEnv({
+					MARIMOHUB_SURFACES: 'marimo,vscode',
+					MARIMOHUB_SURFACE_VSCODE_PORT: String(port),
+				});
+				const options = { ...proxy, surfaces };
+				const error = getConfigError(() => makeCompute(env, options));
+				expect(error.opts.variable).toBe('MARIMOHUB_SURFACE_VSCODE_PORT');
+				expect(error.message).toContain(String(port));
+				expect(
+					configOf(makeCompute({ ...env, [routing]: 'published' }, options)).surfacePorts,
+				).toEqual([port]);
+			},
+		);
+
+		it('accepts a neighboring VS Code port with network routing', () => {
+			const surfaces = surfacesFromEnv({
+				MARIMOHUB_SURFACES: 'marimo,vscode',
+				MARIMOHUB_SURFACE_VSCODE_PORT: '6001',
+			});
+			expect(configOf(makeCompute(env, { ...proxy, surfaces })).surfacePorts).toEqual([6001]);
+		});
+
 		it('requires proxy exposure', () => {
 			expect(() => makeCompute(env, { sandboxExposureMode: 'subdomain' })).toThrow(
 				'MARIMOHUB_SANDBOX_EXPOSURE=proxy',

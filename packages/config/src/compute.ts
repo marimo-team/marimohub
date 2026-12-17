@@ -28,7 +28,7 @@ import type { Env } from './env';
 import { ConfigError } from './errors';
 import type { LoadedAdapterLibraries } from './library';
 import { CONFIG_SPEC } from './spec';
-import { surfacePorts } from './surfaces';
+import { surfacePorts, validateNetworkSurfacePorts } from './surfaces';
 
 const COMPUTE_BACKEND_VALUES = [
 	...(CONFIG_SPEC.find((g) => g.selector === 'MARIMOHUB_COMPUTE_BACKEND')?.backends ?? [])
@@ -612,6 +612,7 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 						},
 					);
 				}
+				validateNetworkSurfacePorts(opts?.surfaces);
 			}
 			return new Container({
 				image: defaultImage,
