@@ -151,6 +151,12 @@ export async function retireNotebookPreviews(
 		);
 	let records: NotebookPreview[];
 	try {
+		// A group can remain active without previews when the project is at capacity.
+		await deps.services.previews.store.closeAutomationsForDeletion(pid, nid);
+	} catch (error) {
+		logFailure(error);
+	}
+	try {
 		records = await deps.services.previews.projectRecords(pid, nid);
 	} catch (error) {
 		logFailure(error);

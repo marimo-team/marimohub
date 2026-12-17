@@ -393,6 +393,15 @@ export class PreviewStore {
 		});
 	}
 
+	async closeAutomationsForDeletion(pid: ProjectId, nid?: NotebookId) {
+		await this.changeProject(pid, (project) => {
+			for (const group of project.automations ?? []) {
+				if (group.state === 'active' && (!nid || group.notebook_id === nid))
+					retireAutomationGroup(group, 'closed');
+			}
+		});
+	}
+
 	async checkedAutomation(pid: ProjectId, key: string, revision: number) {
 		await this.changeProject(pid, (project) => {
 			const group = project.automations?.find((item) => item.key === key);

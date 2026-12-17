@@ -894,6 +894,13 @@ export class WorkingBranchService {
 				error: 'Working branch publication ended; captured work remains available for recovery',
 			});
 		}
+		// A retry may have started before expiry and crossed it during commit preparation.
+		if (Date.parse(receipt.expires_at) <= Date.now())
+			return finish({
+				...receipt,
+				state: 'expired',
+				error: 'Captured source bytes expired; start a new save',
+			});
 		const dispatched = await this.putSave(
 			{ ...receipt, state: 'ref_dispatched', dispatched_at: new Date(Date.now()).toISOString() },
 			check,
@@ -936,6 +943,12 @@ export class WorkingBranchService {
 			commit: receipt.commit,
 			changeRequestNumber: record.change_request?.number,
 		});
+		const ended = record.ended_reason ?? branchEndedReason(remote, record.base_branch);
+		if (ended)
+			await update((current) => ({
+				...current,
+				ended_reason: current.ended_reason ?? ended,
+			}));
 		if (!remote.containsCommit) {
 			const settled =
 				Date.now() - Date.parse(receipt.dispatched_at ?? receipt.created_at) >=
@@ -944,12 +957,6 @@ export class WorkingBranchService {
 				settled
 					? finish({ ...receipt, state: 'conflict', error: settledError })
 					: this.putSave({ ...receipt, error }, check);
-			const ended = record.ended_reason ?? branchEndedReason(remote, record.base_branch);
-			if (ended)
-				await update((current) => ({
-					...current,
-					ended_reason: current.ended_reason ?? ended,
-				}));
 			if (ended || remote.headCommit !== receipt.base_commit)
 				return unresolved(
 					'Remote update remains unresolved; preserve the capture for recovery',

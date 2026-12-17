@@ -683,8 +683,8 @@ export class NotebookWorkspaceService {
 		path: string,
 		options: WorkspaceMutationOptions = {},
 	): Promise<WorkspaceFileItem> {
-		return this.withMutation(projectId, notebookId, options, () =>
-			this.createDirectoryUnlocked(projectId, notebookId, path),
+		return this.withMutation(projectId, notebookId, options, (lease) =>
+			this.createDirectoryUnlocked(projectId, notebookId, path, lease),
 		);
 	}
 
@@ -692,11 +692,13 @@ export class NotebookWorkspaceService {
 		projectId: ProjectId,
 		notebookId: NotebookId,
 		path: string,
+		lease: MutationLease,
 	): Promise<WorkspaceFileItem> {
 		const context = await this.mutableContext(projectId, notebookId, 'create', path);
 		const relative = normalizeWorkspacePathInput(path);
 		this.assertTargetUnprotected(context.detail.source, 'create', relative);
 		await this.checkDestination(context, relative, true);
+		lease.assertHeld();
 		try {
 			await this.bucket.put(
 				`${context.prefix}${workspaceDirectoryMarkerPath(relative)}`,
@@ -812,6 +814,7 @@ export class NotebookWorkspaceService {
 					this.limits,
 				);
 				if (!body) throw new ConflictError(`Workspace entry ${source} changed during copy`);
+				lease.assertHeld();
 				await this.bucket.put(targetKey, body.bytes, { onlyIfNotExists: true });
 				written.push(targetKey);
 			}
@@ -899,6 +902,8 @@ export class NotebookWorkspaceService {
 		const claim = this.claimConfig(key);
 		const holder = VersionId.create();
 		for (let attempt = 0; attempt < WORKSPACE_MUTATION_WAIT_ATTEMPTS; attempt++) {
+			// A stalled event loop can miss the renewal timer while another replica takes over.
+			let expiresAt = Date.now() + WORKSPACE_MUTATION_LEASE_MS;
 			const acquired = await acquireSingletonClaim(claim, holder);
 			if (acquired.acquired) {
 				let etag = acquired.etag;
@@ -907,9 +912,11 @@ export class NotebookWorkspaceService {
 				const heartbeat = (): Promise<void> => {
 					if (leaseLost) return Promise.reject(new MutationLeaseLostError());
 					if (renewalInFlight) return renewalInFlight;
+					const nextExpiry = Date.now() + WORKSPACE_MUTATION_LEASE_MS;
 					renewalInFlight = this.renewClaim(key, holder, etag)
 						.then((renewedEtag) => {
 							etag = renewedEtag;
+							expiresAt = nextExpiry;
 						})
 						.catch((error: unknown) => {
 							leaseLost = true;
@@ -932,7 +939,7 @@ export class NotebookWorkspaceService {
 					result = await mutation({
 						heartbeat,
 						assertHeld() {
-							if (leaseLost) throw new MutationLeaseLostError();
+							if (leaseLost || Date.now() >= expiresAt) throw new MutationLeaseLostError();
 						},
 					});
 				} finally {
