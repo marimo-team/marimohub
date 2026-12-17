@@ -152,6 +152,10 @@ Without both capabilities, the controller streams bounded parts. It hashes
 fixed-size blocks for comparison and rereads a same-size changed file to upload
 it. Switching between digest formats can require one fresh upload.
 
+For direct and streamed restores, the controller can retry opening storage.
+Once the sandbox starts writing, a failure ends that restore attempt. Replaying
+the write could overwrite a concurrent edit that caused the first attempt to fail.
+
 ## Operations
 
 Monitor `sessions.save.acknowledged`, `sessions.save.hint_failed`,

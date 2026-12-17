@@ -82,10 +82,12 @@ def read_file(path, limit, budget=None):
 
 signal.signal(signal.SIGALRM, timeout)`;
 
+// An exec socket can close with an empty or valid base64 prefix and no failure status.
 const READ_FILE = `${SAFE_READER}
 signal.setitimer(signal.ITIMER_REAL, float(sys.argv[3]) / 1000)
 try:
     sys.stdout.write(base64.b64encode(read_file(sys.argv[1], int(sys.argv[2]))).decode('ascii'))
+    sys.stdout.write('!')
 except ReadFailure as error:
     print('${FAILURE_PREFIX}' + str(error), file=sys.stderr, flush=True)
     sys.exit(1)`;
@@ -143,6 +145,14 @@ function boundedReadFailure(reason: string, result?: ReadExecResult) {
 			}),
 		},
 	} as const;
+}
+
+function decodedLength(content: string): number {
+	if (content.length % 4 !== 0 || /\s/.test(content)) throw new Error('Invalid base64');
+	// atob ignores nonzero padding bits. Only the final quartet needs a round trip.
+	const tail = content.slice(-4);
+	if (content.endsWith('=') && btoa(atob(tail)) !== tail) throw new Error('Invalid base64');
+	return atob(content).length;
 }
 
 /** Each result corresponds to its input path; all encoded output shares one transport budget. */
@@ -222,9 +232,7 @@ export async function readBoundedFiles(
 		} else if ('content' in entry && typeof entry.content === 'string') {
 			if (entry.content.length > encodedBytes) return failed('output_limit');
 			try {
-				if (entry.content.length % 4 !== 0 || /\s/.test(entry.content))
-					return failed('invalid_base64');
-				const bytes = atob(entry.content).length;
+				const bytes = decodedLength(entry.content);
 				if (bytes > options.maxBytes) return failed('size_limit');
 				totalBytes += bytes;
 				if (totalBytes > options.maxTotalBytes) return failed('size_limit');
@@ -247,7 +255,7 @@ export async function readBoundedFile(
 ): Promise<
 	{ success: true; content: string; encoding: 'base64' } | ReturnType<typeof boundedReadFailure>
 > {
-	const maxOutputBytes = 4 * Math.ceil(options.maxBytes / 3);
+	const maxOutputBytes = 4 * Math.ceil(options.maxBytes / 3) + 1;
 	if (
 		!Number.isSafeInteger(options.maxBytes) ||
 		options.maxBytes < 0 ||
@@ -280,13 +288,14 @@ export async function readBoundedFile(
 	}
 	if (result.stdout.length + new TextEncoder().encode(result.stderr).byteLength > maxOutputBytes)
 		return boundedReadFailure('output_limit', result);
+	if (!result.stdout.endsWith('!')) return boundedReadFailure('incomplete_read', result);
+	const content = result.stdout.slice(0, -1);
 	try {
-		if (atob(result.stdout).length > options.maxBytes)
-			return boundedReadFailure('size_limit', result);
+		if (decodedLength(content) > options.maxBytes) return boundedReadFailure('size_limit', result);
 	} catch {
 		return boundedReadFailure('invalid_base64', result);
 	}
-	return { success: true, content: result.stdout, encoding: 'base64' };
+	return { success: true, content, encoding: 'base64' };
 }
 
 export function validateOutputBudget(maxBytes: number): void {

@@ -3427,6 +3427,19 @@ describe('streamed restore failures', () => {
 			expect(cancel).toHaveBeenCalledTimes(getStream.mock.calls.length);
 		},
 	);
+	it('retries opening storage but never replays a dispatched stream over a new destination', async () => {
+		const { instance, cancel, getStream, restore } = fixture();
+		getStream.mockRejectedValueOnce(new Error('transient'));
+		const write = vi.fn(async () => {
+			throw new Error('destination changed');
+		});
+		instance.writeFileStream = write;
+		await expect(restore()).rejects.toThrow('destination changed');
+		expect(getStream).toHaveBeenCalledTimes(2);
+		expect(write).toHaveBeenCalledOnce();
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
 	it('cancels each attempt when storage disagrees with the listing', async () => {
 		const { instance, cancel, getStream, restore } = fixture();
 		const open = getStream.getMockImplementation()!;
@@ -3719,4 +3732,43 @@ it('preserves the last copy and skips cleanup on a short best-effort read', asyn
 	await capture();
 	expect(await stored('data')).toBe('previous');
 	expect(await stored('other')).toBe('keep');
+});
+
+it.each(['repeated key', 'unexpected cursor', 'collapsed prefix'])(
+	'rejects an ambiguous storage inventory before restoring or deleting files (%s)',
+	async (failure) => {
+		const { bucket, nb, instance, captureRequired } = captureFixture();
+		const saved = await bucket.put(nb.workspaceFile('old'), 'saved');
+		vi.spyOn(bucket, 'list').mockImplementation(async (options) => {
+			const more = failure === 'repeated key' && !options?.cursor;
+			return {
+				objects: [saved],
+				truncated: more,
+				cursor: more || failure === 'unexpected cursor' ? 'next' : undefined,
+				delimitedPrefixes: failure === 'collapsed prefix' ? [`${nb.workspacePrefix}dir/`] : [],
+			};
+		});
+		const write = vi.spyOn(instance, 'writeFiles');
+		await expect(restoreWorkspace(instance, bucket, nb.workspacePrefix, MOUNT)).rejects.toThrow(
+			'Invalid workspace listing',
+		);
+		expect(write).not.toHaveBeenCalled();
+		await expect(captureRequired()).rejects.toThrow('Invalid workspace listing');
+		expect(await bucket.head(saved.key)).toEqual(saved);
+	},
+);
+
+it('does not reconcile deletions when one sandbox path is both a file and a directory', async () => {
+	const { bucket, nb, instance, captureRequired } = captureFixture({ files: { data: 'abc' } });
+	const saved = await bucket.put(nb.workspaceFile('old'), 'saved');
+	const listed = await instance.listFiles(MOUNT);
+	if (!listed.success) throw new Error('Listing failed');
+	const file = listed.files[0];
+	vi.spyOn(instance, 'listFiles').mockResolvedValue({
+		success: true,
+		files: [file, { ...file, type: 'directory', size: 0 }],
+	});
+	await expect(captureRequired()).rejects.toThrow('Invalid workspace listing');
+	expect(await bucket.head(saved.key)).toEqual(saved);
+	expect(await bucket.head(nb.workspaceFile('data'))).toBeNull();
 });

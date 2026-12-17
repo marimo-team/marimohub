@@ -119,14 +119,26 @@ describe('bounded sandbox reads', () => {
 		expect(execute).not.toHaveBeenCalled();
 	});
 
+	it.each(['', 'YWJj', 'YQ=='])(
+		'refuses a successful exec with no end marker (%j)',
+		async (stdout) => {
+			const result = await readBoundedFile(
+				'/workspace/file',
+				{ maxBytes: 6, timeoutMs: 100 },
+				async () => ({ success: true, stdout, stderr: '' }),
+			);
+			expect(result).toMatchObject({ success: false, error: { reason: 'incomplete_read' } });
+		},
+	);
+
 	it.each([0.1, 100.5, 2 ** 31 - 1])('normalizes supported read timeout %s', async (timeoutMs) => {
-		const execute = vi.fn(async () => ({ success: true, stdout: '', stderr: '' }));
+		const execute = vi.fn(async () => ({ success: true, stdout: '!', stderr: '' }));
 		const maxBytes = 3 * Math.floor(Number.MAX_SAFE_INTEGER / 4);
 		expect(
 			await readBoundedFile('/workspace/file', { maxBytes, timeoutMs }, execute),
 		).toMatchObject({ success: true });
 		expect(execute).toHaveBeenCalledWith(expect.any(String), {
-			maxOutputBytes: 4 * Math.floor(Number.MAX_SAFE_INTEGER / 4),
+			maxOutputBytes: 4 * Math.floor(Number.MAX_SAFE_INTEGER / 4) + 1,
 			timeout: Math.ceil(timeoutMs),
 		});
 	});
@@ -143,7 +155,7 @@ describe('bounded sandbox reads', () => {
 	])(
 		'refuses invalid or failed output within the diagnostic allowance: %j',
 		async ({ maxBytes, reason, ...result }) => {
-			const execute = vi.fn(async () => result);
+			const execute = vi.fn(async () => ({ ...result, stdout: `${result.stdout}!` }));
 			expect(
 				await readBoundedFile('/workspace/file', { maxBytes, timeoutMs: 100 }, execute),
 			).toMatchObject({
@@ -163,7 +175,7 @@ describe('bounded sandbox reads', () => {
 			const result = await readBoundedFile(
 				'/workspace/file',
 				{ maxBytes: content.length, timeoutMs: 100 },
-				async () => ({ success: true, stdout: btoa(content), stderr: '' }),
+				async () => ({ success: true, stdout: `${btoa(content)}!`, stderr: '' }),
 			);
 			expect(result).toEqual({ success: true, content: btoa(content), encoding: 'base64' });
 		},

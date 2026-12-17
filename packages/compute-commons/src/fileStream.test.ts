@@ -48,6 +48,19 @@ describe.each(['binary', 'ranges'])('%s sandbox transport', (mode) => {
 	const data = Buffer.alloc(3 * 1024 * 1024 + 1, 255);
 
 	if (mode === 'ranges') {
+		it('rejects a replayed earlier response of the same length', async () => {
+			const size = 4 * 1024 * 1024;
+			await writeFile(path, Buffer.alloc(size));
+			let first: Awaited<ReturnType<typeof execute>> | undefined;
+			const stream = readFileRanges(
+				path,
+				size,
+				async (command) => (first ??= await execute(command)),
+			);
+			expect((await stream.next()).done).toBe(false);
+			await expect(stream.next()).rejects.toThrow('Invalid sandbox range');
+		});
+
 		it('keeps the old file when exec closes without a status before the rename', async () => {
 			await writeFile(path, 'old');
 			async function* source() {
@@ -65,6 +78,13 @@ describe.each(['binary', 'ranges'])('%s sandbox transport', (mode) => {
 		});
 	}
 
+	it('validates even a zero-byte capture against the source', async () => {
+		await writeFile(path, '');
+		expect(await Array.fromAsync(read(0))).toEqual([]);
+		await writeFile(path, 'changed');
+		await expect(Array.fromAsync(read(0))).rejects.toThrow();
+	});
+
 	it('round trips bytes across chunk boundaries', async () => {
 		await write(
 			(async function* () {
@@ -76,6 +96,38 @@ describe.each(['binary', 'ranges'])('%s sandbox transport', (mode) => {
 		const parts = [];
 		for await (const chunk of read(data.length)) parts.push(chunk);
 		expect(Buffer.concat(parts).equals(data)).toBe(true);
+	});
+
+	it.each(['absent', 'existing'])(
+		'keeps a concurrent edit to an initially %s destination',
+		async (initial) => {
+			if (initial === 'existing') await writeFile(path, 'old');
+			async function* source() {
+				yield data.subarray(0, 2 * 1024 * 1024);
+				await writeFile(join(root, 'edit'), 'new');
+				await rename(join(root, 'edit'), path);
+				yield data.subarray(2 * 1024 * 1024);
+			}
+			await expect(write(source(), data.length)).rejects.toThrow();
+			expect(await readFile(path, 'utf8')).toBe('new');
+			expect(await readdir(root)).toEqual(["data's file"]);
+		},
+	);
+
+	it('rejects a symlink destination without replacing it', async () => {
+		const target = join(root, 'target');
+		await writeFile(target, 'old');
+		await symlink(target, path);
+		await expect(
+			write(
+				(async function* () {
+					yield Buffer.from('new');
+				})(),
+				3,
+			),
+		).rejects.toThrow();
+		expect(await realpath(path)).toBe(target);
+		expect(await readFile(target, 'utf8')).toBe('old');
 	});
 
 	it('refuses a same-size replacement of the staging file', async () => {
@@ -157,9 +209,9 @@ describe.each(['binary', 'ranges'])('%s sandbox transport', (mode) => {
 it.each(['YQ==\nextra', 'YQ!!', 'YQ=\n', 'YR=='])(
 	'rejects malformed or trailing range data %j',
 	async (body) => {
-		const stream = readFileRanges('/work/data', 1, async () => ({
+		const stream = readFileRanges('/work/data', 1, async (command) => ({
 			success: true,
-			stdout: `1:2:1:3:4\n${body}`,
+			stdout: `${command.split(' ').at(-1)} 1:2:1:3:4\n${body}`,
 		}));
 		await expect(stream.next()).rejects.toThrow();
 	},

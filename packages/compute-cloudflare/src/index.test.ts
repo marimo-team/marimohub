@@ -660,7 +660,7 @@ describe('bounded file transport', () => {
 				start(c) {
 					c.enqueue(
 						encode.encode(
-							'data: {"type":"stdout","data":"aGk="}\n\ndata: {"type":"complete","exitCode":0}\n\n',
+							'data: {"type":"stdout","data":"aGk=!"}\n\ndata: {"type":"complete","exitCode":0}\n\n',
 						),
 					);
 					c.close();
@@ -678,9 +678,9 @@ describe('bounded file transport', () => {
 	it.each([
 		'data: invalid-json\n\n',
 		'data: {"type":42}\n\ndata: {"type":"complete","exitCode":0}\n\n',
-		'data: {"type":"stdout","data":"aGk="}\n\n',
-		'data: {"type":"stdout","data":"aGk="}\n\ndata: {"type":"complete","exitCode":1}\n\n',
-		'data: {"type":"stdout","data":"aGk="}\n\ndata: {"type":"stderr","data":"x"}\n\ndata: {"type":"complete","exitCode":0}\n\n',
+		'data: {"type":"stdout","data":"aGk=!"}\n\n',
+		'data: {"type":"stdout","data":"aGk=!"}\n\ndata: {"type":"complete","exitCode":1}\n\n',
+		'data: {"type":"stdout","data":"aGk=!"}\n\ndata: {"type":"stderr","data":"x"}\n\ndata: {"type":"complete","exitCode":0}\n\n',
 	])('refuses malformed, incomplete, failed, or over-budget SSE output: %s', async (wire) => {
 		fakeSandbox.execStream.mockResolvedValueOnce(
 			new ReadableStream({
@@ -720,7 +720,11 @@ describe('bounded file transport', () => {
 		fakeSandbox.execStream.mockResolvedValueOnce(
 			new ReadableStream({
 				start(c) {
-					c.enqueue(new TextEncoder().encode('data: {"type":"complete","exitCode":0}\n\n'));
+					c.enqueue(
+						new TextEncoder().encode(
+							'data: {"type":"stdout","data":"!"}\n\ndata: {"type":"complete","exitCode":0}\n\n',
+						),
+					);
 					c.close();
 				},
 			}),

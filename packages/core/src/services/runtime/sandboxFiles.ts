@@ -264,13 +264,19 @@ function reserveWorkspaceFile(
 // a signed read, an incremental skip or a mirror deletion.
 async function* workspacePages(bucket: Bucket, prefix: string) {
 	const cursors = new Set<string>();
+	const keys = new Set<string>();
 	for await (const page of iterateBucketPages(bucket, { prefix })) {
 		if (
-			page.objects.some((object) => !object.key.startsWith(prefix)) ||
+			page.delimitedPrefixes?.length ||
+			page.truncated !== (page.cursor !== undefined) ||
 			(page.truncated && (!page.cursor || cursors.has(page.cursor)))
 		)
 			throw new Error('Invalid workspace listing');
 		if (page.cursor) cursors.add(page.cursor);
+		for (const { key } of page.objects) {
+			if (!key.startsWith(prefix) || keys.has(key)) throw new Error('Invalid workspace listing');
+			keys.add(key);
+		}
 		yield page;
 	}
 }
@@ -469,38 +475,37 @@ export async function restoreWorkspace(
 		concurrency: WORKSPACE_TRANSFERS,
 		onError: 'stop',
 		run: async (file) => {
-			const direct = bucket.directTransfers;
-			const files = sandbox.directFiles;
-			if (direct && files && file.etag) {
-				await largeTransfers.run(async () => {
+			// Only retry before dispatch. A replay could accept a replaced destination as its baseline.
+			await largeTransfers.run(async () => {
+				const direct = bucket.directTransfers;
+				const files = sandbox.directFiles;
+				if (direct && files && file.etag) {
 					const request = await withRetry(() => direct.download(file.key, file.etag));
-					// Replaying a dispatched download would accept a replaced destination as its baseline.
 					await files.download(file.dest, file.size, request);
+					return;
+				}
+				const object = await withRetry(async () => {
+					let stream = await bucket.getStream!(file.key);
+					if (stream === undefined && limits.maxFileBytes <= WORKSPACE_BUFFER_LIMIT) {
+						const body = await readWorkspaceBytes(bucket, file.key, file.size, limits);
+						if (body) stream = { ...body.object, body: bufferedStream(body.bytes) };
+					}
+					if (!stream)
+						throw new Error(`Large workspace object unavailable for streaming: ${file.key}`);
+					return stream;
 				});
-			} else {
-				await withRetry(() =>
-					largeTransfers.run(async () => {
-						let object = await bucket.getStream!(file.key);
-						if (object === undefined && limits.maxFileBytes <= WORKSPACE_BUFFER_LIMIT) {
-							const body = await readWorkspaceBytes(bucket, file.key, file.size, limits);
-							if (body) object = { ...body.object, body: bufferedStream(body.bytes) };
-						}
-						if (!object)
-							throw new Error(`Large workspace object unavailable for streaming: ${file.key}`);
-						try {
-							if (object.size !== file.size)
-								throw new Error('Workspace object size changed during restore');
-							if (file.etag && file.etag !== object.etag)
-								throw new Error('Workspace object changed during restore');
-							await transferFile(object.body, file.size, (source) =>
-								sandbox.writeFileStream!(file.dest, source, file.size),
-							);
-						} finally {
-							await object.body.cancel().catch(() => {});
-						}
-					}),
-				);
-			}
+				try {
+					if (object.size !== file.size)
+						throw new Error('Workspace object size changed during restore');
+					if (file.etag && file.etag !== object.etag)
+						throw new Error('Workspace object changed during restore');
+					await transferFile(object.body, file.size, (source) =>
+						sandbox.writeFileStream!(file.dest, source, file.size),
+					);
+				} finally {
+					await object.body.cancel().catch(() => {});
+				}
+			});
 			objectCount++;
 			bytes += file.size;
 		},
@@ -515,8 +520,11 @@ function taggedCaches(listed: readonly FileInfo[]) {
 			isSafeWorkspacePath(relativePath) && !isWorkspaceInternalPath(relativePath),
 	);
 	const taggedDirectories = new Set<string>();
+	const seen = new Set<string>();
 	for (const file of files) {
 		const rel = file.relativePath;
+		if (seen.has(rel)) throw new Error('Invalid workspace listing');
+		seen.add(rel);
 		if (file.type === 'file' && (rel === 'CACHEDIR.TAG' || rel.endsWith('/CACHEDIR.TAG'))) {
 			taggedDirectories.add(parentDirectory(rel));
 		}
@@ -542,6 +550,7 @@ class WorkspaceReadError extends Error {
 		// External adapters may include private diagnostics in their reason field.
 		this.reason = [
 			'incomplete_batch',
+			'incomplete_read',
 			'invalid_response',
 			'size_mismatch',
 			'transport_error',

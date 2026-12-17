@@ -53,15 +53,30 @@ sys.stdout.buffer.flush()
 check_source()`;
 
 const STAGING = `${OPEN_PARENT}
+def destination():
+    try:
+        current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return '-'
+    if not stat.S_ISREG(current.st_mode):
+        raise ValueError()
+    return stamp(current)
+
+# Range writes reopen both paths. Carry the original destination in the staging receipt.
+original = None if sys.argv[5:6] == ['cancel'] else destination()
+def receipt(info):
+    return stamp(info) + '/' + original
 def check_stage(info, length, expected):
     if not stat.S_ISREG(info.st_mode) or info.st_size != length or info.st_nlink != 1:
         raise ValueError("staged file changed")
-    if expected is not None and stamp(info) != expected:
+    if expected is not None and receipt(info) != expected:
         raise ValueError("staged file changed")
 def publish(tmp, expected):
     if not os.path.samestat(os.fstat(parent), os.stat(os.path.dirname(path), follow_symlinks=False)):
         raise ValueError("destination directory changed")
     check_stage(os.stat(tmp, dir_fd=parent, follow_symlinks=False), size, expected)
+    if original != destination():
+        raise ValueError("destination changed")
     os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
 def cancel(tmp):
     try:
@@ -87,7 +102,7 @@ try:
             raise ValueError("incomplete transfer")
         output.flush()
         staged = os.fstat(fd)
-    publish(tmp, stamp(staged))
+    publish(tmp, receipt(staged))
 finally:
     cancel(tmp)`;
 
@@ -152,7 +167,7 @@ with os.fdopen(fd, 'rb', closefd=False) as source:
 if len(data) != length:
     raise EOFError()
 check_source()
-print(stamp(info))
+print(sys.argv[6], stamp(info))
 sys.stdout.write(base64.b64encode(data).decode('ascii'))`;
 
 const WRITE_RANGE = `${STAGING}
@@ -176,7 +191,7 @@ else:
             raise EOFError()
         output.write(data)
         output.flush()
-        print(stamp(os.fstat(fd)))`;
+        print(receipt(os.fstat(fd)))`;
 
 const RANGE_BYTES = 2 * 1024 * 1024;
 const limits = { timeout: 30_000, maxOutputBytes: 4096 };
@@ -186,25 +201,31 @@ type ExecInput = (command: string, input: Uint8Array, options: typeof limits) =>
 
 export async function* readFileRanges(path: string, size: number, exec: Exec) {
 	let version: string | undefined;
-	for (let offset = 0; offset < size; offset += RANGE_BYTES) {
+	// Even an empty file must be opened and checked for replacement.
+	for (let offset = 0; offset === 0 || offset < size; offset += RANGE_BYTES) {
+		const requestId = crypto.randomUUID();
 		const length = Math.min(RANGE_BYTES, size - offset);
 		const encoded = 4 * Math.ceil(length / 3);
 		const result = await exec(
-			`python3 -I -c ${shellQuote(RANGE)} ${shellQuote(path)} ${size} read ${offset} ${length}`,
+			`python3 -I -c ${shellQuote(RANGE)} ${shellQuote(path)} ${size} read ${offset} ${length} ${requestId}`,
 			{ ...limits, maxOutputBytes: encoded + 4096 },
 		);
 		const separator = result.stdout.indexOf('\n');
-		const stamp = result.stdout.slice(0, separator);
+		const header = result.stdout.slice(0, separator);
 		const data = result.stdout.slice(separator + 1);
 		if (!result.success || separator <= 0 || data.length !== encoded)
 			throw new Error('Incomplete sandbox range');
+		// A repeated or misrouted reply can have the right length and even the same file stamp.
+		const stamp = header.slice(requestId.length + 1);
+		if (!header.startsWith(`${requestId} `) || !/^[0-9:-]+$/.test(stamp))
+			throw new Error('Invalid sandbox range');
 		if (version !== undefined && version !== stamp) throw new Error('File changed during capture');
 		version = stamp;
 		const bytes = Buffer.from(data, 'base64');
 		// Buffer.from tolerates trailing junk, missing padding and non-canonical bits.
 		if (bytes.length !== length || bytes.toString('base64') !== data)
 			throw new Error('Invalid sandbox range');
-		yield bytes;
+		if (length) yield bytes;
 	}
 }
 
@@ -295,15 +316,6 @@ print('uploaded')`;
 const DOWNLOAD = `${STAGING}
 ${CONNECT}
 tmp = sys.argv[4]
-def destination():
-    try:
-        current = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    except FileNotFoundError:
-        return None
-    if not stat.S_ISREG(current.st_mode):
-        raise ValueError()
-    return stamp(current)
-original = destination()
 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
 try:
     with os.fdopen(fd, 'wb') as output:
@@ -321,9 +333,7 @@ try:
                 output.write(data)
                 remaining -= len(data)
         output.flush()
-        staged = stamp(os.fstat(fd))
-    if original != destination():
-        raise ValueError()
+        staged = receipt(os.fstat(fd))
     publish(tmp, staged)
 finally:
     connection.close()

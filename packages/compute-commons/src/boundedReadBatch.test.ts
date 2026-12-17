@@ -132,6 +132,8 @@ describe('batched bounded reads', () => {
 			stdout: '[{"index":0,"content":"Yg=="},{"index":0,"content":"YQ=="}]',
 			reason: 'invalid_batch',
 		},
+		{ stdout: '[{"index":0,"content":"YR=="},{"index":1,"content":""}]', reason: 'invalid_base64' },
+		{ stdout: '[{"index":0,"content":"YWF="},{"index":1,"content":""}]', reason: 'invalid_base64' },
 		{ stdout: '[{"index":0,"content":"YQ"},{"index":1,"content":""}]', reason: 'invalid_base64' },
 		{ stdout: '[]', reason: 'invalid_batch' },
 		{ stdout: '[{"index":0,"content":"eA=="},', reason: 'invalid_batch' },
