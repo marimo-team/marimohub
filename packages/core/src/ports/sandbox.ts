@@ -249,8 +249,10 @@ export interface SandboxInstance {
 		): Promise<void>;
 		download(path: string, size: number, request: SignedObjectRequest): Promise<void>;
 	};
-	/** Reject unsafe or changing files and check for late errors before ending the iterator. */
-	readFileStream?(path: string, size: number): AsyncIterable<Uint8Array>;
+	/** Reject unsafe or changing files and check for late errors before ending the iterator.
+	 * When supplied, require the original directFiles fingerprint version from the first read.
+	 */
+	readFileStream?(path: string, size: number, version?: string): AsyncIterable<Uint8Array>;
 	/** Stage beside the destination and replace only after clean EOF and an exact size match. */
 	writeFileStream?(path: string, chunks: AsyncIterable<Uint8Array>, size: number): Promise<void>;
 	/** Maximum paths per bounded read. Defaults to 16 for adapters with the original contract. */

@@ -100,6 +100,10 @@ function isNotFound(err: unknown): boolean {
 	return name === 'NoSuchKey' || name === 'NotFound' || httpStatus(err) === 404;
 }
 
+function isNoSuchUpload(error: unknown) {
+	return asRecord(error)?.name === 'NoSuchUpload' && httpStatus(error) === 404;
+}
+
 function isPreconditionFailed(err: unknown): boolean {
 	const name = asRecord(err)?.name;
 	return name === 'PreconditionFailed' || httpStatus(err) === 412;
@@ -151,6 +155,28 @@ function timedBody(body: ReadableStream<Uint8Array>, budgetMs: number) {
 		},
 		// Do not start a timed read until the downstream consumer requests data.
 		{ highWaterMark: 0 },
+	);
+}
+
+type Upload = { Bucket: string; Key: string; UploadId: string };
+
+function canReplay(error: DirectTransferError) {
+	if (error.abortFailed) return false;
+	if (error.operation === 'missing_checksum') return true;
+	return (
+		error.operation === 'upload_part' &&
+		error.status === undefined &&
+		error.reason !== undefined &&
+		[
+			'command_start',
+			'stdin',
+			'stdin_timeout',
+			'dns',
+			'connect',
+			'tls',
+			'body',
+			'response',
+		].includes(error.reason)
 	);
 }
 
@@ -229,39 +255,56 @@ export class S3Storage implements Bucket {
 		readParts,
 	) => {
 		const file = { key, size, sha256, etag };
+		const signed = await this.startUpload(key);
 		try {
-			return await this.verifiedUpload(file, { send });
+			return await this.verifiedUpload(file, signed, { send });
 		} catch (error) {
-			// Some stores return SHA-256 on UploadPart but omit it from ListParts.
-			// Never trust a sandbox receipt or reuse a still-signed upload ID.
-			if (
-				!readParts ||
-				!(error instanceof DirectTransferError) ||
-				error.operation !== 'missing_checksum' ||
-				error.abortFailed
-			)
-				throw error;
+			if (!readParts || !(error instanceof DirectTransferError) || !canReplay(error)) throw error;
+			// An in-flight PUT may race the abort. Even an empty listing leaves a usable capability.
+			const gone = await this.listPart(signed).then(() => false, isNoSuchUpload);
+			if (!gone) throw new DirectTransferError(error.operation, error.status, true, error.reason);
 			logEvent(
-				{ level: 'warn', event: 'workspace_upload_fallback', workspace_reason: error.operation },
+				{
+					level: 'warn',
+					event: 'workspace_upload_fallback',
+					workspace_reason: error.operation,
+					workspace_transfer_reason: error.reason,
+				},
 				{ channel: 'warn' },
 			);
-			return this.verifiedUpload(file, { readParts });
+			return this.verifiedUpload(file, await this.startUpload(key), {
+				readParts,
+				signedId: signed.UploadId,
+			});
 		}
 	};
 
+	private async startUpload(key: string): Promise<Upload> {
+		const target = { Bucket: this.bucket, Key: key };
+		try {
+			const UploadId = await this.createMultipart({ ...target, ChecksumAlgorithm: 'SHA256' });
+			return { ...target, UploadId };
+		} catch (error) {
+			throw new DirectTransferError('create_multipart', httpStatus(error));
+		}
+	}
+
+	private listPart(upload: Upload) {
+		return this.request((abortSignal) =>
+			this.client.send(new ListPartsCommand({ ...upload, MaxParts: 1 }), { abortSignal }),
+		);
+	}
+
 	private async verifiedUpload(
 		file: { key: string; size: number; sha256: string; etag?: string },
+		upload: Upload,
 		source:
 			| { send: (request: SignedObjectRequest) => Promise<void> }
-			| { readParts: () => AsyncIterable<Uint8Array> },
+			| { readParts: () => AsyncIterable<Uint8Array>; signedId: string },
 	): Promise<BucketObject> {
 		const { key, size, sha256, etag } = file;
-		const target = { Bucket: this.bucket, Key: key };
 		let operation: DirectTransferError['operation'] = 'create_multipart';
-		let UploadId: string | undefined;
 		try {
-			UploadId = await this.createMultipart({ ...target, ChecksumAlgorithm: 'SHA256' });
-			const upload = { ...target, UploadId };
 			let parts;
 			if ('send' in source) {
 				operation = 'sign_upload';
@@ -279,9 +322,7 @@ export class S3Storage implements Bucket {
 				operation = 'upload_part';
 				await source.send(request);
 				operation = 'list_parts';
-				const { Parts, IsTruncated } = await this.request((abortSignal) =>
-					this.client.send(new ListPartsCommand({ ...upload, MaxParts: 1 }), { abortSignal }),
-				);
+				const { Parts, IsTruncated } = await this.listPart(upload);
 				operation = 'verify_part';
 				const part = Parts?.[0];
 				if (
@@ -298,6 +339,7 @@ export class S3Storage implements Bucket {
 				}
 				parts = [{ PartNumber: 1, ETag: part.ETag, ChecksumSHA256: checksum }];
 			} else {
+				if (source.signedId === upload.UploadId) throw new Error('S3 reused a signed upload ID');
 				operation = 'controller_upload';
 				parts = await this.controllerParts(upload, size, sha256, source.readParts);
 			}
@@ -309,11 +351,11 @@ export class S3Storage implements Bucket {
 			});
 			return { key, size, etag: completed.etag, uploaded: new Date() };
 		} catch (error) {
-			let abortFailed = false;
-			if (UploadId)
-				await this.multipart.abort(key, UploadId).catch(() => {
-					abortFailed = true;
-				});
+			const failure = error instanceof DirectTransferError ? error : undefined;
+			let abortFailed = failure?.abortFailed ?? false;
+			await this.abortUpload(upload).catch((err: unknown) => {
+				if (!isNoSuchUpload(err)) abortFailed = true;
+			});
 			if (
 				operation === 'complete_multipart' &&
 				(isPreconditionFailed(error) || isConditionalRequestConflict(error))
@@ -322,17 +364,20 @@ export class S3Storage implements Bucket {
 					abortFailed,
 				});
 			throw new DirectTransferError(
-				error instanceof DirectTransferError && operation === 'controller_upload'
-					? error.operation
+				operation === 'controller_upload' && failure?.operation === 'checksum_mismatch'
+					? failure.operation
 					: operation,
 				operation === 'upload_part' ? asRecord(error)?.status : httpStatus(error),
 				abortFailed,
+				operation === 'upload_part' && failure?.operation === operation
+					? failure.reason
+					: undefined,
 			);
 		}
 	}
 
 	private async controllerParts(
-		upload: { Bucket: string; Key: string; UploadId: string },
+		upload: Upload,
 		size: number,
 		sha256: string,
 		readParts: () => AsyncIterable<Uint8Array>,
@@ -390,6 +435,12 @@ export class S3Storage implements Bucket {
 		return { etag, versionId: VersionId };
 	}
 
+	private abortUpload(upload: Upload) {
+		return this.request((abortSignal) =>
+			this.client.send(new AbortMultipartUploadCommand(upload), { abortSignal }),
+		);
+	}
+
 	readonly multipart: BucketMultipart = {
 		isolatedSessions: true,
 		create: async (key, options) => {
@@ -437,12 +488,7 @@ export class S3Storage implements Bucket {
 		},
 		abort: async (key, uploadId) => {
 			try {
-				await this.request((abortSignal) =>
-					this.client.send(
-						new AbortMultipartUploadCommand({ Bucket: this.bucket, Key: key, UploadId: uploadId }),
-						{ abortSignal },
-					),
-				);
+				await this.abortUpload({ Bucket: this.bucket, Key: key, UploadId: uploadId });
 			} catch (error) {
 				if (!isNotFound(error)) throw error;
 			}

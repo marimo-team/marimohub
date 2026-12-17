@@ -39,7 +39,7 @@ interface SpanLifecycle {
 	fail(error: unknown): void;
 }
 
-function spanLifecycle(span: Span): SpanLifecycle {
+function spanLifecycle(span: Span, redact = false): SpanLifecycle {
 	let ended = false;
 	return {
 		end() {
@@ -49,8 +49,13 @@ function spanLifecycle(span: Span): SpanLifecycle {
 		},
 		fail(error) {
 			if (ended) return;
-			span.recordException(error instanceof Error ? error : String(error));
-			span.setAttribute('error.type', errorType(error));
+			if (redact) {
+				span.recordException('Sandbox command failed');
+				span.setAttribute('error.type', 'Error');
+			} else {
+				span.recordException(error instanceof Error ? error : String(error));
+				span.setAttribute('error.type', errorType(error));
+			}
 			span.setStatus({ code: SpanStatusCode.ERROR });
 			this.end();
 		},
@@ -98,7 +103,8 @@ function streamingOpRequest(
 	request: () => Promise<CommandProcess>,
 ): Promise<CommandProcess> {
 	return startClientSpan(name, attributes, async (span) => {
-		const lifecycle = spanLifecycle(span);
+		// SDK exceptions can echo command arguments or private stdin before the caller sanitizes them.
+		const lifecycle = spanLifecycle(span, true);
 		try {
 			const process = await request();
 			void process.wait().then(

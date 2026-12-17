@@ -3079,6 +3079,43 @@ describe('CoreWeave warm sandbox reconnect', () => {
 });
 
 describe('bounded file transport', () => {
+	it.each([
+		['start', 'command_start'],
+		['write', 'stdin_timeout'],
+		['close', 'stdin'],
+	] as const)('redacts direct upload failures during %s', async (stage, reason) => {
+		const world = makeWorld();
+		const create = world.client.create.bind(world.client);
+		const start = vi.fn(async (_command: readonly string[]) => {
+			if (stage === 'start') throw new Error('private-token');
+			return {
+				...fakeProcess({ exitCode: 0 }),
+				stdin: {
+					async write() {
+						if (stage === 'write') throw new CWSandboxTimeoutError('private-token');
+					},
+					async close() {
+						throw new Error('private-token');
+					},
+				},
+			};
+		});
+		world.client.create = async (options) => {
+			const sandbox = await create(options);
+			return { ...sandbox, commands: { ...sandbox.commands, start } };
+		};
+		const instance = makeCompute(world).create(SANDBOX_ID, { reuse: false });
+		const upload = instance.directFiles!.upload('/workspace/file', 3, 'v', {
+			url: 'https://example.invalid/?private-token',
+			headers: {},
+		});
+		await expect(upload).rejects.toMatchObject({
+			reason,
+			message: 'Sandbox object transfer failed',
+		});
+		expect(start.mock.calls[0][0].join(' ')).not.toContain('private-token');
+	});
+
 	it('still closes stdin for commands explicitly consuming empty input', async () => {
 		const inputImpl = vi.fn(async () => {});
 		const instance = makeCompute(makeWorld({ inputImpl })).create(SANDBOX_ID);

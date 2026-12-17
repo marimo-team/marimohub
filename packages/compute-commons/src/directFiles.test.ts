@@ -7,7 +7,7 @@ import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { directFiles } from './fileStream';
+import { directFiles, readFileRanges } from './fileStream';
 
 let root: string;
 let path: string;
@@ -73,6 +73,10 @@ beforeAll(async () => {
 				const chunks: Buffer[] = [];
 				req.on('data', (chunk: Buffer) => chunks.push(chunk));
 				req.on('end', () => {
+					if (endpoint === '/edit' || endpoint === '/edit-disconnect') writeFileSync(path, 'two');
+					if (endpoint === '/disconnect' || endpoint === '/edit-disconnect')
+						return req.socket.destroy();
+					if (endpoint === '/reject') return res.writeHead(403).end('private-token');
 					received = Buffer.concat(chunks);
 					res.end();
 				});
@@ -137,6 +141,59 @@ it.each(['expired', 'partial', 'stale', 'redirect'])(
 	},
 );
 
+it.each([
+	['disconnect', 'response', undefined],
+	['reject', 'http', 403],
+	['edit', 'source', undefined],
+	['edit-disconnect', 'source', undefined],
+] as const)(
+	'classifies a PUT failure at %s without leaking the capability',
+	async (endpoint, reason, status) => {
+		await writeFile(path, 'one');
+		const { version } = await files.fingerprint(path, 3);
+		const upload = files.upload(path, 3, version, {
+			url: url.replace('/data', `/${endpoint}`),
+			headers: { 'content-length': '3' },
+		});
+		await expect(upload).rejects.toMatchObject({
+			reason,
+			status,
+			message: 'Sandbox object transfer failed',
+		});
+	},
+);
+
+it.each([
+	[true, 'uploaded private-token', 'receipt'],
+	[false, 'body private-token', 'command'],
+] as const)(
+	'rejects unrecognized output on command success=%s',
+	async (success, stdout, reason) => {
+		const invalid = directFiles(async () => ({ success, stdout, stderr: 'private-token' }));
+		await expect(invalid.upload(path, 3, 'v', { url, headers })).rejects.toMatchObject({
+			reason,
+			message: 'Sandbox object transfer failed',
+		});
+	},
+);
+
+it('pins the first controller range to the fingerprint even for identical replacement bytes', async () => {
+	await writeFile(path, 'one');
+	const { version } = await files.fingerprint(path, 3);
+	await rm(path);
+	await writeFile(path, 'one');
+	const stream = readFileRanges(
+		path,
+		3,
+		async (cmd) => ({
+			success: true,
+			stdout: execFileSync('sh', ['-c', cmd], { encoding: 'utf8' }),
+		}),
+		version,
+	);
+	await expect(stream.next()).rejects.toThrow('File changed during capture');
+});
+
 it('rejects replacement between fingerprinting and upload', async () => {
 	await writeFile(path, 'one');
 	const { version } = await files.fingerprint(path, 3);
@@ -145,7 +202,7 @@ it('rejects replacement between fingerprinting and upload', async () => {
 	received = undefined;
 	await expect(
 		files.upload(path, 3, version, { url, headers: { 'content-length': '3' } }),
-	).rejects.toThrow();
+	).rejects.toMatchObject({ reason: 'source' });
 	expect(received).toBeUndefined();
 });
 

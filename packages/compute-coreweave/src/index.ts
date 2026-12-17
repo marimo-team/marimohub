@@ -48,7 +48,12 @@
  * the caller's cluster, so CKS deployments must keep `runnerId` set (the
  * config layer defaults it).
  */
-import { directFiles, readFileRanges, writeFileRanges } from '@marimo-hub/compute-commons/node';
+import {
+	DirectFileError,
+	directFiles,
+	readFileRanges,
+	writeFileRanges,
+} from '@marimo-hub/compute-commons/node';
 import {
 	CWSandboxConfigurationError,
 	CWSandboxFailedError,
@@ -649,6 +654,8 @@ const emptyCounters = {
 	status_polls: 0,
 };
 
+type InputOptions = ExecOptions & { direct?: boolean };
+
 class CoreWeaveSandboxInstance implements SandboxInstance {
 	readonly supportsBucketMount = false;
 	readonly supportsLaunchSetupOutput = true;
@@ -1025,7 +1032,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 	private async runRaw(
 		cmd: string,
 		input: string | Uint8Array | undefined,
-		options?: ExecOptions,
+		options?: InputOptions,
 	): Promise<{ result: ExecResult; exitCode: number | undefined }> {
 		const sandbox = await this.ensure();
 		this.counters.stream_execs++;
@@ -1037,9 +1044,15 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 				timeoutMs: options?.timeout ?? 10_000,
 				bufferedMaxKiB: 0,
 			}),
-		);
+		).catch((error: unknown) => {
+			if (options?.direct) throw new DirectFileError('command_start');
+			throw error;
+		});
 		try {
-			if (needsInput && !process.stdin) throw new Error('Sandbox command does not support stdin');
+			if (needsInput && !process.stdin) {
+				if (options?.direct) throw new DirectFileError('stdin');
+				throw new Error('Sandbox command does not support stdin');
+			}
 			const output = collectBoundedOutput(
 				{
 					stdout: iterableToStream(process.stdout),
@@ -1058,7 +1071,12 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 			const [, { stdout, stderr, result }] = await Promise.all([
 				sending.catch((error: unknown) => {
 					// A missing receiver can exit before the SDK accepts stdin.
-					if (process.poll() !== 127) throw error;
+					if (process.poll() === 127) return;
+					if (options?.direct)
+						throw new DirectFileError(
+							error instanceof CWSandboxTimeoutError ? 'stdin_timeout' : 'stdin',
+						);
+					throw error;
 				}),
 				output,
 			]);
@@ -1074,7 +1092,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 	async execInput(
 		cmd: string,
 		input: Uint8Array | undefined,
-		options?: ExecOptions,
+		options?: InputOptions,
 	): Promise<ExecResult> {
 		await this.ensure();
 		this.execCount++;
@@ -1136,11 +1154,11 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 	}
 
 	readonly directFiles = directFiles((cmd, input, options) =>
-		this.execInput(cmd, input.length > 0 ? input : undefined, options),
+		this.execInput(cmd, input.length > 0 ? input : undefined, { ...options, direct: true }),
 	);
 
-	readFileStream(path: string, size: number) {
-		return readFileRanges(path, size, this.exec.bind(this));
+	readFileStream(path: string, size: number, version?: string) {
+		return readFileRanges(path, size, this.exec.bind(this), version);
 	}
 	writeFileStream(path: string, chunks: AsyncIterable<Uint8Array>, size: number) {
 		return writeFileRanges(path, chunks, size, this.execInput.bind(this));

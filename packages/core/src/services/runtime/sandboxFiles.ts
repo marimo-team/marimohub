@@ -18,9 +18,8 @@ import type { WorkspaceLimits } from '../../integrations/remoteWorkspace';
 import { bufferedStream, transferFile, readWorkspaceBytes } from '../content/streamFile';
 import { batchByWeight } from '../../batching';
 import type { ByteBudget } from './byteBudget';
-import { DirectTransferError } from '../../ports/bucket';
+import { DirectTransferError, sandboxTransfer } from '../../ports/bucket';
 import type { Bucket, BucketObject } from '../../ports/bucket';
-import { asRecord } from '../../internal/validation';
 import { NotFoundError, PreconditionFailedError } from '../../errors';
 import { Semaphore, mapWithConcurrency, settleAllOrThrow } from '../../concurrency';
 import type { NotebookWorkspaceService } from '../content/NotebookWorkspaceService';
@@ -483,9 +482,7 @@ export async function restoreWorkspace(
 				const files = sandbox.directFiles;
 				if (direct && files && file.etag) {
 					const request = await withRetry(() => direct.download(file.key, file.etag));
-					await files.download(file.dest, file.size, request).catch((error: unknown) => {
-						throw new DirectTransferError('download', asRecord(error)?.status);
-					});
+					await sandboxTransfer('download', () => files.download(file.dest, file.size, request));
 					return;
 				}
 				const object = await withRetry(async () => {
@@ -617,6 +614,7 @@ export class WorkspaceCaptureError extends Error {
 		readonly details: {
 			workspace_phase: string;
 			workspace_reason?: string;
+			workspace_transfer_reason?: DirectTransferError['reason'];
 			workspace_http_status?: number;
 			workspace_abort_failed?: boolean;
 			workspace_files: number;
@@ -1017,6 +1015,7 @@ export async function captureWorkspace(
 				...(cause instanceof DirectTransferError
 					? {
 							workspace_reason: cause.operation,
+							workspace_transfer_reason: cause.reason,
 							workspace_http_status: cause.status,
 							workspace_abort_failed: cause.abortFailed,
 						}

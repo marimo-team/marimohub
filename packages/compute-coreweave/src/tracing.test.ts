@@ -243,6 +243,21 @@ describe('instrumentCoreWeaveClient', () => {
 		expect(requestSpan?.events.some((event) => event.name === 'exception')).toBe(true);
 	});
 
+	it('redacts command failures before the handshake', async () => {
+		const inner = fakeSandbox();
+		const error = new Error('private-token');
+		vi.mocked(inner.commands.start).mockRejectedValueOnce(error);
+		const client = instrumentCoreWeaveClient(fakeClient(inner), 'https://gateway.example');
+		const sandbox = await client.create({});
+		exporter.reset();
+		await expect(sandbox.commands.start(['sh', '-c', 'helper'], { stdin: true })).rejects.toBe(
+			error,
+		);
+		const [span] = exporter.getFinishedSpans();
+		expect(span.status.code).toBe(SpanStatusCode.ERROR);
+		expect(JSON.stringify(span.events)).not.toContain('private-token');
+	});
+
 	it('keeps a command span open and records a failure after the handshake', async () => {
 		let rejectWait!: (error: Error) => void;
 		const wait = new Promise<ProcessResult>((_resolve, reject) => {
@@ -258,10 +273,11 @@ describe('instrumentCoreWeaveClient', () => {
 		await expect(sandbox.commands.start(['sh', '-lc', 'marimo'])).resolves.toBe(process);
 		expect(exporter.getFinishedSpans()).toHaveLength(0);
 
-		rejectWait(new Error('stream reset'));
+		rejectWait(new Error('private-token'));
 		await vi.waitFor(() => expect(exporter.getFinishedSpans()).toHaveLength(1));
 
 		const span = exporter.getFinishedSpans()[0];
+		expect(JSON.stringify(span.events)).not.toContain('private-token');
 		expect(span?.name).toBe(`${SANDBOX}/startCommand`);
 		expect(span?.status.code).toBe(SpanStatusCode.ERROR);
 		expect(span?.attributes['error.type']).toBe('Error');

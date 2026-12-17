@@ -1,5 +1,5 @@
 import { sha256Hex } from '../../internal/sha256';
-import { DirectTransferError } from '../../ports/bucket';
+import { DirectTransferError, sandboxTransfer } from '../../ports/bucket';
 import type { Bucket } from '../../ports/bucket';
 import type { SandboxInstance } from '../../ports/sandbox';
 import { fileParts, putMultipart, transferFile } from '../content/streamFile';
@@ -17,21 +17,21 @@ export async function captureStream(
 	await progress?.();
 	const previous = index.previous(key);
 	const existing = index.existing.get(key);
-	async function* read() {
-		for await (const chunk of sandbox.readFileStream!(path, size)) {
+	async function* read(version?: string) {
+		for await (const chunk of sandbox.readFileStream!(path, size, version)) {
 			await progress?.();
 			yield chunk;
 		}
 	}
-	async function* readParts() {
-		yield* fileParts(read(), size);
+	async function* readParts(version?: string) {
+		yield* fileParts(read(version), size);
 		await progress?.();
 	}
 	const files = sandbox.directFiles;
 	if (bucket.directTransfers && files && (!existing || existing.etag)) {
-		const { version, sha256 } = await files.fingerprint(path, size).catch(() => {
-			throw new DirectTransferError('fingerprint');
-		});
+		const { version, sha256 } = await sandboxTransfer('fingerprint', () =>
+			files.fingerprint(path, size),
+		);
 		if (!version || !/^[0-9a-f]{64}$/.test(sha256)) throw new DirectTransferError('fingerprint');
 		await progress?.();
 		if (previous?.kind === 'file' && previous.size_bytes === size && previous.sha256 === sha256) {
@@ -45,10 +45,10 @@ export async function captureStream(
 			existing?.etag,
 			async (request) => {
 				await progress?.();
-				await files.upload(path, size, version, request);
+				await sandboxTransfer('upload_part', () => files.upload(path, size, version, request));
 				await progress?.();
 			},
-			sandbox.readFileStream ? readParts : undefined,
+			sandbox.readFileStream ? () => readParts(version) : undefined,
 		);
 		index.record(key, object, sha256);
 		return;

@@ -143,6 +143,24 @@ it.each([true, false])(
 					workspace_files: 0,
 				},
 			});
+			broken.directFiles = sandbox(files).directFiles;
+			for (const [failure, expected] of [
+				[{ reason: 'response' }, 'response'],
+				[{ reason: 'private-token' }, undefined],
+				[{ reason: 'connect', status: 'private-token' }, undefined],
+			] as const) {
+				broken.directFiles!.upload = () => {
+					throw Object.assign(new Error('private-token'), failure);
+				};
+				await expect(capture(broken)).rejects.toMatchObject({
+					message: 'Direct transfer failed: upload_part',
+					details: {
+						workspace_reason: 'upload_part',
+						workspace_transfer_reason: expected,
+						workspace_http_status: undefined,
+					},
+				});
+			}
 			upload.mockClear();
 		}
 		await capture(sandbox(files));
@@ -157,7 +175,9 @@ it.each([true, false])(
 		fresh.delete('a');
 		fresh.get('dir/large')![0]++;
 		interrupted = true;
-		await expect(capture(sandbox(fresh))).rejects.toThrow('late failure');
+		await expect(capture(sandbox(fresh))).rejects.toThrow(
+			direct ? 'Direct transfer failed: upload_part' : 'late failure',
+		);
 		expect(active).toBe(0);
 		expect(staged).toBeUndefined();
 		expect(manifest(await restore())).toEqual(manifest(files));

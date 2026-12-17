@@ -22,12 +22,18 @@ const { values, positionals } = parseArgs({
 		rustfs: { type: 'boolean' },
 		direct: { type: 'boolean' },
 		controller: { type: 'boolean' },
+		'drop-put': { type: 'boolean' },
 	},
 	allowPositionals: true,
 });
 const [scenario = 'smoke'] = positionals;
 assert(!(values.live && values.rustfs));
 assert(!(values.direct && values.controller));
+const dropPut = values['drop-put'] ?? false;
+assert(
+	!dropPut || (values.direct && !values.live && ['smoke', 'large'].includes(scenario)),
+	'--drop-put requires local smoke or large with --direct',
+);
 const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const MiB = 1024 ** 2;
 const cases = { smoke: [4, 8 * MiB + 1], large: [4, 225 * MiB], many: [13500, 4096] };
@@ -46,6 +52,7 @@ async function sample(name: keyof typeof cases, direct: boolean) {
 		provider: values.live ? 'external' : values.rustfs ? 'rustfs' : 'minio',
 		name,
 		direct,
+		dropPut,
 		count,
 		size,
 		bytes,
@@ -71,7 +78,7 @@ async function sample(name: keyof typeof cases, direct: boolean) {
 		);
 		const nb = paths.project(pid).notebook(nid);
 		const { ca, counters } = fixture;
-		const fresh = () => makeSandbox(compute, ca, calls);
+		const fresh = () => makeSandbox(compute, ca, calls, dropPut);
 		let sandbox = fresh();
 		function files(action: 'generate' | 'verify' | 'change') {
 			return execFileSync(
@@ -136,6 +143,17 @@ async function sample(name: keyof typeof cases, direct: boolean) {
 			);
 		async function roundTrip(label: 'first' | 'changed', manifest: string) {
 			const stopped = await time(`${label}Stop`, stop);
+			if (name !== 'many' && (direct || label === 'first')) {
+				const uploads = label === 'first' ? count : 3;
+				assert.equal(stopped[direct ? 'signedPut' : 'controllerRead'], uploads);
+				if (dropPut) {
+					assert.equal(stopped.droppedPut, uploads);
+					assert.equal(stopped.AbortMultipartUpload, uploads);
+					assert.equal(stopped.controllerRead, uploads);
+					assert.equal(stopped.CreateMultipartUpload, 2 * uploads);
+					assert.equal(stopped.CompleteMultipartUpload, uploads);
+				}
+			}
 			await sandbox.destroy();
 			sandbox = fresh();
 			assert(!existsSync(sandbox.resolveProcessPath!(mount)));
@@ -146,27 +164,19 @@ async function sample(name: keyof typeof cases, direct: boolean) {
 				}),
 			);
 			await time(`${label}Verify`, async () => assert.equal(files('verify'), manifest));
-			return { stopped, reopened };
+			if (name !== 'many') assert.equal(reopened[direct ? 'signedGet' : 'controllerWrite'], count);
 		}
 		phase = 'generate';
 		const original = files('generate');
 		result.manifest = original;
-		const first = await roundTrip('first', original);
-		if (name !== 'many') {
-			phase = 'path';
-			assert.equal(first.stopped[direct ? 'signedPut' : 'controllerRead'], count);
-			assert.equal(first.reopened[direct ? 'signedGet' : 'controllerWrite'], count);
-		}
-		if (name !== 'large') {
-			const ops = await time('unchangedStop', stop);
-			assert(!ops.PutObject && !ops.CreateMultipartUpload && !ops.signedPut);
-			phase = 'change';
-			const changed = files('change');
-			assert.notEqual(original, changed);
-			result.changedManifest = changed;
-			const { stopped } = await roundTrip('changed', changed);
-			if (direct && name === 'smoke') assert.equal(stopped.signedPut, 3);
-		}
+		await roundTrip('first', original);
+		const ops = await time('unchangedStop', stop);
+		assert(!ops.PutObject && !ops.CreateMultipartUpload && !ops.signedPut);
+		phase = 'change';
+		const changed = files('change');
+		assert.notEqual(original, changed);
+		result.changedManifest = changed;
+		await roundTrip('changed', changed);
 		await time('tombstone', () => notebooks.deleteNotebook(pid, nid, actor), false);
 		assert.equal((await notebooks.listNotebooks(pid)).length, 0);
 		assert(await bucket.head(nb.meta));
