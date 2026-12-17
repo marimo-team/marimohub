@@ -257,6 +257,101 @@ describe('makeCompute backend selection', () => {
 		},
 	);
 
+	describe.each(['docker', 'podman'])('%s network routing', (backend) => {
+		const prefix = `MARIMOHUB_COMPUTE_${backend.toUpperCase()}`;
+		const routing = `${prefix}_ROUTING`;
+		const network = `${prefix}_NETWORK`;
+		const ack = `${prefix}_ACK_SHARED_NETWORK`;
+		const env = {
+			MARIMOHUB_COMPUTE_BACKEND: backend,
+			[network]: 'hub-sandboxes',
+			[routing]: 'network',
+			[ack]: 'true',
+		};
+		const proxy = { sandboxExposureMode: 'proxy' } as const;
+
+		it('keeps published ports unless explicitly selected, even in proxy mode', () => {
+			expect(configOf(makeCompute({ ...env, [routing]: undefined }, proxy))).toMatchObject({
+				routing: 'published',
+			});
+			expect(configOf(makeCompute(env, proxy))).toMatchObject({
+				routing: 'network',
+				network: 'hub-sandboxes',
+			});
+			expect(
+				getConfigError(() => makeCompute({ ...env, [routing]: 'typo' }, proxy)).opts.variable,
+			).toBe(routing);
+		});
+
+		it.each([6000, 6667, 10080])(
+			'rejects Fetch-blocked VS Code port %i only with network routing',
+			(port) => {
+				const surfaces = surfacesFromEnv({
+					MARIMOHUB_SURFACES: 'marimo,vscode',
+					MARIMOHUB_SURFACE_VSCODE_PORT: String(port),
+				});
+				const options = { ...proxy, surfaces };
+				const error = getConfigError(() => makeCompute(env, options));
+				expect(error.opts.variable).toBe('MARIMOHUB_SURFACE_VSCODE_PORT');
+				expect(error.message).toContain(String(port));
+				expect(
+					configOf(makeCompute({ ...env, [routing]: 'published' }, options)).surfacePorts,
+				).toEqual([port]);
+			},
+		);
+
+		it('accepts a neighboring VS Code port with network routing', () => {
+			const surfaces = surfacesFromEnv({
+				MARIMOHUB_SURFACES: 'marimo,vscode',
+				MARIMOHUB_SURFACE_VSCODE_PORT: '6001',
+			});
+			expect(configOf(makeCompute(env, { ...proxy, surfaces })).surfacePorts).toEqual([6001]);
+		});
+
+		it('requires proxy exposure', () => {
+			expect(() => makeCompute(env, { sandboxExposureMode: 'subdomain' })).toThrow(
+				'MARIMOHUB_SANDBOX_EXPOSURE=proxy',
+			);
+		});
+
+		it.each([undefined, '', ' ', 'bridge', 'host', 'none', 'container:other', 'default'])(
+			'rejects network %j',
+			(value) => {
+				expect(
+					getConfigError(() => makeCompute({ ...env, [network]: value }, proxy)).opts.variable,
+				).toBe(network);
+			},
+		);
+
+		it.each([undefined, 'false', '1', 'TRUE'])(
+			'rejects shared network acknowledgement %j',
+			(value) => {
+				const error = getConfigError(() =>
+					makeCompute(
+						{ ...env, MARIMOHUB_SANDBOX_PROXY_ACK_UNTRUSTED: 'true', [ack]: value },
+						proxy,
+					),
+				);
+				expect(error.opts.variable).toBe(ack);
+				expect(error.format()).toContain(`${ack}=true`);
+			},
+		);
+	});
+
+	it('rejects Podman network modes that are valid Docker network names', () => {
+		for (const name of ['private', 'pasta', 'slirp4netns']) {
+			const env = {
+				MARIMOHUB_COMPUTE_BACKEND: 'podman',
+				MARIMOHUB_COMPUTE_PODMAN_NETWORK: name,
+				MARIMOHUB_COMPUTE_PODMAN_ROUTING: 'network',
+				MARIMOHUB_COMPUTE_PODMAN_ACK_SHARED_NETWORK: 'true',
+			};
+			expect(() => makeCompute(env, { sandboxExposureMode: 'proxy' })).toThrow(
+				'user-defined network',
+			);
+		}
+	});
+
 	it.each(['docker', 'podman'])('configures the %s sandbox owner tag', (backend) => {
 		const key = `MARIMOHUB_COMPUTE_${backend.toUpperCase()}_OWNER_TAG`;
 		for (const ownerTag of [undefined, 'hub-prod', '  Hub_1.prod-a\t', 'a'.repeat(63)]) {

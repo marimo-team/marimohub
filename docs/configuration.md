@@ -254,9 +254,11 @@ Runs each kernel in a container on a Docker daemon (local socket or remote `DOCK
 
 | Variable | Description | Required | Default | Example |
 | --- | --- | --- | --- | --- |
-| `MARIMOHUB_COMPUTE_DOCKER_HOST` | Hostname the returned kernel URL points at (what the browser hits). | — | `localhost` | — |
-| `MARIMOHUB_COMPUTE_DOCKER_BIND_HOST` | Host interface the container port is published on. | — | `127.0.0.1` | — |
-| `MARIMOHUB_COMPUTE_DOCKER_NETWORK` | Optional Docker network to attach sandboxes to. | — | — | `marimohub` |
+| `MARIMOHUB_COMPUTE_DOCKER_HOST` | Hostname used by the hub in proxy mode or the browser in direct mode. Ignored with network routing. | — | `localhost` | — |
+| `MARIMOHUB_COMPUTE_DOCKER_BIND_HOST` | Host interface for published ports. Ignored with network routing. | — | `127.0.0.1` | — |
+| `MARIMOHUB_COMPUTE_DOCKER_NETWORK` | Attach sandboxes to this Docker network. Network routing requires a user-defined network with DNS shared with the hub. | — | — | `marimohub` |
+| `MARIMOHUB_COMPUTE_DOCKER_ROUTING` | Use `published` for host ports or `network` for container DNS without host ports. Network routing requires proxy exposure and shared network acknowledgement. | — | `published` | — |
+| `MARIMOHUB_COMPUTE_DOCKER_ACK_SHARED_NETWORK` | Set to `true` for network routing only after securing access between containers and to the hub. See [shared container networks](./security.md#shared-container-networks). | — | `false` | — |
 | `MARIMOHUB_COMPUTE_DOCKER_OWNER_TAG` | Tag applied to owned sandboxes for discovery and cleanup. Set a distinct, stable tag on every hub sharing a Docker daemon; an untagged hub discovers and cleans up every hub’s sandboxes. Use 1–63 ASCII letters, digits, underscores, dots, and hyphens. | — | — | `hub-prod` |
 
 ### Podman
@@ -267,9 +269,11 @@ Runs each kernel in a container through the Podman CLI. Supports local, rootless
 
 | Variable | Description | Required | Default | Example |
 | --- | --- | --- | --- | --- |
-| `MARIMOHUB_COMPUTE_PODMAN_HOST` | Hostname the returned kernel URL points at (what the browser hits). | — | `localhost` | — |
-| `MARIMOHUB_COMPUTE_PODMAN_BIND_HOST` | Host interface the container port is published on. | — | `127.0.0.1` | — |
-| `MARIMOHUB_COMPUTE_PODMAN_NETWORK` | Optional Podman network to attach sandboxes to. | — | — | `marimohub` |
+| `MARIMOHUB_COMPUTE_PODMAN_HOST` | Hostname used by the hub in proxy mode or the browser in direct mode. Ignored with network routing. | — | `localhost` | — |
+| `MARIMOHUB_COMPUTE_PODMAN_BIND_HOST` | Host interface for published ports. Ignored with network routing. | — | `127.0.0.1` | — |
+| `MARIMOHUB_COMPUTE_PODMAN_NETWORK` | Attach sandboxes to this Podman network. Network routing requires a user-defined network with DNS shared with the hub. | — | — | `marimohub` |
+| `MARIMOHUB_COMPUTE_PODMAN_ROUTING` | Use `published` for host ports or `network` for container DNS without host ports. Network routing requires proxy exposure and shared network acknowledgement. | — | `published` | — |
+| `MARIMOHUB_COMPUTE_PODMAN_ACK_SHARED_NETWORK` | Set to `true` for network routing only after securing access between containers and to the hub. See [shared container networks](./security.md#shared-container-networks). | — | `false` | — |
 | `MARIMOHUB_COMPUTE_PODMAN_OWNER_TAG` | Tag applied to owned sandboxes for discovery and cleanup. Set a distinct, stable tag on every hub sharing a Podman container store; an untagged hub discovers and cleans up every hub’s sandboxes. Use 1–63 ASCII letters, digits, underscores, dots, and hyphens. | — | — | `hub-prod` |
 
 ### E2B

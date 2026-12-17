@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { expect, it } from 'vitest';
 import { SandboxId } from '@marimo-hub/core/ids';
 import { expectExecResult } from '@marimo-hub/core/testing/result-assertions';
@@ -106,6 +107,59 @@ it.skipIf(process.env.MARIMOHUB_TEST_DOCKER !== '1')(
 			expect(await read(kernelUrl.url)).toBe('kernel');
 		} finally {
 			await sandbox.destroy();
+		}
+	},
+	60_000,
+);
+
+it.skipIf(process.env.MARIMOHUB_TEST_DOCKER !== '1')(
+	'serves kernels and surfaces over container DNS without publishing host ports',
+	async () => {
+		const id = SandboxId.create();
+		const network = `marimohub-test-${id}`;
+		const image = process.env.MARIMOHUB_TEST_DOCKER_IMAGE ?? 'python:3.12-slim';
+		const sandbox = new DockerCompute({
+			image,
+			routing: 'network',
+			network,
+			surfacePorts: [4096],
+			ownerTag: 'network-routing-live-test',
+		}).create(id);
+		execFileSync('docker', ['network', 'create', '--internal', network]);
+		try {
+			for (const port of [2718, 4096]) {
+				await sandbox.writeFiles([{ path: `/tmp/${port}/index.html`, content: String(port) }]);
+				const server = await sandbox.startProcess(
+					`exec python3 -m http.server ${port} --bind 0.0.0.0`,
+					{
+						cwd: `/tmp/${port}`,
+					},
+				);
+				await server.waitForPort(port, { timeout: 10_000 });
+				const { url } = await sandbox.exposePort(port, { hostname: 'ignored' });
+				const response = execFileSync(
+					'docker',
+					[
+						'run',
+						'--rm',
+						'--network',
+						network,
+						image,
+						'python3',
+						'-c',
+						'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode())',
+						url,
+					],
+					{ encoding: 'utf8' },
+				);
+				expect(response.trim()).toBe(String(port));
+			}
+			expect(execFileSync('docker', ['port', `marimohub-sbx-${id}`], { encoding: 'utf8' })).toBe(
+				'',
+			);
+		} finally {
+			await sandbox.destroy();
+			execFileSync('docker', ['network', 'rm', network]);
 		}
 	},
 	60_000,

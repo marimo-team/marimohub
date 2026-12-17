@@ -270,6 +270,41 @@ export function containerCliContract(
 			expect(calls.filter((call) => call.args[0] === 'port')).toHaveLength(6);
 		});
 
+		it('routes reserved ports by name without publishing or looking up host ports', async () => {
+			const { runner, calls } = createRecordingContainerRunner(defaultContainerCliHandler);
+			const provider = makeProvider(
+				{
+					routing: 'network',
+					network: 'sandbox-network',
+					host: 'ignored.test',
+					bindHost: '0.0.0.0',
+					surfacePorts: [8443, 4096],
+				},
+				runner,
+			);
+			const sandbox = provider.create(SANDBOX_ID);
+			await sandbox.exec('true');
+			const run = calls.find((call) => call.args[0] === 'run')!.args;
+			expect(run[run.indexOf('--network') + 1]).toBe('sandbox-network');
+			expect(run).not.toContain('-p');
+			for (const instance of [sandbox, provider.connectExisting!(SANDBOX_ID)]) {
+				for (const port of [2718, 8443, 4096]) {
+					await expect(instance.exposePort(port, { hostname: 'ignored' })).resolves.toEqual({
+						url: `http://${CONTAINER_NAME}:${port}`,
+					});
+				}
+				await expect(instance.exposePort(9999, { hostname: 'ignored' })).rejects.toThrow(
+					'not reserved',
+				);
+			}
+			expect(calls.some((call) => call.args[0] === 'port')).toBe(false);
+		});
+
+		it('requires a named network for network routing', () => {
+			const { runner } = createRecordingContainerRunner(defaultContainerCliHandler);
+			expect(() => makeProvider({ routing: 'network' }, runner)).toThrow('user-defined network');
+		});
+
 		it('keeps multiPort disabled without secondary port reservations', () => {
 			const { runner } = createRecordingContainerRunner(defaultContainerCliHandler);
 			for (const surfacePorts of [undefined, [], [2718]]) {
