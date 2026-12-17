@@ -65,6 +65,23 @@ describe('catalog recovery', () => {
 		expect(put).not.toHaveBeenCalled();
 	});
 
+	it('refuses an empty catalog when an empty first listing page has more projects', async () => {
+		const bucket = new MemoryBucket();
+		const project = makeProject();
+		await bucket.put(paths.project(project.id).meta, JSON.stringify(project));
+		const list = bucket.list.bind(bucket);
+		vi.spyOn(bucket, 'list').mockImplementation(async (options) => {
+			if (options?.prefix !== 'projects/') return list(options);
+			if (options.cursor === 'next') return list({ prefix: 'projects/' });
+			return { objects: [], delimitedPrefixes: [], truncated: true, cursor: 'next' };
+		});
+
+		await expect(freshCatalog(bucket).initialize(ACTOR)).rejects.toThrow(
+			'Catalog recovery required',
+		);
+		expect(await bucket.head(paths.catalog)).toBeNull();
+	});
+
 	it('lets a second replica initialize while the first has written only its snapshot', async () => {
 		const bucket = new MemoryBucket();
 		const first = freshCatalog(bucket);

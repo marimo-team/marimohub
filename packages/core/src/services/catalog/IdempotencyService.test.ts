@@ -147,6 +147,15 @@ describe('IdempotencyService', () => {
 		expect(await replica.reserve(scope, 'k1')).toBe(false);
 	});
 
+	it('keeps a fresh delivery claim when the retention period is NaN', async () => {
+		const service = new IdempotencyService(new MemoryBucket());
+		expect(await service.reserve('delivery', 'once')).toBe(true);
+		await service.prune(Millis.of(Number.NaN)).catch((error: unknown) => {
+			expect(error).toBeInstanceOf(RangeError);
+		});
+		expect(await service.reserve('delivery', 'once')).toBe(false);
+	});
+
 	it('prune expires records past the retention window and keeps recent ones', async () => {
 		vi.useFakeTimers();
 		const bucket = new MemoryBucket();
