@@ -565,6 +565,36 @@ describe('PR preview automation', () => {
 		expect((await reconcile(1)).items).toHaveLength(1);
 	});
 
+	it('stops polling GitHub for managed previews after project deletion and cleanup', async () => {
+		await reconcile(1);
+		await expectOk(await api.request('DELETE', `/projects/${pid}`));
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_000);
+		await sweepPreviews(api.deps);
+		vi.mocked(reader.getPullRequest!).mockClear();
+		await api.deps.services.previews.preparePending(api.deps.sourceControl!);
+		expect(reader.getPullRequest).not.toHaveBeenCalled();
+		expect(await groups()).toEqual([]);
+	});
+
+	it('reclaims preview storage after losing an artifact reservation response', async () => {
+		const first = (await reconcile(1)).items[0];
+		const service = api.deps.services.previews;
+		const reserve = service.store.reserveArtifact.bind(service.store);
+		vi.spyOn(service.store, 'reserveArtifact').mockImplementationOnce(async (...args) => {
+			await reserve(...args);
+			throw new Error('reservation response lost');
+		});
+		await prepare(first.id);
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_000);
+		await sweepPreviews(api.deps);
+
+		const current = await record(first.id);
+		const [entry] = (await service.store.project(pid)).entries;
+		expect(entry.artifacts.map((item) => item.notebook_id)).toEqual(
+			current.revisions.map((revision) => revision.notebook_id),
+		);
+	});
+
 	it('retries a lazy preparation failure without requiring another visit', async () => {
 		const first = (await reconcile(1, SHA, { eager: false })).items[0];
 		await expectOk(await api.request('POST', `${base}/${first.id}/prepare`), 202);

@@ -1583,6 +1583,71 @@ describe('NotebookMoveService', () => {
 		});
 	});
 
+	it('keeps app links when the source project is deleted after move publication', async () => {
+		const { services, from, to, notebook, input } = await setup();
+		await services.deepLinks.register(
+			'analysis',
+			{ kind: 'app', project_id: from.id, notebook_id: notebook.id },
+			ACTOR,
+		);
+		const transfer = services.deepLinks.moveNotebook.bind(services.deepLinks);
+		vi.spyOn(services.deepLinks, 'moveNotebook').mockImplementationOnce(async (...args) => {
+			await services.projects.deleteProject(from.id, ACTOR);
+			await transfer(...args);
+		});
+		await services.moves.move(input);
+		await expect(services.deepLinks.resolve('analysis')).resolves.toMatchObject({
+			target: { project_id: to.id, notebook_id: notebook.id },
+		});
+	});
+
+	it('does not acknowledge an app link left behind during move cleanup', async () => {
+		const { services, from, to, notebook, input } = await setup();
+		const transfer = services.deepLinks.moveNotebook.bind(services.deepLinks);
+		let registered = false;
+		vi.spyOn(services.deepLinks, 'moveNotebook').mockImplementationOnce(async (...args) => {
+			await transfer(...args);
+			try {
+				await services.deepLinks.register(
+					'late',
+					{ kind: 'app', project_id: from.id, notebook_id: notebook.id },
+					ACTOR,
+				);
+				registered = true;
+			} catch (error) {
+				expect(error).toMatchObject({ status: expect.toBeOneOf([404, 409]) });
+			}
+		});
+		await services.moves.move(input);
+		if (registered) {
+			await expect(services.deepLinks.resolve('late')).resolves.toMatchObject({
+				target: { project_id: to.id, notebook_id: notebook.id },
+			});
+		}
+	});
+
+	it('retains a custom thumbnail when a replacement races a cancelled move', async () => {
+		const { bucket, services, from, to, notebook, input } = await setup();
+		const thumbnails = services.notebooks.thumbnails;
+		await thumbnails.setCustom(from.id, notebook.id, thumbnailPng());
+		const head = paths.project(from.id).notebook(notebook.id).thumbnail;
+		const put = bucket.put.bind(bucket);
+		const spy = vi.spyOn(bucket, 'put').mockImplementation(async (key, ...args) => {
+			const result = await put(key, ...args);
+			if (key === head) {
+				spy.mockRestore();
+				interruptCopy(bucket, movedBinaryFile(to.id, notebook.id));
+				await expect(services.moves.move(input)).rejects.toThrow('copy interrupted');
+			}
+			return result;
+		});
+		await thumbnails.setCustom(from.id, notebook.id, thumbnailPng()).catch((error: unknown) => {
+			expect(error).toMatchObject({ code: 'MOVE_IN_PROGRESS' });
+		});
+		await services.moves.cancel({ source: from.id, notebookId: notebook.id }, allowCancel);
+		expect(await thumbnails.image(from.id, notebook.id)).not.toBeNull();
+	});
+
 	it('finishes cleanup idempotently after a failure following publication', async () => {
 		const { services, from, to, notebook, input } = await setup();
 		await services.deepLinks.register(
