@@ -256,6 +256,31 @@ function uploadStore() {
 }
 
 describe('upload failure recovery', () => {
+	it.each(['reservation', 'receipt'])(
+		'does not leave a blocked workspace after losing the upload %s response',
+		async (stage) => {
+			const { bucket, uploads, start } = uploadStore();
+			const put = bucket.put.bind(bucket);
+			const lost = new Error('upload start response lost');
+			const spy = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await put(key, value, options);
+				const isIndex = key === 'uploads/index.json';
+				if (isIndex === (stage === 'reservation')) {
+					spy.mockRestore();
+					throw lost;
+				}
+				return result;
+			});
+			const upload = await start(100).catch((error: unknown) => {
+				expect(error).toBe(lost);
+			});
+			if (upload) await uploads.cancel(upload.id, actor);
+			await uploads.sweep();
+			await expect(uploads.assertReadyForMove()).resolves.toBeUndefined();
+			await expect(start(100)).resolves.toMatchObject({ size: 100 });
+		},
+	);
+
 	it('releases admission when creating the upload record fails', async () => {
 		const { bucket, start } = uploadStore();
 		const put = bucket.put.bind(bucket);

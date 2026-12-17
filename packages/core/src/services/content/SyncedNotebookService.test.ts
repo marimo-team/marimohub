@@ -455,6 +455,34 @@ describe('SyncedNotebookService', () => {
 			},
 		);
 
+		it.each(['sync', 'settings edit'])(
+			'does not revive a stale edit token during a same-millisecond %s',
+			async (operation) => {
+				useFakeClock(Date.parse('2026-01-01T00:00:00Z'));
+				const { meta } = await notebooks.synced.create(projectId, CREATE_INPUT, ACTOR);
+				await notebooks.updateNotebook(projectId, meta.id, { title: 'New title' }, ACTOR);
+				if (operation === 'sync') {
+					await notebooks.synced.sync(projectId, meta.id, syncInput('commit-aaaa'));
+				} else {
+					await notebooks.synced.updateSource(
+						projectId,
+						meta.id,
+						{ repo: 'owner/repo', branch: 'next', root_path: '', entry_notebook: 'app.py' },
+						ACTOR,
+					);
+				}
+				await expect(
+					notebooks.updateNotebook(
+						projectId,
+						meta.id,
+						{ title: 'Stale edit' },
+						ACTOR,
+						meta.updated_at,
+					),
+				).rejects.toBeInstanceOf(PreconditionFailedError);
+			},
+		);
+
 		it('does not roll back a concurrent metadata update token', async () => {
 			const clock = useFakeClock(Date.parse('2026-01-01T00:00:00.000Z'));
 			const { meta } = await notebooks.synced.create(projectId, CREATE_INPUT, ACTOR);
@@ -532,6 +560,25 @@ describe('SyncedNotebookService', () => {
 
 			const e = await entry(meta.id);
 			expect(e?.status).toBe('active');
+		});
+
+		it('keeps the synced code readable on retry after losing the source write response', async () => {
+			const { meta } = await notebooks.synced.create(projectId, CREATE_INPUT, ACTOR);
+			const { source } = paths.project(projectId).notebook(meta.id);
+			const put = bucket.put.bind(bucket);
+			const lost = new Error('lost source response');
+			const spy = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await put(key, value, options);
+				if (key === source) {
+					spy.mockRestore();
+					throw lost;
+				}
+				return result;
+			});
+			const sync = () => notebooks.synced.sync(projectId, meta.id, syncInput('commit-aaaa'));
+			await sync().catch((error: unknown) => expect(error).toBe(lost));
+			expect((await sync()).meta.status).toBe('active');
+			await expect(notebooks.getNotebookContent(projectId, meta.id)).resolves.toBe('import marimo');
 		});
 
 		it('does not advance the source when a move fences the notebook mid-sync', async () => {

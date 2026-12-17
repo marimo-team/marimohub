@@ -420,6 +420,30 @@ describe('SessionLifecycleService', () => {
 			expect(stored.authorization_expires_at).toBe(authorizationExpiresAt);
 		});
 
+		it('keeps the later extension when two sweeps finish their connection probes out of order', async () => {
+			const s = await putSession({ expires_at: iso(-1000), last_snapshot_at: iso(0) });
+			probe.mockResolvedValue(1).mockImplementationOnce(async () => {
+				await makeService().sweep(now + 5000);
+				return 1;
+			});
+
+			await makeService().sweep(now);
+
+			expect(probe).toHaveBeenCalledTimes(2);
+			expect((await getStored(s)).expires_at).toBe(iso(EXTENSION_MS + 5000));
+		});
+
+		it('does not report a lifetime extension if the deadline write fails', async () => {
+			const s = await putSession({ expires_at: iso(-1000), last_snapshot_at: iso(0) });
+			probe.mockResolvedValue(1);
+			vi.spyOn(sessions, 'extendExpiry').mockRejectedValueOnce(new Error('Storage unavailable'));
+
+			const result = await makeService().sweep(now);
+
+			expect((await getStored(s)).expires_at).toBe(s.expires_at);
+			expect(result.extended).toBe(0);
+		});
+
 		it('destroys an entitlement-authorized kernel at its deadline despite active connections', async () => {
 			probe.mockResolvedValue(2);
 			const s = await putSession({
