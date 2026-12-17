@@ -287,7 +287,7 @@ describe('R2BucketAdapter list / put forwarding', () => {
 		expect(truncated.cursor).toBe('more');
 	});
 
-	it('forwards prefix/delimiter/cursor/limit/startAfter to r2.list', async () => {
+	it('forwards list options to R2 and omits startAfter when resuming', async () => {
 		let seen: R2ListOptions | undefined;
 		const r2 = {
 			list: async (opts?: R2ListOptions) => {
@@ -310,8 +310,10 @@ describe('R2BucketAdapter list / put forwarding', () => {
 			delimiter: '/',
 			cursor: 'tok',
 			limit: 42,
-			startAfter: 'p/0',
+			startAfter: undefined,
 		});
+		await adapter.list({ prefix: 'p/', startAfter: 'p/0' });
+		expect(seen?.startAfter).toBe('p/0');
 	});
 
 	it('passes through delimitedPrefixes from r2.list', async () => {

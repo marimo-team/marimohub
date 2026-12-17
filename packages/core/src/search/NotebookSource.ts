@@ -40,7 +40,7 @@ const documentsByNotebook = weakMemo((previous: SearchSnapshot) => {
 });
 
 export class NotebookSource implements SearchSource {
-	readonly revision = 5;
+	readonly revision = 6;
 	readonly id = 'notebooks';
 	readonly embeddable = true;
 	readonly incremental = true;
@@ -141,9 +141,8 @@ export class NotebookSource implements SearchSource {
 		const entries = current.byProjectId.get(project.id)?.notebooks;
 		const batch: SnapshotNotebookEntry[] = [];
 		let more = false;
-		// Keep the cursor's existing string comparison even for legacy IDs whose locale order differs.
 		for (const entry of entries ? orderedNotebooks(entries) : []) {
-			if (cursor && entry.id <= cursor) continue;
+			if (cursor && entry.id.localeCompare(cursor) <= 0) continue;
 			if (batch.length === PAGE_SIZE) {
 				more = true;
 				break;

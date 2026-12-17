@@ -24,6 +24,7 @@ const SNAPSHOT_CURSOR_KEY = '_system/snapshot-expiry-cursor.json';
 const SnapshotKeySchema = z.string().startsWith(paths.snapshotsPrefix);
 export const SnapshotExpiryCursorSchema = z.object({
 	after: SnapshotKeySchema.optional(),
+	continuation: z.string().min(1).optional(),
 	cutoff: z.number(),
 	retentionMs: z.number().nonnegative(),
 	keepLast: z.number().int().nonnegative(),
@@ -87,7 +88,11 @@ export class MaintenanceService {
 				if (!(error instanceof SyntaxError)) throw error;
 			}
 		}
-		if (!cursor?.after || cursor.retentionMs !== retentionMs || cursor.keepLast !== keepLast) {
+		if (
+			(!cursor?.after && !cursor?.continuation) ||
+			cursor.retentionMs !== retentionMs ||
+			cursor.keepLast !== keepLast
+		) {
 			cursor = {
 				cutoff: Date.now() - retentionMs,
 				retentionMs,
@@ -103,6 +108,7 @@ export class MaintenanceService {
 			const listing = await this.bucket.list({
 				prefix: paths.snapshotsPrefix,
 				startAfter: cursor.after,
+				cursor: cursor.continuation,
 				limit: pageSize,
 			});
 			const catalogObj = await this.bucket.get(paths.catalog);
@@ -151,7 +157,9 @@ export class MaintenanceService {
 			}
 			cursor = {
 				...cursor,
-				after: listing.truncated ? objects.at(-1)!.key : undefined,
+				after: listing.truncated ? (objects.at(-1)?.key ?? cursor.after) : undefined,
+				// A truncated page may have no surviving keys to use as a lower bound.
+				continuation: listing.truncated && objects.length === 0 ? listing.cursor : undefined,
 				recent: candidates.slice(0, keepLast),
 				count: cursor.count + objects.length - expired.length,
 				bytes:
@@ -187,6 +195,8 @@ export class MaintenanceService {
 	 */
 	async pruneEvents(opts?: PruneEventsOptions): Promise<number> {
 		const retentionMs = opts?.retentionMs ?? DEFAULT_EVENT_RETENTION_MS;
+		if (!Number.isFinite(retentionMs) || retentionMs < 0)
+			throw new RangeError('Event retention must be nonnegative');
 		const cutoff = Date.now() - retentionMs;
 
 		const delimitedPrefixes = await listAllPrefixes(this.bucket, paths.eventsPrefix);

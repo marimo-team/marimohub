@@ -167,6 +167,8 @@ export class IdempotencyService {
 
 	/** Expire records past the retention window (by object `uploaded` time). */
 	async prune(retentionMs = DEFAULT_RETENTION_MS): Promise<number> {
+		if (!Number.isFinite(retentionMs) || retentionMs < 0)
+			throw new RangeError('Idempotency retention must be nonnegative');
 		const cutoff = Date.now() - retentionMs;
 		let expired = 0;
 		const cursorKey = paths.idempotencyPruneCursor;

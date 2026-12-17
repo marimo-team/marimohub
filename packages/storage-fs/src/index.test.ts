@@ -494,7 +494,7 @@ describe('FsStorage', () => {
 			expect(page2.cursor).toBeUndefined();
 		});
 
-		it('startAfter is an exclusive lower bound; the larger of cursor/startAfter wins', async () => {
+		it('uses startAfter as an exclusive lower bound only on the first page', async () => {
 			const bucket = await seeded();
 			const result = await bucket.list({ startAfter: 'a/2.json' });
 			expect(result.objects.map((o) => o.key)).toEqual(['a/sub/3.json', 'b/4.json']);

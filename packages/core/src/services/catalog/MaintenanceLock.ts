@@ -75,10 +75,13 @@ export class MaintenanceLock {
 	): Promise<boolean> {
 		try {
 			const written = await this.bucket.put(this.key, JSON.stringify(record), condition);
+			const expiresAt = Date.parse(record.expires_at);
+			// A delayed acknowledgement can arrive after a successor acquired the lease.
+			if (expiresAt <= Date.now()) return false;
 			this.held = {
 				holder: record.holder,
 				etag: written.etag,
-				expiresAt: Date.parse(record.expires_at),
+				expiresAt,
 			};
 			return true;
 		} catch (error) {

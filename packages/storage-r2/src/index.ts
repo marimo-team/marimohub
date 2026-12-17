@@ -135,7 +135,7 @@ export class R2BucketAdapter implements Bucket {
 			delimiter: options?.delimiter,
 			cursor: options?.cursor,
 			limit: options?.limit,
-			startAfter: options?.startAfter,
+			startAfter: options?.cursor ? undefined : options?.startAfter,
 		});
 
 		return {
