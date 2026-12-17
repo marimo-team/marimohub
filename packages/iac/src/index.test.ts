@@ -94,7 +94,7 @@ describe('IaC SDK', () => {
 				ok({
 					...planned,
 					action: 'unchanged',
-					precondition: { state: 'existing', id: 'i', revision: 'r' },
+					precondition: { state: 'existing', id: outcome.id, revision: 'r' },
 				}),
 			)
 			.mockResolvedValueOnce(ok({ ...outcome, action: 'unchanged' }));

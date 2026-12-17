@@ -867,30 +867,40 @@ class ScopedIntegrationsStore {
 		// an edit the caller never read. It advances past this PATCH's own rename.
 		let expected = expectedVersion;
 		const transaction = saga(metricsObserver(this.metrics, 'saga.integration_update'));
+		const renameToken = newName === undefined ? undefined : crypto.randomUUID();
 		if (newName !== undefined) {
 			transaction
 				.step('rename_head', {
 					do: async () => {
-						const renamed = await mutateObject(
+						let revision: string | undefined;
+						await mutateObject(
 							this.bucket,
 							headPath,
 							parseHead,
 							(current) => {
 								assertVersionMatch(current.updated_at, expected);
+								if (current.name !== head.name) throw new ConflictError('Integration name changed');
+								revision = nextIsoTimestamp(current.updated_at, this.now());
 								return {
 									...current,
 									name: newName,
-									updated_at: nextIsoTimestamp(current.updated_at, this.now()),
+									// The old name remains reserved until the final CAS rules out rollback.
+									rename_from: current.name,
+									rename_token: renameToken,
+									updated_at: revision,
 								};
 							},
 							headNotFound,
-						);
+						).catch(async (error: unknown) => {
+							if (!revision || (await this.getHead(scope, id)).rename_token !== renameToken)
+								throw error;
+						});
 						// Only under a precondition: adopting it unguarded would turn an
 						// ordinary PATCH's later CAS into a 412 on any concurrent write.
-						if (expected !== undefined) expected = renamed.updated_at;
+						if (expected !== undefined) expected = revision;
 					},
 					compensate: async () => {
-						if (canRollback) await this.revertRename(scope, id, newName, head.name);
+						if (canRollback) await this.revertRename(scope, id, renameToken!, head.name);
 					},
 				})
 				.step('claim_name', {
@@ -928,9 +938,12 @@ class ScopedIntegrationsStore {
 					parseHead,
 					(current) => {
 						assertVersionMatch(current.updated_at, expected);
+						if (renameToken && current.rename_token !== renameToken)
+							throw new ConflictError('Integration name changed');
 						previousRevision = current.updated_at;
 						attempted = {
 							...current,
+							...(renameToken ? { rename_from: undefined, rename_token: undefined } : {}),
 							...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
 							// Two concurrent config edits both land in history; the higher version
 							// number wins the pointer regardless of head-commit order, and the
@@ -1013,7 +1026,7 @@ class ScopedIntegrationsStore {
 	private async revertRename(
 		scope: IntegrationScope,
 		id: IntegrationId,
-		fromName: string,
+		renameToken: string,
 		toName: string,
 	): Promise<void> {
 		await mutateObject(
@@ -1021,10 +1034,12 @@ class ScopedIntegrationsStore {
 			scope.integration(id).head,
 			(raw) => parseStored(IntegrationRecordSchema, raw, `integration ${id}`),
 			(current) =>
-				current.name === fromName && !isTombstoned(current)
+				current.rename_token === renameToken && !isTombstoned(current)
 					? {
 							...current,
 							name: toName,
+							rename_from: undefined,
+							rename_token: undefined,
 							updated_at: nextIsoTimestamp(current.updated_at, this.now()),
 						}
 					: null,
@@ -2263,7 +2278,7 @@ class ScopedIntegrationsStore {
 		reconciliation = false,
 	): Promise<void> {
 		const heads = await this.listHeads(scope);
-		if (heads.some((h) => h.name === name)) {
+		if (heads.some((h) => h.name === name || h.rename_from === name)) {
 			throw new (reconciliation ? ConflictError : ValidationError)(
 				`An integration named "${name}" already exists ${scope.where}.`,
 			);
@@ -2307,7 +2322,7 @@ class ScopedIntegrationsStore {
 						return false;
 					const head = parseStored(IntegrationRecordSchema, raw, key);
 					this.assertHeadIdentity(scope, holderId, head);
-					return head.name === name;
+					return head.name === name || head.rename_from === name;
 				},
 			},
 			id,

@@ -391,6 +391,24 @@ describe('local input and plan boundaries', () => {
 			report: { completed: [], failed: { name: spec.name, uncertain: true } },
 		});
 	});
+	it('rejects a replacement integration with the reviewed name but a different ID', async () => {
+		const fetch = vi
+			.fn<typeof globalThis.fetch>()
+			.mockResolvedValueOnce(
+				ok({
+					...planned,
+					action: 'update',
+					precondition: { state: 'existing', id: 'reviewed', revision: '1' },
+				}),
+			)
+			.mockResolvedValueOnce(ok({ ...outcome, action: 'updated', id: 'replacement' }));
+		const target = scope(fetch);
+		const plan = await target.plan([spec]);
+		await expect(target.apply(plan)).rejects.toMatchObject({
+			code: 'PARSE_ERROR',
+			report: { completed: [], failed: { name: spec.name, uncertain: true } },
+		});
+	});
 	it('projects safe response fields rather than leaking unknown server data', async () => {
 		const fetch = vi
 			.fn<typeof globalThis.fetch>()

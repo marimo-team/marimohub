@@ -136,9 +136,10 @@ export const secret = {
 	keep: () => freeze({ $secret: { kind: 'managed' as const, set: true as const } }),
 };
 
+type DesiredIntegration = Declaration & { mode: Mode; allowOrgOverride: boolean };
 interface PlanState {
 	owner: object;
-	desired: readonly Record<string, unknown>[];
+	desired: readonly DesiredIntegration[];
 }
 const planStates = new WeakMap<IntegrationPlan, PlanState>();
 export class IntegrationPlan {
@@ -341,14 +342,14 @@ export function createHub(options: HubOptions) {
 		);
 	}
 	const fetcher = options.fetch ?? globalThis.fetch;
-	async function request<T>(
+	async function request<T extends PlannedIntegration | IntegrationOutcome>(
 		path: string,
-		body: unknown,
-		config: unknown,
+		desired: DesiredIntegration,
 		caller: AbortSignal | undefined,
 		parse: (value: unknown) => T | undefined,
-		mutation = false,
+		expected?: Precondition,
 	): Promise<T> {
+		const mutation = expected !== undefined;
 		const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(caller ? [caller] : [])]);
 		let token: string;
 		try {
@@ -376,7 +377,7 @@ export function createHub(options: HubOptions) {
 				redirect: 'error',
 				signal,
 				headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-				body: JSON.stringify(body),
+				body: JSON.stringify(mutation ? { desired, expected } : desired),
 			});
 		} catch {
 			throw new IacError(
@@ -389,7 +390,7 @@ export function createHub(options: HubOptions) {
 		if (!response.ok) {
 			let hub: { code?: string; message?: string } = {};
 			if (response.status >= 400 && response.status < 500)
-				hub = await hubError(response, [token, ...strings(config)]);
+				hub = await hubError(response, [token, ...strings(desired.config)]);
 			else await response.body?.cancel().catch(() => {});
 			const retryAfterMs = retryDelay(response.headers.get('Retry-After'));
 			const failure = httpErrors[response.status];
@@ -412,7 +413,12 @@ export function createHub(options: HubOptions) {
 			const envelope: unknown = await response.json();
 			if (record(envelope) && envelope.success === true) {
 				const result = parse(envelope.data);
-				if (result !== undefined) return result;
+				if (
+					result?.name === desired.name &&
+					result.kind === desired.kind &&
+					(expected?.state !== 'existing' || ('id' in result && result.id === expected.id))
+				)
+					return result;
 			}
 		} catch {
 			/* Intermediaries can return non-JSON responses. */
@@ -446,13 +452,12 @@ export function createHub(options: HubOptions) {
 		project(projectId: string) {
 			const owner = {};
 			const path = `projects/${encodeURIComponent(projectId)}/integrations/reconcile/`;
-			async function plan(
+			function snapshot(
 				specs: readonly Declaration[],
-				reconcile: ReconcileOptions = {},
-			): Promise<IntegrationPlan> {
-				const signal = reconcile.signal;
+				reconcile: ReconcileOptions,
+			): DesiredIntegration[] {
 				const seen = new Set<string>();
-				const desired = specs.map((spec) => {
+				return specs.map((spec) => {
 					if (!/^[a-z][a-z0-9-]{0,31}$/.test(spec.name) || seen.has(spec.name))
 						throw new IacError(
 							'VALIDATION_ERROR',
@@ -465,11 +470,22 @@ export function createHub(options: HubOptions) {
 						allowOrgOverride: reconcile.allowOrgOverride ?? false,
 					});
 				});
+			}
+			async function plan(
+				specs: readonly Declaration[],
+				reconcile: ReconcileOptions = {},
+			): Promise<IntegrationPlan> {
+				return planDesired(snapshot(specs, reconcile), reconcile.signal);
+			}
+			async function planDesired(
+				desired: readonly DesiredIntegration[],
+				signal?: AbortSignal,
+			): Promise<IntegrationPlan> {
 				const items: PlannedIntegration[] = [];
 				for (const item of desired) {
 					for (let attempt = 0; ; attempt++) {
 						try {
-							items.push(await request(`${path}plan`, item, item.config, signal, parsePlan));
+							items.push(await request(`${path}plan`, item, signal, parsePlan));
 							break;
 						} catch (error) {
 							const failure = errorFor(error);
@@ -506,11 +522,10 @@ export function createHub(options: HubOptions) {
 						completed.push(
 							await request(
 								`${path}apply`,
-								{ desired, expected: plan.items[index].precondition },
-								desired.config,
+								desired,
 								reconcile.signal,
 								parseOutcome,
-								true,
+								plan.items[index].precondition,
 							),
 						);
 					} catch (error) {
@@ -538,10 +553,12 @@ export function createHub(options: HubOptions) {
 				settings: Omit<ReconcileOptions, 'mode'> = {},
 			): Promise<IntegrationOutcome> {
 				const signal = settings.signal;
+				let desired: DesiredIntegration[] | undefined;
 				let uncertain = false;
 				for (let attempt = 0; ; attempt++) {
 					try {
-						const current = await plan([spec], { ...settings, mode });
+						desired ??= snapshot([spec], { ...settings, mode });
+						const current = await planDesired(desired, signal);
 						const result = (await apply(current, { signal })).completed[0];
 						return uncertain ? { ...result, action: 'converged' } : result;
 					} catch (error) {

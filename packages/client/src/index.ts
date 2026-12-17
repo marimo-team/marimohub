@@ -274,9 +274,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function malformedResponse(status?: number): ApiRequestError {
-	const detail = status === undefined ? '' : `Server returned ${status} with a `;
-	return new ApiRequestError('PARSE_ERROR', `${detail}malformed response envelope`, { status });
+function malformedResponse(response?: Response): ApiRequestError {
+	const detail = response ? `Server returned ${response.status} with a ` : '';
+	return new ApiRequestError('PARSE_ERROR', `${detail}malformed response envelope`, {
+		status: response?.status,
+		retryAfterMs: response && retryAfterMs(response),
+	});
 }
 
 function retryAfterMs(response: Response): number | undefined {
@@ -290,7 +293,7 @@ function unwrapEnvelope<T>(value: T, response: Response): ApiData<T>;
 function unwrapEnvelope(value: unknown, response: Response): unknown {
 	const { status } = response;
 	if (!isRecord(value) || typeof value.success !== 'boolean') {
-		throw malformedResponse(status);
+		throw malformedResponse(response);
 	}
 
 	if (!value.success) {

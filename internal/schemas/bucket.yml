@@ -8175,6 +8175,10 @@ components:
           type: string
         name:
           type: string
+        rename_from:
+          type: string
+        rename_token:
+          type: string
         enabled:
           type: boolean
         current_version:

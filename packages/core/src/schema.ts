@@ -911,6 +911,9 @@ export const IntegrationRecordSchema = z.looseObject({
 	kind: z.string(),
 	/** Instance name used to derive rendered paths and environment variables. */
 	name: z.string(),
+	/** The previous name remains reserved until this rename commits or rolls back. */
+	rename_from: z.string().optional(),
+	rename_token: z.string().optional(),
 	/** Disabled integrations are omitted from session rendering. */
 	enabled: z.boolean(),
 	current_version: z.number().int().positive(),
