@@ -1,3 +1,4 @@
+import { loseNextPutResponse } from '../../testing/loseNextPutResponse';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	NotFoundError,
@@ -242,25 +243,13 @@ describe('JobsService', () => {
 			vi.restoreAllMocks();
 		});
 
-		function loseCatalogWriteAcknowledgement() {
-			const put = env.bucket.put.bind(env.bucket);
-			const spy = vi.spyOn(env.bucket, 'put').mockImplementation(async (key, ...args) => {
-				const result = await put(key, ...args);
-				if (key === paths.catalog) {
-					spy.mockRestore();
-					throw new Error('catalog response lost');
-				}
-				return result;
-			});
-		}
-
 		it('keeps the job cap in sync with listed jobs after a lost create acknowledgement', async () => {
-			loseCatalogWriteAcknowledgement();
+			const lost = loseNextPutResponse(env.bucket, paths.catalog);
 			const limits = { maxPerNotebook: 1 };
 			await env.jobs
 				.createJob(pid, nid, { name: 'nightly' }, ACTOR, limits)
 				.catch((error: unknown) => {
-					expect(error).toHaveProperty('message', 'catalog response lost');
+					expect(error).toBe(lost);
 				});
 			if ((await env.jobs.listJobs(pid, nid)).length === 0) {
 				await env.jobs.createJob(pid, nid, { name: 'replacement' }, ACTOR, limits);
@@ -275,11 +264,11 @@ describe('JobsService', () => {
 				{ name: 'nightly', schedule: { cron: '0 6 * * *', timezone: 'UTC' } },
 				ACTOR,
 			);
-			loseCatalogWriteAcknowledgement();
+			const lost = loseNextPutResponse(env.bucket, paths.catalog);
 			await env.jobs
 				.updateJob(pid, nid, job.id, { enabled: false }, ACTOR)
 				.catch((error: unknown) => {
-					expect(error).toHaveProperty('message', 'catalog response lost');
+					expect(error).toBe(lost);
 				});
 
 			const head = await env.jobs.getJob(pid, nid, job.id);

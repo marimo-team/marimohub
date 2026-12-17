@@ -1,3 +1,4 @@
+import { loseNextPutResponse } from '../../testing/loseNextPutResponse';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryBucket } from '../../testing/MemoryBucket';
 import { makeWorkspaceService } from '../../testing/workspaceFixtures';
@@ -260,17 +261,10 @@ describe('upload failure recovery', () => {
 		'does not leave a blocked workspace after losing the upload %s response',
 		async (stage) => {
 			const { bucket, uploads, start } = uploadStore();
-			const put = bucket.put.bind(bucket);
-			const lost = new Error('upload start response lost');
-			const spy = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
-				const result = await put(key, value, options);
-				const isIndex = key === 'uploads/index.json';
-				if (isIndex === (stage === 'reservation')) {
-					spy.mockRestore();
-					throw lost;
-				}
-				return result;
-			});
+			const lost = loseNextPutResponse(
+				bucket,
+				(key) => (key === 'uploads/index.json') === (stage === 'reservation'),
+			);
 			const upload = await start(100).catch((error: unknown) => {
 				expect(error).toBe(lost);
 			});

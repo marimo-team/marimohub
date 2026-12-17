@@ -1,3 +1,4 @@
+import { loseNextPutResponse } from '../../testing/loseNextPutResponse';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
@@ -1313,20 +1314,12 @@ describe('ProjectIntegrationsStore', () => {
 				ACTOR,
 			);
 			const head = paths.project(pid).integration(created.id).head;
-			const put = bucket.put.bind(bucket);
-			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
-				const result = await put(key, value, options);
-				if (key === head) {
-					writes.mockRestore();
-					throw new UnavailableError('rename response lost');
-				}
-				return result;
-			});
+			const lost = loseNextPutResponse(bucket, head, new UnavailableError('rename response lost'));
 
 			await store
 				.update(pid, created.id, { name: 'stage', config: { token: 'new' } }, ACTOR)
 				.catch((error: unknown) => {
-					expect(error).toBeInstanceOf(UnavailableError);
+					expect(error).toBe(lost);
 				});
 			const detail = await makeStore(bucket).get(pid, created.id);
 			expect([

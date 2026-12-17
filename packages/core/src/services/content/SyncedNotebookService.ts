@@ -32,13 +32,12 @@ import { paths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
 import type { VersionPaths } from '../../paths';
 import { compensableWrite, metricsObserver, saga } from '../../saga';
-import { sha256Hex } from '../../internal/sha256';
 import { nextIsoTimestamp } from '../../utcDate';
 import { NotebookMetaSchema, parseStored, readStored, SourceSchema } from '../../schema';
 import type { CatalogService } from '../catalog/CatalogService';
 import { mutateObject } from '../catalog/cas';
 import { assertNotMoving } from './notebookMoveRecord';
-import { buildNotebookEntry, buildNotebookMeta, buildVersion } from './notebookMeta';
+import { buildNotebookEntry, buildNotebookMetadata, buildVersion } from './notebookMeta';
 import { listAllKeys } from '../catalog/storage';
 import type { GitSource, NotebookMeta, Source } from '../../schema';
 import { loadNotebookCatalogPatch } from './catalogProjection';
@@ -87,24 +86,15 @@ export class SyncedNotebookService {
 		if (claimed) source.working_branch = claimed.workingBranch;
 		const syncToken = source.sync_mode === 'push' ? createSyncToken() : undefined;
 
-		const meta = buildNotebookMeta({
+		const { meta, readme } = await buildNotebookMetadata({
 			notebookId,
 			projectId,
 			actor,
 			now,
 			status: 'draft',
-			title: input.title,
-			description: input.description,
-			tags: input.tags,
-			runtime: input.runtime,
-			baseImage: input.base_image,
-			appBaseImage: input.app_base_image,
-			computeProfile: input.compute_profile,
-			appComputeProfile: input.app_compute_profile,
+			input,
 		});
 
-		const readme = input.readme ?? `# ${input.title}\n\n${input.description}\n`;
-		meta.readme_sha256 = await sha256Hex(readme);
 		const tokenRecord = syncToken ? await createSyncTokenRecord(syncToken, now) : undefined;
 
 		const nb = paths.project(projectId).notebook(notebookId);

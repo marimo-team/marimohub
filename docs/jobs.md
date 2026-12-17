@@ -110,11 +110,12 @@ complete app.
   Node deployment accepts jobs but leaves manual triggers queued. The Cloudflare
   reference deployment instead dispatches from its platform `scheduled()`
   handler. See [Operations](./operations.md#scaling).
-- **Exactly once, never backfilled.** Every scheduled fire claims an
-  occurrence record keyed by its UTC minute, so two replicas evaluating the same
-  schedule cannot both fire it. After an outage only the latest missed
-  occurrence within `MARIMOHUB_JOBS_CATCHUP_WINDOW_SECONDS` runs; a three-day
-  gap produces one catch-up run, not thousands.
+- **Missed and interrupted runs.** Replicas share one claim per job and UTC
+  minute. After an outage, the scheduler considers only the latest missed
+  occurrence within `MARIMOHUB_JOBS_CATCHUP_WINDOW_SECONDS`. If a previous tick
+  claimed a run but stopped before recording it, the scheduler can also finish
+  that claim within the window. It keeps the original run ID and decision to
+  run or skip.
 - **Concurrency.** `MARIMOHUB_JOBS_MAX_CONCURRENT_RUNS` bounds runs holding a
   sandbox across the deployment and `MARIMOHUB_JOBS_MAX_CONCURRENT_RUNS_PER_PROJECT`
   bounds each project's share; further runs wait in the queue, oldest first.

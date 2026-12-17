@@ -607,6 +607,18 @@ export const NotebookMetaSchema = z.object({
 
 export type NotebookMeta = z.infer<typeof NotebookMetaSchema>;
 
+export interface NotebookCreateFields {
+	title: string;
+	description: string;
+	tags?: string[];
+	readme?: string;
+	runtime?: Runtime;
+	base_image?: string;
+	app_base_image?: string;
+	compute_profile?: string;
+	app_compute_profile?: string;
+}
+
 export const PreviewRuntimeMetaSchema = NotebookMetaSchema.extend({
 	preview: NotebookMetaSchema.shape.preview.unwrap(),
 });

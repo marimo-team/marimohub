@@ -4,7 +4,7 @@ import type { GitProviderHosts } from './gitRepo';
 import { BadRequestError, ConflictError, ValidationError } from '../errors';
 import { toBase64Url } from '../internal/base64url';
 import { sha256Hex } from '../internal/sha256';
-import type { GitSource, GitSourceConfig, Source } from '../schema';
+import type { GitSource, GitSourceConfig, NotebookCreateFields, Source } from '../schema';
 import type { VersionId } from '../ids';
 import {
 	detectProvider,
@@ -21,21 +21,12 @@ import {
 } from './remoteWorkspace';
 import type { SyncedWorkspaceFile, SyncedWorkspaceFileMap } from './remoteWorkspace';
 
-export interface CreateSyncedNotebookInput {
-	title: string;
-	description: string;
+export interface CreateSyncedNotebookInput extends NotebookCreateFields {
 	provider?: string;
 	repo: string;
 	branch: string;
 	root_path?: string;
 	entry_notebook: string;
-	tags?: string[];
-	readme?: string;
-	runtime?: { python_version?: string; marimo_version?: string };
-	base_image?: string;
-	app_base_image?: string;
-	compute_profile?: string;
-	app_compute_profile?: string;
 	sync_mode?: 'push' | 'pull';
 }
 

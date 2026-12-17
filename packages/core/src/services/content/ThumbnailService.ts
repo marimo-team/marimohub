@@ -14,6 +14,11 @@ import { validateThumbnailPng } from './thumbnailPng';
 import { sha256Hex } from '../../internal/sha256';
 import { Millis } from '../../duration';
 
+// A cancelled move makes the original thumbnail visible again.
+function targetDeleted(error: unknown): boolean {
+	return error instanceof NotFoundError && !(error instanceof MoveInProgressError);
+}
+
 const ImageSchema = z.object({ id: z.uuid(), captured_at: utcTimestamp() });
 export const AutomaticThumbnailSchema = ImageSchema.extend({
 	version_id: z.string(),
@@ -120,7 +125,7 @@ export class ThumbnailService {
 		try {
 			await this.update(pid, nid, (record) => ({ ...record, custom: image }));
 		} catch (error) {
-			if (error instanceof NotFoundError && !(error instanceof MoveInProgressError))
+			if (targetDeleted(error))
 				await this.bucket.delete(paths.project(pid).notebook(nid).thumbnailImage(image.id));
 			throw error;
 		}
@@ -159,7 +164,7 @@ export class ThumbnailService {
 			await this.assertActive(pid, nid);
 		} catch (error) {
 			// A first publication can race the subtree wipe without an existing ETag to fence it.
-			if (error instanceof NotFoundError && !(error instanceof MoveInProgressError))
+			if (targetDeleted(error))
 				await this.bucket.delete(paths.project(pid).notebook(nid).thumbnail);
 			throw error;
 		}

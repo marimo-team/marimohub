@@ -1,3 +1,4 @@
+import { loseNextPutResponse } from '../../testing/loseNextPutResponse';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { unzipSync } from 'fflate';
 import { MAX_WORKSPACE_FILE_BYTES } from '../../constants';
@@ -565,16 +566,7 @@ describe('SyncedNotebookService', () => {
 		it('keeps the synced code readable on retry after losing the source write response', async () => {
 			const { meta } = await notebooks.synced.create(projectId, CREATE_INPUT, ACTOR);
 			const { source } = paths.project(projectId).notebook(meta.id);
-			const put = bucket.put.bind(bucket);
-			const lost = new Error('lost source response');
-			const spy = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
-				const result = await put(key, value, options);
-				if (key === source) {
-					spy.mockRestore();
-					throw lost;
-				}
-				return result;
-			});
+			const lost = loseNextPutResponse(bucket, source);
 			const sync = () => notebooks.synced.sync(projectId, meta.id, syncInput('commit-aaaa'));
 			await sync().catch((error: unknown) => expect(error).toBe(lost));
 			expect((await sync()).meta.status).toBe('active');

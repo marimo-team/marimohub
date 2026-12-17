@@ -1,3 +1,4 @@
+import { retentionCutoff } from './retentionCursor';
 import { utcTimestamp } from '../../stringFormats';
 import { z } from 'zod';
 import type { Bucket } from '../../ports/bucket';
@@ -167,9 +168,7 @@ export class IdempotencyService {
 
 	/** Expire records past the retention window (by object `uploaded` time). */
 	async prune(retentionMs = DEFAULT_RETENTION_MS): Promise<number> {
-		if (!Number.isFinite(retentionMs) || retentionMs < 0)
-			throw new RangeError('Idempotency retention must be nonnegative');
-		const cutoff = Date.now() - retentionMs;
+		const cutoff = retentionCutoff(retentionMs);
 		let expired = 0;
 		const cursorKey = paths.idempotencyPruneCursor;
 		const stored = await this.bucket.get(cursorKey);

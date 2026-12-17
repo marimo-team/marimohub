@@ -13,7 +13,8 @@ See the [user guide](../docs/organizing-projects.md#move-a-notebook-to-another-p
 A CAS verifies the source metadata against `If-Match` and stamps `move_id` on the notebook's
 `meta.json`. Hidden runtimes carry the same fence in `preview-runtime.json`. Fenced reads raise
 `MoveInProgressError` (HTTP 409, `MOVE_IN_PROGRESS`). It extends `NotFoundError` so search,
-scheduling, and reconciliation skip fenced notebooks.
+scheduling, and reconciliation skip fenced notebooks. The fence blocks new app links.
+Thumbnail cleanup preserves the source image in case the move is cancelled.
 
 The move stamps the source catalog entry with its move ID and destination. Lists expose the
 destination from that snapshot. The executor then acquires the workspace mutation lease and each
@@ -31,7 +32,8 @@ During a rolling deployment, wait until every hub process supports `workspace_ge
 
 A single `mutateSnapshot` CAS checks the source move stamp, transfers the catalog entry and its
 job index, and sets `search_refresh` on both projects. Cancellation clears the stamp before
-deleting destination objects. After publication, the executor clears the destination fence and
+deleting destination objects. After publication, app links belong to the destination even if
+the source project is deleted during cleanup. The executor clears the destination fence and
 removes source objects, `meta.json` first.
 
 ## Leases and retries
@@ -41,7 +43,8 @@ The move record at `_system/notebook-moves/{nid}.json` advances through `prepari
 failure. A retry or cancellation returns 409 while another executor holds a live lease.
 
 After lease expiry, repeat the POST to resume. Retries verify existing copies before publication.
-Replaying a completed move returns its result. The record stays until the next move or hard deletion.
+Replaying a completed move returns its result. The next move replaces the record.
+Purging the destination notebook or its project removes the completed record.
 Cancellation during copying enters `cancelling`. Both cancellation and preflight rollback enter
 `releasing` to clear the source fence and remove the record. Repeat the DELETE to finish either phase.
 

@@ -12,7 +12,7 @@ import type { ProjectId, RunId, VersionId } from '../../ids';
 import { logEvent } from '../../logs';
 import { logOperationalError } from '../../operationalLog';
 import { notificationRouter } from '../../notifications';
-import type { JobDefinition, JobRun, SnapshotJobEntry } from '../../schema';
+import type { JobDefinition, JobOccurrence, JobRun, SnapshotJobEntry } from '../../schema';
 import type { CatalogService } from '../catalog/CatalogService';
 import type { EventService } from '../catalog/EventService';
 import { retentionBatch } from '../catalog/retentionCursor';
@@ -89,6 +89,10 @@ const DANGLING_GRACE_MS = Millis.minutes(10);
 
 interface LocalExecution {
 	finalizedExternally: boolean;
+}
+
+function jobKey(projectId: ProjectId, notebookId: JobRun['notebook_id'], jobId: JobRun['job_id']) {
+	return `${projectId}/${notebookId}/${jobId}`;
 }
 
 function sandboxToReclaim(run: JobRun) {
@@ -229,7 +233,7 @@ export class JobScheduler {
 				idle?.push(job);
 				continue;
 			}
-			const occurrenceId = `${projectId}/${notebookId}/${entry.id}/${occurrence}`;
+			const occurrenceId = `${jobKey(projectId, notebookId, entry.id)}/${occurrence}`;
 			if (!this.completedOccurrences.has(occurrenceId))
 				due.push({ ...job, occurrence, occurrenceId });
 		}
@@ -240,7 +244,7 @@ export class JobScheduler {
 		const activeJobs = new Set(
 			beforeFire.entries.flatMap(({ marker, run }) =>
 				run && !isTerminalRunStatus(run.status)
-					? [`${marker.project_id}/${marker.notebook_id}/${marker.job_id}`]
+					? [jobKey(marker.project_id, marker.notebook_id, marker.job_id)]
 					: [],
 			),
 		);
@@ -252,7 +256,7 @@ export class JobScheduler {
 					notebookId,
 					entry,
 					now,
-					activeJobs.has(`${projectId}/${notebookId}/${entry.id}`),
+					activeJobs.has(jobKey(projectId, notebookId, entry.id)),
 					operations[i],
 					fireReads,
 					result,
@@ -492,7 +496,6 @@ export class JobScheduler {
 			}
 			const occurrence = this.dueOccurrence(job, now);
 			if (occurrence === null) return 'none';
-			const scheduledFor = new Date(occurrence).toISOString();
 			let hasActive = activeAtScan;
 			// A manual submission or retry can win the job claim after the shared scan.
 			if (
@@ -516,19 +519,16 @@ export class JobScheduler {
 			if (
 				previous !== null &&
 				previous >= floor &&
-				!this.completedOccurrences.has(`${projectId}/${notebookId}/${jobId}/${previous}`)
+				!this.completedOccurrences.has(`${jobKey(projectId, notebookId, jobId)}/${previous}`)
 			) {
 				for await (const { instant, claim } of this.deps.runs.incompleteOccurrences(
 					job,
 					floor,
 					occurrence,
 				)) {
-					const scheduled = new Date(instant).toISOString();
-					if (claim.outcome === 'skip') await this.skipScheduled(job, claim.run_id, scheduled);
-					else {
-						if (!(await this.enqueueScheduled(job, claim.run_id, scheduled))) return 'none';
-						hasActive = true;
-					}
+					const status = await this.recordScheduled(job, instant, claim);
+					if (status === 'none') return 'none';
+					if (status === 'fired') hasActive = true;
 					result.repaired++;
 				}
 			}
@@ -541,21 +541,15 @@ export class JobScheduler {
 				new Date(now).toISOString(),
 				outcome,
 			);
-			const claimedRunId = claim.claimed ? runId : claim.existing?.run_id;
-			if (!claimedRunId) return 'none';
+			const decision = claim.claimed ? ({ run_id: runId, outcome } as const) : claim.existing;
+			if (!decision) return 'none';
 			if (
 				!claim.claimed &&
-				(await this.deps.runs.runExists(projectId, notebookId, jobId, claimedRunId))
-			) {
+				(await this.deps.runs.runExists(projectId, notebookId, jobId, decision.run_id))
+			)
 				return 'existing';
-			}
-			const claimedOutcome = claim.claimed ? outcome : (claim.existing?.outcome ?? 'run');
-			if (claimedOutcome === 'skip') {
-				await this.skipScheduled(job, claimedRunId, scheduledFor);
-				return claim.claimed ? 'skipped' : 'repaired';
-			}
-			if (!(await this.enqueueScheduled(job, claimedRunId, scheduledFor))) return 'none';
-			return claim.claimed ? 'fired' : 'repaired';
+			const status = await this.recordScheduled(job, occurrence, decision);
+			return !claim.claimed && status !== 'none' ? 'repaired' : status;
 		});
 	}
 
@@ -585,34 +579,37 @@ export class JobScheduler {
 		}
 	}
 
-	private async skipScheduled(job: JobDefinition, runId: RunId, scheduledFor: string) {
-		const skipped = await this.deps.runs.writeSkipped({
+	private async recordScheduled(
+		job: JobDefinition,
+		instant: number,
+		{ run_id: runId, outcome }: Pick<JobOccurrence, 'run_id' | 'outcome'>,
+	): Promise<'skipped' | 'fired' | 'none'> {
+		const input = {
 			job,
 			runId,
-			scheduledFor,
+			scheduledFor: new Date(instant).toISOString(),
 			sourceVersionId: await this.sourceVersionId(job),
 			timeoutSeconds: this.timeoutSeconds(job),
-			reason: {
-				code: 'CONCURRENCY_FORBIDDEN',
-				message: 'Skipped: the previous run of this job was still active',
-			},
-		});
-		await this.finalizeLocked(skipped);
-	}
-
-	private async enqueueScheduled(job: JobDefinition, runId: RunId, scheduledFor: string) {
+		};
+		if (outcome === 'skip') {
+			const skipped = await this.deps.runs.writeSkipped({
+				...input,
+				reason: {
+					code: 'CONCURRENCY_FORBIDDEN',
+					message: 'Skipped: the previous run of this job was still active',
+				},
+			});
+			await this.finalizeLocked(skipped);
+			return 'skipped';
+		}
 		const run = await this.deps.runs.enqueue({
-			job,
-			runId,
+			...input,
 			trigger: 'schedule',
-			scheduledFor,
 			parameters: job.parameters,
-			sourceVersionId: await this.sourceVersionId(job),
-			timeoutSeconds: this.timeoutSeconds(job),
 		});
-		if (await this.cancelRunIfDeleted(run)) return false;
+		if (await this.cancelRunIfDeleted(run)) return 'none';
 		this.metrics.increment('jobs.fired');
-		return true;
+		return 'fired';
 	}
 
 	private async cancelRunIfDeleted(run: JobRun, cache?: PromiseMemo): Promise<boolean> {
@@ -855,7 +852,7 @@ export class JobScheduler {
 		const cursor = await this.deps.runs.readPruneCursor();
 		function* jobs() {
 			for (const job of indexedJobs(snapshot)) {
-				yield { ...job, key: `${job.projectId}/${job.notebookId}/${job.entry.id}` };
+				yield { ...job, key: jobKey(job.projectId, job.notebookId, job.entry.id) };
 			}
 		}
 		const deadline = Date.now() + Millis.minutes(5);

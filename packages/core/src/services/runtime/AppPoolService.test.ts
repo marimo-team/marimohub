@@ -1,3 +1,4 @@
+import { loseNextPutResponse } from '../../testing/loseNextPutResponse';
 import { APP_PRESENCE_PERSIST_INTERVAL_MS } from '../../constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -806,16 +807,7 @@ describe('app pool admission and lifecycle', () => {
 
 	it('allows provisioning on retry after the reservation commits but its response is lost', async () => {
 		policy.maxSessionsPerVersion = 1;
-		const put = bucket.put.bind(bucket);
-		const lost = new Error('lost response');
-		const spy = vi.spyOn(bucket, 'put').mockImplementation(async (key, body, options) => {
-			const result = await put(key, body, options);
-			if (key === paths.appPool(pid, nid)) {
-				spy.mockRestore();
-				throw lost;
-			}
-			return result;
-		});
+		const lost = loseNextPutResponse(bucket, paths.appPool(pid, nid));
 
 		const admission = await admit().catch((error: unknown) => {
 			expect(error).toBe(lost);

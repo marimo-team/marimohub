@@ -1,3 +1,4 @@
+import { loseNextPutResponse } from '../../testing/loseNextPutResponse';
 import { z } from 'zod';
 import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
@@ -382,16 +383,7 @@ describe('ProjectService', () => {
 		});
 
 		it('keeps the project readable when the catalog commits but its response is lost', async () => {
-			const put = bucket.put.bind(bucket);
-			const lost = new Error('lost response');
-			const spy = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
-				const result = await put(key, value, options);
-				if (key === paths.catalog) {
-					spy.mockRestore();
-					throw lost;
-				}
-				return result;
-			});
+			const lost = loseNextPutResponse(bucket, paths.catalog);
 
 			try {
 				await projects.createProject({ name: 'New', description: '' }, ACTOR);

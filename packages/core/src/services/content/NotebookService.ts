@@ -107,6 +107,7 @@ import type { ResourceSecurityLabels } from '../../securityLabels';
 import type {
 	Session,
 	FsSnapshot,
+	NotebookCreateFields,
 	NotebookMeta,
 	PublicNotebookEntry,
 	Snapshot,
@@ -121,7 +122,7 @@ import { projectsById } from '../catalog/snapshotCache';
 import { mutateObject, mutateObjectWithOutcome } from '../catalog/cas';
 import {
 	buildNotebookEntry,
-	buildNotebookMeta,
+	buildNotebookMetadata,
 	buildVersion,
 	localSource,
 	notebookCatalogPatch,
@@ -175,18 +176,9 @@ interface WorkspaceStream {
 	open: () => AsyncIterable<Uint8Array>;
 }
 
-export interface CreateNotebookInput {
-	title: string;
-	description: string;
+export interface CreateNotebookInput extends NotebookCreateFields {
 	code: string;
-	tags?: string[];
-	readme?: string;
 	deps?: string;
-	runtime?: { python_version?: string; marimo_version?: string };
-	base_image?: string;
-	app_base_image?: string;
-	compute_profile?: string;
-	app_compute_profile?: string;
 	/** Explicit entrypoints opt local notebooks into full workspace persistence. */
 	entry_notebook?: string;
 	workspaceFiles?: { path: string; bytes: Uint8Array }[];
@@ -858,20 +850,13 @@ export class NotebookService {
 			}
 		}
 
-		const meta = buildNotebookMeta({
+		const { meta, readme } = await buildNotebookMetadata({
 			notebookId,
 			projectId,
 			actor,
 			now,
 			status: 'active',
-			title: input.title,
-			description: input.description,
-			tags: input.tags,
-			runtime: input.runtime,
-			baseImage: input.base_image,
-			appBaseImage: input.app_base_image,
-			computeProfile: input.compute_profile,
-			appComputeProfile: input.app_compute_profile,
+			input,
 			securityLabels,
 		});
 
@@ -898,8 +883,6 @@ export class NotebookService {
 				);
 			}
 		};
-		const readme = input.readme ?? `# ${input.title}\n\n${input.description}\n`;
-		meta.readme_sha256 = await sha256Hex(readme);
 		const files: [string, string | Uint8Array][] = [
 			...workspaceFiles.map((file): [string, Uint8Array] => [
 				workspace.workspaceFile(file.path),
@@ -1304,14 +1287,10 @@ export class NotebookService {
 			source,
 			existing.workspace_generation,
 		);
-		const [currentCode, currentDeps, readmeChanged] = await Promise.all([
+		const readmeChanged = input.readme !== undefined && input.readme !== (detail.readme ?? '');
+		const [currentCode, currentDeps] = await Promise.all([
 			updatingSource ? this.readNotebookCode(notebookId, source, codeKey) : undefined,
 			updatingSource ? this.readDeps(localDepsKey) : undefined,
-			input.readme !== undefined
-				? this.bucket
-						.get(nb.readme)
-						.then(async (object) => input.readme !== (object ? await object.text() : ''))
-				: false,
 		]);
 		let replacement: { code: string; deps: string } | undefined;
 		if (source.type === 'local' && currentCode !== undefined && currentDeps !== undefined) {
@@ -1765,10 +1744,7 @@ export class NotebookService {
 			);
 		try {
 			if (unchanged) {
-				const snapshot = await this.catalog.getCurrentSnapshotEntry();
-				const entry = snapshot.byProjectId
-					.get(projectId)
-					?.notebooks.find((notebook) => notebook.id === notebookId);
+				const entry = await this.catalog.findNotebookEntry(projectId, notebookId);
 				if (!entry) return;
 				// Metadata can advance while the catalog lookup is in flight.
 				const patch = await loadNotebookCatalogPatch(this.bucket, projectId, notebookId, entry);
