@@ -153,18 +153,19 @@ export class ConversationService {
 		if (!body) throw new NotFoundError('Conversation not found');
 		const conversation = await readStored(StoredConversationSchema, body, key);
 		if (conversation.deleted_at) throw new NotFoundError('Conversation not found');
-		// A turn whose lease lapsed without a finish was interrupted (crash, lost
-		// replica). Surface that at read time; the next write persists it.
-		if (conversation.continuation?.status === 'running' && !this.live(conversation.pending)) {
-			conversation.pending = undefined;
-			conversation.continuation = {
-				...conversation.continuation,
-				status: conversation.continuation.unresolved_calls.length > 0 ? 'needs_review' : 'paused',
-				reason: 'interrupted',
-			};
-			const last = conversation.messages.at(-1);
-			if (last?.role === 'assistant' && last.parts.length === 0)
-				conversation.messages = conversation.messages.slice(0, -1);
+		const task = conversation.continuation;
+		if (task && !this.live(conversation.pending)) {
+			// A pause checkpoint can precede the final write that releases the turn.
+			if (conversation.pending || task.status === 'running') {
+				conversation.pending = undefined;
+				conversation.permission_decisions = undefined;
+				task.status = 'paused';
+				task.reason = 'interrupted';
+				const last = conversation.messages.at(-1);
+				if (last?.role === 'assistant' && last.parts.length === 0)
+					conversation.messages = conversation.messages.slice(0, -1);
+			}
+			if (task.unresolved_calls.length > 0) task.status = 'needs_review';
 		}
 		return { key, body, conversation };
 	}
@@ -863,7 +864,7 @@ export class ConversationService {
 										reason: 'interrupted',
 									}
 								: state.status === 'paused'
-									? state
+									? { ...state, unresolved_calls: open }
 									: undefined,
 						messages: replaceAssistant(latest, (message) => ({ ...message, parts: finalParts })),
 					};

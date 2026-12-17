@@ -627,6 +627,28 @@ describe('ConversationService', () => {
 		});
 	});
 
+	it('offers a review for stored paused tasks that still have unresolved calls', async () => {
+		const bucket = new MemoryBucket();
+		const service = new ConversationService(bucket);
+		const created = await service.create(pid, alice);
+		const paused = {
+			status: 'paused',
+			reason: 'context_limit',
+			task: 'deploy',
+			observations: [],
+			unresolved_calls: [{ id: 'turn:c1', name: 'run_job' }],
+		};
+		await bucket.put(
+			paths.conversation(pid, alice, created.id),
+			JSON.stringify({ ...created, continuation: paused }),
+		);
+
+		expect((await service.get(pid, alice, created.id)).continuation).toEqual({
+			...paused,
+			status: 'needs_review',
+		});
+	});
+
 	it('requires review when a runner disappears between a pause checkpoint and final save', async () => {
 		let now = Date.now();
 		const service = new ConversationService(new MemoryBucket(), () => now, {

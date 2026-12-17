@@ -38,7 +38,7 @@ import { act, waitFor } from '@testing-library/react';
 import { toast } from 'sonner';
 import { jsonError, jsonOk, renderHookWithClient } from '@/test/render';
 import { deferred } from '@/test/deferred';
-import { browseKeys, jobKeys, notebookKeys, projectKeys, sessionKeys } from './queryKeys';
+import { appKeys, browseKeys, jobKeys, notebookKeys, projectKeys, sessionKeys } from './queryKeys';
 
 const PID = 'proj-1';
 const NID = 'nb-1';
@@ -872,7 +872,12 @@ describe('list + detail invalidation', () => {
 			await result.current.mutateAsync({ notebookId: NID, title: 'Renamed' });
 		});
 
-		expect(invalidatedKeys(spy)).toEqual([notebookKeys.list(PID), notebookKeys.detail(PID, NID)]);
+		expect(invalidatedKeys(spy)).toEqual([
+			notebookKeys.list(PID),
+			notebookKeys.detail(PID, NID),
+			appKeys.lists(),
+			appKeys.detail(PID, NID),
+		]);
 	});
 
 	it('useUpdateGitSource invalidates the list and notebook detail it patched', async () => {
@@ -953,7 +958,12 @@ describe('list + detail invalidation', () => {
 		expect(request.method).toBe('PATCH');
 		// `projectId` addresses the resource; it must not be sent as a patch field.
 		expect(await request.clone().text()).toBe('{"name":"Renamed"}');
-		expect(invalidatedKeys(spy)).toEqual([projectKeys.list(), projectKeys.detail(PID)]);
+		expect(invalidatedKeys(spy)).toEqual([
+			projectKeys.list(),
+			projectKeys.detail(PID),
+			appKeys.lists(),
+			appKeys.details(PID),
+		]);
 	});
 
 	it.each([
