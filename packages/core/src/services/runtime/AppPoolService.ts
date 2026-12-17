@@ -123,34 +123,63 @@ export class AppPoolService {
 			operation_token: crypto.randomUUID(),
 			operation_expires_at: now + input.startupMs,
 		};
-		const { decision, newGeneration } = await this.store.mutateBatched(
-			input.projectId,
-			input.notebookId,
-			async (pool) => {
-				if (pool.deleted_at !== undefined) throw new NotFoundError('App pool was deleted');
-				this.reconcileMembers(pool, observations);
-				// Reading the head after the pool snapshot fences stale requests on CAS retries.
-				await this.assertCommittedVersion(input);
-				const routed = decide(pool, reservation, this.now());
-				const assignment = routed.decision.kind === 'busy' ? undefined : routed.decision.assignment;
-				return {
-					pool: routed.pool,
-					value: {
-						decision: routed.decision,
-						newGeneration:
-							assignment &&
-							!pool.assignments.some(
-								(item) =>
-									item.user_id === input.userId && item.generation === assignment.generation,
-							)
-								? assignment.generation
-								: undefined,
-					},
-				};
-			},
-			needsPrune ? undefined : known,
-			0,
-		);
+		type Admission = {
+			decision: T | { kind: 'busy' };
+			newGeneration?: string;
+			previous?: AppPoolAssignment;
+		};
+		let pending: Admission | undefined;
+		const { decision, newGeneration, previous } = await this.store
+			.mutateBatched<Admission>(
+				input.projectId,
+				input.notebookId,
+				async (pool) => {
+					pending = undefined;
+					if (pool.deleted_at !== undefined) throw new NotFoundError('App pool was deleted');
+					this.reconcileMembers(pool, observations);
+					// Reading the head after the pool snapshot fences stale requests on CAS retries.
+					await this.assertCommittedVersion(input);
+					const routed = decide(pool, reservation, this.now());
+					const assignment =
+						routed.decision.kind === 'busy' ? undefined : routed.decision.assignment;
+					const previous =
+						assignment &&
+						pool.assignments.find(
+							(item) => item.user_id === input.userId && item.visit_id === assignment.visit_id,
+						);
+					const newGeneration =
+						assignment?.generation !== previous?.generation ? assignment?.generation : undefined;
+					const value = { decision: routed.decision, newGeneration, previous };
+					if (routed.decision.kind === 'reserve' || newGeneration) pending = value;
+					return { pool: routed.pool, value };
+				},
+				needsPrune ? undefined : known,
+				0,
+			)
+			.catch(async (error: unknown) => {
+				// The pool CAS may have committed. Only this caller can provision its operation token.
+				if (!pending || pending.decision.kind === 'busy') throw error;
+				const { member, assignment } = pending.decision;
+				const pool = await this.store.read(input.projectId, input.notebookId).catch(() => null);
+				if (!pool || pool.deleted_at !== undefined) throw error;
+				const current = pool.members.find((item) => item.session_id === member.session_id);
+				if (
+					!current ||
+					current.operation_token !== member.operation_token ||
+					current.state !== member.state ||
+					(current.state === 'starting' && current.operation_expires_at <= this.now())
+				)
+					throw error;
+				if (assignment) {
+					expireAppPresence(pool, this.now());
+					const visit = this.findPresenceAssignment(pool, input.userId, member.session_id, {
+						visit_id: assignment.visit_id!,
+						generation: assignment.generation,
+					});
+					if (!visit?.visits.length) throw error;
+				}
+				return pending;
+			});
 		const sessionRead =
 			input.readSession && decision.kind === 'reuse'
 				? this.sessions
@@ -160,32 +189,37 @@ export class AppPoolService {
 							throw error;
 						})
 				: Promise.resolve(undefined);
-		sessionRead.catch(() => {});
 		const ownsAdmission = decision.kind === 'reserve' || newGeneration !== undefined;
-		if (ownsAdmission || (operation === 'replace' && decision.kind === 'reuse')) {
-			try {
-				// Source and pool heads cannot share a CAS. Validate again before compute or admission.
-				await this.assertCommittedVersion(input);
-			} catch (error) {
-				if (!ownsAdmission) throw error;
-				if (decision.kind === 'reserve') {
-					await this.releaseReservation(
-						input.projectId,
-						input.notebookId,
-						reservation.session_id,
-						reservation.operation_token,
+		let session: Session | undefined;
+		try {
+			// Source and pool heads cannot share a CAS. Validate again before compute or admission.
+			const recheck = ownsAdmission || (operation === 'replace' && decision.kind === 'reuse');
+			[session] = await Promise.all([
+				sessionRead,
+				recheck ? this.assertCommittedVersion(input) : undefined,
+			]);
+		} catch (error) {
+			if (decision.kind === 'reserve') {
+				await this.releaseReservation(
+					input.projectId,
+					input.notebookId,
+					reservation.session_id,
+					reservation.operation_token,
+				);
+			} else if (newGeneration) {
+				await this.store.mutate(input.projectId, input.notebookId, (pool) => {
+					const index = pool.assignments.findIndex(
+						(item) => item.user_id === input.userId && item.generation === newGeneration,
 					);
-				} else {
-					await this.store.mutate(input.projectId, input.notebookId, (pool) => {
-						pool.assignments = pool.assignments.filter(
-							(item) => !(item.user_id === input.userId && item.generation === newGeneration),
-						);
-						expireAppPresence(pool, this.now());
-						return { pool, value: undefined };
-					});
-				}
-				throw error;
+					if (index !== -1) {
+						if (previous) pool.assignments[index] = previous;
+						else pool.assignments.splice(index, 1);
+					}
+					expireAppPresence(pool, this.now());
+					return { pool, value: undefined };
+				});
 			}
+			throw error;
 		}
 		this.metrics.increment('app_pool.admission', 1, { decision: decision.kind, operation });
 		logEvent({
@@ -197,7 +231,7 @@ export class AppPoolService {
 			decision: decision.kind,
 		});
 		if (decision.kind === 'busy') throw new ResourceExhaustedError('App is busy. Retry shortly.');
-		return { ...decision, session: await sessionRead };
+		return { ...decision, session };
 	}
 
 	private async assertCommittedVersion(

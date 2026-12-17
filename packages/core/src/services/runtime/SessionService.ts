@@ -206,6 +206,7 @@ export interface CreateSessionInput {
 }
 
 export const SURFACE_START_LEASE_MS = Millis.minutes(3);
+const SURFACE_STOP_LEASE_MS = Millis.minutes(3);
 
 const HEARTBEAT_TTL_MS = Millis.minutes(5);
 const TERMINAL_RETENTION_MS = Millis.hours(24);
@@ -987,6 +988,8 @@ export class SessionService {
 	async extendExpiry(projectId: ProjectId, id: SessionId, newExpiresAt: string): Promise<Session> {
 		return this.mutate(projectId, id, (session) => {
 			if (isTerminal(session.status) || session.status === 'terminating') return null;
+			if (session.expires_at && Date.parse(session.expires_at) >= Date.parse(newExpiresAt))
+				return null;
 			return { ...session, expires_at: newExpiresAt };
 		});
 	}
@@ -1573,7 +1576,13 @@ export class SessionService {
 		const session = await this.mutate(projectId, id, (current) => {
 			const existing = current.surfaces?.[surface];
 			previousStatus = existing?.status;
-			transitioned = existing?.status !== 'stopping' && existing?.status !== 'stopped';
+			const now = Date.now();
+			const staleStop =
+				current.status === 'running' &&
+				existing?.attempt_started_at !== undefined &&
+				now - Date.parse(existing.attempt_started_at) >= SURFACE_STOP_LEASE_MS;
+			transitioned =
+				existing?.status !== 'stopped' && (existing?.status !== 'stopping' || staleStop);
 			if (!transitioned) return null;
 			const cancelledAttemptId =
 				existing?.status === 'starting' ? existing.attempt_id : existing?.cancelled_attempt_id;
@@ -1584,7 +1593,7 @@ export class SessionService {
 					[surface]: {
 						status: 'stopping',
 						attempt_id: attemptId,
-						attempt_started_at: new Date().toISOString(),
+						attempt_started_at: new Date(now).toISOString(),
 						...(cancelledAttemptId ? { cancelled_attempt_id: cancelledAttemptId } : {}),
 					},
 				},

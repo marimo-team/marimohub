@@ -315,14 +315,17 @@ export class SessionLifecycleService {
 						if (mayHaveEditors) {
 							// Slide the deadline; the user keeps editing. Falls through to the
 							// snapshot so long-lived sessions still hit the durability floor.
-							await this.sessions
-								.extendExpiry(
-									s.project_id,
-									s.session_id,
-									new Date(now + this.cfg.extensionMs).toISOString(),
-								)
-								.catch(() => {});
-							result.extended++;
+							const deadline = new Date(now + this.cfg.extensionMs).toISOString();
+							const updated = await this.sessions
+								.extendExpiry(s.project_id, s.session_id, deadline)
+								.catch((error: unknown) => {
+									logOperationalError(
+										'session.extension_failed',
+										{ session_id: s.session_id },
+										error,
+									);
+								});
+							if (updated?.expires_at === deadline) result.extended++;
 						} else if (!poolMember) {
 							// Pool retirement must CAS-fence admission before teardown.
 							if (await this.gracefulTeardown(s, true, thumbnailDeadlineAt, sandboxGone))
