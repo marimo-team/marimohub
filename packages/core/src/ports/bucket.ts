@@ -135,6 +135,34 @@ export interface SignedObjectRequest {
 	headers: Record<string, string>;
 }
 
+// Never attach the originating exception: provider messages can include signed URLs.
+export class DirectTransferError extends Error {
+	override readonly name = 'DirectTransferError';
+	readonly status?: number;
+
+	constructor(
+		readonly operation:
+			| 'fingerprint'
+			| 'create_multipart'
+			| 'sign_upload'
+			| 'upload_part'
+			| 'list_parts'
+			| 'controller_upload'
+			| 'verify_part'
+			| 'missing_checksum'
+			| 'checksum_mismatch'
+			| 'complete_multipart'
+			| 'sign_download'
+			| 'download',
+		status?: unknown,
+		readonly abortFailed = false,
+	) {
+		super(`Direct transfer failed: ${operation}`);
+		if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status < 600)
+			this.status = status;
+	}
+}
+
 export interface DirectTransfers {
 	download(key: string, etag: string): Promise<SignedObjectRequest>;
 	/** Stage one part and verify its size and SHA-256 before conditional publication.
@@ -146,6 +174,9 @@ export interface DirectTransfers {
 		sha256: string,
 		etag: string | undefined,
 		send: (request: SignedObjectRequest) => Promise<void>,
+		// Optional bounded reread for stores that omit part checksums from listings.
+		// Verify the entire fingerprint again before publishing a new upload.
+		readParts?: () => AsyncIterable<Uint8Array>,
 	): Promise<BucketObject>;
 }
 

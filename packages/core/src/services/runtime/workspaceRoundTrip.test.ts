@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { it, expect, vi } from 'vitest';
 import { createNotebookId, createProjectId } from '../../ids';
 import { paths } from '../../paths';
+import { DirectTransferError } from '../../ports/bucket';
 import type { Bucket, DirectTransfers } from '../../ports/bucket';
 import type { SandboxInstance } from '../../ports/sandbox';
 import { makeFsSandbox, MemoryBucket } from '../../testing';
@@ -123,6 +124,27 @@ it.each([true, false])(
 			});
 			return fs;
 		};
+		if (direct) {
+			const broken = sandbox(files);
+			broken.directFiles!.fingerprint = async () => {
+				throw new Error('private-token');
+			};
+			await expect(capture(broken)).rejects.toMatchObject({
+				details: { workspace_phase: 'stream', workspace_reason: 'fingerprint', workspace_files: 0 },
+				message: 'Direct transfer failed: fingerprint',
+			});
+			upload.mockRejectedValueOnce(new DirectTransferError('list_parts', 403, true));
+			await expect(capture(sandbox(files))).rejects.toMatchObject({
+				details: {
+					workspace_phase: 'stream',
+					workspace_reason: 'list_parts',
+					workspace_http_status: 403,
+					workspace_abort_failed: true,
+					workspace_files: 0,
+				},
+			});
+			upload.mockClear();
+		}
 		await capture(sandbox(files));
 		const fresh = await restore();
 		expect(manifest(fresh)).toEqual(manifest(files));
@@ -180,15 +202,16 @@ it('does not replay a dispatched download over a concurrently replaced destinati
 		.fn()
 		.mockImplementationOnce(async () => {
 			fs.set('large', changed);
-			throw new Error('destination changed');
+			throw Object.assign(new Error('destination changed'), { status: 412 });
 		})
 		.mockImplementation(async () => {
 			fs.set('large', new Uint8Array());
 		});
 	instance.directFiles = { download, upload: vi.fn(), fingerprint: vi.fn() };
-	await expect(restoreWorkspace(instance, bucket, 'workspace/', mount)).rejects.toThrow(
-		'destination changed',
-	);
+	await expect(restoreWorkspace(instance, bucket, 'workspace/', mount)).rejects.toMatchObject({
+		operation: 'download',
+		status: 412,
+	});
 	expect(download).toHaveBeenCalledOnce();
 	expect(fs.get('large')).toBe(changed);
 	expect(bucket.getStream).not.toHaveBeenCalled();

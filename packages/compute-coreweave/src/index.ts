@@ -1024,20 +1024,22 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 
 	private async runRaw(
 		cmd: string,
-		input: string | Uint8Array,
+		input: string | Uint8Array | undefined,
 		options?: ExecOptions,
 	): Promise<{ result: ExecResult; exitCode: number | undefined }> {
 		const sandbox = await this.ensure();
 		this.counters.stream_execs++;
+		// A fingerprint or cleanup can exit before the SDK receives its stdin-ready frame.
+		const needsInput = input !== undefined;
 		const process = await this.dataplane(() =>
 			sandbox.commands.start(['sh', '-c', cmd], {
-				stdin: true,
+				stdin: needsInput,
 				timeoutMs: options?.timeout ?? 10_000,
 				bufferedMaxKiB: 0,
 			}),
 		);
 		try {
-			if (!process.stdin) throw new Error('Sandbox command does not support stdin');
+			if (needsInput && !process.stdin) throw new Error('Sandbox command does not support stdin');
 			const output = collectBoundedOutput(
 				{
 					stdout: iterableToStream(process.stdout),
@@ -1049,6 +1051,7 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 			output.catch(() => {});
 			const stdin = process.stdin;
 			const sending = (async () => {
+				if (!needsInput || !stdin) return;
 				await stdin.write(input, { timeoutMs: options?.timeout ?? 10_000 });
 				await stdin.close({ timeoutMs: options?.timeout ?? 10_000 });
 			})();
@@ -1068,7 +1071,11 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 		}
 	}
 
-	async execInput(cmd: string, input: Uint8Array, options?: ExecOptions): Promise<ExecResult> {
+	async execInput(
+		cmd: string,
+		input: Uint8Array | undefined,
+		options?: ExecOptions,
+	): Promise<ExecResult> {
 		await this.ensure();
 		this.execCount++;
 		const { result } = await this.runRaw(this.takeBootstrap(cmd), input, options);
@@ -1128,7 +1135,9 @@ class CoreWeaveSandboxInstance implements SandboxInstance {
 		return iterableToStream(proc.stdout);
 	}
 
-	readonly directFiles = directFiles(this.execInput.bind(this));
+	readonly directFiles = directFiles((cmd, input, options) =>
+		this.execInput(cmd, input.length > 0 ? input : undefined, options),
+	);
 
 	readFileStream(path: string, size: number) {
 		return readFileRanges(path, size, this.exec.bind(this));

@@ -3079,6 +3079,34 @@ describe('CoreWeave warm sandbox reconnect', () => {
 });
 
 describe('bounded file transport', () => {
+	it('still closes stdin for commands explicitly consuming empty input', async () => {
+		const inputImpl = vi.fn(async () => {});
+		const instance = makeCompute(makeWorld({ inputImpl })).create(SANDBOX_ID);
+		const empty = new Uint8Array();
+		await instance.execInput!('cat', empty);
+		expect(inputImpl).toHaveBeenCalledWith(expect.anything(), empty);
+	});
+
+	it('accepts a complete fingerprint even if a command exits before stdin is ready', async () => {
+		const sha256 = 'ab'.repeat(32);
+		const world = makeWorld({
+			inputImpl: async () => {
+				throw new Error('Streaming command exited before stdin was ready');
+			},
+			startImpl: async () => ({
+				...fakeProcess({ exitCode: 0 }),
+				stdout: (async function* () {
+					yield `1:2:3:4:5 ${sha256}`;
+				})(),
+			}),
+		});
+		const instance = makeCompute(world).create(SANDBOX_ID);
+		await expect(instance.directFiles!.fingerprint('/workspace/file', 3)).resolves.toEqual({
+			version: '1:2:3:4:5',
+			sha256,
+		});
+	});
+
 	it('reads checkpoint artifacts with one remote process and preserves missing file results', async () => {
 		const startImpl = vi.fn(async () => ({
 			...fakeProcess({ exitCode: 0 }),

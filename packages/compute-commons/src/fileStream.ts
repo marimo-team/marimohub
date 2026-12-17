@@ -297,7 +297,11 @@ if url.scheme != 'https' or url.username or url.password or url.fragment:
     raise ValueError()
 connection = http.client.HTTPSConnection(url.hostname, url.port, timeout=30)
 target = url.path + '?' + url.query
-headers = request['headers']`;
+headers = request['headers']
+def check_status(response):
+    if response.status != 200:
+        print('HTTP', response.status)
+        raise ValueError()`;
 
 const UPLOAD = `${FILE_CHUNKS}
 ${CONNECT}
@@ -306,8 +310,7 @@ if stamp(info) != request['version']:
 try:
     connection.request('PUT', target, chunks(), headers)
     with connection.getresponse() as response:
-        if response.status != 200:
-            raise ValueError()
+        check_status(response)
     check_source()
 finally:
     connection.close()
@@ -321,7 +324,8 @@ try:
     with os.fdopen(fd, 'wb') as output:
         connection.request('GET', target, headers=headers)
         with connection.getresponse() as response:
-            if (response.status != 200 or response.getheader('Content-Length') != str(size)
+            check_status(response)
+            if (response.getheader('Content-Length') != str(size)
                     or response.getheader('Transfer-Encoding') is not None
                     or response.getheader('ETag') != headers['if-match']):
                 raise ValueError()
@@ -349,7 +353,12 @@ export function directFiles(execInput: ExecInput) {
 	async function run(command: string, request?: SignedRequest & { version?: string }) {
 		const input = request ? new TextEncoder().encode(JSON.stringify(request)) : new Uint8Array();
 		const result = await execInput(command, input, { ...limits, timeout: 38_000 }).catch(() => {});
-		if (!result?.success) throw new Error('Sandbox object transfer failed');
+		if (!result?.success) {
+			const status = /^HTTP ([1-5][0-9]{2})$/.exec(result?.stdout.trim() ?? '')?.[1];
+			throw Object.assign(new Error('Sandbox object transfer failed'), {
+				status: status ? Number(status) : undefined,
+			});
+		}
 		return result.stdout.trim();
 	}
 	return {

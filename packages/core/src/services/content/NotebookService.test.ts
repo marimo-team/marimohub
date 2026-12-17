@@ -3695,6 +3695,44 @@ describe('NotebookService', () => {
 	});
 
 	describe('hardDeleteNotebook', () => {
+		it.each(['partial delete', 'late write'])(
+			'keeps the tombstone after a %s and finishes on retry',
+			async (failure) => {
+				const notebook = await notebooks.createNotebook(
+					projectId,
+					{ title: 'Doomed', description: '', code: 'code' },
+					ACTOR,
+				);
+				const nb = paths.project(projectId).notebook(notebook.id);
+				const neighbor = `${nb.base}-neighbor/workspace/file`;
+				await bucket.put(neighbor, 'keep');
+				await bucket.put(nb.fsSnapshot, 'snapshot locator');
+				await notebooks.deleteNotebook(projectId, notebook.id, ACTOR);
+				const remove = bucket.delete.bind(bucket);
+				const deletion = vi.spyOn(bucket, 'delete').mockImplementation(async (keys) => {
+					if (!Array.isArray(keys) || !keys.includes(nb.source)) return remove(keys);
+					if (failure === 'partial delete') {
+						await remove(keys.filter((key) => key !== nb.source));
+						throw new Error('partial delete');
+					}
+					await remove(keys);
+					await bucket.put(nb.workspaceFile('late'), 'data');
+				});
+
+				const purge = () => notebooks.hardDeleteNotebook(projectId, notebook.id);
+				await expect(purge()).rejects.toThrow(
+					failure === 'partial delete' ? 'partial delete' : 'Subtree changed',
+				);
+				deletion.mockRestore();
+				expect(await bucket.head(nb.fsSnapshot)).not.toBeNull();
+				expect(await (await bucket.get(nb.meta))?.json()).toMatchObject({ status: 'deleted' });
+				await purge();
+				await purge();
+				expect(await listAllKeys(bucket, `${nb.base}/`)).toEqual([]);
+				expect(await (await bucket.get(neighbor))?.text()).toBe('keep');
+			},
+		);
+
 		it('refuses to hard-delete a live (non-deleted) notebook and leaves its files intact', async () => {
 			const created = await notebooks.createNotebook(
 				projectId,

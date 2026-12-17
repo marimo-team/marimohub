@@ -1053,7 +1053,7 @@ export class NotebookPreviewService {
 		if (!(await retireRuntime(pid, nid))) return false;
 		// Revocation stops new admissions immediately; in-flight uploads need time to settle.
 		if (Date.now() >= cleanupAfter)
-			await deleteByPrefix(this.bucket, paths.project(pid).notebook(nid).base);
+			await deleteByPrefix(this.bucket, `${paths.project(pid).notebook(nid).base}/`);
 		return true;
 	}
 

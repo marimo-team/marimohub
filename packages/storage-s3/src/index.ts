@@ -10,8 +10,11 @@
  * `verifyConditionalWrites()` (run at boot by apps/server).
  */
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { logEvent } from '@marimo-hub/core/logs';
 import { chunk } from '@marimo-hub/core/batching';
+import { settleAllOrThrow } from '@marimo-hub/core/concurrency';
 import { asRecord } from '@marimo-hub/core/validation';
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
@@ -29,10 +32,16 @@ import {
 	PutObjectCommand,
 	S3Client,
 } from '@aws-sdk/client-s3';
-import type { PutObjectCommandInput } from '@aws-sdk/client-s3';
+import type {
+	CreateMultipartUploadCommandInput,
+	UploadPartCommandInput,
+	CompleteMultipartUploadCommandInput,
+	PutObjectCommandInput,
+} from '@aws-sdk/client-s3';
 import { assertTimerDelay, withDeadline } from '@marimo-hub/core/async';
 import { PreconditionFailedError } from '@marimo-hub/core/errors';
 import {
+	DirectTransferError,
 	exactByteCount,
 	parseBucketJson,
 	assertValidBucketListLimit,
@@ -175,103 +184,176 @@ export class S3Storage implements Bucket {
 		});
 		if (config.directTransfers) {
 			this.directTransfers = {
-				download: (key, etag) =>
-					this.sign(
-						getSignedUrl(
-							this.client,
-							new GetObjectCommand({ Bucket: this.bucket, Key: key, IfMatch: `"${etag}"` }),
-							{ expiresIn: 120 },
-						),
-						{ 'if-match': `"${etag}"` },
-					),
-				upload: this.directUpload.bind(this),
+				download: (key, etag) => {
+					const IfMatch = `"${etag}"`;
+					const command = new GetObjectCommand({ Bucket: this.bucket, Key: key, IfMatch });
+					return this.sign(command, { 'if-match': IfMatch }).catch(() => {
+						throw new DirectTransferError('sign_download');
+					});
+				},
+				upload: this.directUpload,
 			};
 		}
 	}
 
-	private async sign(signedUrl: Promise<string>, headers: Record<string, string>) {
-		const url = await this.request(() => signedUrl);
+	private async sign(
+		command: GetObjectCommand | UploadPartCommand,
+		headers: Record<string, string>,
+	) {
+		const required = Object.keys(headers);
+		const options = { expiresIn: 120 };
+		const url = await this.request(() =>
+			command instanceof GetObjectCommand
+				? getSignedUrl(this.client, command, options)
+				: getSignedUrl(this.client, command, { ...options, unhoistableHeaders: new Set(required) }),
+		);
 		const parsed = new URL(url);
 		const signed = parsed.searchParams.get('X-Amz-SignedHeaders')?.split(';');
 		if (
 			parsed.protocol !== 'https:' ||
 			parsed.username ||
 			parsed.password ||
-			!Object.keys(headers).every((header) => signed?.includes(header))
+			!required.every((header) => signed?.includes(header))
 		) {
 			throw new Error('Cannot safely sign S3 request');
 		}
 		return { url, headers };
 	}
 
-	private async directUpload(
-		key: string,
+	private readonly directUpload: DirectTransfers['upload'] = async (
+		key,
+		size,
+		sha256,
+		etag,
+		send,
+		readParts,
+	) => {
+		const file = { key, size, sha256, etag };
+		try {
+			return await this.verifiedUpload(file, { send });
+		} catch (error) {
+			// Some stores return SHA-256 on UploadPart but omit it from ListParts.
+			// Never trust a sandbox receipt or reuse a still-signed upload ID.
+			if (
+				!readParts ||
+				!(error instanceof DirectTransferError) ||
+				error.operation !== 'missing_checksum' ||
+				error.abortFailed
+			)
+				throw error;
+			logEvent(
+				{ level: 'warn', event: 'workspace_upload_fallback', workspace_reason: error.operation },
+				{ channel: 'warn' },
+			);
+			return this.verifiedUpload(file, { readParts });
+		}
+	};
+
+	private async verifiedUpload(
+		file: { key: string; size: number; sha256: string; etag?: string },
+		source:
+			| { send: (request: SignedObjectRequest) => Promise<void> }
+			| { readParts: () => AsyncIterable<Uint8Array> },
+	): Promise<BucketObject> {
+		const { key, size, sha256, etag } = file;
+		const target = { Bucket: this.bucket, Key: key };
+		let operation: DirectTransferError['operation'] = 'create_multipart';
+		let UploadId: string | undefined;
+		try {
+			UploadId = await this.createMultipart({ ...target, ChecksumAlgorithm: 'SHA256' });
+			const upload = { ...target, UploadId };
+			let parts;
+			if ('send' in source) {
+				operation = 'sign_upload';
+				const checksum = Buffer.from(sha256, 'hex').toString('base64');
+				const command = new UploadPartCommand({
+					...upload,
+					PartNumber: 1,
+					ContentLength: size,
+					ChecksumSHA256: checksum,
+				});
+				const request = await this.sign(command, {
+					'content-length': String(size),
+					'x-amz-checksum-sha256': checksum,
+				});
+				operation = 'upload_part';
+				await source.send(request);
+				operation = 'list_parts';
+				const { Parts, IsTruncated } = await this.request((abortSignal) =>
+					this.client.send(new ListPartsCommand({ ...upload, MaxParts: 1 }), { abortSignal }),
+				);
+				operation = 'verify_part';
+				const part = Parts?.[0];
+				if (
+					IsTruncated ||
+					Parts?.length !== 1 ||
+					!part?.ETag ||
+					part.PartNumber !== 1 ||
+					part.Size !== size
+				)
+					throw new Error('S3 upload verification failed');
+				if (part.ChecksumSHA256 !== checksum) {
+					operation = part.ChecksumSHA256 === undefined ? 'missing_checksum' : 'checksum_mismatch';
+					throw new Error('S3 upload verification failed');
+				}
+				parts = [{ PartNumber: 1, ETag: part.ETag, ChecksumSHA256: checksum }];
+			} else {
+				operation = 'controller_upload';
+				parts = await this.controllerParts(upload, size, sha256, source.readParts);
+			}
+			operation = 'complete_multipart';
+			const completed = await this.completeMultipart({
+				...upload,
+				...(etag ? { IfMatch: `"${etag}"` } : { IfNoneMatch: '*' }),
+				MultipartUpload: { Parts: parts },
+			});
+			return { key, size, etag: completed.etag, uploaded: new Date() };
+		} catch (error) {
+			let abortFailed = false;
+			if (UploadId)
+				await this.multipart.abort(key, UploadId).catch(() => {
+					abortFailed = true;
+				});
+			if (
+				operation === 'complete_multipart' &&
+				(isPreconditionFailed(error) || isConditionalRequestConflict(error))
+			)
+				throw Object.assign(new PreconditionFailedError('S3 workspace object changed'), {
+					abortFailed,
+				});
+			throw new DirectTransferError(
+				error instanceof DirectTransferError && operation === 'controller_upload'
+					? error.operation
+					: operation,
+				operation === 'upload_part' ? asRecord(error)?.status : httpStatus(error),
+				abortFailed,
+			);
+		}
+	}
+
+	private async controllerParts(
+		upload: { Bucket: string; Key: string; UploadId: string },
 		size: number,
 		sha256: string,
-		etag: string | undefined,
-		send: (request: SignedObjectRequest) => Promise<void>,
-	): Promise<BucketObject> {
-		// The workspace ceiling fits in a single S3 part. Only the controller can
-		// publish it, using the checksum and receipt read back from S3.
-		const target = { Bucket: this.bucket, Key: key };
-		const { UploadId } = await this.request((abortSignal) =>
-			this.client.send(
-				new CreateMultipartUploadCommand({ ...target, ChecksumAlgorithm: 'SHA256' }),
-				{ abortSignal },
-			),
-		);
-		if (!UploadId) throw new Error('S3 did not return an upload ID');
-		const upload = { ...target, UploadId };
-		try {
-			const checksum = Buffer.from(sha256, 'hex').toString('base64');
-			const request = await this.sign(
-				getSignedUrl(
-					this.client,
-					new UploadPartCommand({
-						...upload,
-						PartNumber: 1,
-						ContentLength: size,
-						ChecksumSHA256: checksum,
-					}),
-					{ expiresIn: 120, unhoistableHeaders: new Set(['x-amz-checksum-sha256']) },
-				),
-				{ 'content-length': String(size), 'x-amz-checksum-sha256': checksum },
-			);
-			await send(request);
-			const { Parts, IsTruncated } = await this.request((abortSignal) =>
-				this.client.send(new ListPartsCommand({ ...upload, MaxParts: 1 }), { abortSignal }),
-			);
-			const part = Parts?.[0];
-			if (
-				IsTruncated ||
-				Parts?.length !== 1 ||
-				!part?.ETag ||
-				part.PartNumber !== 1 ||
-				part.Size !== size ||
-				part.ChecksumSHA256 !== checksum
-			)
-				throw new Error('S3 upload verification failed');
-			const result = await this.request((abortSignal) =>
-				this.client.send(
-					new CompleteMultipartUploadCommand({
-						...upload,
-						...(etag ? { IfMatch: `"${etag}"` } : { IfNoneMatch: '*' }),
-						MultipartUpload: {
-							Parts: [{ PartNumber: 1, ETag: part.ETag, ChecksumSHA256: checksum }],
-						},
-					}),
-					{ abortSignal },
-				),
-			);
-			const completed = stripETag(result.ETag);
-			if (!completed) throw new Error('S3 did not return the completed object ETag');
-			return { key, size, etag: completed, uploaded: new Date() };
-		} catch (error) {
-			await this.multipart.abort(key, UploadId);
-			if (isPreconditionFailed(error) || isConditionalRequestConflict(error))
-				throw new PreconditionFailedError('S3 workspace object changed');
-			throw error;
+		readParts: () => AsyncIterable<Uint8Array>,
+	) {
+		const parts: { PartNumber: number; ETag: string; ChecksumSHA256: string }[] = [];
+		const hash = createHash('sha256');
+		let received = 0;
+		for await (const bytes of readParts()) {
+			received += bytes.byteLength;
+			if (!bytes.byteLength || received > size || parts.length >= 10000)
+				throw new Error('Invalid controller part');
+			hash.update(bytes);
+			const ChecksumSHA256 = createHash('sha256').update(bytes).digest('base64');
+			const PartNumber = parts.length + 1;
+			const ETag = await this.uploadPart({ ...upload, PartNumber, Body: bytes, ChecksumSHA256 });
+			parts.push({ PartNumber, ETag, ChecksumSHA256 });
 		}
+		if (received !== size || hash.digest('hex') !== sha256) {
+			throw new DirectTransferError('checksum_mismatch');
+		}
+		return parts;
 	}
 
 	private request<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -281,57 +363,65 @@ export class S3Storage implements Bucket {
 		});
 	}
 
+	private async createMultipart(input: CreateMultipartUploadCommandInput) {
+		const { UploadId } = await this.request((abortSignal) =>
+			this.client.send(new CreateMultipartUploadCommand(input), { abortSignal }),
+		);
+		if (!UploadId) throw new Error('S3 did not return an upload ID');
+		return UploadId;
+	}
+
+	private async uploadPart(input: UploadPartCommandInput) {
+		const { ETag, ChecksumSHA256 } = await this.request((abortSignal) =>
+			this.client.send(new UploadPartCommand(input), { abortSignal }),
+		);
+		if (!ETag) throw new Error('S3 did not return a part ETag');
+		if (input.ChecksumSHA256 !== undefined && ChecksumSHA256 !== input.ChecksumSHA256)
+			throw new Error('Invalid controller receipt');
+		return ETag;
+	}
+
+	private async completeMultipart(input: CompleteMultipartUploadCommandInput) {
+		const { ETag, VersionId } = await this.request((abortSignal) =>
+			this.client.send(new CompleteMultipartUploadCommand(input), { abortSignal }),
+		);
+		const etag = stripETag(ETag);
+		if (!etag) throw new Error('S3 did not return the completed object ETag');
+		return { etag, versionId: VersionId };
+	}
+
 	readonly multipart: BucketMultipart = {
 		isolatedSessions: true,
 		create: async (key, options) => {
 			if (options?.onlyIfEtagMatches !== undefined || options?.onlyIfNotExists)
 				throw new Error('Multipart conditional writes are not supported');
-			const result = await this.request((abortSignal) =>
-				this.client.send(
-					new CreateMultipartUploadCommand({
-						Bucket: this.bucket,
-						Key: key,
-						ContentType: options?.httpMetadata?.contentType,
-						Metadata: options?.customMetadata,
-					}),
-					{ abortSignal },
-				),
-			);
-			if (!result.UploadId) throw new Error('S3 did not return an upload ID');
-			return { uploadId: result.UploadId };
+			const uploadId = await this.createMultipart({
+				Bucket: this.bucket,
+				Key: key,
+				ContentType: options?.httpMetadata?.contentType,
+				Metadata: options?.customMetadata,
+			});
+			return { uploadId };
 		},
 		putPart: async (key, uploadId, partNumber, bytes) => {
-			const result = await this.request((abortSignal) =>
-				this.client.send(
-					new UploadPartCommand({
-						Bucket: this.bucket,
-						Key: key,
-						UploadId: uploadId,
-						PartNumber: partNumber,
-						Body: bytes,
-					}),
-					{ abortSignal },
-				),
-			);
-			if (!result.ETag) throw new Error('S3 did not return a part ETag');
-			return { partNumber, etag: result.ETag, size: bytes.byteLength };
+			const etag = await this.uploadPart({
+				Bucket: this.bucket,
+				Key: key,
+				UploadId: uploadId,
+				PartNumber: partNumber,
+				Body: bytes,
+			});
+			return { partNumber, etag, size: bytes.byteLength };
 		},
 		complete: async (key, uploadId, parts) => {
-			const completed = await this.request((abortSignal) =>
-				this.client.send(
-					new CompleteMultipartUploadCommand({
-						Bucket: this.bucket,
-						Key: key,
-						UploadId: uploadId,
-						MultipartUpload: {
-							Parts: parts.map((part) => ({ PartNumber: part.partNumber, ETag: part.etag })),
-						},
-					}),
-					{ abortSignal },
-				),
-			);
-			const etag = stripETag(completed.ETag);
-			if (!etag) throw new Error('S3 did not return the completed object ETag');
+			const { etag, versionId } = await this.completeMultipart({
+				Bucket: this.bucket,
+				Key: key,
+				UploadId: uploadId,
+				MultipartUpload: {
+					Parts: parts.map((part) => ({ PartNumber: part.partNumber, ETag: part.etag })),
+				},
+			});
 			if (parts.every((part) => part.size !== undefined)) {
 				return {
 					key,
@@ -341,7 +431,7 @@ export class S3Storage implements Bucket {
 				};
 			}
 			// Receipts issued before part sizes were recorded need a version-checked HEAD.
-			const object = await this.readHead(key, completed.VersionId);
+			const object = await this.readHead(key, versionId);
 			if (object?.etag === etag) return object;
 			throw new Error('Completed S3 object has been replaced');
 		},
@@ -531,27 +621,35 @@ export class S3Storage implements Bucket {
 
 	async delete(key: string | string[]): Promise<void> {
 		if (Array.isArray(key)) {
-			// HTTP 200 can include per-key Errors[]. Continue other batches so an inaccessible
-			// object does not block retention cleanup; request failures and timeouts stop the loop.
-			const errors: { Key?: string; Code?: string; Message?: string }[] = [];
-			for (const batch of chunk(key, 1000)) {
-				const res = await this.request((abortSignal) =>
-					this.client.send(
-						new DeleteObjectsCommand({
-							Bucket: this.bucket,
-							Delete: { Objects: batch.map((Key) => ({ Key })) },
-						}),
-						{ abortSignal },
+			// Quiet mode still reports per-key errors on HTTP 200. Drain in-flight
+			// requests before rejecting so a retry cannot race our own deletes.
+			let failures = 0;
+			let code: string | undefined;
+			for (const wave of chunk(chunk(key, 1000), 4)) {
+				const responses = await settleAllOrThrow(
+					wave.map((batch) =>
+						this.request((abortSignal) =>
+							this.client.send(
+								new DeleteObjectsCommand({
+									Bucket: this.bucket,
+									Delete: { Quiet: true, Objects: batch.map((Key) => ({ Key })) },
+								}),
+								{ abortSignal },
+							),
+						),
 					),
 				);
-				if (res.Errors && res.Errors.length > 0) errors.push(...res.Errors);
+				for (const { Errors } of responses) {
+					failures += Errors?.length ?? 0;
+					code ??= Errors?.[0]?.Code;
+				}
 			}
-			if (errors.length > 0) {
-				const first = errors[0];
-				throw new Error(
-					`S3 batch delete failed for ${errors.length} object(s): ` +
-						`${first.Key} — ${first.Code}: ${first.Message}`,
-				);
+			if (failures > 0) {
+				const reason =
+					code && ['AccessDenied', 'SlowDown', 'InternalError', 'ServiceUnavailable'].includes(code)
+						? code
+						: 'unknown';
+				throw new Error(`S3 batch delete failed for ${failures} object(s): ${reason}`);
 			}
 			return;
 		}
