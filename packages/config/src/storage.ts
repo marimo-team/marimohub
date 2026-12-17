@@ -62,6 +62,7 @@ export function makeStorage(input: Env, libraries?: LoadedAdapterLibraries): Buc
 				});
 			}
 			return new S3Storage({
+				directTransfers: parseBool(env, 'MARIMOHUB_STORAGE_S3_DIRECT_TRANSFERS'),
 				maxSockets,
 				bucket: requiredVar(env, 'MARIMOHUB_STORAGE_S3_BUCKET', {
 					remediation:

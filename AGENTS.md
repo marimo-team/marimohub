@@ -281,6 +281,8 @@ These CAS-managed records also have one writer each:
   Publication is fenced by CAS;
   an uncertain publication is never replayed. Maintenance retains receipts for
   seven days past expiry to clean up late parts and native multipart uploads.
+- `captureWorkspace` owns each disposable content index at
+  `projects/{pid}/notebooks/{nid}/workspace_capture_index.json`.
 - `NotebookWorkspaceService` owns each short-lived workspace mutation claim at
   `projects/{pid}/notebooks/{nid}/workspace_mutation_claim.json`.
 - `JobsService` owns each job definition head at

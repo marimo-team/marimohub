@@ -105,6 +105,7 @@ describe('paths', () => {
 			  "thumbnailImages": "projects/proj_01HXY11111ABCDEFGHJKMN/notebooks/nb_01HXYZ22222PQRSTUVWXYZ/thumbnails/",
 			  "version": [Function],
 			  "workspaceAt": [Function],
+			  "workspaceCaptureIndex": "projects/proj_01HXY11111ABCDEFGHJKMN/notebooks/nb_01HXYZ22222PQRSTUVWXYZ/workspace_capture_index.json",
 			  "workspaceFile": [Function],
 			  "workspaceMutationClaim": "projects/proj_01HXY11111ABCDEFGHJKMN/notebooks/nb_01HXYZ22222PQRSTUVWXYZ/workspace_mutation_claim.json",
 			  "workspacePrefix": "projects/proj_01HXY11111ABCDEFGHJKMN/notebooks/nb_01HXYZ22222PQRSTUVWXYZ/workspace/",

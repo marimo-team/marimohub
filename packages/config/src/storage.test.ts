@@ -26,6 +26,14 @@ describe('makeStorage backend selection', () => {
 		},
 	);
 
+	it('only enables signed transfers on explicit opt-in', () => {
+		const env = { MARIMOHUB_STORAGE_S3_BUCKET: 'hub' };
+		expect(makeStorage(env).directTransfers).toBeUndefined();
+		expect(
+			makeStorage({ ...env, MARIMOHUB_STORAGE_S3_DIRECT_TRANSFERS: 'true' }).directTransfers,
+		).toBeDefined();
+	});
+
 	it('defaults to s3 and requires the bucket name', () => {
 		expect(() => makeStorage({})).toThrow(/MARIMOHUB_STORAGE_S3_BUCKET/);
 	});

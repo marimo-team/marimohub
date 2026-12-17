@@ -336,6 +336,13 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						default: '256',
 					},
 					{
+						id: 'MARIMOHUB_STORAGE_S3_DIRECT_TRANSFERS',
+						name: 'Direct workspace transfers',
+						description:
+							'Use short-lived signed requests for large workspace files on supported sandboxes. Requires sandbox HTTPS access to S3, SHA-256 part checksums, ListParts and conditional multipart completion.',
+						default: 'false',
+					},
+					{
 						id: 'MARIMOHUB_STORAGE_S3_FORCE_PATH_STYLE',
 						name: 'Force path-style addressing',
 						description: 'Use path-style bucket addressing (required by MinIO/Ceph).',

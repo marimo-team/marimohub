@@ -11,6 +11,7 @@ import {
 	bytesOfSize,
 	makeFakeSandbox,
 	makeFsSandbox,
+	makeWorkspaceService,
 	MemoryBucket,
 	RecordingBucket,
 } from '../../testing';
@@ -22,7 +23,12 @@ import {
 	WORKSPACE_LIMITS,
 	workspaceDirectoryMarkerPath,
 } from '../../integrations/remoteWorkspace';
-import { captureWorkspace, readSessionArtifacts, restoreWorkspace } from './sandboxFiles';
+import {
+	withWorkspaceCaptureLease,
+	captureWorkspace,
+	readSessionArtifacts,
+	restoreWorkspace,
+} from './sandboxFiles';
 import type { WorkspaceRestoreOptions } from './sandboxFiles';
 import { ByteBudget } from './byteBudget';
 
@@ -1500,20 +1506,22 @@ describe('captureWorkspace', () => {
 		it('skips files that would exceed the total-byte cap and warns', async () => {
 			const { projectId, notebookId } = nbCtx();
 			const bucket = new MemoryBucket();
-			// Five files declared at 24 MiB each (under the 25 MiB per-file cap; 5 × 24
-			// = 120 MiB > 100 MiB total). The cap keys off the *listed* size, so declare
-			// the sizes rather than allocating 120 MiB of payload to base64-round-trip.
-			const files: Record<string, Uint8Array> = {};
-			const sizes: Record<string, number> = {};
-			for (let i = 0; i < 5; i++) {
-				files[`f${i}.bin`] = bytesOfSize(1);
-				sizes[`f${i}.bin`] = 24 * 1024 * 1024;
-			}
-			const { instance } = makeFsSandbox({ files, sizes });
-
-			await captureWorkspace(instance, bucket, projectId, notebookId, MOUNT, 'workspace');
-
-			// 4 files fit (96 MiB); the 5th would cross 100 MiB and is skipped.
+			const files = Object.fromEntries(
+				Array.from({ length: 5 }, (_, i) => [`f${i}.bin`, bytesOfSize(24)]),
+			);
+			const { instance, calls } = makeFsSandbox({ files });
+			await captureWorkspace(
+				instance,
+				bucket,
+				projectId,
+				notebookId,
+				MOUNT,
+				'workspace',
+				undefined,
+				undefined,
+				{ ...WORKSPACE_LIMITS, maxTotalBytes: 100, maxFileBytes: 25 },
+			);
+			expect(calls.readFile).toHaveLength(4);
 			const listed = await bucket.list({
 				prefix: paths.project(projectId).notebook(notebookId).workspacePrefix,
 			});
@@ -1682,7 +1690,13 @@ describe('captureWorkspace selection order', () => {
 		await captureWorkspace(instance, bucket, projectId, notebookId, MOUNT, 'workspace');
 
 		expect(await storedKeys(bucket, nb.workspacePrefix)).toEqual(
-			['.git/HEAD', 'data/a.csv', 'pkg/.git/HEAD', 'pkg/.git/objects/old'].sort(),
+			[
+				'.git/HEAD',
+				'data/a.csv',
+				'pkg/.git/HEAD',
+				'pkg/.git/hooks/post-checkout',
+				'pkg/.git/objects/old',
+			].sort(),
 		);
 		expect(await (await bucket.get(nb.workspaceFile('pkg/.git/HEAD')))?.text()).toBe(
 			'ref: refs/heads/old\n',
@@ -1864,7 +1878,9 @@ describe('workspace metadata edge cases', () => {
 				expect(await (await bucket.get(nb.workspaceFile(path)))?.text()).toBe('last good');
 			}
 			expect(await (await bucket.get(nb.workspaceFile('.gitignore')))?.text()).toBe('*.csv');
-			expect(await bucket.get(nb.workspaceFile('.git/refs/heads/deleted'))).toBeNull();
+			expect(await (await bucket.get(nb.workspaceFile('.git/refs/heads/deleted')))?.text()).toBe(
+				'stale',
+			);
 		},
 	);
 
@@ -3236,7 +3252,7 @@ describe('large workspace transfers', () => {
 		},
 	);
 	it('rejects a storage writer that reads the declared bytes but skips EOF', async () => {
-		const size = part.length + 1;
+		const size = part.length * 2;
 		const { instance, bucket, nb, stored, capture } = captureFixture({
 			files: { large: 'data' },
 			sizes: { large: size },
@@ -3247,7 +3263,7 @@ describe('large workspace transfers', () => {
 		instance.readFileStream = async function* () {
 			try {
 				yield part;
-				yield new Uint8Array(1);
+				yield part;
 				throw new Error('file changed');
 			} finally {
 				closed();
@@ -3411,6 +3427,19 @@ describe('streamed restore failures', () => {
 			expect(cancel).toHaveBeenCalledTimes(getStream.mock.calls.length);
 		},
 	);
+	it('retries opening storage but never replays a dispatched stream over a new destination', async () => {
+		const { instance, cancel, getStream, restore } = fixture();
+		getStream.mockRejectedValueOnce(new Error('transient'));
+		const write = vi.fn(async () => {
+			throw new Error('destination changed');
+		});
+		instance.writeFileStream = write;
+		await expect(restore()).rejects.toThrow('destination changed');
+		expect(getStream).toHaveBeenCalledTimes(2);
+		expect(write).toHaveBeenCalledOnce();
+		expect(cancel).toHaveBeenCalledOnce();
+	});
+
 	it('cancels each attempt when storage disagrees with the listing', async () => {
 		const { instance, cancel, getStream, restore } = fixture();
 		const open = getStream.getMockImplementation()!;
@@ -3516,7 +3545,7 @@ it('retries transient read admission but stops scheduling after a permanent fail
 	await expect(captureRequired()).rejects.toMatchObject({
 		details: { workspace_phase: 'read', workspace_reason: 'incomplete_batch', workspace_files: 0 },
 	});
-	expect(read).toHaveBeenCalledTimes(3);
+	expect(read).toHaveBeenCalledTimes(2);
 	expect(await bucket.head(nb.workspaceFile('old'))).toBeTruthy();
 });
 
@@ -3533,4 +3562,213 @@ it.each([
 	await expect(captureRequired()).rejects.toMatchObject({
 		details: { workspace_phase: 'read', workspace_reason: expected },
 	});
+});
+
+it('skips identical paginated captures after a fresh restore and only uploads changed files', async () => {
+	const files = new Map(
+		Array.from({ length: 1005 }, (_, i) => [`nested/file-${i}`, Uint8Array.of(i % 256, 0, 255)]),
+	);
+	files.set('empty', new Uint8Array());
+	const { projectId, notebookId, nb } = nbCtx();
+	const bucket = new MemoryBucket();
+	const capture = (sandbox: SandboxInstance) =>
+		captureWorkspace(
+			sandbox,
+			bucket,
+			projectId,
+			notebookId,
+			MOUNT,
+			'workspace',
+			undefined,
+			undefined,
+			{ ...WORKSPACE_LIMITS, maxFiles: 2000 },
+			true,
+			undefined,
+			true,
+		);
+	const initial = makeFsSandbox({ files });
+	await capture(initial.instance);
+	const fresh = makeFsSandbox();
+	await restoreWorkspace(fresh.instance, bucket, nb.workspacePrefix, MOUNT, {
+		limits: { ...WORKSPACE_LIMITS, maxFiles: 2000 },
+		requireComplete: true,
+	});
+	expect(fresh.fs).toEqual(files);
+	const writes = vi.spyOn(bucket, 'put');
+	await capture(fresh.instance);
+	expect(writes).not.toHaveBeenCalled();
+	fresh.fs.set('nested/file-2', Uint8Array.of(0, 0, 255));
+	fresh.fs.set('new', fresh.fs.get('empty')!);
+	fresh.fs.delete('empty');
+	await capture(fresh.instance);
+	expect(
+		writes.mock.calls
+			.map(([k]) => k)
+			.filter((k) => k.startsWith(nb.workspacePrefix))
+			.sort(),
+	).toEqual([nb.workspaceFile('nested/file-2'), nb.workspaceFile('new')]);
+	expect(await bucket.head(nb.workspaceFile('empty'))).toBeNull();
+	const reopened = makeFsSandbox();
+	await restoreWorkspace(reopened.instance, bucket, nb.workspacePrefix, MOUNT, {
+		limits: { ...WORKSPACE_LIMITS, maxFiles: 2000 },
+		requireComplete: true,
+	});
+	expect(reopened.fs).toEqual(fresh.fs);
+});
+
+it('does not mirror deletions after a partial best-effort read', async () => {
+	const { bucket, instance, nb, capture } = captureFixture({ files: { a: 'a' } });
+	await bucket.put(nb.workspaceFile('keep'), 'saved');
+	instance.readFileBounded = async () => readFileFailure();
+	await capture();
+	expect(await bucket.head(nb.workspaceFile('keep'))).not.toBeNull();
+});
+
+it('retries a failed batch transport with the same paths before publishing', async () => {
+	const { instance, captureRequired, stored } = captureFixture({ files: { a: 'aa', b: 'bb' } });
+	const batch = vi
+		.fn<NonNullable<SandboxInstance['readFilesBounded']>>()
+		.mockImplementationOnce(async (paths) =>
+			paths.map(() => ({
+				success: false,
+				content: '',
+				error: { code: 'READ_FAILED', reason: 'transport_error' },
+			})),
+		)
+		.mockImplementation(async (paths, options) =>
+			Promise.all(paths.map((path) => instance.readFileBounded!(path, options))),
+		);
+	instance.readFilesBounded = batch;
+	await captureRequired();
+	expect(batch).toHaveBeenCalledTimes(2);
+	expect(batch.mock.calls[0]).toEqual(batch.mock.calls[1]);
+	expect(await stored('a')).toBe('aa');
+	expect(await stored('b')).toBe('bb');
+});
+
+it.each(['missing cursor', 'repeated cursor', 'wrong prefix'])(
+	'refuses an unsafe workspace page (%s) before transfer or cleanup',
+	async (failure) => {
+		const { bucket, nb, instance, captureRequired } = captureFixture({ files: { a: 'new' } });
+		const other = await bucket.put('unrelated/file', 'private');
+		const saved = await bucket.put(nb.workspaceFile('old'), 'saved');
+		const list = vi.spyOn(bucket, 'list');
+		for (let i = 0; i < 2; i++)
+			list.mockResolvedValueOnce({
+				objects: failure === 'wrong prefix' ? [other] : [saved],
+				truncated: failure !== 'wrong prefix',
+				cursor: failure === 'repeated cursor' ? 'same' : undefined,
+				delimitedPrefixes: [],
+			});
+		await expect(captureRequired()).rejects.toThrow('Invalid workspace listing');
+		list.mockRestore();
+		const write = vi.spyOn(instance, 'writeFiles');
+		vi.spyOn(bucket, 'list').mockResolvedValueOnce({
+			objects: [other],
+			truncated: false,
+			delimitedPrefixes: [],
+		});
+		await expect(
+			restoreWorkspace(instance, bucket, nb.workspacePrefix, MOUNT, { requireComplete: true }),
+		).rejects.toThrow('Invalid workspace listing');
+		expect(write).not.toHaveBeenCalled();
+		expect(await bucket.head(other.key)).toEqual(other);
+		expect(await bucket.head(saved.key)).toEqual(saved);
+		expect(await bucket.head(nb.workspaceFile('a'))).toBeNull();
+	},
+);
+
+it('serializes concurrent captures through cleanup and releases the lease after a failed save', async () => {
+	const { projectId, notebookId, nb } = nbCtx();
+	const bucket = new MemoryBucket();
+	const { service } = makeWorkspaceService(bucket);
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const first = makeFsSandbox({ files: { a: 'old' } }).instance;
+	const second = makeFsSandbox({ files: { a: 'new' } }).instance;
+	const read = vi.spyOn(second, 'readFileBounded');
+	first.readFileBounded = async () => {
+		started.resolve();
+		await release.promise;
+		throw Object.assign(new Error('interrupted'), { retryable: false });
+	};
+	const save = (sandbox: SandboxInstance) =>
+		withWorkspaceCaptureLease(service, projectId, notebookId, undefined, (progress) =>
+			captureWorkspace(
+				sandbox,
+				bucket,
+				projectId,
+				notebookId,
+				MOUNT,
+				'workspace',
+				undefined,
+				undefined,
+				undefined,
+				true,
+				undefined,
+				true,
+				undefined,
+				progress,
+			),
+		);
+	const failure = expect(save(first)).rejects.toThrow('interrupted');
+	await started.promise;
+	const next = save(second);
+	await Promise.resolve();
+	expect(read).not.toHaveBeenCalled();
+	release.resolve();
+	await Promise.all([failure, next]);
+	expect(await (await bucket.get(nb.workspaceFile('a')))!.text()).toBe('new');
+	expect(await (await bucket.get(nb.workspaceMutationClaim))!.json()).toMatchObject({
+		holder: null,
+	});
+});
+
+it('preserves the last copy and skips cleanup on a short best-effort read', async () => {
+	const { instance, bucket, nb, capture, stored } = captureFixture({ files: { data: 'abcdef' } });
+	await bucket.put(nb.workspaceFile('data'), 'previous');
+	await bucket.put(nb.workspaceFile('other'), 'keep');
+	instance.readFileBounded = async () => ({ success: true, content: 'abc' });
+	await capture();
+	expect(await stored('data')).toBe('previous');
+	expect(await stored('other')).toBe('keep');
+});
+
+it.each(['repeated key', 'unexpected cursor', 'collapsed prefix'])(
+	'rejects an ambiguous storage inventory before restoring or deleting files (%s)',
+	async (failure) => {
+		const { bucket, nb, instance, captureRequired } = captureFixture();
+		const saved = await bucket.put(nb.workspaceFile('old'), 'saved');
+		vi.spyOn(bucket, 'list').mockImplementation(async (options) => {
+			const more = failure === 'repeated key' && !options?.cursor;
+			return {
+				objects: [saved],
+				truncated: more,
+				cursor: more || failure === 'unexpected cursor' ? 'next' : undefined,
+				delimitedPrefixes: failure === 'collapsed prefix' ? [`${nb.workspacePrefix}dir/`] : [],
+			};
+		});
+		const write = vi.spyOn(instance, 'writeFiles');
+		await expect(restoreWorkspace(instance, bucket, nb.workspacePrefix, MOUNT)).rejects.toThrow(
+			'Invalid workspace listing',
+		);
+		expect(write).not.toHaveBeenCalled();
+		await expect(captureRequired()).rejects.toThrow('Invalid workspace listing');
+		expect(await bucket.head(saved.key)).toEqual(saved);
+	},
+);
+
+it('does not reconcile deletions when one sandbox path is both a file and a directory', async () => {
+	const { bucket, nb, instance, captureRequired } = captureFixture({ files: { data: 'abc' } });
+	const saved = await bucket.put(nb.workspaceFile('old'), 'saved');
+	const listed = await instance.listFiles(MOUNT);
+	if (!listed.success) throw new Error('Listing failed');
+	const file = listed.files[0];
+	vi.spyOn(instance, 'listFiles').mockResolvedValue({
+		success: true,
+		files: [file, { ...file, type: 'directory', size: 0 }],
+	});
+	await expect(captureRequired()).rejects.toThrow('Invalid workspace listing');
+	expect(await bucket.head(saved.key)).toEqual(saved);
+	expect(await bucket.head(nb.workspaceFile('data'))).toBeNull();
 });

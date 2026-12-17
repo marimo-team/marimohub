@@ -12,6 +12,24 @@ const metaKey = 'projects/p/notebooks/n/meta.json';
 const artifactKey = 'projects/p/notebooks/n/workspace/data.json';
 
 describe('logical storage', () => {
+	it('only signs artifact operations', async () => {
+		const directTransfers = { upload: vi.fn(), download: vi.fn() };
+		const raw = Object.assign(new MemoryBucket(), { directTransfers });
+		const { logicalBucket, artifacts } = createLogicalStorage(raw, new MemoryBucket(), {
+			namespace: 'test',
+			epoch: 1,
+		});
+		for (const bucket of [logicalBucket, artifacts]) {
+			expect(() => bucket.directTransfers!.download(metaKey, 'etag')).toThrow('artifact key');
+			expect(() =>
+				bucket.directTransfers!.upload(metaKey, 1, 'digest', undefined, async () => {}),
+			).toThrow('artifact key');
+			await bucket.directTransfers!.download(artifactKey, 'etag');
+		}
+		expect(directTransfers.download).toHaveBeenCalledTimes(2);
+		expect(directTransfers.upload).not.toHaveBeenCalled();
+	});
+
 	it('keeps host editor settings in object storage with split metadata', async () => {
 		const { raw, logicalBucket, metadata } = fixture();
 		const key = 'user-configs/user_1/marimo.toml';

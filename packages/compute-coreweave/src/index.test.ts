@@ -3083,7 +3083,7 @@ describe('bounded file transport', () => {
 		const startImpl = vi.fn(async () => ({
 			...fakeProcess({ exitCode: 0 }),
 			stdout: (async function* () {
-				yield '[{"content":"YQ=="},{"reason":"not_found"}]';
+				yield '[{"index":0,"content":"YQ=="},{"index":1,"reason":"not_found"}]';
 			})(),
 		}));
 		const instance = makeCompute(makeWorld({ startImpl })).create(SANDBOX_ID);

@@ -32,4 +32,10 @@ export function deriveAgentToken(secret: string, identity: string): string {
 	return createHmac('sha256', secret).update(identity).digest('hex');
 }
 
-export { readBinaryFile, writeBinaryFile, readFileRanges, writeFileRanges } from './fileStream';
+export {
+	directFiles,
+	readBinaryFile,
+	writeBinaryFile,
+	readFileRanges,
+	writeFileRanges,
+} from './fileStream';

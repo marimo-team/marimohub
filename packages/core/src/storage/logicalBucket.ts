@@ -202,6 +202,19 @@ export function createLogicalStorage(
 			return rawArtifacts.putStream!(key, chunks, size, options);
 		};
 	}
+	const direct = rawArtifacts.directTransfers;
+	if (direct) {
+		logicalBucket.directTransfers = {
+			download: (key, etag) => {
+				artifactKey(key);
+				return direct.download(key, etag);
+			},
+			upload: (key, ...args) => {
+				artifactKey(key);
+				return direct.upload(key, ...args);
+			},
+		};
+	}
 	const multipart = rawArtifacts.multipart;
 	if (multipart) {
 		logicalBucket.multipart = {

@@ -10,6 +10,7 @@ import { START_PROCESS, KILL_PROCESS } from './process';
 import {
 	readBoundedFile,
 	readBoundedFiles,
+	MAX_READ_BATCH_FILES,
 	buildFindFilesCommand,
 	buildGitCloneCommand,
 	buildLaunchCommand,
@@ -334,6 +335,8 @@ class ContainerSandboxInstance implements SandboxInstance {
 	async readFileBounded(path: string, options: BoundedReadOptions): Promise<ReadFileResult> {
 		return readBoundedFile(path, options, (command, limits) => this.exec(command, limits));
 	}
+
+	readonly maxReadBatchFiles = MAX_READ_BATCH_FILES;
 
 	async readFilesBounded(
 		paths: readonly string[],

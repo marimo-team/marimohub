@@ -98,6 +98,7 @@ export interface WorkspaceMutationOptions {
 }
 
 interface MutationLease {
+	assertHeld(): void;
 	/** Extend the lease; throws `ConflictError` when another mutator took it over. */
 	heartbeat(): Promise<void>;
 }
@@ -928,7 +929,12 @@ export class NotebookWorkspaceService {
 						await options.assertMutable();
 						await heartbeat();
 					}
-					result = await mutation({ heartbeat });
+					result = await mutation({
+						heartbeat,
+						assertHeld() {
+							if (leaseLost) throw new MutationLeaseLostError();
+						},
+					});
 				} finally {
 					clearInterval(renewalTimer);
 					await renewalInFlight?.catch(() => {});

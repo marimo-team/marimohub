@@ -15,7 +15,7 @@ import { RuntimeCaptureClient, RuntimeCaptureError, RuntimeMissingError } from '
 import { effectivePersistenceMode } from './sessionPersistence';
 import { sessionPersistsEdits } from './sessionState';
 import { workspaceSourcePolicy } from '../../integrations/remoteWorkspace';
-import { captureWorkspace, WorkspaceCaptureError } from './sandboxFiles';
+import { captureWorkspace, withWorkspaceCaptureLease, WorkspaceCaptureError } from './sandboxFiles';
 import type { SessionCaptureResult } from './sessionCapture';
 import { logOperationalError } from '../../operationalLog';
 import { logEvent } from '../../logs';
@@ -227,18 +227,28 @@ export class SessionCaptureCoordinator {
 			) {
 				try {
 					await telemetry.time('workspace', () =>
-						captureWorkspace(
-							sandbox,
-							bucket,
+						withWorkspaceCaptureLease(
+							notebooks.workspace,
 							session.project_id,
 							session.notebook_id,
-							workdir,
-							'workspace',
 							undefined,
-							entry,
-							notebooks.workspace.limits,
-							notebooks.htmlSnapshots,
-							publicationToken.workspaceGeneration,
+							(progress) =>
+								captureWorkspace(
+									sandbox,
+									bucket,
+									session.project_id,
+									session.notebook_id,
+									workdir,
+									'workspace',
+									undefined,
+									entry,
+									notebooks.workspace.limits,
+									notebooks.htmlSnapshots,
+									publicationToken.workspaceGeneration,
+									false,
+									undefined,
+									progress,
+								),
 						),
 					);
 					result.workspace = { status: 'captured' };

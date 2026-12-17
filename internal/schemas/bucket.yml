@@ -1488,6 +1488,48 @@ paths:
       responses:
         '204':
           description: Stored.
+  /projects/{pid}/notebooks/{nid}/workspace_capture_index.json:
+    summary: Optional content digests tied to the stored workspace generation and
+      object ETags.
+    parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: nid
+        in: path
+        required: true
+        schema:
+          type: string
+    x-mutability: cas
+    x-owner: captureWorkspace
+    get:
+      operationId: read_projects_notebooks_workspace_capture_index_json
+      summary: Read WorkspaceCaptureIndex
+      tags:
+        - notebook
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceCaptureIndex'
+    put:
+      operationId: write_projects_notebooks_workspace_capture_index_json
+      summary: Write WorkspaceCaptureIndex
+      tags:
+        - notebook
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkspaceCaptureIndex'
+      responses:
+        '204':
+          description: Stored.
   /projects/{pid}/notebooks/{nid}/agent-history/{uid}.json:
     summary: Native agent conversations private to one notebook and user.
     parameters:
@@ -7601,6 +7643,56 @@ components:
         - notebook_id
         - expires_at
         - change_indexes
+    WorkspaceCaptureIndex:
+      type: object
+      properties:
+        version:
+          type: number
+          const: 1
+        prefix:
+          type: string
+        files:
+          maxItems: 40000
+          type: array
+          items:
+            type: object
+            properties:
+              path:
+                type: string
+                minLength: 1
+              size_bytes:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+              etag:
+                type: string
+                minLength: 1
+              kind:
+                type: string
+                enum:
+                  - blocks
+                  - file
+              sha256:
+                type: string
+                format: sha256_hex
+                pattern: ^[0-9a-fA-F]{64}$
+            required:
+              - path
+              - size_bytes
+              - etag
+              - kind
+              - sha256
+            additionalProperties: false
+        checksum:
+          type: string
+          format: sha256_hex
+          pattern: ^[0-9a-fA-F]{64}$
+      required:
+        - version
+        - prefix
+        - files
+        - checksum
+      additionalProperties: false
     AgentHistory:
       type: object
       properties:

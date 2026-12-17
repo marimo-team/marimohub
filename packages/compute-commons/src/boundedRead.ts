@@ -9,6 +9,7 @@ export interface BoundedBatchReadOptions extends BoundedReadOptions {
 	maxTotalBytes: number;
 }
 
+export const MAX_READ_BATCH_FILES = 256;
 const DIAGNOSTIC_LIMIT = 2048;
 const FAILURE_PREFIX = 'MARIMOHUB_BOUNDED_READ:';
 const READER_REASONS = new Set([
@@ -33,6 +34,9 @@ class BatchLimit(Exception):
 def timeout(*_):
     print('${FAILURE_PREFIX}timeout', file=sys.stderr, flush=True)
     sys.exit(1)
+
+def stamp(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 def read_file(path, limit, budget=None):
     parts = path.split('/')
@@ -62,6 +66,9 @@ def read_file(path, limit, budget=None):
             raise ReadFailure('size_limit')
         if budget is not None and len(data) > budget:
             raise BatchLimit()
+        if (len(data) != info.st_size or stamp(info) != stamp(os.fstat(fd))
+                or stamp(info) != stamp(os.stat(path, follow_symlinks=False))):
+            raise ReadFailure('io_error')
         return data
     except FileNotFoundError:
         raise ReadFailure('not_found') from None
@@ -75,10 +82,12 @@ def read_file(path, limit, budget=None):
 
 signal.signal(signal.SIGALRM, timeout)`;
 
+// An exec socket can close with an empty or valid base64 prefix and no failure status.
 const READ_FILE = `${SAFE_READER}
 signal.setitimer(signal.ITIMER_REAL, float(sys.argv[3]) / 1000)
 try:
     sys.stdout.write(base64.b64encode(read_file(sys.argv[1], int(sys.argv[2]))).decode('ascii'))
+    sys.stdout.write('!')
 except ReadFailure as error:
     print('${FAILURE_PREFIX}' + str(error), file=sys.stderr, flush=True)
     sys.exit(1)`;
@@ -96,10 +105,10 @@ try:
         try:
             data = read_file(path, limit, budget)
         except ReadFailure as error:
-            json.dump({'reason': str(error)}, sys.stdout, separators=(',', ':'))
+            json.dump({'index': index, 'reason': str(error)}, sys.stdout, separators=(',', ':'))
             continue
         budget -= len(data)
-        sys.stdout.write('{"content":"')
+        sys.stdout.write('{"index":%d,"content":"' % index)
         sys.stdout.write(base64.b64encode(data).decode('ascii'))
         sys.stdout.write('"}')
         del data
@@ -138,6 +147,14 @@ function boundedReadFailure(reason: string, result?: ReadExecResult) {
 	} as const;
 }
 
+function decodedLength(content: string): number {
+	if (content.length % 4 !== 0 || /\s/.test(content)) throw new Error('Invalid base64');
+	// atob ignores nonzero padding bits. Only the final quartet needs a round trip.
+	const tail = content.slice(-4);
+	if (content.endsWith('=') && btoa(atob(tail)) !== tail) throw new Error('Invalid base64');
+	return atob(content).length;
+}
+
 /** Each result corresponds to its input path; all encoded output shares one transport budget. */
 export async function readBoundedFiles(
 	paths: readonly string[],
@@ -153,7 +170,7 @@ export async function readBoundedFiles(
 	const totalBudget = Math.min(options.maxTotalBytes, paths.length * options.maxBytes);
 	const maxOutputBytes = 4 * Math.ceil(totalBudget / 3) + paths.length * 128 + 2;
 	if (
-		paths.length > 16 ||
+		paths.length > MAX_READ_BATCH_FILES ||
 		paths.some((path) => typeof path !== 'string' || path.length > 4096) ||
 		!Number.isSafeInteger(options.maxBytes) ||
 		options.maxBytes < 0 ||
@@ -169,8 +186,10 @@ export async function readBoundedFiles(
 	let result: ReadExecResult;
 	try {
 		const timeout = Math.ceil(options.timeoutMs);
+		const argument = shellQuote(JSON.stringify(paths));
+		if (new TextEncoder().encode(argument).length > 32 * 1024) return failed('invalid_options');
 		result = await execute(
-			`python3 -I -c ${shellQuote(READ_FILES)} ${shellQuote(JSON.stringify(paths))} ${options.maxBytes} ${options.maxTotalBytes} ${timeout}`,
+			`python3 -I -c ${shellQuote(READ_FILES)} ${argument} ${options.maxBytes} ${options.maxTotalBytes} ${timeout}`,
 			{ timeout, maxOutputBytes },
 		);
 	} catch (error) {
@@ -200,14 +219,20 @@ export async function readBoundedFiles(
 	const batch: unknown[] = entries;
 	let totalBytes = 0;
 	for (const entry of batch) {
-		if (entry === null || typeof entry !== 'object' || Object.keys(entry).length !== 1)
+		if (
+			entry === null ||
+			typeof entry !== 'object' ||
+			Object.keys(entry).length !== 2 ||
+			!('index' in entry) ||
+			entry.index !== files.length
+		)
 			return failed('invalid_batch');
 		if ('reason' in entry && typeof entry.reason === 'string' && READER_REASONS.has(entry.reason)) {
 			files.push(boundedReadFailure(entry.reason));
 		} else if ('content' in entry && typeof entry.content === 'string') {
 			if (entry.content.length > encodedBytes) return failed('output_limit');
 			try {
-				const bytes = atob(entry.content).length;
+				const bytes = decodedLength(entry.content);
 				if (bytes > options.maxBytes) return failed('size_limit');
 				totalBytes += bytes;
 				if (totalBytes > options.maxTotalBytes) return failed('size_limit');
@@ -230,7 +255,7 @@ export async function readBoundedFile(
 ): Promise<
 	{ success: true; content: string; encoding: 'base64' } | ReturnType<typeof boundedReadFailure>
 > {
-	const maxOutputBytes = 4 * Math.ceil(options.maxBytes / 3);
+	const maxOutputBytes = 4 * Math.ceil(options.maxBytes / 3) + 1;
 	if (
 		!Number.isSafeInteger(options.maxBytes) ||
 		options.maxBytes < 0 ||
@@ -263,13 +288,14 @@ export async function readBoundedFile(
 	}
 	if (result.stdout.length + new TextEncoder().encode(result.stderr).byteLength > maxOutputBytes)
 		return boundedReadFailure('output_limit', result);
+	if (!result.stdout.endsWith('!')) return boundedReadFailure('incomplete_read', result);
+	const content = result.stdout.slice(0, -1);
 	try {
-		if (atob(result.stdout).length > options.maxBytes)
-			return boundedReadFailure('size_limit', result);
+		if (decodedLength(content) > options.maxBytes) return boundedReadFailure('size_limit', result);
 	} catch {
 		return boundedReadFailure('invalid_base64', result);
 	}
-	return { success: true, content: result.stdout, encoding: 'base64' };
+	return { success: true, content, encoding: 'base64' };
 }
 
 export function validateOutputBudget(maxBytes: number): void {

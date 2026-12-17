@@ -13,6 +13,7 @@ export {
 	validateOutputBudget,
 	readBoundedFile,
 	readBoundedFiles,
+	MAX_READ_BATCH_FILES,
 	readBoundedStream,
 	collectBoundedOutput,
 	waitWithSignal,

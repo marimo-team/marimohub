@@ -15,7 +15,7 @@ if not path.startswith('/') or '..' in parts or not parts[-1]:
 name = parts[-1]
 parent = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
 for part in filter(None, parts[:-1]):
-    if sys.argv[3] == 'write':
+    if sys.argv[3] == 'write' and sys.argv[5:6] != ['cancel']:
         try:
             os.mkdir(part, dir_fd=parent)
         except FileExistsError:
@@ -35,25 +35,48 @@ def check_source():
     if stamp(info) != stamp(os.fstat(fd)) or stamp(info) != stamp(os.stat(path, follow_symlinks=False)):
         raise ValueError("file changed during capture")`;
 
-const READ = `${OPEN_FILE}
-remaining = size
-while remaining:
-    data = os.read(fd, min(remaining, 262144))
-    if not data:
-        raise EOFError()
+const FILE_CHUNKS = `${OPEN_FILE}
+def chunks():
+    remaining = size
+    while remaining:
+        data = os.read(fd, min(remaining, 262144))
+        if not data:
+            raise EOFError()
+        yield data
+        remaining -= len(data)
+    check_source()`;
+
+const READ = `${FILE_CHUNKS}
+for data in chunks():
     sys.stdout.buffer.write(data)
-    remaining -= len(data)
 sys.stdout.buffer.flush()
 check_source()`;
 
 const STAGING = `${OPEN_PARENT}
+def destination():
+    try:
+        current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return '-'
+    if not stat.S_ISREG(current.st_mode):
+        raise ValueError()
+    return stamp(current)
+
+# Range writes reopen both paths. Carry the original destination in the staging receipt.
+original = None if sys.argv[5:6] == ['cancel'] else destination()
+def receipt(info):
+    return stamp(info) + '/' + original
 def check_stage(info, length, expected):
     if not stat.S_ISREG(info.st_mode) or info.st_size != length or info.st_nlink != 1:
         raise ValueError("staged file changed")
-    if expected is not None and stamp(info) != expected:
+    if expected is not None and receipt(info) != expected:
         raise ValueError("staged file changed")
 def publish(tmp, expected):
+    if not os.path.samestat(os.fstat(parent), os.stat(os.path.dirname(path), follow_symlinks=False)):
+        raise ValueError("destination directory changed")
     check_stage(os.stat(tmp, dir_fd=parent, follow_symlinks=False), size, expected)
+    if original != destination():
+        raise ValueError("destination changed")
     os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
 def cancel(tmp):
     try:
@@ -79,7 +102,7 @@ try:
             raise ValueError("incomplete transfer")
         output.flush()
         staged = os.fstat(fd)
-    publish(tmp, stamp(staged))
+    publish(tmp, receipt(staged))
 finally:
     cancel(tmp)`;
 
@@ -144,7 +167,7 @@ with os.fdopen(fd, 'rb', closefd=False) as source:
 if len(data) != length:
     raise EOFError()
 check_source()
-print(stamp(info))
+print(sys.argv[6], stamp(info))
 sys.stdout.write(base64.b64encode(data).decode('ascii'))`;
 
 const WRITE_RANGE = `${STAGING}
@@ -168,7 +191,7 @@ else:
             raise EOFError()
         output.write(data)
         output.flush()
-        print(stamp(os.fstat(fd)))`;
+        print(receipt(os.fstat(fd)))`;
 
 const RANGE_BYTES = 2 * 1024 * 1024;
 const limits = { timeout: 30_000, maxOutputBytes: 4096 };
@@ -178,21 +201,31 @@ type ExecInput = (command: string, input: Uint8Array, options: typeof limits) =>
 
 export async function* readFileRanges(path: string, size: number, exec: Exec) {
 	let version: string | undefined;
-	for (let offset = 0; offset < size; offset += RANGE_BYTES) {
+	// Even an empty file must be opened and checked for replacement.
+	for (let offset = 0; offset === 0 || offset < size; offset += RANGE_BYTES) {
+		const requestId = crypto.randomUUID();
 		const length = Math.min(RANGE_BYTES, size - offset);
 		const encoded = 4 * Math.ceil(length / 3);
 		const result = await exec(
-			`python3 -I -c ${shellQuote(RANGE)} ${shellQuote(path)} ${size} read ${offset} ${length}`,
+			`python3 -I -c ${shellQuote(RANGE)} ${shellQuote(path)} ${size} read ${offset} ${length} ${requestId}`,
 			{ ...limits, maxOutputBytes: encoded + 4096 },
 		);
-		const [stamp, data] = result.stdout.split('\n');
-		if (!result.success || !stamp || data?.length !== encoded)
+		const separator = result.stdout.indexOf('\n');
+		const header = result.stdout.slice(0, separator);
+		const data = result.stdout.slice(separator + 1);
+		if (!result.success || separator <= 0 || data.length !== encoded)
 			throw new Error('Incomplete sandbox range');
+		// A repeated or misrouted reply can have the right length and even the same file stamp.
+		const stamp = header.slice(requestId.length + 1);
+		if (!header.startsWith(`${requestId} `) || !/^[0-9:-]+$/.test(stamp))
+			throw new Error('Invalid sandbox range');
 		if (version !== undefined && version !== stamp) throw new Error('File changed during capture');
 		version = stamp;
 		const bytes = Buffer.from(data, 'base64');
-		if (bytes.length !== length) throw new Error('Invalid sandbox range');
-		yield bytes;
+		// Buffer.from tolerates trailing junk, missing padding and non-canonical bits.
+		if (bytes.length !== length || bytes.toString('base64') !== data)
+			throw new Error('Invalid sandbox range');
+		if (length) yield bytes;
 	}
 }
 
@@ -244,4 +277,111 @@ export async function writeFileRanges(
 		await execInput(`${command} cancel -`, new Uint8Array(), limits).catch(() => {});
 		throw error;
 	}
+}
+
+const FINGERPRINT = `${FILE_CHUNKS}
+import hashlib
+signal.alarm(35)
+digest = hashlib.sha256()
+for data in chunks():
+    digest.update(data)
+print(stamp(info), digest.hexdigest())`;
+
+// Use a single HTTPS connection so redirects and environment proxies never receive a capability.
+const CONNECT = `import http.client, json, urllib.parse
+sys.excepthook = lambda *_: None
+signal.alarm(35)
+request = json.load(sys.stdin)
+url = urllib.parse.urlsplit(request['url'])
+if url.scheme != 'https' or url.username or url.password or url.fragment:
+    raise ValueError()
+connection = http.client.HTTPSConnection(url.hostname, url.port, timeout=30)
+target = url.path + '?' + url.query
+headers = request['headers']`;
+
+const UPLOAD = `${FILE_CHUNKS}
+${CONNECT}
+if stamp(info) != request['version']:
+    raise ValueError()
+try:
+    connection.request('PUT', target, chunks(), headers)
+    with connection.getresponse() as response:
+        if response.status != 200:
+            raise ValueError()
+    check_source()
+finally:
+    connection.close()
+print('uploaded')`;
+
+const DOWNLOAD = `${STAGING}
+${CONNECT}
+tmp = sys.argv[4]
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+try:
+    with os.fdopen(fd, 'wb') as output:
+        connection.request('GET', target, headers=headers)
+        with connection.getresponse() as response:
+            if (response.status != 200 or response.getheader('Content-Length') != str(size)
+                    or response.getheader('Transfer-Encoding') is not None
+                    or response.getheader('ETag') != headers['if-match']):
+                raise ValueError()
+            remaining = size
+            while remaining:
+                data = response.read(min(remaining, 262144))
+                if not data:
+                    raise EOFError()
+                output.write(data)
+                remaining -= len(data)
+        output.flush()
+        staged = receipt(os.fstat(fd))
+    publish(tmp, staged)
+finally:
+    connection.close()
+    cancel(tmp)
+print('published')`;
+
+interface SignedRequest {
+	url: string;
+	headers: Record<string, string>;
+}
+
+export function directFiles(execInput: ExecInput) {
+	async function run(command: string, request?: SignedRequest & { version?: string }) {
+		const input = request ? new TextEncoder().encode(JSON.stringify(request)) : new Uint8Array();
+		const result = await execInput(command, input, { ...limits, timeout: 38_000 }).catch(() => {});
+		if (!result?.success) throw new Error('Sandbox object transfer failed');
+		return result.stdout.trim();
+	}
+	return {
+		async fingerprint(path: string, size: number) {
+			const output = await run(
+				`python3 -I -c ${shellQuote(FINGERPRINT)} ${shellQuote(path)} ${size} read`,
+			);
+			const match = /^([0-9:-]+) ([0-9a-f]{64})$/.exec(output);
+			if (!match) throw new Error('Invalid sandbox fingerprint');
+			return { version: match[1], sha256: match[2] };
+		},
+		async upload(path: string, size: number, version: string, request: SignedRequest) {
+			const result = await run(
+				`python3 -I -c ${shellQuote(UPLOAD)} ${shellQuote(path)} ${size} read`,
+				{ ...request, version },
+			);
+			if (result !== 'uploaded') throw new Error('Incomplete sandbox upload');
+		},
+		async download(path: string, size: number, request: SignedRequest) {
+			const args = `${shellQuote(path)} ${size} write .restore-${crypto.randomUUID()}`;
+			try {
+				const result = await run(`python3 -I -c ${shellQuote(DOWNLOAD)} ${args}`, request);
+				if (result !== 'published') throw new Error('Incomplete sandbox restore');
+			} catch (error) {
+				// If the remote process was killed, its finally block may not have run.
+				await execInput(
+					`python3 -I -c ${shellQuote(WRITE_RANGE)} ${args} cancel -`,
+					new Uint8Array(),
+					limits,
+				).catch(() => {});
+				throw error;
+			}
+		},
+	};
 }

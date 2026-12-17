@@ -66,6 +66,7 @@ export interface NotebookPaths extends LocalWorkspacePaths {
 	fsSnapshot: string;
 	/** Short-lived CAS claim serializing mutations of the workspace namespace. */
 	workspaceMutationClaim: string;
+	workspaceCaptureIndex: string;
 	/** A moved notebook selects its mutable workspace through its metadata. */
 	workspaceAt: (generation?: string) => LocalWorkspacePaths;
 	code: string;
@@ -250,6 +251,7 @@ function notebookPaths(projectBase: string, nid: NotebookId): NotebookPaths {
 		integrationSyncToken: `${base}/integration_sync_token.json`,
 		fsSnapshot: `${base}/fs_snapshot.json`,
 		workspaceMutationClaim: `${base}/workspace_mutation_claim.json`,
+		workspaceCaptureIndex: `${base}/workspace_capture_index.json`,
 		...workspace,
 		workspaceAt,
 		code: workspace.workspaceFile('notebook.py'),

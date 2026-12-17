@@ -9,6 +9,7 @@
  * in-memory adapters honor. Verify support on a target store with
  * `verifyConditionalWrites()` (run at boot by apps/server).
  */
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { chunk } from '@marimo-hub/core/batching';
 import { asRecord } from '@marimo-hub/core/validation';
 import { Readable } from 'node:stream';
@@ -16,6 +17,7 @@ import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
 import {
 	CreateMultipartUploadCommand,
+	ListPartsCommand,
 	UploadPartCommand,
 	CompleteMultipartUploadCommand,
 	AbortMultipartUploadCommand,
@@ -37,6 +39,8 @@ import {
 } from '@marimo-hub/core/ports/bucket';
 import type {
 	BucketMultipart,
+	DirectTransfers,
+	SignedObjectRequest,
 	Bucket,
 	BucketListOptions,
 	BucketListResult,
@@ -49,6 +53,7 @@ import type {
 } from '@marimo-hub/core/ports/bucket';
 
 export interface S3StorageConfig {
+	directTransfers?: boolean;
 	/** Bucket name. */
 	bucket: string;
 	/** Endpoint URL for non-AWS stores (MinIO/Tigris/R2-via-S3). Omit for AWS. */
@@ -141,6 +146,7 @@ function timedBody(body: ReadableStream<Uint8Array>, budgetMs: number) {
 }
 
 export class S3Storage implements Bucket {
+	readonly directTransfers?: DirectTransfers;
 	private readonly client: S3Client;
 	private readonly bucket: string;
 	private readonly requestTimeoutMs: number;
@@ -167,6 +173,105 @@ export class S3Storage implements Bucket {
 				throwOnRequestTimeout: true,
 			},
 		});
+		if (config.directTransfers) {
+			this.directTransfers = {
+				download: (key, etag) =>
+					this.sign(
+						getSignedUrl(
+							this.client,
+							new GetObjectCommand({ Bucket: this.bucket, Key: key, IfMatch: `"${etag}"` }),
+							{ expiresIn: 120 },
+						),
+						{ 'if-match': `"${etag}"` },
+					),
+				upload: this.directUpload.bind(this),
+			};
+		}
+	}
+
+	private async sign(signedUrl: Promise<string>, headers: Record<string, string>) {
+		const url = await this.request(() => signedUrl);
+		const parsed = new URL(url);
+		const signed = parsed.searchParams.get('X-Amz-SignedHeaders')?.split(';');
+		if (
+			parsed.protocol !== 'https:' ||
+			parsed.username ||
+			parsed.password ||
+			!Object.keys(headers).every((header) => signed?.includes(header))
+		) {
+			throw new Error('Cannot safely sign S3 request');
+		}
+		return { url, headers };
+	}
+
+	private async directUpload(
+		key: string,
+		size: number,
+		sha256: string,
+		etag: string | undefined,
+		send: (request: SignedObjectRequest) => Promise<void>,
+	): Promise<BucketObject> {
+		// The workspace ceiling fits in a single S3 part. Only the controller can
+		// publish it, using the checksum and receipt read back from S3.
+		const target = { Bucket: this.bucket, Key: key };
+		const { UploadId } = await this.request((abortSignal) =>
+			this.client.send(
+				new CreateMultipartUploadCommand({ ...target, ChecksumAlgorithm: 'SHA256' }),
+				{ abortSignal },
+			),
+		);
+		if (!UploadId) throw new Error('S3 did not return an upload ID');
+		const upload = { ...target, UploadId };
+		try {
+			const checksum = Buffer.from(sha256, 'hex').toString('base64');
+			const request = await this.sign(
+				getSignedUrl(
+					this.client,
+					new UploadPartCommand({
+						...upload,
+						PartNumber: 1,
+						ContentLength: size,
+						ChecksumSHA256: checksum,
+					}),
+					{ expiresIn: 120, unhoistableHeaders: new Set(['x-amz-checksum-sha256']) },
+				),
+				{ 'content-length': String(size), 'x-amz-checksum-sha256': checksum },
+			);
+			await send(request);
+			const { Parts, IsTruncated } = await this.request((abortSignal) =>
+				this.client.send(new ListPartsCommand({ ...upload, MaxParts: 1 }), { abortSignal }),
+			);
+			const part = Parts?.[0];
+			if (
+				IsTruncated ||
+				Parts?.length !== 1 ||
+				!part?.ETag ||
+				part.PartNumber !== 1 ||
+				part.Size !== size ||
+				part.ChecksumSHA256 !== checksum
+			)
+				throw new Error('S3 upload verification failed');
+			const result = await this.request((abortSignal) =>
+				this.client.send(
+					new CompleteMultipartUploadCommand({
+						...upload,
+						...(etag ? { IfMatch: `"${etag}"` } : { IfNoneMatch: '*' }),
+						MultipartUpload: {
+							Parts: [{ PartNumber: 1, ETag: part.ETag, ChecksumSHA256: checksum }],
+						},
+					}),
+					{ abortSignal },
+				),
+			);
+			const completed = stripETag(result.ETag);
+			if (!completed) throw new Error('S3 did not return the completed object ETag');
+			return { key, size, etag: completed, uploaded: new Date() };
+		} catch (error) {
+			await this.multipart.abort(key, UploadId);
+			if (isPreconditionFailed(error) || isConditionalRequestConflict(error))
+				throw new PreconditionFailedError('S3 workspace object changed');
+			throw error;
+		}
 	}
 
 	private request<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
