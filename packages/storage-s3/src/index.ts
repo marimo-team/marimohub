@@ -61,8 +61,6 @@ import type {
 	BucketPutOptions,
 } from '@marimo-hub/core/ports/bucket';
 
-const SIGNED_REQUEST_SECONDS = 120;
-
 export interface S3StorageConfig {
 	directTransfers?: boolean;
 	/** Bucket name. */
@@ -186,31 +184,36 @@ export class S3Storage implements Bucket {
 		});
 		if (config.directTransfers) {
 			this.directTransfers = {
-				download: (key, etag) =>
-					this.sign(
-						getSignedUrl(
-							this.client,
-							new GetObjectCommand({ Bucket: this.bucket, Key: key, IfMatch: `"${etag}"` }),
-							{ expiresIn: SIGNED_REQUEST_SECONDS },
-						),
-						{ 'if-match': `"${etag}"` },
-					).catch(() => {
+				download: (key, etag) => {
+					const IfMatch = `"${etag}"`;
+					const command = new GetObjectCommand({ Bucket: this.bucket, Key: key, IfMatch });
+					return this.sign(command, { 'if-match': IfMatch }).catch(() => {
 						throw new DirectTransferError('sign_download');
-					}),
+					});
+				},
 				upload: this.directUpload,
 			};
 		}
 	}
 
-	private async sign(signedUrl: Promise<string>, headers: Record<string, string>) {
-		const url = await this.request(() => signedUrl);
+	private async sign(
+		command: GetObjectCommand | UploadPartCommand,
+		headers: Record<string, string>,
+	) {
+		const required = Object.keys(headers);
+		const options = { expiresIn: 120 };
+		const url = await this.request(() =>
+			command instanceof GetObjectCommand
+				? getSignedUrl(this.client, command, options)
+				: getSignedUrl(this.client, command, { ...options, unhoistableHeaders: new Set(required) }),
+		);
 		const parsed = new URL(url);
 		const signed = parsed.searchParams.get('X-Amz-SignedHeaders')?.split(';');
 		if (
 			parsed.protocol !== 'https:' ||
 			parsed.username ||
 			parsed.password ||
-			!Object.keys(headers).every((header) => signed?.includes(header))
+			!required.every((header) => signed?.includes(header))
 		) {
 			throw new Error('Cannot safely sign S3 request');
 		}
@@ -263,22 +266,16 @@ export class S3Storage implements Bucket {
 			if ('send' in source) {
 				operation = 'sign_upload';
 				const checksum = Buffer.from(sha256, 'hex').toString('base64');
-				const request = await this.sign(
-					getSignedUrl(
-						this.client,
-						new UploadPartCommand({
-							...upload,
-							PartNumber: 1,
-							ContentLength: size,
-							ChecksumSHA256: checksum,
-						}),
-						{
-							expiresIn: SIGNED_REQUEST_SECONDS,
-							unhoistableHeaders: new Set(['x-amz-checksum-sha256']),
-						},
-					),
-					{ 'content-length': String(size), 'x-amz-checksum-sha256': checksum },
-				);
+				const command = new UploadPartCommand({
+					...upload,
+					PartNumber: 1,
+					ContentLength: size,
+					ChecksumSHA256: checksum,
+				});
+				const request = await this.sign(command, {
+					'content-length': String(size),
+					'x-amz-checksum-sha256': checksum,
+				});
 				operation = 'upload_part';
 				await source.send(request);
 				operation = 'list_parts';

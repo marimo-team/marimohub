@@ -42,6 +42,9 @@ function disposableService() {
 function localService(rust: boolean) {
 	const user = rust ? 'RUSTFS_ACCESS_KEY' : 'MINIO_ROOT_USER';
 	const password = rust ? 'RUSTFS_SECRET_KEY' : 'MINIO_ROOT_PASSWORD';
+	const args = rust
+		? ['--user=0', '--tmpfs=/data', '--env=RUSTFS_TLS_PATH=/certs', 'rustfs/rustfs:1.0.1']
+		: ['minio/minio:RELEASE.2025-09-07T16-13-09Z', 'server', '--certs-dir', '/certs', '/data'];
 	const dir = mkdtempSync(join(tmpdir(), 'transfer-'));
 	const ca = join(dir, rust ? 'rustfs_cert.pem' : 'public.crt');
 	const roots = getCACertificates();
@@ -91,27 +94,9 @@ function localService(rust: boolean) {
 				'127.0.0.1::9000',
 				'-v',
 				`${dir}:/certs:ro`,
-				'-e',
-				user,
-				'-e',
-				password,
-				...(rust
-					? [
-							'--user',
-							'0',
-							'--tmpfs',
-							'/data',
-							'-e',
-							'RUSTFS_TLS_PATH=/certs',
-							'rustfs/rustfs:1.0.1',
-						]
-					: [
-							'minio/minio:RELEASE.2025-09-07T16-13-09Z',
-							'server',
-							'--certs-dir',
-							'/certs',
-							'/data',
-						]),
+				`--env=${user}`,
+				`--env=${password}`,
+				...args,
 			],
 			{
 				encoding: 'utf8',
@@ -143,31 +128,26 @@ export async function startFixture(live: boolean, rust = false) {
 	let active = 0,
 		peak = 0;
 	const instances: S3Client[] = [];
-	try {
-		for (let attempt = 0; ; attempt++) {
-			try {
-				await client.send(
-					new CreateBucketCommand({
-						Bucket,
-						...(config.region === 'us-east-1' || config.region === 'auto'
-							? {}
-							: {
-									CreateBucketConfiguration: {
-										LocationConstraint: config.region as BucketLocationConstraint,
-									},
-								}),
-					}),
-				);
-				break;
-			} catch (error) {
-				if (live || attempt >= 8) throw error;
-				await delay(250);
+	const { region } = config;
+	const create = new CreateBucketCommand({
+		Bucket,
+		CreateBucketConfiguration:
+			region === 'us-east-1' || region === 'auto'
+				? undefined
+				: { LocationConstraint: region as BucketLocationConstraint },
+	});
+	for (let attempt = 0; ; attempt++) {
+		try {
+			await client.send(create);
+			break;
+		} catch (error) {
+			if (live || attempt >= 8) {
+				client.destroy();
+				stop();
+				throw error;
 			}
+			await delay(250);
 		}
-	} catch (error) {
-		client.destroy();
-		stop();
-		throw error;
 	}
 
 	function storage(direct: boolean) {

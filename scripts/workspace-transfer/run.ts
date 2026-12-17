@@ -39,10 +39,7 @@ const limits = { maxFiles: 14000, maxFileBytes: 256 * MiB, maxTotalBytes: 1024 *
 async function sample(name: keyof typeof cases, direct: boolean) {
 	const [count, size] = cases[name];
 	const bytes = count * size;
-	const phases: Record<
-		string,
-		{ success: boolean; ms: number; logicalMiBps?: number; ops: Record<string, number> }
-	> = {};
+	const phases: Record<string, unknown> = {};
 	const calls: Record<string, number> = {};
 	const result: Record<string, unknown> = {
 		revision,
@@ -101,6 +98,7 @@ async function sample(name: keyof typeof cases, direct: boolean) {
 		async function time(label: string, operation: () => Promise<unknown>, transfer = true) {
 			phase = label;
 			const before = counts();
+			const ops: Record<string, number> = {};
 			const start = performance.now();
 			let success = false;
 			try {
@@ -108,11 +106,10 @@ async function sample(name: keyof typeof cases, direct: boolean) {
 				success = true;
 			} finally {
 				const ms = performance.now() - start;
-				const ops = Object.fromEntries(
-					Object.entries(counts())
-						.map(([key, n]) => [key, n - (before[key] ?? 0)] as const)
-						.filter(([, n]) => n),
-				);
+				for (const [key, n] of Object.entries(counts())) {
+					const delta = n - (before[key] ?? 0);
+					if (delta) ops[key] = delta;
+				}
 				phases[label] = {
 					success,
 					ms: +ms.toFixed(2),
@@ -120,6 +117,7 @@ async function sample(name: keyof typeof cases, direct: boolean) {
 					ops,
 				};
 			}
+			return ops;
 		}
 		const stop = () =>
 			captureWorkspace(
@@ -137,37 +135,37 @@ async function sample(name: keyof typeof cases, direct: boolean) {
 				true,
 			);
 		async function roundTrip(label: 'first' | 'changed', manifest: string) {
-			await time(`${label}Stop`, stop);
+			const stopped = await time(`${label}Stop`, stop);
 			await sandbox.destroy();
 			sandbox = fresh();
 			assert(!existsSync(sandbox.resolveProcessPath!(mount)));
-			await time(`${label}Reopen`, () =>
+			const reopened = await time(`${label}Reopen`, () =>
 				restoreWorkspace(sandbox, bucket, nb.workspacePrefix, mount, {
 					limits,
 					requireComplete: true,
 				}),
 			);
 			await time(`${label}Verify`, async () => assert.equal(files('verify'), manifest));
+			return { stopped, reopened };
 		}
 		phase = 'generate';
 		const original = files('generate');
 		result.manifest = original;
-		await roundTrip('first', original);
+		const first = await roundTrip('first', original);
 		if (name !== 'many') {
 			phase = 'path';
-			assert.equal(phases.firstStop.ops[direct ? 'signedPut' : 'controllerRead'], count);
-			assert.equal(phases.firstReopen.ops[direct ? 'signedGet' : 'controllerWrite'], count);
+			assert.equal(first.stopped[direct ? 'signedPut' : 'controllerRead'], count);
+			assert.equal(first.reopened[direct ? 'signedGet' : 'controllerWrite'], count);
 		}
 		if (name !== 'large') {
-			await time('unchangedStop', stop);
-			const { ops } = phases.unchangedStop;
+			const ops = await time('unchangedStop', stop);
 			assert(!ops.PutObject && !ops.CreateMultipartUpload && !ops.signedPut);
 			phase = 'change';
 			const changed = files('change');
 			assert.notEqual(original, changed);
 			result.changedManifest = changed;
-			await roundTrip('changed', changed);
-			if (direct && name === 'smoke') assert.equal(phases.changedStop.ops.signedPut, 3);
+			const { stopped } = await roundTrip('changed', changed);
+			if (direct && name === 'smoke') assert.equal(stopped.signedPut, 3);
 		}
 		await time('tombstone', () => notebooks.deleteNotebook(pid, nid, actor), false);
 		assert.equal((await notebooks.listNotebooks(pid)).length, 0);
