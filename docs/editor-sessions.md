@@ -167,11 +167,13 @@ Persistent storage backends stream restores and downloads.
 
 Configure storage cleanup for incomplete multipart uploads after controller crashes.
 
-Streaming backends transfer files over 8 MiB one at a time per workspace, up to four at once per controller.
+Workspace capture and restore stream files over 8 MiB, up to two at a time per workspace and four per controller.
+
+With `MARIMOHUB_STORAGE_S3_DIRECT_TRANSFERS` enabled, the sandbox can upload a signed part directly to storage. The controller checks its size and SHA-256 using `ListParts` before conditional publication. If the listing omits the checksum, the controller aborts that upload and streams the file into a fresh upload. This costs a second transfer. The controller verifies each part receipt and the original file fingerprint. A mismatched checksum stops capture.
 
 - **Required capture** fails if the files to restore, including retained caches and hidden snapshots, exceed the limits. Reduce the workspace size and retry.
 - **Best-effort capture** keeps prior copies of oversized files. If a stream fails, the hub retains earlier writes and the failed file's prior copy, then skips deletions.
-- **Restore** needs temporary disk space for one streamed file. It replaces the destination only after the full transfer succeeds. An incomplete restore blocks editor startup.
+- **Restore** needs temporary disk space for each concurrent streamed file. It replaces the destination only after the full transfer succeeds. An incomplete restore blocks editor startup.
 - **Copy, rename, buffered library reads and direct writes** allow up to 64 MiB per file. ZIP export and workspace duplication also limit the total to 100 MiB. Download larger files individually.
 - Git fetches, folder and sandbox archives, and session artifacts have separate limits. [Object uploads](./data-browser.md) allow up to 5 GiB.
 

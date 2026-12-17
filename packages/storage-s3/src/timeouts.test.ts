@@ -218,22 +218,28 @@ describe('S3 request deadlines', () => {
 		},
 	);
 
-	it('gives each delete batch a separate budget and stops after a timed-out batch', async () => {
+	it('gives the next wave its own deadline and stops scheduling after timeout', async () => {
 		vi.useFakeTimers();
-		const send = vi
-			.spyOn(S3Client.prototype, 'send')
-			.mockImplementation(() => new Promise(() => {}))
-			.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve({}), 400)))
-			.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve({}), 400)));
-		const keys = Array.from({ length: 3001 }, (_, index) => `key-${index}`);
+		let started = 0;
+		const send = vi.spyOn(S3Client.prototype, 'send').mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					if (++started <= 4) setTimeout(() => resolve({}), 400);
+				}),
+		);
+		const keys = Array.from({ length: 8001 }, (_, index) => `key-${index}`);
 		const rejected = expect(new S3Storage(config).delete(keys)).rejects.toMatchObject({
 			name: 'TimeoutError',
 		});
-		await vi.advanceTimersByTimeAsync(800);
-		expect(send).toHaveBeenCalledTimes(3);
-		await vi.advanceTimersByTimeAsync(config.requestTimeoutMs);
+		await vi.advanceTimersByTimeAsync(400);
+		expect(send).toHaveBeenCalledTimes(8);
+		await vi.advanceTimersByTimeAsync(config.requestTimeoutMs - 1);
+		const options = send.mock.calls[4][1] as { abortSignal: AbortSignal };
+		expect(options.abortSignal.aborted).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
 		await rejected;
-		expect(send).toHaveBeenCalledTimes(3);
+		expect(options.abortSignal.aborted).toBe(true);
+		expect(send).toHaveBeenCalledTimes(8);
 		expect(vi.getTimerCount()).toBe(0);
 	});
 

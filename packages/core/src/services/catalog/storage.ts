@@ -111,14 +111,44 @@ export async function readStoredObjects<T>(
 	return parsed.filter((value): value is Awaited<T> => value !== undefined);
 }
 
-/**
- * Recursively delete every object under a prefix (the paginated list + batch
- * delete used by the hard-delete paths). Returns the number of keys removed.
- */
-export async function deleteByPrefix(bucket: Bucket, prefix: string): Promise<number> {
-	const keys = await listAllKeys(bucket, prefix);
-	if (keys.length > 0) {
-		await bucket.delete(keys);
+async function* deletionPages(bucket: Bucket, prefix: string) {
+	if (!prefix.endsWith('/')) throw new Error('Recursive deletion requires a directory prefix');
+	const cursors = new Set<string>();
+	for await (const page of iterateBucketPages(bucket, { prefix })) {
+		if (page.truncated) {
+			if (!page.cursor || cursors.has(page.cursor))
+				throw new Error('Delete listing did not advance its cursor');
+			cursors.add(page.cursor);
+		}
+		if (page.delimitedPrefixes.length > 0) throw new Error('Incomplete delete listing');
+		if (page.objects.some(({ key }) => !key.startsWith(prefix)))
+			throw new Error('Delete listing escaped its prefix');
+		yield page.objects;
 	}
-	return keys.length;
+}
+
+// Finish listing before mutating: an adapter may use offset-based cursors.
+export async function deleteByPrefix(
+	bucket: Bucket,
+	prefix: string,
+	deleteLast: readonly string[] = [],
+): Promise<number> {
+	const keys: string[] = [];
+	for await (const objects of deletionPages(bucket, prefix)) {
+		for (const { key } of objects) {
+			if (!deleteLast.includes(key)) keys.push(key);
+		}
+	}
+	if (keys.length > 0) await bucket.delete(keys);
+	if (deleteLast.length === 0) return keys.length;
+
+	const remaining: string[] = [];
+	for await (const objects of deletionPages(bucket, prefix)) {
+		for (const { key } of objects) {
+			if (!deleteLast.includes(key)) throw new Error('Subtree changed during deletion');
+			remaining.push(key);
+		}
+	}
+	if (remaining.length > 0) await bucket.delete(remaining);
+	return keys.length + remaining.length;
 }

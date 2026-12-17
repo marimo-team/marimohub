@@ -29,6 +29,7 @@ import { disposable, observeRejection, withDeadline } from '../../async';
 import { ByteBudget } from './byteBudget';
 import type { NotebookBridgeRuntime } from '../../ports/notebookBridge';
 import { notebookBridgePaths, resolveBridgeLauncher } from './notebookBridgePaths';
+import { DirectTransferError } from '../../ports/bucket';
 import type { Bucket } from '../../ports/bucket';
 import { MARIMO_PORT } from '../../constants';
 import { Millis } from '../../duration';
@@ -736,6 +737,9 @@ class CopyWorkspaceLoadStrategy implements WorkspaceLoadStrategy {
 				{
 					level: 'warn',
 					event: 'workspace_copy_failed',
+					...(err instanceof DirectTransferError
+						? { workspace_reason: err.operation, workspace_http_status: err.status }
+						: {}),
 					project_id: projectId,
 					notebook_id: notebookId,
 					duration_ms: Math.round(performance.now() - started),

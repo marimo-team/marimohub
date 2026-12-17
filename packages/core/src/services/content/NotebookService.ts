@@ -2116,9 +2116,9 @@ export class NotebookService {
 	 * live notebook can never be hard-deleted by mistake.
 	 */
 	async hardDeleteNotebook(projectId: ProjectId, notebookId: NotebookId): Promise<void> {
-		const metaKey = paths.project(projectId).notebook(notebookId).meta;
-		const obj = await this.bucket.get(metaKey);
-		const meta = obj ? await readStored(NotebookMetaSchema, obj, metaKey) : null;
+		const nb = paths.project(projectId).notebook(notebookId);
+		const obj = await this.bucket.get(nb.meta);
+		const meta = obj ? await readStored(NotebookMetaSchema, obj, nb.meta) : null;
 		if (meta && meta.status !== 'deleted') {
 			throw new Error(
 				`Refusing to hard-delete notebook ${notebookId}: status is "${meta.status}", expected "deleted"`,
@@ -2155,9 +2155,10 @@ export class NotebookService {
 		await deleteByPrefix(this.bucket, paths.jobOperationClaimsForNotebook(projectId, notebookId));
 		await deleteByPrefix(this.bucket, paths.jobDeletionClaimsForNotebook(projectId, notebookId));
 
-		const nb = paths.project(projectId).notebook(notebookId);
-		await new ResumableUploads(this.bucket, `${nb.base}/uploads/`).cancelAll();
-		await deleteByPrefix(this.bucket, `${nb.base}/`);
+		const prefix = `${nb.base}/`;
+		await new ResumableUploads(this.bucket, `${prefix}uploads/`).cancelAll();
+		// Keep the tombstone and snapshot locator available for a retention retry.
+		await deleteByPrefix(this.bucket, prefix, [nb.meta, nb.fsSnapshot]);
 	}
 
 	private async sweepNotebookArtifacts(projects: Snapshot['projects']): Promise<boolean> {

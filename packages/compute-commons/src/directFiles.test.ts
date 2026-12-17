@@ -119,6 +119,12 @@ it('round trips the exact bytes through private stdin and HTTPS', async () => {
 	expect(received?.equals(bytes)).toBe(true);
 });
 
+it('returns only the HTTPS status when a signed request is rejected', async () => {
+	await expect(
+		files.download(path, bytes.length, { url: url.replace('/data', '/expired'), headers }),
+	).rejects.toMatchObject({ status: 403, message: 'Sandbox object transfer failed' });
+});
+
 it.each(['expired', 'partial', 'stale', 'redirect'])(
 	'keeps the prior destination and removes staging on %s',
 	async (failure) => {
