@@ -255,6 +255,7 @@ export class JobScheduler {
 					activeJobs.has(`${projectId}/${notebookId}/${entry.id}`),
 					operations[i],
 					fireReads,
+					result,
 				);
 				if (fired !== 'none') this.completedOccurrences.set(occurrenceId, occurrence);
 				if (fired === 'fired') result.fired++;
@@ -470,6 +471,7 @@ export class JobScheduler {
 		activeAtScan: boolean,
 		observedOperation: string | null | undefined,
 		cache: PromiseMemo,
+		result: TickResult,
 	): Promise<'fired' | 'repaired' | 'skipped' | 'existing' | 'none'> {
 		const jobId = entry.id;
 		const jobRef = { project_id: projectId, notebook_id: notebookId, id: jobId };
@@ -507,6 +509,29 @@ export class JobScheduler {
 						!isTerminalRunStatus(run.status),
 				);
 			}
+			// A prior tick can commit an occurrence and crash before writing its run.
+			// Repair only existing claims, never backfill the gap between ticks.
+			const previous = this.dueOccurrence(job, occurrence - 1);
+			const floor = now - this.deps.config.catchupWindowMs;
+			if (
+				previous !== null &&
+				previous >= floor &&
+				!this.completedOccurrences.has(`${projectId}/${notebookId}/${jobId}/${previous}`)
+			) {
+				for await (const { instant, claim } of this.deps.runs.incompleteOccurrences(
+					job,
+					floor,
+					occurrence,
+				)) {
+					const scheduled = new Date(instant).toISOString();
+					if (claim.outcome === 'skip') await this.skipScheduled(job, claim.run_id, scheduled);
+					else {
+						if (!(await this.enqueueScheduled(job, claim.run_id, scheduled))) return 'none';
+						hasActive = true;
+					}
+					result.repaired++;
+				}
+			}
 			const outcome = job.concurrency_policy === 'forbid' && hasActive ? 'skip' : 'run';
 			const runId = createRunId();
 			const claim = await this.deps.runs.claimOccurrence(
@@ -526,18 +551,7 @@ export class JobScheduler {
 			}
 			const claimedOutcome = claim.claimed ? outcome : (claim.existing?.outcome ?? 'run');
 			if (claimedOutcome === 'skip') {
-				const skipped = await this.deps.runs.writeSkipped({
-					job,
-					runId: claimedRunId,
-					scheduledFor,
-					sourceVersionId: await this.sourceVersionId(job),
-					timeoutSeconds: this.timeoutSeconds(job),
-					reason: {
-						code: 'CONCURRENCY_FORBIDDEN',
-						message: 'Skipped: the previous run of this job was still active',
-					},
-				});
-				await this.finalizeLocked(skipped);
+				await this.skipScheduled(job, claimedRunId, scheduledFor);
 				return claim.claimed ? 'skipped' : 'repaired';
 			}
 			if (!(await this.enqueueScheduled(job, claimedRunId, scheduledFor))) return 'none';
@@ -569,6 +583,21 @@ export class JobScheduler {
 			if (err instanceof NotFoundError) return null;
 			throw err;
 		}
+	}
+
+	private async skipScheduled(job: JobDefinition, runId: RunId, scheduledFor: string) {
+		const skipped = await this.deps.runs.writeSkipped({
+			job,
+			runId,
+			scheduledFor,
+			sourceVersionId: await this.sourceVersionId(job),
+			timeoutSeconds: this.timeoutSeconds(job),
+			reason: {
+				code: 'CONCURRENCY_FORBIDDEN',
+				message: 'Skipped: the previous run of this job was still active',
+			},
+		});
+		await this.finalizeLocked(skipped);
 	}
 
 	private async enqueueScheduled(job: JobDefinition, runId: RunId, scheduledFor: string) {

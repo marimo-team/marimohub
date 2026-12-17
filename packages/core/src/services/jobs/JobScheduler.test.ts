@@ -1594,6 +1594,33 @@ describe('JobScheduler', () => {
 			);
 		});
 
+		it.each(['skip', 'run'] as const)(
+			'repairs a prior %s claim before evaluating forbid for the latest minute',
+			async (outcome) => {
+				const job = await createJob({ concurrency_policy: 'forbid' });
+				const runId = createRunId();
+				await env.jobRuns.claimOccurrence(
+					job,
+					'20260902T0600Z',
+					runId,
+					new Date(now).toISOString(),
+					outcome,
+				);
+				now += 3 * MINUTE;
+				const clock = scheduler(fakeRunner(env), { config: NO_DISPATCH_CONFIG });
+				expect(await clock.tick()).toMatchObject({ repaired: 1, errors: 0 });
+				const runs = await env.jobRuns.listRuns(pid, nid, job.id);
+				expect(runs).toHaveLength(2);
+				expect(runs.find((run) => run.run_id === runId)?.status).toBe(
+					outcome === 'skip' ? 'skipped' : 'queued',
+				);
+				expect(runs.find((run) => run.run_id !== runId)).toMatchObject({
+					scheduled_for: '2026-09-02T06:03:00.000Z',
+					status: outcome === 'skip' ? 'queued' : 'skipped',
+				});
+			},
+		);
+
 		it('repairs a claimed forbid outcome as skipped', async () => {
 			const job = await createJob();
 			const active = await env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
