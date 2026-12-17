@@ -6,8 +6,8 @@ TypeScript sources without a build, deployment or application credentials.
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm --filter @marimo-hub/server exec tsx ../../scripts/workspace-transfer/run.ts smoke
-pnpm --filter @marimo-hub/server exec tsx ../../scripts/workspace-transfer/run.ts full > results.jsonl
+apps/server/node_modules/.bin/tsx scripts/workspace-transfer/run.ts smoke
+apps/server/node_modules/.bin/tsx scripts/workspace-transfer/run.ts full > results.jsonl
 ```
 
 - `smoke` runs four files just over the 8 MiB streaming threshold with direct transfers
@@ -17,12 +17,12 @@ pnpm --filter @marimo-hub/server exec tsx ../../scripts/workspace-transfer/run.t
   Small files use bounded batches in either mode.
 
 To exercise the missing checksum fallback, run
-`pnpm --filter @marimo-hub/server exec tsx ../../scripts/workspace-transfer/run.ts large --direct --rustfs`.
+`apps/server/node_modules/.bin/tsx scripts/workspace-transfer/run.ts large --direct --rustfs`.
 RustFS 1.0.1 omits SHA-256 in `ListParts`. Expect a signed PUT, an abort, a controller
 reread with verified SDK parts and a signed GET per file. MinIO supports the direct
 path without the reread.
 
-Each sample creates a fresh TLS container (MinIO by default) bound to loopback, an empty bucket and a
+Each sample creates a fresh TLS container bound to loopback, an empty bucket and a
 local sandbox. Files use SHAKE-256 blocks of up to 1 MiB seeded by `42/index/byteOffset`.
 The harness calls required workspace capture, destroys the sandbox and restores into an
 empty one. A read-only Python process hashes the sorted filenames, sizes and SHA-256 file
@@ -33,6 +33,11 @@ its entire prefix. The harness checks for unfinished multipart uploads before re
 the remaining catalog data, bucket, container, certificate and local files, including on errors.
 
 ## Reading results
+
+For comparisons with a revision that lacks the benchmark, copy only
+`scripts/workspace-transfer/` and `packages/storage-s3/testing/fixture.ts` from the
+same revision into a separate disposable checkout. Install that checkout’s locked
+dependencies and use the same command there.
 
 Each line is one sample. Check the exit code, `error`, `inventoryFailed`, `cleanup`,
 `notebookObjects` and `inventory.multipartUploads`. `revision` is HEAD. Compare clean
@@ -47,7 +52,7 @@ jq -c '{revision,name,direct,manifest,error,cleanup,retries:.inventory.retries,
 Stop and reopen measure workspace capture and restore only. Verification, tombstone
 publication and full purge have separate clocks. `logicalMiBps` divides the entire fixture
 size by elapsed time, including on incremental stops. Use `phases.*.ops` to distinguish
-skips from transfers. SDK counts include metadata and retries. `inventory.peak` counts concurrent SDK requests, excluding signed sandbox transfers. `inventory.peak` reports
+skips from transfers. SDK counts include metadata and retries. `inventory.peak` reports
 peak simultaneous SDK requests, excluding signed traffic. `signedPut` and `signedGet`
 count direct sandbox dispatches, while `controllerRead` and `controllerWrite` count
 controller streams. The production pipeline allows two large files in parallel per workspace,
