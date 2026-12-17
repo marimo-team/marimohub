@@ -73,6 +73,8 @@ function saveFixture(beforeReceipt?: () => Promise<void>) {
 
 describe('DeferredWorkQueue', () => {
 	it('drains hot editor follow-ups after waiting peers and isolates teardown', async () => {
+		// Give every peer the same quiet-window deadline so timer jitter can't change admission order.
+		vi.useFakeTimers();
 		const { metrics, queue, createEditor, gate, capture } = saveFixture();
 		try {
 			const editors = await Promise.all(Array.from({ length: 100 }, createEditor));
@@ -80,8 +82,9 @@ describe('DeferredWorkQueue', () => {
 			const other = vi.fn(async () => {});
 			void queue.defer('session.stop', other);
 			void queue.defer('audit', other);
-			await vi.waitFor(() => expect(other).toHaveBeenCalledTimes(2));
-			await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(8));
+			await vi.advanceTimersByTimeAsync(500);
+			expect(other).toHaveBeenCalledTimes(2);
+			expect(capture).toHaveBeenCalledTimes(8);
 			await editors[0].save();
 			await editors[0].save();
 			const stopped = editors[editors.length - 1];
@@ -104,6 +107,7 @@ describe('DeferredWorkQueue', () => {
 			gate.resolve();
 			await queue.drain();
 			capture.mockRestore();
+			vi.useRealTimers();
 		}
 	});
 
