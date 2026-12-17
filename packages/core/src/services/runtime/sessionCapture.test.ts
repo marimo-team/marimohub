@@ -1,6 +1,9 @@
 import * as editorPage from './editorPage';
 import { serializedEditorPage } from '../../testing/editorPage';
 import { createServices } from '../index';
+import { sha256Hex } from '../../internal/sha256';
+import { DirectTransferError } from '../../ports/bucket';
+import type { Bucket } from '../../ports/bucket';
 import { bucketStorage } from '../../ports/metadata';
 import { NotebookService } from '../content/NotebookService';
 import { CatalogService } from '../catalog/CatalogService';
@@ -33,7 +36,7 @@ async function fixture(
 		{ title: 'Capture', description: '', code: '# original' },
 		ACTOR,
 	);
-	const { instance, calls } = makeFsSandbox({ files });
+	const { instance, calls, fs } = makeFsSandbox({ files });
 	const provisioner = new SandboxProvisioner(fakeComputeFrom(instance));
 	const capture = (opts?: {
 		includeWorkspace?: boolean;
@@ -53,6 +56,7 @@ async function fixture(
 		);
 	return {
 		...env,
+		fs,
 		project,
 		notebook,
 		instance,
@@ -690,6 +694,55 @@ describe('capture failure diagnostics and recovery', () => {
 			);
 		},
 	);
+
+	it('resumes after a denied direct upload without pruning the mirror or losing the source', async () => {
+		const f = await coordinatorFixture();
+		const prior = f.nb.workspaceFile('prior.bin');
+		await f.bucket.put(prior, 'keep');
+		const bytes = new Uint8Array(8 * 1024 * 1024 + 1);
+		f.fs.set('large.bin', bytes);
+		f.instance.readFileStream = vi.fn();
+		f.instance.directFiles = {
+			fingerprint: async () => ({ version: 'v1', sha256: await sha256Hex(bytes) }),
+			upload: vi.fn(),
+			download: vi.fn(),
+		};
+		const bucket: Bucket = f.bucket;
+		bucket.putStream = vi.fn();
+		bucket.directTransfers = {
+			download: vi.fn(),
+			upload: async () => {
+				throw new DirectTransferError('upload_part', 403);
+			},
+		};
+		const capture = () =>
+			f.coordinator.capture(f.session, f.instance, { includeWorkspace: 'required' });
+		expect(await capture()).toMatchObject({
+			critical: { status: 'durable' },
+			workspace: { status: 'failed' },
+			runtimeState: 'running',
+		});
+		expect(f.incompleteEvents()[0]).toMatchObject({
+			workspace_phase: 'stream',
+			workspace_reason: 'upload_part',
+			workspace_http_status: 403,
+			workspace_files: 0,
+			workspace_bytes: 0,
+		});
+		expect(f.calls.destroy).toBe(0);
+		expect(f.resume).toHaveBeenCalledOnce();
+		expect(f.instance.readFileStream).not.toHaveBeenCalled();
+		expect(await f.notebooks.getNotebookContent(f.project.id, f.notebook.id)).toBe('# edited');
+		expect(await (await f.bucket.get(prior))?.text()).toBe('keep');
+		expect(await f.bucket.head(f.nb.workspaceFile('large.bin'))).toBeNull();
+		bucket.directTransfers.upload = async (key) =>
+			bucket.put(key, bytes, { onlyIfNotExists: true });
+		expect(await capture()).toMatchObject({ workspace: { status: 'captured' } });
+		expect(await f.bucket.head(prior)).toBeNull();
+		expect(await f.bucket.head(f.nb.workspaceFile('large.bin'))).toMatchObject({
+			size: bytes.length,
+		});
+	});
 
 	it('records critical durability despite workspace failure and reports the separate failure', async () => {
 		const f = await coordinatorFixture();

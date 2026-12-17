@@ -71,6 +71,9 @@ it.each([
 	{ Parts: [part, part] },
 	{ Parts: [part], IsTruncated: true },
 	{ Parts: [{ ...part, Size: 2 }] },
+	{ Parts: [{ ...part, PartNumber: 2 }] },
+	{ Parts: [{ ...part, ETag: undefined, ChecksumSHA256: undefined }] },
+	{ Parts: [{ ...part, ChecksumSHA256: '' }] },
 	{ Parts: [{ ...part, ChecksumSHA256: 'other' }] },
 ])('aborts without publishing an unverified part %#', async (result) => {
 	const send = vi
@@ -78,10 +81,37 @@ it.each([
 		.mockImplementationOnce(async () => ({ UploadId: 'upload' }))
 		.mockImplementationOnce(async () => result)
 		.mockImplementationOnce(async () => ({}));
+	const replay = vi.fn();
 	await expect(
-		new S3Storage(config).directTransfers!.upload(key, 3, sha256, 'old', async () => {}),
+		new S3Storage(config).directTransfers!.upload(key, 3, sha256, 'old', async () => {}, replay),
 	).rejects.toThrow();
 	expect(send.mock.calls[2][0]).toBeInstanceOf(AbortMultipartUploadCommand);
+	expect(replay).not.toHaveBeenCalled();
+});
+
+it('does not retry a denied part listing through the controller', async () => {
+	const send = vi
+		.spyOn(S3Client.prototype, 'send')
+		.mockImplementationOnce(async () => ({ UploadId: 'signed' }))
+		.mockRejectedValueOnce({ $metadata: { httpStatusCode: 403 }, message: 'private-token' })
+		.mockImplementationOnce(async () => ({}));
+	const replay = vi.fn();
+	await expect(
+		new S3Storage(config).directTransfers!.upload(
+			key,
+			3,
+			sha256,
+			undefined,
+			async () => {},
+			replay,
+		),
+	).rejects.toMatchObject({
+		operation: 'list_parts',
+		status: 403,
+		message: 'Direct transfer failed: list_parts',
+	});
+	expect(send.mock.calls[2][0]).toBeInstanceOf(AbortMultipartUploadCommand);
+	expect(replay).not.toHaveBeenCalled();
 });
 
 it('aborts when the sender fails before verification', async () => {
@@ -135,13 +165,15 @@ it('reports a failed abort without hiding a missing checksum or exposing SDK mes
 		.mockImplementationOnce(async () => ({ UploadId: 'upload' }))
 		.mockImplementationOnce(async () => ({ Parts: [{ ...part, ChecksumSHA256: undefined }] }))
 		.mockRejectedValueOnce(new Error('private-token'));
+	const replay = vi.fn();
 	await expect(
-		new S3Storage(config).directTransfers!.upload(key, 3, sha256, 'old', async () => {}),
+		new S3Storage(config).directTransfers!.upload(key, 3, sha256, 'old', async () => {}, replay),
 	).rejects.toMatchObject({
 		operation: 'missing_checksum',
 		abortFailed: true,
 		message: 'Direct transfer failed: missing_checksum',
 	});
+	expect(replay).not.toHaveBeenCalled();
 });
 
 it('reports a denied multipart request without the key or credentials', async () => {
@@ -158,31 +190,37 @@ it('reports a denied multipart request without the key or credentials', async ()
 	});
 });
 
-it.each(['ok', 'changed', 'receipt', 'cancelled', 'mismatch', 'abort'] as const)(
-	'uses a fresh controller upload only for an omitted ListParts checksum (%s)',
-	async (mode) => {
-		const body = Buffer.from('abc');
-		const digest = createHash('sha256').update(body).digest();
-		const replayBody = mode === 'changed' ? Buffer.from('xyz') : body;
-		const send = vi
-			.spyOn(S3Client.prototype, 'send')
-			.mockImplementationOnce(async () => ({ UploadId: 'signed' }))
-			.mockImplementationOnce(async () => ({
-				Parts: [{ ...part, ChecksumSHA256: mode === 'mismatch' ? 'other' : undefined }],
-			}))
-			.mockImplementationOnce(async () => {
-				if (mode === 'abort') throw new Error('abort failed');
-				return {};
-			})
-			.mockImplementationOnce(async () => ({ UploadId: 'private' }))
-			.mockImplementationOnce(async () => ({
-				ETag: '"receipt"',
-				ChecksumSHA256:
-					mode === 'receipt' ? undefined : createHash('sha256').update(replayBody).digest('base64'),
-			}))
-			.mockImplementationOnce(async () => ({ ETag: '"published"' }));
+function stageFallback(receipt?: string) {
+	return vi
+		.spyOn(S3Client.prototype, 'send')
+		.mockImplementationOnce(async () => ({ UploadId: 'signed' }))
+		.mockImplementationOnce(async () => ({ Parts: [{ ...part, ChecksumSHA256: undefined }] }))
+		.mockImplementationOnce(async () => ({}))
+		.mockImplementationOnce(async () => ({ UploadId: 'private' }))
+		.mockImplementationOnce(async () => ({
+			ETag: '"receipt"',
+			ChecksumSHA256: receipt,
+		}));
+}
+
+it.each([
+	['ok', 'abc', undefined],
+	['changed', 'xyz', 'checksum_mismatch'],
+	['short', 'ab', 'checksum_mismatch'],
+	['extra', 'abc', 'controller_upload'],
+	['receipt', 'abc', 'controller_upload'],
+	['cancelled', 'abc', 'controller_upload'],
+] as const)(
+	'checks the controller reread before publishing (%s)',
+	async (mode, content, operation) => {
+		const digest = createHash('sha256').update('abc').digest();
+		const replayBody = Buffer.from(content);
+		const send = stageFallback(
+			mode === 'receipt' ? undefined : createHash('sha256').update(replayBody).digest('base64'),
+		).mockImplementationOnce(async () => ({ ETag: '"published"' }));
 		const replay = vi.fn(async function* () {
 			yield replayBody;
+			if (mode === 'extra') yield Buffer.from('x');
 			if (mode === 'cancelled') throw new Error('cancelled');
 		});
 		const pending = new S3Storage(config).directTransfers!.upload(
@@ -203,21 +241,51 @@ it.each(['ok', 'changed', 'receipt', 'cancelled', 'mismatch', 'abort'] as const)
 				},
 			});
 		} else {
-			await expect(pending).rejects.toMatchObject({
-				operation: {
-					changed: 'checksum_mismatch',
-					receipt: 'controller_upload',
-					cancelled: 'controller_upload',
-					mismatch: 'checksum_mismatch',
-					abort: 'missing_checksum',
-				}[mode],
-			});
+			await expect(pending).rejects.toMatchObject({ operation });
 			expect(
 				send.mock.calls.some(([command]) => command instanceof CompleteMultipartUploadCommand),
 			).toBe(false);
-			if (mode === 'mismatch' || mode === 'abort') expect(replay).not.toHaveBeenCalled();
-			else expect(send.mock.calls.at(-1)?.[0].input).toMatchObject({ UploadId: 'private' });
+			const last = send.mock.calls.at(-1)?.[0];
+			expect(last).toBeInstanceOf(AbortMultipartUploadCommand);
+			expect(last?.input).toMatchObject({ UploadId: 'private' });
 		}
 		expect(send.mock.calls[2][0]).toBeInstanceOf(AbortMultipartUploadCommand);
+	},
+);
+
+it.each([undefined, 'original'])(
+	'preserves the write condition when a competing writer wins during fallback (%s)',
+	async (etag) => {
+		const bytes = Buffer.from('abc');
+		const digest = createHash('sha256').update(bytes).digest();
+		const send = stageFallback(digest.toString('base64'))
+			.mockRejectedValueOnce({ name: 'ConditionalRequestConflict' })
+			.mockImplementationOnce(async () => ({}));
+		const replay = vi.fn(async function* () {
+			yield bytes;
+		});
+		await expect(
+			new S3Storage(config).directTransfers!.upload(
+				key,
+				3,
+				digest.toString('hex'),
+				etag,
+				async () => {},
+				replay,
+			),
+		).rejects.toMatchObject({ code: 'PRECONDITION_FAILED', abortFailed: false });
+		expect(replay).toHaveBeenCalledOnce();
+		const completions = send.mock.calls
+			.map(([cmd]) => cmd)
+			.filter((cmd) => cmd instanceof CompleteMultipartUploadCommand);
+		expect(completions).toHaveLength(1);
+		expect(completions[0].input).toMatchObject({
+			UploadId: 'private',
+			...(etag ? { IfMatch: '"original"' } : { IfNoneMatch: '*' }),
+		});
+		const aborted = send.mock.calls
+			.map(([cmd]) => cmd)
+			.filter((cmd) => cmd instanceof AbortMultipartUploadCommand);
+		expect(aborted.map((cmd) => cmd.input.UploadId)).toEqual(['signed', 'private']);
 	},
 );
