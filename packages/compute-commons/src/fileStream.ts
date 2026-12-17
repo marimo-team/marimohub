@@ -199,8 +199,13 @@ type Result = Promise<{ success: boolean; stdout: string }>;
 type Exec = (command: string, options: typeof limits) => Result;
 type ExecInput = (command: string, input: Uint8Array, options: typeof limits) => Result;
 
-export async function* readFileRanges(path: string, size: number, exec: Exec) {
-	let version: string | undefined;
+export async function* readFileRanges(
+	path: string,
+	size: number,
+	exec: Exec,
+	expectedVersion?: string,
+) {
+	let version = expectedVersion;
 	// Even an empty file must be opened and checked for replacement.
 	for (let offset = 0; offset === 0 || offset < size; offset += RANGE_BYTES) {
 		const requestId = crypto.randomUUID();
@@ -279,7 +284,13 @@ export async function writeFileRanges(
 	}
 }
 
-const FINGERPRINT = `${FILE_CHUNKS}
+const DIRECT_SOURCE = `import sys
+def source_error(*_):
+    print('source')
+sys.excepthook = source_error
+${FILE_CHUNKS}`;
+
+const FINGERPRINT = `${DIRECT_SOURCE}
 import hashlib
 signal.alarm(35)
 digest = hashlib.sha256()
@@ -303,17 +314,40 @@ def check_status(response):
         print('HTTP', response.status)
         raise ValueError()`;
 
-const UPLOAD = `${FILE_CHUNKS}
+const UPLOAD = `${DIRECT_SOURCE}
 ${CONNECT}
+import socket, ssl
+def body():
+    # http.client iterates inside request(), where socket errors are retryable.
+    try:
+        yield from chunks()
+    except (OSError, EOFError, ValueError):
+        source_error()
+        sys.exit(1)
 if stamp(info) != request['version']:
-    raise ValueError()
+    source_error()
+    sys.exit(1)
 try:
-    connection.request('PUT', target, chunks(), headers)
+    stage = 'connect'
+    connection.connect()
+    stage = 'body'
+    connection.request('PUT', target, body(), headers)
+    stage = 'response'
     with connection.getresponse() as response:
         check_status(response)
-    check_source()
+    stage = None
+except OSError as error:
+    if isinstance(error, socket.gaierror):
+        stage = 'dns'
+    elif isinstance(error, ssl.SSLError):
+        stage = 'tls'
 finally:
     connection.close()
+sys.excepthook = source_error
+check_source()
+if stage:
+    print(stage)
+    sys.exit(1)
 print('uploaded')`;
 
 const DOWNLOAD = `${STAGING}
@@ -349,17 +383,40 @@ interface SignedRequest {
 	headers: Record<string, string>;
 }
 
+const helperFailures = ['source', 'dns', 'connect', 'tls', 'body', 'response'] as const;
+
+export class DirectFileError extends Error {
+	override readonly name = 'DirectFileError';
+
+	constructor(
+		readonly reason:
+			| (typeof helperFailures)[number]
+			| 'command_start'
+			| 'stdin'
+			| 'stdin_timeout'
+			| 'command'
+			| 'http'
+			| 'receipt',
+		readonly status?: number,
+	) {
+		super('Sandbox object transfer failed');
+	}
+}
+
 export function directFiles(execInput: ExecInput) {
 	async function run(command: string, request?: SignedRequest & { version?: string }) {
 		const input = request ? new TextEncoder().encode(JSON.stringify(request)) : new Uint8Array();
-		const result = await execInput(command, input, { ...limits, timeout: 38_000 }).catch(() => {});
-		if (!result?.success) {
-			const status = /^HTTP ([1-5][0-9]{2})$/.exec(result?.stdout.trim() ?? '')?.[1];
-			throw Object.assign(new Error('Sandbox object transfer failed'), {
-				status: status ? Number(status) : undefined,
-			});
-		}
-		return result.stdout.trim();
+		const result = await execInput(command, input, { ...limits, timeout: 38_000 }).catch(
+			(error: unknown) => {
+				if (error instanceof DirectFileError) throw error;
+				throw new DirectFileError('command');
+			},
+		);
+		const output = result.stdout.trim();
+		if (result.success) return output;
+		const status = /^HTTP ([1-5][0-9]{2})$/.exec(output)?.[1];
+		if (status) throw new DirectFileError('http', Number(status));
+		throw new DirectFileError(helperFailures.find((failure) => failure === output) ?? 'command');
 	}
 	return {
 		async fingerprint(path: string, size: number) {
@@ -367,7 +424,7 @@ export function directFiles(execInput: ExecInput) {
 				`python3 -I -c ${shellQuote(FINGERPRINT)} ${shellQuote(path)} ${size} read`,
 			);
 			const match = /^([0-9:-]+) ([0-9a-f]{64})$/.exec(output);
-			if (!match) throw new Error('Invalid sandbox fingerprint');
+			if (!match) throw new DirectFileError('receipt');
 			return { version: match[1], sha256: match[2] };
 		},
 		async upload(path: string, size: number, version: string, request: SignedRequest) {
@@ -375,13 +432,13 @@ export function directFiles(execInput: ExecInput) {
 				`python3 -I -c ${shellQuote(UPLOAD)} ${shellQuote(path)} ${size} read`,
 				{ ...request, version },
 			);
-			if (result !== 'uploaded') throw new Error('Incomplete sandbox upload');
+			if (result !== 'uploaded') throw new DirectFileError('receipt');
 		},
 		async download(path: string, size: number, request: SignedRequest) {
 			const args = `${shellQuote(path)} ${size} write .restore-${crypto.randomUUID()}`;
 			try {
 				const result = await run(`python3 -I -c ${shellQuote(DOWNLOAD)} ${args}`, request);
-				if (result !== 'published') throw new Error('Incomplete sandbox restore');
+				if (result !== 'published') throw new DirectFileError('receipt');
 			} catch (error) {
 				// If the remote process was killed, its finally block may not have run.
 				await execInput(

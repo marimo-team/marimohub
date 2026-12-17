@@ -738,7 +738,11 @@ class CopyWorkspaceLoadStrategy implements WorkspaceLoadStrategy {
 					level: 'warn',
 					event: 'workspace_copy_failed',
 					...(err instanceof DirectTransferError
-						? { workspace_reason: err.operation, workspace_http_status: err.status }
+						? {
+								workspace_reason: err.operation,
+								workspace_transfer_reason: err.reason,
+								workspace_http_status: err.status,
+							}
 						: {}),
 					project_id: projectId,
 					notebook_id: notebookId,

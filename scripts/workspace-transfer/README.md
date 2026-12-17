@@ -9,18 +9,26 @@ bench() { apps/server/node_modules/.bin/tsx scripts/workspace-transfer/run.ts "$
 bench smoke
 bench full > results.jsonl
 bench large --direct --rustfs
+bench large --direct --drop-put
 ```
 
-| Scenario | Files                | Default modes                       | Captures                   |
-| -------- | -------------------- | ----------------------------------- | -------------------------- |
-| `smoke`  | 4 × (8 MiB + 1 byte) | Direct, controller                  | Initial, unchanged, edited |
-| `large`  | 4 × 225 MiB          | Direct, controller                  | Initial                    |
-| `many`   | 13,500 × 4 KiB       | Direct enabled, small files batched | Initial, unchanged, edited |
+| Scenario | Files                | Default modes                       |
+| -------- | -------------------- | ----------------------------------- |
+| `smoke`  | 4 × (8 MiB + 1 byte) | Direct, controller                  |
+| `large`  | 4 × 225 MiB          | Direct, controller                  |
+| `many`   | 13,500 × 4 KiB       | Direct enabled, small files batched |
 
 `full` runs `large` then `many`. Select one mode with `--direct` or `--controller`.
-Each sample generates SHAKE-256 blocks seeded by `42/index/byteOffset`. Initial and edited
-captures restore to fresh local sandboxes and verify every filename, size and SHA-256.
-The edit includes a same-size overwrite, rename, addition and deletion.
+Each sample generates SHAKE-256 blocks seeded by `42/index/byteOffset`. Each scenario
+captures initial, unchanged and edited files. Initial and edited captures restore to
+fresh local sandboxes and verify every filename, size and SHA-256. The edit includes a
+same-size overwrite, rename, addition and deletion.
+
+For local `smoke` or `large`, `--direct --drop-put` injects a lost response on every
+signed PUT. The Python client receives a real HTTP 200, then raises `RemoteDisconnected`
+before the upload helper sees a status. Each `droppedPut` must trigger one abort, one
+`controllerRead` and a fresh multipart upload. This simulates a transport failure before
+part verification, independently of missing checksums.
 
 ## Compare runs
 
@@ -29,7 +37,7 @@ Run the same harness on the same machine and compare manifest digests. For older
 checkout and install its locked dependencies.
 
 ```sh
-jq -c '{revision,provider,name,direct,manifest,error,cleanup,retries:.inventory.retries,
+jq -c '{revision,provider,name,direct,dropPut,manifest,changedManifest,error,cleanup,retries:.inventory.retries,
         ms:(.phases | map_values(.ms))}' before.jsonl after.jsonl
 ```
 

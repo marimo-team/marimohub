@@ -1,3 +1,4 @@
+import { asRecord } from '../internal/validation';
 import { checkedByteCount } from '../internal/byteCount';
 
 export interface BucketObject {
@@ -135,10 +136,26 @@ export interface SignedObjectRequest {
 	headers: Record<string, string>;
 }
 
+const transferReasons = [
+	'command_start',
+	'stdin',
+	'stdin_timeout',
+	'command',
+	'source',
+	'dns',
+	'connect',
+	'tls',
+	'body',
+	'response',
+	'http',
+	'receipt',
+] as const;
+
 // Never attach the originating exception: provider messages can include signed URLs.
 export class DirectTransferError extends Error {
 	override readonly name = 'DirectTransferError';
 	readonly status?: number;
+	readonly reason?: (typeof transferReasons)[number];
 
 	constructor(
 		readonly operation:
@@ -156,10 +173,30 @@ export class DirectTransferError extends Error {
 			| 'download',
 		status?: unknown,
 		readonly abortFailed = false,
+		reason?: unknown,
 	) {
 		super(`Direct transfer failed: ${operation}`);
 		if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status < 600)
 			this.status = status;
+		if (status === undefined || this.status !== undefined)
+			this.reason = transferReasons.find((value) => value === reason);
+	}
+}
+
+export async function sandboxTransfer<T>(
+	operation: 'fingerprint' | 'upload_part' | 'download',
+	run: () => Promise<T>,
+): Promise<T> {
+	try {
+		return await run();
+	} catch (error) {
+		const failure = asRecord(error);
+		throw new DirectTransferError(
+			operation,
+			failure?.status,
+			failure?.abortFailed === true,
+			failure?.reason,
+		);
 	}
 }
 
@@ -174,7 +211,7 @@ export interface DirectTransfers {
 		sha256: string,
 		etag: string | undefined,
 		send: (request: SignedObjectRequest) => Promise<void>,
-		// Optional bounded reread for stores that omit part checksums from listings.
+		// Optional version-pinned reread after an aborted direct transfer.
 		// Verify the entire fingerprint again before publishing a new upload.
 		readParts?: () => AsyncIterable<Uint8Array>,
 	): Promise<BucketObject>;

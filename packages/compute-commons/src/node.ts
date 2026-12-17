@@ -33,6 +33,7 @@ export function deriveAgentToken(secret: string, identity: string): string {
 }
 
 export {
+	DirectFileError,
 	directFiles,
 	readBinaryFile,
 	writeBinaryFile,
