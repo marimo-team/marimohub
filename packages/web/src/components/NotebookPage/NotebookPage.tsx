@@ -151,7 +151,7 @@ function EditorNotices(props: EditorNoticeProps) {
 			{session.persistence_mode === 'source' && (
 				<EditorNotice
 					label="Dismiss source mode notice"
-					message="Source mode saves only the entry notebook, pyproject.toml and versioned folders. Download other files like helpers.py before stopping."
+					message="Source mode saves only the entry notebook and pyproject.toml. Download other files like src/helpers.py before stopping."
 				/>
 			)}
 			{session.integrations?.some(({ kind }) => kind === 'marimo_studio') && (

@@ -25,11 +25,12 @@ describe('Source mode notice', () => {
 		makeFetch({ role: 'editor', session: runningSession({ persistence_mode: 'source' }) });
 		renderPage('edit');
 		const frame = await screen.findByTitle('Forecast');
-		const notice = screen.getByText(
-			/Source mode saves only the entry notebook, pyproject.toml and versioned folders/,
-		);
+		const notice = screen.getByText(/Source mode saves/);
 		expect(notice).toBeVisible();
-		expect(notice).toHaveTextContent(/Download other files.*before stopping/);
+		expect(notice).toHaveTextContent(
+			'Source mode saves only the entry notebook and pyproject.toml.',
+		);
+		expect(notice).toHaveTextContent('Download other files like src/helpers.py before stopping.');
 		await user.click(screen.getByRole('button', { name: 'Dismiss source mode notice' }));
 		expect(notice).not.toBeInTheDocument();
 		expect(screen.getByTitle('Forecast')).toBe(frame);

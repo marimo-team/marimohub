@@ -22,8 +22,9 @@ Re-enable snapshots to access retained copies. Source saves, session recovery, m
 ### Workspace saves
 
 Set `MARIMOHUB_PERSIST_WORKSPACE` before starting the server.
+[Drain persistent editors](./operations.md#upgrades) before switching modes.
 
-- `source` saves only the entry notebook, `pyproject.toml` and versioned folders.
+- `source` saves only the entry notebook and `pyproject.toml`.
 - `workspace` (recommended) adds best-effort capture of other files at teardown,
   subject to [limits and exclusions](./editor-sessions.md#workspace-limits).
   Periodic saves, host protocol `/save` requests and version history exclude these files.

@@ -378,9 +378,17 @@ has the migration, grant, transfer, abort, activation, and restore procedures.
 
 ## Upgrades
 
-The API and maintenance replicas require `MARIMOHUB_PERSIST_WORKSPACE` at startup.
-If unset, specify `source` to preserve existing behavior or review
-[workspace capture](./persistence.md#workspace-saves) before choosing `workspace`.
+Set `MARIMOHUB_PERSIST_WORKSPACE` on every API and maintenance replica before
+upgrading. If previously unset, choose `source` to preserve existing behavior.
+
+**Before switching modes**, block new editor starts and stop all persistent editors
+under the old setting. Wait for saves to finish. Resume editing only after every
+API and maintenance replica uses the same new setting.
+
+The editor shows the mode recorded at startup, but the replica that stops the
+session applies its current setting. Switching to [workspace capture](./persistence.md#workspace-saves)
+mid-session can expose existing `.env` files to notebook readers. Switching to
+`source` can discard edits to supporting files.
 
 The image and Helm chart are released together on every `v*` tag (chart version,
 `appVersion`, and image tag all match), so pinning a chart version pins

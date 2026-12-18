@@ -541,7 +541,7 @@ Server-wide settings; no backend selector.
 | `MARIMOHUB_WORKSPACE_MAX_FILE_BYTES` | Per-file limit in bytes, from 1 to 1073741824 (1 GiB). Buffered backends cap files at 64 MiB. Single-request uploads also cap at 25 MiB. See [Workspace limits](./editor-sessions.md#workspace-limits). | — | `26214400` | — |
 | `MARIMOHUB_WORKSPACE_MAX_BYTES` | Maximum total bytes in the mutable workspace, including existing source files. | — | `104857600` | — |
 | `MARIMOHUB_WORKSPACE_MAX_FILES` | Maximum workspace files. Directory markers do not count. | — | `1000` | — |
-| `MARIMOHUB_PERSIST_WORKSPACE` | Choose workspace (recommended) for best-effort capture of extra files at teardown, outside periodic saves and version history. Notebook readers can read captured hidden files, including .env and Git metadata. Choose source to save only the entry notebook, pyproject.toml and versioned folders. Folder imports always use workspace capture. | Yes | — | `workspace` |
+| `MARIMOHUB_PERSIST_WORKSPACE` | Choose workspace (recommended) for best-effort capture of extra files at teardown, outside periodic saves and version history. Notebook readers can read captured hidden files, including .env and Git metadata. Choose source to save only the entry notebook and pyproject.toml. Folder imports always use workspace capture. | Yes | — | `workspace` |
 | `MARIMOHUB_VERSION` | Build version shown in Help → About, `GET /api/v1/version`, and boot events. Sets the default `service.version` telemetry attribute. Release artifacts include this value. | — | `dev` | `a1b2c3d` |
 | `MARIMOHUB_IMAGE` | Fully-qualified Docker image reference (`repo:tag`) the deployment runs, shown in Admin → Settings. Baked into the image at build time. | — | — | `ghcr.io/marimo-team/marimohub:a1b2c3d` |
 
