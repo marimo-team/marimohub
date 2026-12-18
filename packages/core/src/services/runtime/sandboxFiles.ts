@@ -1,11 +1,13 @@
 import {
+	containsRoot,
+	verifySupportingBytes,
 	checkSupportingSizes,
 	excludedSupportingPath,
 	readSupportingManifest,
 	underRoot,
 } from '../content/supportingFiles';
 import { currentPublication } from '../content/localPublication';
-import { sha256Hex } from '../../internal/sha256';
+import type { WorkspaceManifestEntry } from '../content/workspaceManifest';
 import { runWorkspaceCapturePipeline, WORKSPACE_BATCH_BYTES } from './workspaceCapturePipeline';
 import { openWorkspaceCaptureIndex } from './workspaceCaptureIndex';
 import { captureStream } from './workspaceStreamCapture';
@@ -44,7 +46,7 @@ import type {
 import { MAX_ARTIFACT_BYTES, MAX_WORKSPACE_BYTES } from '../../constants';
 import { shellQuote } from './shell';
 
-import { isRegenerableArtifactPath } from '../../integrations/workspaceIgnore';
+import { cacheDirectoryIndex, isRegenerableArtifactPath } from '../../integrations/workspaceIgnore';
 import { iterateBucketPages } from '../catalog/storage';
 import type { LocalPublicationToken } from '../content/localPublication';
 import type { CommitSessionInput, SessionArtifacts } from '../content/NotebookService';
@@ -189,10 +191,6 @@ function isMirrorProtected(rel: string, entryNotebook = DEFAULT_LOCAL_ENTRY_NOTE
 	return isRootSourceFile(rel, entryNotebook) || isRegenerableArtifactPath(rel);
 }
 
-function parentDirectory(rel: string): string {
-	return rel.slice(0, Math.max(0, rel.lastIndexOf('/')));
-}
-
 /** The repository a path belongs to (`.git`, `pkg/.git`, …), or null outside any `.git`. */
 function gitGroupOf(rel: string): string | null {
 	const segments = rel.split('/');
@@ -220,8 +218,7 @@ export interface WorkspaceRestoreStats {
 export type WorkspaceOverlay = readonly {
 	path: string;
 	key: string;
-	sha256?: string;
-	size?: number;
+	file?: WorkspaceManifestEntry;
 }[];
 
 export async function loadWorkspaceOverlay(
@@ -232,12 +229,11 @@ export async function loadWorkspaceOverlay(
 	return mapWithConcurrency(
 		overlay,
 		RESTORE_FETCH_CONCURRENCY,
-		async ({ path, key, sha256, size }) => {
+		async ({ path, key, file }) => {
 			const object = await bucket.get(key);
 			if (!object) throw new NotFoundError(`Workspace source ${key} not found`);
 			const content = await object.bytes();
-			if (sha256 && (content.length !== size || (await sha256Hex(content)) !== sha256))
-				throw new Error(`Damaged versioned file: ${path}`);
+			if (file) await verifySupportingBytes(file, content);
 			return { path: `${workingDir}/${path}`, content };
 		},
 		{ drainOnError: true },
@@ -318,8 +314,7 @@ export async function restoreWorkspace(
 	const overlay = options.overlay ?? [];
 	const overlayPaths = new Set(overlay.map(({ path }) => path));
 	const defaults = new Map<string, Uint8Array>();
-	const excluded = (path: string) =>
-		options.excludeRelativeRoots?.some((root) => path === root || path.startsWith(`${root}/`));
+	const excluded = (path: string) => underRoot(path, options.excludeRelativeRoots);
 	for (const { path, content } of options.defaultFiles ?? []) {
 		if (!isSafeWorkspacePath(path) || isWorkspaceInternalPath(path) || isGitHooksPath(path))
 			throw new Error(`restoreWorkspace: unsafe default path: ${path}`);
@@ -329,8 +324,8 @@ export async function restoreWorkspace(
 
 	// Immutable source files take priority over ordinary files in the workspace budget.
 	const budget = { files: 0, bytes: 0 };
-	for (const { key, size } of overlay) {
-		const bytes = size ?? (await bucket.head(key))?.size;
+	for (const { key, file } of overlay) {
+		const bytes = file?.size_bytes ?? (await bucket.head(key))?.size;
 		if (bytes === undefined) throw new NotFoundError(`Workspace source ${key} not found`);
 		reserveWorkspaceFile(
 			budget,
@@ -533,33 +528,20 @@ export async function restoreWorkspace(
 	return { objectCount, bytes };
 }
 
-/** Files under a directory holding a regular `CACHEDIR.TAG`, by presence, not contents. */
 function taggedCaches(listed: readonly FileInfo[]) {
 	const files = listed.filter(
 		({ relativePath }) =>
 			isSafeWorkspacePath(relativePath) && !isWorkspaceInternalPath(relativePath),
 	);
-	const taggedDirectories = new Set<string>();
+	const tags = cacheDirectoryIndex();
 	const seen = new Set<string>();
 	for (const file of files) {
 		const rel = file.relativePath;
 		if (seen.has(rel)) throw new Error('Invalid workspace listing');
 		seen.add(rel);
-		if (file.type === 'file' && (rel === 'CACHEDIR.TAG' || rel.endsWith('/CACHEDIR.TAG'))) {
-			taggedDirectories.add(parentDirectory(rel));
-		}
+		if (file.type === 'file') tags.add(rel);
 	}
-	const isTaggedCache = (rel: string): boolean => {
-		if (taggedDirectories.has('')) return true;
-		for (let path = rel; path; path = parentDirectory(path)) {
-			if (taggedDirectories.has(path)) return true;
-		}
-		return false;
-	};
-	const outermost = [...taggedDirectories].filter(
-		(directory) => directory === '' || !isTaggedCache(parentDirectory(directory)),
-	);
-	return { files, isTaggedCache, taggedRoots: taggedDirectories.has('') ? [''] : outermost };
+	return { files, isTaggedCache: tags.contains, taggedRoots: tags.roots() };
 }
 
 class WorkspaceReadError extends Error {
@@ -635,17 +617,14 @@ export async function captureSupportingFiles(
 	limits: WorkspaceLimits,
 	progress?: () => Promise<void> | void,
 ) {
-	const roots = token.source.versioned_paths;
-	if (!roots) return;
+	const descriptor = currentPublication(token.source)?.supporting;
+	if (!descriptor) return;
+	const { roots } = descriptor;
 	const version = paths
 		.project(token.projectId)
 		.notebook(token.notebookId)
 		.version(token.source.current_version_id);
-	const previous = await readSupportingManifest(
-		bucket,
-		version,
-		currentPublication(token.source)?.supporting,
-	);
+	const previous = await readSupportingManifest(bucket, version, descriptor);
 	const captured = new Map<string, Uint8Array>();
 	// Other sandbox processes can still edit a file while marimo is paused, including same-size rewrites.
 	for (const verify of [false, true]) {
@@ -654,7 +633,7 @@ export async function captureSupportingFiles(
 		for (const file of listed.files) {
 			const path = file.relativePath;
 			if (!isSafeWorkspacePath(path)) throw new Error('Unsafe path in sandbox listing');
-			const ancestor = roots.some((root) => underRoot(root, [path]));
+			const ancestor = containsRoot(path, roots);
 			if (!ancestor && !underRoot(path, roots)) continue;
 			if (
 				isWorkspaceInternalPath(path) ||

@@ -110,7 +110,10 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 	it.each(storedResponses)('%s omits its storage fields', (_name, api, core, internal) => {
 		const coreKeys = shapeKeys(core);
 		expect(coreKeys).toEqual(expect.arrayContaining(internal));
-		expect(coreKeys.filter((key) => !internal.includes(key))).toEqual(shapeKeys(api));
+		const expected = coreKeys.filter((key) => !internal.includes(key));
+		// Projected from the current publication; the stored source has no second copy.
+		if (core === CoreLocalSourceSchema) expected.push('versioned_paths');
+		expect(expected.sort()).toEqual(shapeKeys(api));
 	});
 
 	it('NotebookMeta omits its internal storage and move fields', () => {

@@ -655,10 +655,13 @@ export const PublicationArtifactSchema = z.object({
 		.optional(),
 });
 
+export const MAX_VERSIONED_FOLDERS = 16;
+export const VersionedPathsSchema = z.array(z.string().min(1)).min(1).max(MAX_VERSIONED_FOLDERS);
+
 export const LocalPublicationVersionSchema = z.object({
 	supporting: z
 		.object({
-			roots: z.array(z.string()).min(1).max(16),
+			roots: VersionedPathsSchema,
 			sha256: z.string().regex(/^[a-f0-9]{64}$/),
 		})
 		.optional(),
@@ -688,7 +691,6 @@ export const LocalSourceSchema = z.object({
 	// so loosening schema_version here does not weaken the discriminated union.
 	schema_version: SchemaVersionSchema,
 	type: z.literal('local'),
-	versioned_paths: z.array(z.string()).max(16).optional(),
 	entry_notebook: z.string().optional(),
 	current_version_id: VersionIdSchema,
 	publication: LocalPublicationSchema.optional(),
@@ -751,8 +753,17 @@ export function toPublicGitSource(source: GitSource) {
 	return rest;
 }
 
+export function currentPublication(source: Source): LocalPublicationVersion | undefined {
+	if (source.type === 'local')
+		return source.publication?.versions.find(
+			(version) => version.version_id === source.current_version_id,
+		);
+}
+
 export type PublicSource =
-	| Omit<LocalSource, 'schema_version' | 'publication' | 'creation'>
+	| (Omit<LocalSource, 'schema_version' | 'publication' | 'creation'> & {
+			versioned_paths?: string[];
+	  })
 	| ReturnType<typeof toPublicGitSource>;
 export function toPublicSource(source: Source): PublicSource {
 	if (source.type === 'git') return toPublicGitSource(source);
@@ -762,7 +773,8 @@ export function toPublicSource(source: Source): PublicSource {
 		creation: _creation,
 		...rest
 	} = source;
-	return rest;
+	const roots = currentPublication(source)?.supporting?.roots;
+	return roots ? { ...rest, versioned_paths: roots } : rest;
 }
 
 // --- Version ---

@@ -144,7 +144,6 @@ export async function publishLocalSource(
 	const next: LocalSource = {
 		...token.source,
 		current_version_id: currentVersion,
-		versioned_paths: versions.find((v) => v.version_id === currentVersion)?.supporting?.roots,
 		publication: { generation: crypto.randomUUID(), versions },
 	};
 	try {
@@ -166,12 +165,7 @@ export async function publishLocalSource(
 	return next;
 }
 
-/** What the publication head records for the version that the source points at. */
-export function currentPublication(source: LocalSource): LocalPublicationVersion | undefined {
-	return source.publication?.versions.find(
-		(version) => version.version_id === source.current_version_id,
-	);
-}
+export { currentPublication } from '../../schema';
 
 export function publishedVersion(source: LocalSource, version: Version): Version {
 	const publication = source.publication?.versions.find(

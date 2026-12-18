@@ -17,6 +17,7 @@ import {
 	mapWithConcurrency,
 	SECURITY_LABEL_TOKEN,
 	ForbiddenError,
+	VersionedPathsSchema,
 	ImportId,
 	NotebookId,
 	NotFoundError,
@@ -1420,7 +1421,7 @@ export const NotebookMetaResponseSchema = z
 	.openapi('NotebookMeta');
 
 export const LocalSourceResponseSchema = z.object({
-	versioned_paths: z.array(z.string().min(1)).min(1).max(16).optional(),
+	versioned_paths: VersionedPathsSchema.optional(),
 	type: z.literal('local'),
 	entry_notebook: z.string().optional(),
 	current_version_id: z.string(),

@@ -12,6 +12,7 @@ import {
 	createGitSource,
 	DomainError,
 	joinUrlPath,
+	VersionedPathsSchema,
 	ImportId,
 	NotebookId,
 	NotFoundError,
@@ -153,7 +154,7 @@ const UpdateGitSourceBody = z.object({
 });
 
 const UpdateNotebookBody = z.object({
-	versioned_paths: z.array(z.string().min(1)).min(1).max(16).optional(),
+	versioned_paths: VersionedPathsSchema.optional(),
 	scheduling_metadata: SchedulingMetadataField,
 	title: z.string().min(1).optional(),
 	description: z.string().optional(),

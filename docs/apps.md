@@ -57,15 +57,13 @@ marimo-studio adds custom views to a notebook. You can edit a view beside the
 notebook and serve the default view through **Run as app**.
 
 ::: warning Workspace files are shared
-Workspace persistence includes hidden files such as `.env` and `.git/`.
-Any project member with read access can retrieve these files.
-Keep credentials out of workspace files. Use [integration secrets](./integration-secrets.md)
-for credentials. See [secrets handling](./security.md#secrets-handling).
+Readers can download hidden files such as `.env` from saved folders.
+Store credentials in [integration secrets](./integration-secrets.md).
 :::
 
-1. For local notebooks, stop the editor and open **Browse files → Versioned folders**.
-   Enter `studio` or your custom `view_root`, **Preview files**, then **Include in versions and duplicates**.
-   This works with the `source` setting. [Check the limits and exclusions](./persistence.md#versioned-folders).
+1. For local notebooks, stop the editor and [version the view folder](./persistence.md#versioned-folders)
+   under **Browse files → Versioned folders**. Enter `studio` or your custom `view_root`.
+   You can select the folder before creating your first view.
 
 2. Enable the [Studio integration](./integrations.md#marimo-studio-experimental) or declare Studio in the notebook.
    To declare it, stop the editor and use **Browse files** to add or merge this script header in the entrypoint:
@@ -86,8 +84,7 @@ for credentials. See [secrets handling](./security.md#secrets-handling).
 3. Run the notebook cells, create an HTML view named `dashboard`, and make it the default.
 
 4. Save the notebook and its view files.
-   - **Local notebooks** — Hub saves the selected folder with the notebook, including view-only edits and deletions.
-     Unselected folders persist at stop only for folder imports and deployments with workspace capture.
+   - **Local notebooks** — Saving captures edits and deletions in the selected folder, even when only a view changed.
    - **Working branches** — Use **Save to branch** and check that Git includes the view files. If branch writes are disabled, export the notebook and view files before stopping.
    - **Other Git notebooks** — Commit and push both the notebook and `studio/` before stopping, then sync.
      To [publish changes for review](./syncing.md#publishing-edits-back-to-the-repository), [include Git metadata](./syncing.md#include-git-metadata-for-proposals) in the synced version.

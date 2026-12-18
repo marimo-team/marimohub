@@ -1978,8 +1978,7 @@ async function startNotebookSessionOnce(
 		exposure instanceof ProxyExposure &&
 		mode === 'edit' &&
 		!isPreview;
-	let localPublication =
-		notebook.source.type === 'local' ? currentPublication(notebook.source) : undefined;
+	let localPublication = currentPublication(notebook.source);
 
 	// Sessions must end before their credentials, security context, or preview expires.
 	const authorizationExpiresAt = earliestDeadline(

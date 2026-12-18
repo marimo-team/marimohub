@@ -13,20 +13,32 @@ import {
 import type { WorkspaceLimits } from '../../integrations/remoteWorkspace';
 import { assertNoFileDirectoryConflicts } from '../../integrations/workspaceFiles';
 import {
+	cacheDirectoryIndex,
 	isFolderImportExcludedPath,
 	validateFolderImportPath,
 } from '../../integrations/workspaceIgnore';
 import { sha256Hex } from '../../internal/sha256';
-import type { VersionPaths } from '../../paths';
+import type { NotebookPaths, VersionPaths } from '../../paths';
 import type { Bucket } from '../../ports/bucket';
 import type { LocalPublicationVersion } from '../../schema';
-import { readStored } from '../../schema';
+import { MAX_VERSIONED_FOLDERS, readStored } from '../../schema';
 import { iterateBucketPages } from '../catalog/storage';
 import { readWorkspaceBytes } from './streamFile';
+import type { WorkspaceManifestEntry } from './workspaceManifest';
 import { workspaceManifest, WorkspaceManifestSchema } from './workspaceManifest';
 
 export type SupportingFiles = Map<string, Uint8Array>;
 type Descriptor = LocalPublicationVersion['supporting'];
+export type SupportingTree = Awaited<ReturnType<typeof prepareSupporting>>;
+
+export async function verifySupportingBytes(file: WorkspaceManifestEntry, bytes: Uint8Array) {
+	if (bytes.length !== file.size_bytes || (await sha256Hex(bytes)) !== file.sha256)
+		throw new ConflictError(`Missing or damaged versioned file: ${file.path}`);
+}
+
+export function containsRoot(path: string, roots: readonly string[] = []) {
+	return roots.some((root) => root === path || root.startsWith(`${path}/`));
+}
 
 export function underRoot(path: string, roots: readonly string[] = []) {
 	return roots.some((root) => path === root || path.startsWith(`${root}/`));
@@ -41,8 +53,8 @@ export function excludedSupportingPath(path: string) {
 
 export function validateRoots(roots: string[], entry: string) {
 	const normalized = [...roots].sort();
-	if (roots.length === 0 || roots.length > 16)
-		throw new BadRequestError('Choose 1 to 16 versioned folders');
+	if (roots.length === 0 || roots.length > MAX_VERSIONED_FOLDERS)
+		throw new BadRequestError(`Choose 1 to ${MAX_VERSIONED_FOLDERS} versioned folders`);
 	const seen = new Set<string>();
 	for (const root of normalized) {
 		validateFolderImportPath(root);
@@ -112,7 +124,7 @@ export async function prepareSupporting(
 export async function writeSupporting(
 	bucket: Bucket,
 	version: VersionPaths,
-	tree?: Awaited<ReturnType<typeof prepareSupporting>>,
+	tree?: SupportingTree,
 ) {
 	if (!tree) return;
 	const options = { onlyIfNotExists: true };
@@ -145,8 +157,13 @@ export async function readSupporting(
 	version: VersionPaths,
 	descriptor: Descriptor,
 	limits: WorkspaceLimits,
+	replacedRoots: readonly string[] = [],
 ): Promise<SupportingFiles> {
-	const manifest = await readSupportingManifest(bucket, version, descriptor);
+	if (!descriptor || descriptor.roots.every((root) => replacedRoots.includes(root)))
+		return new Map();
+	const manifest = (await readSupportingManifest(bucket, version, descriptor)).filter(
+		(file) => !underRoot(file.path, replacedRoots),
+	);
 	checkSupportingSizes(
 		manifest.map((file) => ({ size: file.size_bytes })),
 		limits,
@@ -159,8 +176,8 @@ export async function readSupporting(
 				file.size_bytes,
 				limits,
 			);
-			if (!object || (await sha256Hex(object.bytes)) !== file.sha256)
-				throw new ConflictError(`Missing or damaged versioned file: ${file.path}`);
+			if (!object) throw new ConflictError(`Missing or damaged versioned file: ${file.path}`);
+			await verifySupportingBytes(file, object.bytes);
 			return [file.path, object.bytes] as const;
 		}),
 	);
@@ -173,14 +190,12 @@ export async function previewFolders(
 	limits: WorkspaceLimits,
 ) {
 	const candidates = [];
-	const tagged: string[] = [];
+	const tags = cacheDirectoryIndex();
 	for await (const page of iterateBucketPages(bucket, { prefix })) {
 		for (const object of page.objects) {
 			const path = object.key.slice(prefix.length);
-			if (path === 'CACHEDIR.TAG') throw new ConflictError('Workspace is marked as a cache');
-			if (path.endsWith('/CACHEDIR.TAG')) tagged.push(path.slice(0, -'/CACHEDIR.TAG'.length));
-			if (roots.some((root) => underRoot(root, [path])))
-				throw new ConflictError(`Expected a directory at ${path}`);
+			tags.add(path);
+			if (containsRoot(path, roots)) throw new ConflictError(`Expected a directory at ${path}`);
 			if (
 				underRoot(path, roots) &&
 				!isWorkspaceDirectoryMarkerPath(path) &&
@@ -189,9 +204,8 @@ export async function previewFolders(
 				candidates.push({ path, ...object });
 		}
 	}
-	if (roots.some((root) => underRoot(root, tagged)))
-		throw new ConflictError('Versioned folder is marked as a cache');
-	const selected = candidates.filter((file) => !underRoot(file.path, tagged));
+	if (roots.some(tags.contains)) throw new ConflictError('Versioned folder is marked as a cache');
+	const selected = candidates.filter((file) => !tags.contains(file.path));
 	checkSupportingSizes(selected, limits);
 	validatePaths(
 		selected.map((file) => file.path),
@@ -200,7 +214,7 @@ export async function previewFolders(
 	return selected;
 }
 
-export async function adoptFolders(
+async function adoptFolders(
 	bucket: Bucket,
 	prefix: string,
 	roots: string[],
@@ -215,4 +229,47 @@ export async function adoptFolders(
 			return [file.path, object.bytes] as const;
 		}),
 	);
+}
+
+// Restore only folders that were tracked at the time. Do not read the current
+// bytes being replaced: an intact older version can repair a damaged one.
+export async function updateSupporting(
+	bucket: Bucket,
+	nb: NotebookPaths,
+	limits: WorkspaceLimits,
+	options: {
+		current: LocalPublicationVersion;
+		restore?: LocalPublicationVersion;
+		prefix: string;
+		roots: string[];
+		changeFiles?: (files: SupportingFiles) => void;
+	},
+) {
+	const { current, restore, prefix, roots, changeFiles } = options;
+	const currentRoots = current.supporting?.roots ?? [];
+	if (currentRoots.some((root) => !roots.includes(root)))
+		throw new BadRequestError('Existing versioned folders must be retained');
+	const files = await readSupporting(
+		bucket,
+		nb.version(current.version_id),
+		current.supporting,
+		limits,
+		restore?.supporting?.roots,
+	);
+	if (restore?.supporting) {
+		const restored = await readSupporting(
+			bucket,
+			nb.version(restore.version_id),
+			restore.supporting,
+			limits,
+		);
+		for (const [path, bytes] of restored) files.set(path, bytes);
+	}
+	const added = roots.filter((root) => !currentRoots.includes(root));
+	if (added.length > 0) {
+		const adopted = await adoptFolders(bucket, prefix, added, limits);
+		for (const [path, bytes] of adopted) files.set(path, bytes);
+	}
+	changeFiles?.(files);
+	return prepareSupporting(roots, files, limits);
 }

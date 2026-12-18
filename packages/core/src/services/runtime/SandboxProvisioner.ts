@@ -2328,7 +2328,7 @@ export class SandboxProvisioner {
 								required,
 								required ? workspaceCheckpoint : undefined,
 								progress,
-								source.type === 'local' ? source.versioned_paths : undefined,
+								currentPublication(source)?.supporting?.roots,
 							),
 					),
 				);

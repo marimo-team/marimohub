@@ -30,12 +30,7 @@ export async function resolveNotebookLaunchSource(opts: {
 			workspaceOverlay: [
 				{ path: opts.entryNotebook, key: opts.localVersion.code },
 				{ path: 'pyproject.toml', key: opts.localVersion.deps },
-				...files.map(({ path, sha256, size_bytes }) => ({
-					path,
-					key: version.workspaceFile(path),
-					sha256,
-					size: size_bytes,
-				})),
+				...files.map((file) => ({ path: file.path, key: version.workspaceFile(file.path), file })),
 				...(session
 					? [
 							{

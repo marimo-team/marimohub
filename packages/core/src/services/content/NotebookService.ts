@@ -1,12 +1,12 @@
 import {
-	adoptFolders,
+	updateSupporting,
 	prepareSupporting,
 	readSupporting,
 	underRoot,
 	validateRoots,
 	writeSupporting,
 } from './supportingFiles';
-import type { SupportingFiles } from './supportingFiles';
+import type { SupportingFiles, SupportingTree } from './supportingFiles';
 import { forEachConcurrentUntilFailure } from '../../async';
 import { ulid } from 'ulidx';
 import { NotebookAgentHistory } from '../runtime/NotebookAgentHistory';
@@ -744,6 +744,7 @@ export class NotebookService {
 		if (!prefix) return [];
 
 		const hidden = hiddenWorkspaceSnapshot(source, this.htmlSnapshots);
+		const supporting = currentPublication(source)?.supporting;
 		let total = 0;
 		const reserve = (size: number) => {
 			total += size;
@@ -765,7 +766,7 @@ export class NotebookService {
 					path === hidden ||
 					isWorkspaceDirectoryMarkerPath(path) ||
 					publishedFiles.has(path) ||
-					(source.type === 'local' && underRoot(path, source.versioned_paths))
+					underRoot(path, supporting?.roots)
 				)
 					continue;
 				reserve(size);
@@ -787,11 +788,11 @@ export class NotebookService {
 			reserve(object.size);
 			result.push({ path, bytes: await object.bytes() });
 		}
-		if (source.type === 'local' && source.versioned_paths) {
+		if (source.type === 'local' && supporting) {
 			for (const [path, bytes] of await readSupporting(
 				this.bucket,
 				nb.version(source.current_version_id),
-				currentPublication(source)?.supporting,
+				supporting,
 				this.workspace.limits,
 			)) {
 				reserve(bytes.length);
@@ -862,7 +863,6 @@ export class NotebookService {
 		};
 		const source = {
 			...localSource(versionId, input.entry_notebook),
-			versioned_paths: versionedPaths,
 			publication: { generation: crypto.randomUUID(), versions: [initial] },
 		};
 		if (requestedId) {
@@ -1135,14 +1135,15 @@ export class NotebookService {
 		]);
 
 		const local = source.type === 'local' ? source : undefined;
+		const supporting = currentPublication(source)?.supporting;
 		let workspaceFiles: CreateNotebookInput['workspaceFiles'];
 		if (local?.entry_notebook)
 			workspaceFiles = await this.workspaceFilesFor(projectId, notebookId, detail);
-		else if (local?.versioned_paths) {
+		else if (local && supporting) {
 			const files = await readSupporting(
 				this.bucket,
 				nb.version(local.current_version_id),
-				currentPublication(local)?.supporting,
+				supporting,
 				this.workspace.limits,
 			);
 			workspaceFiles = Array.from(files, ([path, bytes]) => ({ path, bytes }));
@@ -1166,7 +1167,7 @@ export class NotebookService {
 				workspaceFiles,
 			},
 			actor,
-			{ securityLabels: meta.security_labels, versionedPaths: local?.versioned_paths },
+			{ securityLabels: meta.security_labels, versionedPaths: supporting?.roots },
 		);
 	}
 
@@ -1340,11 +1341,11 @@ export class NotebookService {
 		expectedVersion?: string,
 		assertWritable?: () => Promise<void>,
 		{
-			forceVersion = false,
+			restoreVersionId,
 			changeFiles,
 		}: {
-			forceVersion?: boolean;
-			changeFiles?: (files: SupportingFiles) => Promise<void> | void;
+			restoreVersionId?: VersionId;
+			changeFiles?: (files: SupportingFiles) => void;
 		} = {},
 	): Promise<NotebookMeta> {
 		const { meta: existing } = detail;
@@ -1360,14 +1361,12 @@ export class NotebookService {
 				: undefined;
 		if (token) {
 			if (
-				(changeFiles || input.versioned_paths) &&
+				(changeFiles || input.versioned_paths || restoreVersionId) &&
 				source.current_version_id !== token.source.current_version_id
 			)
 				throw new ConflictError('Notebook changed while editing versioned files');
 			source = token.source;
-			const contentTime = token.versions.find(
-				(version) => version.version_id === token.source.current_version_id,
-			)?.content_updated_at;
+			const contentTime = currentPublication(source)?.content_updated_at;
 			if (contentTime && expectedVersion && contentTime > expectedVersion)
 				assertVersionMatch(contentTime, expectedVersion);
 		}
@@ -1390,38 +1389,36 @@ export class NotebookService {
 			updatingSource ? this.readNotebookCode(notebookId, source, codeKey) : undefined,
 			updatingSource ? this.readDeps(localDepsKey) : undefined,
 		]);
-		let tree: Awaited<ReturnType<typeof prepareSupporting>> | undefined;
+		let tree: SupportingTree | undefined;
 		let replacement: { code: string; deps: string } | undefined;
 		if (source.type === 'local' && currentCode !== undefined && currentDeps !== undefined) {
 			const code = input.code ?? currentCode;
 			const deps = input.deps ?? currentDeps;
-			const previous = currentPublication(source)?.supporting;
+			const current = currentPublication(source);
 			const roots = input.versioned_paths
 				? validateRoots(input.versioned_paths, localEntryNotebook(source))
-				: source.versioned_paths;
+				: current?.supporting?.roots;
 			if (roots) {
-				const currentRoots = source.versioned_paths ?? [];
-				if (currentRoots.some((root) => !roots.includes(root)))
-					throw new BadRequestError('Existing versioned folders must be retained');
-				const files = await readSupporting(
-					this.bucket,
-					nb.version(source.current_version_id),
-					previous,
-					this.workspace.limits,
-				);
-				const added = roots.filter((root) => !currentRoots.includes(root));
-				if (added.length > 0) {
-					const adopted = await adoptFolders(this.bucket, prefix!, added, this.workspace.limits);
-					for (const [path, bytes] of adopted) files.set(path, bytes);
-				}
-				await changeFiles?.(files);
-				tree = await prepareSupporting(roots, files, this.workspace.limits);
+				if (!current) throw new ConflictError('Current version is not published');
+				const restore = restoreVersionId
+					? token?.versions.find((v) => v.version_id === restoreVersionId)
+					: undefined;
+				if (restoreVersionId && !restore)
+					throw new NotFoundError(`Version ${restoreVersionId} is not published`);
+				tree = await updateSupporting(this.bucket, nb, this.workspace.limits, {
+					current,
+					restore,
+					prefix: prefix!,
+					roots,
+					changeFiles,
+				});
 			}
 			let changed =
-				forceVersion ||
+				!!restoreVersionId ||
 				code !== currentCode ||
 				deps !== currentDeps ||
-				JSON.stringify(previous) !== JSON.stringify(tree?.descriptor);
+				tree?.descriptor.sha256 !== current?.supporting?.sha256 ||
+				roots?.length !== current?.supporting?.roots.length;
 			if (!changed) {
 				const version = nb.version(source.current_version_id);
 				const [stored, versionMeta] = await Promise.all([
@@ -1527,7 +1524,7 @@ export class NotebookService {
 				supporting: tree?.descriptor,
 			};
 			if (
-				!forceVersion &&
+				!restoreVersionId &&
 				currentCode === '' &&
 				!deps &&
 				currentPublication(source)?.starter_sha256 &&
@@ -1549,9 +1546,6 @@ export class NotebookService {
 		return updated;
 	}
 
-	/**
-	 * A restore creates a version. Folders first tracked after the restored version keep their current contents. Returns the updated meta.
-	 */
 	async restoreVersion(
 		projectId: ProjectId,
 		notebookId: NotebookId,
@@ -1580,9 +1574,6 @@ export class NotebookService {
 
 		const code = decodeUtf8PreservingBom(await codeObj.bytes());
 		const deps = decodeUtf8PreservingBom(await depsObj.bytes());
-		const pinned = detail.source.publication?.versions.find(
-			(v) => v.version_id === versionId,
-		)?.supporting;
 		return this.workspace.withMutation(projectId, notebookId, {}, (lease) =>
 			this.updateNotebookFrom(
 				detail,
@@ -1592,22 +1583,7 @@ export class NotebookService {
 				actor,
 				detail.meta.updated_at,
 				lease.heartbeat,
-				{
-					forceVersion: true,
-					changeFiles: pinned
-						? async (files) => {
-								for (const path of files.keys())
-									if (underRoot(path, pinned.roots)) files.delete(path);
-								for (const [path, bytes] of await readSupporting(
-									this.bucket,
-									ver,
-									pinned,
-									this.workspace.limits,
-								))
-									files.set(path, bytes);
-							}
-						: undefined,
-				},
+				{ restoreVersionId: versionId },
 			),
 		);
 	}
@@ -1668,15 +1644,13 @@ export class NotebookService {
 			this.readVersionContents(current.code, current.deps),
 		);
 		const deps = input.deps ?? stored.deps;
-		if (source.versioned_paths && !input.supportingFiles)
+		const currentCapture = currentPublication(source);
+		const roots = currentCapture?.supporting?.roots;
+		if (roots && !input.supportingFiles)
 			throw new ConflictError('Versioned files were not captured');
 		const tree =
-			source.versioned_paths && input.supportingFiles
-				? await prepareSupporting(
-						source.versioned_paths,
-						input.supportingFiles,
-						this.workspace.limits,
-					)
+			roots && input.supportingFiles
+				? await prepareSupporting(roots, input.supportingFiles, this.workspace.limits)
 				: undefined;
 		if (tree)
 			await this.workspace.assertSourceCapacity(
@@ -1696,12 +1670,10 @@ export class NotebookService {
 			existingObjects.some((object) => !object) ||
 			input.code !== stored.code ||
 			deps !== stored.deps ||
-			tree?.descriptor.sha256 !== currentPublication(source)?.supporting?.sha256;
+			tree?.descriptor.sha256 !== currentCapture?.supporting?.sha256;
 		const versionId = changed ? createVersionId() : source.current_version_id;
 		const ver = nb.version(versionId);
-		const previous = changed
-			? undefined
-			: token.versions.find((version) => version.version_id === versionId);
+		const previous = changed ? undefined : currentCapture;
 		const now = new Date().toISOString();
 		const captureId = crypto.randomUUID();
 		const publication: LocalPublicationVersion = {

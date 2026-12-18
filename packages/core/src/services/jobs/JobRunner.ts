@@ -19,7 +19,7 @@ import type {
 } from '../../ports/sandbox';
 import { paths } from '../../paths';
 import type { VersionPaths } from '../../paths';
-import { readStored, VersionSchema } from '../../schema';
+import { currentPublication, readStored, VersionSchema } from '../../schema';
 import type { GitSourceRevision, JobDefinition, JobRun, Project, RunError } from '../../schema';
 import { utf8Tail } from '../../text';
 import { Stopwatch } from '../../timing';
@@ -635,8 +635,7 @@ export class JobRunner {
 			workspaceLoadMode: 'copy-only' as const,
 			workspacePrefix,
 			workspaceOverlay: launchSource.workspaceOverlay,
-			versionedPaths:
-				notebook.source.type === 'local' ? notebook.source.versioned_paths : undefined,
+			versionedPaths: currentPublication(notebook.source)?.supporting?.roots,
 			workspaceRemovePaths: launchSource.workspaceRemovePaths,
 			...pullSourceGitOptions(notebook.source, syncedPaths, pinned?.root_path),
 			workspaceArchive: syncedPaths?.workspaceArchive,

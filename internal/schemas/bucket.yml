@@ -3793,11 +3793,6 @@ components:
                 type:
                   type: string
                   const: local
-                versioned_paths:
-                  maxItems: 16
-                  type: array
-                  items:
-                    type: string
                 entry_notebook:
                   type: string
                 current_version_id:
@@ -3824,6 +3819,7 @@ components:
                                 type: array
                                 items:
                                   type: string
+                                  minLength: 1
                               sha256:
                                 type: string
                                 pattern: ^[a-f0-9]{64}$
@@ -6527,11 +6523,6 @@ components:
             type:
               type: string
               const: local
-            versioned_paths:
-              maxItems: 16
-              type: array
-              items:
-                type: string
             entry_notebook:
               type: string
             current_version_id:
@@ -6558,6 +6549,7 @@ components:
                             type: array
                             items:
                               type: string
+                              minLength: 1
                           sha256:
                             type: string
                             pattern: ^[a-f0-9]{64}$

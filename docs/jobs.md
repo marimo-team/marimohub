@@ -92,9 +92,9 @@ complete app.
   Each run uses a fresh sandbox. Git-synced notebooks copy the complete workspace
   from the pinned version. Local notebooks use that version's entrypoint,
   `pyproject.toml` and selected folders. Other workspace files reflect their
-  values when execution starts. Runs pinned before a folder entered version history omit that folder. The rendered HTML and
-  captured stdout/stderr live under the run only. They are **not** notebook
-  versions and never advance the notebook's head.
+  values when execution starts. Runs pinned before a folder entered version
+  history omit that folder. HTML and logs belong to the run and never advance
+  the notebook version.
 - **Parameters reach the notebook as `mo.cli_args()`.** Each `key=value`
   becomes `--key value` after `--` on the run command, so
   `mo.cli_args().get("region")` reads it. Values are strings and are never

@@ -1,5 +1,6 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import type { NotebookId, ProjectId } from '../../ids';
+import { toPublicSource } from '../../schema';
 import { paths } from '../../paths';
 import { ACTOR, setupTestEnv } from '../../testing';
 import { makeFsSandbox } from '../../testing/fakes';
@@ -65,6 +66,10 @@ describe('versioned supporting files', () => {
 			['src/report.py/a'],
 			['pyproject.toml'],
 			['.git'],
+			['studio/.Git'],
+			['a', 'A/child'],
+			['studio/CACHEDIR.TAG'],
+			Array.from({ length: 17 }, (_, i) => `views-${i}`),
 			['tmp/.venv'],
 			['__marimo__'],
 			['/absolute'],
@@ -74,6 +79,20 @@ describe('versioned supporting files', () => {
 	async function track() {
 		await env.notebooks.updateNotebook(pid, nid, { versioned_paths: [root] }, ACTOR);
 	}
+
+	it('versions empty folder additions once and refuses to drop a folder', async () => {
+		await track();
+		const initial = (await source()).current_version_id;
+		const select = (versioned_paths: string[]) =>
+			env.notebooks.updateNotebook(pid, nid, { versioned_paths }, ACTOR);
+		await select([root, 'studio']);
+		const expanded = (await source()).current_version_id;
+		expect(expanded).not.toBe(initial);
+		await select(['studio', root]);
+		await expect(select([root])).rejects.toThrow('must be retained');
+		expect((await source()).current_version_id).toBe(expanded);
+		expect(toPublicSource(await source())).toMatchObject({ versioned_paths: [root, 'studio'] });
+	});
 
 	it('adopts only eligible files and preserves unpinned files across legacy restores', async () => {
 		const { notebooks } = env;
@@ -96,7 +115,7 @@ describe('versioned supporting files', () => {
 		const copy = await notebooks.duplicateNotebook(pid, nid, ACTOR);
 		expect(await read(view, copy.id)).toEqual(encode('A'));
 		expect(await read('assets/data.csv', copy.id)).toEqual(encode('data'));
-		expect(await notebooks.getNotebookSource(pid, copy.id)).toMatchObject({
+		expect(toPublicSource(await notebooks.getNotebookSource(pid, copy.id))).toMatchObject({
 			entry_notebook: 'src/report.py',
 			versioned_paths: [root],
 		});
@@ -124,6 +143,67 @@ describe('versioned supporting files', () => {
 		).rejects.toThrow();
 		await workspace.write(pid, nid, view, encode('C'), ACTOR, true);
 		expect(await read()).toEqual(encode('C'));
+	});
+
+	it('refuses a corrupt file even if it has the expected length', async () => {
+		await track();
+		const { bucket, notebooks } = env;
+		await bucket.put((await version()).workspaceFile(view), 'X');
+		await expect(read()).rejects.toThrow(/damaged/);
+		await expect(notebooks.workspace.download(pid, nid, view)).rejects.toThrow(/damaged/);
+		await expect(notebooks.listWorkspaceFiles(pid, nid)).rejects.toThrow(/damaged/);
+	});
+
+	it('can replace a damaged current view while retaining folders added later', async () => {
+		await track();
+		const { bucket, notebooks } = env;
+		const first = (await source()).current_version_id!;
+		await notebooks.updateNotebook(pid, nid, { versioned_paths: ['studio', root] }, ACTOR);
+		const extra = 'studio/.owners/report.toml';
+		await notebooks.workspace.write(pid, nid, extra, encode('owner'), ACTOR);
+		await bucket.delete((await version()).workspaceFile(view));
+		await notebooks.restoreVersion(pid, nid, first, ACTOR);
+		expect(await read()).toEqual(encode('A'));
+		expect(await read(extra)).toEqual(encode('owner'));
+	});
+
+	it('recovers from a missing current manifest when the older version covers every folder', async () => {
+		await track();
+		const first = (await source()).current_version_id!;
+		await save('B');
+		await env.bucket.delete((await version()).workspaceManifest);
+		await env.notebooks.restoreVersion(pid, nid, first, ACTOR);
+		expect(await read()).toEqual(encode('A'));
+	});
+
+	it('rejects a damaged restore target without modifying the current publication', async () => {
+		await track();
+		const { notebooks, bucket } = env;
+		const first = (await source()).current_version_id!;
+		const file = (await version()).workspaceFile(view);
+		await save('B');
+		const before = await source();
+		await bucket.put(file, 'X');
+		await expect(notebooks.restoreVersion(pid, nid, first, ACTOR)).rejects.toThrow(/damaged/);
+		expect(await source()).toEqual(before);
+		expect(await read()).toEqual(encode('B'));
+	});
+
+	it('paginates only published files, even after deleting a mirrored entry', async () => {
+		await track();
+		const { workspace } = env.notebooks;
+		const expected = ['a', 'b', 'c', 'd'].map((file) => `${root}/${file}`);
+		for (const path of expected) await workspace.write(pid, nid, path, encode(path), ACTOR);
+		await workspace.delete(pid, nid, view, { actor: ACTOR });
+		const paths: string[] = [];
+		let cursor: string | undefined;
+		do {
+			const page = await workspace.list(pid, nid, root, cursor, 1);
+			expect(page.items).toHaveLength(1);
+			paths.push(page.items[0].path);
+			cursor = page.cursor;
+		} while (cursor);
+		expect(paths).toEqual(expected);
 	});
 
 	it('reuses unchanged versions, fences stale writers and cleans their unreferenced files', async () => {

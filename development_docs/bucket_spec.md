@@ -245,7 +245,7 @@ when notebook metadata selects a generation.
 
 - Saves update this directory in place. Version pruning applies only to `versions/{vid}/` (§4.7).
 - A local workspace contains the entrypoint and `pyproject.toml`. Imported folders retain their files. With `MARIMOHUB_PERSIST_WORKSPACE=workspace`, teardown also captures runtime files for the next session (§8).
-- For local notebooks with `versioned_paths`, each publication records the folder roots and SHA-256 of the sorted `versions/{vid}/workspace-manifest.json`. The manifest lists paths, sizes and SHA-256 digests for files under `versions/{vid}/workspace/`. An empty manifest represents an empty tree. Source CAS publishes these files with the entrypoint and dependencies. Workspace reads and copy-only launches ignore mutable files under the selected roots. Version pruning reclaims the whole tree.
+- For local notebooks, each `source.json` publication entry can store `supporting.roots` and the SHA-256 of the sorted `versions/{vid}/workspace-manifest.json`. The API exposes the current entry’s roots as `versioned_paths`. The manifest lists paths, sizes and SHA-256 digests for files under `versions/{vid}/workspace/`. An empty manifest represents an empty tree. Source CAS publishes these files with the entrypoint and dependencies. Workspace reads and copy-only launches ignore mutable files under the selected roots. Version pruning reclaims the whole tree.
 - Sandbox mounts expose only the active directory. Notebook metadata and version history remain outside the mount.
 
 For a `git` source, each sync writes a complete tree under
@@ -1355,16 +1355,12 @@ Persisting every heartbeat is the dominant session write cost: at 50 concurrent 
 
 v1 takes the second lever: heartbeat persistence is **coalesced to at most once per 60s** per session (`SessionService.heartbeat` skips the write when the session is already `running` and its stored heartbeat is younger than the interval). This bounds writes to ~1/min/session regardless of client cadence — roughly halving the figure above at a 30s cadence — and stays well within the 5-minute expiry TTL. Moving liveness off the bucket entirely (the first lever) remains a future option.
 
-### Versioning and snapshots on teardown
+### Local editor saves and snapshots
 
-This write-back path applies to persistent sessions on local notebooks. A user
-edits the live workspace. The sandbox can mount that workspace or copy it back
-during teardown. Neither path creates an immutable version during the session.
+Periodic saves, explicit saves and normal stops use the same publication protocol.
 
-Local editor saves and normal stops follow the same publication protocol.
-
-1. Acquire the local publication token before reading the runtime. Read the entrypoint and dependencies from the checkpoint. While the runtime is paused, read eligible files from `versioned_paths` in the working directory and verify the listing and bytes again. Reject incomplete reads, concurrent changes and symlinks.
-2. Compare source, dependencies and the sorted manifest with the current version. If any changed, stage the complete new version under a fresh ID (§3.1.1). Otherwise reuse the existing version. HTML, session and editor page captures have separate descriptors and do not themselves create versions.
+1. Acquire the local publication token before reading the runtime. Read the entrypoint and dependencies from the checkpoint. While the runtime is paused, read eligible files under the selected roots in the working directory and verify the listing and bytes again. Reject incomplete reads, concurrent changes and symlinks.
+2. Compare source, dependencies, selected roots and the sorted manifest with the current version. If any changed, stage the complete new version under a fresh ID (§3.1.1). Otherwise reuse the existing version. HTML, session and editor page captures have separate descriptors and do not themselves create versions.
 3. Publish the version and its capture descriptors together by ETag CAS on `source.json`. Even identical captures advance the publication generation. A stale token cannot publish. A failed required save retains the editor for retry. Retention reclaims unreferenced uploads after fencing older writers.
 4. In workspace mode, teardown also mirrors eligible runtime files outside selected folders. A mirror write cannot publish or replace versioned content.
 
