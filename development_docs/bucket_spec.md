@@ -1360,7 +1360,7 @@ v1 takes the second lever: heartbeat persistence is **coalesced to at most once 
 Periodic saves, explicit saves and normal stops use the same publication protocol.
 
 1. Acquire the local publication token before reading the runtime. Read the entrypoint and dependencies from the checkpoint. While the runtime is paused, read eligible files under the selected roots in the working directory and verify the listing and bytes again. Reject incomplete reads, concurrent changes and symlinks.
-2. Compare source, dependencies, selected roots and the sorted manifest with the current version. If any changed, stage the complete new version under a fresh ID (§3.1.1). Otherwise reuse the existing version. HTML, session and editor page captures have separate descriptors and do not themselves create versions.
+2. Compare source, dependencies, selected roots and the sorted manifest with the current version. If any changed, stage the complete new version under a fresh ID (§3.1.1). Before reusing a version, verify its manifest and files against the capture. Missing or damaged objects require a fresh version. Count the new or inherited session snapshot once against workspace limits, even when a mirror exists. HTML, session and editor page captures have separate descriptors and do not themselves create versions.
 3. Publish the version and its capture descriptors together by ETag CAS on `source.json`. Even identical captures advance the publication generation. A stale token cannot publish. A failed required save retains the editor for retry. Retention reclaims unreferenced uploads after fencing older writers.
 4. In workspace mode, teardown also mirrors eligible runtime files outside selected folders. A mirror write cannot publish or replace versioned content.
 

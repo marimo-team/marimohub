@@ -1,5 +1,6 @@
 import {
 	containsRoot,
+	sameBytes,
 	verifySupportingBytes,
 	checkSupportingSizes,
 	excludedSupportingPath,
@@ -47,7 +48,7 @@ import { MAX_ARTIFACT_BYTES, MAX_WORKSPACE_BYTES } from '../../constants';
 import { shellQuote } from './shell';
 
 import { cacheDirectoryIndex, isRegenerableArtifactPath } from '../../integrations/workspaceIgnore';
-import { iterateBucketPages } from '../catalog/storage';
+import { workspacePages } from '../catalog/storage';
 import type { LocalPublicationToken } from '../content/localPublication';
 import type { CommitSessionInput, SessionArtifacts } from '../content/NotebookService';
 import { decodeUtf8PreservingBom } from '../../text';
@@ -274,27 +275,6 @@ function reserveWorkspaceFile(
 		budget.bytes > limits.maxTotalBytes
 	)
 		throw new Error(message);
-}
-
-// Neither a partial inventory nor an object outside this prefix can authorize
-// a signed read, an incremental skip or a mirror deletion.
-async function* workspacePages(bucket: Bucket, prefix: string) {
-	const cursors = new Set<string>();
-	const keys = new Set<string>();
-	for await (const page of iterateBucketPages(bucket, { prefix })) {
-		if (
-			page.delimitedPrefixes?.length ||
-			page.truncated !== (page.cursor !== undefined) ||
-			(page.truncated && (!page.cursor || cursors.has(page.cursor)))
-		)
-			throw new Error('Invalid workspace listing');
-		if (page.cursor) cursors.add(page.cursor);
-		for (const { key } of page.objects) {
-			if (!key.startsWith(prefix) || keys.has(key)) throw new Error('Invalid workspace listing');
-			keys.add(key);
-		}
-		yield page;
-	}
 }
 
 /**
@@ -624,7 +604,7 @@ export async function captureSupportingFiles(
 		.project(token.projectId)
 		.notebook(token.notebookId)
 		.version(token.source.current_version_id);
-	const previous = await readSupportingManifest(bucket, version, descriptor);
+	let previous: WorkspaceManifestEntry[] | undefined;
 	const captured = new Map<string, Uint8Array>();
 	// Other sandbox processes can still edit a file while marimo is paused, including same-size rewrites.
 	for (const verify of [false, true]) {
@@ -632,17 +612,20 @@ export async function captureSupportingFiles(
 		if (!listed.success) throw new Error(`Versioned file listing failed: ${listed.error.code}`);
 		for (const file of listed.files) {
 			const path = file.relativePath;
-			if (!isSafeWorkspacePath(path)) throw new Error('Unsafe path in sandbox listing');
 			const ancestor = containsRoot(path, roots);
 			if (!ancestor && !underRoot(path, roots)) continue;
 			if (
+				!isSafeWorkspacePath(path) ||
 				isWorkspaceInternalPath(path) ||
 				(file.type !== 'directory' && (ancestor || file.type !== 'file'))
 			)
 				throw new Error(`Unsafe entry in versioned folder: ${path}`);
 		}
-		const { files, isTaggedCache } = taggedCaches(listed.files);
-		if (roots.some(isTaggedCache) || previous.some((file) => isTaggedCache(file.path)))
+		const { files, isTaggedCache, taggedRoots } = taggedCaches(listed.files);
+		// Only nested cache tags need the old inventory to guard against hidden deletions.
+		if (taggedRoots.some((path) => underRoot(path, roots)))
+			previous ??= await readSupportingManifest(bucket, version, descriptor);
+		if (roots.some(isTaggedCache) || previous?.some((file) => isTaggedCache(file.path)))
 			throw new Error('CACHEDIR.TAG would hide versioned files');
 		const selected = files.filter(
 			({ type, relativePath: path }) =>
@@ -667,11 +650,7 @@ export async function captureSupportingFiles(
 					return;
 				}
 				const original = captured.get(file.relativePath);
-				if (
-					!original ||
-					original.length !== bytes.length ||
-					!original.every((byte, i) => byte === bytes[i])
-				)
+				if (!original || !sameBytes(original, bytes))
 					throw new Error(`Versioned file changed during capture: ${file.relativePath}`);
 			},
 		});

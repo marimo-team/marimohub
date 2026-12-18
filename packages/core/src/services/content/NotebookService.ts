@@ -1,4 +1,5 @@
 import {
+	storedSupportingMatches,
 	updateSupporting,
 	prepareSupporting,
 	readSupporting,
@@ -143,7 +144,7 @@ import {
 import { SyncedNotebookService } from './SyncedNotebookService';
 import {
 	deleteByPrefix,
-	iterateBucketPages,
+	workspacePages,
 	listAllKeys,
 	listAllPrefixes,
 	scanBucketRecords,
@@ -759,7 +760,7 @@ export class NotebookService {
 				);
 		};
 		const files = [];
-		for await (const page of iterateBucketPages(this.bucket, { prefix })) {
+		for await (const page of workspacePages(this.bucket, prefix)) {
 			for (const { key, size } of page.objects) {
 				const path = key.slice(prefix.length);
 				if (
@@ -1434,8 +1435,7 @@ export class NotebookService {
 					localEntryNotebook(source),
 					byteLength(code),
 					byteLength(deps),
-					byteLength(currentCode) + byteLength(currentDeps),
-					tree,
+					{ previousBytes: byteLength(currentCode) + byteLength(currentDeps), tree },
 				);
 				replacement = { code, deps };
 			}
@@ -1652,16 +1652,6 @@ export class NotebookService {
 			roots && input.supportingFiles
 				? await prepareSupporting(roots, input.supportingFiles, this.workspace.limits)
 				: undefined;
-		if (tree)
-			await this.workspace.assertSourceCapacity(
-				nb.workspaceAt(token.workspaceGeneration).workspacePrefix,
-				localEntryNotebook(source),
-				byteLength(code),
-				byteLength(deps),
-				0,
-				tree,
-			);
-
 		const existingObjects = await telemetry.time('version_heads', () =>
 			Promise.all([current.code, current.deps, current.meta].map((key) => this.bucket.head(key))),
 		);
@@ -1670,10 +1660,26 @@ export class NotebookService {
 			existingObjects.some((object) => !object) ||
 			input.code !== stored.code ||
 			deps !== stored.deps ||
-			tree?.descriptor.sha256 !== currentCapture?.supporting?.sha256;
+			tree?.descriptor.sha256 !== currentCapture?.supporting?.sha256 ||
+			(tree !== undefined && !(await storedSupportingMatches(this.bucket, current, tree)));
 		const versionId = changed ? createVersionId() : source.current_version_id;
 		const ver = nb.version(versionId);
 		const previous = changed ? undefined : currentCapture;
+		if (tree)
+			await this.workspace.assertSourceCapacity(
+				nb.workspaceAt(token.workspaceGeneration).workspacePrefix,
+				localEntryNotebook(source),
+				byteLength(code),
+				byteLength(deps),
+				{
+					tree,
+					sessionBytes:
+						input.session === undefined
+							? previous?.session_snapshot?.size_bytes
+							: byteLength(input.session),
+				},
+			);
+
 		const now = new Date().toISOString();
 		const captureId = crypto.randomUUID();
 		const publication: LocalPublicationVersion = {

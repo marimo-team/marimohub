@@ -1,6 +1,8 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import type { NotebookId, ProjectId } from '../../ids';
 import { toPublicSource } from '../../schema';
+import { workspaceArtifactPaths } from '../../integrations/remoteWorkspace';
+import { createServices } from '../index';
 import { paths } from '../../paths';
 import { ACTOR, setupTestEnv } from '../../testing';
 import { makeFsSandbox } from '../../testing/fakes';
@@ -204,6 +206,112 @@ describe('versioned supporting files', () => {
 			cursor = page.cursor;
 		} while (cursor);
 		expect(paths).toEqual(expected);
+	});
+
+	it.each(['missing file', 'truncated file', 'same-size corruption', 'missing manifest'] as const)(
+		'repairs a %s on unchanged capture',
+		async (damage) => {
+			await track();
+			const { bucket, notebooks } = env;
+			const token = await notebooks.beginSessionCapture(pid, nid);
+			const old = await version();
+			const key = old.workspaceFile(view);
+			if (damage === 'missing file') await bucket.delete(key);
+			if (damage === 'truncated file') await bucket.put(key, '');
+			if (damage === 'same-size corruption') await bucket.put(key, 'X');
+			if (damage === 'missing manifest') await bucket.delete(old.workspaceManifest);
+			const { instance } = makeFsSandbox({ files: { [view]: 'A' } });
+			const supportingFiles = await captureSupportingFiles(
+				instance,
+				bucket,
+				'/workspace',
+				token,
+				notebooks.workspace.limits,
+			);
+			await notebooks.commitSession(pid, nid, { code, supportingFiles }, ACTOR, token);
+			expect((await version()).workspaceFile(view)).not.toBe(key);
+			expect(await read()).toEqual(encode('A'));
+		},
+	);
+
+	it('does not acknowledge reuse when storage verification fails', async () => {
+		await track();
+		const before = await source();
+		const key = (await version()).workspaceFile(view);
+		const get = env.bucket.get.bind(env.bucket);
+		const failure = vi.spyOn(env.bucket, 'get').mockImplementation(async (path) => {
+			if (path === key) throw new Error('read unavailable');
+			return get(path);
+		});
+		await expect(save('A')).rejects.toThrow('read unavailable');
+		failure.mockRestore();
+		expect(await source()).toEqual(before);
+	});
+
+	it('ignores unsupported filenames outside the selected tree', async () => {
+		await track();
+		const { notebooks, bucket } = env;
+		const { instance, fs } = makeFsSandbox({ files: { [view]: 'A', 'tmp/bad\\name': 'ignored' } });
+		const token = await notebooks.beginSessionCapture(pid, nid);
+		const capture = () =>
+			captureSupportingFiles(instance, bucket, '/workspace', token, notebooks.workspace.limits);
+		expect(await capture()).toEqual(new Map([[view, encode('A')]]));
+		fs.set(`${root}/bad\\name`, encode('B'));
+		await expect(capture()).rejects.toThrow(/Unsafe/);
+	});
+
+	it('rejects incomplete previews and adoption without hiding any workspace files', async () => {
+		const { notebooks, bucket } = env;
+		const before = await source();
+		const prefix = paths.project(pid).notebook(nid).workspacePrefix;
+		const list = bucket.list.bind(bucket);
+		const spy = vi
+			.spyOn(bucket, 'list')
+			.mockImplementation(async (options) =>
+				options?.prefix === prefix
+					? { objects: [], delimitedPrefixes: [], truncated: true }
+					: list(options),
+			);
+		await expect(notebooks.workspace.previewVersionedFolder(pid, nid, root)).rejects.toThrow(
+			/Invalid workspace listing/,
+		);
+		await expect(track()).rejects.toThrow(/Invalid workspace listing/);
+		spy.mockRestore();
+		expect(await source()).toEqual(before);
+		expect(await read()).toEqual(encode('A'));
+	});
+
+	it('budgets the new or inherited session once alongside the selected files', async () => {
+		const { bucket, notebooks } = env;
+		const id = (
+			await notebooks.createNotebook(pid, { title: 'Test', description: '', code: 'x' }, ACTOR)
+		).id;
+		await notebooks.updateNotebook(pid, id, { versioned_paths: ['studio'] }, ACTOR);
+		const before = await notebooks.getNotebookSource(pid, id);
+		const commit = (maxFiles: number, maxTotalBytes: number, session?: string) =>
+			createServices(bucket, undefined, {
+				workspaceLimits: { maxFiles, maxTotalBytes, maxFileBytes: maxTotalBytes },
+			}).notebooks.commitSession(
+				pid,
+				id,
+				{ code: 'x', deps: '', supportingFiles: new Map([['studio/a', encode('A')]]), session },
+				ACTOR,
+			);
+		await expect(commit(3, 4, '{}')).rejects.toThrow('exceeds 3 files');
+		await expect(commit(4, 3, '{}')).rejects.toThrow('exceeds 3 bytes');
+		expect(await notebooks.getNotebookSource(pid, id)).toEqual(before);
+		await commit(4, 4, '{}');
+		const saved = await notebooks.getNotebookSource(pid, id);
+		await expect(commit(3, 4)).rejects.toThrow('exceeds 3 files');
+		await expect(commit(4, 3)).rejects.toThrow('exceeds 3 bytes');
+		expect(await notebooks.getNotebookSource(pid, id)).toEqual(saved);
+		const mirror = paths
+			.project(pid)
+			.notebook(id)
+			.workspaceFile(workspaceArtifactPaths('notebook.py').session);
+		await bucket.put(mirror, '{}');
+		await commit(4, 4);
+		await expect(commit(4, 4, '[1]')).rejects.toThrow('exceeds 4 bytes');
 	});
 
 	it('reuses unchanged versions, fences stale writers and cleans their unreferenced files', async () => {

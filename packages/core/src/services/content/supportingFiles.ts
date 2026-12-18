@@ -22,7 +22,7 @@ import type { NotebookPaths, VersionPaths } from '../../paths';
 import type { Bucket } from '../../ports/bucket';
 import type { LocalPublicationVersion } from '../../schema';
 import { MAX_VERSIONED_FOLDERS, readStored } from '../../schema';
-import { iterateBucketPages } from '../catalog/storage';
+import { workspacePages } from '../catalog/storage';
 import { readWorkspaceBytes } from './streamFile';
 import type { WorkspaceManifestEntry } from './workspaceManifest';
 import { workspaceManifest, WorkspaceManifestSchema } from './workspaceManifest';
@@ -121,6 +121,34 @@ export async function prepareSupporting(
 	return { descriptor, files, manifest };
 }
 
+export function sameBytes(a: Uint8Array, b: Uint8Array) {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+}
+
+// A matching manifest hash does not guarantee that the published objects still exist.
+export async function storedSupportingMatches(
+	bucket: Bucket,
+	version: VersionPaths,
+	tree: SupportingTree,
+) {
+	const objects = Array.from(tree.files, ([path, bytes]) => ({
+		key: version.workspaceFile(path),
+		bytes,
+	}));
+	objects.push({ key: version.workspaceManifest, bytes: new TextEncoder().encode(tree.manifest) });
+	const matches = await mapWithConcurrency(
+		objects,
+		BUCKET_SCAN_CONCURRENCY,
+		async ({ key, bytes }) => {
+			const stored = await bucket.get(key);
+			return stored?.size === bytes.length && sameBytes(await stored.bytes(), bytes);
+		},
+	);
+	return matches.every(Boolean);
+}
+
 export async function writeSupporting(
 	bucket: Bucket,
 	version: VersionPaths,
@@ -191,7 +219,7 @@ export async function previewFolders(
 ) {
 	const candidates = [];
 	const tags = cacheDirectoryIndex();
-	for await (const page of iterateBucketPages(bucket, { prefix })) {
+	for await (const page of workspacePages(bucket, prefix)) {
 		for (const object of page.objects) {
 			const path = object.key.slice(prefix.length);
 			tags.add(path);

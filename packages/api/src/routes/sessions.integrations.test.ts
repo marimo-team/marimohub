@@ -6,6 +6,7 @@ import {
 	INTEGRATIONS_DIR,
 	INTEGRATIONS_DIR_ENV,
 	OrgIntegrationsStore,
+	paths,
 	ProjectIntegrationsStore,
 	ProxyExposure,
 	projectSessionEnv,
@@ -429,6 +430,23 @@ describe('Session provisioning with integrations', () => {
 			expect(app.calls.writeFile.some(({ path }) => path.startsWith(`/workspace/${cache}/`))).toBe(
 				false,
 			);
+		});
+
+		it('repairs an unchanged Studio view lost from storage before normal stop', async () => {
+			const { notebooks } = createServices(bucket);
+			await notebooks.updateNotebook(pid, nid, { versioned_paths: ['studio'] }, ACTOR);
+			const bytes = new TextEncoder().encode('dashboard');
+			await notebooks.workspace.write(pid, nid, view, bytes, ACTOR);
+			const before = await notebooks.getNotebookSource(pid, nid);
+			const editor = await start();
+			expect(editor.view).toEqual(bytes);
+			prepareCapture(editor.instance);
+			const version = paths.project(pid).notebook(nid).version(before.current_version_id!);
+			await bucket.delete(version.workspaceFile(view));
+			await expectOk(await editor.request('DELETE', editor.stop));
+			const after = await notebooks.getNotebookSource(pid, nid);
+			expect(after.current_version_id).not.toBe(before.current_version_id);
+			expect((await start({}, nid, 'app')).view).toEqual(bytes);
 		});
 
 		it('retains the editor on a failed versioned file read even without workspace persistence', async () => {

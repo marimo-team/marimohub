@@ -7,7 +7,7 @@ import {
 	underRoot,
 } from './supportingFiles';
 import type { WorkspaceManifestEntry } from './workspaceManifest';
-import type { SupportingFiles } from './supportingFiles';
+import type { SupportingFiles, SupportingTree } from './supportingFiles';
 import {
 	assertWorkspaceStorage,
 	bufferedStream,
@@ -58,7 +58,7 @@ import { parseStored, readStoredJson, WorkspaceMutationClaimSchema } from '../..
 import type { Source, WorkspaceMutationClaim } from '../../schema';
 import { acquireSingletonClaim, releaseSingletonClaim, withCasRetry } from '../catalog/cas';
 import type { SingletonClaimConfig } from '../catalog/cas';
-import { iterateBucketPages, listAllKeys } from '../catalog/storage';
+import { iterateBucketPages, listAllKeys, workspacePages } from '../catalog/storage';
 import type { NotebookDetail } from './NotebookService';
 import { decodeUtf8PreservingBom } from '../../text';
 
@@ -136,10 +136,15 @@ type MutableWorkspaceContext = WorkspaceContext & { prefix: string };
 
 type WorkspaceSizeContext =
 	| MutableWorkspaceContext
-	| { prefix: string; versionedPaths?: string[]; sourceSizes: ReadonlyMap<string, number> };
+	| {
+			prefix: string;
+			versionedPaths?: string[];
+			sourceSizes: ReadonlyMap<string, number>;
+			session?: { path: string; size: number };
+	  };
 
 function sessionOverlay(context: WorkspaceSizeContext) {
-	if ('sourceSizes' in context) return;
+	if ('sourceSizes' in context) return context.session;
 	const { source } = context.detail;
 	if (source.type !== 'local') return;
 	const snapshot = currentPublication(source)?.session_snapshot;
@@ -348,6 +353,7 @@ export class NotebookWorkspaceService {
 				: {}),
 		};
 	}
+
 	private async criticalFiles(context: WorkspaceContext): Promise<WorkspaceFileItem[]> {
 		return Promise.all(
 			Array.from(context.publishedFiles, async ([relative, key]) => {
@@ -1230,7 +1236,7 @@ export class NotebookWorkspaceService {
 				if (item.path.startsWith(relativePrefix)) published.set(item.path, item.size!);
 			}
 		}
-		for await (const page of iterateBucketPages(this.bucket, { prefix })) {
+		for await (const page of workspacePages(this.bucket, prefix)) {
 			for (const object of page.objects) {
 				const path = object.key.slice(context.prefix.length);
 				if (underRoot(path, context.versionedPaths)) continue;
@@ -1243,27 +1249,46 @@ export class NotebookWorkspaceService {
 		for (const [path, size] of published) visit(path, size);
 	}
 
-	/** Under the mutation lease, count the proposed source pair instead of its old mirrors. */
 	async assertSourceCapacity(
 		prefix: string,
 		entry: string,
 		codeBytes: number,
 		depsBytes: number,
-		previousBytes: number,
-		tree?: { descriptor: { roots: string[] }; files: SupportingFiles },
+		{
+			previousBytes = 0,
+			tree,
+			sessionBytes,
+		}: {
+			previousBytes?: number;
+			tree?: SupportingTree;
+			sessionBytes?: number;
+		},
 	) {
 		this.checkFileSize(codeBytes);
 		this.checkFileSize(depsBytes);
 		assertSourceBufferLimit(codeBytes, depsBytes);
 		// Replacing the two source files can only increase workspace usage if their sum grows.
-		if (!tree && codeBytes + depsBytes <= previousBytes) return;
+		if (!tree && sessionBytes === undefined && codeBytes + depsBytes <= previousBytes) return;
+		if (sessionBytes !== undefined) {
+			this.checkFileSize(sessionBytes);
+			if (sessionBytes > WORKSPACE_BUFFER_LIMIT)
+				throw new ResourceExhaustedError('Session snapshot exceeds 64 MiB');
+		}
 		const sourceSizes = new Map([
 			[entry, codeBytes],
 			['pyproject.toml', depsBytes],
 		]);
 		for (const [path, bytes] of tree?.files ?? []) sourceSizes.set(path, bytes.length);
 		await this.assertCapacity(
-			{ prefix, sourceSizes, versionedPaths: tree?.descriptor.roots },
+			{
+				prefix,
+				sourceSizes,
+				versionedPaths: tree?.descriptor.roots,
+				session:
+					sessionBytes === undefined
+						? undefined
+						: { path: workspaceArtifactPaths(entry).session, size: sessionBytes },
+			},
 			0,
 			0,
 		);
