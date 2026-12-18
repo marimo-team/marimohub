@@ -4,7 +4,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserNotebookPage } from './BrowserNotebookPage';
 import { createBrowserRuntime } from '@marimo-hub/notebook-bridge/browser-host';
-import { loadBrowserSource, saveBrowserSource } from '@/api/browserRuntime';
+import { loadBrowserSource, saveBrowserSource, saveBrowserWorkspace } from '@/api/browserRuntime';
 
 vi.mock('@/api/hooks', () => ({
 	capabilitiesQueryOptions: () => ({
@@ -12,11 +12,16 @@ vi.mock('@/api/hooks', () => ({
 		queryFn: async () => ({ browser_runtime_url: 'https://{id}.runtime.example/' }),
 	}),
 }));
-vi.mock('@/api/browserRuntime', () => ({ loadBrowserSource: vi.fn(), saveBrowserSource: vi.fn() }));
+vi.mock('@/api/browserRuntime', () => ({
+	loadBrowserSource: vi.fn(),
+	saveBrowserSource: vi.fn(),
+	saveBrowserWorkspace: vi.fn(),
+}));
 vi.mock('@marimo-hub/notebook-bridge/browser-host', () => ({ createBrowserRuntime: vi.fn() }));
 const handle = {
 	save: vi.fn<() => Promise<void>>(),
 	download: vi.fn<() => Promise<void>>(),
+	downloadWorkspace: vi.fn<() => Promise<void>>(),
 	dispose: vi.fn(),
 };
 beforeEach(() => {
@@ -25,6 +30,8 @@ beforeEach(() => {
 		code: 'original',
 		title: 'Demo',
 		revision: '"one"',
+		workspaceRevision: 'start',
+		workspace: { entry: 'notebook.py', directories: [], files: [] },
 	});
 	vi.mocked(saveBrowserSource).mockResolvedValue('"two"');
 	handle.save.mockResolvedValue();
@@ -50,6 +57,11 @@ function mount(client = new QueryClient({ defaultOptions: { queries: { retry: fa
 	);
 	return router;
 }
+async function expectEditorClosed(destination: string) {
+	await screen.findByText(destination);
+	await waitFor(() => expect(handle.dispose).toHaveBeenCalledOnce());
+}
+
 describe('browser notebook page', () => {
 	it.each(['loading', 'error'] as const)(
 		'can leave a %s runtime without losing edits',
@@ -66,9 +78,8 @@ describe('browser notebook page', () => {
 			mount();
 			await waitFor(() => expect(createBrowserRuntime).toHaveBeenCalled());
 			fireEvent.click(screen.getByRole('button', { name: 'Back to project' }));
-			await screen.findByText('Project');
+			await expectEditorClosed('Project');
 			expect(handle.save).not.toHaveBeenCalled();
-			expect(handle.dispose).toHaveBeenCalled();
 		},
 	);
 
@@ -97,9 +108,8 @@ describe('browser notebook page', () => {
 		expect(handle.dispose).not.toHaveBeenCalled();
 		await act(() => router.navigate(-1));
 		fireEvent.click(await screen.findByRole('button', { name: 'Leave without saving' }));
-		await screen.findByText('Previous page');
+		await expectEditorClosed('Previous page');
 		expect(handle.save).not.toHaveBeenCalled();
-		expect(handle.dispose).toHaveBeenCalledOnce();
 	});
 
 	it('leaves directly when the final save reports clean in the same turn', async () => {
@@ -109,9 +119,8 @@ describe('browser notebook page', () => {
 		act(() => onState({ phase: 'ready', dirty: true }));
 		handle.save.mockImplementationOnce(async () => onState({ phase: 'ready', dirty: false }));
 		fireEvent.click(screen.getByRole('button', { name: 'Back to project' }));
-		await screen.findByText('Project');
+		await expectEditorClosed('Project');
 		expect(handle.save).toHaveBeenCalledOnce();
-		expect(handle.dispose).toHaveBeenCalledOnce();
 	});
 
 	it('uses the authenticated source and advances the precondition after each save', async () => {
@@ -123,6 +132,33 @@ describe('browser notebook page', () => {
 		await act(() => options.save('second'));
 		expect(saveBrowserSource).toHaveBeenNthCalledWith(1, 'p', 'n', 'first', '"one"');
 		expect(saveBrowserSource).toHaveBeenNthCalledWith(2, 'p', 'n', 'second', '"two"');
+	});
+	it('advances the correct preconditions across alternating file and source saves', async () => {
+		vi.mocked(saveBrowserWorkspace)
+			.mockResolvedValueOnce({ revision: '"files"', workspaceRevision: 'updated' })
+			.mockResolvedValueOnce({ revision: '"final"', workspaceRevision: 'last' });
+		mount();
+		await screen.findByText('Saved to Hub');
+		const { save } = vi.mocked(createBrowserRuntime).mock.calls[0][0];
+		const changes = { files: [], directories: ['empty'], removedDirectories: [], deleted: [] };
+		await act(() => save('first', changes));
+		await act(() => save('second'));
+		await act(() => save('third', { ...changes, directories: ['other'] }));
+		expect(saveBrowserWorkspace).toHaveBeenNthCalledWith(
+			1,
+			'p',
+			'n',
+			'first',
+			'"one"',
+			'start',
+			changes,
+		);
+		expect(saveBrowserSource).toHaveBeenCalledExactlyOnceWith('p', 'n', 'second', '"files"');
+		expect(saveBrowserWorkspace).toHaveBeenNthCalledWith(2, 'p', 'n', 'third', '"two"', 'updated', {
+			...changes,
+			directories: ['other'],
+		});
+		expect(createBrowserRuntime).toHaveBeenCalledOnce();
 	});
 	it('keeps the editor after failed save-and-stop and still offers download', async () => {
 		handle.save.mockRejectedValue(new Error('Source changed'));
@@ -189,9 +225,8 @@ describe('browser notebook page', () => {
 		await waitFor(() => expect(handle.download).toHaveBeenCalledOnce());
 		fireEvent.click(back);
 		fireEvent.click(await screen.findByRole('button', { name: 'Leave without saving' }));
-		await screen.findByText('Project');
+		await expectEditorClosed('Project');
 		expect(handle.save).not.toHaveBeenCalled();
-		expect(handle.dispose).toHaveBeenCalledOnce();
 	});
 
 	it('distinguishes download failure from a failed save', async () => {

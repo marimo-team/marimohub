@@ -24,6 +24,7 @@
 		"test:browser": "playwright test"
 	},
 	"dependencies": {
+		"@marimo-hub/core": "workspace:*",
 		"birpc": "4.2.0",
 		"zod": "catalog:"
 	},
