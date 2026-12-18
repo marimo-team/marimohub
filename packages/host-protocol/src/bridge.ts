@@ -20,8 +20,9 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 def discover(cfg):
-    from psutil import Process, Error, process_iter
-    # Exec commands do not inherit the environment injected into the marimo process.
+    from psutil import Error, process_iter
+    # The Linux lifecycle supervisor and its marimo child can have identical argv.
+    found_process = False
     for process in process_iter(["cmdline"]):
         if process.info["cmdline"] != cfg["server_args"]:
             continue
@@ -29,15 +30,22 @@ def discover(cfg):
             environment = process.environ()
         except Error:
             continue
+        found_process = True
+        # Exec commands do not inherit the environment injected into the marimo process.
         for key in ("HOME", "XDG_STATE_HOME"):
             if key in environment:
                 os.environ[key] = environment[key]
             else:
                 os.environ.pop(key, None)
-        server_pid = process.pid
-        break
-    else:
+        record = discover_record(cfg, process.pid)
+        if record is not None:
+            return record
+    if not found_process:
         raise RuntimeError("Host process unavailable")
+    raise RuntimeError("Host discovery unavailable")
+
+def discover_record(cfg, server_pid):
+    from psutil import Process, Error
     for path in (marimo_state_dir() / "hosts-v1").glob("*.json"):
         try:
             info = path.lstat()
@@ -59,7 +67,7 @@ def discover(cfg):
             return record
         except (OSError, ValueError, KeyError, TypeError, AttributeError, Error):
             continue
-    raise RuntimeError("Host discovery unavailable")
+    return None
 
 def events(response, snapshot=False):
     result, current, data, total = [], {}, [], 0

@@ -153,6 +153,51 @@ with tempfile.TemporaryDirectory() as directory:
 		},
 	);
 
+	it.each([
+		{ name: 'supervisor first', expected: 170 },
+		{ name: 'server first', serverFirst: true, expected: 170 },
+		{ name: 'separate state directories', otherSupervisorDir: true, expected: 170 },
+		{ name: 'stale server start time', started: 2000, expected: null },
+		{ name: 'record only in supervisor directory', otherServerDir: true, expected: null },
+	])('checks the discovery record for identical command lines ($name)', async (scenario) => {
+		const script = String.raw`
+import tempfile
+from datetime import timezone
+options = json.loads(sys.argv[1])
+args = ["python", "/tmp/marimo-bridge.py", "--quiet", "edit", "notebook.py", "--port", "2718"]
+cfg = {"port": 2718, "base_url": "/prefix", "server_args": args}
+with tempfile.TemporaryDirectory() as root:
+    state = Path(root) / "hosts-v1"
+    state.mkdir()
+    record = state / "host.json"
+    record.write_text(json.dumps({
+        "version": 1, "url": "http://127.0.0.1:2718/prefix/api/marimo/v1", "token": "server",
+        "process": {"pid": 170, "started_at": datetime.fromtimestamp(1000, timezone.utc).isoformat()},
+    }))
+    record.chmod(0o600)
+    other = str(Path(root) / "other")
+    def candidate(pid, directory):
+        return types.SimpleNamespace(pid=pid, info={"cmdline": args},
+                                     environ=lambda: {"XDG_STATE_HOME": directory})
+    supervisor = candidate(157, other if options.get("otherSupervisorDir") else root)
+    server = candidate(170, other if options.get("otherServerDir") else root)
+    processes = [server, supervisor] if options.get("serverFirst") else [supervisor, server]
+    psutil = types.ModuleType("psutil")
+    psutil.Error = OSError
+    psutil.process_iter = lambda attrs: processes
+    psutil.Process = lambda pid: types.SimpleNamespace(
+        create_time=lambda: options.get("started", 1000))
+    sys.modules["psutil"] = psutil
+    try:
+        print(discover(cfg)["process"]["pid"])
+    except RuntimeError as error:
+        assert str(error) == "Host discovery unavailable"
+        print("null")
+`;
+		const { stdout } = await runBridgeFixture(script, JSON.stringify(scenario));
+		expect(JSON.parse(stdout)).toBe(scenario.expected);
+	});
+
 	it('uses the server state directory, selects the exact notebook, and keeps bearer requests on loopback', async () => {
 		const script = String.raw`
 import tempfile, threading
