@@ -17,6 +17,11 @@ permissions: {}
 
 jobs:
   CLAAssistant:
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request &&
+       (github.event.comment.body == 'recheck' ||
+        github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA'))
     runs-on: ${{ vars.CI_RUNNER_SMALL || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
@@ -24,22 +29,31 @@ jobs:
       contents: read # signatures are written to marimo-team/cla-signers with the App token
       pull-requests: write
       statuses: write
+      id-token: write # required for Doppler OIDC
     # Write scopes on a pull_request_target job are safe only while nothing
     # here checks out or executes PR-controlled content. Don't add a checkout
     # or build step.
     steps:
-      - name: Generate app token
-        if: (github.event.comment.body == 'recheck' || github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA') || github.event_name == 'pull_request_target'
-        id: app-token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
+      - name: 🔐 Fetch Doppler secrets
+        uses: dopplerhq/secrets-fetch-action@451892f16195f9ac360e1a5bcbf0b5fd0e957534 # v2.0.0
+        id: secrets
         with:
-          app-id: ${{ vars.CLA_APP_ID }}
-          private-key: ${{ secrets.CLA_APP_PRIVATE_KEY }}
+          auth-method: oidc
+          doppler-identity-id: ${{ vars.DOPPLER_CLA_IDENTITY_ID }}
+          doppler-project: marimo-oss
+          doppler-config: ci_cla
+
+      - name: Generate app token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23lijHywlfGl8MbCLA # marimo-cla-bot (App ID 4346818)
+          private-key: ${{ steps.secrets.outputs.CLA_APP_PRIVATE_KEY }}
           owner: marimo-team
           repositories: cla-signers
+          permission-contents: write
 
       - name: 'CLA Assistant'
-        if: (github.event.comment.body == 'recheck' || github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA') || github.event_name == 'pull_request_target'
         # maintained fork of the archived contributor-assistant/github-action
         uses: iainmcgin/cla-github-action@0d27e5a16278d4adb6b0c4b92f08ad27b0a21dc8 # v3.2.0
         env:
@@ -50,7 +64,10 @@ jobs:
           path-to-document: 'https://marimo.io/cla'
           # branch should not be protected
           branch: 'main'
-          allowlist: bot*,copilot
+          allowlist: >-
+            github-actions[bot],marimo-github-maintenance-bot[bot],marimo-release-bot[bot],
+            renovate[bot],
+            copilot,Copilot
           remote-organization-name: marimo-team
           remote-repository-name: cla-signers
           lock-pullrequest-aftermerge: false
