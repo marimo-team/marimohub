@@ -566,7 +566,8 @@ export class JobRunner {
 		const workspacePrefix =
 			syncedPaths?.workspacePrefix ??
 			nb.workspaceAt(notebook.meta.workspace_generation).workspacePrefix;
-		const launchSource = resolveNotebookLaunchSource({
+		const launchSource = await resolveNotebookLaunchSource({
+			bucket,
 			entryNotebook,
 			workspacePrefix,
 			localVersion,
@@ -634,6 +635,8 @@ export class JobRunner {
 			workspaceLoadMode: 'copy-only' as const,
 			workspacePrefix,
 			workspaceOverlay: launchSource.workspaceOverlay,
+			versionedPaths:
+				notebook.source.type === 'local' ? notebook.source.versioned_paths : undefined,
 			workspaceRemovePaths: launchSource.workspaceRemovePaths,
 			...pullSourceGitOptions(notebook.source, syncedPaths, pinned?.root_path),
 			workspaceArchive: syncedPaths?.workspaceArchive,

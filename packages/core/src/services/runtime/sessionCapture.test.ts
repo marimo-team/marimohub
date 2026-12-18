@@ -75,8 +75,16 @@ afterEach(() => {
 async function coordinatorFixture(
 	sharing?: 'exclusive' | 'shared',
 	backgroundWork?: BackgroundWork,
+	versionedPaths?: string[],
 ) {
 	const env = await fixture();
+	if (versionedPaths)
+		await env.notebooks.updateNotebook(
+			env.project.id,
+			env.notebook.id,
+			{ versioned_paths: versionedPaths },
+			ACTOR,
+		);
 	const session = await env.sessions.createSession({
 		project_id: env.project.id,
 		notebook_id: env.notebook.id,
@@ -121,6 +129,32 @@ async function coordinatorFixture(
 }
 
 describe('capture preparation', () => {
+	it('reads a view-only edit from the paused workspace before a periodic save resumes', async () => {
+		const f = await coordinatorFixture(undefined, undefined, ['studio']);
+		const encode = (value: string) => new TextEncoder().encode(value);
+		const path = 'studio/report.json';
+		f.fs.set(path, encode('before'));
+		f.fs.set('checkpoint/notebook.py', encode('# original'));
+		f.prepare.mockResolvedValue({
+			token: 'checkpoint',
+			directory: '/workspace/checkpoint',
+			artifactSizes: { code: 10 },
+		});
+		f.resume.mockImplementation(async () => {
+			f.fs.set(path, encode('after'));
+		});
+		const result = await f.coordinator.capture(f.session, f.instance, {
+			trigger: 'sweep',
+			includeWorkspace: false,
+		});
+		expect(result.critical.status).toBe('durable');
+		expect(f.fs.get(path)).toEqual(encode('after'));
+		expect((await f.notebooks.workspace.read(f.project.id, f.notebook.id, path)).bytes).toEqual(
+			encode('before'),
+		);
+		expect(await f.bucket.head(f.nb.workspaceFile(path))).toBeNull();
+	});
+
 	it.each([true, false])(
 		'uses checkpoint sizes without listing and enforces bounded reads (failure: %s)',
 		async (fail) => {

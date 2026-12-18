@@ -3793,6 +3793,11 @@ components:
                 type:
                   type: string
                   const: local
+                versioned_paths:
+                  maxItems: 16
+                  type: array
+                  items:
+                    type: string
                 entry_notebook:
                   type: string
                 current_version_id:
@@ -3810,6 +3815,21 @@ components:
                       items:
                         type: object
                         properties:
+                          supporting:
+                            type: object
+                            properties:
+                              roots:
+                                minItems: 1
+                                maxItems: 16
+                                type: array
+                                items:
+                                  type: string
+                              sha256:
+                                type: string
+                                pattern: ^[a-f0-9]{64}$
+                            required:
+                              - roots
+                              - sha256
                           version_id:
                             type: string
                           content_updated_at:
@@ -6507,6 +6527,11 @@ components:
             type:
               type: string
               const: local
+            versioned_paths:
+              maxItems: 16
+              type: array
+              items:
+                type: string
             entry_notebook:
               type: string
             current_version_id:
@@ -6524,6 +6549,21 @@ components:
                   items:
                     type: object
                     properties:
+                      supporting:
+                        type: object
+                        properties:
+                          roots:
+                            minItems: 1
+                            maxItems: 16
+                            type: array
+                            items:
+                              type: string
+                          sha256:
+                            type: string
+                            pattern: ^[a-f0-9]{64}$
+                        required:
+                          - roots
+                          - sha256
                       version_id:
                         type: string
                       content_updated_at:

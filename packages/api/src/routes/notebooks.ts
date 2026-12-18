@@ -153,6 +153,7 @@ const UpdateGitSourceBody = z.object({
 });
 
 const UpdateNotebookBody = z.object({
+	versioned_paths: z.array(z.string().min(1)).min(1).max(16).optional(),
 	scheduling_metadata: SchedulingMetadataField,
 	title: z.string().min(1).optional(),
 	description: z.string().optional(),
@@ -783,6 +784,26 @@ const listWorkspaceEntries = createRoute({
 	},
 });
 
+const previewVersionedFolder = createRoute({
+	method: 'get',
+	path: '/projects/{pid}/notebooks/{nid}/workspace/version-preview',
+	operationId: 'notebooks.workspace.versionPreview',
+	tags: ['Notebooks'],
+	summary: 'List files that would enter version history',
+	request: { params: NotebookIdParam, query: z.object({ path: z.string().min(1) }) },
+	responses: {
+		200: jsonContent(
+			z.object({
+				success: z.literal(true),
+				data: z.object({ versioned_paths: z.array(z.string()), files: z.array(z.string()) }),
+			}),
+			'Current versioned folders and files to include',
+		),
+		...commonErrors(),
+		...errorResponses(400, 404, 409, 413),
+	},
+});
+
 const searchWorkspace = createRoute({
 	method: 'get',
 	path: '/projects/{pid}/notebooks/{nid}/workspace/search',
@@ -999,7 +1020,7 @@ async function workspaceMutation(
 ): Promise<WorkspaceMutationOptions> {
 	await workspaceState(c, pid, nid, true);
 	const { sessions } = c.get('deps').services;
-	return { assertMutable: () => assertNoEditSession(sessions, pid, nid) };
+	return { actor: c.get('user').id, assertMutable: () => assertNoEditSession(sessions, pid, nid) };
 }
 
 /** The raw file routes bypass the OpenAPI request parser, so validate by hand. */
@@ -1057,6 +1078,15 @@ app.openapi(listWorkspaceEntries, async (c) => {
 		},
 		200,
 	);
+});
+
+app.openapi(previewVersionedFolder, async (c) => {
+	const { pid, nid } = c.req.valid('param');
+	await workspaceState(c, pid, nid, true);
+	const data = await c
+		.get('deps')
+		.services.notebooks.workspace.previewVersionedFolder(pid, nid, c.req.valid('query').path);
+	return c.json({ success: true, data }, 200);
 });
 
 app.openapi(searchWorkspace, async (c) => {

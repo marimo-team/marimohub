@@ -121,11 +121,17 @@ function studioSaveGuidance({ session, source, canWriteWorkingBranch }: EditorNo
 	if (source?.type === 'git') {
 		return 'Commit and push the notebook and Studio view files before stopping this editor.';
 	}
+	if (
+		source?.versioned_paths?.length &&
+		(session.persistence_mode === 'workspace' || session.persistence_mode === 'source')
+	) {
+		return `Hub saves ${source.versioned_paths.map((root) => `${root}/`).join(', ')} with notebook versions. Check that your Studio view folder is included.`;
+	}
 	if (session.persistence_mode === 'workspace') {
 		return 'Hub tries to save Studio view files at stop, subject to workspace limits. Notebook versions exclude them.';
 	}
 	if (session.persistence_mode === 'source') {
-		return 'Studio view files are temporary. Export them before stopping this editor.';
+		return 'Studio view files are temporary. Export them before stopping, then choose Browse files → Versioned folders for future saves.';
 	}
 	return 'Export Studio view files before stopping this editor.';
 }

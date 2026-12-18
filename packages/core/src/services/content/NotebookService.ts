@@ -1,3 +1,12 @@
+import {
+	adoptFolders,
+	prepareSupporting,
+	readSupporting,
+	underRoot,
+	validateRoots,
+	writeSupporting,
+} from './supportingFiles';
+import type { SupportingFiles } from './supportingFiles';
 import { forEachConcurrentUntilFailure } from '../../async';
 import { ulid } from 'ulidx';
 import { NotebookAgentHistory } from '../runtime/NotebookAgentHistory';
@@ -191,6 +200,7 @@ export interface CreateNotebookInput extends NotebookCreateFields {
 }
 
 export interface UpdateNotebookInput {
+	versioned_paths?: string[];
 	title?: string;
 	description?: string;
 	code?: string;
@@ -232,6 +242,7 @@ export interface SessionArtifacts {
 }
 
 export interface CommitSessionInput extends SessionArtifacts {
+	supportingFiles?: SupportingFiles;
 	/** Serialized `EditorPage` captured from the live server for exactly this `code`. */
 	page?: string;
 }
@@ -417,6 +428,18 @@ export class NotebookService {
 			bucket,
 			{
 				getNotebook: (projectId, notebookId) => this.getNotebook(projectId, notebookId),
+				saveSupporting: async (projectId, notebookId, detail, actor, change, assertWritable) => {
+					await this.updateNotebookFrom(
+						detail,
+						projectId,
+						notebookId,
+						{ message: 'Edit versioned files' },
+						actor,
+						detail.meta.updated_at,
+						assertWritable,
+						{ changeFiles: change },
+					);
+				},
 				saveSourceFile: (projectId, notebookId, path, content, actor, assertWritable) =>
 					this.saveWorkspaceSourceFile(projectId, notebookId, path, content, actor, assertWritable),
 			},
@@ -701,7 +724,17 @@ export class NotebookService {
 		projectId: ProjectId,
 		notebookId: NotebookId,
 	): Promise<{ path: string; bytes: Uint8Array }[]> {
-		const { meta, source } = await this.getNotebook(projectId, notebookId);
+		return this.workspaceFilesFor(
+			projectId,
+			notebookId,
+			await this.getNotebook(projectId, notebookId),
+		);
+	}
+	private async workspaceFilesFor(
+		projectId: ProjectId,
+		notebookId: NotebookId,
+		{ meta, source }: NotebookDetail,
+	) {
 		const nb = paths.project(projectId).notebook(notebookId);
 		const { prefix, publishedFiles } = resolveNotebookWorkspace(
 			nb,
@@ -728,7 +761,12 @@ export class NotebookService {
 		for await (const page of iterateBucketPages(this.bucket, { prefix })) {
 			for (const { key, size } of page.objects) {
 				const path = key.slice(prefix.length);
-				if (path === hidden || isWorkspaceDirectoryMarkerPath(path) || publishedFiles.has(path))
+				if (
+					path === hidden ||
+					isWorkspaceDirectoryMarkerPath(path) ||
+					publishedFiles.has(path) ||
+					(source.type === 'local' && underRoot(path, source.versioned_paths))
+				)
 					continue;
 				reserve(size);
 				files.push({ key, size, path });
@@ -749,6 +787,17 @@ export class NotebookService {
 			reserve(object.size);
 			result.push({ path, bytes: await object.bytes() });
 		}
+		if (source.type === 'local' && source.versioned_paths) {
+			for (const [path, bytes] of await readSupporting(
+				this.bucket,
+				nb.version(source.current_version_id),
+				currentPublication(source)?.supporting,
+				this.workspace.limits,
+			)) {
+				reserve(bytes.length);
+				result.push({ path, bytes });
+			}
+		}
 		return result;
 	}
 
@@ -763,23 +812,24 @@ export class NotebookService {
 		actor: UserId,
 		requestedId?: NotebookId,
 	): Promise<NotebookMeta> {
-		return this.createNotebookWithLabels(
-			projectId,
-			input,
-			actor,
-			undefined,
-			undefined,
-			requestedId,
-		);
+		return this.createNotebookWithLabels(projectId, input, actor, { requestedId });
 	}
 
 	private async createNotebookWithLabels(
 		projectId: ProjectId,
 		input: CreateNotebookInput,
 		actor: UserId,
-		securityLabels?: ResourceSecurityLabels,
-		staging?: { notebookId: NotebookId; beforeWrite?: () => Promise<void> },
-		requestedId?: NotebookId,
+		{
+			securityLabels,
+			staging,
+			requestedId,
+			versionedPaths,
+		}: {
+			securityLabels?: ResourceSecurityLabels;
+			staging?: { notebookId: NotebookId; beforeWrite?: () => Promise<void> };
+			requestedId?: NotebookId;
+			versionedPaths?: string[];
+		},
 	): Promise<NotebookMeta> {
 		const notebookId =
 			requestedId === undefined
@@ -795,9 +845,24 @@ export class NotebookService {
 		let recoveryGeneration: string | undefined =
 			requestedId && streams.length > 0 ? ulid() : undefined;
 		const nb = paths.project(projectId).notebook(notebookId);
-		const initial: LocalPublicationVersion = { version_id: versionId };
+		const tree = versionedPaths
+			? await prepareSupporting(
+					versionedPaths,
+					new Map(
+						workspaceFiles
+							.filter((file) => underRoot(file.path, versionedPaths))
+							.map((file) => [file.path, file.bytes]),
+					),
+					this.workspace.limits,
+				)
+			: undefined;
+		const initial: LocalPublicationVersion = {
+			version_id: versionId,
+			supporting: tree?.descriptor,
+		};
 		const source = {
 			...localSource(versionId, input.entry_notebook),
+			versioned_paths: versionedPaths,
 			publication: { generation: crypto.randomUUID(), versions: [initial] },
 		};
 		if (requestedId) {
@@ -887,7 +952,7 @@ export class NotebookService {
 		};
 		const files: [string, string | Uint8Array][] = [
 			...workspaceFiles.map((file): [string, Uint8Array] => [
-				workspace.workspaceFile(file.path),
+				(tree?.files.has(file.path) ? ver : workspace).workspaceFile(file.path),
 				file.bytes,
 			]),
 			[nb.readme, readme],
@@ -897,6 +962,7 @@ export class NotebookService {
 			[ver.deps, input.deps ?? ''],
 			[ver.meta, JSON.stringify(version)],
 		];
+		if (tree) files.push([ver.workspaceManifest, tree.manifest]);
 		const append = () =>
 			this.catalog.appendNotebookEntry(
 				'notebook.create',
@@ -1004,9 +1070,8 @@ export class NotebookService {
 		actor: UserId,
 		beforeWrite?: () => Promise<void>,
 	): Promise<NotebookMeta> {
-		return this.createNotebookWithLabels(projectId, input, actor, undefined, {
-			notebookId,
-			beforeWrite,
+		return this.createNotebookWithLabels(projectId, input, actor, {
+			staging: { notebookId, beforeWrite },
 		});
 	}
 
@@ -1056,7 +1121,8 @@ export class NotebookService {
 		actor: UserId,
 		newTitle?: string,
 	): Promise<NotebookMeta> {
-		const { meta, readme, source } = await this.getNotebook(projectId, notebookId);
+		const detail = await this.getNotebook(projectId, notebookId);
+		const { meta, readme, source } = detail;
 		const nb = paths.project(projectId).notebook(notebookId);
 		const { codeKey, localDepsKey } = resolveNotebookWorkspace(
 			nb,
@@ -1067,6 +1133,20 @@ export class NotebookService {
 			this.readNotebookCode(notebookId, source, codeKey),
 			this.readDeps(localDepsKey),
 		]);
+
+		const local = source.type === 'local' ? source : undefined;
+		let workspaceFiles: CreateNotebookInput['workspaceFiles'];
+		if (local?.entry_notebook)
+			workspaceFiles = await this.workspaceFilesFor(projectId, notebookId, detail);
+		else if (local?.versioned_paths) {
+			const files = await readSupporting(
+				this.bucket,
+				nb.version(local.current_version_id),
+				currentPublication(local)?.supporting,
+				this.workspace.limits,
+			);
+			workspaceFiles = Array.from(files, ([path, bytes]) => ({ path, bytes }));
+		}
 
 		return this.createNotebookWithLabels(
 			projectId,
@@ -1082,15 +1162,11 @@ export class NotebookService {
 				app_base_image: meta.app_base_image,
 				compute_profile: meta.compute_profile,
 				app_compute_profile: meta.app_compute_profile,
-				...(source.type === 'local' && source.entry_notebook
-					? {
-							entry_notebook: source.entry_notebook,
-							workspaceFiles: await this.listWorkspaceFiles(projectId, notebookId),
-						}
-					: {}),
+				entry_notebook: local?.entry_notebook,
+				workspaceFiles,
 			},
 			actor,
-			meta.security_labels,
+			{ securityLabels: meta.security_labels, versionedPaths: local?.versioned_paths },
 		);
 	}
 
@@ -1234,7 +1310,12 @@ export class NotebookService {
 				assertWritable,
 			);
 		// Blob writes must share the read lease so content matches its update token.
-		if (input.code === undefined && input.deps === undefined && input.readme === undefined)
+		if (
+			input.code === undefined &&
+			input.deps === undefined &&
+			input.versioned_paths === undefined &&
+			input.readme === undefined
+		)
 			return update();
 		return this.workspace.withMutation(projectId, notebookId, {}, (lease) =>
 			update(lease.heartbeat),
@@ -1258,16 +1339,31 @@ export class NotebookService {
 		actor: UserId,
 		expectedVersion?: string,
 		assertWritable?: () => Promise<void>,
-		forceVersion = false,
+		{
+			forceVersion = false,
+			changeFiles,
+		}: {
+			forceVersion?: boolean;
+			changeFiles?: (files: SupportingFiles) => Promise<void> | void;
+		} = {},
 	): Promise<NotebookMeta> {
 		const { meta: existing } = detail;
 		let { source } = detail;
-		const updatingSource = input.code !== undefined || input.deps !== undefined;
+		const updatingSource =
+			input.code !== undefined ||
+			input.deps !== undefined ||
+			input.versioned_paths !== undefined ||
+			!!changeFiles;
 		const token =
 			source.type === 'local' && updatingSource
 				? await this.beginSessionCapture(projectId, notebookId)
 				: undefined;
 		if (token) {
+			if (
+				(changeFiles || input.versioned_paths) &&
+				source.current_version_id !== token.source.current_version_id
+			)
+				throw new ConflictError('Notebook changed while editing versioned files');
 			source = token.source;
 			const contentTime = token.versions.find(
 				(version) => version.version_id === token.source.current_version_id,
@@ -1294,11 +1390,38 @@ export class NotebookService {
 			updatingSource ? this.readNotebookCode(notebookId, source, codeKey) : undefined,
 			updatingSource ? this.readDeps(localDepsKey) : undefined,
 		]);
+		let tree: Awaited<ReturnType<typeof prepareSupporting>> | undefined;
 		let replacement: { code: string; deps: string } | undefined;
 		if (source.type === 'local' && currentCode !== undefined && currentDeps !== undefined) {
 			const code = input.code ?? currentCode;
 			const deps = input.deps ?? currentDeps;
-			let changed = forceVersion || code !== currentCode || deps !== currentDeps;
+			const previous = currentPublication(source)?.supporting;
+			const roots = input.versioned_paths
+				? validateRoots(input.versioned_paths, localEntryNotebook(source))
+				: source.versioned_paths;
+			if (roots) {
+				const currentRoots = source.versioned_paths ?? [];
+				if (currentRoots.some((root) => !roots.includes(root)))
+					throw new BadRequestError('Existing versioned folders must be retained');
+				const files = await readSupporting(
+					this.bucket,
+					nb.version(source.current_version_id),
+					previous,
+					this.workspace.limits,
+				);
+				const added = roots.filter((root) => !currentRoots.includes(root));
+				if (added.length > 0) {
+					const adopted = await adoptFolders(this.bucket, prefix!, added, this.workspace.limits);
+					for (const [path, bytes] of adopted) files.set(path, bytes);
+				}
+				await changeFiles?.(files);
+				tree = await prepareSupporting(roots, files, this.workspace.limits);
+			}
+			let changed =
+				forceVersion ||
+				code !== currentCode ||
+				deps !== currentDeps ||
+				JSON.stringify(previous) !== JSON.stringify(tree?.descriptor);
 			if (!changed) {
 				const version = nb.version(source.current_version_id);
 				const [stored, versionMeta] = await Promise.all([
@@ -1315,6 +1438,7 @@ export class NotebookService {
 					byteLength(code),
 					byteLength(deps),
 					byteLength(currentCode) + byteLength(currentDeps),
+					tree,
 				);
 				replacement = { code, deps };
 			}
@@ -1391,13 +1515,17 @@ export class NotebookService {
 
 			const ver = nb.version(versionId);
 			await assertWritable?.();
+			await writeSupporting(this.bucket, ver, tree);
 			await Promise.all([
 				this.bucket.put(ver.code, code, { onlyIfNotExists: true }),
 				this.bucket.put(ver.deps, deps, { onlyIfNotExists: true }),
 				this.bucket.put(ver.meta, JSON.stringify(version), { onlyIfNotExists: true }),
 			]);
 			// Some hosts create an empty notebook and seed it in a separate PATCH.
-			const publication: LocalPublicationVersion = { version_id: versionId };
+			const publication: LocalPublicationVersion = {
+				version_id: versionId,
+				supporting: tree?.descriptor,
+			};
 			if (
 				!forceVersion &&
 				currentCode === '' &&
@@ -1406,6 +1534,7 @@ export class NotebookService {
 				fitsEditorPageLimit(code)
 			)
 				publication.starter_sha256 = await sha256Hex(code);
+			if (tree) await assertWritable?.();
 			await publishLocalSource(this.bucket, token, versionId, [publication, ...token.versions]);
 
 			// Prune old versions after the new one is written. This is best-effort
@@ -1421,9 +1550,7 @@ export class NotebookService {
 	}
 
 	/**
-	 * Restore a prior version: read its stored code + deps and cut a NEW version
-	 * carrying them, leaving history intact (a restore is just another save). 404 if
-	 * the version folder does not exist under this notebook. Returns the updated meta.
+	 * A restore creates a version. Folders first tracked after the restored version keep their current contents. Returns the updated meta.
 	 */
 	async restoreVersion(
 		projectId: ProjectId,
@@ -1453,6 +1580,9 @@ export class NotebookService {
 
 		const code = decodeUtf8PreservingBom(await codeObj.bytes());
 		const deps = decodeUtf8PreservingBom(await depsObj.bytes());
+		const pinned = detail.source.publication?.versions.find(
+			(v) => v.version_id === versionId,
+		)?.supporting;
 		return this.workspace.withMutation(projectId, notebookId, {}, (lease) =>
 			this.updateNotebookFrom(
 				detail,
@@ -1462,7 +1592,22 @@ export class NotebookService {
 				actor,
 				detail.meta.updated_at,
 				lease.heartbeat,
-				true,
+				{
+					forceVersion: true,
+					changeFiles: pinned
+						? async (files) => {
+								for (const path of files.keys())
+									if (underRoot(path, pinned.roots)) files.delete(path);
+								for (const [path, bytes] of await readSupporting(
+									this.bucket,
+									ver,
+									pinned,
+									this.workspace.limits,
+								))
+									files.set(path, bytes);
+							}
+						: undefined,
+				},
 			),
 		);
 	}
@@ -1523,6 +1668,26 @@ export class NotebookService {
 			this.readVersionContents(current.code, current.deps),
 		);
 		const deps = input.deps ?? stored.deps;
+		if (source.versioned_paths && !input.supportingFiles)
+			throw new ConflictError('Versioned files were not captured');
+		const tree =
+			source.versioned_paths && input.supportingFiles
+				? await prepareSupporting(
+						source.versioned_paths,
+						input.supportingFiles,
+						this.workspace.limits,
+					)
+				: undefined;
+		if (tree)
+			await this.workspace.assertSourceCapacity(
+				nb.workspaceAt(token.workspaceGeneration).workspacePrefix,
+				localEntryNotebook(source),
+				byteLength(code),
+				byteLength(deps),
+				0,
+				tree,
+			);
+
 		const existingObjects = await telemetry.time('version_heads', () =>
 			Promise.all([current.code, current.deps, current.meta].map((key) => this.bucket.head(key))),
 		);
@@ -1530,7 +1695,8 @@ export class NotebookService {
 			!stored.complete ||
 			existingObjects.some((object) => !object) ||
 			input.code !== stored.code ||
-			deps !== stored.deps;
+			deps !== stored.deps ||
+			tree?.descriptor.sha256 !== currentPublication(source)?.supporting?.sha256;
 		const versionId = changed ? createVersionId() : source.current_version_id;
 		const ver = nb.version(versionId);
 		const previous = changed
@@ -1538,7 +1704,11 @@ export class NotebookService {
 			: token.versions.find((version) => version.version_id === versionId);
 		const now = new Date().toISOString();
 		const captureId = crypto.randomUUID();
-		const publication: LocalPublicationVersion = { ...previous, version_id: versionId };
+		const publication: LocalPublicationVersion = {
+			...previous,
+			version_id: versionId,
+			...(tree ? { supporting: tree.descriptor } : {}),
+		};
 		delete publication.starter_sha256;
 		if (changed) publication.content_updated_at = nextIsoTimestamp(meta.updated_at, now);
 		const html = this.htmlSnapshots ? input.html : undefined;
@@ -1598,6 +1768,7 @@ export class NotebookService {
 			}
 		}
 		if (changed) {
+			await writeSupporting(this.bucket, ver, tree);
 			await telemetry.time('version_upload', () =>
 				Promise.all([
 					this.bucket.put(ver.code, code, { onlyIfNotExists: true }),
@@ -2057,13 +2228,20 @@ export class NotebookService {
 					const removed = new Set(targets.map((prefix) => prefix.slice(versionsRoot.length, -1)));
 					const retained = token.versions.filter((item) => !removed.has(item.version_id));
 					const references = new Set<string>();
+					const trees: string[] = [];
 					for (const item of retained) {
 						const version = nb.version(item.version_id);
+						if (item.supporting) {
+							references.add(version.workspaceManifest);
+							trees.push(version.workspacePrefix);
+						}
 						for (const key of [version.code, version.deps, version.meta]) references.add(key);
 						for (const key of publicationArtifactKeys(projectId, notebookId, item))
 							references.add(key);
 					}
-					const garbage = candidates.filter((key) => !references.has(key));
+					const garbage = candidates.filter(
+						(key) => !references.has(key) && !trees.some((prefix) => key.startsWith(prefix)),
+					);
 					if (garbage.length === 0 && removed.size === 0) return;
 					await publishLocalSource(this.bucket, token, token.source.current_version_id, retained);
 					if (garbage.length > 0) await this.bucket.delete(garbage);

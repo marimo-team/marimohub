@@ -1,3 +1,4 @@
+import { readSupportingManifest } from '../content/supportingFiles';
 import { currentPublication, publicationArtifactKeys } from '../content/localPublication';
 import {
 	assertNoPendingNotebookMoves,
@@ -393,7 +394,22 @@ async function planProject({
 					requiredKeys.push(localDepsKey);
 					const capture = currentPublication(notebookSource);
 					if (!capture) issue(nb.source, 'error', 'Current notebook version is not published.');
-					else requiredKeys.push(...publicationArtifactKeys(projectId, notebookId, capture));
+					else {
+						requiredKeys.push(...publicationArtifactKeys(projectId, notebookId, capture));
+						if (capture.supporting) {
+							const version = nb.version(capture.version_id);
+							try {
+								const files = await readSupportingManifest(bucket, version, capture.supporting);
+								for (const file of files) requiredKeys.push(version.workspaceFile(file.path));
+							} catch {
+								issue(
+									version.workspaceManifest,
+									'error',
+									'Versioned file manifest is missing or invalid.',
+								);
+							}
+						}
+					}
 				}
 			} catch {
 				issue(nb.source, 'error', 'Notebook entry path is invalid.');

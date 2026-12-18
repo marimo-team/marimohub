@@ -144,6 +144,7 @@ export async function publishLocalSource(
 	const next: LocalSource = {
 		...token.source,
 		current_version_id: currentVersion,
+		versioned_paths: versions.find((v) => v.version_id === currentVersion)?.supporting?.roots,
 		publication: { generation: crypto.randomUUID(), versions },
 	};
 	try {

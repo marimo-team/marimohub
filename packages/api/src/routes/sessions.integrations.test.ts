@@ -401,6 +401,54 @@ describe('Session provisioning with integrations', () => {
 			mockRuntimeCapture();
 		}
 
+		it('versions Studio views in source mode and rejects unsafe or live configuration changes', async () => {
+			const path = `/projects/${pid}/notebooks/${nid}`;
+			const { request } = api(store);
+			await expectError(
+				await request('PATCH', path, { versioned_paths: ['../studio'] }),
+				400,
+				'BAD_REQUEST',
+			);
+			expect(
+				await expectOk(await request('GET', `${path}/workspace/version-preview?path=studio`)),
+			).toEqual({ versioned_paths: [], files: [] });
+			await expectOk(await request('PATCH', path, { versioned_paths: ['studio'] }));
+			expect(await expectOk(await request('GET', path))).toMatchObject({
+				source: { versioned_paths: ['studio'] },
+			});
+			const editor = await start();
+			await expectError(
+				await request('PATCH', path, { versioned_paths: ['studio', 'views'] }),
+				409,
+				'CONFLICT',
+			);
+			prepareCapture(editor.instance);
+			await expectOk(await editor.request('DELETE', editor.stop));
+			const app = await start({}, nid, 'app');
+			expect(app.view).toEqual(new TextEncoder().encode('dashboard'));
+			expect(app.calls.writeFile.some(({ path }) => path.startsWith(`/workspace/${cache}/`))).toBe(
+				false,
+			);
+		});
+
+		it('retains the editor on a failed versioned file read even without workspace persistence', async () => {
+			const { notebooks } = createServices(bucket);
+			await notebooks.updateNotebook(pid, nid, { versioned_paths: ['studio'] }, ACTOR);
+			const before = await notebooks.getNotebookSource(pid, nid);
+			const editor = await start();
+			prepareCapture(editor.instance);
+			vi.spyOn(editor.instance, 'listFiles').mockRejectedValue(new Error('Listing unavailable'));
+			await expectError(
+				await editor.request('DELETE', editor.stop),
+				409,
+				'SESSION_PERSISTENCE_REQUIRED',
+			);
+			expect(editor.calls.destroy).toBe(0);
+			expect((await notebooks.getNotebookSource(pid, nid)).current_version_id).toBe(
+				before.current_version_id,
+			);
+		});
+
 		it('allows retry after disabling an incompatible Studio version', async () => {
 			const reason = 'No solution found: marimo-studio requires marimo==0.25.2';
 			const failed = api(store, {

@@ -332,6 +332,12 @@ export function VersionHistoryDialog({
 									onChange={setCompareId}
 								/>
 							</div>
+							{detail?.source.type === 'local' && detail.source.versioned_paths?.length ? (
+								<p className="text-xs text-muted-foreground">
+									This comparison shows notebook code. Restoring also replaces files in folders
+									tracked by the selected version.
+								</p>
+							) : null}
 							<div className="min-h-0 flex-1">{diffPane()}</div>
 						</section>
 					</div>

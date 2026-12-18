@@ -1420,6 +1420,7 @@ export const NotebookMetaResponseSchema = z
 	.openapi('NotebookMeta');
 
 export const LocalSourceResponseSchema = z.object({
+	versioned_paths: z.array(z.string().min(1)).min(1).max(16).optional(),
 	type: z.literal('local'),
 	entry_notebook: z.string().optional(),
 	current_version_id: z.string(),

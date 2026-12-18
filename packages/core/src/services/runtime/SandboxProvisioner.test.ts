@@ -5003,7 +5003,7 @@ describe('SandboxProvisioner', () => {
 			const failingNotebooks = {
 				workspace: { limits: WORKSPACE_LIMITS },
 				getNotebook: async () => ({ meta: {}, source: makeLocalSource() }),
-				beginSessionCapture: async () => ({}),
+				beginSessionCapture: async () => ({ source: makeLocalSource() }),
 				commitSession: async () => {
 					throw new Error('commit boom');
 				},
@@ -5064,7 +5064,7 @@ describe('SandboxProvisioner', () => {
 			const failingNotebooks = {
 				workspace: { limits: WORKSPACE_LIMITS },
 				getNotebook: async () => ({ meta: {}, source: makeLocalSource() }),
-				beginSessionCapture: async () => ({}),
+				beginSessionCapture: async () => ({ source: makeLocalSource() }),
 				commitSession: async () => {
 					throw new Error('commit boom');
 				},

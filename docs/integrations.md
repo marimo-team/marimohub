@@ -1328,7 +1328,7 @@ Build the [sandbox image](./sandbox-image.md#build-the-maintained-image) with `-
 A mismatch prevents startup.
 
 ::: warning Save your views
-The `source` policy discards changes to local `studio/` files when the editor stops, except for folder imports.
+For local notebooks, include `studio/` or your custom view root in **Browse files → Versioned folders** before editing. Enabling Studio alone leaves workspace persistence unchanged.
 See [how to save and serve Studio views](./apps.md#use-marimo-studio).
 :::
 

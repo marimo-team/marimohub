@@ -4,12 +4,13 @@ Recovery uses the last successful save to the configured bucket. A lost sandbox 
 
 ## What is saved
 
-| Content                              | Persistence                                                                                  |
-| ------------------------------------ | -------------------------------------------------------------------------------------------- |
-| Notebook source and `pyproject.toml` | Saved periodically and before normal stop. Imported notebooks retain their entrypoint paths. |
-| HTML and session snapshots           | Saved when available. They may be stale; capture does not force a fresh export.              |
-| Generated files                      | Best effort at teardown in workspace mode. See [workspace saves](#workspace-saves).          |
-| Kernel memory                        | Not preserved. Recovery does not resume arbitrary Python objects or running computations.    |
+| Content                                 | Persistence                                                                                        |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Notebook source and `pyproject.toml`    | Saved periodically and before normal stop. Imported notebooks retain their entrypoint paths.       |
+| [Versioned folders](#versioned-folders) | Selected files are saved with the notebook, even when only a view changes.                         |
+| HTML and session snapshots              | Saved when available. They may be stale; capture does not force a fresh export.                    |
+| Generated files                         | Best effort at teardown in workspace mode.                See [workspace saves](#workspace-saves). |
+| Kernel memory                           | Not preserved. Recovery does not resume arbitrary Python objects or running computations.          |
 
 App, ephemeral, and remote-source sessions do not write edits back.
 See [configuration](./configuration.md) for workspace limits and exclusions.
@@ -19,12 +20,22 @@ The hub hides saved snapshots from snapshot URLs, workspace downloads, and file 
 While snapshots are disabled, moving or deleting a directory that contains one returns `409`.
 Re-enable snapshots to access retained copies. Source saves, session recovery, manual exports, and job outputs continue in either mode.
 
+### Versioned folders
+
+With the local editor stopped, choose **Browse files → Versioned folders**. Enter a workspace-relative folder such as `studio` or `reports/views`. Select **Preview files** and review the list before choosing **Include in versions and duplicates**. Readers can access current and future files in that folder, including hidden files. Keep credentials elsewhere.
+
+- Select up to 16 non-overlapping folders. Selections are permanent for the notebook. Changing the Studio integration or its view root leaves the selection intact.
+- Periodic saves, explicit saves and normal stops publish these files together with the entrypoint and `pyproject.toml`. A failed capture leaves the last complete version available. Fix the error and retry before stopping.
+- Apps, jobs and duplicates use the saved files. Restoring an older version replaces the folders it tracked, including deletions. Folders first selected later keep their current contents.
+- [Workspace limits](./editor-sessions.md#workspace-limits) apply, with a combined 64 MiB limit for selected files. Hub skips regenerable caches, `.git`, `__marimo__` and directories marked by `CACHEDIR.TAG`. A symlink or a cache tag that would hide a tracked file blocks the save.
+- In **Browse files**, direct edits, copies, moves and deletions inside versioned folders create versions. Use direct writes instead of resumable uploads. Only files are tracked. Copy and move stay within versioned folders.
+
 ### Workspace saves
 
 Set `MARIMOHUB_PERSIST_WORKSPACE` before starting the server.
 [Drain persistent editors](./operations.md#upgrades) before switching modes.
 
-- `source` saves only the entry notebook and `pyproject.toml`.
+- `source` saves the entry notebook, `pyproject.toml` and [versioned folders](#versioned-folders).
 - `workspace` (recommended) adds best-effort capture of other files at teardown,
   subject to [limits and exclusions](./editor-sessions.md#workspace-limits).
   Periodic saves, host protocol `/save` requests and version history exclude these files.

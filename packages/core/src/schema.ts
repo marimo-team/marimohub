@@ -656,6 +656,12 @@ export const PublicationArtifactSchema = z.object({
 });
 
 export const LocalPublicationVersionSchema = z.object({
+	supporting: z
+		.object({
+			roots: z.array(z.string()).min(1).max(16),
+			sha256: z.string().regex(/^[a-f0-9]{64}$/),
+		})
+		.optional(),
 	version_id: VersionIdSchema,
 	content_updated_at: utcTimestamp().optional(),
 	// The initial source or first seed of an empty notebook, before its first capture.
@@ -682,6 +688,7 @@ export const LocalSourceSchema = z.object({
 	// so loosening schema_version here does not weaken the discriminated union.
 	schema_version: SchemaVersionSchema,
 	type: z.literal('local'),
+	versioned_paths: z.array(z.string()).max(16).optional(),
 	entry_notebook: z.string().optional(),
 	current_version_id: VersionIdSchema,
 	publication: LocalPublicationSchema.optional(),

@@ -5091,6 +5091,13 @@
 						"required": false,
 						"value_type": "string",
 						"repeatable": false
+					},
+					{
+						"name": "versioned_paths",
+						"cli_name": "versioned-paths",
+						"required": false,
+						"value_type": "string",
+						"repeatable": true
 					}
 				]
 			},
@@ -5902,6 +5909,44 @@
 				{
 					"name": "query",
 					"cli_name": "query",
+					"in": "query",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
+			"id": "notebooks.workspace.versionPreview",
+			"command": ["notebooks", "workspace", "versionPreview"],
+			"method": "GET",
+			"path": "/api/v1/projects/{pid}/notebooks/{nid}/workspace/version-preview",
+			"summary": "List files that would enter version history",
+			"parameters": [
+				{
+					"name": "nid",
+					"cli_name": "nid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "path",
+					"cli_name": "path",
 					"in": "query",
 					"required": true,
 					"value_type": "string",

@@ -175,9 +175,11 @@ export class SessionCaptureCoordinator {
 				{
 					includeWorkspace: requiredWorkspaceDir !== undefined,
 					requiredWorkspaceDir,
-					workspaceProgress: requiredWorkspaceDir
-						? runtime.workspaceProgress(checkpoint.token, assertOwnership)
-						: undefined,
+					supportingWorkspaceDir: workdir,
+					workspaceProgress:
+						requiredWorkspaceDir || source.versioned_paths
+							? runtime.workspaceProgress(checkpoint.token, assertOwnership)
+							: undefined,
 					editorPage,
 					checkpointSizes: checkpoint.artifactSizes,
 					telemetry,
@@ -248,6 +250,7 @@ export class SessionCaptureCoordinator {
 									false,
 									undefined,
 									progress,
+									source.versioned_paths,
 								),
 						),
 					);

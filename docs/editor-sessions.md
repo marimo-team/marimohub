@@ -95,8 +95,7 @@ Folder imports always use [workspace capture](./persistence.md#workspace-saves).
 
 ## Browse and edit workspace files
 
-**Browse files** on a notebook page opens the workspace mirror that the
-sandbox mounts (`workspace/` in the bucket). Project editors can create, edit,
+**Browse files** shows the workspace with the latest saved source and [versioned folders](./persistence.md#versioned-folders). Project editors can create, edit,
 rename, copy, move, and delete files and directories there without starting a
 sandbox. Viewers can browse and download only.
 

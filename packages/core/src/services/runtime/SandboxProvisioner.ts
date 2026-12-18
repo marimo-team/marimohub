@@ -87,6 +87,7 @@ import {
 	captureWorkspace,
 	withWorkspaceCaptureLease,
 	loadWorkspaceOverlay,
+	captureSupportingFiles,
 	readSessionArtifacts,
 	sessionArtifactPaths,
 	restoreWorkspace,
@@ -416,6 +417,7 @@ export interface ProvisionOptions {
 	/** Overrides workspace files. Object restores include these files in the first batch. */
 	workspaceOverlay?: WorkspaceOverlay;
 	workspaceRemovePaths?: readonly string[];
+	versionedPaths?: readonly string[];
 	/** Pull-source Git metadata restored into `<workdir>/.git`. */
 	gitPrefix?: string;
 	/**
@@ -1620,7 +1622,9 @@ export class SandboxProvisioner {
 			workspacePrefix,
 			waitUntilReady,
 			prefetchBudget: this.prefetchBudget,
-			...(options.gitPrefix ? { excludeRelativeRoots: ['.git'] } : {}),
+			...(options.gitPrefix
+				? { excludeRelativeRoots: ['.git'] }
+				: { excludeRelativeRoots: options.versionedPaths }),
 		});
 		if (!options.gitPrefix) return load;
 		const gitPrefix = options.gitPrefix;
@@ -2122,6 +2126,7 @@ export class SandboxProvisioner {
 			publicationToken?: LocalPublicationToken;
 			/** For final captures, read extra files from the paused workdir outside the checkpoint. */
 			requiredWorkspaceDir?: string;
+			supportingWorkspaceDir?: string;
 			workspaceProgress?: () => Promise<void> | void;
 			/** A serialized editor page captured from the live server before the checkpoint. */
 			editorPage?: string;
@@ -2221,7 +2226,15 @@ export class SandboxProvisioner {
 					verified = undefined;
 				}
 			}
-			return { token, artifacts, verified };
+			const supportingFiles = await captureSupportingFiles(
+				sandbox,
+				bucket,
+				opts?.supportingWorkspaceDir ?? mountPath,
+				token,
+				notebooks.workspace.limits,
+				opts?.workspaceProgress,
+			);
+			return { token, artifacts: { ...artifacts, supportingFiles }, verified };
 		})();
 		// The optional workspace projection cannot mask a critical publication result.
 		const { commit, workspace } = await allSettled<{
@@ -2315,6 +2328,7 @@ export class SandboxProvisioner {
 								required,
 								required ? workspaceCheckpoint : undefined,
 								progress,
+								source.type === 'local' ? source.versioned_paths : undefined,
 							),
 					),
 				);
