@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest';
+// @ts-expect-error Node build script is intentionally executable without a TS loader.
+import * as build from './build.mjs';
+
+const { editorBindings, prepareAppSettings, prepareRuntimeHtml, prepareSaveWorker } = build;
+
+describe('browser runtime assets', () => {
+	it('rejects a partial export even when its version and module entry look correct', () => {
+		const incomplete =
+			'<script type="module" crossorigin src="./entry.js"></script><script>{"version": "0.25.2"}</script></body>';
+		expect(() => prepareRuntimeHtml(incomplete)).toThrow();
+	});
+
+	it('rejects unexpected upstream bundles instead of silently losing metadata', () => {
+		expect(() => editorBindings([])).toThrow('editor bindings');
+		expect(() => prepareAppSettings('different upstream code')).toThrow();
+		expect(() => prepareSaveWorker('different upstream code')).toThrow();
+		expect(() => prepareRuntimeHtml('<html>different version</html>')).toThrow();
+	});
+
+	it('embeds a runnable blank app for launches without source', () => {
+		const html = prepareRuntimeHtml(`<script type="module" crossorigin src="./entry.js"></script>
+			<script data-marimo="true">Object.defineProperty(window, "__MARIMO_EXPORT_CONTEXT__", {})</script>
+			<marimo-code>prior source</marimo-code>
+			<script>{"version": "0.25.2", "auto_instantiate": false, "autosave": "off"}</script></body>`);
+		const template = html.match(/<marimo-code hidden>(.*?)<\/marimo-code>/)?.[1];
+		expect(decodeURIComponent(template ?? '')).toContain('app = marimo.App()');
+		expect(html).not.toContain('prior source');
+	});
+
+	it('rejects a settings form with an ambiguous submission hook', () => {
+		const settings = 'await u({config:e}).then(()=>{n(e)}).catch(()=>{n(e)})';
+		expect(() => prepareAppSettings(settings)).toThrow();
+		expect(() => prepareAppSettings(`${settings}b.handleSubmit(w);b.handleSubmit(w)`)).toThrow();
+	});
+
+	it('initializes the save worker and supports updating notebook settings', () => {
+		const worker = prepareSaveWorker(
+			'nl=u({readFile:async e=>(await tl,se(self.pyodide.FS.readFile(e))),readNotebook:async()=>(await tl,U.readNotebook(self.pyodide)),saveNotebook:',
+		);
+		expect(worker).toContain('FS.writeFile(U.NOTEBOOK_FILENAME,e.code)');
+		expect(worker).toContain('save_app_config(json.loads(data))');
+	});
+});

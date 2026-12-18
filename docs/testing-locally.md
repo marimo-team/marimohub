@@ -165,6 +165,29 @@ Projects disappear after restart when you use the default memory storage. That
 is expected. Set `MARIMOHUB_DEV_PERSIST=true` for durable local state. Use a
 production storage configuration in a deployed environment.
 
+## Test browser compute locally
+
+To try [browser compute](./browser-runtime.md) without wildcard DNS or TLS,
+install `uv` and run the following from the repository root after installing
+the workspace dependencies.
+
+```bash
+pnpm wasm:build
+pnpm wasm:serve
+```
+
+Leave the static server running. In another terminal, start or restart the
+development stack with the runtime URL set.
+
+```bash
+MARIMOHUB_BROWSER_RUNTIME_URL=http://127.0.0.1:8771/ pnpm dev
+```
+
+Open the hub at `http://localhost:5175` and [verify a save](./browser-runtime.md#verify-a-save).
+Use different hostnames for the hub and the runtime because cookies can span
+ports on the same host. A fixed loopback runtime works only with a loopback hub.
+If you set `WASM_PORT` for the static server, update the runtime URL to match.
+
 ## MCP kernel integration tests
 
 These tests use a real marimo server to check headless startup, failure recovery,

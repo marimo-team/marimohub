@@ -3659,6 +3659,15 @@
 					"required": true,
 					"value_type": "string",
 					"repeatable": false
+				},
+				{
+					"name": "editor",
+					"cli_name": "editor",
+					"in": "query",
+					"required": false,
+					"description": "Require browser editing access and return the title and ETag for conditional saves.",
+					"value_type": "string",
+					"repeatable": false
 				}
 			],
 			"destructive": false,

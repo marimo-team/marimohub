@@ -43,7 +43,7 @@ Persistent edit sandboxes use a per-notebook editor claim. See
    session cookie.
 2. The SPA (served by the same server) calls the JSON API to browse and edit
    notebooks, which read/write the object store.
-3. Starting a notebook provisions a **kernel** via the compute adapter — a
+3. Starting a server session provisions a **kernel** via the compute adapter — a
    fresh, isolated sandbox running marimo. The notebook's source is copied in
    from storage.
 4. The browser reaches the kernel (embedded in a sandboxed iframe) one of two
@@ -56,6 +56,10 @@ Persistent edit sandboxes use a per-notebook editor claim. See
 6. On teardown, source (and optionally the whole workspace) is persisted back to
    storage. A single background maintenance loop reaps idle sessions and orphaned
    sandboxes.
+
+[Browser compute](/browser-runtime) runs the kernel in the editor's tab.
+The hub still checks permissions and stores notebook versions. No server
+sandbox or session is needed.
 
 ## The tiers you deploy
 

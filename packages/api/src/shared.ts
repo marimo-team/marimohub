@@ -1766,6 +1766,7 @@ export const CapabilitiesResponseSchema = z
 			.string()
 			.optional()
 			.describe('Public HTTPS marimo asset base or version template, when configured.'),
+		browser_runtime_url: z.string().optional().describe('Isolated browser WASM editor URL.'),
 		/**
 		 * How long the server waits for a kernel to come up before failing a
 		 * session start (MARIMOHUB_SANDBOX_STARTUP_TIMEOUT_SECONDS). Clients bound

@@ -75,6 +75,10 @@ const SnapshotPage = lazyRoute(async () => {
 	const module = await import('@/components/NotebookPage/SnapshotPage');
 	return { default: module.SnapshotPage };
 });
+const BrowserNotebookPage = lazyRoute(async () => {
+	const module = await import('@/components/NotebookPage/BrowserNotebookPage');
+	return { default: module.BrowserNotebookPage };
+});
 const JobsPage = lazyRoute(async () => {
 	const module = await import('@/components/Jobs/JobsPage');
 	return { default: module.JobsPage };
@@ -134,6 +138,7 @@ const fullScreenRoutes = [
 	},
 	// The last HTML snapshot, sandbox-free (no session is ever started).
 	{ path: '/projects/:pid/notebooks/:nid/snapshot', element: <SnapshotPage /> },
+	{ path: '/projects/:pid/notebooks/:nid/browser', element: <BrowserNotebookPage /> },
 	{ path: '/projects/:pid/notebooks/:nid/previews', element: <PreviewsPage /> },
 	{ path: '/projects/:pid/notebooks/:nid/previews/:previewId', element: <PreviewPage /> },
 ];

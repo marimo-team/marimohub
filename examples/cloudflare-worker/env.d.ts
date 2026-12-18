@@ -10,6 +10,7 @@ declare global {
 		MARIMOHUB_APP_MAX_VISITS_PER_SESSION?: string;
 		MARIMOHUB_APP_MAX_SESSIONS_PER_VERSION?: string;
 		MARIMOHUB_EDITOR_SANDBOX_SHARING?: 'shared' | 'exclusive';
+		MARIMOHUB_BROWSER_RUNTIME_URL?: string;
 		// Notebook jobs are off unless `on` (see docs/jobs.md).
 		MARIMOHUB_JOBS?: 'on' | 'off';
 		MARIMOHUB_SANDBOX_AUTH?: string;

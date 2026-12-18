@@ -532,17 +532,28 @@ const getNotebookContent = createRoute({
 	operationId: 'notebooks.content',
 	tags: ['Notebooks'],
 	summary: 'Get notebook code',
-	request: { params: NotebookIdParam },
+	request: {
+		params: NotebookIdParam,
+		query: z.object({
+			editor: z
+				.literal('browser')
+				.optional()
+				.describe(
+					'Require browser editing access and return the title and ETag for conditional saves.',
+				),
+		}),
+	},
 	responses: {
 		200: jsonContent(
 			z.object({
 				success: z.literal(true),
-				data: z.object({ code: z.string() }),
+				data: z.object({ code: z.string(), title: z.string().optional() }),
 			}),
 			'Notebook source code',
+			EtagResponseHeader.partial(),
 		),
 		...commonErrors(),
-		...errorResponses(404),
+		...errorResponses(403, 404, 409),
 	},
 });
 
@@ -1600,10 +1611,38 @@ app.openapi(getNotebookContent, async (c) => {
 	const { notebooks, projects } = deps.services;
 	const user = c.get('user');
 	const { pid, nid } = c.req.valid('param');
-	const project = await loadVisibleProject(projects, pid, user, deps);
-	const detail = await loadAuthorizedNotebook(deps, project, nid, user, 'project.read');
-	const code = await notebooks.getNotebookContent(pid, nid, detail.source);
-	return c.json({ success: true, data: { code } }, 200);
+	if (!c.req.valid('query').editor) {
+		const project = await loadVisibleProject(projects, pid, user, deps);
+		const detail = await loadAuthorizedNotebook(deps, project, nid, user, 'project.read');
+		const code = await notebooks.getNotebookContent(pid, nid, detail.source);
+		return c.json({ success: true, data: { code } }, 200);
+	}
+
+	if (!deps.sandbox.browserRuntimeUrl) throw new NotFoundError('Browser runtime is not enabled');
+	const project = await assertProjectRole(projects, pid, user, 'notebook.write', deps);
+	// PATCH advances metadata before publishing source. Read both under its lease.
+	const { code, meta } = await notebooks.workspace.withMutation(pid, nid, {}, async (lease) => {
+		const { source, meta } = await loadAuthorizedNotebook(
+			deps,
+			project,
+			nid,
+			user,
+			'notebook.write',
+		);
+		if (source.type !== 'local')
+			throw new ConflictError('Browser editing requires a local notebook');
+		if (meta.base_image || meta.runtime?.python_version || meta.runtime?.marimo_version)
+			throw new ConflictError(
+				'Browser editing uses its bundled Python and marimo versions, without a container image',
+			);
+		await assertNoEditSession(deps.services.sessions, pid, nid);
+		const code = await notebooks.getNotebookContent(pid, nid, source);
+		await lease.heartbeat();
+		return { code, meta };
+	});
+	c.header('ETag', etagFor(meta.updated_at));
+	c.header('Cache-Control', 'private, no-store');
+	return c.json({ success: true, data: { code, title: meta.title } }, 200);
 });
 
 /**

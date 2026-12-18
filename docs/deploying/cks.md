@@ -395,6 +395,65 @@ That's a complete deployment. Everything below is optional.
 
 ## Optional features
 
+### Browser compute
+
+You can offer **Edit in browser** alongside CoreWeave Sandboxes. A browser
+launch runs Python on the user's device. It uses neither a sandbox nor the
+runner's network policy or credentials.
+
+If you already [host the editor on Cloudflare](../browser-runtime.md#host-on-cloudflare)
+or another static host, add one entry under the existing `config` in
+`values.yaml`. Use your editor domain and keep the literal `{id}`.
+
+```yaml
+config:
+  MARIMOHUB_BROWSER_RUNTIME_URL: 'https://{id}.example.net/'
+```
+
+Keep the CoreWeave runner, template, and sandbox hostname unchanged. Repeat
+the [Helm upgrade in step 7](#_7-install-marimohub) and
+[verify a save](../browser-runtime.md#verify-a-save).
+
+::: details Host the static editor on CKS instead
+
+Use the [Traefik](https://docs.coreweave.com/products/cks/clusters/coreweave-charts/traefik)
+and [cert-manager](https://docs.coreweave.com/products/cks/clusters/coreweave-charts/cert-manager)
+installation from step 5. This option runs a small persistent web server on
+your cluster. Give it a dedicated wildcard hostname separate from the
+`*.sandbox` routes.
+
+[Build the editor](../browser-runtime.md#build-the-editor). From the repository
+root, package just the static files. Replace the image name with a registry
+your cluster can pull from and use a unique tag for each release.
+
+```bash
+IMAGE=registry.example.com/team/marimohub-browser:v1
+docker build --platform linux/amd64 -t "$IMAGE" -f - dist/browser-runtime <<'EOF'
+FROM nginx:alpine
+COPY . /usr/share/nginx/html/
+EOF
+docker push "$IMAGE"
+```
+
+For the first deployment, replace `<ORG-ID>` and run these commands. The
+Ingress requests a single wildcard certificate for all browser launches.
+
+```bash
+DOMAIN='wasm.<ORG-ID>-marimohub.coreweave.app'
+kubectl -n marimohub create deployment browser-runtime --image="$IMAGE"
+kubectl -n marimohub create service clusterip browser-runtime --tcp=80:80
+kubectl -n marimohub create ingress browser-runtime --class=traefik \
+  --annotation=cert-manager.io/cluster-issuer=letsencrypt-prod \
+  --rule="*.$DOMAIN/*=browser-runtime:80,tls=browser-runtime-tls"
+kubectl -n marimohub get certificate browser-runtime-tls
+```
+
+Once the certificate is ready, check that
+`curl -fsSI "https://check.$DOMAIN/browser-runtime.js"` returns HTTP 200.
+Use `https://{id}.wasm.<ORG-ID>-marimohub.coreweave.app/` as the runtime
+URL in the Helm configuration above, substituting the same organization ID.
+:::
+
 ### Pod Identity for the API and maintenance pods
 
 The CoreWeave Pod Identity Webhook supplies temporary CAIOS credentials through

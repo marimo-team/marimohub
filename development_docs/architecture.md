@@ -473,6 +473,10 @@ holds no server secrets and could be replaced by any other client.
   generated TypeScript client (`@marimo-hub/client`, from the OpenAPI doc) keeps
   it type-safe without importing any backend or entrypoint code.
 
+The [browser notebook runtime](./browser-runtime.md) runs in a separately
+hosted iframe. The SPA handles authorized source reads and conditional saves
+without creating a server session.
+
 ### 3.7 Domain Core (Services)
 
 The provider-agnostic heart that the ports serve. These services contain all the
@@ -846,7 +850,7 @@ packages/
   auth-dev/               dev-bypass authenticator (local only)
   ts-config/              shared tsconfig bases (+ vendored ts-reset)
   web/                    React SPA (frontend assets)
-  notebook-bridge/        in-notebook bridge that syncs paths and query params with the hub
+  notebook-bridge/        iframe transport, notebook navigation, and browser runtime persistence
   client/                 TypeScript API client generated from the OpenAPI doc
 apps/
   server/                 Node entrypoint for Docker / Kubernetes (@marimo-hub/server)

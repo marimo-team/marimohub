@@ -6,6 +6,7 @@ import { parseTheme } from '@marimo-hub/config/theme';
 import { hostsOverlap, normalizeHostname } from '@marimo-hub/core/host-isolation';
 import type { BackgroundWork } from '@marimo-hub/core/ports/background-work';
 import { parseAppPoolPolicy } from '@marimo-hub/config/app-pool';
+import { resolveBrowserRuntimeUrl } from '@marimo-hub/config/browser-runtime';
 import {
 	createApi,
 	DEFAULT_JOBS_CONFIG,
@@ -225,6 +226,10 @@ function createDeploymentDeps(env: Env): ApiDeps {
 		orgIntegrations: new OrgIntegrationsStore(integrationOptions),
 		sandbox: {
 			appBaseUrl: env.MARIMOHUB_APP_BASE_URL?.trim() || undefined,
+			browserRuntimeUrl: resolveBrowserRuntimeUrl({
+				MARIMOHUB_BROWSER_RUNTIME_URL: env.MARIMOHUB_BROWSER_RUNTIME_URL,
+				MARIMOHUB_APP_BASE_URL: env.MARIMOHUB_APP_BASE_URL,
+			}),
 			// Default: credential-less R2 binding mount (no endpoint/secrets) — the
 			// sandbox mounts the bucket by Worker binding name. Set R2_S3_ENDPOINT to
 			// mount an external S3-compatible bucket with credentials instead.

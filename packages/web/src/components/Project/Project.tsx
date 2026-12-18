@@ -20,6 +20,7 @@ import {
 	Camera,
 	ChevronDown,
 	Container,
+	Code2,
 	Copy,
 	Cpu,
 	Database,
@@ -486,7 +487,9 @@ function useProjectContent() {
 	};
 
 	const handleNotebookAction = (nb: NotebookEntry, key: string, stoppableEdit?: Session) => {
-		if (key === 'thumbnail') thumbnailModal.open(nb);
+		if (key === 'browser-edit') {
+			void navigate(`/projects/${pid}/notebooks/${nb.id}/browser`);
+		} else if (key === 'thumbnail') thumbnailModal.open(nb);
 		else if (key === 'tags') tagsModal.open(nb);
 		else if (key === 'rename') renameModal.open(nb);
 		else if (key === 'move') moveModal.open(nb);
@@ -545,6 +548,13 @@ function useProjectContent() {
 				{ id: 'move', can: canManage && !nb.moving, label: 'Move to project…', icon: FolderInput },
 			],
 			[
+				{
+					id: 'browser-edit',
+					can: canEdit && nb.source_type === 'local' && !!capabilities?.browser_runtime_url,
+					label: 'Edit in browser',
+					icon: Code2,
+					isDisabled: !!live?.edit || !!nb.moving,
+				},
 				{
 					id: 'stop-kernel',
 					can: !!live?.edit?.can?.stop,

@@ -10,6 +10,7 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./app-pool": "./src/appPool.ts",
+		"./browser-runtime": "./src/browserRuntime.ts",
 		"./compute-profiles": "./src/computeProfiles.ts",
 		"./session-defaults": "./src/sessionDefaults.ts",
 		"./sandbox-auth": "./src/sandboxAuth.ts",

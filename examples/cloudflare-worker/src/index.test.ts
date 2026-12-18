@@ -429,6 +429,35 @@ describe('Cloudflare Worker configuration', () => {
 
 	const baseEnv = makeEnv();
 
+	it('advertises browser compute only when the runtime is configured', async () => {
+		const disabled = await fetchApi(makeEnv());
+		expect(disabled.status).toBe(200);
+		expect(await disabled.json()).not.toHaveProperty('data.browser_runtime_url');
+
+		const enabled = await fetchApi({
+			...makeEnv(),
+			MARIMOHUB_BROWSER_RUNTIME_URL: 'https://{id}.example.net',
+		});
+		expect(enabled.status).toBe(200);
+		expect(await enabled.json()).toMatchObject({
+			data: { browser_runtime_url: 'https://{id}.example.net/' },
+		});
+	});
+
+	it.each([
+		'https://fixed.example.net/',
+		'https://{id}.hub.example.com/',
+		'http://localhost:8771/',
+	])('rejects an unsafe browser runtime URL %s', async (url) => {
+		const response = await fetchApi({
+			...makeEnv(),
+			MARIMOHUB_APP_BASE_URL: 'https://hub.example.com',
+			MARIMOHUB_BROWSER_RUNTIME_URL: url,
+		});
+		expect(response.status).toBe(500);
+		expect(await response.json()).toMatchObject({ error: { code: 'CONFIG_ERROR' } });
+	});
+
 	it('does not advertise previews without a source-control registry', async () => {
 		const response = await worker.fetch(
 			new Request('https://hub.example.com/api/v1/capabilities'),

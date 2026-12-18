@@ -499,6 +499,9 @@ components:
         marimo_asset_url:
           type: string
           description: Public HTTPS marimo asset base or version template, when configured.
+        browser_runtime_url:
+          type: string
+          description: Isolated browser WASM editor URL.
         sandbox_startup_timeout_seconds:
           type: number
         compute_profiles:
@@ -14010,9 +14013,32 @@ paths:
           required: true
           name: nid
           in: path
+        - schema:
+            type: string
+            enum:
+              - browser
+            description: Require browser editing access and return the title and ETag for
+              conditional saves.
+          required: false
+          description: Require browser editing access and return the title and ETag for
+            conditional saves.
+          name: editor
+          in: query
       responses:
         '200':
           description: Notebook source code
+          headers:
+            ETag:
+              schema:
+                type: string
+                description: Validator for the resource version. It may be weak (`W/`) when the
+                  response is compressed. Send it back unchanged as `If-Match`
+                  to guard a write.
+                example: '"2025-03-05T14:00:00Z"'
+              required: false
+              description: Validator for the resource version. It may be weak (`W/`) when the
+                response is compressed. Send it back unchanged as `If-Match` to
+                guard a write.
           content:
             application/json:
               schema:
@@ -14026,6 +14052,8 @@ paths:
                     type: object
                     properties:
                       code:
+                        type: string
+                      title:
                         type: string
                     required:
                       - code
@@ -14046,6 +14074,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
           content:
             application/json:
               schema:

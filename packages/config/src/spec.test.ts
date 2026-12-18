@@ -7,6 +7,7 @@ import type { ConfigVar } from './spec';
 
 // Files that read the env surface; scanned for MARIMOHUB_*/PORT literals.
 const WIRING_SOURCES = [
+	fileURLToPath(new URL('./browserRuntime.ts', import.meta.url)),
 	fileURLToPath(new URL('../../../apps/server/src/metadata-migrate-schema.ts', import.meta.url)),
 	fileURLToPath(new URL('../../../apps/server/src/metadata-inspect.ts', import.meta.url)),
 	fileURLToPath(new URL('./secretFiles.ts', import.meta.url)),

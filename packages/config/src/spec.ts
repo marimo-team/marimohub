@@ -697,6 +697,14 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						example: 'https://cdn.jsdelivr.net/npm/@marimo-team/frontend@{version}/dist',
 					},
 					{
+						id: 'MARIMOHUB_BROWSER_RUNTIME_URL',
+						name: 'Browser runtime URL',
+						description:
+							'Enable browser notebook editing with a separately hosted WASM frontend. Requires an HTTPS URL with an {id} subdomain for a fresh origin per launch. Fixed HTTP loopback is allowed for development. See docs/browser-runtime.md.',
+						example: 'https://{id}.wasm.example.com/',
+						optIn: true,
+					},
+					{
 						id: 'MARIMOHUB_SANDBOX_STARTUP_TIMEOUT_SECONDS',
 						name: 'Sandbox startup timeout (seconds)',
 						description:
