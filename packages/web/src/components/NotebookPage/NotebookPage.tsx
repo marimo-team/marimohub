@@ -106,31 +106,35 @@ function editorEndedPanel(ended: SessionEnded, endedBy?: string) {
 	};
 }
 
-function studioSaveGuidance(mode: Session['persistence_mode'], source?: NotebookDetail['source']) {
-	if (source?.type === 'git') {
-		return source.working_branch
+interface StudioNoticeProps {
+	session: Session;
+	source?: NotebookDetail['source'];
+	canWriteWorkingBranch: boolean;
+}
+
+function studioSaveGuidance({ session, source, canWriteWorkingBranch }: StudioNoticeProps) {
+	if (source?.type === 'git' && source.working_branch) {
+		return canWriteWorkingBranch
 			? 'Use Save to branch before stopping. Check that your Studio view files are included.'
-			: 'Commit and push the notebook and Studio view files before stopping this editor.';
+			: 'Branch saving is unavailable. Export the notebook and Studio view files before stopping this editor.';
 	}
-	if (mode === 'workspace') {
+	if (source?.type === 'git') {
+		return 'Commit and push the notebook and Studio view files before stopping this editor.';
+	}
+	if (session.persistence_mode === 'workspace') {
 		return 'Hub tries to save Studio view files at stop, subject to workspace limits. Notebook versions exclude them.';
 	}
-	if (mode === 'source') {
+	if (session.persistence_mode === 'source') {
 		return 'Studio view files are temporary. Export them before stopping this editor.';
 	}
 	return 'Export Studio view files before stopping this editor.';
 }
 
-function StudioNotice({
-	session,
-	source,
-}: {
-	session: Session;
-	source?: NotebookDetail['source'];
-}) {
+function StudioNotice(props: StudioNoticeProps) {
 	const [dismissed, setDismissed] = useState(false);
-	if (dismissed || !session.integrations?.some(({ kind }) => kind === 'marimo_studio')) return null;
-	const message = studioSaveGuidance(session.persistence_mode, source);
+	if (dismissed || !props.session.integrations?.some(({ kind }) => kind === 'marimo_studio'))
+		return null;
+	const message = studioSaveGuidance(props);
 	return (
 		<output className="flex items-center gap-1.5 border-b bg-amber-500/10 px-3 py-1 text-xs">
 			<AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-500" />
@@ -913,7 +917,12 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 			{(isRunning || showsSavedNotebook) && (
 				<>
 					{!isApp && isRunning && session && !session.ephemeral && (
-						<StudioNotice key={session.session_id} session={session} source={notebook?.source} />
+						<StudioNotice
+							key={session.session_id}
+							session={session}
+							source={notebook?.source}
+							canWriteWorkingBranch={canWriteWorkingBranch}
+						/>
 					)}
 					{session?.ephemeral && (
 						<div className="flex items-center gap-1.5 border-b bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">

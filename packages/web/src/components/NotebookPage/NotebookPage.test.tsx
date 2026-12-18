@@ -25,7 +25,6 @@ describe('Studio editor notice', () => {
 		['source', 'local', 'Studio view files are temporary'],
 		['workspace', 'local', 'Notebook versions exclude them'],
 		['none', 'git', 'Commit and push the notebook and Studio view files'],
-		['none', 'working branch', 'Use Save to branch before stopping'],
 		[undefined, 'local', 'Export Studio view files before stopping this editor.'],
 	] as const)(
 		'explains %s persistence for %s notebooks',
@@ -33,8 +32,7 @@ describe('Studio editor notice', () => {
 			const user = setupUser();
 			makeFetch({
 				role: 'editor',
-				sourceType: source === 'working branch' ? 'git' : source,
-				workingBranch: source === 'working branch',
+				sourceType: source,
 				session: runningSession({ integrations, persistence_mode }),
 			});
 			renderPage('edit');
@@ -46,6 +44,24 @@ describe('Studio editor notice', () => {
 			await user.click(dismiss);
 			expect(dismiss).not.toBeInTheDocument();
 			expect(screen.getByTitle('Forecast')).toBe(frame);
+		},
+	);
+
+	it.each([true, false])(
+		'matches the working branch action when writes are enabled=%s',
+		async (canWrite) => {
+			makeFetch({
+				role: 'editor',
+				sourceType: 'git',
+				workingBranch: true,
+				sourceControlProviders: canWrite ? ['github'] : [],
+				session: runningSession({ integrations, persistence_mode: 'none' }),
+			});
+			renderPage('edit');
+			await screen.findByRole('button', { name: 'Dismiss Studio notice' });
+			expect(!!screen.queryByRole('button', { name: 'Save to branch' })).toBe(canWrite);
+			expect(!!screen.queryByText(/Use Save to branch before stopping/)).toBe(canWrite);
+			expect(!!screen.queryByText(/Export the notebook and Studio view files/)).toBe(!canWrite);
 		},
 	);
 
