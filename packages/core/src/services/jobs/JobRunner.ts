@@ -1,4 +1,4 @@
-import { resolveSchedulingMetadata } from '../../ports/sandbox';
+import { resolveSchedulingMetadata } from '../../schedulingMetadata';
 import { timeoutError } from './runState';
 import type { NotebookBridgeRuntime } from '../../ports/notebookBridge';
 import { mergeSessionEnv } from '../runtime/sandboxEnvironment';

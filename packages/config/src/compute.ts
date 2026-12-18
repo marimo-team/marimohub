@@ -306,35 +306,29 @@ function rejectUnsupportedCoreWeaveVars(env: Env): void {
 	}
 }
 
-function kubernetesSetting<T>(
-	env: Env,
-	variable: string,
-	parse: (raw: string) => T,
-): T | undefined {
-	const raw = env[variable]?.trim();
-	if (!raw) return;
+function parseLabels(env: Env, key: string): Record<string, string> | undefined {
+	const entries: [string, string][] = [];
+	for (const pair of parseList(env[key]) ?? []) {
+		const eq = pair.indexOf('=');
+		const name = eq === -1 ? '' : pair.slice(0, eq).trim();
+		if (!name)
+			throw new ConfigError(`Invalid ${key} entry: ${pair} (expected key=value)`, {
+				variable: key,
+			});
+		entries.push([name, pair.slice(eq + 1).trim()]);
+	}
+	if (entries.length === 0) return undefined;
+	const out = Object.fromEntries(entries);
 	try {
-		return parse(raw);
+		validateLabels(out);
 	} catch (cause) {
-		const detail = cause instanceof Error ? cause.message : 'invalid setting';
-		throw new ConfigError(`Invalid ${variable}: ${detail}`, {
-			variable,
+		const detail = cause instanceof Error ? cause.message : 'invalid labels';
+		throw new ConfigError(`Invalid ${key} (${detail})`, {
+			variable: key,
 			docs: 'docs/setup/compute/kubernetes.md',
 		});
 	}
-}
-
-function parseLabels(raw: string): Record<string, string> | undefined {
-	const entries = parseList(raw)?.map((pair) => {
-		const eq = pair.indexOf('=');
-		const key = eq === -1 ? '' : pair.slice(0, eq).trim();
-		if (!key) throw new Error(`Invalid entry ${pair} (expected key=value)`);
-		return [key, pair.slice(eq + 1).trim()] as const;
-	});
-	if (!entries) return;
-	const labels = Object.fromEntries(entries);
-	validateLabels(labels);
-	return labels;
+	return out;
 }
 
 // Linux uids are unsigned 32-bit; Kubernetes rejects negatives at admission.
@@ -660,11 +654,20 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 				ports: parsePortRange(env.MARIMOHUB_COMPUTE_LOCAL_PORTS),
 			});
 		case 'kubernetes': {
-			const podTemplate = kubernetesSetting(
-				env,
-				'MARIMOHUB_COMPUTE_KUBERNETES_POD_TEMPLATE_FILE',
-				loadPodTemplateFile,
-			);
+			const templateKey = 'MARIMOHUB_COMPUTE_KUBERNETES_POD_TEMPLATE_FILE';
+			const templatePath = env[templateKey]?.trim();
+			let podTemplate;
+			if (templatePath) {
+				try {
+					podTemplate = loadPodTemplateFile(templatePath);
+				} catch (cause) {
+					const detail = cause instanceof Error ? cause.message : 'invalid pod template';
+					throw new ConfigError(`Invalid ${templateKey}: ${detail}`, {
+						variable: templateKey,
+						docs: 'docs/setup/compute/kubernetes.md',
+					});
+				}
+			}
 			// Native Kubernetes: a Pod + Service per session, with an Ingress added for
 			// subdomain exposure. Proxy exposure reaches the Service inside the cluster.
 			const resources = {
@@ -742,17 +745,23 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 					variable: 'MARIMOHUB_COMPUTE_KUBERNETES_CONTROL',
 					remediation: 'Use exec or http.',
 				});
-			const extraLabels = kubernetesSetting(
-				env,
-				'MARIMOHUB_COMPUTE_KUBERNETES_POD_LABELS',
-				parseLabels,
-			);
+			const extraLabels = parseLabels(env, 'MARIMOHUB_COMPUTE_KUBERNETES_POD_LABELS');
+			const policyKey = 'MARIMOHUB_COMPUTE_KUBERNETES_SCHEDULING_METADATA';
+			const policy = env[policyKey]?.trim();
+			let validateSchedulingMetadata;
+			if (policy) {
+				try {
+					validateSchedulingMetadata = schedulingValidator(policy, { extraLabels, podTemplate });
+				} catch (cause) {
+					const detail = cause instanceof Error ? cause.message : 'invalid scheduling policy';
+					throw new ConfigError(`Invalid ${policyKey}: ${detail}`, {
+						variable: policyKey,
+						docs: 'docs/setup/compute/kubernetes.md',
+					});
+				}
+			}
 			const provider = new KubernetesCompute({
-				validateSchedulingMetadata: kubernetesSetting(
-					env,
-					'MARIMOHUB_COMPUTE_KUBERNETES_SCHEDULING_METADATA',
-					(raw) => schedulingValidator(raw, { extraLabels, podTemplate }),
-				),
+				validateSchedulingMetadata,
 				control,
 				agentSecret: env.MARIMOHUB_COMPUTE_KUBERNETES_AGENT_SECRET,
 				podTemplate,

@@ -194,6 +194,25 @@ describe('session warm sandbox assignment', () => {
 		).toEqual(effective);
 	});
 
+	it('validates a notebook override independently of a revoked project default', async () => {
+		const w = await setup();
+		w.compute.validateSchedulingMetadata = vi.fn();
+		await w.patchScheduling('project', { labels: { queue: 'batch' } });
+		w.compute.validateSchedulingMetadata = ({ labels }) => {
+			if (labels?.queue === 'batch') throw new BadRequestError('Queue no longer approved');
+		};
+
+		const override = { annotations: { priority: 'normal' } };
+		await w.patchScheduling('notebook', override);
+		await expectError(await w.api.request('POST', w.path), 400, 'BAD_REQUEST');
+		expect(w.create).not.toHaveBeenCalled();
+
+		const replacement = { ...override, labels: { queue: 'interactive' } };
+		await w.patchScheduling('notebook', replacement);
+		const session = await expectCreatedSession(await w.api.request('POST', w.path));
+		expect(session.scheduling_metadata).toEqual(replacement);
+	});
+
 	it('rejects malformed or disallowed settings atomically and blocks per-session overrides', async () => {
 		const w = await setup();
 		const { request } = w.api;

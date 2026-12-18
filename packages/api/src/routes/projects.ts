@@ -15,7 +15,7 @@ import {
 	toPublicProject,
 	UserId,
 	ValidationError,
-	resolveSchedulingMetadata,
+	validateSchedulingMetadata,
 } from '@marimo-hub/core';
 import type {
 	AssignableRole,
@@ -509,7 +509,7 @@ app.openapi(updateProject, async (c) => {
 	const { pid } = c.req.valid('param');
 	const current = await assertProjectRole(projects, pid, user, 'project.update', deps);
 	const body = c.req.valid('json');
-	resolveSchedulingMetadata(deps.compute, body.scheduling_metadata);
+	validateSchedulingMetadata(deps.compute, body.scheduling_metadata);
 	const oldDefaultRole = current.default_role ?? 'inherit';
 	const defaultAccessChanged =
 		body.default_role !== undefined && body.default_role !== oldDefaultRole;

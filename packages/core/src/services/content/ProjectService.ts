@@ -12,7 +12,6 @@ import type { MigrationBatch, MigrationContext } from '../catalog/MigrationServi
 import { removeCompletedNotebookMove } from './notebookMoveRecord';
 import { ResumableUploads } from './ResumableUploads';
 import { cachedRead } from '../../async';
-import { patchField } from './metadataPatch';
 import { MetadataCache } from './metadataCache';
 import type { ReadConsistency } from './metadataCache';
 import { nextIsoTimestamp } from '../../utcDate';
@@ -554,9 +553,13 @@ export class ProjectService {
 						name: name ?? current.name,
 						description: input.description ?? current.description,
 						tags: input.tags ?? current.tags,
-						scheduling_metadata: patchField(current.scheduling_metadata, input.scheduling_metadata),
+						scheduling_metadata:
+							input.scheduling_metadata === null
+								? undefined
+								: (input.scheduling_metadata ?? current.scheduling_metadata),
 						default_role: input.default_role ?? current.default_role,
-						federation: patchField(current.federation, input.federation),
+						federation:
+							input.federation === undefined ? current.federation : (input.federation ?? undefined),
 						updated_at: nextIsoTimestamp(current.updated_at, new Date().toISOString()),
 					};
 				},

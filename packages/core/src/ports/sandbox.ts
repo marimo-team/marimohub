@@ -393,24 +393,20 @@ export interface SandboxStartupSnapshot extends SandboxStartupProgress {
 	observed: SandboxStartupPhase[];
 }
 
-export function resolveSchedulingMetadata(
+export function validateSchedulingMetadata(
 	provider: SandboxProvider,
-	defaults?: SchedulingMetadata | null,
-	overrides?: SchedulingMetadata,
-): SchedulingMetadata | undefined {
-	if (!defaults && !overrides) return;
-	const result: SchedulingMetadata = {};
-	for (const kind of ['labels', 'annotations'] as const) {
-		const entries = { ...defaults?.[kind], ...overrides?.[kind] };
-		if (Object.keys(entries).length > 0) result[kind] = entries;
-	}
-	if (!result.labels && !result.annotations) return;
+	metadata?: SchedulingMetadata | null,
+): void {
+	if (!metadata) return;
+	if (
+		Object.keys(metadata.labels ?? {}).length === 0 &&
+		Object.keys(metadata.annotations ?? {}).length === 0
+	)
+		return;
 	if (!provider.validateSchedulingMetadata) {
 		throw new BadRequestError('Scheduling metadata is disabled for this deployment');
 	}
-	// Recheck the effective policy at launch in case the operator revoked a value.
-	provider.validateSchedulingMetadata(result);
-	return result;
+	provider.validateSchedulingMetadata(metadata);
 }
 
 export interface CreateSandboxOptions {

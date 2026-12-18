@@ -56,7 +56,7 @@ import {
 	execResult,
 	listFilesFailure,
 	readFileFailure,
-	resolveSchedulingMetadata,
+	validateSchedulingMetadata,
 } from '@marimo-hub/core/ports/sandbox';
 export * from './shared';
 export { schedulingValidator } from './scheduling';
@@ -947,7 +947,9 @@ export class KubernetesCompute implements SandboxProvider {
 		existingOnly = false,
 	): SandboxInstance {
 		// Pod creation is lazy. Snapshot the approved values before returning to the caller.
-		const schedulingMetadata = resolveSchedulingMetadata(this, options?.schedulingMetadata);
+		const schedulingMetadata =
+			options?.schedulingMetadata && structuredClone(options.schedulingMetadata);
+		validateSchedulingMetadata(this, schedulingMetadata);
 		const profileResources = kubernetesProfileResources(options?.resources);
 		const config =
 			options?.image || profileResources

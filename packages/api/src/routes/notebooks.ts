@@ -21,7 +21,7 @@ import {
 	toPublicGitSource,
 	toPublicNotebookMeta,
 	ValidationError,
-	resolveSchedulingMetadata,
+	validateSchedulingMetadata,
 	toPublicSource,
 	toPublicVersion,
 	VersionId,
@@ -1672,7 +1672,7 @@ app.openapi(updateNotebook, async (c) => {
 	const app_base_image = checkBaseImage(deps.sandbox.images, body.app_base_image);
 	if (body.scheduling_metadata !== undefined) {
 		await assertProjectActionOn(project, user, 'project.update', deps);
-		resolveSchedulingMetadata(deps.compute, body.scheduling_metadata);
+		validateSchedulingMetadata(deps.compute, body.scheduling_metadata);
 	}
 	const compute_profile = checkComputeProfile(deps.sandbox, body.compute_profile);
 	const meta = await notebooks.updateNotebook(
