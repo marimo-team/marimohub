@@ -944,6 +944,106 @@ computeContract(
 	},
 );
 
+describe('agent capture', () => {
+	const directory = `/tmp/marimohub-bridge/${ID}/lifecycle`;
+	const prepare = { action: 'prepare', generation: 7 };
+	function lifecycleFixture() {
+		const instance = makeCompute(new FakeEcs()).create(ID, { reuse: false });
+		const request = vi
+			.mocked(fetch)
+			.mockResolvedValueOnce(Response.json({ protocolVersion: 2, lifecycle: true }));
+		const send = (path = directory, payload: Record<string, unknown> = prepare) =>
+			instance.requestLifecycle!(path, payload);
+		return { send, request };
+	}
+
+	it('authenticates with the task token and accepts an explicit fallback', async () => {
+		const { send, request } = lifecycleFixture();
+		request.mockResolvedValueOnce(Response.json({ fallback: true }));
+		expect(await send()).toBeUndefined();
+		const [url, init] = request.mock.calls[1];
+		expect(String(url)).toMatch(/\/lifecycle$/);
+		expect(new Headers(init?.headers).get('authorization')).toBe(
+			`Bearer ${deriveAgentToken(TOKEN, ID)}`,
+		);
+	});
+
+	it.each([
+		['disconnect', () => Promise.reject(new Error('disconnected'))],
+		['ambiguous reply', () => Response.json({ fallback: true, reply: 'invalid' })],
+		['oversized reply', () => Response.json({ reply: 'x'.repeat(1024 * 1024 + 1) })],
+	] as const)('never falls back after %s', async (_, response) => {
+		const { send, request } = lifecycleFixture();
+		request.mockImplementationOnce(async () => response());
+		await expect(send()).rejects.toThrow();
+		expect(request).toHaveBeenCalledTimes(2);
+	});
+
+	it('rejects a mismatched directory or oversized UTF-8 payload before dispatch', async () => {
+		const { send, request } = lifecycleFixture();
+		await expect(send('/other')).rejects.toThrow('CAPTURE_UNAVAILABLE');
+		await expect(send(directory, { ...prepare, entry: 'é'.repeat(32768) })).rejects.toThrow(
+			'CAPTURE_UNAVAILABLE',
+		);
+		expect(request).toHaveBeenCalledOnce();
+	});
+
+	it('reports an output limit for a truncated batch with exit code zero', async () => {
+		const instance = makeCompute(new FakeEcs()).create(ID, { reuse: false });
+		vi.mocked(fetch)
+			.mockResolvedValueOnce(Response.json({ protocolVersion: 2, shellExec: true }))
+			.mockResolvedValueOnce(
+				Response.json({
+					success: false,
+					exitCode: 0,
+					truncated: true,
+					stdout: '',
+					stderr: 'command output exceeds the agent limit',
+				}),
+			);
+		await instance.ready!();
+		const files = await instance.readFilesBounded!(['/a'], {
+			maxBytes: 1,
+			maxTotalBytes: 1,
+			timeoutMs: 1000,
+		});
+		expect(files).toMatchObject([{ success: false, error: { reason: 'output_limit' } }]);
+	});
+
+	it('batches artifacts within the requested shell output limit', async () => {
+		const instance = makeCompute(new FakeEcs()).create(ID, { reuse: false });
+		const request = vi.mocked(fetch);
+		request
+			.mockResolvedValueOnce(Response.json({ protocolVersion: 2, shellExec: true }))
+			.mockResolvedValueOnce(
+				Response.json({
+					success: true,
+					exitCode: 0,
+					stdout: '[{"index":0,"content":"YQ=="},{"index":1,"content":""}]',
+					stderr: '',
+				}),
+			);
+		expect(await instance.requestLifecycle!(directory, prepare)).toBeUndefined();
+		const files = await instance.readFilesBounded!(['/a', '/b'], {
+			maxBytes: 4,
+			maxTotalBytes: 4,
+			timeoutMs: 1000,
+		});
+		expect(files).toMatchObject([
+			{ success: true, content: 'YQ==' },
+			{ success: true, content: '' },
+		]);
+		expect(request).toHaveBeenCalledTimes(2);
+		const [url, init] = request.mock.calls[1];
+		expect(String(url)).toMatch(/\/shell$/);
+		expect(JSON.parse(String(init?.body))).toMatchObject({
+			login: true,
+			timeoutMs: 1000,
+			maxOutputBytes: 266,
+		});
+	});
+});
+
 describe('bounded file transport', () => {
 	it('cancels an agent response that exceeds the wire budget', async () => {
 		const instance = makeCompute(new FakeEcs()).create(ID, { reuse: false });

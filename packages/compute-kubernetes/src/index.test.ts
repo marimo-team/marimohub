@@ -1631,6 +1631,68 @@ describe('HTTP control', () => {
 	});
 	afterEach(() => vi.unstubAllGlobals());
 
+	it('uses the authenticated Pod agent for lifecycle requests and one bounded artifact batch', async () => {
+		const world = makeWorld({ bootInfo });
+		request
+			.mockResolvedValueOnce(Response.json({ ...healthy, lifecycle: true }))
+			.mockResolvedValueOnce(Response.json({ reply: '{"ok":true}' }))
+			.mockResolvedValueOnce(
+				Response.json({
+					exitCode: 0,
+					stdout: '[{"index":0,"content":"YQ=="},{"index":1,"reason":"not_found"}]',
+					stderr: '',
+				}),
+			);
+		const instance = makeCompute(world, config).create(SANDBOX_ID);
+		const directory = `/tmp/marimohub-bridge/${SANDBOX_ID}/lifecycle`;
+		expect(await instance.requestLifecycle!(directory, { action: 'status' })).toBe('{"ok":true}');
+		const files = await instance.readFilesBounded!(['/a', '/b'], {
+			maxBytes: 4,
+			maxTotalBytes: 4,
+			timeoutMs: 1000,
+		});
+		expect(files).toMatchObject([
+			{ success: true, content: 'YQ==' },
+			{ success: false, error: { code: 'NOT_FOUND' } },
+		]);
+		expect(request.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+			'/health',
+			'/lifecycle',
+			'/shell',
+		]);
+		const [url, init] = request.mock.calls[1];
+		expect(url).toBe('https://10.0.0.1:2717/lifecycle');
+		expect(new Headers(init?.headers).get('authorization')).toEqual(
+			new Headers(request.mock.calls[0][1]?.headers).get('authorization'),
+		);
+		expect(JSON.parse(String(init?.body))).toEqual({
+			sandboxId: SANDBOX_ID,
+			request: { action: 'status' },
+		});
+		expect(world.execCalls).toEqual([]);
+	});
+
+	it.each([401, 404, 502])('does not replay a lifecycle request after HTTP %s', async (status) => {
+		const world = makeWorld({ bootInfo });
+		const instance = makeCompute(world, config).create(SANDBOX_ID);
+		request
+			.mockResolvedValueOnce(Response.json({ ...healthy, lifecycle: true }))
+			.mockResolvedValueOnce(Response.json({ fallback: true }, { status }));
+		const directory = `/tmp/marimohub-bridge/${SANDBOX_ID}/lifecycle`;
+		await expect(
+			instance.requestLifecycle!(directory, { action: 'commit-stop', token: crypto.randomUUID() }),
+		).rejects.toMatchObject({ status });
+		expect(request).toHaveBeenCalledTimes(2);
+		expect(world.execCalls).toEqual([]);
+	});
+
+	it('skips native lifecycle dispatch when the Pod agent lacks support', async () => {
+		request.mockResolvedValueOnce(Response.json(healthy));
+		const instance = makeCompute(makeWorld({ bootInfo }), config).create(SANDBOX_ID);
+		expect(await instance.requestLifecycle!('/dir', { action: 'status' })).toBeUndefined();
+		expect(request).toHaveBeenCalledOnce();
+	});
+
 	it('creates a Pod token while pending and uses the private HTTP endpoint after reconnect', async () => {
 		const world = makeWorld({
 			phase: 'Pending',
@@ -1759,7 +1821,7 @@ describe('HTTP control', () => {
 		['missing stderr', () => Response.json({ stdout: '', exitCode: 0 }), /invalid.*result/i],
 		[
 			'truncated output',
-			() => Response.json({ stdout: '', stderr: '', exitCode: 0, truncated: true }),
+			() => Response.json({ success: false, stdout: '', stderr: '', exitCode: 0, truncated: true }),
 			/byte limit/,
 		],
 		[
