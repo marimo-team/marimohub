@@ -81,57 +81,60 @@ observed generation. Periodic capture also reconciles edits without save hints.
 
 ## Publication and runtime recovery
 
-`NotebookService.prepareSessionCapture` validates notebook metadata and reads the source head once, without loading the README.
-Remote sources need no capture. Local sources return a publication token from that source observation.
-The coordinator acquires the token before ownership checks and runtime reads. Publication uses the token's ETag to reject stale captures.
+Remote sources need no capture. For local sources, `NotebookService.prepareSessionCapture`
+validates metadata and reads the source head once, before ownership checks and runtime
+reads. The head's ETag rejects stale captures. Ownership transfer invalidates old tokens
+before admitting a successor.
 
-NotebookService is the sole writer of local `source.json` publication heads.
-It stages immutable code, dependencies, and capture sidecars, then publishes their
-references with one ETag CAS. Every successful capture advances the generation,
-including captures with unchanged bytes. Ownership transfer fences old tokens before
-admitting a successor. Readers, restore, export, and search use the published references.
-Workspace files are projections. GC lists candidates before its publication barrier
-and preserves all retained or pinned references.
+Only `NotebookService` writes local `source.json` heads. It stages immutable code,
+dependencies and sidecars, then publishes their references with one ETag compare-and-swap.
+Each successful capture advances the generation even when the bytes match. Readers,
+restore, export and search use those references. Workspace files are projections.
+GC lists candidates before its publication barrier and preserves retained and pinned references.
 
-The capture adapter supports the marimo versions listed in
-[Session stop and recovery](../docs/operations.md#session-stop-and-recovery).
-The Linux supervisor runs outside the frozen writer tree. Prepare drains accepted
-mutations and pauses the marimo process tree. A checkpoint expires after 60 seconds.
-During a required workspace copy, transfer progress can renew the pause after an
-ownership check, up to ten minutes from prepare. Stalled transfers cannot renew it.
-On expiry or abort, the capture fails and the processes resume.
-Periodic snapshots, proxy save hints, and host `/save` pause the tree only while they read
-the checkpoint artifacts. The tree resumes before any bucket or catalog write.
-A stop capture keeps the tree paused through publication until the stop commits.
-Commit-stop rejects expired tokens and durably prevents resume before stopping writers.
-If the supervisor dies, recovery resumes an uncommitted checkpoint and disables capture
-until the runtime is replaced. Committed checkpoints never resume.
+### Capture transport
 
-A stop retry checks the recorded token against the runtime. A matching paused
-checkpoint can still commit. A conflicting live response blocks cleanup and a
-status timeout leaves the stop pending.
+Local sandboxes use the supervisor socket directly. Fargate and Kubernetes HTTP control
+use the authenticated agent's `/lifecycle` endpoint when `/health` advertises `lifecycle: true`.
+The agent checks runtime support on every request.
 
-If the bridge reports `CAPTURE_UNAVAILABLE` with unknown runtime state, the Hub
-can continue cleanup when it has already recorded stopped writers. Otherwise,
-a sandbox that still exists requires a matching supervisor receipt (`stop.json`).
-The Hub checks the durable capture time, version and absence of dirty saves in
-the same conditional write that authorizes cleanup. Visible source alone is
-insufficient. Missing or unreadable receipts leave the stop pending.
+The bounded Python client can take over only **before dispatch**. After a lost reply,
+the hub checks the checkpoint token or stop receipt before deciding how to recover.
 
-If the provider confirms the sandbox is gone, the Hub fences publication and
-releases ownership. An asynchronous delete alone does not confirm reclamation.
+### Writer pause and recovery
 
-For the deployment and backup rules, see
+The Linux supervisor runs outside the writer tree. It drains admitted mutations and
+pauses writers for checkpoint creation. Background saves resume writers after reading
+artifacts, before publication. Stop holds the pause through publication.
+
+Checkpoints expire after 60 seconds. Only active workspace transfers with confirmed
+ownership can extend the pause, up to ten minutes from prepare. Expiry or abort resumes
+writers. Commit-stop rejects expired tokens and records the stop before killing writers.
+If the supervisor dies, recovery resumes only uncommitted checkpoints and disables
+capture until the runtime is replaced.
+
+A stop retry can commit a paused checkpoint with a matching token. A conflicting reply
+blocks cleanup. A status timeout leaves the stop pending.
+
+If `CAPTURE_UNAVAILABLE` leaves runtime state unknown, cleanup requires a recorded
+writer stop or a matching supervisor receipt (`stop.json`). The conditional write that
+authorizes cleanup checks the durable capture time, version and absence of dirty saves.
+Visible source alone is insufficient.
+
+Provider confirmation that the sandbox is gone lets the hub fence publication and
+release ownership. An asynchronous delete alone cannot confirm reclamation.
+
+For supported marimo versions, deployment and backup rules, see
 [Session stop and recovery](../docs/operations.md#session-stop-and-recovery).
 
 ## Workspace transfers
 
-Capture takes the notebook workspace mutation lease before reading the mirror. A
-required capture keeps at most two sandbox read commands active. On CoreWeave and
-container sandboxes each command reads up to 256 paths within a 32 KiB quoted
-argument and 8 MiB decoded payload. Up to three batches per sandbox and four per
-controller can be in flight, with eight uploads per batch. Larger files use a
-separate limit of two transfers per sandbox and four per controller.
+Required workspace capture holds the mutation lease and runs at most two read commands at a time.
+Workspace batches fit a 32 KiB quoted argument and 8 MiB of decoded data. CoreWeave and
+container sandboxes batch up to 256 paths. Kubernetes and Fargate agents with shell
+support batch up to 16. Up to three batches per sandbox and four per controller can be in flight,
+with eight uploads per batch. Larger files use a separate limit of two transfers per
+sandbox and four per controller.
 
 Capture hashes file contents on every stop. The optional capture index binds each
 digest to the workspace prefix, path, size and current storage ETag. A failed
@@ -179,6 +182,7 @@ Capture histograms use the `sessions.capture.` prefix:
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `queue_wait_ms`                           | Proxy task admission to dispatch, including coalescing and retry delays.                                                          |
 | `phase_ms`                                | Operation duration, labelled by `phase` and `outcome`, including failures.                                                        |
+| `transport_operations`                    | One sample per lifecycle attempt, labelled by `transport` (`native` or `exec`). Fallback records both attempts.                   |
 | `artifact_bytes`                          | UTF-8 artifact payload size, labelled by `artifact`.                                                                              |
 | `uploaded_bytes`                          | Successfully uploaded payload size, labelled by `artifact`. Unchanged artifacts emit no sample.                                   |
 | `source_visible_ms`                       | Capture start to confirmed source-head publication.                                                                               |
@@ -186,10 +190,13 @@ Capture histograms use the `sessions.capture.` prefix:
 | `source_visible_lag_ms`, `durable_lag_ms` | The same endpoints measured from the observed save acknowledgement, including queue delay. Requires a dirty-save acknowledgement. |
 | `total_ms`                                | Full capture duration, including workspace work and resume, labelled by critical `status` and `mode` (`background` or `stop`).    |
 
-`runtime_prepare` includes pause and checkpoint creation. `source_publish` includes the
-receipt on transactional backends. These captures record durability at commit, before later metadata and catalog work.
-Retirement emits `runtime_commit-stop` and `destroy` phases.
-Nested phases overlap; do not sum their durations. Byte metrics exclude transport overhead.
+Compare `transport_native` and `transport_exec` with `artifact_read` and `publication`.
+Transport times include runtime work such as checkpoint creation. Do not sum overlapping
+phases. Byte metrics exclude transport overhead.
+
+Transactional backends record durability at commit. `source_publish` includes the receipt
+and excludes later metadata and catalog work. Retirement emits `runtime_commit-stop` and
+`destroy` phases.
 
 Save responses remain asynchronous and do not guarantee durability. Unchanged captures still
 advance the source fence. Metric labels exclude notebook contents and runtime error messages.

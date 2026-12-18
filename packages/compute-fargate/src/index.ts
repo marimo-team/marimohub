@@ -1,9 +1,15 @@
 import { chunk } from '@marimo-hub/core/batching';
-import { requestSandboxAgent } from '@marimo-hub/compute-commons/agent';
+import {
+	requestAgentLifecycle,
+	requestAgentShell,
+	requestSandboxAgent,
+} from '@marimo-hub/compute-commons/agent';
+import type { AgentTarget } from '@marimo-hub/compute-commons/agent';
 import { validateAgentSecret } from '@marimo-hub/compute-commons/node';
 import { randomUUID } from 'node:crypto';
 import {
 	readBoundedFile,
+	readBoundedFiles,
 	AgentHttpError,
 	agentResponseBudget,
 	validateOutputBudget,
@@ -17,6 +23,7 @@ import {
 } from '@marimo-hub/compute-commons';
 import type {
 	BoundedReadOptions,
+	BoundedBatchReadOptions,
 	ComputeResources,
 	ExecOptions,
 	ExecResult,
@@ -40,6 +47,7 @@ import type {
 } from '@marimo-hub/core/ports/sandbox';
 import { sleep } from '@marimo-hub/core/duration';
 import { isRecord } from '@marimo-hub/core/validation';
+import { NotFoundError } from '@marimo-hub/core/errors';
 import { SandboxId } from '@marimo-hub/core/ids';
 import { execResult, listFilesFailure, readFileFailure } from '@marimo-hub/core/ports/sandbox';
 import { createFargateClient } from './client';
@@ -230,6 +238,8 @@ class FargateSandboxInstance implements SandboxInstance {
 	private readonly env: Record<string, string> = {};
 	private ensurePromise?: Promise<void>;
 	private handle?: FargateTaskHandle;
+	private supportsLifecycle = false;
+	readFilesBounded?: SandboxInstance['readFilesBounded'];
 	private timings: { create?: number; boot?: number } = {};
 	private readonly clientToken: string;
 
@@ -292,7 +302,7 @@ class FargateSandboxInstance implements SandboxInstance {
 		}
 		if (!task) {
 			if (this.options.connectExisting) {
-				throw new Error(`Fargate sandbox ${this.id} is missing or stopped`);
+				throw new NotFoundError(`Fargate sandbox ${this.id} is missing or stopped`);
 			}
 			const resolved = await this.resolver.resolve(this.options.imageKey ?? this.config.imageKey);
 			containerName = resolved.containerName;
@@ -435,6 +445,20 @@ class FargateSandboxInstance implements SandboxInstance {
 				`Fargate sandbox agent protocol ${String(protocol)} is incompatible with hub protocol ${FARGATE_PROTOCOL_VERSION}`,
 			);
 		}
+		this.supportsLifecycle = body.lifecycle === true;
+		this.readFilesBounded = body.shellExec === true ? this.readBatch : undefined;
+	}
+
+	private async readBatch(paths: readonly string[], options: BoundedBatchReadOptions) {
+		// /exec caps stdout at one base64 file, without room for the batch envelope.
+		await this.ensure();
+		return readBoundedFiles(paths, options, async (command, limits) => {
+			const { exitCode, stdout, stderr } = await requestAgentShell(this.agentTarget(), command, {
+				...limits,
+				login: true,
+			});
+			return execResult(exitCode === 0, stdout, stderr);
+		});
 	}
 
 	private async request(
@@ -456,6 +480,10 @@ class FargateSandboxInstance implements SandboxInstance {
 		);
 	}
 
+	private agentTarget(ip = this.handle!.privateIp): AgentTarget {
+		return { ip, transport: 'http', port: this.agentPort, token: this.agentToken };
+	}
+
 	private async requestAt(
 		privateIp: string,
 		path: string,
@@ -466,10 +494,7 @@ class FargateSandboxInstance implements SandboxInstance {
 		maxResponseBytes?: number,
 	): Promise<unknown> {
 		return requestSandboxAgent({
-			ip: privateIp,
-			transport: 'http',
-			port: this.agentPort,
-			token: this.agentToken,
+			...this.agentTarget(privateIp),
 			path,
 			init,
 			parse,
@@ -545,6 +570,15 @@ class FargateSandboxInstance implements SandboxInstance {
 				controller.close();
 			},
 		});
+	}
+
+	async requestLifecycle(
+		directory: string,
+		request: Record<string, unknown>,
+	): Promise<string | undefined> {
+		await this.ensure();
+		if (!this.supportsLifecycle) return undefined;
+		return requestAgentLifecycle(this.agentTarget(), this.id, directory, request);
 	}
 
 	async readFileBounded(path: string, options: BoundedReadOptions): Promise<ReadFileResult> {

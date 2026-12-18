@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { expect, it, vi } from 'vitest';
-import { requestSandboxAgent } from './agentTransport';
+import { requestAgentShell, requestSandboxAgent } from './agentTransport';
 
 it('uses the command deadline even when the default dispatcher would time out awaiting headers', async () => {
 	const server = createServer((_req, res) => setTimeout(() => res.end('true'), 2000));
@@ -86,3 +86,27 @@ it('requires proof of the expected Pod key before delivering any HTTP request', 
 		server.close();
 	}
 });
+
+it.each([{ truncated: true }, { exitCode: 124 }, { success: false }, { success: undefined }])(
+	'rejects inconsistent shell results even with a complete batch (%j)',
+	async (failure) => {
+		const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+			Response.json({
+				success: true,
+				exitCode: 0,
+				stdout: '[{"index":0,"content":"YQ=="}]',
+				stderr: '',
+				...failure,
+			}),
+		);
+		try {
+			const target = { ip: '127.0.0.1', port: 2717, token: 'test', transport: 'http' as const };
+			await expect(
+				requestAgentShell(target, 'read', { timeout: 1000, maxOutputBytes: 256 }),
+			).rejects.toThrow();
+			expect(fetch).toHaveBeenCalledOnce();
+		} finally {
+			fetch.mockRestore();
+		}
+	},
+);

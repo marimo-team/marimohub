@@ -1,4 +1,5 @@
 import base64
+from contextlib import contextmanager
 import http.client
 import importlib.util
 import json
@@ -76,6 +77,7 @@ class AgentTest(unittest.TestCase):
         status, body = self.request("GET", "/health")
         self.assertEqual(status, 200)
         self.assertEqual(body["protocolVersion"], 2)
+        self.assertTrue(body["lifecycle"])
         request = urllib.request.Request(self.base + "/health", method="GET")
         with self.assertRaises(urllib.error.HTTPError) as failure:
             urllib.request.urlopen(request, timeout=5)
@@ -105,6 +107,90 @@ class AgentTest(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join()
+
+    def test_lifecycle_rejects_unauthorized_invalid_and_oversized_requests(self):
+        for payload, token, status in [
+            ({}, "incorrect", 401),
+            ({"sandboxId": "../other", "request": {}}, TOKEN, 400),
+            ({"request": "x" * 65536}, TOKEN, 413),
+        ]:
+            with self.subTest(status=status), self.assertRaises(urllib.error.HTTPError) as failure:
+                self.request("POST", "/lifecycle", payload, token)
+            self.assertEqual(failure.exception.code, status)
+
+    def lifecycle_fixture(self):
+        root = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(root.cleanup)
+        patch = mock.patch.object(_agent_module, "BRIDGE_ROOT", root.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        sandbox_id = "sb-0123456789abcdef"
+        directory = os.path.join(root.name, sandbox_id, "lifecycle")
+        os.makedirs(directory)
+        with open(directory + "/capability.json", "w") as file:
+            json.dump({"protocol": 1, "supported": True}, file)
+        return directory, {"sandboxId": sandbox_id, "request": {"action": "prepare", "generation": 7}}
+
+    @contextmanager
+    def supervisor(self, directory, reply):
+        received = []
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(directory + "/control.sock")
+            server.listen()
+
+            def respond():
+                with server.accept()[0] as connection:
+                    with connection.makefile("rb") as stream:
+                        received.append(json.loads(stream.readline(65536)))
+                    if reply is None:
+                        connection.recv(1)
+                    else:
+                        connection.sendall(reply)
+
+            thread = threading.Thread(target=respond, daemon=True)
+            thread.start()
+            try:
+                yield received
+            finally:
+                thread.join(timeout=2)
+                self.assertFalse(thread.is_alive())
+                os.unlink(directory + "/control.sock")
+
+    def test_lifecycle_rechecks_capability_and_forwards_without_spawn(self):
+        directory, payload = self.lifecycle_fixture()
+        self.assertEqual(self.request("POST", "/lifecycle", payload)[1], {"fallback": True})
+        with self.supervisor(directory, b'{"ok":true}\n') as received:
+            with mock.patch.object(_agent_module.subprocess, "Popen") as spawn:
+                _, body = self.request("POST", "/lifecycle", payload)
+                spawn.assert_not_called()
+            self.assertEqual(received, [payload["request"]])
+            self.assertEqual(json.loads(body["reply"]), {"ok": True})
+            with open(directory + "/capability.json", "w") as file:
+                json.dump({"protocol": 1, "supported": False}, file)
+            self.assertEqual(self.request("POST", "/lifecycle", payload)[1], {"fallback": True})
+
+    def test_lifecycle_declines_invalid_capabilities_before_connecting(self):
+        directory, payload = self.lifecycle_fixture()
+        for raw in (
+            '{', 'null', '{"supported":true,"protocol":true}',
+            '{"supported":true,"protocol":2}', '{"supported":1,"protocol":1}',
+            '{"supported":true,"protocol":1}' + " " * 4096,
+        ):
+            with self.subTest(capability=raw[:40]), mock.patch.object(_agent_module, "socket") as sockets:
+                with open(directory + "/capability.json", "w") as file:
+                    file.write(raw)
+                self.assertEqual(_agent_module._lifecycle(payload), {"fallback": True})
+                sockets.socket.return_value.__enter__.return_value.connect.assert_not_called()
+
+    def test_lifecycle_never_falls_back_after_dispatch(self):
+        directory, payload = self.lifecycle_fixture()
+        for reply in (b'{"ok":true}', b"x" * (1024 * 1024), None):
+            with self.supervisor(directory, reply) as received:
+                with mock.patch.object(_agent_module, "LIFECYCLE_TIMEOUT", 0.1 if reply is None else 2):
+                    with self.assertRaises(urllib.error.HTTPError) as failure:
+                        self.request("POST", "/lifecycle", payload)
+                self.assertGreaterEqual(failure.exception.code, 500)
+                self.assertEqual(received, [payload["request"]])
 
     def test_shell_preserves_stdin_exit_code_and_output_budget(self):
         data = b"binary\x00\xff"

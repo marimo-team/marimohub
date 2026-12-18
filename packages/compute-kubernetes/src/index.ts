@@ -1,5 +1,10 @@
 /** Native kernel Pods with exec or HTTP control. Reconnect uses the sandbox ID to find the same Pod. */
-import { requestSandboxAgent } from '@marimo-hub/compute-commons/agent';
+import {
+	requestAgentLifecycle,
+	requestAgentShell,
+	requestSandboxAgent,
+} from '@marimo-hub/compute-commons/agent';
+import type { AgentShellOptions, AgentTarget } from '@marimo-hub/compute-commons/agent';
 import {
 	readFileRanges,
 	writeFileRanges,
@@ -10,11 +15,9 @@ import { isIP } from 'node:net';
 import { isRecord } from '@marimo-hub/core/validation';
 import {
 	AGENT_PROTOCOL_VERSION,
-	AGENT_TRANSPORT_GRACE_MS,
-	agentResponseBudget,
-	validateOutputBudget,
 	AgentHttpError,
 	readBoundedFile,
+	readBoundedFiles,
 	buildFindFilesCommand,
 	buildGitCloneCommand,
 	classifyListFilesFailure,
@@ -58,6 +61,7 @@ export { loadPodTemplateFile, parsePodTemplate, validatePodTemplate } from './po
 export type { KubernetesPodTemplate } from './podTemplate';
 import type {
 	BoundedReadOptions,
+	BoundedBatchReadOptions,
 	ActiveSandbox,
 	ComputeResources,
 	CreateSandboxOptions,
@@ -249,6 +253,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 	private readonly surfacePorts: readonly number[];
 	private readonly subdomainExposure: boolean;
 	private controlToken?: string;
+	private supportsLifecycle = false;
 	private resolved = false;
 	private ensuring?: Promise<void>;
 	private execCount = 0;
@@ -486,6 +491,10 @@ class KubernetesSandboxInstance implements SandboxInstance {
 			);
 	}
 
+	private agentTarget(ip = this.bootInfo!.podIP!): AgentTarget {
+		return { ip, port: CONTROL_PORT, transport: 'pod-tls', token: this.controlToken! };
+	}
+
 	private async agentReady(info: K8sPodPhaseInfo): Promise<boolean> {
 		const { uid, controlSecret, podIP } = info;
 		if (!uid || !controlSecret?.match(/^mh-control-[0-9a-f-]{36}$/))
@@ -503,10 +512,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 		let result: unknown;
 		try {
 			result = await requestSandboxAgent({
-				ip: podIP,
-				port: CONTROL_PORT,
-				transport: 'pod-tls',
-				token: this.controlToken,
+				...this.agentTarget(podIP),
 				path: '/health',
 				timeoutMs: 1000,
 				maxResponseBytes: 4096,
@@ -535,6 +541,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 			typeof result.ok !== 'boolean'
 		)
 			throw new Error('Incompatible Kubernetes sandbox control agent');
+		this.supportsLifecycle = result.lifecycle === true;
 		return result.ok;
 	}
 
@@ -587,70 +594,16 @@ class KubernetesSandboxInstance implements SandboxInstance {
 		if (result.exitCode !== 0) throw new Error('Could not prepare sandbox environment');
 	});
 
-	/**
-	 * Run a shell command in the Pod, counting the round-trip.
-	 *
-	 * `login` splits two contracts: commands that run user/notebook code (exec,
-	 * git, the kernel itself, the port probe) get a login shell so an image that
-	 * exposes `uv`/`python3` via profile scripts keeps working; adapter-internal
-	 * protocol commands whose stdout we parse (readFile's cat, the launch PID
-	 * echo) get a plain `sh -c`, because profile output on stdout would corrupt
-	 * the result — and they only use shell builtins/coreutils, so they need no
-	 * profile PATH.
-	 */
-	private async execInPod(
-		cmd: string,
-		opts?: {
-			login?: boolean;
-			stdin?: string | Uint8Array;
-			timeout?: number;
-			maxOutputBytes?: number;
-		},
-	): Promise<K8sExecResult> {
+	// Login shells expose profile-installed tools. Plain shells keep profile output
+	// out of protocol replies such as file contents and launch PIDs.
+	private async execInPod(cmd: string, opts?: AgentShellOptions): Promise<K8sExecResult> {
 		this.execCount++;
 		const first = !this.firstDataplaneStarted;
 		this.firstDataplaneStarted = true;
 		const started = Date.now();
 		try {
 			if (this.config.control === 'http') {
-				const limit = 96 * 1024 * 1024;
-				const requested = opts?.maxOutputBytes ?? limit;
-				validateOutputBudget(requested);
-				const budget = Math.min(requested, limit);
-				const timeout = Number.isFinite(opts?.timeout) ? (opts?.timeout ?? 0) : 0;
-				const input = opts?.stdin;
-				const result = await requestSandboxAgent({
-					ip: this.bootInfo!.podIP!,
-					port: CONTROL_PORT,
-					transport: 'pod-tls',
-					token: this.controlToken!,
-					path: '/shell',
-					timeoutMs: timeout ? timeout + AGENT_TRANSPORT_GRACE_MS : 0,
-					maxResponseBytes: agentResponseBudget(budget),
-					init: {
-						method: 'POST',
-						body: JSON.stringify({
-							command: cmd,
-							login: opts?.login ?? false,
-							timeoutMs: timeout,
-							maxOutputBytes: budget,
-							stdinBase64: input === undefined ? undefined : Buffer.from(input).toString('base64'),
-						}),
-					},
-				});
-				if (
-					!isRecord(result) ||
-					typeof result.stdout !== 'string' ||
-					typeof result.stderr !== 'string' ||
-					typeof result.exitCode !== 'number'
-				)
-					throw new Error('Invalid sandbox agent command result');
-				if (
-					result.truncated ||
-					Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) > budget
-				)
-					throw new Error('Sandbox output exceeded byte limit');
-				return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode };
+				return await requestAgentShell(this.agentTarget(), cmd, opts);
 			}
 			this.counters.stream_execs++;
 			return await this.client.exec(
@@ -707,6 +660,20 @@ class KubernetesSandboxInstance implements SandboxInstance {
 	writeFileStream(path: string, chunks: AsyncIterable<Uint8Array>, size: number) {
 		return writeFileRanges(path, chunks, size, this.execInput.bind(this));
 	}
+	async readFilesBounded(paths: readonly string[], options: BoundedBatchReadOptions) {
+		return readBoundedFiles(paths, options, (command, limits) => this.exec(command, limits));
+	}
+
+	async requestLifecycle(
+		directory: string,
+		request: Record<string, unknown>,
+	): Promise<string | undefined> {
+		if (this.config.control !== 'http') return undefined;
+		await this.ensure();
+		if (!this.supportsLifecycle) return undefined;
+		return requestAgentLifecycle(this.agentTarget(), this.id, directory, request);
+	}
+
 	async readFileBounded(path: string, options: BoundedReadOptions): Promise<ReadFileResult> {
 		return readBoundedFile(path, options, (command, limits) => this.exec(command, limits));
 	}

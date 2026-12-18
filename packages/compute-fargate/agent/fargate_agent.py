@@ -9,6 +9,7 @@ import hmac
 import http.server
 import json
 import os
+import re
 import secrets
 import selectors
 import signal
@@ -32,6 +33,10 @@ MAX_OUTPUT_BYTES = ((MAX_FILE_BYTES + 2) // 3) * 4
 MAX_SHELL_BODY_BYTES = 90 * 1024 * 1024
 MAX_SHELL_OUTPUT_BYTES = 96 * 1024 * 1024
 MAX_LOG_BYTES = 64 * 1024
+BRIDGE_ROOT = "/tmp/marimohub-bridge"
+LIFECYCLE_TIMEOUT = 55
+MAX_LIFECYCLE_REQUEST = 64 * 1024
+MAX_LIFECYCLE_REPLY = 1024 * 1024
 
 
 class AgentError(Exception):
@@ -60,6 +65,57 @@ def _read_limited(path: str, limit: int) -> bytes:
     with open(path, "rb") as stream:
         data = stream.read(limit + 1)
     return data[:limit]
+
+
+def _supports_lifecycle(directory: str) -> bool:
+    fd = os.open(directory + "/capability.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        raw = stream.read(4097)
+    if len(raw) > 4096:
+        return False
+    capability = json.loads(raw)
+    if not isinstance(capability, dict) or capability.get("supported") is not True:
+        return False
+    protocol = capability.get("protocol")
+    return type(protocol) is int and protocol == 1
+
+
+def _lifecycle(payload: dict[str, Any]) -> dict[str, Any]:
+    sandbox_id, request = payload.get("sandboxId"), payload.get("request")
+    if not isinstance(sandbox_id, str) or not re.fullmatch(r"sb-[a-z0-9]{16}", sandbox_id):
+        raise AgentError(400, "invalid sandbox id")
+    if not isinstance(request, dict):
+        raise AgentError(400, "invalid lifecycle request")
+    directory = os.path.join(BRIDGE_ROOT, sandbox_id, "lifecycle")
+    data = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+    if len(data) > MAX_LIFECYCLE_REQUEST:
+        raise AgentError(413, "lifecycle request too large")
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        deadline = time.monotonic() + LIFECYCLE_TIMEOUT
+        connection.settimeout(LIFECYCLE_TIMEOUT)
+        try:
+            if not _supports_lifecycle(directory):
+                return {"fallback": True}
+            connection.connect(directory + "/control.sock")
+        except (FileNotFoundError, ConnectionRefusedError, ValueError):
+            return {"fallback": True}
+
+        # After dispatch only the hub can recover an ambiguous mutation by token.
+        connection.sendall(data)
+        reply = bytearray()
+        while len(reply) < MAX_LIFECYCLE_REPLY:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            connection.settimeout(remaining)
+            chunk = connection.recv(min(65536, MAX_LIFECYCLE_REPLY - len(reply)))
+            if not chunk:
+                break
+            reply.extend(chunk)
+            if b"\n" in chunk:
+                return {"reply": reply.partition(b"\n")[0].decode()}
+        raise AgentError(502, "incomplete lifecycle response")
 
 
 def _kill_group(process: subprocess.Popen[Any], sig: int = signal.SIGTERM) -> None:
@@ -417,7 +473,13 @@ class AgentHandler(http.server.BaseHTTPRequestHandler):
         self._auth()
         path, _, query = self.path.partition("?")
         if method == "GET" and path == "/health":
-            self._json(200, {"ok": True, "protocolVersion": PROTOCOL_VERSION, "agentVersion": "1", "shellExec": True})
+            self._json(200, {
+                "ok": True, "protocolVersion": PROTOCOL_VERSION, "agentVersion": "1",
+                "shellExec": True, "lifecycle": True,
+            })
+            return
+        if method == "POST" and path == "/lifecycle":
+            self._json(200, _lifecycle(self._body(MAX_LIFECYCLE_REQUEST)))
             return
         if method == "POST" and path == "/shell":
             self._json(200, self.state.execute(self._body(MAX_SHELL_BODY_BYTES), shell=True))
