@@ -53,8 +53,6 @@ production swaps for each backend.
 
 ## Deploy it
 
-Check the [release notes](./CHANGELOG.md) before upgrading.
-
 Most deployments use the config-driven server image: set `MARIMOHUB_*`
 environment variables and let `@marimo-hub/config` select the adapters. Custom
 runtimes can compose the packages directly as a library.
