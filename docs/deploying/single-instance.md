@@ -69,6 +69,7 @@ pulled or published somewhere the host can reach.
 # marimohub.env — contains secrets; keep it root-only (chmod 600)
 
 # --- Storage: a directory on this machine ---
+MARIMOHUB_PERSIST_WORKSPACE=workspace  # Notebook readers can read captured .env and Git metadata.
 MARIMOHUB_STORAGE_BACKEND=fs
 MARIMOHUB_STORAGE_FS_ROOT=/var/lib/marimohub
 

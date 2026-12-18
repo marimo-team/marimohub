@@ -5,6 +5,8 @@
  * Pure data — imports no adapters.
  */
 
+export const WORKSPACE_PERSISTENCE_MODES = ['workspace', 'source'] as const;
+
 export interface ConfigVar {
 	/** The environment variable name, e.g. `MARIMOHUB_STORAGE_S3_BUCKET`. */
 	id: string;
@@ -2084,11 +2086,11 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 					},
 					{
 						id: 'MARIMOHUB_PERSIST_WORKSPACE',
-						name: 'Persist workspace',
+						name: 'Workspace persistence',
 						description:
-							'For persistent local editors, `source` saves the entry notebook and `pyproject.toml`. `workspace` also captures runtime files on teardown, including hidden files such as `.env`, Git metadata and `__marimo__/`. Folder imports use workspace capture in either mode. Members with notebook read access can read captured files. See [Workspace limits and exclusions](./editor-sessions.md#workspace-limits).',
+							'Choose workspace (recommended) for best-effort capture of extra files at teardown, outside periodic saves and version history. Notebook readers can read captured hidden files, including .env and Git metadata. Choose source to save only the entry notebook and pyproject.toml. Folder imports always use workspace capture.',
 						example: 'workspace',
-						default: 'source',
+						required: true,
 					},
 					{
 						id: 'MARIMOHUB_VERSION',

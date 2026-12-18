@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { createFromEnv } from './index';
+import { devEnv } from './testdata/serverEnv';
 import { resolveMarimoAssetUrl } from './marimoAssets';
 
 it.each([undefined, '', '  ', 'false', 'FALSE', ' FaLsE '])(
@@ -34,10 +35,7 @@ it.each([
 	['http://localhost:4321', 'http://localhost:4321/_marimo/{version}'],
 ])('resolves hub against %s before launch', (base, expected) => {
 	const deps = createFromEnv({
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-		MARIMOHUB_AUTH_BACKEND: 'dev',
+		...devEnv,
 		MARIMOHUB_COMPUTE_ASSET_URL: 'hub',
 		MARIMOHUB_APP_BASE_URL: base,
 	});

@@ -3,6 +3,7 @@ import type { MetadataFactory } from './metadata';
 import { resolveMarimoAssetUrl } from './marimoAssets';
 import { resolveBrowserRuntimeUrl } from './browserRuntime';
 import { makeSearch } from './search';
+import { WORKSPACE_PERSISTENCE_MODES } from './spec';
 import { parseWorkspaceLimits } from './workspaceLimits';
 import { parseTheme } from './theme';
 /**
@@ -28,6 +29,7 @@ import {
 	parseList,
 	parseOnOff,
 	parseSecondsEnv,
+	readFolded,
 	warnLegacyEnv,
 } from './env';
 import { notebookBridgeRuntime } from '@marimo-hub/notebook-bridge/runtime';
@@ -631,19 +633,19 @@ function parseEditorSandboxSharing(env: Env): EditorSandboxSharing {
 	);
 }
 
-/**
- * Which sandbox working-dir files survive a session. `source` (the default)
- * persists only the source files (`notebook.py` + `pyproject.toml`); `workspace`
- * also captures the rest of the working dir into the notebook's `workspace/` on
- * teardown and restores it on the next session. Throws on any other value.
- */
 function parsePersistWorkspace(env: Env): 'source' | 'workspace' {
-	return parseEnumOr(
-		env,
-		'MARIMOHUB_PERSIST_WORKSPACE',
-		['source', 'workspace'] as const,
-		'source',
-	);
+	const variable = 'MARIMOHUB_PERSIST_WORKSPACE';
+	const value = readFolded(env, variable);
+	const mode = WORKSPACE_PERSISTENCE_MODES.find((choice) => choice === value);
+	if (mode) return mode;
+	throw new ConfigError(`${variable} requires an explicit choice.`, {
+		variable,
+		remediation:
+			`Set ${variable}=source to save only the entry notebook and pyproject.toml, ` +
+			`or ${variable}=workspace for best-effort capture of extra files at teardown. ` +
+			'Anyone with notebook read access can read captured .env files and Git metadata. Folder imports always use workspace capture.',
+		docs: 'docs/persistence.md#workspace-saves',
+	});
 }
 
 function assertSandboxHostIsolated(env: Env): void {

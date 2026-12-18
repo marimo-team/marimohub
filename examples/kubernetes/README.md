@@ -31,6 +31,7 @@ cluster.
    (storage / compute / auth). The compute keys for this backend:
 
    ```bash
+   MARIMOHUB_PERSIST_WORKSPACE=workspace
    MARIMOHUB_COMPUTE_BACKEND=kubernetes
    MARIMOHUB_COMPUTE_IMAGE=ghcr.io/orgname/marimo-sandbox:latest
    MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME=hub.example.com

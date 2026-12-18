@@ -40,6 +40,7 @@ if [[ -n "$expected_version" && "$cli_version" != "$expected_version" ]]; then
 fi
 
 MARIMOHUB_SEA_CACHE_DIR="$cache_dir/cache" \
+	MARIMOHUB_PERSIST_WORKSPACE=source \
 	MARIMOHUB_STORAGE_BACKEND=memory \
 	MARIMOHUB_ALLOW_EPHEMERAL_STORAGE=true \
 	MARIMOHUB_COMPUTE_BACKEND=none \

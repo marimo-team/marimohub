@@ -1422,7 +1422,7 @@ The version cut (steps 1–2) is the **durable record of the session's edits**, 
 
 ### Workspace persistence & restore
 
-`MARIMOHUB_PERSIST_WORKSPACE` (`source` (default) | `workspace`) controls whether the sandbox's **non-source runtime files** survive a session. It governs step 4 of teardown above and the restore on the next provision.
+The required `MARIMOHUB_PERSIST_WORKSPACE` setting (`source` or `workspace`) controls whether the sandbox's **non-source runtime files** survive a session. It governs step 4 of teardown above and the restore on the next provision.
 
 | Mode        | What `workspace/` holds                                    | Capture (teardown)                                                        | Restore (provision)                      |
 | ----------- | ---------------------------------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------- |

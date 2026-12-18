@@ -19,6 +19,34 @@ async function chooseSurfaceAction(
 	await user.click(await screen.findByRole('menuitem', { name }));
 }
 
+describe('Source mode notice', () => {
+	it('explains what survives and dismisses without reloading the editor', async () => {
+		const user = setupUser();
+		makeFetch({ role: 'editor', session: runningSession({ persistence_mode: 'source' }) });
+		renderPage('edit');
+		const frame = await screen.findByTitle('Forecast');
+		const notice = screen.getByText(/Source mode saves/);
+		expect(notice).toBeVisible();
+		expect(notice).toHaveTextContent(
+			'Source mode saves only the entry notebook and pyproject.toml.',
+		);
+		expect(notice).toHaveTextContent('Download other files like src/helpers.py before stopping.');
+		await user.click(screen.getByRole('button', { name: 'Dismiss source mode notice' }));
+		expect(notice).not.toBeInTheDocument();
+		expect(screen.getByTitle('Forecast')).toBe(frame);
+	});
+
+	it.each(['workspace', 'none', undefined] as const)(
+		'omits the warning for effective mode %s',
+		async (persistence_mode) => {
+			makeFetch({ role: 'editor', session: runningSession({ persistence_mode }) });
+			renderPage('edit');
+			await screen.findByTitle('Forecast');
+			expect(screen.queryByText(/Source mode saves/)).toBeNull();
+		},
+	);
+});
+
 describe('Studio editor notice', () => {
 	const integrations = [{ id: 'intg-studio', name: 'studio', kind: 'marimo_studio', version: 1 }];
 	it.each([

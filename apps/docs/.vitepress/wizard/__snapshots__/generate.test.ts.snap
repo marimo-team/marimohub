@@ -44,7 +44,7 @@ MARIMOHUB_AI_BACKEND=none
 
 # --- Options ---
 MARIMOHUB_EDITOR_SANDBOX_SHARING=shared
-MARIMOHUB_PERSIST_WORKSPACE=source"
+MARIMOHUB_PERSIST_WORKSPACE=workspace"
 `;
 
 exports[`config -> code generators > azure + kubernetes + oidc > compose 1`] = `
@@ -88,7 +88,7 @@ exports[`config -> code generators > azure + kubernetes + oidc > compose 1`] = `
       MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: _replace_me_ # e.g. example.com,example.org
       MARIMOHUB_AI_BACKEND: none
       MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-      MARIMOHUB_PERSIST_WORKSPACE: source"
+      MARIMOHUB_PERSIST_WORKSPACE: workspace"
 `;
 
 exports[`config -> code generators > azure + kubernetes + oidc > helm 1`] = `
@@ -124,7 +124,7 @@ config:
   MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: _replace_me_ # e.g. example.com,example.org
   MARIMOHUB_AI_BACKEND: none
   MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-  MARIMOHUB_PERSIST_WORKSPACE: source
+  MARIMOHUB_PERSIST_WORKSPACE: workspace
 
 # Secret values -> Secret (prefer secrets.existingSecret in production).
 secrets:
@@ -191,7 +191,7 @@ const app = createApi({
 		},
 		hostname: process.env.MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME ?? '',
 		workdir: process.env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
-		persistWorkspace: "source",
+		persistWorkspace: "workspace",
 	},
 	policy: {},
 });"
@@ -237,7 +237,7 @@ MARIMOHUB_AI_BACKEND=none
 
 # --- Options ---
 MARIMOHUB_EDITOR_SANDBOX_SHARING=shared
-MARIMOHUB_PERSIST_WORKSPACE=source"
+MARIMOHUB_PERSIST_WORKSPACE=workspace"
 `;
 
 exports[`config -> code generators > default-prod (s3 + modal + oidc) > compose 1`] = `
@@ -277,7 +277,7 @@ exports[`config -> code generators > default-prod (s3 + modal + oidc) > compose 
       MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: _replace_me_ # e.g. example.com,example.org
       MARIMOHUB_AI_BACKEND: none
       MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-      MARIMOHUB_PERSIST_WORKSPACE: source"
+      MARIMOHUB_PERSIST_WORKSPACE: workspace"
 `;
 
 exports[`config -> code generators > default-prod (s3 + modal + oidc) > helm 1`] = `
@@ -307,7 +307,7 @@ config:
   MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: _replace_me_ # e.g. example.com,example.org
   MARIMOHUB_AI_BACKEND: none
   MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-  MARIMOHUB_PERSIST_WORKSPACE: source
+  MARIMOHUB_PERSIST_WORKSPACE: workspace
 
 # Secret values -> Secret (prefer secrets.existingSecret in production).
 secrets:
@@ -364,7 +364,7 @@ const app = createApi({
 		},
 		hostname: process.env.MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME ?? '',
 		workdir: process.env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
-		persistWorkspace: "source",
+		persistWorkspace: "workspace",
 	},
 	policy: {},
 });"
@@ -402,7 +402,7 @@ MARIMOHUB_AI_BACKEND=none
 
 # --- Options ---
 MARIMOHUB_EDITOR_SANDBOX_SHARING=shared
-MARIMOHUB_PERSIST_WORKSPACE=source"
+MARIMOHUB_PERSIST_WORKSPACE=workspace"
 `;
 
 exports[`config -> code generators > fs + docker + oidc (single-box) > compose 1`] = `
@@ -434,7 +434,7 @@ exports[`config -> code generators > fs + docker + oidc (single-box) > compose 1
       MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: _replace_me_ # e.g. example.com,example.org
       MARIMOHUB_AI_BACKEND: none
       MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-      MARIMOHUB_PERSIST_WORKSPACE: source"
+      MARIMOHUB_PERSIST_WORKSPACE: workspace"
 `;
 
 exports[`config -> code generators > fs + docker + oidc (single-box) > helm 1`] = `
@@ -460,7 +460,7 @@ config:
   MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: _replace_me_ # e.g. example.com,example.org
   MARIMOHUB_AI_BACKEND: none
   MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-  MARIMOHUB_PERSIST_WORKSPACE: source
+  MARIMOHUB_PERSIST_WORKSPACE: workspace
 
 # Secret values -> Secret (prefer secrets.existingSecret in production).
 secrets:
@@ -509,7 +509,7 @@ const app = createApi({
 		},
 		hostname: process.env.MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME ?? '',
 		workdir: process.env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
-		persistWorkspace: "source",
+		persistWorkspace: "workspace",
 	},
 	policy: {},
 });"
@@ -547,7 +547,7 @@ MARIMOHUB_AI_BACKEND=none
 
 # --- Options ---
 MARIMOHUB_EDITOR_SANDBOX_SHARING=shared
-MARIMOHUB_PERSIST_WORKSPACE=source"
+MARIMOHUB_PERSIST_WORKSPACE=workspace"
 `;
 
 exports[`config -> code generators > fs + podman + oidc > compose 1`] = `
@@ -579,7 +579,7 @@ exports[`config -> code generators > fs + podman + oidc > compose 1`] = `
       MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: _replace_me_ # e.g. example.com,example.org
       MARIMOHUB_AI_BACKEND: none
       MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-      MARIMOHUB_PERSIST_WORKSPACE: source"
+      MARIMOHUB_PERSIST_WORKSPACE: workspace"
 `;
 
 exports[`config -> code generators > fs + podman + oidc > helm 1`] = `
@@ -605,7 +605,7 @@ config:
   MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: _replace_me_ # e.g. example.com,example.org
   MARIMOHUB_AI_BACKEND: none
   MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-  MARIMOHUB_PERSIST_WORKSPACE: source
+  MARIMOHUB_PERSIST_WORKSPACE: workspace
 
 # Secret values -> Secret (prefer secrets.existingSecret in production).
 secrets:
@@ -655,7 +655,7 @@ const app = createApi({
 		},
 		hostname: process.env.MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME ?? '',
 		workdir: process.env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
-		persistWorkspace: "source",
+		persistWorkspace: "workspace",
 	},
 	policy: {},
 });"
@@ -883,7 +883,7 @@ MARIMOHUB_AI_BACKEND=none
 
 # --- Options ---
 MARIMOHUB_EDITOR_SANDBOX_SHARING=shared
-MARIMOHUB_PERSIST_WORKSPACE=source"
+MARIMOHUB_PERSIST_WORKSPACE=workspace"
 `;
 
 exports[`config -> code generators > memory + local + dev (all-local) > compose 1`] = `
@@ -911,7 +911,7 @@ exports[`config -> code generators > memory + local + dev (all-local) > compose 
       MARIMOHUB_AUTH_DEV_NAME: ""
       MARIMOHUB_AI_BACKEND: none
       MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-      MARIMOHUB_PERSIST_WORKSPACE: source"
+      MARIMOHUB_PERSIST_WORKSPACE: workspace"
 `;
 
 exports[`config -> code generators > memory + local + dev (all-local) > helm 1`] = `
@@ -935,7 +935,7 @@ config:
   MARIMOHUB_AUTH_DEV_NAME: ""
   MARIMOHUB_AI_BACKEND: none
   MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-  MARIMOHUB_PERSIST_WORKSPACE: source
+  MARIMOHUB_PERSIST_WORKSPACE: workspace
 
 # Secret values -> Secret (prefer secrets.existingSecret in production).
 secrets:
@@ -976,7 +976,7 @@ const app = createApi({
 		},
 		hostname: process.env.MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME ?? '',
 		workdir: process.env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
-		persistWorkspace: "source",
+		persistWorkspace: "workspace",
 	},
 	policy: {},
 });"
@@ -1215,7 +1215,7 @@ MARIMOHUB_AI_BACKEND=none
 
 # --- Options ---
 MARIMOHUB_EDITOR_SANDBOX_SHARING=shared
-MARIMOHUB_PERSIST_WORKSPACE=source"
+MARIMOHUB_PERSIST_WORKSPACE=workspace"
 `;
 
 exports[`config -> code generators > s3 + docker + dev > compose 1`] = `
@@ -1249,7 +1249,7 @@ exports[`config -> code generators > s3 + docker + dev > compose 1`] = `
       MARIMOHUB_AUTH_DEV_NAME: ""
       MARIMOHUB_AI_BACKEND: none
       MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-      MARIMOHUB_PERSIST_WORKSPACE: source"
+      MARIMOHUB_PERSIST_WORKSPACE: workspace"
 `;
 
 exports[`config -> code generators > s3 + docker + dev > helm 1`] = `
@@ -1277,7 +1277,7 @@ config:
   MARIMOHUB_AUTH_DEV_NAME: ""
   MARIMOHUB_AI_BACKEND: none
   MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-  MARIMOHUB_PERSIST_WORKSPACE: source
+  MARIMOHUB_PERSIST_WORKSPACE: workspace
 
 # Secret values -> Secret (prefer secrets.existingSecret in production).
 secrets:
@@ -1327,7 +1327,7 @@ const app = createApi({
 		},
 		hostname: process.env.MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME ?? '',
 		workdir: process.env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
-		persistWorkspace: "source",
+		persistWorkspace: "workspace",
 	},
 	policy: {},
 });"
@@ -1365,7 +1365,7 @@ MARIMOHUB_AI_BACKEND=none
 
 # --- Options ---
 MARIMOHUB_EDITOR_SANDBOX_SHARING=shared
-MARIMOHUB_PERSIST_WORKSPACE=source"
+MARIMOHUB_PERSIST_WORKSPACE=workspace"
 `;
 
 exports[`config -> code generators > s3 + docker + proxy-header > compose 1`] = `
@@ -1397,7 +1397,7 @@ exports[`config -> code generators > s3 + docker + proxy-header > compose 1`] = 
       MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: _replace_me_ # e.g. example.com,example.org
       MARIMOHUB_AI_BACKEND: none
       MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-      MARIMOHUB_PERSIST_WORKSPACE: source"
+      MARIMOHUB_PERSIST_WORKSPACE: workspace"
 `;
 
 exports[`config -> code generators > s3 + docker + proxy-header > helm 1`] = `
@@ -1423,7 +1423,7 @@ config:
   MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: _replace_me_ # e.g. example.com,example.org
   MARIMOHUB_AI_BACKEND: none
   MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-  MARIMOHUB_PERSIST_WORKSPACE: source
+  MARIMOHUB_PERSIST_WORKSPACE: workspace
 
 # Secret values -> Secret (prefer secrets.existingSecret in production).
 secrets:
@@ -1555,7 +1555,7 @@ const app = createApi({
 		},
 		hostname: process.env.MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME ?? '',
 		workdir: process.env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
-		persistWorkspace: "source",
+		persistWorkspace: "workspace",
 	},
 	policy: {},
 });"
@@ -1602,7 +1602,7 @@ MARIMOHUB_AI_BACKEND=none
 
 # --- Options ---
 MARIMOHUB_EDITOR_SANDBOX_SHARING=shared
-MARIMOHUB_PERSIST_WORKSPACE=source"
+MARIMOHUB_PERSIST_WORKSPACE=workspace"
 `;
 
 exports[`config -> code generators > s3 + e2b + oidc > compose 1`] = `
@@ -1643,7 +1643,7 @@ exports[`config -> code generators > s3 + e2b + oidc > compose 1`] = `
       MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: _replace_me_ # e.g. example.com,example.org
       MARIMOHUB_AI_BACKEND: none
       MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-      MARIMOHUB_PERSIST_WORKSPACE: source"
+      MARIMOHUB_PERSIST_WORKSPACE: workspace"
 `;
 
 exports[`config -> code generators > s3 + e2b + oidc > helm 1`] = `
@@ -1675,7 +1675,7 @@ config:
   MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: _replace_me_ # e.g. example.com,example.org
   MARIMOHUB_AI_BACKEND: none
   MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-  MARIMOHUB_PERSIST_WORKSPACE: source
+  MARIMOHUB_PERSIST_WORKSPACE: workspace
 
 # Secret values -> Secret (prefer secrets.existingSecret in production).
 secrets:
@@ -1729,7 +1729,7 @@ const app = createApi({
 		},
 		hostname: process.env.MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME ?? '',
 		workdir: process.env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
-		persistWorkspace: "source",
+		persistWorkspace: "workspace",
 	},
 	policy: {},
 });"
@@ -1784,7 +1784,7 @@ MARIMOHUB_AI_CHAT_PERMISSION_TIMEOUT_SECONDS=300
 
 # --- Options ---
 MARIMOHUB_EDITOR_SANDBOX_SHARING=shared
-MARIMOHUB_PERSIST_WORKSPACE=source"
+MARIMOHUB_PERSIST_WORKSPACE=workspace"
 `;
 
 exports[`config -> code generators > s3 + modal + oidc, bedrock ai > compose 1`] = `
@@ -1833,7 +1833,7 @@ exports[`config -> code generators > s3 + modal + oidc, bedrock ai > compose 1`]
       MARIMOHUB_AI_CHAT_TASK_TIMEOUT_SECONDS: 300
       MARIMOHUB_AI_CHAT_PERMISSION_TIMEOUT_SECONDS: 300
       MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-      MARIMOHUB_PERSIST_WORKSPACE: source"
+      MARIMOHUB_PERSIST_WORKSPACE: workspace"
 `;
 
 exports[`config -> code generators > s3 + modal + oidc, bedrock ai > helm 1`] = `
@@ -1872,7 +1872,7 @@ config:
   MARIMOHUB_AI_CHAT_TASK_TIMEOUT_SECONDS: 300
   MARIMOHUB_AI_CHAT_PERMISSION_TIMEOUT_SECONDS: 300
   MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-  MARIMOHUB_PERSIST_WORKSPACE: source
+  MARIMOHUB_PERSIST_WORKSPACE: workspace
 
 # Secret values -> Secret (prefer secrets.existingSecret in production).
 secrets:
@@ -1941,7 +1941,7 @@ const app = createApi({
 		},
 		hostname: process.env.MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME ?? '',
 		workdir: process.env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
-		persistWorkspace: "source",
+		persistWorkspace: "workspace",
 	},
 	policy: {},
 });"
@@ -1998,7 +1998,7 @@ MARIMOHUB_AI_CHAT_PERMISSION_TIMEOUT_SECONDS=300
 
 # --- Options ---
 MARIMOHUB_EDITOR_SANDBOX_SHARING=shared
-MARIMOHUB_PERSIST_WORKSPACE=source"
+MARIMOHUB_PERSIST_WORKSPACE=workspace"
 `;
 
 exports[`config -> code generators > s3 + modal + oidc, managed ai > compose 1`] = `
@@ -2049,7 +2049,7 @@ exports[`config -> code generators > s3 + modal + oidc, managed ai > compose 1`]
       MARIMOHUB_AI_CHAT_TASK_TIMEOUT_SECONDS: 300
       MARIMOHUB_AI_CHAT_PERMISSION_TIMEOUT_SECONDS: 300
       MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-      MARIMOHUB_PERSIST_WORKSPACE: source"
+      MARIMOHUB_PERSIST_WORKSPACE: workspace"
 `;
 
 exports[`config -> code generators > s3 + modal + oidc, managed ai > helm 1`] = `
@@ -2089,7 +2089,7 @@ config:
   MARIMOHUB_AI_CHAT_TASK_TIMEOUT_SECONDS: 300
   MARIMOHUB_AI_CHAT_PERMISSION_TIMEOUT_SECONDS: 300
   MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-  MARIMOHUB_PERSIST_WORKSPACE: source
+  MARIMOHUB_PERSIST_WORKSPACE: workspace
 
 # Secret values -> Secret (prefer secrets.existingSecret in production).
 secrets:
@@ -2155,7 +2155,7 @@ const app = createApi({
 		},
 		hostname: process.env.MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME ?? '',
 		workdir: process.env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
-		persistWorkspace: "source",
+		persistWorkspace: "workspace",
 	},
 	policy: {},
 });"
@@ -2201,7 +2201,7 @@ MARIMOHUB_AI_BACKEND=none
 
 # --- Options ---
 MARIMOHUB_EDITOR_SANDBOX_SHARING=shared
-MARIMOHUB_PERSIST_WORKSPACE=source"
+MARIMOHUB_PERSIST_WORKSPACE=workspace"
 `;
 
 exports[`config -> code generators > s3 + modal + oidc, value overrides > compose 1`] = `
@@ -2241,7 +2241,7 @@ exports[`config -> code generators > s3 + modal + oidc, value overrides > compos
       MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: acme.com
       MARIMOHUB_AI_BACKEND: none
       MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-      MARIMOHUB_PERSIST_WORKSPACE: source"
+      MARIMOHUB_PERSIST_WORKSPACE: workspace"
 `;
 
 exports[`config -> code generators > s3 + modal + oidc, value overrides > helm 1`] = `
@@ -2271,7 +2271,7 @@ config:
   MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: acme.com
   MARIMOHUB_AI_BACKEND: none
   MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-  MARIMOHUB_PERSIST_WORKSPACE: source
+  MARIMOHUB_PERSIST_WORKSPACE: workspace
 
 # Secret values -> Secret (prefer secrets.existingSecret in production).
 secrets:
@@ -2328,7 +2328,7 @@ const app = createApi({
 		},
 		hostname: process.env.MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME ?? '',
 		workdir: process.env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
-		persistWorkspace: "source",
+		persistWorkspace: "workspace",
 	},
 	policy: {},
 });"
@@ -2365,7 +2365,7 @@ MARIMOHUB_AI_BACKEND=none
 
 # --- Options ---
 MARIMOHUB_EDITOR_SANDBOX_SHARING=shared
-MARIMOHUB_PERSIST_WORKSPACE=source"
+MARIMOHUB_PERSIST_WORKSPACE=workspace"
 `;
 
 exports[`config -> code generators > s3 + none + dev > compose 1`] = `
@@ -2396,7 +2396,7 @@ exports[`config -> code generators > s3 + none + dev > compose 1`] = `
       MARIMOHUB_AUTH_DEV_NAME: ""
       MARIMOHUB_AI_BACKEND: none
       MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-      MARIMOHUB_PERSIST_WORKSPACE: source"
+      MARIMOHUB_PERSIST_WORKSPACE: workspace"
 `;
 
 exports[`config -> code generators > s3 + none + dev > helm 1`] = `
@@ -2421,7 +2421,7 @@ config:
   MARIMOHUB_AUTH_DEV_NAME: ""
   MARIMOHUB_AI_BACKEND: none
   MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-  MARIMOHUB_PERSIST_WORKSPACE: source
+  MARIMOHUB_PERSIST_WORKSPACE: workspace
 
 # Secret values -> Secret (prefer secrets.existingSecret in production).
 secrets:
@@ -2472,7 +2472,7 @@ const app = createApi({
 		},
 		hostname: process.env.MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME ?? '',
 		workdir: process.env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
-		persistWorkspace: "source",
+		persistWorkspace: "workspace",
 	},
 	policy: {},
 });"
@@ -2520,7 +2520,7 @@ MARIMOHUB_AI_BACKEND=none
 
 # --- Options ---
 MARIMOHUB_EDITOR_SANDBOX_SHARING=shared
-MARIMOHUB_PERSIST_WORKSPACE=source"
+MARIMOHUB_PERSIST_WORKSPACE=workspace"
 `;
 
 exports[`config -> code generators > s3 + wandb + oidc > compose 1`] = `
@@ -2562,7 +2562,7 @@ exports[`config -> code generators > s3 + wandb + oidc > compose 1`] = `
       MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: _replace_me_ # e.g. example.com,example.org
       MARIMOHUB_AI_BACKEND: none
       MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-      MARIMOHUB_PERSIST_WORKSPACE: source"
+      MARIMOHUB_PERSIST_WORKSPACE: workspace"
 `;
 
 exports[`config -> code generators > s3 + wandb + oidc > helm 1`] = `
@@ -2595,7 +2595,7 @@ config:
   MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: _replace_me_ # e.g. example.com,example.org
   MARIMOHUB_AI_BACKEND: none
   MARIMOHUB_EDITOR_SANDBOX_SHARING: shared
-  MARIMOHUB_PERSIST_WORKSPACE: source
+  MARIMOHUB_PERSIST_WORKSPACE: workspace
 
 # Secret values -> Secret (prefer secrets.existingSecret in production).
 secrets:
@@ -2651,7 +2651,7 @@ const app = createApi({
 		},
 		hostname: process.env.MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME ?? '',
 		workdir: process.env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
-		persistWorkspace: "source",
+		persistWorkspace: "workspace",
 	},
 	policy: {},
 });"

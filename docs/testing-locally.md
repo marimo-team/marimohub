@@ -46,6 +46,7 @@ parallel. It skips the production server build. The development entrypoint sets:
 ```bash
 MARIMOHUB_STORAGE_BACKEND=memory
 MARIMOHUB_ALLOW_EPHEMERAL_STORAGE=true
+MARIMOHUB_PERSIST_WORKSPACE=workspace
 MARIMOHUB_COMPUTE_BACKEND=local
 MARIMOHUB_AUTH_BACKEND=dev
 MARIMOHUB_SUPER_ADMINS=user@localhost

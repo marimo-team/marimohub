@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ACTOR, uid } from '@marimo-hub/core/testing';
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
 import { createFromEnv } from './index';
+import { libraryEnv } from './testdata/serverEnv';
 
 describe('automatic project access summaries', () => {
 	it.each([undefined, '', ' \t ', 'old-rollout'])(
@@ -10,9 +11,7 @@ describe('automatic project access summaries', () => {
 			const bucket = new MemoryBucket();
 			const { services } = createFromEnv(
 				{
-					MARIMOHUB_STORAGE_BACKEND: 'library',
-					MARIMOHUB_COMPUTE_BACKEND: 'none',
-					MARIMOHUB_AUTH_BACKEND: 'dev',
+					...libraryEnv,
 					MARIMOHUB_PROJECT_ACCESS_GENERATION: value,
 				},
 				undefined,

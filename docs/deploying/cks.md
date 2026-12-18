@@ -327,6 +327,7 @@ config:
   MARIMOHUB_STORAGE_S3_BUCKET: marimohub-prod
   MARIMOHUB_STORAGE_S3_ENDPOINT: https://cwobject.com
 
+  MARIMOHUB_PERSIST_WORKSPACE: workspace # Notebook readers can read captured .env and Git metadata.
   MARIMOHUB_COMPUTE_BACKEND: coreweave
   MARIMOHUB_COMPUTE_IMAGE: ghcr.io/marimo-team/marimo:latest-sql
   MARIMOHUB_COMPUTE_WORKDIR: /home/appuser/workspace

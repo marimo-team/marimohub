@@ -106,13 +106,13 @@ function editorEndedPanel(ended: SessionEnded, endedBy?: string) {
 	};
 }
 
-interface StudioNoticeProps {
+interface EditorNoticeProps {
 	session: Session;
 	source?: NotebookDetail['source'];
 	canWriteWorkingBranch: boolean;
 }
 
-function studioSaveGuidance({ session, source, canWriteWorkingBranch }: StudioNoticeProps) {
+function studioSaveGuidance({ session, source, canWriteWorkingBranch }: EditorNoticeProps) {
 	if (source?.type === 'git' && source.working_branch) {
 		return canWriteWorkingBranch
 			? 'Use Save to branch before stopping. Check that your Studio view files are included.'
@@ -130,23 +130,37 @@ function studioSaveGuidance({ session, source, canWriteWorkingBranch }: StudioNo
 	return 'Export Studio view files before stopping this editor.';
 }
 
-function StudioNotice(props: StudioNoticeProps) {
+function EditorNotice({ label, message }: { label: string; message: string }) {
 	const [dismissed, setDismissed] = useState(false);
-	if (dismissed || !props.session.integrations?.some(({ kind }) => kind === 'marimo_studio'))
-		return null;
-	const message = studioSaveGuidance(props);
+	if (dismissed) return null;
 	return (
 		<output className="flex items-center gap-1.5 border-b bg-amber-500/10 px-3 py-1 text-xs">
 			<AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-500" />
-			<span>{message} External edits reload automatically and can replace unsaved changes.</span>
-			<IconButton
-				label="Dismiss Studio notice"
-				onPress={() => setDismissed(true)}
-				className="ml-auto"
-			>
+			<span>{message}</span>
+			<IconButton label={label} onPress={() => setDismissed(true)} className="ml-auto">
 				<X className="size-3.5" />
 			</IconButton>
 		</output>
+	);
+}
+
+function EditorNotices(props: EditorNoticeProps) {
+	const { session } = props;
+	return (
+		<>
+			{session.persistence_mode === 'source' && (
+				<EditorNotice
+					label="Dismiss source mode notice"
+					message="Source mode saves only the entry notebook and pyproject.toml. Download other files like src/helpers.py before stopping."
+				/>
+			)}
+			{session.integrations?.some(({ kind }) => kind === 'marimo_studio') && (
+				<EditorNotice
+					label="Dismiss Studio notice"
+					message={`${studioSaveGuidance(props)} External edits reload automatically and can replace unsaved changes.`}
+				/>
+			)}
+		</>
 	);
 }
 
@@ -917,7 +931,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 			{(isRunning || showsSavedNotebook) && (
 				<>
 					{!isApp && isRunning && session && !session.ephemeral && (
-						<StudioNotice
+						<EditorNotices
 							key={session.session_id}
 							session={session}
 							source={notebook?.source}

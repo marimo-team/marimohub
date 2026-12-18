@@ -3,18 +3,11 @@ import { createNotebookId, createProjectId, paths } from '@marimo-hub/core';
 import { ACTOR } from '@marimo-hub/core/testing';
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
 import { createFromEnv } from './index';
+import { libraryEnv } from './testdata/serverEnv';
 
 it('automatically switches from scans to the session index after migration', async () => {
 	const bucket = new MemoryBucket();
-	const { services } = createFromEnv(
-		{
-			MARIMOHUB_STORAGE_BACKEND: 'library',
-			MARIMOHUB_COMPUTE_BACKEND: 'none',
-			MARIMOHUB_AUTH_BACKEND: 'dev',
-		},
-		undefined,
-		{ libraries: { bucket } },
-	);
+	const { services } = createFromEnv(libraryEnv, undefined, { libraries: { bucket } });
 	await services.catalog.initialize(ACTOR);
 	await services.sessions.createSession({
 		user_id: ACTOR,

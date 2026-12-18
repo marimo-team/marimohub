@@ -29,10 +29,11 @@ MARIMOHUB_AUTH_BACKEND=oidc
 MARIMOHUB_AUTH_OIDC_ISSUER=https://issuer.example.com
 # …
 
-# --- Options ---
-MARIMOHUB_PERSIST_WORKSPACE=source
+# --- Required editor persistence ---
+MARIMOHUB_PERSIST_WORKSPACE=workspace
 ```
 
+- Review [workspace saves](./persistence.md#workspace-saves) before choosing between `workspace` and `source`.
 - Everything is documented in [Configuration](./configuration.md).
 - Best for standard deployments (Docker, Podman, Kubernetes).
 
@@ -69,6 +70,7 @@ chmod +x "marimohub-linux-$arch"
 
 export MARIMOHUB_STORAGE_BACKEND=memory
 export MARIMOHUB_ALLOW_EPHEMERAL_STORAGE=true
+export MARIMOHUB_PERSIST_WORKSPACE=workspace
 export MARIMOHUB_COMPUTE_BACKEND=none
 export MARIMOHUB_AUTH_BACKEND=dev
 "./marimohub-linux-$arch"

@@ -328,6 +328,7 @@ jobs:
         id: boot
         run: |
           docker run -d --name marimohub-ci -p 3000:3000 \
+            -e MARIMOHUB_PERSIST_WORKSPACE=source \
             -e MARIMOHUB_STORAGE_BACKEND=memory \
             -e MARIMOHUB_ALLOW_EPHEMERAL_STORAGE=true \
             -e MARIMOHUB_COMPUTE_BACKEND=none \

@@ -13,6 +13,7 @@ import type { CreateSandboxOptions, ProxyExposure, SandboxProvider } from '@mari
 import { ACTOR, makeFakeSandbox, claimWarm } from '@marimo-hub/core/testing';
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
 import { createFromEnv, createFromEnvAsync } from './index';
+import { devEnv, libraryEnv, memoryEnv } from './testdata/serverEnv';
 import { libraryProfileCases } from './testdata/computeProfileCapabilities';
 
 const validStorageFixture = fileURLToPath(
@@ -26,13 +27,7 @@ const validStorageFixture = fileURLToPath(
  * to boot rather than silently enabling the dev bypass).
  */
 describe('createFromEnv auth backend selection', () => {
-	// Storage `memory` + compute `none` keep these tests free of S3/Modal config.
-	// `memory` is non-durable, so it must be explicitly allowed.
-	const baseEnv = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-	};
+	const baseEnv = memoryEnv;
 
 	it.each([
 		[undefined, true],
@@ -583,8 +578,7 @@ describe('createFromEnv auth backend selection', () => {
 	});
 
 	it('parses the sandbox startup timeout into ms, defaulting to unset (core default)', () => {
-		const devEnv = { ...baseEnv, MARIMOHUB_AUTH_BACKEND: 'dev' };
-		expect(createFromEnv({ ...devEnv }).sandbox.startupTimeoutMs).toBeUndefined();
+		expect(createFromEnv(devEnv).sandbox.startupTimeoutMs).toBeUndefined();
 		expect(
 			createFromEnv({ ...devEnv, MARIMOHUB_SANDBOX_STARTUP_TIMEOUT_SECONDS: '300' }).sandbox
 				.startupTimeoutMs,
@@ -714,20 +708,14 @@ describe('createFromEnv auth backend selection', () => {
 });
 
 describe('createFromEnv external adapter libraries', () => {
-	const env = {
-		MARIMOHUB_STORAGE_BACKEND: 'library',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-		MARIMOHUB_AUTH_BACKEND: 'dev',
-	};
+	const env = libraryEnv;
 
 	it('requires preloaded adapters in the synchronous API', () => {
 		expect(() => createFromEnv(env)).toThrow(/use createFromEnvAsync/);
 		expect(() =>
 			createFromEnv({
-				MARIMOHUB_STORAGE_BACKEND: 'memory',
-				MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
+				...devEnv,
 				MARIMOHUB_COMPUTE_BACKEND: 'library',
-				MARIMOHUB_AUTH_BACKEND: 'dev',
 			}),
 		).toThrow(/use createFromEnvAsync/);
 	});
@@ -750,10 +738,8 @@ describe('createFromEnv external adapter libraries', () => {
 		} satisfies SandboxProvider;
 		const deps = createFromEnv(
 			{
-				MARIMOHUB_STORAGE_BACKEND: 'memory',
-				MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
+				...devEnv,
 				MARIMOHUB_COMPUTE_BACKEND: 'library',
-				MARIMOHUB_AUTH_BACKEND: 'dev',
 			},
 			undefined,
 			{ libraries: { compute } },
@@ -920,9 +906,7 @@ describe('createFromEnv external adapter libraries', () => {
 
 describe('createFromEnv oidc login-policy library', () => {
 	const loginPolicyEnv = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
+		...memoryEnv,
 		MARIMOHUB_AUTH_BACKEND: 'oidc',
 		MARIMOHUB_AUTH_OIDC_ISSUER: 'https://accounts.example.com',
 		MARIMOHUB_AUTH_OIDC_CLIENT_ID: 'client',
@@ -977,9 +961,7 @@ describe('createFromEnv oidc email-domain allowlist', () => {
 	// A full oidc env, minus the allowlist (added per-test). The session secret is
 	// ≥32 bytes so createOidcAuth's HS256 check passes; discovery stays lazy.
 	const oidcEnv = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
+		...memoryEnv,
 		MARIMOHUB_AUTH_BACKEND: 'oidc',
 		MARIMOHUB_AUTH_OIDC_ISSUER: 'https://accounts.example.com',
 		MARIMOHUB_AUTH_OIDC_CLIENT_ID: 'client',
@@ -1054,9 +1036,7 @@ describe('createFromEnv oidc email-domain allowlist', () => {
 
 	it('wires MARIMOHUB_PROJECT_CREATION=restricted on any auth backend', () => {
 		const proxy = createFromEnv({
-			MARIMOHUB_STORAGE_BACKEND: 'memory',
-			MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-			MARIMOHUB_COMPUTE_BACKEND: 'none',
+			...memoryEnv,
 			MARIMOHUB_AUTH_BACKEND: 'proxy-header',
 			MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: '*',
 			MARIMOHUB_PROJECT_CREATION: 'restricted',
@@ -1072,10 +1052,7 @@ describe('createFromEnv oidc email-domain allowlist', () => {
 
 	it('ignores OIDC project-creation groups for other auth backends', () => {
 		const deps = createFromEnv({
-			MARIMOHUB_STORAGE_BACKEND: 'memory',
-			MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-			MARIMOHUB_COMPUTE_BACKEND: 'none',
-			MARIMOHUB_AUTH_BACKEND: 'dev',
+			...devEnv,
 			MARIMOHUB_AUTH_OIDC_PROJECT_CREATION_GROUPS: 'project-creators',
 		});
 		expect(deps.policy.projectCreationRestricted).toBeUndefined();
@@ -1086,9 +1063,7 @@ describe('createFromEnv sandbox-host isolation guard', () => {
 	// OIDC env (its redirect URI host = the app's public host) + a distinct compute
 	// backend. The guard compares MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME against it.
 	const env = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
+		...memoryEnv,
 		MARIMOHUB_AUTH_BACKEND: 'oidc',
 		MARIMOHUB_AUTH_OIDC_ISSUER: 'https://accounts.example.com',
 		MARIMOHUB_AUTH_OIDC_CLIENT_ID: 'client',
@@ -1101,9 +1076,7 @@ describe('createFromEnv sandbox-host isolation guard', () => {
 	it('requires an isolated app URL for proxy-header auth without OIDC settings', () => {
 		const proxy = {
 			MARIMOHUB_AUTH_ALLOWED_EMAIL_DOMAINS: 'example.com',
-			MARIMOHUB_STORAGE_BACKEND: 'memory',
-			MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-			MARIMOHUB_COMPUTE_BACKEND: 'none',
+			...memoryEnv,
 			MARIMOHUB_AUTH_BACKEND: 'proxy-header',
 			MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME: 'kernels.example.net',
 		};
@@ -1168,45 +1141,38 @@ describe('createFromEnv sandbox-host isolation guard', () => {
 });
 
 describe('createFromEnv sandbox exposure mode', () => {
-	const baseEnv = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-		MARIMOHUB_AUTH_BACKEND: 'dev',
-	};
-
 	it.each([undefined, '', ' \t\n', 'off', ' OFF '])(
 		'defaults or disables native kernel auth with %s',
 		(value) => {
-			expect(createFromEnv({ ...baseEnv, MARIMOHUB_SANDBOX_AUTH: value }).sandbox.auth).toBe('off');
+			expect(createFromEnv({ ...devEnv, MARIMOHUB_SANDBOX_AUTH: value }).sandbox.auth).toBe('off');
 		},
 	);
 	it.each(['on', ' ON '])('enables native kernel auth with %s', (value) => {
-		expect(createFromEnv({ ...baseEnv, MARIMOHUB_SANDBOX_AUTH: value }).sandbox.auth).toBe('on');
+		expect(createFromEnv({ ...devEnv, MARIMOHUB_SANDBOX_AUTH: value }).sandbox.auth).toBe('on');
 	});
 	it.each(['true', 'false', 'none', 'partitioned'])(
 		'rejects invalid sandbox auth policy %s',
 		(value) => {
-			expect(() => createFromEnv({ ...baseEnv, MARIMOHUB_SANDBOX_AUTH: value })).toThrow(
+			expect(() => createFromEnv({ ...devEnv, MARIMOHUB_SANDBOX_AUTH: value })).toThrow(
 				/MARIMOHUB_SANDBOX_AUTH/,
 			);
 		},
 	);
 
 	it('defaults to subdomain mode when unset', () => {
-		const deps = createFromEnv({ ...baseEnv });
+		const deps = createFromEnv(devEnv);
 		expect(deps.sandbox.exposure?.mode).toBe('subdomain');
 	});
 
 	it('throws on an invalid exposure mode', () => {
-		expect(() => createFromEnv({ ...baseEnv, MARIMOHUB_SANDBOX_EXPOSURE: 'bogus' })).toThrow(
+		expect(() => createFromEnv({ ...devEnv, MARIMOHUB_SANDBOX_EXPOSURE: 'bogus' })).toThrow(
 			/Invalid MARIMOHUB_SANDBOX_EXPOSURE/,
 		);
 	});
 
 	describe('instant notebook preview', () => {
 		const proxyEnv = {
-			...baseEnv,
+			...devEnv,
 			MARIMOHUB_SANDBOX_EXPOSURE: 'proxy',
 			MARIMOHUB_SANDBOX_PROXY_ACK_UNTRUSTED: 'true',
 			MARIMOHUB_AUTH_SESSION_SECRET: 'x'.repeat(48),
@@ -1215,7 +1181,7 @@ describe('createFromEnv sandbox exposure mode', () => {
 
 		it('is off by default', () => {
 			expect(createFromEnv(proxyEnv).sandbox.instantNotebookPreview).toBe(false);
-			expect(createFromEnv(baseEnv).sandbox.instantNotebookPreview).toBe(false);
+			expect(createFromEnv(devEnv).sandbox.instantNotebookPreview).toBe(false);
 		});
 
 		it('turns on with proxy exposure and a shared asset origin', () => {
@@ -1230,7 +1196,7 @@ describe('createFromEnv sandbox exposure mode', () => {
 		it('allows a host that serves the authenticated editor at a sandbox origin', () => {
 			const deps = createFromEnv(
 				{
-					...baseEnv,
+					...devEnv,
 					MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW: 'true',
 					MARIMOHUB_COMPUTE_ASSET_URL: assetUrl,
 				},
@@ -1243,7 +1209,7 @@ describe('createFromEnv sandbox exposure mode', () => {
 		it('requires proxy exposure, where the hub answers the editor URL', () => {
 			expect(() =>
 				createFromEnv({
-					...baseEnv,
+					...devEnv,
 					MARIMOHUB_INSTANT_NOTEBOOK_PREVIEW: 'true',
 					MARIMOHUB_COMPUTE_ASSET_URL: assetUrl,
 				}),
@@ -1267,7 +1233,7 @@ describe('createFromEnv sandbox exposure mode', () => {
 	it('fails closed in proxy mode without the untrusted acknowledgement', () => {
 		expect(() =>
 			createFromEnv({
-				...baseEnv,
+				...devEnv,
 				MARIMOHUB_SANDBOX_EXPOSURE: 'proxy',
 				MARIMOHUB_AUTH_SESSION_SECRET: 'x'.repeat(48),
 			}),
@@ -1277,7 +1243,7 @@ describe('createFromEnv sandbox exposure mode', () => {
 	it('requires a signing secret in proxy mode', () => {
 		expect(() =>
 			createFromEnv({
-				...baseEnv,
+				...devEnv,
 				MARIMOHUB_SANDBOX_EXPOSURE: 'proxy',
 				MARIMOHUB_SANDBOX_PROXY_ACK_UNTRUSTED: 'true',
 			}),
@@ -1286,7 +1252,7 @@ describe('createFromEnv sandbox exposure mode', () => {
 
 	it('enables proxy mode with the ack + secret, exposing the signing secret', () => {
 		const deps = createFromEnv({
-			...baseEnv,
+			...devEnv,
 			MARIMOHUB_SANDBOX_EXPOSURE: 'proxy',
 			MARIMOHUB_SANDBOX_PROXY_ACK_UNTRUSTED: 'true',
 			MARIMOHUB_AUTH_SESSION_SECRET: 'x'.repeat(48),
@@ -1298,7 +1264,7 @@ describe('createFromEnv sandbox exposure mode', () => {
 	});
 	it('passes proxy exposure to the kubernetes compute adapter', () => {
 		const deps = createFromEnv({
-			...baseEnv,
+			...devEnv,
 			MARIMOHUB_COMPUTE_BACKEND: 'kubernetes',
 			MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME: 'sandboxes.example.net',
 			MARIMOHUB_COMPUTE_KUBERNETES_INGRESS_CLASS: 'nginx',
@@ -1313,7 +1279,7 @@ describe('createFromEnv sandbox exposure mode', () => {
 
 	it.each(['docker', 'podman'])('enables OpenCode with %s and subdomain exposure', (backend) => {
 		const deps = createFromEnv({
-			...baseEnv,
+			...devEnv,
 			MARIMOHUB_COMPUTE_BACKEND: backend,
 			MARIMOHUB_SURFACES: 'marimo,opencode',
 			MARIMOHUB_SANDBOX_EXPOSURE: 'subdomain',
@@ -1324,7 +1290,7 @@ describe('createFromEnv sandbox exposure mode', () => {
 
 	it.each(['docker', 'podman'])('enables VS Code with %s and proxy exposure', (backend) => {
 		const deps = createFromEnv({
-			...baseEnv,
+			...devEnv,
 			MARIMOHUB_COMPUTE_BACKEND: backend,
 			MARIMOHUB_SURFACES: 'marimo,vscode',
 			MARIMOHUB_SANDBOX_EXPOSURE: 'proxy',
@@ -1340,7 +1306,7 @@ describe('createFromEnv sandbox exposure mode', () => {
 		(backend) => {
 			expect(() =>
 				createFromEnv({
-					...baseEnv,
+					...devEnv,
 					MARIMOHUB_COMPUTE_BACKEND: backend,
 					MARIMOHUB_SURFACES: 'marimo,opencode',
 					MARIMOHUB_SANDBOX_EXPOSURE: 'proxy',
@@ -1354,7 +1320,7 @@ describe('createFromEnv sandbox exposure mode', () => {
 	it('rejects OpenCode when the compute backend cannot expose another port', () => {
 		expect(() =>
 			createFromEnv({
-				...baseEnv,
+				...devEnv,
 				MARIMOHUB_SURFACES: 'marimo,opencode',
 			}),
 		).toThrow(/none compute backend cannot expose secondary sandbox surfaces/);
@@ -1362,87 +1328,80 @@ describe('createFromEnv sandbox exposure mode', () => {
 });
 
 describe('createFromEnv default role', () => {
-	const baseEnv = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-		MARIMOHUB_AUTH_BACKEND: 'dev',
-	};
-
 	it('defaults to "editor" when MARIMOHUB_DEFAULT_ROLE is unset', () => {
-		expect(createFromEnv({ ...baseEnv }).policy.defaultRole).toBe('editor');
+		expect(createFromEnv(devEnv).policy.defaultRole).toBe('editor');
 	});
 
 	it('accepts explicit viewer/editor/manager (case-insensitive)', () => {
-		expect(createFromEnv({ ...baseEnv, MARIMOHUB_DEFAULT_ROLE: 'viewer' }).policy.defaultRole).toBe(
+		expect(createFromEnv({ ...devEnv, MARIMOHUB_DEFAULT_ROLE: 'viewer' }).policy.defaultRole).toBe(
 			'viewer',
 		);
-		expect(
-			createFromEnv({ ...baseEnv, MARIMOHUB_DEFAULT_ROLE: 'MANAGER' }).policy.defaultRole,
-		).toBe('manager');
-		expect(createFromEnv({ ...baseEnv, MARIMOHUB_DEFAULT_ROLE: 'Editor' }).policy.defaultRole).toBe(
+		expect(createFromEnv({ ...devEnv, MARIMOHUB_DEFAULT_ROLE: 'MANAGER' }).policy.defaultRole).toBe(
+			'manager',
+		);
+		expect(createFromEnv({ ...devEnv, MARIMOHUB_DEFAULT_ROLE: 'Editor' }).policy.defaultRole).toBe(
 			'editor',
 		);
 	});
 
 	it('treats "none" as members-only (no implicit role)', () => {
 		expect(
-			createFromEnv({ ...baseEnv, MARIMOHUB_DEFAULT_ROLE: 'none' }).policy.defaultRole,
+			createFromEnv({ ...devEnv, MARIMOHUB_DEFAULT_ROLE: 'none' }).policy.defaultRole,
 		).toBeUndefined();
 	});
 
 	it('accepts the app-user default independently of viewer mode', () => {
-		expect(createFromEnv({ ...baseEnv, MARIMOHUB_DEFAULT_ROLE: 'app-user' }).policy).toMatchObject({
+		expect(createFromEnv({ ...devEnv, MARIMOHUB_DEFAULT_ROLE: 'app-user' }).policy).toMatchObject({
 			defaultRole: 'app-user',
 			viewerMode: 'static',
 		});
 	});
 
 	it('throws on an invalid role', () => {
-		expect(() => createFromEnv({ ...baseEnv, MARIMOHUB_DEFAULT_ROLE: 'admin' })).toThrow(
+		expect(() => createFromEnv({ ...devEnv, MARIMOHUB_DEFAULT_ROLE: 'admin' })).toThrow(
 			/Invalid MARIMOHUB_DEFAULT_ROLE/,
 		);
-		expect(() => createFromEnv({ ...baseEnv, MARIMOHUB_DEFAULT_ROLE: 'superadmin' })).toThrow(
+		expect(() => createFromEnv({ ...devEnv, MARIMOHUB_DEFAULT_ROLE: 'superadmin' })).toThrow(
 			/Invalid MARIMOHUB_DEFAULT_ROLE/,
 		);
 	});
 
 	it('defaults viewerMode to "static" when MARIMOHUB_VIEWER_MODE is unset', () => {
-		expect(createFromEnv({ ...baseEnv }).policy.viewerMode).toBe('static');
+		expect(createFromEnv(devEnv).policy.viewerMode).toBe('static');
 	});
 
 	it('accepts explicit static/applications/ephemeral-sandbox (case-insensitive)', () => {
 		expect(
-			createFromEnv({ ...baseEnv, MARIMOHUB_VIEWER_MODE: 'ephemeral-sandbox' }).policy.viewerMode,
+			createFromEnv({ ...devEnv, MARIMOHUB_VIEWER_MODE: 'ephemeral-sandbox' }).policy.viewerMode,
 		).toBe('ephemeral-sandbox');
 		expect(
-			createFromEnv({ ...baseEnv, MARIMOHUB_VIEWER_MODE: 'applications' }).policy.viewerMode,
+			createFromEnv({ ...devEnv, MARIMOHUB_VIEWER_MODE: 'applications' }).policy.viewerMode,
 		).toBe('applications');
 		expect(
-			createFromEnv({ ...baseEnv, MARIMOHUB_VIEWER_MODE: 'Applications' }).policy.viewerMode,
+			createFromEnv({ ...devEnv, MARIMOHUB_VIEWER_MODE: 'Applications' }).policy.viewerMode,
 		).toBe('applications');
-		expect(createFromEnv({ ...baseEnv, MARIMOHUB_VIEWER_MODE: 'Static' }).policy.viewerMode).toBe(
+		expect(createFromEnv({ ...devEnv, MARIMOHUB_VIEWER_MODE: 'Static' }).policy.viewerMode).toBe(
 			'static',
 		);
 	});
 
 	it('throws on an invalid viewer mode, naming the accepted values', () => {
-		expect(() => createFromEnv({ ...baseEnv, MARIMOHUB_VIEWER_MODE: 'readonly' })).toThrow(
+		expect(() => createFromEnv({ ...devEnv, MARIMOHUB_VIEWER_MODE: 'readonly' })).toThrow(
 			/Invalid MARIMOHUB_VIEWER_MODE.*static, applications, ephemeral-sandbox/,
 		);
 	});
 
 	it('defaults editor sandbox sharing to shared and accepts exclusive', () => {
-		expect(createFromEnv({ ...baseEnv }).policy.editorSandboxSharing).toBe('shared');
+		expect(createFromEnv(devEnv).policy.editorSandboxSharing).toBe('shared');
 		expect(
-			createFromEnv({ ...baseEnv, MARIMOHUB_EDITOR_SANDBOX_SHARING: 'EXCLUSIVE' }).policy
+			createFromEnv({ ...devEnv, MARIMOHUB_EDITOR_SANDBOX_SHARING: 'EXCLUSIVE' }).policy
 				.editorSandboxSharing,
 		).toBe('exclusive');
 	});
 
 	it('rejects an invalid editor sandbox sharing', () => {
 		expect(() =>
-			createFromEnv({ ...baseEnv, MARIMOHUB_EDITOR_SANDBOX_SHARING: 'per-user' }),
+			createFromEnv({ ...devEnv, MARIMOHUB_EDITOR_SANDBOX_SHARING: 'per-user' }),
 		).toThrow(/Invalid MARIMOHUB_EDITOR_SANDBOX_SHARING.*shared, exclusive/);
 	});
 
@@ -1450,7 +1409,7 @@ describe('createFromEnv default role', () => {
 		// Set on any backend for the user-home var (its successor is runner-based)…
 		expect(() =>
 			createFromEnv({
-				...baseEnv,
+				...devEnv,
 				MARIMOHUB_COMPUTE_COREWEAVE_USER_HOME_PROFILE: 'marimohub-user-home',
 			}),
 		).toThrow(/USER_HOME_PROFILE is not supported/);
@@ -1462,7 +1421,7 @@ describe('createFromEnv default role', () => {
 		]) {
 			expect(() =>
 				createFromEnv({
-					...baseEnv,
+					...devEnv,
 					MARIMOHUB_COMPUTE_BACKEND: 'coreweave',
 					MARIMOHUB_COMPUTE_COREWEAVE_API_KEY: 'key',
 					[variable]: 'some-value',
@@ -1474,7 +1433,7 @@ describe('createFromEnv default role', () => {
 	it('rejects an ingress class without an ingress namespace (inert otherwise)', () => {
 		expect(() =>
 			createFromEnv({
-				...baseEnv,
+				...devEnv,
 				MARIMOHUB_COMPUTE_BACKEND: 'coreweave',
 				MARIMOHUB_COMPUTE_COREWEAVE_API_KEY: 'key',
 				MARIMOHUB_COMPUTE_COREWEAVE_INGRESS_CLASS: 'traefik',
@@ -1484,7 +1443,7 @@ describe('createFromEnv default role', () => {
 
 	it('requires exclusive CoreWeave editors when a user-home template is configured', () => {
 		const coreweave = {
-			...baseEnv,
+			...devEnv,
 			MARIMOHUB_COMPUTE_BACKEND: 'coreweave',
 			MARIMOHUB_COMPUTE_COREWEAVE_API_KEY: 'key',
 			MARIMOHUB_COMPUTE_COREWEAVE_USER_HOME_TEMPLATE_ID: 'tmpl-user-home',
@@ -1494,7 +1453,7 @@ describe('createFromEnv default role', () => {
 		);
 		expect(() =>
 			createFromEnv({
-				...baseEnv,
+				...devEnv,
 				MARIMOHUB_COMPUTE_COREWEAVE_USER_HOME_TEMPLATE_ID: 'tmpl-user-home',
 				MARIMOHUB_EDITOR_SANDBOX_SHARING: 'exclusive',
 			}),
@@ -1504,7 +1463,7 @@ describe('createFromEnv default role', () => {
 	it('requires the normal and user-home CoreWeave templates to differ', () => {
 		expect(() =>
 			createFromEnv({
-				...baseEnv,
+				...devEnv,
 				MARIMOHUB_COMPUTE_BACKEND: 'coreweave',
 				MARIMOHUB_COMPUTE_COREWEAVE_API_KEY: 'key',
 				MARIMOHUB_COMPUTE_COREWEAVE_TEMPLATE_ID: 'tmpl-shared',
@@ -1516,7 +1475,7 @@ describe('createFromEnv default role', () => {
 
 	it('resolves exclusive CoreWeave user homes from canonical email', () => {
 		const deps = createFromEnv({
-			...baseEnv,
+			...devEnv,
 			MARIMOHUB_COMPUTE_BACKEND: ' CoreWeave ',
 			MARIMOHUB_COMPUTE_COREWEAVE_API_KEY: 'key',
 			MARIMOHUB_COMPUTE_COREWEAVE_USER_HOME_TEMPLATE_ID: 'tmpl-user-home',
@@ -1529,7 +1488,7 @@ describe('createFromEnv default role', () => {
 
 	it('rejects an email that cannot be a CoreWeave subpath', () => {
 		const deps = createFromEnv({
-			...baseEnv,
+			...devEnv,
 			MARIMOHUB_COMPUTE_BACKEND: 'coreweave',
 			MARIMOHUB_COMPUTE_COREWEAVE_API_KEY: 'key',
 			MARIMOHUB_COMPUTE_COREWEAVE_USER_HOME_TEMPLATE_ID: 'tmpl-user-home',
@@ -1540,25 +1499,32 @@ describe('createFromEnv default role', () => {
 		expect(resolve).toThrow(BadRequestError);
 		expect(resolve).toThrow(/contact an administrator.*identity-provider email claim/);
 	});
+});
 
-	it('defaults persistWorkspace to "source" when MARIMOHUB_PERSIST_WORKSPACE is unset', () => {
-		expect(createFromEnv({ ...baseEnv }).sandbox.persistWorkspace).toBe('source');
+describe('createFromEnv workspace persistence', () => {
+	it.each([undefined, '', '  ', 'always'])('requires a persistence choice for %j', (value) => {
+		expect(() => createFromEnv({ ...devEnv, MARIMOHUB_PERSIST_WORKSPACE: value })).toThrow(
+			expect.objectContaining({
+				name: 'ConfigError',
+				opts: expect.objectContaining({
+					variable: 'MARIMOHUB_PERSIST_WORKSPACE',
+					remediation: expect.stringMatching(
+						/MARIMOHUB_PERSIST_WORKSPACE=source.*entry notebook.*MARIMOHUB_PERSIST_WORKSPACE=workspace.*teardown/,
+					),
+				}),
+			}),
+		);
 	});
 
 	it('accepts explicit source/workspace (case-insensitive)', () => {
 		expect(
-			createFromEnv({ ...baseEnv, MARIMOHUB_PERSIST_WORKSPACE: 'workspace' }).sandbox
+			createFromEnv({ ...devEnv, MARIMOHUB_PERSIST_WORKSPACE: 'workspace' }).sandbox
 				.persistWorkspace,
 		).toBe('workspace');
 		expect(
-			createFromEnv({ ...baseEnv, MARIMOHUB_PERSIST_WORKSPACE: 'SOURCE' }).sandbox.persistWorkspace,
+			createFromEnv({ ...devEnv, MARIMOHUB_PERSIST_WORKSPACE: ' SOURCE ' }).sandbox
+				.persistWorkspace,
 		).toBe('source');
-	});
-
-	it('throws on an invalid persistWorkspace value', () => {
-		expect(() => createFromEnv({ ...baseEnv, MARIMOHUB_PERSIST_WORKSPACE: 'always' })).toThrow(
-			/Invalid MARIMOHUB_PERSIST_WORKSPACE/,
-		);
 	});
 });
 
@@ -1567,9 +1533,8 @@ describe('createFromEnv storage selection', () => {
 		// s3 backend without MARIMOHUB_STORAGE_S3_BUCKET must fail closed.
 		expect(() =>
 			createFromEnv({
+				...devEnv,
 				MARIMOHUB_STORAGE_BACKEND: 's3',
-				MARIMOHUB_COMPUTE_BACKEND: 'none',
-				MARIMOHUB_AUTH_BACKEND: 'dev',
 			}),
 		).toThrow(/Missing required env var/);
 	});
@@ -1577,31 +1542,19 @@ describe('createFromEnv storage selection', () => {
 	it('refuses the non-durable memory backend unless explicitly allowed (fail closed)', () => {
 		expect(() =>
 			createFromEnv({
-				MARIMOHUB_STORAGE_BACKEND: 'memory',
-				MARIMOHUB_COMPUTE_BACKEND: 'none',
-				MARIMOHUB_AUTH_BACKEND: 'dev',
+				...devEnv,
+				MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: undefined,
 			}),
 		).toThrow(/MARIMOHUB_ALLOW_EPHEMERAL_STORAGE/);
 	});
 
 	it('accepts the memory backend when explicitly allowed', () => {
-		const deps = createFromEnv({
-			MARIMOHUB_STORAGE_BACKEND: 'memory',
-			MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-			MARIMOHUB_COMPUTE_BACKEND: 'none',
-			MARIMOHUB_AUTH_BACKEND: 'dev',
-		});
+		const deps = createFromEnv(devEnv);
 		expect(deps.bucket).toBeDefined();
 	});
 });
 
 describe('createFromEnv workload identity federation', () => {
-	const baseEnv = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-		MARIMOHUB_AUTH_BACKEND: 'dev',
-	};
 	// The issuer imports the key lazily, so a syntactically-marked PEM is enough
 	// to exercise the wiring without generating a real RSA key.
 	const wifEnv = {
@@ -1617,12 +1570,12 @@ describe('createFromEnv workload identity federation', () => {
 	};
 
 	it('is disabled (no WIF) when no WIF vars are set', () => {
-		const deps = createFromEnv({ ...baseEnv });
+		const deps = createFromEnv(devEnv);
 		expect(deps.wif).toBeUndefined();
 	});
 
 	it('wires the issuer + target when fully configured', () => {
-		const deps = createFromEnv({ ...baseEnv, ...wifEnv });
+		const deps = createFromEnv({ ...devEnv, ...wifEnv });
 		expect(deps.wif).toBeDefined();
 		expect(deps.wif!.issuerUrl).toBe('https://hub.example.com');
 		const target = deps.wif!.target;
@@ -1634,7 +1587,7 @@ describe('createFromEnv workload identity federation', () => {
 
 	it('strips a trailing slash from the issuer URL (canonical jwks_uri)', () => {
 		const deps = createFromEnv({
-			...baseEnv,
+			...devEnv,
 			...wifEnv,
 			MARIMOHUB_WIF_ISSUER_URL: 'https://hub.example.com/',
 		});
@@ -1642,35 +1595,35 @@ describe('createFromEnv workload identity federation', () => {
 	});
 
 	it('throws on an unknown broker', () => {
-		expect(() => createFromEnv({ ...baseEnv, ...wifEnv, MARIMOHUB_WIF_BROKER: 'bogus' })).toThrow(
+		expect(() => createFromEnv({ ...devEnv, ...wifEnv, MARIMOHUB_WIF_BROKER: 'bogus' })).toThrow(
 			/Unknown MARIMOHUB_WIF_BROKER/,
 		);
 	});
 
 	it('requires the broker to be set explicitly (no default)', () => {
 		const { MARIMOHUB_WIF_BROKER: _omit, ...noBroker } = wifEnv;
-		expect(() => createFromEnv({ ...baseEnv, ...noBroker })).toThrow(
+		expect(() => createFromEnv({ ...devEnv, ...noBroker })).toThrow(
 			/partially configured.*MARIMOHUB_WIF_BROKER/,
 		);
 	});
 
 	it('throws when WIF is partially configured', () => {
 		const { MARIMOHUB_WIF_AUDIENCE: _omit, ...partial } = wifEnv;
-		expect(() => createFromEnv({ ...baseEnv, ...partial })).toThrow(
+		expect(() => createFromEnv({ ...devEnv, ...partial })).toThrow(
 			/partially configured.*MARIMOHUB_WIF_AUDIENCE/,
 		);
 	});
 
 	it('rejects a signing key that is not a PKCS8 PEM', () => {
 		expect(() =>
-			createFromEnv({ ...baseEnv, ...wifEnv, MARIMOHUB_WIF_SIGNING_KEY: 'not-a-pem' }),
+			createFromEnv({ ...devEnv, ...wifEnv, MARIMOHUB_WIF_SIGNING_KEY: 'not-a-pem' }),
 		).toThrow(/PKCS8 PEM/);
 	});
 
 	it('accepts a base64-encoded PEM (single-line, for env-file secret stores)', () => {
 		const pem = '-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----';
 		const b64 = btoa(pem);
-		const deps = createFromEnv({ ...baseEnv, ...wifEnv, MARIMOHUB_WIF_SIGNING_KEY: b64 });
+		const deps = createFromEnv({ ...devEnv, ...wifEnv, MARIMOHUB_WIF_SIGNING_KEY: b64 });
 		// Wired without throwing — the issuer received the decoded PEM.
 		expect(deps.wif).toBeDefined();
 	});
@@ -1682,7 +1635,7 @@ describe('createFromEnv workload identity federation', () => {
 			...noWifStorage
 		} = wifEnv;
 		const deps = createFromEnv({
-			...baseEnv,
+			...devEnv,
 			...noWifStorage,
 			MARIMOHUB_STORAGE_S3_ENDPOINT: 'https://storage.cwobject.com',
 			MARIMOHUB_STORAGE_S3_REGION: 'us-west-2',
@@ -1693,15 +1646,8 @@ describe('createFromEnv workload identity federation', () => {
 });
 
 describe('createFromEnv session lifetime', () => {
-	const baseEnv = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-		MARIMOHUB_AUTH_BACKEND: 'dev',
-	};
-
 	it('applies the documented defaults', () => {
-		const deps = createFromEnv({ ...baseEnv });
+		const deps = createFromEnv(devEnv);
 		expect(deps.sandbox.sessionLifetime).toEqual({
 			maxLifetimeMs: 14400 * 1000,
 			idleTimeoutMsByMode: {
@@ -1717,7 +1663,7 @@ describe('createFromEnv session lifetime', () => {
 
 	it('honors explicit overrides, including disabling snapshots and connection-awareness', () => {
 		const deps = createFromEnv({
-			...baseEnv,
+			...devEnv,
 			MARIMOHUB_SESSION_MAX_LIFETIME_SECONDS: '7200',
 			MARIMOHUB_SESSION_SNAPSHOT_INTERVAL_SECONDS: '0',
 			MARIMOHUB_SESSION_CONNECTION_AWARE: 'false',
@@ -1731,7 +1677,7 @@ describe('createFromEnv session lifetime', () => {
 
 	it('lets app sessions override the inherited idle timeout', () => {
 		const inherited = createFromEnv({
-			...baseEnv,
+			...devEnv,
 			MARIMOHUB_SESSION_IDLE_TIMEOUT_SECONDS: '600',
 		});
 		expect(inherited.policy.appPool?.idleMs).toBe(600_000);
@@ -1741,7 +1687,7 @@ describe('createFromEnv session lifetime', () => {
 		});
 
 		const deps = createFromEnv({
-			...baseEnv,
+			...devEnv,
 			MARIMOHUB_SESSION_IDLE_TIMEOUT_SECONDS: '600',
 			MARIMOHUB_SESSION_APP_IDLE_TIMEOUT_SECONDS: '7200',
 		});
@@ -1753,9 +1699,9 @@ describe('createFromEnv session lifetime', () => {
 	});
 
 	it('rejects a non-positive lifetime', () => {
-		expect(() =>
-			createFromEnv({ ...baseEnv, MARIMOHUB_SESSION_MAX_LIFETIME_SECONDS: '0' }),
-		).toThrow(/MARIMOHUB_SESSION_MAX_LIFETIME_SECONDS/);
+		expect(() => createFromEnv({ ...devEnv, MARIMOHUB_SESSION_MAX_LIFETIME_SECONDS: '0' })).toThrow(
+			/MARIMOHUB_SESSION_MAX_LIFETIME_SECONDS/,
+		);
 	});
 
 	it.each([
@@ -1764,7 +1710,7 @@ describe('createFromEnv session lifetime', () => {
 		'MARIMOHUB_SESSION_LIFETIME_EXTENSION_SECONDS',
 		'MARIMOHUB_SESSION_SWEEP_INTERVAL_SECONDS',
 	])('rejects a zero %s (only the snapshot interval may be 0)', (key) => {
-		expect(() => createFromEnv({ ...baseEnv, [key]: '0' })).toThrow(new RegExp(key));
+		expect(() => createFromEnv({ ...devEnv, [key]: '0' })).toThrow(new RegExp(key));
 	});
 
 	it.each([
@@ -1773,47 +1719,40 @@ describe('createFromEnv session lifetime', () => {
 		'MARIMOHUB_SESSION_LIFETIME_EXTENSION_SECONDS',
 		'MARIMOHUB_SESSION_SWEEP_INTERVAL_SECONDS',
 	])('rejects a negative %s', (key) => {
-		expect(() => createFromEnv({ ...baseEnv, [key]: '-1' })).toThrow(new RegExp(key));
+		expect(() => createFromEnv({ ...devEnv, [key]: '-1' })).toThrow(new RegExp(key));
 	});
 });
 
 describe('createFromEnv concurrent-session cap', () => {
-	const baseEnv = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-		MARIMOHUB_AUTH_BACKEND: 'dev',
-	};
-
 	it('defaults to 10 when unset', () => {
-		expect(createFromEnv({ ...baseEnv }).policy.maxConcurrentSessionsPerUser).toBe(10);
+		expect(createFromEnv(devEnv).policy.maxConcurrentSessionsPerUser).toBe(10);
 	});
 
 	it('treats 0 as unlimited (undefined)', () => {
 		expect(
-			createFromEnv({ ...baseEnv, MARIMOHUB_MAX_SESSIONS_PER_USER: '0' }).policy
+			createFromEnv({ ...devEnv, MARIMOHUB_MAX_SESSIONS_PER_USER: '0' }).policy
 				.maxConcurrentSessionsPerUser,
 		).toBeUndefined();
 	});
 
 	it.each(['-1', '2.5', 'abc'])('rejects the invalid cap %o', (raw) => {
-		expect(() => createFromEnv({ ...baseEnv, MARIMOHUB_MAX_SESSIONS_PER_USER: raw })).toThrow(
+		expect(() => createFromEnv({ ...devEnv, MARIMOHUB_MAX_SESSIONS_PER_USER: raw })).toThrow(
 			/MARIMOHUB_MAX_SESSIONS_PER_USER/,
 		);
 	});
 
 	it('defaults the per-project app cap to 5', () => {
-		expect(createFromEnv({ ...baseEnv }).policy.maxAppsPerProject).toBe(5);
+		expect(createFromEnv(devEnv).policy.maxAppsPerProject).toBe(5);
 	});
 
 	it('treats an app cap of 0 as unlimited (undefined)', () => {
 		expect(
-			createFromEnv({ ...baseEnv, MARIMOHUB_MAX_APPS_PER_PROJECT: '0' }).policy.maxAppsPerProject,
+			createFromEnv({ ...devEnv, MARIMOHUB_MAX_APPS_PER_PROJECT: '0' }).policy.maxAppsPerProject,
 		).toBeUndefined();
 	});
 
 	it.each(['-1', '2.5', 'abc'])('rejects the invalid app cap %o', (raw) => {
-		expect(() => createFromEnv({ ...baseEnv, MARIMOHUB_MAX_APPS_PER_PROJECT: raw })).toThrow(
+		expect(() => createFromEnv({ ...devEnv, MARIMOHUB_MAX_APPS_PER_PROJECT: raw })).toThrow(
 			/MARIMOHUB_MAX_APPS_PER_PROJECT/,
 		);
 	});
@@ -1822,7 +1761,7 @@ describe('createFromEnv concurrent-session cap', () => {
 		// `Number('') === 0`, so `MARIMOHUB_MAX_APPS_PER_PROJECT=` in an env file
 		// would otherwise silently disable the cap instead of applying the default.
 		const cfg = createFromEnv({
-			...baseEnv,
+			...devEnv,
 			MARIMOHUB_MAX_SESSIONS_PER_USER: '',
 			MARIMOHUB_MAX_APPS_PER_PROJECT: ' ',
 		});
@@ -1832,37 +1771,23 @@ describe('createFromEnv concurrent-session cap', () => {
 });
 
 describe('createFromEnv allowed origins', () => {
-	const baseEnv = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-		MARIMOHUB_AUTH_BACKEND: 'dev',
-	};
-
 	it('parses MARIMOHUB_ALLOWED_ORIGINS into a trimmed list', () => {
 		const deps = createFromEnv({
-			...baseEnv,
+			...devEnv,
 			MARIMOHUB_ALLOWED_ORIGINS: 'https://a.example.com, https://b.example.com',
 		});
 		expect(deps.policy.allowedOrigins).toEqual(['https://a.example.com', 'https://b.example.com']);
 	});
 
 	it('leaves allowed origins undefined when unset', () => {
-		expect(createFromEnv({ ...baseEnv }).policy.allowedOrigins).toBeUndefined();
+		expect(createFromEnv(devEnv).policy.allowedOrigins).toBeUndefined();
 	});
 });
 
 describe('createFromEnv super admins', () => {
-	const baseEnv = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-		MARIMOHUB_AUTH_BACKEND: 'dev',
-	};
-
 	it('parses MARIMOHUB_SUPER_ADMINS into a trimmed list of ids/emails', () => {
 		const deps = createFromEnv({
-			...baseEnv,
+			...devEnv,
 			MARIMOHUB_SUPER_ADMINS: 'admin@example.com, user_01HXY00000000000000000000 ,',
 		});
 		expect(deps.policy.superAdmins).toEqual([
@@ -1872,20 +1797,15 @@ describe('createFromEnv super admins', () => {
 	});
 
 	it('leaves super admins undefined when unset or empty', () => {
-		expect(createFromEnv({ ...baseEnv }).policy.superAdmins).toBeUndefined();
+		expect(createFromEnv(devEnv).policy.superAdmins).toBeUndefined();
 		expect(
-			createFromEnv({ ...baseEnv, MARIMOHUB_SUPER_ADMINS: ' , ' }).policy.superAdmins,
+			createFromEnv({ ...devEnv, MARIMOHUB_SUPER_ADMINS: ' , ' }).policy.superAdmins,
 		).toBeUndefined();
 	});
 });
 
 describe('createFromEnv data-browser lockdown', () => {
-	const env = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-		MARIMOHUB_AUTH_BACKEND: 'dev',
-	};
+	const env = devEnv;
 
 	it('defaults to metadata with previews and Run SQL locked off', () => {
 		const deps = createFromEnv({ ...env });
@@ -1955,12 +1875,7 @@ describe('createFromEnv data-browser lockdown', () => {
 });
 
 describe('createFromEnv jobs config', () => {
-	const offEnv = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-		MARIMOHUB_AUTH_BACKEND: 'dev',
-	};
+	const offEnv = devEnv;
 	const baseEnv = { ...offEnv, MARIMOHUB_JOBS: 'on' };
 
 	it('is off by default, and an explicit off ignores the tuning variables', () => {
@@ -2072,16 +1987,9 @@ describe('createFromEnv jobs config', () => {
 });
 
 describe('createFromEnv MCP config', () => {
-	const baseEnv = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-		MARIMOHUB_AUTH_BACKEND: 'dev',
-	};
-
 	it('is off by default', () => {
-		expect(createFromEnv(baseEnv).mcp).toBeUndefined();
-		expect(createFromEnv({ ...baseEnv, MARIMOHUB_MCP: 'off' }).mcp).toBeUndefined();
+		expect(createFromEnv(devEnv).mcp).toBeUndefined();
+		expect(createFromEnv({ ...devEnv, MARIMOHUB_MCP: 'off' }).mcp).toBeUndefined();
 	});
 
 	it.each([
@@ -2091,7 +1999,7 @@ describe('createFromEnv MCP config', () => {
 	] as const)('parses manual tokens %s as %s', (value, expected) => {
 		expect(
 			createFromEnv({
-				...baseEnv,
+				...devEnv,
 				MARIMOHUB_MCP: 'on',
 				MARIMOHUB_APP_BASE_URL: 'https://hub.example.com',
 				MARIMOHUB_MCP_MANUAL_TOKENS: value,
@@ -2102,7 +2010,7 @@ describe('createFromEnv MCP config', () => {
 	it('rejects an invalid manual token flag', () => {
 		expect(() =>
 			createFromEnv({
-				...baseEnv,
+				...devEnv,
 				MARIMOHUB_MCP: 'on',
 				MARIMOHUB_APP_BASE_URL: 'https://hub.example.com',
 				MARIMOHUB_MCP_MANUAL_TOKENS: 'yes',
@@ -2111,7 +2019,7 @@ describe('createFromEnv MCP config', () => {
 	});
 
 	it.each([undefined, 'off'])('validates the manual token flag when MCP is %s', (mcp) => {
-		const env = { ...baseEnv, MARIMOHUB_MCP: mcp };
+		const env = { ...devEnv, MARIMOHUB_MCP: mcp };
 		expect(() => createFromEnv({ ...env, MARIMOHUB_MCP_MANUAL_TOKENS: 'yes' })).toThrow(
 			/MARIMOHUB_MCP_MANUAL_TOKENS/,
 		);
@@ -2127,12 +2035,12 @@ describe('createFromEnv MCP config', () => {
 	});
 
 	it('requires and normalizes the public app URL when enabled', () => {
-		expect(() => createFromEnv({ ...baseEnv, MARIMOHUB_MCP: 'on' })).toThrow(
+		expect(() => createFromEnv({ ...devEnv, MARIMOHUB_MCP: 'on' })).toThrow(
 			/MARIMOHUB_APP_BASE_URL is required when MARIMOHUB_MCP=on/,
 		);
 		expect(
 			createFromEnv({
-				...baseEnv,
+				...devEnv,
 				MARIMOHUB_MCP: 'on',
 				MARIMOHUB_APP_BASE_URL: 'https://hub.example.com/base/',
 			}).mcp,
@@ -2148,7 +2056,7 @@ describe('createFromEnv MCP config', () => {
 	])('rejects an unsafe public app URL: %s', (baseUrl) => {
 		expect(() =>
 			createFromEnv({
-				...baseEnv,
+				...devEnv,
 				MARIMOHUB_MCP: 'on',
 				MARIMOHUB_APP_BASE_URL: baseUrl,
 			}),
@@ -2160,7 +2068,7 @@ describe('createFromEnv MCP config', () => {
 		(baseUrl) => {
 			expect(() =>
 				createFromEnv({
-					...baseEnv,
+					...devEnv,
 					MARIMOHUB_MCP: 'on',
 					MARIMOHUB_APP_BASE_URL: baseUrl,
 				}),
@@ -2174,7 +2082,7 @@ describe('createFromEnv MCP config', () => {
 	])('accepts loopback HTTP: %s → %s', (baseUrl, expected) => {
 		expect(
 			createFromEnv({
-				...baseEnv,
+				...devEnv,
 				MARIMOHUB_MCP: 'on',
 				MARIMOHUB_APP_BASE_URL: baseUrl,
 			}).mcp,
@@ -2184,9 +2092,7 @@ describe('createFromEnv MCP config', () => {
 
 describe('external issuer MCP composition', () => {
 	const env = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
+		...memoryEnv,
 		MARIMOHUB_AUTH_BACKEND: 'oidc',
 		MARIMOHUB_AUTH_OIDC_ISSUER: 'https://issuer.example.com',
 		MARIMOHUB_AUTH_OIDC_CLIENT_ID: 'browser',
@@ -2257,46 +2163,33 @@ describe('external issuer MCP composition', () => {
 });
 
 describe('createFromEnv boolean knobs', () => {
-	// Storage `memory` + compute `none` keep these tests free of S3/Modal config.
-	const baseEnv = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-		MARIMOHUB_AUTH_BACKEND: 'dev',
-	};
-
 	it('treats a case-variant "False" for MARIMOHUB_SESSION_CONNECTION_AWARE as off', () => {
-		const deps = createFromEnv({ ...baseEnv, MARIMOHUB_SESSION_CONNECTION_AWARE: 'False' });
+		const deps = createFromEnv({ ...devEnv, MARIMOHUB_SESSION_CONNECTION_AWARE: 'False' });
 		expect(deps.sandbox.sessionLifetime?.connectionAware).toBe(false);
 	});
 
 	it('enables HTML snapshots by default and accepts an explicit opt-out', () => {
-		expect(createFromEnv(baseEnv).services.notebooks.htmlSnapshots).toBe(true);
+		expect(createFromEnv(devEnv).services.notebooks.htmlSnapshots).toBe(true);
 		expect(
-			createFromEnv({ ...baseEnv, MARIMOHUB_HTML_SNAPSHOTS: 'FALSE' }).services.notebooks
+			createFromEnv({ ...devEnv, MARIMOHUB_HTML_SNAPSHOTS: 'FALSE' }).services.notebooks
 				.htmlSnapshots,
 		).toBe(false);
 	});
 
 	it('rejects an invalid snapshot setting instead of enabling capture', () => {
-		expect(() => createFromEnv({ ...baseEnv, MARIMOHUB_HTML_SNAPSHOTS: 'off' })).toThrow(
+		expect(() => createFromEnv({ ...devEnv, MARIMOHUB_HTML_SNAPSHOTS: 'off' })).toThrow(
 			'Invalid MARIMOHUB_HTML_SNAPSHOTS',
 		);
 	});
 
 	it('treats a case-variant "FALSE" for MARIMOHUB_AUTOMATIC_THUMBNAILS as off', () => {
-		const deps = createFromEnv({ ...baseEnv, MARIMOHUB_AUTOMATIC_THUMBNAILS: 'FALSE' });
+		const deps = createFromEnv({ ...devEnv, MARIMOHUB_AUTOMATIC_THUMBNAILS: 'FALSE' });
 		expect(deps.sandbox.automaticThumbnails).toBe(false);
 	});
 });
 
 describe('createFromEnv deployment version', () => {
-	const env = {
-		MARIMOHUB_STORAGE_BACKEND: 'memory',
-		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-		MARIMOHUB_COMPUTE_BACKEND: 'none',
-		MARIMOHUB_AUTH_BACKEND: 'dev',
-	};
+	const env = devEnv;
 
 	it.each([undefined, ''])('reports %j as dev', (version) => {
 		expect(createFromEnv({ ...env, MARIMOHUB_VERSION: version }).version?.version).toBe('dev');

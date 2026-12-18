@@ -9,6 +9,7 @@ data:
   MARIMOHUB_STORAGE_S3_ENDPOINT: 'https://s3.us-east-1.amazonaws.com'
   MARIMOHUB_STORAGE_S3_REGION: 'us-east-1'
   MARIMOHUB_STORAGE_S3_FORCE_PATH_STYLE: 'false'
+  MARIMOHUB_PERSIST_WORKSPACE: workspace # Notebook readers can read captured .env and Git metadata.
   MARIMOHUB_COMPUTE_BACKEND: 'modal'
   MARIMOHUB_COMPUTE_IMAGE: 'ghcr.io/orgname/marimohub-sandbox:latest'
   MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME: 'hub.example.com'

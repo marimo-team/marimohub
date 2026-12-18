@@ -4,12 +4,12 @@ Recovery uses the last successful save to the configured bucket. A lost sandbox 
 
 ## What is saved
 
-| Content                              | Persistence                                                                                        |
-| ------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| Notebook source and `pyproject.toml` | Saved periodically and before normal stop. Imported notebooks retain their entrypoint paths.       |
-| HTML and session snapshots           | Saved when available. They may be stale; capture does not force a fresh export.                    |
-| Generated files                      | Saved at teardown, subject to exclusions and size limits. See [workspace saves](#workspace-saves). |
-| Kernel memory                        | Not preserved. Recovery does not resume arbitrary Python objects or running computations.          |
+| Content                              | Persistence                                                                                  |
+| ------------------------------------ | -------------------------------------------------------------------------------------------- |
+| Notebook source and `pyproject.toml` | Saved periodically and before normal stop. Imported notebooks retain their entrypoint paths. |
+| HTML and session snapshots           | Saved when available. They may be stale; capture does not force a fresh export.              |
+| Generated files                      | Best effort at teardown in workspace mode. See [workspace saves](#workspace-saves).          |
+| Kernel memory                        | Not preserved. Recovery does not resume arbitrary Python objects or running computations.    |
 
 App, ephemeral, and remote-source sessions do not write edits back.
 See [configuration](./configuration.md) for workspace limits and exclusions.
@@ -21,9 +21,17 @@ Re-enable snapshots to access retained copies. Source saves, session recovery, m
 
 ### Workspace saves
 
-Editor sessions save the full workspace at teardown when `MARIMOHUB_PERSIST_WORKSPACE=workspace`.
-Notebooks imported from folders always save their workspace at teardown, regardless of this setting.
-Periodic saves and host protocol `/save` requests save only source files.
+Set `MARIMOHUB_PERSIST_WORKSPACE` before starting the server.
+[Drain persistent editors](./operations.md#upgrades) before switching modes.
+
+- `source` saves only the entry notebook and `pyproject.toml`.
+- `workspace` (recommended) adds best-effort capture of other files at teardown,
+  subject to [limits and exclusions](./editor-sessions.md#workspace-limits).
+  Periodic saves, host protocol `/save` requests and version history exclude these files.
+
+Folder imports always use workspace capture. Anyone with notebook read access can
+read captured files, including `.env` and Git metadata. Keep credentials in
+[integration secrets](./integration-secrets.md).
 
 ## Shutdown and data loss
 

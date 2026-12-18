@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue';
+import { computed, onMounted, reactive, watch } from 'vue';
 import {
 	generateCompose,
 	generateEnv,
 	generateHelm,
 	generateLibrary,
+	requiredChoiceWarning,
 	validateSelection,
 } from '../../wizard/generate';
 import type { WizardSelection } from '../../wizard/generate';
-import { backendFor, EXTRA_OPTIONS, SELECTABLE_GROUPS } from '../../wizard/spec';
+import { backendFor, EXTRA_OPTIONS, OPTION_DEFAULTS, SELECTABLE_GROUPS } from '../../wizard/spec';
 import BackendPicker from './BackendPicker.vue';
 import CodeOutput from './CodeOutput.vue';
 import SetupSection from './SetupSection.vue';
@@ -19,26 +20,22 @@ function groupDefault(key: SelectKey): string {
 	return SELECTABLE_GROUPS.find((g) => g.key === key)?.default ?? '';
 }
 
-const optionDefaults = (): Record<string, string> =>
-	Object.fromEntries(EXTRA_OPTIONS.map((o) => [o.id, o.default]));
-
 const selection = reactive<WizardSelection>({
 	storage: groupDefault('storage'),
 	compute: groupDefault('compute'),
 	auth: groupDefault('auth'),
 	ai: groupDefault('ai'),
-	options: optionDefaults(),
+	options: { ...OPTION_DEFAULTS },
 });
 
-// Shareable state: hydrate from the URL hash on load, then keep it in sync so a
-// configured selection can be copied as a link. Guarded for SSR (no `window`).
 const HASH_KEYS = { s: 'storage', c: 'compute', a: 'auth', i: 'ai' } as const;
 
 function isValid(key: SelectKey, value: string): boolean {
 	return Boolean(backendFor(key, value));
 }
 
-if (typeof window !== 'undefined') {
+// The server cannot see the hash. Restore it after hydration so the first render matches.
+onMounted(() => {
 	const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
 	for (const [short, key] of Object.entries(HASH_KEYS)) {
 		const v = params.get(short);
@@ -46,7 +43,7 @@ if (typeof window !== 'undefined') {
 	}
 	for (const opt of EXTRA_OPTIONS) {
 		const v = params.get(opt.id);
-		if (v !== null) selection.options![opt.id] = v;
+		if (v !== null && (!opt.choices || opt.choices.includes(v))) selection.options![opt.id] = v;
 	}
 
 	watch(
@@ -65,7 +62,7 @@ if (typeof window !== 'undefined') {
 		},
 		{ deep: true },
 	);
-}
+});
 
 const env = computed(() => generateEnv(selection));
 const helm = computed(() => generateHelm(selection));
@@ -94,13 +91,17 @@ function activeDescription(key: SelectKey): string {
 			<fieldset class="wizard__extras">
 				<legend class="wizard__extras-label">Options</legend>
 				<div v-for="opt in EXTRA_OPTIONS" :key="opt.id" class="wizard__extra">
-					<label class="wizard__extra-name" :for="opt.id">{{ opt.label }}</label>
+					<label class="wizard__extra-name" :for="opt.id"
+						>{{ opt.label }}{{ opt.required ? ' (required)' : '' }}</label
+					>
 					<select
 						v-if="opt.kind === 'enum'"
 						:id="opt.id"
 						v-model="selection.options![opt.id]"
 						class="wizard__select"
+						:required="opt.required"
 					>
+						<option v-if="opt.required" disabled value="">Choose a mode</option>
 						<option v-for="choice in opt.choices" :key="choice" :value="choice">
 							{{ choice }}
 						</option>
@@ -125,7 +126,13 @@ function activeDescription(key: SelectKey): string {
 					<p>{{ w.message }}</p>
 				</li>
 			</ul>
-			<CodeOutput :env="env" :helm="helm" :compose="compose" :library="library" />
+			<CodeOutput
+				v-if="!requiredChoiceWarning(selection)"
+				:env="env"
+				:helm="helm"
+				:compose="compose"
+				:library="library"
+			/>
 		</div>
 	</div>
 
