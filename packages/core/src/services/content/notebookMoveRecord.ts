@@ -41,6 +41,27 @@ export const NotebookMoveSchema = z.object({
 });
 export type NotebookMove = z.infer<typeof NotebookMoveSchema>;
 
+// A move keeps the source metadata but drops placement authorized by the old project's managers.
+export function destinationNotebookMeta<T extends Record<string, unknown>>(
+	source: T,
+	destination: ProjectId,
+	updatedAt: string,
+	generation?: string,
+) {
+	const {
+		move_id: _move,
+		workspace_generation: _generation,
+		scheduling_metadata: _scheduling,
+		...meta
+	} = source;
+	return {
+		...meta,
+		project_id: destination,
+		updated_at: updatedAt,
+		...(generation && { workspace_generation: generation }),
+	};
+}
+
 /** Writers that read `meta.json` before a move fenced it must stop at the stamp, not overwrite it. */
 export function assertNotMoving(meta: { move_id?: string | undefined }, notebookId: string): void {
 	if (meta.move_id) throw new MoveInProgressError(`Notebook ${notebookId} is being moved`);

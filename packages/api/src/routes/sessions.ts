@@ -86,6 +86,7 @@ import {
 	resolveImageOverride,
 	toComputeResourceRecord,
 	resolveComputeProfile,
+	resolveSchedulingMetadata,
 	storedComputeProfile,
 	resolveLaunchStrategyForSession,
 	resolveNotebookLaunchSource,
@@ -710,6 +711,7 @@ export function toSessionResponse(
 		active_connections: appReadOnly ? undefined : s.active_connections,
 		connections_checked_at: appReadOnly ? undefined : s.connections_checked_at,
 		compute_profile: appReadOnly ? undefined : s.compute_profile,
+		scheduling_metadata: appReadOnly ? undefined : s.scheduling_metadata,
 		compute_resources: appReadOnly ? undefined : s.compute_resources,
 		compute_from_snapshot: appReadOnly ? undefined : s.compute_from_snapshot,
 		integrations: appReadOnly ? undefined : s.integrations,
@@ -2270,6 +2272,11 @@ async function startNotebookSessionOnce(
 	const hostProfile = input.hostComputeProfile;
 	if (hostProfile !== undefined && project.owner !== user.id)
 		throw new ForbiddenError('Host compute profile selection requires a project owner');
+	const schedulingMetadata = resolveSchedulingMetadata(
+		compute,
+		project.scheduling_metadata,
+		notebook.meta.scheduling_metadata,
+	);
 	const requestedComputeProfile = resolveComputeProfile(
 		sandbox,
 		hostProfile ?? (retryWithDefault ? undefined : selectedComputeProfile),
@@ -2782,6 +2789,7 @@ async function startNotebookSessionOnce(
 		const provisionOptions = (): Parameters<SandboxProvisioner['provision']>[0] => ({
 			onSandboxDestroyed: recordSandboxCleanup,
 			annotations: input.sandboxAnnotations?.(sessionId),
+			schedulingMetadata,
 			sandboxId,
 			projectId: pid,
 			userId: user.id,
@@ -2919,6 +2927,8 @@ async function startNotebookSessionOnce(
 						input.initiatorLimits,
 					);
 				}
+				// A ready sandbox has already been placed by the scheduler.
+				if (schedulingMetadata) return;
 				warmClaim = await deps.warmPool?.reserve({
 					profile: requestedComputeProfile.name,
 					resources: requestedComputeProfile.resources,
@@ -2968,6 +2978,7 @@ async function startNotebookSessionOnce(
 							personal_oauth: personalOAuth ? true : undefined,
 							publish_request_key_hash: publishRequestKey && (await sha256Hex(publishRequestKey)),
 							compute_profile: appliedComputeProfile.name,
+							scheduling_metadata: schedulingMetadata,
 							compute_resources: appliedComputeProfile.record,
 							compute_from_snapshot: restoreFilesystemSnapshot !== undefined,
 							ephemeral,

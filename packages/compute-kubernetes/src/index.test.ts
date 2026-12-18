@@ -24,6 +24,7 @@ import {
 import {
 	KubernetesCompute,
 	kubernetesProfileResources,
+	schedulingValidator,
 	parseImagePullMs,
 	resourceName,
 } from './index';
@@ -359,6 +360,26 @@ describe('KubernetesCompute', () => {
 	});
 
 	describe('lazy ensure()', () => {
+		it('validates placement before contacting the cluster and forwards approved metadata', async () => {
+			const world = makeWorld();
+			const compute = makeCompute(world, {
+				...baseConfig,
+				validateSchedulingMetadata: schedulingValidator(
+					'{"labels":{"queue":["batch"]}}',
+					baseConfig,
+				),
+			});
+			expect(() =>
+				compute.create(SANDBOX_ID, { schedulingMetadata: { labels: { queue: 'admin' } } }),
+			).toThrow(/Unapproved/);
+			expect(world.ensured).toHaveLength(0);
+			const schedulingMetadata = { labels: { queue: 'batch' } };
+			const instance = compute.create(SANDBOX_ID, { schedulingMetadata });
+			schedulingMetadata.labels.queue = 'admin';
+			await instance.ready!();
+			expect(world.ensured[0].schedulingMetadata).toEqual({ labels: { queue: 'batch' } });
+		});
+
 		it('forwards notebook identity at creation and reconnects without it', async () => {
 			const world = makeWorld();
 			const compute = makeCompute(world);

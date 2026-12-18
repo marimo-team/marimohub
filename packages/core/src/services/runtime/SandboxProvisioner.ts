@@ -56,12 +56,10 @@ import { LOGGING_DIR, loggingFiles } from './logging';
 import { paths } from '../../paths';
 import { logOperationalError } from '../../operationalLog';
 import type {
-	ComputeResources,
+	CreateSandboxOptions,
 	ExecResult,
 	SandboxLaunchResult,
 	SandboxFileWrite,
-	SandboxUserHome,
-	SandboxNotebook,
 	SandboxInstance,
 	SandboxProcess,
 	SandboxProvider,
@@ -262,21 +260,12 @@ export interface BucketConfig {
 	};
 }
 
-export type BootOptions = Pick<
-	ProvisionOptions,
-	| 'annotations'
-	| 'onProgress'
-	| 'sandboxId'
-	| 'projectId'
-	| 'notebook'
-	| 'userId'
-	| 'image'
-	| 'resources'
-	| 'computeProfile'
-	| 'userHome'
-	| 'sessionIdleTimeoutMs'
-	| 'restoreFilesystemSnapshotId'
->;
+export interface BootOptions extends Omit<CreateSandboxOptions, 'owner' | 'reuse'> {
+	sandboxId: SandboxId;
+	projectId: ProjectId;
+	userId?: UserId;
+	restoreFilesystemSnapshotId?: string;
+}
 
 export interface BootedSandbox {
 	sandbox: SandboxInstance;
@@ -292,14 +281,12 @@ export interface WorkspacePrefetch {
 	cancel(): Promise<void>;
 }
 
-export interface ProvisionOptions {
-	annotations?: Record<string, string>;
+export interface ProvisionOptions extends BootOptions {
 	personalAgentHistory?: {
 		store: Pick<NotebookAgentHistory, 'restoreAndClaim'>;
 		snapshot?: FsSnapshot;
 		session: Session;
 	};
-	onProgress?: (progress: SandboxStartupProgress) => void;
 	workspaceLimits?: WorkspaceLimits;
 	existingSandbox?: SandboxInstance;
 	bootedSandbox?: BootedSandbox;
@@ -309,10 +296,7 @@ export interface ProvisionOptions {
 	destroyOnFailure?: boolean;
 	/** Called when failure leaves no handle or sandbox destruction succeeds. */
 	onSandboxDestroyed?: () => void | Promise<void>;
-	sandboxId: SandboxId;
-	projectId: ProjectId;
 	notebookId: NotebookId;
-	notebook?: SandboxNotebook;
 	hostname: string;
 	bucket: BucketConfig;
 	/** Storage bucket handle for fallback file copy. */
@@ -347,31 +331,6 @@ export interface ProvisionOptions {
 	/** Browser URL when exposure differs from the compute URL, such as Hub proxy mode. */
 	publicUrl?: string;
 	marimoWatch?: boolean;
-	/**
-	 * CoreWeave-native filesystem snapshot id to restore the sandbox FROM, when the
-	 * provider supports it (see `FilesystemSnapshots`). Ignored by every other
-	 * backend. The route reads it off the notebook's `fs_snapshot.json` pointer.
-	 */
-	restoreFilesystemSnapshotId?: string;
-	/**
-	 * Concrete image to boot the sandbox from (the notebook's resolved base image).
-	 * Omit to use the provider's configured default. Ignored when restoring from a
-	 * filesystem snapshot — the snapshot encodes its own image.
-	 */
-	image?: string;
-	/** Backend-neutral resources resolved from the deployment's default compute profile. */
-	resources?: ComputeResources;
-	/** Name of the compute profile `resources` came from. */
-	computeProfile?: string;
-	/** Personal directory selected for an owner-isolated editor sandbox. */
-	userHome?: SandboxUserHome;
-	/**
-	 * The user the session is for. With `projectId` it names the sandbox's owner
-	 * to adapters that partition compute per tenant.
-	 */
-	userId?: UserId;
-	/** Control-plane idle deadline used by providers to derive an orphan backstop. */
-	sessionIdleTimeoutMs?: Millis;
 	/**
 	 * Environment variables and files to inject before dependency setup. Never logged.
 	 * Promises let credential resolution overlap sandbox boot. The caller resolves credentials.
@@ -999,7 +958,8 @@ export class SandboxProvisioner {
 					...(options.userId ? { userId: options.userId } : {}),
 				},
 				notebook: options.notebook,
-				...(options.annotations ? { annotations: options.annotations } : {}),
+				schedulingMetadata: options.schedulingMetadata,
+				annotations: options.annotations,
 			},
 		);
 	}

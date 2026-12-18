@@ -7,6 +7,7 @@ import {
 import { ulidString, utcTimestamp } from './stringFormats';
 import { z } from 'zod';
 import { isAuthGroupId } from './ports/auth';
+import { SchedulingMetadataSchema } from './schedulingMetadata';
 import { ResourceSecurityLabelsSchema } from './securityLabels';
 import { TokenGrantSchema } from './tokenGrants';
 import { DomainError, ValidationError } from './errors';
@@ -522,6 +523,7 @@ export const ProjectFederationSchema = z.object({
 export type ProjectFederation = z.infer<typeof ProjectFederationSchema>;
 
 export const ProjectSchema = z.object({
+	scheduling_metadata: SchedulingMetadataSchema.optional(),
 	schema_version: SchemaVersionSchema,
 	id: ProjectIdSchema,
 	name: z.string(),
@@ -568,6 +570,7 @@ export const RuntimeSchema = z.object({
 export type Runtime = z.infer<typeof RuntimeSchema>;
 
 export const NotebookMetaSchema = z.object({
+	scheduling_metadata: SchedulingMetadataSchema.optional(),
 	preview: z.object({ notebook_id: NotebookIdSchema, preview_id: PreviewIdSchema }).optional(),
 	schema_version: SchemaVersionSchema,
 	id: NotebookIdSchema,
@@ -1101,6 +1104,7 @@ export const SessionPublishDraftSchema = z.object({
 });
 
 export const SessionSchema = z.looseObject({
+	scheduling_metadata: SchedulingMetadataSchema.optional(),
 	/** An embedding host may acknowledge admission while provisioning continues. */
 	admitted_at: utcTimestamp().optional(),
 	startup_completion: SessionStartupCompletionSchema.optional(),
@@ -1454,6 +1458,7 @@ export const ProjectRunIndexSchema = z.object({
 export type ProjectRunIndex = z.infer<typeof ProjectRunIndexSchema>;
 
 export const JobRunSchema = z.looseObject({
+	scheduling_metadata: SchedulingMetadataSchema.optional(),
 	metadata: RunMetadataSchema.optional(),
 	initial_metadata: RunMetadataSchema.optional(),
 	stop_request: RunStopRequestSchema.optional(),
@@ -1643,6 +1648,7 @@ export type PublicJobRun = Pick<
 	| 'retry_of'
 	| 'image'
 	| 'compute_profile'
+	| 'scheduling_metadata'
 	| 'compute_resources'
 	| 'timeout_seconds'
 	| 'queued_at'
@@ -1678,6 +1684,7 @@ export function toPublicJobRun(run: JobRun): PublicJobRun {
 		...(run.retry_of !== undefined ? { retry_of: run.retry_of } : {}),
 		...(run.image !== undefined ? { image: run.image } : {}),
 		...(run.compute_profile !== undefined ? { compute_profile: run.compute_profile } : {}),
+		...(run.scheduling_metadata ? { scheduling_metadata: run.scheduling_metadata } : {}),
 		...(run.compute_resources !== undefined
 			? {
 					compute_resources: {

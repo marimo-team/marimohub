@@ -25,7 +25,11 @@ import { sha256Hex } from '../../internal/sha256';
 import { deferOrAwait } from '../../ports/backgroundWork';
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import { copyMoveObject, copyMovePrefix, moveJson } from './moveObjects';
-import { assertNotMoving, removeCompletedNotebookMove } from './notebookMoveRecord';
+import {
+	assertNotMoving,
+	destinationNotebookMeta,
+	removeCompletedNotebookMove,
+} from './notebookMoveRecord';
 import { fileParts, putStreamFile, readWorkspaceBytes } from './streamFile';
 import { ResumableUploads } from './ResumableUploads';
 import type { WorkspaceLimits } from '../../integrations/remoteWorkspace';
@@ -34,6 +38,7 @@ import {
 	assertSourceBufferLimit,
 	resolveNotebookWorkspace,
 } from '../../integrations/workspaceFiles';
+import { patchField } from './metadataPatch';
 import { MetadataCache } from './metadataCache';
 import type { ReadConsistency } from './metadataCache';
 import { NotebookImportService } from './NotebookImportService';
@@ -200,6 +205,7 @@ export interface UpdateNotebookInput {
 	/** `null` clears the choice back to the deployment default; `undefined` leaves it unchanged. */
 	compute_profile?: string | null;
 	app_compute_profile?: string | null;
+	scheduling_metadata?: NotebookMeta['scheduling_metadata'] | null;
 }
 
 export interface NotebookDeleteMutationResult {
@@ -367,11 +373,8 @@ export class NotebookService {
 			}
 			await copyMoveObject(this.bucket, sourceKey, destinationKey, (bytes) =>
 				moveJson(bytes, (meta) => ({
-					...meta,
-					project_id: destination,
-					updated_at: updatedAt,
+					...destinationNotebookMeta(meta, destination, updatedAt, generation),
 					move_id: moveId,
-					workspace_generation: generation,
 				})),
 			);
 		}
@@ -1338,22 +1341,11 @@ export class NotebookService {
 					title: input.title ?? current.title,
 					description: input.description ?? current.description,
 					tags: input.tags ?? current.tags,
-					// null clears back to the deployment default (the key is dropped from
-					// the written JSON); undefined leaves the stored choice as-is.
-					base_image:
-						input.base_image === null ? undefined : (input.base_image ?? current.base_image),
-					app_base_image:
-						input.app_base_image === null
-							? undefined
-							: (input.app_base_image ?? current.app_base_image),
-					compute_profile:
-						input.compute_profile === null
-							? undefined
-							: (input.compute_profile ?? current.compute_profile),
-					app_compute_profile:
-						input.app_compute_profile === null
-							? undefined
-							: (input.app_compute_profile ?? current.app_compute_profile),
+					scheduling_metadata: patchField(current.scheduling_metadata, input.scheduling_metadata),
+					base_image: patchField(current.base_image, input.base_image),
+					app_base_image: patchField(current.app_base_image, input.app_base_image),
+					compute_profile: patchField(current.compute_profile, input.compute_profile),
+					app_compute_profile: patchField(current.app_compute_profile, input.app_compute_profile),
 				};
 				const metadataChanged = JSON.stringify(next) !== JSON.stringify(current);
 				if (!metadataChanged && !replacement && !readmeChanged) return null;

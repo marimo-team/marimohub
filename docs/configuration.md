@@ -334,6 +334,7 @@ Native Kubernetes creates one keep-alive Pod and Service per session through `@k
 | `MARIMOHUB_COMPUTE_KUBERNETES_MEMORY` | Memory requested for each kernel Pod (Kubernetes quantity). | — | — | `4Gi` |
 | `MARIMOHUB_COMPUTE_KUBERNETES_GPU` | GPU count, mapped to the `nvidia.com/gpu` limit. | — | — | `1` |
 | `MARIMOHUB_COMPUTE_KUBERNETES_POD_LABELS` | Comma-separated `key=value` labels added to each kernel Pod, Service, and Ingress. Use for ownership labels that cluster admission policies require on every object. | — | — | `team=data,app.kubernetes.io/part-of=marimohub` |
+| `MARIMOHUB_COMPUTE_KUBERNETES_SCHEDULING_METADATA` | JSON allowlist of Pod labels and annotations managers can set on projects and notebooks. Off by default. | — | — | `{"labels":{"example.com/queue":["batch","interactive"]}}` |
 | `MARIMOHUB_COMPUTE_KUBERNETES_RUN_AS_USER` | Sets Pod `runAsUser`, matching `fsGroup`, and `runAsNonRoot` (false for UID `0`). Overrides these template fields only. Unset preserves the template security context. The UID needs write access to the image workdir. `fsGroup` affects mounted volumes only. | — | — | `1000` |
 | `MARIMOHUB_COMPUTE_KUBERNETES_POD_READY_TIMEOUT_SECONDS` | How long to wait for the kernel Pod to reach `Running`. | — | `120` | — |
 

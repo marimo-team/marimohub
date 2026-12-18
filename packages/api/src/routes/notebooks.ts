@@ -21,6 +21,7 @@ import {
 	toPublicGitSource,
 	toPublicNotebookMeta,
 	ValidationError,
+	resolveSchedulingMetadata,
 	toPublicSource,
 	toPublicVersion,
 	VersionId,
@@ -32,6 +33,7 @@ import {
 	AppBaseImageField,
 	ComputeProfileField,
 	assertProjectActionOn,
+	SchedulingMetadataField,
 	assertSessionAuthenticated,
 	SecurityLabelsBodySchema,
 	SESSION_ONLY_SECURITY,
@@ -151,6 +153,7 @@ const UpdateGitSourceBody = z.object({
 });
 
 const UpdateNotebookBody = z.object({
+	scheduling_metadata: SchedulingMetadataField,
 	title: z.string().min(1).optional(),
 	description: z.string().optional(),
 	code: z.string().optional(),
@@ -1667,6 +1670,10 @@ app.openapi(updateNotebook, async (c) => {
 	const body = c.req.valid('json');
 	const base_image = checkBaseImage(deps.sandbox.images, body.base_image);
 	const app_base_image = checkBaseImage(deps.sandbox.images, body.app_base_image);
+	if (body.scheduling_metadata !== undefined) {
+		await assertProjectActionOn(project, user, 'project.update', deps);
+		resolveSchedulingMetadata(deps.compute, body.scheduling_metadata);
+	}
 	const compute_profile = checkComputeProfile(deps.sandbox, body.compute_profile);
 	const meta = await notebooks.updateNotebook(
 		pid,

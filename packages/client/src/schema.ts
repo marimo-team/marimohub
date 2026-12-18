@@ -3352,6 +3352,14 @@ export interface components {
 			tags: string[];
 		};
 		Project: {
+			scheduling_metadata?: {
+				labels?: {
+					[key: string]: string;
+				};
+				annotations?: {
+					[key: string]: string;
+				};
+			};
 			id: string;
 			name: string;
 			description: string;
@@ -4271,6 +4279,14 @@ export interface components {
 			};
 		};
 		NotebookMeta: {
+			scheduling_metadata?: {
+				labels?: {
+					[key: string]: string;
+				};
+				annotations?: {
+					[key: string]: string;
+				};
+			};
 			id: string;
 			project_id: string;
 			title: string;
@@ -4773,6 +4789,14 @@ export interface components {
 			 */
 			connections_checked_at?: string;
 			compute_profile?: string;
+			scheduling_metadata?: {
+				labels?: {
+					[key: string]: string;
+				};
+				annotations?: {
+					[key: string]: string;
+				};
+			};
 			compute_resources?: components['schemas']['ComputeResources'];
 			compute_from_snapshot?: boolean;
 			integrations?: {
@@ -5202,6 +5226,14 @@ export interface components {
 			retry_of?: string;
 			image?: string;
 			compute_profile?: string;
+			scheduling_metadata?: {
+				labels?: {
+					[key: string]: string;
+				};
+				annotations?: {
+					[key: string]: string;
+				};
+			};
 			compute_resources?: components['schemas']['ComputeResources'];
 			timeout_seconds: number;
 			/** Format: date-time */
@@ -6947,6 +6979,15 @@ export interface operations {
 		requestBody: {
 			content: {
 				'application/json': {
+					/** @description Replace scheduling labels and annotations or pass null to clear. Requires project management permission. */
+					scheduling_metadata?: {
+						labels?: {
+							[key: string]: string;
+						};
+						annotations?: {
+							[key: string]: string;
+						};
+					} | null;
 					/**
 					 * @description Non-member access. inherit uses deployment and OIDC defaults. none grants no default access. Requires manager or higher.
 					 * @enum {string}
@@ -12759,6 +12800,15 @@ export interface operations {
 		requestBody: {
 			content: {
 				'application/json': {
+					/** @description Replace scheduling labels and annotations or pass null to clear. Requires project management permission. */
+					scheduling_metadata?: {
+						labels?: {
+							[key: string]: string;
+						};
+						annotations?: {
+							[key: string]: string;
+						};
+					} | null;
 					title?: string;
 					description?: string;
 					code?: string;

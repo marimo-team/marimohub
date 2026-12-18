@@ -108,6 +108,46 @@ The hub updates the Service and Ingress only after these checks pass. While wait
 readiness, it rechecks ownership and aborts if the Pod UID changes. Warm reconnects
 reject terminating Pods even when their phase is `Running`.
 
+#### Project and notebook scheduling
+
+Labels alone do not change scheduling. Use a Pod template for fixed placement
+or a cluster policy to map metadata to scheduling rules. For example, an admission
+webhook can map a queue label to a node selector and priority to `priorityClassName`.
+
+To enable metadata, set the same allowlist on every hub replica and job worker.
+All projects can use any approved combination. Keep secrets out of these values.
+
+```bash
+MARIMOHUB_COMPUTE_KUBERNETES_SCHEDULING_METADATA='{"labels":{"example.com/queue":["batch","interactive"]},"annotations":{"example.com/priority":["normal","high"]}}'
+```
+
+The limit is 32 keys total and 1,024 UTF-8 bytes per annotation value. Kubernetes
+syntax applies. The hub reserves template keys of the same kind, deployment labels,
+management keys, `hub.marimo.io/`, and `marimohub.io/`.
+
+Managers and admins can set project defaults and override individual keys on
+notebooks they can edit. Here the notebook changes queues and keeps normal priority.
+
+```http
+PATCH /api/v1/projects/{pid}
+Content-Type: application/json
+
+{"scheduling_metadata":{"labels":{"example.com/queue":"batch"},"annotations":{"example.com/priority":"normal"}}}
+
+PATCH /api/v1/projects/{pid}/notebooks/{nid}
+Content-Type: application/json
+
+{"scheduling_metadata":{"labels":{"example.com/queue":"interactive"}}}
+```
+
+Each PATCH replaces that level’s settings. Omit `scheduling_metadata` to preserve
+them or send `null` to clear them. Moving a notebook clears its overrides.
+
+At launch, the hub rejects revoked values and records the effective settings on
+the session or job run. Only new editor, app, preview, and job Pods receive them.
+Services, Ingresses, and running sessions stay unchanged. Nonempty settings bypass
+the warm pool because its Pods are already scheduled.
+
 #### Pod templates
 
 Use a partial Pod manifest to configure volumes, environment variables, security

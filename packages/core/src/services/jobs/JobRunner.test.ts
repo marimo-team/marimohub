@@ -914,6 +914,47 @@ describe('JobRunner unhappy paths', () => {
 		expect(run).toMatchObject({ status: 'failed', error: { code: 'NOT_FOUND' } });
 	});
 
+	it('fails a queued run before allocation if its scheduling policy is no longer available', async () => {
+		const sandbox = makeJobSandbox({ html: '<html/>' });
+		const compute = fakeComputeFrom(sandbox.instance);
+		const create = vi.spyOn(compute, 'create');
+		await env.projects.updateProject(
+			pid,
+			{ scheduling_metadata: { labels: { queue: 'removed' } } },
+			ACTOR,
+		);
+		const queued = await enqueue();
+		const run = await runner(sandbox, { compute }).execute(queued);
+		expect(run).toMatchObject({ status: 'failed', error: { code: 'BAD_REQUEST' } });
+		expect(run.sandbox_id).toBeUndefined();
+		expect(run.scheduling_metadata).toBeUndefined();
+		expect(create).not.toHaveBeenCalled();
+		expect(sandbox.calls.exec).toHaveLength(0);
+	});
+
+	it('records the scheduling metadata sent to the job sandbox', async () => {
+		const sandbox = makeJobSandbox({ html: '<html/>' });
+		const compute = Object.assign(fakeComputeFrom(sandbox.instance), {
+			validateSchedulingMetadata: vi.fn(),
+		});
+		await env.projects.updateProject(
+			pid,
+			{ scheduling_metadata: { labels: { queue: 'batch' }, annotations: { team: 'science' } } },
+			ACTOR,
+		);
+		await env.notebooks.updateNotebook(
+			pid,
+			nid,
+			{ scheduling_metadata: { labels: { queue: 'fast' } } },
+			ACTOR,
+		);
+		const run = await runner(sandbox, { compute }).execute(await enqueue());
+		const effective = { labels: { queue: 'fast' }, annotations: { team: 'science' } };
+		expect(compute.validateSchedulingMetadata).toHaveBeenCalledWith(effective);
+		expect(compute.lastCreateOptions?.schedulingMetadata).toEqual(effective);
+		expect(run.scheduling_metadata).toEqual(effective);
+	});
+
 	it('applies the notebook’s compute profile only when editors may override', async () => {
 		await env.notebooks.updateNotebook(pid, nid, { compute_profile: 'large' }, ACTOR);
 		const profiles = [

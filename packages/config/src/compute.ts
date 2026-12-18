@@ -15,6 +15,7 @@ import {
 } from '@marimo-hub/compute-fargate';
 import {
 	KubernetesCompute,
+	schedulingValidator,
 	loadPodTemplateFile,
 	parseIngressAnnotations,
 	validateIngressAnnotations,
@@ -305,29 +306,35 @@ function rejectUnsupportedCoreWeaveVars(env: Env): void {
 	}
 }
 
-function parseLabels(env: Env, key: string): Record<string, string> | undefined {
-	const entries: [string, string][] = [];
-	for (const pair of parseList(env[key]) ?? []) {
-		const eq = pair.indexOf('=');
-		const name = eq === -1 ? '' : pair.slice(0, eq).trim();
-		if (!name)
-			throw new ConfigError(`Invalid ${key} entry: ${pair} (expected key=value)`, {
-				variable: key,
-			});
-		entries.push([name, pair.slice(eq + 1).trim()]);
-	}
-	if (entries.length === 0) return undefined;
-	const out = Object.fromEntries(entries);
+function kubernetesSetting<T>(
+	env: Env,
+	variable: string,
+	parse: (raw: string) => T,
+): T | undefined {
+	const raw = env[variable]?.trim();
+	if (!raw) return;
 	try {
-		validateLabels(out);
+		return parse(raw);
 	} catch (cause) {
-		const detail = cause instanceof Error ? cause.message : 'invalid labels';
-		throw new ConfigError(`Invalid ${key} (${detail})`, {
-			variable: key,
+		const detail = cause instanceof Error ? cause.message : 'invalid setting';
+		throw new ConfigError(`Invalid ${variable}: ${detail}`, {
+			variable,
 			docs: 'docs/setup/compute/kubernetes.md',
 		});
 	}
-	return out;
+}
+
+function parseLabels(raw: string): Record<string, string> | undefined {
+	const entries = parseList(raw)?.map((pair) => {
+		const eq = pair.indexOf('=');
+		const key = eq === -1 ? '' : pair.slice(0, eq).trim();
+		if (!key) throw new Error(`Invalid entry ${pair} (expected key=value)`);
+		return [key, pair.slice(eq + 1).trim()] as const;
+	});
+	if (!entries) return;
+	const labels = Object.fromEntries(entries);
+	validateLabels(labels);
+	return labels;
 }
 
 // Linux uids are unsigned 32-bit; Kubernetes rejects negatives at admission.
@@ -653,20 +660,11 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 				ports: parsePortRange(env.MARIMOHUB_COMPUTE_LOCAL_PORTS),
 			});
 		case 'kubernetes': {
-			const templateKey = 'MARIMOHUB_COMPUTE_KUBERNETES_POD_TEMPLATE_FILE';
-			const templatePath = env[templateKey]?.trim();
-			let podTemplate;
-			if (templatePath) {
-				try {
-					podTemplate = loadPodTemplateFile(templatePath);
-				} catch (cause) {
-					const detail = cause instanceof Error ? cause.message : 'invalid pod template';
-					throw new ConfigError(`Invalid ${templateKey}: ${detail}`, {
-						variable: templateKey,
-						docs: 'docs/setup/compute/kubernetes.md',
-					});
-				}
-			}
+			const podTemplate = kubernetesSetting(
+				env,
+				'MARIMOHUB_COMPUTE_KUBERNETES_POD_TEMPLATE_FILE',
+				loadPodTemplateFile,
+			);
 			// Native Kubernetes: a Pod + Service per session, with an Ingress added for
 			// subdomain exposure. Proxy exposure reaches the Service inside the cluster.
 			const resources = {
@@ -744,7 +742,17 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 					variable: 'MARIMOHUB_COMPUTE_KUBERNETES_CONTROL',
 					remediation: 'Use exec or http.',
 				});
+			const extraLabels = kubernetesSetting(
+				env,
+				'MARIMOHUB_COMPUTE_KUBERNETES_POD_LABELS',
+				parseLabels,
+			);
 			const provider = new KubernetesCompute({
+				validateSchedulingMetadata: kubernetesSetting(
+					env,
+					'MARIMOHUB_COMPUTE_KUBERNETES_SCHEDULING_METADATA',
+					(raw) => schedulingValidator(raw, { extraLabels, podTemplate }),
+				),
 				control,
 				agentSecret: env.MARIMOHUB_COMPUTE_KUBERNETES_AGENT_SECRET,
 				podTemplate,
@@ -766,7 +774,7 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 				imagePullSecret: env.MARIMOHUB_COMPUTE_KUBERNETES_IMAGE_PULL_SECRET,
 				imagePullPolicy: pullPolicy,
 				resources: hasResources ? resources : undefined,
-				extraLabels: parseLabels(env, 'MARIMOHUB_COMPUTE_KUBERNETES_POD_LABELS'),
+				extraLabels,
 				runAsUser: parseRunAsUser(env, 'MARIMOHUB_COMPUTE_KUBERNETES_RUN_AS_USER'),
 				podReadyTimeout:
 					podReadySeconds === undefined ? undefined : Millis.seconds(podReadySeconds),

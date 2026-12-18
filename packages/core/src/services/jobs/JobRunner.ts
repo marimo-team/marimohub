@@ -1,3 +1,4 @@
+import { resolveSchedulingMetadata } from '../../ports/sandbox';
 import { timeoutError } from './runState';
 import type { NotebookBridgeRuntime } from '../../ports/notebookBridge';
 import { mergeSessionEnv } from '../runtime/sandboxEnvironment';
@@ -77,6 +78,7 @@ export interface JobRunContext {
 	/** The image and compute the run provisions with, resolved like a session start. */
 	image: string | undefined;
 	computeProfile: ResolvedComputeProfile;
+	schedulingMetadata?: JobRun['scheduling_metadata'];
 }
 
 export interface JobRunnerDeps {
@@ -289,6 +291,7 @@ export class JobRunner {
 			...(context.computeProfile.name !== undefined
 				? { compute_profile: context.computeProfile.name }
 				: {}),
+			...(context.schedulingMetadata ? { scheduling_metadata: context.schedulingMetadata } : {}),
 			...(computeResources !== undefined ? { compute_resources: computeResources } : {}),
 		}));
 		// A concurrently cancelled run loses this CAS and stops here.
@@ -509,8 +512,11 @@ export class JobRunner {
 			image: resolveBaseImage(notebook.meta.base_image, sandbox.images ?? [], () =>
 				logFallback('base_image'),
 			),
-			// Same rule as a session start: the stored profile applies only when
-			// editors may override; a removed profile falls back to the default.
+			schedulingMetadata: resolveSchedulingMetadata(
+				this.deps.compute,
+				project.scheduling_metadata,
+				notebook.meta.scheduling_metadata,
+			),
 			computeProfile: resolveComputeProfile(
 				sandbox,
 				notebook.meta.compute_profile,
@@ -615,6 +621,7 @@ export class JobRunner {
 			image: context.image,
 			resources: context.computeProfile.resources,
 			computeProfile: context.computeProfile.name,
+			schedulingMetadata: context.schedulingMetadata,
 			sessionEnv: executionEnv,
 			entryNotebook,
 			launchStrategy: launchStrategy.strategy,

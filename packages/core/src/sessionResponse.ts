@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SessionLinkSchema } from './sessionLinks';
+import { SchedulingMetadataSchema } from './schedulingMetadata';
 import { PreviewSessionOriginSchema, SessionStopAttemptSchema } from './schema';
 import { EDITOR_SANDBOX_SHARING_VALUES, SESSION_MODES, SESSION_STATUSES } from './constants';
 
@@ -137,6 +138,7 @@ export function sessionResponseSchemas(
 			connections_checked_at: dt().optional(),
 			/** Named compute profile used to provision the sandbox. */
 			compute_profile: z.string().optional(),
+			scheduling_metadata: SchedulingMetadataSchema.optional(),
 			/** CPU and memory resolved when the session was provisioned. */
 			compute_resources: ComputeResourcesResponseSchema.optional(),
 			/** The session booted from a provider snapshot whose resources are immutable. */

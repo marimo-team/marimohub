@@ -34,18 +34,7 @@ export async function readFsSnapshot(bucket: Bucket, key: string): Promise<FsSna
 	}
 }
 
-type CreateOrRestoreSandboxOptions = Pick<
-	CreateSandboxOptions,
-	| 'image'
-	| 'resources'
-	| 'computeProfile'
-	| 'userHome'
-	| 'sessionIdleTimeoutMs'
-	| 'owner'
-	| 'annotations'
-	| 'notebook'
-	| 'onProgress'
->;
+type CreateOrRestoreSandboxOptions = Omit<CreateSandboxOptions, 'reuse'>;
 
 /**
  * Orchestration for the optional `FilesystemSnapshots` capability — free functions
@@ -107,6 +96,7 @@ export function createOrRestoreSandbox(
 			? { sessionIdleTimeoutMs: options.sessionIdleTimeoutMs }
 			: {}),
 		...(options.owner ? { owner: options.owner } : {}),
+		...(options.schedulingMetadata ? { schedulingMetadata: options.schedulingMetadata } : {}),
 		...(options.annotations ? { annotations: options.annotations } : {}),
 		...(options.notebook ? { notebook: options.notebook } : {}),
 	};
