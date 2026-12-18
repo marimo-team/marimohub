@@ -9,12 +9,14 @@ import { PageTitle } from '@/components/ui/PageTitle';
 import { useMemo, useState } from 'react';
 import { NOTEBOOK_IFRAME_SANDBOX } from '@marimo-hub/notebook-bridge/host';
 import { Link, useParams, useNavigate, useLocation } from 'react-router-dom';
-import { AlertTriangle, AppWindow, ArrowLeft, Bot, Code2, Eye, FileCode2 } from 'lucide-react';
+import { AlertTriangle, AppWindow, ArrowLeft, Bot, Code2, Eye, FileCode2, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/Button';
 import { Chip } from '@/components/ui/Chip';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ApplicationTabs } from '@/components/ui/ApplicationTabs';
+import { IconButton } from '@/components/ui/IconButton';
+import type { NotebookDetail, Session } from '@/types';
 import { IconLink } from '@/components/ui/IconLink';
 import { UserLabel } from '@/components/ui/UserLabel';
 import type { ApplicationTabItem } from '@/components/ui/ApplicationTabs';
@@ -102,6 +104,46 @@ function editorEndedPanel(ended: SessionEnded, endedBy?: string) {
 		message: 'This sandbox is no longer running.',
 		canRestart: true,
 	};
+}
+
+function studioSaveGuidance(mode: Session['persistence_mode'], source?: NotebookDetail['source']) {
+	if (source?.type === 'git') {
+		return source.working_branch
+			? 'Use Save to branch before stopping. Check that your Studio view files are included.'
+			: 'Commit and push the notebook and Studio view files before stopping this editor.';
+	}
+	if (mode === 'workspace') {
+		return 'Hub tries to save Studio view files at stop, subject to workspace limits. Notebook versions exclude them.';
+	}
+	if (mode === 'source') {
+		return 'Studio view files are temporary. Export them before stopping this editor.';
+	}
+	return 'Export Studio view files before stopping this editor.';
+}
+
+function StudioNotice({
+	session,
+	source,
+}: {
+	session: Session;
+	source?: NotebookDetail['source'];
+}) {
+	const [dismissed, setDismissed] = useState(false);
+	if (dismissed || !session.integrations?.some(({ kind }) => kind === 'marimo_studio')) return null;
+	const message = studioSaveGuidance(session.persistence_mode, source);
+	return (
+		<output className="flex items-center gap-1.5 border-b bg-amber-500/10 px-3 py-1 text-xs">
+			<AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-500" />
+			<span>{message} External edits reload automatically and can replace unsaved changes.</span>
+			<IconButton
+				label="Dismiss Studio notice"
+				onPress={() => setDismissed(true)}
+				className="ml-auto"
+			>
+				<X className="size-3.5" />
+			</IconButton>
+		</output>
+	);
 }
 
 function activityWarning(name: string, state: 'active' | 'idle' | 'unknown' | 'starting'): string {
@@ -870,6 +912,9 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 			{/* One subtree for both states keeps the frame mounted when the sandbox becomes ready. */}
 			{(isRunning || showsSavedNotebook) && (
 				<>
+					{!isApp && isRunning && session && !session.ephemeral && (
+						<StudioNotice key={session.session_id} session={session} source={notebook?.source} />
+					)}
 					{session?.ephemeral && (
 						<div className="flex items-center gap-1.5 border-b bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
 							<Eye className="size-3.5 shrink-0" />

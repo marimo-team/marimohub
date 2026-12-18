@@ -1322,9 +1322,15 @@ Create an OpenTelemetry source in Better Stack Telemetry, then set these values:
 
 ## marimo Studio (experimental)
 
-Create a **marimo Studio (experimental)** integration for reports, apps, and presentations. Then start a new session.
-[Studio](https://marimo-team.github.io/marimo-studio/) opens at the session root.
-The default package is `marimo-studio[deno]==0.4.1`. Deno supports React, Svelte, Reveal.js, and Notebook Kit views. Enable Typst for reports.
+Enable **marimo Studio (experimental)** and start a new session to edit reports, apps, and presentations beside your notebook.
+The default package, `marimo-studio[deno]==0.4.2`, requires **marimo 0.25.2**.
+Build the [sandbox image](./sandbox-image.md#build-the-maintained-image) with `--build-arg MARIMO_VERSION=0.25.2` or choose a [compatible Studio version](https://marimo-team.github.io/marimo-studio/reference/compatibility).
+A mismatch prevents startup.
+
+::: warning Save your views
+The default `source` policy discards changes to local `studio/` files when the editor stops, except for folder imports.
+See [how to save and serve Studio views](./apps.md#use-marimo-studio).
+:::
 
 <figure class="doc-screenshot">
   <a href="/screenshots/marimo-studio.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: marimo Studio notebook and interactive HTML view (new tab)">
@@ -1333,18 +1339,12 @@ The default package is `marimo-studio[deno]==0.4.1`. Deno supports React, Svelte
   <figcaption>Studio displays an interactive view beside the notebook that powers it.</figcaption>
 </figure>
 
-The integration supplies Studio through a separate runtime layer without adding it to notebook-declared dependencies.
-Launch setup can create `pyproject.toml`.
-Studio requires local filesystem semantics. The hub copies its workspace instead of mounting object storage, then uses the normal save flow.
-See [Studio workspace storage](https://marimo-team.github.io/marimo-studio/reference/compatibility#workspace-storage).
-Layer packages override conflicting notebook packages for the kernel and its children. Independent terminals use the base environment.
-Uncached packages increase startup time. Studio 0.4.1 requires marimo 0.25.2. An incompatible image stops startup.
-Before changing the version, review [Studio compatibility](https://marimo-team.github.io/marimo-studio/reference/compatibility).
+Studio uses a [local workspace copy](https://marimo-team.github.io/marimo-studio/reference/compatibility#workspace-storage).
+The editor runs with `--watch`. Save before editing the same cell elsewhere because reloading can replace unsaved changes.
 
-Studio can write metadata and dependencies into notebooks and view files under `studio/`.
-These authored files remain after removal, as described in [Changes and removal](#changes-and-removal).
-Git-backed sessions do not save these edits to the source repository.
-If the notebook or image supplies Studio independently, it remains available after removal.
+Studio packages take precedence in the kernel and its child processes. Independent terminals use the base environment.
+Disabling the integration leaves saved view files and notebook metadata intact.
+Studio remains available if the notebook or image supplies it separately.
 
 <!--@include: ./partials/integrations/marimo_studio.md-->
 

@@ -387,6 +387,8 @@ export interface RuntimeContributions {
 	marimoPresentation?: PresentationFiles;
 	/** Require local filesystem semantics instead of an object-storage mount. */
 	workspaceLoadMode?: 'copy-only';
+	/** Reload the notebook when another tool edits it on disk. */
+	watch?: boolean;
 	/** Exact package pins layered onto the workload process. */
 	runtimePackages?: string[];
 	/** Shell file paths, run in order before dependency setup. Relative until bundled. */

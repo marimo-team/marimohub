@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	AesGcmSecretCodec,
 	createServices,
@@ -10,8 +10,14 @@ import {
 	ProxyExposure,
 	projectSessionEnv,
 } from '@marimo-hub/core';
-import type { NotebookId, ProjectId } from '@marimo-hub/core';
-import { ACTOR, fakeComputeFrom, makeFakeSandbox, uid } from '@marimo-hub/core/testing';
+import type { IntegrationId, NotebookId, ProjectId } from '@marimo-hub/core';
+import {
+	ACTOR,
+	fakeComputeFrom,
+	makeFakeSandbox,
+	makeFsSandbox,
+	uid,
+} from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import { mergeSessionEnv } from '../sandboxEnv';
 import {
@@ -23,7 +29,12 @@ import {
 	makeTestWif,
 	expectCreatedSession,
 } from '../testing';
-import { readSandboxContexts } from '../testing/sandboxContext';
+import { mockRuntimeCapture } from '../testing/runtimeCapture';
+import {
+	failSandboxContextPublication,
+	isSandboxContextCommand,
+	readSandboxContexts,
+} from '../testing/sandboxContext';
 import type { SandboxConfig, WifConfig } from '../context';
 
 const codec = new AesGcmSecretCodec({ kek: 'sBN3HR4/RHc81JkWZ794UoUuUnPEHvt7zvkBjjbTWk0=' });
@@ -32,17 +43,14 @@ describe('Session provisioning with integrations', () => {
 	let bucket: MemoryBucket;
 	let pid: ProjectId;
 	let nid: NotebookId;
+	const notebookInput = { title: 'NB', description: 'd', code: 'import marimo as mo' };
 
 	beforeEach(async () => {
 		bucket = await createInitializedBucket();
 		const services = createServices(bucket);
 		const project = await services.projects.createProject({ name: 'P', description: 'd' }, ACTOR);
 		pid = project.id;
-		const notebook = await services.notebooks.createNotebook(
-			pid,
-			{ title: 'NB', description: 'd', code: 'import marimo as mo' },
-			ACTOR,
-		);
+		const notebook = await services.notebooks.createNotebook(pid, notebookInput, ACTOR);
 		nid = notebook.id;
 	});
 
@@ -54,10 +62,11 @@ describe('Session provisioning with integrations', () => {
 			ephemeralViewer?: boolean;
 			exclusiveEditor?: boolean;
 			sandbox?: Partial<SandboxConfig>;
+			fake?: Parameters<typeof makeFakeSandbox>[0];
 			wif?: WifConfig;
 		} = {},
 	) {
-		const sandbox = makeFakeSandbox();
+		const sandbox = makeFakeSandbox(options.fake);
 		const { request } = createTestApi({
 			bucket,
 			userId: options.userId ?? ACTOR,
@@ -87,7 +96,7 @@ describe('Session provisioning with integrations', () => {
 						: {}),
 			},
 		});
-		return { request, calls: sandbox.calls };
+		return { request, calls: sandbox.calls, instance: sandbox.instance };
 	}
 
 	function makeStore(withCodec = true) {
@@ -338,6 +347,172 @@ describe('Session provisioning with integrations', () => {
 			},
 		});
 		await expectError(await changed.request('POST', surface, {}), 403, 'SURFACE_FORBIDDEN');
+	});
+
+	describe('Studio', () => {
+		const view = 'studio/notebook/dashboard/index.html';
+		const cache = 'studio/notebook/cache';
+		const sessionsPath = (id: NotebookId) => `/projects/${pid}/notebooks/${id}/sessions`;
+		let store: ProjectIntegrationsStore;
+		let studioId: IntegrationId;
+
+		beforeEach(async () => {
+			store = makeStore();
+			const studio = await store.create(
+				pid,
+				{ kind: 'marimo_studio', name: 'studio', config: {} },
+				ACTOR,
+			);
+			studioId = studio.id;
+		});
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		async function start(
+			sandbox: Partial<SandboxConfig> = {},
+			id = nid,
+			mode: 'edit' | 'app' = 'edit',
+		) {
+			const client = api(store, { sandbox });
+			const target = sessionsPath(id);
+			const session = await expectCreatedSession(await client.request('POST', target, { mode }));
+			return {
+				...client,
+				session,
+				command: client.calls.startProcess[0].cmd,
+				stop: `${target}/${session.session_id}?wait=true`,
+				view: client.calls.writeFile.find((file) => file.path === `/workspace/${view}`)?.content,
+			};
+		}
+
+		function prepareCapture(instance: ReturnType<typeof makeFakeSandbox>['instance']) {
+			const sandbox = makeFsSandbox({
+				files: {
+					'notebook.py': notebookInput.code,
+					[view]: 'dashboard',
+					[`${cache}/CACHEDIR.TAG`]: '',
+					[`${cache}/bundle.js`]: 'cached',
+				},
+			});
+			instance.listFiles = sandbox.instance.listFiles;
+			instance.readFileBounded = sandbox.instance.readFileBounded;
+			instance.readFile = sandbox.instance.readFile;
+			mockRuntimeCapture();
+		}
+
+		it('allows retry after disabling an incompatible Studio version', async () => {
+			const reason = 'No solution found: marimo-studio requires marimo==0.25.2';
+			const failed = api(store, {
+				fake: {
+					failWaitForPort: new Error('process exited (code 1) before port 2718 was ready.'),
+					logs: { stdout: '', stderr: reason },
+				},
+			});
+			const error = await expectError(
+				await failed.request('POST', sessionsPath(nid)),
+				503,
+				'SERVICE_UNAVAILABLE',
+			);
+			expect(error.message).toContain(reason);
+			expect(failed.calls.startProcess).toHaveLength(1);
+			expect(failed.calls.destroy).toBeGreaterThan(0);
+			const [record] = await createServices(bucket).sessions.listSessions(nid);
+			expect(record).toMatchObject({ status: 'failed', error: { message: error.message } });
+			await store.update(pid, studioId, { enabled: false }, ACTOR);
+			const retry = await start();
+			expect(retry.command).not.toMatch(/marimo-studio|--watch/);
+		});
+
+		it('reports persistence even if the sandbox context write fails', async () => {
+			const { request, instance, calls } = api(store, {
+				sandbox: { surfaces: { opencode: { start: 'on-demand', port: 8081, embed: 'tab' } } },
+			});
+			const failure = failSandboxContextPublication(instance, 'command-throw');
+
+			const session = await expectCreatedSession(await request('POST', sessionsPath(nid)));
+			expect(session).toMatchObject({
+				status: 'running',
+				persistence_mode: 'source',
+				integrations: [expect.objectContaining({ kind: 'marimo_studio' })],
+			});
+			expect(failure.mock.calls.some(([cmd]) => isSandboxContextCommand(cmd))).toBe(true);
+			expect(calls.startProcess[0].cmd.match(/--watch/g)).toHaveLength(1);
+		});
+
+		it('retains the editor until a required workspace capture succeeds', async () => {
+			const sandbox = { persistWorkspace: 'workspace', requireWorkspaceOnStop: true } as const;
+			const { request, calls, instance, session, stop } = await start(sandbox);
+			prepareCapture(instance);
+			const list = instance.listFiles.bind(instance);
+			const unavailable = vi
+				.spyOn(instance, 'listFiles')
+				.mockImplementation(async (path, options) => {
+					if (path === '/workspace') throw new Error('Storage unavailable');
+					return list(path, options);
+				});
+			await expectError(await request('DELETE', stop), 409, 'SESSION_PERSISTENCE_REQUIRED');
+			expect(calls.destroy).toBe(0);
+			const retained = await createServices(bucket).sessions.getSession(pid, session.session_id);
+			expect(retained.stop).toMatchObject({
+				outcome: 'retained',
+				failure: { code: 'WORKSPACE_CAPTURE_FAILED' },
+			});
+			unavailable.mockRestore();
+			const retry = `${stop}&previous_attempt_id=${retained.stop!.id}`;
+			await expectError(await request('DELETE', retry), 409, 'CONFLICT');
+			expect(calls.destroy).toBe(0);
+			await expectOk(
+				await request('DELETE', retry, undefined, { 'Idempotency-Key': 'retry-studio' }),
+			);
+			expect(calls.destroy).toBe(1);
+			const reopened = await start(sandbox);
+			expect(reopened.view).toEqual(new TextEncoder().encode('dashboard'));
+		});
+
+		it.each([
+			{ persistWorkspace: 'source', imported: false, expected: 'source' },
+			{ persistWorkspace: 'workspace', imported: false, expected: 'workspace' },
+			{ persistWorkspace: 'source', imported: true, expected: 'workspace' },
+		] as const)(
+			'matches the advertised persistence policy on stop and reopen: %j',
+			async ({ persistWorkspace, imported, expected }) => {
+				const { notebooks } = createServices(bucket);
+				const sandbox = { persistWorkspace };
+				if (imported) {
+					const folder = await notebooks.createNotebook(
+						pid,
+						{ ...notebookInput, entry_notebook: 'notebook.py' },
+						ACTOR,
+					);
+					nid = folder.id;
+				}
+				const { request, calls, instance, session, command, stop } = await start(sandbox);
+				expect(command).toContain('--watch');
+				expect(command).toContain('marimo-studio[deno]==0.4.2');
+				expect(session.persistence_mode).toBe(expected);
+				expect(readSandboxContexts(calls)[0].persistence_mode).toBe(expected);
+				expect(
+					await expectOk(await request('GET', `${sessionsPath(nid)}/${session.session_id}`)),
+				).toMatchObject({
+					persistence_mode: expected,
+				});
+
+				prepareCapture(instance);
+				await expectOk(await request('DELETE', stop));
+				const restored = await start(sandbox);
+				expect(restored.view !== undefined).toBe(expected === 'workspace');
+				expect(
+					restored.calls.writeFile.some(({ path }) => path.startsWith(`/workspace/${cache}/`)),
+				).toBe(false);
+
+				const copy = await notebooks.duplicateNotebook(pid, nid, ACTOR);
+				const app = await start(sandbox, copy.id, 'app');
+				expect(app.view !== undefined).toBe(imported);
+				expect(app.command).not.toContain('--watch');
+				expect(readSandboxContexts(app.calls)[0].persistence_mode).toBe('none');
+			},
+		);
 	});
 
 	it('injects integration env + files into the sandbox and pins the audit trail', async () => {

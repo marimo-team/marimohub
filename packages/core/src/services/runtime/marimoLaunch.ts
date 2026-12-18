@@ -49,7 +49,6 @@ export interface MarimoLaunchParams extends RuntimeContributions {
 	baseUrl?: string;
 	cookiePartitioned?: boolean;
 	allowedOrigin?: string;
-	watch?: boolean;
 	/**
 	 * Edit mode: accept requests from an editor page this server did not render.
 	 * The hub serves a saved page while the sandbox starts, so the page cannot

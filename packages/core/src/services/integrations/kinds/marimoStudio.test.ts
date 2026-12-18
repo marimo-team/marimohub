@@ -34,10 +34,10 @@ describe('marimo Studio', () => {
 		expect(descriptor).toMatchObject({ supports_test: false, supports_browse: false });
 	});
 	it.each([
-		[{}, 'marimo-studio[deno]==0.4.1'],
-		[{ deno: false }, 'marimo-studio==0.4.1'],
-		[{ deno: false, typst: true }, 'marimo-studio[typst]==0.4.1'],
-		[{ typst: true, version: '0.4.2' }, 'marimo-studio[deno,typst]==0.4.2'],
+		[{}, 'marimo-studio[deno]==0.4.2'],
+		[{ deno: false }, 'marimo-studio==0.4.2'],
+		[{ deno: false, typst: true }, 'marimo-studio[typst]==0.4.2'],
+		[{ typst: true, version: '0.5.0' }, 'marimo-studio[deno,typst]==0.5.0'],
 	])('renders a runtime dependency without workspace changes: %j', (config, requirement) => {
 		expect(
 			marimoStudio.render({
@@ -46,9 +46,21 @@ describe('marimo Studio', () => {
 				instanceName: 'studio',
 				config: marimoStudio.configSchema.parse(config),
 			}),
-		).toEqual({ runtimePackages: [requirement], workspaceLoadMode: 'copy-only' });
+		).toEqual({ runtimePackages: [requirement], workspaceLoadMode: 'copy-only', watch: true });
 	});
-	it.each(['latest', '>=0.4.1', '0.4.1 --index-url https://example.com', '0.4.1\n'])(
+	it('keeps the export API used by existing Studio 0.4.1 pins', async () => {
+		const { project } = integrationStores();
+		await project.create(
+			pid,
+			{ kind: 'marimo_studio', name: 'studio', config: { version: '0.4.1' } },
+			actor,
+		);
+		expect((await project.resolveForSession(pid, context))?.runtimePackages).toEqual([
+			'marimo-export==0.2.2',
+			'marimo-studio[deno]==0.4.1',
+		]);
+	});
+	it.each(['latest', '>=0.4.2', '0.4.2 --index-url https://example.com', '0.4.2\n'])(
 		'rejects an unpinned version %s',
 		(version) => {
 			expect(marimoStudio.configSchema.safeParse({ version }).success).toBe(false);
@@ -68,7 +80,7 @@ describe('marimo Studio', () => {
 		await org.create({ kind: 'marimo_studio', name: 'org-studio', config: {} }, actor);
 		const local = await project.create(
 			pid,
-			{ kind: 'marimo_studio', name: 'local-studio', config: { version: '0.4.2' } },
+			{ kind: 'marimo_studio', name: 'local-studio', config: { version: '0.4.1' } },
 			actor,
 		);
 		await expect(project.resolveForSession(pid, context)).rejects.toThrow(
@@ -76,30 +88,32 @@ describe('marimo Studio', () => {
 		);
 		await project.update(pid, local.id, { enabled: false }, actor);
 		expect((await project.resolveForSession(pid, context))?.runtimePackages).toEqual([
-			'marimo-studio[deno]==0.4.1',
+			'marimo-studio[deno]==0.4.2',
 		]);
 	});
 	it('inherits org packages, supports project opt-out, and stops rendering disabled or deleted integrations', async () => {
 		const { org, project } = integrationStores();
 		await org.create({ kind: 'marimo_studio', name: 'studio', config: {} }, actor);
-		expect((await project.resolveForSession(pid, context))?.workspaceLoadMode).toBe('copy-only');
-		expect((await project.resolveForSession(pid, context))?.runtimePackages).toEqual([
-			'marimo-studio[deno]==0.4.1',
-		]);
+		const inherited = await project.resolveForSession(pid, context);
+		expect(inherited).toMatchObject({
+			workspaceLoadMode: 'copy-only',
+			watch: true,
+			runtimePackages: ['marimo-studio[deno]==0.4.2'],
+		});
 		const local = await project.create(
 			pid,
 			{ kind: 'marimo_studio', name: 'studio', config: { deno: false } },
 			actor,
 		);
 		expect((await project.resolveForSession(pid, context))?.runtimePackages).toEqual([
-			'marimo-studio==0.4.1',
+			'marimo-studio==0.4.2',
 		]);
 		await project.update(pid, local.id, { enabled: false }, actor);
-		expect((await project.resolveForSession(pid, context))?.runtimePackages).toBeUndefined();
-		expect((await project.resolveForSession(pid, context))?.workspaceLoadMode).toBeUndefined();
+		const disabled = await project.resolveForSession(pid, context);
+		expect(disabled?.runtimePackages).toBeUndefined();
+		expect(disabled?.workspaceLoadMode).toBeUndefined();
+		expect(disabled?.watch).toBeUndefined();
 		await project.delete(pid, local.id);
-		expect((await project.resolveForSession(pid, context))?.runtimePackages).toEqual([
-			'marimo-studio[deno]==0.4.1',
-		]);
+		expect(await project.resolveForSession(pid, context)).toEqual(inherited);
 	});
 });

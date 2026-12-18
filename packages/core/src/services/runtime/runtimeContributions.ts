@@ -16,6 +16,7 @@ export function mergeRuntimeContributions(
 		...(layers.some((layer) => layer?.workspaceLoadMode === 'copy-only')
 			? { workspaceLoadMode: 'copy-only' as const }
 			: {}),
+		...(layers.some((layer) => layer?.watch) ? { watch: true } : {}),
 		...(runtimePackages.length > 0 ? { runtimePackages } : {}),
 		...(startupScripts.length > 0 ? { startupScripts } : {}),
 	};

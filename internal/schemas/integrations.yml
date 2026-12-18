@@ -904,7 +904,8 @@ paths:
   /kinds/marimo_studio/config:
     summary: marimo Studio (experimental)
     description: Add Studio reports, apps, and presentations to notebook sessions.
-      Restart sessions after changes. Saved views remain when disabled.
+      View files require workspace persistence or a Git commit. Restart sessions
+      after changes.
     x-kind-schema-version: 1
     x-category: other
     x-brand-color: '#14B8A6'
@@ -5134,9 +5135,9 @@ components:
       type: object
       properties:
         version:
-          default: 0.4.1
-          description: Exact Studio version. It must support the sandbox image’s marimo
-            version.
+          default: 0.4.2
+          description: Studio 0.4.2 requires marimo 0.25.2 in the sandbox image. Check
+            compatibility before enabling Studio.
           type: string
           maxLength: 32
           pattern: ^\d+\.\d+\.\d+$
@@ -5153,9 +5154,9 @@ components:
       type: object
       properties:
         version:
-          default: 0.4.1
-          description: Exact Studio version. It must support the sandbox image’s marimo
-            version.
+          default: 0.4.2
+          description: Studio 0.4.2 requires marimo 0.25.2 in the sandbox image. Check
+            compatibility before enabling Studio.
           type: string
           maxLength: 32
           pattern: ^\d+\.\d+\.\d+$

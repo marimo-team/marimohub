@@ -4754,6 +4754,11 @@ export interface components {
 			 */
 			last_heartbeat: string;
 			ephemeral?: boolean;
+			/**
+			 * @description Editor persistence policy at session start.
+			 * @enum {string}
+			 */
+			persistence_mode?: 'source' | 'workspace' | 'none';
 			/** @enum {string} */
 			editor_sandbox_sharing?: 'shared' | 'exclusive';
 			/** @enum {string} */

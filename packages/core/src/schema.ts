@@ -1167,6 +1167,8 @@ export const SessionSchema = z.looseObject({
 	 * session can persist if its mode and editor claim permit it.
 	 */
 	ephemeral: z.boolean().optional(),
+	/** Policy advertised at launch. Capture still evaluates the active deployment policy. */
+	persistence_mode: z.enum(['source', 'workspace', 'none']).optional(),
 	/** Only an explicitly restricted editor kernel is safe for viewer attachment. */
 	personal_oauth: z.literal(true).optional(),
 	restricted_viewer_credentials: z.boolean().optional(),

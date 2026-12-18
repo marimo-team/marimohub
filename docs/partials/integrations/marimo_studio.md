@@ -6,7 +6,7 @@
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `version` | string |  | `0.4.1` | Exact Studio version. It must support the sandbox image’s marimo version. |
+| `version` | string |  | `0.4.2` | Studio 0.4.2 requires marimo 0.25.2 in the sandbox image. Check compatibility before enabling Studio. |
 | `deno` | boolean |  | `true` | Include Deno for React, Svelte, Reveal.js, and Notebook Kit views. |
 | `typst` | boolean |  | `false` | Include Typst for report views. |
 

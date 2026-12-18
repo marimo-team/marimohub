@@ -1,7 +1,7 @@
 import { workspaceSourcePolicy } from '../../integrations/remoteWorkspace';
-import type { Source } from '../../schema';
+import type { Session, Source } from '../../schema';
 
-export type PersistenceMode = 'source' | 'workspace' | 'none';
+export type PersistenceMode = NonNullable<Session['persistence_mode']>;
 
 /**
  * What a session's teardown actually writes back. The sandbox context reports

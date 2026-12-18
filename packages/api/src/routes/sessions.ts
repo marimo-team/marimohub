@@ -696,6 +696,7 @@ export function toSessionResponse(
 		started_at: s.started_at,
 		last_heartbeat: s.last_heartbeat,
 		ephemeral: appReadOnly ? undefined : s.ephemeral,
+		persistence_mode: appReadOnly ? undefined : s.persistence_mode,
 		editor_sandbox_sharing: appReadOnly ? undefined : s.editor_sandbox_sharing,
 		ended_reason: appReadOnly ? undefined : s.ended_reason,
 		ended_by_user_id: appReadOnly ? undefined : s.ended_by_user_id,
@@ -2568,6 +2569,11 @@ async function startNotebookSessionOnce(
 		kernelAuthToken !== undefined,
 		sandbox.surfaces,
 	);
+	const persistence = effectivePersistenceMode({
+		persistEdits: sessionPersistsEdits({ mode, ephemeral }),
+		source: notebook.source,
+		persistWorkspace: sandbox.persistWorkspace,
+	});
 	const contextFor = (publicUrl: string) =>
 		buildSandboxContext({
 			session: session!,
@@ -2576,11 +2582,7 @@ async function startNotebookSessionOnce(
 			appBaseUrl,
 			publicUrl,
 			exposureMode: sandboxExposure.mode,
-			persistence: effectivePersistenceMode({
-				persistEdits: sessionPersistsEdits(session!),
-				source: notebook.source,
-				persistWorkspace: sandbox.persistWorkspace,
-			}),
+			persistence,
 		});
 	// Audit pin for the integration versions rendered into this sandbox.
 	let integrationAttachments: SessionRender['attachments'] | undefined;
@@ -2982,6 +2984,7 @@ async function startNotebookSessionOnce(
 							compute_resources: appliedComputeProfile.record,
 							compute_from_snapshot: restoreFilesystemSnapshot !== undefined,
 							ephemeral,
+							persistence_mode: mode === 'edit' ? persistence : undefined,
 							restricted_viewer_credentials: restrictedViewerCredentials,
 							idle_timeout_ms: isPreview ? PREVIEW_IDLE_MS : lifetime?.idleTimeoutMs,
 							mode,
