@@ -656,7 +656,7 @@ export const PublicationArtifactSchema = z.object({
 });
 
 export const MAX_VERSIONED_FOLDERS = 16;
-export const VersionedPathsSchema = z.array(z.string().min(1)).min(1).max(MAX_VERSIONED_FOLDERS);
+const VersionedPathsSchema = z.array(z.string().min(1)).min(1).max(MAX_VERSIONED_FOLDERS);
 
 export const LocalPublicationVersionSchema = z.object({
 	supporting: z
@@ -753,17 +753,8 @@ export function toPublicGitSource(source: GitSource) {
 	return rest;
 }
 
-export function currentPublication(source: Source): LocalPublicationVersion | undefined {
-	if (source.type === 'local')
-		return source.publication?.versions.find(
-			(version) => version.version_id === source.current_version_id,
-		);
-}
-
 export type PublicSource =
-	| (Omit<LocalSource, 'schema_version' | 'publication' | 'creation'> & {
-			versioned_paths?: string[];
-	  })
+	| Omit<LocalSource, 'schema_version' | 'publication' | 'creation'>
 	| ReturnType<typeof toPublicGitSource>;
 export function toPublicSource(source: Source): PublicSource {
 	if (source.type === 'git') return toPublicGitSource(source);
@@ -773,8 +764,7 @@ export function toPublicSource(source: Source): PublicSource {
 		creation: _creation,
 		...rest
 	} = source;
-	const roots = currentPublication(source)?.supporting?.roots;
-	return roots ? { ...rest, versioned_paths: roots } : rest;
+	return rest;
 }
 
 // --- Version ---

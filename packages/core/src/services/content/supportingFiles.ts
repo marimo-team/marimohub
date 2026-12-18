@@ -6,14 +6,10 @@ import {
 	NotFoundError,
 	ResourceExhaustedError,
 } from '../../errors';
-import {
-	WORKSPACE_BUFFER_LIMIT,
-	isWorkspaceDirectoryMarkerPath,
-} from '../../integrations/remoteWorkspace';
+import { WORKSPACE_BUFFER_LIMIT } from '../../integrations/remoteWorkspace';
 import type { WorkspaceLimits } from '../../integrations/remoteWorkspace';
 import { assertNoFileDirectoryConflicts } from '../../integrations/workspaceFiles';
 import {
-	cacheDirectoryIndex,
 	isFolderImportExcludedPath,
 	validateFolderImportPath,
 } from '../../integrations/workspaceIgnore';
@@ -22,7 +18,6 @@ import type { NotebookPaths, VersionPaths } from '../../paths';
 import type { Bucket } from '../../ports/bucket';
 import type { LocalPublicationVersion } from '../../schema';
 import { MAX_VERSIONED_FOLDERS, readStored } from '../../schema';
-import { workspacePages } from '../catalog/storage';
 import { readWorkspaceBytes } from './streamFile';
 import type { WorkspaceManifestEntry } from './workspaceManifest';
 import { workspaceManifest, WorkspaceManifestSchema } from './workspaceManifest';
@@ -211,54 +206,6 @@ export async function readSupporting(
 	);
 }
 
-export async function previewFolders(
-	bucket: Bucket,
-	prefix: string,
-	roots: string[],
-	limits: WorkspaceLimits,
-) {
-	const candidates = [];
-	const tags = cacheDirectoryIndex();
-	for await (const page of workspacePages(bucket, prefix)) {
-		for (const object of page.objects) {
-			const path = object.key.slice(prefix.length);
-			tags.add(path);
-			if (containsRoot(path, roots)) throw new ConflictError(`Expected a directory at ${path}`);
-			if (
-				underRoot(path, roots) &&
-				!isWorkspaceDirectoryMarkerPath(path) &&
-				!excludedSupportingPath(path)
-			)
-				candidates.push({ path, ...object });
-		}
-	}
-	if (roots.some(tags.contains)) throw new ConflictError('Versioned folder is marked as a cache');
-	const selected = candidates.filter((file) => !tags.contains(file.path));
-	checkSupportingSizes(selected, limits);
-	validatePaths(
-		selected.map((file) => file.path),
-		roots,
-	);
-	return selected;
-}
-
-async function adoptFolders(
-	bucket: Bucket,
-	prefix: string,
-	roots: string[],
-	limits: WorkspaceLimits,
-) {
-	const selected = await previewFolders(bucket, prefix, roots, limits);
-	return new Map(
-		await mapWithConcurrency(selected, BUCKET_SCAN_CONCURRENCY, async (file) => {
-			const object = await readWorkspaceBytes(bucket, file.key, file.size, limits);
-			if (!object || object.object.etag !== file.etag)
-				throw new ConflictError(`Workspace file changed: ${file.path}`);
-			return [file.path, object.bytes] as const;
-		}),
-	);
-}
-
 // Restore only folders that were tracked at the time. Do not read the current
 // bytes being replaced: an intact older version can repair a damaged one.
 export async function updateSupporting(
@@ -268,15 +215,11 @@ export async function updateSupporting(
 	options: {
 		current: LocalPublicationVersion;
 		restore?: LocalPublicationVersion;
-		prefix: string;
 		roots: string[];
 		changeFiles?: (files: SupportingFiles) => void;
 	},
 ) {
-	const { current, restore, prefix, roots, changeFiles } = options;
-	const currentRoots = current.supporting?.roots ?? [];
-	if (currentRoots.some((root) => !roots.includes(root)))
-		throw new BadRequestError('Existing versioned folders must be retained');
+	const { current, restore, roots, changeFiles } = options;
 	const files = await readSupporting(
 		bucket,
 		nb.version(current.version_id),
@@ -292,11 +235,6 @@ export async function updateSupporting(
 			limits,
 		);
 		for (const [path, bytes] of restored) files.set(path, bytes);
-	}
-	const added = roots.filter((root) => !currentRoots.includes(root));
-	if (added.length > 0) {
-		const adopted = await adoptFolders(bucket, prefix, added, limits);
-		for (const [path, bytes] of adopted) files.set(path, bytes);
 	}
 	changeFiles?.(files);
 	return prepareSupporting(roots, files, limits);

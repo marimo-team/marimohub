@@ -1,8 +1,6 @@
 import {
 	containsRoot,
 	verifySupportingBytes,
-	previewFolders,
-	validateRoots,
 	readSupportingManifest,
 	underRoot,
 } from './supportingFiles';
@@ -267,16 +265,6 @@ export class NotebookWorkspaceService {
 			writable: policy.workspaceWritable,
 			protectedPaths: policy.protectedPaths,
 		};
-	}
-
-	async previewVersionedFolder(projectId: ProjectId, notebookId: NotebookId, root: string) {
-		const { detail, prefix, versionedPaths } = await this.context(projectId, notebookId);
-		if (!prefix || detail.source.type !== 'local')
-			throw new ConflictError('Only local notebooks can version folders');
-		const roots = versionedPaths ?? [];
-		validateRoots([...roots, root], workspaceSourcePolicy(detail.source).entryNotebook);
-		const files = await previewFolders(this.bucket, prefix, [root], this.limits);
-		return { versioned_paths: roots, files: files.map((file) => file.path).sort() };
 	}
 
 	async list(

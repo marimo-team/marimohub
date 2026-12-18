@@ -1748,7 +1748,6 @@ export function useUpdateNotebook(projectId: string) {
 			notebookId: string;
 			title?: string;
 			tags?: string[];
-			versioned_paths?: string[];
 			base_image?: string | null;
 			app_base_image?: string | null;
 			compute_profile?: string | null;
@@ -1760,8 +1759,7 @@ export function useUpdateNotebook(projectId: string) {
 					body,
 				}),
 			),
-		({ notebookId, title, versioned_paths }) => [
-			...(versioned_paths ? [notebookKeys.versions(projectId, notebookId)] : []),
+		({ notebookId, title }) => [
 			notebookKeys.list(projectId),
 			notebookKeys.detail(projectId, notebookId),
 			...(title === undefined ? [] : [appKeys.lists(), appKeys.detail(projectId, notebookId)]),

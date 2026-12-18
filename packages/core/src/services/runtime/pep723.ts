@@ -9,3 +9,14 @@ const SCRIPT_TAG = /^# \/\/\/ script\r?$/m;
 export function hasInlineScriptMetadata(code: string): boolean {
 	return SCRIPT_TAG.test(code);
 }
+
+export function inlineScriptToml(code: string): string | undefined {
+	const tag = SCRIPT_TAG.exec(code);
+	if (!tag) return;
+	const lines: string[] = [];
+	for (const line of code.slice(tag.index + tag[0].length + 1).split(/\r?\n/)) {
+		if (line === '# ///') return lines.join('\n');
+		if (line !== '#' && !line.startsWith('# ')) return;
+		lines.push(line.slice(2));
+	}
+}

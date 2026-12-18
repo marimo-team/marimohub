@@ -1,4 +1,3 @@
-import { VersionedFolders } from './VersionedFolders';
 import { UploadProgressList } from './UploadProgressList';
 import type { UploadProgress } from '@/lib/resumableUpload';
 import { useCapabilitiesQuery } from '@/api/hooks';
@@ -776,9 +775,6 @@ export default function WorkspaceBrowserDialog({
 			) : (
 				<div className="flex h-full min-h-0 flex-col">
 					<AccessBanner access={access.data} />
-					{access.data.writable && (
-						<VersionedFolders projectId={projectId} notebookId={notebookId} />
-					)}
 					<Explorer
 						key={`${notebookId}:${String(access.data.writable)}:${JSON.stringify(capabilities.data?.workspace_limits)}`}
 						limits={capabilities.data?.workspace_limits}

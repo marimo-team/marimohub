@@ -1,5 +1,6 @@
 import {
 	containsRoot,
+	validateRoots,
 	sameBytes,
 	verifySupportingBytes,
 	checkSupportingSizes,
@@ -47,7 +48,7 @@ import type {
 import { MAX_ARTIFACT_BYTES, MAX_WORKSPACE_BYTES } from '../../constants';
 import { shellQuote } from './shell';
 
-import { cacheDirectoryIndex, isRegenerableArtifactPath } from '../../integrations/workspaceIgnore';
+import { isRegenerableArtifactPath } from '../../integrations/workspaceIgnore';
 import { workspacePages } from '../catalog/storage';
 import type { LocalPublicationToken } from '../content/localPublication';
 import type { CommitSessionInput, SessionArtifacts } from '../content/NotebookService';
@@ -190,6 +191,10 @@ function isCaptureExcluded(rel: string, entryNotebook = DEFAULT_LOCAL_ENTRY_NOTE
  */
 function isMirrorProtected(rel: string, entryNotebook = DEFAULT_LOCAL_ENTRY_NOTEBOOK): boolean {
 	return isRootSourceFile(rel, entryNotebook) || isRegenerableArtifactPath(rel);
+}
+
+function parentDirectory(rel: string): string {
+	return rel.slice(0, Math.max(0, rel.lastIndexOf('/')));
 }
 
 /** The repository a path belongs to (`.git`, `pkg/.git`, …), or null outside any `.git`. */
@@ -513,15 +518,27 @@ function taggedCaches(listed: readonly FileInfo[]) {
 		({ relativePath }) =>
 			isSafeWorkspacePath(relativePath) && !isWorkspaceInternalPath(relativePath),
 	);
-	const tags = cacheDirectoryIndex();
+	const taggedDirectories = new Set<string>();
 	const seen = new Set<string>();
 	for (const file of files) {
 		const rel = file.relativePath;
 		if (seen.has(rel)) throw new Error('Invalid workspace listing');
 		seen.add(rel);
-		if (file.type === 'file') tags.add(rel);
+		if (file.type === 'file' && (rel === 'CACHEDIR.TAG' || rel.endsWith('/CACHEDIR.TAG'))) {
+			taggedDirectories.add(parentDirectory(rel));
+		}
 	}
-	return { files, isTaggedCache: tags.contains, taggedRoots: tags.roots() };
+	const isTaggedCache = (rel: string): boolean => {
+		if (taggedDirectories.has('')) return true;
+		for (let path = rel; path; path = parentDirectory(path)) {
+			if (taggedDirectories.has(path)) return true;
+		}
+		return false;
+	};
+	const outermost = [...taggedDirectories].filter(
+		(directory) => directory === '' || !isTaggedCache(parentDirectory(directory)),
+	);
+	return { files, isTaggedCache, taggedRoots: taggedDirectories.has('') ? [''] : outermost };
 }
 
 class WorkspaceReadError extends Error {
@@ -596,10 +613,12 @@ export async function captureSupportingFiles(
 	token: LocalPublicationToken,
 	limits: WorkspaceLimits,
 	progress?: () => Promise<void> | void,
+	studioRoot?: string,
 ) {
 	const descriptor = currentPublication(token.source)?.supporting;
-	if (!descriptor) return;
-	const { roots } = descriptor;
+	const previousRoots = descriptor?.roots ?? [];
+	if (previousRoots.length === 0 && !studioRoot) return;
+	let roots = previousRoots;
 	const version = paths
 		.project(token.projectId)
 		.notebook(token.notebookId)
@@ -610,6 +629,27 @@ export async function captureSupportingFiles(
 	for (const verify of [false, true]) {
 		const listed = await sharedWorkspaceListing(sandbox, workingDir)();
 		if (!listed.success) throw new Error(`Versioned file listing failed: ${listed.error.code}`);
+		const { files, isTaggedCache, taggedRoots } = taggedCaches(listed.files);
+		// A project-wide integration must not claim a directory just because its name matches.
+		if (studioRoot && !underRoot(studioRoot, previousRoots)) {
+			const prefix = `${studioRoot}/`;
+			const hasView = files.some(
+				({ relativePath: path, type }) =>
+					type === 'file' &&
+					path.startsWith(prefix) &&
+					/^[^/]+\/view\.toml$/.test(path.slice(prefix.length)) &&
+					!isTaggedCache(path) &&
+					!excludedSupportingPath(path),
+			);
+			if (verify && hasView !== roots.includes(studioRoot))
+				throw new Error('Studio views changed during capture');
+			if (hasView)
+				roots = validateRoots(
+					[...previousRoots, studioRoot],
+					token.source.entry_notebook ?? DEFAULT_LOCAL_ENTRY_NOTEBOOK,
+				);
+		}
+		if (roots.length === 0) return;
 		for (const file of listed.files) {
 			const path = file.relativePath;
 			const ancestor = containsRoot(path, roots);
@@ -621,7 +661,6 @@ export async function captureSupportingFiles(
 			)
 				throw new Error(`Unsafe entry in versioned folder: ${path}`);
 		}
-		const { files, isTaggedCache, taggedRoots } = taggedCaches(listed.files);
 		// Only nested cache tags need the old inventory to guard against hidden deletions.
 		if (taggedRoots.some((path) => underRoot(path, roots)))
 			previous ??= await readSupportingManifest(bucket, version, descriptor);
@@ -655,7 +694,7 @@ export async function captureSupportingFiles(
 			},
 		});
 	}
-	return captured;
+	return { supportingFiles: captured, supportingRoots: roots };
 }
 
 export class WorkspaceCaptureError extends Error {

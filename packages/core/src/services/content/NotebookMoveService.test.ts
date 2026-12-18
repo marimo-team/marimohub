@@ -152,7 +152,12 @@ describe('NotebookMoveService', () => {
 		const view = 'studio/dashboard.html';
 		const bytes = new TextEncoder().encode('A');
 		await notebooks.workspace.write(from.id, notebook.id, view, bytes, ACTOR);
-		await notebooks.updateNotebook(from.id, notebook.id, { versioned_paths: ['studio'] }, ACTOR);
+		await notebooks.commitSession(
+			from.id,
+			notebook.id,
+			{ code: 'print(1)', supportingRoots: ['studio'], supportingFiles: new Map([[view, bytes]]) },
+			ACTOR,
+		);
 		const version = (await notebooks.getNotebookSource(from.id, notebook.id)).current_version_id!;
 		await notebooks.workspace.delete(from.id, notebook.id, view, { actor: ACTOR });
 		const updated = await notebooks.getNotebookMeta(from.id, notebook.id);

@@ -56,40 +56,16 @@ Reuse `app_visit_id` when retrying admission. Use the returned `app_assignment` 
 marimo-studio adds custom views to a notebook. You can edit a view beside the
 notebook and serve the default view through **Run as app**.
 
-::: warning Workspace files are shared
-Readers can download hidden files such as `.env` from saved folders.
-Store credentials in [integration secrets](./integration-secrets.md).
-:::
-
-1. For local notebooks, stop the editor and [version the view folder](./persistence.md#versioned-folders)
-   under **Browse files → Versioned folders**. Enter `studio` or your custom `view_root`.
-   You can select the folder before creating your first view.
-
-2. Enable the [Studio integration](./integrations.md#marimo-studio-experimental) or declare Studio in the notebook.
-   To declare it, stop the editor and use **Browse files** to add or merge this script header in the entrypoint:
-
-   ```python
-   # /// script
-   # dependencies = ["marimo-studio==0.4.2"]
-   #
-   # [tool.marimo-studio]
-   # default = "dashboard"
-   # view_root = "studio"
-   # ///
-   ```
-
-   Save the file. For Git-synced notebooks, edit the repository and sync again.
-   The next sandbox start [installs the dependency](./sandbox-image.md#inline-dependencies).
-
-3. Run the notebook cells, create an HTML view named `dashboard`, and make it the default.
-
-4. Save the notebook and its view files.
-   - **Local notebooks** — Saving captures edits and deletions in the selected folder, even when only a view changed.
+1. Enable the [Studio integration](./integrations.md#marimo-studio-experimental) and start a new editor.
+2. Run the notebook cells, create an HTML view named `dashboard`, and make it the default.
+3. Save the notebook and its views.
+   - **Local notebooks** — Hub automatically [versions the Studio view folder](./persistence.md#studio-views). Readers can access hidden files in that folder. Keep credentials in [integration secrets](./integration-secrets.md).
    - **Working branches** — Use **Save to branch** and check that Git includes the view files. If branch writes are disabled, export the notebook and view files before stopping.
-   - **Other Git notebooks** — Commit and push both the notebook and `studio/` before stopping, then sync.
+   - **Other Git notebooks** — Commit and push the notebook and its view files before stopping, then sync.
      To [publish changes for review](./syncing.md#publishing-edits-back-to-the-repository), [include Git metadata](./syncing.md#include-git-metadata-for-proposals) in the synced version.
+4. Select **Open → Run as app** to serve the saved default view.
 
-5. Select **Open → Run as app** to serve the saved default view.
+If the notebook or sandbox image supplies Studio without the integration, export your local views before stopping. The integration handles automatic discovery of new view folders.
 
 The [marimo-studio guide for marimohub](https://marimo-team.github.io/marimo-studio/guide/marimohub)
 covers supported marimo versions, other starters, storage limits, and troubleshooting.

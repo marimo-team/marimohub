@@ -9,7 +9,7 @@ import { NotebookService } from '../content/NotebookService';
 import { CatalogService } from '../catalog/CatalogService';
 import * as logs from '../../logs';
 import * as operationalLog from '../../operationalLog';
-import { createSandboxId, createVersionId } from '../../ids';
+import { createIntegrationId, createSandboxId, createVersionId } from '../../ids';
 import { SessionCaptureCoordinator } from './SessionCaptureCoordinator';
 import { RuntimeCaptureClient, RuntimeMissingError } from './runtimeCapture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -75,16 +75,8 @@ afterEach(() => {
 async function coordinatorFixture(
 	sharing?: 'exclusive' | 'shared',
 	backgroundWork?: BackgroundWork,
-	versionedPaths?: string[],
 ) {
 	const env = await fixture();
-	if (versionedPaths)
-		await env.notebooks.updateNotebook(
-			env.project.id,
-			env.notebook.id,
-			{ versioned_paths: versionedPaths },
-			ACTOR,
-		);
 	const session = await env.sessions.createSession({
 		project_id: env.project.id,
 		notebook_id: env.notebook.id,
@@ -130,9 +122,13 @@ async function coordinatorFixture(
 
 describe('capture preparation', () => {
 	it('reads a view-only edit from the paused workspace before a periodic save resumes', async () => {
-		const f = await coordinatorFixture(undefined, undefined, ['studio']);
+		const f = await coordinatorFixture();
+		f.session.integrations = [
+			{ kind: 'marimo_studio', name: 'studio', version: 1, id: createIntegrationId() },
+		];
 		const encode = (value: string) => new TextEncoder().encode(value);
-		const path = 'studio/report.json';
+		const path = 'studio/notebook/report/index.html';
+		f.fs.set('studio/notebook/report/view.toml', encode(''));
 		f.fs.set(path, encode('before'));
 		f.fs.set('checkpoint/notebook.py', encode('# original'));
 		f.prepare.mockResolvedValue({

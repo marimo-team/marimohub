@@ -1,3 +1,4 @@
+import { studioViewRoot } from '../integrations/kinds/marimoStudio';
 import { asRecord } from '../../internal/validation';
 import type { RuntimeCheckpoint } from './runtimeCapture';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
@@ -2127,6 +2128,7 @@ export class SandboxProvisioner {
 			/** For final captures, read extra files from the paused workdir outside the checkpoint. */
 			requiredWorkspaceDir?: string;
 			supportingWorkspaceDir?: string;
+			studio?: boolean;
 			workspaceProgress?: () => Promise<void> | void;
 			/** A serialized editor page captured from the live server before the checkpoint. */
 			editorPage?: string;
@@ -2212,6 +2214,7 @@ export class SandboxProvisioner {
 				htmlSnapshots,
 			);
 		const cache = this.artifactCache;
+		let versionedPaths = currentPublication(source)?.supporting?.roots;
 		let publicationDispatched = false;
 		const checkpoint = (async () => {
 			const token =
@@ -2226,15 +2229,19 @@ export class SandboxProvisioner {
 					verified = undefined;
 				}
 			}
-			const supportingFiles = await captureSupportingFiles(
+			const supporting = await captureSupportingFiles(
 				sandbox,
 				bucket,
 				opts?.supportingWorkspaceDir ?? mountPath,
 				token,
 				notebooks.workspace.limits,
 				opts?.workspaceProgress,
+				opts?.studio && artifacts.code !== undefined
+					? studioViewRoot(policy.entryNotebook, artifacts.code, artifacts.deps)
+					: undefined,
 			);
-			return { token, artifacts: { ...artifacts, supportingFiles }, verified };
+			versionedPaths = supporting?.supportingRoots;
+			return { token, artifacts: { ...artifacts, ...supporting }, verified };
 		})();
 		// The optional workspace projection cannot mask a critical publication result.
 		const { commit, workspace } = await allSettled<{
@@ -2294,6 +2301,7 @@ export class SandboxProvisioner {
 			},
 			async workspace() {
 				if (opts?.includeWorkspace === false) return;
+				if (opts?.studio) await checkpoint;
 				const required = opts?.requiredWorkspaceDir !== undefined;
 				const workspaceCheckpoint = async () => {
 					const { token, artifacts } = await checkpoint;
@@ -2328,7 +2336,7 @@ export class SandboxProvisioner {
 								required,
 								required ? workspaceCheckpoint : undefined,
 								progress,
-								currentPublication(source)?.supporting?.roots,
+								versionedPaths,
 							),
 					),
 				);
@@ -2337,6 +2345,7 @@ export class SandboxProvisioner {
 		const exceedsLimit =
 			commit.status === 'rejected' && asRecord(commit.reason)?.reason === 'size_limit';
 		return {
+			versionedPaths,
 			critical:
 				commit.status === 'fulfilled'
 					? commit.value

@@ -86,29 +86,3 @@ export function isFolderImportExcludedPath(
 		excludedDirectories.some((directory) => directory === '' || path.startsWith(`${directory}/`))
 	);
 }
-
-function parentDirectory(rel: string): string {
-	return rel.slice(0, Math.max(0, rel.lastIndexOf('/')));
-}
-
-// A regular CACHEDIR.TAG excludes the whole directory, regardless of listing order.
-export function cacheDirectoryIndex() {
-	const directories = new Set<string>();
-	function add(path: string) {
-		if (path === 'CACHEDIR.TAG' || path.endsWith('/CACHEDIR.TAG'))
-			directories.add(parentDirectory(path));
-	}
-	function contains(path: string) {
-		if (directories.has('')) return true;
-		for (let current = path; current; current = parentDirectory(current)) {
-			if (directories.has(current)) return true;
-		}
-		return false;
-	}
-	function roots() {
-		return directories.has('')
-			? ['']
-			: [...directories].filter((path) => !contains(parentDirectory(path)));
-	}
-	return { add, contains, roots };
-}

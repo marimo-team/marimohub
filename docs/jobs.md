@@ -88,10 +88,10 @@ complete app.
   name, an optional cron schedule with an IANA time zone, parameters, a
   timeout, a retry policy, and what to do when the previous run is still active.
   A job without a schedule is manual-only.
-- **Runs pin notebook source and [versioned folders](./persistence.md#versioned-folders).**
+- **Runs pin notebook source and [Studio views](./persistence.md#studio-views).**
   Each run uses a fresh sandbox. Git-synced notebooks copy the complete workspace
   from the pinned version. Local notebooks use that version's entrypoint,
-  `pyproject.toml` and selected folders. Other workspace files reflect their
+  `pyproject.toml` and saved Studio views. Other workspace files reflect their
   values when execution starts. Runs pinned before a folder entered version
   history omit that folder. HTML and logs belong to the run and never advance
   the notebook version.

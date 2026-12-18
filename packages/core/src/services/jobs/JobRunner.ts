@@ -19,7 +19,8 @@ import type {
 } from '../../ports/sandbox';
 import { paths } from '../../paths';
 import type { VersionPaths } from '../../paths';
-import { currentPublication, readStored, VersionSchema } from '../../schema';
+import { currentPublication } from '../content/localPublication';
+import { readStored, VersionSchema } from '../../schema';
 import type { GitSourceRevision, JobDefinition, JobRun, Project, RunError } from '../../schema';
 import { utf8Tail } from '../../text';
 import { Stopwatch } from '../../timing';

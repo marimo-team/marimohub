@@ -641,7 +641,7 @@ function parsePersistWorkspace(env: Env): 'source' | 'workspace' {
 	throw new ConfigError(`${variable} requires an explicit choice.`, {
 		variable,
 		remediation:
-			`Set ${variable}=source to save only the entry notebook and pyproject.toml, ` +
+			`Set ${variable}=source to save the entry notebook, pyproject.toml and any tracked Studio views, ` +
 			`or ${variable}=workspace for best-effort capture of extra files at teardown. ` +
 			'Anyone with notebook read access can read captured .env files and Git metadata. Folder imports always use workspace capture.',
 		docs: 'docs/persistence.md#workspace-saves',

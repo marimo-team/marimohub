@@ -90,12 +90,12 @@ A force stop or sandbox loss can discard turns since the last save.
 ## What survives an editor session
 
 If the editor shows **Source mode**, download files like `helpers.py` before stopping.
-Only the entry notebook and `pyproject.toml` persist.
+The entry notebook, `pyproject.toml` and [tracked Studio views](./persistence.md#studio-views) persist.
 Folder imports always use [workspace capture](./persistence.md#workspace-saves).
 
 ## Browse and edit workspace files
 
-**Browse files** shows the workspace with the latest saved source and [versioned folders](./persistence.md#versioned-folders). Project editors can create, edit,
+**Browse files** shows the workspace with the latest saved source and [Studio views](./persistence.md#studio-views). Project editors can create, edit,
 rename, copy, move, and delete files and directories there without starting a
 sandbox. Viewers can browse and download only.
 

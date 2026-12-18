@@ -347,7 +347,16 @@ describe('JobRunner', () => {
 		const encode = (s: string) => new TextEncoder().encode(s);
 		const nb = paths.project(pid).notebook(nid);
 		await bucket.put(nb.workspaceFile(view), 'A');
-		await notebooks.updateNotebook(pid, nid, { versioned_paths: ['studio'] }, ACTOR);
+		await notebooks.commitSession(
+			pid,
+			nid,
+			{
+				code: 'import marimo',
+				supportingRoots: ['studio'],
+				supportingFiles: new Map([[view, encode('A')]]),
+			},
+			ACTOR,
+		);
 		const versionA = (await notebooks.getNotebookSource(pid, nid)).current_version_id!;
 		const queued = await enqueue({ sourceVersionId: versionA });
 		await notebooks.commitSession(

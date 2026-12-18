@@ -201,7 +201,6 @@ export interface CreateNotebookInput extends NotebookCreateFields {
 }
 
 export interface UpdateNotebookInput {
-	versioned_paths?: string[];
 	title?: string;
 	description?: string;
 	code?: string;
@@ -244,6 +243,7 @@ export interface SessionArtifacts {
 
 export interface CommitSessionInput extends SessionArtifacts {
 	supportingFiles?: SupportingFiles;
+	supportingRoots?: string[];
 	/** Serialized `EditorPage` captured from the live server for exactly this `code`. */
 	page?: string;
 }
@@ -1312,12 +1312,7 @@ export class NotebookService {
 				assertWritable,
 			);
 		// Blob writes must share the read lease so content matches its update token.
-		if (
-			input.code === undefined &&
-			input.deps === undefined &&
-			input.versioned_paths === undefined &&
-			input.readme === undefined
-		)
+		if (input.code === undefined && input.deps === undefined && input.readme === undefined)
 			return update();
 		return this.workspace.withMutation(projectId, notebookId, {}, (lease) =>
 			update(lease.heartbeat),
@@ -1351,18 +1346,14 @@ export class NotebookService {
 	): Promise<NotebookMeta> {
 		const { meta: existing } = detail;
 		let { source } = detail;
-		const updatingSource =
-			input.code !== undefined ||
-			input.deps !== undefined ||
-			input.versioned_paths !== undefined ||
-			!!changeFiles;
+		const updatingSource = input.code !== undefined || input.deps !== undefined || !!changeFiles;
 		const token =
 			source.type === 'local' && updatingSource
 				? await this.beginSessionCapture(projectId, notebookId)
 				: undefined;
 		if (token) {
 			if (
-				(changeFiles || input.versioned_paths || restoreVersionId) &&
+				(changeFiles || restoreVersionId) &&
 				source.current_version_id !== token.source.current_version_id
 			)
 				throw new ConflictError('Notebook changed while editing versioned files');
@@ -1396,11 +1387,7 @@ export class NotebookService {
 			const code = input.code ?? currentCode;
 			const deps = input.deps ?? currentDeps;
 			const current = currentPublication(source);
-			const roots = input.versioned_paths
-				? validateRoots(input.versioned_paths, localEntryNotebook(source))
-				: current?.supporting?.roots;
-			if (roots) {
-				if (!current) throw new ConflictError('Current version is not published');
+			if (current?.supporting) {
 				const restore = restoreVersionId
 					? token?.versions.find((v) => v.version_id === restoreVersionId)
 					: undefined;
@@ -1409,8 +1396,7 @@ export class NotebookService {
 				tree = await updateSupporting(this.bucket, nb, this.workspace.limits, {
 					current,
 					restore,
-					prefix: prefix!,
-					roots,
+					roots: current.supporting.roots,
 					changeFiles,
 				});
 			}
@@ -1418,8 +1404,7 @@ export class NotebookService {
 				!!restoreVersionId ||
 				code !== currentCode ||
 				deps !== currentDeps ||
-				tree?.descriptor.sha256 !== current?.supporting?.sha256 ||
-				roots?.length !== current?.supporting?.roots.length;
+				tree?.descriptor.sha256 !== current?.supporting?.sha256;
 			if (!changed) {
 				const version = nb.version(source.current_version_id);
 				const [stored, versionMeta] = await Promise.all([
@@ -1645,7 +1630,12 @@ export class NotebookService {
 		);
 		const deps = input.deps ?? stored.deps;
 		const currentCapture = currentPublication(source);
-		const roots = currentCapture?.supporting?.roots;
+		const previousRoots = currentCapture?.supporting?.roots;
+		const roots = input.supportingRoots
+			? validateRoots(input.supportingRoots, localEntryNotebook(source))
+			: previousRoots;
+		if (previousRoots?.some((root) => !roots?.includes(root)))
+			throw new BadRequestError('Existing versioned folders must be retained');
 		if (roots && !input.supportingFiles)
 			throw new ConflictError('Versioned files were not captured');
 		const tree =
@@ -1660,6 +1650,7 @@ export class NotebookService {
 			existingObjects.some((object) => !object) ||
 			input.code !== stored.code ||
 			deps !== stored.deps ||
+			roots?.length !== previousRoots?.length ||
 			tree?.descriptor.sha256 !== currentCapture?.supporting?.sha256 ||
 			(tree !== undefined && !(await storedSupportingMatches(this.bucket, current, tree)));
 		const versionId = changed ? createVersionId() : source.current_version_id;

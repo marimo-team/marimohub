@@ -125,6 +125,7 @@ export class SessionCaptureCoordinator {
 			// it: the next session can run another marimo release or configuration.
 			const { captureEditorPages, editorPageBridgeLauncher: launcher, metrics } = this.deps;
 			const publication = currentPublication(source);
+			const studio = session.integrations?.some((pin) => pin.kind === 'marimo_studio');
 			const published = publication?.page_snapshot;
 			let editorPage: string | undefined;
 			if (
@@ -177,8 +178,9 @@ export class SessionCaptureCoordinator {
 					includeWorkspace: requiredWorkspaceDir !== undefined,
 					requiredWorkspaceDir,
 					supportingWorkspaceDir: workdir,
+					studio,
 					workspaceProgress:
-						requiredWorkspaceDir || publication?.supporting?.roots
+						requiredWorkspaceDir || studio || publication?.supporting?.roots
 							? runtime.workspaceProgress(checkpoint.token, assertOwnership)
 							: undefined,
 					editorPage,
@@ -251,7 +253,7 @@ export class SessionCaptureCoordinator {
 									false,
 									undefined,
 									progress,
-									publication?.supporting?.roots,
+									result.versionedPaths ?? publication?.supporting?.roots,
 								),
 						),
 					);

@@ -4,7 +4,7 @@ import { MemoryBucket } from '../../../testing/MemoryBucket';
 import { AesGcmSecretCodec } from '../../secrets/AesGcmSecretCodec';
 import { OrgIntegrationsStore, ProjectIntegrationsStore } from '../ProjectIntegrationsStore';
 import { defaultRegistry } from './index';
-import { marimoStudio } from './marimoStudio';
+import { marimoStudio, studioViewRoot } from './marimoStudio';
 
 const actor = UserId.parse('studio-test');
 const pid = createProjectId();
@@ -24,6 +24,33 @@ function integrationStores() {
 		project: new ProjectIntegrationsStore(options),
 	};
 }
+
+describe('Studio view discovery', () => {
+	const entry = 'src/report.v2.py';
+	const inline =
+		'# /// script\r\n# [tool.marimo-studio]\r\n# view_root = "./reports/"\r\n# ///\r\n';
+	const project = '[tool.marimo-studio]\nnotebook = "src/report.v2.py"\nview_root = "views"';
+	it('resolves each root relative to its configuration file', () => {
+		expect(studioViewRoot(entry, '')).toBe('src/studio/report.v2');
+		expect(studioViewRoot(entry, inline)).toBe('src/reports');
+		expect(studioViewRoot(entry, '', project)).toBe('views');
+		expect(studioViewRoot('other.py', '', project)).toBe('studio/other');
+	});
+	it.each(['.', '../outside', '/absolute', '~/.config', 'a\\b'])(
+		'rejects unsafe view_root %s',
+		(path) => {
+			const metadata = `# /// script\n# [tool.marimo-studio]\n# view_root = '${path}'\n# ///`;
+			expect(studioViewRoot(entry, metadata)).toBeUndefined();
+		},
+	);
+
+	it('does not treat ordinary comments or incomplete metadata as a custom path', () => {
+		expect(studioViewRoot(entry, inline.replace('# /// script', ''))).toBe('src/studio/report.v2');
+		expect(studioViewRoot(entry, inline.replace('"./reports/"', '"incomplete'))).toBe(
+			'src/studio/report.v2',
+		);
+	});
+});
 
 describe('marimo Studio', () => {
 	it('marks the title experimental without a config or capability flag', () => {

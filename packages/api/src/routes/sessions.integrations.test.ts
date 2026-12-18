@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	AesGcmSecretCodec,
 	createServices,
+	currentPublication,
 	defaultRegistry,
 	INTEGRATIONS_DIR,
 	INTEGRATIONS_DIR_ENV,
@@ -353,6 +354,7 @@ describe('Session provisioning with integrations', () => {
 	describe('Studio', () => {
 		const view = 'studio/notebook/dashboard/index.html';
 		const cache = 'studio/notebook/cache';
+		const manifest = 'studio/notebook/dashboard/view.toml';
 		const sessionsPath = (id: NotebookId) => `/projects/${pid}/notebooks/${id}/sessions`;
 		let store: ProjectIntegrationsStore;
 		let studioId: IntegrationId;
@@ -392,6 +394,7 @@ describe('Session provisioning with integrations', () => {
 				files: {
 					'notebook.py': notebookInput.code,
 					[view]: 'dashboard',
+					[manifest]: '',
 					[`${cache}/CACHEDIR.TAG`]: '',
 					[`${cache}/bundle.js`]: 'cached',
 				},
@@ -400,31 +403,16 @@ describe('Session provisioning with integrations', () => {
 			instance.readFileBounded = sandbox.instance.readFileBounded;
 			instance.readFile = sandbox.instance.readFile;
 			mockRuntimeCapture();
+			return sandbox.fs;
 		}
 
-		it('versions Studio views in source mode and rejects unsafe or live configuration changes', async () => {
-			const path = `/projects/${pid}/notebooks/${nid}`;
-			const { request } = api(store);
-			await expectError(
-				await request('PATCH', path, { versioned_paths: ['../studio'] }),
-				400,
-				'BAD_REQUEST',
-			);
-			expect(
-				await expectOk(await request('GET', `${path}/workspace/version-preview?path=studio`)),
-			).toEqual({ versioned_paths: [], files: [] });
-			await expectOk(await request('PATCH', path, { versioned_paths: ['studio'] }));
-			expect(await expectOk(await request('GET', path))).toMatchObject({
-				source: { versioned_paths: ['studio'] },
-			});
+		it('automatically versions Studio views and keeps them when Studio is disabled', async () => {
 			const editor = await start();
-			await expectError(
-				await request('PATCH', path, { versioned_paths: ['studio', 'views'] }),
-				409,
-				'CONFLICT',
-			);
 			prepareCapture(editor.instance);
+			await store.update(pid, studioId, { enabled: false }, ACTOR);
 			await expectOk(await editor.request('DELETE', editor.stop));
+			const source = await createServices(bucket).notebooks.getNotebookSource(pid, nid);
+			expect(currentPublication(source)?.supporting?.roots).toEqual(['studio/notebook']);
 			const app = await start({}, nid, 'app');
 			expect(app.view).toEqual(new TextEncoder().encode('dashboard'));
 			expect(app.calls.writeFile.some(({ path }) => path.startsWith(`/workspace/${cache}/`))).toBe(
@@ -432,11 +420,57 @@ describe('Session provisioning with integrations', () => {
 			);
 		});
 
+		it.each(['disabled', 'no view', 'cached'] as const)(
+			'leaves unrelated folders alone (%s)',
+			async (reason) => {
+				if (reason === 'disabled') await store.update(pid, studioId, { enabled: false }, ACTOR);
+				const editor = await start();
+				const fs = prepareCapture(editor.instance);
+				if (reason === 'no view') fs.delete(manifest);
+				if (reason === 'cached') fs.set('studio/notebook/dashboard/CACHEDIR.TAG', new Uint8Array());
+				fs.set('studio/another/report/view.toml', new Uint8Array());
+				await expectOk(await editor.request('DELETE', editor.stop));
+				const { notebooks } = createServices(bucket);
+				const source = await notebooks.getNotebookSource(pid, nid);
+				expect(currentPublication(source)?.supporting).toBeUndefined();
+				expect((await start()).view).toBeUndefined();
+			},
+		);
+
+		it('discovers a custom view_root from edits made during the same session', async () => {
+			const editor = await start();
+			const fs = prepareCapture(editor.instance);
+			const code = '# /// script\n# [tool.marimo-studio]\n# view_root = "reports/views"\n# ///\n';
+			fs.set('notebook.py', new TextEncoder().encode(code));
+			fs.set('reports/views/chart/view.toml', new Uint8Array());
+			fs.set('reports/views/.owners/chart.toml', new TextEncoder().encode('owner'));
+			await expectOk(await editor.request('DELETE', editor.stop));
+			const app = await start({}, nid, 'app');
+			expect(app.view).toBeUndefined();
+			expect(app.calls.writeFile).toContainEqual(
+				expect.objectContaining({
+					path: '/workspace/reports/views/.owners/chart.toml',
+					content: new TextEncoder().encode('owner'),
+				}),
+			);
+		});
+
 		it('repairs an unchanged Studio view lost from storage before normal stop', async () => {
 			const { notebooks } = createServices(bucket);
-			await notebooks.updateNotebook(pid, nid, { versioned_paths: ['studio'] }, ACTOR);
 			const bytes = new TextEncoder().encode('dashboard');
-			await notebooks.workspace.write(pid, nid, view, bytes, ACTOR);
+			await notebooks.commitSession(
+				pid,
+				nid,
+				{
+					code: notebookInput.code,
+					supportingRoots: ['studio/notebook'],
+					supportingFiles: new Map([
+						[view, bytes],
+						[manifest, new Uint8Array()],
+					]),
+				},
+				ACTOR,
+			);
 			const before = await notebooks.getNotebookSource(pid, nid);
 			const editor = await start();
 			expect(editor.view).toEqual(bytes);
@@ -451,7 +485,6 @@ describe('Session provisioning with integrations', () => {
 
 		it('retains the editor on a failed versioned file read even without workspace persistence', async () => {
 			const { notebooks } = createServices(bucket);
-			await notebooks.updateNotebook(pid, nid, { versioned_paths: ['studio'] }, ACTOR);
 			const before = await notebooks.getNotebookSource(pid, nid);
 			const editor = await start();
 			prepareCapture(editor.instance);
@@ -509,13 +542,14 @@ describe('Session provisioning with integrations', () => {
 		it('retains the editor until a required workspace capture succeeds', async () => {
 			const sandbox = { persistWorkspace: 'workspace', requireWorkspaceOnStop: true } as const;
 			const { request, calls, instance, session, stop } = await start(sandbox);
-			prepareCapture(instance);
-			const list = instance.listFiles.bind(instance);
+			const fs = prepareCapture(instance);
+			fs.set('other.txt', new TextEncoder().encode('other'));
+			const read = instance.readFileBounded!.bind(instance);
 			const unavailable = vi
-				.spyOn(instance, 'listFiles')
+				.spyOn(instance, 'readFileBounded')
 				.mockImplementation(async (path, options) => {
-					if (path === '/workspace') throw new Error('Storage unavailable');
-					return list(path, options);
+					if (path === '/workspace/other.txt') throw new Error('Storage unavailable');
+					return read(path, options);
 				});
 			await expectError(await request('DELETE', stop), 409, 'SESSION_PERSISTENCE_REQUIRED');
 			expect(calls.destroy).toBe(0);
@@ -567,14 +601,14 @@ describe('Session provisioning with integrations', () => {
 				prepareCapture(instance);
 				await expectOk(await request('DELETE', stop));
 				const restored = await start(sandbox);
-				expect(restored.view !== undefined).toBe(expected === 'workspace');
+				expect(restored.view).toEqual(new TextEncoder().encode('dashboard'));
 				expect(
 					restored.calls.writeFile.some(({ path }) => path.startsWith(`/workspace/${cache}/`)),
 				).toBe(false);
 
 				const copy = await notebooks.duplicateNotebook(pid, nid, ACTOR);
 				const app = await start(sandbox, copy.id, 'app');
-				expect(app.view !== undefined).toBe(imported);
+				expect(app.view).toEqual(new TextEncoder().encode('dashboard'));
 				expect(app.command).not.toContain('--watch');
 				expect(readSandboxContexts(app.calls)[0].persistence_mode).toBe('none');
 			},

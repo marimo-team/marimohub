@@ -1,6 +1,6 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import type { NotebookId, ProjectId } from '../../ids';
-import { toPublicSource } from '../../schema';
+import { currentPublication } from './localPublication';
 import { workspaceArtifactPaths } from '../../integrations/remoteWorkspace';
 import { createServices } from '../index';
 import { paths } from '../../paths';
@@ -78,31 +78,30 @@ describe('versioned supporting files', () => {
 		].map((roots) => ({ roots })),
 	)('rejects $roots', ({ roots }) => expect(() => validateRoots(roots, 'src/report.py')).toThrow());
 
-	async function track() {
-		await env.notebooks.updateNotebook(pid, nid, { versioned_paths: [root] }, ACTOR);
+	async function track(supportingRoots = [root]) {
+		await env.notebooks.commitSession(
+			pid,
+			nid,
+			{ code, supportingRoots, supportingFiles: new Map([[view, encode('A')]]) },
+			ACTOR,
+		);
 	}
 
-	it('versions empty folder additions once and refuses to drop a folder', async () => {
+	it('versions folder additions once and refuses to drop a folder', async () => {
 		await track();
 		const initial = (await source()).current_version_id;
-		const select = (versioned_paths: string[]) =>
-			env.notebooks.updateNotebook(pid, nid, { versioned_paths }, ACTOR);
-		await select([root, 'studio']);
+		await track([root, 'studio']);
 		const expanded = (await source()).current_version_id;
 		expect(expanded).not.toBe(initial);
-		await select(['studio', root]);
-		await expect(select([root])).rejects.toThrow('must be retained');
+		await track(['studio', root]);
+		await expect(track([root])).rejects.toThrow('must be retained');
 		expect((await source()).current_version_id).toBe(expanded);
-		expect(toPublicSource(await source())).toMatchObject({ versioned_paths: [root, 'studio'] });
+		expect(currentPublication(await source())?.supporting?.roots).toEqual([root, 'studio']);
 	});
 
-	it('adopts only eligible files and preserves unpinned files across legacy restores', async () => {
+	it('preserves folders introduced later across legacy restores', async () => {
 		const { notebooks } = env;
 		const legacy = (await source()).current_version_id!;
-		expect(await notebooks.workspace.previewVersionedFolder(pid, nid, root)).toEqual({
-			versioned_paths: [],
-			files: [view],
-		});
 		await track();
 		const a = (await source()).current_version_id!;
 		await notebooks.workspace.write(pid, nid, view, encode('B'), ACTOR);
@@ -117,10 +116,9 @@ describe('versioned supporting files', () => {
 		const copy = await notebooks.duplicateNotebook(pid, nid, ACTOR);
 		expect(await read(view, copy.id)).toEqual(encode('A'));
 		expect(await read('assets/data.csv', copy.id)).toEqual(encode('data'));
-		expect(toPublicSource(await notebooks.getNotebookSource(pid, copy.id))).toMatchObject({
-			entry_notebook: 'src/report.py',
-			versioned_paths: [root],
-		});
+		const copied = await notebooks.getNotebookSource(pid, copy.id);
+		expect(copied).toMatchObject({ entry_notebook: 'src/report.py' });
+		expect(currentPublication(copied)?.supporting?.roots).toEqual([root]);
 	});
 
 	it('publishes offline edits, copies, moves and deletions without falling back to the mirror', async () => {
@@ -160,7 +158,7 @@ describe('versioned supporting files', () => {
 		await track();
 		const { bucket, notebooks } = env;
 		const first = (await source()).current_version_id!;
-		await notebooks.updateNotebook(pid, nid, { versioned_paths: ['studio', root] }, ACTOR);
+		await track(['studio', root]);
 		const extra = 'studio/.owners/report.toml';
 		await notebooks.workspace.write(pid, nid, extra, encode('owner'), ACTOR);
 		await bucket.delete((await version()).workspaceFile(view));
@@ -221,14 +219,14 @@ describe('versioned supporting files', () => {
 			if (damage === 'same-size corruption') await bucket.put(key, 'X');
 			if (damage === 'missing manifest') await bucket.delete(old.workspaceManifest);
 			const { instance } = makeFsSandbox({ files: { [view]: 'A' } });
-			const supportingFiles = await captureSupportingFiles(
+			const captured = await captureSupportingFiles(
 				instance,
 				bucket,
 				'/workspace',
 				token,
 				notebooks.workspace.limits,
 			);
-			await notebooks.commitSession(pid, nid, { code, supportingFiles }, ACTOR, token);
+			await notebooks.commitSession(pid, nid, { code, ...captured }, ACTOR, token);
 			expect((await version()).workspaceFile(view)).not.toBe(key);
 			expect(await read()).toEqual(encode('A'));
 		},
@@ -255,13 +253,13 @@ describe('versioned supporting files', () => {
 		const token = await notebooks.beginSessionCapture(pid, nid);
 		const capture = () =>
 			captureSupportingFiles(instance, bucket, '/workspace', token, notebooks.workspace.limits);
-		expect(await capture()).toEqual(new Map([[view, encode('A')]]));
+		expect((await capture())?.supportingFiles).toEqual(new Map([[view, encode('A')]]));
 		fs.set(`${root}/bad\\name`, encode('B'));
 		await expect(capture()).rejects.toThrow(/Unsafe/);
 	});
 
-	it('rejects incomplete previews and adoption without hiding any workspace files', async () => {
-		const { notebooks, bucket } = env;
+	it('rejects incomplete workspace listings before publishing a new folder', async () => {
+		const { bucket } = env;
 		const before = await source();
 		const prefix = paths.project(pid).notebook(nid).workspacePrefix;
 		const list = bucket.list.bind(bucket);
@@ -272,9 +270,6 @@ describe('versioned supporting files', () => {
 					? { objects: [], delimitedPrefixes: [], truncated: true }
 					: list(options),
 			);
-		await expect(notebooks.workspace.previewVersionedFolder(pid, nid, root)).rejects.toThrow(
-			/Invalid workspace listing/,
-		);
 		await expect(track()).rejects.toThrow(/Invalid workspace listing/);
 		spy.mockRestore();
 		expect(await source()).toEqual(before);
@@ -286,7 +281,6 @@ describe('versioned supporting files', () => {
 		const id = (
 			await notebooks.createNotebook(pid, { title: 'Test', description: '', code: 'x' }, ACTOR)
 		).id;
-		await notebooks.updateNotebook(pid, id, { versioned_paths: ['studio'] }, ACTOR);
 		const before = await notebooks.getNotebookSource(pid, id);
 		const commit = (maxFiles: number, maxTotalBytes: number, session?: string) =>
 			createServices(bucket, undefined, {
@@ -294,7 +288,13 @@ describe('versioned supporting files', () => {
 			}).notebooks.commitSession(
 				pid,
 				id,
-				{ code: 'x', deps: '', supportingFiles: new Map([['studio/a', encode('A')]]), session },
+				{
+					code: 'x',
+					deps: '',
+					supportingRoots: ['studio'],
+					supportingFiles: new Map([['studio/a', encode('A')]]),
+					session,
+				},
 				ACTOR,
 			);
 		await expect(commit(3, 4, '{}')).rejects.toThrow('exceeds 3 files');
