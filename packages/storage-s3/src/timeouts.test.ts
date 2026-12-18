@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+import { createServer, IncomingMessage } from 'node:http';
 import type { RequestListener, ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -124,6 +124,25 @@ describe('S3 request deadlines', () => {
 		await pending;
 		expect(send).toHaveBeenCalledOnce();
 		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it.each([
+		{ code: 'RequestTimeout', retry: true },
+		{ code: 'InvalidRequest', retry: false },
+	])('handles HTTP 400 $code on a catalog GET', async ({ code, retry }) => {
+		let reads = 0;
+		const bucket = await localBucket((_request, response) => {
+			if (++reads === 1) {
+				response.writeHead(400, { 'Content-Type': 'application/xml' });
+				response.end(`<Error><Code>${code}</Code></Error>`);
+			} else {
+				response.end('{}');
+			}
+		}, defaults);
+		const pending = bucket.get('_system/catalog.json');
+		if (retry) expect(await (await pending)!.text()).toBe('{}');
+		else await expect(pending).rejects.toMatchObject({ name: code });
+		expect(reads).toBe(retry ? 2 : 1);
 	});
 
 	it.each([400, 403, 412])('does not retry a permanent HTTP %i error', async (status) => {
@@ -302,6 +321,47 @@ describe('S3 request deadlines', () => {
 			expect(await (await pending)!.bytes()).toHaveLength(3 * chunk.length);
 			expect(send).toHaveBeenCalledOnce();
 			expect(vi.getTimerCount()).toBe(0);
+		},
+	);
+
+	it.each(['PUT', 'UploadPart'])(
+		'aborts a stalled %s error body and releases the slot',
+		async (operation) => {
+			const original = IncomingMessage.prototype.setTimeout;
+			const timeout = vi
+				.spyOn(IncomingMessage.prototype, 'setTimeout')
+				.mockImplementation(function (this: IncomingMessage, _ms, callback) {
+					return original.call(this, 100, callback);
+				});
+			const disconnected = Promise.withResolvers<void>();
+			let writes = 0;
+			const bucket = await localBucket(
+				(request, response) => {
+					if (request.method === 'HEAD') {
+						response.end();
+						return;
+					}
+					writes++;
+					request.socket.once('close', () => disconnected.resolve());
+					request.resume();
+					request.once('end', () => {
+						response.writeHead(503, { 'Content-Type': 'application/xml' });
+						response.write('<Error><Code>SlowDown</Code>');
+					});
+				},
+				{ ...defaults, maxSockets: 1 },
+			);
+			const bytes = new Uint8Array(512 * 1024);
+			const pending =
+				operation === 'PUT'
+					? bucket.put('file', bytes)
+					: bucket.multipart.putPart('file', 'upload', 1, bytes);
+			const next = bucket.head('next');
+			await expect(pending).rejects.toMatchObject(timeoutError);
+			await disconnected.promise;
+			await expect(next).resolves.toMatchObject({ key: 'next' });
+			expect(timeout).toHaveBeenCalledWith(60_000, expect.any(Function));
+			expect(writes).toBe(1);
 		},
 	);
 

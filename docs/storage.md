@@ -77,7 +77,7 @@ It never restarts file bodies or replays uncertain writes.
 
 | Operation                                                   | Default limit                |
 | ----------------------------------------------------------- | ---------------------------- |
-| HEAD, LIST, metadata GET                                    | 2 s per attempt, 5 s total   |
+| HEAD, LIST, ListParts, metadata GET                         | 2 s per attempt, 5 s total   |
 | File GET headers                                            | 30 s per attempt, 60 s total |
 | Downloads, PUT over 256 KiB, individual upload parts        | 60 s idle, 3 h active        |
 | Other requests, including each batch of up to 1,000 deletes | 60 s total                   |

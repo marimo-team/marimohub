@@ -18,7 +18,7 @@ import { asRecord } from '@marimo-hub/core/validation';
 import { tryClassifyMetadataKey } from '@marimo-hub/core/storage/metadata-keys';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { Agent as HttpAgent } from 'node:http';
+import { Agent as HttpAgent, IncomingMessage } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
 import {
 	CreateMultipartUploadCommand,
@@ -141,13 +141,21 @@ function bucketObject(
 	};
 }
 
+const TRANSIENT_READ_ERRORS = new Set([
+	'RequestTimeout',
+	'RequestTimeoutException',
+	'TimeoutError',
+	'SlowDown',
+]);
+
 function transientReadError(error: unknown) {
+	const record = asRecord(error);
+	// S3 can report a transient request timeout as HTTP 400.
+	if (TRANSIENT_READ_ERRORS.has(String(record?.name))) return true;
 	const status = httpStatus(error);
 	if (status !== undefined) return [408, 429, 500, 502, 503, 504].includes(status);
-	const record = asRecord(error);
-	return (
-		record?.name === 'TimeoutError' ||
-		['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNREFUSED'].includes(String(record?.code))
+	return ['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNREFUSED'].includes(
+		String(record?.code),
 	);
 }
 
@@ -292,6 +300,18 @@ export class S3Storage implements Bucket {
 			...clientConfig,
 			requestHandler: { ...clientConfig.requestHandler, socketTimeout: IDLE_MS },
 		});
+		// Smithy can clear its deferred socket timer as soon as headers arrive.
+		this.uploads.middlewareStack.add(
+			(next) => async (args) => {
+				const result = await next(args);
+				const body = asRecord(result.response)?.body;
+				if (body instanceof IncomingMessage && !body.complete) {
+					body.setTimeout(IDLE_MS, () => body.destroy(requestTimeoutError()));
+				}
+				return result;
+			},
+			{ name: 'uploadResponseIdleTimeout', step: 'deserialize', priority: 'low' },
+		);
 		if (config.directTransfers) {
 			this.directTransfers = {
 				download: (key, etag) => {
@@ -374,7 +394,7 @@ export class S3Storage implements Bucket {
 	}
 
 	private listPart(upload: Upload) {
-		return this.request((abortSignal) =>
+		return this.readMetadata((abortSignal) =>
 			this.client.send(new ListPartsCommand({ ...upload, MaxParts: 1 }), { abortSignal }),
 		);
 	}

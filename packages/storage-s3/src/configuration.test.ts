@@ -5,7 +5,9 @@ import { S3Storage } from './index';
 
 vi.mock('@aws-sdk/client-s3', async (importOriginal) => ({
 	...(await importOriginal<typeof AwsS3>()),
-	S3Client: vi.fn(function () {}),
+	S3Client: vi.fn(function () {
+		return { middlewareStack: { add: vi.fn() } };
+	}),
 }));
 
 describe('S3 connection pool', () => {
