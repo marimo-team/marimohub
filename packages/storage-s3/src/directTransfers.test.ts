@@ -37,6 +37,27 @@ it('binds a short-lived download to one object version', async () => {
 	expect(Number(signed.searchParams.get('X-Amz-Expires'))).toBeLessThanOrEqual(120);
 });
 
+it('retries a throttled ListParts without replaying the signed upload', async () => {
+	const send = mockS3()
+		.mockImplementationOnce(async () => ({ UploadId: 'upload' }))
+		.mockRejectedValueOnce({ name: 'SlowDown', $metadata: { httpStatusCode: 503 } })
+		.mockImplementationOnce(async () => ({ Parts: [part] }))
+		.mockImplementationOnce(async () => ({ ETag: '"new"' }));
+	const transfer = vi.fn(async () => {});
+	const direct = new S3Storage(config).directTransfers!;
+	await expect(direct.upload(key, 3, sha256, 'old', transfer)).resolves.toMatchObject({
+		etag: 'new',
+	});
+	expect(transfer).toHaveBeenCalledOnce();
+	expect(send.mock.calls.map(([command]) => command.constructor)).toEqual([
+		CreateMultipartUploadCommand,
+		ListPartsCommand,
+		ListPartsCommand,
+		CompleteMultipartUploadCommand,
+	]);
+	expect(send.mock.calls[2][0].input).toEqual(send.mock.calls[1][0].input);
+});
+
 it.each(['old', undefined])(
 	'only signs a single part, then publishes conditionally (%s)',
 	async (etag) => {
@@ -286,13 +307,17 @@ it.each([
 	{ stage: 'abort', error: { $metadata: { httpStatusCode: 404 } } },
 	{ stage: 'verify', error: { $metadata: { httpStatusCode: 403 } } },
 	{ stage: 'verify', error: { $metadata: { httpStatusCode: 404 } } },
-	{ stage: 'verify', error: { name: 'NoSuchUpload', $metadata: { httpStatusCode: 500 } } },
+	{
+		stage: 'verify',
+		error: { name: 'NoSuchUpload', $metadata: { httpStatusCode: 500 } },
+		attempts: 2,
+	},
 	{ stage: 'verify', parts: [part] },
 	{ stage: 'verify', parts: [] },
 ])('refuses recovery without a confirmed abort %#', async (result) => {
 	const send = signedUpload();
 	if (result.stage === 'verify') send.mockImplementationOnce(async () => ({}));
-	if (result.error) send.mockRejectedValueOnce(result.error);
+	if (result.error) send.mockRejectedValue(result.error);
 	else send.mockImplementationOnce(async () => ({ Parts: result.parts }));
 	const { pending, replay } = failedPut(lostResponse);
 	await expect(pending).rejects.toMatchObject({
@@ -300,7 +325,8 @@ it.each([
 		reason: 'response',
 		abortFailed: true,
 	});
-	expect(send).toHaveBeenCalledTimes(result.stage === 'abort' ? 2 : 3);
+	const checks = result.stage === 'abort' ? 0 : (result.attempts ?? 1);
+	expect(send).toHaveBeenCalledTimes(2 + checks);
 	expect(replay).not.toHaveBeenCalled();
 });
 

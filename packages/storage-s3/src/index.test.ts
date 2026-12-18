@@ -14,7 +14,7 @@ const CFG = {
 
 // ---------------------------------------------------------------------------
 // Fake S3 transport. Rather than a live endpoint, spy on `S3Client.prototype.send`
-// and dispatch the AWS SDK command objects against an in-memory, per-client store.
+// and dispatch the AWS SDK command objects against an in-memory, per-test store.
 // This lets the SHARED bucket contract (CAS / create-if-absent / contention) run in
 // CI against the real S3Storage code — the same coverage R2BucketAdapter gets via
 // its fake R2 binding. `ignoreIfMatch` simulates a store that does NOT honor
@@ -34,9 +34,7 @@ function namedError(name: string) {
 }
 
 function installFakeS3(opts: { ignoreIfMatch?: boolean } = {}) {
-	// One store per client instance so each `new S3Storage(CFG)` is isolated, even
-	// though the spy lives on the shared prototype.
-	const stores = new WeakMap<object, { map: Map<string, Stored>; n: number }>();
+	const store = { map: new Map<string, Stored>(), n: 0 };
 	const uploads = new Map<
 		string,
 		{
@@ -48,15 +46,6 @@ function installFakeS3(opts: { ignoreIfMatch?: boolean } = {}) {
 	const calls: { name: string; input: Record<string, unknown> }[] = [];
 	const toBytes = (v: unknown): Uint8Array =>
 		typeof v === 'string' ? new TextEncoder().encode(v) : (v as Uint8Array);
-	const storeFor = (client: object) => {
-		let s = stores.get(client);
-		if (!s) {
-			s = { map: new Map<string, Stored>(), n: 0 };
-			stores.set(client, s);
-		}
-		return s;
-	};
-
 	const spy = vi
 		.spyOn(S3Client.prototype, 'send')
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -64,7 +53,6 @@ function installFakeS3(opts: { ignoreIfMatch?: boolean } = {}) {
 			const name = command.constructor.name;
 			const input = (command.input ?? {}) as Record<string, any>;
 			calls.push({ name, input });
-			const store = storeFor(this);
 
 			switch (name) {
 				case 'CreateMultipartUploadCommand': {
@@ -265,7 +253,7 @@ describe('S3Storage command mapping', () => {
 		const failure = Object.assign(new Error('read failed'), {
 			$metadata: { httpStatusCode: status },
 		});
-		vi.spyOn(S3Client.prototype, 'send').mockRejectedValueOnce(failure);
+		vi.spyOn(S3Client.prototype, 'send').mockRejectedValue(failure);
 		await expect(new S3Storage(CFG).get('key', { ifNoneMatch: 'etag' })).rejects.toBe(failure);
 	});
 
