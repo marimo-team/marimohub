@@ -8,6 +8,7 @@ import type {
 	ProjectId,
 	SandboxProvider,
 	UserId,
+	ViewerMode,
 } from '@marimo-hub/core';
 import { ACTOR, makeFakeSandbox, uid } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
@@ -38,13 +39,19 @@ describe('following a live run', () => {
 	/** With a faked clock, the relay's own sleeps move it forward; the 15 s ping does not. */
 	let sleepsAdvanceClock: boolean;
 
-	const api = (userId: UserId = ACTOR, liveRuns = true, credential?: AuthCredential) =>
+	const api = (
+		userId: UserId = ACTOR,
+		liveRuns = true,
+		credential?: AuthCredential,
+		viewerMode: ViewerMode = 'static',
+	) =>
 		createTestApi({
 			bucket,
 			userId,
 			subject: credential && { credential },
 			compute,
 			deps: {
+				policy: { viewerMode },
 				jobs: {
 					...DEFAULT_JOBS_CONFIG,
 					liveRuns: liveRuns ? { signingSecret: 'secret' } : undefined,
@@ -71,7 +78,7 @@ describe('following a live run', () => {
 		exec = undefined;
 		sleepsAdvanceClock = false;
 		instance.exec = async (command) => {
-			cursors.push(/ '([^']*)'$/.exec(command)?.[1] ?? '?');
+			cursors.push(/ '([^']*)'(?: outputs)?$/.exec(command)?.[1] ?? '?');
 			if (exec) return exec(command);
 			const stdout = batches.length > 1 ? batches.shift()! : batches[0];
 			return { success: true, stdout, stderr: '' };
@@ -102,13 +109,13 @@ describe('following a live run', () => {
 
 	async function liveRun(
 		live = true,
-		options: { deadlineMs?: number; reconnectReference?: string | null } = {},
+		options: { triggeredBy?: UserId; deadlineMs?: number; reconnectReference?: string | null } = {},
 	): Promise<JobRun> {
 		const job = await services.jobs.getJob(pid, nid, jid as never);
 		const queued = await services.jobRuns.enqueue({
 			job,
 			trigger: 'manual',
-			triggeredBy: ACTOR,
+			triggeredBy: options.triggeredBy ?? ACTOR,
 			timeoutSeconds: 900,
 		});
 		const provisioned = await services.jobRuns.transition(queued, 'provision', () => ({
@@ -149,6 +156,220 @@ describe('following a live run', () => {
 		app.request(`${RUN_FOLLOW_PATH}/sse?session_id=s1`, {
 			headers: { Authorization: `Bearer ${token}`, ...headers },
 		});
+
+	describe('host dashboard outputs', () => {
+		const path = (run: JobRun) =>
+			`/api/host/v1/notebooks/${pid}:${nid}/jobs/${jid}/runs/${run.run_id}/outputs`;
+		const headers = { Authorization: 'Bearer dashboard', 'Last-Event-ID': 'e:0' };
+		const subscribe = (app: ReturnType<typeof api>['app'], run: JobRun) =>
+			app.request(path(run), { headers });
+		const dashboard = (
+			viewerMode: ViewerMode = 'applications',
+			credential: AuthCredential = {
+				kind: 'personal-access-token',
+				id: 'dashboard',
+				grant: { projects: [pid], actions: ['project.read'] },
+			},
+		) => api(VIEWER, true, credential, viewerMode);
+
+		it('resumes only rendered media from the viewer’s own live run', async () => {
+			const run = await liveRun(true, { triggeredBy: VIEWER });
+			const who = dashboard();
+			const media = { mimetype: 'text/html', data: '<b>42</b>', source: 'private' };
+			const rendered = { id: 'o1', execution_id: 'private', media, operations: ['runtime.run'] };
+			batches = [
+				events(
+					{ event: 'reset', data: '{"reason":"private"}' },
+					...[
+						'runtime',
+						'cell',
+						'console',
+						'notebook',
+						'input',
+						'document',
+						'execution',
+						'variable',
+						'out\nput',
+					].map((event) => ({ event, data: 'private' })),
+					{ event: 'output', data: 'broken' },
+					{ event: 'output', data: '{"output":{"id":"x","media":{"data":{"code":"private"}}}}' },
+					{ event: 'output', data: JSON.stringify({ output: rendered, request_id: 'private' }) },
+					{ event: 'ready', id: 'e:1', data: '{"runtime":"private"}' },
+					{ event: 'output', id: 'e:2', data: '{"output":{"id":"o1","media":null}}' },
+					{ event: 'output.removed', id: 'e:3', data: '{"id":"o1","code":"private"}' },
+				),
+				'{"gone":true}',
+			];
+			const response = await who.app.request(`${path(run)}?kinds=cell,runtime`, { headers });
+			expect(response.status).toBe(200);
+			expect(response.headers.get('Content-Type')).toBe('text/event-stream');
+			await services.jobRuns.transition(run, 'succeed');
+			expect(await response.text()).toBe(
+				'event: reset\ndata: {}\n\n' +
+					'event: output\ndata: {"output":{"id":"o1","media":{"mimetype":"text/html","data":"<b>42</b>"}}}\n\n' +
+					'id: e:1\nevent: ready\ndata: {}\n\n' +
+					'id: e:2\nevent: output\ndata: {"output":{"id":"o1","media":null}}\n\n' +
+					'id: e:3\nevent: output.removed\ndata: {"id":"o1"}\n\n',
+			);
+			expect(cursors).toEqual(['e:0', 'e:3']);
+			expect(attached).toEqual([[SANDBOX, { reconnectReference: 'ref-1' }]]);
+		});
+
+		it('rejects static viewers, other runs, invalid scopes and non-read requests before connecting', async () => {
+			const other = await liveRun();
+			const { app } = dashboard();
+			expect((await subscribe(app, other)).status).toBe(404);
+			await services.jobRuns.transition(other, 'succeed');
+			const run = await liveRun(true, { triggeredBy: VIEWER });
+			const url = path(run);
+			expect((await app.request(url)).status).toBe(401);
+			expect((await dashboard('static').app.request(url, { headers })).status).toBe(404);
+			const denied = dashboard('applications', {
+				kind: 'personal-access-token',
+				id: 'limited',
+				grant: { projects: [pid], actions: ['session.attach'] },
+			});
+			expect((await denied.app.request(url, { headers })).status).toBe(403);
+			for (const method of ['POST', 'PATCH', 'DELETE', 'HEAD'])
+				expect((await app.request(url, { headers, method })).status).toBe(404);
+			for (const invalid of [
+				url.replace(nid, `${nid}:sess-0123456789abcdef`),
+				url.replace(jid, 'bad'),
+				url.replace(run.run_id, 'bad'),
+			])
+				expect((await app.request(invalid, { headers })).status).toBe(404);
+			expect(
+				(await app.request(`${url.split('/jobs/')[0]}/events?kinds=output`, { headers })).status,
+			).toBe(403);
+			await services.jobRuns.transition(run, 'succeed');
+			expect((await app.request(url, { headers })).status).toBe(409);
+			expect(attached).toEqual([]);
+		});
+
+		it('does not fall back to starting compute when live runs or reconnection are unavailable', async () => {
+			const run = await liveRun(true, { triggeredBy: VIEWER });
+			const disabled = api(
+				VIEWER,
+				false,
+				{ kind: 'personal-access-token', id: 'disabled' },
+				'applications',
+			);
+			expect((await subscribe(disabled.app, run)).status).toBe(409);
+			compute = { ...compute, connectExisting: undefined };
+			expect((await subscribe(dashboard().app, run)).status).toBe(409);
+			expect(attached).toEqual([]);
+		});
+
+		it.each(['credential', 'run'] as const)(
+			'stops at the exact %s deadline even inside the recheck interval',
+			async (deadline) => {
+				vi.useFakeTimers({ toFake: ['Date'] });
+				const run = await liveRun(true, {
+					triggeredBy: VIEWER,
+					deadlineMs: deadline === 'run' ? 1000 : 60000,
+				});
+				const { app } = dashboard('applications', {
+					kind: 'personal-access-token',
+					id: 'short-lived',
+					expiresAt: new Date(
+						Date.now() + (deadline === 'credential' ? 1000 : 60000),
+					).toISOString(),
+				});
+				exec = async () => {
+					vi.setSystemTime(Date.now() + 1000);
+					return {
+						success: true,
+						stdout: events({
+							event: 'output',
+							id: 'e:1',
+							data: '{"output":{"id":"late","media":null}}',
+						}),
+						stderr: '',
+					};
+				};
+				const response = await subscribe(app, run);
+				expect(response.status).toBe(200);
+				expect(await response.text()).toBe('');
+				expect(cursors).toEqual(['e:0']);
+				expect((await subscribe(app, run)).status).toBe(deadline === 'credential' ? 401 : 409);
+				expect(attached).toHaveLength(1);
+			},
+		);
+
+		it('rejects a run under a different valid job and a private editor ID', async () => {
+			const run = await liveRun(true, { triggeredBy: VIEWER });
+			const job = await services.jobs.createJob(pid, nid, { name: 'other' }, ACTOR);
+			const session = await services.sessions.createSession({
+				project_id: pid,
+				notebook_id: nid,
+				user_id: ACTOR,
+				mode: 'edit',
+				ephemeral: true,
+			});
+			const { app } = dashboard();
+			for (const url of [
+				path(run).replace(jid, job.id),
+				path(run).replace(nid, `${nid}:${session.session_id}`),
+			]) {
+				expect((await app.request(url, { headers })).status).toBe(404);
+			}
+			expect(attached).toEqual([]);
+		});
+
+		it('refuses a new stream after another replica suspends a previously authorized viewer', async () => {
+			const run = await liveRun(true, { triggeredBy: VIEWER });
+			const { app } = dashboard();
+			const response = await subscribe(app, run);
+			expect(response.status).toBe(200);
+			await response.body!.cancel();
+			await services.identities.setSuspension(VIEWER, true);
+			expect((await subscribe(app, run)).status).toBe(404);
+			expect(attached).toHaveLength(1);
+		});
+
+		it.each([
+			'membership',
+			'credential',
+			'labels',
+			'suspension',
+			'identity',
+			'run status',
+		] as const)('discards a delayed batch after a change in %s', async (reason) => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			const run = await liveRun(true, { triggeredBy: VIEWER });
+			const who = dashboard('ephemeral-sandbox');
+			exec = async () => {
+				if (reason === 'suspension') await services.identities.setSuspension(VIEWER, true);
+				if (reason === 'identity')
+					vi.spyOn(who.deps.authenticator, 'authenticate').mockResolvedValue({
+						id: EDITOR,
+						email: 'editor@example.com',
+						credential: { kind: 'personal-access-token', id: 'new-user' },
+					});
+				if (reason === 'run status') await services.jobRuns.transition(run, 'succeed');
+				if (reason === 'membership') await services.projects.removeMember(pid, VIEWER, ACTOR);
+				if (reason === 'credential')
+					vi.spyOn(who.deps.authenticator, 'authenticate').mockResolvedValue(null);
+				if (reason === 'labels')
+					await services.notebooks.setSecurityLabels(
+						pid,
+						nid,
+						{ classification: 'SECRET', compartments: [] },
+						ACTOR,
+					);
+				vi.setSystemTime(Date.now() + 11_000);
+				return {
+					success: true,
+					stdout: events({ event: 'ready', id: 'e:1', data: '{}' }),
+					stderr: '',
+				};
+			};
+			const response = await subscribe(who.app, run);
+			expect(response.status).toBe(200);
+			expect(await response.text()).toBe('');
+			expect(cursors).toEqual(['e:0']);
+		});
+	});
 
 	it('marks a live run and binds its view to this deployment and a private token', async () => {
 		const run = await liveRun();

@@ -59,6 +59,127 @@ for response in (io.BytesIO(live), TimedOut(live)):
 		},
 	);
 
+	it('flushes sparse live data promptly and leaves a disconnected frame for replay', async () => {
+		await runBridgeFixture(String.raw`
+class Sparse(io.BytesIO):
+    def readline(self, limit):
+        line = super().readline(limit)
+        if not line:
+            time.sleep(3)
+        return line
+
+opening = b'id: 0\nevent: ready\ndata: {}\n\n'
+live = b'id: 1\nevent: cell\ndata: {}\n\n'
+partial = b'id: 2\nevent: cell\ndata: {"value":"\xc3'
+start = time.monotonic()
+batch = events(Sparse(opening + live))
+assert time.monotonic() - start < 1
+assert [e["id"] for e in batch] == ["0", "1"]
+assert events(io.BytesIO(live + partial)) == batch[-1:]
+assert events(io.BytesIO(partial + b'\xa9"}\n\n'), cursor="1")[0]["id"] == "2"
+
+for invalid in (b'event: cell\ndata: {}\n\n', live):
+    try:
+        events(io.BytesIO(invalid), cursor="1")
+    except RuntimeError as error:
+        assert str(error) == "Invalid host cursor"
+    else:
+        raise AssertionError("Accepted a live event without cursor progress")
+`);
+	});
+
+	it('replays only the interrupted event and rejects a reset cut off before ready', async () => {
+		await runBridgeFixture(String.raw`
+class Broken(io.BytesIO):
+    def readline(self, limit):
+        line = super().readline(limit)
+        if not line:
+            raise IncompleteRead(b"partial chunk")
+        return line
+
+first = b'id: 1\r\nevent: output\r\ndata: {"output":\r\ndata: {"id":"first"}}\r\n\r\n'
+second = b'id: 2\nevent: output.removed\ndata: {"id":"first"}\n'
+batch = events(Broken(first + second), cursor="0")
+assert batch == [{"id": "1", "event": "output", "data": {"output": {"id": "first"}}}]
+assert events(io.BytesIO(second + b"\n"), cursor=batch[-1]["id"])[0]["id"] == "2"
+for tail in (b"", b"event: ready\ndata: {}\n\n"):
+    try:
+        events(Broken(b"event: reset\ndata: {}\n\n" + tail), cursor="2")
+    except RuntimeError as error:
+        assert str(error) in ("Incomplete host snapshot", "Invalid host cursor")
+    else:
+        raise AssertionError("Accepted a reset without a resumable ready")
+`);
+	});
+
+	it('accepts a frame exactly at the wire limit and rejects one more byte', async () => {
+		await runBridgeFixture(String.raw`
+head = b'id: 1\nevent: output\ndata: {"value":"'
+tail = b'"}\n\n'
+payload = b'x' * (EVENT_LIMIT - len(head) - len(tail))
+assert events(io.BytesIO(head + payload + tail), cursor="0")[0]["id"] == "1"
+try:
+    events(io.BytesIO(head + payload + b'x' + tail), cursor="0")
+except TooLarge as error:
+    assert "8 MiB" in str(error)
+else:
+    raise AssertionError("Accepted a frame one byte over the limit")
+`);
+	});
+
+	it('resumes over 8 MiB of live data from the last complete event in each batch', async () => {
+		await runBridgeFixture(String.raw`
+frame = b'event: output\ndata: {"value":"' + b'x' * (36 * 1024) + b'"}\n\n'
+records = [b'id: %d\n' % i + frame for i in range(1, 257)]
+assert len(b''.join(records)) > 8 * 1024 * 1024
+seen = []
+cursor = "0"
+while len(seen) < len(records):
+    response = io.BytesIO(b''.join(records[int(cursor):]))
+    batch = events(response, cursor=cursor)
+    assert 0 < len(batch) < len(records)
+    assert len(encode(batch)) < 2 * 1024 * 1024
+    seen.extend(int(e["id"]) for e in batch)
+    cursor = batch[-1]["id"]
+assert seen == list(range(1, 257))
+`);
+	});
+
+	it('keeps large snapshots atomic through ready and bounds both initial and reset snapshots', async () => {
+		await runBridgeFixture(String.raw`
+frame = b'event: output\ndata: {"value":"' + "é".encode() * (512 * 1024) + b'"}\n\n'
+ready = b'id: end\nevent: ready\ndata: {}\n\n'
+for prefix in (b"", b"event: reset\ndata: {}\n\n"):
+    def read(body):
+        return events(io.BytesIO(prefix + body + ready), snapshot=not prefix)
+    batch = read(frame * 9)
+    assert len(batch) == 10 + bool(prefix)
+    assert batch[-1]["id"] == "end"
+    assert len(encode(batch)) < 16 * 1024 * 1024
+    for oversized in (frame * 12, b'event: cell\ndata: {}\n\n' * 10_000):
+        try:
+            read(oversized)
+        except TooLarge as error:
+            assert "Narrow kinds" in str(error)
+        else:
+            raise AssertionError("Accepted an oversized snapshot")
+`);
+	});
+
+	it('delivers a valid prefix before rejecting a single oversized event', async () => {
+		await runBridgeFixture(String.raw`
+first = b'id: 1\nevent: cell\ndata: {}\n\n'
+large = b'id: 2\nevent: output\n' + (b'data: ' + b'x' * (1024 * 1024) + b'\n') * 8 + b'\n'
+assert events(io.BytesIO(first + large)) == [{"id": "1", "event": "cell", "data": {}}]
+try:
+    events(io.BytesIO(large), cursor="1")
+except TooLarge as error:
+    assert "8 MiB" in str(error)
+else:
+    raise AssertionError("Retried the same cursor")
+`);
+	});
+
 	it.each(['snapshot', 'live'])('relays non-finite output in a %s batch', async (kind) => {
 		const fixture = String.raw`
 values = [float("nan"), float("inf"), float("-inf"), 1.5, None, "literal NaN"]
@@ -67,6 +188,8 @@ frames = "event: output\ndata: " + json.dumps({"output": {"media": media}}) + "\
 frames += 'event: cell\ndata: {"cell":{"id":"next"}}\n\n'
 if sys.argv[1] == "snapshot":
     frames += "id: cursor\nevent: ready\ndata: {}\n\n"
+else:
+    frames = "id: 1\n" + frames.replace("event: cell", "id: 2\nevent: cell")
 batch = events(io.BytesIO(frames.encode()), snapshot=sys.argv[1] == "snapshot")
 print(json.dumps({"status": 200, "notebook": {"id": "local", "operations": []}, "events": batch}))
 `;
@@ -83,6 +206,7 @@ print(json.dumps({"status": 200, "notebook": {"id": "local", "operations": []}, 
 		expect(events).toEqual([
 			{
 				event: 'output',
+				...(kind === 'live' ? { id: '1' } : {}),
 				data: {
 					output: {
 						media: {
@@ -94,7 +218,7 @@ print(json.dumps({"status": 200, "notebook": {"id": "local", "operations": []}, 
 					},
 				},
 			},
-			{ event: 'cell', data: { cell: { id: 'next' } } },
+			{ event: 'cell', ...(kind === 'live' ? { id: '2' } : {}), data: { cell: { id: 'next' } } },
 			...(kind === 'snapshot' ? [{ event: 'ready', id: 'cursor', data: {} }] : []),
 		]);
 	});
@@ -199,6 +323,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        if self.path.endswith("/events?kinds=output"):
+            self.wfile.write(b'event: output\ndata: {"value":"' + b"x" * EVENT_LIMIT)
+            return
         if self.path.split("?")[0].endswith("/events") and "/notebooks/" not in self.path:
             records = [
                 ("project", {"project": {"id": "p", "root": "/workspace"}}),
@@ -229,6 +356,10 @@ result = run(cfg)
 assert result["notebook"]["id"] == "right"
 assert result["events"][0]["event"] == "cell"
 assert result["events"][-1]["id"] == "c1"
+cfg["request"]["path"] = "/events?kinds=output"
+large = run(cfg)
+assert large["status"] == large["body"]["status"] == 413
+assert "Reduce" in large["body"]["detail"] and "events" not in large
 cfg["request"] = {"method": "POST", "path": "/edits", "notebookPath": "/workspace/notebook.py",
                   "headers": {"Idempotency-Key": "retry"}, "body": {"changes": []}}
 assert run(cfg)["status"] == 200

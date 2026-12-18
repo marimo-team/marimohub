@@ -1,9 +1,12 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { ProjectId, NotebookId, JobId, RunId } from '../../ids';
 import { describe, expect, it } from 'vitest';
 import type { AuthenticatedPrincipal } from '../../ports/auth';
 import type { SandboxInstance, SandboxProvider } from '../../ports/sandbox';
 import { ACTOR, makeFakeSandbox } from '../../testing';
 import {
+	JOB_FOLLOW_CLIENT,
 	connectRunSandbox,
 	isLiveRun,
 	readRunEvents,
@@ -75,6 +78,25 @@ describe('connectRunSandbox', () => {
 		expect(
 			connectRunSandbox({ create: provider.create } as unknown as SandboxProvider, RUN),
 		).toBeUndefined();
+	});
+});
+
+describe('live output batches', () => {
+	it.each([
+		['a repeated ready cursor', 'id: e:0\nevent: ready\ndata: {}\n\n', 'x'.repeat(600)],
+		['a multibyte value over the byte limit', '', 'é'.repeat(300)],
+	])('substitutes oversized output after %s', async (_, prefix, data) => {
+		const output = { output: { id: 'o1', media: { mimetype: 'text/plain', data } } };
+		const wire = `${prefix}id: e:1\nevent: output\ndata: ${JSON.stringify(output)}\n\n`;
+		const script = `__name__ = 'test'
+${JOB_FOLLOW_CLIENT}
+import io
+BATCH_LIMIT = 512
+print(json.dumps(batch(io.BytesIO(sys.argv[1].encode()), snapshot=False)))`;
+		const { stdout } = await promisify(execFile)('python3', ['-c', script, wire]);
+		const last = JSON.parse(stdout).at(-1);
+		expect(last.id).toBe('e:1');
+		expect(JSON.parse(last.data).output.media.data).toContain('too large to follow live');
 	});
 });
 

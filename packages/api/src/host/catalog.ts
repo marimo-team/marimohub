@@ -1,10 +1,11 @@
 import {
 	BUCKET_SCAN_CONCURRENCY,
 	HostNotebookId,
+	isSafeWorkspacePath,
 	mapWithConcurrency,
 	NotFoundError,
 	sessionMode,
-	workspaceSourceTypePolicy,
+	workspaceSourcePolicy,
 } from '@marimo-hub/core';
 import type {
 	AuthenticatedPrincipal,
@@ -13,9 +14,8 @@ import type {
 	Project,
 	ProjectId,
 	PublicNotebookEntry,
-	ResourceSecurityLabels,
 	Session,
-	Source,
+	WorkspaceSourcePolicy,
 } from '@marimo-hub/core';
 import { OPERATIONS, RUNTIME_OPERATIONS } from '@marimo-hub/host-protocol';
 import type { HostCatalogSnapshot, HostEvent, HostNotebookRecord } from '@marimo-hub/host-protocol';
@@ -24,17 +24,20 @@ import { withRequestMemo } from '../requestMemo';
 import { authorizeMcpSession } from '../mcp/sessionActivity';
 import { authorizationService, loadAuthorizedNotebook, loadVisibleProject } from '../shared';
 
+export function parseHostNotebookId(id: string) {
+	try {
+		return HostNotebookId.parse(id);
+	} catch {
+		throw new NotFoundError('Notebook not found');
+	}
+}
+
 export async function loadHostNotebook(
 	deps: ApiDeps,
 	principal: AuthenticatedPrincipal,
 	id: string,
 ) {
-	let parsed;
-	try {
-		parsed = HostNotebookId.parse(id);
-	} catch {
-		throw new NotFoundError('Notebook not found');
-	}
+	const parsed = parseHostNotebookId(id);
 	const project = await loadVisibleProject(
 		deps.services.projects,
 		parsed.projectId,
@@ -83,23 +86,21 @@ export async function projectOperations(
 	return decision.allowed ? ['notebook.create'] : [];
 }
 
-/** The notebook facts a host record needs, so callers supply them from whatever they loaded. */
-export interface HostNotebookSubject {
-	id: NotebookId;
-	title: string;
-	updated_at: string;
-	sourceType: Source['type'];
-	labels: ResourceSecurityLabels | null;
-}
+type HostNotebookMeta = Pick<
+	NotebookDetail['meta'],
+	'id' | 'title' | 'updated_at' | 'security_labels'
+>;
+type HostNotebookSubject = HostNotebookMeta & { workspace: WorkspaceSourcePolicy };
 
-export function hostNotebookSubject(detail: NotebookDetail): HostNotebookSubject {
-	return {
-		id: detail.meta.id,
-		title: detail.meta.title,
-		updated_at: detail.meta.updated_at,
-		sourceType: detail.source.type,
-		labels: detail.meta.security_labels ?? null,
-	};
+export function hostNotebookSubject({
+	meta,
+	source,
+}: {
+	meta: HostNotebookMeta;
+	source: NotebookDetail['source'];
+}): HostNotebookSubject {
+	const { id, title, updated_at, security_labels } = meta;
+	return { id, title, updated_at, security_labels, workspace: workspaceSourcePolicy(source) };
 }
 
 async function listedNotebookSubject(
@@ -107,15 +108,11 @@ async function listedNotebookSubject(
 	project: Project,
 	entry: PublicNotebookEntry,
 ): Promise<HostNotebookSubject> {
-	return {
-		id: entry.id,
-		title: entry.title,
-		updated_at: entry.updated_at,
-		sourceType: entry.source_type,
-		labels: await deps.services.notebooks.getSecurityLabels(project.id, entry.id, {
-			consistency: 'validated',
-		}),
-	};
+	const [source, labels] = await Promise.all([
+		deps.services.notebooks.getNotebookSource(project.id, entry.id, { consistency: 'validated' }),
+		deps.services.notebooks.getSecurityLabels(project.id, entry.id, { consistency: 'validated' }),
+	]);
+	return hostNotebookSubject({ meta: { ...entry, security_labels: labels ?? undefined }, source });
 }
 
 export async function notebookRecord(
@@ -124,25 +121,22 @@ export async function notebookRecord(
 	project: Project,
 	notebook: HostNotebookSubject,
 	session?: Session,
-): Promise<HostNotebookRecord> {
+): Promise<HostNotebookRecord & { entry_notebook: string | null }> {
 	const authz = authorizationService(deps);
-	const labels = notebook.labels;
+	const resource = { project, notebookLabels: notebook.security_labels ?? null };
 	const [write, start, attach] = await Promise.all([
 		authz.authorize(principal, 'notebook.write', {
 			kind: 'project',
-			project,
-			notebookLabels: labels,
+			...resource,
 		}),
 		authz.authorize(principal, 'session.start', {
 			kind: 'session-start',
-			project,
+			...resource,
 			mode: 'edit',
-			notebookLabels: labels,
 		}),
 		authz.authorize(principal, 'session.attach', {
 			kind: 'session',
-			project,
-			notebookLabels: labels,
+			...resource,
 			session: session ?? {
 				mode: 'edit',
 				ephemeral: false,
@@ -151,26 +145,30 @@ export async function notebookRecord(
 			},
 		}),
 	]);
+	const { entryNotebook, persistSessionEdits } = notebook.workspace;
+	const operations: string[] = [];
+	if (write.allowed && !session) operations.push('notebook.update');
+	// Viewer throwaways are outside the host editor protocol.
+	if (start.allowed && start.role !== 'viewer' && attach.allowed) {
+		operations.push(
+			...RUNTIME_OPERATIONS.filter((operation) => {
+				if (operation === 'notebook.save') return write.allowed && !session && persistSessionEdits;
+				// Scratch Python can write workspace files even when its bindings are temporary.
+				if (operation === 'runtime.execute' || operation === 'notebook.edit') return write.allowed;
+				return true;
+			}),
+		);
+	}
 	return {
 		id: HostNotebookId.create(project.id, notebook.id, session?.session_id),
 		project_id: project.id,
+		// Host paths are relative to a project root. Hub notebooks each have their own workspace.
 		path: null,
+		entry_notebook:
+			isSafeWorkspacePath(entryNotebook) && !/^[a-z]:/i.test(entryNotebook) ? entryNotebook : null,
 		name: session ? `${notebook.title} (temporary)` : notebook.title,
 		modified_at: notebook.updated_at,
-		operations: [
-			...(write.allowed && !session ? ['notebook.update'] : []),
-			// A viewer's edit session is an ephemeral throwaway by policy (see startNotebookSession);
-			// the hub exposes those only as temporary notebooks, never as a persistent record's runtime.
-			...(start.allowed && start.role !== 'viewer' && attach.allowed
-				? RUNTIME_OPERATIONS.filter((operation) =>
-						operation === 'notebook.save'
-							? !session &&
-								write.allowed &&
-								workspaceSourceTypePolicy(notebook.sourceType).persistSessionEdits
-							: operation !== 'notebook.edit' || write.allowed,
-					)
-				: []),
-		],
+		operations,
 	};
 }
 
