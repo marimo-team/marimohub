@@ -695,6 +695,33 @@ export function containerCliContract(
 			expect(result.stderr).toBeTruthy();
 		});
 
+		it('preserves UTF-8 across chunks in large JSON replies and diagnostics', async () => {
+			const code = '表'.repeat(400_000);
+			const reply = JSON.stringify({ code });
+			const result = await spawnRunner(process.execPath).run(
+				[
+					'-e',
+					`
+					const reply = require('node:fs').readFileSync(0);
+					process.stdout.write(reply);
+					process.stderr.write(JSON.parse(reply).code);
+				`,
+				],
+				{ stdin: reply, maxOutputBytes: Buffer.byteLength(reply) + Buffer.byteLength(code) },
+			);
+			expect(result.exitCode).toBe(0);
+			expect(JSON.parse(result.stdout).code).toBe(code);
+			expect(result.stderr).toBe(code);
+		});
+
+		it('counts raw UTF-8 bytes across both streams against the output limit', async () => {
+			const result = await spawnRunner(process.execPath).run(
+				['-e', "process.stdout.write('表'); process.stderr.write('界')"],
+				{ maxOutputBytes: 5 },
+			);
+			expect(result.exitCode).toBe(124);
+		});
+
 		it('bounds both the engine client and the in-container command', async () => {
 			const { runner, calls } = createRecordingContainerRunner(defaultContainerCliHandler);
 
