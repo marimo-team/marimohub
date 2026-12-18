@@ -14,12 +14,12 @@ describe('S3 connection pool', () => {
 		new S3Storage({ bucket: 'hub', maxSockets, requestTimeoutMs: 12_000 });
 		expect(S3Client).toHaveBeenCalledWith(
 			expect.objectContaining({
+				maxAttempts: 1,
 				requestHandler: expect.objectContaining({
 					httpAgent: expect.objectContaining({ keepAlive: true, maxSockets: maxSockets ?? 256 }),
 					httpsAgent: expect.objectContaining({ keepAlive: true, maxSockets: maxSockets ?? 256 }),
 					connectionTimeout: 5_000,
-					requestTimeout: 12_000,
-					throwOnRequestTimeout: true,
+					socketTimeout: 60_000,
 				}),
 			}),
 		);

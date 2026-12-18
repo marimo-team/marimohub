@@ -71,12 +71,23 @@ Known-good options:
 
 ## S3 request timeouts
 
-S3 allows 60 seconds per request, including retries and response-body reads.
-For streamed workspace downloads, the budget pauses between reads while the client
-consumes data. A stalled read still counts toward the same request budget.
-Each deletion batch of up to 1,000 keys gets a separate budget.
-For library composition, `S3StorageConfig.requestTimeoutMs` overrides this budget.
-Connection setup has a separate limit: 5 seconds or the request budget, whichever is shorter.
+Each request gets its own budget after leaving the local queue. Connection setup
+takes up to 5 seconds. The adapter retries transient reads once within budget.
+It never restarts file bodies or replays uncertain writes.
+
+| Operation                                                   | Default limit                |
+| ----------------------------------------------------------- | ---------------------------- |
+| HEAD, LIST, metadata GET                                    | 2 s per attempt, 5 s total   |
+| File GET headers                                            | 30 s per attempt, 60 s total |
+| Downloads, PUT over 256 KiB, individual upload parts        | 60 s idle, 3 h active        |
+| Other requests, including each batch of up to 1,000 deletes | 60 s total                   |
+
+Metadata over 256 KiB uses the download limits after headers arrive. Metadata
+without a declared size has a 5-second idle limit. Streamed downloads pause
+both timers while the client consumes data.
+
+`S3StorageConfig.requestTimeoutMs` overrides the overall request and transfer
+budgets. Shorter read and idle limits still apply.
 
 ## Validate it
 

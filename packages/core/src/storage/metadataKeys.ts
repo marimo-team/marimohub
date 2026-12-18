@@ -60,6 +60,12 @@ function uploadPlacement(key: string): StoragePlacement | undefined {
 }
 
 export function classifyMetadataKey(key: string): StoragePlacement {
+	const placement = tryClassifyMetadataKey(key);
+	if (!placement) throw new MetadataTransferError(`Unclassified storage key: ${key}`);
+	return placement;
+}
+
+export function tryClassifyMetadataKey(key: string): StoragePlacement | undefined {
 	if (key === METADATA_BACKEND_KEY) return 'control';
 	// Embedded hosts can retain personal editor preferences across metadata migrations.
 	if (/^user-configs\/[A-Za-z0-9_-]{1,128}\/marimo\.toml$/.test(key)) return 'artifact';
@@ -102,5 +108,5 @@ export function classifyMetadataKey(key: string): StoragePlacement {
 			if (upload) return upload;
 		}
 	}
-	throw new MetadataTransferError(`Unclassified storage key: ${key}`);
+	return undefined;
 }

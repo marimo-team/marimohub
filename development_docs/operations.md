@@ -421,7 +421,7 @@ Monitor missing events as described for `maintenance_cycle` in §6.
 
 | Operation                   | Bound and recovery                                                                                            |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| S3 requests                 | [60-second budget](../docs/storage.md#s3-request-timeouts), with HTTP abort.                                  |
+| S3 requests                 | [Request and transfer timeouts](../docs/storage.md#s3-request-timeouts) abort the HTTP request.               |
 | Kernel connection probe     | HTTP: 3 seconds. Provider exec: 10 seconds. Failure returns unknown, never idle.                              |
 | Session capture and destroy | The reconciler stops waiting after 60 seconds but blocks another reclaim until the operation settles.         |
 | Lifecycle sweep             | Deadline: at least 10 minutes. Unfinished work blocks overlapping sweeps. The health endpoint reports stalls. |

@@ -10,10 +10,12 @@
  * `verifyConditionalWrites()` (run at boot by apps/server).
  */
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { sleep } from '@marimo-hub/core/duration';
 import { logEvent } from '@marimo-hub/core/logs';
 import { chunk } from '@marimo-hub/core/batching';
-import { settleAllOrThrow } from '@marimo-hub/core/concurrency';
+import { Semaphore, settleAllOrThrow } from '@marimo-hub/core/concurrency';
 import { asRecord } from '@marimo-hub/core/validation';
+import { tryClassifyMetadataKey } from '@marimo-hub/core/storage/metadata-keys';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { Agent as HttpAgent } from 'node:http';
@@ -34,11 +36,13 @@ import {
 } from '@aws-sdk/client-s3';
 import type {
 	CreateMultipartUploadCommandInput,
+	GetObjectCommandOutput,
+	HeadObjectCommandOutput,
 	UploadPartCommandInput,
 	CompleteMultipartUploadCommandInput,
 	PutObjectCommandInput,
 } from '@aws-sdk/client-s3';
-import { assertTimerDelay, withDeadline } from '@marimo-hub/core/async';
+import { assertTimerDelay, withDeadline, withAbortSignal, onAbort } from '@marimo-hub/core/async';
 import { PreconditionFailedError } from '@marimo-hub/core/errors';
 import {
 	DirectTransferError,
@@ -75,7 +79,7 @@ export interface S3StorageConfig {
 	};
 	/** `true` for MinIO/Ceph and most non-AWS stores. */
 	forcePathStyle?: boolean;
-	/** Total S3 time per request, including retries and reads but excluding downstream pauses. Defaults to 60 seconds. */
+	/** Override the total budget per request, excluding queueing and downstream pauses. */
 	requestTimeoutMs?: number;
 	/** Maximum connections per origin; defaults to 256. */
 	maxSockets?: number;
@@ -113,8 +117,72 @@ function isConditionalRequestConflict(err: unknown): boolean {
 	return asRecord(err)?.name === 'ConditionalRequestConflict';
 }
 
+const IDLE_MS = 60_000;
+// 5 GiB at 512 KiB/s takes 10,240 seconds. Leave room for setup and jitter.
+const TRANSFER_MS = 3 * 60 * 60 * 1000;
+const READ_LIMITS = {
+	metadata: { attemptMs: 2_000, totalMs: 5_000 },
+	file: { attemptMs: 30_000, totalMs: 60_000 },
+};
+const SMALL_OBJECT_BYTES = 256 * 1024;
+
+function bucketObject(
+	key: string,
+	res: GetObjectCommandOutput | HeadObjectCommandOutput,
+	size = res.ContentLength ?? 0,
+): BucketObject {
+	return {
+		key,
+		etag: stripETag(res.ETag),
+		size,
+		uploaded: res.LastModified ?? new Date(),
+		httpMetadata: { contentType: res.ContentType },
+		customMetadata: res.Metadata,
+	};
+}
+
+function transientReadError(error: unknown) {
+	const status = httpStatus(error);
+	if (status !== undefined) return [408, 429, 500, 502, 503, 504].includes(status);
+	const record = asRecord(error);
+	return (
+		record?.name === 'TimeoutError' ||
+		['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNREFUSED'].includes(String(record?.code))
+	);
+}
+
 function requestTimeoutError() {
 	return new DOMException('S3 request timed out', 'TimeoutError');
+}
+
+async function consumeBody(body: GetObjectCommandOutput['Body'], signal: AbortSignal) {
+	if (!body) return new Uint8Array(0);
+	const pending = body.transformToByteArray();
+	// Checksum wrappers can outlive an aborted socket without forwarding its error.
+	using _abort = onAbort(signal, () => {
+		if ('destroy' in body)
+			body.destroy(signal.reason instanceof Error ? signal.reason : requestTimeoutError());
+	});
+	return await withAbortSignal(pending, signal);
+}
+
+async function consumeTransfer(
+	body: GetObjectCommandOutput['Body'],
+	controller: AbortController,
+	idleMs: number,
+) {
+	const timer = setTimeout(() => controller.abort(requestTimeoutError()), idleMs);
+	const progress = (chunk: Uint8Array) => {
+		if (chunk.byteLength) timer.refresh();
+	};
+	try {
+		const pending = consumeBody(body, controller.signal);
+		if (body instanceof Readable) body.on('data', progress);
+		return await pending;
+	} finally {
+		clearTimeout(timer);
+		if (body instanceof Readable) body.off('data', progress);
+	}
 }
 
 function timedBody(body: ReadableStream<Uint8Array>, budgetMs: number) {
@@ -128,7 +196,7 @@ function timedBody(body: ReadableStream<Uint8Array>, budgetMs: number) {
 				try {
 					if (remainingMs <= 0) throw requestTimeoutError();
 					const next = await withDeadline(reader.read(), {
-						timeoutMs: Math.ceil(remainingMs),
+						timeoutMs: Math.min(IDLE_MS, Math.ceil(remainingMs)),
 						timeoutError: requestTimeoutError,
 					});
 					remainingMs -= performance.now() - start;
@@ -183,19 +251,31 @@ function canReplay(error: DirectTransferError) {
 export class S3Storage implements Bucket {
 	readonly directTransfers?: DirectTransfers;
 	private readonly client: S3Client;
+	private readonly uploads: S3Client;
+	private readonly slots: Semaphore;
+	private readonly streamSlots: Semaphore;
+	private readonly singleSocket: boolean;
+	private readonly transferTimeoutMs: number;
 	private readonly bucket: string;
 	private readonly requestTimeoutMs: number;
 
 	constructor(config: S3StorageConfig) {
 		this.bucket = config.bucket;
-		this.requestTimeoutMs = config.requestTimeoutMs ?? 60_000;
+		this.requestTimeoutMs = config.requestTimeoutMs ?? IDLE_MS;
+		this.transferTimeoutMs = config.requestTimeoutMs ?? TRANSFER_MS;
 		assertTimerDelay(this.requestTimeoutMs);
 		if (this.requestTimeoutMs === 0) throw new RangeError('requestTimeoutMs must be positive');
 		const maxSockets = config.maxSockets ?? 256;
 		if (!Number.isSafeInteger(maxSockets) || maxSockets < 1) {
 			throw new RangeError('maxSockets must be a positive safe integer');
 		}
-		this.client = new S3Client({
+		this.slots = new Semaphore(maxSockets);
+		// A workspace move can need HEAD and multipart writes while its source is open.
+		this.streamSlots = new Semaphore(Math.max(1, maxSockets - 1));
+		this.singleSocket = maxSockets === 1;
+		const clientConfig = {
+			// Only the adapter can distinguish safe read retries from uncertain writes.
+			maxAttempts: 1,
 			region: config.region ?? 'auto',
 			endpoint: config.endpoint || undefined,
 			credentials: config.credentials,
@@ -204,9 +284,13 @@ export class S3Storage implements Bucket {
 				httpAgent: new HttpAgent({ keepAlive: true, maxSockets }),
 				httpsAgent: new HttpsAgent({ keepAlive: true, maxSockets }),
 				connectionTimeout: Math.min(5_000, this.requestTimeoutMs),
-				requestTimeout: this.requestTimeoutMs,
-				throwOnRequestTimeout: true,
 			},
+		};
+		this.client = new S3Client(clientConfig);
+		// Share the agents, but never run a socket idle timer during download backpressure.
+		this.uploads = new S3Client({
+			...clientConfig,
+			requestHandler: { ...clientConfig.requestHandler, socketTimeout: IDLE_MS },
 		});
 		if (config.directTransfers) {
 			this.directTransfers = {
@@ -401,11 +485,41 @@ export class S3Storage implements Bucket {
 		return parts;
 	}
 
-	private request<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
-		return withDeadline(work, {
-			timeoutMs: this.requestTimeoutMs,
-			timeoutError: requestTimeoutError,
-		});
+	private request<T>(
+		work: (signal: AbortSignal) => Promise<T>,
+		timeoutMs = this.requestTimeoutMs,
+	): Promise<T> {
+		return this.slots.run(() =>
+			withDeadline(work, { timeoutMs, timeoutError: requestTimeoutError }),
+		);
+	}
+
+	private readMetadata<T>(work: (signal: AbortSignal) => Promise<T>) {
+		return this.slots.run(() => this.readWithRetry('metadata', work));
+	}
+
+	private async readWithRetry<T>(
+		kind: keyof typeof READ_LIMITS,
+		work: (signal: AbortSignal) => Promise<T>,
+	): Promise<T> {
+		const { attemptMs, totalMs } = READ_LIMITS[kind];
+		const deadline = performance.now() + Math.min(this.requestTimeoutMs, totalMs);
+		const attempt = () => {
+			const remaining = Math.ceil(deadline - performance.now());
+			if (remaining <= 0) throw requestTimeoutError();
+			return withDeadline(work, {
+				timeoutMs: Math.min(attemptMs, remaining),
+				timeoutError: requestTimeoutError,
+			});
+		};
+		try {
+			return await attempt();
+		} catch (error) {
+			const backoff = 50 + Math.floor(Math.random() * 150);
+			if (!transientReadError(error) || performance.now() + backoff >= deadline) throw error;
+			await sleep(backoff);
+			return attempt();
+		}
 	}
 
 	private async createMultipart(input: CreateMultipartUploadCommandInput) {
@@ -417,8 +531,9 @@ export class S3Storage implements Bucket {
 	}
 
 	private async uploadPart(input: UploadPartCommandInput) {
-		const { ETag, ChecksumSHA256 } = await this.request((abortSignal) =>
-			this.client.send(new UploadPartCommand(input), { abortSignal }),
+		const { ETag, ChecksumSHA256 } = await this.request(
+			(abortSignal) => this.uploads.send(new UploadPartCommand(input), { abortSignal }),
+			this.transferTimeoutMs,
 		);
 		if (!ETag) throw new Error('S3 did not return a part ETag');
 		if (input.ChecksumSHA256 !== undefined && ChecksumSHA256 !== input.ChecksumSHA256)
@@ -495,46 +610,55 @@ export class S3Storage implements Bucket {
 		},
 	};
 
+	private getObject(key: string, abortSignal: AbortSignal, options?: BucketGetOptions) {
+		return this.client.send(
+			new GetObjectCommand({
+				Bucket: this.bucket,
+				Key: key,
+				...(options?.ifNoneMatch ? { IfNoneMatch: `"${options.ifNoneMatch}"` } : {}),
+			}),
+			{ abortSignal },
+		);
+	}
+
+	private async download(key: string, total: AbortSignal, options?: BucketGetOptions) {
+		const metadata = tryClassifyMetadataKey(key) === 'metadata';
+		const controller = new AbortController();
+		using _abort = onAbort(total, () => controller.abort(total.reason));
+		const { res, bytes } = await this.readWithRetry(
+			metadata ? 'metadata' : 'file',
+			async (attempt) => {
+				const signal = AbortSignal.any([attempt, controller.signal]);
+				const res = await this.getObject(key, signal, options);
+				const small =
+					metadata && res.ContentLength !== undefined && res.ContentLength <= SMALL_OBJECT_BYTES;
+				return {
+					res,
+					bytes: small || signal.aborted ? await consumeBody(res.Body, signal) : undefined,
+				};
+			},
+		);
+		// Keep file bodies and large manifests outside the retry loop.
+		const idleMs =
+			metadata && res.ContentLength === undefined ? READ_LIMITS.metadata.totalMs : IDLE_MS;
+		return { res, bodyBytes: bytes ?? (await consumeTransfer(res.Body, controller, idleMs)) };
+	}
+
 	get(key: string): Promise<BucketObjectBody | null>;
 	get(key: string, options?: BucketGetOptions): Promise<BucketGetResult>;
 	async get(key: string, options?: BucketGetOptions): Promise<BucketGetResult> {
 		try {
-			const { res, bodyBytes } = await this.request(async (abortSignal) => {
-				const res = await this.client.send(
-					new GetObjectCommand({
-						Bucket: this.bucket,
-						Key: key,
-						...(options?.ifNoneMatch ? { IfNoneMatch: `"${options.ifNoneMatch}"` } : {}),
-					}),
-					{ abortSignal },
-				);
-				const body = res.Body;
-				const pending = body ? body.transformToByteArray() : Promise.resolve(new Uint8Array(0));
-				// Checksum wrappers can outlive an aborted socket without forwarding its error.
-				const abortBody = () => {
-					const reason: unknown = abortSignal.reason;
-					if (body && 'destroy' in body)
-						body.destroy(
-							reason instanceof Error ? reason : new Error('S3 read aborted', { cause: reason }),
-						);
-				};
-				abortSignal.addEventListener('abort', abortBody, { once: true });
-				if (abortSignal.aborted) abortBody();
-				try {
-					return { res, bodyBytes: await pending };
-				} finally {
-					abortSignal.removeEventListener('abort', abortBody);
-				}
-			});
+			const { res, bodyBytes } = await this.request(
+				(signal) => this.download(key, signal, options),
+				this.transferTimeoutMs,
+			);
+			if (res.ContentLength !== undefined && res.ContentLength !== bodyBytes.byteLength) {
+				throw new Error('S3 response length does not match Content-Length');
+			}
 			let bodyText: string | undefined;
 			const decode = () => (bodyText ??= new TextDecoder().decode(bodyBytes));
 			return {
-				key,
-				etag: stripETag(res.ETag),
-				size: res.ContentLength ?? bodyBytes.length,
-				uploaded: res.LastModified ?? new Date(),
-				httpMetadata: { contentType: res.ContentType },
-				customMetadata: res.Metadata,
+				...bucketObject(key, res, bodyBytes.byteLength),
 				text: async () => decode(),
 				json: async () => parseBucketJson(decode()),
 				bytes: async () => bodyBytes,
@@ -549,41 +673,46 @@ export class S3Storage implements Bucket {
 	}
 
 	async getStream(key: string): Promise<BucketObjectStream | null | undefined> {
-		const start = performance.now();
+		await this.streamSlots.acquire();
+		await this.slots.acquire();
+		let openBody: Readable | undefined;
 		try {
-			return await this.request(async (signal) => {
-				const res = await this.client.send(
-					new GetObjectCommand({ Bucket: this.bucket, Key: key }),
-					{
-						abortSignal: signal,
-					},
-				);
-				const source = res.Body;
-				const size = res.ContentLength;
-				if (!source || size === undefined || signal.aborted) {
-					if (source instanceof Readable) source.destroy();
-					else if (source) await source.transformToWebStream().cancel();
-					return;
-				}
-				const body =
-					source instanceof Readable
-						? Readable.toWeb(source, { strategy: { highWaterMark: 1 } })
-						: source.transformToWebStream();
-				if (!(body instanceof ReadableStream)) throw new TypeError('Expected a web stream');
-				const remainingMs = this.requestTimeoutMs - (performance.now() - start);
-				return {
-					key,
-					size,
-					etag: stripETag(res.ETag),
-					uploaded: res.LastModified ?? new Date(),
-					httpMetadata: { contentType: res.ContentType },
-					customMetadata: res.Metadata,
-					body: timedBody(body.pipeThrough(exactByteCount(size)), remainingMs),
-				};
+			const start = performance.now();
+			const opened = await this.readWithRetry('file', async (signal) => {
+				const res = await this.getObject(key, signal);
+				const { Body: source, ContentLength: size } = res;
+				if (source && size !== undefined && !signal.aborted) return { res, source, size };
+				if (source instanceof Readable) source.destroy();
+				else if (source) await source.transformToWebStream().cancel();
 			});
+			if (!opened) return;
+			const { res, source, size } = opened;
+			const body =
+				source instanceof Readable
+					? Readable.toWeb(source, { strategy: { highWaterMark: 1 } })
+					: source.transformToWebStream();
+			if (!(body instanceof ReadableStream)) throw new TypeError('Expected a web stream');
+			if (source instanceof Readable && !source.closed) openBody = source;
+			const remainingMs = this.transferTimeoutMs - (performance.now() - start);
+			return {
+				...bucketObject(key, res, size),
+				body: timedBody(body.pipeThrough(exactByteCount(size)), remainingMs),
+			};
 		} catch (error) {
 			if (isNotFound(error)) return null;
 			throw error;
+		} finally {
+			// Even with one socket, queue other streams until close. Nested HEAD or PUT
+			// requests need to reach the transport timeout instead of deadlocking.
+			if (!openBody || this.singleSocket) this.slots.release();
+			if (openBody) {
+				openBody.once('close', () => {
+					this.streamSlots.release();
+					if (!this.singleSocket) this.slots.release();
+				});
+			} else {
+				this.streamSlots.release();
+			}
 		}
 	}
 
@@ -593,20 +722,13 @@ export class S3Storage implements Bucket {
 
 	private async readHead(key: string, versionId?: string): Promise<BucketObject | null> {
 		try {
-			const res = await this.request((abortSignal) =>
+			const res = await this.readMetadata((abortSignal) =>
 				this.client.send(
 					new HeadObjectCommand({ Bucket: this.bucket, Key: key, VersionId: versionId }),
 					{ abortSignal },
 				),
 			);
-			return {
-				key,
-				etag: stripETag(res.ETag),
-				size: res.ContentLength ?? 0,
-				uploaded: res.LastModified ?? new Date(),
-				httpMetadata: { contentType: res.ContentType },
-				customMetadata: res.Metadata,
-			};
+			return bucketObject(key, res);
 		} catch (err) {
 			if (isNotFound(err)) return null;
 			throw err;
@@ -618,6 +740,7 @@ export class S3Storage implements Bucket {
 		value: string | Uint8Array,
 		options?: BucketPutOptions,
 	): Promise<BucketObject> {
+		const size = typeof value === 'string' ? utf8ByteLength(value) : value.length;
 		const input: PutObjectCommandInput = {
 			Bucket: this.bucket,
 			Key: key,
@@ -637,13 +760,14 @@ export class S3Storage implements Bucket {
 		const conditional = matchesEtag || options?.onlyIfNotExists === true;
 
 		try {
-			const res = await this.request((abortSignal) =>
-				this.client.send(new PutObjectCommand(input), { abortSignal }),
+			const res = await this.request(
+				(abortSignal) => this.uploads.send(new PutObjectCommand(input), { abortSignal }),
+				size <= SMALL_OBJECT_BYTES ? this.requestTimeoutMs : this.transferTimeoutMs,
 			);
 			return {
 				key,
 				etag: stripETag(res.ETag),
-				size: typeof value === 'string' ? utf8ByteLength(value) : value.length,
+				size,
 				uploaded: new Date(),
 			};
 		} catch (err) {
@@ -706,7 +830,7 @@ export class S3Storage implements Bucket {
 
 	async list(options?: BucketListOptions): Promise<BucketListResult> {
 		assertValidBucketListLimit(options?.limit);
-		const res = await this.request((abortSignal) =>
+		const res = await this.readMetadata((abortSignal) =>
 			this.client.send(
 				new ListObjectsV2Command({
 					Bucket: this.bucket,
