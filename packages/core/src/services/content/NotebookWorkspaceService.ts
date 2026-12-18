@@ -1,3 +1,12 @@
+import { BUCKET_WRITE_CONCURRENCY } from '../../constants';
+import { forEachConcurrentUntilFailure } from '../../async';
+import { sha256Hex } from '../../internal/sha256';
+import {
+	isFolderImportExcludedPath,
+	validateFolderImportPath,
+} from '../../integrations/workspaceIgnore';
+import { planWorkspaceDelta } from './workspaceDelta';
+import type { WorkspaceDelta } from './workspaceDelta';
 import {
 	assertWorkspaceStorage,
 	bufferedStream,
@@ -36,6 +45,8 @@ import type { NotebookId, ProjectId, UserId } from '../../ids';
 
 import {
 	assertSourceBufferLimit,
+	assertTextSource,
+	parentDirectories,
 	normalizeWorkspaceDirectoryInput,
 	normalizeWorkspacePathInput,
 	resolveNotebookWorkspace,
@@ -50,7 +61,6 @@ import { acquireSingletonClaim, releaseSingletonClaim, withCasRetry } from '../c
 import type { SingletonClaimConfig } from '../catalog/cas';
 import { iterateBucketPages, listAllKeys } from '../catalog/storage';
 import type { NotebookDetail } from './NotebookService';
-import { decodeUtf8PreservingBom } from '../../text';
 
 const DEFAULT_PAGE_SIZE = 200;
 const WORKSPACE_MUTATION_LEASE_MS = 2 * 60_000;
@@ -140,11 +150,6 @@ function visibleWorkspacePath(context: WorkspaceContext, path: string): string {
 	return relative;
 }
 
-function* parentDirectories(path: string) {
-	for (let slash = path.indexOf('/'); slash !== -1; slash = path.indexOf('/', slash + 1))
-		yield path.slice(0, slash);
-}
-
 interface ParsedWorkspaceMutationClaim {
 	holder: string | null;
 	expiresAt: number | null;
@@ -181,14 +186,6 @@ function fileItem(path: string, object: BucketObject): WorkspaceFileItem {
 
 function directoryItem(path: string): WorkspaceFileItem {
 	return { path, name: workspacePathName(path), kind: 'directory' };
-}
-
-function assertTextSource(path: string, bytes: Uint8Array): string {
-	try {
-		return decodeUtf8PreservingBom(bytes, { fatal: true });
-	} catch {
-		throw new BadRequestError(`${path} must contain valid UTF-8 text`);
-	}
 }
 
 function parseWorkspaceMutationClaim(raw: unknown, key: string): ParsedWorkspaceMutationClaim {
@@ -512,6 +509,110 @@ export class NotebookWorkspaceService {
 		return [...shrinking, ...files.filter((file) => !shrinking.has(file))];
 	}
 
+	async manifest(projectId: ProjectId, notebookId: NotebookId, detail: NotebookDetail) {
+		return (await this.browserWorkspace(this.contextFrom(projectId, notebookId, detail))).manifest;
+	}
+
+	private async browserWorkspace(context: WorkspaceContext) {
+		const { detail } = context;
+		if (!context.prefix || detail.source.type !== 'local')
+			throw new ConflictError('Requires a local workspace');
+		const mutable = { ...context, prefix: context.prefix };
+		const entry = workspaceSourcePolicy(detail.source).entryNotebook;
+		const files = ['pyproject.toml'];
+		const markers = new Map<string, string[]>();
+		const sizes = new Map<string, number>();
+		// The notebook ETag covers source and dependencies, but ordinary files change independently.
+		const records: [string, string][] = [];
+		let total = 0;
+		await this.scanFileSizes(mutable, '', async (path, size, object) => {
+			const directory = workspaceDirectoryFromMarkerPath(path);
+			if (directory === null) sizes.set(path, size);
+			if (
+				!object ||
+				path === entry ||
+				path === 'pyproject.toml' ||
+				path === context.hiddenSnapshot ||
+				isFolderImportExcludedPath(path)
+			)
+				return;
+			if (directory !== null) {
+				// A folder can have both a legacy trailing-slash key and a directory marker.
+				const keys = markers.get(directory);
+				if (keys) keys.push(path);
+				else markers.set(validateFolderImportPath(directory), [path]);
+			} else {
+				files.push(validateFolderImportPath(path));
+				total += object.size;
+				if (object.size > WORKSPACE_LIMITS.maxFileBytes || total > WORKSPACE_LIMITS.maxTotalBytes)
+					throw new ResourceExhaustedError('Workspace exceeds browser file limits');
+			}
+			if (files.length > WORKSPACE_LIMITS.maxFiles || markers.size > WORKSPACE_LIMITS.maxFiles)
+				throw new ResourceExhaustedError('Too many workspace entries for browser editing');
+			const tag = object.etag || (await sha256Hex((await this.readBytes(object.key, path)).bytes));
+			records.push([path, tag]);
+		});
+		records.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+		const revision = await sha256Hex(JSON.stringify(records));
+		const manifest = { entry, files, directories: [...markers.keys()], revision };
+		return { context: mutable, sizes, markers, manifest };
+	}
+
+	async sync(
+		projectId: ProjectId,
+		notebookId: NotebookId,
+		delta: WorkspaceDelta,
+		options: WorkspaceMutationOptions,
+		publish: (
+			detail: NotebookDetail,
+			deps: string | undefined,
+			heartbeat: () => Promise<void>,
+			sizes: ReadonlyMap<string, number>,
+		) => Promise<NotebookDetail['meta']>,
+	) {
+		return this.withMutation(projectId, notebookId, options, async (lease) => {
+			const {
+				context,
+				sizes,
+				markers,
+				manifest: current,
+			} = await this.browserWorkspace(await this.context(projectId, notebookId));
+			if (current.revision !== delta.revision)
+				throw new PreconditionFailedError(
+					'Workspace changed. Download your files and reopen the notebook.',
+				);
+			const plan = planWorkspaceDelta(
+				current,
+				delta,
+				context.hiddenSnapshot,
+				sizes.keys(),
+				markers,
+			);
+			const session = sessionOverlay(context);
+			for (const path of delta.deleted) sizes.delete(path);
+			for (const { path, bytes } of delta.files) {
+				this.checkFileSize(bytes.length);
+				sizes.set(path, budgetedSize(session, path, bytes.length));
+			}
+			const meta = await publish(context.detail, plan.deps, lease.heartbeat, sizes);
+			const key = (path: string) => context.prefix + path;
+			await this.deleteKeys(plan.before.map(key), lease);
+			await lease.heartbeat();
+
+			await forEachConcurrentUntilFailure({
+				items: plan.writes,
+				concurrency: BUCKET_WRITE_CONCURRENCY,
+				run: async ({ path, bytes, createOnly }) => {
+					lease.assertHeld();
+					await this.putWorkspaceFile(context.prefix, path, bytes, createOnly);
+				},
+			});
+			await this.deleteKeys(plan.after.map(key), lease);
+			await lease.heartbeat();
+			return { meta, revision: (await this.browserWorkspace(context)).manifest.revision };
+		});
+	}
+
 	async write(
 		projectId: ProjectId,
 		notebookId: NotebookId,
@@ -540,7 +641,6 @@ export class NotebookWorkspaceService {
 		this.checkFileSize(bytes.byteLength);
 		if (bytes.length > WORKSPACE_BUFFER_LIMIT)
 			throw new ResourceExhaustedError('Use resumable uploads for files over 64 MiB');
-		const key = `${context.prefix}${relative}`;
 		const existing = await this.checkDestination(context, relative, createOnly);
 
 		if (
@@ -558,19 +658,27 @@ export class NotebookWorkspaceService {
 		} else {
 			await this.assertWriteCapacity(context, relative, bytes.byteLength, existing);
 			await lease.heartbeat();
-			try {
-				await this.bucket.put(key, bytes, {
-					httpMetadata: { contentType: workspaceMimeType(relative) },
-					...(createOnly ? { onlyIfNotExists: true } : {}),
-				});
-			} catch (error) {
-				if (error instanceof PreconditionFailedError) {
-					throw new ConflictError(`Workspace entry ${relative} already exists`);
-				}
-				throw error;
-			}
+			await this.putWorkspaceFile(context.prefix, relative, bytes, createOnly);
 		}
 		return this.stat(projectId, notebookId, relative);
+	}
+
+	private async putWorkspaceFile(
+		prefix: string,
+		path: string,
+		bytes: Uint8Array,
+		createOnly: boolean,
+	) {
+		try {
+			await this.bucket.put(prefix + path, bytes, {
+				httpMetadata: { contentType: workspaceMimeType(path) },
+				...(createOnly ? { onlyIfNotExists: true } : {}),
+			});
+		} catch (error) {
+			if (error instanceof PreconditionFailedError)
+				throw new ConflictError(`Workspace entry ${path} already exists`);
+			throw error;
+		}
 	}
 	private uploads(projectId: ProjectId, notebookId: NotebookId) {
 		return new ResumableUploads(
@@ -744,6 +852,10 @@ export class NotebookWorkspaceService {
 		}
 		const keys = await listAllKeys(this.bucket, `${key}/`);
 		if (keys.length === 0) throw new NotFoundError(`Workspace entry ${relative} not found`);
+		await this.deleteKeys(keys, lease);
+	}
+
+	private async deleteKeys(keys: string[], lease: MutationLease) {
 		for (let index = 0; index < keys.length; index += WORKSPACE_MUTATION_HEARTBEAT_EVERY) {
 			await lease.heartbeat();
 			const batch = keys.slice(index, index + WORKSPACE_MUTATION_HEARTBEAT_EVERY);
@@ -1007,7 +1119,18 @@ export class NotebookWorkspaceService {
 	}
 
 	private async context(projectId: ProjectId, notebookId: NotebookId): Promise<WorkspaceContext> {
-		const detail = await this.owner.getNotebook(projectId, notebookId);
+		return this.contextFrom(
+			projectId,
+			notebookId,
+			await this.owner.getNotebook(projectId, notebookId),
+		);
+	}
+
+	private contextFrom(
+		projectId: ProjectId,
+		notebookId: NotebookId,
+		detail: NotebookDetail,
+	): WorkspaceContext {
 		const nb = paths.project(projectId).notebook(notebookId);
 		const { prefix, publishedFiles } = resolveNotebookWorkspace(
 			nb,
@@ -1113,7 +1236,7 @@ export class NotebookWorkspaceService {
 	private async scanFileSizes(
 		context: WorkspaceSizeContext,
 		relativePrefix: string,
-		visit: (path: string, size: number) => void,
+		visit: (path: string, size: number, object?: BucketObject) => void | Promise<void>,
 	): Promise<void> {
 		const prefix = context.prefix + relativePrefix;
 		const published = new Map<string, number>();
@@ -1130,13 +1253,13 @@ export class NotebookWorkspaceService {
 		for await (const page of iterateBucketPages(this.bucket, { prefix })) {
 			for (const object of page.objects) {
 				const path = object.key.slice(context.prefix.length);
-				visit(path, budgetedSize(session, path, published.get(path) ?? object.size));
+				await visit(path, budgetedSize(session, path, published.get(path) ?? object.size), object);
 				if (path === session?.path) missingSession = undefined;
 				published.delete(path);
 			}
 		}
-		if (missingSession) visit(missingSession.path, missingSession.size);
-		for (const [path, size] of published) visit(path, size);
+		if (missingSession) await visit(missingSession.path, missingSession.size);
+		for (const [path, size] of published) await visit(path, size);
 	}
 
 	/** Under the mutation lease, count the proposed source pair instead of its old mirrors. */
@@ -1146,10 +1269,22 @@ export class NotebookWorkspaceService {
 		codeBytes: number,
 		depsBytes: number,
 		previousBytes: number,
+		workspaceSizes?: ReadonlyMap<string, number>,
 	) {
 		this.checkFileSize(codeBytes);
 		this.checkFileSize(depsBytes);
 		assertSourceBufferLimit(codeBytes, depsBytes);
+		if (workspaceSizes) {
+			// A combined save can grow source while shrinking or deleting other files.
+			const final = new Map(workspaceSizes);
+			final.set(entry, codeBytes);
+			final.set('pyproject.toml', depsBytes);
+			this.checkCapacity(
+				final.size,
+				[...final.values()].reduce((a, b) => a + b, 0),
+			);
+			return;
+		}
 		// Replacing the two source files can only increase workspace usage if their sum grows.
 		if (codeBytes + depsBytes <= previousBytes) return;
 		const sourceSizes = new Map([

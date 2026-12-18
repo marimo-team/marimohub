@@ -474,7 +474,7 @@ holds no server secrets and could be replaced by any other client.
   it type-safe without importing any backend or entrypoint code.
 
 The [browser notebook runtime](./browser-runtime.md) runs in a separately
-hosted iframe. The SPA handles authorized source reads and conditional saves
+hosted iframe. The SPA handles authorized workspace reads and conditional saves
 without creating a server session.
 
 ### 3.7 Domain Core (Services)

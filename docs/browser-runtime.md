@@ -1,57 +1,67 @@
 ---
-description: Enable browser compute for marimo notebooks, verify that edits reach the hub, and recover unsaved Python source.
+description: Run Python in the browser, sync workspace files, and recover unsaved edits.
 ---
 
 # Browser compute
 
-**Edit in browser** runs Python on your device with Pyodide. The hub
-stores notebook versions without starting a server session. Browser compute is
-off by default. You can enable it alongside any [compute backend](./compute.md).
+**Edit in browser** runs Python on your device with Pyodide. The hub stores
+your files and notebook versions without starting a server sandbox. Browser
+compute is off by default and works alongside any [compute backend](./compute.md).
 
-Use it for notebooks that fit in a single Python file. The source limit is
-2 MB (2,000,000 UTF-8 bytes). Dependencies must support Pyodide, and the
-browser needs network access to download runtime assets and packages.
+You need edit access to a local Python notebook, Pyodide-compatible packages,
+and network access to download the runtime and packages. Use a server sandbox
+for Git-synced notebooks, pinned Python or marimo versions, custom images,
+shell setup, integration credentials, GPUs, or [scheduled jobs](./jobs.md).
 
-Use a server sandbox for workspace files, shell setup, integration credentials,
-GPUs, or [scheduled jobs](./jobs.md). Browser compute uses its bundled Python
-and marimo versions. A notebook with a pinned version or a custom container
-image cannot open in the browser editor.
+## What gets saved
+
+Before the first cell runs, the editor loads the workspace into memory at
+`/marimo`. Use relative paths for imports, data, and output files.
+
+- **Versioned** — Save and autosave publish the editor's cells and
+  `pyproject.toml`. Writing to the notebook file from Python won't replace
+  the editor's cells.
+- **Synced** — File additions, changes, renames, and deletions sync to the
+  hub, including binary files and empty folders. Restoring a notebook version
+  won't roll back these files.
+- **Temporary** — Kernel variables and installed packages last only for the
+  session. The editor skips Git metadata, generated caches, and files outside
+  the workspace. Symbolic links block saves.
+
+The source limit is 2 MB (2,000,000 UTF-8 bytes). Workspaces support up to
+1,000 files, 25 MiB per file, and 100 MiB total. Lower hub limits still apply.
+On case-insensitive storage, use a distinct intermediate name and save before
+changing only the capitalization of a filename.
 
 ## Enable browser compute
 
-To try it on one machine, follow [Test browser compute locally](./testing-locally.md#test-browser-compute-locally).
-For a deployment, choose a domain separate from the hub and its login cookies.
-Anyone who can change the hosted JavaScript can read the source opened in the
-editor. Use a host you trust, even when the files are public.
+For local development, follow [Test browser compute locally](./testing-locally.md#test-browser-compute-locally).
+For production, use a trusted domain isolated from the hub's login cookies.
+Anyone who controls the hosted JavaScript can read and change workspace files.
 
 ### Build the editor
 
-Install Node.js, pnpm, and `uv`. From a clean checkout of the same release as
-your hub, run the following commands.
+Install Node.js, pnpm, and `uv`. From a clean checkout matching the hub release, run
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm wasm:build
 ```
 
-Publish only the contents of `dist/browser-runtime/`, preserving the directory
-structure. You can use [Cloudflare Workers Static Assets](#host-on-cloudflare)
-or [your existing CoreWeave cluster](./deploying/cks.md#browser-compute).
-Neither option needs a sandbox per browser editor.
+Publish the contents of `dist/browser-runtime/` with the directory structure
+intact. Use [Cloudflare](#host-on-cloudflare) or an
+[existing CoreWeave cluster](./deploying/cks.md#browser-compute).
 
 ### Host on Cloudflare
 
-Use a dedicated Cloudflare DNS zone such as `example.net` for the editor.
-The hub can run anywhere. This example routes **every subdomain** in the zone
-to the editor, so use a zone reserved for this purpose.
+Use a dedicated DNS zone. This configuration routes **every subdomain** of
+`example.net` to the editor. The hub can run elsewhere.
 
-In Cloudflare DNS, create a [proxied wildcard record](https://developers.cloudflare.com/dns/manage-dns-records/reference/wildcard-dns-records/).
-Use type `AAAA`, name `*`, and address `100::`. This [placeholder address](https://developers.cloudflare.com/dns/manage-dns-records/how-to/create-dns-records/)
-works because the Worker serves the files directly.
-
-Save this as `wrangler.browser.jsonc` in the repository root. Replace
-`example.net` in both fields. Use a [Worker route](https://developers.cloudflare.com/workers/configuration/routing/routes/)
-for the wildcard.
+1. Create a [proxied wildcard record](https://developers.cloudflare.com/dns/manage-dns-records/reference/wildcard-dns-records/)
+   with type `AAAA`, name `*`, and [placeholder address `100::`](https://developers.cloudflare.com/dns/manage-dns-records/how-to/create-dns-records/).
+2. Save the following [Worker route](https://developers.cloudflare.com/workers/configuration/routing/routes/)
+   in `wrangler.browser.jsonc` at the repository root. Replace `example.net`
+   in both fields.
 
 ```json
 {
@@ -63,8 +73,7 @@ for the wildcard.
 }
 ```
 
-Sign in to Cloudflare with Wrangler and deploy the static files. Check that
-an arbitrary hostname serves the bridge over HTTPS.
+Deploy and verify that an arbitrary subdomain serves the bridge over HTTPS.
 
 ```sh
 pnpm dlx wrangler@4 login
@@ -75,57 +84,53 @@ curl -fsSI https://check.example.net/browser-runtime.js
 Cloudflare [serves static assets for free](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)
 within its [file limits](https://developers.cloudflare.com/workers/platform/limits/).
 [Universal SSL](https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/limitations/)
-covers `*.example.net` in a full DNS setup. For a deeper name such as
-`*.wasm.example.net`, change the DNS name to `*.wasm`, the route to
-`*.wasm.example.net/*`, and arrange a certificate for that wildcard. The zone
-name stays `example.net`. Domain registration and additional certificates
-can cost extra.
+covers `*.example.net` in a full DNS setup. For `*.wasm.example.net`, use
+DNS name `*.wasm`, route `*.wasm.example.net/*`, and a certificate for that
+wildcard. Keep `zone_name` set to `example.net`. Domains and additional
+certificates can cost extra.
 
 ### Connect the hub
 
-Set the runtime URL on the hub and restart it. For the
-[Cloudflare hub Worker](./deploying/cloudflare.md#browser-compute), set it in
-the hub Worker's `vars`. For [CoreWeave Sandboxes](./deploying/cks.md#browser-compute),
-add it to the hub's Helm values.
+Set the runtime URL and restart the hub. For a [Cloudflare hub Worker](./deploying/cloudflare.md#browser-compute),
+use the Worker's `vars`. For [CoreWeave Sandboxes](./deploying/cks.md#browser-compute),
+use the hub's Helm values.
 
 ```sh
 MARIMOHUB_BROWSER_RUNTIME_URL='https://{id}.example.net/'
 ```
 
-Keep `{id}` as the first hostname label. Each launch gets a fresh origin
-and separate browser storage. A fixed public hostname cannot provide this
-isolation. If several hubs share one static deployment, you can publish each
-release under its own path, such as `https://{id}.example.net/v1/`. Keep the
-trailing slash and omit credentials, query parameters, and fragments.
+Keep `{id}` as the first hostname label so each launch gets an isolated origin
+and browser storage. A fixed public hostname cannot provide that isolation.
+You can host multiple releases under separate paths such as
+`https://{id}.example.net/v1/`. Keep the trailing slash and omit credentials,
+query parameters, and fragments.
 
 ## Verify a save
 
-1. As a project editor, create a notebook in the hub. Open its **Notebook
-   actions** menu and choose **Edit in browser**.
-2. Edit a cell, select **Save**, and wait for **Saved to Hub**.
-3. Select **Save and stop**, then reopen the notebook and check the cell.
+1. Open **Notebook actions → Edit in browser**. If disabled, wait for any
+   notebook move to finish and stop any active server editor.
+2. Run a cell that writes a file, then select **Save** and wait for **Saved to Hub**.
 
-The editor autosaves while you work. **Save and stop** and **Back to project**
-wait for the hub to confirm the latest edit. Closing the tab can lose changes
-that have not reached the hub.
+   ```python
+   from pathlib import Path
+   Path("result.txt").write_text("done")
+   ```
 
-If the action is missing, check your edit access and the hub configuration.
-The action is hidden for synced notebooks. If it is disabled, wait for any
-notebook move to finish and stop any active server editor.
+3. Select **Save and stop**. Check `result.txt` in the hub workspace and
+   reopen the notebook to verify the cell.
+
+Wait for cells to finish before leaving. **Save and stop** and **Back to project**
+wait for the hub to confirm the save. Closing the tab can lose pending edits.
 
 ## Recover unsaved edits
 
-If you see **Not saved**, keep the tab open. Another editor may have saved
-first, a server editor may have started, or the hub may have received your
-save without confirming it.
+If you see **Not saved**, **keep the tab open**. Reloading it discards the
+local copy.
 
-1. Choose **Download Python** and verify that `notebook.py` contains your edits.
-   The download includes the full source even if it exceeds the save limit.
-   If the download fails, try again before leaving the tab.
-2. If saving is blocked, select **Back to project** and confirm **Leave without
-   saving** only after you have a copy.
-3. Reopen the notebook and compare the hub version with the downloaded file
-   before applying your changes.
-
-If the editor reloads or becomes unavailable, it can no longer export edits
-from the previous tab session.
+1. Choose **Download workspace** and check `workspace.zip`. It includes the
+   edited notebook and regular files, skipping symlinks. Individual files can
+   exceed 25 MiB if the workspace stays within the file count and total size
+   limits. If the ZIP fails, **Download Python** saves just the notebook.
+2. Once you have a copy, choose **Back to project → Leave without saving**.
+3. Reopen the notebook and compare the hub files with your download. Another
+   editor may have saved first, or only some of your writes may have reached the hub.

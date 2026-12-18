@@ -143,6 +143,7 @@ import { loadNotebookCatalogPatch } from './catalogProjection';
 import { readFsSnapshot } from './filesystemSnapshots';
 import { createListFilter } from './listFilters';
 import type { ListFilters } from './listFilters';
+import type { WorkspaceDelta } from './workspaceDelta';
 import { NotebookWorkspaceService } from './NotebookWorkspaceService';
 import { DeepLinkService } from './DeepLinkService';
 import { SessionService } from '../runtime/SessionService';
@@ -1216,6 +1217,34 @@ export class NotebookService {
 		}
 	}
 
+	async syncWorkspace(
+		projectId: ProjectId,
+		notebookId: NotebookId,
+		delta: WorkspaceDelta,
+		actor: UserId,
+		expectedVersion: string,
+	) {
+		return this.workspace.sync(
+			projectId,
+			notebookId,
+			delta,
+			{
+				assertMutable: () => this.assertSourceUpdateAllowed(projectId, notebookId),
+			},
+			(detail, deps, heartbeat, workspaceSizes) =>
+				this.updateNotebookFrom(
+					detail,
+					projectId,
+					notebookId,
+					{ code: delta.code, deps, message: 'Browser editor save' },
+					actor,
+					expectedVersion,
+					heartbeat,
+					{ workspaceSizes },
+				),
+		);
+	}
+
 	async updateNotebook(
 		projectId: ProjectId,
 		notebookId: NotebookId,
@@ -1258,7 +1287,13 @@ export class NotebookService {
 		actor: UserId,
 		expectedVersion?: string,
 		assertWritable?: () => Promise<void>,
-		forceVersion = false,
+		{
+			forceVersion = false,
+			workspaceSizes,
+		}: {
+			forceVersion?: boolean;
+			workspaceSizes?: ReadonlyMap<string, number>;
+		} = {},
 	): Promise<NotebookMeta> {
 		const { meta: existing } = detail;
 		let { source } = detail;
@@ -1308,16 +1343,17 @@ export class NotebookService {
 				// Equal workspace files can survive a partially failed version publication.
 				changed = !versionMeta || !stored.complete || stored.code !== code || stored.deps !== deps;
 			}
-			if (changed) {
+			if (changed || workspaceSizes) {
 				await this.workspace.assertSourceCapacity(
 					prefix!,
 					localEntryNotebook(source),
 					byteLength(code),
 					byteLength(deps),
 					byteLength(currentCode) + byteLength(currentDeps),
+					workspaceSizes,
 				);
-				replacement = { code, deps };
 			}
+			if (changed) replacement = { code, deps };
 		}
 		const readmeHash =
 			input.readme !== undefined && (readmeChanged || existing.readme_sha256)
@@ -1462,7 +1498,7 @@ export class NotebookService {
 				actor,
 				detail.meta.updated_at,
 				lease.heartbeat,
-				true,
+				{ forceVersion: true },
 			),
 		);
 	}
