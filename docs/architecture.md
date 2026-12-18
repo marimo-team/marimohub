@@ -58,7 +58,7 @@ Persistent edit sandboxes use a per-notebook editor claim. See
    sandboxes.
 
 [Browser compute](/browser-runtime) runs the kernel in the editor's tab.
-The hub still checks permissions and stores notebook versions. No server
+The hub checks permissions, syncs workspace files, and stores notebook versions. No server
 sandbox or session is needed.
 
 ## The tiers you deploy

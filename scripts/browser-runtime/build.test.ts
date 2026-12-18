@@ -15,6 +15,8 @@ describe('browser runtime assets', () => {
 		expect(() => editorBindings([])).toThrow('editor bindings');
 		expect(() => prepareAppSettings('different upstream code')).toThrow();
 		expect(() => prepareSaveWorker('different upstream code')).toThrow();
+		expect(() => build.prepareSessionWorker('different upstream code')).toThrow();
+		expect(() => build.prepareSessionBridge('different upstream code')).toThrow();
 		expect(() => prepareRuntimeHtml('<html>different version</html>')).toThrow();
 	});
 
@@ -34,11 +36,20 @@ describe('browser runtime assets', () => {
 		expect(() => prepareAppSettings(`${settings}b.handleSubmit(w);b.handleSubmit(w)`)).toThrow();
 	});
 
-	it('initializes the save worker and supports updating notebook settings', () => {
+	it('rejects a bridge without the expected deferred session save', () => {
+		expect(() =>
+			build.prepareSessionBridge('startSession({queryParameters:a,code:t||n||``,filename:r,'),
+		).toThrow('re-audit');
+	});
+
+	it('uses the workspace entry for serialization, settings and layout files', () => {
 		const worker = prepareSaveWorker(
-			'nl=u({readFile:async e=>(await tl,se(self.pyodide.FS.readFile(e))),readNotebook:async()=>(await tl,U.readNotebook(self.pyodide)),saveNotebook:',
+			'await n.mountFilesystem?.({code:``,filename:null});nl=u({readFile:async e=>(await tl,se(self.pyodide.FS.readFile(e))),readNotebook:async()=>(await tl,U.readNotebook(self.pyodide)),saveNotebook:',
 		);
-		expect(worker).toContain('FS.writeFile(U.NOTEBOOK_FILENAME,e.code)');
+		expect(worker).toContain('U.NOTEBOOK_FILENAME=e.filename');
+		expect(worker).toContain('FS.writeFile(e.filename,e.code)');
+		expect(worker).toContain('FS.readFile(U.NOTEBOOK_FILENAME)');
+		expect(worker).toContain('app.config.layout_file');
 		expect(worker).toContain('save_app_config(json.loads(data))');
 	});
 });

@@ -1,7 +1,8 @@
+import { BrowserSource } from '@marimo-hub/core/browser-workspace';
 import { browserRuntimeUrl } from './browser-url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createBrowserRuntime } from './browser-host';
-import { BROWSER_PROTOCOL, BrowserSource, connectBrowserEditor } from './browser-protocol';
+import { BROWSER_PROTOCOL, connectBrowserEditor } from './browser-protocol';
 import type { BrowserEditor, BrowserResult } from './browser-protocol';
 
 // birpc captures timer functions at import time.
@@ -34,12 +35,17 @@ async function fixture(save = vi.fn(async (_code: string) => {}), ready = true) 
 		iframe: frame as unknown as HTMLIFrameElement,
 		url: 'https://{id}.runtime.example/',
 		code: 'original',
+		workspace: { entry: 'notebook.py', files: [], directories: [] },
 		save,
 		onState,
 	});
 	frame.dispatchEvent(new Event('load'));
 	const [launch, origin, [port]] = peer.postMessage.mock.calls[0];
-	expect(launch).toEqual({ protocol: BROWSER_PROTOCOL, code: 'original' });
+	expect(launch).toEqual({
+		protocol: BROWSER_PROTOCOL,
+		code: 'original',
+		workspace: { entry: 'notebook.py', files: [], directories: [] },
+	});
 	expect(origin).toBe(new URL(frame.src).origin);
 	const flush = vi.fn<BrowserEditor['flush']>().mockResolvedValue({ ok: true });
 	const editor = connectBrowserEditor(port, { flush });
@@ -202,6 +208,29 @@ describe('browser runtime host', () => {
 			dirty: true,
 			error: 'Worker failed',
 		});
+	});
+	it('guards unsaved files if the worker fails after the Hub accepted a write', async () => {
+		const f = await fixture();
+		const changes = {
+			files: [{ path: 'binary', bytes: new Uint8Array([0, 255]) }],
+			deleted: [],
+			directories: [],
+			removedDirectories: [],
+		};
+		expect(await f.rpc.save({ revision: 1, code: 'edited', changes })).toMatchObject({ ok: true });
+		expect(f.save).toHaveBeenCalledExactlyOnceWith('edited', changes);
+		await f.rpc.status.asEvent({ phase: 'error', error: 'Workspace scan failed' });
+		await vi.waitFor(() =>
+			expect(f.onState).toHaveBeenLastCalledWith({
+				phase: 'error',
+				dirty: true,
+				error: 'Workspace scan failed',
+			}),
+		);
+		await expect(f.runtime.save()).rejects.toThrow('Workspace scan failed');
+		await f.runtime.downloadWorkspace();
+		expect(f.flush).toHaveBeenCalledExactlyOnceWith('archive');
+		expect(f.save).toHaveBeenCalledOnce();
 	});
 	it('blocks further publication after conflict but allows recovery downloads', async () => {
 		const f = await fixture(
