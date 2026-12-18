@@ -3285,6 +3285,8 @@ export interface components {
 			sandbox_images: string[];
 			/** @description Public HTTPS marimo asset base or version template, when configured. */
 			marimo_asset_url?: string;
+			/** @description Isolated browser WASM editor URL. */
+			browser_runtime_url?: string;
 			sandbox_startup_timeout_seconds: number;
 			compute_profiles: (components['schemas']['ComputeResources'] & {
 				name: string;
@@ -12937,7 +12939,10 @@ export interface operations {
 	};
 	'notebooks.content': {
 		parameters: {
-			query?: never;
+			query?: {
+				/** @description Require browser editing access and return the title and ETag for conditional saves. */
+				editor?: 'browser';
+			};
 			header?: never;
 			path: {
 				pid: string;
@@ -12950,6 +12955,8 @@ export interface operations {
 			/** @description Notebook source code */
 			200: {
 				headers: {
+					/** @description Validator for the resource version. It may be weak (`W/`) when the response is compressed. Send it back unchanged as `If-Match` to guard a write. */
+					ETag?: string;
 					[name: string]: unknown;
 				};
 				content: {
@@ -12958,6 +12965,7 @@ export interface operations {
 						success: true;
 						data: {
 							code: string;
+							title?: string;
 						};
 					};
 				};
@@ -12982,6 +12990,15 @@ export interface operations {
 			};
 			/** @description Not found */
 			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Conflict */
+			409: {
 				headers: {
 					[name: string]: unknown;
 				};

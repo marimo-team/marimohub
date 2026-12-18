@@ -1,6 +1,7 @@
 import { makeHubStorage } from './metadata';
 import type { MetadataFactory } from './metadata';
 import { resolveMarimoAssetUrl } from './marimoAssets';
+import { resolveBrowserRuntimeUrl } from './browserRuntime';
 import { makeSearch } from './search';
 import { parseWorkspaceLimits } from './workspaceLimits';
 import { parseTheme } from './theme';
@@ -930,6 +931,7 @@ function createFromResolvedEnv(
 			hostname: env.MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME ?? '',
 			workdir: env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
 			assetUrl: resolveMarimoAssetUrl(env),
+			browserRuntimeUrl: resolveBrowserRuntimeUrl(env),
 			notebookBridge: notebookBridgeRuntime(),
 			// Unset defers to the core default (2 min); served on /api/v1/capabilities.
 			startupTimeoutMs: parseSecondsEnv(env, 'MARIMOHUB_SANDBOX_STARTUP_TIMEOUT_SECONDS'),

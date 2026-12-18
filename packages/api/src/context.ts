@@ -168,6 +168,8 @@ export interface SandboxConfig {
 	 * Undefined = use the image's bundled assets.
 	 */
 	assetUrl?: string;
+	/** Isolated static browser runtime. No sandbox is allocated for this launch mode. */
+	browserRuntimeUrl?: string;
 	/** Composition roots supply the offline runtime payload to enable notebook URL mirroring. */
 	notebookBridge?: NotebookBridgeRuntime;
 	/**

@@ -22,6 +22,7 @@ Every deployment picks storage, compute, and auth.
 
 - [Storage](./storage.md) - where notebooks live.
 - [Compute](./compute.md) - where kernels run.
+- [Browser compute](./browser-runtime.md) - let editors run Python on their own devices.
 - [Editor sessions](./editor-sessions.md) - choose shared or exclusive editor sandboxes.
 - [Session surfaces](./surfaces.md) - open VS Code or OpenCode in an editor sandbox.
 - [Auth](./auth.md) - who can sign in and what they can do.

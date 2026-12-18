@@ -1,4 +1,4 @@
-import { createBirpc } from 'birpc';
+import { createPortRpc } from './port-rpc';
 import { z } from 'zod';
 import {
 	AppNavigation,
@@ -37,52 +37,36 @@ export function createChannelRpc<
 	Remote extends HostApi | NotebookApi,
 	Local extends Partial<HostApi & NotebookApi>,
 >(port: MessagePort, connectionId: string, role: 'host' | 'notebook', handlers: Local) {
-	let listener: ((event: MessageEvent) => void) | undefined;
 	const expectedResponse = role === 'host' ? z.union([ConnectedResult, QueryResult]) : QueryResult;
-	const rpc = createBirpc<Remote, Local>(handlers, {
+	return createPortRpc<Remote, Local>(port, handlers, {
 		timeout: REQUEST_TIMEOUT_MS,
-		post: (packet: unknown) =>
-			port.postMessage(JSON.stringify({ namespace: NAMESPACE, connectionId, packet })),
-		on: (receive) => {
-			listener = (event: MessageEvent) => {
-				if (typeof event.data !== 'string' || event.data.length > MAX_WIRE_LENGTH) return;
-				let raw: unknown;
-				try {
-					raw = JSON.parse(event.data);
-				} catch {
-					return;
-				}
-				const parsed = Envelope.safeParse(raw);
-				if (!parsed.success || parsed.data.connectionId !== connectionId) return;
-				const packet = parsed.data.packet;
-				if (packet.t === 'q') {
-					if (role === 'host') {
-						if (packet.m === 'connected' || packet.m === 'setView' || packet.a.length !== 1) return;
-						const argument = hostRequests[packet.m].safeParse(packet.a[0]);
-						if (!argument.success) return;
-						packet.a = [argument.data];
-					} else if (packet.m === 'setView') {
-						if (packet.a.length !== 1 || !EditorView.safeParse(packet.a[0]).success) return;
-					} else if (packet.m !== 'connected' || packet.a.length > 0) return;
-				} else {
-					const result = expectedResponse.safeParse(packet.r);
-					if (!result.success) return;
-					packet.r = result.data;
-				}
-				receive(packet);
-			};
-			port.addEventListener('message', listener);
-			port.start();
-		},
-		off: () => {
-			if (listener) port.removeEventListener('message', listener);
+		encode: (packet) => JSON.stringify({ namespace: NAMESPACE, connectionId, packet }),
+		decode(data) {
+			if (typeof data !== 'string' || data.length > MAX_WIRE_LENGTH) return;
+			let raw: unknown;
+			try {
+				raw = JSON.parse(data);
+			} catch {
+				return;
+			}
+			const parsed = Envelope.safeParse(raw);
+			if (!parsed.success || parsed.data.connectionId !== connectionId) return;
+			const packet = parsed.data.packet;
+			if (packet.t === 'q') {
+				if (role === 'host') {
+					if (packet.m === 'connected' || packet.m === 'setView' || packet.a.length !== 1) return;
+					const argument = hostRequests[packet.m].safeParse(packet.a[0]);
+					if (!argument.success) return;
+					packet.a = [argument.data];
+				} else if (packet.m === 'setView') {
+					if (packet.a.length !== 1 || !EditorView.safeParse(packet.a[0]).success) return;
+				} else if (packet.m !== 'connected' || packet.a.length > 0) return;
+			} else {
+				const result = expectedResponse.safeParse(packet.r);
+				if (!result.success) return;
+				packet.r = result.data;
+			}
+			return packet;
 		},
 	});
-	return {
-		rpc,
-		dispose() {
-			rpc.$close();
-			port.close();
-		},
-	};
 }

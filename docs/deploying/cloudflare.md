@@ -127,6 +127,21 @@ pnpm exec wrangler secret put AI_SESSION_SECRET      # signs per-session tokens
 Managed AI turns on only when all four are present. The real upstream key stays on
 the worker and is never injected into a sandbox.
 
+## Browser compute
+
+To offer **Edit in browser**, [deploy the static editor](../browser-runtime.md#host-on-cloudflare)
+as a separate Worker. Keep the hub's Access policy, R2 binding, and secrets
+on the hub Worker. Add this entry to the existing `vars` in the **hub's**
+`wrangler.jsonc`, substituting your editor domain.
+
+```jsonc
+"MARIMOHUB_BROWSER_RUNTIME_URL": "https://{id}.example.net/"
+```
+
+Redeploy the hub Worker and [verify a save](../browser-runtime.md#verify-a-save).
+Browser editing starts no Container. The rest of this deployment still uses
+the configured compute backend for server sessions.
+
 ## Notebook storage (R2 mount)
 
 The sandbox mounts the notebook bucket as a filesystem. Two modes

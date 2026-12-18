@@ -31,7 +31,9 @@
 		"cli:version-check": "node scripts/check-cli-version.mjs",
 		"build:sea": "node scripts/build-sea.mjs",
 		"release": "node scripts/release.mjs",
-		"prepare": "vp config"
+		"prepare": "vp config",
+		"wasm:build": "node scripts/browser-runtime/build.mjs",
+		"wasm:serve": "node scripts/browser-runtime/serve.mjs"
 	},
 	"devDependencies": {
 		"@cloudflare/oxlint-config": "catalog:",

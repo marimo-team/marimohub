@@ -212,6 +212,7 @@ app.openapi(capabilitiesRoute, (c) => {
 		},
 		sandbox_images: deps.sandbox.images ?? [],
 		marimo_asset_url: publicMarimoAssetUrl(deps.sandbox.assetUrl),
+		browser_runtime_url: deps.sandbox.browserRuntimeUrl,
 		sandbox_startup_timeout_seconds: Millis.toSeconds(
 			deps.sandbox.startupTimeoutMs ?? DEFAULT_SANDBOX_STARTUP_TIMEOUT_MS,
 		),

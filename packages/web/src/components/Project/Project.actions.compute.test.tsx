@@ -5,11 +5,51 @@ import { setupUser } from '@/test/render';
 import {
 	chooseNotebookAction,
 	makeFetch,
+	notebook,
 	renderProject,
 	runningSession,
 } from './Project.testWorld';
 
 describe('Project — Notebook Actions: configuration', () => {
+	it.each([
+		{ label: 'disabled feature', enabled: false, role: 'editor', source: 'local' },
+		{ label: 'viewer', enabled: true, role: 'viewer', source: 'local' },
+		{ label: 'Git source', enabled: true, role: 'editor', source: 'git' },
+	] as const)('hides browser editing for $label', async ({ enabled, role, source }) => {
+		const user = setupUser();
+		makeFetch({
+			role,
+			capabilities: enabled ? { browser_runtime_url: 'https://{id}.runtime.example/' } : {},
+			notebooks: [{ ...notebook(), source_type: source }],
+		});
+		await renderProject();
+		await user.click(screen.getByRole('button', { name: /Notebook actions for/ }));
+		await screen.findByRole('menu');
+		expect(screen.queryByRole('menuitem', { name: 'Edit in browser' })).toBeNull();
+	});
+
+	it.each(['editing', 'moving', 'idle'])(
+		'checks browser edit availability while %s',
+		async (status) => {
+			const user = setupUser();
+			makeFetch({
+				role: 'editor',
+				capabilities: { browser_runtime_url: 'https://{id}.runtime.example/' },
+				sessions: status === 'editing' ? [runningSession()] : [],
+				notebooks: [
+					{
+						...notebook(),
+						moving: status === 'moving' ? { destination_project_id: 'proj-y' } : undefined,
+					},
+				],
+			});
+			await renderProject();
+			await user.click(screen.getByRole('button', { name: /Notebook actions for/ }));
+			const action = await screen.findByRole('menuitem', { name: 'Edit in browser' });
+			expect(action.getAttribute('aria-disabled') === 'true').toBe(status !== 'idle');
+		},
+	);
+
 	it('lets editors change compute from the notebook overflow menu', async () => {
 		const user = setupUser();
 		const calls = makeFetch({

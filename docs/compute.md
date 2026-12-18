@@ -4,8 +4,9 @@ description: Select a built-in or external sandbox backend for marimohub noteboo
 
 # Compute
 
-Compute is where each notebook's Python kernel runs. The web UI connects to an
-on-demand sandbox created by the selected compute backend.
+The compute backend creates on-demand sandboxes for notebook kernels.
+You can also enable [browser compute](./browser-runtime.md) to let editors
+run Python on their own devices without changing the sandbox backend.
 
 See [Editor sessions](./editor-sessions.md) to choose shared or exclusive access
 to persistent editor sandboxes.
@@ -30,7 +31,7 @@ Selector: `MARIMOHUB_COMPUTE_BACKEND`. Full variables:
 | Podman     | `podman`     | Rootless or remote container per kernel     |
 | Local      | `local`      | Local development with `uv run marimo edit` |
 | Cloudflare | `cloudflare` | Workers entrypoint with Containers binding  |
-| None       | `none`       | Browse notebooks without runnable kernels   |
+| None       | `none`       | Disable server-side notebook kernels        |
 | External   | `library`    | Operator-provided Node adapter              |
 
 ## Shared settings

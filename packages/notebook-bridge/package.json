@@ -11,7 +11,9 @@
 		"./navigation": "./src/navigation.ts",
 		"./query": "./src/query.ts",
 		"./path": "./src/path.ts",
-		"./runtime": "./src/runtime.ts"
+		"./runtime": "./src/runtime.ts",
+		"./browser-host": "./src/browser-host.ts",
+		"./browser-url": "./src/browser-url.ts"
 	},
 	"scripts": {
 		"build": "vp pack",
