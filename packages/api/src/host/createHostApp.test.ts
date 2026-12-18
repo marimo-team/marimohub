@@ -4,6 +4,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	ConflictError,
 	createServices,
+	expandTokenGrantPreset,
 	HostNotebookId,
 	NotebookId,
 	NotFoundError,
@@ -16,7 +17,12 @@ import {
 	UnavailableError,
 	UserId,
 } from '@marimo-hub/core';
-import { makeFakeCompute, makeFsSandbox } from '@marimo-hub/core/testing';
+import {
+	localResourceSecurity,
+	makeFakeCompute,
+	makeFsSandbox,
+	makeSubjectContext,
+} from '@marimo-hub/core/testing';
 import type { AuthenticatedPrincipal } from '@marimo-hub/core';
 import type { HostEvent, HostReply } from '@marimo-hub/core/host-bridge';
 import { requestRuntimeHost } from '@marimo-hub/core/host-bridge';
@@ -85,10 +91,10 @@ async function setup(policy: ApiDeps['policy'] = {}, overrides: Partial<ApiDeps>
 			...(body !== undefined ? { body: JSON.stringify(body) } : {}),
 		});
 	}
-	async function runtime() {
+	async function runtime(notebookId = notebook.id) {
 		const created = await deps.services.sessions.createSession({
 			project_id: project.id,
-			notebook_id: notebook.id,
+			notebook_id: notebookId,
 			user_id: user.id,
 			sandbox_id: SandboxId.create(),
 			mode: 'edit',
@@ -96,7 +102,7 @@ async function setup(policy: ApiDeps['policy'] = {}, overrides: Partial<ApiDeps>
 		});
 		await deps.services.sessions.claimEditor(
 			project.id,
-			notebook.id,
+			notebookId,
 			created.session_id,
 			policy.editorSandboxSharing ?? 'shared',
 			user.id,
@@ -121,18 +127,22 @@ async function setup(policy: ApiDeps['policy'] = {}, overrides: Partial<ApiDeps>
 	};
 }
 
+async function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, needle: string) {
+	const decoder = new TextDecoder();
+	let text = '';
+	while (!text.includes(needle)) {
+		const next = await reader.read();
+		if (next.done) throw new Error('Stream ended before expected event');
+		text += decoder.decode(next.value, { stream: true });
+	}
+	return text;
+}
+
 async function readSnapshot(response: Response) {
 	expect(response.status).toBe(200);
 	expect(response.headers.get('content-type')).toContain('text/event-stream');
 	const reader = response.body!.getReader();
-	const decoder = new TextDecoder();
-	let text = '';
-	while (!text.includes('event: ready\n')) {
-		const chunk = await reader.read();
-		if (chunk.done) break;
-		text += decoder.decode(chunk.value, { stream: true });
-	}
-	await reader.cancel();
+	const text = await readUntil(reader, 'event: ready\n').finally(() => reader.cancel());
 	return text
 		.split('\n\n')
 		.filter((block) => block.includes('event: '))
@@ -200,6 +210,7 @@ describe('hub host protocol', () => {
 		['POST', '/edits'],
 		['POST', '/save'],
 		['POST', '/runtime/runs'],
+		['POST', '/runtime/execute'],
 		['DELETE', '/runtime/runs/run-1'],
 		['GET', '/events'],
 	])('denies read-only credentials on %s %s before starting compute', async (method, suffix) => {
@@ -404,6 +415,7 @@ describe('hub host protocol', () => {
 				notebook: {
 					id,
 					path: null,
+					entry_notebook: 'notebook.py',
 					operations: expect.arrayContaining([
 						'runtime.start',
 						'notebook.edit',
@@ -417,6 +429,68 @@ describe('hub host protocol', () => {
 		expect(snapshot.at(-1)).toMatchObject({ event: 'ready', id: expect.any(String) });
 		expect(compute).not.toHaveBeenCalled();
 		expect(vi.mocked(requestRuntimeHost)).not.toHaveBeenCalled();
+	});
+
+	it('reports the same nested workspace entrypoint in the catalog and notebook stream', async () => {
+		const { request, deps, project, runtime } = await setup();
+		const entry_notebook = 'reports/daily/revenue.py';
+		const imported = await deps.services.notebooks.createNotebook(
+			project.id,
+			{ title: 'Revenue', description: '', code: 'import marimo', entry_notebook },
+			user.id,
+		);
+		const id = HostNotebookId.create(project.id, imported.id);
+		const expected = { id, path: null, entry_notebook };
+		const catalog = await readSnapshot(await request('GET', '/events?kinds=notebook'));
+		expect(catalog.map((event) => event.data.notebook)).toContainEqual(
+			expect.objectContaining(expected),
+		);
+		await runtime(imported.id);
+		vi.mocked(requestRuntimeHost).mockResolvedValue(
+			runtimeReply({
+				status: 200,
+				events: [
+					{ event: 'notebook', data: { notebook: { id: 'local', path: '/workspace/private.py' } } },
+					{ event: 'ready', id: 'cursor', data: {} },
+				],
+			}),
+		);
+		const stream = await readSnapshot(
+			await request('GET', `/notebooks/${id}/events?kinds=notebook`),
+		);
+		expect(stream[0].data.notebook).toMatchObject(expected);
+		expect(JSON.stringify(stream)).not.toContain('/workspace');
+	});
+
+	it('keeps the git root outside the workspace entrypoint when listing and renaming', async () => {
+		const { request, deps, project } = await setup();
+		const entry_notebook = 'apps/dashboard.py';
+		const synced = await deps.services.notebooks.synced.create(
+			project.id,
+			{
+				title: 'Git',
+				description: '',
+				repo: 'owner/repo',
+				branch: 'main',
+				root_path: 'python',
+				entry_notebook,
+				sync_mode: 'pull',
+			},
+			user.id,
+		);
+		const id = HostNotebookId.create(project.id, synced.meta.id);
+		const catalog = await readSnapshot(await request('GET', '/events?kinds=notebook'));
+		const expected = { id, path: null, entry_notebook };
+		expect(catalog.map((event) => event.data.notebook)).toContainEqual(
+			expect.objectContaining(expected),
+		);
+		const response = await request(
+			'PATCH',
+			`/notebooks/${id}`,
+			{ name: 'New title' },
+			'rename-git',
+		);
+		expect(await response.json()).toMatchObject(expected);
 	});
 
 	it('filters stream kinds but always sends ready', async () => {
@@ -435,6 +509,7 @@ describe('hub host protocol', () => {
 		expect(responses.map((response) => response.status)).toEqual([201, 201]);
 		const [first, second] = await Promise.all(responses.map((response) => response.json()));
 		expect(first).toEqual(second);
+		expect(first).toMatchObject({ path: null, entry_notebook: 'notebook.py' });
 		expect(create).toHaveBeenCalledOnce();
 		expect((await request('PATCH', `/notebooks/${id}`, { name: 'Renamed' }, 'same')).status).toBe(
 			409,
@@ -525,7 +600,12 @@ describe('hub host protocol', () => {
 		const { request, id, project } = await setup();
 		const response = await request('PATCH', `/notebooks/${id}`, { name: 'Renamed' }, 'rename');
 		expect(response.status).toBe(200);
-		expect(await response.json()).toMatchObject({ id, name: 'Renamed', path: null });
+		expect(await response.json()).toMatchObject({
+			id,
+			name: 'Renamed',
+			path: null,
+			entry_notebook: 'notebook.py',
+		});
 		expect(
 			(
 				await request(
@@ -605,8 +685,37 @@ describe('hub host protocol', () => {
 		expect(bridge).toHaveBeenCalledOnce();
 	});
 
+	it('closes the catalog if the bearer resolves to a different user', async () => {
+		const { request, setUser, deps, project, notebook } = await setup({ defaultRole: 'editor' });
+		const response = await request('GET', '/events?kinds=notebook');
+		const reader = response.body!.getReader();
+		const decoder = new TextDecoder();
+		try {
+			await readUntil(reader, 'event: ready');
+			setUser(otherUser);
+			await deps.services.notebooks.updateNotebook(
+				project.id,
+				notebook.id,
+				{ title: 'Other identity' },
+				user.id,
+			);
+			const chunk = await reader.read();
+			expect(decoder.decode(chunk.value)).toContain('urn:marimo:problem:forbidden');
+		} finally {
+			await reader.cancel();
+		}
+	});
+
 	it('only correlates catalog changes with the principal who submitted the mutation', async () => {
-		const { request, deps, id, project, setUser } = await setup();
+		const { request, deps, id, project } = await setup(
+			{},
+			{
+				authenticator: {
+					authenticate: async (req) =>
+						req.headers.get('Authorization') === 'Bearer other' ? otherUser : user,
+				},
+			},
+		);
 		await deps.services.projects.addMember(
 			project.id,
 			{ user_id: otherUser.id },
@@ -614,22 +723,18 @@ describe('hub host protocol', () => {
 			user.id,
 		);
 		const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
-		const readUntil = async (reader: ReadableStreamDefaultReader<Uint8Array>, needle: string) => {
-			let text = '';
-			while (!text.includes(needle)) {
-				const next = await reader.read();
-				if (next.done) throw new Error('Stream ended before expected event');
-				text += new TextDecoder().decode(next.value);
-			}
-			return text;
-		};
+
 		try {
 			readers.push((await request('GET', '/events?kinds=notebook')).body!.getReader());
 			await readUntil(readers[0], 'event: ready');
-			setUser(otherUser);
-			readers.push((await request('GET', '/events?kinds=notebook')).body!.getReader());
+			readers.push(
+				(
+					await request('GET', '/events?kinds=notebook', undefined, undefined, {
+						Authorization: 'Bearer other',
+					})
+				).body!.getReader(),
+			);
 			await readUntil(readers[1], 'event: ready');
-			setUser(user);
 			expect(
 				(await request('PATCH', `/notebooks/${id}`, { name: 'Renamed' }, 'private-key')).status,
 			).toBe(200);
@@ -1082,6 +1187,60 @@ describe('hub host protocol', () => {
 		},
 	);
 
+	it.each(['initial', 'live'] as const)(
+		'discards a delayed %s editor batch after access expires',
+		async (phase) => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			const { request, id, runtime, setUser } = await setup();
+			await runtime();
+			const bridge = vi.mocked(requestRuntimeHost);
+			const ready = { event: 'ready', id: 'cursor', data: {} };
+			if (phase === 'live')
+				bridge.mockResolvedValueOnce(runtimeReply({ status: 200, events: [ready] }));
+			bridge
+				.mockImplementationOnce(async () => {
+					setUser(null);
+					vi.setSystemTime(Date.now() + 31_000);
+					return runtimeReply({
+						status: 200,
+						events: [{ event: 'cell', data: { cell: { id: 'c', code: 'private' } } }, ready],
+					});
+				})
+				.mockRejectedValue(new UnavailableError('Unexpected poll'));
+			const response = await request('GET', `/notebooks/${id}/events`);
+			const text = await response.text();
+			expect(text).not.toContain('private');
+			expect(text).toContain('urn:marimo:problem:unauthorized');
+			expect(bridge).toHaveBeenCalledTimes(phase === 'initial' ? 1 : 2);
+		},
+	);
+
+	it('uses the refreshed permissions for a delayed first snapshot', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		const { request, id, runtime, setUser, project } = await setup();
+		await runtime();
+		vi.mocked(requestRuntimeHost).mockImplementationOnce(async () => {
+			setUser({
+				...user,
+				credential: {
+					...user.credential,
+					grant: {
+						actions: expandTokenGrantPreset('run'),
+						projects: [project.id],
+					},
+				},
+			});
+			vi.setSystemTime(Date.now() + 31_000);
+			return runtimeReply({ status: 200, events: [{ event: 'ready', id: 'cursor', data: {} }] });
+		});
+		const events = await readSnapshot(
+			await request('GET', `/notebooks/${id}/events?kinds=notebook`),
+		);
+		expect(events[0].data.notebook).toMatchObject({
+			operations: expect.not.arrayContaining(['runtime.execute']),
+		});
+	});
+
 	it('uses the latest name and permissions in every reset snapshot', async () => {
 		const { request, deps, id, project, notebook, runtime, setUser } = await setup();
 		await runtime();
@@ -1130,6 +1289,7 @@ describe('hub host protocol', () => {
 				};
 				expect(record.name).toBe('Renamed');
 				expect(record.operations).toContain('runtime.run');
+				expect(record.operations).not.toContain('runtime.execute');
 				expect(record.operations).not.toContain('notebook.edit');
 				expect(record.operations).not.toContain('notebook.save');
 				expect(record.operations).not.toContain('notebook.update');
@@ -1390,6 +1550,149 @@ function mockStartedRuntime() {
 		}),
 	);
 }
+
+describe('host execution permissions', () => {
+	it.each([
+		['editor', 'edit', true, true],
+		['editor', 'run', true, false],
+		['editor', 'read', false, false],
+		['editor', ['project.read', 'notebook.write', 'session.start'], false, false],
+		['editor', ['project.read', 'notebook.write', 'session.attach'], false, false],
+		['viewer', 'full', false, false],
+	] as const)(
+		'matches advertised operations in a shared editor for %s with %s grant',
+		async (role, grant, run, write) => {
+			const { request, id, project, runtime, setUser, deps } = await setup({
+				defaultRole: role,
+				viewerMode: 'ephemeral-sandbox',
+				editorSandboxSharing: 'shared',
+			});
+			await runtime();
+			setUser({
+				...otherUser,
+				credential: {
+					...otherUser.credential,
+					grant: {
+						actions: typeof grant === 'string' ? expandTokenGrantPreset(grant) : [...grant],
+						projects: [project.id],
+					},
+				},
+			});
+			const snapshot = await readSnapshot(await request('GET', '/events?kinds=notebook'));
+			const { operations } = snapshot.find((event) => event.event === 'notebook')!.data
+				.notebook as { operations: string[] };
+			const { instance } = makeFsSandbox({ files: { 'notebook.py': 'saved source' } });
+			vi.spyOn(deps.compute, 'create').mockReturnValue(instance);
+			mockStartedRuntime();
+			const bridge = vi.mocked(requestRuntimeHost);
+			for (const [operation, path, body, allowed] of [
+				['runtime.execute', '/runtime/execute', { code: 'x.clear()' }, write],
+				['notebook.edit', '/edits', { changes: [] }, write],
+				['notebook.save', '/save', {}, write],
+				['runtime.run', '/runtime/runs', { cells: [{ id: 'c1' }] }, run],
+			] as const) {
+				bridge.mockClear();
+				const response = await request('POST', `/notebooks/${id}${path}`, body, operation);
+				expect(response.status, operation).toBe(allowed ? 200 : 403);
+				expect(operations.includes(operation), operation).toBe(allowed);
+				expect(bridge.mock.calls.map((call) => call[1].path)).toEqual(allowed ? [path] : []);
+			}
+		},
+	);
+
+	function writeRestrictedSecurity() {
+		const security = localResourceSecurity(['SECRET'], makeSubjectContext());
+		const evaluate = security.constraints.evaluate.bind(security.constraints);
+		vi.spyOn(security.constraints, 'evaluate').mockImplementation(
+			async (context, action, resource, signal) =>
+				action === 'notebook.write'
+					? { satisfied: false, reason: 'constraint' }
+					: evaluate(context, action, resource, signal),
+		);
+		return security;
+	}
+
+	it.each(['labels', 'grant', 'identity'] as const)(
+		'blocks scratch execution on a %s change while binding the editor',
+		async (change) => {
+			const { request, id, deps, project, notebook, runtime, setUser } = await setup(
+				{ defaultRole: 'editor' },
+				{ resourceSecurity: writeRestrictedSecurity() },
+			);
+			await runtime();
+			mockStartedRuntime();
+			const store = deps.services.hostRetries;
+			const dispatch = store.dispatch.bind(store);
+			vi.spyOn(store, 'dispatch').mockImplementationOnce(async (...args) => {
+				await dispatch(...args);
+				if (change === 'labels') {
+					await deps.services.notebooks.setSecurityLabels(
+						project.id,
+						notebook.id,
+						{ classification: 'SECRET', compartments: [] },
+						user.id,
+					);
+				} else if (change === 'grant') {
+					setUser({
+						...user,
+						credential: {
+							...user.credential,
+							grant: {
+								actions: expandTokenGrantPreset('run'),
+								projects: [project.id],
+							},
+						},
+					});
+				} else {
+					setUser(otherUser);
+				}
+			});
+			const response = await request(
+				'POST',
+				`/notebooks/${id}/runtime/execute`,
+				{ code: '1' },
+				'execute',
+			);
+			expect(response.status).toBe(403);
+			expect(requestRuntimeHost).not.toHaveBeenCalled();
+		},
+	);
+
+	it('applies notebook-specific write restrictions before provisioning or replaying execution', async () => {
+		const security = writeRestrictedSecurity();
+		const { request, id, deps, notebook, project } = await setup(
+			{},
+			{ resourceSecurity: security },
+		);
+		mockStartedRuntime();
+		const execute = () =>
+			request('POST', `/notebooks/${id}/runtime/execute`, { code: '1' }, 'same');
+		expect((await execute()).status).toBe(200);
+		await deps.services.notebooks.setSecurityLabels(
+			project.id,
+			notebook.id,
+			{ classification: 'SECRET', compartments: [] },
+			user.id,
+		);
+		const snapshot = await readSnapshot(await request('GET', '/events?kinds=notebook'));
+		const { operations } = snapshot.find((event) => event.event === 'notebook')!.data.notebook as {
+			operations: string[];
+		};
+		expect(operations).toContain('runtime.run');
+		for (const operation of ['runtime.execute', 'notebook.edit', 'notebook.save'])
+			expect(operations).not.toContain(operation);
+		const create = vi.spyOn(deps.compute, 'create');
+		expect((await execute()).status).toBe(403);
+		for (const path of ['/edits', '/save'])
+			expect((await request('POST', `/notebooks/${id}${path}`, {}, path)).status).toBe(403);
+		vi.spyOn(security.subjectContext!, 'resolve').mockResolvedValue(null);
+		const revoked = await readSnapshot(await request('GET', '/events?kinds=notebook'));
+		expect(revoked.some((event) => event.event === 'notebook')).toBe(false);
+		expect((await execute()).status).toBe(404);
+		expect(create).not.toHaveBeenCalled();
+		expect(requestRuntimeHost).toHaveBeenCalledOnce();
+	});
+});
 
 describe('host editor ownership', () => {
 	it('reuses a shared editor across users, including after the default policy changes', async () => {

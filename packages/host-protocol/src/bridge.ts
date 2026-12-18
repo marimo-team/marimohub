@@ -8,6 +8,7 @@ export type { HostEvent, HostReply, HostRequest } from './events';
 export const HOST_BRIDGE_CLIENT = String.raw`
 import json, os, signal, stat, sys, time
 from datetime import datetime
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit, quote
@@ -69,40 +70,80 @@ def discover_record(cfg, server_pid):
             continue
     return None
 
-def events(response, snapshot=False):
-    result, current, data, total = [], {}, [], 0
+# Leave room for the notebook and envelope in the 16 MiB sandbox exec response.
+EVENT_LIMIT = 8 * 1024 * 1024
+SNAPSHOT_LIMIT = 12 * 1024 * 1024
+LIVE_TARGET = 1024 * 1024
+
+class TooLarge(Exception):
+    pass
+
+# Raising an OSError inside socket reads can corrupt the buffered reader on Python 3.9.
+class Expired(Exception):
+    pass
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+
+def event_frames(response):
+    current, data, size = {}, [], 0
+    while True:
+        line = response.readline(EVENT_LIMIT - size + 1)
+        size += len(line)
+        if size > EVENT_LIMIT:
+            raise TooLarge("A runtime event exceeds 8 MiB. Reduce its output or exclude its kind.")
+        if not line.endswith(b"\n"):
+            return
+        line = line.decode().rstrip("\r\n")
+        if not line:
+            if "event" in current:
+                # Strict JSON readers require marimo's NaN and infinities to be quoted.
+                current["data"] = json.loads("\n".join(data) or "{}", parse_constant=str)
+                yield current, max(size, len(encode(current)) + 1)
+            current, data, size = {}, [], 0
+        elif not line.startswith(":"):
+            field, _, value = line.partition(":")
+            value = value.removeprefix(" ")
+            if field in ("event", "id"):
+                current[field] = value
+            elif field == "data":
+                data.append(value)
+
+def events(response, snapshot=False, cursor=None):
+    result, total, flushing = [], 0, False
     def expired(*_):
-        raise TimeoutError()
+        raise Expired()
     signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, 10 if snapshot else 2)
     try:
-        while True:
-            line = response.readline(8 * 1024 * 1024 + 1)
-            if not line:
-                break
-            total += len(line)
-            if total > 8 * 1024 * 1024:
-                raise RuntimeError("Host response exceeds limit")
-            line = line.decode().rstrip("\r\n")
-            if not line:
-                if "event" in current:
-                    # Strict JSON readers require marimo's NaN and infinities to be quoted.
-                    current["data"] = json.loads("\n".join(data) or "{}", parse_constant=str)
-                    result.append(current)
-                    if current["event"] == "reset" and not snapshot:
-                        snapshot = True
-                        signal.setitimer(signal.ITIMER_REAL, 10)
-                    if snapshot and current["event"] == "ready":
-                        return result
-                current, data = {}, []
-            elif not line.startswith(":"):
-                field, _, value = line.partition(":")
-                value = value.removeprefix(" ")
-                if field in ("event", "id"):
-                    current[field] = value
-                elif field == "data":
-                    data.append(value)
-    except TimeoutError:
+        for event, size in event_frames(response):
+            kind = event["event"]
+            if kind == "reset" and not snapshot:
+                snapshot = True
+                signal.setitimer(signal.ITIMER_REAL, 10)
+            if not snapshot or kind == "ready":
+                if not event.get("id") or (kind != "ready" and event["id"] == cursor):
+                    raise RuntimeError("Invalid host cursor")
+                cursor = event["id"]
+            total += size
+            if total > SNAPSHOT_LIMIT or len(result) >= 10_000:
+                raise TooLarge("Runtime snapshot exceeds 12 MiB or 10,000 events. Narrow kinds or run_id.")
+            result.append(event)
+            if snapshot:
+                if kind == "ready":
+                    return result
+            elif total >= LIVE_TARGET or len(result) >= 1000:
+                return result
+            # A resume always sends ready and can report its own attachment.
+            # Neither should turn an idle stream into a tight reconnect loop.
+            elif not flushing and kind not in ("ready", "attachment", "attachment.removed"):
+                flushing = True
+                signal.setitimer(signal.ITIMER_REAL, 0.020)
+    except TooLarge:
+        # Deliver earlier live events first. The next poll will fail at the oversized event.
+        if snapshot or not flushing:
+            raise
+    except (Expired, TimeoutError, IncompleteRead, ConnectionError):
         pass
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
@@ -143,12 +184,17 @@ def run(cfg):
     try:
         with request(path, req["method"], req.get("body"), req.get("headers"), req.get("redispatchBefore")) as response:
             if req["method"] == "GET":
+                cursor = req.get("headers", {}).get("Last-Event-ID")
                 return {"status": response.status, "notebook": notebook, "events": events(response,
-                    snapshot=not req.get("headers", {}).get("Last-Event-ID"))}
+                    snapshot=not cursor, cursor=cursor)}
             data = response.read(8 * 1024 * 1024 + 1)
             if len(data) > 8 * 1024 * 1024:
                 raise RuntimeError("Host response exceeds limit")
             return {"status": response.status, "notebook": notebook, "body": json.loads(data) if data else None}
+    except TooLarge as error:
+        return {"status": 413, "notebook": notebook, "body": {
+            "type": "urn:marimo:problem:invalid-request", "title": "invalid-request",
+            "status": 413, "detail": str(error)}}
     except HTTPError as error:
         if error.code < 400:
             raise
@@ -156,7 +202,7 @@ def run(cfg):
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(run(json.load(sys.stdin))))
+        sys.stdout.buffer.write(encode(run(json.load(sys.stdin))))
     except Exception:
         print(json.dumps({"error": "Runtime host unavailable"}))
 `;

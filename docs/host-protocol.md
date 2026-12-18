@@ -11,52 +11,92 @@ URL: https://hub.example.com/api/host/v1
 Authorization: Bearer <hub-token>
 ```
 
-Every request requires a bearer token (personal, service-account, or configured external access
-token). The hub returns `401` for missing or invalid credentials before reading the request body.
-For requests with a body, the hub checks the credentials again after reading the last byte. Hub permissions,
-notebook security labels, token grants, and account suspension still apply.
+Use a personal, service-account or configured external access token. The hub checks it before
+reading the body and again after the last byte. Missing or invalid credentials return `401`.
 
-The upstream transport is loopback-only. This endpoint adds authenticated remote connections.
-It has no local discovery record and does not claim full v1 conformance.
-
-The [upstream TypeScript client](https://github.com/marimo-team/marimo/tree/main/packages/client)
-accepts the explicit URL and bearer token. Its reducer examples replace state on `reset` and
-finish a snapshot on `ready`. Custom transports must forward the cursor and server filters on
-every connection. Local event filtering alone does not avoid runtime discovery work. Close
-streams when their consumer exits.
+Configure the [TypeScript client](https://github.com/marimo-team/marimo/tree/main/packages/client)
+with the URL and token. Remote clients have no local discovery record. On reconnect, send
+`Last-Event-ID` and the original filters. Clear state on `reset`, finish the snapshot on
+`ready` and close unused streams.
 
 ## Operations
 
 All paths are relative to `/api/host/v1`.
 
-| Operation           | Endpoint                                               | Owner                   |
-| ------------------- | ------------------------------------------------------ | ----------------------- |
-| Catalog stream      | `GET /events`                                          | Hub                     |
-| `notebook.create`   | `POST /notebooks`                                      | Hub                     |
-| `notebook.update`   | `PATCH /notebooks/{id}`                                | Hub                     |
-| Notebook stream     | `GET /notebooks/{id}/events`                           | Hub and runtime         |
-| `runtime.start`     | `PUT /notebooks/{id}/runtime`                          | Hub and runtime         |
-| `notebook.edit`     | `POST /notebooks/{id}/edits`                           | Runtime                 |
-| `notebook.save`     | `POST /notebooks/{id}/save`                            | Runtime and hub storage |
-| `runtime.run`       | `POST /notebooks/{id}/runtime/runs`                    | Runtime                 |
-| `runtime.cancel`    | `DELETE /notebooks/{id}/runtime/runs/{run_id}`         | Runtime                 |
-| `input.reply`       | `POST /notebooks/{id}/runtime/inputs/{input_id}/reply` | Runtime                 |
-| `runtime.execute`   | `POST /notebooks/{id}/runtime/execute`                 | Runtime                 |
-| `runtime.interrupt` | `POST /notebooks/{id}/runtime/interrupt`               | Runtime                 |
+| Operation                               | Endpoint                                               | Owner                   |
+| --------------------------------------- | ------------------------------------------------------ | ----------------------- |
+| Catalog stream                          | `GET /events`                                          | Hub                     |
+| `notebook.create`                       | `POST /notebooks`                                      | Hub                     |
+| `notebook.update`                       | `PATCH /notebooks/{id}`                                | Hub                     |
+| [Dashboard outputs](#dashboard-outputs) | `GET /notebooks/{id}/jobs/{jid}/runs/{rid}/outputs`    | Hub                     |
+| Editor stream                           | `GET /notebooks/{id}/events`                           | Hub and runtime         |
+| `runtime.start`                         | `PUT /notebooks/{id}/runtime`                          | Hub and runtime         |
+| `notebook.edit`                         | `POST /notebooks/{id}/edits`                           | Runtime                 |
+| `notebook.save`                         | `POST /notebooks/{id}/save`                            | Runtime and hub storage |
+| `runtime.run`                           | `POST /notebooks/{id}/runtime/runs`                    | Runtime                 |
+| `runtime.cancel`                        | `DELETE /notebooks/{id}/runtime/runs/{run_id}`         | Runtime                 |
+| `input.reply`                           | `POST /notebooks/{id}/runtime/inputs/{input_id}/reply` | Runtime                 |
+| `runtime.execute`                       | `POST /notebooks/{id}/runtime/execute`                 | Runtime                 |
+| `runtime.interrupt`                     | `POST /notebooks/{id}/runtime/interrupt`               | Runtime                 |
 
-The `host` event lists the implemented operations. Project and notebook records list the
-operations that the caller can use, even before a runtime starts.
+The `host` event lists protocol operations. Project and notebook records list the caller's
+permissions. Treat notebook IDs as opaque.
 
-The hub owns notebook IDs. Each ID combines the project and notebook IDs with `:`. Treat these
-IDs as opaque.
+### Notebook paths
 
-- Projects have `root: null`. Notebooks have `path: null` and expose their modification time as `modified_at`.
-- `notebook.create` requires `project_id` and `name`. A `path` returns `400`.
-- `notebook.update` changes `name` and keeps the ID. A `path` returns `501`.
+Use `entry_notebook` to resolve adjacent files. For `reports/revenue.py`, a sibling
+`view.json` lives at `reports/view.json`. This read-only hub field is workspace-relative,
+defaults to `notebook.py` and returns `null` for unsafe paths. It never includes the Git root
+or sandbox directory.
 
-Creation and renaming need no compute. Notebook streams, edits, saves, and execution requests
-start or reuse an editor sandbox. They require editor-session permissions. Readers can use the
-catalog but cannot open notebook streams, even with `kinds=cell,document`.
+Catalog, editor, create and rename records include `entry_notebook` and `modified_at`.
+Each notebook has its own workspace, so project `root` and project-relative `path` are `null`.
+
+Create with `project_id` and `name`. Rename with `name` to keep the same ID. Supplying `path`
+returns `400` on create and `501` on rename.
+
+## Editor permissions
+
+The hub checks role, token grants and project and notebook labels before starting an editor.
+It checks again after binding the session, including on retries.
+Sharing an editor never transfers its owner's permissions. Viewers cannot open the editor
+stream, even with `kinds=output`.
+
+| Operation                                                    | Required access                                                            |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| Read catalog                                                 | `project.read`                                                             |
+| Create or rename                                             | `project.read` and `notebook.write`                                        |
+| Open an editor stream, start a runtime or run existing cells | Editor or higher with `project.read`, `session.start` and `session.attach` |
+| Interrupt, cancel or reply to input                          | Same editor access and an active runtime                                   |
+| Execute scratch Python or edit cells                         | Editor access plus `notebook.write`                                        |
+| Save                                                         | Edit access and a persistent, writable source                              |
+
+The `run` preset lets editors run existing cells, including unsaved changes in shared sessions.
+Those cells can have side effects. The `edit` preset also permits scratch Python, which can
+modify workspace files. [MCP](./mcp.md) has separate execution rules.
+
+## Dashboard outputs
+
+The [live job](./jobs.md#follow-a-run-while-it-executes) feed uses the persistent notebook ID
+and job and run IDs from Jobs. It reads rendered output from the existing run sandbox.
+It cannot start compute, attach to an editor or accept mutations.
+
+Only editors and the user who triggered the run can read output. Shared history alone is
+insufficient. Viewers can follow their own runs in `applications` or `ephemeral-sandbox` mode.
+Static viewers cannot subscribe. The hub rechecks access every 10 seconds and closes on
+revocation, expiry or run completion.
+
+Resume with `Last-Event-ID`. The feed ignores filters and sends only these events.
+
+- `output` replaces the value for `output.id`. Render `output.media` (`mimetype`, `data`) or
+  clear on `null`. Isolate untrusted HTML.
+- `output.removed` deletes the value for `id`.
+- `reset` clears state. `ready` completes the snapshot.
+
+The feed excludes source, runtime state and credentials. It shares the live view's 4 MiB
+output limit and eight followers per run per API replica.
+
+## Runtime requests
 
 - `runtime.run` runs notebook cells. Its body is `{ "cells": [{ "id": "c1", "etag": "..." }] }`.
   Each cell's `etag` is optional.
@@ -71,7 +111,6 @@ An operation that starts a sandbox, such as `runtime.start`, waits up to 60 seco
 become ready. Then it returns `503` and releases the `Idempotency-Key` claim. Retry with the same
 key.
 
-The runtime handles document parsing, cell etags, atomic edits, execution, and interruption.
 `notebook.save` writes the runtime document, then captures the session into hub storage.
 Git-backed notebooks do not advertise save.
 
@@ -114,17 +153,10 @@ it never start a replacement.
 
 The sandbox image must support the [pinned host protocol contract](https://github.com/marimo-team/marimo/blob/ce8f85a2635fe1b79302f8b0fd9af1d7e0f85474/protocols/host/spec.md). The hub installs no dependencies.
 
-The host relay is a Python client that the hub runs inside the sandbox. It identifies the marimo
-process and reads that process's private discovery record from its state directory. It checks
-ownership, permissions, process lifetime, loopback address, port, and API path. The discovery
-token stays inside the sandbox.
-
-Over loopback, the host relay reads the runtime's project and notebook records. It selects the
-notebook by its exact workspace path. The hub maps notebook IDs and prefixes runtime IDs with the
-session ID. Cell IDs, run IDs, etags, and code do not change.
-
-The host relay reads events in bounded batches through the compute port and resumes the
-upstream cursor.
+The Python relay verifies the marimo process, discovery file ownership and permissions,
+loopback address, port and API path. The discovery token stays in the sandbox. The relay
+matches the exact workspace path, maps notebook IDs and prefixes runtime IDs with the
+session ID. Cell IDs, run IDs, etags and code stay unchanged.
 
 ## Retries
 
@@ -166,22 +198,19 @@ If the original session is available, retry a cancelled save with the same key t
 
 ## Streams
 
-Both streams accept `kinds`. Unknown kinds return `400`. The `output` filter includes
-execution outputs and `output.removed` events.
+Catalog and editor streams accept `kinds` and return `400` for unknown kinds. Both send a
+heartbeat every 15 seconds. Reconnecting with `Last-Event-ID` starts a fresh snapshot with
+`reset`. Only the [dashboard feed](#dashboard-outputs) supports client cursor replay.
+Streams close if the caller changes or loses access.
 
-Notebook streams also forward `run_id`. For filtered streams, the hub serves `notebook`
-and `attachment` itself and requests `runtime` upstream to track state. Clients receive
-the kinds they requested.
-
-- Heartbeat comments arrive every 15 seconds.
-- Reconnection with `Last-Event-ID` sends `reset` and a fresh snapshot. The hub keeps no
-  downstream replay log.
-- Notebook streams recheck the bearer token and notebook access when the catalog changes, and at
-  least every 30 seconds. A revoked token or permission ends the stream.
-- `kinds=host` returns static host operations and rechecks the bearer token without reading the catalog.
-- Other catalog streams refresh when the catalog pointer changes or every five seconds. Permission
-  and session changes can take that long to appear. Polling can omit intermediate states.
-- Runtime events keep their upstream order within each batch.
+- **Catalog.** `kinds=host` rechecks the bearer without reading the catalog. Other subscriptions
+  refresh when the catalog pointer changes or every five seconds. Polling can miss intermediate states.
+- **Editor.** Use `run_id` to select a run. `kinds=output` includes `output.removed`. The hub
+  supplies notebook and attachment records and tracks the upstream runtime even when filtered
+  out. It rechecks access on catalog changes or every 30 seconds, including after slow reads.
+- **Delivery.** The editor relay resumes upstream after each batch's last complete event.
+  Live changes flush after 20 ms or at 1 MiB or 1,000 events, whichever comes first. Idle
+  reads wait up to two seconds. Sandbox startup, polling and transport add latency.
 
 If the compute adapter supports `connectExisting`, catalog discovery uses it. Other adapters
 report only the runtime records that this API process already observed. Catalog snapshots can
@@ -190,9 +219,9 @@ five-second cache between refreshes. If a connection fails, the catalog omits it
 but keeps project and notebook records. Catalog requests never start a sandbox. To skip runtime
 discovery, use `kinds=host,project,notebook`.
 
-Each open notebook stream creates an attachment. Its `created_at` records when the stream opened.
+Each editor stream creates an attachment. Its `created_at` records when the stream opened.
 Its `identity` is the optional `Marimo-Attachment-Identity` header value, or `null` if omitted.
-Notebook and catalog streams emit attachment records only when `kinds` is omitted or includes
+Editor and catalog streams emit attachment records only when `kinds` is omitted or includes
 `attachment`. Catalog streams include attachments only for notebooks the caller can see.
 
 Attachments and catalog change correlation are local to each API process. Route all host streams to
@@ -201,8 +230,13 @@ different isolates, so the catalog shows only the attachments on its isolate.
 
 ## Limits
 
-Authenticated requests with bodies over 2 MiB receive `413`. Runtime event batches are limited
-to 8 MiB. The hub rejects oversized or incomplete snapshots.
+Request bodies are limited to 2 MiB. The editor relay splits batches between events.
+Each event may occupy up to 8 MiB. Initial and reset snapshots must reach `ready` within
+10 seconds, 12 MiB and 10,000 events. Incomplete snapshots are discarded.
+
+Oversized requests, events or snapshots return `413`. If the stream is already open, the hub
+sends `effect/httpapi/stream/failure` with the problem and closes. Reduce the output or
+narrow `kinds` or `run_id` before reconnecting.
 
 ## Examples
 

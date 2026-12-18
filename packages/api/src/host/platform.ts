@@ -239,12 +239,12 @@ export function createHubHostPlatform(deps: ResolvedApiDeps): HubHostPlatform {
 						principal.id,
 						parseIfMatch(ifMatch),
 					);
-					return notebookRecord(deps, principal, project, {
-						...hostNotebookSubject(notebook),
-						title: updated.title,
-						updated_at: updated.updated_at,
-						labels: updated.security_labels ?? null,
-					});
+					return notebookRecord(
+						deps,
+						principal,
+						project,
+						hostNotebookSubject({ meta: updated, source: notebook.source }),
+					);
 				},
 			};
 		},

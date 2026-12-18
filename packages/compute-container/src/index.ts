@@ -6,6 +6,7 @@
 import { readBinaryFile, writeBinaryFile } from '@marimo-hub/compute-commons/node';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import { START_PROCESS, KILL_PROCESS } from './process';
 import {
 	readBoundedFile,
@@ -122,6 +123,8 @@ export function spawnContainerRunner(bin: string): ContainerRunner {
 		run(args, options) {
 			return new Promise((resolve) => {
 				const child = spawn(bin, args);
+				const stdoutDecoder = new StringDecoder('utf8');
+				const stderrDecoder = new StringDecoder('utf8');
 				let stdout = '';
 				let stderr = '';
 				let timedOut = false;
@@ -143,8 +146,8 @@ export function spawnContainerRunner(bin: string): ContainerRunner {
 						child.kill('SIGKILL');
 						return;
 					}
-					if (output === 'stdout') stdout += chunk.toString();
-					else stderr += chunk.toString();
+					if (output === 'stdout') stdout += stdoutDecoder.write(chunk);
+					else stderr += stderrDecoder.write(chunk);
 				};
 				child.stdout?.on('data', (chunk: Buffer) => append(chunk, 'stdout'));
 				child.stderr?.on('data', (chunk: Buffer) => append(chunk, 'stderr'));
@@ -154,6 +157,8 @@ export function spawnContainerRunner(bin: string): ContainerRunner {
 				});
 				child.on('close', (code) => {
 					clearTimeout(timer);
+					stdout += stdoutDecoder.end();
+					stderr += stderrDecoder.end();
 					resolve({
 						stdout,
 						stderr: timedOut

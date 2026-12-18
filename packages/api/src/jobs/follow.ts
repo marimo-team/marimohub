@@ -1,11 +1,13 @@
 import { isRecord } from '@marimo-hub/core/validation';
 import { Hono } from 'hono';
+import { z } from 'zod';
 import {
 	bearerToken,
 	DomainError,
 	logOperationalError,
 	NotFoundError,
 	RunNotFollowableError,
+	ResourceExhaustedError,
 	sleep as defaultSleep,
 } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, JobRun } from '@marimo-hub/core';
@@ -19,13 +21,8 @@ import {
 	signRunFollowToken,
 	verifyRunFollowToken,
 } from '@marimo-hub/core/jobs';
-import type {
-	LiveJobRun,
-	RunFollowBatch,
-	RunFollowEvent,
-	RunFollowTokenClaims,
-} from '@marimo-hub/core/jobs';
-import { sseResponse } from '@marimo-hub/host-protocol';
+import type { RunFollowBatch, RunFollowEvent, RunFollowTokenClaims } from '@marimo-hub/core/jobs';
+import { HostProblemError, sseResponse } from '@marimo-hub/host-protocol';
 import type { ApiDeps, HonoEnv } from '../context';
 import {
 	delegatedPrincipalFailure,
@@ -47,11 +44,15 @@ const HOST_GRACE_MS = 30_000;
 /** Each stream costs the run's sandbox one process per batch. */
 const MAX_STREAMS_PER_RUN = 8;
 
-/**
- * The view a follower mounts for a run that is executing: the marimo frontend, bound to this
- * deployment's follow endpoint by a token for this user and run. Null when the run is not
- * executing under a marimo host, or its host is not serving yet.
- */
+function connectFollower(deps: ApiDeps, run: JobRun, deadline: number) {
+	if (!deps.jobs?.liveRuns || !isLiveRun(run)) return;
+	const expiresAt =
+		run.deadline_at === undefined ? deadline : Math.min(deadline, Date.parse(run.deadline_at));
+	if (!(expiresAt > Date.now())) return;
+	const sandbox = connectRunSandbox(deps.compute, run);
+	if (sandbox) return { run, sandbox, expiresAt };
+}
+
 export async function runFollowView(
 	deps: ApiDeps,
 	user: AuthenticatedPrincipal,
@@ -59,15 +60,14 @@ export async function runFollowView(
 	request: Request,
 ): Promise<{ html: string; expires_at: string } | null> {
 	const secret = requireJobs(deps).liveRuns?.signingSecret;
-	if (!secret || !isLiveRun(run)) return null;
-	const sandbox = connectRunSandbox(deps.compute, run);
-	if (!sandbox) return null;
-	const expiresAt = Math.min(
-		Date.now() + RUN_FOLLOW_TOKEN_TTL_MS,
-		principalDeadline(user),
-		run.deadline_at === undefined ? Infinity : Date.parse(run.deadline_at),
+	if (!secret) return null;
+	const connection = connectFollower(
+		deps,
+		run,
+		Math.min(Date.now() + RUN_FOLLOW_TOKEN_TTL_MS, principalDeadline(user)),
 	);
-	if (!(expiresAt > Date.now())) return null;
+	if (!connection) return null;
+	const { sandbox, expiresAt } = connection;
 	const token = await signRunFollowToken(
 		{
 			principal: user,
@@ -79,7 +79,7 @@ export async function runFollowView(
 		},
 		secret,
 	);
-	const html = await readRunFollowShell(sandbox, run, {
+	const html = await readRunFollowShell(sandbox, connection.run, {
 		url: `${resolvePublicBaseUrlFor(request, deps.sandbox.appBaseUrl)}${RUN_FOLLOW_PATH}`,
 		token,
 	});
@@ -104,22 +104,39 @@ async function authorizeFollower(deps: ApiDeps, claims: RunFollowTokenClaims): P
 	return run;
 }
 
-/** One SSE frame, or undefined for an event that cannot be relayed safely. */
-function frame(event: RunFollowEvent): string | undefined {
+type FollowMode = 'outputs' | 'view';
+
+const removed = z.object({ id: z.string().min(1) });
+const output = z.object({
+	output: removed.extend({
+		media: z.object({ mimetype: z.string(), data: z.string() }).nullable(),
+	}),
+});
+
+// The sandbox is untrusted. Project every level even when the host honors kinds=output.
+function dashboardData({ event, data }: RunFollowEvent): string | undefined {
+	if (event === 'ready' || event === 'reset') return '{}';
+	if (event !== 'output' && event !== 'output.removed') return;
+	return JSON.stringify((event === 'output' ? output : removed).parse(JSON.parse(data)));
+}
+
+function frame(event: RunFollowEvent, mode: FollowMode): string | undefined {
 	const field = (value: string) => value.replaceAll(/[\r\n]/g, '');
 	const name = field(event.event);
 	let data = event.data;
-	if (name === 'notebook') {
-		// A follower can never operate the run, whatever its marimo host offers its own clients.
-		// The host runs beside notebook code, so its output is not trusted to be well formed.
-		try {
+	try {
+		if (mode === 'outputs') {
+			const projected = dashboardData(event);
+			if (projected === undefined) return;
+			data = projected;
+		} else if (name === 'notebook') {
 			const record: unknown = JSON.parse(data);
 			if (!isRecord(record) || !isRecord(record.notebook)) return;
 			record.notebook.operations = [];
 			data = JSON.stringify(record);
-		} catch {
-			return;
 		}
+	} catch {
+		return;
 	}
 	const id = event.id ? `id: ${field(event.id)}\n` : '';
 	const lines = data
@@ -131,42 +148,49 @@ function frame(event: RunFollowEvent): string | undefined {
 
 const streamsPerRun = new Map<string, number>();
 
-/**
- * Relay a live run's notebook stream until the run ends, the follower loses access, the token
- * expires, or the client disconnects. Each batch is one command in the run's sandbox.
- */
-function followStream(
+export function followStream(
 	deps: ApiDeps,
-	claims: RunFollowTokenClaims,
-	first: LiveJobRun,
+	first: JobRun,
 	request: Request,
+	options: {
+		expiresAt: number;
+		reauthorize: () => Promise<JobRun>;
+		mode: FollowMode;
+	},
 ): Response {
+	const initial = connectFollower(deps, first, options.expiresAt);
+	if (!initial) throw new RunNotFollowableError();
+	// Hono routes HEAD through GET and discards the body without cancelling it.
+	if (request.method === 'HEAD')
+		return new Response(null, {
+			headers: { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' },
+		});
+	const key = first.run_id;
+	if ((streamsPerRun.get(key) ?? 0) >= MAX_STREAMS_PER_RUN)
+		throw new ResourceExhaustedError('Too many followers of this run');
 	const sleep = deps.sleep ?? defaultSleep;
 	const currentRun = () =>
-		deps.services.jobRuns.getRun(claims.projectId, claims.notebookId, claims.jobId, claims.runId);
+		deps.services.jobRuns.getRun(first.project_id, first.notebook_id, first.job_id, first.run_id);
 
 	const relay = async (write: (frame: string) => Promise<void>, signal: AbortSignal) => {
-		let run = first;
-		let sandbox = connectRunSandbox(deps.compute, run);
+		let active = initial;
 		let cursor = request.headers.get('Last-Event-ID') || undefined;
 		let checkedAt = Date.now();
 		let goneSince: number | undefined;
 		const canRelay = async () => {
 			const now = Date.now();
-			if (signal.aborted || now >= claims.expiresAt) return false;
+			if (signal.aborted || now >= active.expiresAt) return false;
 			if (now - checkedAt < RECHECK_MS) return true;
-			const current = await authorizeFollower(deps, claims);
-			if (!isLiveRun(current)) return false;
-			run = current;
-			sandbox = connectRunSandbox(deps.compute, run);
+			const current = connectFollower(deps, await options.reauthorize(), active.expiresAt);
+			if (!current || signal.aborted) return false;
+			active = current;
 			checkedAt = Date.now();
-			return sandbox !== undefined && checkedAt < claims.expiresAt;
+			return checkedAt < active.expiresAt;
 		};
 		while (await canRelay()) {
-			if (!sandbox) return;
 			let batch: RunFollowBatch;
 			try {
-				batch = await readRunEvents(sandbox, run, cursor, signal);
+				batch = await readRunEvents(active.sandbox, active.run, cursor, signal, options.mode);
 			} catch (error) {
 				// A finished run's sandbox is destroyed; a failed read then is the normal end.
 				if (isLiveRun(await currentRun())) throw error;
@@ -184,7 +208,7 @@ function followStream(
 			for (const event of batch.events) {
 				// A sandbox read or a backpressured write can outlast the authorization window.
 				if (!(await canRelay())) return;
-				const text = frame(event);
+				const text = frame(event, options.mode);
 				if (text !== undefined) await write(text);
 				if (event.id) cursor = event.id;
 			}
@@ -192,13 +216,16 @@ function followStream(
 		}
 	};
 
-	const key = claims.runId;
 	streamsPerRun.set(key, (streamsPerRun.get(key) ?? 0) + 1);
 	return sseResponse(request, async (write, signal) => {
 		try {
 			await relay(write, signal);
 		} catch (error) {
-			if (!signal.aborted && !(error instanceof DomainError)) {
+			if (
+				!signal.aborted &&
+				!(error instanceof DomainError) &&
+				!(error instanceof HostProblemError)
+			) {
 				logOperationalError(
 					'run_follow_stream_failed',
 					{ operation: 'job.run.follow', run_id: key },
@@ -248,15 +275,11 @@ export function createRunFollowApp(deps: ApiDeps) {
 		const claims = secret && token ? await verifyRunFollowToken(token, secret) : null;
 		if (!claims) return fail(c, 'UNAUTHORIZED', 'Follow token expired or invalid', 401);
 		const run = await authorizeFollower(deps, claims);
-		if (!isLiveRun(run) || !connectRunSandbox(deps.compute, run)) throw new RunNotFollowableError();
-		if ((streamsPerRun.get(claims.runId) ?? 0) >= MAX_STREAMS_PER_RUN) {
-			return fail(c, 'RESOURCE_EXHAUSTED', 'Too many followers of this run', 429);
-		}
-		// Hono routes HEAD through GET and discards the body without cancelling it.
-		if (c.req.method === 'HEAD') {
-			return c.body(null, 200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
-		}
-		const response = followStream(deps, claims, run, c.req.raw);
+		const response = followStream(deps, run, c.req.raw, {
+			mode: 'view',
+			expiresAt: claims.expiresAt,
+			reauthorize: () => authorizeFollower(deps, claims),
+		});
 		response.headers.set('Access-Control-Allow-Origin', '*');
 		return response;
 	});

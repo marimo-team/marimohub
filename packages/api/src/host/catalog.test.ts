@@ -3,7 +3,7 @@ import { HostNotebookId, SessionId, UserId } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal } from '@marimo-hub/core';
 import { createApi } from '../createApi';
 import { createInitializedBucket, makeTestDeps } from '../testing';
-import { catalogEvents, loadHostNotebook } from './catalog';
+import { catalogEvents, hostNotebookSubject, loadHostNotebook, notebookRecord } from './catalog';
 import { localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
 import { createMcpSession, mcpPrincipal as principal } from '../testing/mcp';
 import { createHubHostPlatform } from './platform';
@@ -32,6 +32,22 @@ async function setup() {
 	);
 	return { deps, project, notebook };
 }
+
+it.each(['/workspace/private.py', '../escape.py', 'C:/private.py'])(
+	'omits an unsafe stored entrypoint %s',
+	async (entry_notebook) => {
+		const { deps, project, notebook } = await setup();
+		const detail = await deps.services.notebooks.getNotebook(project.id, notebook.id);
+		const subject = hostNotebookSubject({
+			...detail,
+			source: { ...detail.source, entry_notebook },
+		});
+		expect(await notebookRecord(deps, user, project, subject)).toMatchObject({
+			path: null,
+			entry_notebook: null,
+		});
+	},
+);
 
 describe('temporary host notebook lookup', () => {
 	it('returns the same notebook 404 for missing and invalid temporary sessions', async () => {

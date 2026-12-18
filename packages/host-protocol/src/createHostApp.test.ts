@@ -643,6 +643,56 @@ describe('generic host app', () => {
 		expect(text).toContain('"notebook_id":"p1/n1"');
 	});
 
+	it('resumes each batch at the last delivered cursor and stops on an oversized event', async () => {
+		const { request, callRuntime, reply } = fakePlatform();
+		const failure = reply(413, {
+			type: 'urn:marimo:problem:invalid-request',
+			status: 413,
+			detail: 'A runtime event exceeds 8 MiB. Reduce its output or exclude its kind.',
+		});
+		const path = '/notebooks/p1%2Fn1/events?kinds=cell&run_id=run-1';
+		callRuntime.mockResolvedValueOnce(failure);
+		const rejected = await request('GET', path);
+		expect(rejected.status).toBe(413);
+		expect(await rejected.json()).toEqual(failure.body);
+		callRuntime.mockClear();
+		callRuntime
+			.mockResolvedValueOnce(reply(200, undefined, [{ event: 'ready', id: 'one', data: {} }]))
+			.mockResolvedValueOnce(
+				reply(200, undefined, [
+					{ event: 'ready', id: 'one', data: {} },
+					{ event: 'cell', id: 'two', data: { cell: { id: 'a' } } },
+					{ event: 'cell', id: 'three', data: { cell: { id: 'b' } } },
+				]),
+			)
+			.mockResolvedValueOnce(
+				reply(200, undefined, [
+					{ event: 'reset', data: {} },
+					{ event: 'cell', data: { cell: { id: 'c' } } },
+					{ event: 'ready', id: 'new', data: {} },
+				]),
+			)
+			.mockResolvedValueOnce(failure);
+		const response = await request('GET', path);
+		const events = parseEvents(await response.text());
+		expect(events.map((event) => event.event)).toEqual([
+			'ready',
+			'cell',
+			'cell',
+			'reset',
+			'cell',
+			'ready',
+			'effect/httpapi/stream/failure',
+		]);
+		expect(events.at(-1)?.data).toEqual(failure.body);
+		expect(
+			callRuntime.mock.calls.map(([, , request]) => request.headers?.['Last-Event-ID']),
+		).toEqual([undefined, 'one', 'three', 'new']);
+		for (const [, , request] of callRuntime.mock.calls) {
+			expect(request.path).toBe('/events?kinds=cell%2Cruntime&run_id=run-1');
+		}
+	});
+
 	it('lists discovered runtimes in the catalog only for principals who may see them', async () => {
 		const { request, callRuntime, reply } = fakePlatform();
 		callRuntime.mockResolvedValueOnce(reply(202, { id: 'kernel', notebook_id: 'local' }));

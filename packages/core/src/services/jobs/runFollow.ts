@@ -38,7 +38,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 
 # A follower renders outputs only; console text and variable previews would be relayed unseen.
-KINDS = "notebook,document,cell,runtime,run,execution,output,input"
+KINDS = "output" if sys.argv[3:] == ["outputs"] else "notebook,document,cell,runtime,run,execution,output,input"
 # Bytes of event data in one reply. An output that does not fit an empty reply is replaced.
 BATCH_LIMIT = 4 * 1024 * 1024
 TOO_LARGE = "This output is too large to follow live. It appears when the run finishes."
@@ -65,12 +65,15 @@ def batch(response, snapshot):
     signal.setitimer(signal.ITIMER_REAL, 10 if snapshot else 1)
     try:
         for name, event_id, data in frames(response):
-            if len(data) > room:
-                # Live events carry ids, so the next request can start with this one.
-                if result and not snapshot:
+            size = len(data.encode())
+            if size > room:
+                # A resume can repeat ready with the same cursor. Deferring the first
+                # oversized output behind it would request that output forever.
+                if not snapshot and any(item["event"] != "ready" for item in result):
                     return result
                 data = reduced(name, data)
-            room -= len(data)
+                size = len(data.encode())
+            room -= size
             result.append({"event": name, "data": data, **({"id": event_id} if event_id else {})})
             if name == "reset" and not snapshot:
                 snapshot = True
@@ -157,9 +160,10 @@ export async function readRunEvents(
 	run: LiveJobRun,
 	cursor: string | undefined,
 	signal?: AbortSignal,
+	mode: 'view' | 'outputs' = 'view',
 ): Promise<RunFollowBatch> {
 	const unavailable = () => new UnavailableError('The run event stream is unavailable');
-	const command = `python3 -c ${shellQuote(JOB_FOLLOW_CLIENT)} ${shellQuote(hostFile(run, HOST_DESCRIPTOR_FILE))} ${shellQuote(cursor ?? '')}`;
+	const command = `python3 -c ${shellQuote(JOB_FOLLOW_CLIENT)} ${shellQuote(hostFile(run, HOST_DESCRIPTOR_FILE))} ${shellQuote(cursor ?? '')}${mode === 'outputs' ? ' outputs' : ''}`;
 	const result = await withDeadline(
 		sandbox.exec(command, { timeout: BATCH_TIMEOUT_MS, maxOutputBytes: MAX_BATCH_BYTES }),
 		{ timeoutMs: BATCH_TIMEOUT_MS + 5_000, timeoutError: unavailable, signal },

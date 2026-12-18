@@ -499,6 +499,23 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 			expect(await readRunEvents(sandbox, live(), 'e:1')).toEqual({ gone: true });
 		});
 
+		it('requests only outputs from the host for dashboards', async () => {
+			let url: string | undefined;
+			const server = await host((request, response) => {
+				url = request.url;
+				response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+				response.end('id: e:1\nevent: ready\ndata: {}\n\n');
+			});
+			try {
+				expect(await readRunEvents(sandbox, live(), undefined, undefined, 'outputs')).toEqual({
+					events: [{ event: 'ready', id: 'e:1', data: '{}' }],
+				});
+				expect(url).toMatch(/\/events\?kinds=output$/);
+			} finally {
+				server.close();
+			}
+		});
+
 		it('rejects a host that refuses the request', async () => {
 			const server = await host((_request, response) => {
 				response.writeHead(400).end('{"title": "kinds has no kind named output"}');

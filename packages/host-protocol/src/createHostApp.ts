@@ -191,7 +191,11 @@ export function createHostApp<
 	N extends HostNotebookContext,
 	R extends HostRuntimeHandle,
 	S extends HostCatalogSnapshot,
->(platform: HostPlatform<P, N, R, S>, options: HostAppOptions = {}): Hono<HostAppEnv<P>> {
+>(
+	platform: HostPlatform<P, N, R, S>,
+	options: HostAppOptions = {},
+	extensions?: Hono<HostAppEnv<P>>,
+): Hono<HostAppEnv<P>> {
 	const app = new Hono<HostAppEnv<P>>();
 	const challenge = `Bearer realm="${options.realm ?? 'marimo-host'}"`;
 	const pollIntervalMs =
@@ -254,6 +258,13 @@ export function createHostApp<
 		if (c.req.method === 'HEAD') return unmatchedRoute(c);
 		await next();
 	});
+
+	async function reauthenticate(c: Context<HostAppEnv<P>>) {
+		const current = await platform.authenticate(c.req.raw);
+		if (current.id !== c.get('hostPrincipal').id)
+			throw HostProblemError.forbidden('The authenticated user changed');
+		return current;
+	}
 
 	async function mutation(
 		c: Context<HostAppEnv<P>>,
@@ -392,7 +403,7 @@ export function createHostApp<
 		const initial = host ? { host } : await initialCatalog();
 		const nextPrincipal = async (signal: AbortSignal) => {
 			await sleep(pollIntervalMs, signal);
-			return platform.authenticate(c.req.raw);
+			return reauthenticate(c);
 		};
 		return eventStream(
 			c.req.raw,
@@ -532,9 +543,12 @@ export function createHostApp<
 								)
 							: await platform.existingRuntime(principal, notebook);
 					await attempt.bindSession(runtime.key);
+					// Provisioning or waiting for a retry claim can outlast the original grants.
+					const current = await reauthenticate(c);
+					await authorizedNotebook(c, route.operation, current);
 					const ifMatch = c.req.header('If-Match');
 					const reply = await platform.callRuntime(
-						principal,
+						current,
 						runtime,
 						{
 							method: route.method,
@@ -582,6 +596,7 @@ export function createHostApp<
 		const runId = c.req.query('run_id');
 		if (runId === '') throw HostProblemError.invalidRequest('run_id must not be empty');
 		const principal = c.get('hostPrincipal');
+		let checked = Date.now();
 		const notebook = await authorizedNotebook(c, 'runtime.start', principal);
 		const record = notebook.record;
 		const metadata = attachmentHeaders(c);
@@ -617,13 +632,21 @@ export function createHostApp<
 						pendingAttachments.push(event);
 				};
 				attachmentListeners.add(listener);
+				let latestNotebook: HostNotebookRecord = record;
+				let user = principal;
+				const recheck = async () => {
+					user = await reauthenticate(c);
+					latestNotebook = (await authorizedNotebook(c, 'runtime.start', user)).record;
+					checked = Date.now();
+				};
 				let sequence = 0;
 				const epoch = crypto.randomUUID();
 				const emit = async (event: HostEvent) => {
+					// A sandbox read or backpressured write can span the recheck interval.
+					if (Date.now() - checked >= NOTEBOOK_RECHECK_MS) await recheck();
 					if (acceptsEvent(types, event.event))
 						await send({ ...event, ...(event.id ? { id: `${epoch}:${++sequence}` } : {}) });
 				};
-				let latestNotebook: HostNotebookRecord = record;
 				const emitSnapshot = async () => {
 					const snapshotAttachments = [...attachments.values()].filter(
 						(event) => event.data.attachment.notebook_id === record.id,
@@ -636,16 +659,10 @@ export function createHostApp<
 				let cursor: string | undefined;
 				let batch = first;
 				let initial = true;
-				let previousNotebook = JSON.stringify(record);
-				let user = principal;
-				let checked = Date.now();
-				const recheck = async () => {
-					user = await platform.authenticate(c.req.raw);
-					latestNotebook = (await authorizedNotebook(c, 'runtime.start', user)).record;
-					checked = Date.now();
-				};
 				try {
 					let version = await platform.catalogVersion(user);
+					if (Date.now() - checked >= NOTEBOOK_RECHECK_MS) await recheck();
+					let previousNotebook = JSON.stringify(latestNotebook);
 					if (c.req.header('Last-Event-ID')) await emit({ event: 'reset', data: {} });
 					await emitSnapshot();
 					while (!signal.aborted) {
@@ -681,14 +698,14 @@ export function createHostApp<
 						if (next !== version || Date.now() - checked >= NOTEBOOK_RECHECK_MS) {
 							version = next;
 							await recheck();
-							if (JSON.stringify(latestNotebook) !== previousNotebook) {
-								previousNotebook = JSON.stringify(latestNotebook);
-								await emit({
-									event: 'notebook',
-									id: 'live',
-									data: { notebook: latestNotebook, time: new Date().toISOString() },
-								});
-							}
+						}
+						if (JSON.stringify(latestNotebook) !== previousNotebook) {
+							previousNotebook = JSON.stringify(latestNotebook);
+							await emit({
+								event: 'notebook',
+								id: 'live',
+								data: { notebook: latestNotebook, time: new Date().toISOString() },
+							});
 						}
 						batch = await call(user, cursor ? { 'Last-Event-ID': cursor } : {}, signal);
 					}
@@ -705,6 +722,7 @@ export function createHostApp<
 		);
 	});
 
+	if (extensions) app.route('/', extensions);
 	app.all('*', unmatchedRoute);
 	return app;
 }
