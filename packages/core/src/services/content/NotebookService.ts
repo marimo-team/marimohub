@@ -3,6 +3,7 @@ import {
 	updateSupporting,
 	prepareSupporting,
 	readSupporting,
+	readSupportingManifest,
 	underRoot,
 	validateRoots,
 	writeSupporting,
@@ -244,6 +245,7 @@ export interface SessionArtifacts {
 export interface CommitSessionInput extends SessionArtifacts {
 	supportingFiles?: SupportingFiles;
 	supportingRoots?: string[];
+	supportingCacheRoots?: string[];
 	/** Serialized `EditorPage` captured from the live server for exactly this `code`. */
 	page?: string;
 }
@@ -1634,7 +1636,7 @@ export class NotebookService {
 		const roots = input.supportingRoots
 			? validateRoots(input.supportingRoots, localEntryNotebook(source))
 			: previousRoots;
-		if (previousRoots?.some((root) => !roots?.includes(root)))
+		if (previousRoots?.some((root) => !underRoot(root, roots)))
 			throw new BadRequestError('Existing versioned folders must be retained');
 		if (roots && !input.supportingFiles)
 			throw new ConflictError('Versioned files were not captured');
@@ -1642,6 +1644,17 @@ export class NotebookService {
 			roots && input.supportingFiles
 				? await prepareSupporting(roots, input.supportingFiles, this.workspace.limits)
 				: undefined;
+		// An identical capture proves no cached path disappeared, even if the stored manifest needs repair.
+		const cacheRoots = input.supportingCacheRoots;
+		if (cacheRoots?.length && tree?.descriptor.sha256 !== currentCapture?.supporting?.sha256) {
+			const previous = await readSupportingManifest(
+				this.bucket,
+				current,
+				currentCapture?.supporting,
+			);
+			if (previous.some((file) => underRoot(file.path, cacheRoots)))
+				throw new ConflictError('CACHEDIR.TAG would hide versioned files');
+		}
 		const existingObjects = await telemetry.time('version_heads', () =>
 			Promise.all([current.code, current.deps, current.meta].map((key) => this.bucket.head(key))),
 		);
@@ -1650,7 +1663,7 @@ export class NotebookService {
 			existingObjects.some((object) => !object) ||
 			input.code !== stored.code ||
 			deps !== stored.deps ||
-			roots?.length !== previousRoots?.length ||
+			roots?.some((root) => !previousRoots?.includes(root)) ||
 			tree?.descriptor.sha256 !== currentCapture?.supporting?.sha256 ||
 			(tree !== undefined && !(await storedSupportingMatches(this.bucket, current, tree)));
 		const versionId = changed ? createVersionId() : source.current_version_id;

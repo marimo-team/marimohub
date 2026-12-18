@@ -16,7 +16,7 @@ export function inlineScriptToml(code: string): string | undefined {
 	const lines: string[] = [];
 	for (const line of code.slice(tag.index + tag[0].length + 1).split(/\r?\n/)) {
 		if (line === '# ///') return lines.join('\n');
-		if (line !== '#' && !line.startsWith('# ')) return;
-		lines.push(line.slice(2));
+		if (!line.startsWith('#')) return;
+		lines.push(line.slice(line.startsWith('# ') ? 2 : 1));
 	}
 }

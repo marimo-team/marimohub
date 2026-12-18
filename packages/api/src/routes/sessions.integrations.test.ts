@@ -420,13 +420,19 @@ describe('Session provisioning with integrations', () => {
 			);
 		});
 
-		it.each(['disabled', 'no view', 'cached'] as const)(
+		it.each(['disabled', 'no view', 'cached', 'staged'] as const)(
 			'leaves unrelated folders alone (%s)',
 			async (reason) => {
 				if (reason === 'disabled') await store.update(pid, studioId, { enabled: false }, ACTOR);
 				const editor = await start();
 				const fs = prepareCapture(editor.instance);
-				if (reason === 'no view') fs.delete(manifest);
+				if (reason === 'no view' || reason === 'staged') fs.delete(manifest);
+				if (reason === 'staged') {
+					fs.set(
+						`studio/notebook/.marimo-studio-stage-${'a'.repeat(32)}/view.toml`,
+						new Uint8Array(),
+					);
+				}
 				if (reason === 'cached') fs.set('studio/notebook/dashboard/CACHEDIR.TAG', new Uint8Array());
 				fs.set('studio/another/report/view.toml', new Uint8Array());
 				await expectOk(await editor.request('DELETE', editor.stop));

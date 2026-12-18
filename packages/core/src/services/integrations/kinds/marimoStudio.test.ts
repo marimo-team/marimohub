@@ -36,6 +36,12 @@ describe('Studio view discovery', () => {
 		expect(studioViewRoot(entry, '', project)).toBe('views');
 		expect(studioViewRoot('other.py', '', project)).toBe('studio/other');
 	});
+
+	it('reads Studio metadata when a comment has no space after the hash', () => {
+		const script = '# /// script\n#[tool.marimo-studio]\n#view_root = "reports"\n# ///';
+		expect(studioViewRoot(entry, script)).toBe('src/reports');
+	});
+
 	it.each(['.', '../outside', '/absolute', '~/.config', 'a\\b'])(
 		'rejects unsafe view_root %s',
 		(path) => {

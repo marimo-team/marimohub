@@ -1,5 +1,7 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import type { NotebookId, ProjectId } from '../../ids';
+import type { SandboxInstance } from '../../ports/sandbox';
+import type { LocalPublicationToken } from './localPublication';
 import { currentPublication } from './localPublication';
 import { workspaceArtifactPaths } from '../../integrations/remoteWorkspace';
 import { createServices } from '../index';
@@ -78,6 +80,21 @@ describe('versioned supporting files', () => {
 		].map((roots) => ({ roots })),
 	)('rejects $roots', ({ roots }) => expect(() => validateRoots(roots, 'src/report.py')).toThrow());
 
+	function captureViews(
+		instance: SandboxInstance,
+		token: LocalPublicationToken,
+		studioRoot?: string,
+	) {
+		return captureSupportingFiles(
+			instance,
+			'/workspace',
+			token,
+			env.notebooks.workspace.limits,
+			undefined,
+			studioRoot,
+		);
+	}
+
 	async function track(supportingRoots = [root]) {
 		await env.notebooks.commitSession(
 			pid,
@@ -97,6 +114,25 @@ describe('versioned supporting files', () => {
 		await expect(track([root])).rejects.toThrow('must be retained');
 		expect((await source()).current_version_id).toBe(expanded);
 		expect(currentPublication(await source())?.supporting?.roots).toEqual([root, 'studio']);
+	});
+
+	it('can move the Studio root up a directory and restore just the original folder', async () => {
+		await track();
+		const { notebooks } = env;
+		const before = (await source()).current_version_id!;
+		const sibling = 'assets/dashboard/view.toml';
+		const { instance } = makeFsSandbox({
+			files: { [view]: 'B', [sibling]: 'new', 'assets/data.csv': 'data' },
+		});
+		const token = await notebooks.beginSessionCapture(pid, nid);
+		const captured = await captureViews(instance, token, 'assets');
+		await notebooks.commitSession(pid, nid, { code, ...captured }, ACTOR, token);
+		expect(currentPublication(await source())?.supporting?.roots).toEqual(['assets']);
+		expect(await read()).toEqual(encode('B'));
+		await notebooks.restoreVersion(pid, nid, before, ACTOR);
+		expect(await read()).toEqual(encode('A'));
+		expect(await read(sibling)).toEqual(encode('new'));
+		expect(await read('assets/data.csv')).toEqual(encode('data'));
 	});
 
 	it('preserves folders introduced later across legacy restores', async () => {
@@ -206,6 +242,44 @@ describe('versioned supporting files', () => {
 		expect(paths).toEqual(expected);
 	});
 
+	it('ignores Studio temporary writes and interrupted view operations during discovery and capture', async () => {
+		const { notebooks } = env;
+		const token = await notebooks.beginSessionCapture(pid, nid);
+		const temp = `.marimo-studio-stage-${'a'.repeat(32)}`;
+		const { instance, fs } = makeFsSandbox({
+			files: {
+				[`${root}/${temp}/view.toml`]: 'staged',
+				[`${root}/.marimo-studio-aside-${'1'.repeat(32)}/view.toml`]: 'replaced',
+				[`${root}/dashboard/.marimo-studio-write-${'2'.repeat(32)}`]: 'partial',
+			},
+		});
+		const capture = () => captureViews(instance, token, root);
+		expect(await capture()).toBeUndefined();
+		const manifest = `${root}/dashboard/view.toml`;
+		const owner = `${root}/.owners/dashboard.toml`;
+		fs.set(manifest, encode('view'));
+		fs.set(owner, encode('owner'));
+		expect((await capture())?.supportingFiles).toEqual(
+			new Map([
+				[manifest, encode('view')],
+				[owner, encode('owner')],
+			]),
+		);
+	});
+
+	it('rejects discovery when the first Studio view appears between listings', async () => {
+		const { notebooks } = env;
+		const { instance, fs } = makeFsSandbox();
+		const list = instance.listFiles.bind(instance);
+		instance.listFiles = async (...args) => {
+			const first = await list(...args);
+			fs.set(`${root}/dashboard/view.toml`, encode('new'));
+			return first;
+		};
+		const token = await notebooks.beginSessionCapture(pid, nid);
+		await expect(captureViews(instance, token, root)).rejects.toThrow(/changed during capture/);
+	});
+
 	it.each(['missing file', 'truncated file', 'same-size corruption', 'missing manifest'] as const)(
 		'repairs a %s on unchanged capture',
 		async (damage) => {
@@ -218,19 +292,35 @@ describe('versioned supporting files', () => {
 			if (damage === 'truncated file') await bucket.put(key, '');
 			if (damage === 'same-size corruption') await bucket.put(key, 'X');
 			if (damage === 'missing manifest') await bucket.delete(old.workspaceManifest);
-			const { instance } = makeFsSandbox({ files: { [view]: 'A' } });
-			const captured = await captureSupportingFiles(
-				instance,
-				bucket,
-				'/workspace',
-				token,
-				notebooks.workspace.limits,
-			);
+			const { instance } = makeFsSandbox({
+				files: { [view]: 'A', [`${root}/tmp/CACHEDIR.TAG`]: '' },
+			});
+			const captured = await captureViews(instance, token);
 			await notebooks.commitSession(pid, nid, { code, ...captured }, ACTOR, token);
 			expect((await version()).workspaceFile(view)).not.toBe(key);
 			expect(await read()).toEqual(encode('A'));
 		},
 	);
+
+	it('refuses a new cache tag that would silently delete a saved view', async () => {
+		await track();
+		const { notebooks, bucket } = env;
+		const nested = `${root}/dashboard/view.toml`;
+		await notebooks.workspace.write(pid, nid, nested, encode('saved'), ACTOR);
+		const token = await notebooks.beginSessionCapture(pid, nid);
+		const { instance } = makeFsSandbox({
+			files: { [view]: 'A', [nested]: 'saved', [`${root}/dashboard/CACHEDIR.TAG`]: '' },
+		});
+		const capture = async () => {
+			const captured = await captureViews(instance, token);
+			return notebooks.commitSession(pid, nid, { code, ...captured }, ACTOR, token);
+		};
+		await expect(capture()).rejects.toThrow(/CACHEDIR.TAG/);
+		expect(await read(nested)).toEqual(encode('saved'));
+		await bucket.delete((await version()).workspaceManifest);
+		await expect(capture()).rejects.toThrow(/Missing versioned file manifest/);
+		expect((await source()).current_version_id).toBe(token.source.current_version_id);
+	});
 
 	it('does not acknowledge reuse when storage verification fails', async () => {
 		await track();
@@ -248,11 +338,10 @@ describe('versioned supporting files', () => {
 
 	it('ignores unsupported filenames outside the selected tree', async () => {
 		await track();
-		const { notebooks, bucket } = env;
+		const { notebooks } = env;
 		const { instance, fs } = makeFsSandbox({ files: { [view]: 'A', 'tmp/bad\\name': 'ignored' } });
 		const token = await notebooks.beginSessionCapture(pid, nid);
-		const capture = () =>
-			captureSupportingFiles(instance, bucket, '/workspace', token, notebooks.workspace.limits);
+		const capture = () => captureViews(instance, token);
 		expect((await capture())?.supportingFiles).toEqual(new Map([[view, encode('A')]]));
 		fs.set(`${root}/bad\\name`, encode('B'));
 		await expect(capture()).rejects.toThrow(/Unsafe/);
@@ -359,7 +448,7 @@ describe('versioned supporting files', () => {
 		'fails capture on %s input',
 		async (reason) => {
 			await track();
-			const { notebooks, bucket } = env;
+			const { notebooks } = env;
 			const { instance, fs } = makeFsSandbox({ files: { [view]: 'A' } });
 			const list = instance.listFiles.bind(instance);
 			let attempts = 0;
@@ -379,7 +468,6 @@ describe('versioned supporting files', () => {
 			await expect(
 				captureSupportingFiles(
 					instance,
-					bucket,
 					'/workspace',
 					await notebooks.beginSessionCapture(pid, nid),
 					limits,

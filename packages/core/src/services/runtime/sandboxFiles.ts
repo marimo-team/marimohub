@@ -5,7 +5,6 @@ import {
 	verifySupportingBytes,
 	checkSupportingSizes,
 	excludedSupportingPath,
-	readSupportingManifest,
 	underRoot,
 } from '../content/supportingFiles';
 import { currentPublication } from '../content/localPublication';
@@ -606,30 +605,29 @@ async function readWorkspaceBatch(
 	});
 }
 
+// Studio stages writes and renames beside their targets, including whole view directories.
+const STUDIO_TEMPORARY_PATH = /(?:^|\/)\.marimo-studio-(?:stage|aside|write)-[0-9a-f]{32}(?:\/|$)/;
+
 export async function captureSupportingFiles(
 	sandbox: SandboxInstance,
-	bucket: Bucket,
 	workingDir: string,
 	token: LocalPublicationToken,
 	limits: WorkspaceLimits,
 	progress?: () => Promise<void> | void,
 	studioRoot?: string,
 ) {
-	const descriptor = currentPublication(token.source)?.supporting;
-	const previousRoots = descriptor?.roots ?? [];
+	const previousRoots = currentPublication(token.source)?.supporting?.roots ?? [];
 	if (previousRoots.length === 0 && !studioRoot) return;
 	let roots = previousRoots;
-	const version = paths
-		.project(token.projectId)
-		.notebook(token.notebookId)
-		.version(token.source.current_version_id);
-	let previous: WorkspaceManifestEntry[] | undefined;
+	const cacheRoots = new Set<string>();
 	const captured = new Map<string, Uint8Array>();
 	// Other sandbox processes can still edit a file while marimo is paused, including same-size rewrites.
 	for (const verify of [false, true]) {
 		const listed = await sharedWorkspaceListing(sandbox, workingDir)();
 		if (!listed.success) throw new Error(`Versioned file listing failed: ${listed.error.code}`);
 		const { files, isTaggedCache, taggedRoots } = taggedCaches(listed.files);
+		const eligible = (path: string) =>
+			!isTaggedCache(path) && !excludedSupportingPath(path) && !STUDIO_TEMPORARY_PATH.test(path);
 		// A project-wide integration must not claim a directory just because its name matches.
 		if (studioRoot && !underRoot(studioRoot, previousRoots)) {
 			const prefix = `${studioRoot}/`;
@@ -638,18 +636,17 @@ export async function captureSupportingFiles(
 					type === 'file' &&
 					path.startsWith(prefix) &&
 					/^[^/]+\/view\.toml$/.test(path.slice(prefix.length)) &&
-					!isTaggedCache(path) &&
-					!excludedSupportingPath(path),
+					eligible(path),
 			);
 			if (verify && hasView !== roots.includes(studioRoot))
 				throw new Error('Studio views changed during capture');
-			if (hasView)
+			if (hasView && !verify)
 				roots = validateRoots(
-					[...previousRoots, studioRoot],
+					[...previousRoots.filter((root) => !root.startsWith(prefix)), studioRoot],
 					token.source.entry_notebook ?? DEFAULT_LOCAL_ENTRY_NOTEBOOK,
 				);
 		}
-		if (roots.length === 0) return;
+		if (roots.length === 0) continue;
 		for (const file of listed.files) {
 			const path = file.relativePath;
 			const ancestor = containsRoot(path, roots);
@@ -661,17 +658,13 @@ export async function captureSupportingFiles(
 			)
 				throw new Error(`Unsafe entry in versioned folder: ${path}`);
 		}
-		// Only nested cache tags need the old inventory to guard against hidden deletions.
-		if (taggedRoots.some((path) => underRoot(path, roots)))
-			previous ??= await readSupportingManifest(bucket, version, descriptor);
-		if (roots.some(isTaggedCache) || previous?.some((file) => isTaggedCache(file.path)))
+		if (roots.some(isTaggedCache) || previousRoots.some(isTaggedCache))
 			throw new Error('CACHEDIR.TAG would hide versioned files');
+		for (const path of taggedRoots) {
+			if (underRoot(path, previousRoots)) cacheRoots.add(path);
+		}
 		const selected = files.filter(
-			({ type, relativePath: path }) =>
-				type === 'file' &&
-				underRoot(path, roots) &&
-				!isTaggedCache(path) &&
-				!excludedSupportingPath(path),
+			({ type, relativePath: path }) => type === 'file' && underRoot(path, roots) && eligible(path),
 		);
 		checkSupportingSizes(selected, limits);
 		if (verify && captured.size !== selected.length)
@@ -694,7 +687,12 @@ export async function captureSupportingFiles(
 			},
 		});
 	}
-	return { supportingFiles: captured, supportingRoots: roots };
+	if (roots.length === 0) return;
+	return {
+		supportingFiles: captured,
+		supportingRoots: roots,
+		supportingCacheRoots: [...cacheRoots],
+	};
 }
 
 export class WorkspaceCaptureError extends Error {

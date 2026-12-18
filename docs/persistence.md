@@ -28,7 +28,7 @@ Once Hub finds a view, it versions the entire view folder, including hidden file
 
 View edits and deletions create versions even when the code stays the same. Apps, jobs and duplicates use the saved files. Restoring a version replaces the folders it tracked and leaves folders added later alone.
 
-[Workspace limits](./editor-sessions.md#workspace-limits) apply, with a combined 64 MiB cap across up to 16 non-overlapping view folders. Hub skips caches, `.git`, `__marimo__` and directories containing `CACHEDIR.TAG`. A symlink or a cache tag hiding tracked files blocks the save.
+[Workspace limits](./editor-sessions.md#workspace-limits) apply, with a combined 64 MiB cap across up to 16 non-overlapping view folders. Hub skips Studio’s temporary files, caches, `.git`, `__marimo__` and directories containing `CACHEDIR.TAG`. A symlink or a cache tag hiding tracked files blocks the save.
 
 ### Workspace saves
 

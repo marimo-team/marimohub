@@ -2231,7 +2231,6 @@ export class SandboxProvisioner {
 			}
 			const supporting = await captureSupportingFiles(
 				sandbox,
-				bucket,
 				opts?.supportingWorkspaceDir ?? mountPath,
 				token,
 				notebooks.workspace.limits,
