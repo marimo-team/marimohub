@@ -7,6 +7,7 @@ import {
 	excludedSupportingPath,
 	underRoot,
 } from '../content/supportingFiles';
+import { studioViewRoot } from '../integrations/kinds/marimoStudio';
 import { currentPublication } from '../content/localPublication';
 import type { WorkspaceManifestEntry } from '../content/workspaceManifest';
 import { runWorkspaceCapturePipeline, WORKSPACE_BATCH_BYTES } from './workspaceCapturePipeline';
@@ -605,6 +606,25 @@ async function readWorkspaceBatch(
 	});
 }
 
+async function readStudioProject(
+	sandbox: SandboxInstance,
+	workingDir: string,
+	files: readonly FileInfo[],
+	path: string,
+) {
+	const file = files.find((file) => file.relativePath === path);
+	if (!file || file.type === 'directory') return;
+	if (
+		file.type !== 'file' ||
+		!Number.isSafeInteger(file.size) ||
+		file.size < 0 ||
+		file.size > MAX_ARTIFACT_BYTES
+	)
+		throw new Error(`Unsafe Studio project file: ${path}`);
+	const [bytes] = await readWorkspaceBatch(sandbox, workingDir, [file]);
+	return new TextDecoder().decode(bytes);
+}
+
 // Studio stages writes and renames beside their targets, including whole view directories.
 const STUDIO_TEMPORARY_PATH = /(?:^|\/)\.marimo-studio-(?:stage|aside|write)-[0-9a-f]{32}(?:\/|$)/;
 
@@ -614,10 +634,12 @@ export async function captureSupportingFiles(
 	token: LocalPublicationToken,
 	limits: WorkspaceLimits,
 	progress?: () => Promise<void> | void,
-	studioRoot?: string,
+	studio?: Pick<SessionArtifacts, 'code' | 'deps'>,
 ) {
+	const entry = token.source.entry_notebook ?? DEFAULT_LOCAL_ENTRY_NOTEBOOK;
+	let discovered: string | undefined;
 	const previousRoots = currentPublication(token.source)?.supporting?.roots ?? [];
-	if (previousRoots.length === 0 && !studioRoot) return;
+	if (previousRoots.length === 0 && studio?.code === undefined) return;
 	let roots = previousRoots;
 	const cacheRoots = new Set<string>();
 	const captured = new Map<string, Uint8Array>();
@@ -626,6 +648,15 @@ export async function captureSupportingFiles(
 		const listed = await sharedWorkspaceListing(sandbox, workingDir)();
 		if (!listed.success) throw new Error(`Versioned file listing failed: ${listed.error.code}`);
 		const { files, isTaggedCache, taggedRoots } = taggedCaches(listed.files);
+		const studioRoot =
+			studio?.code === undefined
+				? undefined
+				: await studioViewRoot(entry, studio.code, studio.deps, (path) =>
+						readStudioProject(sandbox, workingDir, files, path),
+					);
+		if (verify && studioRoot !== discovered)
+			throw new Error('Studio configuration changed during capture');
+		discovered = studioRoot;
 		const eligible = (path: string) =>
 			!isTaggedCache(path) && !excludedSupportingPath(path) && !STUDIO_TEMPORARY_PATH.test(path);
 		// A project-wide integration must not claim a directory just because its name matches.
@@ -643,7 +674,7 @@ export async function captureSupportingFiles(
 			if (hasView && !verify)
 				roots = validateRoots(
 					[...previousRoots.filter((root) => !root.startsWith(prefix)), studioRoot],
-					token.source.entry_notebook ?? DEFAULT_LOCAL_ENTRY_NOTEBOOK,
+					entry,
 				);
 		}
 		if (roots.length === 0) continue;
@@ -770,6 +801,7 @@ export async function captureWorkspace(
 	}>,
 	progress?: () => Promise<void> | void,
 	versionedPaths?: readonly string[],
+	overlaySizes?: ReadonlyMap<string, number>,
 ): Promise<void> {
 	const limits = validateWorkspaceLimits(configuredLimits);
 	if (!supportsBoundedReads(sandbox)) {
@@ -793,6 +825,7 @@ export async function captureWorkspace(
 				if (
 					rel &&
 					!underRoot(rel, versionedPaths) &&
+					!containsRoot(rel, versionedPaths) &&
 					rel !== excludedHtml &&
 					!isMirrorProtected(rel, entryNotebook)
 				)
@@ -845,6 +878,31 @@ export async function captureWorkspace(
 				: 'captureWorkspace: the workspace root contains CACHEDIR.TAG; skipping every runtime file and removing their stored copies',
 		);
 	}
+	if (!required && versionedPaths && !overlaySizes)
+		throw new Error('Missing published workspace sizes');
+	const existing = new Map<string, BucketObject>();
+	// Incomplete best-effort captures retain the old mirror. Reserve it until cleanup succeeds.
+	const reserved = new Map(overlaySizes);
+	for await (const page of workspacePages(bucket, nb.workspacePrefix)) {
+		for (const object of page.objects) {
+			const rel = object.key.slice(nb.workspacePrefix.length);
+			if (underRoot(rel, versionedPaths) || containsRoot(rel, versionedPaths)) continue;
+			existing.set(object.key, object);
+			if (
+				overlaySizes &&
+				!isRootSourceFile(rel, entryNotebook) &&
+				workspaceDirectoryFromMarkerPath(rel) === null
+			)
+				reserved.set(rel, Math.max(reserved.get(rel) ?? 0, object.size));
+		}
+	}
+	let totalFiles = reserved.size;
+	let totalBytes = 0;
+	for (const size of reserved.values()) totalBytes += size;
+	const growth = ({ relativePath, size }: FileInfo) => {
+		const prior = reserved.get(relativePath);
+		return { count: prior === undefined ? 1 : 0, bytes: Math.max(0, size - (prior ?? 0)) };
+	};
 	const present = new Set<string>();
 	let skippedGit = false;
 
@@ -854,12 +912,18 @@ export async function captureWorkspace(
 	const candidates: { file: FileInfo; tier: number }[] = [];
 	const gitGroups = new Map<
 		string,
-		{ files: FileInfo[]; directoryMarkers: string[]; bytes: number; fitsPerFileCap: boolean }
+		{
+			files: FileInfo[];
+			directoryMarkers: string[];
+			count: number;
+			bytes: number;
+			fitsPerFileCap: boolean;
+		}
 	>();
 	const gitGroupFor = (group: string) => {
 		let entry = gitGroups.get(group);
 		if (!entry) {
-			entry = { files: [], directoryMarkers: [], bytes: 0, fitsPerFileCap: true };
+			entry = { files: [], directoryMarkers: [], count: 0, bytes: 0, fitsPerFileCap: true };
 			gitGroups.set(group, entry);
 		}
 		return entry;
@@ -887,7 +951,9 @@ export async function captureWorkspace(
 		if (group !== null) {
 			const entry = gitGroupFor(group);
 			entry.files.push(file);
-			entry.bytes += file.size;
+			const delta = growth(file);
+			entry.bytes += delta.bytes;
+			entry.count += delta.count;
 			if (file.size > limits.maxFileBytes) entry.fitsPerFileCap = false;
 			continue;
 		}
@@ -896,10 +962,10 @@ export async function captureWorkspace(
 	// Stable sort keeps listing order within a tier.
 	candidates.sort((left, right) => left.tier - right.tier);
 
-	let totalBytes = 0;
 	for (const { file } of candidates) {
 		const { relativePath: rel, size } = file;
-		if (selected.length >= limits.maxFiles) {
+		const delta = growth(file);
+		if (totalFiles + delta.count > limits.maxFiles) {
 			console.warn(
 				`captureWorkspace: file count cap (${limits.maxFiles}) reached; skipping ${rel}`,
 			);
@@ -911,14 +977,15 @@ export async function captureWorkspace(
 			);
 			continue;
 		}
-		if (totalBytes + size > limits.maxTotalBytes) {
+		if (totalBytes + delta.bytes > limits.maxTotalBytes) {
 			console.warn(
 				`captureWorkspace: total-byte cap (${limits.maxTotalBytes}) would be exceeded; skipping ${rel} (${size} bytes)`,
 			);
 			continue;
 		}
 		selected.push(file);
-		totalBytes += size;
+		totalFiles += delta.count;
+		totalBytes += delta.bytes;
 	}
 
 	// Root repository first, then nested ones in listing order.
@@ -928,11 +995,12 @@ export async function captureWorkspace(
 	for (const [group, entry] of orderedGitGroups) {
 		if (
 			entry.fitsPerFileCap &&
-			selected.length + entry.files.length <= limits.maxFiles &&
+			totalFiles + entry.count <= limits.maxFiles &&
 			totalBytes + entry.bytes <= limits.maxTotalBytes
 		) {
 			selected.push(...entry.files);
 			directoryMarkers.push(...entry.directoryMarkers);
+			totalFiles += entry.count;
 			totalBytes += entry.bytes;
 		} else {
 			// A stale but complete repository beats a deleted one, so the stored
@@ -977,13 +1045,8 @@ export async function captureWorkspace(
 		}
 	}
 	// Protected stored files survive cleanup even when absent from the paused sandbox.
-	const existing = new Map<string, BucketObject>();
-	for await (const page of workspacePages(bucket, nb.workspacePrefix)) {
-		for (const object of page.objects) {
-			const { key, size } = object;
-			if (underRoot(key.slice(nb.workspacePrefix.length), versionedPaths)) continue;
-			existing.set(key, object);
-			if (!budget) continue;
+	if (budget) {
+		for (const { key, size } of existing.values()) {
 			const rel = key.slice(nb.workspacePrefix.length);
 			if (
 				(rel === excludedHtml || isRegenerableArtifactPath(rel)) &&
@@ -1064,7 +1127,7 @@ export async function captureWorkspace(
 					const result = await readBoundedBytes(
 						sandbox,
 						`${workingDir}/${rel}`,
-						Math.min(readLimit, limits.maxTotalBytes - capturedBytes),
+						Math.min(readLimit, overlaySizes ? size : limits.maxTotalBytes - capturedBytes),
 					);
 					if (
 						!result?.success ||

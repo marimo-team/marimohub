@@ -24,18 +24,33 @@ function studioConfig(toml?: string) {
 	}
 }
 
-export function studioViewRoot(entryNotebook: string, code: string, deps?: string) {
+export async function studioViewRoot(
+	entryNotebook: string,
+	code: string,
+	deps?: string,
+	readProject?: (path: string) => Promise<string | undefined>,
+) {
 	const dir = entryNotebook.slice(0, entryNotebook.lastIndexOf('/') + 1);
 	const inline = studioConfig(inlineScriptToml(code));
-	const project = studioConfig(deps);
-	const fromProject = !inline && relativePath(project?.notebook) === entryNotebook;
-	const custom = (fromProject ? project : inline)?.view_root;
+	let base = dir;
+	let custom = inline?.view_root;
+	if (!inline) {
+		while (true) {
+			const project = studioConfig(base ? await readProject?.(`${base}pyproject.toml`) : deps);
+			if (relativePath(project?.notebook) === entryNotebook.slice(base.length)) {
+				custom = project?.view_root;
+				break;
+			}
+			if (!base) break;
+			base = base.slice(0, base.lastIndexOf('/', base.length - 2) + 1);
+		}
+	}
 	if (custom === undefined) {
 		const stem = entryNotebook.slice(dir.length).replace(/\.[^.]+$/, '');
 		return `${dir}studio/${stem}`;
 	}
 	const path = relativePath(custom);
-	return path && (fromProject ? path : `${dir}${path}`);
+	return path && `${base}${path}`;
 }
 
 export const marimoStudio = defineIntegration({

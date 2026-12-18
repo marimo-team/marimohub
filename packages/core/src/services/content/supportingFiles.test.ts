@@ -91,7 +91,12 @@ describe('versioned supporting files', () => {
 			token,
 			env.notebooks.workspace.limits,
 			undefined,
-			studioRoot,
+			studioRoot
+				? {
+						code,
+						deps: `[tool.marimo-studio]\nnotebook = "src/report.py"\nview_root = "${studioRoot}"`,
+					}
+				: undefined,
 		);
 	}
 
@@ -103,6 +108,22 @@ describe('versioned supporting files', () => {
 			ACTOR,
 		);
 	}
+
+	it.each(['studio', 'studio/notebook'])(
+		'refuses to publish over the stored file %s',
+		async (file) => {
+			const { notebooks } = env;
+			await notebooks.workspace.write(pid, nid, file, encode('keep'), ACTOR);
+			const token = await notebooks.beginSessionCapture(pid, nid);
+			const { instance } = makeFsSandbox({ files: { 'studio/notebook/dashboard/view.toml': '' } });
+			const captured = await captureViews(instance, token, 'studio/notebook');
+			await expect(
+				notebooks.commitSession(pid, nid, { code, ...captured }, ACTOR, token),
+			).rejects.toThrow(/conflict/i);
+			expect((await source()).current_version_id).toBe(token.source.current_version_id);
+			expect(await read(file)).toEqual(encode('keep'));
+		},
+	);
 
 	it('versions folder additions once and refuses to drop a folder', async () => {
 		await track();
@@ -265,6 +286,28 @@ describe('versioned supporting files', () => {
 				[owner, encode('owner')],
 			]),
 		);
+	});
+
+	it('does not publish a view from a project that changed roots mid-capture', async () => {
+		const { notebooks } = env;
+		const project = 'src/pyproject.toml';
+		const config = (folder: string) =>
+			`[tool.marimo-studio]\nnotebook = "report.py"\nview_root = "${folder}"`;
+		const { instance, fs } = makeFsSandbox({
+			files: { [project]: config('views'), 'src/views/dashboard/view.toml': 'view' },
+		});
+		const list = instance.listFiles.bind(instance);
+		let attempts = 0;
+		instance.listFiles = async (...args) => {
+			if (++attempts === 2) fs.set(project, encode(config('other')));
+			return list(...args);
+		};
+		const token = await notebooks.beginSessionCapture(pid, nid);
+		await expect(
+			captureSupportingFiles(instance, '/workspace', token, notebooks.workspace.limits, undefined, {
+				code,
+			}),
+		).rejects.toThrow(/Studio configuration changed/);
 	});
 
 	it('rejects discovery when the first Studio view appears between listings', async () => {

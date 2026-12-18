@@ -669,6 +669,45 @@ describe('capture failure diagnostics and recovery', () => {
 	);
 
 	it.each([
+		{ maxFiles: 3, maxTotalBytes: 30, saved: false },
+		{ maxFiles: 4, maxTotalBytes: 21, saved: false },
+		{ maxFiles: 4, maxTotalBytes: 22, saved: true },
+		{ maxFiles: 4, maxTotalBytes: 22, replace: true, saved: true },
+		{ maxFiles: 4, maxTotalBytes: 30, existing: true, saved: false },
+		{ maxFiles: 5, maxTotalBytes: 24, existing: true, saved: false },
+		{ maxFiles: 5, maxTotalBytes: 24, session: true, saved: true },
+	])(
+		'reserves the published Studio overlay during best-effort capture (%o)',
+		async ({ maxFiles, maxTotalBytes, saved, existing, session, replace }) => {
+			const f = await coordinatorFixture();
+			f.session.integrations = [
+				{ kind: 'marimo_studio', name: 'studio', version: 1, id: createIntegrationId() },
+			];
+			const encode = (value: string) => new TextEncoder().encode(value);
+			f.fs.set('pyproject.toml', encode('[project]'));
+			f.fs.set('studio/notebook/dashboard/view.toml', encode('view'));
+			if (session) f.fs.set('__marimo__/session/notebook.py.json', encode('{}'));
+			if (existing) await f.bucket.put(f.nb.workspaceFile('old.bin'), 'old');
+			if (replace) await f.bucket.put(f.nb.workspaceFile('data.csv'), '0');
+			const { notebooks } = createServices(f.bucket, undefined, {
+				workspaceLimits: { maxFileBytes: 20, maxFiles, maxTotalBytes },
+			});
+			const coordinator = new SessionCaptureCoordinator({
+				...f,
+				notebooks,
+				compute: fakeComputeFrom(f.instance),
+				persistWorkspace: 'workspace',
+			});
+			const result = await coordinator.capture(f.session, f.instance);
+			expect(result.critical.status).toBe('durable');
+			expect(result.workspace.status).toBe('captured');
+			expect(await (await f.bucket.get(f.nb.workspaceFile('data.csv')))?.text()).toBe(
+				saved ? '1' : undefined,
+			);
+		},
+	);
+
+	it.each([
 		{ maxFiles: 3, maxTotalBytes: 20, status: 'failed' },
 		{ maxFiles: 4, maxTotalBytes: 19, status: 'failed' },
 		{ maxFiles: 4, maxTotalBytes: 20, status: 'captured' },

@@ -22,7 +22,7 @@ Re-enable snapshots to access retained copies. Source saves, session recovery, m
 
 ### Studio views
 
-With the [Studio integration](./integrations.md#marimo-studio-experimental) enabled, local editors automatically save Studio views in both persistence modes. For `notebook.py`, Hub looks for `studio/notebook/<view>/view.toml`. A custom `view_root` in the notebook’s script metadata or the workspace’s `pyproject.toml` overrides the default.
+With the [Studio integration](./integrations.md#marimo-studio-experimental) enabled, local editors automatically save Studio views in both persistence modes. For `notebook.py`, Hub looks for `studio/notebook/<view>/view.toml`. Set `view_root` in the notebook’s script metadata or a `pyproject.toml` to override the default. Hub searches from the notebook’s directory up to the workspace root and uses the nearest `[tool.marimo-studio]` table whose `notebook` matches the entry file. Paths are relative to the file that declares them.
 
 Once Hub finds a view, it versions the entire view folder, including hidden files. **Readers can access those files.** Keep credentials elsewhere. Changing `view_root` or disabling Studio leaves previously tracked folders in version history and future saves.
 

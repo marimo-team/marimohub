@@ -254,6 +254,9 @@ export class SessionCaptureCoordinator {
 									undefined,
 									progress,
 									result.versionedPaths ?? publication?.supporting?.roots,
+									result.critical.status === 'durable'
+										? result.critical.publication.overlaySizes
+										: undefined,
 								),
 						),
 					);

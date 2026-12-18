@@ -1227,6 +1227,8 @@ export class NotebookWorkspaceService {
 		for await (const page of workspacePages(this.bucket, prefix)) {
 			for (const object of page.objects) {
 				const path = object.key.slice(context.prefix.length);
+				if ('sourceSizes' in context && containsRoot(path, context.versionedPaths))
+					throw new ConflictError(`Workspace file conflicts with versioned folder: ${path}`);
 				if (underRoot(path, context.versionedPaths)) continue;
 				visit(path, budgetedSize(session, path, published.get(path) ?? object.size));
 				if (path === session?.path) missingSession = undefined;
@@ -1280,6 +1282,9 @@ export class NotebookWorkspaceService {
 			0,
 			0,
 		);
+		if (sessionBytes !== undefined)
+			sourceSizes.set(workspaceArtifactPaths(entry).session, sessionBytes);
+		return sourceSizes;
 	}
 
 	private async assertWriteCapacity(

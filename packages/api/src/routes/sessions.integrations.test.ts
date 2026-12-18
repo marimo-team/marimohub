@@ -443,6 +443,47 @@ describe('Session provisioning with integrations', () => {
 			},
 		);
 
+		it.each(['src/nested', 'src'])(
+			'resolves a matching project in %s from the paused workspace',
+			async (directory) => {
+				const { notebooks } = createServices(bucket);
+				const entry = 'src/nested/report.py';
+				const notebook = await notebooks.createNotebook(
+					pid,
+					{ ...notebookInput, entry_notebook: entry },
+					ACTOR,
+				);
+				const editor = await start({}, notebook.id);
+				const fs = prepareCapture(editor.instance);
+				const encode = (value: string) => new TextEncoder().encode(value);
+				fs.set(entry, encode(notebookInput.code));
+				fs.set(
+					'pyproject.toml',
+					encode(`[tool.marimo-studio]\nnotebook = "${entry}"\nview_root = "other"`),
+				);
+				fs.set('src/nested/pyproject.toml', encode('[tool.marimo-studio]\nnotebook = "other.py"'));
+				fs.set(
+					`${directory}/pyproject.toml`,
+					encode(
+						`[tool.marimo-studio]\nnotebook = "${entry.slice(directory.length + 1)}"\nview_root = "views"`,
+					),
+				);
+				const root = `${directory}/views`;
+				fs.set(`${root}/chart/view.toml`, encode('view'));
+				fs.set('other/chart/view.toml', encode('other'));
+				await expectOk(await editor.request('DELETE', editor.stop));
+				const source = await notebooks.getNotebookSource(pid, notebook.id);
+				expect(currentPublication(source)?.supporting?.roots).toEqual([root]);
+				const app = await start({}, notebook.id, 'app');
+				expect(app.calls.writeFile).toContainEqual(
+					expect.objectContaining({
+						path: `/workspace/${root}/chart/view.toml`,
+						content: encode('view'),
+					}),
+				);
+			},
+		);
+
 		it('discovers a custom view_root from edits made during the same session', async () => {
 			const editor = await start();
 			const fs = prepareCapture(editor.instance);

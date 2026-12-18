@@ -1,4 +1,3 @@
-import { studioViewRoot } from '../integrations/kinds/marimoStudio';
 import { asRecord } from '../../internal/validation';
 import type { RuntimeCheckpoint } from './runtimeCapture';
 import { CaptureTelemetry } from '../../internal/captureTelemetry';
@@ -2235,9 +2234,7 @@ export class SandboxProvisioner {
 				token,
 				notebooks.workspace.limits,
 				opts?.workspaceProgress,
-				opts?.studio && artifacts.code !== undefined
-					? studioViewRoot(policy.entryNotebook, artifacts.code, artifacts.deps)
-					: undefined,
+				opts?.studio ? artifacts : undefined,
 			);
 			versionedPaths = supporting?.supportingRoots;
 			return { token, artifacts: { ...artifacts, ...supporting }, verified };
@@ -2300,8 +2297,9 @@ export class SandboxProvisioner {
 			},
 			async workspace() {
 				if (opts?.includeWorkspace === false) return;
-				if (opts?.studio) await checkpoint;
+				if (opts?.studio || versionedPaths) await checkpoint;
 				const required = opts?.requiredWorkspaceDir !== undefined;
+				const published = !required && versionedPaths ? await this.$.commit : undefined;
 				const workspaceCheckpoint = async () => {
 					const { token, artifacts } = await checkpoint;
 					const previous = currentPublication(token.source)?.session_snapshot;
@@ -2336,6 +2334,7 @@ export class SandboxProvisioner {
 								required ? workspaceCheckpoint : undefined,
 								progress,
 								versionedPaths,
+								published?.status === 'durable' ? published.publication.overlaySizes : undefined,
 							),
 					),
 				);

@@ -30,29 +30,31 @@ describe('Studio view discovery', () => {
 	const inline =
 		'# /// script\r\n# [tool.marimo-studio]\r\n# view_root = "./reports/"\r\n# ///\r\n';
 	const project = '[tool.marimo-studio]\nnotebook = "src/report.v2.py"\nview_root = "views"';
-	it('resolves each root relative to its configuration file', () => {
-		expect(studioViewRoot(entry, '')).toBe('src/studio/report.v2');
-		expect(studioViewRoot(entry, inline)).toBe('src/reports');
-		expect(studioViewRoot(entry, '', project)).toBe('views');
-		expect(studioViewRoot('other.py', '', project)).toBe('studio/other');
+	it('resolves each root relative to its configuration file', async () => {
+		expect(await studioViewRoot(entry, '')).toBe('src/studio/report.v2');
+		expect(await studioViewRoot(entry, inline)).toBe('src/reports');
+		expect(await studioViewRoot(entry, '', project)).toBe('views');
+		expect(await studioViewRoot('other.py', '', project)).toBe('studio/other');
 	});
 
-	it('reads Studio metadata when a comment has no space after the hash', () => {
+	it('reads Studio metadata when a comment has no space after the hash', async () => {
 		const script = '# /// script\n#[tool.marimo-studio]\n#view_root = "reports"\n# ///';
-		expect(studioViewRoot(entry, script)).toBe('src/reports');
+		expect(await studioViewRoot(entry, script)).toBe('src/reports');
 	});
 
 	it.each(['.', '../outside', '/absolute', '~/.config', 'a\\b'])(
 		'rejects unsafe view_root %s',
-		(path) => {
+		async (path) => {
 			const metadata = `# /// script\n# [tool.marimo-studio]\n# view_root = '${path}'\n# ///`;
-			expect(studioViewRoot(entry, metadata)).toBeUndefined();
+			expect(await studioViewRoot(entry, metadata)).toBeUndefined();
 		},
 	);
 
-	it('does not treat ordinary comments or incomplete metadata as a custom path', () => {
-		expect(studioViewRoot(entry, inline.replace('# /// script', ''))).toBe('src/studio/report.v2');
-		expect(studioViewRoot(entry, inline.replace('"./reports/"', '"incomplete'))).toBe(
+	it('does not treat ordinary comments or incomplete metadata as a custom path', async () => {
+		expect(await studioViewRoot(entry, inline.replace('# /// script', ''))).toBe(
+			'src/studio/report.v2',
+		);
+		expect(await studioViewRoot(entry, inline.replace('"./reports/"', '"incomplete'))).toBe(
 			'src/studio/report.v2',
 		);
 	});

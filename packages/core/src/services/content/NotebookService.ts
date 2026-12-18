@@ -255,6 +255,7 @@ export interface CapturePublicationAuthority {
 	stopLease?: { attemptId: string; leaseId: string };
 }
 export interface CommitSessionResult {
+	overlaySizes?: ReadonlyMap<string, number>;
 	captureAcknowledgedAt?: string;
 	/** The version the artifacts were attached to (new or the reused current one). */
 	versionId: VersionId;
@@ -1669,8 +1670,9 @@ export class NotebookService {
 		const versionId = changed ? createVersionId() : source.current_version_id;
 		const ver = nb.version(versionId);
 		const previous = changed ? undefined : currentCapture;
-		if (tree)
-			await this.workspace.assertSourceCapacity(
+		const overlaySizes =
+			tree &&
+			(await this.workspace.assertSourceCapacity(
 				nb.workspaceAt(token.workspaceGeneration).workspacePrefix,
 				localEntryNotebook(source),
 				byteLength(code),
@@ -1682,7 +1684,7 @@ export class NotebookService {
 							? previous?.session_snapshot?.size_bytes
 							: byteLength(input.session),
 				},
-			);
+			));
 
 		const now = new Date().toISOString();
 		const captureId = crypto.randomUUID();
@@ -1816,6 +1818,7 @@ export class NotebookService {
 		return {
 			versionId,
 			newVersion: changed,
+			...(overlaySizes ? { overlaySizes } : {}),
 			...(authority ? { captureAcknowledgedAt: now } : {}),
 			capturedHtml,
 			capturedSession: input.session !== undefined,
