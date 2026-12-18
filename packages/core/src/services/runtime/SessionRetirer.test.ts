@@ -1412,6 +1412,21 @@ describe('SessionRetirer', () => {
 		expect((await sessions.getSession(projectId, session.session_id)).status).toBe('terminating');
 	});
 
+	it('skips provider snapshots when the final capture versions Studio files', async () => {
+		const { instance, calls } = makeFakeSandbox();
+		const compute = snapshotProvider(instance);
+		const snapshot = vi.spyOn(compute, 'captureSnapshot');
+		const session = await persistentSession();
+		await sessions.beginTerminating(projectId, session.session_id);
+		vi.spyOn(SessionCaptureCoordinator.prototype, 'capture').mockResolvedValue({
+			...captured(),
+			versionedPaths: ['studio/notebook'],
+		});
+		await retirer(compute).retire(session, { thumbnail: 'skip' });
+		expect(snapshot).not.toHaveBeenCalled();
+		expect(calls.destroy).toBe(1);
+	});
+
 	it('saves isolated notebook edits without retaining the sandbox filesystem', async () => {
 		const { instance, calls } = makeFakeSandbox();
 		const compute = snapshotProvider(instance);

@@ -7,6 +7,7 @@ Recovery uses the last successful save to the configured bucket. A lost sandbox 
 | Content                              | Persistence                                                                                  |
 | ------------------------------------ | -------------------------------------------------------------------------------------------- |
 | Notebook source and `pyproject.toml` | Saved periodically and before normal stop. Imported notebooks retain their entrypoint paths. |
+| [Studio views](#studio-views)        | The Studio integration saves views with the notebook, even when only a view changes.         |
 | HTML and session snapshots           | Saved when available. They may be stale; capture does not force a fresh export.              |
 | Generated files                      | Best effort at teardown in workspace mode. See [workspace saves](#workspace-saves).          |
 | Kernel memory                        | Not preserved. Recovery does not resume arbitrary Python objects or running computations.    |
@@ -19,12 +20,22 @@ The hub hides saved snapshots from snapshot URLs, workspace downloads, and file 
 While snapshots are disabled, moving or deleting a directory that contains one returns `409`.
 Re-enable snapshots to access retained copies. Source saves, session recovery, manual exports, and job outputs continue in either mode.
 
+### Studio views
+
+With the [Studio integration](./integrations.md#marimo-studio-experimental) enabled, local editors automatically save Studio views in both persistence modes. For `notebook.py`, Hub looks for `studio/notebook/<view>/view.toml`. Set `view_root` in the notebook’s script metadata or a `pyproject.toml` to override the default. Hub searches from the notebook’s directory up to the workspace root and uses the nearest `[tool.marimo-studio]` table whose `notebook` matches the entry file. Paths are relative to the file that declares them.
+
+Once Hub finds a view, it versions the entire view folder, including hidden files. **Readers can access those files.** Keep credentials elsewhere. Changing `view_root` or disabling Studio leaves previously tracked folders in version history and future saves.
+
+View edits and deletions create versions even when the code stays the same. Apps, jobs and duplicates use the saved files. Restoring a version replaces the folders it tracked and leaves folders added later alone.
+
+[Workspace limits](./editor-sessions.md#workspace-limits) apply, with a combined 64 MiB cap across up to 16 non-overlapping view folders. Hub skips Studio’s temporary files, caches, `.git`, `__marimo__` and directories containing `CACHEDIR.TAG`. A symlink or a cache tag hiding tracked files blocks the save.
+
 ### Workspace saves
 
 Set `MARIMOHUB_PERSIST_WORKSPACE` before starting the server.
 [Drain persistent editors](./operations.md#upgrades) before switching modes.
 
-- `source` saves only the entry notebook and `pyproject.toml`.
+- `source` saves the entry notebook, `pyproject.toml` and [tracked Studio views](#studio-views).
 - `workspace` (recommended) adds best-effort capture of other files at teardown,
   subject to [limits and exclusions](./editor-sessions.md#workspace-limits).
   Periodic saves, host protocol `/save` requests and version history exclude these files.

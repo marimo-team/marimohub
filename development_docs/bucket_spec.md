@@ -28,7 +28,7 @@ coordination records outside the content snapshot chain.
 - O(1) reads for listing projects and notebooks — no object scanning
 - Immutable snapshots give audit history for free
 - Self-describing notebooks — each notebook folder is a complete, portable unit
-- A local notebook has a latest-only workspace (§3.1.1). Git-synced workspaces belong to immutable versions.
+- Local notebooks version Studio views alongside source (§3.1.1). Git-synced workspaces belong to immutable versions.
 - Typed source pointer — `local` notebooks store source in the workspace. `git` notebooks receive pushed revisions from an external workflow.
 - Append-only audit events — one immutable object per event
 - Scales comfortably to 10 projects × 100 notebooks per project (1,000 total)
@@ -229,10 +229,10 @@ s3-bucket/
                         ├── version.json
                         ├── notebook.py         ← local source snapshot
                         ├── pyproject.toml      ← local dependency snapshot
-                        ├── workspace/          ← Git sources only: complete synced tree
+                        ├── workspace/          ← complete Git tree or selected local folders
                         ├── git/                ← pull-mode Git sources only: credential-free `.git` payload
                         ├── workspace.zip       ← optional packed startup copy of workspace + `.git`
-                        ├── workspace-manifest.json ← working-branch versions only: file sizes and SHA-256 digests
+                        ├── workspace-manifest.json ← working branches and local versioned folders
                         ├── notebook.html       ← optional snapshot (see below)
                         └── session.json        ← optional snapshot (see below)
 ```
@@ -245,6 +245,7 @@ when notebook metadata selects a generation.
 
 - Saves update this directory in place. Version pruning applies only to `versions/{vid}/` (§4.7).
 - A local workspace contains the entrypoint and `pyproject.toml`. Imported folders retain their files. With `MARIMOHUB_PERSIST_WORKSPACE=workspace`, teardown also captures runtime files for the next session (§8).
+- For local notebooks, each `source.json` publication entry can store `supporting.roots` and the SHA-256 of the sorted `versions/{vid}/workspace-manifest.json`. The manifest lists paths, sizes and SHA-256 digests for files under `versions/{vid}/workspace/`. An empty manifest represents an empty tree. Source CAS publishes these files with the entrypoint and dependencies. Workspace reads and copy-only launches ignore mutable files under the tracked roots. Version pruning reclaims the whole tree.
 - Sandbox mounts expose only the active directory. Notebook metadata and version history remain outside the mount.
 
 For a `git` source, each sync writes a complete tree under
@@ -332,9 +333,9 @@ Version rollback and pruning remove the manifest with the rest of the version.
 | `projects/{pid}/notebooks/{nid}/versions/{vid}/notebook.py`               | Python   | Immutable version snapshot of the code.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `projects/{pid}/notebooks/{nid}/versions/{vid}/pyproject.toml`            | TOML     | Dependency snapshot at time of version.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `projects/{pid}/notebooks/{nid}/versions/{vid}/version.json`              | JSON     | Version metadata: saved_at, author, message, parent_id, optional snapshot descriptors.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `projects/{pid}/notebooks/{nid}/versions/{vid}/workspace/`                | any      | Complete immutable tree from one Git sync. Present only for a `git` source version.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `projects/{pid}/notebooks/{nid}/versions/{vid}/workspace/`                | any      | Complete immutable tree from one Git sync or the tracked folders of a local version.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `projects/{pid}/notebooks/{nid}/versions/{vid}/git/`                      | any      | Immutable credential-free `.git` payload for a pull-mode source version. Restored into the sandbox workdir at provision and pruned with the enclosing version. With a `root_path`, `.git` is restored to the Git root (the configured workdir) and the workspace to `<workdir>/<root_path>`.                                                                                                                                                                                                                                                       |
-| `projects/{pid}/notebooks/{nid}/versions/{vid}/workspace-manifest.json`   | JSON     | Immutable workspace paths, byte sizes, and SHA-256 digests written by SyncedNotebookService for working-branch notebook versions only. Other versions omit it.                                                                                                                                                                                                                                                                                                                                                                                     |
+| `projects/{pid}/notebooks/{nid}/versions/{vid}/workspace-manifest.json`   | JSON     | Immutable paths, sizes and SHA-256 digests for working branches and selected local folders.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `projects/{pid}/notebooks/{nid}/versions/{vid}/workspace.zip`             | ZIP      | Optional duplicate of the final synced sandbox tree used only as a startup fast path. Pull-mode Git metadata is stored under `.git/`. Canonical reads and fallback restores continue to use `workspace/` and `git/`.                                                                                                                                                                                                                                                                                                                               |
 | `projects/{pid}/notebooks/{nid}/versions/{vid}/notebook.html`             | HTML     | **Optional.** Rendered HTML snapshot, copied from `__marimo__/notebook.html` on session teardown. Immutable once written.                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `projects/{pid}/notebooks/{nid}/versions/{vid}/session.json`              | JSON     | **Optional.** marimo session state (cell outputs), copied from `__marimo__/session/{notebook}.py.json` on teardown. Immutable.                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -1354,83 +1355,23 @@ Persisting every heartbeat is the dominant session write cost: at 50 concurrent 
 
 v1 takes the second lever: heartbeat persistence is **coalesced to at most once per 60s** per session (`SessionService.heartbeat` skips the write when the session is already `running` and its stored heartbeat is younger than the interval). This bounds writes to ~1/min/session regardless of client cadence — roughly halving the figure above at a 30s cadence — and stays well within the 5-minute expiry TTL. Moving liveness off the bucket entirely (the first lever) remains a future option.
 
-### Versioning and snapshots on teardown
+### Local editor saves and snapshots
 
-This write-back path applies to persistent sessions on local notebooks. A user
-edits the live workspace. The sandbox can mount that workspace or copy it back
-during teardown. Neither path creates an immutable version during the session.
+Periodic saves, explicit saves and normal stops use the same publication protocol.
 
-Teardown creates a version from the final local workspace. It can attach the
-optional `__marimo__/notebook.html` and
-`__marimo__/session/{notebook}.py.json` artifacts to that version.
+1. Acquire the local publication token before reading the runtime. Read the entrypoint and dependencies from the checkpoint. For editors launched with Studio, a view manifest under the default or configured view root adds that folder to the capture. While the runtime is paused, read eligible files under new and previously tracked roots and verify the listing and bytes again. Reject incomplete reads, concurrent changes and symlinks.
+2. Compare source, dependencies, tracked roots and the sorted manifest with the current version. If any changed, stage the complete new version under a fresh ID (§3.1.1). Before reusing a version, verify its manifest and files against the capture. Missing or damaged objects require a fresh version. Count the new or inherited session snapshot once against workspace limits, even when a mirror exists. HTML, session and editor page captures have separate descriptors and do not themselves create versions.
+3. Publish the version and its capture descriptors together by ETag CAS on `source.json`. Even identical captures advance the publication generation. A stale token cannot publish. A failed required save retains the editor for retry. Retention reclaims unreferenced uploads after fencing older writers.
+4. In workspace mode, teardown also mirrors eligible runtime files outside tracked folders. A mirror write cannot publish or replace versioned content.
 
-Git-synced sessions are ephemeral. They load a copy of the selected immutable
-workspace and discard all session changes. They do not create teardown
-versions or snapshots.
-
-On teardown, **before destroying the sandbox**, the service:
-
-```
-// During SandboxProvisioner.teardown, before sandbox.destroy():
-
-// 1. Always read the final notebook back (not only in the mount-fallback case),
-//    so the live workspace/notebook.py is persisted and the session's edits are captured.
-//    READ_FAILED / BACKEND_ERROR on notebook.py rejects capture so the caller can retry;
-//    NOT_FOUND logs `session_notebook_missing` and continues without code.
-read notebook.py, pyproject.toml from the sandbox workspace
-PUT projects/{pid}/notebooks/{nid}/workspace/notebook.py       // live code
-PUT projects/{pid}/notebooks/{nid}/workspace/pyproject.toml    // live deps
-
-// 2. Cut a new version IF the content changed since current_version_id
-//    (skip when unchanged, so a read-only session creates no spurious version).
-if content != current version:
-  vid = ver_{ulid}
-  PUT versions/{vid}/notebook.py
-  PUT versions/{vid}/pyproject.toml
-  PUT versions/{vid}/version.json        // message e.g. "Session edits", author = session user
-  update source.json.current_version_id = vid
-  prune to MAX_VERSIONS (§7.3)
-else:
-  vid = current_version_id
-
-// 3. Copy marimo's optional artifacts into THAT version's folder (best-effort).
-if exists __marimo__/notebook.html:
-  PUT versions/{vid}/notebook.html   Content-Type: text/html
-if exists __marimo__/session/{notebook}.py.json:
-  PUT versions/{vid}/session.json    Content-Type: application/json
-patch versions/{vid}/version.json with html_snapshot / session_snapshot descriptors (§4.7)
-
-// 4. Capture the rest of the workspace IF PERSIST_WORKSPACE=workspace (best-effort).
-//    Steps 1–2 own the root source files (notebook.py / pyproject.toml).
-//    Capture excludes those files, regenerable caches at any depth, and .git/hooks/.
-//    It includes __marimo__/ and hidden files, subject to path, file-type, and size limits.
-//    Budget order: visible files, __marimo__/, other hidden paths, then each .git/ (nested too) all-or-nothing.
-//    Step 3 separately saves only the selected HTML/session artifacts in versions/.
-if PERSIST_WORKSPACE == "workspace":
-  for each eligible runtime file under the working dir (including hidden files and __marimo__/):
-    PUT projects/{pid}/notebooks/{nid}/workspace/{path}    // binary-safe
-  delete workspace/{path} objects no longer present in the sandbox  // mirror deletes
-
-// 5. Emit notebook.update (version) + best-effort notebook.snapshot (artifacts).
-```
-
-Steps 1–2 (the version cut) own the source files and are the durable record of the session's edits; step 4 captures the rest of the working dir into `workspace/` and is covered below. The HTML/session step is a **copy, not an export** — no `marimo export` command runs; teardown only persists files marimo already wrote. This extends the `SandboxProvisioner.teardown` → `commitSession` flow (which reads `notebook.py`/`pyproject.toml` back) by routing the persist through the versioning service so a version is cut.
-
-The version cut (steps 1–2) is the **durable record of the session's edits**, so a hard failure there should surface as a teardown error. The artifact copy (step 3) is purely additive and **best-effort/non-fatal** (mirroring version pruning, §7.3): a missing or unreadable `__marimo__` file just means that version has no snapshot. Snapshots are therefore sparse — a version has one only if (a) it was cut by a torn-down session and (b) marimo produced the file — and `version.json` records which (if any) are present.
-
-> Because steps 1–3 target the **same** new version, the saved code, its rendered HTML, and the session outputs are coherent: the `notebook.html` was rendered from exactly the `notebook.py` stored beside it. This is the key reason teardown cuts the version _before_ attaching the snapshots, rather than pinning them onto a stale `current_version_id`.
+Git-synced sessions load a copy of the selected immutable workspace and discard session changes.
 
 ### Workspace persistence & restore
 
-The required `MARIMOHUB_PERSIST_WORKSPACE` setting (`source` or `workspace`) controls whether the sandbox's **non-source runtime files** survive a session. It governs step 4 of teardown above and the restore on the next provision.
+`MARIMOHUB_PERSIST_WORKSPACE` is required. Choose `source` or `workspace`. With `workspace`, or for local folder imports, the mirror also retains eligible runtime files at teardown. Both modes save tracked Studio folders with source.
 
-| Mode        | What `workspace/` holds                                    | Capture (teardown)                                                        | Restore (provision)                      |
-| ----------- | ---------------------------------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------- |
-| `source`    | `notebook.py` + `pyproject.toml` only                      | source files only (via the version cut)                                   | brings back exactly the source           |
-| `workspace` | source files **plus** runtime files (e.g. `data/cars.csv`) | source files via the version cut, then mirror the rest of the working dir | brings back source **and** runtime files |
-
-- **Restore is unconditional.** On provision, the contents of `workspace/` are loaded into the sandbox working dir before marimo starts. Because `workspace/` reflects whatever was last captured, no mode branch is needed — `source` mode simply has only the two source files to restore.
-- **Capture is mode-gated and binary-safe.** Under `workspace`, capture copies runtime files from the working directory into `workspace/` without changing their bytes. This includes `__marimo__/`, hidden directories such as `.git/`, and dotfiles such as `.env` and `.gitignore`. Capture excludes the root source files (`notebook.py` and `pyproject.toml`), which the version cut saves separately. It also excludes regenerable directories at any depth (`.venv/`, `__pycache__/`, `.ipynb_checkpoints/`, `.mypy_cache/`, `.pytest_cache/`, `.ruff_cache/`, `node_modules/`) and `.DS_Store` files; the list lives in `packages/core/src/integrations/workspaceIgnore.ts` and proposal capture shares it. Capture never stores `.git/hooks/` at any depth, and restore never writes stored hooks back, because hooks are executable code. **Mirror deletes** remove stored runtime files that no longer exist in the sandbox. They leave the root source files and regenerable paths alone. A change from `workspace` to `source` also removes the stored runtime files.
+- **Restore.** Launches overlay the version's entrypoint, dependencies, selected files and saved session on the workspace. When folders are versioned, launches use a copy and skip those roots in the mirror. An absent file in the manifest stays absent even if an old mirror still contains it.
+- **Capture is mode-gated and binary-safe.** Under `workspace`, capture copies runtime files from the working directory into `workspace/` without changing their bytes. This includes `__marimo__/`, hidden directories such as `.git/`, and dotfiles such as `.env` and `.gitignore`. Mirror capture excludes the entrypoint, `pyproject.toml` and versioned folders. It also excludes regenerable directories at any depth (`.venv/`, `__pycache__/`, `.ipynb_checkpoints/`, `.mypy_cache/`, `.pytest_cache/`, `.ruff_cache/`, `node_modules/`) and `.DS_Store` files; the list lives in `packages/core/src/integrations/workspaceIgnore.ts` and proposal capture shares it. Capture never stores `.git/hooks/` at any depth, and restore never writes stored hooks back, because hooks are executable code. **Mirror deletes** remove stored runtime files that no longer exist in the sandbox. They leave the root source files and regenerable paths alone. A change from `workspace` to `source` also removes the stored runtime files.
 - **Caps.** Capture is bounded by a max total-bytes and max file-count limit; a file skipped because it would exceed the cap is logged (`console.warn`), never silently truncated. Selection is ordered so that caches cannot crowd out data: visible files first, then `__marimo__/`, then other hidden paths, in listing order within each group. `.git/` goes last and is all-or-nothing, because a partial repository restores corrupt. If the whole tree does not fit the remaining budget, capture skips it with one warning and keeps the stored `.git/` copy instead of mirror-deleting it. A stale but complete repository is safer than none. The same rule applies to each nested repository (`pkg/.git/`), decided separately after the root `.git/`.
 - **`workspace/` is never pruned.** Version pruning (§11) only reaps `versions/{vid}/`; the latest-only `workspace/` mirror is untouched.
 

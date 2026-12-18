@@ -1978,8 +1978,7 @@ async function startNotebookSessionOnce(
 		exposure instanceof ProxyExposure &&
 		mode === 'edit' &&
 		!isPreview;
-	let localPublication =
-		notebook.source.type === 'local' ? currentPublication(notebook.source) : undefined;
+	let localPublication = currentPublication(notebook.source);
 
 	// Sessions must end before their credentials, security context, or preview expires.
 	const authorizationExpiresAt = earliestDeadline(
@@ -2078,7 +2077,11 @@ async function startNotebookSessionOnce(
 		);
 	const readRestoreSnapshot = () =>
 		// A restored filesystem boots the captured editor image.
-		!appImage && !ephemeral && !isolatedEditor && workspacePolicy.restoreFilesystemSnapshot
+		!localPublication?.supporting &&
+		!appImage &&
+		!ephemeral &&
+		!isolatedEditor &&
+		workspacePolicy.restoreFilesystemSnapshot
 			? resolveRestoreSnapshot(compute, notebooks, pid, nid, {
 					sharing: mode === 'edit' ? sharing : 'shared',
 					userId: user.id,
@@ -2219,7 +2222,8 @@ async function startNotebookSessionOnce(
 				}
 			: undefined;
 	if (isPreview && !origin) throw new ConflictError('Preview revision provenance is unavailable');
-	let launchSource = resolveNotebookLaunchSource({
+	let launchSource = await resolveNotebookLaunchSource({
+		bucket: bucketHandle,
 		entryNotebook: workspacePolicy.entryNotebook,
 		workspacePrefix,
 		localVersion:
@@ -2829,13 +2833,17 @@ async function startNotebookSessionOnce(
 			launchMode: mode,
 			// A mount exposes bucket credentials and writes through to the source.
 			workspaceLoadMode:
-				isolatedEditor || ephemeral || MODE_POLICY[mode].workspaceLoad === 'copy-only'
+				localPublication?.supporting ||
+				isolatedEditor ||
+				ephemeral ||
+				MODE_POLICY[mode].workspaceLoad === 'copy-only'
 					? 'copy-only'
 					: workspacePolicy.loadMode,
 			workspacePrefix,
 			...pullSourceGit,
 			workspaceArchive,
 			workspaceOverlay: launchSource.workspaceOverlay,
+			versionedPaths: localPublication?.supporting?.roots,
 			workspaceRemovePaths: launchSource.workspaceRemovePaths,
 		});
 		const beginAttempt = (path: 'warm' | 'cold') => {
@@ -3097,7 +3105,8 @@ async function startNotebookSessionOnce(
 									if (fenced.type !== 'local')
 										throw new ConflictError('Notebook source changed during admission');
 									localPublication = currentPublication(fenced);
-									launchSource = resolveNotebookLaunchSource({
+									launchSource = await resolveNotebookLaunchSource({
+										bucket: bucketHandle,
 										entryNotebook: workspacePolicy.entryNotebook,
 										workspacePrefix,
 										localVersion: notebookPaths.version(fenced.current_version_id),

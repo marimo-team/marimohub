@@ -42,6 +42,9 @@ export function makeWorkspaceService(
 		bucket,
 		{
 			getNotebook: async () => owner.detail,
+			saveSupporting: async () => {
+				throw new Error('Use NotebookService for versioned workspace tests');
+			},
 			saveSourceFile: async (projectId, notebookId, path, content, actor) => {
 				owner.saved.push({ projectId, notebookId, path, content, actor });
 				await bucket.put(

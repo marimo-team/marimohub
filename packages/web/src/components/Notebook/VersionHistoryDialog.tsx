@@ -344,7 +344,7 @@ export function VersionHistoryDialog({
 				title="Restore Version"
 				description={
 					confirmRestore.target
-						? `Restore the version saved ${formatRelative(confirmRestore.target.saved_at)} by ${restoreTargetAuthor}? Your current notebook is preserved as a version in history — nothing is lost.`
+						? `Restore the version saved ${formatRelative(confirmRestore.target.saved_at)} by ${restoreTargetAuthor}? This also restores any Studio views saved with that version. Your current notebook is preserved as a version in history.`
 						: ''
 				}
 				confirmLabel="Restore"

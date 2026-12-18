@@ -28,6 +28,7 @@ export type WorkspaceCaptureResult =
 	| { status: 'failed'; cause: unknown };
 
 export interface SessionCaptureResult {
+	versionedPaths?: string[];
 	critical: CriticalCaptureResult;
 	workspace: WorkspaceCaptureResult;
 	runtime?: RuntimeCheckpoint;

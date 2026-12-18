@@ -2088,7 +2088,7 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						id: 'MARIMOHUB_PERSIST_WORKSPACE',
 						name: 'Workspace persistence',
 						description:
-							'Choose workspace (recommended) for best-effort capture of extra files at teardown, outside periodic saves and version history. Notebook readers can read captured hidden files, including .env and Git metadata. Choose source to save only the entry notebook and pyproject.toml. Folder imports always use workspace capture.',
+							'Choose workspace (recommended) for best-effort capture of extra files at teardown, outside periodic saves and version history. Notebook readers can read captured hidden files, including .env and Git metadata. Choose source to save the entry notebook, pyproject.toml and any tracked Studio views. Folder imports always use workspace capture.',
 						example: 'workspace',
 						required: true,
 					},

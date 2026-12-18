@@ -1,11 +1,63 @@
+import { parse } from 'smol-toml';
+import { isSafeWorkspacePath } from '../../../integrations/remoteWorkspace';
+import { asRecord } from '../../../internal/validation';
+import { inlineScriptToml } from '../../runtime/pep723';
 import { z } from 'zod';
 import { defineIntegration } from '../sdk';
+
+function relativePath(value: unknown) {
+	if (typeof value !== 'string' || value.startsWith('/') || value.startsWith('~')) return;
+	const path = value
+		.split('/')
+		.filter((part) => part && part !== '.')
+		.join('/');
+	return isSafeWorkspacePath(path) ? path : undefined;
+}
+
+function studioConfig(toml?: string) {
+	if (!toml?.includes('marimo-studio')) return;
+	try {
+		return asRecord(asRecord(parse(toml).tool)?.['marimo-studio']);
+	} catch {
+		// An incomplete metadata edit must not prevent saving the notebook.
+		return;
+	}
+}
+
+export async function studioViewRoot(
+	entryNotebook: string,
+	code: string,
+	deps?: string,
+	readProject?: (path: string) => Promise<string | undefined>,
+) {
+	const dir = entryNotebook.slice(0, entryNotebook.lastIndexOf('/') + 1);
+	const inline = studioConfig(inlineScriptToml(code));
+	let base = dir;
+	let custom = inline?.view_root;
+	if (!inline) {
+		while (true) {
+			const project = studioConfig(base ? await readProject?.(`${base}pyproject.toml`) : deps);
+			if (relativePath(project?.notebook) === entryNotebook.slice(base.length)) {
+				custom = project?.view_root;
+				break;
+			}
+			if (!base) break;
+			base = base.slice(0, base.lastIndexOf('/', base.length - 2) + 1);
+		}
+	}
+	if (custom === undefined) {
+		const stem = entryNotebook.slice(dir.length).replace(/\.[^.]+$/, '');
+		return `${dir}studio/${stem}`;
+	}
+	const path = relativePath(custom);
+	return path && `${base}${path}`;
+}
 
 export const marimoStudio = defineIntegration({
 	kind: 'marimo_studio',
 	title: 'marimo Studio (experimental)',
 	description:
-		'Add Studio reports, apps, and presentations to notebook sessions. View files require workspace persistence or a Git commit. Restart sessions after changes.',
+		'Add Studio reports, apps, and presentations. Local notebooks automatically version their Studio view folder (studio/<notebook>/ or view_root). Readers can access all files there, including hidden files. Tracking continues after disabling Studio. Restart sessions after changes.',
 	category: 'other',
 	brand: { color: '#14B8A6' },
 	schemaVersion: 1,

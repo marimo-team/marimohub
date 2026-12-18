@@ -999,7 +999,7 @@ async function workspaceMutation(
 ): Promise<WorkspaceMutationOptions> {
 	await workspaceState(c, pid, nid, true);
 	const { sessions } = c.get('deps').services;
-	return { assertMutable: () => assertNoEditSession(sessions, pid, nid) };
+	return { actor: c.get('user').id, assertMutable: () => assertNoEditSession(sessions, pid, nid) };
 }
 
 /** The raw file routes bypass the OpenAPI request parser, so validate by hand. */

@@ -88,15 +88,13 @@ complete app.
   name, an optional cron schedule with an IANA time zone, parameters, a
   timeout, a retry policy, and what to do when the previous run is still active.
   A job without a schedule is manual-only.
-- **Runs pin notebook source, not every local workspace file.** Each run uses a
-  fresh copy-only sandbox (never a bucket mount) and records the notebook version
-  it started from. Git-synced notebooks copy the complete immutable workspace of
-  that version. Local notebooks copy the current workspace, then overlay the
-  pinned version's entrypoint (`notebook.py` unless imported with a different
-  entry file) and `pyproject.toml`; other local workspace files
-  therefore reflect their values when execution starts. The rendered HTML and
-  captured stdout/stderr live under the run only. They are **not** notebook
-  versions and never advance the notebook's head.
+- **Runs pin notebook source and [Studio views](./persistence.md#studio-views).**
+  Each run uses a fresh sandbox. Git-synced notebooks copy the complete workspace
+  from the pinned version. Local notebooks use that version's entrypoint,
+  `pyproject.toml` and saved Studio views. Other workspace files reflect their
+  values when execution starts. Runs pinned before a folder entered version
+  history omit that folder. HTML and logs belong to the run and never advance
+  the notebook version.
 - **Parameters reach the notebook as `mo.cli_args()`.** Each `key=value`
   becomes `--key value` after `--` on the run command, so
   `mo.cli_args().get("region")` reads it. Values are strings and are never

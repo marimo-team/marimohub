@@ -581,7 +581,9 @@ export class SessionRetirer {
 						}
 						await runtime.commitStop(result.runtime);
 						await update({ outcome: 'stopping', runtime_state: 'stopped' });
-						await this.captureSavedArtifacts(sandbox, session, SKIP_THUMBNAIL).catch(() => {});
+						// A versioned overlay always launches from a clean filesystem.
+						if (!result.versionedPaths)
+							await this.captureSavedArtifacts(sandbox, session, SKIP_THUMBNAIL).catch(() => {});
 					}
 				}
 				await update({ outcome: 'stopping' });

@@ -9,7 +9,7 @@ import { NotebookService } from '../content/NotebookService';
 import { CatalogService } from '../catalog/CatalogService';
 import * as logs from '../../logs';
 import * as operationalLog from '../../operationalLog';
-import { createSandboxId, createVersionId } from '../../ids';
+import { createIntegrationId, createSandboxId, createVersionId } from '../../ids';
 import { SessionCaptureCoordinator } from './SessionCaptureCoordinator';
 import { RuntimeCaptureClient, RuntimeMissingError } from './runtimeCapture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -121,6 +121,36 @@ async function coordinatorFixture(
 }
 
 describe('capture preparation', () => {
+	it('reads a view-only edit from the paused workspace before a periodic save resumes', async () => {
+		const f = await coordinatorFixture();
+		f.session.integrations = [
+			{ kind: 'marimo_studio', name: 'studio', version: 1, id: createIntegrationId() },
+		];
+		const encode = (value: string) => new TextEncoder().encode(value);
+		const path = 'studio/notebook/report/index.html';
+		f.fs.set('studio/notebook/report/view.toml', encode(''));
+		f.fs.set(path, encode('before'));
+		f.fs.set('checkpoint/notebook.py', encode('# original'));
+		f.prepare.mockResolvedValue({
+			token: 'checkpoint',
+			directory: '/workspace/checkpoint',
+			artifactSizes: { code: 10 },
+		});
+		f.resume.mockImplementation(async () => {
+			f.fs.set(path, encode('after'));
+		});
+		const result = await f.coordinator.capture(f.session, f.instance, {
+			trigger: 'sweep',
+			includeWorkspace: false,
+		});
+		expect(result.critical.status).toBe('durable');
+		expect(f.fs.get(path)).toEqual(encode('after'));
+		expect((await f.notebooks.workspace.read(f.project.id, f.notebook.id, path)).bytes).toEqual(
+			encode('before'),
+		);
+		expect(await f.bucket.head(f.nb.workspaceFile(path))).toBeNull();
+	});
+
 	it.each([true, false])(
 		'uses checkpoint sizes without listing and enforces bounded reads (failure: %s)',
 		async (fail) => {
@@ -634,6 +664,45 @@ describe('capture failure diagnostics and recovery', () => {
 			expect(f.resume).toHaveBeenCalledOnce();
 			expect(await (await f.bucket.get(f.nb.workspaceFile('data.csv')))?.text()).toBe(
 				fail ? undefined : '1',
+			);
+		},
+	);
+
+	it.each([
+		{ maxFiles: 3, maxTotalBytes: 30, saved: false },
+		{ maxFiles: 4, maxTotalBytes: 21, saved: false },
+		{ maxFiles: 4, maxTotalBytes: 22, saved: true },
+		{ maxFiles: 4, maxTotalBytes: 22, replace: true, saved: true },
+		{ maxFiles: 4, maxTotalBytes: 30, existing: true, saved: false },
+		{ maxFiles: 5, maxTotalBytes: 24, existing: true, saved: false },
+		{ maxFiles: 5, maxTotalBytes: 24, session: true, saved: true },
+	])(
+		'reserves the published Studio overlay during best-effort capture (%o)',
+		async ({ maxFiles, maxTotalBytes, saved, existing, session, replace }) => {
+			const f = await coordinatorFixture();
+			f.session.integrations = [
+				{ kind: 'marimo_studio', name: 'studio', version: 1, id: createIntegrationId() },
+			];
+			const encode = (value: string) => new TextEncoder().encode(value);
+			f.fs.set('pyproject.toml', encode('[project]'));
+			f.fs.set('studio/notebook/dashboard/view.toml', encode('view'));
+			if (session) f.fs.set('__marimo__/session/notebook.py.json', encode('{}'));
+			if (existing) await f.bucket.put(f.nb.workspaceFile('old.bin'), 'old');
+			if (replace) await f.bucket.put(f.nb.workspaceFile('data.csv'), '0');
+			const { notebooks } = createServices(f.bucket, undefined, {
+				workspaceLimits: { maxFileBytes: 20, maxFiles, maxTotalBytes },
+			});
+			const coordinator = new SessionCaptureCoordinator({
+				...f,
+				notebooks,
+				compute: fakeComputeFrom(f.instance),
+				persistWorkspace: 'workspace',
+			});
+			const result = await coordinator.capture(f.session, f.instance);
+			expect(result.critical.status).toBe('durable');
+			expect(result.workspace.status).toBe('captured');
+			expect(await (await f.bucket.get(f.nb.workspaceFile('data.csv')))?.text()).toBe(
+				saved ? '1' : undefined,
 			);
 		},
 	);

@@ -121,11 +121,8 @@ function studioSaveGuidance({ session, source, canWriteWorkingBranch }: EditorNo
 	if (source?.type === 'git') {
 		return 'Commit and push the notebook and Studio view files before stopping this editor.';
 	}
-	if (session.persistence_mode === 'workspace') {
-		return 'Hub tries to save Studio view files at stop, subject to workspace limits. Notebook versions exclude them.';
-	}
-	if (session.persistence_mode === 'source') {
-		return 'Studio view files are temporary. Export them before stopping this editor.';
+	if (session.persistence_mode === 'source' || session.persistence_mode === 'workspace') {
+		return 'Hub saves Studio view folders with notebook versions. Readers can access all files in these folders, including hidden files.';
 	}
 	return 'Export Studio view files before stopping this editor.';
 }
@@ -151,7 +148,7 @@ function EditorNotices(props: EditorNoticeProps) {
 			{session.persistence_mode === 'source' && (
 				<EditorNotice
 					label="Dismiss source mode notice"
-					message="Source mode saves only the entry notebook and pyproject.toml. Download other files like src/helpers.py before stopping."
+					message="Source mode saves the entry notebook and pyproject.toml. Download other files like src/helpers.py before stopping."
 				/>
 			)}
 			{session.integrations?.some(({ kind }) => kind === 'marimo_studio') && (

@@ -27,9 +27,7 @@ describe('Source mode notice', () => {
 		const frame = await screen.findByTitle('Forecast');
 		const notice = screen.getByText(/Source mode saves/);
 		expect(notice).toBeVisible();
-		expect(notice).toHaveTextContent(
-			'Source mode saves only the entry notebook and pyproject.toml.',
-		);
+		expect(notice).toHaveTextContent('Source mode saves the entry notebook and pyproject.toml.');
 		expect(notice).toHaveTextContent('Download other files like src/helpers.py before stopping.');
 		await user.click(screen.getByRole('button', { name: 'Dismiss source mode notice' }));
 		expect(notice).not.toBeInTheDocument();
@@ -50,8 +48,8 @@ describe('Source mode notice', () => {
 describe('Studio editor notice', () => {
 	const integrations = [{ id: 'intg-studio', name: 'studio', kind: 'marimo_studio', version: 1 }];
 	it.each([
-		['source', 'local', 'Studio view files are temporary'],
-		['workspace', 'local', 'Notebook versions exclude them'],
+		['source', 'local', 'Hub saves Studio view folders'],
+		['workspace', 'local', 'Readers can access all files'],
 		['none', 'git', 'Commit and push the notebook and Studio view files'],
 		[undefined, 'local', 'Export Studio view files before stopping this editor.'],
 	] as const)(

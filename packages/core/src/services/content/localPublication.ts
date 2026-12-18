@@ -9,6 +9,7 @@ import { paths } from '../../paths';
 import type { Bucket } from '../../ports/bucket';
 import { readStored, SourceSchema, VersionSchema } from '../../schema';
 import type {
+	Source,
 	LocalSource,
 	LocalPublicationVersion,
 	PublicationArtifact,
@@ -165,11 +166,11 @@ export async function publishLocalSource(
 	return next;
 }
 
-/** What the publication head records for the version that the source points at. */
-export function currentPublication(source: LocalSource): LocalPublicationVersion | undefined {
-	return source.publication?.versions.find(
-		(version) => version.version_id === source.current_version_id,
-	);
+export function currentPublication(source: Source): LocalPublicationVersion | undefined {
+	if (source.type === 'local')
+		return source.publication?.versions.find(
+			(version) => version.version_id === source.current_version_id,
+		);
 }
 
 export function publishedVersion(source: LocalSource, version: Version): Version {

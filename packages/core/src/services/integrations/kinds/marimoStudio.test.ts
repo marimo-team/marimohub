@@ -4,7 +4,7 @@ import { MemoryBucket } from '../../../testing/MemoryBucket';
 import { AesGcmSecretCodec } from '../../secrets/AesGcmSecretCodec';
 import { OrgIntegrationsStore, ProjectIntegrationsStore } from '../ProjectIntegrationsStore';
 import { defaultRegistry } from './index';
-import { marimoStudio } from './marimoStudio';
+import { marimoStudio, studioViewRoot } from './marimoStudio';
 
 const actor = UserId.parse('studio-test');
 const pid = createProjectId();
@@ -24,6 +24,41 @@ function integrationStores() {
 		project: new ProjectIntegrationsStore(options),
 	};
 }
+
+describe('Studio view discovery', () => {
+	const entry = 'src/report.v2.py';
+	const inline =
+		'# /// script\r\n# [tool.marimo-studio]\r\n# view_root = "./reports/"\r\n# ///\r\n';
+	const project = '[tool.marimo-studio]\nnotebook = "src/report.v2.py"\nview_root = "views"';
+	it('resolves each root relative to its configuration file', async () => {
+		expect(await studioViewRoot(entry, '')).toBe('src/studio/report.v2');
+		expect(await studioViewRoot(entry, inline)).toBe('src/reports');
+		expect(await studioViewRoot(entry, '', project)).toBe('views');
+		expect(await studioViewRoot('other.py', '', project)).toBe('studio/other');
+	});
+
+	it('reads Studio metadata when a comment has no space after the hash', async () => {
+		const script = '# /// script\n#[tool.marimo-studio]\n#view_root = "reports"\n# ///';
+		expect(await studioViewRoot(entry, script)).toBe('src/reports');
+	});
+
+	it.each(['.', '../outside', '/absolute', '~/.config', 'a\\b'])(
+		'rejects unsafe view_root %s',
+		async (path) => {
+			const metadata = `# /// script\n# [tool.marimo-studio]\n# view_root = '${path}'\n# ///`;
+			expect(await studioViewRoot(entry, metadata)).toBeUndefined();
+		},
+	);
+
+	it('does not treat ordinary comments or incomplete metadata as a custom path', async () => {
+		expect(await studioViewRoot(entry, inline.replace('# /// script', ''))).toBe(
+			'src/studio/report.v2',
+		);
+		expect(await studioViewRoot(entry, inline.replace('"./reports/"', '"incomplete'))).toBe(
+			'src/studio/report.v2',
+		);
+	});
+});
 
 describe('marimo Studio', () => {
 	it('marks the title experimental without a config or capability flag', () => {

@@ -146,6 +146,27 @@ function previewIntent(pid: ProjectId, nid: NotebookId) {
 }
 
 describe('NotebookMoveService', () => {
+	it('moves versioned views with their history, independently of the live workspace', async () => {
+		const { services, from, to, notebook, input } = await setup();
+		const { notebooks } = services;
+		const view = 'studio/dashboard.html';
+		const bytes = new TextEncoder().encode('A');
+		await notebooks.workspace.write(from.id, notebook.id, view, bytes, ACTOR);
+		await notebooks.commitSession(
+			from.id,
+			notebook.id,
+			{ code: 'print(1)', supportingRoots: ['studio'], supportingFiles: new Map([[view, bytes]]) },
+			ACTOR,
+		);
+		const version = (await notebooks.getNotebookSource(from.id, notebook.id)).current_version_id!;
+		await notebooks.workspace.delete(from.id, notebook.id, view, { actor: ACTOR });
+		const updated = await notebooks.getNotebookMeta(from.id, notebook.id);
+		await services.moves.move({ ...input, expectedVersion: updated.updated_at });
+		await expect(notebooks.workspace.read(to.id, notebook.id, view)).rejects.toThrow();
+		await notebooks.restoreVersion(to.id, notebook.id, version, ACTOR);
+		expect((await notebooks.workspace.read(to.id, notebook.id, view)).bytes).toEqual(bytes);
+	});
+
 	it('drops scheduling overrides authorized in the source project', async () => {
 		const { services, from, to, notebook, input } = await setup();
 		const updated = await services.notebooks.updateNotebook(
