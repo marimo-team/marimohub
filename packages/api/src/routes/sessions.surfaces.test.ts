@@ -293,7 +293,7 @@ describe('Session surface routes', () => {
 		expect(hostnames).toEqual(['localhost', 'localhost', 'localhost']);
 	});
 
-	it('runs marimo with --watch only when a secondary surface is enabled', async () => {
+	it('enables --watch for secondary surfaces and leaves plain editors unwatched', async () => {
 		const marimoCommand = (calls: ReturnType<typeof makeFakeSandbox>['calls']) =>
 			calls.startProcess.find(({ cmd }) => cmd.includes('marimo'))?.cmd ?? '';
 		const plain = makeFakeSandbox();

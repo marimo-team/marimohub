@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { SessionLinkSchema } from './sessionLinks';
 import { SchedulingMetadataSchema } from './schedulingMetadata';
-import { PreviewSessionOriginSchema, SessionStopAttemptSchema } from './schema';
+import { PreviewSessionOriginSchema, SessionSchema, SessionStopAttemptSchema } from './schema';
 import { EDITOR_SANDBOX_SHARING_VALUES, SESSION_MODES, SESSION_STATUSES } from './constants';
 
 const dt = () => z.string().meta({ format: 'date-time', example: '2025-03-05T14:00:00Z' });
@@ -82,6 +82,9 @@ export function sessionResponseSchemas(
 			 * are discarded at teardown. Drives the client's warning banner.
 			 */
 			ephemeral: z.boolean().optional(),
+			persistence_mode: SessionSchema.shape.persistence_mode.describe(
+				'Editor persistence policy at session start.',
+			),
 			editor_sandbox_sharing: z.enum(EDITOR_SANDBOX_SHARING_VALUES).optional(),
 			ended_reason: z.enum(['takeover']).optional(),
 			ended_by_user_id: z.string().optional(),

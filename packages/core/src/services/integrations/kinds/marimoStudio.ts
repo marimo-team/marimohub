@@ -5,7 +5,7 @@ export const marimoStudio = defineIntegration({
 	kind: 'marimo_studio',
 	title: 'marimo Studio (experimental)',
 	description:
-		'Add Studio reports, apps, and presentations to notebook sessions. Restart sessions after changes. Saved views remain when disabled.',
+		'Add Studio reports, apps, and presentations to notebook sessions. View files require workspace persistence or a Git commit. Restart sessions after changes.',
 	category: 'other',
 	brand: { color: '#14B8A6' },
 	schemaVersion: 1,
@@ -15,9 +15,10 @@ export const marimoStudio = defineIntegration({
 			.regex(/^\d+\.\d+\.\d+$/)
 			.max(32)
 			.refine((value) => value.trim() === value)
-			.default('0.4.1')
+			.default('0.4.2')
 			.meta({
-				description: 'Exact Studio version. It must support the sandbox image’s marimo version.',
+				description:
+					'Studio 0.4.2 requires marimo 0.25.2 in the sandbox image. Check compatibility before enabling Studio.',
 			}),
 		deno: z.boolean().default(true).meta({
 			description: 'Include Deno for React, Svelte, Reveal.js, and Notebook Kit views.',
@@ -29,7 +30,6 @@ export const marimoStudio = defineIntegration({
 		typst: { order: 2 },
 		version: {
 			order: 3,
-			advanced: true,
 			group: 'Compatibility',
 			docs_url: 'https://marimo-team.github.io/marimo-studio/reference/compatibility',
 		},
@@ -39,7 +39,12 @@ export const marimoStudio = defineIntegration({
 		const suffix = extras.length > 0 ? `[${extras.join(',')}]` : '';
 		return {
 			workspaceLoadMode: 'copy-only',
-			runtimePackages: [`marimo-studio${suffix}==${config.version}`],
+			watch: true,
+			runtimePackages: [
+				`marimo-studio${suffix}==${config.version}`,
+				// Studio 0.4.1 imports marimo_export.manifest, removed in marimo-export 0.3.
+				...(config.version === '0.4.1' ? ['marimo-export==0.2.2'] : []),
+			],
 		};
 	},
 });

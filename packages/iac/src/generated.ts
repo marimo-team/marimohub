@@ -2336,8 +2336,8 @@ export interface components {
 		};
 		marimo_studio: {
 			/**
-			 * @description Exact Studio version. It must support the sandbox image’s marimo version.
-			 * @default 0.4.1
+			 * @description Studio 0.4.2 requires marimo 0.25.2 in the sandbox image. Check compatibility before enabling Studio.
+			 * @default 0.4.2
 			 */
 			version?: string;
 			/**
@@ -2353,8 +2353,8 @@ export interface components {
 		};
 		marimo_studio_stored: {
 			/**
-			 * @description Exact Studio version. It must support the sandbox image’s marimo version.
-			 * @default 0.4.1
+			 * @description Studio 0.4.2 requires marimo 0.25.2 in the sandbox image. Check compatibility before enabling Studio.
+			 * @default 0.4.2
 			 */
 			version: string;
 			/**

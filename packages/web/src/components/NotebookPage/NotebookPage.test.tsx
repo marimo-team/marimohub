@@ -19,6 +19,77 @@ async function chooseSurfaceAction(
 	await user.click(await screen.findByRole('menuitem', { name }));
 }
 
+describe('Studio editor notice', () => {
+	const integrations = [{ id: 'intg-studio', name: 'studio', kind: 'marimo_studio', version: 1 }];
+	it.each([
+		['source', 'local', 'Studio view files are temporary'],
+		['workspace', 'local', 'Notebook versions exclude them'],
+		['none', 'git', 'Commit and push the notebook and Studio view files'],
+		[undefined, 'local', 'Export Studio view files before stopping this editor.'],
+	] as const)(
+		'explains %s persistence for %s notebooks',
+		async (persistence_mode, source, guidance) => {
+			const user = setupUser();
+			makeFetch({
+				role: 'editor',
+				sourceType: source,
+				session: runningSession({ integrations, persistence_mode }),
+			});
+			renderPage('edit');
+			const dismiss = await screen.findByRole('button', { name: 'Dismiss Studio notice' });
+			expect(screen.getByText(guidance, { exact: false })).toHaveTextContent(
+				'can replace unsaved changes',
+			);
+			const frame = await screen.findByTitle('Forecast');
+			await user.click(dismiss);
+			expect(dismiss).not.toBeInTheDocument();
+			expect(screen.getByTitle('Forecast')).toBe(frame);
+		},
+	);
+
+	it.each([true, false])(
+		'matches the working branch action when writes are enabled=%s',
+		async (canWrite) => {
+			makeFetch({
+				role: 'editor',
+				sourceType: 'git',
+				workingBranch: true,
+				sourceControlProviders: canWrite ? ['github'] : [],
+				session: runningSession({ integrations, persistence_mode: 'none' }),
+			});
+			renderPage('edit');
+			await screen.findByRole('button', { name: 'Dismiss Studio notice' });
+			expect(!!screen.queryByRole('button', { name: 'Save to branch' })).toBe(canWrite);
+			expect(!!screen.queryByText(/Use Save to branch before stopping/)).toBe(canWrite);
+			expect(!!screen.queryByText(/Export the notebook and Studio view files/)).toBe(!canWrite);
+		},
+	);
+
+	it('keeps the temporary session warning without suggesting a workspace save', async () => {
+		makeFetch({
+			role: 'viewer',
+			viewerMode: 'ephemeral-sandbox',
+			session: runningSession({ integrations, ephemeral: true, persistence_mode: 'none' }),
+		});
+		renderPage('edit');
+		expect(await screen.findByText(/won't be saved/)).toBeVisible();
+		expect(screen.queryByRole('button', { name: 'Dismiss Studio notice' })).toBeNull();
+	});
+
+	it.each(['edit', 'app'] as const)(
+		'omits the notice in a plain editor or Studio app (%s)',
+		async (mode) => {
+			makeFetch({
+				role: 'editor',
+				session: runningSession({ mode, integrations: mode === 'app' ? integrations : [] }),
+			});
+			renderPage(mode);
+			await screen.findByTitle('Forecast');
+			expect(screen.queryByRole('button', { name: 'Dismiss Studio notice' })).toBeNull();
+		},
+	);
+});
+
 describe('NotebookPage viewer modes', () => {
 	it('explains pending editor cleanup and waits for a manual retry', async () => {
 		const user = setupUser();

@@ -132,7 +132,9 @@ Use `workspaceLoadMode: 'copy-only'` for scripts that need local filesystem sema
 
 ## Runtime packages and lifecycle
 
-`runtimePackages` accepts exact index pins such as `marimo-studio[deno]==0.4.1`.
+Return `watch: true` to enable `marimo edit --watch` without a secondary editor. App and job launches ignore it.
+
+`runtimePackages` accepts exact index pins such as `marimo-studio[deno]==0.4.2`.
 `mergeRuntimePackages` normalizes names, combines extras, and rejects version conflicts or marimo overrides.
 Paths, URLs, markers, installer flags, and version ranges are unsupported.
 

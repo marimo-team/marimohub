@@ -3904,6 +3904,13 @@ components:
           example: 2025-03-05T14:00:00Z
         ephemeral:
           type: boolean
+        persistence_mode:
+          type: string
+          enum:
+            - source
+            - workspace
+            - none
+          description: Editor persistence policy at session start.
         editor_sandbox_sharing:
           type: string
           enum:

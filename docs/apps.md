@@ -63,25 +63,16 @@ Keep credentials out of workspace files. Use [integration secrets](./integration
 for credentials. See [secrets handling](./security.md#secrets-handling).
 :::
 
-1. For local notebooks, configure the deployment to save view files between sessions:
+1. For local notebooks, set `MARIMOHUB_PERSIST_WORKSPACE=workspace` to keep view files across sessions.
+   Folder imports already capture supporting files with the default `source` setting.
+   Only folder imports include these files on duplicate.
 
-   ```bash
-   MARIMOHUB_PERSIST_WORKSPACE=workspace
-   ```
-
-   The default, `source`, saves only the notebook's entrypoint (`notebook.py`
-   unless imported with a different entry file) and `pyproject.toml`. In editor
-   sessions that save edits, notebooks imported from a folder always save their
-   full workspace.
-   See the [configuration reference](./configuration.md).
-
-2. Stop the editor session. Open **Browse files** and edit the notebook's entrypoint
-   (`notebook.py`, or the entry file chosen at import).
-   Add this metadata, or merge it into the existing script header:
+2. Enable the [Studio integration](./integrations.md#marimo-studio-experimental) or declare Studio in the notebook.
+   To declare it, stop the editor and use **Browse files** to add or merge this script header in the entrypoint:
 
    ```python
    # /// script
-   # dependencies = ["marimo-studio>=0.2.3"]
+   # dependencies = ["marimo-studio==0.4.2"]
    #
    # [tool.marimo-studio]
    # default = "dashboard"
@@ -92,16 +83,15 @@ for credentials. See [secrets handling](./security.md#secrets-handling).
    Save the file. For Git-synced notebooks, edit the repository and sync again.
    The next sandbox start [installs the dependency](./sandbox-image.md#inline-dependencies).
 
-3. Open the notebook and run its cells. Select **Add view**, keep `dashboard`,
-   choose **HTML document**, and select **Create view**.
+3. Run the notebook cells, create an HTML view named `dashboard`, and make it the default.
 
-4. Save the notebook and view files:
-   - **Local notebooks:** Stop the session to save the view files under `studio/dashboard/`.
-   - **Git-synced notebooks:** Before stopping the session, save the updated notebook and `studio/` files to the repository.
-     Commit and push them to the tracked branch, or
-     [publish a pull request](./syncing.md#publishing-edits-back-to-the-repository) and merge it into that branch.
-     Publishing view files requires a synced version that [includes `.git`](./syncing.md#include-git-metadata-for-proposals).
-     Then sync the notebook again. Git-synced sessions discard edits at teardown, even with workspace persistence enabled.
+4. Save the notebook and its view files.
+   - **Local notebooks** — Stop the editor to capture eligible files under `studio/`.
+     [Workspace limits and exclusions](./editor-sessions.md#workspace-limits) apply.
+     Periodic saves and notebook versions exclude view files.
+   - **Working branches** — Use **Save to branch** and check that Git includes the view files. If branch writes are disabled, export the notebook and view files before stopping.
+   - **Other Git notebooks** — Commit and push both the notebook and `studio/` before stopping, then sync.
+     To [publish changes for review](./syncing.md#publishing-edits-back-to-the-repository), [include Git metadata](./syncing.md#include-git-metadata-for-proposals) in the synced version.
 
 5. Select **Open → Run as app** to serve the saved default view.
 
