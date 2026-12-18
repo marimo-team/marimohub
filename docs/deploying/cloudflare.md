@@ -72,6 +72,9 @@ From the Access application, copy:
 
 ## 4. Configure `wrangler.jsonc`
 
+The Worker uses `PERSIST_WORKSPACE` for [workspace saves](../persistence.md#workspace-saves).
+With `workspace`, notebook readers can read captured hidden files such as `.env` and Git metadata.
+
 Set the runtime `vars` (non-secret, committed):
 
 ```jsonc
@@ -79,6 +82,7 @@ Set the runtime `vars` (non-secret, committed):
   "AUTH_MODE": "access",        // "dev" is a LOCAL-ONLY bypass; prod MUST be "access"
   "ACCESS_TEAM": "your-team",   // <team>.cloudflareaccess.com
   "ACCESS_AUD": "<aud>",        // Access application Audience tag
+  "PERSIST_WORKSPACE": "workspace", // or "source" for source files only
   "MARIMOHUB_EDITOR_SANDBOX_SHARING": "shared", // or "exclusive"
   "SANDBOX_HOSTNAME": "",       // empty => quick tunnels (see Kernel exposure)
   "R2_S3_ENDPOINT": ""          // empty => R2 binding mount (see Notebook storage)

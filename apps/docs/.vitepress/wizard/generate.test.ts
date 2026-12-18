@@ -9,7 +9,7 @@ import {
 	validateSelection,
 } from './generate';
 import type { WizardSelection } from './generate';
-import { AUTH_WIRING } from './spec';
+import { AUTH_WIRING, EXTRA_OPTIONS } from './spec';
 
 class StubProxyHeaderAuthenticator {
 	constructor(readonly config: Record<string, unknown>) {}
@@ -46,34 +46,40 @@ function proxyHeaderLibraryConfig(
 	return authenticator.config;
 }
 
+const workspace = { MARIMOHUB_PERSIST_WORKSPACE: 'workspace' };
+
 /** Representative backend combinations covering every adapter at least once. */
 const CASES: Record<string, WizardSelection> = {
 	'default-prod (s3 + modal + oidc)': {
+		options: workspace,
 		storage: 's3',
 		compute: 'modal',
 		auth: 'oidc',
 		ai: 'none',
 	},
 	'gcs + kubernetes + oidc, persist workspace': {
+		options: workspace,
 		storage: 'gcs',
 		compute: 'kubernetes',
 		auth: 'oidc',
 		ai: 'none',
-		options: { MARIMOHUB_PERSIST_WORKSPACE: 'workspace' },
 	},
 	'azure + kubernetes + oidc': {
+		options: workspace,
 		storage: 'azure',
 		compute: 'kubernetes',
 		auth: 'oidc',
 		ai: 'none',
 	},
 	'memory + local + dev (all-local)': {
+		options: workspace,
 		storage: 'memory',
 		compute: 'local',
 		auth: 'dev',
 		ai: 'none',
 	},
 	'fs + docker + oidc (single-box)': {
+		options: workspace,
 		storage: 'fs',
 		compute: 'docker',
 		auth: 'oidc',
@@ -81,6 +87,7 @@ const CASES: Record<string, WizardSelection> = {
 		values: { MARIMOHUB_STORAGE_FS_ROOT: '/var/lib/marimohub/storage' },
 	},
 	'fs + podman + oidc': {
+		options: workspace,
 		storage: 'fs',
 		compute: 'podman',
 		auth: 'oidc',
@@ -92,25 +99,49 @@ const CASES: Record<string, WizardSelection> = {
 		compute: 'coreweave',
 		auth: 'oidc',
 		ai: 'none',
-		options: { MARIMOHUB_COMPUTE_IMAGE: 'ghcr.io/acme/marimo-sandbox:v1' },
+		options: {
+			MARIMOHUB_PERSIST_WORKSPACE: 'source',
+			MARIMOHUB_COMPUTE_IMAGE: 'ghcr.io/acme/marimo-sandbox:v1',
+		},
 	},
 	's3 + wandb + oidc': {
+		options: workspace,
 		storage: 's3',
 		compute: 'wandb',
 		auth: 'oidc',
 		ai: 'none',
 		values: { MARIMOHUB_COMPUTE_WANDB_ENTITY: 'my-team' },
 	},
-	's3 + docker + dev': { storage: 's3', compute: 'docker', auth: 'dev', ai: 'none' },
+	's3 + docker + dev': {
+		options: workspace,
+		storage: 's3',
+		compute: 'docker',
+		auth: 'dev',
+		ai: 'none',
+	},
 	's3 + docker + proxy-header': {
+		options: workspace,
 		storage: 's3',
 		compute: 'docker',
 		auth: 'proxy-header',
 		ai: 'none',
 	},
-	's3 + e2b + oidc': { storage: 's3', compute: 'e2b', auth: 'oidc', ai: 'none' },
-	's3 + none + dev': { storage: 's3', compute: 'none', auth: 'dev', ai: 'none' },
+	's3 + e2b + oidc': {
+		options: workspace,
+		storage: 's3',
+		compute: 'e2b',
+		auth: 'oidc',
+		ai: 'none',
+	},
+	's3 + none + dev': {
+		options: workspace,
+		storage: 's3',
+		compute: 'none',
+		auth: 'dev',
+		ai: 'none',
+	},
 	's3 + modal + oidc, managed ai': {
+		options: workspace,
 		storage: 's3',
 		compute: 'modal',
 		auth: 'oidc',
@@ -118,6 +149,7 @@ const CASES: Record<string, WizardSelection> = {
 		values: { MARIMOHUB_AI_MODEL: 'gpt-4o-mini' },
 	},
 	's3 + modal + oidc, bedrock ai': {
+		options: workspace,
 		storage: 's3',
 		compute: 'modal',
 		auth: 'oidc',
@@ -128,6 +160,7 @@ const CASES: Record<string, WizardSelection> = {
 		},
 	},
 	's3 + modal + oidc, value overrides': {
+		options: workspace,
 		storage: 's3',
 		compute: 'modal',
 		auth: 'oidc',
@@ -141,6 +174,34 @@ const CASES: Record<string, WizardSelection> = {
 };
 
 describe('config -> code generators', () => {
+	it('starts without a persistence choice and explains workspace capture', () => {
+		const option = EXTRA_OPTIONS.find((opt) => opt.id === 'MARIMOHUB_PERSIST_WORKSPACE');
+		expect(option).toMatchObject({ default: '', required: true, choices: ['workspace', 'source'] });
+		for (const phrase of [
+			'workspace (recommended)',
+			'best-effort',
+			'teardown',
+			'periodic saves',
+			'version history',
+			'Notebook readers',
+			'.env',
+			'Git metadata',
+		]) {
+			expect(option?.description).toContain(phrase);
+		}
+	});
+
+	it.each([undefined, '', '  ', 'invalid'])('blocks generation for persistence %j', (mode) => {
+		const selection = {
+			...CASES['default-prod (s3 + modal + oidc)'],
+			options: mode === undefined ? undefined : { MARIMOHUB_PERSIST_WORKSPACE: mode },
+		};
+		expect(validateSelection(selection)).toMatchObject([{ title: 'Choose workspace persistence' }]);
+		for (const generate of [generateEnv, generateCompose, generateHelm, generateLibrary]) {
+			expect(() => generate(selection)).toThrow(/Choose workspace or source/);
+		}
+	});
+
 	for (const [name, sel] of Object.entries(CASES)) {
 		describe(name, () => {
 			it('.env', () => expect(generateEnv(sel)).toMatchSnapshot());
@@ -179,7 +240,7 @@ describe('config -> code generators', () => {
 		'includes %s owner tags only when explicitly configured',
 		(compute) => {
 			const key = `MARIMOHUB_COMPUTE_${compute.toUpperCase()}_OWNER_TAG`;
-			const selection = { storage: 'fs', compute, auth: 'dev', ai: 'none' };
+			const selection = { options: workspace, storage: 'fs', compute, auth: 'dev', ai: 'none' };
 			for (const generate of [generateEnv, generateHelm, generateCompose]) {
 				for (const value of [undefined, '', '   ']) {
 					const values = value === undefined ? {} : { [key]: value };
@@ -201,7 +262,7 @@ describe('config -> code generators', () => {
 		(compute) => {
 			const key = `MARIMOHUB_COMPUTE_${compute.toUpperCase()}_OWNER_TAG`;
 			const otherKey = `MARIMOHUB_COMPUTE_${compute === 'docker' ? 'PODMAN' : 'DOCKER'}_OWNER_TAG`;
-			const selection = { storage: 'fs', compute, auth: 'dev', ai: 'none' };
+			const selection = { options: workspace, storage: 'fs', compute, auth: 'dev', ai: 'none' };
 			for (const value of [undefined, '', '   ']) {
 				const values = {
 					[otherKey]: 'hub-other',

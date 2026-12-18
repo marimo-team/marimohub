@@ -6,7 +6,7 @@
  * Add a backend or option by editing the data here (and `CONFIG_SPEC`); the
  * components and generators are fully data-driven and need no changes.
  */
-import { CONFIG_SPEC } from '@marimo-hub/config/spec';
+import { CONFIG_SPEC, WORKSPACE_PERSISTENCE_MODES } from '@marimo-hub/config/spec';
 import type { ConfigBackend, ConfigGroup, ConfigVar } from '@marimo-hub/config/spec';
 
 export type { ConfigBackend, ConfigGroup, ConfigVar };
@@ -120,7 +120,8 @@ export interface ExtraOption {
 	/** `enum` renders a segmented choice; `text` a free input. */
 	kind: 'enum' | 'text';
 	/** Allowed values for `enum`. */
-	choices?: string[];
+	choices?: readonly string[];
+	required?: boolean;
 	default: string;
 }
 
@@ -135,24 +136,22 @@ export const ALL_VARS_BY_ID = new Map<string, ConfigVar>(
 	CONFIG_SPEC.flatMap((g) => g.backends.flatMap((b) => b.vars)).map((v) => [v.id, v]),
 );
 
-/** Extra toggles. Append entries here to surface more options — no UI changes needed. */
+function serverChoice(id: string, choices: readonly string[]): ExtraOption {
+	const variable = serverVar(id);
+	return {
+		id,
+		label: variable.name,
+		description: variable.description,
+		kind: 'enum',
+		choices,
+		required: variable.required,
+		default: variable.default ?? '',
+	};
+}
+
 export const EXTRA_OPTIONS: ExtraOption[] = [
-	{
-		id: serverVar('MARIMOHUB_EDITOR_SANDBOX_SHARING').id,
-		label: 'Editor sandbox sharing',
-		description: serverVar('MARIMOHUB_EDITOR_SANDBOX_SHARING').description,
-		kind: 'enum',
-		choices: ['shared', 'exclusive'],
-		default: 'shared',
-	},
-	{
-		id: serverVar('MARIMOHUB_PERSIST_WORKSPACE').id,
-		label: 'Persist workspace',
-		description: serverVar('MARIMOHUB_PERSIST_WORKSPACE').description,
-		kind: 'enum',
-		choices: ['source', 'workspace'],
-		default: 'source',
-	},
+	serverChoice('MARIMOHUB_EDITOR_SANDBOX_SHARING', ['shared', 'exclusive']),
+	serverChoice('MARIMOHUB_PERSIST_WORKSPACE', WORKSPACE_PERSISTENCE_MODES),
 	{
 		id: 'MARIMOHUB_COMPUTE_IMAGE',
 		label: 'Sandbox image',
@@ -162,6 +161,8 @@ export const EXTRA_OPTIONS: ExtraOption[] = [
 		default: '',
 	},
 ];
+
+export const OPTION_DEFAULTS = Object.fromEntries(EXTRA_OPTIONS.map((o) => [o.id, o.default]));
 
 const ALL_BACKEND_VAR_IDS = new Set([
 	...SELECTABLE_GROUPS.flatMap((g) => g.backends.flatMap((b) => b.vars.map((v) => v.id))),

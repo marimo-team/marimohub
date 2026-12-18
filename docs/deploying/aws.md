@@ -38,6 +38,7 @@ A PVC stores the hub's catalog and notebook objects through `fs`. It does not co
 ### Storage — native S3
 
 ```bash
+MARIMOHUB_PERSIST_WORKSPACE=workspace  # Notebook readers can read captured .env and Git metadata.
 MARIMOHUB_STORAGE_BACKEND=s3
 MARIMOHUB_STORAGE_S3_BUCKET=<bucket-name>
 MARIMOHUB_STORAGE_S3_REGION=us-east-1

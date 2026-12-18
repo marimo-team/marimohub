@@ -8,6 +8,7 @@ import { createFromEnv, createFromEnvAsync } from './index';
 import { metadataPostgresUrl } from './metadata';
 import { makeStorage, makeSandboxBucketConfig } from './storage';
 import { resolveSecretFiles } from './secretFiles';
+import { s3Env } from './testdata/serverEnv';
 
 const dir = mkdtempSync(join(tmpdir(), 'hub-secrets-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -24,11 +25,9 @@ const file = `${key}_FILE`;
 describe('file-backed secrets', () => {
 	it('pairs a mounted S3 secret with the access key ID and redacts the summary', async () => {
 		const env = {
-			MARIMOHUB_STORAGE_S3_BUCKET: 'test',
+			...s3Env,
 			MARIMOHUB_STORAGE_S3_ACCESS_KEY_ID: 'id',
 			[file]: secret('s3', 'mounted-key\r\n'),
-			MARIMOHUB_AUTH_BACKEND: 'dev',
-			MARIMOHUB_COMPUTE_BACKEND: 'none',
 		};
 		const deps = await createFromEnvAsync(env);
 		expect(deps.sandbox.bucket.credentials).toEqual({
@@ -130,9 +129,7 @@ describe('file-backed secrets', () => {
 		const link = join(dir, 'mounted key');
 		symlinkSync(secret('target', 'a'.repeat(48)), link);
 		const env = {
-			MARIMOHUB_AUTH_BACKEND: 'dev',
-			MARIMOHUB_COMPUTE_BACKEND: 'none',
-			MARIMOHUB_STORAGE_S3_BUCKET: 'test',
+			...s3Env,
 			MARIMOHUB_SANDBOX_EXPOSURE: 'proxy',
 			MARIMOHUB_AUTH_SESSION_SECRET: '',
 			MARIMOHUB_AUTH_SESSION_SECRET_FILE: link,

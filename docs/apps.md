@@ -64,7 +64,7 @@ for credentials. See [secrets handling](./security.md#secrets-handling).
 :::
 
 1. For local notebooks, set `MARIMOHUB_PERSIST_WORKSPACE=workspace` to keep view files across sessions.
-   Folder imports already capture supporting files with the default `source` setting.
+   Folder imports already capture supporting files even with the `source` setting.
    Only folder imports include these files on duplicate.
 
 2. Enable the [Studio integration](./integrations.md#marimo-studio-experimental) or declare Studio in the notebook.
@@ -222,14 +222,15 @@ The JSON file contains:
 | `public_url`             | The marimo endpoint without credentials, query parameters, or fragments. Deployment prefixes and signed proxy paths remain intact. |
 | `notebook_url`           | The notebook or preview page in the hub. Use this for links to other users.                                                        |
 | `exposure_mode`          | `subdomain` or `proxy`.                                                                                                            |
-| `persistence_mode`       | `source`: notebook and dependencies only. `workspace`: also saves workspace files. `none`: session edits do not persist.           |
+| `persistence_mode`       | `source` or `workspace` for [local editor saves](./persistence.md#workspace-saves). `none` discards edits.                         |
 | `personal_oauth_session` | Session ID for matching personal OAuth integration descriptors in eligible exclusive editors.                                      |
 | `session_mode`           | `edit` or `app`.                                                                                                                   |
 
 Persistent GitHub editors with personal publishing enabled set `MARIMOHUB_PUBLISH_REQUEST_FILE` to a JSON file containing `url` and `key`. POST `{ "title": "...", "body": "..." }` to that URL using the key as a bearer token.
 Open `data.review_url` from the response to review and publish with your connected GitHub account.
 
-For local editors whose edits persist, `persistence_mode` is `source` or `workspace`, as configured by the deployment's `MARIMOHUB_PERSIST_WORKSPACE` setting.
+Persistent local editors report the configured `MARIMOHUB_PERSIST_WORKSPACE` mode.
+Folder imports always report `workspace` in these editors.
 Apps, temporary editors, viewer sandboxes, previews, and Git-synced notebooks report `none`.
 A tool can use this value to warn before it creates files that will not persist.
 

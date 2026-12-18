@@ -38,6 +38,7 @@ describe('local development setup', () => {
 
 		expect(env).toMatchObject({
 			PORT: '4321',
+			MARIMOHUB_PERSIST_WORKSPACE: 'workspace',
 			MARIMOHUB_STORAGE_BACKEND: 'memory',
 			MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
 			MARIMOHUB_COMPUTE_BACKEND: 'local',

@@ -87,6 +87,12 @@ A failed chat save preserves the previous history and lets the notebook save con
 If one chat fails to restore, Hub retains it for the next session and restores the others.
 A force stop or sandbox loss can discard turns since the last save.
 
+## What survives an editor session
+
+If the editor shows **Source mode**, download files like `helpers.py` before stopping.
+Only the entry notebook, `pyproject.toml` and versioned folders persist.
+Folder imports always use [workspace capture](./persistence.md#workspace-saves).
+
 ## Browse and edit workspace files
 
 **Browse files** on a notebook page opens the workspace mirror that the

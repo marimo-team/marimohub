@@ -114,6 +114,7 @@ maintenance:
 #   MARIMOHUB_SANDBOX_PROXY_ACK_UNTRUSTED: "true"   # required to enable proxy mode
 #   MARIMOHUB_APP_BASE_URL: https://hub.example.com/marimohub # required for a path prefix
 config: {}
+#  MARIMOHUB_PERSIST_WORKSPACE: workspace # required, workspace | source
 #  MARIMOHUB_EDITOR_SANDBOX_SHARING: shared # shared | exclusive
 
 # Secret MARIMOHUB_* values, either:

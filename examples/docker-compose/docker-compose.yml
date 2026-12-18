@@ -60,6 +60,7 @@ services:
       MARIMOHUB_STORAGE_S3_FORCE_PATH_STYLE: 'true'
       # Run marimo kernels as subprocesses inside this container. uv fetches
       # Python + marimo on the first launch (cached in the uv-cache volume).
+      MARIMOHUB_PERSIST_WORKSPACE: workspace # Notebook readers can read captured .env and Git metadata.
       MARIMOHUB_COMPUTE_BACKEND: local
       MARIMOHUB_COMPUTE_LOCAL_ROOT: /sandboxes # avoid marimo treating notebooks as temporary files
       MARIMOHUB_COMPUTE_LOCAL_HOST: localhost # what the browser connects to

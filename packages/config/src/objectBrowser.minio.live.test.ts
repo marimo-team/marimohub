@@ -9,6 +9,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApi } from '@marimo-hub/api';
 import { createFromEnv } from './index';
+import { devEnv } from './testdata/serverEnv';
 
 const endpoint = process.env.MARIMOHUB_TEST_S3_ENDPOINT;
 const accessKeyId = process.env.MARIMOHUB_TEST_S3_ACCESS_KEY ?? 'minioadmin';
@@ -70,10 +71,7 @@ if (endpoint) {
 		it('wires config through API routes to the production S3 browser', async () => {
 			const app = createApi(
 				createFromEnv({
-					MARIMOHUB_STORAGE_BACKEND: 'memory',
-					MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-					MARIMOHUB_COMPUTE_BACKEND: 'none',
-					MARIMOHUB_AUTH_BACKEND: 'dev',
+					...devEnv,
 					MARIMOHUB_AUTH_DEV_USER_ID: 'minio-smoke',
 					MARIMOHUB_AUTH_DEV_EMAIL: 'minio-smoke@example.com',
 					MARIMOHUB_INTEGRATIONS: 'on',

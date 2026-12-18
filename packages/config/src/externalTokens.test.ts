@@ -5,15 +5,14 @@ import { postMcp } from '@marimo-hub/api/testing';
 import { generateServiceAccountToken, UserId } from '@marimo-hub/core';
 import { groupsExceedingBytes, groupsExceedingCount } from '@marimo-hub/core/testing/auth-groups';
 import { createFromEnv } from './index';
+import { memoryEnv } from './testdata/serverEnv';
 
 const issuer = 'https://issuer.example.com';
 const audience = 'https://hub.example.com/hub/mcp';
 const sessionSecret = 's'.repeat(48);
 const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
 const env = {
-	MARIMOHUB_STORAGE_BACKEND: 'memory',
-	MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-	MARIMOHUB_COMPUTE_BACKEND: 'none',
+	...memoryEnv,
 	MARIMOHUB_AUTH_BACKEND: 'oidc',
 	MARIMOHUB_AUTH_OIDC_ISSUER: issuer,
 	MARIMOHUB_AUTH_OIDC_CLIENT_ID: 'browser',

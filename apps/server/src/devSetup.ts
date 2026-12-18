@@ -313,6 +313,7 @@ export function localDevEnv(
 		MARIMOHUB_STORAGE_BACKEND: durableStorage ? 'fs' : 'memory',
 		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: durableStorage ? 'false' : 'true',
 		MARIMOHUB_STORAGE_FS_ROOT: durableStorage ? join(contextDir, 'dev-storage') : undefined,
+		MARIMOHUB_PERSIST_WORKSPACE: env.MARIMOHUB_PERSIST_WORKSPACE ?? 'workspace',
 		MARIMOHUB_COMPUTE_BACKEND: 'local',
 		MARIMOHUB_AUTH_BACKEND: 'dev',
 		MARIMOHUB_AUTH_DEV_USER_ID: DEV_USER.id,

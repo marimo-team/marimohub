@@ -62,22 +62,23 @@ Most operators use environment variables and the prebuilt server. Teams with
 custom adapters can compose the packages directly as a library. See
 [Deployment options](./deployment-options.md) for the trade-off.
 
-Use the configurator to generate a `.env`, Helm values, Docker Compose service,
-or equivalent library wiring. The result is a scaffold: replace every
-`_replace_me_` value, using its `# e.g.` comment as a guide, then review the
-optional values before deploying.
+Choose [what to save](./persistence.md#workspace-saves) and generate a `.env` file,
+Helm values, a Docker Compose service or library code. Replace each `_replace_me_`
+value and review the optional settings before deploying.
 
 <DeploymentWizard />
 
 ### Non-interactive configuration scaffold
 
-Agents and terminal-only workflows can start from this equivalent S3 + Modal +
-OIDC scaffold:
+This S3 + Modal + OIDC example uses the recommended `workspace` mode. Extra files
+are captured on a best-effort basis at teardown, outside periodic saves and version
+history. Notebook readers can read captured hidden files, including `.env` and Git metadata.
 
 ```bash
 MARIMOHUB_STORAGE_BACKEND=s3
 MARIMOHUB_STORAGE_S3_BUCKET=_replace_me_  # e.g. orgname-marimohub
 
+MARIMOHUB_PERSIST_WORKSPACE=workspace
 MARIMOHUB_COMPUTE_BACKEND=modal
 MARIMOHUB_COMPUTE_IMAGE=_replace_me_  # e.g. ghcr.io/orgname/marimo-sandbox:latest
 MARIMOHUB_COMPUTE_MODAL_TOKEN_ID=_replace_me_

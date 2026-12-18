@@ -8,6 +8,7 @@ import {
 	backendFor,
 	COMPUTE_WIRING,
 	EXTRA_OPTIONS,
+	OPTION_DEFAULTS,
 	SERVER_EXTRA_VARS,
 	SHARED_COMPUTE_VARS,
 	STORAGE_WIRING,
@@ -33,14 +34,28 @@ function concreteDefault(d?: string): string {
 	return d;
 }
 
-/**
- * Effective values: each extra option's sane default, then the user's option
- * picks, then explicit per-var overrides (later wins). Seeding option defaults
- * ensures e.g. persist-workspace shows `source` rather than the var's `example`.
- */
+export function requiredChoiceWarning(sel: WizardSelection): SelectionWarning | undefined {
+	for (const { id, label, choices, required } of EXTRA_OPTIONS) {
+		if (!required || !choices) continue;
+		const value = sel.values?.[id] ?? sel.options?.[id];
+		if (!value || !choices.includes(value)) {
+			return {
+				level: 'warning',
+				title: `Choose ${label.toLowerCase()}`,
+				message: `Choose ${choices.join(' or ')} before generating configuration.`,
+			};
+		}
+	}
+}
+
+function generationValues(sel: WizardSelection) {
+	const warning = requiredChoiceWarning(sel);
+	if (warning) throw new Error(warning.message);
+	return effective(sel);
+}
+
 function effective(sel: WizardSelection): Record<string, string> {
-	const optionDefaults = Object.fromEntries(EXTRA_OPTIONS.map((o) => [o.id, o.default]));
-	const values = { ...optionDefaults, ...sel.options, ...sel.values };
+	const values = { ...OPTION_DEFAULTS, ...sel.options, ...sel.values };
 	if (
 		sel.compute === 'kubernetes' &&
 		values.MARIMOHUB_COMPUTE_KUBERNETES_TLS_SECRET?.trim() &&
@@ -127,7 +142,7 @@ function configuredVars(section: Section, values: Record<string, string>): Confi
 // --- CONFIGS: .env ---
 
 export function generateEnv(sel: WizardSelection): string {
-	const values = effective(sel);
+	const values = generationValues(sel);
 	const blocks = sections(sel).map((section) => {
 		const lines: string[] = [`# --- ${section.title} ---`];
 		if (section.selector) {
@@ -159,7 +174,7 @@ function yamlScalar(value: string): string {
 }
 
 export function generateHelm(sel: WizardSelection): string {
-	const values = effective(sel);
+	const values = generationValues(sel);
 	const config: string[] = [];
 	const secrets: string[] = [];
 	for (const section of sections(sel)) {
@@ -194,7 +209,7 @@ export function generateHelm(sel: WizardSelection): string {
 const COMPOSE_IMAGE = 'ghcr.io/marimo-team/marimohub:latest';
 
 export function generateCompose(sel: WizardSelection): string {
-	const values = effective(sel);
+	const values = generationValues(sel);
 	const env: string[] = [];
 	for (const section of sections(sel)) {
 		if (section.selector) {
@@ -234,6 +249,8 @@ export interface SelectionWarning {
 export function validateSelection(sel: WizardSelection): SelectionWarning[] {
 	const warnings: SelectionWarning[] = [];
 	const values = effective(sel);
+	const warning = requiredChoiceWarning(sel);
+	if (warning) warnings.push(warning);
 	if (sel.auth === 'dev') {
 		warnings.push({
 			level: 'danger',
@@ -343,7 +360,7 @@ const AUTH_BIND: Record<string, (rhs: string) => string> = {
 };
 
 export function generateLibrary(sel: WizardSelection): string {
-	const values = effective(sel);
+	const values = generationValues(sel);
 	const resolve = (id: string): string => resolveValue(id, values);
 
 	const usesExternalStorage = sel.storage === 'library';
@@ -373,7 +390,7 @@ export function generateLibrary(sel: WizardSelection): string {
 	];
 	const dedupedImports = [...new Set(imports)];
 
-	const persist = resolve('MARIMOHUB_PERSIST_WORKSPACE') || 'source';
+	const persist = values.MARIMOHUB_PERSIST_WORKSPACE;
 	const bind = AUTH_BIND[sel.auth] ?? ((rhs: string) => `const authResult = ${rhs};`);
 
 	// Managed AI is an optional `ai` dep (a plain config object, not an adapter),

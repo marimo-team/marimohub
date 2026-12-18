@@ -8,6 +8,10 @@ open http://localhost:3000        # SPA + API
 open http://localhost:9001        # MinIO console (minioadmin / minioadmin)
 ```
 
+The recommended [workspace mode](../../docs/persistence.md#workspace-saves) captures
+extra files at teardown on a best-effort basis, outside periodic saves and version
+history. Notebook readers can read captured `.env` files and Git metadata.
+
 Ports bind to `127.0.0.1`. For remote access, configure authentication and a
 reverse proxy. Then change the Compose port bindings.
 

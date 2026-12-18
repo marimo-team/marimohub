@@ -378,6 +378,10 @@ has the migration, grant, transfer, abort, activation, and restore procedures.
 
 ## Upgrades
 
+The API and maintenance replicas require `MARIMOHUB_PERSIST_WORKSPACE` at startup.
+If unset, specify `source` to preserve existing behavior or review
+[workspace capture](./persistence.md#workspace-saves) before choosing `workspace`.
+
 The image and Helm chart are released together on every `v*` tag (chart version,
 `appVersion`, and image tag all match), so pinning a chart version pins
 everything.

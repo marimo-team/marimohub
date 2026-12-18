@@ -43,7 +43,7 @@ const app = createApi({
 		hostname: process.env.SANDBOX_HOSTNAME ?? 'localhost',
 		workdir: process.env.MARIMOHUB_COMPUTE_WORKDIR ?? '/workspace',
 		notebookBridge: notebookBridgeRuntime(),
-		persistWorkspace: 'source',
+		persistWorkspace: 'workspace',
 	},
 	policy: {},
 });

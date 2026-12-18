@@ -40,6 +40,8 @@ Kubernetes preserves their newlines. The chart's development-only `secrets.data`
 alternative also accepts YAML block scalars, but places the values in the Helm
 release metadata.
 The full `MARIMOHUB_*` surface is in [Configuration](../configuration.md).
+Set `config.MARIMOHUB_PERSIST_WORKSPACE` to `workspace` (recommended) or `source`.
+Review [which files notebook readers can access](../persistence.md#workspace-saves) before deploying.
 Set `config.MARIMOHUB_EDITOR_SANDBOX_SHARING` to `shared` or `exclusive`. Before
 you change it in an existing deployment, follow the required drain procedure in
 [Editor sessions](../editor-sessions.md#changing-the-sharing-mode).

@@ -8,6 +8,7 @@ Use a mounted ESM file:
 ```sh
 MARIMOHUB_STORAGE_BACKEND=library \
 MARIMOHUB_STORAGE_LIBRARY=../../examples/external-adapter/storage.mjs \
+MARIMOHUB_PERSIST_WORKSPACE=workspace \
 MARIMOHUB_COMPUTE_BACKEND=none \
 MARIMOHUB_AUTH_BACKEND=dev \
 pnpm --filter @marimo-hub/server exec vp run dev
@@ -16,6 +17,7 @@ pnpm --filter @marimo-hub/server exec vp run dev
 Use an npm package installed in the server image:
 
 ```sh
+MARIMOHUB_PERSIST_WORKSPACE=workspace \
 MARIMOHUB_COMPUTE_BACKEND=library \
 MARIMOHUB_COMPUTE_LIBRARY=@myorg/marimohub-compute \
 MARIMOHUB_STORAGE_BACKEND=s3 \

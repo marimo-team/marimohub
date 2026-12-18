@@ -24,13 +24,12 @@ vi.mock('@marimo-hub/auth-oidc', async (importOriginal) => {
 });
 
 import { createFromEnvAsync } from './index';
+import { memoryEnv } from './testdata/serverEnv';
 
 // The valid.mjs fixture allows `groups` containing `hub-users` with
 // `default-role:editor` and denies everything else with `fixture_policy`.
 const env = {
-	MARIMOHUB_STORAGE_BACKEND: 'memory',
-	MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-	MARIMOHUB_COMPUTE_BACKEND: 'none',
+	...memoryEnv,
 	MARIMOHUB_AUTH_BACKEND: 'oidc',
 	MARIMOHUB_AUTH_OIDC_ISSUER: 'https://issuer.example.com',
 	MARIMOHUB_AUTH_OIDC_CLIENT_ID: 'client-id',

@@ -39,6 +39,7 @@ A PVC stores the hub's catalog and notebook objects through `fs`. It does not co
 Create a private container, then configure the hub:
 
 ```bash
+MARIMOHUB_PERSIST_WORKSPACE=workspace  # Notebook readers can read captured .env and Git metadata.
 MARIMOHUB_STORAGE_BACKEND=azure
 MARIMOHUB_STORAGE_AZURE_CONTAINER=<container-name>
 MARIMOHUB_STORAGE_AZURE_ACCOUNT_URL=https://<account-name>.blob.core.windows.net

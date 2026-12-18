@@ -72,6 +72,7 @@ export default defineConfig({
 		timeout: 120_000,
 		env: {
 			PORT: String(PORT),
+			MARIMOHUB_PERSIST_WORKSPACE: 'source',
 			MARIMOHUB_STORAGE_BACKEND: 'memory',
 			MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
 			// webServer is config-wide, so CRUD shares this backend when the lifecycle project runs.

@@ -16,6 +16,7 @@ services:
       MARIMOHUB_STORAGE_FS_ROOT: /app/storage
 
       # Local compute runs marimo kernels inside this container.
+      MARIMOHUB_PERSIST_WORKSPACE: workspace # Notebook readers can read captured .env and Git metadata.
       MARIMOHUB_COMPUTE_BACKEND: local
       MARIMOHUB_COMPUTE_LOCAL_ROOT: /sandboxes
       MARIMOHUB_COMPUTE_LOCAL_HOST: localhost

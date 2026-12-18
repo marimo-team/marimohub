@@ -6,6 +6,10 @@
 
 Run marimohub with filesystem storage and kernels inside one Docker Compose container.
 
+The recommended [workspace mode](../../../docs/persistence.md#workspace-saves) captures
+extra files at teardown on a best-effort basis, outside periodic saves and version
+history. Notebook readers can read captured `.env` files and Git metadata.
+
 ## Start the stack
 
 ```sh

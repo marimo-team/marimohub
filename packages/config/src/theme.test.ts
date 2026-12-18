@@ -3,6 +3,7 @@ import { DEFAULT_THEME_CONFIG } from '@marimo-hub/core/theme';
 import { ConfigError } from './errors';
 import { parseTheme } from './theme';
 import { createFromEnv } from './index';
+import { devEnv } from './testdata/serverEnv';
 
 describe('deployment theme configuration', () => {
 	it('wires server-only session link templates through the composition root', () => {
@@ -14,10 +15,7 @@ describe('deployment theme configuration', () => {
 			},
 		];
 		const deps = createFromEnv({
-			MARIMOHUB_STORAGE_BACKEND: 'memory',
-			MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-			MARIMOHUB_COMPUTE_BACKEND: 'none',
-			MARIMOHUB_AUTH_BACKEND: 'dev',
+			...devEnv,
 			MARIMOHUB_THEME_SESSION_LINKS: JSON.stringify(links),
 		});
 		expect(deps.theme?.session_links).toEqual(links);
@@ -145,10 +143,7 @@ describe('deployment theme configuration', () => {
 
 	it('wires theme through the Node composition root', () => {
 		const deps = createFromEnv({
-			MARIMOHUB_STORAGE_BACKEND: 'memory',
-			MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: 'true',
-			MARIMOHUB_COMPUTE_BACKEND: 'none',
-			MARIMOHUB_AUTH_BACKEND: 'dev',
+			...devEnv,
 			MARIMOHUB_THEME_NAME: 'Research Hub',
 			MARIMOHUB_THEME_COLOR_MODE: 'light',
 			MARIMOHUB_THEME_NOTEBOOK_PALETTE: 'accents',

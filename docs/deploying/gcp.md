@@ -51,6 +51,7 @@ A PVC stores the hub's catalog and notebook objects through `fs`. It does not co
 ### Storage — native GCS
 
 ```bash
+MARIMOHUB_PERSIST_WORKSPACE=workspace  # Notebook readers can read captured .env and Git metadata.
 MARIMOHUB_STORAGE_BACKEND=gcs
 MARIMOHUB_STORAGE_GCS_BUCKET=<bucket-name>
 MARIMOHUB_STORAGE_GCS_SA_KEY='<service-account-key-json>'

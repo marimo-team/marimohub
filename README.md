@@ -39,6 +39,7 @@ pnpm dev
 parallel. It skips the production server build. The local stack uses:
 
 - `memory` storage, which is non-durable
+- `workspace` capture for local editor files between sessions
 - `local` compute, which starts `uv run marimo edit`
 - `dev` auth, which signs everyone in as a fixed local super admin
 - integrations and metadata browsing, with a welcome notebook and sample environment
@@ -52,9 +53,15 @@ production swaps for each backend.
 
 ## Deploy it
 
+Check the [release notes](./CHANGELOG.md) before upgrading.
+
 Most deployments use the config-driven server image: set `MARIMOHUB_*`
 environment variables and let `@marimo-hub/config` select the adapters. Custom
 runtimes can compose the packages directly as a library.
+
+Set `MARIMOHUB_PERSIST_WORKSPACE` to `source` or `workspace` (recommended).
+Review [what notebook readers can access](./docs/persistence.md#workspace-saves)
+before enabling workspace capture.
 
 Start with [Getting started](./docs/getting-started.md), then choose a deployment
 guide:

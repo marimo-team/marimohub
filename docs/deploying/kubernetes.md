@@ -50,6 +50,7 @@ Pods by the `app.kubernetes.io/managed-by=marimohub` label.
 ## Configuration
 
 ```bash
+MARIMOHUB_PERSIST_WORKSPACE=workspace
 MARIMOHUB_COMPUTE_BACKEND=kubernetes
 MARIMOHUB_COMPUTE_IMAGE=ghcr.io/orgname/marimo-sandbox:latest
 MARIMOHUB_COMPUTE_SANDBOX_HOSTNAME=sandboxes.example.net     # kernels at https://<id>.sandboxes.example.net (separate domain from the app)
@@ -75,6 +76,7 @@ MARIMOHUB_EDITOR_SANDBOX_SHARING=shared                     # shared | exclusive
 For proxy exposure, omit the hostname and all Ingress/TLS settings:
 
 ```bash
+MARIMOHUB_PERSIST_WORKSPACE=workspace
 MARIMOHUB_COMPUTE_BACKEND=kubernetes
 MARIMOHUB_COMPUTE_IMAGE=ghcr.io/orgname/marimo-sandbox:latest
 MARIMOHUB_COMPUTE_KUBERNETES_NAMESPACE=marimo-kernels
