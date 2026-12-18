@@ -2272,11 +2272,6 @@ async function startNotebookSessionOnce(
 	const hostProfile = input.hostComputeProfile;
 	if (hostProfile !== undefined && project.owner !== user.id)
 		throw new ForbiddenError('Host compute profile selection requires a project owner');
-	const schedulingMetadata = resolveSchedulingMetadata(
-		compute,
-		project.scheduling_metadata,
-		notebook.meta.scheduling_metadata,
-	);
 	const requestedComputeProfile = resolveComputeProfile(
 		sandbox,
 		hostProfile ?? (retryWithDefault ? undefined : selectedComputeProfile),
@@ -2599,6 +2594,11 @@ async function startNotebookSessionOnce(
 	observer.tag('compute_profile', requestedComputeProfile.name);
 	observer.tag('notebook_id', origin?.notebook_id ?? nid);
 	try {
+		const schedulingMetadata = resolveSchedulingMetadata(
+			compute,
+			project.scheduling_metadata,
+			notebook.meta.scheduling_metadata,
+		);
 		// Sessions and jobs share credential resolution. Viewer sandboxes exclude project credentials.
 		const sessionWorkload: WorkloadRef = { kind: 'session', id: sessionId };
 		const federatedCredentials = federatedCredentialsFor(deps, project, sessionWorkload, {

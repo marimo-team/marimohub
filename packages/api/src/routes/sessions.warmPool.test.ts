@@ -270,6 +270,47 @@ describe('session warm sandbox assignment', () => {
 		},
 	);
 
+	it.each(['edit', 'app'] as const)(
+		'reuses a running %s session after its scheduling policy is revoked',
+		async (mode) => {
+			const w = await setup();
+			const metadata = { labels: { queue: 'batch' } };
+			w.compute.validateSchedulingMetadata = vi.fn();
+			await w.patchScheduling('project', metadata);
+			const open = async () => expectCreatedSession(await w.api.request('POST', w.path, { mode }));
+			const original = await open();
+			w.compute.validateSchedulingMetadata = () => {
+				throw new BadRequestError('Queue no longer approved');
+			};
+			await expect(open()).resolves.toMatchObject({
+				session_id: original.session_id,
+				reused: true,
+				scheduling_metadata: metadata,
+			});
+			expect(w.create).toHaveBeenCalledOnce();
+		},
+	);
+
+	it('releases the app reservation if scheduling metadata is disabled before launch', async () => {
+		const w = await setup();
+		w.compute.validateSchedulingMetadata = vi.fn();
+		await w.patchScheduling('notebook', { labels: { queue: 'batch' } });
+		delete w.compute.validateSchedulingMetadata;
+		const reserve = vi.spyOn(w.warmPool, 'reserve');
+		const body = { mode: 'app', app_visit_id: 'visit' };
+		await expectError(await w.api.request('POST', w.path, body), 400, 'BAD_REQUEST');
+		const pool = new AppPoolService(w.bucket, w.services.sessions);
+		expect(await pool.store.read(w.project.id, w.notebook.id)).toMatchObject({
+			members: [],
+			assignments: [],
+		});
+		expect(reserve).not.toHaveBeenCalled();
+		expect(w.create).not.toHaveBeenCalled();
+		expect(await w.services.sessions.listSessions(w.notebook.id)).toEqual([]);
+		await w.patchScheduling('notebook', null);
+		await expectCreatedSession(await w.api.request('POST', w.path, body));
+	});
+
 	it('requires project management permission for overrides and rechecks revoked policy before boot', async () => {
 		const w = await setup();
 		const editor = uid('queue-editor');
