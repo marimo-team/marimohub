@@ -12,7 +12,11 @@ export {
 import type { Millis } from '@marimo-hub/core/duration';
 import type { SandboxExposureMode } from '@marimo-hub/core/ports/sandbox-exposure';
 import type { SandboxId } from '@marimo-hub/core/ids';
-import type { SandboxNotebook } from '@marimo-hub/core/ports/sandbox';
+import type {
+	SandboxNotebook,
+	CreateSandboxOptions,
+	SandboxProvider,
+} from '@marimo-hub/core/ports/sandbox';
 import type { KubernetesPodTemplate } from './podTemplate';
 
 export {
@@ -134,6 +138,7 @@ export { DEFAULT_AGENT_PORT as CONTROL_PORT } from '@marimo-hub/compute-commons'
 export const CONTROL_AGENT = '/usr/local/bin/marimohub-sandbox-agent';
 
 export interface KubernetesConfig {
+	validateSchedulingMetadata?: SandboxProvider['validateSchedulingMetadata'];
 	control?: 'exec' | 'http';
 	agentSecret?: string;
 	podTemplate?: KubernetesPodTemplate;
@@ -204,6 +209,7 @@ export interface K8sExecResult {
 
 /** Everything `ensure()` needs to materialise a session's Pod/Service and optional Ingress. */
 export interface EnsureSandboxOptions {
+	schedulingMetadata?: CreateSandboxOptions['schedulingMetadata'];
 	httpControl?: boolean;
 	notebook?: SandboxNotebook;
 	/** Compute profile name, recorded on the Pod so resource usage can be grouped by profile. */

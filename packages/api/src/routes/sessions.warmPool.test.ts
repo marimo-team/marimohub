@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	AppPoolService,
+	BadRequestError,
 	ResourceExhaustedError,
 	createNotebookId,
 	createSandboxId,
@@ -12,8 +13,8 @@ import {
 	SubdomainExposure,
 	paths,
 } from '@marimo-hub/core';
-import type { SandboxProvider, Session } from '@marimo-hub/core';
-import { ACTOR, makeFakeSandbox, makeSession } from '@marimo-hub/core/testing';
+import type { SandboxProvider, SchedulingMetadata, Session } from '@marimo-hub/core';
+import { ACTOR, uid, makeFakeSandbox, makeSession } from '@marimo-hub/core/testing';
 import type { SandboxConfig } from '../context';
 import type { FakeSandboxOptions } from '@marimo-hub/core/testing';
 import {
@@ -96,7 +97,16 @@ async function setup(
 				: {}),
 		},
 	});
-	const path = `/projects/${project.id}/notebooks/${notebook.id}/sessions`;
+	const projectPath = `/projects/${project.id}`;
+	const notebookPath = `${projectPath}/notebooks/${notebook.id}`;
+	async function patchScheduling(
+		scope: 'project' | 'notebook',
+		scheduling_metadata: SchedulingMetadata | null,
+	) {
+		const target = scope === 'project' ? projectPath : notebookPath;
+		const response = await api.request('PATCH', target, { scheduling_metadata });
+		return expectOk(response, scope === 'project' ? 'projects.update' : 'notebooks.update');
+	}
 	return {
 		metrics,
 		bucket,
@@ -108,7 +118,10 @@ async function setup(
 		compute,
 		warmPool,
 		api,
-		path,
+		patchScheduling,
+		projectPath,
+		notebookPath,
+		path: `${notebookPath}/sessions`,
 	};
 }
 
@@ -149,6 +162,199 @@ async function seedEditorClaim(
 afterEach(() => vi.restoreAllMocks());
 
 describe('session warm sandbox assignment', () => {
+	it('applies notebook overrides per key to a fresh allocation and records the effective policy', async () => {
+		const w = await setup();
+		w.compute.validateSchedulingMetadata = vi.fn();
+		await w.warmPool.sweep();
+		const reserve = vi.spyOn(w.warmPool, 'reserve');
+		const project = {
+			labels: { queue: 'batch', region: 'east' },
+			annotations: { priority: 'low' },
+		};
+		const notebook = { labels: { queue: 'interactive' }, annotations: { priority: 'high' } };
+		const effective = {
+			labels: { queue: 'interactive', region: 'east' },
+			annotations: { priority: 'high' },
+		};
+		expect(await w.patchScheduling('project', project)).toMatchObject({
+			scheduling_metadata: project,
+		});
+		expect(await w.patchScheduling('notebook', notebook)).toMatchObject({
+			scheduling_metadata: notebook,
+		});
+		const session = await expectCreatedSession(await w.api.request('POST', w.path));
+		expect(reserve).not.toHaveBeenCalled();
+		expect(w.create).toHaveBeenLastCalledWith(
+			expect.anything(),
+			expect.objectContaining({ schedulingMetadata: effective }),
+		);
+		expect(session.scheduling_metadata).toEqual(effective);
+		expect(
+			(await w.services.sessions.getSession(w.project.id, session.session_id)).scheduling_metadata,
+		).toEqual(effective);
+	});
+
+	it('validates a notebook override independently of a revoked project default', async () => {
+		const w = await setup();
+		w.compute.validateSchedulingMetadata = vi.fn();
+		await w.patchScheduling('project', { labels: { queue: 'batch' } });
+		w.compute.validateSchedulingMetadata = ({ labels }) => {
+			if (labels?.queue === 'batch') throw new BadRequestError('Queue no longer approved');
+		};
+
+		const override = { annotations: { priority: 'normal' } };
+		await w.patchScheduling('notebook', override);
+		await expectError(await w.api.request('POST', w.path), 400, 'BAD_REQUEST');
+		expect(w.create).not.toHaveBeenCalled();
+
+		const replacement = { ...override, labels: { queue: 'interactive' } };
+		await w.patchScheduling('notebook', replacement);
+		const session = await expectCreatedSession(await w.api.request('POST', w.path));
+		expect(session.scheduling_metadata).toEqual(replacement);
+	});
+
+	it('rejects malformed or disallowed settings atomically and blocks per-session overrides', async () => {
+		const w = await setup();
+		const { request } = w.api;
+		const approved = { labels: { queue: 'batch' } };
+		w.compute.validateSchedulingMetadata = ({ labels }) => {
+			if (labels?.queue !== 'batch') throw new BadRequestError('Unapproved queue');
+		};
+		await w.patchScheduling('project', approved);
+		await w.patchScheduling('notebook', approved);
+		for (const target of [w.projectPath, w.notebookPath]) {
+			await expectError(
+				await request('PATCH', target, {
+					description: 'invalid',
+					scheduling_metadata: { labels: { queue: 1 } },
+				}),
+				422,
+				'VALIDATION_ERROR',
+			);
+			await expectError(
+				await request('PATCH', target, {
+					description: 'invalid',
+					scheduling_metadata: { labels: { queue: 'admin' } },
+				}),
+				400,
+				'BAD_REQUEST',
+			);
+		}
+		const project = await w.services.projects.getProject(w.project.id);
+		const notebook = await w.services.notebooks.getNotebookMeta(w.project.id, w.notebook.id);
+		for (const stored of [project, notebook])
+			expect(stored).toMatchObject({ description: '', scheduling_metadata: approved });
+		await expectError(
+			await request('POST', w.path, { scheduling_metadata: approved }),
+			422,
+			'VALIDATION_ERROR',
+		);
+		expect(w.create).not.toHaveBeenCalled();
+	});
+
+	it('returns to the warm pool after removing the last effective setting', async () => {
+		const w = await setup();
+		await w.warmPool.sweep();
+		const member = (await w.warmPool.store.read()).pools[0].members[0];
+		w.compute.validateSchedulingMetadata = vi.fn();
+		await w.patchScheduling('project', { labels: { queue: 'batch' } });
+		await w.patchScheduling('project', null);
+		await w.patchScheduling('notebook', { labels: {}, annotations: {} });
+		const session = await expectCreatedSession(await w.api.request('POST', w.path));
+		const stored = await w.services.sessions.getSession(w.project.id, session.session_id);
+		expect(stored.sandbox_id).toBe(member.sandbox_id);
+		expect(stored.scheduling_metadata).toBeUndefined();
+	});
+
+	it.each(['edit', 'app'] as const)(
+		'does not fall back to a warm Pod when scheduled %s boot fails',
+		async (mode) => {
+			const w = await setupWarmReplacement();
+			const scheduling_metadata = { annotations: { priority: 'low' } };
+			w.compute.validateSchedulingMetadata = vi.fn();
+			await w.services.projects.updateProject(w.project.id, { scheduling_metadata }, ACTOR);
+			w.cold.instance.ready = async () => {
+				throw new Error('placement rejected');
+			};
+			await expectError(await w.api.request('POST', w.path, { mode }), 503, 'SERVICE_UNAVAILABLE');
+			const [session] = await w.services.sessions.listSessions(w.notebook.id);
+			expect(session).toMatchObject({
+				status: 'failed',
+				scheduling_metadata,
+				sandbox_reclaimed_at: expect.any(String),
+			});
+			expect(w.cold.calls.destroy).toBe(1);
+			expect(w.fake.calls.destroy).toBe(0);
+			expect((await w.warmPool.store.getMember(w.oldId))?.state).toBe('ready');
+		},
+	);
+
+	it.each(['edit', 'app'] as const)(
+		'reuses a running %s session after its scheduling policy is revoked',
+		async (mode) => {
+			const w = await setup();
+			const metadata = { labels: { queue: 'batch' } };
+			w.compute.validateSchedulingMetadata = vi.fn();
+			await w.patchScheduling('project', metadata);
+			const open = async () => expectCreatedSession(await w.api.request('POST', w.path, { mode }));
+			const original = await open();
+			w.compute.validateSchedulingMetadata = () => {
+				throw new BadRequestError('Queue no longer approved');
+			};
+			await expect(open()).resolves.toMatchObject({
+				session_id: original.session_id,
+				reused: true,
+				scheduling_metadata: metadata,
+			});
+			expect(w.create).toHaveBeenCalledOnce();
+		},
+	);
+
+	it('releases the app reservation if scheduling metadata is disabled before launch', async () => {
+		const w = await setup();
+		w.compute.validateSchedulingMetadata = vi.fn();
+		await w.patchScheduling('notebook', { labels: { queue: 'batch' } });
+		delete w.compute.validateSchedulingMetadata;
+		const reserve = vi.spyOn(w.warmPool, 'reserve');
+		const body = { mode: 'app', app_visit_id: 'visit' };
+		await expectError(await w.api.request('POST', w.path, body), 400, 'BAD_REQUEST');
+		const pool = new AppPoolService(w.bucket, w.services.sessions);
+		expect(await pool.store.read(w.project.id, w.notebook.id)).toMatchObject({
+			members: [],
+			assignments: [],
+		});
+		expect(reserve).not.toHaveBeenCalled();
+		expect(w.create).not.toHaveBeenCalled();
+		expect(await w.services.sessions.listSessions(w.notebook.id)).toEqual([]);
+		await w.patchScheduling('notebook', null);
+		await expectCreatedSession(await w.api.request('POST', w.path, body));
+	});
+
+	it('requires project management permission for overrides and rechecks revoked policy before boot', async () => {
+		const w = await setup();
+		const editor = uid('queue-editor');
+		await w.services.projects.addMember(w.project.id, { user_id: editor }, 'editor', ACTOR);
+		const { request } = w.api;
+		const body = { scheduling_metadata: { labels: { queue: 'batch' } } };
+		await expectError(await request('PATCH', w.projectPath, body), 400);
+		w.compute.validateSchedulingMetadata = vi.fn();
+		const other = createTestApi({ bucket: w.bucket, compute: w.compute, userId: editor });
+		await expectError(await other.request('PATCH', w.projectPath, body), 403);
+		await expectError(await other.request('PATCH', w.notebookPath, body), 403);
+		await w.services.projects.updateMemberRole(w.project.id, editor, 'manager', ACTOR);
+		await expectOk(await other.request('PATCH', w.notebookPath, body), 'notebooks.update');
+		await w.services.projects.updateMemberRole(w.project.id, editor, 'editor', ACTOR);
+		await expectError(
+			await other.request('PATCH', w.notebookPath, { scheduling_metadata: null }),
+			403,
+		);
+		delete w.compute.validateSchedulingMetadata;
+		await expectError(await request('POST', w.path), 400);
+		expect(w.create).not.toHaveBeenCalled();
+		const cleared = await w.patchScheduling('notebook', null);
+		expect(cleared.scheduling_metadata).toBeUndefined();
+	});
+
 	it.each(['denied', 'timeout'])(
 		'keeps the assigned sandbox and reports a %s metadata update once',
 		async (failure) => {

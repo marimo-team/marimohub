@@ -52,8 +52,14 @@ import type {
 	K8sPodPhaseInfo,
 	KubernetesConfig,
 } from './shared';
-import { execResult, listFilesFailure, readFileFailure } from '@marimo-hub/core/ports/sandbox';
+import {
+	execResult,
+	listFilesFailure,
+	readFileFailure,
+	validateSchedulingMetadata,
+} from '@marimo-hub/core/ports/sandbox';
 export * from './shared';
+export { schedulingValidator } from './scheduling';
 export { loadPodTemplateFile, parsePodTemplate, validatePodTemplate } from './podTemplate';
 export type { KubernetesPodTemplate } from './podTemplate';
 import type {
@@ -266,6 +272,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 		private readonly existingOnly = false,
 		private readonly notebook?: SandboxNotebook,
 		private readonly computeProfile?: string,
+		private readonly schedulingMetadata?: CreateSandboxOptions['schedulingMetadata'],
 	) {
 		this.name = resourceName(id);
 		this.namespace = config.namespace ?? 'default';
@@ -328,6 +335,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 			httpControl: this.config.control === 'http',
 			notebook: this.notebook,
 			computeProfile: this.computeProfile,
+			schedulingMetadata: this.schedulingMetadata,
 			podTemplate: this.config.podTemplate,
 			name: this.name,
 			sandboxId: this.id,
@@ -891,6 +899,7 @@ class KubernetesSandboxInstance implements SandboxInstance {
 }
 
 export class KubernetesCompute implements SandboxProvider {
+	readonly validateSchedulingMetadata: SandboxProvider['validateSchedulingMetadata'];
 	readonly capabilities: { multiPort: boolean };
 	private client?: K8sClient;
 
@@ -898,6 +907,7 @@ export class KubernetesCompute implements SandboxProvider {
 		private readonly config: KubernetesConfig,
 		client?: K8sClient,
 	) {
+		this.validateSchedulingMetadata = config.validateSchedulingMetadata;
 		if (config.control === 'http') {
 			validateAgentSecret(config.agentSecret, 'MARIMOHUB_COMPUTE_KUBERNETES_AGENT_SECRET');
 			if ([config.kernelPort, ...(config.surfacePorts ?? [])].includes(CONTROL_PORT))
@@ -936,6 +946,10 @@ export class KubernetesCompute implements SandboxProvider {
 		options?: CreateSandboxOptions,
 		existingOnly = false,
 	): SandboxInstance {
+		// Pod creation is lazy. Snapshot the approved values before returning to the caller.
+		const schedulingMetadata =
+			options?.schedulingMetadata && structuredClone(options.schedulingMetadata);
+		validateSchedulingMetadata(this, schedulingMetadata);
 		const profileResources = kubernetesProfileResources(options?.resources);
 		const config =
 			options?.image || profileResources
@@ -963,6 +977,7 @@ export class KubernetesCompute implements SandboxProvider {
 			existingOnly,
 			options?.notebook,
 			options?.computeProfile,
+			schedulingMetadata,
 		);
 	}
 

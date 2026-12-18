@@ -15,6 +15,7 @@ import {
 } from '@marimo-hub/compute-fargate';
 import {
 	KubernetesCompute,
+	schedulingValidator,
 	loadPodTemplateFile,
 	parseIngressAnnotations,
 	validateIngressAnnotations,
@@ -744,7 +745,23 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 					variable: 'MARIMOHUB_COMPUTE_KUBERNETES_CONTROL',
 					remediation: 'Use exec or http.',
 				});
+			const extraLabels = parseLabels(env, 'MARIMOHUB_COMPUTE_KUBERNETES_POD_LABELS');
+			const policyKey = 'MARIMOHUB_COMPUTE_KUBERNETES_SCHEDULING_METADATA';
+			const policy = env[policyKey]?.trim();
+			let validateSchedulingMetadata;
+			if (policy) {
+				try {
+					validateSchedulingMetadata = schedulingValidator(policy, { extraLabels, podTemplate });
+				} catch (cause) {
+					const detail = cause instanceof Error ? cause.message : 'invalid scheduling policy';
+					throw new ConfigError(`Invalid ${policyKey}: ${detail}`, {
+						variable: policyKey,
+						docs: 'docs/setup/compute/kubernetes.md',
+					});
+				}
+			}
 			const provider = new KubernetesCompute({
+				validateSchedulingMetadata,
 				control,
 				agentSecret: env.MARIMOHUB_COMPUTE_KUBERNETES_AGENT_SECRET,
 				podTemplate,
@@ -766,7 +783,7 @@ export function makeCompute(env: Env, opts?: ComputeOptions): SandboxProvider {
 				imagePullSecret: env.MARIMOHUB_COMPUTE_KUBERNETES_IMAGE_PULL_SECRET,
 				imagePullPolicy: pullPolicy,
 				resources: hasResources ? resources : undefined,
-				extraLabels: parseLabels(env, 'MARIMOHUB_COMPUTE_KUBERNETES_POD_LABELS'),
+				extraLabels,
 				runAsUser: parseRunAsUser(env, 'MARIMOHUB_COMPUTE_KUBERNETES_RUN_AS_USER'),
 				podReadyTimeout:
 					podReadySeconds === undefined ? undefined : Millis.seconds(podReadySeconds),

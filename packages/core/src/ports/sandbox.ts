@@ -1,3 +1,5 @@
+import type { SchedulingMetadata } from '../schedulingMetadata';
+import { BadRequestError } from '../errors';
 import type { SignedObjectRequest } from './bucket';
 import type { NotebookId, ProjectId, SandboxId, UserId } from '../ids';
 import type { SandboxStartupPhase } from '../constants';
@@ -391,7 +393,24 @@ export interface SandboxStartupSnapshot extends SandboxStartupProgress {
 	observed: SandboxStartupPhase[];
 }
 
+export function validateSchedulingMetadata(
+	provider: SandboxProvider,
+	metadata?: SchedulingMetadata | null,
+): void {
+	if (!metadata) return;
+	if (
+		Object.keys(metadata.labels ?? {}).length === 0 &&
+		Object.keys(metadata.annotations ?? {}).length === 0
+	)
+		return;
+	if (!provider.validateSchedulingMetadata) {
+		throw new BadRequestError('Scheduling metadata is disabled for this deployment');
+	}
+	provider.validateSchedulingMetadata(metadata);
+}
+
 export interface CreateSandboxOptions {
+	schedulingMetadata?: SchedulingMetadata;
 	/** Trusted pod annotations for a fresh allocation. Never supplied by the HTTP client. */
 	annotations?: Record<string, string>;
 	/** Best-effort startup updates; adapters may ignore this hook. */
@@ -444,6 +463,8 @@ export interface WarmPoolSupport {
 export interface SandboxProvider {
 	/** Opt-in requires strict reconnect and idempotent destruction by the original sandbox ID. */
 	readonly warmPool?: WarmPoolSupport;
+	/** Absent when the deployment does not accept user scheduling metadata. */
+	validateSchedulingMetadata?(metadata: SchedulingMetadata): void;
 	readonly capabilities?: {
 		multiPort: boolean;
 		/** Editor mount paths depend on the sandbox ID and must be refreshed on attach. */

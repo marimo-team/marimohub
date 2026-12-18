@@ -90,13 +90,14 @@ export function withNotebookMetadata(
 }
 
 export function podMetadata(o: EnsureSandboxOptions, template?: V1ObjectMeta): V1ObjectMeta {
-	const labels = { ...template?.labels, ...o.extraLabels };
+	const labels = { ...o.schedulingMetadata?.labels, ...template?.labels, ...o.extraLabels };
 	for (const key of reservedPodLabels) delete labels[key];
 
 	return withNotebookMetadata(
 		{
 			...managedMetadata(o, { ...labels, ...labelOf('sandboxName', o.name) }),
 			annotations: {
+				...o.schedulingMetadata?.annotations,
 				...template?.annotations,
 				[SANDBOX_ID_ANNOTATION]: o.sandboxId,
 				[legacySandboxId]: o.sandboxId,

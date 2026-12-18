@@ -675,6 +675,18 @@ components:
     Project:
       type: object
       properties:
+        scheduling_metadata:
+          type: object
+          properties:
+            labels:
+              type: object
+              additionalProperties:
+                type: string
+            annotations:
+              type: object
+              additionalProperties:
+                type: string
+          additionalProperties: false
         id:
           type: string
         name:
@@ -2880,6 +2892,18 @@ components:
     NotebookMeta:
       type: object
       properties:
+        scheduling_metadata:
+          type: object
+          properties:
+            labels:
+              type: object
+              additionalProperties:
+                type: string
+            annotations:
+              type: object
+              additionalProperties:
+                type: string
+          additionalProperties: false
         id:
           type: string
         project_id:
@@ -3951,6 +3975,18 @@ components:
           example: 2025-03-05T14:00:00Z
         compute_profile:
           type: string
+        scheduling_metadata:
+          type: object
+          properties:
+            labels:
+              type: object
+              additionalProperties:
+                type: string
+            annotations:
+              type: object
+              additionalProperties:
+                type: string
+          additionalProperties: false
         compute_resources:
           $ref: '#/components/schemas/ComputeResources'
         compute_from_snapshot:
@@ -4910,6 +4946,18 @@ components:
           type: string
         compute_profile:
           type: string
+        scheduling_metadata:
+          type: object
+          properties:
+            labels:
+              type: object
+              additionalProperties:
+                type: string
+            annotations:
+              type: object
+              additionalProperties:
+                type: string
+          additionalProperties: false
         compute_resources:
           $ref: '#/components/schemas/ComputeResources'
         timeout_seconds:
@@ -7564,6 +7612,22 @@ paths:
             schema:
               type: object
               properties:
+                scheduling_metadata:
+                  type:
+                    - object
+                    - 'null'
+                  properties:
+                    labels:
+                      type: object
+                      additionalProperties:
+                        type: string
+                    annotations:
+                      type: object
+                      additionalProperties:
+                        type: string
+                  additionalProperties: false
+                  description: Replace scheduling labels and annotations or pass null to clear.
+                    Requires project management permission.
                 default_role:
                   type: string
                   enum:
@@ -13677,6 +13741,22 @@ paths:
             schema:
               type: object
               properties:
+                scheduling_metadata:
+                  type:
+                    - object
+                    - 'null'
+                  properties:
+                    labels:
+                      type: object
+                      additionalProperties:
+                        type: string
+                    annotations:
+                      type: object
+                      additionalProperties:
+                        type: string
+                  additionalProperties: false
+                  description: Replace scheduling labels and annotations or pass null to clear.
+                    Requires project management permission.
                 title:
                   type: string
                   minLength: 1

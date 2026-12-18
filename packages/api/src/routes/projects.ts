@@ -15,6 +15,7 @@ import {
 	toPublicProject,
 	UserId,
 	ValidationError,
+	validateSchedulingMetadata,
 } from '@marimo-hub/core';
 import type {
 	AssignableRole,
@@ -30,6 +31,7 @@ import {
 	deferTeardown,
 	assertDeploymentAction,
 	assertProjectActionOn,
+	SchedulingMetadataField,
 	assertProjectRole,
 	assertSessionAuthenticated,
 	commonErrors,
@@ -83,6 +85,7 @@ const CreateProjectBody = z.object({
 });
 
 const UpdateProjectBody = z.object({
+	scheduling_metadata: SchedulingMetadataField,
 	default_role: ProjectDefaultRoleSchema.optional().openapi({
 		description:
 			'Non-member access. inherit uses deployment and OIDC defaults. none grants no default access. Requires manager or higher.',
@@ -506,6 +509,7 @@ app.openapi(updateProject, async (c) => {
 	const { pid } = c.req.valid('param');
 	const current = await assertProjectRole(projects, pid, user, 'project.update', deps);
 	const body = c.req.valid('json');
+	validateSchedulingMetadata(deps.compute, body.scheduling_metadata);
 	const oldDefaultRole = current.default_role ?? 'inherit';
 	const defaultAccessChanged =
 		body.default_role !== undefined && body.default_role !== oldDefaultRole;

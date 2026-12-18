@@ -43,6 +43,7 @@ import {
 	VIEWER_MODES,
 	SurfaceForbiddenError,
 	GitSourceSchema,
+	SchedulingMetadataSchema,
 } from '@marimo-hub/core';
 import { appendJobRunFinishEvent, isTerminalRunStatus } from '@marimo-hub/core/jobs';
 import type {
@@ -1138,6 +1139,10 @@ export const AppBaseImageField = z.string().min(1).openapi({
 	description:
 		'App session image. Inherits the resolved notebook base image when omitted on creation or cleared.',
 });
+export const SchedulingMetadataField = SchedulingMetadataSchema.nullable().optional().openapi({
+	description:
+		'Replace scheduling labels and annotations or pass null to clear. Requires project management permission.',
+});
 export const ComputeProfileField = z.string().min(1).openapi({ example: 'large' });
 
 export const ImportNotebookBody = z.object({
@@ -1328,6 +1333,7 @@ export const SecurityLabelsBodySchema = z
 
 export const ProjectResponseSchema = z
 	.object({
+		scheduling_metadata: SchedulingMetadataSchema.optional(),
 		id: z.string(),
 		name: z.string(),
 		description: z.string(),
@@ -1390,6 +1396,7 @@ export const RuntimeResponseSchema = z.object({
 
 export const NotebookMetaResponseSchema = z
 	.object({
+		scheduling_metadata: SchedulingMetadataSchema.optional(),
 		id: z.string(),
 		project_id: z.string(),
 		title: z.string(),

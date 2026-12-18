@@ -90,6 +90,16 @@ describe('Kubernetes pod template configuration', () => {
 		for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
 	});
 
+	it('rejects scheduling keys already owned by the Pod template', () => {
+		expect(() =>
+			makeCompute({
+				MARIMOHUB_COMPUTE_BACKEND: 'kubernetes',
+				[key]: templateFile('metadata: {annotations: {priority: normal}}'),
+				MARIMOHUB_COMPUTE_KUBERNETES_SCHEDULING_METADATA: '{"annotations":{"priority":["high"]}}',
+			}),
+		).toThrow(/deployment-controlled/);
+	});
+
 	it('loads a template at startup without contacting Kubernetes', () => {
 		const path = templateFile(
 			'spec:\n  serviceAccountName: fabric\n  automountServiceAccountToken: false\n',
@@ -677,6 +687,41 @@ describe('makeCompute fail-fast', () => {
 				MARIMOHUB_COMPUTE_KUBERNETES_IMAGE_PULL_POLICY: 'ifnotpresent',
 			}),
 		).toThrow(/MARIMOHUB_COMPUTE_KUBERNETES_IMAGE_PULL_POLICY/);
+	});
+
+	it('only accepts approved scheduling keys and values for each metadata kind', () => {
+		const compute = makeCompute({
+			MARIMOHUB_COMPUTE_BACKEND: 'kubernetes',
+			MARIMOHUB_COMPUTE_KUBERNETES_SCHEDULING_METADATA: JSON.stringify({
+				labels: { queue: ['batch', 'interactive'] },
+				annotations: { priority: ['high'] },
+			}),
+		});
+		const validate = compute.validateSchedulingMetadata!;
+		validate({ labels: { queue: 'batch' }, annotations: { priority: 'high' } });
+		expect(() => validate({ labels: { queue: 'other' } })).toThrow(/Unapproved/);
+		expect(() => validate({ annotations: { queue: 'batch' } })).toThrow(/Unapproved/);
+		expect(() => validate({ labels: { constructor: 'bad' } })).toThrow(/Unapproved/);
+	});
+
+	it.each([
+		{ labels: { 'bad key': ['batch'] } },
+		{ labels: { queue: ['a'.repeat(64)] } },
+		{ annotations: { priority: ['é'.repeat(513)] } },
+		{ labels: { 'hub.marimo.io/notebook-id': ['spoof'] } },
+		{ labels: { 'app.kubernetes.io/managed-by': ['spoof'] } },
+		{ annotations: { 'marimohub.io/sandbox-id': ['spoof'] } },
+		{ annotations: { 'hub.marimo.io/compute-profile': ['spoof'] } },
+		{ labels: { team: ['override'] } },
+	])('rejects invalid or reserved scheduling policy %j', (policy) => {
+		const error = getConfigError(() =>
+			makeCompute({
+				MARIMOHUB_COMPUTE_BACKEND: 'kubernetes',
+				MARIMOHUB_COMPUTE_KUBERNETES_POD_LABELS: 'team=analytics',
+				MARIMOHUB_COMPUTE_KUBERNETES_SCHEDULING_METADATA: JSON.stringify(policy),
+			}),
+		);
+		expect(error.opts.variable).toBe('MARIMOHUB_COMPUTE_KUBERNETES_SCHEDULING_METADATA');
 	});
 
 	it('parses kubernetes pod labels and leaves them unset when empty', () => {

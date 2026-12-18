@@ -36,6 +36,7 @@ import { deleteByPrefix, listAllObjects } from '../catalog/storage';
 import { withCasRetry } from '../catalog/cas';
 import {
 	CancelledNotebookMoveSchema,
+	destinationNotebookMeta,
 	NOTEBOOK_MOVE_LEASE_MS,
 	readNotebookMove,
 } from './notebookMoveRecord';
@@ -51,13 +52,7 @@ import type { DeepLinkService } from './DeepLinkService';
 export { NotebookMoveSchema } from './notebookMoveRecord';
 
 function movedNotebookMeta(move: NotebookMove, generation?: string): NotebookMeta {
-	const { move_id: _moving, workspace_generation: _sourceGeneration, ...meta } = move.meta;
-	return {
-		...meta,
-		project_id: move.destination,
-		updated_at: move.updated_at,
-		...(generation && { workspace_generation: generation }),
-	};
+	return destinationNotebookMeta(move.meta, move.destination, move.updated_at, generation);
 }
 
 export interface NotebookMoveContext {

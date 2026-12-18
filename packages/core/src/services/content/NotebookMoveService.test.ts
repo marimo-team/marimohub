@@ -146,6 +146,20 @@ function previewIntent(pid: ProjectId, nid: NotebookId) {
 }
 
 describe('NotebookMoveService', () => {
+	it('drops scheduling overrides authorized in the source project', async () => {
+		const { services, from, to, notebook, input } = await setup();
+		const updated = await services.notebooks.updateNotebook(
+			from.id,
+			notebook.id,
+			{ scheduling_metadata: { labels: { queue: 'batch' } } },
+			ACTOR,
+		);
+		await services.moves.move({ ...input, expectedVersion: updated.updated_at });
+		expect(
+			(await services.notebooks.getNotebookMeta(to.id, notebook.id)).scheduling_metadata,
+		).toBeUndefined();
+	});
+
 	it('rejects working-branch notebooks before claiming or changing a move', async () => {
 		const { bucket, services, from, to, notebook, input } = await setup();
 		const key = paths.project(from.id).notebook(notebook.id).source;

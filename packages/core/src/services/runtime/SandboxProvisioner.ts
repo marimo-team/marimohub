@@ -4,6 +4,7 @@ import { CaptureTelemetry } from '../../internal/captureTelemetry';
 import { currentPublication } from '../content/localPublication';
 import type { LocalPublicationToken } from '../content/localPublication';
 import { EmailAddressSchema } from '../../schema';
+import type { SchedulingMetadata } from '../../schedulingMetadata';
 import type { Session, FsSnapshot } from '../../schema';
 import type { NotebookAgentHistory } from './NotebookAgentHistory';
 import type { CriticalCaptureResult, SessionCaptureResult } from './sessionCapture';
@@ -264,6 +265,7 @@ export interface BucketConfig {
 
 export type BootOptions = Pick<
 	ProvisionOptions,
+	| 'schedulingMetadata'
 	| 'annotations'
 	| 'onProgress'
 	| 'sandboxId'
@@ -293,6 +295,7 @@ export interface WorkspacePrefetch {
 }
 
 export interface ProvisionOptions {
+	schedulingMetadata?: SchedulingMetadata;
 	annotations?: Record<string, string>;
 	personalAgentHistory?: {
 		store: Pick<NotebookAgentHistory, 'restoreAndClaim'>;
@@ -999,6 +1002,7 @@ export class SandboxProvisioner {
 					...(options.userId ? { userId: options.userId } : {}),
 				},
 				notebook: options.notebook,
+				schedulingMetadata: options.schedulingMetadata,
 				...(options.annotations ? { annotations: options.annotations } : {}),
 			},
 		);

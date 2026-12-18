@@ -17,6 +17,7 @@ import {
 	RunId,
 	RunTagsSchema,
 	RunMetadataSchema,
+	SchedulingMetadataSchema,
 	RunStopRequestSchema,
 } from '@marimo-hub/core';
 import { ComputeResourcesResponseSchema, extensibleResponseEnum } from '../shared';
@@ -182,6 +183,7 @@ export const JobRunResponseSchema = z
 		retry_of: z.string().optional(),
 		image: z.string().optional(),
 		compute_profile: z.string().optional(),
+		scheduling_metadata: SchedulingMetadataSchema.optional(),
 		compute_resources: ComputeResourcesResponseSchema.optional(),
 		timeout_seconds: z.number().int(),
 		queued_at: utcTimestamp(),

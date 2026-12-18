@@ -25,7 +25,11 @@ import { sha256Hex } from '../../internal/sha256';
 import { deferOrAwait } from '../../ports/backgroundWork';
 import type { BackgroundWork } from '../../ports/backgroundWork';
 import { copyMoveObject, copyMovePrefix, moveJson } from './moveObjects';
-import { assertNotMoving, removeCompletedNotebookMove } from './notebookMoveRecord';
+import {
+	assertNotMoving,
+	destinationNotebookMeta,
+	removeCompletedNotebookMove,
+} from './notebookMoveRecord';
 import { fileParts, putStreamFile, readWorkspaceBytes } from './streamFile';
 import { ResumableUploads } from './ResumableUploads';
 import type { WorkspaceLimits } from '../../integrations/remoteWorkspace';
@@ -200,6 +204,7 @@ export interface UpdateNotebookInput {
 	/** `null` clears the choice back to the deployment default; `undefined` leaves it unchanged. */
 	compute_profile?: string | null;
 	app_compute_profile?: string | null;
+	scheduling_metadata?: NotebookMeta['scheduling_metadata'] | null;
 }
 
 export interface NotebookDeleteMutationResult {
@@ -367,11 +372,8 @@ export class NotebookService {
 			}
 			await copyMoveObject(this.bucket, sourceKey, destinationKey, (bytes) =>
 				moveJson(bytes, (meta) => ({
-					...meta,
-					project_id: destination,
-					updated_at: updatedAt,
+					...destinationNotebookMeta(meta, destination, updatedAt, generation),
 					move_id: moveId,
-					workspace_generation: generation,
 				})),
 			);
 		}
@@ -1338,6 +1340,10 @@ export class NotebookService {
 					title: input.title ?? current.title,
 					description: input.description ?? current.description,
 					tags: input.tags ?? current.tags,
+					scheduling_metadata:
+						input.scheduling_metadata === null
+							? undefined
+							: (input.scheduling_metadata ?? current.scheduling_metadata),
 					// null clears back to the deployment default (the key is dropped from
 					// the written JSON); undefined leaves the stored choice as-is.
 					base_image:

@@ -1297,6 +1297,14 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						optIn: true,
 					},
 					{
+						id: 'MARIMOHUB_COMPUTE_KUBERNETES_SCHEDULING_METADATA',
+						name: 'Kubernetes scheduling metadata',
+						description:
+							'JSON allowlist of Pod labels and annotations managers can set on projects and notebooks. Off by default.',
+						example: '{"labels":{"example.com/queue":["batch","interactive"]}}',
+						optIn: true,
+					},
+					{
 						id: 'MARIMOHUB_COMPUTE_KUBERNETES_RUN_AS_USER',
 						name: 'Kubernetes run-as user',
 						description:

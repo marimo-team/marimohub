@@ -42,6 +42,7 @@ type CreateOrRestoreSandboxOptions = Pick<
 	| 'userHome'
 	| 'sessionIdleTimeoutMs'
 	| 'owner'
+	| 'schedulingMetadata'
 	| 'annotations'
 	| 'notebook'
 	| 'onProgress'
@@ -107,6 +108,7 @@ export function createOrRestoreSandbox(
 			? { sessionIdleTimeoutMs: options.sessionIdleTimeoutMs }
 			: {}),
 		...(options.owner ? { owner: options.owner } : {}),
+		...(options.schedulingMetadata ? { schedulingMetadata: options.schedulingMetadata } : {}),
 		...(options.annotations ? { annotations: options.annotations } : {}),
 		...(options.notebook ? { notebook: options.notebook } : {}),
 	};

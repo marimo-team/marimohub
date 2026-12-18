@@ -91,6 +91,7 @@ export interface CreateProjectInput {
 }
 
 export interface UpdateProjectInput {
+	scheduling_metadata?: Project['scheduling_metadata'] | null;
 	default_role?: Project['default_role'];
 	name?: string;
 	description?: string;
@@ -552,6 +553,10 @@ export class ProjectService {
 						name: name ?? current.name,
 						description: input.description ?? current.description,
 						tags: input.tags ?? current.tags,
+						scheduling_metadata:
+							input.scheduling_metadata === null
+								? undefined
+								: (input.scheduling_metadata ?? current.scheduling_metadata),
 						default_role: input.default_role ?? current.default_role,
 						federation:
 							input.federation === undefined ? current.federation : (input.federation ?? undefined),

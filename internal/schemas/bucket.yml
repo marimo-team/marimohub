@@ -3666,6 +3666,22 @@ components:
         meta:
           type: object
           properties:
+            scheduling_metadata:
+              type: object
+              properties:
+                labels:
+                  type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties:
+                    type: string
+                annotations:
+                  type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties:
+                    type: string
+              additionalProperties: false
             preview:
               type: object
               properties:
@@ -5508,6 +5524,22 @@ components:
     Project:
       type: object
       properties:
+        scheduling_metadata:
+          type: object
+          properties:
+            labels:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties:
+                type: string
+            annotations:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties:
+                type: string
+          additionalProperties: false
         schema_version:
           type: integer
           exclusiveMinimum: 0
@@ -6228,6 +6260,22 @@ components:
     NotebookMeta:
       type: object
       properties:
+        scheduling_metadata:
+          type: object
+          properties:
+            labels:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties:
+                type: string
+            annotations:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties:
+                type: string
+          additionalProperties: false
         preview:
           type: object
           properties:
@@ -6331,6 +6379,22 @@ components:
     PreviewRuntimeMeta:
       type: object
       properties:
+        scheduling_metadata:
+          type: object
+          properties:
+            labels:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties:
+                type: string
+            annotations:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties:
+                type: string
+          additionalProperties: false
         preview:
           type: object
           properties:
@@ -7931,6 +7995,22 @@ components:
     JobRun:
       type: object
       properties:
+        scheduling_metadata:
+          type: object
+          properties:
+            labels:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties:
+                type: string
+            annotations:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties:
+                type: string
+          additionalProperties: false
         metadata:
           type: object
           propertyNames:
@@ -8277,6 +8357,22 @@ components:
     Session:
       type: object
       properties:
+        scheduling_metadata:
+          type: object
+          properties:
+            labels:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties:
+                type: string
+            annotations:
+              type: object
+              propertyNames:
+                type: string
+              additionalProperties:
+                type: string
+          additionalProperties: false
         admitted_at:
           type: string
           format: date-time
@@ -9281,6 +9377,22 @@ components:
         notebook:
           type: object
           properties:
+            scheduling_metadata:
+              type: object
+              properties:
+                labels:
+                  type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties:
+                    type: string
+                annotations:
+                  type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties:
+                    type: string
+              additionalProperties: false
             preview:
               type: object
               properties:

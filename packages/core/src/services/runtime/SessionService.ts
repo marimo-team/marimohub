@@ -188,6 +188,7 @@ export interface CreateSessionInput {
 	publish_request_key_hash?: string;
 	sandbox_url?: string;
 	compute_profile?: string;
+	scheduling_metadata?: Session['scheduling_metadata'];
 	compute_resources?: Session['compute_resources'];
 	compute_from_snapshot?: boolean;
 	/** Discard-only session whose edits are never persisted (see SessionSchema). */
@@ -682,6 +683,7 @@ export class SessionService {
 			publish_request_key_hash: input.publish_request_key_hash,
 			sandbox_url: input.sandbox_url,
 			compute_profile: input.compute_profile,
+			scheduling_metadata: input.scheduling_metadata,
 			compute_resources: input.compute_resources,
 			...(input.compute_from_snapshot ? { compute_from_snapshot: true } : {}),
 		};

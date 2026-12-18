@@ -5062,6 +5062,14 @@
 						"repeatable": false
 					},
 					{
+						"name": "scheduling_metadata",
+						"cli_name": "scheduling-metadata",
+						"required": false,
+						"description": "Replace scheduling labels and annotations or pass null to clear. Requires project management permission.",
+						"value_type": "object",
+						"repeatable": false
+					},
+					{
 						"name": "tags",
 						"cli_name": "tags",
 						"required": false,
@@ -6533,6 +6541,14 @@
 						"cli_name": "name",
 						"required": false,
 						"value_type": "string",
+						"repeatable": false
+					},
+					{
+						"name": "scheduling_metadata",
+						"cli_name": "scheduling-metadata",
+						"required": false,
+						"description": "Replace scheduling labels and annotations or pass null to clear. Requires project management permission.",
+						"value_type": "object",
 						"repeatable": false
 					},
 					{

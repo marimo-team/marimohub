@@ -1091,6 +1091,34 @@ describe('createK8sClient', () => {
 		expect(defaultImagePullPolicy('registry:5000/img:v1')).toBe('IfNotPresent');
 	});
 
+	it('limits scheduling labels and annotations to the Pod', async () => {
+		podAbsent();
+		const client = createK8sClient({});
+		await client.ensure({
+			name: 'mh-sb',
+			sandboxId: SANDBOX_ID,
+			image: 'kernel-image:v1',
+			ports: [{ port: 2718, host: 'sb.example.com' }],
+			namespace: 'default',
+			schedulingMetadata: { labels: { queue: 'batch' }, annotations: { priority: 'normal' } },
+		});
+		expect(k8sMock.core.createNamespacedPod.mock.calls[0][0].body.metadata).toMatchObject({
+			labels: {
+				queue: 'batch',
+				[MANAGED_BY_LABEL]: MANAGED_BY_VALUE,
+				'hub.marimo.io/sandbox-name': 'mh-sb',
+			},
+			annotations: { priority: 'normal', [SANDBOX_ID_ANNOTATION]: SANDBOX_ID },
+		});
+		for (const call of [
+			k8sMock.core.createNamespacedService.mock.calls[0],
+			k8sMock.net.createNamespacedIngress.mock.calls[0],
+		]) {
+			expect(call[0].body.metadata.labels.queue).toBeUndefined();
+			expect(call[0].body.metadata.annotations?.priority).toBeUndefined();
+		}
+	});
+
 	it('spreads extra labels onto the Pod, Service, and Ingress under the managed labels', async () => {
 		podAbsent();
 		const client = createK8sClient({});
