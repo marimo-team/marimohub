@@ -3,6 +3,7 @@ import { Clock3, ShieldCheck, ShieldX } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { ConversationPermission, PermissionDecision } from '@/api/conversations';
 import { Button } from '@/components/ui';
+import { SkillReview } from './SkillReview';
 import { permissionOutcome } from './toolActivityModel';
 
 export type DecidePermission = (
@@ -10,13 +11,16 @@ export type DecidePermission = (
 	decision: PermissionDecision,
 ) => Promise<{ accepted: boolean }>;
 
-export function PermissionCard({
-	permission,
-	onDecide,
-}: {
+interface PermissionProps {
 	permission: ConversationPermission;
 	onDecide?: DecidePermission;
-}) {
+}
+
+export function PermissionCard(props: PermissionProps) {
+	return <Card key={props.permission.skill_review?.review_id ?? props.permission.id} {...props} />;
+}
+
+function Card({ permission, onDecide }: PermissionProps) {
 	const sending = useRef(false);
 	const [pending, setPending] = useState(false);
 	const [closed, setClosed] = useState(false);
@@ -41,6 +45,7 @@ export function PermissionCard({
 	const allowed = permission.status === 'allowed' || permission.status === 'remembered';
 	const denied = permission.status === 'denied';
 	const OutcomeIcon = allowed ? ShieldCheck : denied ? ShieldX : Clock3;
+	const disabled = pending || !onDecide;
 	const open = permission.status === 'open' && !closed;
 	const outcomeBadge = (
 		<output
@@ -61,7 +66,6 @@ export function PermissionCard({
 			</span>
 		</output>
 	);
-	// A settled request is history: one quiet line. An open one needs attention.
 	if (!open)
 		return (
 			<section
@@ -82,45 +86,49 @@ export function PermissionCard({
 			aria-label="Tool permission"
 			className="mt-3 space-y-2 rounded-lg border border-primary/30 bg-primary/[0.03] p-3 text-sm"
 		>
-			<p className="font-medium">{permission.action}</p>
-			{permission.details.length > 0 ? (
-				<dl className="space-y-1">
-					{permission.details.map((detail) =>
-						detail.value.includes('\n') || detail.value.length > 120 ? (
-							<div key={`${detail.label}:${detail.value}`}>
-								<dt className="text-muted-foreground">{detail.label}:</dt>
-								<dd>
-									<pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border bg-muted/40 p-2 font-mono text-[11px] leading-5">
-										{detail.value}
-									</pre>
-								</dd>
-							</div>
-						) : (
-							<div key={`${detail.label}:${detail.value}`} className="flex gap-2 break-all">
-								<dt className="text-muted-foreground">{detail.label}:</dt>
-								<dd className="whitespace-pre-wrap">{detail.value}</dd>
-							</div>
-						),
-					)}
-				</dl>
-			) : null}
-			<div className="flex flex-wrap gap-2">
-				<Button
-					variant="primary"
-					isDisabled={pending || !onDecide}
-					onPress={() => void decide('allow')}
-				>
-					Allow once
-				</Button>
-				{permission.can_remember ? (
-					<Button isDisabled={pending || !onDecide} onPress={() => void decide('always')}>
-						Always allow {permission.scope.label}
-					</Button>
-				) : null}
-				<Button isDisabled={pending || !onDecide} onPress={() => void decide('deny')}>
-					Do not allow
-				</Button>
-			</div>
+			{permission.skill_review ? (
+				<SkillReview review={permission.skill_review} disabled={disabled} decide={decide} />
+			) : permission.kind === 'skill_update' ? (
+				<p>Skill review unavailable.</p>
+			) : (
+				<>
+					<p className="font-medium">{permission.action}</p>
+					{permission.details.length > 0 ? (
+						<dl className="space-y-1">
+							{permission.details.map((detail) =>
+								detail.value.includes('\n') || detail.value.length > 120 ? (
+									<div key={`${detail.label}:${detail.value}`}>
+										<dt className="text-muted-foreground">{detail.label}:</dt>
+										<dd>
+											<pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border bg-muted/40 p-2 font-mono text-[11px] leading-5">
+												{detail.value}
+											</pre>
+										</dd>
+									</div>
+								) : (
+									<div key={`${detail.label}:${detail.value}`} className="flex gap-2 break-all">
+										<dt className="text-muted-foreground">{detail.label}:</dt>
+										<dd className="whitespace-pre-wrap">{detail.value}</dd>
+									</div>
+								),
+							)}
+						</dl>
+					) : null}
+					<div className="flex flex-wrap gap-2">
+						<Button variant="primary" isDisabled={disabled} onPress={() => void decide('allow')}>
+							Allow once
+						</Button>
+						{permission.can_remember ? (
+							<Button isDisabled={disabled} onPress={() => void decide('always')}>
+								Always allow {permission.scope.label}
+							</Button>
+						) : null}
+						<Button isDisabled={disabled} onPress={() => void decide('deny')}>
+							Do not allow
+						</Button>
+					</div>
+				</>
+			)}
 			{pending && <output>Sending…</output>}
 			{error && (
 				<p role="alert" className="text-destructive">

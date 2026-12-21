@@ -30,7 +30,7 @@ async function session(
 	overrides: Partial<ApiDeps> = {},
 	scope = (deps: ResolvedApiDeps): ResolvedApiDeps => deps,
 	canPrompt = false,
-	{ signal = new AbortController().signal, hasSkills = false } = {},
+	{ signal = new AbortController().signal, skillToolCount = 0 } = {},
 ) {
 	const bucket = await createInitializedBucket();
 	const api = createTestApi({ bucket, deps: overrides });
@@ -57,7 +57,7 @@ async function session(
 			checkpoints.push(event);
 		},
 	};
-	const warnings = await tools.discoverExternal(turn.stopSignal, hasSkills);
+	const warnings = await tools.discoverExternal(turn.stopSignal, skillToolCount);
 	const built = tools.buildTools({
 		turn,
 		conversationId: 'c',
@@ -139,9 +139,9 @@ describe('chat tool session', () => {
 		expect(env.warnings).toEqual([]);
 	});
 
-	it.each([false, true])(
-		'caps the combined catalog and reports omitted tools (skill loader: %s)',
-		async (hasSkills) => {
+	it.each([0, 1, 2])(
+		'caps the combined catalog and reports omitted tools with %i skill tools',
+		async (skillToolCount) => {
 			const url = 'https://tools.example/mcp';
 			const options = { bucket: await createInitializedBucket(), registry: defaultRegistry() };
 			const org = new OrgIntegrationsStore(options);
@@ -163,11 +163,11 @@ describe('chat tool session', () => {
 				},
 				undefined,
 				false,
-				{ hasSkills },
+				{ skillToolCount },
 			);
 			const names = Object.keys(env.built);
 			expect(names).toContain('list_catalog');
-			expect(names.length + Number(hasSkills)).toBe(128);
+			expect(names.length + skillToolCount).toBe(128);
 			const included = names.filter((name) => name.startsWith('mcp__'));
 			const omitted = env.warnings.map(
 				(warning) =>

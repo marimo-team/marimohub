@@ -95,7 +95,7 @@ const SkillSummary = z
 			chat_writable: z
 				.boolean()
 				.describe(
-					'Eligibility only. Requires integration.manage and an opted-in project integration.',
+					'Chat can propose an update to this project skill. Each change requires one-time review.',
 				),
 		}),
 		runtime_requirements: z.array(z.literal('sandbox_directory')),
@@ -427,7 +427,7 @@ app.openapi(
 		tags: TAGS,
 		summary: 'Stop the running reply',
 		description:
-			'Stops the turn running for this conversation on any instance. Completed tool results stay saved and the task can be continued. Returns stopped=false when no turn is running.',
+			'Requests a stop on any instance. Completed results stay saved. Returns stopped=false if no turn is running or a skill update is already publishing. In the latter case, the stop prevents further work but may not cancel that update.',
 		request: { params: Params },
 		responses: {
 			200: jsonContent(
@@ -461,6 +461,8 @@ app.openapi(
 		'x-cli-hidden': true,
 		tags: TAGS,
 		summary: 'Answer a tool consent request',
+		description:
+			'For skill updates, send the current review_id and an action of approve, reject or edit. An edit requires the complete replacement content and returns a new review in the conversation. Generic decisions cannot approve skill updates.',
 		request: { params: Params.extend({ rid: z.uuid() }), body: jsonBody(PermissionDecisionBody) },
 		responses: {
 			200: jsonContent(
@@ -470,7 +472,7 @@ app.openapi(
 				}),
 				'Permission decision outcome',
 			),
-			...errorResponses(400, 401, 403, 404),
+			...errorResponses(400, 401, 403, 404, 422),
 		},
 	}),
 	async (c) =>

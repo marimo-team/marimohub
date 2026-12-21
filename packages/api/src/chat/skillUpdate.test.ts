@@ -19,7 +19,8 @@ import {
 import { expect, it, vi } from 'vitest';
 import { withRequestMemo } from '../requestMemo';
 import { createInitializedBucket, createTestApi, expectOk } from '../testing';
-import { chatAi, chatModel } from '../testing/chat';
+import { ChatPermissionStore, ConversationService } from '@marimo-hub/core/chat';
+import { chatAi, chatModel, toolCallStream, textStream } from '../testing/chat';
 import { createConversation, deleteConversation } from './operations';
 import { commitApprovedSkillUpdate, proposeSkillUpdateTool } from './skillUpdate';
 import type { SkillUpdateContext, SkillUpdateProposal } from './skillUpdate';
@@ -419,3 +420,348 @@ it('rejects a new collision with a deployment skill even when the integration is
 	await expect(commit(changed, proposal)).rejects.toThrow('Duplicate agent skill');
 	expect(await read()).toEqual(detail);
 });
+
+async function interactiveReview({ permissionTimeoutSeconds = 300, reload = false } = {}) {
+	const setup = await fixture();
+	const { bucket, context, integrations, pid, args } = setup;
+	const content = `${'x'.repeat(65530)} END\r\n`;
+	const model = chatModel(
+		toolCallStream('propose_skill_update', { ...args, content }),
+		...(reload ? [toolCallStream('load_agent_skill', { name: target.name })] : []),
+		textStream('Done'),
+	);
+	const { ai } = chatAi(model);
+	const { request } = createTestApi({
+		bucket,
+		userId: principal.id,
+		deps: { ai: { ...ai!, chat: { ...ai!.chat!, permissionTimeoutSeconds } }, integrations },
+	});
+	const path = `/projects/${pid}/conversations/${context.cid}`;
+	await new ChatPermissionStore(bucket).grant(pid, principal.id, {
+		kind: 'skill_update',
+		scope_key: 'propose_skill_update',
+		scope_label: 'project',
+		action: 'Update skill',
+	});
+	const stream = request('POST', `${path}/stream`, { content: 'Update review' });
+	async function card(previous?: string) {
+		return vi.waitFor(
+			async () => {
+				const { conversation } = await expectOk(await request('GET', path), 'conversations.get');
+				const part = conversation.messages
+					.at(-1)
+					?.parts.find((part) => part.type === 'data-permission');
+				if (
+					part?.type !== 'data-permission' ||
+					!part.data.skill_review ||
+					part.data.skill_review.review_id === previous
+				)
+					throw new Error('No fresh review');
+				return { ...part.data, skill_review: part.data.skill_review };
+			},
+			{ timeout: 3000 },
+		);
+	}
+	const first = await card();
+	expect(first.can_remember).toBe(false);
+	expect(first.skill_review).toMatchObject({
+		content,
+		previous_content: target.content,
+		source_name: 'team',
+	});
+	const post = (decision: unknown) =>
+		request('POST', `${path}/permissions/${first.id}`, { decision });
+	const answer = async (decision: unknown) =>
+		expectOk(await post(decision), 'conversations.permissions.decide');
+	return {
+		...setup,
+		model,
+		stream,
+		card,
+		answer,
+		first,
+		post,
+		stop: () => request('POST', `${path}/stop`),
+		conversation: () => new ConversationService(bucket).get(pid, principal.id, context.cid),
+		async approve() {
+			expect(await answer({ action: 'approve', review_id: first.skill_review.review_id })).toEqual({
+				accepted: true,
+			});
+			return (await stream).text();
+		},
+	};
+}
+
+it('requires a fresh full diff after edits and applies a remote approval once', async () => {
+	const { model, stream, card, answer, first, bucket, pid, context, read, auditUpdates } =
+		await interactiveReview();
+	const review_id = first.skill_review.review_id;
+	for (const decision of ['allow', 'always', { action: 'approve', review_id: crypto.randomUUID() }])
+		expect(await answer(decision)).toMatchObject({ accepted: false });
+	const content = `<script>alert(1)</script>\n${'é'.repeat(32000)}\n`;
+	expect(await answer({ action: 'edit', review_id, content })).toEqual({ accepted: true });
+	const edited = await card(review_id);
+	expect(edited.skill_review.content).toBe(content);
+	expect(await answer({ action: 'approve', review_id })).toMatchObject({ accepted: false });
+	expect((await read()).current_version).toBe(1);
+	const replica = new ConversationService(bucket);
+	for (let i = 0; i < 2; i++)
+		expect(
+			await replica.decidePermission(pid, principal.id, context.cid, first.id, {
+				action: 'approve',
+				review_id: edited.skill_review.review_id,
+			}),
+		).toBe('accepted');
+	expect(await (await stream).text()).toContain('"saved_revision":"2"');
+	expect((await read()).config.skills).toEqual([sibling, { ...target, content }]);
+	expect(await auditUpdates()).toHaveLength(1);
+	expect(JSON.stringify(model.doStreamCalls[1].prompt)).not.toContain('<script>');
+});
+
+it.each(['reject', 'stop', 'conflict'])('does not apply the proposal on %s', async (action) => {
+	const { stream, answer, first, stop, read, integrations, pid, detail } =
+		await interactiveReview();
+	if (action === 'stop') await expectOk(await stop());
+	else {
+		if (action === 'conflict')
+			await integrations.update(
+				pid,
+				detail.id,
+				{ config: { ...config, instructions: 'New' } },
+				ACTOR,
+			);
+		expect(
+			await answer({
+				action: action === 'reject' ? 'reject' : 'approve',
+				review_id: first.skill_review.review_id,
+			}),
+		).toEqual({ accepted: true });
+	}
+	const chunks = await (await stream).text();
+	if (action === 'conflict') expect(chunks).toContain('"skill_error":"conflict"');
+	expect((await read()).config.skills).toEqual(config.skills);
+});
+
+it('expires unanswered skill cards without writing a version', async () => {
+	const { stream, read, answer, first } = await interactiveReview({
+		permissionTimeoutSeconds: 0.5,
+	});
+	expect(await (await stream).text()).toContain('"status":"expired"');
+	expect(
+		await answer({ action: 'approve', review_id: first.skill_review.review_id }),
+	).toMatchObject({ accepted: false });
+	expect((await read()).current_version).toBe(1);
+});
+
+it.each([
+	'remote stop',
+	'role downgrade',
+	'stop on CAS retry',
+	'stop during decision read',
+	'downgrade during decision read',
+])('rolls back a staged version after a %s before publication', async (change) => {
+	const { approve, conversation, context, pid, bucket, detail, read, downgrade, auditUpdates } =
+		await interactiveReview();
+	const version = paths.project(pid).integration(detail.id).version(2);
+	const put = bucket.put.bind(bucket);
+	let staged = false;
+	let lostRace = false;
+	const get = bucket.get.bind(bucket);
+	let intercepted = false;
+	const replica = new ConversationService(bucket);
+	let stopped: boolean | undefined;
+	vi.spyOn(bucket, 'get').mockImplementation(async (key, options) => {
+		const snapshot = await get(key, options);
+		if (staged && !intercepted && key === paths.conversation(pid, principal.id, context.cid)) {
+			intercepted = true;
+			if (change === 'stop during decision read')
+				stopped = await replica.requestStop(pid, principal.id, context.cid);
+			if (change === 'downgrade during decision read') await downgrade();
+		}
+		return snapshot;
+	});
+	vi.spyOn(bucket, 'put').mockImplementation(async (key, body, options) => {
+		if (
+			!lostRace &&
+			change === 'stop on CAS retry' &&
+			key === paths.project(pid).integration(detail.id).head &&
+			options?.onlyIfEtagMatches
+		) {
+			lostRace = true;
+			stopped = await replica.requestStop(pid, principal.id, context.cid);
+			throw new PreconditionFailedError('CAS lost');
+		}
+		const result = await put(key, body, options);
+		if (key === version) {
+			staged = true;
+			if (change === 'remote stop')
+				stopped = await replica.requestStop(pid, principal.id, context.cid);
+			else if (change === 'role downgrade') await downgrade();
+		}
+		return result;
+	});
+	await approve();
+	if (change.includes('stop')) expect(stopped).toBe(change !== 'stop on CAS retry');
+	expect((await conversation()).continuation?.status).not.toBe('needs_review');
+	expect(staged).toBe(true);
+	expect(intercepted).toBe(true);
+	expect(lostRace).toBe(change === 'stop on CAS retry');
+	expect(await read()).toEqual(detail);
+	expect(await bucket.head(version)).toBeNull();
+	expect(await auditUpdates()).toEqual([]);
+});
+
+it('refuses approval payloads that change fields and malformed edits without consuming the card', async () => {
+	const { stream, post, first, answer, detail, read } = await interactiveReview();
+	const review_id = first.skill_review.review_id;
+	for (const decision of [
+		{ action: 'approve', review_id, content: 'substituted' },
+		{ action: 'approve', review_id, integration_id: detail.id },
+		{ action: 'edit', review_id, content: 'é'.repeat(32769) },
+		{ action: 'edit', review_id, content: '\0' },
+		{ action: 'edit', review_id, content: '  ' },
+	]) {
+		expect((await post(decision)).status).toBe(422);
+	}
+	for (const content of [target.content, first.skill_review.content]) {
+		expect(await answer({ action: 'edit', review_id, content })).toMatchObject({ accepted: false });
+	}
+	expect(await answer({ action: 'reject', review_id })).toEqual({ accepted: true });
+	await (await stream).text();
+	expect(await read()).toEqual(detail);
+});
+
+it.each(['stale', 'opted out', 'downgraded'])(
+	'handles a %s target on the initial interactive call',
+	async (scenario) => {
+		const { bucket, pid, context, downgrade, detail, integrations, read, args } = await fixture();
+		if (scenario === 'downgraded') await downgrade();
+		if (scenario === 'opted out')
+			await integrations.update(
+				pid,
+				detail.id,
+				{ config: { ...config, allow_skill_updates_from_chat: false } },
+				ACTOR,
+			);
+		const before = await read();
+		const model =
+			scenario === 'stale'
+				? chatModel(
+						toolCallStream('propose_skill_update', { ...args, expected_revision: '9' }),
+						textStream('Done'),
+					)
+				: chatModel(textStream('Done'));
+		const { request } = createTestApi({
+			bucket,
+			userId: principal.id,
+			deps: { ...chatAi(model), integrations },
+		});
+		const stream = await request('POST', `/projects/${pid}/conversations/${context.cid}/stream`, {
+			content: 'Update review',
+		});
+		expect(stream.status).toBe(200);
+		const body = await stream.text();
+		const names = model.doStreamCalls[0].tools?.map((tool) => tool.name);
+		expect(names).toContain('load_agent_skill');
+		if (scenario === 'stale') {
+			expect(names).toContain('propose_skill_update');
+			expect(body).toContain('"skill_error":"conflict"');
+			expect(body).not.toContain('"status":"open"');
+		} else expect(names).not.toContain('propose_skill_update');
+		expect(await read()).toEqual(before);
+	},
+);
+
+it('loads the approved edit and refreshes sibling revisions in the same turn', async () => {
+	const { first, card, answer, stream, model } = await interactiveReview({ reload: true });
+	const review_id = first.skill_review.review_id;
+	const content = 'Report quarterly instead of monthly';
+	await answer({ action: 'edit', review_id, content });
+	const edited = await card(review_id);
+	await answer({ action: 'approve', review_id: edited.skill_review.review_id });
+	expect(await (await stream).text()).toContain('"saved_revision":"2"');
+	expect(JSON.stringify(model.doStreamCalls[1].prompt)).not.toContain(content);
+	expect(JSON.stringify(model.doStreamCalls[2].prompt)).toContain(content);
+	const tool = model.doStreamCalls[1].tools?.find((tool) => tool.name === 'propose_skill_update');
+	expect(tool?.type).toBe('function');
+	if (tool?.type === 'function') {
+		for (const { name } of [sibling, target])
+			expect(tool.description).toContain(
+				JSON.stringify({
+					skill_name: name,
+					integration_id: first.skill_review.integration_id,
+					expected_revision: '2',
+				}),
+			);
+	}
+});
+
+it.each([
+	['removed', { config: { ...config, skills: [sibling] } }, 'conflict'],
+	['disabled', { enabled: false }, 'conflict'],
+	['opted out', { config: { ...config, allow_skill_updates_from_chat: false } }, 'blocked'],
+	['downgraded', null, 'blocked'],
+] as const)(
+	'reports a known outcome when the target is %s during review',
+	async (_, change, outcome) => {
+		const { approve, conversation, pid, integrations, detail, downgrade, read, auditUpdates } =
+			await interactiveReview();
+		if (change) await integrations.update(pid, detail.id, change, ACTOR);
+		else await downgrade();
+		const before = await read();
+		expect(await approve()).toContain(`"skill_error":"${outcome}"`);
+		expect((await conversation()).continuation?.status).not.toBe('needs_review');
+		expect(await read()).toEqual(before);
+		expect(await auditUpdates()).toEqual([]);
+	},
+);
+
+it('does not acknowledge cancellation of an already claimed publication', async () => {
+	const { approve, stop, bucket, pid, detail, read, auditUpdates } = await interactiveReview();
+	const head = paths.project(pid).integration(detail.id).head;
+	const put = bucket.put.bind(bucket);
+	let stopped: boolean | undefined;
+	vi.spyOn(bucket, 'put').mockImplementation(async (key, body, options) => {
+		if (key === head && options?.onlyIfEtagMatches)
+			stopped = (await expectOk(await stop(), 'conversations.stop')).stopped;
+		return put(key, body, options);
+	});
+	await approve();
+	expect(stopped).toBe(false);
+	expect((await read()).current_version).toBe(2);
+	expect(await auditUpdates()).toHaveLength(1);
+});
+
+it.each(['confirmed rollback', 'lost response', 'lost response and readback'])(
+	'tracks the actual publication outcome on storage failure (%s)',
+	async (failure) => {
+		const { approve, conversation, bucket, pid, detail, read } = await interactiveReview();
+		const { head, version } = paths.project(pid).integration(detail.id);
+		const put = bucket.put.bind(bucket);
+		const get = bucket.get.bind(bucket);
+		let dispatched = false;
+		vi.spyOn(bucket, 'get').mockImplementation(async (key, options) => {
+			if (dispatched && key === head && failure === 'lost response and readback')
+				throw new Error('Readback failed');
+			return get(key, options);
+		});
+		vi.spyOn(bucket, 'put').mockImplementation(async (key, body, options) => {
+			if (dispatched || key !== head || !options?.onlyIfEtagMatches) return put(key, body, options);
+			if (failure !== 'confirmed rollback') await put(key, body, options);
+			dispatched = true;
+			throw new Error('No response');
+		});
+		const chunks = await approve();
+		expect(dispatched).toBe(true);
+		vi.mocked(bucket.get).mockRestore();
+		expect((await conversation()).continuation?.status === 'needs_review').toBe(
+			failure === 'lost response and readback',
+		);
+		expect((await read()).current_version).toBe(failure === 'confirmed rollback' ? 1 : 2);
+		if (failure === 'confirmed rollback') {
+			expect(chunks).toContain('"skill_error":"blocked"');
+			expect(await bucket.head(version(2))).toBeNull();
+		} else if (failure === 'lost response') expect(chunks).toContain('"saved_revision":"2"');
+		else expect(chunks).toContain('"skill_error":"failed"');
+	},
+);

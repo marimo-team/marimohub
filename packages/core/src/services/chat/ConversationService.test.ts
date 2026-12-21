@@ -852,6 +852,59 @@ describe('ConversationService', () => {
 			return { created, turn, context, card, held };
 		}
 
+		it('claims only the exact approved diff, once, and releases the claim on completion', async () => {
+			const bucket = new MemoryBucket();
+			const service = new ConversationService(bucket);
+			const { created, context, card, held, turn } = await openCard(service);
+			const review = {
+				integration_id: 'intg-0000000000000000',
+				source_name: 'team',
+				skill_name: 'reports',
+				previous_content: 'monthly',
+				content: 'quarterly\n',
+				expected_revision: '1',
+				reason: 'Use fiscal quarters',
+				review_id: crypto.randomUUID(),
+			};
+			await context.saveParts([
+				{
+					type: 'data-permission',
+					id: card.id,
+					data: { ...card, kind: 'skill_update', can_remember: false, skill_review: review },
+				},
+			]);
+			const claim = {
+				type: 'tool_started',
+				name: 'propose_skill_update',
+				id: card.id,
+				skillReview: review,
+			} as const;
+			await expect(context.checkpoint(claim)).rejects.toThrow(ConflictError);
+			expect(
+				await service.decidePermission(pid, alice, created.id, card.id, {
+					action: 'approve',
+					review_id: review.review_id,
+				}),
+			).toBe('accepted');
+			for (const field of Object.keys(review)) {
+				await expect(
+					context.checkpoint({ ...claim, skillReview: { ...review, [field]: 'substituted' } }),
+				).rejects.toThrow(ConflictError);
+			}
+			await context.checkpoint(claim);
+			await expect(context.checkpoint(claim)).rejects.toThrow(ConflictError);
+			await context.checkpoint({
+				type: 'tool_completed',
+				id: card.id,
+				name: claim.name,
+				result: 'saved',
+			});
+			await expect(context.checkpoint(claim)).rejects.toThrow(ConflictError);
+			expect(await new ConversationService(bucket).requestStop(pid, alice, created.id)).toBe(true);
+			held.release.resolve([text('done')]);
+			await turn;
+		});
+
 		it('accepts one decision per card and exposes it to the turn owner', async () => {
 			const service = new ConversationService(new MemoryBucket());
 			const { created, card, held, turn } = await openCard(service);

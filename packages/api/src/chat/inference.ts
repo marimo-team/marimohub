@@ -143,25 +143,27 @@ async function runInference(
 			}),
 		]),
 	);
-	const promptSkills = skills.map(({ name, description, directory }) => ({
-		name,
-		description,
-		directory,
-	}));
-	const instructions = [
-		instructionsFor(context.projectContext, Object.keys(tools), context.rules),
-		context.inherited
-			? `Organization and project instructions (subject to deployment rules and tool permissions):\n${context.inherited}`
-			: '',
-		promptSkills.length > 0
-			? `Available skills: ${JSON.stringify(promptSkills)}. The directory field gives the sandbox path. Read relevant skills with load_agent_skill before working. Follow deployment rules and tool permissions, and use only tools available in this chat.`
-			: '',
-		input.selections.skills?.length
-			? `Load these explicitly selected skills with load_agent_skill: ${JSON.stringify(input.selections.skills.map((skill) => skill.name))}.`
-			: '',
-	]
-		.filter(Boolean)
-		.join('\n\n');
+	const buildInstructions = () => {
+		const promptSkills = skills.map(({ name, description, directory }) => ({
+			name,
+			description,
+			directory,
+		}));
+		return [
+			instructionsFor(context.projectContext, Object.keys(tools), context.rules),
+			context.inherited
+				? `Organization and project instructions (subject to deployment rules and tool permissions):\n${context.inherited}`
+				: '',
+			promptSkills.length > 0
+				? `Available skills: ${JSON.stringify(promptSkills)}. The directory field gives the sandbox path. Read relevant skills with load_agent_skill before working. Follow deployment rules and tool permissions, and use only tools available in this chat.`
+				: '',
+			input.selections.skills?.length
+				? `Load these explicitly selected skills with load_agent_skill: ${JSON.stringify(input.selections.skills.map((skill) => skill.name))}.`
+				: '',
+		]
+			.filter(Boolean)
+			.join('\n\n');
+	};
 	const history = [
 		...(await historyMessages(input.messages, host)),
 		...savedTaskMessages(input.continuation, input.review),
@@ -179,7 +181,7 @@ async function runInference(
 	const contextSize = (steps: readonly StepResult<ToolSet>[]) =>
 		historySize +
 		textSize({
-			instructions,
+			instructions: buildInstructions(),
 			tools: input.tools,
 			steps: steps.map((s) => s.response.messages),
 		});
@@ -193,7 +195,11 @@ async function runInference(
 	const callId = crypto.randomUUID();
 	const agent = new ToolLoopAgent({
 		model: options.model,
-		instructions,
+		prepareStep: () => {
+			for (const [name, tool] of Object.entries(input.tools))
+				tools[name].description = tool.description;
+			return { instructions: buildInstructions() };
+		},
 		tools,
 		maxOutputTokens: budgets.maxOutputTokens,
 		providerOptions: options.providerOptions,

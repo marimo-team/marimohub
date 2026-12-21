@@ -24,6 +24,7 @@ import { authorizeConversation, chatPrincipalDeadline } from './access';
 import type { ConversationOperationContext } from './access';
 import { registerLiveTurn, stopLiveTurn, subscribeLiveTurn } from './liveTurns';
 import { permissionBroker, permissionKey } from './permissions/broker';
+import { skillUpdateDefinition } from './permissions/skillReview';
 import { loadChatAgentContext } from './skills';
 import { openToolSession } from './tools';
 import { startChatTrace } from './tracing';
@@ -126,8 +127,8 @@ export async function stopConversation(input: ConversationOperationContext & { c
 		input.principal.id,
 		input.cid,
 	);
-	const local = stopLiveTurn(input.pid, input.cid, new ChatTurnStoppedError());
-	return { stopped: durable || local };
+	if (durable) stopLiveTurn(input.pid, input.cid, new ChatTurnStoppedError());
+	return { stopped: durable };
 }
 
 const DECISION_RETRY = { attempts: 10, delayMs: 200 };
@@ -156,8 +157,11 @@ export async function decidePermission(
 		await input.deps.sleep(DECISION_RETRY.delayMs);
 	}
 	const accepted = outcome === 'accepted';
-	if (accepted)
-		permissionBroker.decide(permissionKey(input.pid, input.cid, input.rid), input.decision);
+	if (accepted) {
+		const { pid, cid, rid, decision } = input;
+		const key = typeof decision === 'object' ? decision.review_id : rid;
+		permissionBroker.decide(permissionKey(pid, cid, key), decision);
+	}
 	return { accepted, ...(accepted ? {} : { reason: 'closed' as const }) };
 }
 
@@ -279,6 +283,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 				};
 				let parts: Awaited<ReturnType<typeof runTurn>>;
 				try {
+					const agentContext = await loadChatAgentContext({ deps, pid, signal });
 					parts = await runTurn({
 						deps,
 						runtime:
@@ -291,7 +296,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 							}),
 						deadlineMs,
 						context,
-						agentContext: await loadChatAgentContext({ deps, pid, signal }),
+						agentContext,
 						readAttachment: (id) => service.attachment(pid, principal.id, cid, id),
 						messages,
 						turn,
@@ -303,6 +308,9 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 							telemetry: trace,
 							conversationId: cid,
 							canPrompt: input.canPrompt ?? false,
+							skillUpdate: input.canPrompt
+								? await skillUpdateDefinition(deps, principal, project, agentContext?.skills)
+								: undefined,
 							onNotebookCreated: async (notebookId) => {
 								const latest = await service.get(pid, principal.id, cid);
 								if (latest.working_notebook) return;

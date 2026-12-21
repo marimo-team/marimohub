@@ -1515,7 +1515,7 @@ export interface paths {
 		put?: never;
 		/**
 		 * Stop the running reply
-		 * @description Stops the turn running for this conversation on any instance. Completed tool results stay saved and the task can be continued. Returns stopped=false when no turn is running.
+		 * @description Requests a stop on any instance. Completed results stay saved. Returns stopped=false if no turn is running or a skill update is already publishing. In the latter case, the stop prevents further work but may not cancel that update.
 		 */
 		post: operations['conversations.stop'];
 		delete?: never;
@@ -1550,7 +1550,10 @@ export interface paths {
 		};
 		get?: never;
 		put?: never;
-		/** Answer a tool consent request */
+		/**
+		 * Answer a tool consent request
+		 * @description For skill updates, send the current review_id and an action of approve, reject or edit. An edit requires the complete replacement content and returns a new review in the conversation. Generic decisions cannot approve skill updates.
+		 */
 		post: operations['conversations.permissions.decide'];
 		delete?: never;
 		options?: never;
@@ -4721,7 +4724,7 @@ export interface components {
 				can_read: boolean;
 				/** @description The caller can manage the source integration. */
 				can_manage: boolean;
-				/** @description Eligibility only. Requires integration.manage and an opted-in project integration. */
+				/** @description Chat can propose an update to this project skill. Each change requires one-time review. */
 				chat_writable: boolean;
 			};
 			runtime_requirements: 'sandbox_directory'[];
@@ -16100,6 +16103,22 @@ export interface operations {
 														label: string;
 													};
 													can_remember: boolean;
+													skill_review?: {
+														integration_id: string;
+														skill_name: string;
+														expected_revision: string;
+														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+														content: string;
+														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
+														reason: string;
+														/** Format: uuid */
+														review_id: string;
+														source_name: string;
+														previous_content: string;
+													};
+													saved_revision?: string;
+													/** @enum {string} */
+													skill_error?: 'conflict' | 'blocked' | 'failed';
 													/** @enum {string} */
 													status:
 														| 'open'
@@ -16312,6 +16331,22 @@ export interface operations {
 														label: string;
 													};
 													can_remember: boolean;
+													skill_review?: {
+														integration_id: string;
+														skill_name: string;
+														expected_revision: string;
+														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+														content: string;
+														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
+														reason: string;
+														/** Format: uuid */
+														review_id: string;
+														source_name: string;
+														previous_content: string;
+													};
+													saved_revision?: string;
+													/** @enum {string} */
+													skill_error?: 'conflict' | 'blocked' | 'failed';
 													/** @enum {string} */
 													status:
 														| 'open'
@@ -16597,6 +16632,22 @@ export interface operations {
 														label: string;
 													};
 													can_remember: boolean;
+													skill_review?: {
+														integration_id: string;
+														skill_name: string;
+														expected_revision: string;
+														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+														content: string;
+														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
+														reason: string;
+														/** Format: uuid */
+														review_id: string;
+														source_name: string;
+														previous_content: string;
+													};
+													saved_revision?: string;
+													/** @enum {string} */
+													skill_error?: 'conflict' | 'blocked' | 'failed';
 													/** @enum {string} */
 													status:
 														| 'open'
@@ -16829,6 +16880,22 @@ export interface operations {
 														label: string;
 													};
 													can_remember: boolean;
+													skill_review?: {
+														integration_id: string;
+														skill_name: string;
+														expected_revision: string;
+														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+														content: string;
+														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
+														reason: string;
+														/** Format: uuid */
+														review_id: string;
+														source_name: string;
+														previous_content: string;
+													};
+													saved_revision?: string;
+													/** @enum {string} */
+													skill_error?: 'conflict' | 'blocked' | 'failed';
 													/** @enum {string} */
 													status:
 														| 'open'
@@ -17047,6 +17114,22 @@ export interface operations {
 														label: string;
 													};
 													can_remember: boolean;
+													skill_review?: {
+														integration_id: string;
+														skill_name: string;
+														expected_revision: string;
+														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+														content: string;
+														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
+														reason: string;
+														/** Format: uuid */
+														review_id: string;
+														source_name: string;
+														previous_content: string;
+													};
+													saved_revision?: string;
+													/** @enum {string} */
+													skill_error?: 'conflict' | 'blocked' | 'failed';
 													/** @enum {string} */
 													status:
 														| 'open'
@@ -17488,6 +17571,22 @@ export interface operations {
 														label: string;
 													};
 													can_remember: boolean;
+													skill_review?: {
+														integration_id: string;
+														skill_name: string;
+														expected_revision: string;
+														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+														content: string;
+														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
+														reason: string;
+														/** Format: uuid */
+														review_id: string;
+														source_name: string;
+														previous_content: string;
+													};
+													saved_revision?: string;
+													/** @enum {string} */
+													skill_error?: 'conflict' | 'blocked' | 'failed';
 													/** @enum {string} */
 													status:
 														| 'open'
@@ -17614,8 +17713,22 @@ export interface operations {
 		requestBody: {
 			content: {
 				'application/json': {
-					/** @enum {string} */
-					decision: 'allow' | 'always' | 'deny';
+					decision:
+						| ('allow' | 'always' | 'deny')
+						| {
+								/** @enum {string} */
+								action: 'approve' | 'reject';
+								/** Format: uuid */
+								review_id: string;
+						  }
+						| {
+								/** @enum {string} */
+								action: 'edit';
+								/** Format: uuid */
+								review_id: string;
+								/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+								content: string;
+						  };
 				};
 			};
 		};
@@ -17666,6 +17779,15 @@ export interface operations {
 			};
 			/** @description Not found */
 			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
 				headers: {
 					[name: string]: unknown;
 				};

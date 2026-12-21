@@ -789,7 +789,7 @@
 			"method": "POST",
 			"path": "/api/v1/projects/{pid}/conversations/{cid}/stop",
 			"summary": "Stop the running reply",
-			"description": "Stops the turn running for this conversation on any instance. Completed tool results stay saved and the task can be continued. Returns stopped=false when no turn is running.",
+			"description": "Requests a stop on any instance. Completed results stay saved. Returns stopped=false if no turn is running or a skill update is already publishing. In the latter case, the stop prevents further work but may not cancel that update.",
 			"parameters": [
 				{
 					"name": "cid",

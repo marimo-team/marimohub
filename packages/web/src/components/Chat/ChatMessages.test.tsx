@@ -151,3 +151,49 @@ describe('ChatMessages', () => {
 		expect(screen.getByText('Show my notebooks')).toBeVisible();
 	});
 });
+
+it.each([
+	{
+		status: 'unavailable',
+		skill_error: 'blocked',
+		expected: 'Update not saved. Check access and chat update settings.',
+	},
+	{
+		status: 'unavailable',
+		skill_error: 'failed',
+		expected: 'Could not confirm the update. Check the current version.',
+	},
+	{ status: 'allowed', saved_revision: '12', expected: 'Saved version 12' },
+	{
+		status: 'unavailable',
+		skill_error: 'conflict',
+		expected: 'The skill changed. Review a fresh proposal.',
+	},
+] as const)(
+	'keeps the trusted skill outcome visible after the reply settles ($status)',
+	({ expected, ...outcome }) => {
+		const data: ConversationPermission = {
+			...outcome,
+			id: 'request',
+			tool_call_id: tool.toolCallId,
+			action: 'Update skill revenue',
+			kind: 'skill_update',
+			details: [],
+			can_remember: false,
+			scope: { key: 'propose_skill_update', label: 'this project' },
+			expires_at: '2026-11-03T12:05:00Z',
+		};
+		renderMessages([
+			{
+				...reply,
+				parts: [
+					{ ...tool, toolName: 'propose_skill_update', output: 'Saved version 99' },
+					{ type: 'data-permission', data },
+					{ type: 'text', text: 'Done.' },
+				],
+			},
+		]);
+		expect(screen.getByText(expected)).toBeVisible();
+		expect(screen.queryByText('Saved version 99')).toBeNull();
+	},
+);

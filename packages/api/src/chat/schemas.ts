@@ -35,4 +35,4 @@ export const UpdateConversationBody = z.strictObject({
 		.openapi({ description: 'Notebook shown beside the conversation; null closes the pane.' }),
 });
 
-export const PermissionDecisionBody = z.object({ decision: PermissionDecisionSchema });
+export const PermissionDecisionBody = z.strictObject({ decision: PermissionDecisionSchema });

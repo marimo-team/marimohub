@@ -1,4 +1,10 @@
-import { DuplicateAgentSkillError, resolveChatSkills, withAbortSignal } from '@marimo-hub/core';
+import type { SkillReview } from '@marimo-hub/core/chat';
+import {
+	agentSkillDescription,
+	DuplicateAgentSkillError,
+	resolveChatSkills,
+	withAbortSignal,
+} from '@marimo-hub/core';
 import type { IntegrationSkill, DeploymentSkill } from '@marimo-hub/core';
 import {
 	ForbiddenError,
@@ -92,6 +98,28 @@ function summaryDescription(description?: string) {
 	// Partial redaction can leave values from quoted arguments or assignments behind.
 	if (!description || /[=$\\/]|--|(?:^|\s)-\w|\b\w+_\w+\s*:/.test(description)) return null;
 	return redactPreviewText(description) === description ? description : null;
+}
+
+export function applySkillUpdate(
+	skills: ReturnType<typeof resolveChatSkills>,
+	review: SkillReview,
+	revision: string,
+) {
+	for (const [name, skill] of skills) {
+		if (
+			!('integration' in skill) ||
+			skill.integration.scope !== 'project' ||
+			skill.integration.id !== review.integration_id
+		)
+			continue;
+		skills.set(name, {
+			...skill,
+			integration: { ...skill.integration, version: Number(revision) },
+			...(name === review.skill_name
+				? { content: review.content, description: agentSkillDescription(review.content) }
+				: {}),
+		});
+	}
 }
 
 export async function runtimeSkillReferences(

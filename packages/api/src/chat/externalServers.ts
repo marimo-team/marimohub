@@ -18,7 +18,7 @@ export async function discoverChatServers(
 	principal: AuthenticatedPrincipal,
 	signal: AbortSignal,
 	existing: readonly ToolDefinition[],
-	hasSkills: boolean,
+	skillToolCount: number,
 ) {
 	const definitions: ToolDefinition[] = [];
 	const warnings: string[] = [];
@@ -49,7 +49,7 @@ export async function discoverChatServers(
 	const names = new Set(existing.map(({ name }) => name));
 	let catalogSize = 0;
 	for (const { server, tools } of catalogs) {
-		const available = Math.max(0, MAX_PROVIDER_TOOLS - names.size - Number(hasSkills));
+		const available = Math.max(0, MAX_PROVIDER_TOOLS - names.size - skillToolCount);
 		const admitted = tools?.slice(0, available) ?? [];
 		const size = JSON.stringify(admitted).length;
 		if (

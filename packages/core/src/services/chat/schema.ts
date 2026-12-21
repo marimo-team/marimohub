@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { ChatAttachmentSchema, CHAT_FILE_COUNT } from './attachments';
+import { skillUpdateInput } from '../integrations/skillUpdate';
+import { MAX_AGENT_SKILL_BYTES } from '../integrations/agentSkill';
 import { NotebookId } from '../../ids';
 
 /** Hard ceilings shared by the service, the API turn runner, and the UI. */
@@ -44,6 +46,13 @@ export const PermissionStatusSchema = z.enum([
 ]);
 export type PermissionStatus = z.infer<typeof PermissionStatusSchema>;
 
+export const SkillReviewSchema = skillUpdateInput.extend({
+	review_id: z.uuid(),
+	source_name: z.string(),
+	previous_content: z.string().max(MAX_AGENT_SKILL_BYTES),
+});
+export type SkillReview = z.infer<typeof SkillReviewSchema>;
+
 /** One consent request for a gated tool call, stored as a `data-permission` part. */
 export const ConversationPermissionSchema = z.object({
 	id: z.uuid(),
@@ -61,12 +70,23 @@ export const ConversationPermissionSchema = z.object({
 	scope: z.object({ key: z.string().max(200), label: z.string().max(120) }),
 	/** Whether "always allow" is offered; destructive actions ask every time. */
 	can_remember: z.boolean(),
+	skill_review: SkillReviewSchema.optional(),
+	saved_revision: z.string().optional(),
+	skill_error: z.enum(['conflict', 'blocked', 'failed']).optional(),
 	status: PermissionStatusSchema,
 	expires_at: z.iso.datetime(),
 });
 export type ConversationPermission = z.infer<typeof ConversationPermissionSchema>;
 
-export const PermissionDecisionSchema = z.enum(['allow', 'always', 'deny']);
+export const PermissionDecisionSchema = z.union([
+	z.enum(['allow', 'always', 'deny']),
+	z.strictObject({ action: z.enum(['approve', 'reject']), review_id: z.uuid() }),
+	z.strictObject({
+		action: z.literal('edit'),
+		review_id: z.uuid(),
+		content: skillUpdateInput.shape.content,
+	}),
+]);
 export type PermissionDecision = z.infer<typeof PermissionDecisionSchema>;
 
 // Parts mirror the AI SDK UI message parts so the client renders stored and
@@ -146,7 +166,7 @@ export function conversationRecordLength(messages: readonly Pick<ConversationMes
 			else
 				total += part.data.details.reduce(
 					(size, detail) => size + detail.label.length + detail.value.length,
-					0,
+					part.data.skill_review ? JSON.stringify(part.data.skill_review).length : 0,
 				);
 		}
 	return total;
@@ -269,6 +289,7 @@ export const StoredConversationSchema = ConversationSchema.extend({
 				turn_id: ConversationIdSchema,
 				request_id: z.uuid(),
 				decision: PermissionDecisionSchema,
+				publication: z.enum(['publishing', 'settled']).optional(),
 			}),
 		)
 		.max(CHAT_LIMITS.toolCallsPerTurn)

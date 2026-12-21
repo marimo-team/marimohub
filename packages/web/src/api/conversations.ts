@@ -26,7 +26,8 @@ export type ConversationSummary =
 export type ChatSkillSummary = components['schemas']['ChatSkillSummary'];
 export type ChatPermissionGrant =
 	paths['/api/v1/projects/{pid}/chat-permissions']['get']['responses'][200]['content']['application/json']['data']['grants'][number];
-export type PermissionDecision = 'allow' | 'always' | 'deny';
+export type PermissionDecision =
+	paths['/api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}']['post']['requestBody']['content']['application/json']['decision'];
 
 /** Stored parts already use the AI SDK part shapes, so one message type serves both. */
 export type ChatUIMessage = UIMessage<
@@ -460,6 +461,14 @@ export function useConversationChat(
 		if (live || resuming || hold) return;
 		active.chat.messages = toUIMessages(conversation, pid);
 	}, [active, conversation, live, resuming, hold, pid]);
+	const client = useQueryClient();
+	const savedSkill = helpers.messages
+		.at(-1)
+		?.parts.findLast((part) => part.type === 'data-permission' && part.data.saved_revision);
+	const savedId = savedSkill?.type === 'data-permission' ? savedSkill.data.id : undefined;
+	useEffect(() => {
+		if (savedId) void client.invalidateQueries({ queryKey: projectKeys.integrations(pid) });
+	}, [savedId, client, pid]);
 	const { sendMessage } = helpers;
 	const send = useCallback(
 		async (content: string, attachments: ChatUpload[] = []) => {

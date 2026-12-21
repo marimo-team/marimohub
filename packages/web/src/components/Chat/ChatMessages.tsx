@@ -52,10 +52,11 @@ function Work({
 	const [toggled, setToggled] = useState<{ inspecting: typeof inspecting; open: boolean } | null>(
 		null,
 	);
+	const hasSkillReview = calls.some((call) => call.permission?.kind === 'skill_update');
 	const expanded =
 		toggled !== null && toggled.inspecting === inspecting
 			? toggled.open
-			: inspectingHere || Boolean(toggled?.open);
+			: inspectingHere || (toggled?.open ?? hasSkillReview);
 	const id = useId();
 	const failed = calls.filter((call) => call.status === 'failed').length;
 	const waiting = calls.some((call) => call.permission?.status === 'open');

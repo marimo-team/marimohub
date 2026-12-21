@@ -15,7 +15,7 @@ import {
 	useDismissContinuation,
 	useUpdateConversation,
 } from '@/api/conversations';
-import type { ConversationSummary } from '@/api/conversations';
+import type { ConversationSummary, PermissionDecision } from '@/api/conversations';
 import { useCapabilitiesQuery, useProjectContentQueries } from '@/api/hooks';
 import { lastConversation } from './lastConversation';
 import { findToolEntry, messageToolEntries } from './toolActivityModel';
@@ -359,7 +359,7 @@ export function useProjectChatController(pid: string) {
 			setDraft(prompt);
 			composer.current?.focus();
 		},
-		decidePermission: (rid: string, decision: 'allow' | 'always' | 'deny') => {
+		decidePermission: (rid: string, decision: PermissionDecision) => {
 			if (!cid) return Promise.resolve({ accepted: false });
 			return decide.mutateAsync({ cid, rid, decision });
 		},

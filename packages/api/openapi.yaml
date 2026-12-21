@@ -3627,8 +3627,8 @@ components:
               description: The caller can manage the source integration.
             chat_writable:
               type: boolean
-              description: Eligibility only. Requires integration.manage and an opted-in
-                project integration.
+              description: Chat can propose an update to this project skill. Each change
+                requires one-time review.
           required:
             - can_read
             - can_manage
@@ -17554,6 +17554,54 @@ paths:
                                                   - label
                                               can_remember:
                                                 type: boolean
+                                              skill_review:
+                                                type: object
+                                                properties:
+                                                  integration_id:
+                                                    type: string
+                                                    pattern: ^intg-[0-9a-z]{16}$
+                                                  skill_name:
+                                                    type: string
+                                                    pattern: ^[a-z0-9-]{1,64}$
+                                                  expected_revision:
+                                                    type: string
+                                                    pattern: ^[1-9][0-9]{0,15}$
+                                                  content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                    x-max-utf8-bytes: 65536
+                                                    description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                                                  reason:
+                                                    type: string
+                                                    maxLength: 2000
+                                                    x-max-utf8-bytes: 2000
+                                                    description: Reason for the proposed change. Maximum 2000 UTF-8 bytes.
+                                                  review_id:
+                                                    type: string
+                                                    format: uuid
+                                                  source_name:
+                                                    type: string
+                                                  previous_content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                required:
+                                                  - integration_id
+                                                  - skill_name
+                                                  - expected_revision
+                                                  - content
+                                                  - reason
+                                                  - review_id
+                                                  - source_name
+                                                  - previous_content
+                                                additionalProperties: false
+                                              saved_revision:
+                                                type: string
+                                              skill_error:
+                                                type: string
+                                                enum:
+                                                  - conflict
+                                                  - blocked
+                                                  - failed
                                               status:
                                                 type: string
                                                 enum:
@@ -17954,6 +18002,54 @@ paths:
                                                   - label
                                               can_remember:
                                                 type: boolean
+                                              skill_review:
+                                                type: object
+                                                properties:
+                                                  integration_id:
+                                                    type: string
+                                                    pattern: ^intg-[0-9a-z]{16}$
+                                                  skill_name:
+                                                    type: string
+                                                    pattern: ^[a-z0-9-]{1,64}$
+                                                  expected_revision:
+                                                    type: string
+                                                    pattern: ^[1-9][0-9]{0,15}$
+                                                  content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                    x-max-utf8-bytes: 65536
+                                                    description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                                                  reason:
+                                                    type: string
+                                                    maxLength: 2000
+                                                    x-max-utf8-bytes: 2000
+                                                    description: Reason for the proposed change. Maximum 2000 UTF-8 bytes.
+                                                  review_id:
+                                                    type: string
+                                                    format: uuid
+                                                  source_name:
+                                                    type: string
+                                                  previous_content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                required:
+                                                  - integration_id
+                                                  - skill_name
+                                                  - expected_revision
+                                                  - content
+                                                  - reason
+                                                  - review_id
+                                                  - source_name
+                                                  - previous_content
+                                                additionalProperties: false
+                                              saved_revision:
+                                                type: string
+                                              skill_error:
+                                                type: string
+                                                enum:
+                                                  - conflict
+                                                  - blocked
+                                                  - failed
                                               status:
                                                 type: string
                                                 enum:
@@ -18370,6 +18466,54 @@ paths:
                                                   - label
                                               can_remember:
                                                 type: boolean
+                                              skill_review:
+                                                type: object
+                                                properties:
+                                                  integration_id:
+                                                    type: string
+                                                    pattern: ^intg-[0-9a-z]{16}$
+                                                  skill_name:
+                                                    type: string
+                                                    pattern: ^[a-z0-9-]{1,64}$
+                                                  expected_revision:
+                                                    type: string
+                                                    pattern: ^[1-9][0-9]{0,15}$
+                                                  content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                    x-max-utf8-bytes: 65536
+                                                    description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                                                  reason:
+                                                    type: string
+                                                    maxLength: 2000
+                                                    x-max-utf8-bytes: 2000
+                                                    description: Reason for the proposed change. Maximum 2000 UTF-8 bytes.
+                                                  review_id:
+                                                    type: string
+                                                    format: uuid
+                                                  source_name:
+                                                    type: string
+                                                  previous_content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                required:
+                                                  - integration_id
+                                                  - skill_name
+                                                  - expected_revision
+                                                  - content
+                                                  - reason
+                                                  - review_id
+                                                  - source_name
+                                                  - previous_content
+                                                additionalProperties: false
+                                              saved_revision:
+                                                type: string
+                                              skill_error:
+                                                type: string
+                                                enum:
+                                                  - conflict
+                                                  - blocked
+                                                  - failed
                                               status:
                                                 type: string
                                                 enum:
@@ -18882,6 +19026,54 @@ paths:
                                                   - label
                                               can_remember:
                                                 type: boolean
+                                              skill_review:
+                                                type: object
+                                                properties:
+                                                  integration_id:
+                                                    type: string
+                                                    pattern: ^intg-[0-9a-z]{16}$
+                                                  skill_name:
+                                                    type: string
+                                                    pattern: ^[a-z0-9-]{1,64}$
+                                                  expected_revision:
+                                                    type: string
+                                                    pattern: ^[1-9][0-9]{0,15}$
+                                                  content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                    x-max-utf8-bytes: 65536
+                                                    description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                                                  reason:
+                                                    type: string
+                                                    maxLength: 2000
+                                                    x-max-utf8-bytes: 2000
+                                                    description: Reason for the proposed change. Maximum 2000 UTF-8 bytes.
+                                                  review_id:
+                                                    type: string
+                                                    format: uuid
+                                                  source_name:
+                                                    type: string
+                                                  previous_content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                required:
+                                                  - integration_id
+                                                  - skill_name
+                                                  - expected_revision
+                                                  - content
+                                                  - reason
+                                                  - review_id
+                                                  - source_name
+                                                  - previous_content
+                                                additionalProperties: false
+                                              saved_revision:
+                                                type: string
+                                              skill_error:
+                                                type: string
+                                                enum:
+                                                  - conflict
+                                                  - blocked
+                                                  - failed
                                               status:
                                                 type: string
                                                 enum:
@@ -19292,6 +19484,54 @@ paths:
                                                   - label
                                               can_remember:
                                                 type: boolean
+                                              skill_review:
+                                                type: object
+                                                properties:
+                                                  integration_id:
+                                                    type: string
+                                                    pattern: ^intg-[0-9a-z]{16}$
+                                                  skill_name:
+                                                    type: string
+                                                    pattern: ^[a-z0-9-]{1,64}$
+                                                  expected_revision:
+                                                    type: string
+                                                    pattern: ^[1-9][0-9]{0,15}$
+                                                  content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                    x-max-utf8-bytes: 65536
+                                                    description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                                                  reason:
+                                                    type: string
+                                                    maxLength: 2000
+                                                    x-max-utf8-bytes: 2000
+                                                    description: Reason for the proposed change. Maximum 2000 UTF-8 bytes.
+                                                  review_id:
+                                                    type: string
+                                                    format: uuid
+                                                  source_name:
+                                                    type: string
+                                                  previous_content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                required:
+                                                  - integration_id
+                                                  - skill_name
+                                                  - expected_revision
+                                                  - content
+                                                  - reason
+                                                  - review_id
+                                                  - source_name
+                                                  - previous_content
+                                                additionalProperties: false
+                                              saved_revision:
+                                                type: string
+                                              skill_error:
+                                                type: string
+                                                enum:
+                                                  - conflict
+                                                  - blocked
+                                                  - failed
                                               status:
                                                 type: string
                                                 enum:
@@ -19665,9 +19905,10 @@ paths:
       operationId: conversations.stop
       tags: *a6
       summary: Stop the running reply
-      description: Stops the turn running for this conversation on any instance.
-        Completed tool results stay saved and the task can be continued. Returns
-        stopped=false when no turn is running.
+      description: Requests a stop on any instance. Completed results stay saved.
+        Returns stopped=false if no turn is running or a skill update is already
+        publishing. In the latter case, the stop prevents further work but may
+        not cancel that update.
       parameters:
         - schema:
             type: string
@@ -19942,6 +20183,54 @@ paths:
                                                   - label
                                               can_remember:
                                                 type: boolean
+                                              skill_review:
+                                                type: object
+                                                properties:
+                                                  integration_id:
+                                                    type: string
+                                                    pattern: ^intg-[0-9a-z]{16}$
+                                                  skill_name:
+                                                    type: string
+                                                    pattern: ^[a-z0-9-]{1,64}$
+                                                  expected_revision:
+                                                    type: string
+                                                    pattern: ^[1-9][0-9]{0,15}$
+                                                  content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                    x-max-utf8-bytes: 65536
+                                                    description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                                                  reason:
+                                                    type: string
+                                                    maxLength: 2000
+                                                    x-max-utf8-bytes: 2000
+                                                    description: Reason for the proposed change. Maximum 2000 UTF-8 bytes.
+                                                  review_id:
+                                                    type: string
+                                                    format: uuid
+                                                  source_name:
+                                                    type: string
+                                                  previous_content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                required:
+                                                  - integration_id
+                                                  - skill_name
+                                                  - expected_revision
+                                                  - content
+                                                  - reason
+                                                  - review_id
+                                                  - source_name
+                                                  - previous_content
+                                                additionalProperties: false
+                                              saved_revision:
+                                                type: string
+                                              skill_error:
+                                                type: string
+                                                enum:
+                                                  - conflict
+                                                  - blocked
+                                                  - failed
                                               status:
                                                 type: string
                                                 enum:
@@ -20128,6 +20417,10 @@ paths:
       x-cli-hidden: true
       tags: *a6
       summary: Answer a tool consent request
+      description: For skill updates, send the current review_id and an action of
+        approve, reject or edit. An edit requires the complete replacement
+        content and returns a new review in the conversation. Generic decisions
+        cannot approve skill updates.
       parameters:
         - schema:
             type: string
@@ -20156,13 +20449,48 @@ paths:
               type: object
               properties:
                 decision:
-                  type: string
-                  enum:
-                    - allow
-                    - always
-                    - deny
+                  anyOf:
+                    - type: string
+                      enum:
+                        - allow
+                        - always
+                        - deny
+                    - type: object
+                      properties:
+                        action:
+                          type: string
+                          enum:
+                            - approve
+                            - reject
+                        review_id:
+                          type: string
+                          format: uuid
+                      required:
+                        - action
+                        - review_id
+                      additionalProperties: false
+                    - type: object
+                      properties:
+                        action:
+                          type: string
+                          enum:
+                            - edit
+                        review_id:
+                          type: string
+                          format: uuid
+                        content:
+                          type: string
+                          maxLength: 65536
+                          x-max-utf8-bytes: 65536
+                          description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                      required:
+                        - action
+                        - review_id
+                        - content
+                      additionalProperties: false
               required:
                 - decision
+              additionalProperties: false
       responses:
         '200':
           description: Permission decision outcome
@@ -20209,6 +20537,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
           content:
             application/json:
               schema:

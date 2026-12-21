@@ -35,6 +35,12 @@ export type GateDecision =
 			message: string;
 	  };
 
+export function permissionTimeoutMs(deps: ApiDeps) {
+	return (
+		(deps.ai?.chat?.permissionTimeoutSeconds ?? DEFAULT_CHAT_CONFIG.permissionTimeoutSeconds) * 1000
+	);
+}
+
 const MESSAGES = {
 	denied: 'The user did not allow this action.',
 	expired: 'No answer in time. The action did not run.',
@@ -57,9 +63,7 @@ export async function checkPermission(
 		: input;
 	const request = permissionRequest(ctx.tool, consentInput);
 	if (!request) return { allowed: true };
-	const timeoutMs =
-		(ctx.deps.ai?.chat?.permissionTimeoutSeconds ?? DEFAULT_CHAT_CONFIG.permissionTimeoutSeconds) *
-		1000;
+	const timeoutMs = permissionTimeoutMs(ctx.deps);
 	let permission = ConversationPermissionSchema.parse({
 		...request,
 		id: crypto.randomUUID(),
@@ -102,6 +106,7 @@ export async function checkPermission(
 	try {
 		await ctx.record(permission);
 		const decision = await pending;
+		if (typeof decision === 'object') throw new Error('Unexpected skill decision');
 		if (decision === 'allow' || decision === 'always') {
 			await assertChatPrincipalCurrent(ctx.deps, ctx.principal, ctx.signal);
 			const remember = decision === 'always' && request.can_remember;

@@ -254,6 +254,8 @@ export interface KnownObject<T> {
 export interface ObjectMutationOptions<T> extends CasRetryOptions {
 	notFound?: () => Error;
 	known?: KnownObject<T>;
+	/** Recheck external preconditions after each read, including retries. */
+	beforeApply?: () => Promise<void>;
 }
 
 export interface ObjectMutationOutcome<T> extends KnownObject<T> {
@@ -283,6 +285,7 @@ export async function mutateObjectWithOutcome<T>(
 				if (!obj) throw options.notFound?.() ?? new NotFoundError(`Object ${key} not found`);
 				record = { value: parse(await readStoredJson(obj, key)), etag: obj.etag };
 			}
+			if (options.beforeApply) await options.beforeApply();
 			const current = record.value;
 			const next = apply(current);
 			if (next === null) return { ...record, written: false };

@@ -6019,6 +6019,55 @@ components:
                                 - label
                             can_remember:
                               type: boolean
+                            skill_review:
+                              type: object
+                              properties:
+                                integration_id:
+                                  type: string
+                                  pattern: ^intg-[0-9a-z]{16}$
+                                skill_name:
+                                  type: string
+                                  pattern: ^[a-z0-9-]{1,64}$
+                                expected_revision:
+                                  type: string
+                                  pattern: ^[1-9][0-9]{0,15}$
+                                content:
+                                  type: string
+                                  maxLength: 65536
+                                  x-max-utf8-bytes: 65536
+                                  description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                                reason:
+                                  type: string
+                                  maxLength: 2000
+                                  x-max-utf8-bytes: 2000
+                                  description: Reason for the proposed change. Maximum 2000 UTF-8 bytes.
+                                review_id:
+                                  type: string
+                                  format: uuid
+                                  pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                                source_name:
+                                  type: string
+                                previous_content:
+                                  type: string
+                                  maxLength: 65536
+                              required:
+                                - integration_id
+                                - skill_name
+                                - expected_revision
+                                - content
+                                - reason
+                                - review_id
+                                - source_name
+                                - previous_content
+                              additionalProperties: false
+                            saved_revision:
+                              type: string
+                            skill_error:
+                              type: string
+                              enum:
+                                - conflict
+                                - blocked
+                                - failed
                             status:
                               type: string
                               enum:
@@ -6228,11 +6277,51 @@ components:
                 format: uuid
                 pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
               decision:
+                anyOf:
+                  - type: string
+                    enum:
+                      - allow
+                      - always
+                      - deny
+                  - type: object
+                    properties:
+                      action:
+                        type: string
+                        enum:
+                          - approve
+                          - reject
+                      review_id:
+                        type: string
+                        format: uuid
+                        pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                    required:
+                      - action
+                      - review_id
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      action:
+                        type: string
+                        const: edit
+                      review_id:
+                        type: string
+                        format: uuid
+                        pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+                      content:
+                        type: string
+                        maxLength: 65536
+                        x-max-utf8-bytes: 65536
+                        description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                    required:
+                      - action
+                      - review_id
+                      - content
+                    additionalProperties: false
+              publication:
                 type: string
                 enum:
-                  - allow
-                  - always
-                  - deny
+                  - publishing
+                  - settled
             required:
               - turn_id
               - request_id

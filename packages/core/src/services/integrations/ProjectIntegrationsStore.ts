@@ -158,6 +158,7 @@ import type { StoredSecretValue } from './secretFields';
 import type { IntegrationDefinition } from './sdk';
 import type {
 	IntegrationTestOptions,
+	IntegrationPublication,
 	OrgIntegrationsService,
 	ProjectIntegrationsService,
 	IntegrationListOptions,
@@ -841,6 +842,7 @@ class ScopedIntegrationsStore {
 		input: UpdateIntegrationInput,
 		actor: UserId,
 		expectedVersion?: string,
+		publication?: IntegrationPublication,
 	): Promise<IntegrationDetail> {
 		const head = await this.getHead(scope, id);
 		assertVersionMatch(head.updated_at, expectedVersion);
@@ -977,7 +979,14 @@ class ScopedIntegrationsStore {
 						};
 						return attempted;
 					},
-					headNotFound,
+					{
+						...headNotFound,
+						beforeApply: publication?.beforePublish,
+						// A known CAS loss cannot require ambiguous-write recovery if the next guard fails.
+						onConflict: () => {
+							attempted = undefined;
+						},
+					},
 				);
 			} catch (error) {
 				if (
@@ -1025,10 +1034,15 @@ class ScopedIntegrationsStore {
 				throw error;
 			}
 		});
-		await transaction.run();
-		if (newName !== undefined) await this.releaseName(scope, head.name, id);
-		const { version, config } = await this.loadCurrent(scope, updated!);
-		return this.toDetail(scope, updated!, version, config);
+		try {
+			await transaction.run();
+			if (newName !== undefined) await this.releaseName(scope, head.name, id);
+			const { version, config } = await this.loadCurrent(scope, updated!);
+			return this.toDetail(scope, updated!, version, config);
+		} catch (error) {
+			if (!canRollback || updated) publication?.onUncertain?.();
+			throw error;
+		}
 	}
 
 	/**
@@ -2722,8 +2736,16 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		input: UpdateIntegrationInput,
 		actor: UserId,
 		expectedVersion?: string,
+		publication?: IntegrationPublication,
 	): Promise<IntegrationDetail> {
-		return this.store.update(projectScope(projectId), id, input, actor, expectedVersion);
+		return this.store.update(
+			projectScope(projectId),
+			id,
+			input,
+			actor,
+			expectedVersion,
+			publication,
+		);
 	}
 
 	delete(projectId: ProjectId, id: IntegrationId, expectedVersion?: string): Promise<boolean> {

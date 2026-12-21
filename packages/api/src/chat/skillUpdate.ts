@@ -24,6 +24,7 @@ export type SkillUpdateProposal = Readonly<
 		conversationId: string;
 		updatedAt: string;
 		previousContent: string;
+		sourceName: string;
 	}
 >;
 
@@ -84,13 +85,13 @@ async function proposeSkillUpdate(
 		actor: context.principal.id,
 		conversationId: context.cid,
 		updatedAt: detail.updated_at,
+		sourceName: detail.name,
 		previousContent,
 	});
 	pending.add(proposal);
 	return proposal;
 }
 
-// Deliberately unregistered until chat has mandatory per-proposal review.
 export const proposeSkillUpdateTool = {
 	name: 'propose_skill_update',
 	description: 'Propose replacing one existing project skill for human review.',
@@ -101,7 +102,12 @@ export const proposeSkillUpdateTool = {
 export async function commitApprovedSkillUpdate(
 	context: SkillUpdateContext,
 	proposalId: string,
-	gate: { consume: (id: string) => Promise<SkillUpdateProposal | null> },
+	gate: {
+		consume: (id: string) => Promise<SkillUpdateProposal | null>;
+		claimPublication?: () => Promise<void>;
+		onUncertain?: () => void;
+		expiresAt?: number;
+	},
 ) {
 	const proposal = await gate.consume(proposalId);
 	const { deps, pid, cid, principal } = context;
@@ -118,14 +124,27 @@ export async function commitApprovedSkillUpdate(
 	const { integrations, detail, config, previousContent } = await loadSkillEdit(context, proposal);
 	if (detail.updated_at !== proposal.updatedAt || previousContent !== proposal.previousContent)
 		throw new PreconditionFailedError('Chat skill changed');
-	context.signal?.throwIfAborted();
-	chatPrincipalDeadline(principal);
+	const assertLive = () => {
+		if (gate.expiresAt !== undefined && Date.now() >= gate.expiresAt)
+			throw new ForbiddenError('Skill approval has expired');
+		context.signal?.throwIfAborted();
+		chatPrincipalDeadline(principal);
+	};
+	assertLive();
 	const updated = await integrations.update(
 		pid,
 		detail.id,
 		{ config },
 		principal.id,
 		proposal.updatedAt,
+		{
+			beforePublish: async () => {
+				await gate.claimPublication?.();
+				await authorizeSkillUpdate(context);
+				assertLive();
+			},
+			onUncertain: gate.onUncertain,
+		},
 	);
 	await appendAudit(
 		deps,

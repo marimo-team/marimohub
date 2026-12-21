@@ -112,9 +112,11 @@ Chat rechecks your account and project permissions before contacting the model, 
 [Data previews](./mcp.md#discover-data) ask first because they can start compute and send
 data to the model provider.
 
-Chat rejects code or source over 20,000 characters so the consent card can show it
-in full. **Always allow** saves your approval for one tool in this project, including
-`execute_code` and `execute_shell`. Irreversible actions, `create_branch_notebook`, and `run_query` ask every time.
+Standard consent cards show up to 20,000 characters of code or source. Chat rejects
+longer inputs. [Skill updates](#chat-skills) have a separate full-file review.
+**Always allow** saves approval for one tool in this project, including `execute_code`
+and `execute_shell`. Irreversible actions, `create_branch_notebook`, and `run_query`
+ask every time.
 
 For [external MCP tools](./integrations.md#mcp-server), the card shows the server,
 destination, tool, and arguments with credentials masked. Unannotated tools use per-tool
@@ -176,10 +178,21 @@ restrict access.
 Skills in the same integration share a `revision`. Saving a new configuration
 changes it for every skill, even those you didn’t edit.
 
-Chat can load skills but cannot propose or apply edits. `access.chat_writable`
-reports [eligibility](./integrations.md#chat-updates) only. It requires
-`integration.manage` and an active, opted-in project integration. It is always
-false for org and deployment skills.
+When `access.chat_writable` is true, ask Chat to update an existing project skill.
+The `propose_skill_update` tool requires an [opted-in integration](./integrations.md#chat-updates)
+and permission to read and manage it. Org and deployment skills are read-only in Chat.
+
+Check the source, reason, and full `SKILL.md` diff (up to 64 KiB per file).
+The change affects everyone in the project. Choose **Reject**, **Edit**, or
+**Approve update**. After editing, select **Review changes** to see the new diff.
+Approval applies once to the exact text shown. Editing keeps the original deadline.
+
+Chat rechecks access, opt-in, and the integration revision before saving. If the
+skill changes or disappears, request a fresh proposal. Stopping before publication
+cancels the change. Once publication starts, Stop can only prevent further work.
+
+Chat shows the saved version and refreshes the catalog. The model can load the
+updated skill in the same turn. Both files stay in the private conversation.
 
 ### Ship deployment skills with your images
 

@@ -1475,8 +1475,8 @@ An integration named `wandb` maps the server's `list_artifacts` tool to `mcp__wa
 ```
 
 Chat discovers up to 16 active servers per turn and accepts up to 64 tool names per server.
-An omitted or empty allowlist exposes no tools. Chat admits up to 128 tools in total, including hub tools
-and the skill loader when present. When the tool count reaches 128, chat reports how many tools it omitted. If adding a
+An omitted or empty allowlist exposes no tools. Chat admits up to 128 tools in total,
+including hub and skill tools, and reports how many it omitted. If adding a
 server would cause a name collision or take the combined external tool definitions over
 48,000 UTF-16 code units of serialized JSON, chat skips that server and displays a warning.
 See [project chat](./ai.md#project-chat) for consent rules.
@@ -1510,10 +1510,10 @@ for limits, naming rules, and file locations.
 
 ### Chat updates
 
-On a project’s **Agent context** integration, managers can select **Allow
-skill updates from chat**. The setting defaults to off, including on copies and
-overrides. It changes [skill eligibility](./ai.md#chat-skills) only. It grants
-no write access and cannot replace approval of each proposed edit.
+To let project managers [review skill updates in Chat](./ai.md#chat-skills),
+select **Allow skill updates from chat** on the project’s **Agent context**
+integration and save. The setting defaults to off, including on copies and
+overrides. Each update requires separate approval.
 
 <!--@include: ./partials/integrations/agent_context.md-->
 

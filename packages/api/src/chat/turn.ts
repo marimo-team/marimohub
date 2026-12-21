@@ -10,7 +10,8 @@ import type {
 	RuntimeInput,
 	RuntimeResult,
 } from './runtime';
-import { runtimeSkillReferences } from './skills';
+import { skillUpdateDescription } from './permissions/skillReview';
+import { applySkillUpdate, runtimeSkillReferences } from './skills';
 import { requireCapability } from './runtime';
 import {
 	CHAT_LIMITS,
@@ -152,7 +153,7 @@ function structureKey(parts: readonly ConversationMessagePart[]): string {
 				? ['text', part.state ?? '']
 				: part.type === 'dynamic-tool'
 					? [part.toolCallId, part.state]
-					: [part.id, part.data.status],
+					: [part.id, part.data.status, part.data.skill_review?.review_id],
 		),
 	);
 }
@@ -266,14 +267,28 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 			turnSignal,
 		);
 		if (runtime.capabilities.has('externalTools')) {
-			const warnings = await session.discoverExternal(turnSignal, skills.size > 0);
+			const skillToolCount =
+				Number(skills.size > 0) + Number(input.toolContext.skillUpdate !== undefined);
+			const warnings = await session.discoverExternal(turnSignal, skillToolCount);
 			if (warnings.length > 0) emitText(`${warnings.join('\n')}\n\n`);
 		}
 		const answerLimit = new AbortController();
 		const execution = new AbortController();
 		const runSignal = AbortSignal.any([turnSignal, answerLimit.signal]);
 		const runtimeSignal = AbortSignal.any([runSignal, execution.signal]);
-		const tools = session.buildTools({ ...input.toolContext, turn, emit, signal: runtimeSignal });
+		const tools = session.buildTools({
+			...input.toolContext,
+			turn,
+			emit,
+			signal: runtimeSignal,
+			async onSkillUpdated(review, revision) {
+				applySkillUpdate(skills, review, revision);
+				references.splice(0, references.length, ...(await runtimeSkillReferences(skills)));
+				const inherited = [...skills.values()].filter((skill) => 'integration' in skill);
+				const description = skillUpdateDescription(inherited);
+				if (description) tools.propose_skill_update.description = description;
+			},
+		});
 		if (skills.size > 0) {
 			tools.load_agent_skill = {
 				source: 'hub',
