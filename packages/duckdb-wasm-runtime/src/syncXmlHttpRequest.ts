@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { MessagePort } from 'node:worker_threads';
-import { DUCKDB_EXTENSION_MANIFEST, DUCKDB_EXTENSION_ORIGIN } from './extensionManifest.ts';
+import {
+	DUCKDB_EXTENSION_MANIFEST,
+	DUCKDB_EXTENSION_ORIGIN,
+	GUARDED_HTTP_EXTENSIONS,
+} from './extensionManifest.ts';
 import type { DuckDBExtensionAsset } from './extensionManifest.ts';
 import { createHttpBridgeBuffers, waitForHttpBridge } from './httpBridge.ts';
 import type { HttpBridgeRequestMessage } from './httpBridge.ts';
@@ -140,6 +144,18 @@ function extensionForUrl(url: string): DuckDBExtensionAsset | undefined {
 		throw new Error('DuckDB extension is not allowlisted.');
 	}
 	return extension;
+}
+
+export function guardedExtensionsAvailable(load = defaultExtensionLoader): boolean {
+	try {
+		for (const name of GUARDED_HTTP_EXTENSIONS) {
+			const asset = DUCKDB_EXTENSION_MANIFEST[name];
+			assertChecksum(load(asset), asset.sha256);
+		}
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 function defaultExtensionLoader(asset: DuckDBExtensionAsset): Uint8Array {

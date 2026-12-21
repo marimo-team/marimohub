@@ -59,6 +59,7 @@ import {
 import {
 	createNodeDataQueryExecutorFactory,
 	createNodeDuckDBWasmRuntimeFactory,
+	guardedExtensionsAvailable,
 } from '@marimo-hub/duckdb-wasm-runtime/node';
 import type {
 	DuckDBHttpSessionFactory,
@@ -324,17 +325,18 @@ function dataQueryFromEnv(
 	});
 	const policy = integrationProbePolicy(env);
 	const postgresFeatures = postgresDataAccessFeatures(env);
+	const duckdb = createNodeDataQueryExecutorFactory({
+		memoryLimitMb: parsePositiveIntEnv(
+			env,
+			'MARIMOHUB_DATA_QUERY_MEMORY_LIMIT_MB',
+			DEFAULT_DATA_QUERY_MEMORY_LIMIT_MB,
+		),
+		httpSessionFactory,
+		metrics,
+	});
 	return new DataQueryService({
 		executorFactories: {
-			'duckdb-wasm': createNodeDataQueryExecutorFactory({
-				memoryLimitMb: parsePositiveIntEnv(
-					env,
-					'MARIMOHUB_DATA_QUERY_MEMORY_LIMIT_MB',
-					DEFAULT_DATA_QUERY_MEMORY_LIMIT_MB,
-				),
-				httpSessionFactory,
-				metrics,
-			}),
+			'duckdb-wasm': httpSessionFactory && !guardedExtensionsAvailable() ? undefined : duckdb,
 			...(policy !== 'off' && postgresFeatures.enabled
 				? {
 						postgres: createPostgresDataQueryExecutorFactory({

@@ -1081,8 +1081,10 @@ development. Anonymous endpoints can use HTTP without this option.
 > The schema migration enables `allow_insecure_transport` for those configurations.
 > New configurations must enable this option explicitly.
 
-Use exact Parquet or CSV object paths. Globs are unavailable because they require a broader S3 list
-request. JSON is unavailable until the DuckDB-Wasm package includes the signed `json` extension.
+Use exact object paths for Parquet, CSV, JSON arrays, JSONL, or NDJSON. For example,
+`SELECT * FROM read_json_auto('s3://warehouse/events/day.jsonl')` reads newline-delimited records.
+Viewing and downloading objects work independently of SQL. Globs require a broader S3 list
+request and are unavailable.
 The broker permits only `GET` and `HEAD`, so queries cannot write objects.
 
 <!--@include: ./partials/integrations/s3.md-->

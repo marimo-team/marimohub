@@ -290,8 +290,8 @@ The Iceberg integration supports explicit S3 prefixes, parent-owned OAuth2, Clou
 bounded vended S3 routes. Generic vended routes must stay inside administrator-owned storage
 bounds.
 
-R2 uses a bearer token and a bound from the catalog URI. The S3 integration supports exact Parquet
-and CSV object reads from configured prefixes. Unsupported authentication, storage, TLS,
+R2 uses a bearer token and a bound from the catalog URI. The S3 integration supports exact Parquet,
+CSV, JSON, JSONL, and NDJSON object reads from configured prefixes. Unsupported authentication, storage, TLS,
 delegation, and runtime options use the sandbox executor. See
 [the DuckDB-Wasm Iceberg HTTP broker](./duckdb_wasm_iceberg_broker.md) for the security boundary and
 test procedure.

@@ -78,7 +78,10 @@ describe('BlockingDuckDBEngine initialization', () => {
 
 		const statements = connection.query.mock.calls.map(([sql]) => sql);
 		expect(statements).toContain('LOAD httpfs');
+		expect(statements).toContain('SET autoinstall_known_extensions=false');
+		expect(statements).toContain('SET autoload_known_extensions=false');
 		expect(statements).toContain('LOAD parquet');
+		expect(statements).toContain('LOAD json');
 		expect(statements).toContain('LOAD avro');
 		expect(statements).toContain('LOAD iceberg');
 		expect(statements.indexOf('LOAD iceberg')).toBeLessThan(
