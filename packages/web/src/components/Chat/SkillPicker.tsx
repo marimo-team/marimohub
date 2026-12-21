@@ -203,7 +203,7 @@ export function SkillPicker({ pid, transcript, onSelect, onClose, onSaved }: Ski
 				(skill) =>
 					fromIntegration(skill, result.integrationId) &&
 					skill.revision === result.revision &&
-					result.changed.includes(skill.name),
+					result.changed.has(skill.name),
 			)
 		: [];
 	let status;
@@ -286,7 +286,7 @@ export function SkillPicker({ pid, transcript, onSelect, onClose, onSaved }: Ski
 					<SkillManagementDialog
 						pid={pid}
 						{...management}
-						deploymentNames={skills.filter((s) => s.scope === 'deployment').map((s) => s.name)}
+						deploymentNames={skills.flatMap((s) => (s.scope === 'deployment' ? [s.name] : []))}
 						checkAccess={async () => {
 							const fresh = await role.refetch();
 							return fresh.isSuccess && canManageProject(fresh.data.your_role);
@@ -294,10 +294,11 @@ export function SkillPicker({ pid, transcript, onSelect, onClose, onSaved }: Ski
 						onClose={() => setManagement(undefined)}
 						onSaved={(result) => {
 							if (result?.baseline) {
-								const refs = skills
-									.filter((skill) => fromIntegration(skill, result.integrationId))
-									.map((skill) => skill.ref);
-								onSaved?.(result, new Set(refs));
+								const refs = new Set<string>();
+								for (const skill of skills) {
+									if (fromIntegration(skill, result.integrationId)) refs.add(skill.ref);
+								}
+								onSaved?.(result, refs);
 							}
 							setSaved((previous) => ({ count: previous.count + 1, result }));
 							setManagement(undefined);

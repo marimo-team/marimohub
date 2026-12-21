@@ -75,9 +75,6 @@ export default function SkillsEditor({
 		setRemoveTrigger(undefined);
 		removeTrigger?.focus();
 	};
-	const onRemoveKeyDown = (event: KeyboardEvent) => {
-		if (event.key === 'Escape') cancelRemove();
-	};
 	const full = skills.length >= MAX_SKILLS;
 	const errors = skillErrors(skills, taken);
 	const open = (index: number) => {
@@ -138,35 +135,14 @@ export default function SkillsEditor({
 					)}
 				</div>
 				{removeTrigger && onChange && (
-					<fieldset
-						aria-label="Confirm removal"
-						className="flex flex-wrap items-center gap-2 rounded-md bg-muted p-2 text-xs"
-					>
-						<p className="mr-auto wrap-anywhere">
-							Remove {skill.name || 'this skill'} from this draft?
-						</p>
-						<Button
-							type="button"
-							size="sm"
-							autoFocus
-							onKeyDown={onRemoveKeyDown}
-							onPress={cancelRemove}
-						>
-							Cancel
-						</Button>
-						<Button
-							type="button"
-							variant="danger"
-							onKeyDown={onRemoveKeyDown}
-							size="sm"
-							onPress={() => {
-								onChange(skills.filter((_, i) => i !== selected));
-								back();
-							}}
-						>
-							Remove
-						</Button>
-					</fieldset>
+					<ConfirmSkillRemoval
+						name={skill.name}
+						onCancel={cancelRemove}
+						onRemove={() => {
+							onChange(skills.filter((_, i) => i !== selected));
+							back();
+						}}
+					/>
 				)}
 				{onChange ? (
 					<div data-schema-field={`${path}.name`}>
@@ -355,5 +331,39 @@ export default function SkillsEditor({
 				</div>
 			)}
 		</section>
+	);
+}
+
+function ConfirmSkillRemoval({
+	name,
+	onCancel,
+	onRemove,
+}: {
+	name: string;
+	onCancel: () => void;
+	onRemove: () => void;
+}) {
+	const onRemoveKeyDown = (event: KeyboardEvent) => {
+		if (event.key === 'Escape') onCancel();
+	};
+	return (
+		<fieldset
+			aria-label="Confirm removal"
+			className="flex flex-wrap items-center gap-2 rounded-md bg-muted p-2 text-xs"
+		>
+			<p className="mr-auto wrap-anywhere">Remove {name || 'this skill'} from this draft?</p>
+			<Button type="button" size="sm" autoFocus onKeyDown={onRemoveKeyDown} onPress={onCancel}>
+				Cancel
+			</Button>
+			<Button
+				type="button"
+				variant="danger"
+				onKeyDown={onRemoveKeyDown}
+				size="sm"
+				onPress={onRemove}
+			>
+				Remove
+			</Button>
+		</fieldset>
 	);
 }

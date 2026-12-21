@@ -187,9 +187,8 @@ The picker reopens with your draft and files intact. Choose **Use** to add
 a new or edited skill without sending.
 
 Saving changes the revision of every skill in the integration. Chat refreshes
-unchanged selections that matched the version you opened. Changing a supporting
-file counts as an edit even when `SKILL.md` stays the same. Remove or reselect
-flagged skills before sending.
+unchanged selections from the version you opened. Changes to supporting files
+count as edits. Remove or reselect flagged skills before sending.
 
 **Requested** shows your selections. **Loaded** includes skills the assistant
 discovered on its own. **Recently used** lists up to three loaded skills.

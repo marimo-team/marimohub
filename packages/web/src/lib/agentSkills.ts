@@ -33,9 +33,20 @@ export function replaceSkill({ files: _files, ...metadata }: Skill, source: Skil
 export interface SavedSkills {
 	integrationId: string;
 	revision: string;
-	changed: string[];
+	changed: ReadonlySet<string>;
 	baseline?: string;
-	unchanged: string[];
+	unchanged: ReadonlySet<string>;
+}
+
+export function compareSkills(previous: readonly Skill[], next: readonly Skill[]) {
+	const original = new Map(previous.map((skill) => [skill.name, skill]));
+	const unchanged = new Set<string>();
+	const changed = new Set<string>();
+	for (const skill of next) {
+		if (sameSkill(original.get(skill.name), skill)) unchanged.add(skill.name);
+		else changed.add(skill.name);
+	}
+	return { changed, unchanged };
 }
 
 export function isSkillList(value: unknown): value is Skill[] {

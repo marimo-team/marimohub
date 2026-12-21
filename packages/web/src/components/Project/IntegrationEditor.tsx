@@ -1,5 +1,5 @@
-import { blocksIntegrationEditor, INTEGRATION_NAME_RE } from './integrationEditorUtils';
 import { asRecord } from '@marimo-hub/core/validation';
+import { INTEGRATION_NAME_RE, blocksIntegrationEditor } from './integrationEditorUtils';
 import { useIntegrationDirty } from './IntegrationEditorGuard';
 import { FormErrorSummary } from '@/components/form/schema-form/FormErrorSummary';
 import { validateCodeFields } from '@/components/form/schema-form/codeValidation';
@@ -22,7 +22,7 @@ import {
 import type { IntegrationsScope } from '@/api/hooks';
 import {
 	isSkillList,
-	sameSkill,
+	compareSkills,
 	skillErrors,
 	MAX_SKILLS,
 	newSkill,
@@ -133,6 +133,17 @@ export function IntegrationEditor({
 	);
 }
 
+function saveErrorMessage(conflict: boolean, accessError: boolean, skillError: Error | null) {
+	if (conflict)
+		return 'This integration changed while you were editing. Copy your unsaved changes, then reopen the integration to review the latest version.';
+	if (accessError)
+		return 'Could not confirm permission to manage project skills. Your changes have not been saved.';
+	if (!skillError) return;
+	return skillError instanceof ApiRequestError && skillError.status === 422
+		? skillError.message
+		: 'Could not save project skills. Check the integration and try again.';
+}
+
 function EditorForm({
 	scope,
 	kind,
@@ -153,7 +164,6 @@ function EditorForm({
 }) {
 	const editing = entryId !== undefined;
 	const schema = kind.json_schema as JsonSchemaNode;
-	const optInId = useId();
 	const initialOptIn = initialConfig.allow_skill_updates_from_chat;
 	const isAgentContext = kind.kind === 'agent_context';
 	const hints: UiHints = { ...kind.ui_hints };
@@ -191,21 +201,9 @@ function EditorForm({
 	const mutationOptions = skillMode ? { suppressErrorToast: true } : undefined;
 	const createIntegration = useCreateIntegration(scope, mutationOptions);
 	const updateIntegration = useUpdateIntegration(scope, mutationOptions);
-	const testIntegration = useTestIntegration(scope);
-	const readinessConfig = useMemo(
-		() => asRecord(redactSecretsForRequest(schema, pruneForSubmit(schema, config), config)) ?? {},
-		[schema, config],
-	);
-	const debouncedReadinessConfig = useDebouncedValue(readinessConfig);
-	const readinessQuery = useQueryReadinessQuery(
-		scope,
-		{ kind: kind.kind, config: debouncedReadinessConfig },
-		kind.kind === 'iceberg_rest',
-	);
-
 	const saveError = updateIntegration.error ?? createIntegration.error;
-	const status = saveError instanceof ApiRequestError ? saveError.status : undefined;
-	const conflict = status === 412;
+	const conflict = saveError instanceof ApiRequestError && saveError.status === 412;
+	const message = saveErrorMessage(conflict, accessError, skillMode ? saveError : null);
 	const saveDisabled =
 		conflict || checking || (!!skillMode && (!dirty || (!editing && !hasSkills)));
 	const checkAccess = async () => {
@@ -251,19 +249,11 @@ function EditorForm({
 
 	const finishSave: HistoryContext['onDone'] = (saved, next) => {
 		if (!skillMode) return onDone();
-		const unchanged: string[] = [];
-		const changed: string[] = [];
-		for (const skill of next) {
-			if (savedSkills?.some((old) => old.name === skill.name && sameSkill(old, skill)))
-				unchanged.push(skill.name);
-			else changed.push(skill.name);
-		}
 		onDone({
 			integrationId: saved.id,
 			revision: String(saved.current_version),
 			baseline: version === undefined ? undefined : String(version),
-			unchanged,
-			changed,
+			...compareSkills(savedSkills ?? [], next),
 		});
 	};
 
@@ -299,30 +289,6 @@ function EditorForm({
 				(error.status === 403 || error.status === 401)
 			)
 				setAccessError(true);
-		}
-	};
-
-	const handleTest = async () => {
-		const body = prepareConfig();
-		if (!body) return;
-		try {
-			const result = await testIntegration.mutateAsync({
-				source: 'draft',
-				kind: kind.kind,
-				config: body,
-				...(entryId ? { id: entryId } : {}),
-			});
-			if (result.ok) {
-				toast.success(
-					`Connection OK${result.latency_ms !== undefined ? ` (${result.latency_ms} ms)` : ''}${
-						result.details ? ` — ${result.details}` : ''
-					}`,
-				);
-			} else {
-				toast.error(`Connection failed${result.details ? ` — ${result.details}` : ''}`);
-			}
-		} catch {
-			return;
 		}
 	};
 
@@ -393,11 +359,7 @@ function EditorForm({
 				</div>
 			)}
 			{kind.kind === 'iceberg_rest' && (
-				<SqlReadinessChecklist
-					checks={readinessQuery.data}
-					isPending={readinessQuery.isPending || readinessConfig !== debouncedReadinessConfig}
-					isError={readinessQuery.isError}
-				/>
+				<IcebergReadiness scope={scope} schema={schema} config={config} />
 			)}
 			{skillMode ? (
 				skillEditor
@@ -414,29 +376,17 @@ function EditorForm({
 						isAgentContext
 							? {
 									allow_skill_updates_from_chat: scope !== 'org' && (
-										<div key="allow_skill_updates_from_chat" className="flex flex-col gap-1">
-											<label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
-												<input
-													type="checkbox"
-													className="size-4 accent-primary"
-													aria-labelledby={optInId}
-													aria-describedby={`${optInId}-hint`}
-													checked={config.allow_skill_updates_from_chat === true}
-													onChange={({ target: { checked } }) => {
-														setConfig({
-															...config,
-															allow_skill_updates_from_chat:
-																checked === Boolean(initialOptIn) ? initialOptIn : checked,
-														});
-													}}
-												/>
-												<span id={optInId}>Allow skill updates from chat</span>
-											</label>
-											<p id={`${optInId}-hint`} className="pl-6 text-xs text-muted-foreground">
-												Each assistant proposal requires review. You can edit skills manually with
-												this setting off.
-											</p>
-										</div>
+										<SkillUpdateOptIn
+											key="allow_skill_updates_from_chat"
+											checked={config.allow_skill_updates_from_chat === true}
+											onChange={(checked) =>
+												setConfig({
+													...config,
+													allow_skill_updates_from_chat:
+														checked === Boolean(initialOptIn) ? initialOptIn : checked,
+												})
+											}
+										/>
 									),
 									skills: skillEditor,
 								}
@@ -461,22 +411,9 @@ function EditorForm({
 				) : (
 					<output className="text-sm text-muted-foreground">Checking skill names…</output>
 				))}
-			{conflict && (
+			{message && (
 				<p role="alert" className="text-sm text-destructive">
-					This integration changed while you were editing. Copy your unsaved changes, then reopen
-					the integration to review the latest version.
-				</p>
-			)}
-			{skillMode && saveError && !accessError && !conflict && (
-				<p role="alert" className="text-sm text-destructive">
-					{status === 422
-						? saveError.message
-						: 'Could not save project skills. Check the integration and try again.'}
-				</p>
-			)}
-			{accessError && (
-				<p role="alert" className="text-sm text-destructive">
-					Could not confirm permission to manage project skills. Your changes have not been saved.
+					{message}
 				</p>
 			)}
 			<div className="flex justify-end gap-2 border-t pt-4">
@@ -486,15 +423,12 @@ function EditorForm({
 					</Button>
 				)}
 				{kind.supports_test && (
-					<Button
-						type="button"
-						variant="ghost"
-						isDisabled={testIntegration.isPending}
-						onPress={() => void handleTest()}
-					>
-						<FlaskConical className="size-4" aria-hidden />
-						{testIntegration.isPending ? 'Testing…' : 'Test connection'}
-					</Button>
+					<TestConnectionButton
+						scope={scope}
+						kind={kind.kind}
+						entryId={entryId}
+						prepareConfig={prepareConfig}
+					/>
 				)}
 				<Button type="submit" variant="primary" isPending={isPending} isDisabled={saveDisabled}>
 					{isPending
@@ -507,5 +441,109 @@ function EditorForm({
 				</Button>
 			</div>
 		</form>
+	);
+}
+
+function IcebergReadiness({
+	scope,
+	schema,
+	config,
+}: {
+	scope: IntegrationsScope;
+	schema: JsonSchemaNode;
+	config: Record<string, unknown>;
+}) {
+	const readinessConfig = useMemo(
+		() => asRecord(redactSecretsForRequest(schema, pruneForSubmit(schema, config), config)) ?? {},
+		[schema, config],
+	);
+	const debouncedReadinessConfig = useDebouncedValue(readinessConfig);
+	const readinessQuery = useQueryReadinessQuery(scope, {
+		kind: 'iceberg_rest',
+		config: debouncedReadinessConfig,
+	});
+	return (
+		<SqlReadinessChecklist
+			checks={readinessQuery.data}
+			isPending={readinessQuery.isPending || readinessConfig !== debouncedReadinessConfig}
+			isError={readinessQuery.isError}
+		/>
+	);
+}
+
+function SkillUpdateOptIn({
+	checked,
+	onChange,
+}: {
+	checked: boolean;
+	onChange: (checked: boolean) => void;
+}) {
+	const optInId = useId();
+	return (
+		<div className="flex flex-col gap-1">
+			<label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+				<input
+					type="checkbox"
+					className="size-4 accent-primary"
+					aria-labelledby={optInId}
+					aria-describedby={`${optInId}-hint`}
+					checked={checked}
+					onChange={(event) => onChange(event.target.checked)}
+				/>
+				<span id={optInId}>Allow skill updates from chat</span>
+			</label>
+			<p id={`${optInId}-hint`} className="pl-6 text-xs text-muted-foreground">
+				Each assistant proposal requires review. You can edit skills manually with this setting off.
+			</p>
+		</div>
+	);
+}
+
+function TestConnectionButton({
+	scope,
+	kind,
+	entryId,
+	prepareConfig,
+}: {
+	scope: IntegrationsScope;
+	kind: string;
+	entryId?: string;
+	prepareConfig: () => Record<string, unknown> | undefined;
+}) {
+	const testIntegration = useTestIntegration(scope);
+	const handleTest = async () => {
+		const body = prepareConfig();
+		if (!body) return;
+		try {
+			const result = await testIntegration.mutateAsync({
+				source: 'draft',
+				kind,
+				config: body,
+				...(entryId ? { id: entryId } : {}),
+			});
+			if (result.ok) {
+				toast.success(
+					`Connection OK${result.latency_ms !== undefined ? ` (${result.latency_ms} ms)` : ''}${
+						result.details ? ` — ${result.details}` : ''
+					}`,
+				);
+			} else {
+				toast.error(`Connection failed${result.details ? ` — ${result.details}` : ''}`);
+			}
+		} catch {
+			return;
+		}
+	};
+
+	return (
+		<Button
+			type="button"
+			variant="ghost"
+			isDisabled={testIntegration.isPending}
+			onPress={() => void handleTest()}
+		>
+			<FlaskConical className="size-4" aria-hidden />
+			{testIntegration.isPending ? 'Testing…' : 'Test connection'}
+		</Button>
 	);
 }

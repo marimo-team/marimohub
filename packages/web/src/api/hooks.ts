@@ -937,9 +937,9 @@ export function useSkillOwners(
 		queryFn: async ({ signal }) => {
 			const entries = await listAllIntegrations(scope, signal);
 			const owners: { skill: string; integration: string; inherited: boolean }[] = [];
-			const inheritedNames = entries
-				.filter((entry) => entry.scope === 'org')
-				.map((entry) => entry.name);
+			const inheritedNames = entries.flatMap((entry) =>
+				entry.scope === 'org' ? [entry.name] : [],
+			);
 			if (entries.find((entry) => entry.id === entryId)?.enabled === false)
 				return { owners, inheritedNames };
 			for (const peer of entries) {
@@ -961,11 +961,11 @@ export function useSkillOwners(
 			return { owners, inheritedNames };
 		},
 		select: ({ owners, inheritedNames }) => {
-			const taken = new Map(
-				owners
-					.filter((owner) => chat || !owner.inherited || owner.integration !== name)
-					.map((owner) => [owner.skill, owner.integration]),
-			);
+			const taken = new Map<string, string>();
+			for (const owner of owners) {
+				if (chat || !owner.inherited || owner.integration !== name)
+					taken.set(owner.skill, owner.integration);
+			}
 			for (const skill of chat?.deploymentNames ?? []) taken.set(skill, DEPLOYMENT_SKILL_OWNER);
 			return { taken, shadowsInherited: !!chat && !entryId && inheritedNames.includes(name) };
 		},

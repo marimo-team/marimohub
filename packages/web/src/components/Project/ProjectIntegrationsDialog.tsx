@@ -1,5 +1,5 @@
-import { blocksIntegrationEditor, INTEGRATION_NAME_RE } from './integrationEditorUtils';
 import { IntegrationEditor, SkillsEditor } from './IntegrationEditor';
+import { INTEGRATION_NAME_RE, blocksIntegrationEditor } from './integrationEditorUtils';
 import { hasInheritedSettings } from '@marimo-hub/core/ports/integrations';
 import {
 	IntegrationEditorGuard,
