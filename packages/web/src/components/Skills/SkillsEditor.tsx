@@ -1,10 +1,20 @@
 import type { KeyboardEvent, Ref } from 'react';
 import { useImperativeHandle, useState } from 'react';
-import { ArrowLeft, ChevronRight, Copy, Plus, Search, Trash2, TriangleAlert } from 'lucide-react';
+import {
+	ArrowLeft,
+	Upload,
+	ChevronRight,
+	Copy,
+	Plus,
+	Search,
+	Trash2,
+	TriangleAlert,
+} from 'lucide-react';
 import { AssistantMessage } from '@/components/Chat/AssistantMessage';
 import { Button, IconButton, TextField } from '@/components/ui';
 import { filterBySearch } from '@/lib/search';
 import { cn } from '@/lib/utils';
+import { ImportSkillsDialog } from './ImportSkillsDialog';
 import { inspectSkill, renameSkill } from './frontmatter';
 import {
 	MAX_SKILLS,
@@ -23,6 +33,7 @@ interface SkillsEditorProps {
 }
 
 export default function SkillsEditor({ skills, taken, onChange, ref }: SkillsEditorProps) {
+	const [importing, setImporting] = useState(false);
 	const [query, setQuery] = useState('');
 	const [selected, setSelected] = useState<number>();
 	const [returned, setReturned] = useState(false);
@@ -206,22 +217,44 @@ export default function SkillsEditor({ skills, taken, onChange, ref }: SkillsEdi
 	const matches = filterBySearch(rows, query, (row) => `${row.name} ${row.description ?? ''}`);
 	return (
 		<section aria-label="Skills" data-schema-field="skills" className="space-y-2">
-			<div className="flex items-center gap-2">
+			<div className="flex flex-wrap items-center gap-2">
 				<h3 className="text-sm font-medium">Skills</h3>
-				<span className="text-xs tabular-nums text-muted-foreground">
+				<span className="text-xs whitespace-nowrap tabular-nums text-muted-foreground">
 					{skills.length} / {MAX_SKILLS}
 				</span>
 				{onChange && (
-					<Button
-						type="button"
-						size="sm"
-						className="ml-auto"
-						isDisabled={full}
-						autoFocus={returned && skills.length === 0}
-						onPress={() => add()}
-					>
-						<Plus className="size-4" aria-hidden /> New skill
-					</Button>
+					<>
+						<Button
+							className="ml-auto max-sm:px-1.5"
+							type="button"
+							size="sm"
+							onPress={() => setImporting(true)}
+						>
+							<Upload className="size-4" aria-hidden /> Import skills
+						</Button>
+						{importing && (
+							<ImportSkillsDialog
+								skills={skills}
+								taken={taken}
+								onClose={() => setImporting(false)}
+								onImport={(next) => {
+									onChange(next);
+									setQuery('');
+									setImporting(false);
+								}}
+							/>
+						)}
+						<Button
+							type="button"
+							size="sm"
+							isDisabled={full}
+							className="max-sm:px-1.5"
+							autoFocus={returned && skills.length === 0}
+							onPress={() => add()}
+						>
+							<Plus className="size-4" aria-hidden /> New skill
+						</Button>
+					</>
 				)}
 			</div>
 			{errors.skills && (

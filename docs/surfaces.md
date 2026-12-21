@@ -116,8 +116,9 @@ provider uses its own credential.
 
 Create an [Agent context integration](./integrations.md#agent-context) at org scope for all
 projects, or at project scope for one project. Changes apply to new sandbox sessions
-and the next chat turn. See [Chat skills](./ai.md#chat-skills) to list active skills
-or ship skills with scripts and references.
+and the next chat turn. [Import skills](./integrations.md#import-skills) from local
+folders or Claude Code plugins. For skills that need scripts or references, see
+[Chat skills](./ai.md#chat-skills).
 
 | Field                  | Limit                                        | Content                                              |
 | ---------------------- | -------------------------------------------- | ---------------------------------------------------- |
