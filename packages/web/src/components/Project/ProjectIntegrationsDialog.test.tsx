@@ -1,15 +1,24 @@
 import type { ReactNode } from 'react';
+import { agentContext } from '../../../../core/src/services/integrations/kinds/agentContext';
 import { icebergRest } from '../../../../core/src/services/integrations/kinds/icebergRest';
 import { IntegrationRegistry } from '../../../../core/src/services/integrations/registry';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { OrgIntegrationsDialog, ProjectIntegrationsPanel } from './ProjectIntegrationsDialog';
 import type { IntegrationDetail, IntegrationEntry, IntegrationKind, ProjectDetail } from '@/types';
 import { projectKeys } from '@/api/queryKeys';
 import { deferred } from '@/test/deferred';
-import { createTestQueryClient, setupUser } from '@/test/render';
+import { createTestQueryClient, installRangeClientRects, setupUser } from '@/test/render';
+
+vi.mock('@/components/Notebook/VersionDiffView', () => ({
+	default: ({ oldCode, newCode }: { oldCode: string; newCode: string }) => (
+		<p>
+			{oldCode} → {newCode}
+		</p>
+	),
+}));
 
 const PID = 'p_1';
 
@@ -185,11 +194,12 @@ function serverError() {
 }
 
 interface FetchOpts {
+	versions?: () => Response;
 	inheritedSettings?: () => Promise<Response> | Response;
 	kinds: IntegrationKind[] | null | 'error';
 	entries: IntegrationEntry[] | null | 'error';
 	details?: Record<string, IntegrationDetail>;
-	patchError?: boolean;
+	patchError?: boolean | (() => Response);
 	orgEntries?: IntegrationEntry[];
 	/** A second project offered by the copy picker. */
 	sourceProject?: { id: string; name: string; your_role: string; entries: IntegrationEntry[] };
@@ -203,6 +213,7 @@ interface FetchOpts {
 
 /** Routes the dialog's list, detail, and probe requests through one mock. */
 function makeFetch({
+	versions,
 	inheritedSettings,
 	kinds,
 	entries,
@@ -230,6 +241,7 @@ function makeFetch({
 		const headers = Object.fromEntries(new Headers(init?.headers).entries());
 		if (method !== 'GET') calls.push({ url, method, body, headers });
 
+		if (url.includes('/versions?include_skills=true')) return versions?.() ?? notFound();
 		if (url.includes('/api/v1/integrations/kinds')) {
 			if (kinds === 'error') return serverError();
 			return kinds === null ? notFound() : ok(kinds);
@@ -353,7 +365,7 @@ function makeFetch({
 					: notFound();
 			}
 			if (method === 'PATCH') {
-				if (patchError) return serverError();
+				if (patchError) return typeof patchError === 'function' ? patchError() : serverError();
 				const enabled = body?.enabled;
 				if (typeof enabled === 'boolean' && Array.isArray(currentEntries)) {
 					currentEntries = currentEntries.map((entry) =>
@@ -422,6 +434,7 @@ beforeEach(() => {
 		removeListener: () => {},
 		dispatchEvent: () => false,
 	}));
+	return installRangeClientRects();
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -1122,6 +1135,669 @@ describe('ProjectIntegrationsPanel — enable/disable', () => {
 	});
 });
 
+describe('Agent context skills', () => {
+	const registry = new IntegrationRegistry();
+	registry.register(agentContext);
+	const kind = {
+		...registry.describe('agent_context'),
+		secret_sources: { inline: true, references: [] },
+	};
+	const integration = entry({ name: 'team', kind: 'agent_context' });
+	const config = {
+		instructions: 'Shared instructions',
+		skills: [
+			{ name: 'legacy', content: 'No metadata' },
+			{
+				name: 'report',
+				content: '---\nname: report\ndescription: Weekly summary\n---\n# Overview',
+			},
+		],
+		opencode_json: '{ "custom": [1,2] }',
+		claude_settings_json: '{"env":{"USER_SETTING":"test"}}',
+	};
+	const button = (name: string | RegExp) => screen.getByRole('button', { name });
+
+	async function edit(options: Partial<FetchOpts> = {}) {
+		const user = setupUser();
+		const { calls } = setup(
+			{},
+			{
+				kinds: [kind],
+				entries: [integration],
+				details: { i_1: { ...integration, config } },
+				...options,
+			},
+		);
+		await user.click(await screen.findByRole('button', { name: 'Edit team' }));
+		const search = await screen.findByRole(
+			'searchbox',
+			{ name: 'Search skills' },
+			{ timeout: 4000 },
+		);
+		return { user, calls, search };
+	}
+
+	const original = { name: 'legacy', content: 'Original guide' };
+	const latest = { ...config, policy: { review: true } };
+	function snapshot(version: number, skills: typeof config.skills) {
+		return { version, skills, created_by: 'alex', created_at: '2026-10-01T00:00:00Z' };
+	}
+
+	const firstHistoryPage = () =>
+		ok({ items: [snapshot(3, config.skills), snapshot(2, [original])], next_cursor: 'more' });
+
+	function historyOptions(removed = false) {
+		const skills = removed ? [] : latest.skills;
+		const versions = [snapshot(3, skills), snapshot(2, skills), snapshot(1, [original])];
+		return {
+			details: { i_1: { ...integration, current_version: 3, config: { ...latest, skills } } },
+			versions: () => ok({ items: versions, next_cursor: null }),
+		};
+	}
+
+	const denied = () =>
+		Response.json(
+			{ success: false, error: { code: 'FORBIDDEN', message: 'Access lost' } },
+			{ status: 403 },
+		);
+
+	async function previewOriginal(user: ReturnType<typeof setupUser>) {
+		await user.click(button('History'));
+		await user.click(await screen.findByRole('button', { name: /v1 · Added/ }));
+		await user.click(button('Preview restore'));
+		expect(screen.getByLabelText('Full SKILL.md')).toHaveTextContent(original.content);
+	}
+
+	it('hides loaded snapshots when the next page denies access', async () => {
+		const versions = vi.fn().mockImplementationOnce(firstHistoryPage).mockImplementation(denied);
+		const { user, calls } = await edit({ ...historyOptions(), versions });
+		await user.click(button('History'));
+		await user.click(await screen.findByRole('button', { name: 'Load older versions' }));
+		expect(await screen.findByText(/Could not load skill history/)).toBeVisible();
+		expect(screen.queryByRole('button', { name: /v3 · Edited/ })).toBeNull();
+		expect(screen.queryByText(/Original guide/)).toBeNull();
+		expect(calls).toHaveLength(0);
+	});
+
+	it.each(['owners', 'restore'] as const)(
+		'hides history after a 403 during %s and requires a fresh read',
+		async (stage) => {
+			const versions = vi
+				.fn()
+				.mockImplementationOnce(historyOptions().versions)
+				.mockImplementation(denied);
+			const entries = [integration];
+			const { user, calls } = await edit({
+				...historyOptions(),
+				entries,
+				versions,
+				inheritedSettings: denied,
+				patchError: denied,
+			});
+			await previewOriginal(user);
+			if (stage === 'owners')
+				entries.push({ ...integration, scope: 'org', id: 'other', name: 'other' });
+			await user.click(button('Restore skill'));
+			expect(await screen.findByText(/no longer have access/)).toBeVisible();
+			expect(calls).toHaveLength(stage === 'restore' ? 1 : 0);
+			expect(screen.queryByText(/Original guide/)).toBeNull();
+			expect(screen.queryByRole('button', { name: /^(Back|Restore skill)$/ })).toBeNull();
+			await user.click(button('Close'));
+			await user.click(await screen.findByRole('button', { name: 'History' }));
+			expect(await screen.findByText(/Could not load skill history/)).toBeVisible();
+			expect(versions).toHaveBeenCalledTimes(2);
+			expect(screen.queryByText(/Original guide/)).toBeNull();
+		},
+	);
+
+	it('explains a deployment conflict reported at restore time', async () => {
+		const { user, calls } = await edit({
+			...historyOptions(),
+			patchError: () =>
+				Response.json(
+					{
+						success: false,
+						error: {
+							code: 'VALIDATION_ERROR',
+							message: 'The deployment already provides skill “legacy”.',
+						},
+					},
+					{ status: 422 },
+				),
+		});
+		await previewOriginal(user);
+		await user.click(button('Restore skill'));
+		expect(await screen.findByText(/deployment already provides/)).toBeVisible();
+		expect(button('Restore skill')).toBeDisabled();
+		expect(calls).toHaveLength(1);
+	});
+
+	it('blocks recreating a removed skill when the integration is full', async () => {
+		const skills = Array.from({ length: 16 }, (_, i) => ({ name: `guide-${i}`, content: 'Guide' }));
+		const { user, calls } = await edit({
+			details: { i_1: { ...integration, current_version: 2, config: { skills } } },
+			versions: () =>
+				ok({ items: [snapshot(2, skills), snapshot(1, [original])], next_cursor: null }),
+		});
+		await user.click(button('History'));
+		await user.selectOptions(await screen.findByLabelText('Skill history name'), 'legacy');
+		await user.click(button(/v1 · Added/));
+		expect(button('Preview restore')).toBeDisabled();
+		expect(screen.getByText(/limit of 16/)).toBeVisible();
+		expect(calls).toHaveLength(0);
+	});
+
+	it('retains loaded changes and retries an older page after a transient error', async () => {
+		const versions = vi
+			.fn()
+			.mockImplementationOnce(firstHistoryPage)
+			.mockImplementationOnce(serverError)
+			.mockImplementation(() => ok({ items: [snapshot(1, [original])], next_cursor: null }));
+		const { user } = await edit({ ...historyOptions(), versions });
+		await user.click(button('History'));
+		await user.click(await screen.findByRole('button', { name: 'Load older versions' }));
+		expect(await screen.findByText(/Could not load older/)).toBeVisible();
+		expect(button(/v3 · Edited/)).toBeVisible();
+		await user.click(button('Load older versions'));
+		expect(await screen.findByRole('button', { name: /v1 · Added/ })).toBeVisible();
+		expect(screen.queryByText(/Could not load older/)).toBeNull();
+		expect(versions).toHaveBeenCalledTimes(3);
+	});
+
+	it.each([false, true])(
+		'prevents overwriting a reused name even when removal history is missing (%s)',
+		async (missing) => {
+			const { user, calls } = await edit({
+				...historyOptions(),
+				versions: () =>
+					ok({
+						items: [
+							snapshot(3, config.skills),
+							...(missing ? [] : [snapshot(2, [])]),
+							snapshot(1, [original]),
+						],
+						next_cursor: null,
+					}),
+			});
+			await user.click(button('History'));
+			await user.click(await screen.findByRole('button', { name: /v1 · Added/ }));
+			expect(
+				screen.getByText(missing ? /Missing versions prevent/ : /This name was reused/),
+			).toBeVisible();
+			if (missing) expect(screen.getByText('Unknown author')).toBeVisible();
+			expect(button('Preview restore')).toBeDisabled();
+			expect(calls).toHaveLength(0);
+		},
+	);
+
+	it('rechecks peers after preview and clears the conflict when reviewing another skill', async () => {
+		const peer = { ...integration, id: 'other', name: 'peer' };
+		const entries = [integration];
+		const { user, calls } = await edit({
+			entries,
+			details: {
+				i_1: { ...integration, current_version: 3, config: { skills: [config.skills[1]] } },
+				other: { ...peer, config: { skills: [original] } },
+			},
+			versions: () =>
+				ok({
+					items: [
+						snapshot(3, [config.skills[1]]),
+						snapshot(2, [config.skills[1]]),
+						snapshot(1, [original, { name: 'report', content: 'Earlier report' }]),
+					],
+					next_cursor: null,
+				}),
+		});
+		await user.click(button('History'));
+		await user.selectOptions(await screen.findByLabelText('Skill history name'), 'legacy');
+		await user.click(button(/v1 · Added/));
+		await user.click(button('Preview restore'));
+		entries.push(peer);
+		await user.click(button('Restore skill'));
+		expect(await screen.findByText(/“peer” integration already uses/)).toBeVisible();
+		expect(calls).toHaveLength(0);
+
+		await user.click(button('Back'));
+		await user.selectOptions(screen.getByLabelText('Skill history name'), 'report');
+		await user.click(button(/v1 · Added/));
+		await user.click(button('Preview restore'));
+		expect(screen.getByLabelText('Full SKILL.md')).toHaveTextContent('Earlier report');
+		expect(button('Restore skill')).toBeEnabled();
+		expect(calls).toHaveLength(0);
+	});
+
+	it('previews and restores only the selected skill over unrelated changes using the opened ETag', async () => {
+		const { user, calls, search } = await edit(historyOptions());
+		await user.type(search, 'legacy{Enter}');
+		await user.click(button('History'));
+		expect(await screen.findByText('Original guide → No metadata')).toBeVisible();
+		await user.click(await screen.findByRole('button', { name: /v1 · Added/ }));
+		expect(screen.queryByRole('button', { name: /v3 ·/ })).toBeNull();
+		await user.click(button('Preview restore'));
+		expect(screen.getByLabelText('Full SKILL.md')).toHaveTextContent(original.content);
+		expect(calls).toHaveLength(0);
+		await user.click(button('Restore skill'));
+		await waitFor(() => expect(calls).toHaveLength(1));
+		expect(calls[0].headers['if-match']).toBe('"3"');
+		expect(calls[0].body).toEqual({
+			config: { ...latest, skills: [original, config.skills[1]] },
+			change_note: 'Restored skill legacy from v1',
+		});
+	});
+
+	it('can recreate a removed skill and stops on a concurrent update', async () => {
+		const user = setupUser();
+		const versions = vi
+			.fn()
+			.mockImplementationOnce(historyOptions(true).versions)
+			.mockImplementation(() =>
+				ok({ items: [snapshot(4, []), snapshot(3, []), snapshot(2, [])], next_cursor: 'older' }),
+			);
+		const { calls } = setup(
+			{},
+			{
+				kinds: [kind],
+				entries: [integration],
+				...historyOptions(true),
+				versions,
+				patchError: () =>
+					Response.json(
+						{ success: false, error: { code: 'PRECONDITION_FAILED', message: 'Stale' } },
+						{ status: 412 },
+					),
+			},
+		);
+		await user.click(await screen.findByRole('button', { name: 'Edit team' }));
+		await user.click(await screen.findByRole('button', { name: 'History' }));
+		expect(await screen.findByRole('button', { name: /v2 · Removed/ })).toBeVisible();
+		await user.click(button(/v1 · Added/));
+		await user.click(button('Preview restore'));
+		expect(screen.getByText(/Recreate/)).toBeVisible();
+		await user.click(button('Restore skill'));
+		expect(await screen.findByText(/This integration changed/)).toBeVisible();
+		await waitFor(() => expect(versions).toHaveBeenCalledTimes(2));
+		expect(screen.getByLabelText('Full SKILL.md')).toHaveTextContent(original.content);
+		expect(button('Restore skill')).toBeDisabled();
+		expect(calls).toHaveLength(1);
+		expect(calls[0].body).toMatchObject({ config: { ...latest, skills: [original] } });
+	});
+
+	it('does not restore over an unsaved draft', async () => {
+		const { user, calls } = await edit(historyOptions());
+		await user.type(screen.getByLabelText('Instructions'), '!');
+		await user.click(button('History'));
+		await user.click(await screen.findByRole('button', { name: /v1 · Added/ }));
+		expect(button('Preview restore')).toBeDisabled();
+		expect(screen.getByText(/Save or discard your draft/)).toBeVisible();
+		expect(calls).toHaveLength(0);
+	});
+
+	it('searches by description, previews and edits by keyboard without dropping settings or other drafts', async () => {
+		const { user, calls, search } = await edit();
+		await user.type(screen.getByLabelText('Instructions'), '!');
+		await user.type(search, 'SUMMARY{Enter}');
+		expect(screen.getByLabelText('Skill name')).toHaveFocus();
+		expect(calls).toHaveLength(0);
+		await user.type(screen.getByLabelText('SKILL.md'), '!');
+		await user.click(button('Preview'));
+		expect(screen.getByRole('heading', { name: 'Overview!' })).toBeVisible();
+		await user.click(button('All skills'));
+		expect(screen.getByRole('searchbox')).toHaveFocus();
+		await user.keyboard('{Escape}leg{Tab}{Enter}');
+		expect(screen.getByLabelText('Skill name')).toHaveValue('legacy');
+		expect(screen.getByText(/Missing YAML/)).toBeVisible();
+		await user.type(screen.getByLabelText('Skill name'), '-guide');
+		await user.click(button('Save changes'));
+		await waitFor(() => expect(calls).toHaveLength(1));
+		expect(calls[0]).toMatchObject({
+			method: 'PATCH',
+			headers: { 'if-match': '"1"' },
+			body: {
+				config: {
+					...config,
+					instructions: `${config.instructions}!`,
+					skills: [
+						{ name: 'legacy-guide', content: 'No metadata' },
+						{ ...config.skills[1], content: `${config.skills[1].content}!` },
+					],
+				},
+			},
+		});
+	});
+
+	it('creates, duplicates and removes drafts and blocks invalid hidden entries', async () => {
+		const { user, calls } = await edit();
+		await user.click(button('New skill'));
+		const field = screen.getByLabelText('Skill name');
+		await user.clear(field);
+		await user.type(field, 'marimo-pair');
+		expect(screen.getByText(/reserved by the sandbox/)).toBeVisible();
+		await user.clear(field);
+		await user.type(field, 'report');
+		await user.click(button('All skills'));
+		await user.click(button('Save changes'));
+		expect(calls).toHaveLength(0);
+		expect(screen.getAllByText(/Another skill already/).length).toBeGreaterThan(0);
+		await user.click(screen.getAllByRole('button', { name: /^report/ })[1]);
+		await user.clear(screen.getByLabelText('Skill name'));
+		await user.type(screen.getByLabelText('Skill name'), 'guide');
+		await user.click(button('Duplicate'));
+		expect(screen.getByLabelText('Skill name')).toHaveValue('guide-copy');
+		await user.click(button('Remove skill'));
+		await user.click(button('Remove'));
+		await user.click(button('Save changes'));
+		await waitFor(() => expect(calls).toHaveLength(1));
+		expect(calls[0].body).toMatchObject({
+			config: {
+				skills: [
+					...config.skills,
+					{ name: 'guide', content: expect.stringContaining('name: "guide"') },
+				],
+			},
+		});
+	});
+
+	it('can save after briefly matching an inherited name and returning to the original peers', async () => {
+		const user = setupUser();
+		const inheritedSettings = vi.fn(() =>
+			ok({ kind: 'agent_context', skills: [{ name: 'new-skill', content: 'Inherited' }] }),
+		);
+		const { calls } = setup(
+			{},
+			{ kinds: [kind], entries: [{ ...integration, scope: 'org' }], inheritedSettings },
+		);
+		await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+		await user.click(await screen.findByTestId('kind-card'));
+		await user.click(await screen.findByRole('button', { name: 'New skill' }, { timeout: 4000 }));
+		await waitFor(() => expect(inheritedSettings).toHaveBeenCalled());
+		const field = screen.getByLabelText('Skill name');
+		await user.clear(field);
+		await user.type(field, 'new-skill');
+		await screen.findByText(/“team” integration already uses/);
+		const name = screen.getByLabelText('Name');
+		await user.type(name, 'team');
+		await waitFor(() => expect(screen.queryByText(/“team” integration already uses/)).toBeNull());
+		await user.type(name, '-local');
+		await waitFor(() => expect(button('Add integration')).toBeEnabled());
+		expect(screen.getByText(/“team” integration already uses/)).toBeVisible();
+		await user.type(field, '-local');
+		await user.click(button('Add integration'));
+		await waitFor(() => expect(calls).toHaveLength(1));
+		expect(calls[0].body).toMatchObject({
+			name: 'team-local',
+			config: { skills: [{ name: 'new-skill-local' }] },
+		});
+	});
+
+	it.each(['existing', 'new'])(
+		'rechecks the %s peer at submit and preserves the draft on a collision',
+		async (state) => {
+			const other = { ...integration, id: 'other', name: 'other' };
+			const entries = [integration];
+			if (state === 'existing') entries.push(other);
+			const details: Record<string, IntegrationDetail> = {
+				i_1: { ...integration, config },
+				other: { ...other, config: {} },
+			};
+			const { user, calls, search } = await edit({ entries, details });
+			await user.type(search, 'report{Enter}');
+			await user.type(screen.getByLabelText('SKILL.md'), ' draft');
+			await waitFor(() => expect(button('Save changes')).toBeEnabled());
+			if (state === 'new') entries.push(other);
+			details.other = {
+				...other,
+				current_version: 2,
+				config: { skills: [{ name: 'report', content: 'Other changes' }] },
+			};
+			await user.click(button('Save changes'));
+			expect(
+				await screen.findByRole('button', { name: /“other” integration already uses/ }),
+			).toBeVisible();
+			expect(calls).toHaveLength(0);
+			expect(screen.getByLabelText('SKILL.md')).toHaveValue(`${config.skills[1].content} draft`);
+			await user.type(screen.getByLabelText('Skill name'), '-local');
+			await user.click(button('Save changes'));
+			await waitFor(() => expect(calls).toHaveLength(1));
+			expect(calls[0]).toMatchObject({
+				headers: { 'if-match': '"1"' },
+				body: { config: { skills: [config.skills[0], { name: 'report-local' }] } },
+			});
+		},
+	);
+
+	it('does not save with cached names if refreshing the integration list fails', async () => {
+		const { user, calls, search } = await edit();
+		await user.type(search, 'report{Enter}');
+		await user.type(screen.getByLabelText('SKILL.md'), ' draft');
+		await waitFor(() => expect(button('Save changes')).toBeEnabled());
+		vi.mocked(fetch).mockResolvedValueOnce(serverError());
+		await user.click(button('Save changes'));
+		await screen.findByText(/Could not check for conflicting/);
+		expect(calls).toHaveLength(0);
+		expect(screen.getByLabelText('SKILL.md')).toHaveValue(`${config.skills[1].content} draft`);
+		await user.click(button('Retry'));
+		await waitFor(() => expect(button('Save changes')).toBeEnabled());
+		await user.click(button('Save changes'));
+		await waitFor(() => expect(calls).toHaveLength(1));
+	});
+
+	it('waits for inherited settings on submit and handles access loss without saving', async () => {
+		const pending = deferred<Response>();
+		const inheritedSettings = vi.fn(() => Promise.resolve(ok({ kind: 'agent_context' })));
+		const { user, calls } = await edit({
+			entries: [integration, { ...integration, id: 'org', scope: 'org', name: 'org' }],
+			inheritedSettings,
+		});
+		await waitFor(() => expect(button('Save changes')).toBeEnabled());
+		inheritedSettings.mockImplementationOnce(() => pending.promise);
+		await user.click(button('Save changes'));
+		await screen.findByText('Checking skill names…');
+		expect(calls).toHaveLength(0);
+		await act(async () => pending.resolve(notFound()));
+		await screen.findByText(/Could not check for conflicting/);
+		expect(button('Save changes')).toBeDisabled();
+		expect(calls).toHaveLength(0);
+	});
+
+	it('leaves hidden overrides to the server and keeps the draft after a rejected rename', async () => {
+		const inheritedSettings = vi.fn(notFound);
+		const message = 'Renaming this integration would cause a skill name conflict.';
+		const { user, calls } = await edit({
+			entries: [integration, { ...integration, id: 'org', scope: 'org', shadowed: true }],
+			inheritedSettings,
+			patchError: () =>
+				Response.json(
+					{ success: false, error: { code: 'VALIDATION_ERROR', message } },
+					{ status: 422 },
+				),
+		});
+		const name = screen.getByLabelText('Name');
+		await user.clear(name);
+		await user.type(name, 'local');
+		await user.click(button('Save changes'));
+		await screen.findByText(message);
+		expect(inheritedSettings).not.toHaveBeenCalled();
+		expect(calls).toHaveLength(1);
+		expect(name).toHaveValue('local');
+		expect(button('Save changes')).toBeEnabled();
+	});
+
+	it('checks active project and inherited names, skips overrides, and opens filtered errors', async () => {
+		const other = { ...integration, id: 'other', name: 'other' };
+		const org = { ...integration, scope: 'org' as const, id: 'org', name: 'shared' };
+		const inheritedSettings = vi.fn(() =>
+			ok({ kind: 'agent_context', skills: [{ name: 'report', content: '' }] }),
+		);
+		const { user, calls, search } = await edit({
+			entries: [
+				integration,
+				other,
+				org,
+				{ ...org, id: 'off', enabled: false },
+				{ ...org, id: 'hidden', shadowed: true },
+			],
+			details: {
+				i_1: { ...integration, config },
+				other: { ...other, config: { skills: [{ name: 'legacy', content: '' }] } },
+			},
+			inheritedSettings,
+		});
+		await user.type(search, 'no results{Enter}');
+		expect(screen.getByText('No matching skills.')).toBeVisible();
+		await user.click(button('Save changes'));
+		expect(calls).toHaveLength(0);
+		expect(inheritedSettings).toHaveBeenCalledTimes(2);
+		expect(button(/“other” integration/)).toBeVisible();
+		await user.click(button(/“shared” integration/));
+		expect(screen.getByLabelText('Skill name')).toHaveFocus();
+		expect(screen.getByLabelText('Skill name')).toHaveValue('report');
+	});
+
+	it('keeps the draft when name checks fail and retries on request', async () => {
+		const inheritedSettings = vi
+			.fn(() => ok({ kind: 'agent_context' }))
+			.mockImplementationOnce(serverError);
+		const { user, calls, search } = await edit({
+			entries: [integration, { ...integration, id: 'org', name: 'shared', scope: 'org' }],
+			inheritedSettings,
+		});
+		await user.type(search, 'legacy{Enter}');
+		await user.type(screen.getByLabelText('SKILL.md'), ' draft');
+		expect(button('Save changes')).toBeDisabled();
+		await user.click(button('Retry'));
+		await waitFor(() => expect(button('Save changes')).toBeEnabled());
+		await user.click(button('Save changes'));
+		await waitFor(() => expect(calls).toHaveLength(1));
+		expect(calls[0].body).toMatchObject({
+			config: { skills: [{ content: 'No metadata draft' }, config.skills[1]] },
+		});
+	});
+
+	it('blocks oversized content in preview and accepts the exact UTF-8 limit', async () => {
+		const { user, search, calls } = await edit();
+		await user.type(search, 'legacy{Enter}');
+		const limit = 'é'.repeat(32768);
+		fireEvent.change(screen.getByLabelText('SKILL.md'), { target: { value: `${limit}x` } });
+		await user.click(button('Preview'));
+		await user.click(button('Save changes'));
+		expect(calls).toHaveLength(0);
+		await user.click(button(/exceeds 64 KiB/));
+		expect(screen.getByLabelText('SKILL.md')).toHaveFocus();
+		fireEvent.change(screen.getByLabelText('SKILL.md'), { target: { value: limit } });
+		await user.click(button('Save changes'));
+		await waitFor(() => expect(calls).toHaveLength(1));
+		expect(calls[0].body).toMatchObject({
+			config: { skills: [{ content: limit }, config.skills[1]] },
+		});
+	});
+
+	it('prevents both add paths at capacity and requires confirmation to free a slot', async () => {
+		const skills = Array.from({ length: 16 }, (_, index) => ({
+			name: `sample-${index}`,
+			content: 'Text',
+		}));
+		const { user } = await edit({ details: { i_1: { ...integration, config: { skills } } } });
+		expect(button('New skill')).toBeDisabled();
+		await user.click(button(/^sample-0/));
+		expect(button('Duplicate')).toBeDisabled();
+		await user.click(button('Remove skill'));
+		await user.click(button('Cancel'));
+		expect(button('Remove skill')).toHaveFocus();
+		await user.keyboard('{Enter}{Escape}');
+		expect(button('Remove skill')).toHaveFocus();
+		expect(screen.getByLabelText('Skill name')).toHaveValue('sample-0');
+		await user.click(button('Remove skill'));
+		await user.click(button('Remove'));
+		expect(button('New skill')).toBeEnabled();
+	});
+
+	it('previews malformed frontmatter without rendering raw HTML or loading remote images', async () => {
+		const { user, search } = await edit();
+		await user.type(search, 'report{Enter}');
+		const content =
+			'---\nname: [\n---\n# Notes\n\n<img src="https://example.org/a">\n\n![alt](https://example.org/b)';
+		fireEvent.change(screen.getByLabelText('SKILL.md'), { target: { value: content } });
+		await user.click(button('Preview'));
+		expect(screen.getByText(/Invalid YAML frontmatter/)).toBeVisible();
+		expect(screen.getByRole('heading', { name: 'Notes' })).toBeVisible();
+		expect(screen.getByRole('region', { name: 'Skills' }).querySelector('img')).toBeNull();
+		await user.click(button('Edit Markdown'));
+		expect(screen.getByLabelText('SKILL.md')).toHaveValue(content);
+	});
+
+	it('allows removing the last skill and preserves all other settings', async () => {
+		const { user, calls } = await edit();
+		for (const skill of config.skills) {
+			await user.click(button(new RegExp(`^${skill.name}`)));
+			await user.click(button('Remove skill'));
+			await user.click(button('Remove'));
+		}
+		expect(button('New skill')).toHaveFocus();
+		await user.click(button('Save changes'));
+		await waitFor(() => expect(calls).toHaveLength(1));
+		expect(calls[0].body).toEqual({
+			name: 'team',
+			config: {
+				instructions: config.instructions,
+				opencode_json: config.opencode_json,
+				claude_settings_json: config.claude_settings_json,
+			},
+		});
+	});
+
+	it('keeps edits after a failed save and protects them on dismissal', async () => {
+		const { user, search } = await edit({ patchError: true });
+		await user.type(search, 'report{Enter}');
+		await user.type(screen.getByLabelText('SKILL.md'), ' unsaved');
+		await user.click(button('Save changes'));
+		await screen.findByText('boom');
+		await user.click(button('Back'));
+		await user.click(button('Cancel'));
+		expect(screen.getByLabelText('SKILL.md')).toHaveValue(`${config.skills[1].content} unsaved`);
+		expect(button('Save changes')).toBeEnabled();
+	});
+
+	it('keeps the draft visible after a stale revision and never retries with the new token', async () => {
+		const { user, search } = await edit({
+			patchError: () =>
+				Response.json(
+					{ success: false, error: { code: 'PRECONDITION_FAILED', message: 'Stale version' } },
+					{ status: 412 },
+				),
+		});
+		await user.type(search, 'legacy{Enter}');
+		await user.type(screen.getByLabelText('SKILL.md'), ' draft');
+		await user.click(button('Save changes'));
+		expect(await screen.findByText(/integration changed while/)).toBeVisible();
+		expect(screen.getByLabelText('SKILL.md')).toHaveValue('No metadata draft');
+		expect(button('Save changes')).toBeDisabled();
+	});
+
+	it('allows searching and reading inherited skills without editing', async () => {
+		const user = setupUser();
+		const { calls } = setup(
+			{},
+			{
+				kinds: [kind],
+				entries: [{ ...integration, scope: 'org' }],
+				inheritedSettings: () => ok({ kind: 'agent_context', skills: config.skills }),
+			},
+		);
+		await user.click(await screen.findByRole('button', { name: 'View team' }));
+		await user.type(await screen.findByRole('searchbox'), 'report{Enter}');
+		expect(screen.getByRole('heading', { name: 'Overview' })).toBeVisible();
+		await user.click(button('View source'));
+		expect(screen.getByLabelText('SKILL.md')).toHaveAttribute('readonly');
+		expect(
+			screen.queryByRole('button', {
+				name: /History|Duplicate|New skill|Remove skill|Save changes/,
+			}),
+		).toBeNull();
+		expect(calls).toHaveLength(0);
+	});
+});
+
 describe('ProjectIntegrationsPanel — inherited org integrations', () => {
 	const tools = entry({ id: 'org-tools', name: 'tools', kind: 'mcp_server', scope: 'org' });
 	const team = entry({ scope: 'org', kind: 'agent_context', name: 'team' });
@@ -1208,7 +1884,7 @@ describe('ProjectIntegrationsPanel — inherited org integrations', () => {
 		expect(screen.queryAllByRole('button', { name: /^View / })).toHaveLength(1);
 		await user.click(screen.getByRole('button', { name: 'View team' }));
 		expect(await screen.findByText('No instructions configured.')).toBeInTheDocument();
-		expect(screen.getByText('No skills configured.')).toBeInTheDocument();
+		expect(await screen.findByText('No skills configured.')).toBeInTheDocument();
 	});
 
 	it('marks inherited entries and hides their controls, even for a project manager', async () => {

@@ -70,6 +70,17 @@ async function fixture() {
 	const path = `/projects/${pid}/chat-skills`;
 	const list = async (asUser = request) =>
 		(await expectOk(await asUser('GET', path), 'conversations.listSkills')).skills;
+	async function sendMessage() {
+		const base = `/projects/${pid}/conversations`;
+		const { conversation } = await expectOk(
+			await request('POST', base, {}),
+			'conversations.create',
+		);
+		await expectOk(
+			await request('POST', `${base}/${conversation.id}/messages`, { content: 'Help' }),
+			'conversations.send',
+		);
+	}
 	function afterResolution(change: () => void | Promise<unknown>) {
 		const resolve = integrations.resolveAgentContext.bind(integrations);
 		vi.spyOn(integrations, 'resolveAgentContext').mockImplementationOnce(async (id) => {
@@ -90,12 +101,13 @@ async function fixture() {
 		own,
 		integrations,
 		list,
+		sendMessage,
 		afterResolution,
 	};
 }
 
 it('returns only skill metadata and matches the actual load_agent_skill tool', async () => {
-	const { request, pid, path, model, inherited, own, list } = await fixture();
+	const { request, path, model, inherited, own, list, sendMessage } = await fixture();
 	const skills = await list();
 	expect(skills).toEqual([
 		{
@@ -134,12 +146,7 @@ it('returns only skill metadata and matches the actual load_agent_skill tool', a
 		'conversations.getSkill',
 	);
 	expect(skill).toEqual({ ...skills[1], content: shared.content });
-	const base = `/projects/${pid}/conversations`;
-	const { conversation } = await expectOk(await request('POST', base, {}), 'conversations.create');
-	await expectOk(
-		await request('POST', `${base}/${conversation.id}/messages`, { content: 'Help' }),
-		'conversations.send',
-	);
+	await sendMessage();
 	const tool = model.doStreamCalls[0].tools?.find(({ name }) => name === 'load_agent_skill');
 	expect(tool).toMatchObject({
 		inputSchema: { properties: { name: { enum: skills.map((s) => s.name) } } },
@@ -213,6 +220,54 @@ it('keeps references across edits but never redirects them to an override or dis
 	expect((await list()).map((s) => s.name)).toEqual([local.name, deployed.name]);
 	await expectError(await request('GET', `${path}/${inherited.ref}`), 404);
 });
+
+it.each(['project', 'org'] as const)(
+	'keeps chat available when a %s restore conflicts with a deployment skill',
+	async (scope) => {
+		const { bucket, deps, request, pid, own, inherited, list, sendMessage, model } =
+			await fixture();
+		const root = UserId.parse('root');
+		const org = scope === 'org';
+		const write = org
+			? createTestApi({ bucket, userId: root, deps: { ...deps, policy: { superAdmins: [root] } } })
+					.request
+			: request;
+		const url = org
+			? `/org/integrations/${inherited.id}`
+			: `/projects/${pid}/integrations/${own.id}`;
+		const name = org ? shared.name : local.name;
+		const removed = await expectOk(
+			await write('PATCH', url, { config: { skills: [] } }),
+			`integrations.${scope}.update`,
+		);
+		deps.deploymentSkills.push({ ...deployed, name });
+		const history = await expectOk(
+			await write('GET', `${url}/versions?include_skills=true`),
+			`integrations.${scope}.versions`,
+		);
+		const body = {
+			config: { skills: history.items[1].skills },
+			change_note: `Restored skill ${name} from v1`,
+		};
+		const headers = { 'if-match': JSON.stringify(removed.updated_at) };
+		if (org) await expectError(await request('PATCH', url, body, headers), 403);
+		const error = await expectError(
+			await write('PATCH', url, body, headers),
+			422,
+			'VALIDATION_ERROR',
+		);
+		expect(error.message).toContain('deployment');
+		expect(error.message).not.toContain(deployed.directory);
+		expect(error.message).not.toContain(deployed.content);
+		expect(
+			(await list()).filter((skill) => skill.name === name).map((skill) => skill.scope),
+		).toEqual(['deployment']);
+		const detail = await expectOk(await write('GET', url), `integrations.${scope}.get`);
+		expect(detail.current_version).toBe(removed.current_version);
+		await sendMessage();
+		expect(model.doStreamCalls.length).toBeGreaterThan(0);
+	},
+);
 
 it('rejects deployment name conflicts before returning a partial catalog or detail', async () => {
 	const { request, path, integrations, pid, own, list } = await fixture();

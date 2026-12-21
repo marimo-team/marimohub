@@ -1,3 +1,4 @@
+import { agentContextConfig } from './kinds/agentContext';
 import { chatTraceConfig, traceDestination } from './kinds/chatTraces';
 import { mcpServerConfig } from './kinds/mcpServer';
 import { hasInheritedSettings } from '../../ports/integrations';
@@ -236,6 +237,21 @@ const ORG_SCOPE: IntegrationScope = {
 	nameClaim: paths.orgIntegrationNameClaim,
 	where: 'at the org level',
 };
+
+function activeHeads(
+	scope: IntegrationScope,
+	project: IntegrationRecord[],
+	org: IntegrationRecord[],
+) {
+	// A disabled project entry still opts out of the same-name org integration.
+	const projectNames = new Set(project.map((h) => h.name));
+	return [
+		...org
+			.filter((h) => h.enabled && !projectNames.has(h.name))
+			.map((head) => ({ scope: ORG_SCOPE, head })),
+		...project.filter((h) => h.enabled).map((head) => ({ scope, head })),
+	].sort((a, b) => a.head.name.localeCompare(b.head.name));
+}
 
 /**
  * A head carrying `deleted_at` is a tombstone: the terminal state a delete CAS's
@@ -842,10 +858,8 @@ class ScopedIntegrationsStore {
 		// Validation + encryption run BEFORE any visible write, so the common
 		// failure modes (invalid config, missing KEK, unknown kind) cannot leave a
 		// half-applied PATCH — e.g. a committed rename with a rejected config.
-		const { sealed } = await all({
-			nameAvailable: async () => {
-				if (newName !== undefined) await this.assertNameFree(scope, newName);
-			},
+		const { sealed, heads } = await all({
+			heads: async () => (newName === undefined ? undefined : this.assertNameFree(scope, newName)),
 			sealed: async () => {
 				if (input.config === undefined) return;
 				const previous = await this.loadCurrent(scope, head);
@@ -855,6 +869,11 @@ class ScopedIntegrationsStore {
 				};
 			},
 		});
+
+		if (scope.projectId && newName !== undefined && heads) {
+			const proposed = { ...head, name: newName, enabled: input.enabled ?? head.enabled };
+			await this.checkReactivatedSkills(scope, heads, head.name, proposed, sealed?.config);
+		}
 
 		let appended: number | undefined;
 		let updated: IntegrationRecord | undefined;
@@ -1127,6 +1146,9 @@ class ScopedIntegrationsStore {
 	): Promise<IntegrationVersionPage> {
 		const head = await this.getHead(scope, id);
 		const integrationPaths = scope.integration(id);
+		if (page.includeSkills && head.kind !== 'agent_context') {
+			throw new BadRequestError('Skill history requires an Agent context integration.');
+		}
 		const after = decodeVersionCursor(page.cursor);
 		// `current_version` only ever grows, so every cursor this store mints is at
 		// or below the head it is read against; one above it is forged (or belongs
@@ -1164,7 +1186,14 @@ class ScopedIntegrationsStore {
 			);
 			for (const record of records) {
 				if (record === null) continue;
+				const skills =
+					page.includeSkills && record.schema_version === CURRENT_INTEGRATION_CONFIG_VERSION
+						? agentContextConfig.shape.skills.safeParse(record.config.skills)
+						: undefined;
 				items.push({
+					...(skills?.success
+						? { skills: (skills.data ?? []).map(({ name, content }) => ({ name, content })) }
+						: {}),
 					version: record.version,
 					kind_schema_version: record.kind_schema_version,
 					created_by: record.created_by,
@@ -2276,13 +2305,54 @@ class ScopedIntegrationsStore {
 		scope: IntegrationScope,
 		name: string,
 		reconciliation = false,
-	): Promise<void> {
+	): Promise<IntegrationRecord[]> {
 		const heads = await this.listHeads(scope);
 		if (heads.some((h) => h.name === name || h.rename_from === name)) {
 			throw new (reconciliation ? ConflictError : ValidationError)(
 				`An integration named "${name}" already exists ${scope.where}.`,
 			);
 		}
+		return heads;
+	}
+
+	private async checkReactivatedSkills(
+		scope: IntegrationScope,
+		project: IntegrationRecord[],
+		oldName: string,
+		proposed: IntegrationRecord,
+		config?: Record<string, unknown>,
+	) {
+		const org = await this.listHeads(ORG_SCOPE);
+		const restored = org.find(
+			(head) => head.name === oldName && head.enabled && head.kind === 'agent_context',
+		);
+		if (!restored) return;
+
+		const next = project.map((head) => (head.id === proposed.id ? proposed : head));
+		const peers = activeHeads(scope, next, org).filter(
+			({ head }) => head.kind === 'agent_context' && head !== restored,
+		);
+		if (peers.length === 0) return;
+
+		// Project managers cannot read the shadowed settings, including skill names.
+		const skills = async (source: IntegrationScope, head: IntegrationRecord) => {
+			try {
+				const effective =
+					head === proposed && config !== undefined
+						? config
+						: (await this.loadCurrent(source, head)).config;
+				return agentContextConfig.parse(effective).skills ?? [];
+			} catch {
+				throw new UnavailableError('Could not check inherited skills.');
+			}
+		};
+		const names = new Set((await skills(ORG_SCOPE, restored)).map((skill) => skill.name));
+		if (names.size === 0) return;
+		await mapWithConcurrency(peers, BUCKET_SCAN_CONCURRENCY, async ({ scope: source, head }) => {
+			if ((await skills(source, head)).some((skill) => names.has(skill.name))) {
+				throw new ValidationError('Renaming this integration would cause a skill name conflict.');
+			}
+		});
 	}
 
 	private nameClaimConfig(scope: IntegrationScope, name: string) {
@@ -2902,16 +2972,7 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 			this.store.listHeads(scope),
 			this.store.listHeads(ORG_SCOPE),
 		]);
-		// Shadowing keys off existence, not `enabled`: a disabled same-name project
-		// instance still suppresses the org one (that is the opt-out), and it keeps
-		// the active set free of cross-scope name collisions.
-		const projectNames = new Set(project.map((h) => h.name));
-		return [
-			...org
-				.filter((h) => h.enabled && !projectNames.has(h.name))
-				.map((head) => ({ scope: ORG_SCOPE, head })),
-			...project.filter((h) => h.enabled).map((head) => ({ scope, head })),
-		].sort((a, b) => a.head.name.localeCompare(b.head.name));
+		return activeHeads(scope, project, org);
 	}
 
 	async listChatTraceDestinations(projectId: ProjectId) {

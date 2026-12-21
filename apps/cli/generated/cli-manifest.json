@@ -1331,6 +1331,15 @@
 					"repeatable": false
 				},
 				{
+					"name": "include_skills",
+					"cli_name": "include-skills",
+					"in": "query",
+					"required": false,
+					"description": "Include Agent context skill snapshots (managers only, up to four versions per page).",
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
 					"name": "limit",
 					"cli_name": "limit",
 					"in": "query",
@@ -2651,7 +2660,7 @@
 			"command": ["integrations", "project", "versions"],
 			"method": "GET",
 			"path": "/api/v1/projects/{pid}/integrations/{iid}/versions",
-			"summary": "List an integration's config versions (metadata only)",
+			"summary": "List an integration's config versions (metadata by default)",
 			"parameters": [
 				{
 					"name": "iid",
@@ -2674,6 +2683,15 @@
 					"cli_name": "cursor",
 					"in": "query",
 					"required": false,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "include_skills",
+					"cli_name": "include-skills",
+					"in": "query",
+					"required": false,
+					"description": "Include Agent context skill snapshots (managers only, up to four versions per page).",
 					"value_type": "string",
 					"repeatable": false
 				},
