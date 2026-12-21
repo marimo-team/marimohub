@@ -50,7 +50,7 @@ import {
 import { authorizeSessionStart } from '../routes/sessionStart';
 
 export interface StartRequestContext {
-	attachmentContext?: { pid: ProjectId; cid: string };
+	attachmentContext?: { pid: ProjectId; cid?: string };
 	requestId?: string;
 	method: string;
 	path: string;
@@ -585,7 +585,9 @@ export function createMcpServer(
 				const principal = getPrincipal();
 				const signal = requestSignal(extra.signal);
 				try {
-					const project = await resolveProject(deps, principal, attachmentContext.pid);
+					const { pid, cid } = attachmentContext;
+					if (!cid) throw new NotFoundError('Conversation not found');
+					const project = await resolveProject(deps, principal, pid);
 					if (!SessionId.is(session_id)) throw new NotFoundError('Session not found');
 					const session = await deps.services.sessions.getSession(project.id, session_id);
 					if (session.status !== 'running' || sessionMode(session) !== 'edit')
@@ -599,7 +601,7 @@ export function createMcpServer(
 							const { file, bytes } = await new ConversationService(deps.bucket).attachment(
 								project.id,
 								principal.id,
-								attachmentContext.cid,
+								cid,
 								attachment_id,
 							);
 							const path = `/tmp/chat-${crypto.randomUUID()}-${file.name.replaceAll(

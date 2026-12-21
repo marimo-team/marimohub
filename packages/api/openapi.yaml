@@ -3568,6 +3568,38 @@ components:
         - items
         - partial
         - coverage
+    ChatMcpServerSummary:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        scope:
+          type: string
+          enum:
+            - project
+            - org
+        can_manage:
+          type: boolean
+        excluded:
+          type: boolean
+        tools:
+          type: array
+          items:
+            type: string
+        issue:
+          type:
+            - string
+            - 'null'
+      required:
+        - id
+        - name
+        - scope
+        - can_manage
+        - excluded
+        - tools
+        - issue
     ChatSkillSummary:
       type: object
       properties:
@@ -16882,12 +16914,97 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/chat-mcp-servers:
+    get:
+      operationId: conversations.listMcpServers
+      x-cli-hidden: true
+      tags: &a6
+        - Conversations
+      summary: Browse allowed MCP tools for a project or private conversation
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+        - schema:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          required: false
+          name: cid
+          in: query
+      responses:
+        '200':
+          description: Chat MCP servers and available tool names
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    properties:
+                      can_create:
+                        type: boolean
+                      servers:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ChatMcpServerSummary'
+                    required:
+                      - can_create
+                      - servers
+                required:
+                  - success
+                  - data
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                description: Seconds to wait before retrying.
+                example: '5'
+              required: true
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/projects/{pid}/chat-skills:
     get:
       operationId: conversations.listSkills
       x-cli-hidden: true
-      tags: &a6
-        - Conversations
+      tags: *a6
       summary: List effective project chat skills without instructions
       parameters:
         - schema:
@@ -17347,6 +17464,9 @@ paths:
             schema:
               type: object
               properties:
+                exclude_mcp_server:
+                  type: string
+                  pattern: ^intg-[0-9a-z]{16}$
                 title:
                   type: string
                   minLength: 1
@@ -17736,6 +17856,12 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          excluded_mcp_servers:
+                            type: array
+                            items:
+                              type: string
+                              pattern: ^intg-[0-9a-z]{16}$
+                            maxItems: 1000
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -18205,6 +18331,12 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          excluded_mcp_servers:
+                            type: array
+                            items:
+                              type: string
+                              pattern: ^intg-[0-9a-z]{16}$
+                            maxItems: 1000
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -18274,7 +18406,8 @@ paths:
       operationId: conversations.update
       x-cli-hidden: true
       tags: *a6
-      summary: Choose the notebook shown beside a conversation
+      summary: Choose a working notebook or change MCP server access for this
+        conversation
       parameters:
         - schema:
             type: string
@@ -18294,17 +18427,35 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                working_notebook:
-                  type:
-                    - string
-                    - 'null'
-                  pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
-                  description: Notebook shown beside the conversation; null closes the pane.
-              required:
-                - working_notebook
-              additionalProperties: false
+              anyOf:
+                - type: object
+                  properties:
+                    mcp_server:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          pattern: ^intg-[0-9a-z]{16}$
+                        excluded:
+                          type: boolean
+                      required:
+                        - id
+                        - excluded
+                      additionalProperties: false
+                  required:
+                    - mcp_server
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    working_notebook:
+                      type:
+                        - string
+                        - 'null'
+                      pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
+                      description: Notebook shown beside the conversation; null closes the pane.
+                  required:
+                    - working_notebook
+                  additionalProperties: false
       responses:
         '200':
           description: Private project conversation
@@ -18690,6 +18841,12 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          excluded_mcp_servers:
+                            type: array
+                            items:
+                              type: string
+                              pattern: ^intg-[0-9a-z]{16}$
+                            maxItems: 1000
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -19299,6 +19456,12 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          excluded_mcp_servers:
+                            type: array
+                            items:
+                              type: string
+                              pattern: ^intg-[0-9a-z]{16}$
+                            maxItems: 1000
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -19778,6 +19941,12 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          excluded_mcp_servers:
+                            type: array
+                            items:
+                              type: string
+                              pattern: ^intg-[0-9a-z]{16}$
+                            maxItems: 1000
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -20525,6 +20694,12 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          excluded_mcp_servers:
+                            type: array
+                            items:
+                              type: string
+                              pattern: ^intg-[0-9a-z]{16}$
+                            maxItems: 1000
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$

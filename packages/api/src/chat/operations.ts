@@ -12,25 +12,25 @@ import type {
 	TurnContext,
 } from '@marimo-hub/core/chat';
 import { isRecord } from '@marimo-hub/core/validation';
-import { withAbortSignal } from '@marimo-hub/core';
-import type { NotebookId } from '@marimo-hub/core';
+import { resolveChatSkills, withAbortSignal } from '@marimo-hub/core';
+import type { NotebookId, Project } from '@marimo-hub/core';
 import { DomainError, UnavailableError } from '@marimo-hub/core/errors';
 import { DEFAULT_CHAT_CONFIG } from '../context';
 import type { ApiDeps } from '../context';
 import { logEvent } from '../log';
-import type { StartRequestContext } from '../mcp/server';
 import { withRequestMemo } from '../requestMemo';
 import { loadAuthorizedNotebookMeta } from '../shared';
-import { authorizeConversation, chatPrincipalDeadline } from './access';
+import {
+	chatIntegrationManagement,
+	authorizeChatCatalog,
+	authorizeConversation,
+	chatPrincipalDeadline,
+} from './access';
 import type { ConversationOperationContext } from './access';
 import { registerLiveTurn, stopLiveTurn, subscribeLiveTurn } from './liveTurns';
 import { permissionBroker, permissionKey } from './permissions/broker';
-import {
-	authorizeSkillCatalog,
-	canReadSkillCatalog,
-	withoutSkillMetadata,
-	loadChatAgentContext,
-} from './skills';
+import { canReadSkillCatalog, withoutSkillMetadata, loadChatAgentContext } from './skills';
+import { discoverChatServers } from './externalServers';
 import { openToolSession } from './tools';
 import { startChatTrace } from './tracing';
 import type { ChatTrace } from './tracing';
@@ -87,13 +87,70 @@ export async function getChatAttachment(
 	);
 }
 
-export async function createConversation(input: ConversationOperationContext & { title?: string }) {
-	await authorizeConversation(input);
+function openChatSession(
+	{ deps, principal, pid, cid, appBaseUrl }: ConversationOperationContext & { cid?: string },
+	project: Project,
+	signal: AbortSignal,
+	method: 'GET' | 'POST',
+) {
+	return openToolSession(deps, principal, project, {
+		attachmentContext: { pid, cid },
+		method,
+		path:
+			method === 'GET'
+				? `/projects/${pid}/chat-mcp-servers`
+				: `/projects/${pid}/conversations/${cid}/messages`,
+		hostname: appBaseUrl ? new URL(appBaseUrl).hostname : 'localhost',
+		appBaseUrl: appBaseUrl ?? '',
+		signal,
+	});
+}
+
+export async function listChatMcpServers(input: ConversationOperationContext & { cid?: string }) {
+	const { deps, principal, pid, cid } = input;
+	const project = await authorizeChatCatalog(input);
+	const signal = input.signal ?? new AbortController().signal;
+	const session = await openChatSession(input, project, signal, 'GET');
+	try {
+		const context = await loadChatAgentContext(input);
+		const supported = (deps.ai?.chatRuntime?.capabilities ?? INFERENCE_CAPABILITIES).has(
+			'externalTools',
+		);
+		const { catalog } = await discoverChatServers(
+			deps,
+			pid,
+			principal,
+			signal,
+			session.definitions,
+			resolveChatSkills(context?.skills, deps.deploymentSkills).size > 0,
+			{ mode: 'browse', cid, supported },
+		);
+		const fresh = withRequestMemo(deps);
+		const current = await authorizeChatCatalog({ ...input, deps: fresh });
+		const manage = await chatIntegrationManagement(fresh, principal, current);
+		return {
+			can_create: !!deps.integrations && manage.project,
+			servers: catalog.map((server) => ({
+				...server,
+				can_manage: manage[server.scope],
+			})),
+		};
+	} finally {
+		await session.close();
+	}
+}
+
+export async function createConversation(
+	input: ConversationOperationContext & { title?: string; exclude_mcp_server?: string },
+) {
+	if (input.exclude_mcp_server) await authorizeChatCatalog(input);
+	else await authorizeConversation(input);
 	return {
 		conversation: await conversations(input.deps).create(
 			input.pid,
 			input.principal.id,
 			input.title,
+			input.exclude_mcp_server,
 		),
 	};
 }
@@ -105,8 +162,25 @@ export async function deleteConversation(input: ConversationOperationContext & {
 }
 
 export async function updateConversation(
-	input: ConversationOperationContext & { cid: string; working_notebook: NotebookId | null },
+	input: ConversationOperationContext & { cid: string } & (
+			| { working_notebook: NotebookId | null }
+			| { mcp_server: { id: string; excluded: boolean } }
+		),
 ) {
+	if ('mcp_server' in input) {
+		await authorizeChatCatalog(input);
+		return conversationResult(
+			input,
+			await conversations(input.deps).setMcpServerExcluded(
+				input.pid,
+				input.principal.id,
+				input.cid,
+				input.mcp_server.id,
+				input.mcp_server.excluded,
+				input.deps.integrations,
+			),
+		);
+	}
 	const project = await authorizeConversation(input);
 	if (input.working_notebook !== null)
 		await loadAuthorizedNotebookMeta(
@@ -228,7 +302,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 	const { deps, principal, pid, cid } = input;
 	const selections = input.selections ?? {};
 	const project = selections.skills?.length
-		? await authorizeSkillCatalog(input)
+		? await authorizeChatCatalog(input)
 		: await authorizeConversation(input);
 	const ai = deps.ai!;
 	const capabilities = ai.chatRuntime?.capabilities ?? INFERENCE_CAPABILITIES;
@@ -239,17 +313,9 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 	const taskTimeoutMs = chat.taskTimeoutSeconds * 1000;
 	const service = conversations(deps, Math.min(960_000, Math.max(60_000, taskTimeoutMs + 60_000)));
 	const controller = new AbortController();
-	const request: StartRequestContext = {
-		attachmentContext: { pid, cid },
-		method: 'POST',
-		path: `/projects/${pid}/conversations/${cid}/messages`,
-		hostname: input.appBaseUrl ? new URL(input.appBaseUrl).hostname : 'localhost',
-		appBaseUrl: input.appBaseUrl ?? '',
-		signal: controller.signal,
-	};
 	let trace: ChatTrace | undefined;
 	let outcome: Parameters<ChatTrace['finish']>[0] = 'error';
-	const session = await openToolSession(deps, principal, project, request);
+	const session = await openChatSession(input, project, controller.signal, 'POST');
 	try {
 		const complete = async (messages: Conversation['messages'], turn: TurnContext) => {
 			const deadline = Math.max(
@@ -300,7 +366,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 				try {
 					const agentContext = await loadChatAgentContext({ deps, pid, signal });
 					if (turn.selections?.skills?.length)
-						await authorizeSkillCatalog({ ...input, deps: withRequestMemo(deps), signal });
+						await authorizeChatCatalog({ ...input, deps: withRequestMemo(deps), signal });
 					parts = await runTurn({
 						deps,
 						runtime:
@@ -316,7 +382,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 						agentContext,
 						authorizeSkillLoad: async (explicit, signal) => {
 							if (!explicit) return canReadSkillCatalog({ ...input, signal });
-							await authorizeSkillCatalog({ ...input, deps: withRequestMemo(deps), signal });
+							await authorizeChatCatalog({ ...input, deps: withRequestMemo(deps), signal });
 							return true;
 						},
 						readAttachment: (id) => service.attachment(pid, principal.id, cid, id),

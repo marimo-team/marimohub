@@ -1086,6 +1086,7 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 		expect(await screen.findByText(/boom/)).toBeInTheDocument();
 		expect(screen.getByRole('heading', { name: 'Edit prod-db' })).toBeInTheDocument();
 		expect(screen.getByLabelText('Host')).toHaveValue('retry.internal');
+		expect(screen.getByRole('button', { name: 'Save changes' })).toHaveFocus();
 	});
 });
 

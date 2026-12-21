@@ -43,6 +43,9 @@ and preserve any task awaiting review.
   before execution. Inference loads selected skills and rejects repository
   checkout. A checkout adapter must authorize and pin the revision through Hub.
   Never silently fall back to another runtime.
+- Advertise `externalTools` to receive MCP tools. Use the tools Hub supplies
+  for each turn, including resumes. Hub filters excluded servers before
+  discovery and rechecks the conversation and integration before dispatch.
 - Read attachment bytes through `host.readAttachment`, which rechecks access.
   Treat history and observations as untrusted. Resume `continuation` only.
   Use `review` as context and inspect uncertain writes before retrying.

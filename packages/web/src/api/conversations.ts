@@ -84,9 +84,24 @@ function streamUrl(pid: string, cid: string): string {
 	);
 }
 
-function skillQuery(pid: string, ...parts: (string | boolean)[]) {
+export type ChatMcpServer = components['schemas']['ChatMcpServerSummary'];
+export function useChatMcpServers(pid: string, cid: string | null) {
+	return useQuery({
+		...catalogQuery(pid, 'chat-mcp-servers', cid),
+		retry: false,
+		queryFn: ({ signal }) =>
+			apiData(
+				apiClient.GET('/api/v1/projects/{pid}/chat-mcp-servers', {
+					params: { path: { pid }, query: { cid: cid ?? undefined } },
+					signal,
+				}),
+			),
+	});
+}
+
+function catalogQuery(pid: string, ...parts: (string | boolean | null)[]) {
 	return {
-		queryKey: [...projectKeys.integrations(pid), 'chat-skills', ...parts] as const,
+		queryKey: [...projectKeys.integrations(pid), ...parts] as const,
 		staleTime: 0,
 		gcTime: 0,
 	};
@@ -94,7 +109,7 @@ function skillQuery(pid: string, ...parts: (string | boolean)[]) {
 
 export function useChatSkills(pid: string, options: { enabled?: boolean } = {}) {
 	return useQuery({
-		...skillQuery(pid),
+		...catalogQuery(pid, 'chat-skills'),
 		enabled: options.enabled ?? true,
 		queryFn: ({ signal }) =>
 			apiData(
@@ -108,7 +123,7 @@ export function useChatSkills(pid: string, options: { enabled?: boolean } = {}) 
 
 export function useChatSkill(pid: string, { ref, revision, access }: ChatSkillSummary) {
 	return useQuery({
-		...skillQuery(pid, ref, revision, access.can_read),
+		...catalogQuery(pid, 'chat-skills', ref, revision, access.can_read),
 		enabled: access.can_read,
 		queryFn: ({ signal }) =>
 			apiData(
@@ -193,11 +208,11 @@ export function useCreateConversation(pid: string) {
 	const client = useQueryClient();
 	return useMutation({
 		meta: { suppressErrorToast: true },
-		mutationFn: async (title: string) => {
+		mutationFn: async (title: string | { exclude_mcp_server: string }) => {
 			const result = await apiData(
 				apiClient.POST('/api/v1/projects/{pid}/conversations', {
 					params: { path: { pid } },
-					body: { title: title.slice(0, 120) },
+					body: typeof title === 'string' ? { title: title.slice(0, 120) } : title,
 				}),
 			);
 			client.setQueryData(conversationKeys.detail(pid, result.conversation.id), result);
@@ -259,11 +274,16 @@ export function useUpdateConversation(pid: string) {
 	const client = useQueryClient();
 	return useMutation({
 		meta: { suppressErrorToast: true },
-		mutationFn: (input: { cid: string; working_notebook: string | null }) =>
+		mutationFn: ({
+			cid,
+			...body
+		}:
+			| { cid: string; working_notebook: string | null }
+			| { cid: string; mcp_server: { id: string; excluded: boolean } }) =>
 			apiData(
 				apiClient.PATCH('/api/v1/projects/{pid}/conversations/{cid}', {
-					params: { path: { pid, cid: input.cid } },
-					body: { working_notebook: input.working_notebook },
+					params: { path: { pid, cid } },
+					body,
 				}),
 			),
 		onSuccess: (result, input) => {

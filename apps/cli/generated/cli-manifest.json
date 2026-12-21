@@ -565,6 +565,13 @@
 				"required": true,
 				"properties": [
 					{
+						"name": "exclude_mcp_server",
+						"cli_name": "exclude-mcp-server",
+						"required": false,
+						"value_type": "string",
+						"repeatable": false
+					},
+					{
 						"name": "title",
 						"cli_name": "title",
 						"required": false,

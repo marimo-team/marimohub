@@ -2938,13 +2938,14 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		const active = await this.activeIntegrations(projectId);
 		return active
 			.filter(({ head }) => head.kind === 'mcp_server')
-			.map(({ head }) => {
+			.map(({ head, scope }) => {
 				const assertCurrent = () =>
 					this.withBrowseScope(projectId, head.id, (scope) =>
 						this.store.assertChatIntegrationCurrent(scope, head, 'mcp_server'),
 					);
 				return {
 					id: head.id,
+					scope: scope.projectId ? ('project' as const) : ('org' as const),
 					name: head.name,
 					revision: head.updated_at,
 					assertCurrent,

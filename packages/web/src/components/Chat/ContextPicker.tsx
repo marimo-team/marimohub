@@ -36,29 +36,51 @@ export function ContextPicker({
 	recent,
 	status,
 	renderDetails,
+	renderGroup,
+	footer,
+	saving = false,
+	groupLabel = 'Sources',
+	searchLabel: customSearchLabel,
 	onClose,
 }: {
 	title: string;
 	groups: ContextGroup[];
-	recent: ContextItem[];
+	recent?: ContextItem[];
 	status?: ReactNode;
 	renderDetails: (id: string) => ReactNode;
+	renderGroup?: (id: string) => ReactNode;
+	saving?: boolean;
+	groupLabel?: string;
+	searchLabel?: string;
+	footer?: ReactNode;
 	onClose: () => void;
 }) {
+	const searchLabel = customSearchLabel ?? title.toLowerCase();
 	const [query, setQuery] = useState('');
 	const [groupId, setGroupId] = useState<string>();
 	const [itemId, setItemId] = useState<string>();
 	const group = groups.find((g) => g.id === groupId);
 	const term = query.trim().toLowerCase();
-	const results = term
-		? groups
-				.flatMap((g) => g.items)
-				.filter(
-					(item) =>
-						item.name.toLowerCase().includes(term) ||
-						item.description?.toLowerCase().includes(term),
-				)
-		: group?.items;
+	const sections: { label: string; entries: (ContextItem | ContextGroup)[] }[] = [];
+	if (group) {
+		sections.push({
+			label: `${renderGroup ? 'Tools' : group.name} · ${group.items.length}`,
+			entries: group.items,
+		});
+	} else if (term) {
+		const matches = (name: string) => name.toLowerCase().includes(term);
+		const items = groups
+			.flatMap((g) => g.items)
+			.filter((item) => matches(item.name) || (item.description && matches(item.description)));
+		if (renderGroup)
+			sections.push({ label: groupLabel, entries: groups.filter((g) => matches(g.name)) });
+		sections.push({ label: renderGroup ? 'Tools' : `Results · ${items.length}`, entries: items });
+	} else {
+		sections.push(
+			{ label: 'Recently used', entries: recent ?? [] },
+			{ label: `${groupLabel} · ${groups.length}`, entries: groups },
+		);
+	}
 	const input = useRef<HTMLInputElement>(null);
 	const list = useRef<HTMLDivElement>(null);
 	const sourcesScroll = useRef(0);
@@ -81,7 +103,7 @@ export function ContextPicker({
 	};
 	const back = () => {
 		if (itemId) setItemId(undefined);
-		else if (query) search('');
+		else if (query && !group) search('');
 		else {
 			resultsScroll.current = sourcesScroll.current;
 			setGroupId(undefined);
@@ -125,7 +147,9 @@ export function ContextPicker({
 					<div className="min-w-0 flex-1">
 						<div className="flex flex-wrap items-baseline gap-x-2">
 							<span className="font-medium wrap-anywhere">{entry.name}</span>
-							<span className="text-xs text-muted-foreground wrap-anywhere">{entry.source}</span>
+							{(!group || !renderGroup) && (
+								<span className="text-xs text-muted-foreground wrap-anywhere">{entry.source}</span>
+							)}
 						</div>
 						{entry.description && (
 							<p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground wrap-anywhere">
@@ -138,15 +162,10 @@ export function ContextPicker({
 			</ListBoxItem>
 		);
 	};
-	const sections = results
-		? [{ label: `${group?.name ?? 'Results'} · ${results.length}`, entries: results }]
-		: [
-				{ label: 'Recently used', entries: recent },
-				{ label: `Sources · ${groups.length}`, entries: groups },
-			];
 	return (
 		<DialogModal
 			title={title}
+			isDismissable={!saving}
 			isOpen
 			onClose={onClose}
 			width="lg"
@@ -155,7 +174,7 @@ export function ContextPicker({
 			<div
 				className="flex h-[min(32rem,70dvh)] min-h-0 flex-col max-md:h-[75dvh]"
 				onKeyDownCapture={(event) => {
-					if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+					if (saving || event.key !== 'Escape' || event.nativeEvent.isComposing) return;
 					if (!itemId && !group && !query) return;
 					event.stopPropagation();
 					event.preventDefault();
@@ -171,7 +190,7 @@ export function ContextPicker({
 							onPress={back}
 						>
 							<ArrowLeft className="size-4" aria-hidden />
-							{itemId ? 'Back to results' : 'All sources'}
+							{itemId || query ? 'Back to results' : `All ${groupLabel.toLowerCase()}`}
 						</Button>
 					</div>
 				)}
@@ -190,19 +209,20 @@ export function ContextPicker({
 							</section>
 						)}
 						<div hidden={Boolean(itemId)} className="min-h-0 flex flex-1 flex-col">
-							<Autocomplete inputValue={query} onInputChange={search}>
+							{group && renderGroup?.(group.id)}
+							<Autocomplete inputValue={group ? '' : query} onInputChange={search}>
 								<TextField
 									autoFocus
-									aria-label={`Search ${title.toLowerCase()}`}
+									aria-label={`Search ${searchLabel}`}
 									className="flex shrink-0 items-center gap-2 border-b px-5 focus-within:border-ring"
 								>
 									<Search className="size-4 text-muted-foreground" aria-hidden />
 									<Input
 										ref={input}
-										placeholder={`Search all ${title.toLowerCase()}`}
+										placeholder={`Search all ${searchLabel}`}
 										className="h-12 min-w-0 flex-1 bg-transparent outline-none max-md:text-base"
 									/>
-									{query && (
+									{query && !group && (
 										<IconButton
 											label="Clear search"
 											onPress={() => {
@@ -220,7 +240,7 @@ export function ContextPicker({
 									className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 outline-none"
 									renderEmptyState={() => (
 										<output className="block p-6 text-center text-muted-foreground">
-											No matches found
+											{group && renderGroup ? 'No tools to display' : 'No matches found'}
 										</output>
 									)}
 								>
@@ -239,6 +259,7 @@ export function ContextPicker({
 					</>
 				)}
 			</div>
+			{footer}
 		</DialogModal>
 	);
 }

@@ -71,6 +71,7 @@ export interface ResolvedAgentContext {
 }
 
 export interface ChatMcpServer {
+	scope: 'project' | 'org';
 	id: IntegrationId;
 	name: string;
 	revision: string;

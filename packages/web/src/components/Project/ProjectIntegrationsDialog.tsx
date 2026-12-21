@@ -966,6 +966,62 @@ function CopyView({
 	);
 }
 
+interface FocusedEditorProps {
+	scope: IntegrationsScope;
+	kind: string;
+	entryId?: string;
+	onClose: () => void;
+}
+
+export function FocusedIntegrationEditor(props: FocusedEditorProps) {
+	return (
+		<IntegrationEditorGuard>
+			<FocusedEditorDialog {...props} />
+		</IntegrationEditorGuard>
+	);
+}
+
+function FocusedEditorDialog({ scope, kind, entryId, onClose }: FocusedEditorProps) {
+	const guard = useIntegrationGuard();
+	const kinds = useIntegrationKindsQuery(true);
+	const entries = useIntegrationsQuery(scope, !!entryId);
+	const descriptor = kinds.data?.find((k) => k.kind === kind);
+	const entry = entries.data?.find(
+		(e) => e.id === entryId && e.kind === kind && (scope === 'org' || e.scope !== 'org'),
+	);
+	const close = () => {
+		guard.reset();
+		onClose();
+	};
+	const pending = kinds.isPending || (entryId && entries.isPending);
+	const unavailable =
+		blocksIntegrationEditor(kinds) ||
+		!descriptor ||
+		(entryId && (blocksIntegrationEditor(entries) || !entry));
+	return (
+		<DialogModal
+			isOpen
+			title={
+				entryId
+					? `Edit ${entry?.name ?? 'integration'}`
+					: `Add ${descriptor?.title ?? 'integration'}`
+			}
+			width="xl"
+			onClose={() => guard.requestLeave(close)}
+		>
+			{pending ? (
+				<Skeleton className="h-24" />
+			) : unavailable ? (
+				<p role="alert">This integration is unavailable.</p>
+			) : (
+				<div className="text-sm">
+					<EditorView scope={scope} kind={descriptor} entry={entry} onDone={close} />
+				</div>
+			)}
+		</DialogModal>
+	);
+}
+
 function EditorView({
 	scope,
 	kind,
@@ -1069,6 +1125,7 @@ function EditorForm({
 	};
 
 	const submit = async () => {
+		if (isPending) return;
 		const body = prepareConfig({ requireName: true });
 		if (!body) return;
 		try {
@@ -1167,7 +1224,7 @@ function EditorForm({
 						{testIntegration.isPending ? 'Testing…' : 'Test connection'}
 					</Button>
 				)}
-				<Button type="submit" variant="primary" isDisabled={isPending}>
+				<Button type="submit" variant="primary" isPending={isPending}>
 					{isPending ? 'Saving…' : editing ? 'Save changes' : 'Add integration'}
 				</Button>
 			</div>

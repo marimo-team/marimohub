@@ -16,6 +16,7 @@ import {
 	executeTurn,
 	getChatAttachment,
 	getConversation,
+	listChatMcpServers,
 	listChatPermissions,
 	listConversations,
 	reconnectTurn,
@@ -69,6 +70,18 @@ function context(c: Context<HonoEnv>) {
 	};
 }
 
+const McpServerSummary = z
+	.object({
+		id: z.string(),
+		name: z.string(),
+		scope: z.enum(['project', 'org']),
+		can_manage: z.boolean(),
+		excluded: z.boolean(),
+		tools: z.array(z.string()),
+		issue: z.string().nullable(),
+	})
+	.openapi('ChatMcpServerSummary');
+
 const SkillSummary = z
 	.object({
 		ref: z
@@ -94,10 +107,33 @@ const SkillSummary = z
 	})
 	.openapi('ChatSkillSummary');
 
-const skillResponses = <T extends z.ZodType>(data: T, description: string) => ({
+const catalogResponses = <T extends z.ZodType>(data: T, description: string) => ({
 	200: jsonContent(z.object({ success: z.literal(true), data }), description),
 	...errorResponses(401, 403, 404, 422, 503),
 });
+
+app.openapi(
+	createRoute({
+		method: 'get',
+		path: '/projects/{pid}/chat-mcp-servers',
+		operationId: 'conversations.listMcpServers',
+		'x-cli-hidden': true,
+		tags: TAGS,
+		summary: 'Browse allowed MCP tools for a project or private conversation',
+		request: { params: ProjectIdParam, query: z.object({ cid: ConversationIdSchema.optional() }) },
+		responses: catalogResponses(
+			z.object({ can_create: z.boolean(), servers: z.array(McpServerSummary) }),
+			'Chat MCP servers and available tool names',
+		),
+	}),
+	async (c) => {
+		c.header('Cache-Control', 'private, no-store');
+		return ok(
+			c,
+			await listChatMcpServers({ ...context(c), ...c.req.valid('param'), ...c.req.valid('query') }),
+		);
+	},
+);
 
 app.openapi(
 	createRoute({
@@ -108,7 +144,7 @@ app.openapi(
 		tags: TAGS,
 		summary: 'List effective project chat skills without instructions',
 		request: { params: ProjectIdParam },
-		responses: skillResponses(
+		responses: catalogResponses(
 			z.object({ skills: z.array(SkillSummary) }),
 			'Available skills and caller access',
 		),
@@ -128,7 +164,7 @@ app.openapi(
 		tags: TAGS,
 		summary: 'Read the current instructions for one authorized chat skill',
 		request: { params: ProjectIdParam.extend({ ref: z.string().min(1).max(128) }) },
-		responses: skillResponses(
+		responses: catalogResponses(
 			z.object({ skill: SkillSummary.extend({ content: z.string() }) }),
 			'Chat skill with instructions',
 		),
@@ -261,7 +297,7 @@ app.openapi(
 		operationId: 'conversations.update',
 		'x-cli-hidden': true,
 		tags: TAGS,
-		summary: 'Choose the notebook shown beside a conversation',
+		summary: 'Choose a working notebook or change MCP server access for this conversation',
 		request: { params: Params, body: jsonBody(UpdateConversationBody) },
 		responses: conversationResponses,
 	}),

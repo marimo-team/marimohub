@@ -8,6 +8,7 @@ import { ChatMessages } from './ChatMessages';
 import { ChatEmptyState } from './ChatEmptyState';
 import { ContinuationControls } from './ContinuationControls';
 import { ChatComposer } from './ChatComposer';
+import { McpPicker } from './McpPicker';
 import { SkillPicker } from './SkillPicker';
 import { ConversationSidebar } from './ConversationSidebar';
 import { ChatProgress } from './ToolActivity';
@@ -20,10 +21,10 @@ import { useProjectChatController } from './useProjectChatController';
 function ProjectChat({ pid }: { pid: string }) {
 	const c = useProjectChatController(pid);
 	const rate = useRateMessage(pid);
-	const [skillsOpen, setSkillsOpen] = useState(false);
+	const [picker, setPicker] = useState<'mcp' | 'skills'>();
 	const addContext = useRef<HTMLButtonElement>(null);
-	const closeSkills = () => {
-		setSkillsOpen(false);
+	const closePicker = () => {
+		setPicker(undefined);
 		// Loading an empty conversation replaces the trigger React Aria would restore.
 		requestAnimationFrame(() => {
 			if (document.activeElement === document.body) addContext.current?.focus();
@@ -104,7 +105,7 @@ function ProjectChat({ pid }: { pid: string }) {
 			<ChatComposer
 				home={c.home}
 				addContextRef={addContext}
-				onOpenSkills={() => setSkillsOpen(true)}
+				onOpenPicker={setPicker}
 				pid={pid}
 				skills={c.skills}
 				unavailableSkills={invalid}
@@ -137,11 +138,20 @@ function ProjectChat({ pid }: { pid: string }) {
 	return (
 		<section className="m-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card sm:m-3">
 			<PageTitle>Chat</PageTitle>
-			{skillsOpen && (
+			{picker === 'mcp' && (
+				<McpPicker
+					pid={pid}
+					cid={cid}
+					creating={c.creating}
+					onClose={closePicker}
+					onChange={c.setMcpExcluded}
+				/>
+			)}
+			{picker === 'skills' && (
 				<SkillPicker
 					pid={pid}
 					transcript={c.transcript}
-					onClose={closeSkills}
+					onClose={closePicker}
 					onSelect={c.addSkill}
 				/>
 			)}

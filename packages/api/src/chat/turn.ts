@@ -304,7 +304,11 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		};
 		const skillCalls = new Set<string>();
 		if (runtime.capabilities.has('externalTools')) {
-			const warnings = await session.discoverExternal(turnSignal, skills.size > 0);
+			const warnings = await session.discoverExternal(
+				turnSignal,
+				skills.size > 0,
+				input.toolContext.conversationId,
+			);
 			if (warnings.length > 0) emitText(`${warnings.join('\n')}\n\n`);
 		}
 		const answerLimit = new AbortController();

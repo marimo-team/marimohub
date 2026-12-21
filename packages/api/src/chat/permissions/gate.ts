@@ -28,7 +28,7 @@ export interface GateContext {
 }
 
 export type GateDecision =
-	| { allowed: true }
+	| { allowed: true; revalidate?: (signal: AbortSignal) => Promise<void> }
 	| {
 			allowed: false;
 			status: Exclude<PermissionStatus, 'open' | 'allowed' | 'remembered'>;
@@ -75,14 +75,31 @@ export async function checkPermission(
 			ctx.signal,
 		));
 	ctx.signal?.throwIfAborted();
+	const approved = (grantId?: string): GateDecision => {
+		if (!grantId || !ctx.tool.external) return { allowed: true };
+		return {
+			allowed: true,
+			async revalidate(signal) {
+				const grant = await withAbortSignal(
+					store.find(ctx.project.id, ctx.principal.id, request.kind, request.scope.key),
+					signal,
+				);
+				if (grant?.id !== grantId) throw new Error('Permission changed');
+			},
+		};
+	};
 	if (remembered) {
 		await ctx.record({ ...permission, status: 'remembered' });
-		return { allowed: true };
+		return approved(remembered.id);
 	}
-	if (!ctx.canPrompt) {
+	const unavailable = async (message: string) => {
 		await ctx.record({ ...permission, status: 'unavailable' });
-		return { allowed: false, status: 'unavailable', message: MESSAGES.unavailable };
-	}
+		return { allowed: false, status: 'unavailable', message } as const;
+	};
+	const current = () => ctx.tool.consentCurrent?.(ctx.conversationId, ctx.signal) ?? true;
+	const changed = 'This tool is no longer available. The action did not run.';
+	if (!ctx.canPrompt) return unavailable(MESSAGES.unavailable);
+	if (!(await current())) return unavailable(changed);
 	const key = permissionKey(ctx.project.id, ctx.conversationId, permission.id);
 	const controller = new AbortController();
 	const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
@@ -104,20 +121,22 @@ export async function checkPermission(
 		const decision = await pending;
 		if (decision === 'allow' || decision === 'always') {
 			await assertChatPrincipalCurrent(ctx.deps, ctx.principal, ctx.signal);
+			if (!(await current())) return await unavailable(changed);
 			const remember = decision === 'always' && request.can_remember;
-			if (remember)
-				await withAbortSignal(
-					store.grant(ctx.project.id, ctx.principal.id, {
-						kind: request.kind,
-						scope_key: request.scope.key,
-						scope_label: request.scope.label,
-						action: request.action,
-					}),
-					ctx.signal,
-				);
+			const grant = remember
+				? await withAbortSignal(
+						store.grant(ctx.project.id, ctx.principal.id, {
+							kind: request.kind,
+							scope_key: request.scope.key,
+							scope_label: request.scope.label,
+							action: request.action,
+						}),
+						ctx.signal,
+					)
+				: undefined;
 			permission = { ...permission, status: remember ? 'remembered' : 'allowed' };
 			await ctx.record(permission);
-			return { allowed: true };
+			return approved(grant?.id);
 		}
 		const status = decision === 'deny' ? 'denied' : decision;
 		await ctx.record({ ...permission, status });

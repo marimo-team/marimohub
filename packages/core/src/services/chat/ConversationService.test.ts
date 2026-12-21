@@ -53,6 +53,29 @@ function heldTurn() {
 }
 
 describe('ConversationService', () => {
+	it('merges concurrent MCP exclusions and preserves the working notebook', async () => {
+		const service = new ConversationService(new MemoryBucket());
+		const { id } = await service.create(pid, alice);
+		const first = 'intg-0000000000000001';
+		const second = 'intg-0000000000000002';
+		const notebook = NotebookId.create();
+		await Promise.all([
+			service.setMcpServerExcluded(pid, alice, id, first, true),
+			service.setMcpServerExcluded(pid, alice, id, second, true),
+			service.setWorkingNotebook(pid, alice, id, notebook),
+		]);
+		expect((await service.get(pid, alice, id)).excluded_mcp_servers?.sort()).toEqual([
+			first,
+			second,
+		]);
+		expect(await service.setMcpServerExcluded(pid, alice, id, first, false)).toMatchObject({
+			working_notebook: notebook,
+			excluded_mcp_servers: [second],
+		});
+		await expect(service.setMcpServerExcluded(pid, bob, id, second, false)).rejects.toThrow(
+			NotFoundError,
+		);
+	});
 	it.each(['before write', 'after write'])(
 		'cleans staged files after a storage error %s and allows a retry',
 		async (failure) => {

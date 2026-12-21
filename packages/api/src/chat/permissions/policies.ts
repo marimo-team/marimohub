@@ -10,6 +10,7 @@ export type PermissionRequest = Pick<
 export interface GatedTool {
 	external?: { server: string; endpoint: string; key: string; tool: string };
 	name: string;
+	consentCurrent?: (cid: string, signal?: AbortSignal) => Promise<boolean>;
 	consentInput?: (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
 	annotations?: {
 		readOnlyHint?: boolean;

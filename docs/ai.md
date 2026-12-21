@@ -116,15 +116,6 @@ Chat rejects code or source over 20,000 characters so the consent card can show 
 in full. **Always allow** saves your approval for one tool in this project, including
 `execute_code` and `execute_shell`. Irreversible actions, `create_branch_notebook`, and `run_query` ask every time.
 
-For [external MCP tools](./integrations.md#mcp-server), the card shows the server,
-destination, tool, and arguments with credentials masked. Unannotated tools use per-tool
-approval. Tools marked read-only share one approval per server. Tools marked destructive
-always prompt. Editing the integration requires fresh consent. Manage approvals under
-**Permissions** in chat or with `project_conversations`.
-
-Hub and external tools share a limit of 24 calls per turn. If discovery fails,
-chat names the unavailable server and continues.
-
 Replies can keep running after a disconnect. Reload to reconnect or see saved
 progress. For an interrupted reply, **Continue task** uses saved results,
 attachments and skill selections. If a write may have completed, check the
@@ -150,6 +141,32 @@ has no chat model and hides the Chat page.
 Each model call defaults to 8,192 output tokens. Set `MARIMOHUB_AI_MAX_TOKENS` to
 change the budget (maximum 65,536). For direct OpenAI requests, the AI SDK selects the token-limit
 field for the model. Other OpenAI-compatible endpoints receive `max_tokens`.
+
+### MCP servers in chat
+
+Choose **+ (Add context) → MCP servers** to search by server or tool name.
+**Exclude from this chat** skips the server during discovery and blocks calls,
+including on resumed tasks. Exclusions stay with this conversation even if a
+manager disables and re-enables the server. Select **Include in this chat** to
+restore discovery. Chat skips unavailable servers and shows a warning.
+
+Managers can use **Add server** to create a project [integration](./integrations.md#mcp-server)
+or **Edit server** to change a shared project or organization integration.
+Both actions preserve the draft.
+
+Including a server grants no approvals. Consent cards show the server, destination,
+tool and arguments with credentials masked. Read-only tools share approval per
+server. Unannotated tools need per-tool approval and destructive tools ask every
+time. Editing the integration requires fresh consent. Manage approvals under
+**Permissions** or with `project_conversations`. Hub and external tools share
+a limit of 24 calls per turn.
+
+Browsing and changing exclusions require `integration.read` on the project.
+`GET /api/v1/projects/{pid}/chat-mcp-servers?cid={cid}` lists enabled servers
+and allowed tool names. Omit `cid` for a new chat. Pass a returned server ID
+as `exclude_mcp_server` when creating a conversation, or send
+`{"mcp_server":{"id":"…","excluded":true}}` to
+`PATCH /api/v1/projects/{pid}/conversations/{cid}`. Use `false` to include it again.
 
 ### Chat skills
 

@@ -273,6 +273,17 @@ export function useProjectChatController(pid: string) {
 			throw cause;
 		}
 	};
+	const setMcpExcluded = async (id: string, excluded: boolean) => {
+		if (cid) {
+			await update.mutateAsync({ cid, mcp_server: { id, excluded } });
+			return;
+		}
+		if (!excluded) return;
+		const created = await create.mutateAsync({ exclude_mcp_server: id });
+		if (!mounted.current || activeCid.current !== cid) return;
+		activeCid.current = created.conversation.id;
+		setParams({ conversation: created.conversation.id }, { replace: true });
+	};
 	const openPane = async () => {
 		if (cid) {
 			const next = new URLSearchParams(params);
@@ -384,6 +395,7 @@ export function useProjectChatController(pid: string) {
 		paneWidth,
 		setPaneWidth,
 		openPane,
+		setMcpExcluded,
 		setWorkingNotebook,
 		creating: create.isPending,
 		failed: chat.failed,
