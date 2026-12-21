@@ -1623,21 +1623,55 @@ export function useDuplicateNotebook(projectId: string) {
 	);
 }
 
+export function useNotebookTemplates(search: string) {
+	return useInfiniteQuery({
+		queryKey: [...notebookKeys.templates(), search],
+		initialPageParam: null as string | null,
+		queryFn: ({ pageParam, signal }) =>
+			apiData(
+				apiClient.GET('/api/v1/notebook-templates', {
+					params: { query: { ...cursorQuery(pageParam), limit: 25, q: search || undefined } },
+					signal,
+				}),
+			),
+		getNextPageParam: nextCursor,
+		throwOnError: false,
+		gcTime: 0,
+	});
+}
+
+export function useTemplatePreview(projectId: string, notebookId: string) {
+	return useQuery({
+		queryKey: [...notebookKeys.templates(), 'preview', projectId, notebookId],
+		queryFn: ({ signal }) =>
+			apiData(
+				apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/content', {
+					params: { path: { pid: projectId, nid: notebookId } },
+					signal,
+				}),
+			),
+		throwOnError: false,
+		gcTime: 0,
+	});
+}
+
 export function useCopyNotebook(projectId: string) {
 	return useApiMutation(
 		({
 			notebookId,
 			destination,
 			title,
+			fromTemplate,
 		}: {
 			notebookId: string;
 			destination: string;
 			title: string;
+			fromTemplate?: boolean;
 		}) =>
 			apiData(
 				apiClient.POST('/api/v1/projects/{pid}/notebooks/{nid}/copy', {
 					params: { path: { pid: projectId, nid: notebookId } },
-					body: { destination_project_id: destination, title },
+					body: { destination_project_id: destination, title, from_template: fromTemplate },
 				}),
 			),
 		({ destination }) => [notebookKeys.list(destination), projectKeys.list()],
@@ -1769,6 +1803,7 @@ export function useUpdateNotebook(projectId: string) {
 		}: {
 			notebookId: string;
 			title?: string;
+			is_template?: boolean;
 			tags?: string[];
 			base_image?: string | null;
 			app_base_image?: string | null;
@@ -1781,8 +1816,9 @@ export function useUpdateNotebook(projectId: string) {
 					body,
 				}),
 			),
-		({ notebookId, title }) => [
+		({ notebookId, title, is_template }) => [
 			notebookKeys.list(projectId),
+			...(is_template === undefined ? [] : [notebookKeys.templates()]),
 			notebookKeys.detail(projectId, notebookId),
 			...(title === undefined ? [] : [appKeys.lists(), appKeys.detail(projectId, notebookId)]),
 		],

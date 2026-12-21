@@ -77,6 +77,20 @@ Project membership and access policies determine which projects each user can se
 To grant access to a team, add its [IdP group](./auth.md#idp-groups) as a project member.
 To change access for users who are not members, set the project's [default access](./auth.md#default-access-for-non-members).
 
+## Share notebook templates
+
+Project managers and admins can open an active notebook’s menu and select **Mark as template**.
+The notebook stays in its project and gets a **Template** badge. Marking it leaves access unchanged.
+For a shared starter library, give maintainers edit access and everyone else viewer access.
+
+In a project where you can create notebooks, choose **New Notebook → From template**.
+Search by notebook title, description, or project name. Select a template to preview its saved code,
+name your notebook, and choose **Create**. You can use a template in its own project or another project.
+
+The new notebook uses the [same code-only copy rules](#copy-notebook-code-to-another-project).
+It starts with the latest saved code and has no link to future changes.
+Choose **Unmark as template** to remove a notebook from the picker. Existing copies stay intact.
+
 ## Copy notebook code to another project
 
 Open the notebook menu, choose **Copy to project…**, enter a name, and select a destination.

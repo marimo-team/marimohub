@@ -85,6 +85,24 @@ export function makeFetch(
 		const body = typeof init?.body === 'string' ? asRecord(JSON.parse(init.body)) : undefined;
 		calls.push({ url, method, body });
 
+		if (method === 'GET' && parsedUrl.pathname.endsWith('/notebook-templates')) {
+			const template = {
+				id: 'nb-report',
+				project_id: 'proj-starters',
+				project_name: 'Starters',
+				title: 'Weekly report',
+				description: 'Revenue by region',
+				updated_at: notebook().updated_at,
+			};
+			return jsonOk({
+				items: parsedUrl.searchParams.get('q') === 'missing' ? [] : [template],
+				next_cursor: null,
+			});
+		}
+		if (method === 'GET' && url.endsWith('/projects/proj-starters/notebooks/nb-report/content'))
+			return jsonOk({ code: 'print(42)' });
+		if (method === 'POST' && url.endsWith('/projects/proj-starters/notebooks/nb-report/copy'))
+			return jsonOk({ ...notebook(), id: 'nb-report-copy', title: body?.title, project_id: PID });
 		if (method === 'DELETE' && url.endsWith(`/projects/${PID}`)) return jsonOk(null);
 		if (method === 'PATCH' && url.endsWith(`/projects/${PID}`)) return jsonOk(project());
 		if (method === 'POST' && url.endsWith(`/projects/${PID}/notebooks`))

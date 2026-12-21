@@ -110,6 +110,7 @@ export const integrationKeys = {
 
 export const notebookKeys = {
 	all: ['notebooks'] as const,
+	templates: () => [...notebookKeys.all, 'templates'] as const,
 	list: (projectId: string) => [...notebookKeys.all, 'list', { projectId }] as const,
 	filteredList: (projectId: string, filters: ListQueryFilters) =>
 		[...notebookKeys.list(projectId), filters] as const,

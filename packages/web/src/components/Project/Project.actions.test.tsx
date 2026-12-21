@@ -33,9 +33,23 @@ describe('Project — Notebook Actions: configuration', () => {
 		await user.click(screen.getByRole('button', { name: /Notebook actions for/ }));
 		const menu = within(await screen.findByRole('menu'));
 		expect(menu.getByRole('menuitem', { name: 'Version history' })).toBeVisible();
+		expect(menu.queryByRole('menuitem', { name: 'Mark as template' }) !== null).toBe(
+			role === 'manager' || role === 'admin',
+		);
 		for (const name of ['Rename', 'Edit tags', 'Duplicate', 'Delete', 'Change base image']) {
 			expect(menu.queryByRole('menuitem', { name }) !== null, name).toBe(canEdit);
 		}
+	});
+
+	it.each([true, false])('toggles the template flag from %s', async (marked) => {
+		const user = setupUser();
+		const calls = makeFetch({ notebooks: [{ ...notebook(), is_template: marked }] });
+		await renderProject();
+		if (marked) expect(screen.getByText('Template')).toBeVisible();
+		await chooseNotebookAction(user, marked ? 'Unmark as template' : 'Mark as template');
+		await waitFor(() =>
+			expect(calls.find((call) => call.method === 'PATCH')?.body).toEqual({ is_template: !marked }),
+		);
 	});
 
 	it('groups related notebook actions with separators', async () => {
@@ -55,6 +69,7 @@ describe('Project — Notebook Actions: configuration', () => {
 			'Rename',
 			'Edit tags',
 			'Edit thumbnail',
+			'Mark as template',
 			'Duplicate',
 			'Copy to project…',
 			'Move to project…',

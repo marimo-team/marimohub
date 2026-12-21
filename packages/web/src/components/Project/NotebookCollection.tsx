@@ -54,6 +54,7 @@ function NotebookName({
 			<span className="truncate font-medium" title={notebook.title}>
 				{notebook.title}
 			</span>
+			{notebook.is_template && <Chip>Template</Chip>}
 			{showStatus && notebook.status !== 'active' && <Chip>{notebook.status}</Chip>}
 		</div>
 	);

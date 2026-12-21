@@ -71,6 +71,7 @@ import type {
 	SnapshotProjectEntry,
 } from '../../schema';
 import type { CatalogService } from '../catalog/CatalogService';
+import type { SnapshotCacheEntry } from '../catalog/snapshotCache';
 import { projectedRole, accessProjection } from '../catalog/snapshotCache';
 import { mutateObject, mutateObjectWithOutcome, withCasRetry } from '../catalog/cas';
 import { deleteByPrefix, listAllKeys, listAllPrefixes } from '../catalog/storage';
@@ -291,6 +292,7 @@ export class ProjectService {
 			resourceSecurity?: ResourceSecurityPolicy;
 			action?: 'project.read' | 'app.read' | 'notebook.manage' | 'notebook.write';
 			loadedProjects?: Map<ProjectId, Promise<Project>>;
+			snapshotEntry?: SnapshotCacheEntry;
 		},
 	): Promise<PublicProjectEntry[]> {
 		const authz = filter
@@ -303,7 +305,7 @@ export class ProjectService {
 		const loaded = filter?.loadedProjects ?? new Map<ProjectId, Promise<Project>>();
 		const loadProject = (id: ProjectId) =>
 			cachedRead(loaded, id, () => this.getProject(id, { consistency: 'validated' }));
-		const snapshotEntry = await this.catalog.getCurrentSnapshotEntry();
+		const snapshotEntry = filter?.snapshotEntry ?? (await this.catalog.getCurrentSnapshotEntry());
 		const snapshot = snapshotEntry.snapshot;
 		const candidates =
 			filter && !isSuperAdmin(filter.subject, filter.policy?.superAdmins)

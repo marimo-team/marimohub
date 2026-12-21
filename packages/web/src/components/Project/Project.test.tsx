@@ -517,7 +517,40 @@ describe('Project — Edit Project', () => {
 });
 
 describe('Project — Create Notebook', () => {
-	it('POSTs a template notebook when no file is uploaded', async () => {
+	it('searches and previews a template before creating an independent notebook', async () => {
+		const user = setupUser();
+		const calls = makeFetch({ role: 'editor' });
+		await renderProject();
+		await user.click(screen.getByRole('button', { name: 'New Notebook' }));
+		const dialog = within(screen.getByRole('dialog'));
+		expect(calls.some((call) => call.url.includes('notebook-templates'))).toBe(false);
+		await user.click(dialog.getByRole('button', { name: 'From template' }));
+		expect(dialog.getByRole('button', { name: 'Create' })).toBeDisabled();
+		expect(await dialog.findByText('Starters')).toBeVisible();
+		const search = dialog.getByRole('searchbox', { name: 'Search templates' });
+		await user.type(search, 'missing');
+		expect(await dialog.findByText('No matching templates.')).toBeVisible();
+		await user.clear(search);
+		await user.click(await dialog.findByText('Weekly report'));
+		expect(await dialog.findByText('print(42)')).toBeVisible();
+		expect(dialog.getByText('Revenue by region')).toBeVisible();
+		const title = dialog.getByLabelText('Notebook Name');
+		expect(title).toHaveValue('Weekly report');
+		await user.clear(title);
+		await user.type(title, 'Sales report');
+		await user.click(dialog.getByRole('button', { name: 'Create' }));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		const posts = calls.filter((call) => call.method === 'POST');
+		expect(posts).toHaveLength(1);
+		expect(posts[0].url).toContain('/projects/proj-starters/notebooks/nb-report/copy');
+		expect(posts[0].body).toEqual({
+			title: 'Sales report',
+			destination_project_id: PID,
+			from_template: true,
+		});
+	});
+
+	it('POSTs a blank notebook when no file is uploaded', async () => {
 		const user = setupUser();
 		const calls = makeFetch();
 		await renderProject();

@@ -1,0 +1,160 @@
+import { describe, expect, it } from 'vitest';
+import { NotebookId, UserId } from '@marimo-hub/core';
+import { ACTOR, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
+import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
+
+async function setup() {
+	const bucket = await createInitializedBucket();
+	const {
+		request,
+		deps: {
+			services: { projects, notebooks },
+		},
+	} = createTestApi({ bucket });
+	const userId = UserId.parse('analyst');
+	const reader = createTestApi({ bucket, userId });
+	const source = await projects.createProject({ name: 'Starters', description: '' }, ACTOR);
+	const destination = await projects.createProject({ name: 'Analysis', description: '' }, userId);
+	await projects.addMember(source.id, { user_id: userId }, 'viewer', ACTOR);
+	const input = { title: 'Forecast', description: 'Quarterly revenue', code: 'print(1)' };
+	const notebook = await notebooks.createNotebook(source.id, input, ACTOR);
+	const path = `/projects/${source.id}/notebooks/${notebook.id}`;
+	const mark = async (is_template: boolean) =>
+		expectOk(await request('PATCH', path, { is_template }), 'notebooks.update');
+	return {
+		bucket,
+		request,
+		reader,
+		userId,
+		projects,
+		notebooks,
+		source,
+		destination,
+		input,
+		notebook,
+		path,
+		mark,
+	};
+}
+
+describe('notebook templates', () => {
+	it('lets managers curate templates without granting editors that ability', async () => {
+		const { projects, source, reader, path, userId, notebook } = await setup();
+		await projects.updateMemberRole(source.id, userId, 'editor', ACTOR);
+		await expectError(await reader.request('PATCH', path, { is_template: true }), 403);
+		await projects.updateMemberRole(source.id, userId, 'manager', ACTOR);
+		const marked = await expectOk(
+			await reader.request('PATCH', path, { is_template: true }),
+			'notebooks.update',
+		);
+		expect(marked.is_template).toBe(true);
+		const page = await expectOk(
+			await reader.request('GET', `/projects/${source.id}/notebooks`),
+			'notebooks.list',
+		);
+		expect(page.items).toMatchObject([{ id: notebook.id, is_template: true }]);
+		await projects.updateMemberRole(source.id, userId, 'editor', ACTOR);
+		await expectError(await reader.request('PATCH', path, { is_template: false }), 403);
+	});
+
+	it('searches by project, title and description and filters permissions before pagination', async () => {
+		const { reader, projects, notebooks, input, mark, source, notebook, bucket, userId } =
+			await setup();
+		await mark(true);
+		const other = await notebooks.createNotebook(source.id, { ...input, title: 'Budget' }, ACTOR);
+		await notebooks.updateNotebook(source.id, other.id, { is_template: true }, ACTOR);
+		const hidden = await projects.createProject({ name: 'Private', description: '' }, ACTOR);
+		const secret = await notebooks.createNotebook(hidden.id, input, ACTOR);
+		await notebooks.updateNotebook(hidden.id, secret.id, { is_template: true }, ACTOR);
+		const list = async (query: string) =>
+			expectOk(await reader.request('GET', `/notebook-templates?${query}`), 'notebooks.templates');
+		expect((await list('q=foreCAST')).items).toMatchObject([
+			{ id: notebook.id, project_name: source.name, description: input.description },
+		]);
+		expect((await list('q=quarterly')).items).toHaveLength(2);
+		const page = await list('q=starters&limit=1');
+		expect(page.items).toHaveLength(1);
+		expect(page.next_cursor).toBeTruthy();
+		const next = await list(`q=starters&limit=1&cursor=${encodeURIComponent(page.next_cursor!)}`);
+		expect(next.items[0].id).not.toBe(page.items[0].id);
+		expect(next.next_cursor).toBeNull();
+		await notebooks.setSecurityLabels(
+			source.id,
+			other.id,
+			{ classification: 'SECRET', compartments: [] },
+			ACTOR,
+		);
+		const restricted = createTestApi({
+			bucket,
+			userId,
+			deps: {
+				resourceSecurity: localResourceSecurity(
+					['UNCLASSIFIED', 'SECRET'],
+					makeSubjectContext({ classification: 'UNCLASSIFIED', compartments: [] }),
+				),
+			},
+		});
+		const filtered = await expectOk(
+			await restricted.request('GET', '/notebook-templates?limit=1'),
+			'notebooks.templates',
+		);
+		expect(filtered.items).toMatchObject([{ id: notebook.id }]);
+		expect(filtered.next_cursor).toBeNull();
+	});
+
+	it('honors project token scope and removes deleted templates from discovery', async () => {
+		const { bucket, reader, request, mark, destination, userId, path } = await setup();
+		await mark(true);
+		const scoped = createTestApi({
+			bucket,
+			userId,
+			subject: {
+				credential: {
+					kind: 'personal-access-token',
+					grant: { actions: '*', projects: [destination.id] },
+				},
+			},
+		});
+		const list = async (api: typeof reader) =>
+			(await expectOk(await api.request('GET', '/notebook-templates'), 'notebooks.templates'))
+				.items;
+		expect(await list(reader)).toHaveLength(1);
+		expect(await list(scoped)).toEqual([]);
+		await expectOk(await request('DELETE', path), 'notebooks.delete');
+		expect(await list(reader)).toEqual([]);
+	});
+
+	it('copies current code only, allows the same project and refuses a stale selection', async () => {
+		const { reader, request, notebooks, projects, path, source, destination, userId, mark } =
+			await setup();
+		const body = {
+			title: 'Personal copy',
+			destination_project_id: destination.id,
+			from_template: true,
+		};
+		await mark(true);
+		await expectOk(await request('PATCH', path, { code: 'print(2)' }), 'notebooks.update');
+		const created = await expectOk(
+			await reader.request('POST', `${path}/copy`, body),
+			'notebooks.copy',
+			201,
+		);
+		expect(created.is_template).toBeFalsy();
+		const nid = NotebookId.parse(created.id);
+		await expectOk(await request('PATCH', path, { code: 'print(3)' }), 'notebooks.update');
+		expect(await notebooks.getNotebookContent(destination.id, nid)).toBe('print(2)');
+		const local = { ...body, destination_project_id: source.id };
+		await expectError(await reader.request('POST', `${path}/copy`, local), 403);
+		await expectOk(await request('POST', `${path}/copy`, local), 'notebooks.copy', 201);
+		await mark(false);
+		expect(
+			(await expectOk(await reader.request('GET', '/notebook-templates'), 'notebooks.templates'))
+				.items,
+		).toEqual([]);
+		await expectError(await reader.request('POST', `${path}/copy`, body), 409);
+		await mark(true);
+		await projects.removeMember(source.id, userId, ACTOR);
+		await expectError(await reader.request('POST', `${path}/copy`, body), 404);
+		expect(await notebooks.listNotebooks(destination.id)).toHaveLength(1);
+	});
+});

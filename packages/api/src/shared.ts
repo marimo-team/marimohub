@@ -1377,6 +1377,7 @@ export const ProjectResponseSchema = z
 
 export const SnapshotNotebookEntrySchema = z
 	.object({
+		is_template: z.boolean().optional(),
 		id: z.string(),
 		title: z.string(),
 		description: z.string(),
@@ -1419,6 +1420,7 @@ export const RuntimeResponseSchema = z.object({
 
 export const NotebookMetaResponseSchema = z
 	.object({
+		is_template: z.boolean().optional(),
 		scheduling_metadata: SchedulingMetadataSchema.optional(),
 		id: z.string(),
 		project_id: z.string(),

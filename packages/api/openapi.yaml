@@ -2815,6 +2815,43 @@ components:
         - writable
         - read_only_reason
         - protected_paths
+    NotebookTemplatePage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotebookTemplate'
+        next_cursor:
+          type:
+            - string
+            - 'null'
+      required:
+        - items
+        - next_cursor
+    NotebookTemplate:
+      type: object
+      properties:
+        project_id:
+          type: string
+        project_name:
+          type: string
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - project_id
+        - project_name
+        - id
+        - title
+        - description
+        - updated_at
     NotebookPage:
       type: object
       properties:
@@ -2832,6 +2869,8 @@ components:
     SnapshotNotebookEntry:
       type: object
       properties:
+        is_template:
+          type: boolean
         id:
           type: string
         title:
@@ -2895,6 +2934,8 @@ components:
     NotebookMeta:
       type: object
       properties:
+        is_template:
+          type: boolean
         scheduling_metadata:
           type: object
           properties:
@@ -12252,6 +12293,100 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/notebook-templates:
+    get:
+      operationId: notebooks.templates
+      tags:
+        - Notebooks
+      summary: List readable notebook templates across active projects
+      parameters:
+        - schema:
+            type: integer
+            exclusiveMinimum: 0
+            example: 100
+          required: false
+          name: limit
+          in: query
+        - schema:
+            type: string
+            example: WyIyMDI1LTAzLTA1VDE0OjAwOjAwWiIsIm5iLTEiXQ
+          required: false
+          name: cursor
+          in: query
+        - schema:
+            type: string
+            description: Search by notebook title, description or project name.
+          required: false
+          description: Search by notebook title, description or project name.
+          name: q
+          in: query
+      responses:
+        '200':
+          description: Readable templates, most recently updated first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/NotebookTemplatePage'
+                required:
+                  - success
+                  - data
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                description: Seconds to wait before retrying.
+                example: '5'
+              required: true
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/projects/{pid}/notebooks:
     get:
       operationId: notebooks.list
@@ -13761,6 +13896,10 @@ paths:
             schema:
               type: object
               properties:
+                is_template:
+                  type: boolean
+                  description: Include this notebook in the template picker. Requires notebook
+                    management access.
                 scheduling_metadata:
                   type:
                     - object
@@ -14847,7 +14986,7 @@ paths:
       operationId: notebooks.copy
       tags:
         - Notebooks
-      summary: Copy notebook code to another project
+      summary: Copy notebook code or create from a template
       description: Creates an independent local notebook from the saved entry file.
         Requires source read access and destination write access. Preserves
         security labels and omits workspace files, history and runtime settings.
@@ -14888,6 +15027,9 @@ paths:
                   type: string
                   pattern: ^proj-[0-9a-z]{16}$
                   example: proj-7h2k9qm4xz7rp3w8
+                from_template:
+                  type: boolean
+                  description: Require an active template. Allows creating in the source project.
                 title:
                   type: string
                   minLength: 1

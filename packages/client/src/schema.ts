@@ -795,6 +795,23 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	'/api/v1/notebook-templates': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		/** List readable notebook templates across active projects */
+		get: operations['notebooks.templates'];
+		put?: never;
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	'/api/v1/projects/{pid}/notebooks': {
 		parameters: {
 			query?: never;
@@ -1128,7 +1145,7 @@ export interface paths {
 		get?: never;
 		put?: never;
 		/**
-		 * Copy notebook code to another project
+		 * Copy notebook code or create from a template
 		 * @description Creates an independent local notebook from the saved entry file. Requires source read access and destination write access. Preserves security labels and omits workspace files, history and runtime settings.
 		 */
 		post: operations['notebooks.copy'];
@@ -4265,11 +4282,25 @@ export interface components {
 				denied_operations: ('create' | 'write' | 'move' | 'copy' | 'delete')[];
 			}[];
 		};
+		NotebookTemplatePage: {
+			items: components['schemas']['NotebookTemplate'][];
+			next_cursor: string | null;
+		};
+		NotebookTemplate: {
+			project_id: string;
+			project_name: string;
+			id: string;
+			title: string;
+			description: string;
+			/** Format: date-time */
+			updated_at: string;
+		};
 		NotebookPage: {
 			items: components['schemas']['SnapshotNotebookEntry'][];
 			next_cursor: string | null;
 		};
 		SnapshotNotebookEntry: {
+			is_template?: boolean;
 			id: string;
 			title: string;
 			description: string;
@@ -4301,6 +4332,7 @@ export interface components {
 			};
 		};
 		NotebookMeta: {
+			is_template?: boolean;
 			scheduling_metadata?: {
 				labels?: {
 					[key: string]: string;
@@ -11396,6 +11428,100 @@ export interface operations {
 			};
 		};
 	};
+	'notebooks.templates': {
+		parameters: {
+			query?: {
+				limit?: number;
+				cursor?: string;
+				/** @description Search by notebook title, description or project name. */
+				q?: string;
+			};
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		requestBody?: never;
+		responses: {
+			/** @description Readable templates, most recently updated first */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data: components['schemas']['NotebookTemplatePage'];
+					};
+				};
+			};
+			/** @description Bad request */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Request body too large */
+			413: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Internal server error */
+			500: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Service unavailable */
+			503: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
 	'notebooks.list': {
 		parameters: {
 			query?: {
@@ -12829,6 +12955,8 @@ export interface operations {
 		requestBody: {
 			content: {
 				'application/json': {
+					/** @description Include this notebook in the template picker. Requires notebook management access. */
+					is_template?: boolean;
 					/** @description Replace scheduling labels and annotations or pass null to clear. Requires project management permission. */
 					scheduling_metadata?: {
 						labels?: {
@@ -13779,6 +13907,8 @@ export interface operations {
 				'application/json': {
 					/** @example proj-7h2k9qm4xz7rp3w8 */
 					destination_project_id: string;
+					/** @description Require an active template. Allows creating in the source project. */
+					from_template?: boolean;
 					title: string;
 				};
 			};

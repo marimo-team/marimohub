@@ -48,6 +48,7 @@ import type {
 
 // Aliases onto the generated client types. Names kept stable so existing web
 // imports (`ProjectSummary`, `NotebookEntry`, ...) continue to work.
+export type NotebookTemplate = components['schemas']['NotebookTemplate'];
 export type ProjectSummary = SnapshotProjectEntry;
 type ProjectListQuery = NonNullable<paths['/api/v1/projects']['get']['parameters']['query']>;
 export type ProjectListFilters = Pick<
