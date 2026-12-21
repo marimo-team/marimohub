@@ -173,9 +173,13 @@ Project members can read project skills, project managers can also read inherite
 skills, and super admins can read deployment skills. Token grants can further
 restrict access.
 
-`access.chat_writable` is true only if you have `integration.manage` and the
-active project integration [allows skill updates from chat](./integrations.md#agent-context).
-It is always false for inherited org and deployment skills. Chat cannot write skills.
+Skills in the same integration share a `revision`. Saving a new configuration
+changes it for every skill, even those you didn’t edit.
+
+Chat can load skills but cannot propose or apply edits. `access.chat_writable`
+reports [eligibility](./integrations.md#chat-updates) only. It requires
+`integration.manage` and an active, opted-in project integration. It is always
+false for org and deployment skills.
 
 ### Ship deployment skills with your images
 

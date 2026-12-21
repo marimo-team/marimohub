@@ -1510,10 +1510,10 @@ for limits, naming rules, and file locations.
 
 ### Chat updates
 
-Project managers can select **Allow skill updates from chat** for each Agent
-context integration. The setting defaults to off, even for copies and overrides.
-It only changes [chat eligibility](./ai.md#chat-skills). Every proposed change
-requires review. Permissions and manual editing stay the same.
+On a project’s **Agent context** integration, managers can select **Allow
+skill updates from chat**. The setting defaults to off, including on copies and
+overrides. It changes [skill eligibility](./ai.md#chat-skills) only. It grants
+no write access and cannot replace approval of each proposed edit.
 
 <!--@include: ./partials/integrations/agent_context.md-->
 

@@ -165,7 +165,7 @@ it('keeps the same chat tools and leaves the opted-in integration unchanged duri
 		const calls = await runTurn();
 		expect(await list()).toEqual(before);
 		expect(JSON.stringify(calls)).not.toMatch(
-			/allow_skill_updates_from_chat|allowSkillUpdatesFromChat|chat_writable/,
+			/allow_skill_updates_from_chat|allowSkillUpdatesFromChat|chat_writable|propose_skill_update/,
 		);
 		return calls[0].tools?.map(({ name }) => name);
 	}

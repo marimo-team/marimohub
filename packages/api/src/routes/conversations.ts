@@ -84,14 +84,18 @@ const SkillSummary = z
 			z.object({ kind: z.literal('agent_context'), id: z.string(), name: z.string() }),
 			z.object({ kind: z.literal('deployment') }),
 		]),
-		revision: z.string().describe('Integration version or deployment manifest digest.'),
+		revision: z
+			.string()
+			.describe(
+				'Version shared by all skills in the integration, or a deployment manifest digest.',
+			),
 		access: z.object({
 			can_read: z.boolean().describe('The caller can read the full skill instructions.'),
 			can_manage: z.boolean().describe('The caller can manage the source integration.'),
 			chat_writable: z
 				.boolean()
 				.describe(
-					'True for opted-in project skills when the caller has integration.manage. Grants no write access.',
+					'Eligibility only. Requires integration.manage and an opted-in project integration.',
 				),
 		}),
 		runtime_requirements: z.array(z.literal('sandbox_directory')),
