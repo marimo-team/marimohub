@@ -929,12 +929,14 @@ export function useSkillOwners(
 			}
 			return owners;
 		},
-		select: (owners) =>
-			new Map(
-				owners
-					.filter((owner) => !owner.inherited || owner.integration !== name)
-					.map((owner) => [owner.skill, owner.integration]),
-			),
+		select: (owners) => {
+			const bySkill = new Map<string, string>();
+			for (const { skill, integration, inherited } of owners) {
+				if (inherited && integration === name) continue;
+				bySkill.set(skill, integration);
+			}
+			return bySkill;
+		},
 	});
 }
 
