@@ -207,8 +207,7 @@ function useDataBrowserPageState() {
 				: ['bucket', 'prefix', 'key', 'version']) {
 				next.delete(name);
 			}
-			// Tables and Query share the tree filter; only Objects has no use for it.
-			if (surface === 'objects') next.delete('q');
+			if (surface === 'objects' || !selectedTableCapability) next.delete('q');
 			return next;
 		});
 	};
@@ -273,6 +272,9 @@ export default function DataBrowserPage() {
 		showQuerySurface,
 		toggleExpanded,
 	} = useDataBrowserPageState();
+	const hasTableMetadata = selectedTableCapability?.available === true;
+	const showTableTree =
+		selectedSurface === 'tables' || (selectedSurface === 'query' && hasTableMetadata);
 
 	return (
 		<Page
@@ -372,7 +374,7 @@ export default function DataBrowserPage() {
 			) : (
 				<div className="grid min-h-0 flex-1 grid-cols-[minmax(18rem,1fr)_minmax(0,2fr)] gap-4 text-sm max-lg:grid-cols-1 max-lg:overflow-y-auto">
 					<div className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-xl border bg-card p-3 max-lg:max-h-[50vh]">
-						{(selectedSurface === 'tables' || selectedSurface === 'query') && (
+						{showTableTree && (
 							<SearchField
 								aria-label="Filter tables"
 								placeholder="Filter tables..."
@@ -388,10 +390,7 @@ export default function DataBrowserPage() {
 									entry={entry}
 									kind={kindsByName.get(entry.kind)}
 									active={entry.id === iid}
-									showTree={
-										entry.id === iid &&
-										(selectedSurface === 'tables' || selectedSurface === 'query')
-									}
+									showTree={showTableTree}
 									query={query}
 									selection={entry.id === iid ? selection : null}
 									isExpanded={isExpanded}
@@ -415,7 +414,7 @@ export default function DataBrowserPage() {
 									integrationId={selected.id}
 									integrationName={selected.name}
 									selection={selection}
-									aiAvailable={capabilities?.data_browser?.ai_query ?? false}
+									aiAvailable={hasTableMetadata && capabilities?.data_browser?.ai_query === true}
 									dialect={querySurface?.dialect === 'postgresql' ? 'postgresql' : 'duckdb'}
 								/>
 							</Suspense>

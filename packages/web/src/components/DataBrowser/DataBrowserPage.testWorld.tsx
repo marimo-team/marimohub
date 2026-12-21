@@ -102,6 +102,7 @@ function makeFetch({
 	capability = { metadata: true, preview: false },
 	querySurface,
 	queryEnabled = querySurface !== undefined,
+	aiQueryEnabled = false,
 	role = 'editor',
 	namespacesDown = false,
 	catalogResponse,
@@ -142,6 +143,7 @@ function makeFetch({
 	capability?: { metadata: boolean; preview: boolean; reason?: string; personalSignIn?: boolean };
 	querySurface?: { available: boolean; reason?: string };
 	queryEnabled?: boolean;
+	aiQueryEnabled?: boolean;
 	role?: 'editor' | 'manager';
 	namespacesDown?: boolean;
 	catalogResponse?: (url: URL) => Response | undefined;
@@ -186,7 +188,7 @@ function makeFetch({
 		const target = new URL(url, 'http://test');
 		if (url.includes('/api/v1/capabilities')) {
 			return ok({
-				data_browser: { available, preview: false, query: queryEnabled },
+				data_browser: { available, preview: false, query: queryEnabled, ai_query: aiQueryEnabled },
 			});
 		}
 		if (url.includes('/api/v1/integrations/kinds')) {
@@ -278,16 +280,24 @@ function makeFetch({
 			return ok({ id: 'user_1', email: 'u@example.test', name: 'U', role: 'member' });
 		}
 		if (url.includes(`/api/v1/projects/${PID}/integrations/${IID}/browse/query/schema`)) {
+			const tables = kind.browse_surfaces.includes('tables')
+				? [
+						{
+							namespace: ['sales'],
+							name: 'orders',
+							columns: [{ name: 'id', type: 'long', nullable: false }],
+						},
+					]
+				: [];
 			return ok({
-				tables: [
-					{
-						namespace: ['sales'],
-						name: 'orders',
-						columns: [{ name: 'id', type: 'long', nullable: false }],
-					},
-				],
+				tables,
 				truncated: { tables: false, columns: false, bytes: false },
-				counts: { tables: 1, discovered_tables: 1, columns: 1, discovery_complete: true },
+				counts: {
+					tables: tables.length,
+					discovered_tables: tables.length,
+					columns: tables.length,
+					discovery_complete: true,
+				},
 			});
 		}
 		if (url.includes(`/api/v1/projects/${PID}/integrations/${IID}/browse/schema`)) {
@@ -309,9 +319,8 @@ function makeFetch({
 		}
 		if (url.includes(`/api/v1/projects/${PID}/integrations/${entry.id}/browse`)) {
 			if (objectFailures.capability) return failed(objectFailures.capability);
-			if (kind.browse_surfaces.includes('objects')) {
-				return ok({
-					surfaces: {
+			const surface = kind.browse_surfaces.includes('objects')
+				? {
 						objects: {
 							provider: objectProvider,
 							root_kind: objectRootKind,
@@ -323,18 +332,19 @@ function makeFetch({
 							versions: true,
 							preview_formats: ['text'],
 						},
-					},
-				});
-			}
+					}
+				: {
+						tables: {
+							available: capability.metadata,
+							preview: capability.preview,
+							...(capability.reason ? { reason: capability.reason } : {}),
+						},
+					};
 			return ok({
 				surfaces: {
-					tables: {
-						available: capability.metadata,
-						preview: capability.preview,
-						...(capability.reason ? { reason: capability.reason } : {}),
-					},
+					...surface,
 					...(capability.personalSignIn && { personal_sign_in: true }),
-					...(querySurface ? { query: querySurface } : {}),
+					...(querySurface && { query: querySurface }),
 				},
 			});
 		}

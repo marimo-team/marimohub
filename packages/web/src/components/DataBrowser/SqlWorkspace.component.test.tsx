@@ -2,7 +2,12 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { ThemeProvider } from '@/context/ThemeContext';
-import { installMatchMedia, renderWithClient, setupUser } from '@/test/render';
+import {
+	installMatchMedia,
+	installRangeClientRects,
+	renderWithClient,
+	setupUser,
+} from '@/test/render';
 import SqlWorkspace from './SqlWorkspace';
 
 const hookMocks = vi.hoisted(() => ({
@@ -56,12 +61,12 @@ function useRunDataQueryMock() {
 	};
 }
 
-function workspaceElement(aiAvailable = false) {
+function workspaceElement(aiAvailable = false, integrationId = 'integration-1') {
 	return (
 		<ThemeProvider>
 			<SqlWorkspace
 				projectId="project-1"
-				integrationId="integration-1"
+				integrationId={integrationId}
 				integrationName="lake"
 				selection={null}
 				aiAvailable={aiAvailable}
@@ -86,10 +91,6 @@ function storeDraft(draft: string) {
 
 beforeEach(() => {
 	installMatchMedia();
-	Object.defineProperty(Range.prototype, 'getClientRects', {
-		configurable: true,
-		value: () => [],
-	});
 	localStorage.clear();
 	hookMocks.useUserQuery.mockReturnValue({ data: { id: 'user-1' } });
 	hookMocks.useDataQuerySchemaQuery.mockReturnValue({
@@ -106,11 +107,11 @@ beforeEach(() => {
 		mutateAsync: hookMocks.generateSql,
 	});
 	hookMocks.loadEditorRuntime.mockResolvedValue(undefined);
+	return installRangeClientRects();
 });
 
 afterEach(() => {
 	localStorage.clear();
-	delete (Range.prototype as Partial<Range>).getClientRects;
 	vi.clearAllMocks();
 	vi.unstubAllGlobals();
 });
@@ -266,6 +267,27 @@ describe('SqlWorkspace', () => {
 
 		expect(await screen.findByRole('button', { name: 'Fullscreen' })).toBeInTheDocument();
 		expect(screen.queryByRole('button', { name: 'Exit fullscreen' })).not.toBeInTheDocument();
+	});
+
+	it('never reuses empty completions or a draft when another integration fails to load', async () => {
+		storeDraft("SELECT * FROM read_csv('s3://lake/data/file.csv');");
+		const view = renderWorkspace();
+		await readyEditorAction('Run');
+		expect(view.container.querySelector('.cm-content')).toHaveTextContent(
+			's3://lake/data/file.csv',
+		);
+
+		hookMocks.useDataQuerySchemaQuery.mockReturnValue({
+			isError: true,
+			error: new Error('Catalog offline'),
+			data: undefined,
+		});
+		view.rerender(workspaceElement(true, 'integration-2'));
+
+		expect(screen.getByText('SQL schema unavailable')).toBeInTheDocument();
+		expect(screen.getByText('Catalog offline')).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: 'Run' })).not.toBeInTheDocument();
+		expect(view.container.querySelector('.cm-content')).not.toBeInTheDocument();
 	});
 
 	it('falls back to the last loaded schema when a refetch errors with no data', async () => {

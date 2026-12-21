@@ -137,6 +137,13 @@ export function setupUser(options: UserEventOptions = {}) {
 	return userEvent.setup({ delay: null, ...options });
 }
 
+export function installRangeClientRects() {
+	Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] });
+	return () => {
+		delete (Range.prototype as Partial<Range>).getClientRects;
+	};
+}
+
 export function installMatchMedia(matches = false): void {
 	vi.stubGlobal('matchMedia', (query: string) => ({
 		matches,

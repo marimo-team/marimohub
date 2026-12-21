@@ -53,13 +53,13 @@ const browsyKind = defineIntegration({
 	brand: { color: '#000000' },
 	schemaVersion: 1,
 	configSchema: z.object({
-		mode: z.enum(['open', 'sandbox_only']).default('open'),
+		mode: z.enum(['open', 'sandbox_only', 'catalog_unavailable']).default('open'),
 		token: zSecret(),
 	}),
 	render: () => ({}),
 	query: {
 		available: (config) =>
-			config.mode === 'open'
+			config.mode !== 'sandbox_only'
 				? { ok: true }
 				: {
 						ok: false,
@@ -69,8 +69,11 @@ const browsyKind = defineIntegration({
 		plan: () => ({ setup: [] }),
 	},
 	browse: {
-		available: (config) =>
-			config.mode === 'open' ? { ok: true } : { ok: false, reason: 'sandbox only' },
+		available: (config) => {
+			if (config.mode === 'catalog_unavailable')
+				return { ok: false, reason: 'Catalog unavailable' };
+			return config.mode === 'open' ? { ok: true } : { ok: false, reason: 'sandbox only' };
+		},
 		// Echo the inputs so route tests can assert round-trips.
 		listNamespaces: async (config, _probe, request) => {
 			namespaceSignal = request.signal;
@@ -519,12 +522,37 @@ describe('Data browser routes', () => {
 		await expectError(await manager('GET', base), 404, 'NOT_FOUND');
 	});
 
-	async function createBrowsable(pid: string, name = 'lake') {
+	function queryApi({
+		service = queryService([]),
+		generateSql,
+		testClickhouse,
+	}: {
+		service?: DataQueryService;
+		generateSql?: () => Promise<string>;
+		testClickhouse?: boolean;
+	} = {}) {
+		const queryDeps = browserDeps(bucket, undefined, service, { testClickhouse });
+		queryDeps.dataBrowser.query = true;
+		const ai = generateSql && {
+			upstreamBaseUrl: 'https://provider.example/v1',
+			model: 'test',
+			signingSecret: 'test',
+			generateSql,
+		};
+		const { request: query } = createTestApi({ bucket, deps: { ...queryDeps, ai } });
+		return { query, integrations: queryDeps.integrations };
+	}
+
+	async function createBrowsable(
+		pid: string,
+		name = 'lake',
+		config: z.input<typeof browsyKind.configSchema> = { token: 'tok' },
+	) {
 		return expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
 				kind: 'browsy',
 				name,
-				config: { token: 'tok' },
+				config,
 			}),
 			'integrations.project.create',
 			201,
@@ -912,18 +940,11 @@ describe('Data browser routes', () => {
 
 	it('logs a server warning when Run SQL is unavailable', async () => {
 		const pid = await createProject();
-		const created = await expectOk(
-			await request('POST', `/projects/${pid}/integrations`, {
-				kind: 'browsy',
-				name: 'blocked-query',
-				config: { mode: 'sandbox_only', token: 'tok' },
-			}),
-			'integrations.project.create',
-			201,
-		);
-		const queryDeps = browserDeps(bucket, undefined, queryService([]));
-		queryDeps.dataBrowser.query = true;
-		const query = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
+		const created = await createBrowsable(pid, 'blocked-query', {
+			mode: 'sandbox_only',
+			token: 'tok',
+		});
+		const { query } = queryApi();
 		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
 		await expectOk(await query('GET', `/projects/${pid}/integrations/${created.id}/browse`));
@@ -1382,9 +1403,7 @@ describe('Data browser routes', () => {
 		const pid = await createProject();
 		const created = await createBrowsable(pid);
 		const executions: DataQueryExecution[] = [];
-		const queryDeps = browserDeps(bucket, undefined, queryService(executions));
-		queryDeps.dataBrowser.query = true;
-		const query = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
+		const { query } = queryApi({ service: queryService(executions) });
 		const sql = "select 'audit-secret-must-not-leak'";
 
 		const response = await query(
@@ -1437,9 +1456,7 @@ describe('Data browser routes', () => {
 		const pid = await createProject();
 		const created = await createBrowsable(pid);
 		const executions: DataQueryExecution[] = [];
-		const queryDeps = browserDeps(bucket, undefined, queryService(executions));
-		queryDeps.dataBrowser.query = true;
-		const query = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
+		const { query } = queryApi({ service: queryService(executions) });
 		const url = `/projects/${pid}/integrations/${created.id}/browse/query`;
 
 		await expectError(await query('POST', url, { sql: '   ' }), 422, 'VALIDATION_ERROR');
@@ -1451,14 +1468,134 @@ describe('Data browser routes', () => {
 		expect(executions).toHaveLength(0);
 	});
 
+	const queryableS3 = {
+		kind: 's3',
+		config: {
+			bucket: 'lake',
+			endpoint_url: 'https://s3.example.com',
+			path_style: true,
+			auth: { method: 'static', access_key_id: 'access', secret_access_key: 'secret' },
+			broker_read_locations: [{ bucket: 'lake', prefix: 'data' }],
+		},
+	};
+
+	it.each([
+		{ ...queryableS3, sql: "SELECT * FROM read_csv('s3://lake/data/file.csv')" },
+		{
+			kind: 'duckdb_http',
+			config: { url: 'https://data.example.com/analytics.duckdb', auth: { method: 'none' } },
+			sql: 'SELECT 1',
+		},
+	])(
+		'returns empty completions and runs SQL without a table catalog for $kind',
+		async ({ kind, config, sql }) => {
+			const pid = await createProject();
+			const created = await expectOk(
+				await request('POST', `/projects/${pid}/integrations`, { kind, name: 'lake', config }),
+				'integrations.project.create',
+				201,
+			);
+			const generateSql = vi.fn(async () => 'SELECT 1');
+			const { query, integrations } = queryApi({ generateSql });
+			const browseNamespaces = vi.spyOn(integrations, 'browseNamespaces');
+			const url = `/projects/${pid}/integrations/${created.id}/browse/query`;
+			const schema = await expectOk(
+				await query('GET', `${url}/schema`),
+				'integrations.project.browse.query-schema',
+			);
+			expect(schema).toEqual({
+				tables: [],
+				truncated: { tables: false, columns: false, bytes: false },
+				counts: { tables: 0, discovered_tables: 0, columns: 0, discovery_complete: true },
+			});
+			const focused = await expectOk(
+				await query('GET', `${url}/schema?focus_namespace=sales&focus_table=orders`),
+				'integrations.project.browse.query-schema',
+			);
+			expect(focused).toEqual(schema);
+			expect(browseNamespaces).not.toHaveBeenCalled();
+			await expectOk(await query('POST', url, { sql }));
+			await expectError(
+				await query('POST', `${url}/generate`, { mode: 'generate', instruction: 'Show rows' }),
+				404,
+				'NOT_FOUND',
+			);
+			expect(generateSql).not.toHaveBeenCalled();
+		},
+	);
+
+	it('requires manager access and enabled SQL even for empty S3 completions', async () => {
+		const pid = await createProject();
+		const created = await expectOk(
+			await request('POST', `/projects/${pid}/integrations`, { ...queryableS3, name: 'lake' }),
+			'integrations.project.create',
+			201,
+		);
+		const integration = `/projects/${pid}/integrations/${created.id}`;
+		const schema = `${integration}/browse/query/schema`;
+		const queryDeps = browserDeps(bucket, undefined, queryService([]));
+		const manager = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
+		await expectError(await manager('GET', schema), 404, 'NOT_FOUND');
+
+		queryDeps.dataBrowser.query = true;
+		await expectOk(await manager('GET', schema));
+		const editor = uid('s3-editor');
+		await expectOk(
+			await manager('POST', `/projects/${pid}/members`, { user_id: editor, role: 'editor' }),
+			201,
+		);
+		const asEditor = createTestApi({ bucket, userId: editor, deps: queryDeps }).request;
+		await expectError(await asEditor('GET', schema), 403, 'FORBIDDEN');
+
+		await expectOk(await manager('PATCH', integration, { enabled: false }));
+		await expectError(await manager('GET', schema), 404, 'NOT_FOUND');
+	});
+
+	it('propagates catalog discovery failures and retries instead of caching empty completions', async () => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid);
+		const { query, integrations } = queryApi();
+		vi.spyOn(integrations, 'browseNamespaces').mockRejectedValueOnce(
+			new UnavailableError('Catalog offline'),
+		);
+		const url = `/projects/${pid}/integrations/${created.id}/browse/query/schema`;
+		await expectError(await query('GET', url), 503, 'SERVICE_UNAVAILABLE');
+		const recovered = await expectOk(
+			await query('GET', url),
+			'integrations.project.browse.query-schema',
+		);
+		expect(recovered.tables.length).toBeGreaterThan(0);
+	});
+
+	it('preserves the SQL blocker when S3 lacks a query endpoint', async () => {
+		const pid = await createProject();
+		const created = await createObjectStore(pid);
+		const { query } = queryApi();
+		const url = `/projects/${pid}/integrations/${created.id}/browse/query/schema`;
+		const error = await expectError(await query('GET', url), 404, 'NOT_FOUND');
+		expect(error.message).toContain('S3 endpoint missing');
+	});
+
+	it('reports an unavailable table catalog even when SQL is enabled', async () => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid, 'lake', {
+			token: 'tok',
+			mode: 'catalog_unavailable',
+		});
+		const { query } = queryApi();
+		const url = `/projects/${pid}/integrations/${created.id}/browse/query/schema`;
+		const error = await expectError(await query('GET', url), 404, 'NOT_FOUND');
+		expect(error.message).toBe('Catalog unavailable');
+	});
+
 	it('caches and coalesces bounded query-schema traversal', async () => {
 		const pid = await createProject();
 		const created = await createBrowsable(pid);
-		const queryDeps = browserDeps(bucket, undefined, queryService([]));
-		queryDeps.dataBrowser.query = true;
-		const browseNamespaces = vi.spyOn(queryDeps.integrations, 'browseNamespaces');
-		const query = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
-		const url = `/projects/${pid}/integrations/${created.id}/browse/query/schema`;
+		const generateSql = vi.fn(async () => 'SELECT 1');
+		const { query, integrations } = queryApi({ generateSql });
+		const browseNamespaces = vi.spyOn(integrations, 'browseNamespaces');
+		const base = `/projects/${pid}/integrations/${created.id}/browse/query`;
+		const url = `${base}/schema`;
 
 		const [first, coalesced] = await Promise.all([query('GET', url), query('GET', url)]);
 		const schema = await expectOk(first, 'integrations.project.browse.query-schema');
@@ -1468,53 +1605,39 @@ describe('Data browser routes', () => {
 		const callsAfterMiss = browseNamespaces.mock.calls.length;
 		expect(callsAfterMiss).toBeGreaterThan(0);
 		await expectOk(await query('GET', url));
+		await expectOk(
+			await query('POST', `${base}/generate`, { mode: 'generate', instruction: 'Show rows' }),
+		);
+		expect(generateSql).toHaveBeenCalledOnce();
 		expect(browseNamespaces).toHaveBeenCalledTimes(callsAfterMiss);
 	});
 
-	it('reports table truncation when namespace traversal reaches its cap', async () => {
+	async function setupCatalogSchema(token: string) {
 		const pid = await createProject();
-		const created = await expectOk(
-			await request('POST', `/projects/${pid}/integrations`, {
-				kind: 'browsy',
-				name: 'many',
-				config: { token: 'many-namespaces' },
-			}),
-			'integrations.project.create',
-			201,
-		);
-		const queryDeps = browserDeps(bucket, undefined, queryService([]));
-		queryDeps.dataBrowser.query = true;
-		const query = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
+		const created = await createBrowsable(pid, 'lake', { token });
+		const { query, integrations } = queryApi();
+		const url = `/projects/${pid}/integrations/${created.id}/browse/query/schema`;
+		return {
+			integrations,
+			loadSchema: async () =>
+				expectOk(await query('GET', url), 'integrations.project.browse.query-schema'),
+		};
+	}
 
-		const schema = await expectOk(
-			await query('GET', `/projects/${pid}/integrations/${created.id}/browse/query/schema`),
-			'integrations.project.browse.query-schema',
-		);
+	it('reports table truncation when namespace traversal reaches its cap', async () => {
+		const { loadSchema } = await setupCatalogSchema('many-namespaces');
+
+		const schema = await loadSchema();
 		expect(schema.truncated.tables).toBe(true);
 	});
 
 	it('returns a truncated schema when traversal exhausts its work budget', async () => {
-		const pid = await createProject();
-		const created = await expectOk(
-			await request('POST', `/projects/${pid}/integrations`, {
-				kind: 'browsy',
-				name: 'deep',
-				config: { token: 'schema-work-limit' },
-			}),
-			'integrations.project.create',
-			201,
-		);
-		const queryDeps = browserDeps(bucket, undefined, queryService([]));
-		queryDeps.dataBrowser.query = true;
-		const browseNamespaces = vi.spyOn(queryDeps.integrations, 'browseNamespaces');
-		const browseTables = vi.spyOn(queryDeps.integrations, 'browseTables');
-		const browseTableSchema = vi.spyOn(queryDeps.integrations, 'browseTableSchema');
-		const query = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
+		const { loadSchema, integrations } = await setupCatalogSchema('schema-work-limit');
+		const browseNamespaces = vi.spyOn(integrations, 'browseNamespaces');
+		const browseTables = vi.spyOn(integrations, 'browseTables');
+		const browseTableSchema = vi.spyOn(integrations, 'browseTableSchema');
 
-		const schema = await expectOk(
-			await query('GET', `/projects/${pid}/integrations/${created.id}/browse/query/schema`),
-			'integrations.project.browse.query-schema',
-		);
+		const schema = await loadSchema();
 
 		expect(schema.tables).toEqual([]);
 		expect(schema.truncated.tables).toBe(true);
@@ -1524,24 +1647,9 @@ describe('Data browser routes', () => {
 	});
 
 	it('preserves repeated-cursor truncation when the final table page reaches the cap', async () => {
-		const pid = await createProject();
-		const created = await expectOk(
-			await request('POST', `/projects/${pid}/integrations`, {
-				kind: 'browsy',
-				name: 'repeated-cursor',
-				config: { token: 'repeated-table-cursor' },
-			}),
-			'integrations.project.create',
-			201,
-		);
-		const queryDeps = browserDeps(bucket, undefined, queryService([]));
-		queryDeps.dataBrowser.query = true;
-		const query = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
+		const { loadSchema } = await setupCatalogSchema('repeated-table-cursor');
 
-		const schema = await expectOk(
-			await query('GET', `/projects/${pid}/integrations/${created.id}/browse/query/schema`),
-			'integrations.project.browse.query-schema',
-		);
+		const schema = await loadSchema();
 
 		expect(schema.tables).toHaveLength(128);
 		expect(schema.truncated.tables).toBe(true);
@@ -1551,24 +1659,9 @@ describe('Data browser routes', () => {
 	});
 
 	it('reports complete discovery counts when the catalog fits the schema bounds', async () => {
-		const pid = await createProject();
-		const created = await expectOk(
-			await request('POST', `/projects/${pid}/integrations`, {
-				kind: 'browsy',
-				name: 'small',
-				config: { token: 'small-catalog' },
-			}),
-			'integrations.project.create',
-			201,
-		);
-		const queryDeps = browserDeps(bucket, undefined, queryService([]));
-		queryDeps.dataBrowser.query = true;
-		const query = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
+		const { loadSchema } = await setupCatalogSchema('small-catalog');
 
-		const schema = await expectOk(
-			await query('GET', `/projects/${pid}/integrations/${created.id}/browse/query/schema`),
-			'integrations.project.browse.query-schema',
-		);
+		const schema = await loadSchema();
 
 		expect(schema.truncated).toEqual({ tables: false, columns: false, bytes: false });
 		expect(schema.counts).toEqual({
@@ -1583,13 +1676,7 @@ describe('Data browser routes', () => {
 		const pid = await createProject();
 		const created = await createBrowsable(pid);
 		const generateSql = vi.fn(async () => 'SELECT 1');
-		const queryDeps = browserDeps(bucket, undefined, queryService([]));
-		queryDeps.dataBrowser.query = true;
-		const query = createTestApi({
-			bucket,
-			userId: ACTOR,
-			deps: { ...queryDeps, ai: { generateSql } as never },
-		}).request;
+		const { query } = queryApi({ generateSql });
 
 		await expectError(
 			await query('POST', `/projects/${pid}/integrations/${created.id}/browse/query/generate`, {
@@ -1607,13 +1694,7 @@ describe('Data browser routes', () => {
 		const pid = await createProject();
 		const created = await createBrowsable(pid);
 		const generateSql = vi.fn(async () => 'SELECT 1; DELETE FROM orders');
-		const queryDeps = browserDeps(bucket, undefined, queryService([]));
-		queryDeps.dataBrowser.query = true;
-		const query = createTestApi({
-			bucket,
-			userId: ACTOR,
-			deps: { ...queryDeps, ai: { generateSql } as never },
-		}).request;
+		const { query } = queryApi({ generateSql });
 
 		await expectError(
 			await query('POST', `/projects/${pid}/integrations/${created.id}/browse/query/generate`, {
@@ -1630,15 +1711,7 @@ describe('Data browser routes', () => {
 		const pid = await createProject();
 		const sql = "SELECT 'a\\';b'";
 		const generateSql = vi.fn(async () => sql);
-		const queryDeps = browserDeps(bucket, undefined, queryService([]), {
-			testClickhouse: true,
-		});
-		queryDeps.dataBrowser.query = true;
-		const query = createTestApi({
-			bucket,
-			userId: ACTOR,
-			deps: { ...queryDeps, ai: { generateSql } as never },
-		}).request;
+		const { query } = queryApi({ generateSql, testClickhouse: true });
 		const created = await expectOk(
 			await query('POST', `/projects/${pid}/integrations`, {
 				kind: 'clickhouse',
@@ -1663,15 +1736,11 @@ describe('Data browser routes', () => {
 		const pid = await createProject();
 		const created = await createBrowsable(pid);
 		const executions: DataQueryExecution[] = [];
-		const queryDeps = browserDeps(
-			bucket,
-			undefined,
-			queryService(executions, async () => {
+		const { query } = queryApi({
+			service: queryService(executions, async () => {
 				throw new Error('password=hunter2');
 			}),
-		);
-		queryDeps.dataBrowser.query = true;
-		const query = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
+		});
 
 		const response = await query(
 			'POST',
@@ -1695,9 +1764,7 @@ describe('Data browser routes', () => {
 			await request('PATCH', `/projects/${pid}/integrations/${created.id}`, { enabled: false }),
 		);
 		const executions: DataQueryExecution[] = [];
-		const queryDeps = browserDeps(bucket, undefined, queryService(executions));
-		queryDeps.dataBrowser.query = true;
-		const query = createTestApi({ bucket, userId: ACTOR, deps: queryDeps }).request;
+		const { query } = queryApi({ service: queryService(executions) });
 
 		await expectError(
 			await query('POST', `/projects/${pid}/integrations/${created.id}/browse/query`, {
