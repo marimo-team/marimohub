@@ -1499,14 +1499,14 @@ together, including instructions and JSON under **Advanced settings**.
 
 ### Import skills
 
-1. Select **Import skills**. Choose a single `SKILL.md`, a skill folder, a
+1. Select **Import skills** and choose a `SKILL.md` file, a skill folder, a
    `skills/` directory, a Claude Code plugin, or a collection of plugins.
 2. Review the source paths and select the skills to import. Unchanged skills
    are skipped. For a conflict, **Rename** the incoming skill or **Replace** the
    copy in this draft. You cannot replace a skill in another integration.
-3. Choose **Import selected**, review the draft, then **Add integration** or
-   **Save changes**. If someone else edited the integration, copy your changes
-   before reopening the latest revision.
+3. Choose **Import selected** to update the draft. Review it, then select
+   **Add integration** or **Save changes**. If someone else edited the
+   integration, copy your changes before reopening the latest revision.
 
 The browser finds `<name>/SKILL.md` under `skills/`, `.agents/skills/`, and
 `.claude/skills/`, including inside nested plugins. A plugin’s

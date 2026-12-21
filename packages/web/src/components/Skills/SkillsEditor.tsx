@@ -1,20 +1,11 @@
 import type { KeyboardEvent, Ref } from 'react';
 import { useImperativeHandle, useState } from 'react';
-import {
-	ArrowLeft,
-	Upload,
-	ChevronRight,
-	Copy,
-	Plus,
-	Search,
-	Trash2,
-	TriangleAlert,
-} from 'lucide-react';
+import { ArrowLeft, ChevronRight, Copy, Plus, Search, Trash2, TriangleAlert } from 'lucide-react';
 import { AssistantMessage } from '@/components/Chat/AssistantMessage';
 import { Button, IconButton, TextField } from '@/components/ui';
 import { filterBySearch } from '@/lib/search';
 import { cn } from '@/lib/utils';
-import { ImportSkillsDialog } from './ImportSkillsDialog';
+import { ImportSkillsButton } from './ImportSkillsDialog';
 import { inspectSkill, renameSkill } from './frontmatter';
 import {
 	MAX_SKILLS,
@@ -33,7 +24,6 @@ interface SkillsEditorProps {
 }
 
 export default function SkillsEditor({ skills, taken, onChange, ref }: SkillsEditorProps) {
-	const [importing, setImporting] = useState(false);
 	const [query, setQuery] = useState('');
 	const [selected, setSelected] = useState<number>();
 	const [returned, setReturned] = useState(false);
@@ -224,26 +214,14 @@ export default function SkillsEditor({ skills, taken, onChange, ref }: SkillsEdi
 				</span>
 				{onChange && (
 					<>
-						<Button
-							className="ml-auto max-sm:px-1.5"
-							type="button"
-							size="sm"
-							onPress={() => setImporting(true)}
-						>
-							<Upload className="size-4" aria-hidden /> Import skills
-						</Button>
-						{importing && (
-							<ImportSkillsDialog
-								skills={skills}
-								taken={taken}
-								onClose={() => setImporting(false)}
-								onImport={(next) => {
-									onChange(next);
-									setQuery('');
-									setImporting(false);
-								}}
-							/>
-						)}
+						<ImportSkillsButton
+							skills={skills}
+							taken={taken}
+							onImport={(next) => {
+								onChange(next);
+								setQuery('');
+							}}
+						/>
 						<Button
 							type="button"
 							size="sm"
