@@ -1491,11 +1491,13 @@ Use `user_id` and `project_id` to authorize the call.
 
 ## Agent context
 
-In **Integrations**, add or edit **Agent context**. Under **Skills**, search by
-name or description and press Enter to open the first match. Choose **New skill**
-to write a skill or **Duplicate** to adapt one. **Preview** renders the Markdown
-body. **All skills** keeps your edits in the draft. Saving applies all changes
-together, including instructions and JSON under **Advanced settings**.
+In **Integrations**, add or edit **Agent context**. Project managers can also
+[manage skills in Chat](./ai.md#chat-skills) without leaving a draft.
+
+Under **Skills**, search by name or description and press Enter to open the
+first match. Choose **New skill** to start from scratch or **Duplicate** to
+adapt a skill. **Preview** renders the Markdown body. **All skills** keeps
+your edits in the draft. Saving applies all edits to the integration together.
 
 ### Restore one skill
 
@@ -1525,11 +1527,11 @@ after a manager restores your access.
 1. Select **Import skills**. Choose a single `SKILL.md`, a skill folder, a
    `skills/` directory, a Claude Code plugin, or a collection of plugins.
 2. Review the source paths and select the skills to import. Unchanged skills
-   are skipped. For a conflict, **Rename** the incoming skill or **Replace** the
-   copy in this draft. You cannot replace a skill in another integration.
-3. Choose **Import selected**, review the draft, then **Add integration** or
-   **Save changes**. If someone else edited the integration, copy your changes
-   before reopening the latest revision.
+   are skipped. Use **Replace** only for a copy in this draft. If another
+   integration or the deployment uses the name, **Rename** the incoming skill.
+3. Choose **Import selected** and review the draft. In Chat, select **Save skills**.
+   In Integrations, select **Add integration** or **Save changes**. If someone
+   else edited the integration, copy your changes before reopening it.
 
 The browser finds `<name>/SKILL.md` under `skills/`, `.agents/skills/`, and
 `.claude/skills/`, including inside nested plugins. A plugin’s

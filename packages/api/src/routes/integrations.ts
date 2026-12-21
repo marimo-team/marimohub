@@ -830,6 +830,7 @@ app.openapi(createIntegration, async (c) => {
 	const integrations = requireIntegrations(deps);
 	await assertProjectRole(deps.services.projects, pid, user, 'integration.manage', deps);
 	const body = c.req.valid('json');
+	await checkDeploymentSkillNames(deps, body.config, () => body);
 	const detail = await integrations.create(pid, body, user.id);
 	// Audit trail (kind/name only — never config). Best-effort; never fail the write.
 	await appendAudit(
@@ -873,7 +874,7 @@ app.openapi(getInheritedSettings, async (c) => {
 async function checkDeploymentSkillNames(
 	deps: ApiDeps,
 	config: Record<string, unknown> | undefined,
-	load: () => Promise<IntegrationDetail>,
+	load: () => Pick<IntegrationDetail, 'kind'> | Promise<IntegrationDetail>,
 ) {
 	const deployed = deps.deploymentSkills;
 	if (!deployed || deployed.length === 0 || !config?.skills) return;
@@ -1108,6 +1109,7 @@ app.openapi(createOrgIntegration, async (c) => {
 		'Requires org-integration.manage',
 	);
 	const body = c.req.valid('json');
+	await checkDeploymentSkillNames(deps, body.config, () => body);
 	const detail = await integrations.create(body, user.id);
 	await appendAudit(
 		deps,

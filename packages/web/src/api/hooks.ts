@@ -1,4 +1,4 @@
-import { isSkillList } from '@/lib/agentSkills';
+import { DEPLOYMENT_SKILL_OWNER, isSkillList } from '@/lib/agentSkills';
 import { asRecord } from '@marimo-hub/core/validation';
 import type { StopTarget } from './sessionStop';
 import { stopSessionSafely } from './sessionStop';
@@ -927,6 +927,7 @@ export function useSkillOwners(
 	entryId: string | undefined,
 	name: string,
 	enabled: boolean,
+	chat?: { deploymentNames: readonly string[] },
 ) {
 	return useQuery({
 		queryKey: [...integrationsListKey(scope), 'skill-owners', entryId],
@@ -936,7 +937,11 @@ export function useSkillOwners(
 		queryFn: async ({ signal }) => {
 			const entries = await listAllIntegrations(scope, signal);
 			const owners: { skill: string; integration: string; inherited: boolean }[] = [];
-			if (entries.find((entry) => entry.id === entryId)?.enabled === false) return owners;
+			const inheritedNames = entries
+				.filter((entry) => entry.scope === 'org')
+				.map((entry) => entry.name);
+			if (entries.find((entry) => entry.id === entryId)?.enabled === false)
+				return { owners, inheritedNames };
 			for (const peer of entries) {
 				if (peer.id === entryId || peer.kind !== 'agent_context' || !peer.enabled || peer.shadowed)
 					continue;
@@ -953,18 +958,24 @@ export function useSkillOwners(
 						owners.push({ skill: skill.name, integration: peer.name, inherited });
 				}
 			}
-			return owners;
+			return { owners, inheritedNames };
 		},
-		select: (owners) =>
-			new Map(
+		select: ({ owners, inheritedNames }) => {
+			const taken = new Map(
 				owners
-					.filter((owner) => !owner.inherited || owner.integration !== name)
+					.filter((owner) => chat || !owner.inherited || owner.integration !== name)
 					.map((owner) => [owner.skill, owner.integration]),
-			),
+			);
+			for (const skill of chat?.deploymentNames ?? []) taken.set(skill, DEPLOYMENT_SKILL_OWNER);
+			return { taken, shadowsInherited: !!chat && !entryId && inheritedNames.includes(name) };
+		},
 	});
 }
 
-export function useCreateIntegration(scope: IntegrationsScope) {
+export function useCreateIntegration(
+	scope: IntegrationsScope,
+	opts?: { suppressErrorToast?: boolean },
+) {
 	return useApiMutation(
 		(body: { kind: string; name: string; config: Record<string, unknown> }) =>
 			apiData(
@@ -976,6 +987,7 @@ export function useCreateIntegration(scope: IntegrationsScope) {
 						}),
 			),
 		() => integrationsInvalidations(scope),
+		opts,
 	);
 }
 

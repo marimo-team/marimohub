@@ -1,7 +1,9 @@
 import { expect, it, vi } from 'vitest';
-import { act, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import type { ChatSkillSummary } from '@/api/conversations';
 import { projectKeys } from '@/api/queryKeys';
+import { agentContext } from '../../../../core/src/services/integrations/kinds/agentContext';
+import { IntegrationRegistry } from '../../../../core/src/services/integrations/registry';
 import { stubApi } from '@/test/apiStub';
 import { jsonError, jsonOk, renderWithClient, setupUser } from '@/test/render';
 import {
@@ -41,23 +43,22 @@ async function openSkills(user: ReturnType<typeof setupUser>) {
 async function openFirstSkill(detail: () => Response | Promise<Response>) {
 	const user = setupUser();
 	const onSelect = vi.fn();
-	const onManage = vi.fn();
-	stubApi({
-		'/api/v1/projects/sales/chat-skills/': detail,
-		'/api/v1/projects/sales/chat-skills': { skills: skills.slice(0, 2) },
-	});
+
+	stubApi(
+		{
+			'/api/v1/projects/sales': { your_role: 'manager' },
+			'/api/v1/integrations/kinds': [kind],
+			'/api/v1/projects/sales/chat-skills/': detail,
+			'/api/v1/projects/sales/chat-skills': { skills: skills.slice(0, 2) },
+		},
+		{ capabilities: { integrations: { available: true } } },
+	);
 	renderWithClient(
-		<SkillPicker
-			pid="sales"
-			transcript={[]}
-			onClose={vi.fn()}
-			onSelect={onSelect}
-			onManage={onManage}
-		/>,
+		<SkillPicker pid="sales" transcript={[]} onClose={vi.fn()} onSelect={onSelect} />,
 	);
 	await user.click(await screen.findByRole('option', { name: /Integration 0/ }));
 	await user.click(screen.getByRole('option', { name: /skill-0/ }));
-	return { user, onSelect, onManage };
+	return { user, onSelect };
 }
 
 it('searches all sources by name or description and reads only the chosen result', async () => {
@@ -197,7 +198,11 @@ it('excludes rejected loads from recents while keeping the last successful load'
 });
 
 it('omits the recent section for failed calls and incomplete tool previews', async () => {
-	stubApi({ '/api/v1/projects/sales/chat-skills': { skills } });
+	stubApi({
+		'/api/v1/projects/sales': { your_role: 'manager' },
+		'/api/v1/integrations/kinds': [kind],
+		'/api/v1/projects/sales/chat-skills': { skills },
+	});
 	const call = {
 		type: 'dynamic-tool' as const,
 		toolName: 'load_agent_skill',
@@ -273,15 +278,14 @@ it('shows loading, retry and empty states independently of chat', async () => {
 });
 
 it('only invokes the supplied selection callback on an explicit action', async () => {
-	const { user, onSelect, onManage } = await openFirstSkill(() =>
+	const { user, onSelect } = await openFirstSkill(() =>
 		jsonOk({ skill: { ...skills[0], content: 'Details' } }),
 	);
 	expect(await screen.findByText('Details')).toBeVisible();
 	expect(onSelect).not.toHaveBeenCalled();
-	expect(screen.getByRole('button', { name: 'Manage integration' })).toBeVisible();
+	expect(screen.getByRole('button', { name: 'Edit' })).toBeVisible();
 	await user.click(screen.getByRole('button', { name: 'Use skill' }));
 	expect(onSelect).toHaveBeenCalledWith(skills[0]);
-	expect(onManage).not.toHaveBeenCalled();
 });
 
 it('restores focus and scroll for both levels and lets the keyboard scroll instructions', async () => {
@@ -348,7 +352,7 @@ it.each([
 	pending.resolve(respond());
 	expect(await screen.findByRole('alert')).toHaveTextContent('unavailable');
 	expect(screen.queryByText(/private/)).toBeNull();
-	expect(screen.queryByRole('button', { name: 'Manage integration' })).toBeNull();
+	expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
 	expect(screen.queryByRole('button', { name: 'Use skill' })).toBeNull();
 	await user.keyboard('{Escape}');
 	expect(screen.getByRole('option', { name: /skill-0/ })).toBeVisible();
@@ -409,7 +413,7 @@ it('ignores a late detail response after opening another skill and uses current 
 	);
 	expect(screen.queryByText('Stale instructions')).toBeNull();
 	expect(screen.getByText('Current instructions')).toBeVisible();
-	expect(screen.queryByRole('button', { name: 'Manage integration' })).toBeNull();
+	expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
 });
 
 it('combines menu and slash pins, removes a chip and restores a failed draft', async () => {
@@ -585,3 +589,484 @@ it('preserves the slash token at the skill limit without sending or looking up a
 	expect(skillResponse).not.toHaveBeenCalled();
 	expect(writes).toEqual([]);
 });
+
+const registry = new IntegrationRegistry();
+registry.register(agentContext);
+const kind = {
+	...registry.describe('agent_context'),
+	secret_sources: { inline: true, references: [] },
+};
+const entry = {
+	id: '0',
+	name: 'team',
+	kind: 'agent_context',
+	scope: 'project',
+	enabled: true,
+	current_version: 1,
+	updated_at: '2026-12-01T00:00:00Z',
+};
+const config = {
+	instructions: 'Keep shared settings',
+	skills: [{ name: 'skill-0', content: 'Original' }],
+};
+const button = (name: string) => screen.findByRole('button', { name });
+
+function managementSetup(
+	options: {
+		role?: string;
+		save?: () => Response | Promise<Response>;
+		afterSave?: () => Response;
+		detail?: typeof config;
+		entries?: (typeof entry)[];
+		catalog?: ChatSkillSummary[];
+		version?: number;
+	} = {},
+) {
+	let role = options.role ?? 'manager';
+	const requests: Request[] = [];
+	const created = { ...entry, id: '1', name: 'guides' };
+	const updated = { ...entry, current_version: 2 };
+	const afterSave = () => {
+		const creating = requests[0].method === 'POST';
+		const target = creating ? created : updated;
+		const skill = {
+			...skills[0],
+			name: 'guide',
+			ref: `project:${target.id}:guide`,
+			revision: String(target.current_version),
+			source: { kind: 'agent_context', id: target.id, name: target.name },
+		};
+		return jsonOk({ skills: [{ ...skills[0], revision: creating ? '1' : '2' }, skill] });
+	};
+	const world = setup({
+		route: saved,
+		projectRole: () => role,
+		skillResponse: (path) =>
+			path.endsWith('/chat-skills')
+				? requests.length > 0
+					? (options.afterSave ?? afterSave)()
+					: jsonOk({ skills: options.catalog ?? [skills[0]] })
+				: jsonOk({ skill: { ...skills[0], content: 'Original' } }),
+		integrationResponse: (request) => {
+			if (request.method !== 'GET') {
+				requests.push(request);
+				return options.save?.() ?? jsonOk(request.method === 'POST' ? created : updated);
+			}
+			if (request.url.includes('/kinds')) return jsonOk([kind]);
+			if (request.url.endsWith('/inherited-settings'))
+				return jsonOk({ kind: 'agent_context', skills: [] });
+			if (request.url.endsWith('/0'))
+				return jsonOk({
+					...entry,
+					current_version: options.version ?? 1,
+					config: options.detail ?? config,
+				});
+			return jsonOk({
+				items: options.entries ?? [
+					entry,
+					{ ...entry, scope: 'org', name: 'inherited', id: 'org', shadowed: true },
+				],
+				next_cursor: null,
+			});
+		},
+	});
+	return {
+		...world,
+		requests,
+		revoke: () => {
+			role = 'editor';
+		},
+	};
+}
+
+async function importGuide() {
+	const content = '---\nname: guide\ndescription: Guide\n---\n# Guide';
+	const file = Object.defineProperty(new File([content], 'SKILL.md'), 'arrayBuffer', {
+		value: async () => new TextEncoder().encode(content).buffer,
+	});
+	fireEvent.change(await screen.findByLabelText('Skill file'), { target: { files: [file] } });
+
+	return content;
+}
+
+it('imports into a new integration and offers one-click use without sending or losing the draft', async () => {
+	const { user, writes, requests } = managementSetup();
+	await screen.findByText('Persisted project findings');
+	await user.type(textbox(), 'Review /skill-0');
+	await user.click(await screen.findByRole('option', { name: /skill-0/ }));
+	await user.upload(
+		screen.getByLabelText('Choose attachments'),
+		new File(['a,b'], 'sales.csv', { type: 'text/csv' }),
+	);
+	await button('Preview sales.csv');
+	await openSkills(user);
+	await user.click(await button('Import skills'));
+	await user.click(await button('New integration'));
+	const content = await importGuide();
+	await user.click(await button('Import selected (1)'));
+	await user.type(await screen.findByLabelText('Integration name'), 'guides');
+	expect(screen.getByText(/everyone in this project/)).toBeVisible();
+	await user.click(await button('Save skills'));
+	const use = await button('Use guide');
+	expect(requests).toHaveLength(1);
+	expect(requests[0].method).toBe('POST');
+	expect(await requests[0].json()).toMatchObject({
+		kind: 'agent_context',
+		name: 'guides',
+		config: { skills: [{ name: 'guide', content }] },
+	});
+	await waitFor(() => expect(screen.getByRole('textbox', { name: 'Search skills' })).toHaveFocus());
+	await user.click(use);
+	expect(textbox()).toHaveValue('Review ');
+	expect(await button('Remove skill skill-0')).toBeVisible();
+	expect(await button('Remove skill guide')).toBeVisible();
+	expect(await button('Preview sales.csv')).toBeVisible();
+	expect(screen.getByText('Persisted project findings')).toBeVisible();
+	expect(writes).toEqual([]);
+});
+
+it.each(['conflict', 'denial'] as const)(
+	'preserves edits and conversation on %s and cancellation',
+	async (reason) => {
+		const { user, writes, requests, revoke } = managementSetup({
+			save: () => jsonError('PRECONDITION_FAILED', 'Concurrent update', 412),
+			afterSave: () => jsonOk({ skills: [skills[0]] }),
+		});
+		await screen.findByText('Persisted project findings');
+		await user.type(textbox(), 'Unsent message');
+		await editFirst(user);
+		const markdown = await screen.findByLabelText('SKILL.md');
+		await user.type(markdown, ' draft');
+		if (reason === 'denial') revoke();
+		await user.click(await button('Save skills'));
+		if (reason === 'denial') {
+			expect(await screen.findByText(/Could not confirm permission/)).toBeVisible();
+			expect(requests).toHaveLength(0);
+		} else {
+			expect(await screen.findByText(/changed while you were editing/)).toBeVisible();
+			expect(requests[0].headers.get('if-match')).toBe(JSON.stringify(entry.updated_at));
+			expect(await requests[0].json()).toMatchObject({
+				config: { ...config, skills: [{ name: 'skill-0', content: 'Original draft' }] },
+			});
+			expect(await button('Save skills')).toBeDisabled();
+		}
+		expect(markdown).toHaveValue('Original draft');
+		await user.click(await button('Cancel'));
+		await user.click(await button('Discard changes'));
+		await user.click(await button('Close'));
+		expect(textbox()).toHaveValue('Unsent message');
+		expect(screen.getByText('Persisted project findings')).toBeVisible();
+		expect(writes).toEqual([]);
+	},
+);
+
+it('creates a skill in a project integration without replacing its settings or sending', async () => {
+	const { user, requests, writes } = managementSetup();
+	await screen.findByText('Persisted project findings');
+	await openSkills(user);
+	await user.click(await button('New skill'));
+	const team = await button('team');
+	expect(screen.queryByRole('button', { name: 'inherited' })).toBeNull();
+	await user.click(team);
+	const name = await screen.findByLabelText('Skill name');
+	await user.clear(name);
+	await user.type(name, 'guide');
+	await user.type(screen.getByLabelText('SKILL.md'), 'Keep it short.');
+	await user.click(await button('Save skills'));
+	await button('Use guide');
+	expect(requests[0].method).toBe('PATCH');
+	expect(await requests[0].json()).toMatchObject({
+		config: {
+			...config,
+			skills: [
+				...config.skills,
+				{ name: 'guide', content: expect.stringContaining('Keep it short.') },
+			],
+		},
+	});
+	expect(writes).toEqual([]);
+});
+
+async function editFirst(user: ReturnType<typeof setupUser>) {
+	await openSkills(user);
+	await user.click(await screen.findByRole('option', { name: /Integration 0/ }));
+	await user.click(await screen.findByRole('option', { name: /skill-0/ }));
+	await user.click(await button('Edit'));
+}
+
+async function saveFirstEdit(user: ReturnType<typeof setupUser>) {
+	await editFirst(user);
+	await user.type(await screen.findByLabelText('SKILL.md'), ' draft');
+	await user.click(await button('Save skills'));
+}
+
+it('keeps manual management hidden for an editor even with stale catalog permissions', async () => {
+	const { user } = managementSetup({ role: 'editor' });
+	await openSkills(user);
+	await screen.findByRole('option', { name: /Integration 0/ });
+	for (const name of ['New skill', 'Import skills', 'Manage skills'])
+		expect(screen.queryByRole('button', { name })).toBeNull();
+	await user.click(screen.getByRole('option', { name: /Integration 0/ }));
+	await user.click(await screen.findByRole('option', { name: /skill-0/ }));
+	await button('Use skill');
+	expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+});
+
+it('does not edit a newer integration version than the instructions just reviewed', async () => {
+	const { user, requests } = managementSetup({ version: 2 });
+	await editFirst(user);
+	expect(await screen.findByRole('alert')).toHaveTextContent(/changed/);
+	expect(screen.queryByLabelText('SKILL.md')).toBeNull();
+	expect(requests).toHaveLength(0);
+});
+
+it('keeps a new integration draft when the first project source appears in the background', async () => {
+	const { client, user } = managementSetup({ entries: [] });
+	await openSkills(user);
+	await user.click(await button('New skill'));
+	await user.type(await screen.findByLabelText('Integration name'), 'mine');
+	await act(async () => {
+		client.setQueryData(projectKeys.integrations('sales'), [entry]);
+	});
+	await screen.findByText(/everyone in this project/);
+	expect(screen.getByLabelText('Integration name')).toHaveValue('mine');
+});
+
+it('explains a full integration instead of opening a nonexistent new skill', async () => {
+	const detail = {
+		...config,
+		skills: skills.slice(0, 16).map(({ name }) => ({ name, content: 'Body' })),
+	};
+	const { user, requests } = managementSetup({ detail });
+	await openSkills(user);
+	await user.click(await button('New skill'));
+	await user.click(await button('team'));
+	expect(await screen.findByRole('alert')).toHaveTextContent(/16 skills/);
+	expect(requests).toHaveLength(0);
+});
+
+it('holds the dialog open during save and retains the draft for retry after a server failure', async () => {
+	const failure = deferred<Response>();
+	const save = vi
+		.fn()
+		.mockReturnValueOnce(failure.promise)
+		.mockImplementation(() => jsonOk({ ...entry, current_version: 2 }));
+	const { user, requests } = managementSetup({
+		save,
+		afterSave: () => jsonOk({ skills: [{ ...skills[0], revision: '2' }] }),
+	});
+	await saveFirstEdit(user);
+	await waitFor(() => expect(requests).toHaveLength(1));
+	expect(await button('Close')).toBeDisabled();
+	await user.keyboard('{Escape}');
+	expect(screen.queryByText('Discard unsaved changes?')).toBeNull();
+	failure.resolve(jsonError('INTERNAL_ERROR', 'Private server details', 500));
+	expect(await screen.findByRole('alert')).toHaveTextContent(/Could not save/);
+	expect(screen.getByLabelText('SKILL.md')).toHaveValue('Original draft');
+	await user.click(await button('Save skills'));
+	await button('Use skill-0');
+	expect(requests).toHaveLength(2);
+});
+
+it('rejects a server denial after the role check without exposing diagnostics', async () => {
+	const { user, requests } = managementSetup({
+		save: () => jsonError('FORBIDDEN', 'Private details', 403),
+	});
+	await saveFirstEdit(user);
+	expect(await screen.findByRole('alert')).toHaveTextContent(/permission/);
+	expect(screen.queryByText(/Private details/)).toBeNull();
+	expect(screen.getByLabelText('SKILL.md')).toHaveValue('Original draft');
+	expect(requests).toHaveLength(1);
+});
+
+it.each(['different source', 'newer revision'] as const)(
+	'never suggests a same-name skill from a %s',
+	async (reason) => {
+		const other =
+			reason === 'different source'
+				? {
+						...skills[0],
+						ref: 'project:other:skill-0',
+						source: { kind: 'agent_context', id: 'other', name: 'Other' },
+						revision: '2',
+					}
+				: { ...skills[0], revision: '3' };
+		const { user } = managementSetup({ afterSave: () => jsonOk({ skills: [other] }) });
+		await saveFirstEdit(user);
+		await screen.findByRole('option', { name: /Project 1/ });
+		expect(screen.queryByRole('button', { name: 'Use skill-0' })).toBeNull();
+	},
+);
+
+it('refreshes a selected revision only on explicit use after a failed catalog refresh', async () => {
+	const afterSave = vi
+		.fn()
+		.mockImplementationOnce(() => jsonError('UNAVAILABLE', 'Unavailable', 503))
+		.mockImplementation(() => jsonOk({ skills: [{ ...skills[0], revision: '2' }] }));
+	const { user, writes } = managementSetup({ afterSave });
+	await pinFirst(user);
+	await saveFirstEdit(user);
+	await user.click(await button('Try again'));
+	await user.click(await button('Use skill-0'));
+	expect(textbox()).toHaveValue('Review this');
+	expect(writes).toEqual([]);
+	expect(screen.queryByText(/Remove the selected skill/)).toBeNull();
+	await user.click(await button('Send message'));
+	await waitFor(() =>
+		expect(writes[0]?.body).toMatchObject({
+			selections: { skills: [{ name: 'skill-0', revision: '2' }] },
+		}),
+	);
+});
+
+it('keeps the proposed skill after a duplicate integration name and accepts a corrected name', async () => {
+	const save = vi
+		.fn()
+		.mockImplementationOnce(() =>
+			jsonError(
+				'VALIDATION_ERROR',
+				'An integration named "team" already exists in this project.',
+				422,
+			),
+		)
+		.mockImplementation(() => jsonOk({ ...entry, id: '1' }));
+	const { user, requests, writes } = managementSetup({ save });
+	await pinFirst(user);
+	await openSkills(user);
+	await user.click(await button('New skill'));
+	await user.click(await button('New integration'));
+	const name = await screen.findByLabelText('Integration name');
+	await user.type(name, 'team');
+	const skill = await screen.findByLabelText('Skill name');
+	await user.clear(skill);
+	await user.type(skill, 'guide');
+	await user.click(await button('Save skills'));
+	expect(await screen.findByRole('alert')).toHaveTextContent(/already exists in this project/);
+	expect(skill).toHaveValue('guide');
+	await user.clear(name);
+	await user.type(name, 'guides');
+	await user.click(await button('Save skills'));
+	await user.click(await button('Use guide'));
+	expect(requests).toHaveLength(2);
+	expect(await requests[1].json()).toMatchObject({
+		name: 'guides',
+		config: { skills: [{ name: 'guide' }] },
+	});
+	expect(textbox()).toHaveValue('Review this');
+	expect(await button('Remove skill skill-0')).toBeVisible();
+	expect(writes).toEqual([]);
+});
+
+it('blocks a deployment skill in the importer even when the user cannot read it', async () => {
+	const deployment: ChatSkillSummary = {
+		...skills[0],
+		scope: 'deployment',
+		source: { kind: 'deployment' },
+		name: 'guide',
+		ref: 'deployment:guide',
+		access: { can_manage: false, can_read: false, chat_writable: false },
+	};
+	const { user, requests } = managementSetup({ catalog: [skills[0], deployment] });
+	await openSkills(user);
+	await user.click(await button('Import skills'));
+	await user.click(await button('New integration'));
+	await importGuide();
+	expect(await screen.findByText(/deployment already provides/i)).toBeVisible();
+	expect(await button('Import selected (0)')).toBeDisabled();
+	expect(requests).toEqual([]);
+});
+
+it.each(['agent_context', 'custom_env'])(
+	'prevents shadowing an inherited %s from Chat',
+	async (kind) => {
+		const inherited = { ...entry, scope: 'org', id: 'org', kind, name: 'analytics' };
+		const entries = kind === 'agent_context' ? [entry, inherited] : [entry];
+		const { user, requests } = managementSetup({ entries });
+		await openSkills(user);
+		await user.click(await button('New skill'));
+		await user.click(await button('New integration'));
+		const name = await screen.findByLabelText('Integration name');
+		await user.type(name, 'analytics');
+		// An org integration can appear after the editor opens.
+		if (kind === 'custom_env') entries.push(inherited);
+		await user.click(await button('Save skills'));
+		await waitFor(() => expect(name).toHaveAccessibleDescription(/inherited integration/));
+		expect(requests).toEqual([]);
+		await user.clear(name);
+		await user.type(name, 'guides');
+		expect(name).toBeValid();
+		expect(screen.getByLabelText('Skill name')).toHaveValue('new-skill');
+	},
+);
+
+async function pinFirst(user: ReturnType<typeof setupUser>) {
+	await screen.findByText('Persisted project findings');
+	await user.type(textbox(), 'Review /skill-0');
+	await user.click(await screen.findByRole('option', { name: /skill-0/ }));
+	await user.type(textbox(), 'this');
+}
+
+it('sends the new revision of an unchanged selection alongside a sibling imported into its integration', async () => {
+	const { user, writes } = managementSetup();
+	await pinFirst(user);
+	await openSkills(user);
+	await user.click(await button('Import skills'));
+	await user.click(await button('team'));
+	await importGuide();
+	await user.click(await button('Import selected (1)'));
+	await user.click(await button('Save skills'));
+	await user.click(await button('Use guide'));
+	expect(writes).toEqual([]);
+	await user.click(await button('Send message'));
+	await waitFor(() =>
+		expect(writes[0]?.body).toEqual({
+			content: 'Review this',
+			selections: {
+				skills: [
+					{ ref: skills[0].ref, name: 'skill-0', revision: '2' },
+					{ ref: 'project:0:guide', name: 'guide', revision: '2' },
+				],
+			},
+		}),
+	);
+});
+
+it.each(['changed', 'removed', 'older pin'] as const)(
+	'requires review for a %s selection after saving',
+	async (reason) => {
+		const { user, writes } = managementSetup({
+			version: reason === 'older pin' ? 2 : 1,
+			save: () => jsonOk({ ...entry, current_version: reason === 'older pin' ? 3 : 2 }),
+			afterSave: () =>
+				jsonOk({
+					skills:
+						reason === 'removed'
+							? []
+							: [{ ...skills[0], revision: reason === 'older pin' ? '3' : '2' }],
+				}),
+		});
+		await pinFirst(user);
+		if (reason === 'older pin') {
+			await openSkills(user);
+			await user.click(await button('New skill'));
+			await user.click(await button('team'));
+			await screen.findByLabelText('Skill name');
+		} else {
+			await editFirst(user);
+			const field = await screen.findByLabelText('SKILL.md');
+			if (reason === 'changed') await user.type(field, ' draft');
+			else {
+				await user.click(await button('Remove skill'));
+				await user.click(await button('Remove'));
+			}
+		}
+		await user.click(await button('Save skills'));
+		await screen.findByRole('dialog', { name: 'Skills' });
+		await user.click(await button('Close'));
+		const stale = await button('Remove skill skill-0 (changed or unavailable)');
+		expect(await button('Send message')).toBeDisabled();
+		expect(writes).toEqual([]);
+		await user.click(stale);
+		expect(await button('Send message')).toBeEnabled();
+	},
+);

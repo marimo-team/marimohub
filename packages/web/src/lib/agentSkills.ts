@@ -5,6 +5,14 @@ export interface Skill {
 	content: string;
 }
 
+export interface SavedSkills {
+	integrationId: string;
+	revision: string;
+	changed: string[];
+	baseline?: string;
+	unchanged: string[];
+}
+
 export function isSkillList(value: unknown): value is Skill[] {
 	return (
 		Array.isArray(value) &&
@@ -15,6 +23,8 @@ export function isSkillList(value: unknown): value is Skill[] {
 	);
 }
 
+// Integration names are lowercase, so this owner cannot alias an integration.
+export const DEPLOYMENT_SKILL_OWNER = 'Deployment';
 const MAX_NAME_LENGTH = 64;
 export const MAX_SKILLS = 16;
 export const MAX_SKILL_BYTES = 64 * 1024;
@@ -33,6 +43,8 @@ export function skillErrors(skills: readonly Skill[], taken?: ReadonlyMap<string
 			errors[`${path}.name`] = `Use 1–${MAX_NAME_LENGTH} lowercase letters, digits or hyphens.`;
 		} else if (name === 'marimo-pair') {
 			errors[`${path}.name`] = 'marimo-pair is reserved by the sandbox.';
+		} else if (taken?.get(name) === DEPLOYMENT_SKILL_OWNER) {
+			errors[`${path}.name`] = 'The deployment already provides this skill. Choose another name.';
 		} else if (taken?.has(name)) {
 			errors[`${path}.name`] = `The “${taken.get(name)}” integration already uses this skill name.`;
 		} else if (skills.some((other, i) => i !== index && other.name === name)) {
@@ -58,4 +70,8 @@ export function nextSkillName(
 		name = base.slice(0, MAX_NAME_LENGTH - suffix.length) + suffix;
 	}
 	return name;
+}
+
+export function newSkill(name: string): Skill {
+	return { name, content: `---\nname: ${name}\ndescription: ""\n---\n\n` };
 }

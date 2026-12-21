@@ -35,6 +35,8 @@ export function ContextPicker({
 	groups,
 	recent,
 	status,
+	actions,
+	suggestions,
 	renderDetails,
 	onClose,
 }: {
@@ -42,6 +44,8 @@ export function ContextPicker({
 	groups: ContextGroup[];
 	recent: ContextItem[];
 	status?: ReactNode;
+	actions?: ReactNode;
+	suggestions?: ReactNode;
 	renderDetails: (id: string) => ReactNode;
 	onClose: () => void;
 }) {
@@ -214,6 +218,7 @@ export function ContextPicker({
 										</IconButton>
 									)}
 								</TextField>
+								{!query && !group && suggestions}
 								<ListBox
 									ref={list}
 									aria-label={title}
@@ -238,6 +243,7 @@ export function ContextPicker({
 						</div>
 					</>
 				)}
+				{!itemId && actions}
 			</div>
 		</DialogModal>
 	);

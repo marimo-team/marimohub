@@ -119,6 +119,8 @@ export function setup(
 	options: {
 		route?: string;
 		listFails?: boolean;
+		integrationResponse?: (request: Request) => Response | Promise<Response>;
+		projectRole?: () => string;
 		skillResponse?: (path: string) => Response | Promise<Response>;
 		detailResponse?: Promise<Response> | Response | ((cid: string) => Response | Promise<Response>);
 		conversations?: { id: string; title: string }[];
@@ -144,6 +146,8 @@ export function setup(
 					? input
 					: new Request(new URL(String(input), window.location.origin), init);
 			const path = new URL(request.url).pathname;
+			if (path.includes('/integrations') && options.integrationResponse)
+				return options.integrationResponse(request);
 			if (request.method === 'GET' && path.endsWith('/stream'))
 				return options.reconnectResponse?.() ?? new Response(null, { status: 204 });
 			if (request.method !== 'GET') {
@@ -187,7 +191,13 @@ export function setup(
 			}
 			if (path === '/api/v1/me') return jsonOk({ id: 'user-1', name: 'Ada Lovelace' });
 			if (path.endsWith('/capabilities'))
-				return jsonOk(makeCapabilities({ chat: { available: true }, jobs: { available: true } }));
+				return jsonOk(
+					makeCapabilities({
+						integrations: { available: !!options.integrationResponse },
+						chat: { available: true },
+						jobs: { available: true },
+					}),
+				);
 			if (path.includes('/chat-skills') && options.skillResponse)
 				return options.skillResponse(path);
 			if (path.endsWith('/chat-permissions')) return jsonOk({ grants: [] });
@@ -223,7 +233,7 @@ export function setup(
 				id: path.split('/').at(-1),
 				name: path.includes('finance') ? 'Finance' : 'Sales',
 				description: '',
-				your_role: 'manager',
+				your_role: options.projectRole?.() ?? 'manager',
 			});
 		}),
 	);

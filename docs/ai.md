@@ -153,10 +153,23 @@ field for the model. Other OpenAI-compatible endpoints receive `max_tokens`.
 
 ### Chat skills
 
-To request a skill for one message, choose **+ (Add context) → Skills**, open
-a result and select **Use skill**. Or type `/` in the composer, use the arrow
-keys and press Enter. Escape keeps the text. Add up to 16 skills and click
-any chip to remove it.
+Choose **+ (Add context) → Skills**, open a result and select **Use skill**.
+Or type `/`, use the arrow keys and press Enter. Escape keeps the text.
+Select up to 16 skills per message. Click a chip to remove it.
+
+Project managers can choose **New skill**, [**Import skills**](./integrations.md#import-skills)
+or **Manage skills** in the picker. Choose an active project **Agent context**
+integration or create one with a name unused by any project or org integration.
+To edit a project skill, open it and select **Edit**. Org and deployment
+skills are read-only here.
+
+**Save skills** applies changes to the whole project on the next chat turn
+and in new sandboxes. The picker reopens with your draft and files intact.
+Select **Use** to add a new or edited skill without sending.
+
+Chat refreshes unchanged selections that matched the version you opened.
+Before sending, remove or reselect any flagged skills that changed, were
+removed or were already out of date.
 
 **Requested** shows your selections. **Loaded** includes skills the assistant
 discovered on its own. **Recently used** lists up to three loaded skills.
@@ -168,9 +181,9 @@ If delivery is uncertain, chat checks the saved conversation. When no new
 message appears, **Restore draft** puts the text, files and skills back in
 an empty composer without sending. Check the conversation before resending.
 
-Remove or reselect changed or missing skills. If the instructions exceed
-the context limit, send a new message with fewer skills. Chat keeps rejected
-requests in the transcript and excludes them from unrelated follow-ups.
+If the instructions exceed the context limit, send a new message with fewer
+skills. Chat keeps rejected requests in the transcript and excludes them
+from unrelated follow-ups.
 
 Each turn combines [project and org skills](./surfaces.md#shared-instructions-and-skills)
 with [deployment skills](#ship-deployment-skills-with-your-images). The model sees
@@ -195,7 +208,8 @@ When `access.can_read` is true, pass the returned `ref` to
 The server rechecks permissions and clearance after loading integrations.
 Project members can read project skills, project managers can also read
 inherited skills, and super admins can read deployment skills. Token grants
-can further restrict access. Chat cannot edit skills.
+can further restrict access. Manual edits require `integration.manage` and
+do not grant the assistant permission to edit skills.
 
 ### Ship deployment skills with your images
 

@@ -1,4 +1,5 @@
 import type { ChatSkillPin } from '@marimo-hub/core/chat';
+import type { SavedSkills } from '@/lib/agentSkills';
 import { CHAT_LIMITS } from '@marimo-hub/core/chat/limits';
 import { CHAT_FILE_COUNT } from '@marimo-hub/core/chat/attachments';
 import { attachmentLimitMessage, emptyDraft, readChatFile } from '@/lib/chatFiles';
@@ -53,7 +54,7 @@ export function useProjectChatController(pid: string) {
 	const decide = useDecidePermission(pid);
 	const update = useUpdateConversation(pid);
 	const dismiss = useDismissContinuation(pid);
-	const [messageDraft, setMessage] = useState(emptyDraft);
+	const [messageDraft, setMessage] = useState<ChatDraft & { review?: ChatSkillPin[] }>(emptyDraft);
 	const { text: draft, attachments, skills } = messageDraft;
 	const setDraft = (text: string) => setMessage((current) => ({ ...current, text }));
 
@@ -158,7 +159,9 @@ export function useProjectChatController(pid: string) {
 	);
 	const conversations = list.data?.conversations ?? [];
 	const home = !cid || (chat.ready && messages.length === 0 && !busy);
-	const canSubmit = !reading && (canSend || canQueue);
+	// Reselecting a skill replaces its pin, clearing review for that selection only.
+	const review = skills.filter((pin) => messageDraft.review?.includes(pin));
+	const canSubmit = review.length === 0 && !reading && (canSend || canQueue);
 	const addFiles = async (files: File[]) => {
 		if (files.length === 0 || fileRead.current) return;
 		if (files.length + attachments.length > CHAT_FILE_COUNT) {
@@ -324,19 +327,38 @@ export function useProjectChatController(pid: string) {
 		draft,
 		setDraft,
 		skills,
+		review,
+		skillsSaved: (saved: SavedSkills, refs: ReadonlySet<string>) => {
+			setMessage((current) => {
+				const review: ChatSkillPin[] = [];
+				const skills = current.skills.map((pin) => {
+					if (!current.review?.includes(pin)) {
+						if (!refs.has(pin.ref)) return pin;
+						if (pin.revision === saved.baseline && saved.unchanged.includes(pin.name))
+							return { ...pin, revision: saved.revision };
+					}
+					review.push(pin);
+					return pin;
+				});
+				return { ...current, skills, review };
+			});
+		},
 		addSkill: ({ name, ref, revision }: ChatSkillPin) => {
-			if (skills.length >= CHAT_LIMITS.skillsPerTurn) {
+			const selected = skills.find((skill) => skill.name === name);
+			if (!selected && skills.length >= CHAT_LIMITS.skillsPerTurn) {
 				setError(`Select up to ${CHAT_LIMITS.skillsPerTurn} skills per message.`);
 				return;
 			}
-			if (skills.some((skill) => skill.name === name)) {
+			if (selected && (selected.ref !== ref || selected.revision === revision)) {
 				setError('Remove the selected skill before selecting it again.');
 				return;
 			}
 			setError(null);
 			setMessage((current) => ({
 				...current,
-				skills: [...current.skills, { name, ref, revision }],
+				skills: selected
+					? current.skills.map((skill) => (skill.ref === ref ? { name, ref, revision } : skill))
+					: [...current.skills, { name, ref, revision }],
 			}));
 			requestAnimationFrame(() => composer.current?.focus());
 		},
@@ -357,9 +379,11 @@ export function useProjectChatController(pid: string) {
 			})),
 		skillIssue,
 		error:
-			skillIssue && error?.assistantId === last?.id
-				? null
-				: (error?.message ?? (skillIssue ? null : conversation?.last_error)),
+			review.length > 0
+				? 'Remove or reselect changed skills before sending.'
+				: skillIssue && error?.assistantId === last?.id
+					? null
+					: (error?.message ?? (skillIssue ? null : conversation?.last_error)),
 		composer,
 		transcript,
 		scroll,
