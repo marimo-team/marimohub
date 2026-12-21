@@ -122,10 +122,8 @@ After route authorization the parent calls the AWS SDK default provider for each
 checks expiration, and signs with SigV4. The worker starts with an empty environment.
 Provider errors and S3 error documents stay out of the worker and query results.
 
-Direct S3 queries support exact Parquet, CSV, JSON, JSONL, and NDJSON paths. Use
-`read_json_auto` for arrays and newline-delimited records. The broker denies S3 globs
-because they require list requests at the bucket root. The broker permits only `GET` and `HEAD`, and the worker runs
-the statement in a read-only transaction.
+Use exact Parquet, CSV, JSON, JSONL, or NDJSON paths. Globs require bucket listings,
+which the broker denies. Queries run in a read-only transaction with only `GET` and `HEAD`.
 
 ## Broker policy
 
@@ -199,16 +197,15 @@ never contain URLs, capability IDs, or credentials.
 
 ## Extensions
 
-The runtime packages signed DuckDB 1.4.3 Wasm extensions for `iceberg`, `httpfs`, `parquet`,
-`json`, and `avro`. The worker loads these files from the local package and checks their SHA-256 digests. It
-advertises guarded HTTP only after all five extensions load during initialization. A checked-in
-manifest binds their origin and hashes to the pinned DuckDB-Wasm and embedded DuckDB versions. A
-drift test checks the package pin, engine badge, and packaged bytes.
+The [manifest](../packages/duckdb-wasm-runtime/src/extensionManifest.ts) pins each signed
+Wasm asset to its DuckDB release, origin, and SHA-256 digest. Startup checks the guarded
+extensions before offering SQL. The worker verifies the local bytes again and explicitly loads
+`httpfs`, `parquet`, `json`, `avro`, and `iceberg` before advertising guarded HTTP.
+Automatic installation, automatic loading, and community extensions stay disabled.
 
-Automatic extension installation, automatic extension loading, and community extensions remain disabled.
-The extension-download origin accepts only manifest entries. The [JSON asset](https://extensions.duckdb.org/v1.4.3/wasm_eh/json.duckdb_extension.wasm)
-was verified against DuckDB v1.4.3’s first official public key in `extension_helper.cpp` using
-the two-level SHA-256 signature check in `extension_load.cpp`.
+The [JSON asset](https://extensions.duckdb.org/v1.4.3/wasm_eh/json.duckdb_extension.wasm)
+passed DuckDB v1.4.3’s two-level SHA-256 signature check in `extension_load.cpp`
+with the first official key in `extension_helper.cpp`.
 
 ## Tests
 

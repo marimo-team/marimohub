@@ -1102,11 +1102,14 @@ SQL does not use project WIF, notebook variables, or named integration profiles.
 > The schema migration enables `allow_insecure_transport` for those configurations.
 > New configurations must enable this option explicitly.
 
-Use exact object paths for Parquet, CSV, JSON arrays, JSONL, or NDJSON. For example,
-`SELECT * FROM read_json_auto('s3://warehouse/events/day.jsonl')` reads newline-delimited records.
-Viewing and downloading objects work independently of SQL. Globs require a broader S3 list
-request and are unavailable.
-The broker permits only `GET` and `HEAD`, so queries cannot write objects.
+Run SQL reads exact Parquet, CSV, JSON, JSONL, and NDJSON paths. It allows only `GET` and
+`HEAD` and blocks globs. Viewing and downloading files work independently of SQL.
+
+Use `read_json_auto` for JSON arrays and newline-delimited records.
+
+```sql
+SELECT * FROM read_json_auto('s3://warehouse/events/day.jsonl')
+```
 
 <!--@include: ./partials/integrations/s3.md-->
 

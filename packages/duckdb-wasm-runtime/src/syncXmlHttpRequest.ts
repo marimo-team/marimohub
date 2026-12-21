@@ -50,7 +50,6 @@ export function createSyncXmlHttpRequest(
 	options: SyncXmlHttpRequestOptions,
 ): SyncXmlHttpRequestConstructor {
 	const extensionCache = new Map<string, Uint8Array>();
-	const loadExtension = options.loadExtension ?? defaultExtensionLoader;
 
 	return class implements SyncXmlHttpRequest {
 		status = 0;
@@ -84,8 +83,7 @@ export function createSyncXmlHttpRequest(
 				}
 				let bytes = extensionCache.get(extension.file);
 				if (!bytes) {
-					bytes = loadExtension(extension);
-					assertChecksum(bytes, extension.sha256);
+					bytes = loadVerifiedExtension(extension, options.loadExtension);
 					extensionCache.set(extension.file, bytes);
 				}
 				this.status = 200;
@@ -149,8 +147,7 @@ function extensionForUrl(url: string): DuckDBExtensionAsset | undefined {
 export function guardedExtensionsAvailable(load = defaultExtensionLoader): boolean {
 	try {
 		for (const name of GUARDED_HTTP_EXTENSIONS) {
-			const asset = DUCKDB_EXTENSION_MANIFEST[name];
-			assertChecksum(load(asset), asset.sha256);
+			loadVerifiedExtension(DUCKDB_EXTENSION_MANIFEST[name], load);
 		}
 		return true;
 	} catch {
@@ -165,7 +162,12 @@ function defaultExtensionLoader(asset: DuckDBExtensionAsset): Uint8Array {
 	return readFileSync(fileURLToPath(url));
 }
 
-function assertChecksum(bytes: Uint8Array, expected: string): void {
+function loadVerifiedExtension(
+	asset: DuckDBExtensionAsset,
+	load = defaultExtensionLoader,
+): Uint8Array {
+	const bytes = load(asset);
 	const actual = createHash('sha256').update(bytes).digest('hex');
-	if (actual !== expected) throw new Error('DuckDB extension checksum mismatch.');
+	if (actual !== asset.sha256) throw new Error('DuckDB extension checksum mismatch.');
+	return bytes;
 }
