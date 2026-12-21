@@ -155,26 +155,37 @@ field for the model. Other OpenAI-compatible endpoints receive `max_tokens`.
 
 ### Chat skills
 
-To request a skill for one message, choose **+ (Add context) → Skills**, open
-a result and select **Use skill**. Or type `/` in the composer, use the arrow
-keys and press Enter. Escape keeps the text. Add up to 16 skills and click
-any chip to remove it.
+Choose **+ (Add context) → Skills**, open a result and select **Use skill**.
+Or type `/`, use the arrow keys and press Enter. Escape keeps the text.
+Select up to 16 skills per message. Click a chip to remove it.
+
+Project managers can choose **New skill**, [**Import skills**](./integrations.md#import-skills)
+or **Manage skills** in the picker. Choose an active project **Agent context**
+integration or create one with a name unused by any project or org integration.
+To edit a project skill, open it and select **Edit**. Org and deployment
+skills are read-only here.
+
+**Save skills** updates the project for the next chat turn and new sandboxes.
+The picker reopens with your draft and files intact. Choose **Use** to add
+a new or edited skill without sending.
+
+Saving changes the revision of every skill in the integration. Chat refreshes
+unchanged selections that matched the version you opened. Changing a supporting
+file counts as an edit even when `SKILL.md` stays the same. Remove or reselect
+flagged skills before sending.
 
 **Requested** shows your selections. **Loaded** includes skills the assistant
 discovered on its own. **Recently used** lists up to three loaded skills.
-Queued messages keep their files and selected skill revisions. If Hub rejects
-a submission before it starts, chat restores it or offers **Retry message**
-when you already have another draft.
 
-If delivery is uncertain, chat checks the saved conversation. When no new
+Queued messages keep their files and selected revisions. If a skill changes
+or disappears, Chat restores the rejected message. If you’ve started another
+draft, clear the composer and choose **Restore draft**. Remove or reselect
+the affected skills. For other rejections before a turn starts, Chat restores
+the message or offers **Retry message** if the composer is occupied.
+
+If delivery is uncertain, Chat checks the saved conversation. When no new
 message appears, **Restore draft** puts the text, files and skills back in
 an empty composer without sending. Check the conversation before resending.
-
-Saving a skill changes the revision of every skill in its integration.
-If Chat rejects a queued message because a skill changed or disappeared,
-it restores the message with its files and skills. If you’ve started another
-draft, clear the composer and choose **Restore draft**. Remove or reselect
-the affected skills before sending.
 
 If the instructions exceed the context limit, send a new message with fewer
 skills. Chat keeps rejected requests in the transcript and excludes them from
@@ -203,13 +214,13 @@ When `access.can_read` is true, use the returned `ref` with
 The server rechecks your permissions and clearance after loading integrations.
 Project members can read project skills, project managers can also read inherited
 skills, and super admins can read deployment skills. Token grants can further
-restrict access.
+restrict access. Manual edits require `integration.manage` and do not grant
+the assistant permission to edit skills.
 
 List reference paths in `SKILL.md`. The model can request one text file with
 `load_agent_skill` by passing the skill name and a `path` such as
 `references/metrics.md`. The hub checks your read access and the turn’s
-revision on every request. Saving an integration changes the revision for
-all its skills.
+revision on every request.
 
 The catalog’s `runtime_warnings` flag assets that require a sandbox and
 imported scripts that cannot run. A `script_execution` requirement grants

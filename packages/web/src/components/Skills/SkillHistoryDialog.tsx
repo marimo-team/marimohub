@@ -22,7 +22,7 @@ export interface HistoryContext {
 	skills: Skill[];
 	dirty: boolean;
 	checkOwners: () => Promise<ReadonlyMap<string, string>>;
-	onDone: () => void;
+	onDone: (saved: { id: string; current_version: number }, skills: Skill[]) => void;
 }
 
 interface Props {
@@ -89,14 +89,14 @@ export function SkillHistoryDialog({ history, initialName, taken, onClose }: Pro
 				setError(conflict);
 				return;
 			}
-			await update.mutateAsync({
+			const saved = await update.mutateAsync({
 				id,
 				etag,
 				config: { ...config, skills: next },
 				change_note: `Restored skill ${name} from v${change.record.version}`,
 			});
 			toast.success(`Restored ${name} from v${change.record.version}`);
-			onDone();
+			onDone(saved, next);
 		} catch (e) {
 			if (accessLost(e)) {
 				setPreview(undefined);

@@ -1,24 +1,22 @@
+import {
+	IntegrationEditor,
+	INTEGRATION_NAME_RE,
+	SkillsEditor,
+	blocksIntegrationEditor,
+} from './IntegrationEditor';
 import { hasInheritedSettings } from '@marimo-hub/core/ports/integrations';
-import { asRecord } from '@marimo-hub/core/validation';
 import {
 	IntegrationEditorGuard,
 	useIntegrationGuard,
 	useIntegrationDirty,
 } from './IntegrationEditorGuard';
-import { FormErrorSummary } from '@/components/form/schema-form/FormErrorSummary';
-import { validateCodeFields } from '@/components/form/schema-form/codeValidation';
-import { lazy, Suspense, useId, useMemo, useRef, useState } from 'react';
-import {
-	AMBIENT_ENV_CONFLICT_HELP,
-	INTEGRATION_TEST_HELP,
-	validateIntegrations,
-} from '@marimo-hub/core/integration-validation';
+import { Suspense, useState } from 'react';
+import { validateIntegrations } from '@marimo-hub/core/integration-validation';
 import { toast } from 'sonner';
 import {
 	ArrowLeft,
 	Braces,
 	Database,
-	FlaskConical,
 	FolderInput,
 	HardDrive,
 	Library,
@@ -43,43 +41,21 @@ import {
 } from '@/components/ui';
 import { Callout } from '@/components/ui/Callout';
 import {
-	SchemaForm,
-	buildDefaults,
-	pruneForSubmit,
-	redactSecretsForRequest,
-	validateValue,
-} from '@/components/form/schema-form';
-import type { JsonSchemaNode, UiHints } from '@/components/form/schema-form';
-import {
-	useCreateIntegration,
 	useDeleteIntegration,
 	useCopyIntegration,
-	useIntegrationDetailQuery,
 	useInheritedSettingsQuery,
-	useSkillOwners,
 	useIntegrationKindsQuery,
 	useIntegrationsQuery,
 	useProjectPickerQuery,
 	useProjectRoleQuery,
-	useQueryReadinessQuery,
-	useTestIntegration,
 	useUpdateIntegration,
 } from '@/api/hooks';
-import { isSkillList, skillErrors } from '@/lib/agentSkills';
-import { ApiRequestError } from '@/api/client';
 import type { IntegrationsScope } from '@/api/hooks';
 import { BRAND_ICONS } from './brandIcons';
-import { SqlReadinessChecklist } from './SqlReadinessChecklist';
 import { useDialogTarget } from '@/hooks/useDialogTarget';
-import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { canManageProject } from '@/lib/roles';
 import { filterBySearch } from '@/lib/search';
 import type { IntegrationEntry, IntegrationKind, ProjectDetail } from '@/types';
-
-const SkillsEditor = lazy(() => import('@/components/Skills/SkillsEditor'));
-
-// Mirrors the server's `assertValidIntegrationName` for instant feedback.
-const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
 type IntegrationCategory = IntegrationKind['category'];
 
@@ -158,11 +134,6 @@ function getKindPresentation(kind: IntegrationKind | undefined) {
 	return { ...presentation, Icon, iconStyle };
 }
 
-function exportsAmbientEnv(schema: JsonSchemaNode, config: Record<string, unknown>): boolean {
-	const property = schema.properties?.ambient_env;
-	return property !== undefined && (config.ambient_env ?? property.default) === true;
-}
-
 type View =
 	| { mode: 'list' }
 	| { mode: 'catalog' }
@@ -219,19 +190,6 @@ function IntegrationsDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () 
 		>
 			<IntegrationsContent key={String(isOpen)} scope="org" canManage enabled={isOpen} />
 		</DialogModal>
-	);
-}
-
-function blocksIntegrationEditor(query: {
-	isError: boolean;
-	isRefetchError: boolean;
-	error: unknown;
-}) {
-	if (!query.isRefetchError) return query.isError;
-	const { error } = query;
-	return !(
-		error instanceof TypeError ||
-		(error instanceof ApiRequestError && (error.status === undefined || error.status >= 500))
 	);
 }
 
@@ -342,9 +300,9 @@ function IntegrationsContent({
 					<CopyView pid={scope.pid} kinds={kinds} onDone={closeEditor} />
 				) : null
 			) : view.mode === 'create' ? (
-				<EditorView scope={scope} kind={view.kind} onDone={closeEditor} />
+				<IntegrationEditor scope={scope} kind={view.kind} onDone={closeEditor} />
 			) : view.mode === 'edit' ? (
-				<EditorView
+				<IntegrationEditor
 					key={view.entry.id}
 					scope={scope}
 					kind={kinds.find((k) => k.kind === view.entry.kind)}
@@ -836,7 +794,7 @@ function CopyView({
 	const submit = async () => {
 		if (!sourcePid || !sourceEntry) return;
 		const trimmed = name.trim();
-		if (!NAME_RE.test(trimmed)) {
+		if (!INTEGRATION_NAME_RE.test(trimmed)) {
 			setNameError('Lowercase letters, digits, and hyphens; starting with a letter.');
 			return;
 		}
@@ -959,339 +917,5 @@ function CopyView({
 				</form>
 			)}
 		</div>
-	);
-}
-
-function EditorView({
-	scope,
-	kind,
-	entry,
-	onDone,
-}: {
-	scope: IntegrationsScope;
-	kind: IntegrationKind | undefined;
-	entry?: IntegrationEntry;
-	onDone: () => void;
-}) {
-	const editing = entry !== undefined;
-	const detailQuery = useIntegrationDetailQuery(scope, entry?.id);
-	const [opened, setOpened] = useState<typeof detailQuery.data>();
-	if (opened && blocksIntegrationEditor(detailQuery)) {
-		setOpened(undefined);
-	} else if (!opened && detailQuery.isFetchedAfterMount && detailQuery.isSuccess) {
-		setOpened(detailQuery.data);
-	}
-	const detail = opened?.detail;
-	if (!kind) {
-		// A stored custom kind may be unavailable after a deployment change.
-		return <p className="text-muted-foreground">This integration&apos;s kind is not available.</p>;
-	}
-	if (editing && detailQuery.isError && !opened) {
-		return <p className="text-destructive">Could not load this integration. Go back and retry.</p>;
-	}
-	if (editing && detail === undefined) return <Skeleton className="h-40" />;
-	return (
-		<EditorForm
-			key={detail?.id ?? kind.kind}
-			scope={scope}
-			kind={kind}
-			initialName={detail?.name ?? ''}
-			initialConfig={detail?.config ?? asRecord(buildDefaults(kind.json_schema)) ?? {}}
-			entryId={detail?.id}
-			version={detail?.current_version}
-			etag={opened?.etag ?? (detail && JSON.stringify(detail.updated_at))}
-			onDone={onDone}
-		/>
-	);
-}
-
-function EditorForm({
-	scope,
-	kind,
-	initialName,
-	initialConfig,
-	entryId,
-	version,
-	etag,
-	onDone,
-}: {
-	scope: IntegrationsScope;
-	kind: IntegrationKind;
-	initialName: string;
-	initialConfig: Record<string, unknown>;
-	entryId?: string;
-	version?: number;
-	etag?: string;
-	onDone: () => void;
-}) {
-	const editing = entryId !== undefined;
-	const schema = kind.json_schema as JsonSchemaNode;
-	const optInId = useId();
-	const initialOptIn = initialConfig.allow_skill_updates_from_chat;
-	const isAgentContext = kind.kind === 'agent_context';
-	const hints: UiHints = { ...kind.ui_hints };
-	if (isAgentContext) {
-		for (const key of ['opencode_json', 'claude_settings_json']) {
-			hints[key] = { ...hints[key], advanced: true, group: 'Advanced settings' };
-		}
-	}
-	const [name, setName] = useState(initialName);
-	const [config, setConfig] = useState(initialConfig);
-	const skillList = config.skills ?? [];
-	const skills =
-		isAgentContext && schema.properties?.skills && isSkillList(skillList) ? skillList : undefined;
-	const owners = useSkillOwners(scope, entryId, name.trim(), !!skills);
-	const hasSkills = (skills?.length ?? 0) > 0;
-	const checking =
-		hasSkills && (owners.isFetching || !owners.isFetchedAfterMount || owners.isError);
-	const taken = owners.isFetchedAfterMount && owners.isSuccess ? owners.data : undefined;
-	const [checkingSave, setCheckingSave] = useState(false);
-	const [validationMode, setValidationMode] = useState<'save' | 'test' | null>(null);
-	const form = useRef<HTMLFormElement>(null);
-	const openSkill = useRef<(index: number) => void>(null);
-	const [baseline] = useState(() => JSON.stringify({ name: initialName, config: initialConfig }));
-	const dirty = JSON.stringify({ name, config }) !== baseline;
-	useIntegrationDirty(dirty);
-	const savedSkills = initialConfig.skills ?? [];
-	const createIntegration = useCreateIntegration(scope);
-	const updateIntegration = useUpdateIntegration(scope);
-	const testIntegration = useTestIntegration(scope);
-	const readinessConfig = useMemo(
-		() => asRecord(redactSecretsForRequest(schema, pruneForSubmit(schema, config), config)) ?? {},
-		[schema, config],
-	);
-	const debouncedReadinessConfig = useDebouncedValue(readinessConfig);
-	const readinessQuery = useQueryReadinessQuery(
-		scope,
-		{ kind: kind.kind, config: debouncedReadinessConfig },
-		kind.kind === 'iceberg_rest',
-	);
-	const isPending = checkingSave || createIntegration.isPending || updateIntegration.isPending;
-
-	const conflict =
-		updateIntegration.error instanceof ApiRequestError && updateIntegration.error.status === 412;
-	const saveDisabled = isPending || conflict || checking;
-	const validateDraft = (requireName: boolean, peers?: ReadonlyMap<string, string>) => {
-		const nextErrors = {
-			...validateValue(
-				schema,
-				skills ? { ...config, skills: undefined } : config,
-				'',
-				true,
-				kind.secret_sources,
-			),
-			...validateCodeFields(schema, config, hints),
-			...(skills && skillErrors(skills, peers)),
-		};
-		if (requireName && !NAME_RE.test(name.trim())) {
-			nextErrors.__name = 'Lowercase letters, digits, and hyphens; starting with a letter.';
-		}
-		return nextErrors;
-	};
-	const errors = validationMode ? validateDraft(validationMode === 'save', taken) : {};
-
-	const prepareConfig = ({ requireName = false } = {}) => {
-		setValidationMode(requireName ? 'save' : 'test');
-		return Object.keys(validateDraft(requireName)).length > 0
-			? undefined
-			: asRecord(pruneForSubmit(schema, config));
-	};
-
-	const checkOwners = async () => {
-		const fresh = await owners.refetch({ throwOnError: true });
-		if (!fresh.isSuccess) throw new Error('Could not check skill names');
-		return fresh.data;
-	};
-
-	const submit = async () => {
-		if (saveDisabled) return;
-		const body = prepareConfig({ requireName: true });
-		if (!body) return;
-		try {
-			if (skills && hasSkills) {
-				setCheckingSave(true);
-				const peers = await checkOwners().finally(() => setCheckingSave(false));
-				if (skills.some((skill) => peers.has(skill.name))) return;
-			}
-			if (entryId !== undefined) {
-				await updateIntegration.mutateAsync({
-					id: entryId,
-					etag,
-					name: name.trim(),
-					config: body,
-				});
-				toast.success('Integration updated');
-			} else {
-				await createIntegration.mutateAsync({ kind: kind.kind, name: name.trim(), config: body });
-				toast.success('Integration added');
-			}
-			onDone();
-		} catch {
-			return;
-		}
-	};
-
-	const handleTest = async () => {
-		const body = prepareConfig();
-		if (!body) return;
-		try {
-			const result = await testIntegration.mutateAsync({
-				source: 'draft',
-				kind: kind.kind,
-				config: body,
-				...(entryId ? { id: entryId } : {}),
-			});
-			if (result.ok) {
-				toast.success(
-					`Connection OK${result.latency_ms !== undefined ? ` (${result.latency_ms} ms)` : ''}${
-						result.details ? ` — ${result.details}` : ''
-					}`,
-				);
-			} else {
-				toast.error(`Connection failed${result.details ? ` — ${result.details}` : ''}`);
-			}
-		} catch {
-			return;
-		}
-	};
-
-	return (
-		<form
-			ref={form}
-			inert={isAgentContext && isPending}
-			className="flex flex-col gap-4"
-			onSubmit={(e) => {
-				e.preventDefault();
-				void submit();
-			}}
-		>
-			<FormErrorSummary
-				errors={errors}
-				form={form}
-				revealField={(path) => {
-					const match = /^skills\[(\d+)\]/.exec(path);
-					if (match) openSkill.current?.(Number(match[1]));
-				}}
-			/>
-			<div data-schema-field="__name">
-				<TextField
-					label="Name"
-					placeholder="prod"
-					value={name}
-					onChange={setName}
-					error={errors.__name}
-				/>
-			</div>
-			{kind.kind === 'iceberg_rest' && (
-				<SqlReadinessChecklist
-					checks={readinessQuery.data}
-					isPending={readinessQuery.isPending || readinessConfig !== debouncedReadinessConfig}
-					isError={readinessQuery.isError}
-				/>
-			)}
-			<SchemaForm
-				schema={schema}
-				hints={hints}
-				value={config}
-				onChange={setConfig}
-				errors={errors}
-				editing={editing}
-				secretSources={kind.secret_sources}
-				customFields={
-					isAgentContext
-						? {
-								allow_skill_updates_from_chat: scope !== 'org' && (
-									<div key="allow_skill_updates_from_chat" className="flex flex-col gap-1">
-										<label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
-											<input
-												type="checkbox"
-												className="size-4 accent-primary"
-												aria-labelledby={optInId}
-												aria-describedby={`${optInId}-hint`}
-												checked={config.allow_skill_updates_from_chat === true}
-												onChange={({ target: { checked } }) => {
-													setConfig({
-														...config,
-														allow_skill_updates_from_chat:
-															checked === Boolean(initialOptIn) ? initialOptIn : checked,
-													});
-												}}
-											/>
-											<span id={optInId}>Allow skill updates from chat</span>
-										</label>
-										<p id={`${optInId}-hint`} className="pl-6 text-xs text-muted-foreground">
-											Every change from chat requires review. You can still edit skills here.
-										</p>
-									</div>
-								),
-								skills: skills && (
-									<Suspense key="skills" fallback={<Skeleton className="h-24" />}>
-										<SkillsEditor
-											skills={skills}
-											taken={taken}
-											ref={openSkill}
-											history={
-												entryId && version && etag && isSkillList(savedSkills)
-													? {
-															scope,
-															id: entryId,
-															version,
-															etag,
-															config: initialConfig,
-															skills: savedSkills,
-															dirty,
-															onDone,
-															checkOwners,
-														}
-													: undefined
-											}
-											onChange={(next) => setConfig({ ...config, skills: next })}
-										/>
-									</Suspense>
-								),
-							}
-						: undefined
-				}
-			/>
-			{exportsAmbientEnv(schema, config) && (
-				<p className="text-sm text-muted-foreground">
-					If other connections export the same variables: {AMBIENT_ENV_CONFLICT_HELP}{' '}
-					{INTEGRATION_TEST_HELP}
-				</p>
-			)}
-			{checking &&
-				(owners.isError ? (
-					<div role="alert" className="flex items-center gap-2 text-sm text-destructive">
-						Could not check for conflicting skill names.
-						<Button type="button" size="sm" onPress={() => void owners.refetch()}>
-							Retry
-						</Button>
-					</div>
-				) : (
-					<output className="text-sm text-muted-foreground">Checking skill names…</output>
-				))}
-			{conflict && (
-				<p role="alert" className="text-sm text-destructive">
-					This integration changed while you were editing. Copy your unsaved changes, then reopen
-					the integration to review the latest version.
-				</p>
-			)}
-			<div className="flex justify-end gap-2 border-t pt-4">
-				{kind.supports_test && (
-					<Button
-						type="button"
-						variant="ghost"
-						isDisabled={testIntegration.isPending}
-						onPress={() => void handleTest()}
-					>
-						<FlaskConical className="size-4" aria-hidden />
-						{testIntegration.isPending ? 'Testing…' : 'Test connection'}
-					</Button>
-				)}
-				<Button type="submit" variant="primary" isDisabled={saveDisabled}>
-					{isPending ? 'Saving…' : editing ? 'Save changes' : 'Add integration'}
-				</Button>
-			</div>
-		</form>
 	);
 }

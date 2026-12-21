@@ -107,7 +107,7 @@ function ProjectChat({ pid }: { pid: string }) {
 				onOpenSkills={() => setSkillsOpen(true)}
 				pid={pid}
 				skills={c.skills}
-				unavailableSkills={invalid}
+				unavailableSkills={[...(invalid ?? []), ...c.review]}
 				onSelectSkill={c.addSkill}
 				removeSkill={c.removeSkill}
 				attachments={c.attachments}
@@ -143,6 +143,7 @@ function ProjectChat({ pid }: { pid: string }) {
 					transcript={c.transcript}
 					onClose={closeSkills}
 					onSelect={c.addSkill}
+					onSaved={c.skillsSaved}
 				/>
 			)}
 			{c.permissionsOpen && (

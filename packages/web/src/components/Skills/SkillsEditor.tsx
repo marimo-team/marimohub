@@ -23,6 +23,7 @@ import { inspectSkill, renameSkill } from './frontmatter';
 import {
 	MAX_SKILLS,
 	MAX_SKILL_BYTES,
+	newSkill,
 	nextSkillName,
 	skillErrors,
 	skillBytes,
@@ -31,16 +32,26 @@ import type { Skill } from '@/lib/agentSkills';
 
 interface SkillsEditorProps {
 	history?: HistoryContext;
+	initialIndex?: number;
+	initialImport?: boolean;
 	skills: readonly Skill[];
 	ref?: Ref<(index: number) => void>;
 	taken?: ReadonlyMap<string, string>;
 	onChange?: (skills: Skill[]) => void;
 }
 
-export default function SkillsEditor({ skills, taken, onChange, ref, history }: SkillsEditorProps) {
-	const [importing, setImporting] = useState(false);
+export default function SkillsEditor({
+	skills,
+	taken,
+	onChange,
+	ref,
+	history,
+	initialIndex,
+	initialImport = false,
+}: SkillsEditorProps) {
+	const [importing, setImporting] = useState(initialImport);
 	const [query, setQuery] = useState('');
-	const [selected, setSelected] = useState<number>();
+	const [selected, setSelected] = useState(initialIndex);
 	const [showHistory, setShowHistory] = useState(false);
 	const historyAction = history && (
 		<>
@@ -83,12 +94,7 @@ export default function SkillsEditor({ skills, taken, onChange, ref, history }: 
 	const add = (source?: Skill) => {
 		if (!onChange || full) return;
 		const name = nextSkillName(skills, source?.name, taken);
-		const skill = source
-			? renameSkill(source, name)
-			: {
-					name,
-					content: `---\nname: ${name}\ndescription: ""\n---\n\n`,
-				};
+		const skill = source ? renameSkill(source, name) : newSkill(name);
 		onChange([...skills, skill]);
 		setQuery('');
 		open(skills.length);
@@ -107,20 +113,14 @@ export default function SkillsEditor({ skills, taken, onChange, ref, history }: 
 				className="space-y-3 rounded-lg border p-3"
 				key={selected}
 			>
-				<div className="flex items-center gap-1">
+				<div className="flex flex-wrap items-center gap-1">
 					<Button type="button" size="sm" variant="ghost" onPress={back} autoFocus={!onChange}>
 						<ArrowLeft className="size-4" aria-hidden /> All skills
 					</Button>
 					{historyAction}
 					{onChange && (
-						<>
-							<Button
-								type="button"
-								className="ml-auto"
-								size="sm"
-								isDisabled={full}
-								onPress={() => add(skill)}
-							>
+						<div className="ml-auto flex items-center gap-1">
+							<Button type="button" size="sm" isDisabled={full} onPress={() => add(skill)}>
 								<Copy className="size-3.5" aria-hidden /> Duplicate
 							</Button>
 							<IconButton
@@ -134,7 +134,7 @@ export default function SkillsEditor({ skills, taken, onChange, ref, history }: 
 							>
 								<Trash2 className="size-4" aria-hidden />
 							</IconButton>
-						</>
+						</div>
 					)}
 				</div>
 				{removeTrigger && onChange && (

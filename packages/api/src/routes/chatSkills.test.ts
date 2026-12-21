@@ -316,20 +316,59 @@ it('keeps references across edits but never redirects them to an override or dis
 	await expectError(await request('GET', `${path}/${inherited.ref}`), 404);
 });
 
+async function integrationFixture(scope: 'project' | 'org') {
+	const context = await fixture();
+	const { bucket, deps, request, pid, own, inherited } = context;
+	const root = UserId.parse('root');
+	const org = scope === 'org';
+	const write = org
+		? createTestApi({ bucket, userId: root, deps: { ...deps, policy: { superAdmins: [root] } } })
+				.request
+		: request;
+	const url = org ? '/org/integrations' : `/projects/${pid}/integrations`;
+	return {
+		...context,
+		write,
+		url,
+		target: org ? inherited : own,
+		name: org ? shared.name : local.name,
+	};
+}
+
+it.each(['project', 'org'] as const)(
+	'rejects a %s create that would shadow a deployment skill and keeps chat usable',
+	async (scope) => {
+		const { request, write, url, list, runTurn } = await integrationFixture(scope);
+		const before = await list();
+		const body = {
+			kind: 'agent_context',
+			name: 'imported',
+			config: { skills: [{ name: deployed.name, content: 'Conflicting' }] },
+		};
+		if (scope === 'org') await expectError(await request('POST', url, body), 403);
+		const error = await expectError(await write('POST', url, body), 422, 'VALIDATION_ERROR');
+		expect(error.message).toBe(
+			'The deployment already provides skill “image”. Use a different skill name.',
+		);
+		expect(await list()).toEqual(before);
+		expect((await runTurn()).length).toBeGreaterThan(0);
+	},
+);
+
 it.each(['project', 'org'] as const)(
 	'keeps chat available when a %s restore conflicts with a deployment skill',
 	async (scope) => {
-		const { bucket, deps, request, pid, own, inherited, list, runTurn } = await fixture();
-		const root = UserId.parse('root');
-		const org = scope === 'org';
-		const write = org
-			? createTestApi({ bucket, userId: root, deps: { ...deps, policy: { superAdmins: [root] } } })
-					.request
-			: request;
-		const url = org
-			? `/org/integrations/${inherited.id}`
-			: `/projects/${pid}/integrations/${own.id}`;
-		const name = org ? shared.name : local.name;
+		const {
+			deps,
+			request,
+			write,
+			url: base,
+			target,
+			name,
+			list,
+			runTurn,
+		} = await integrationFixture(scope);
+		const url = `${base}/${target.id}`;
 		const removed = await expectOk(
 			await write('PATCH', url, { config: { skills: [] } }),
 			`integrations.${scope}.update`,
@@ -344,7 +383,7 @@ it.each(['project', 'org'] as const)(
 			change_note: `Restored skill ${name} from v1`,
 		};
 		const headers = { 'if-match': JSON.stringify(removed.updated_at) };
-		if (org) await expectError(await request('PATCH', url, body, headers), 403);
+		if (scope === 'org') await expectError(await request('PATCH', url, body, headers), 403);
 		const error = await expectError(
 			await write('PATCH', url, body, headers),
 			422,
