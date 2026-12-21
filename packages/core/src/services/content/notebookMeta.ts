@@ -87,11 +87,20 @@ export function localSource(versionId: VersionId, entryNotebook?: string): Sourc
 	};
 }
 
-/**
- * Project the freshly-built meta into its catalog summary entry. `author` is
- * passed separately because the entry brands it as a `UserId` (the meta stores
- * it as an opaque string).
- */
+function notebookCatalogFields(meta: NotebookMeta) {
+	return {
+		title: meta.title,
+		description: meta.description,
+		status: meta.status,
+		updated_at: meta.updated_at,
+		tags: meta.tags,
+		is_template: meta.is_template,
+		compute_profile: meta.compute_profile,
+		app_compute_profile: meta.app_compute_profile,
+	};
+}
+
+// Catalog authors are branded UserIds, while meta stores an opaque string.
 export function buildNotebookEntry(
 	meta: NotebookMeta,
 	sourceType: SnapshotNotebookEntry['source_type'],
@@ -100,18 +109,11 @@ export function buildNotebookEntry(
 ): SnapshotNotebookEntry {
 	return {
 		id: meta.id,
-		title: meta.title,
-		description: meta.description,
-		status: meta.status,
+		...notebookCatalogFields(meta),
 		source_type: sourceType,
 		author,
 		created_at: meta.created_at,
-		updated_at: meta.updated_at,
-		tags: meta.tags,
-		is_template: meta.is_template,
 		last_run_at: null,
-		compute_profile: meta.compute_profile,
-		app_compute_profile: meta.app_compute_profile,
 		security_labels: meta.security_labels ?? null,
 		key_prefix: keyPrefix,
 	};
@@ -123,15 +125,8 @@ export function notebookCatalogPatch(
 	options?: SecurityLabelProjectionOptions,
 ): Partial<SnapshotNotebookEntry> {
 	return {
-		title: meta.title,
-		description: meta.description,
-		status: meta.status,
-		updated_at: meta.updated_at,
-		tags: meta.tags,
-		is_template: meta.is_template,
+		...notebookCatalogFields(meta),
 		last_run_at: meta.last_run_at,
-		compute_profile: meta.compute_profile,
-		app_compute_profile: meta.app_compute_profile,
 		// While a label mutation is pending, the override projection stays
 		// indeterminate — see SecurityLabelProjectionOptions.
 		...(options?.finalizeSecurityLabels

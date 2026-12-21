@@ -218,6 +218,7 @@ function useProjectContent() {
 	const notebooksFetching = filtersPending || isFetching;
 	const createNotebook = useCreateNotebook(pid!);
 	const preview = useTemplatePreview(templateMode ? template : null);
+	const readyTemplate = preview.isSuccess ? template : null;
 	const createFromTemplate = useCopyNotebook(template?.project_id ?? pid!);
 	const markTemplate = useUpdateNotebook(pid!);
 	const creatingNotebook = createNotebook.isPending || createFromTemplate.isPending;
@@ -314,17 +315,17 @@ function useProjectContent() {
 			const name = value.name.trim();
 			try {
 				if (templateMode) {
-					if (!template || !preview.isSuccess) return;
+					if (!readyTemplate) return;
 					const previous = createFromTemplate.variables;
 					await createFromTemplate.mutateAsync({
-						notebookId: template.id,
+						notebookId: readyTemplate.id,
 						destination: pid!,
 						title: name,
 						fromTemplate: true,
 						idempotencyKey:
 							previous?.title === name &&
 							previous.destination === pid &&
-							previous.notebookId === template.id
+							previous.notebookId === readyTemplate.id
 								? previous.idempotencyKey
 								: crypto.randomUUID(),
 					});
@@ -931,7 +932,7 @@ function useProjectContent() {
 			<FormDialog
 				form={createNotebookForm}
 				isPending={creatingNotebook}
-				submitDisabled={templateMode && (!template || !preview.isSuccess)}
+				submitDisabled={templateMode && !readyTemplate}
 				isOpen={uploadModal.isOpen}
 				onClose={closeCreateModal}
 				title="Create New Notebook"

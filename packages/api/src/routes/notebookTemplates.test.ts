@@ -3,14 +3,19 @@ import { NotebookId, UserId } from '@marimo-hub/core';
 import { ACTOR, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
 import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
 
+async function listTemplates(api: ReturnType<typeof createTestApi>, query = '') {
+	const path = query ? `/notebook-templates?${query}` : '/notebook-templates';
+	return expectOk(await api.request('GET', path), 'notebooks.templates');
+}
+
+function copyBody(destination: string) {
+	return { title: 'Personal copy', destination_project_id: destination, from_template: true };
+}
+
 async function setup() {
 	const bucket = await createInitializedBucket();
-	const {
-		request,
-		deps: {
-			services: { projects, notebooks },
-		},
-	} = createTestApi({ bucket });
+	const { request, deps } = createTestApi({ bucket });
+	const { projects, notebooks } = deps.services;
 	const userId = UserId.parse('analyst');
 	const reader = createTestApi({ bucket, userId });
 	const source = await projects.createProject({ name: 'Starters', description: '' }, ACTOR);
@@ -66,16 +71,17 @@ describe('notebook templates', () => {
 		const hidden = await projects.createProject({ name: 'Private', description: '' }, ACTOR);
 		const secret = await notebooks.createNotebook(hidden.id, input, ACTOR);
 		await notebooks.updateNotebook(hidden.id, secret.id, { is_template: true }, ACTOR);
-		const list = async (query: string) =>
-			expectOk(await reader.request('GET', `/notebook-templates?${query}`), 'notebooks.templates');
-		expect((await list('q=foreCAST')).items).toMatchObject([
+		expect((await listTemplates(reader, 'q=foreCAST')).items).toMatchObject([
 			{ id: notebook.id, project_name: source.name, description: input.description },
 		]);
-		expect((await list('q=quarterly')).items).toHaveLength(2);
-		const page = await list('q=starters&limit=1');
+		expect((await listTemplates(reader, 'q=quarterly')).items).toHaveLength(2);
+		const page = await listTemplates(reader, 'q=starters&limit=1');
 		expect(page.items).toHaveLength(1);
 		expect(page.next_cursor).toBeTruthy();
-		const next = await list(`q=starters&limit=1&cursor=${encodeURIComponent(page.next_cursor!)}`);
+		const next = await listTemplates(
+			reader,
+			`q=starters&limit=1&cursor=${encodeURIComponent(page.next_cursor!)}`,
+		);
 		expect(next.items[0].id).not.toBe(page.items[0].id);
 		expect(next.next_cursor).toBeNull();
 		await notebooks.setSecurityLabels(
@@ -94,10 +100,7 @@ describe('notebook templates', () => {
 				),
 			},
 		});
-		const filtered = await expectOk(
-			await restricted.request('GET', '/notebook-templates?limit=1'),
-			'notebooks.templates',
-		);
+		const filtered = await listTemplates(restricted, 'limit=1');
 		expect(filtered.items).toMatchObject([{ id: notebook.id }]);
 		expect(filtered.next_cursor).toBeNull();
 	});
@@ -115,13 +118,10 @@ describe('notebook templates', () => {
 				},
 			},
 		});
-		const list = async (api: typeof reader) =>
-			(await expectOk(await api.request('GET', '/notebook-templates'), 'notebooks.templates'))
-				.items;
-		expect(await list(reader)).toHaveLength(1);
-		expect(await list(scoped)).toEqual([]);
+		expect((await listTemplates(reader)).items).toHaveLength(1);
+		expect((await listTemplates(scoped)).items).toEqual([]);
 		await expectOk(await request('DELETE', path), 'notebooks.delete');
-		expect(await list(reader)).toEqual([]);
+		expect((await listTemplates(reader)).items).toEqual([]);
 	});
 
 	it('rejects a mixed edit and unauthorized template change atomically', async () => {
@@ -141,7 +141,7 @@ describe('notebook templates', () => {
 		const target = await projects.createProject({ name: 'Target', description: '' }, ACTOR);
 		await projects.addMember(target.id, { user_id: userId }, 'editor', ACTOR);
 		await mark(true);
-		const body = { title: 'Copy', destination_project_id: target.id, from_template: true };
+		const body = copyBody(target.id);
 		await projects.updateMemberRole(target.id, userId, 'viewer', ACTOR);
 		await expectError(await reader.request('POST', `${path}/copy`, body), 403);
 		await projects.updateMemberRole(target.id, userId, 'editor', ACTOR);
@@ -153,7 +153,7 @@ describe('notebook templates', () => {
 	it('replays the original result after an edit and rejects key reuse with a different title', async () => {
 		const { request, reader, destination, mark, path, notebooks } = await setup();
 		await mark(true);
-		const body = { title: 'Draft', destination_project_id: destination.id, from_template: true };
+		const body = copyBody(destination.id);
 		const headers = { 'Idempotency-Key': 'retry-template' };
 		const copy = async () =>
 			expectOk(await reader.request('POST', `${path}/copy`, body, headers), 'notebooks.copy', 201);
@@ -173,11 +173,7 @@ describe('notebook templates', () => {
 	it('copies current code only, allows the same project and refuses a stale selection', async () => {
 		const { reader, request, notebooks, projects, path, source, destination, userId, mark } =
 			await setup();
-		const body = {
-			title: 'Personal copy',
-			destination_project_id: destination.id,
-			from_template: true,
-		};
+		const body = copyBody(destination.id);
 		await mark(true);
 		await expectOk(await request('PATCH', path, { code: 'print(2)' }), 'notebooks.update');
 		const created = await expectOk(
@@ -189,14 +185,11 @@ describe('notebook templates', () => {
 		const nid = NotebookId.parse(created.id);
 		await expectOk(await request('PATCH', path, { code: 'print(3)' }), 'notebooks.update');
 		expect(await notebooks.getNotebookContent(destination.id, nid)).toBe('print(2)');
-		const local = { ...body, destination_project_id: source.id };
+		const local = copyBody(source.id);
 		await expectError(await reader.request('POST', `${path}/copy`, local), 403);
 		await expectOk(await request('POST', `${path}/copy`, local), 'notebooks.copy', 201);
 		await mark(false);
-		expect(
-			(await expectOk(await reader.request('GET', '/notebook-templates'), 'notebooks.templates'))
-				.items,
-		).toEqual([]);
+		expect((await listTemplates(reader)).items).toEqual([]);
 		await expectError(await reader.request('POST', `${path}/copy`, body), 409);
 		await mark(true);
 		await projects.removeMember(source.id, userId, ACTOR);

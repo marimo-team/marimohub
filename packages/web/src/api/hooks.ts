@@ -1643,38 +1643,37 @@ export function useNotebookTemplates(search: string, enabled: boolean) {
 	});
 }
 
+function fetchNotebookContent(pid: string, nid: string, signal?: AbortSignal) {
+	return apiData(
+		apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/content', {
+			params: { path: { pid, nid } },
+			signal,
+		}),
+	);
+}
+
 export function useTemplatePreview(template: NotebookTemplate | null) {
 	return useQuery({
 		queryKey: [...notebookKeys.templates(), 'preview', template?.project_id, template?.id],
-		queryFn: !template
-			? skipToken
-			: ({ signal }) =>
-					apiData(
-						apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/content', {
-							params: { path: { pid: template.project_id, nid: template.id } },
-							signal,
-						}),
-					),
+		queryFn: template
+			? ({ signal }) => fetchNotebookContent(template.project_id, template.id, signal)
+			: skipToken,
 		throwOnError: false,
 		gcTime: 0,
 	});
 }
 
+interface CopyNotebookInput {
+	notebookId: string;
+	destination: string;
+	title: string;
+	fromTemplate?: boolean;
+	idempotencyKey?: string;
+}
+
 export function useCopyNotebook(projectId: string) {
 	return useApiMutation(
-		({
-			notebookId,
-			destination,
-			title,
-			fromTemplate,
-			idempotencyKey,
-		}: {
-			notebookId: string;
-			destination: string;
-			title: string;
-			fromTemplate?: boolean;
-			idempotencyKey?: string;
-		}) =>
+		({ notebookId, destination, title, fromTemplate, idempotencyKey }: CopyNotebookInput) =>
 			apiData(
 				apiClient.POST('/api/v1/projects/{pid}/notebooks/{nid}/copy', {
 					params: { path: { pid: projectId, nid: notebookId } },
@@ -1849,11 +1848,7 @@ export function useDeleteNotebook(projectId: string) {
 export function useDownloadNotebookFile(projectId: string) {
 	return useMutation({
 		mutationFn: async ({ notebookId, title }: { notebookId: string; title: string }) => {
-			const { code } = await apiData(
-				apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/content', {
-					params: { path: { pid: projectId, nid: notebookId } },
-				}),
-			);
+			const { code } = await fetchNotebookContent(projectId, notebookId);
 			triggerDownload(`${sanitizeFilename(title)}.py`, new Blob([code], { type: 'text/x-python' }));
 		},
 	});

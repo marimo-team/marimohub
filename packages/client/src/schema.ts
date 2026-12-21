@@ -1146,7 +1146,7 @@ export interface paths {
 		put?: never;
 		/**
 		 * Copy notebook code or create from a template
-		 * @description Creates an independent local notebook from the saved entry file. Requires source read access and destination write access. Preserves security labels and omits workspace files, history and runtime settings.
+		 * @description Copy only the saved entry file into a local notebook with destination defaults. Requires source read and destination write access. Security labels are preserved.
 		 */
 		post: operations['notebooks.copy'];
 		delete?: never;
@@ -12955,7 +12955,7 @@ export interface operations {
 		requestBody: {
 			content: {
 				'application/json': {
-					/** @description Include this notebook in the template picker. Requires notebook management access. */
+					/** @description Mark or unmark this notebook as a template. Requires notebook.manage. */
 					is_template?: boolean;
 					/** @description Replace scheduling labels and annotations or pass null to clear. Requires project management permission. */
 					scheduling_metadata?: {
@@ -13907,7 +13907,7 @@ export interface operations {
 				'application/json': {
 					/** @example proj-7h2k9qm4xz7rp3w8 */
 					destination_project_id: string;
-					/** @description Require an active template. Allows creating in the source project. */
+					/** @description Require an active template and allow same-project copies. */
 					from_template?: boolean;
 					title: string;
 				};

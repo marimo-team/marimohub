@@ -7,6 +7,27 @@ import { Callout } from '@/components/ui/Callout';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import type { NotebookTemplate } from '@/types';
 
+const PREVIEW_LIMIT = 6000;
+
+function RetryCallout({
+	message,
+	retry,
+	label = 'Retry',
+}: {
+	message: string;
+	retry: () => Promise<unknown>;
+	label?: string;
+}) {
+	return (
+		<Callout variant="error">
+			{message}{' '}
+			<Button size="sm" onPress={() => void retry()}>
+				{label}
+			</Button>
+		</Callout>
+	);
+}
+
 function TemplateSummary({ template }: { template: NotebookTemplate }) {
 	return (
 		<span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
@@ -25,20 +46,15 @@ function TemplatePreview({ preview }: { preview: Preview }) {
 	if (preview.isPending) return <output>Loading preview…</output>;
 	if (preview.isError)
 		return (
-			<Callout variant="error">
-				{preview.error.message}{' '}
-				<Button size="sm" onPress={() => void preview.refetch()}>
-					Retry preview
-				</Button>
-			</Callout>
+			<RetryCallout message={preview.error.message} retry={preview.refetch} label="Retry preview" />
 		);
 	return (
 		<pre
 			aria-label="Saved code preview"
 			className="max-h-44 overflow-auto rounded-md border bg-muted/40 p-3 text-xs"
 		>
-			{preview.data.code.slice(0, 6000)}
-			{preview.data.code.length > 6000 && '\n…'}
+			{preview.data.code.slice(0, PREVIEW_LIMIT)}
+			{preview.data.code.length > PREVIEW_LIMIT && '\n…'}
 		</pre>
 	);
 }
@@ -71,8 +87,7 @@ export function TemplatePicker({
 				</div>
 				<TemplatePreview preview={preview} />
 				<p className="text-xs text-muted-foreground">
-					Creates an independent notebook with the latest saved code and this project’s defaults.
-					Workspace files and history stay with the template.
+					Only the latest saved code is copied. The new notebook uses this project’s defaults.
 				</p>
 				{error && <Callout variant="error">{error.message}</Callout>}
 			</>
@@ -91,17 +106,12 @@ export function TemplatePicker({
 			{templates.isPending || templates.isRefetching || query !== search.trim() ? (
 				<output className="text-sm text-muted-foreground">Loading templates…</output>
 			) : templates.isError && !templates.isFetchNextPageError ? (
-				<Callout variant="error">
-					Could not load templates.{' '}
-					<Button size="sm" onPress={() => void templates.refetch()}>
-						Retry
-					</Button>
-				</Callout>
+				<RetryCallout message="Could not load templates." retry={templates.refetch} />
 			) : items.length === 0 ? (
 				<p className="py-6 text-center text-sm text-muted-foreground">
 					{query
 						? 'No matching templates.'
-						: 'No templates available. Project managers can mark a notebook as a template from its menu.'}
+						: 'No templates available. Ask a project manager to mark a notebook as a template.'}
 				</p>
 			) : (
 				<div className="max-h-72 space-y-2 overflow-y-auto">
@@ -117,24 +127,21 @@ export function TemplatePicker({
 							<ChevronRight className="size-4 shrink-0 text-muted-foreground" />
 						</Button>
 					))}
-					{templates.isFetchNextPageError ? (
-						<Callout variant="error">
-							Could not load more templates.{' '}
-							<Button size="sm" onPress={() => void templates.fetchNextPage()}>
-								Retry
-							</Button>
-						</Callout>
-					) : (
-						templates.hasNextPage && (
-							<Button
-								variant="ghost"
-								className="w-full"
-								onPress={() => void templates.fetchNextPage()}
-								isDisabled={templates.isFetchingNextPage}
-							>
-								{templates.isFetchingNextPage ? 'Loading…' : 'Load more templates'}
-							</Button>
-						)
+					{templates.isFetchNextPageError && (
+						<RetryCallout
+							message="Could not load more templates."
+							retry={templates.fetchNextPage}
+						/>
+					)}
+					{templates.hasNextPage && !templates.isFetchNextPageError && (
+						<Button
+							variant="ghost"
+							className="w-full"
+							onPress={() => void templates.fetchNextPage()}
+							isDisabled={templates.isFetchingNextPage}
+						>
+							{templates.isFetchingNextPage ? 'Loading…' : 'Load more templates'}
+						</Button>
 					)}
 				</div>
 			)}

@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { test, expect } from '@playwright/test';
 import {
 	createAndOpenProject,
@@ -21,24 +22,37 @@ test('notebook lifecycle: create, list, delete', async ({ page }) => {
 	await expect(page.getByText('No notebooks yet')).toBeVisible();
 });
 
-test('mark a starter and create an independent notebook in another project', async ({ page }) => {
+async function createTemplate(page: Page) {
 	const source = uniqueName('Starters');
 	const title = uniqueName('Forecast');
-	const copy = uniqueName('Report');
 	await createAndOpenProject(page, source);
 	await createNotebook(page, title);
-	await notebookRow(page, title).getByRole('button', { name: 'Notebook actions' }).click();
+	const row = notebookRow(page, title);
+	const actions = row.getByRole('button', { name: 'Notebook actions' });
+	await actions.click();
 	await page.getByRole('menuitem', { name: 'Mark as template' }).click();
-	await expect(notebookRow(page, title).getByText('Template', { exact: true })).toBeVisible();
+	const badge = row.getByText('Template', { exact: true });
+	await expect(badge).toBeVisible();
+	return { source, title, actions, badge };
+}
 
-	await createAndOpenProject(page, uniqueName('Analysis'));
+async function previewTemplate(page: Page, title: string, search = title) {
 	await page.getByRole('button', { name: 'New Notebook' }).click();
 	await page.getByRole('button', { name: 'From template' }).click();
-	await page.getByRole('searchbox', { name: 'Search templates' }).fill(source);
-	await page.getByRole('button', { name: new RegExp(title) }).click();
-	await expect(page.getByLabel('Saved code preview')).toContainText('import marimo');
-	await page.getByLabel('Notebook Name').fill(copy);
-	await page.getByRole('button', { name: 'Create', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByRole('searchbox', { name: 'Search templates' }).fill(search);
+	await dialog.getByRole('button', { name: new RegExp(title) }).click();
+	await expect(dialog.getByLabel('Saved code preview')).toContainText('import marimo');
+	return dialog;
+}
+
+test('mark a starter and create an independent notebook in another project', async ({ page }) => {
+	const { source, title } = await createTemplate(page);
+	const copy = uniqueName('Report');
+	await createAndOpenProject(page, uniqueName('Analysis'));
+	const dialog = await previewTemplate(page, title, source);
+	await dialog.getByLabel('Notebook Name').fill(copy);
+	await dialog.getByRole('button', { name: 'Create', exact: true }).click();
 	await expect(notebookRow(page, copy)).toBeVisible();
 	await expect(notebookRow(page, copy).getByText('Template', { exact: true })).toHaveCount(0);
 });
@@ -47,25 +61,10 @@ test('a template unmarked in another tab cannot be used from an open preview', a
 	page,
 	context,
 }) => {
-	const project = uniqueName('Team');
-	const title = uniqueName('Starter');
-	await createAndOpenProject(page, project);
-	await createNotebook(page, title);
-	const row = notebookRow(page, title);
-	const actions = row.getByRole('button', { name: 'Notebook actions' });
-	await actions.click();
-	await page.getByRole('menuitem', { name: 'Mark as template' }).click();
-	const badge = row.getByText('Template', { exact: true });
-	await expect(badge).toBeVisible();
-
+	const { title, actions, badge } = await createTemplate(page);
 	const other = await context.newPage();
 	await other.goto(page.url());
-	await other.getByRole('button', { name: 'New Notebook' }).click();
-	await other.getByRole('button', { name: 'From template' }).click();
-	const dialog = other.getByRole('dialog');
-	await dialog.getByRole('searchbox').fill(title);
-	await dialog.getByRole('button', { name: new RegExp(title) }).click();
-	await expect(dialog.getByLabel('Saved code preview')).toContainText('import marimo');
+	const dialog = await previewTemplate(other, title);
 
 	await actions.click();
 	await page.getByRole('menuitem', { name: 'Unmark as template' }).click();

@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { deferred } from '@/test/deferred';
 import { jsonError, jsonOk, setupUser } from '@/test/render';
-import { makeFetch, renderProject } from './Project.testWorld';
+import { PID, makeFetch, renderProject, template } from './Project.testWorld';
 
 async function openCreate() {
 	const user = setupUser();
@@ -11,11 +11,45 @@ async function openCreate() {
 	await user.click(screen.getByRole('button', { name: 'New Notebook' }));
 	const dialog = within(screen.getByRole('dialog'));
 	const click = (name: string) => user.click(dialog.getByRole('button', { name }));
-	const select = async () => user.click(await dialog.findByText('Weekly report'));
-	return { user, calls, dialog, click, select };
+	const select = async () => user.click(await dialog.findByText(template.title));
+	async function previewTemplate() {
+		await click('From template');
+		await select();
+		await dialog.findByText('print(42)');
+	}
+	return { user, calls, dialog, click, select, previewTemplate };
 }
 
-describe('template picker recovery', () => {
+describe('notebook templates', () => {
+	it('searches and previews a template before creating an independent notebook', async () => {
+		const { user, calls, dialog, click, select } = await openCreate();
+		expect(calls.some((call) => call.url.includes('notebook-templates'))).toBe(false);
+		await click('From template');
+		expect(dialog.getByRole('button', { name: 'Create' })).toBeDisabled();
+		expect(await dialog.findByText('Starters')).toBeVisible();
+		const search = dialog.getByRole('searchbox', { name: 'Search templates' });
+		await user.type(search, 'missing');
+		expect(await dialog.findByText('No matching templates.')).toBeVisible();
+		await user.clear(search);
+		await select();
+		expect(await dialog.findByText('print(42)')).toBeVisible();
+		expect(dialog.getByText('Revenue by region')).toBeVisible();
+		const title = dialog.getByLabelText('Notebook Name');
+		expect(title).toHaveValue('Weekly report');
+		await user.clear(title);
+		await user.type(title, 'Sales report');
+		await click('Create');
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		const posts = calls.filter((call) => call.method === 'POST');
+		expect(posts).toHaveLength(1);
+		expect(posts[0].url).toContain('/projects/proj-starters/notebooks/nb-report/copy');
+		expect(posts[0].body).toEqual({
+			title: 'Sales report',
+			destination_project_id: PID,
+			from_template: true,
+		});
+	});
+
 	it('retries a failed list and handles an empty library without submitting', async () => {
 		const { calls, dialog, click } = await openCreate();
 		vi.mocked(fetch).mockResolvedValueOnce(jsonError('INTERNAL_ERROR', 'Unavailable', 500));
@@ -30,14 +64,8 @@ describe('template picker recovery', () => {
 
 	it('retains the first page after a failed next page and retries the same cursor', async () => {
 		const { dialog, click } = await openCreate();
-		const template = {
-			id: 'first',
-			project_id: 'team',
-			project_name: 'Team',
-			title: 'First',
-			description: '',
-		};
-		vi.mocked(fetch).mockResolvedValueOnce(jsonOk({ items: [template], next_cursor: 'page2' }));
+		const first = { ...template, id: 'first', title: 'First' };
+		vi.mocked(fetch).mockResolvedValueOnce(jsonOk({ items: [first], next_cursor: 'page2' }));
 		await click('From template');
 		await dialog.findByText('First');
 		vi.mocked(fetch).mockResolvedValueOnce(jsonError('INTERNAL_ERROR', 'Unavailable', 500));
@@ -56,7 +84,7 @@ describe('template picker recovery', () => {
 	it('keeps creation disabled during an unavailable preview and lets the user retry', async () => {
 		const { dialog, click, select } = await openCreate();
 		await click('From template');
-		await dialog.findByText('Weekly report');
+		await dialog.findByText(template.title);
 		const pending = deferred<Response>();
 		vi.mocked(fetch).mockReturnValueOnce(pending.promise);
 		await select();
@@ -72,10 +100,8 @@ describe('template picker recovery', () => {
 	});
 
 	it('refreshes stale results and retains a custom name when choosing another starter', async () => {
-		const { user, dialog, click, select } = await openCreate();
-		await click('From template');
-		await select();
-		await dialog.findByText('print(42)');
+		const { user, dialog, click, previewTemplate } = await openCreate();
+		await previewTemplate();
 		const title = dialog.getByLabelText('Notebook Name');
 		await user.clear(title);
 		await user.type(title, 'My report');
@@ -83,18 +109,7 @@ describe('template picker recovery', () => {
 		await click('Create');
 		expect(await dialog.findByRole('alert')).toHaveTextContent('Template removed');
 		vi.mocked(fetch).mockResolvedValueOnce(
-			jsonOk({
-				items: [
-					{
-						id: 'nb-report',
-						project_id: 'proj-starters',
-						project_name: 'Team',
-						title: 'Replacement',
-						description: '',
-					},
-				],
-				next_cursor: null,
-			}),
+			jsonOk({ items: [{ ...template, title: 'Replacement' }], next_cursor: null }),
 		);
 		await click('Change template');
 		await user.click(await dialog.findByText('Replacement'));
@@ -104,33 +119,29 @@ describe('template picker recovery', () => {
 	});
 
 	it('reuses the idempotency key after a lost copy response and changes it for a new title', async () => {
-		const { user, dialog, click, select } = await openCreate();
-		await click('From template');
-		await select();
-		await dialog.findByText('print(42)');
-		const keys = [];
-		for (const message of ['First failure', 'Second failure', 'Third failure']) {
+		const { user, dialog, click, previewTemplate } = await openCreate();
+		await previewTemplate();
+		async function failCopy(message: string) {
 			vi.mocked(fetch).mockResolvedValueOnce(jsonError('INTERNAL_ERROR', message, 500));
 			await click('Create');
 			await waitFor(() => expect(dialog.getByRole('alert')).toHaveTextContent(message));
 			const request = vi.mocked(fetch).mock.calls.at(-1)!;
-			keys.push(new Headers(request[1]?.headers).get('Idempotency-Key'));
-			if (message === 'Second failure')
-				await user.type(dialog.getByLabelText('Notebook Name'), ' revised');
+			const key = new Headers(request[1]?.headers).get('Idempotency-Key');
+			expect(key).toBeTruthy();
+			return key;
 		}
-		expect(keys[0]).toBeTruthy();
-		expect(keys[1]).toBe(keys[0]);
-		expect(keys[2]).not.toBe(keys[0]);
+		const original = await failCopy('First failure');
+		expect(await failCopy('Retry failed')).toBe(original);
+		await user.type(dialog.getByLabelText('Notebook Name'), ' revised');
+		expect(await failCopy('Revised copy failed')).not.toBe(original);
 	});
 
 	it('preserves uploaded code and its name separately from the template draft', async () => {
-		const { user, calls, dialog, click, select } = await openCreate();
+		const { user, calls, dialog, click, previewTemplate } = await openCreate();
 		const file = new File(['print("uploaded")'], 'analysis.py', { type: 'text/x-python' });
 		await user.upload(screen.getByRole('dialog').querySelector('input[type="file"]')!, file);
 		await waitFor(() => expect(dialog.getByLabelText('Notebook Name')).toHaveValue('analysis'));
-		await click('From template');
-		await select();
-		await dialog.findByText('print(42)');
+		await previewTemplate();
 		expect(dialog.getByLabelText('Notebook Name')).toHaveValue('Weekly report');
 		await user.type(dialog.getByLabelText('Notebook Name'), ' draft');
 		await click('Blank or file');

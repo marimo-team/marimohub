@@ -159,8 +159,7 @@ const UpdateGitSourceBody = z.object({
 
 const UpdateNotebookBody = z.object({
 	is_template: z.boolean().optional().openapi({
-		description:
-			'Include this notebook in the template picker. Requires notebook management access.',
+		description: 'Mark or unmark this notebook as a template. Requires notebook.manage.',
 	}),
 	scheduling_metadata: SchedulingMetadataField,
 	title: z.string().min(1).optional(),
@@ -780,7 +779,7 @@ const copyNotebook = createRoute({
 	tags: ['Notebooks'],
 	summary: 'Copy notebook code or create from a template',
 	description:
-		'Creates an independent local notebook from the saved entry file. Requires source read access and destination write access. Preserves security labels and omits workspace files, history and runtime settings.',
+		'Copy only the saved entry file into a local notebook with destination defaults. Requires source read and destination write access. Security labels are preserved.',
 	request: {
 		params: NotebookIdParam,
 		headers: IdempotencyKeyHeader,
@@ -788,7 +787,7 @@ const copyNotebook = createRoute({
 			z.object({
 				destination_project_id: DestinationProjectId,
 				from_template: z.boolean().optional().openapi({
-					description: 'Require an active template. Allows creating in the source project.',
+					description: 'Require an active template and allow same-project copies.',
 				}),
 				title: z.string().trim().min(1),
 			}),
@@ -1406,13 +1405,8 @@ app.openapi(listTemplates, async (c) => {
 	const query = c.req.valid('query');
 	const search = query.q?.trim().toLocaleLowerCase();
 	const snapshotEntry = await catalog.getCurrentSnapshotEntry();
-	const visible = await projects.listProjects({
-		snapshotEntry,
-		status: 'active',
-		subject: user,
-		policy: deps.policy,
-		resourceSecurity: deps.resourceSecurity,
-	});
+	const access = notebookListAccess(deps, user);
+	const visible = await projects.listProjects({ ...access, snapshotEntry, status: 'active' });
 	const candidates = visible.filter((project) =>
 		snapshotEntry.byProjectId.get(project.id)?.notebooks.some((entry) => entry.is_template),
 	);
@@ -1420,7 +1414,7 @@ app.openapi(listTemplates, async (c) => {
 		const entries = await notebooks.listNotebooks(
 			project.id,
 			{
-				...notebookListAccess(deps, user),
+				...access,
 				status: 'active',
 				templatesOnly: true,
 				q: search && !project.name.toLocaleLowerCase().includes(search) ? search : undefined,

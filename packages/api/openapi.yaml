@@ -13898,8 +13898,8 @@ paths:
               properties:
                 is_template:
                   type: boolean
-                  description: Include this notebook in the template picker. Requires notebook
-                    management access.
+                  description: Mark or unmark this notebook as a template. Requires
+                    notebook.manage.
                 scheduling_metadata:
                   type:
                     - object
@@ -14987,9 +14987,9 @@ paths:
       tags:
         - Notebooks
       summary: Copy notebook code or create from a template
-      description: Creates an independent local notebook from the saved entry file.
-        Requires source read access and destination write access. Preserves
-        security labels and omits workspace files, history and runtime settings.
+      description: Copy only the saved entry file into a local notebook with
+        destination defaults. Requires source read and destination write access.
+        Security labels are preserved.
       parameters:
         - schema:
             type: string
@@ -15029,7 +15029,7 @@ paths:
                   example: proj-7h2k9qm4xz7rp3w8
                 from_template:
                   type: boolean
-                  description: Require an active template. Allows creating in the source project.
+                  description: Require an active template and allow same-project copies.
                 title:
                   type: string
                   minLength: 1

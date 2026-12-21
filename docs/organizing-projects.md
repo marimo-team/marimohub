@@ -79,29 +79,22 @@ To change access for users who are not members, set the project's [default acces
 
 ## Share notebook templates
 
-Project managers and admins can open an active notebook’s menu and select **Mark as template**.
-The notebook stays in its project and gets a **Template** badge. Marking it leaves access unchanged.
-For a shared starter library, give maintainers edit access and everyone else viewer access.
+Managers and admins can choose **Mark as template** from an active notebook’s menu.
+This adds a **Template** badge and leaves access unchanged. Choose **Unmark as template** to remove the notebook from the picker.
 
-In a project where you can create notebooks, choose **New Notebook → From template**.
-Search by notebook title, description, or project name. Select a template to preview its saved code,
-name your notebook, and choose **Create**. You can use a template in its own project or another project.
-
-The new notebook uses the [same code-only copy rules](#copy-notebook-code-to-another-project).
-It starts with the latest saved code and has no link to future changes.
-Choose **Unmark as template** to remove a notebook from the picker. Existing copies stay intact.
+In the destination project, choose **New Notebook → From template**. Search by title, description, or project name.
+Preview the saved code, name your notebook, and select **Create**.
+The same [copy rules](#copy-notebook-code-to-another-project) apply within and across projects.
 
 ## Copy notebook code to another project
 
-Open the notebook menu, choose **Copy to project…**, enter a name, and select a destination.
-You need viewer access to the source notebook and editor access in the destination project.
-For example, a team can give everyone viewer access to a project of starter notebooks and let people copy them into their own projects.
+Choose **Copy to project…** from the notebook menu, enter a name, and select a destination.
+To duplicate a notebook in the same project, choose **Duplicate**.
 
-The copy starts as an independent local notebook with the latest saved code from the entry file.
-It uses the destination defaults. Workspace files, Git connections, version history, jobs, and outputs stay in the original project.
-The copy retains notebook security labels, and the destination must preserve any source project restrictions.
-
-To copy a notebook within the same project, use **Duplicate**.
+Both **Copy to project…** and **From template** require viewer access to the source and editor access in the destination.
+They create an independent local notebook from the latest saved entry file using the destination defaults.
+Other files, Git connections, history, jobs, outputs, and later edits stay with the original.
+The copy retains notebook security labels and must preserve the source project’s restrictions.
 
 ## Move a notebook to another project
 

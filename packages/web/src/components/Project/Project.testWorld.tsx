@@ -6,7 +6,7 @@ import { Route, Routes } from 'react-router-dom';
 import { Project } from './Project';
 import { makeCapabilities } from '@/test/apiStub';
 import { installMatchMedia, jsonError, jsonOk, renderWithClient } from '@/test/render';
-import type { NotebookEntry, ProjectDetail, Session } from '@/types';
+import type { NotebookEntry, NotebookTemplate, ProjectDetail, Session } from '@/types';
 import type { WorkspaceItem } from '@marimo-hub/client';
 
 export const PID = 'proj-x';
@@ -57,6 +57,15 @@ export const stoppableSession = (): Session => ({
 	can: { attach: true, stop: true },
 });
 
+export const template: NotebookTemplate = {
+	id: 'nb-report',
+	project_id: 'proj-starters',
+	project_name: 'Starters',
+	title: 'Weekly report',
+	description: 'Revenue by region',
+	updated_at: notebook().updated_at,
+};
+
 export function makeFetch(
 	options: {
 		notebooks?: NotebookEntry[];
@@ -86,14 +95,6 @@ export function makeFetch(
 		calls.push({ url, method, body });
 
 		if (method === 'GET' && parsedUrl.pathname.endsWith('/notebook-templates')) {
-			const template = {
-				id: 'nb-report',
-				project_id: 'proj-starters',
-				project_name: 'Starters',
-				title: 'Weekly report',
-				description: 'Revenue by region',
-				updated_at: notebook().updated_at,
-			};
 			return jsonOk({
 				items: parsedUrl.searchParams.get('q') === 'missing' ? [] : [template],
 				next_cursor: null,
