@@ -9,9 +9,12 @@ const records = ['{"item":{"name":"one"}}', '{"item":{"name":"two"}}'];
 const objects = new Map([
 	['events.json', `[${records.join(',')}]`],
 	['events.jsonl', records.join('\n')],
-	['events.ndjson', records.join('\n')],
-	['oversized.json', '[{}]'],
+	['events.ndjson', `${records.join('\r\n')}\r\n`],
+	['sparse.json', '[{"item":{"name":"雪"}},{"item":null},{"item":{"other":1}}]'],
+	['broken.json', '[{"item":{"name":"one"}}'],
 	['broken.jsonl', `${records[0]}\n{"item":}`],
+	['broken.ndjson', `${records[0]}\ninvalid\n${records[1]}`],
+	['oversized.json', '[{}]'],
 	['large.json', JSON.stringify([{ item: { name: 'x'.repeat(100_000) } }])],
 ]);
 
@@ -21,6 +24,7 @@ it('reads exact JSON keys through the packaged S3 worker and enforces query limi
 		if (key === 'oversized.json' && request.method === 'GET') {
 			return { status: 200, headers: {}, body: new Uint8Array(request.maxResponseBytes + 1) };
 		}
+		if (key === 'missing.json') return { status: 404, headers: {}, body: new Uint8Array() };
 		const body = objects.get(key);
 		if (!body) throw new Error('Unexpected key');
 		return rangedObjectResponse(request, new TextEncoder().encode(body), '"fixture"');
@@ -43,13 +47,13 @@ it('reads exact JSON keys through the packaged S3 worker and enforces query limi
 		memoryLimitMb: 128,
 		httpSessionFactory: createDuckDBHttpSessionFactory({ transport }),
 	}).create(signal);
-	const query = (path: string) =>
+	const query = (path: string, maxRows = 10) =>
 		executor.execute(
 			{
 				sql: `SELECT item.name AS name FROM read_json_auto('s3://warehouse/${path}') ORDER BY name`,
 				connection: { files: [], vars: {}, integration, plan },
 				accessMode: 'read-only',
-				limits: { maxRows: 10, maxBytes: 1024, deadlineMs: 20_000 },
+				limits: { maxRows, maxBytes: 1024, deadlineMs: 20_000 },
 			},
 			signal,
 		);
@@ -67,13 +71,32 @@ it('reads exact JSON keys through the packaged S3 worker and enforces query limi
 			}
 		}
 		await expect(query('events/large.json')).resolves.toMatchObject({ rows: [], truncated: true });
-		await expect(query('events/broken.jsonl')).rejects.toThrow();
+		await expect(query('events/sparse.json')).resolves.toMatchObject({
+			rows: [['雪'], [null], [null]],
+			truncated: false,
+		});
+		for (const key of ['broken.json', 'broken.jsonl', 'broken.ndjson']) {
+			transport.mockClear();
+			await expect(query(`events/${key}`)).rejects.toThrow('Malformed JSON');
+			expect(transport).toHaveBeenCalled();
+		}
+		await expect(query('events/missing.json')).rejects.toThrow('404');
 		transport.mockClear();
 		await expect(query('events/oversized.json')).rejects.toThrow();
 		expect(transport.mock.calls.some(([request]) => request.method === 'GET')).toBe(true);
 		transport.mockClear();
-		await expect(query('events-other/events.json')).rejects.toThrow();
-		expect(transport).not.toHaveBeenCalled();
+		for (const path of [
+			'events-other/events.json',
+			'events/*.jsonl',
+			'events/../private/data.ndjson',
+		]) {
+			await expect(query(path)).rejects.toThrow();
+			expect(transport).not.toHaveBeenCalled();
+		}
+		await expect(query('events/events.jsonl', 1)).resolves.toMatchObject({
+			rows: [['one']],
+			truncated: true,
+		});
 	} finally {
 		executor.terminate();
 	}
