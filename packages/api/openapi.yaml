@@ -17409,6 +17409,75 @@ paths:
                                       enum:
                                         - up
                                         - down
+                                    requested_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 16
+                                    loaded_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 40
+                                    skill_issue:
+                                      oneOf:
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - context_limit
+                                          required:
+                                            - reason
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - unavailable
+                                            names:
+                                              type: array
+                                              items:
+                                                type: string
+                                                pattern: ^[a-z0-9-]{1,64}$
+                                              maxItems: 16
+                                          required:
+                                            - reason
+                                            - names
                                     attachments:
                                       type: array
                                       items:
@@ -17857,6 +17926,75 @@ paths:
                                       enum:
                                         - up
                                         - down
+                                    requested_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 16
+                                    loaded_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 40
+                                    skill_issue:
+                                      oneOf:
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - context_limit
+                                          required:
+                                            - reason
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - unavailable
+                                            names:
+                                              type: array
+                                              items:
+                                                type: string
+                                                pattern: ^[a-z0-9-]{1,64}$
+                                              maxItems: 16
+                                          required:
+                                            - reason
+                                            - names
                                     attachments:
                                       type: array
                                       items:
@@ -18321,6 +18459,75 @@ paths:
                                       enum:
                                         - up
                                         - down
+                                    requested_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 16
+                                    loaded_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 40
+                                    skill_issue:
+                                      oneOf:
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - context_limit
+                                          required:
+                                            - reason
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - unavailable
+                                            names:
+                                              type: array
+                                              items:
+                                                type: string
+                                                pattern: ^[a-z0-9-]{1,64}$
+                                              maxItems: 16
+                                          required:
+                                            - reason
+                                            - names
                                     attachments:
                                       type: array
                                       items:
@@ -18819,6 +19026,34 @@ paths:
                       - mediaType
                       - data
                   maxItems: 4
+                selections:
+                  type: object
+                  properties:
+                    skills:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          name:
+                            type: string
+                            pattern: ^[a-z0-9-]{1,64}$
+                          ref:
+                            type: string
+                            minLength: 1
+                            maxLength: 200
+                          revision:
+                            type: string
+                            minLength: 1
+                            maxLength: 64
+                        required:
+                          - name
+                          - ref
+                          - revision
+                        additionalProperties: false
+                      maxItems: 16
+                  required:
+                    - skills
+                  additionalProperties: false
                 content:
                   type: string
                   maxLength: 8000
@@ -18881,6 +19116,75 @@ paths:
                                       enum:
                                         - up
                                         - down
+                                    requested_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 16
+                                    loaded_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 40
+                                    skill_issue:
+                                      oneOf:
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - context_limit
+                                          required:
+                                            - reason
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - unavailable
+                                            names:
+                                              type: array
+                                              items:
+                                                type: string
+                                                pattern: ^[a-z0-9-]{1,64}$
+                                              maxItems: 16
+                                          required:
+                                            - reason
+                                            - names
                                     attachments:
                                       type: array
                                       items:
@@ -19339,6 +19643,75 @@ paths:
                                       enum:
                                         - up
                                         - down
+                                    requested_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 16
+                                    loaded_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 40
+                                    skill_issue:
+                                      oneOf:
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - context_limit
+                                          required:
+                                            - reason
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - unavailable
+                                            names:
+                                              type: array
+                                              items:
+                                                type: string
+                                                pattern: ^[a-z0-9-]{1,64}$
+                                              maxItems: 16
+                                          required:
+                                            - reason
+                                            - names
                                     attachments:
                                       type: array
                                       items:
@@ -19773,6 +20146,34 @@ paths:
                           - mediaType
                           - data
                       maxItems: 4
+                    selections:
+                      type: object
+                      properties:
+                        skills:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              name:
+                                type: string
+                                pattern: ^[a-z0-9-]{1,64}$
+                              ref:
+                                type: string
+                                minLength: 1
+                                maxLength: 200
+                              revision:
+                                type: string
+                                minLength: 1
+                                maxLength: 64
+                            required:
+                              - name
+                              - ref
+                              - revision
+                            additionalProperties: false
+                          maxItems: 16
+                      required:
+                        - skills
+                      additionalProperties: false
                     content:
                       type: string
                       maxLength: 8000
@@ -20038,6 +20439,75 @@ paths:
                                       enum:
                                         - up
                                         - down
+                                    requested_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 16
+                                    loaded_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 40
+                                    skill_issue:
+                                      oneOf:
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - context_limit
+                                          required:
+                                            - reason
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - unavailable
+                                            names:
+                                              type: array
+                                              items:
+                                                type: string
+                                                pattern: ^[a-z0-9-]{1,64}$
+                                              maxItems: 16
+                                          required:
+                                            - reason
+                                            - names
                                     attachments:
                                       type: array
                                       items:

@@ -16041,6 +16041,26 @@ export interface operations {
 									metadata: {
 										/** @enum {string} */
 										rating?: 'up' | 'down';
+										requested_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										loaded_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										skill_issue?:
+											| {
+													/** @enum {string} */
+													reason: 'context_limit';
+											  }
+											| {
+													/** @enum {string} */
+													reason: 'unavailable';
+													names: string[];
+											  };
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -16269,6 +16289,26 @@ export interface operations {
 									metadata: {
 										/** @enum {string} */
 										rating?: 'up' | 'down';
+										requested_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										loaded_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										skill_issue?:
+											| {
+													/** @enum {string} */
+													reason: 'context_limit';
+											  }
+											| {
+													/** @enum {string} */
+													reason: 'unavailable';
+													names: string[];
+											  };
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -16570,6 +16610,26 @@ export interface operations {
 									metadata: {
 										/** @enum {string} */
 										rating?: 'up' | 'down';
+										requested_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										loaded_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										skill_issue?:
+											| {
+													/** @enum {string} */
+													reason: 'context_limit';
+											  }
+											| {
+													/** @enum {string} */
+													reason: 'unavailable';
+													names: string[];
+											  };
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -16787,6 +16847,13 @@ export interface operations {
 							| 'application/vnd.ms-excel';
 						data: string;
 					}[];
+					selections?: {
+						skills: {
+							name: string;
+							ref: string;
+							revision: string;
+						}[];
+					};
 					content: string;
 				};
 			};
@@ -16818,6 +16885,26 @@ export interface operations {
 									metadata: {
 										/** @enum {string} */
 										rating?: 'up' | 'down';
+										requested_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										loaded_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										skill_issue?:
+											| {
+													/** @enum {string} */
+													reason: 'context_limit';
+											  }
+											| {
+													/** @enum {string} */
+													reason: 'unavailable';
+													names: string[];
+											  };
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -17052,6 +17139,26 @@ export interface operations {
 									metadata: {
 										/** @enum {string} */
 										rating?: 'up' | 'down';
+										requested_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										loaded_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										skill_issue?:
+											| {
+													/** @enum {string} */
+													reason: 'context_limit';
+											  }
+											| {
+													/** @enum {string} */
+													reason: 'unavailable';
+													names: string[];
+											  };
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -17327,6 +17434,13 @@ export interface operations {
 									| 'application/vnd.ms-excel';
 								data: string;
 							}[];
+							selections?: {
+								skills: {
+									name: string;
+									ref: string;
+									revision: string;
+								}[];
+							};
 							content: string;
 							/** @enum {boolean} */
 							resume?: false;
@@ -17509,6 +17623,26 @@ export interface operations {
 									metadata: {
 										/** @enum {string} */
 										rating?: 'up' | 'down';
+										requested_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										loaded_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										skill_issue?:
+											| {
+													/** @enum {string} */
+													reason: 'context_limit';
+											  }
+											| {
+													/** @enum {string} */
+													reason: 'unavailable';
+													names: string[];
+											  };
 										attachments?: {
 											name: string;
 											/** @enum {string} */

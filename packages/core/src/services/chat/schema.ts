@@ -1,32 +1,11 @@
 import { z } from 'zod';
 import { ChatAttachmentSchema, CHAT_FILE_COUNT } from './attachments';
 import { skillUpdateInput } from '../integrations/skillUpdate';
-import { MAX_AGENT_SKILL_BYTES } from '../integrations/agentSkill';
+import { AGENT_SKILL_NAME, MAX_AGENT_SKILL_BYTES } from '../integrations/agentSkill';
 import { NotebookId } from '../../ids';
 
-/** Hard ceilings shared by the service, the API turn runner, and the UI. */
-export const CHAT_LIMITS = {
-	/** User message length. */
-	messageCharacters: 8000,
-	/** Visible assistant text per message. */
-	answerCharacters: 24000,
-	/** Total visible text per conversation before sends are refused. */
-	conversationCharacters: 96000,
-	/** Messages per conversation before sends are refused; the schema allows one more turn. */
-	messagesPerConversation: 78,
-	/** Tool calls per assistant turn. One number so the model, tools, and storage agree. */
-	toolCallsPerTurn: 24,
-	/** Conversations per person per project. */
-	conversationsPerProject: 50,
-	/** Redacted tool input/output preview length. */
-	previewCharacters: 2000,
-	/** One field on a consent card, enough to read the code being approved. */
-	consentDetailCharacters: 20_000,
-	/** Everything stored for a conversation: text, tool previews, and consent details. */
-	conversationRecordCharacters: 480_000,
-	/** Remembered "always allow" grants per person per project. */
-	rememberedGrants: 200,
-} as const;
+import { CHAT_LIMITS } from './limits';
+export { CHAT_LIMITS } from './limits';
 
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 /** Provider tool-call ids; checkpoint ids prefix them with a ULID claim id and a colon. */
@@ -127,8 +106,36 @@ export type ConversationMessagePart = z.infer<typeof ConversationMessagePartSche
 export const ChatRatingSchema = z.enum(['up', 'down']);
 export type ChatRating = z.infer<typeof ChatRatingSchema>;
 
+export const ChatSkillPinSchema = z.strictObject({
+	name: z.string().regex(AGENT_SKILL_NAME),
+	ref: z.string().min(1).max(200),
+	revision: z.string().min(1).max(64),
+});
+export type ChatSkillPin = z.infer<typeof ChatSkillPinSchema>;
+export const ChatSkillPinsSchema = z
+	.array(ChatSkillPinSchema)
+	.max(CHAT_LIMITS.skillsPerTurn)
+	.refine(
+		(skills) => new Set(skills.map((skill) => skill.name)).size === skills.length,
+		'Select each skill only once',
+	);
+
 export const ConversationMessageMetadataSchema = z.object({
 	rating: ChatRatingSchema.optional(),
+	requested_skills: ChatSkillPinsSchema.optional(),
+	loaded_skills: z
+		.array(ChatSkillPinSchema)
+		.max(CHAT_LIMITS.skillsPerTurn + CHAT_LIMITS.toolCallsPerTurn)
+		.optional(),
+	skill_issue: z
+		.discriminatedUnion('reason', [
+			z.object({ reason: z.literal('context_limit') }),
+			z.object({
+				reason: z.literal('unavailable'),
+				names: z.array(ChatSkillPinSchema.shape.name).max(CHAT_LIMITS.skillsPerTurn),
+			}),
+		])
+		.optional(),
 	attachments: z.array(ChatAttachmentSchema).max(CHAT_FILE_COUNT).optional(),
 	created_at: z.iso.datetime(),
 });
@@ -154,10 +161,12 @@ export function messageToolParts(message: Pick<ConversationMessage, 'parts'>) {
 export function conversationTextLength(messages: readonly Pick<ConversationMessage, 'parts'>[]) {
 	return messages.reduce((total, message) => total + messageText(message).length, 0);
 }
-/** Stored size of every part, not just visible text: previews and consent cards count too. */
-export function conversationRecordLength(messages: readonly Pick<ConversationMessage, 'parts'>[]) {
+export function conversationRecordLength(messages: readonly ConversationMessage[]) {
 	let total = 0;
-	for (const message of messages)
+	for (const message of messages) {
+		const { requested_skills, loaded_skills, skill_issue } = message.metadata;
+		for (const field of [requested_skills, loaded_skills, skill_issue])
+			if (field) total += JSON.stringify(field).length;
 		for (const part of message.parts) {
 			if (part.type === 'text') total += part.text.length;
 			else if (part.type === 'dynamic-tool')
@@ -169,6 +178,7 @@ export function conversationRecordLength(messages: readonly Pick<ConversationMes
 					part.data.skill_review ? JSON.stringify(part.data.skill_review).length : 0,
 				);
 		}
+	}
 	return total;
 }
 
@@ -277,7 +287,11 @@ export const ConversationSelectionsSchema = z.object({
 export type ConversationSelections = z.infer<typeof ConversationSelectionsSchema>;
 
 export const StoredConversationSchema = ConversationSchema.extend({
+	pending: ConversationPendingSchema.extend({
+		loaded_skills: ConversationMessageMetadataSchema.shape.loaded_skills,
+	}).optional(),
 	continuation: ConversationContinuationSchema.extend({
+		origin_message_id: ConversationMessageSchema.shape.id.optional(),
 		selections: ConversationSelectionsSchema.optional(),
 	}).optional(),
 	feedback_targets: z.array(FeedbackTargetSchema).optional(),

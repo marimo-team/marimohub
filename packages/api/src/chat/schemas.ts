@@ -1,5 +1,10 @@
 import { z } from '@hono/zod-openapi';
-import { ChatUploadsSchema, CHAT_LIMITS, PermissionDecisionSchema } from '@marimo-hub/core/chat';
+import {
+	ChatSkillPinsSchema,
+	ChatUploadsSchema,
+	CHAT_LIMITS,
+	PermissionDecisionSchema,
+} from '@marimo-hub/core/chat';
 import { NotebookId } from '@marimo-hub/core';
 
 export const CreateConversationBody = z.object({
@@ -9,6 +14,7 @@ export const CreateConversationBody = z.object({
 export const SendMessageBody = z
 	.strictObject({
 		attachments: ChatUploadsSchema.optional(),
+		selections: z.strictObject({ skills: ChatSkillPinsSchema }).optional(),
 		content: z.string().trim().max(CHAT_LIMITS.messageCharacters),
 	})
 	.refine(

@@ -11,6 +11,7 @@ import type {
 	PermissionDecision,
 	TurnContext,
 } from '@marimo-hub/core/chat';
+import { isRecord } from '@marimo-hub/core/validation';
 import { withAbortSignal } from '@marimo-hub/core';
 import type { NotebookId } from '@marimo-hub/core';
 import { DomainError, UnavailableError } from '@marimo-hub/core/errors';
@@ -25,7 +26,12 @@ import type { ConversationOperationContext } from './access';
 import { registerLiveTurn, stopLiveTurn, subscribeLiveTurn } from './liveTurns';
 import { permissionBroker, permissionKey } from './permissions/broker';
 import { skillUpdateDefinition } from './permissions/skillReview';
-import { loadChatAgentContext } from './skills';
+import {
+	authorizeSkillCatalog,
+	canReadSkillCatalog,
+	withoutSkillMetadata,
+	loadChatAgentContext,
+} from './skills';
 import { openToolSession } from './tools';
 import { startChatTrace } from './tracing';
 import type { ChatTrace } from './tracing';
@@ -50,11 +56,24 @@ export async function listConversations(input: ConversationOperationContext) {
 	return { conversations: await conversations(input.deps).list(input.pid, input.principal.id) };
 }
 
+async function conversationResult(input: ConversationOperationContext, conversation: Conversation) {
+	const hasSkills = conversation.messages.some(
+		({ metadata }) => metadata.requested_skills || metadata.loaded_skills || metadata.skill_issue,
+	);
+	if (hasSkills && !(await canReadSkillCatalog(input))) {
+		return {
+			conversation: { ...conversation, messages: conversation.messages.map(withoutSkillMetadata) },
+		};
+	}
+	return { conversation };
+}
+
 export async function getConversation(input: ConversationOperationContext & { cid: string }) {
 	await authorizeConversation(input);
-	return {
-		conversation: await conversations(input.deps).get(input.pid, input.principal.id, input.cid),
-	};
+	return conversationResult(
+		input,
+		await conversations(input.deps).get(input.pid, input.principal.id, input.cid),
+	);
 }
 
 export async function getChatAttachment(
@@ -98,25 +117,23 @@ export async function updateConversation(
 			input.principal,
 			'project.read',
 		);
-	return {
-		conversation: await conversations(input.deps).setWorkingNotebook(
+	return conversationResult(
+		input,
+		await conversations(input.deps).setWorkingNotebook(
 			input.pid,
 			input.principal.id,
 			input.cid,
 			input.working_notebook,
 		),
-	};
+	);
 }
 
 export async function dismissContinuation(input: ConversationOperationContext & { cid: string }) {
 	await authorizeConversation(input);
-	return {
-		conversation: await conversations(input.deps).dismissContinuation(
-			input.pid,
-			input.principal.id,
-			input.cid,
-		),
-	};
+	return conversationResult(
+		input,
+		await conversations(input.deps).dismissContinuation(input.pid, input.principal.id, input.cid),
+	);
 }
 
 /** Stop the running turn wherever it runs: locally at once, elsewhere through the claim flag. */
@@ -213,9 +230,11 @@ function streamErrorText(error: unknown): string {
  */
 export async function executeTurn(input: TurnInput): Promise<{ conversation: Conversation }> {
 	const { deps, principal, pid, cid } = input;
-	const project = await authorizeConversation(input);
-	const ai = deps.ai!;
 	const selections = input.selections ?? {};
+	const project = selections.skills?.length
+		? await authorizeSkillCatalog(input)
+		: await authorizeConversation(input);
+	const ai = deps.ai!;
 	const capabilities = ai.chatRuntime?.capabilities ?? INFERENCE_CAPABILITIES;
 	if (selections.repositories?.length) requireCapability(capabilities, 'repositories');
 	if (selections.skills?.length) requireCapability(capabilities, 'skills');
@@ -284,6 +303,8 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 				let parts: Awaited<ReturnType<typeof runTurn>>;
 				try {
 					const agentContext = await loadChatAgentContext({ deps, pid, signal });
+					if (turn.selections?.skills?.length)
+						await authorizeSkillCatalog({ ...input, deps: withRequestMemo(deps), signal });
 					parts = await runTurn({
 						deps,
 						runtime:
@@ -297,6 +318,11 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 						deadlineMs,
 						context,
 						agentContext,
+						authorizeSkillLoad: async (explicit, signal) => {
+							if (!explicit) return canReadSkillCatalog({ ...input, signal });
+							await authorizeSkillCatalog({ ...input, deps: withRequestMemo(deps), signal });
+							return true;
+						},
 						readAttachment: (id) => service.attachment(pid, principal.id, cid, id),
 						messages,
 						turn,
@@ -369,7 +395,10 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 				});
 		trace?.turnOutput(conversation.messages.at(-1));
 		outcome = conversation.continuation ? 'paused' : 'complete';
-		return { conversation };
+		return await conversationResult(
+			input.detachClient ? { ...input, signal: undefined } : input,
+			conversation,
+		);
 	} finally {
 		trace?.finish(outcome);
 		await session.close();
@@ -412,5 +441,20 @@ export function streamTurn(input: Omit<TurnInput, 'publish' | 'onStarted' | 'det
 export async function reconnectTurn(input: ConversationOperationContext & { cid: string }) {
 	await authorizeConversation(input);
 	await conversations(input.deps).get(input.pid, input.principal.id, input.cid);
-	return subscribeLiveTurn(input.pid, input.cid);
+	const stream = subscribeLiveTurn(input.pid, input.cid);
+	if (!stream) return null;
+	return stream.pipeThrough(
+		new TransformStream<UIMessageChunk, UIMessageChunk>({
+			async transform(chunk, controller) {
+				if (
+					chunk.type === 'message-metadata' &&
+					isRecord(chunk.messageMetadata) &&
+					'loaded_skills' in chunk.messageMetadata &&
+					!(await canReadSkillCatalog(input))
+				)
+					return;
+				controller.enqueue(chunk);
+			},
+		}),
+	);
 }

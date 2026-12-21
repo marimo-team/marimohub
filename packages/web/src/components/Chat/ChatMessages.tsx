@@ -8,7 +8,7 @@ import {
 	ThumbsUp,
 	ThumbsDown,
 } from 'lucide-react';
-import type { ChatRating, ChatUIMessage } from '@/api/conversations';
+import type { ChatSkillPin, ChatRating, ChatUIMessage } from '@/api/conversations';
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
 import { formatAbsolute } from '@/lib/time';
 import { cn } from '@/lib/utils';
@@ -116,7 +116,9 @@ function AssistantReply({ message, ...activity }: ActivityProps & { message: Cha
 	);
 }
 
-type RatingProps = {
+type MessageActions = {
+	onReuse?: (text: string, skills?: ChatSkillPin[]) => void;
+	canReuse?: boolean;
 	onRate?: (mid: string, rating: ChatRating | null) => void;
 	ratingDisabled?: boolean;
 };
@@ -129,15 +131,16 @@ function Message({
 	canReuse,
 	...activity
 }: ActivityProps &
-	RatingProps & {
+	MessageActions & {
 		message: ChatUIMessage;
-		onReuse?: (text: string) => void;
-		canReuse: boolean;
 	}) {
 	const { copied, copy } = useCopyToClipboard();
 	const text = messageText(message);
 	const user = message.role === 'user';
 	const createdAt = message.metadata?.created_at;
+	const requested = message.metadata?.requested_skills;
+	const pins = user ? requested : message.metadata?.loaded_skills;
+	const issue = message.metadata?.skill_issue;
 	const actionClass =
 		'flex size-7 max-md:size-11 items-center justify-center rounded-full outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40';
 	return (
@@ -146,6 +149,27 @@ function Message({
 			aria-label={user ? 'Your message' : 'Assistant message'}
 			className={cn('group/message min-w-0', user && 'flex flex-col items-end')}
 		>
+			{pins?.length ? (
+				<div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+					{user ? 'Requested' : 'Loaded'}{' '}
+					{pins.map((pin) => (
+						<span
+							key={pin.ref}
+							title={`${pin.ref} · ${pin.revision}`}
+							className="rounded-md bg-muted px-2 py-1 font-medium break-all"
+						>
+							/{pin.name}
+						</span>
+					))}
+				</div>
+			) : null}
+			{issue && (
+				<p role="alert" className="text-sm text-destructive wrap-anywhere">
+					{issue.reason === 'context_limit'
+						? 'Selected skills did not fit in context. Send a new message with fewer skills.'
+						: `Changed or unavailable skills (${issue.names.map((name) => `/${name}`).join(', ')}). Remove or reselect them before sending again.`}
+				</p>
+			)}
 			{user ? (
 				<div className="max-w-[90%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-3xl rounded-br-lg bg-blue-50 px-4 py-2.5 text-sm leading-6 text-blue-950 dark:bg-blue-400/15 dark:text-blue-100 sm:max-w-[85%]">
 					{message.parts.some((part) => part.type === 'file') && (
@@ -169,7 +193,7 @@ function Message({
 			) : (
 				<AssistantReply message={message} {...activity} />
 			)}
-			{text || (!user && onRate) ? (
+			{!issue && (text || (!user && onRate)) ? (
 				<div
 					className={cn(
 						'mt-1 flex min-h-8 items-center gap-1 text-muted-foreground transition-opacity group-focus-within/message:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/message:opacity-100',
@@ -224,7 +248,7 @@ function Message({
 							aria-label="Use message as draft"
 							title={canReuse ? 'Use message as draft' : 'Clear your draft to reuse this message'}
 							disabled={!canReuse}
-							onClick={() => onReuse(text)}
+							onClick={() => (requested?.length ? onReuse(text, requested) : onReuse(text))}
 							className={actionClass}
 						>
 							<Pencil className="size-3.5" aria-hidden />
@@ -242,10 +266,8 @@ export function ChatMessages({
 	canReuse = true,
 	...activity
 }: ActivityProps &
-	RatingProps & {
+	MessageActions & {
 		messages: readonly ChatUIMessage[];
-		onReuse?: (text: string) => void;
-		canReuse?: boolean;
 	}) {
 	return messages.map((message) => (
 		<Message

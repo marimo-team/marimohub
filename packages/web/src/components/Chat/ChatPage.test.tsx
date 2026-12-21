@@ -579,7 +579,7 @@ describe('ChatPage', () => {
 		expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
 	});
 
-	it('shows a mid-stream error and restores the draft', async () => {
+	it('shows a mid-stream error without restoring an accepted draft', async () => {
 		const { user } = setup({
 			route: saved,
 			streamResponse: () =>
@@ -593,8 +593,10 @@ describe('ChatPage', () => {
 		await screen.findByText('Persisted project findings');
 		await user.type(textbox(), 'Summarize a table{Enter}');
 		expect(await screen.findByRole('alert')).toHaveTextContent('Model quota exceeded');
-		expect(textbox()).toHaveValue('Summarize a table');
-		await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+		expect(textbox()).toHaveValue('');
+		await waitFor(() =>
+			expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled(),
+		);
 	});
 
 	it('shows the error envelope message when the stream request is rejected', async () => {

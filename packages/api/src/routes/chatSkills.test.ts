@@ -97,6 +97,7 @@ async function fixture({ optIn = false } = {}) {
 		bucket,
 		deps,
 		services,
+		model,
 		runTurn,
 		request,
 		pid,
@@ -532,6 +533,56 @@ it('respects token grants even for a super admin and rechecks revocation on deta
 	await expectError(await read(path, reader.token), 401);
 });
 
+it('protects pinned messages and still runs automatic skills with a project-only token', async () => {
+	const { bucket, deps, services, pid, request, list, model } = await fixture();
+	const { tokens } = services;
+	const token = await tokens.create(
+		{ name: 'project', grant: { actions: ['project.read'], projects: [pid] } },
+		ACTOR,
+	);
+	const limited = createTestApi({
+		bucket,
+		deps: {
+			...deps,
+			services,
+			authenticator: composeAuthenticators(tokens, { authenticate: async () => null }),
+		},
+	});
+	const headers = { authorization: `Bearer ${token.token}` };
+	const base = `/projects/${pid}/conversations`;
+	const { conversation } = await expectOk(await request('POST', base, {}), 'conversations.create');
+	const url = `${base}/${conversation.id}`;
+	const skills = (await list()).map(pin);
+	await expectError(
+		await limited.request(
+			'POST',
+			`${url}/stream`,
+			{ content: 'Pinned', selections: { skills } },
+			headers,
+		),
+		403,
+	);
+	const response = await limited.request(
+		'POST',
+		`${url}/stream`,
+		{ content: 'Automatic' },
+		headers,
+	);
+	expect(response.status).toBe(200);
+	const stream = await response.text();
+	expect(stream).toContain('Done');
+	expect(stream).not.toContain('loaded_skills');
+	expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain(shared.content);
+	const saved = await expectOk(await request('GET', url), 'conversations.get');
+	expect(saved.conversation.messages).toHaveLength(2);
+	expect(saved.conversation.messages[1].metadata.loaded_skills).toEqual([skills[1]]);
+	const read = await expectOk(
+		await limited.request('GET', url, undefined, headers),
+		'conversations.get',
+	);
+	expect(read.conversation.messages[1].metadata.loaded_skills).toBeUndefined();
+});
+
 it('rejects stale project references across projects and after delete and recreate', async () => {
 	const { request, path, pid, integrations, own, list } = await fixture();
 	const skills = await list();
@@ -566,4 +617,101 @@ it('rejects reserved names and recovers after disabling a colliding integration'
 	await integrations.update(pid, own.id, { enabled: false }, ACTOR);
 	const skills = await list();
 	expect(skills.map((s) => s.name)).toEqual([shared.name, deployed.name]);
+});
+
+function pin({ name, ref, revision }: { name: string; ref: string; revision: string }) {
+	return { name, ref, revision };
+}
+
+it.each(['messages', 'stream'])(
+	'loads exact pins on %s and records automatic loads separately',
+	async (endpoint) => {
+		const { request, pid, list, model } = await fixture();
+		const [project, org, image] = (await list()).map(pin);
+		const base = `/projects/${pid}/conversations`;
+		const { conversation } = await expectOk(
+			await request('POST', base, {}),
+			'conversations.create',
+		);
+		const url = `${base}/${conversation.id}`;
+		for (const skills of [
+			[{ name: project.name, revision: '1' }],
+			[project, project],
+			[{ name: project.name, ref: project.ref }],
+			Array.from({ length: 17 }, (_, i) => ({ ...project, name: `skill-${i}` })),
+			[{ ...project, content: 'Injected' }],
+		]) {
+			await expectError(
+				await request('POST', `${url}/${endpoint}`, { content: 'Check', selections: { skills } }),
+				422,
+			);
+		}
+		const skills = [image, project];
+		const response = await request('POST', `${url}/${endpoint}`, {
+			content: 'Check',
+			selections: { skills },
+		});
+		expect(response.status).toBe(200);
+		const body = await response.text();
+		expect(body).not.toContain(shared.content);
+		expect(body).not.toContain(deployed.content);
+		const { conversation: saved } = await expectOk(await request('GET', url), 'conversations.get');
+		expect(saved.messages[0].metadata.requested_skills).toEqual(skills);
+		expect(saved.messages[1].metadata.loaded_skills).toEqual([...skills, org]);
+		const first = JSON.stringify(model.doStreamCalls[0].prompt);
+		expect(first).toContain('Private workflow');
+		expect(first).toContain(deployed.content);
+		expect(first).not.toContain(shared.content);
+		expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain(shared.content);
+	},
+);
+
+it('withholds selected skills if project access is revoked during resolution', async () => {
+	const { bucket, deps, request, pid, list, afterResolution, model } = await fixture();
+	const userId = UserId.parse('editor');
+	const members = `/projects/${pid}/members`;
+	await expectOk(await request('POST', members, { user_id: userId, role: 'editor' }), 201);
+	const member = createTestApi({ bucket, deps, userId }).request;
+	const skills = (await list(member)).map(pin);
+	const base = `/projects/${pid}/conversations`;
+	const { conversation } = await expectOk(await member('POST', base, {}), 'conversations.create');
+	afterResolution(async () => expectOk(await request('DELETE', `${members}/${userId}`)));
+	await expectError(
+		await member('POST', `${base}/${conversation.id}/messages`, {
+			content: 'Help',
+			selections: { skills },
+		}),
+		404,
+	);
+	expect(model.doStreamCalls).toHaveLength(0);
+});
+
+it('rejects the entire streamed turn when some pins disappear or change and reports only those names', async () => {
+	const { request, pid, model, list, integrations, own, deps, inherited } = await fixture();
+	const skills = (await list()).map(pin);
+	await integrations.update(pid, own.id, { enabled: false }, ACTOR);
+	await deps.orgIntegrations.update(
+		inherited.id,
+		{ config: { skills: [{ ...shared, content: 'Replacement instructions' }] } },
+		ACTOR,
+	);
+	const base = `/projects/${pid}/conversations`;
+	const { conversation } = await expectOk(await request('POST', base, {}), 'conversations.create');
+	const url = `${base}/${conversation.id}`;
+	const response = await request('POST', `${url}/stream`, {
+		content: 'Review',
+		selections: { skills },
+	});
+	expect(response.status).toBe(200);
+	const stream = await response.text();
+	expect(stream).toContain('selected skill');
+	expect(stream).not.toContain('Replacement instructions');
+	const { conversation: saved } = await expectOk(await request('GET', url), 'conversations.get');
+	expect(saved.messages[0].metadata.requested_skills).toEqual(skills);
+	expect(saved.messages[1].metadata.skill_issue).toEqual({
+		reason: 'unavailable',
+		names: [local.name, shared.name],
+	});
+	expect(saved.messages[1].metadata.loaded_skills).toBeUndefined();
+	expect(model.doStreamCalls).toHaveLength(0);
 });

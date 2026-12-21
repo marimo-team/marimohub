@@ -11,6 +11,7 @@
 		".": "./src/index.ts",
 		"./bearer-token": "./src/bearerToken.ts",
 		"./raster-image": "./src/rasterImage.ts",
+		"./chat/limits": "./src/services/chat/limits.ts",
 		"./chat/attachments": "./src/services/chat/attachments.ts",
 		"./chat": "./src/services/chat/public.ts",
 		"./async": "./src/async.ts",

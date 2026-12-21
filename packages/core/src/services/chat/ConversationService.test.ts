@@ -1005,6 +1005,7 @@ describe('ConversationService', () => {
 			{ selections },
 		);
 		expect(paused.continuation).not.toHaveProperty('selections');
+		expect(paused.continuation).not.toHaveProperty('origin_message_id');
 		const replica = new ConversationService(bucket);
 		expect((await replica.get(pid, alice, id)).continuation).not.toHaveProperty('selections');
 		const skills = [{ name: 'analysis', revision: 'v2' }];
@@ -1015,6 +1016,7 @@ describe('ConversationService', () => {
 				id,
 				async (_, turn) => {
 					expect(turn.selections).toEqual({ ...selections, skills });
+					expect(turn.resumeMessageId).toBe(paused.messages[0].id);
 					expect(turn.continuation).not.toHaveProperty('selections');
 					throw new Error('interrupted');
 				},
@@ -1023,6 +1025,7 @@ describe('ConversationService', () => {
 		).rejects.toThrow('interrupted');
 		const done = await service.resume(pid, alice, id, async (_, turn) => {
 			expect(turn.selections).toEqual({ ...selections, skills });
+			expect(turn.resumeMessageId).toBe(paused.messages[0].id);
 			return [text('Done')];
 		});
 		expect(done.continuation).toBeUndefined();
@@ -1065,6 +1068,7 @@ describe('ConversationService', () => {
 			'Inspect',
 			async (_, turn) => {
 				expect(turn.selections).toEqual(followup);
+				expect(turn.resumeMessageId).toBeUndefined();
 				expect(turn.review?.task).toBe('Task');
 				expect(turn.review).not.toHaveProperty('selections');
 				return [text('Done')];
@@ -1075,7 +1079,8 @@ describe('ConversationService', () => {
 			pid,
 			alice,
 			id,
-			async (_, turn) => {
+			async (messages, turn) => {
+				expect(turn.resumeMessageId).toBe(messages[0].id);
 				expect(turn.continuation?.task).toBe('Task');
 				expect(turn.selections).toEqual(original);
 				return [text('Resumed')];
@@ -1104,4 +1109,30 @@ describe('ConversationService', () => {
 			{ type: 'data-permission', data: { status: 'cancelled' } },
 		]);
 	});
+});
+
+it('keeps requested and loaded pins across reload and resume without applying them to follow-ups', async () => {
+	const bucket = new MemoryBucket();
+	const service = new ConversationService(bucket);
+	const { id } = await service.create(pid, alice);
+	const skills = [{ name: 'audit', ref: 'project:source:audit', revision: '2' }];
+	await service.send(
+		pid,
+		alice,
+		id,
+		'Check',
+		async (_, turn) => {
+			await turn.checkpoint({ type: 'loaded_skills', value: skills, confirm: async () => {} });
+			await turn.checkpoint({ type: 'paused', reason: 'tool_limit' });
+			return [text('Paused')];
+		},
+		{ selections: { skills } },
+	);
+	const replica = new ConversationService(bucket);
+	const resumed = await replica.resume(pid, alice, id, async () => [text('Done')]);
+	expect(resumed.messages[0].metadata.requested_skills).toEqual(skills);
+	expect(resumed.messages[1].metadata.loaded_skills).toEqual(skills);
+	expect(resumed.messages[2].metadata.requested_skills).toEqual(skills);
+	const next = await replica.send(pid, alice, id, 'Next', async () => [text('Done')]);
+	expect(next.messages[4].metadata.requested_skills).toBeUndefined();
 });

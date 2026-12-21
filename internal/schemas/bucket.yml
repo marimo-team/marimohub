@@ -5872,6 +5872,73 @@ components:
                     enum:
                       - up
                       - down
+                  requested_skills:
+                    maxItems: 16
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                          pattern: ^[a-z0-9-]{1,64}$
+                        ref:
+                          type: string
+                          minLength: 1
+                          maxLength: 200
+                        revision:
+                          type: string
+                          minLength: 1
+                          maxLength: 64
+                      required:
+                        - name
+                        - ref
+                        - revision
+                      additionalProperties: false
+                  loaded_skills:
+                    maxItems: 40
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                          pattern: ^[a-z0-9-]{1,64}$
+                        ref:
+                          type: string
+                          minLength: 1
+                          maxLength: 200
+                        revision:
+                          type: string
+                          minLength: 1
+                          maxLength: 64
+                      required:
+                        - name
+                        - ref
+                        - revision
+                      additionalProperties: false
+                  skill_issue:
+                    oneOf:
+                      - type: object
+                        properties:
+                          reason:
+                            type: string
+                            const: context_limit
+                        required:
+                          - reason
+                      - type: object
+                        properties:
+                          reason:
+                            type: string
+                            const: unavailable
+                          names:
+                            maxItems: 16
+                            type: array
+                            items:
+                              type: string
+                              pattern: ^[a-z0-9-]{1,64}$
+                        required:
+                          - reason
+                          - names
                   attachments:
                     maxItems: 4
                     type: array
@@ -6113,6 +6180,28 @@ components:
               pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
             stop_requested:
               type: boolean
+            loaded_skills:
+              maxItems: 40
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    pattern: ^[a-z0-9-]{1,64}$
+                  ref:
+                    type: string
+                    minLength: 1
+                    maxLength: 200
+                  revision:
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+                required:
+                  - name
+                  - ref
+                  - revision
+                additionalProperties: false
           required:
             - id
             - expires_at
@@ -6179,6 +6268,10 @@ components:
                 required:
                   - id
                   - name
+            origin_message_id:
+              type: string
+              minLength: 1
+              maxLength: 80
             selections:
               type: object
               properties:

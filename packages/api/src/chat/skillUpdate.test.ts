@@ -421,7 +421,11 @@ it('rejects a new collision with a deployment skill even when the integration is
 	expect(await read()).toEqual(detail);
 });
 
-async function interactiveReview({ permissionTimeoutSeconds = 300, reload = false } = {}) {
+async function interactiveReview({
+	permissionTimeoutSeconds = 300,
+	reload = false,
+	select = false,
+} = {}) {
 	const setup = await fixture();
 	const { bucket, context, integrations, pid, args } = setup;
 	const content = `${'x'.repeat(65530)} END\r\n`;
@@ -429,6 +433,7 @@ async function interactiveReview({ permissionTimeoutSeconds = 300, reload = fals
 		toolCallStream('propose_skill_update', { ...args, content }),
 		...(reload ? [toolCallStream('load_agent_skill', { name: target.name })] : []),
 		textStream('Done'),
+		...(select ? [textStream('Follow-up')] : []),
 	);
 	const { ai } = chatAi(model);
 	const { request } = createTestApi({
@@ -443,7 +448,15 @@ async function interactiveReview({ permissionTimeoutSeconds = 300, reload = fals
 		scope_label: 'project',
 		action: 'Update skill',
 	});
-	const stream = request('POST', `${path}/stream`, { content: 'Update review' });
+	const pins = [target, sibling].map(({ name }) => ({
+		name,
+		ref: `project:${args.integration_id}:${name}`,
+		revision: '1',
+	}));
+	const stream = request('POST', `${path}/stream`, {
+		content: 'Update review',
+		selections: select ? { skills: pins } : undefined,
+	});
 	async function card(previous?: string) {
 		return vi.waitFor(
 			async () => {
@@ -475,6 +488,8 @@ async function interactiveReview({ permissionTimeoutSeconds = 300, reload = fals
 		expectOk(await post(decision), 'conversations.permissions.decide');
 	return {
 		...setup,
+		pins,
+		followUp: () => request('POST', `${path}/messages`, { content: 'Continue' }),
 		model,
 		stream,
 		card,
@@ -669,6 +684,42 @@ it.each(['stale', 'opted out', 'downgraded'])(
 			expect(body).not.toContain('"status":"open"');
 		} else expect(names).not.toContain('propose_skill_update');
 		expect(await read()).toEqual(before);
+	},
+);
+
+it.each(['approve', 'reject'] as const)(
+	'keeps selected instructions and pins consistent after %s',
+	async (action) => {
+		const { first, card, answer, stream, model, conversation, pins, followUp, read } =
+			await interactiveReview({ select: true });
+		const content = 'Reviewed instructions';
+		const review_id = first.skill_review.review_id;
+		await answer({ action: 'edit', review_id, content });
+		const edited = await card(review_id);
+		await answer({ action, review_id: edited.skill_review.review_id });
+		const approved = action === 'approve';
+		expect(await (await stream).text()).toContain(
+			approved ? '"saved_revision":"2"' : '"status":"denied"',
+		);
+		const system = (step: number) =>
+			JSON.stringify(model.doStreamCalls[step].prompt.filter(({ role }) => role === 'system'));
+		expect(system(0)).toContain(target.content);
+		expect(system(1)).toContain(approved ? content : target.content);
+		expect(system(1)).not.toContain(approved ? target.content : content);
+		expect(system(1)).toContain(sibling.content);
+		expect((await read()).config.skills).toEqual([
+			sibling,
+			approved ? { ...target, content } : target,
+		]);
+		const { messages } = await conversation();
+		expect(messages[0].metadata.requested_skills).toEqual(pins);
+		expect(messages[1].metadata.loaded_skills).toEqual(
+			approved ? pins.map((pin) => ({ ...pin, revision: '2' })) : pins,
+		);
+		expect((await followUp()).status).toBe(200);
+		const prompt = JSON.stringify(model.doStreamCalls[2].prompt);
+		expect(prompt).toContain('Update review');
+		expect(prompt).not.toMatch(/Reviewed instructions|Private original|Other guide/);
 	},
 );
 

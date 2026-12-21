@@ -1,3 +1,4 @@
+import { CHAT_LIMITS } from '@marimo-hub/core/chat/limits';
 import { CHAT_FILE_COUNT } from '@marimo-hub/core/chat/attachments';
 import { attachmentLimitMessage, emptyDraft, readChatFile } from '@/lib/chatFiles';
 import type { ChatDraft } from '@/lib/chatFiles';
@@ -5,7 +6,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import {
-	chatErrorMessage,
 	conversationKeys,
 	toUIMessages,
 	useConversations,
@@ -15,7 +15,7 @@ import {
 	useDismissContinuation,
 	useUpdateConversation,
 } from '@/api/conversations';
-import type { ConversationSummary, PermissionDecision } from '@/api/conversations';
+import type { ChatSkillPin, ConversationSummary, PermissionDecision } from '@/api/conversations';
 import { useCapabilitiesQuery, useProjectContentQueries } from '@/api/hooks';
 import { lastConversation } from './lastConversation';
 import { findToolEntry, messageToolEntries } from './toolActivityModel';
@@ -23,6 +23,10 @@ import { useTranscriptScroll } from './useTranscriptScroll';
 import { useProjectChatSession } from './useProjectChatSession';
 
 const PANE_WIDTH_KEY = 'marimohub.chat.notebook-pane-width';
+
+function hasDraft({ text, skills, attachments }: ChatDraft) {
+	return Boolean(text || skills.length > 0 || attachments.length > 0);
+}
 
 function storedPaneWidth(): number {
 	try {
@@ -48,7 +52,8 @@ export function useProjectChatController(pid: string) {
 	const decide = useDecidePermission(pid);
 	const update = useUpdateConversation(pid);
 	const dismiss = useDismissContinuation(pid);
-	const [{ text: draft, attachments }, setMessage] = useState(emptyDraft);
+	const [messageDraft, setMessage] = useState(emptyDraft);
+	const { text: draft, attachments, skills } = messageDraft;
 	const setDraft = (text: string) => setMessage((current) => ({ ...current, text }));
 
 	const [reading, setReading] = useState(false);
@@ -59,10 +64,11 @@ export function useProjectChatController(pid: string) {
 		setMessage(emptyDraft);
 	};
 	const restoreDraft = (message: ChatDraft) => {
-		if (!fileRead.current)
-			setMessage((current) => (current.text || current.attachments.length > 0 ? current : message));
+		if (!fileRead.current) setMessage((current) => (hasDraft(current) ? current : message));
 	};
-	const [error, setError] = useState<string | null>(null);
+	const [error, setMessageError] = useState<{ message: string; assistantId?: string } | null>(null);
+	const setError = (message: string | null, assistantId?: string) =>
+		setMessageError(message ? { message, assistantId } : null);
 	const [historyOpen, setHistoryOpen] = useState(false);
 	const [permissionsOpen, setPermissionsOpen] = useState(false);
 	const [deleting, setDeleting] = useState<ConversationSummary | null>(null);
@@ -96,12 +102,11 @@ export function useProjectChatController(pid: string) {
 		else next.set(key, value);
 		setParams(next, { replace });
 	};
+	const draftOccupied = reading || hasDraft(messageDraft);
 	const chat = useProjectChatSession(pid, cid, create.isPending, {
-		onError: (cause, lastSent) => {
-			if (!mounted.current) return;
-			restoreDraft(lastSent);
-			setError(chatErrorMessage(cause, 'Unable to send your message.'));
-		},
+		draftOccupied,
+		onRestore: restoreDraft,
+		onError: setError,
 		onWorkingNotebook: () => {
 			if (cid) void client.invalidateQueries({ queryKey: conversationKeys.detail(pid, cid) });
 			if (params.get('notebook') === '0') setParam('notebook', null, true);
@@ -143,6 +148,8 @@ export function useProjectChatController(pid: string) {
 	useEffect(() => {
 		alignTranscript();
 	}, [cid, messages, busy, alignTranscript]);
+	const last = messages.at(-1);
+	const skillIssue = last?.metadata?.skill_issue;
 	const latestAssistant = messages.findLast((message) => message.role === 'assistant');
 	const latestTools = latestAssistant ? messageToolEntries(latestAssistant) : [];
 	const latestWriting = Boolean(
@@ -194,7 +201,7 @@ export function useProjectChatController(pid: string) {
 		}
 	};
 	const submit = async () => {
-		const message = { text: draft.trim(), attachments };
+		const message = { text: draft.trim(), attachments, skills };
 		if ((!message.text && attachments.length === 0) || !canSubmit || fileRead.current) return;
 		clearDraft();
 		setError(null);
@@ -315,6 +322,30 @@ export function useProjectChatController(pid: string) {
 		latestWriting,
 		draft,
 		setDraft,
+		skills,
+		addSkill: ({ name, ref, revision }: ChatSkillPin) => {
+			if (skills.length >= CHAT_LIMITS.skillsPerTurn) {
+				setError(`Select up to ${CHAT_LIMITS.skillsPerTurn} skills per message.`);
+				return;
+			}
+			if (skills.some((skill) => skill.name === name)) {
+				setError('Remove the selected skill before selecting it again.');
+				return;
+			}
+			setError(null);
+			setMessage((current) => ({
+				...current,
+				skills: [...current.skills, { name, ref, revision }],
+			}));
+			requestAnimationFrame(() => composer.current?.focus());
+		},
+		removeSkill: (ref: string) => {
+			setError(null);
+			setMessage((current) => ({
+				...current,
+				skills: current.skills.filter((skill) => skill.ref !== ref),
+			}));
+		},
 		attachments,
 		reading,
 		addFiles,
@@ -323,8 +354,13 @@ export function useProjectChatController(pid: string) {
 				...current,
 				attachments: current.attachments.filter((_, i) => i !== index),
 			})),
-		error,
+		skillIssue,
+		error:
+			skillIssue && error?.assistantId === last?.id
+				? null
+				: (error?.message ?? (skillIssue ? null : conversation?.last_error)),
 		composer,
+		transcript,
 		scroll,
 		historyOpen,
 		setHistoryOpen,
@@ -349,14 +385,29 @@ export function useProjectChatController(pid: string) {
 		openPane,
 		setWorkingNotebook,
 		creating: create.isPending,
+		failed: chat.failed,
+		draftOccupied,
+		restore: (item: (typeof chat.failed)[number]) => {
+			if (item.recovery !== 'restore' || item.cid !== cid || draftOccupied || fileRead.current)
+				return;
+			chat.removeQueued(item.id);
+			setMessage(item.draft);
+			setError(null);
+			composer.current?.focus();
+		},
+		retry: (item: (typeof chat.failed)[number]) => {
+			if (item.recovery !== 'retry' || !canSend || item.cid !== cid) return;
+			setError(null);
+			chat.retry(item);
+		},
 		removeQueued: chat.removeQueued,
 		select,
 		stopTurn,
 		submit,
 		resume,
 		dismissTask,
-		pickPrompt: (prompt: string) => {
-			setDraft(prompt);
+		pickPrompt: (prompt: string, pins?: ChatSkillPin[]) => {
+			setMessage((current) => ({ ...current, text: prompt, skills: pins ?? current.skills }));
 			composer.current?.focus();
 		},
 		decidePermission: (rid: string, decision: PermissionDecision) => {

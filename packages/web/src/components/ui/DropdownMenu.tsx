@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 import { MenuTrigger, Button, Popover, Menu, MenuItem, Separator } from 'react-aria-components';
 import type { PopoverProps } from 'react-aria-components';
 import type { LucideIcon } from 'lucide-react';
@@ -33,6 +33,7 @@ export type DropdownMenuProps = MenuOptions & {
 	/** Trigger icon, e.g. `<MoreHorizontal className="size-4" />`. */
 	icon?: ReactNode;
 	triggerLabel?: ReactNode;
+	triggerRef?: Ref<HTMLButtonElement>;
 	mobileIcon?: ReactNode;
 	header?: ReactNode;
 	tooltip?: string;
@@ -104,6 +105,7 @@ export function DropdownMenu({
 	label,
 	icon,
 	triggerLabel,
+	triggerRef,
 	mobileIcon,
 	header,
 	tooltip,
@@ -122,6 +124,7 @@ export function DropdownMenu({
 	const isLabeled = triggerLabel !== undefined;
 	const button = (
 		<Button
+			ref={triggerRef}
 			aria-label={label}
 			isDisabled={isDisabled}
 			className={cn(

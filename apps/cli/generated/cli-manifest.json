@@ -774,6 +774,13 @@
 						"required": true,
 						"value_type": "string",
 						"repeatable": false
+					},
+					{
+						"name": "selections",
+						"cli_name": "selections",
+						"required": false,
+						"value_type": "object",
+						"repeatable": false
 					}
 				]
 			},

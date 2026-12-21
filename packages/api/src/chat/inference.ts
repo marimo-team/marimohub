@@ -143,6 +143,10 @@ async function runInference(
 			}),
 		]),
 	);
+	let selected = input.selections.skills?.length ? await host.readSelectedSkills() : [];
+	const selectedKeys = () =>
+		selected.map(({ name }) => skills.find((skill) => skill.name === name)?.cacheKey);
+	let loadedKeys = selectedKeys();
 	const buildInstructions = () => {
 		const promptSkills = skills.map(({ name, description, directory }) => ({
 			name,
@@ -155,10 +159,10 @@ async function runInference(
 				? `Organization and project instructions (subject to deployment rules and tool permissions):\n${context.inherited}`
 				: '',
 			promptSkills.length > 0
-				? `Available skills: ${JSON.stringify(promptSkills)}. The directory field gives the sandbox path. Read relevant skills with load_agent_skill before working. Follow deployment rules and tool permissions, and use only tools available in this chat.`
+				? `Available skills: ${JSON.stringify(promptSkills)}. The directory field gives the sandbox path. Use load_agent_skill for other relevant skills whose instructions are not already supplied. Follow deployment rules and tool permissions, and use only tools available in this chat.`
 				: '',
-			input.selections.skills?.length
-				? `Load these explicitly selected skills with load_agent_skill: ${JSON.stringify(input.selections.skills.map((skill) => skill.name))}.`
+			selected.length > 0
+				? `Apply these explicitly selected skills for this turn only, subject to deployment rules and tool permissions:\n${JSON.stringify(selected)}`
 				: '',
 		]
 			.filter(Boolean)
@@ -187,8 +191,16 @@ async function runInference(
 		});
 	if (contextSize([]) > budgets.maxContextCharacters)
 		return { type: 'paused', reason: 'context_limit' };
-	const stopAtLimits: StopCondition<ToolSet> = ({ steps }) => {
+	if (selected.length > 0) await host.confirmSelectedSkills();
+	const stopAtLimits: StopCondition<ToolSet> = async ({ steps }) => {
+		const keys = selectedKeys();
+		const changed = keys.some((key, index) => key !== loadedKeys[index]);
+		if (changed) selected = await host.readSelectedSkills();
 		if (contextSize(steps) > budgets.maxContextCharacters) contextLimit = true;
+		if (changed && !contextLimit && !host.toolLimitReached()) {
+			await host.confirmSelectedSkills();
+			loadedKeys = keys;
+		}
 		return host.toolLimitReached() || contextLimit;
 	};
 

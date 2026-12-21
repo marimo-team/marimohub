@@ -119,6 +119,7 @@ export function setup(
 	options: {
 		route?: string;
 		listFails?: boolean;
+		skillResponse?: (path: string) => Response | Promise<Response>;
 		detailResponse?: Promise<Response> | Response | ((cid: string) => Response | Promise<Response>);
 		conversations?: { id: string; title: string }[];
 		createResponse?: Promise<Response>;
@@ -187,6 +188,8 @@ export function setup(
 			if (path === '/api/v1/me') return jsonOk({ id: 'user-1', name: 'Ada Lovelace' });
 			if (path.endsWith('/capabilities'))
 				return jsonOk(makeCapabilities({ chat: { available: true }, jobs: { available: true } }));
+			if (path.includes('/chat-skills') && options.skillResponse)
+				return options.skillResponse(path);
 			if (path.endsWith('/chat-permissions')) return jsonOk({ grants: [] });
 			if (path.endsWith('/notebooks'))
 				return jsonOk({

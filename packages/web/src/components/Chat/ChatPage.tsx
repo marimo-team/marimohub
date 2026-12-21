@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { PanelLeft, Plus, ShieldCheck } from 'lucide-react';
 import { Navigate, useParams } from 'react-router-dom';
 import { Button, ConfirmDialog } from '@/components/ui';
@@ -7,6 +8,7 @@ import { ChatMessages } from './ChatMessages';
 import { ChatEmptyState } from './ChatEmptyState';
 import { ContinuationControls } from './ContinuationControls';
 import { ChatComposer } from './ChatComposer';
+import { SkillPicker } from './SkillPicker';
 import { ConversationSidebar } from './ConversationSidebar';
 import { ChatProgress } from './ToolActivity';
 import { PermissionsDialog } from './PermissionsDialog';
@@ -18,38 +20,131 @@ import { useProjectChatController } from './useProjectChatController';
 function ProjectChat({ pid }: { pid: string }) {
 	const c = useProjectChatController(pid);
 	const rate = useRateMessage(pid);
+	const [skillsOpen, setSkillsOpen] = useState(false);
+	const addContext = useRef<HTMLButtonElement>(null);
+	const closeSkills = () => {
+		setSkillsOpen(false);
+		// Loading an empty conversation replaces the trigger React Aria would restore.
+		requestAnimationFrame(() => {
+			if (document.activeElement === document.body) addContext.current?.focus();
+		});
+	};
 	const cid = c.cid;
 	if (c.capabilities && !c.capabilities.chat.available)
 		return <Navigate to={`/projects/${encodeURIComponent(pid)}`} replace />;
+	const issue = c.skillIssue;
+	const invalid =
+		issue?.reason === 'unavailable'
+			? c.messages
+					.at(-2)
+					?.metadata?.requested_skills?.filter((pin) => issue.names.includes(pin.name))
+			: undefined;
+	const drafts = (items: typeof c.queue, failed: boolean) =>
+		items.length > 0 ? (
+			<section
+				aria-label={failed ? 'Failed messages' : 'Queued messages'}
+				className="mx-auto mb-2 max-w-3xl rounded-lg border bg-muted/40 p-3 text-sm"
+			>
+				<p className="mb-2 text-xs font-medium text-muted-foreground">
+					{failed
+						? items.some((item) => item.recovery === 'restore')
+							? 'Delivery unconfirmed'
+							: 'Couldn’t send'
+						: 'Queued · sends after this response'}
+				</p>
+				<ul className="space-y-2">
+					{items.map((item, index) => (
+						<li key={item.id} className="flex flex-wrap items-start gap-2">
+							<span className="min-w-0 basis-full whitespace-pre-wrap break-words sm:flex-1">
+								{item.draft.text}
+								{item.draft.skills.length > 0 && (
+									<small className="block text-muted-foreground">
+										{item.draft.skills.map((s) => `/${s.name}`).join(' ')}
+									</small>
+								)}
+								{item.draft.attachments.length > 0 && (
+									<small className="block text-muted-foreground">
+										{item.draft.attachments.map((file) => file.upload.name).join(', ')}
+									</small>
+								)}
+								{item.recovery === 'restore' && (
+									<small className="block text-muted-foreground">
+										{c.draftOccupied
+											? 'Clear your current draft to restore this message.'
+											: 'Check the conversation before sending again.'}
+									</small>
+								)}
+							</span>
+							{item.recovery === 'restore' && (
+								<Button size="sm" isDisabled={c.draftOccupied} onPress={() => c.restore(item)}>
+									Restore draft
+								</Button>
+							)}
+							{item.recovery === 'retry' && (
+								<Button size="sm" isDisabled={!c.canSend} onPress={() => c.retry(item)}>
+									Retry message
+								</Button>
+							)}
+							<Button
+								variant="ghost"
+								size="sm"
+								aria-label={`Remove ${failed ? 'failed' : 'queued'} message ${index + 1}`}
+								onPress={() => c.removeQueued(item.id)}
+							>
+								Remove
+							</Button>
+						</li>
+					))}
+				</ul>
+			</section>
+		) : null;
 	const composerElement = (
-		<ChatComposer
-			home={c.home}
-			attachments={c.attachments}
-			reading={c.reading}
-			addFiles={(files) => void c.addFiles(files)}
-			removeFile={c.removeFile}
-			onToggleNotebook={() => void c.openPane()}
-			notebookOpen={c.paneOpen && !c.inspect}
-			notebookDisabled={c.creating || Boolean(c.cid && (c.detail.isPending || c.detail.isError))}
-			notebookTitle={
-				c.conversation?.working_notebook
-					? (c.notebooks.find((notebook) => notebook.id === c.conversation?.working_notebook)
-							?.title ?? 'Notebook')
-					: undefined
-			}
-			error={c.error ?? c.conversation?.last_error}
-			composer={c.composer}
-			draft={c.draft}
-			onDraftChange={c.setDraft}
-			onSubmit={() => void c.submit()}
-			canSubmit={c.canSubmit}
-			queueing={!c.canSend && c.canQueue}
-			onStop={c.live && c.cid ? () => void c.stopTurn() : undefined}
-		/>
+		<>
+			{drafts(c.failed, true)}
+			<ChatComposer
+				home={c.home}
+				addContextRef={addContext}
+				onOpenSkills={() => setSkillsOpen(true)}
+				pid={pid}
+				skills={c.skills}
+				unavailableSkills={invalid}
+				onSelectSkill={c.addSkill}
+				removeSkill={c.removeSkill}
+				attachments={c.attachments}
+				reading={c.reading}
+				addFiles={(files) => void c.addFiles(files)}
+				removeFile={c.removeFile}
+				onToggleNotebook={() => void c.openPane()}
+				notebookOpen={c.paneOpen && !c.inspect}
+				notebookDisabled={c.creating || Boolean(c.cid && (c.detail.isPending || c.detail.isError))}
+				notebookTitle={
+					c.conversation?.working_notebook
+						? (c.notebooks.find((notebook) => notebook.id === c.conversation?.working_notebook)
+								?.title ?? 'Notebook')
+						: undefined
+				}
+				error={c.error}
+				composer={c.composer}
+				draft={c.draft}
+				onDraftChange={c.setDraft}
+				onSubmit={() => void c.submit()}
+				canSubmit={c.canSubmit}
+				queueing={!c.canSend && c.canQueue}
+				onStop={c.live && c.cid ? () => void c.stopTurn() : undefined}
+			/>
+		</>
 	);
 	return (
 		<section className="m-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card sm:m-3">
 			<PageTitle>Chat</PageTitle>
+			{skillsOpen && (
+				<SkillPicker
+					pid={pid}
+					transcript={c.transcript}
+					onClose={closeSkills}
+					onSelect={c.addSkill}
+				/>
+			)}
 			{c.permissionsOpen && (
 				<PermissionsDialog pid={pid} onClose={() => c.setPermissionsOpen(false)} />
 			)}
@@ -157,8 +252,8 @@ function ProjectChat({ pid }: { pid: string }) {
 												: undefined
 										}
 										ratingDisabled={c.busy || rate.isPending}
-										onReuse={(text) => c.pickPrompt(text)}
-										canReuse={!c.draft}
+										onReuse={c.pickPrompt}
+										canReuse={!c.draft && c.skills.length === 0}
 										onDecide={c.decidePermission}
 										onInspect={c.setInspect}
 										inspecting={c.inspect}
@@ -166,6 +261,7 @@ function ProjectChat({ pid }: { pid: string }) {
 									{!c.busy ? (
 										<ContinuationControls
 											continuation={c.conversation?.continuation}
+											skillIssue={Boolean(issue)}
 											busy={c.busy}
 											onResume={c.resume}
 											onDismiss={c.dismissTask}
@@ -174,40 +270,7 @@ function ProjectChat({ pid }: { pid: string }) {
 									{c.busy ? (
 										<ChatProgress calls={c.latestTools} writing={c.live && c.latestWriting} />
 									) : null}
-									{c.queue.length > 0 ? (
-										<section
-											aria-label="Queued messages"
-											className="rounded-lg border bg-muted/40 p-3 text-sm"
-										>
-											<p className="mb-2 text-xs font-medium text-muted-foreground">
-												Queued · sends after this response
-											</p>
-											<ul className="space-y-2">
-												{c.queue.map((item, index) => (
-													<li key={item.id} className="flex items-start justify-between gap-3">
-														<span className="min-w-0 whitespace-pre-wrap break-words">
-															{item.draft.text}
-															{item.draft.attachments.length > 0 && (
-																<small className="block text-muted-foreground">
-																	{item.draft.attachments
-																		.map((file) => file.upload.name)
-																		.join(', ')}
-																</small>
-															)}
-														</span>
-														<Button
-															variant="ghost"
-															size="sm"
-															aria-label={`Remove queued message ${index + 1}`}
-															onPress={() => c.removeQueued(item.id)}
-														>
-															Remove
-														</Button>
-													</li>
-												))}
-											</ul>
-										</section>
-									) : null}
+									{drafts(c.queue, false)}
 								</div>
 							)}
 						</section>
