@@ -517,7 +517,7 @@ describe('Project — Edit Project', () => {
 });
 
 describe('Project — Create Notebook', () => {
-	it('POSTs a template notebook when no file is uploaded', async () => {
+	it('POSTs a blank notebook when no file is uploaded', async () => {
 		const user = setupUser();
 		const calls = makeFetch();
 		await renderProject();

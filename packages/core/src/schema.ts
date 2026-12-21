@@ -205,6 +205,7 @@ export const SnapshotJobEntrySchema = z.looseObject({
 export type SnapshotJobEntry = z.infer<typeof SnapshotJobEntrySchema>;
 
 export const SnapshotNotebookEntrySchema = z.looseObject({
+	is_template: z.boolean().optional(),
 	id: NotebookIdSchema,
 	title: z.string(),
 	description: z.string(),
@@ -330,6 +331,7 @@ export type PublicNotebookEntry = Pick<
 	| 'created_at'
 	| 'updated_at'
 	| 'tags'
+	| 'is_template'
 	| 'last_run_at'
 	| 'compute_profile'
 	| 'app_compute_profile'
@@ -365,6 +367,7 @@ export function toPublicNotebookEntry(entry: SnapshotNotebookEntry): PublicNoteb
 		created_at: entry.created_at,
 		updated_at: entry.updated_at,
 		tags: entry.tags,
+		is_template: entry.is_template,
 		last_run_at: entry.last_run_at,
 		compute_profile: entry.compute_profile,
 		app_compute_profile: entry.app_compute_profile,
@@ -570,6 +573,7 @@ export const RuntimeSchema = z.object({
 export type Runtime = z.infer<typeof RuntimeSchema>;
 
 export const NotebookMetaSchema = z.object({
+	is_template: z.boolean().optional(),
 	scheduling_metadata: SchedulingMetadataSchema.optional(),
 	preview: z.object({ notebook_id: NotebookIdSchema, preview_id: PreviewIdSchema }).optional(),
 	schema_version: SchemaVersionSchema,

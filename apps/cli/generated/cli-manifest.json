@@ -3681,8 +3681,8 @@
 			"command": ["notebooks", "copy"],
 			"method": "POST",
 			"path": "/api/v1/projects/{pid}/notebooks/{nid}/copy",
-			"summary": "Copy notebook code to another project",
-			"description": "Creates an independent local notebook from the saved entry file. Requires source read access and destination write access. Preserves security labels and omits workspace files, history and runtime settings.",
+			"summary": "Copy notebook code or create from a template",
+			"description": "Copy only the saved entry file into a local notebook with destination defaults. Requires source read and destination write access. Security labels are preserved.",
 			"parameters": [
 				{
 					"name": "idempotency-key",
@@ -3718,6 +3718,14 @@
 						"cli_name": "destination-project-id",
 						"required": true,
 						"value_type": "string",
+						"repeatable": false
+					},
+					{
+						"name": "from_template",
+						"cli_name": "from-template",
+						"required": false,
+						"description": "Require an active template and allow same-project copies.",
+						"value_type": "boolean",
 						"repeatable": false
 					},
 					{
@@ -4902,6 +4910,45 @@
 			"accepts_idempotency_key": false
 		},
 		{
+			"id": "notebooks.templates",
+			"command": ["notebooks", "templates"],
+			"method": "GET",
+			"path": "/api/v1/notebook-templates",
+			"summary": "List readable notebook templates across active projects",
+			"parameters": [
+				{
+					"name": "cursor",
+					"cli_name": "cursor",
+					"in": "query",
+					"required": false,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "limit",
+					"cli_name": "limit",
+					"in": "query",
+					"required": false,
+					"value_type": "integer",
+					"repeatable": false
+				},
+				{
+					"name": "q",
+					"cli_name": "q",
+					"in": "query",
+					"required": false,
+					"description": "Search by notebook title, description or project name.",
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"destructive": false,
+			"paginated": true,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
 			"id": "notebooks.thumbnail",
 			"command": ["notebooks", "thumbnail"],
 			"method": "GET",
@@ -5113,6 +5160,14 @@
 						"cli_name": "description",
 						"required": false,
 						"value_type": "string",
+						"repeatable": false
+					},
+					{
+						"name": "is_template",
+						"cli_name": "is-template",
+						"required": false,
+						"description": "Mark or unmark this notebook as a template. Requires notebook.manage.",
+						"value_type": "boolean",
 						"repeatable": false
 					},
 					{

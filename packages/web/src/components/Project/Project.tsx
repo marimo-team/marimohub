@@ -1,5 +1,6 @@
 import { SessionKeptRunningError } from '@/api/sessionStop';
 import { NOTEBOOK_STATUS_FILTERS } from '@/api/routePrefetch';
+import { TemplatePicker } from '@/components/Notebook/TemplatePicker';
 import { CopyNotebookDialog } from '@/components/Notebook/CopyNotebookDialog';
 import { MoveNotebookDialog } from '@/components/Notebook/MoveNotebookDialog';
 import { TagFieldValue } from '@/lib/tagFieldValue';
@@ -33,6 +34,7 @@ import {
 	FolderSearch,
 	GitBranch,
 	History,
+	LayoutTemplate,
 	MoreHorizontal,
 	Pencil,
 	Play,
@@ -70,6 +72,9 @@ import {
 	useProjectContentQueries,
 	projectSessionsQueryOptions,
 	useCreateNotebook,
+	useCopyNotebook,
+	useTemplatePreview,
+	useUpdateNotebook,
 	useDuplicateNotebook,
 	useDeleteNotebook,
 	useDownloadNotebookFile,
@@ -109,9 +114,10 @@ import { useListFilters } from '@/hooks/useListFilters';
 import { syncUrl } from '@/lib/links';
 import { sessionConnectionHint, sessionsByNotebook } from '@/lib/sessions';
 import { canEditProject, canManageProject, canUseApps } from '@/lib/roles';
+import { cn } from '@/lib/utils';
 import { notebookAppUrl } from '@/lib/notebookUrls';
 import type { DropdownMenuOption } from '@/components/ui';
-import type { NotebookEntry, Session } from '@/types';
+import type { NotebookEntry, NotebookTemplate, Session } from '@/types';
 
 const ImportNotebooksDialog = lazy(() => import('./ImportNotebooksDialog'));
 const WorkspaceBrowserDialog = lazy(
@@ -151,6 +157,12 @@ const NEW_NOTEBOOK_CODE = (name: string) => {
 	return `import marimo\n\napp = marimo.App(width="medium", sql_output="native")\n\n\nwith app.setup:\n    import marimo as mo\n\n\n@app.cell(hide_code=True)\ndef _():\n    mo.md(${heading})\n    return\n\n\nif __name__ == "__main__":\n    app.run()\n`;
 };
 
+function templateCopyKey() {
+	// randomUUID is unavailable when the hub is served over HTTP on a LAN.
+	const bytes = crypto.getRandomValues(new Uint8Array(16));
+	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 function useProjectContent() {
 	const { pid } = useParams<{ pid: string }>();
 	const navigate = useNavigate();
@@ -176,7 +188,9 @@ function useProjectContent() {
 		}
 	});
 	const thumbnails = useProjectThumbnails(pid!, gallery);
-	// When set, a `.py` file's contents seed the new notebook instead of the template.
+	const [templateMode, setTemplateMode] = useState(false);
+	const [inactiveName, setInactiveName] = useState('');
+	const [template, setTemplate] = useState<NotebookTemplate | null>(null);
 	const [uploadedCode, setUploadedCode] = useState<string | null>(null);
 	const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
 	const deleteModal = useDialogTarget<NotebookEntry>();
@@ -210,6 +224,11 @@ function useProjectContent() {
 	] = useProjectContentQueries(pid!, filters);
 	const notebooksFetching = filtersPending || isFetching;
 	const createNotebook = useCreateNotebook(pid!);
+	const preview = useTemplatePreview(templateMode ? template : null);
+	const readyTemplate = preview.isSuccess ? template : null;
+	const createFromTemplate = useCopyNotebook(template?.project_id ?? pid!);
+	const markTemplate = useUpdateNotebook(pid!);
+	const creatingNotebook = createNotebook.isPending || createFromTemplate.isPending;
 	const duplicateNotebook = useDuplicateNotebook(pid!);
 	const deleteNotebook = useDeleteNotebook(pid!);
 	const resumeMove = useMoveNotebook(pid!);
@@ -302,15 +321,32 @@ function useProjectContent() {
 		onSubmit: async ({ value }) => {
 			const name = value.name.trim();
 			try {
-				await createNotebook.mutateAsync({
-					title: name,
-					description: name,
-					code: uploadedCode ?? NEW_NOTEBOOK_CODE(name),
-					...(value.baseImage !== DEFAULT_BASE_IMAGE ? { base_image: value.baseImage } : {}),
-					...(value.computeProfile !== DEFAULT_COMPUTE_PROFILE
-						? { compute_profile: value.computeProfile }
-						: {}),
-				});
+				if (templateMode) {
+					if (!readyTemplate) return;
+					const previous = createFromTemplate.variables;
+					await createFromTemplate.mutateAsync({
+						notebookId: readyTemplate.id,
+						destination: pid!,
+						title: name,
+						fromTemplate: true,
+						idempotencyKey:
+							previous?.title === name &&
+							previous.destination === pid &&
+							previous.notebookId === readyTemplate.id
+								? previous.idempotencyKey
+								: templateCopyKey(),
+					});
+				} else {
+					await createNotebook.mutateAsync({
+						title: name,
+						description: name,
+						code: uploadedCode ?? NEW_NOTEBOOK_CODE(name),
+						...(value.baseImage !== DEFAULT_BASE_IMAGE ? { base_image: value.baseImage } : {}),
+						...(value.computeProfile !== DEFAULT_COMPUTE_PROFILE
+							? { compute_profile: value.computeProfile }
+							: {}),
+					});
+				}
 				toast.success(`Created "${name}"`);
 				closeCreateModal();
 			} catch {
@@ -342,6 +378,10 @@ function useProjectContent() {
 	]);
 
 	const closeCreateModal = () => {
+		setTemplateMode(false);
+		setInactiveName('');
+		setTemplate(null);
+		createFromTemplate.reset();
 		setUploadedCode(null);
 		setUploadedFileName(null);
 		uploadModal.close();
@@ -494,7 +534,15 @@ function useProjectContent() {
 		} else if (key === 'thumbnail') thumbnailModal.open(nb);
 		else if (key === 'tags') tagsModal.open(nb);
 		else if (key === 'rename') renameModal.open(nb);
-		else if (key === 'copy') copyModal.open(nb);
+		else if (key === 'template') {
+			markTemplate.mutate(
+				{ notebookId: nb.id, is_template: !nb.is_template },
+				{
+					onSuccess: () =>
+						toast.success(nb.is_template ? 'Removed from templates' : 'Marked as template'),
+				},
+			);
+		} else if (key === 'copy') copyModal.open(nb);
 		else if (key === 'move') moveModal.open(nb);
 		else if (key === 'resume-move' && nb.moving)
 			handleResumeMove(nb, nb.moving.destination_project_id);
@@ -538,6 +586,13 @@ function useProjectContent() {
 				{ id: 'rename', can: canEdit, label: 'Rename', icon: Pencil },
 				{ id: 'tags', can: canEdit, label: 'Edit tags', icon: Tags },
 				{ id: 'thumbnail', can: canEdit, label: 'Edit thumbnail', icon: FileText },
+				{
+					id: 'template',
+					can: canManage && !nb.moving && nb.status === 'active',
+					isDisabled: markTemplate.isPending,
+					label: nb.is_template ? 'Unmark as template' : 'Mark as template',
+					icon: LayoutTemplate,
+				},
 				{ id: 'duplicate', can: canEdit, label: 'Duplicate', icon: Copy },
 				{ id: 'copy', can: !nb.moving, label: 'Copy to project…', icon: FolderInput },
 				{
@@ -883,7 +938,8 @@ function useProjectContent() {
 			)}
 			<FormDialog
 				form={createNotebookForm}
-				isPending={createNotebook.isPending}
+				isPending={creatingNotebook}
+				submitDisabled={templateMode && !readyTemplate}
 				isOpen={uploadModal.isOpen}
 				onClose={closeCreateModal}
 				title="Create New Notebook"
@@ -891,50 +947,97 @@ function useProjectContent() {
 				pendingLabel="Creating..."
 				width="lg"
 			>
-				<createNotebookForm.AppField name="name">
-					{(f) => <f.TextField label="Notebook Name" placeholder="my_analysis" autoFocus />}
-				</createNotebookForm.AppField>
-				{offersImageChoice && (
-					<createNotebookForm.AppField name="baseImage">
-						{(f) => (
-							<f.RadioGroupField label="Base image" options={baseImageOptions(sandboxImages)} />
-						)}
-					</createNotebookForm.AppField>
-				)}
-				{canChooseComputeProfile && computeProfiles.length > 1 && (
-					<createNotebookForm.AppField name="computeProfile">
-						{(field) => (
-							<field.RadioGroupField
-								label="Compute"
-								options={computeProfileOptions(computeProfiles)}
-							/>
-						)}
-					</createNotebookForm.AppField>
-				)}
-				<div className="flex flex-col gap-1.5">
-					<span className="text-xs font-medium text-muted-foreground">
-						Start from a file <span className="font-normal">(optional)</span>
-					</span>
-					{uploadedFileName ? (
-						<div className="flex items-center gap-2 rounded-md border border-input bg-muted/40 px-3 py-2 text-sm">
-							<FileText className="size-4 shrink-0 text-muted-foreground" />
-							<span className="truncate">{uploadedFileName}</span>
-							<IconButton label="Remove file" onPress={clearUploadedFile} className="ml-auto">
-								<X className="size-4" />
-							</IconButton>
-						</div>
-					) : (
-						<FileTrigger
-							acceptedFileTypes={['.py']}
-							onSelect={(files) => void handleFileSelect(files)}
+				<div className="flex gap-1 rounded-lg bg-muted p-1">
+					{[
+						{ mode: false, label: 'Blank or file', icon: FileText },
+						{ mode: true, label: 'From template', icon: LayoutTemplate },
+					].map(({ mode, label, icon: Icon }) => (
+						<Button
+							key={label}
+							variant="ghost"
+							aria-pressed={templateMode === mode}
+							className={cn(
+								'flex-1 max-sm:px-1 max-sm:text-xs',
+								templateMode === mode && 'bg-card text-foreground shadow-sm',
+							)}
+							isDisabled={creatingNotebook}
+							onPress={() => {
+								if (mode === templateMode) return;
+								setInactiveName(createNotebookForm.getFieldValue('name'));
+								createNotebookForm.setFieldValue('name', inactiveName);
+								setTemplateMode(mode);
+							}}
 						>
-							<Button variant="default" size="sm">
-								<Upload className="size-4" />
-								Upload .py file
-							</Button>
-						</FileTrigger>
-					)}
+							<Icon className="size-4 max-[380px]:hidden" />
+							{label}
+						</Button>
+					))}
 				</div>
+				{templateMode && (
+					<TemplatePicker
+						selected={template}
+						preview={preview}
+						onSelect={(next) => {
+							createFromTemplate.reset();
+							const name = createNotebookForm.getFieldValue('name');
+							if (!name.trim() || name === template?.title)
+								createNotebookForm.setFieldValue('name', next?.title ?? '');
+							setTemplate(next);
+						}}
+						error={createFromTemplate.error}
+						isPending={createFromTemplate.isPending}
+					/>
+				)}
+				{(!templateMode || template) && (
+					<createNotebookForm.AppField name="name">
+						{(f) => <f.TextField label="Notebook Name" placeholder="my_analysis" autoFocus />}
+					</createNotebookForm.AppField>
+				)}
+				{!templateMode && (
+					<>
+						{offersImageChoice && (
+							<createNotebookForm.AppField name="baseImage">
+								{(f) => (
+									<f.RadioGroupField label="Base image" options={baseImageOptions(sandboxImages)} />
+								)}
+							</createNotebookForm.AppField>
+						)}
+						{canChooseComputeProfile && computeProfiles.length > 1 && (
+							<createNotebookForm.AppField name="computeProfile">
+								{(field) => (
+									<field.RadioGroupField
+										label="Compute"
+										options={computeProfileOptions(computeProfiles)}
+									/>
+								)}
+							</createNotebookForm.AppField>
+						)}
+						<div className="flex flex-col gap-1.5">
+							<span className="text-xs font-medium text-muted-foreground">
+								Start from a file <span className="font-normal">(optional)</span>
+							</span>
+							{uploadedFileName ? (
+								<div className="flex items-center gap-2 rounded-md border border-input bg-muted/40 px-3 py-2 text-sm">
+									<FileText className="size-4 shrink-0 text-muted-foreground" />
+									<span className="truncate">{uploadedFileName}</span>
+									<IconButton label="Remove file" onPress={clearUploadedFile} className="ml-auto">
+										<X className="size-4" />
+									</IconButton>
+								</div>
+							) : (
+								<FileTrigger
+									acceptedFileTypes={['.py']}
+									onSelect={(files) => void handleFileSelect(files)}
+								>
+									<Button variant="default" size="sm">
+										<Upload className="size-4" />
+										Upload .py file
+									</Button>
+								</FileTrigger>
+							)}
+						</div>
+					</>
+				)}
 			</FormDialog>
 
 			{copyModal.target && (

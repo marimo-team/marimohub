@@ -202,6 +202,7 @@ export interface CreateNotebookInput extends NotebookCreateFields {
 }
 
 export interface UpdateNotebookInput {
+	is_template?: boolean;
 	title?: string;
 	description?: string;
 	code?: string;
@@ -481,6 +482,7 @@ export class NotebookService {
 	async listNotebooks(
 		projectId: ProjectId,
 		filter?: ListFilters<NotebookMeta['status']> & {
+			templatesOnly?: boolean;
 			subject?: AuthSubject;
 			policy?: AuthorizationPolicy;
 			resourceSecurity?: ResourceSecurityPolicy;
@@ -494,11 +496,12 @@ export class NotebookService {
 		if (!project) {
 			throw new NotFoundError(`Project ${projectId} not found`);
 		}
+		const matches = createListFilter<SnapshotNotebookEntry>(filter, (notebook) => [
+			notebook.title,
+			notebook.description,
+		]);
 		const matching = project.notebooks.filter(
-			createListFilter<SnapshotNotebookEntry>(filter, (notebook) => [
-				notebook.title,
-				notebook.description,
-			]),
+			(entry) => (!filter?.templatesOnly || (entry.is_template && !entry.moving)) && matches(entry),
 		);
 		if (filter?.subject === undefined) return matching.map(toPublicNotebookEntry);
 		// Security-label override filter, mirroring the project list: the caller
@@ -1465,6 +1468,7 @@ export class NotebookService {
 					title: input.title ?? current.title,
 					description: input.description ?? current.description,
 					tags: input.tags ?? current.tags,
+					is_template: input.is_template ?? current.is_template,
 					scheduling_metadata:
 						input.scheduling_metadata === null
 							? undefined

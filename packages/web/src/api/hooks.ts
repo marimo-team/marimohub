@@ -50,6 +50,7 @@ import type {
 	JobUpdateBody,
 	NotebookDetail,
 	NotebookEntry,
+	NotebookTemplate,
 	ResolvedUser,
 	ProjectFederation,
 	ProjectDefaultRole,
@@ -1623,21 +1624,61 @@ export function useDuplicateNotebook(projectId: string) {
 	);
 }
 
+export function useNotebookTemplates(search: string, enabled: boolean) {
+	return useInfiniteQuery({
+		queryKey: [...notebookKeys.templates(), search],
+		enabled,
+		staleTime: 0,
+		initialPageParam: null as string | null,
+		queryFn: ({ pageParam, signal }) =>
+			apiData(
+				apiClient.GET('/api/v1/notebook-templates', {
+					params: { query: { ...cursorQuery(pageParam), limit: 25, q: search || undefined } },
+					signal,
+				}),
+			),
+		getNextPageParam: nextCursor,
+		throwOnError: false,
+		gcTime: 0,
+	});
+}
+
+function fetchNotebookContent(pid: string, nid: string, signal?: AbortSignal) {
+	return apiData(
+		apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/content', {
+			params: { path: { pid, nid } },
+			signal,
+		}),
+	);
+}
+
+export function useTemplatePreview(template: NotebookTemplate | null) {
+	return useQuery({
+		queryKey: [...notebookKeys.templates(), 'preview', template?.project_id, template?.id],
+		queryFn: template
+			? ({ signal }) => fetchNotebookContent(template.project_id, template.id, signal)
+			: skipToken,
+		throwOnError: false,
+		gcTime: 0,
+	});
+}
+
+interface CopyNotebookInput {
+	notebookId: string;
+	destination: string;
+	title: string;
+	fromTemplate?: boolean;
+	idempotencyKey?: string;
+}
+
 export function useCopyNotebook(projectId: string) {
 	return useApiMutation(
-		({
-			notebookId,
-			destination,
-			title,
-		}: {
-			notebookId: string;
-			destination: string;
-			title: string;
-		}) =>
+		({ notebookId, destination, title, fromTemplate, idempotencyKey }: CopyNotebookInput) =>
 			apiData(
 				apiClient.POST('/api/v1/projects/{pid}/notebooks/{nid}/copy', {
 					params: { path: { pid: projectId, nid: notebookId } },
-					body: { destination_project_id: destination, title },
+					headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+					body: { destination_project_id: destination, title, from_template: fromTemplate },
 				}),
 			),
 		({ destination }) => [notebookKeys.list(destination), projectKeys.list()],
@@ -1769,6 +1810,7 @@ export function useUpdateNotebook(projectId: string) {
 		}: {
 			notebookId: string;
 			title?: string;
+			is_template?: boolean;
 			tags?: string[];
 			base_image?: string | null;
 			app_base_image?: string | null;
@@ -1781,8 +1823,9 @@ export function useUpdateNotebook(projectId: string) {
 					body,
 				}),
 			),
-		({ notebookId, title }) => [
+		({ notebookId, title, is_template }) => [
 			notebookKeys.list(projectId),
+			...(is_template === undefined ? [] : [notebookKeys.templates()]),
 			notebookKeys.detail(projectId, notebookId),
 			...(title === undefined ? [] : [appKeys.lists(), appKeys.detail(projectId, notebookId)]),
 		],
@@ -1805,11 +1848,7 @@ export function useDeleteNotebook(projectId: string) {
 export function useDownloadNotebookFile(projectId: string) {
 	return useMutation({
 		mutationFn: async ({ notebookId, title }: { notebookId: string; title: string }) => {
-			const { code } = await apiData(
-				apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/content', {
-					params: { path: { pid: projectId, nid: notebookId } },
-				}),
-			);
+			const { code } = await fetchNotebookContent(projectId, notebookId);
 			triggerDownload(`${sanitizeFilename(title)}.py`, new Blob([code], { type: 'text/x-python' }));
 		},
 	});

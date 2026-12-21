@@ -8,6 +8,8 @@ import {
 	applyGitSourceUpdate,
 	assertSyncedSource,
 	BadRequestError,
+	BUCKET_SCAN_CONCURRENCY,
+	mapWithConcurrency,
 	ConflictError,
 	createGitSource,
 	DomainError,
@@ -156,6 +158,9 @@ const UpdateGitSourceBody = z.object({
 });
 
 const UpdateNotebookBody = z.object({
+	is_template: z.boolean().optional().openapi({
+		description: 'Mark or unmark this notebook as a template. Requires notebook.manage.',
+	}),
 	scheduling_metadata: SchedulingMetadataField,
 	title: z.string().min(1).optional(),
 	description: z.string().optional(),
@@ -254,6 +259,46 @@ const VersionIdParam = NotebookIdParam.extend({
 });
 
 // --- Route definitions ---
+
+const listTemplates = createRoute({
+	method: 'get',
+	path: '/notebook-templates',
+	operationId: 'notebooks.templates',
+	tags: ['Notebooks'],
+	summary: 'List readable notebook templates across active projects',
+	request: {
+		query: PaginationQuery.extend({
+			q: z
+				.string()
+				.optional()
+				.openapi({ description: 'Search by notebook title, description or project name.' }),
+		}),
+	},
+	responses: {
+		200: jsonContent(
+			z.object({
+				success: z.literal(true),
+				data: pageSchema(
+					z
+						.object({
+							project_id: z.string(),
+							project_name: z.string(),
+							id: z.string(),
+							title: z.string(),
+							description: z.string(),
+							updated_at: utcTimestamp(),
+							thumbnail_revision: z.string().optional(),
+						})
+						.openapi('NotebookTemplate'),
+					'NotebookTemplatePage',
+				),
+			}),
+			'Readable templates, most recently updated first',
+		),
+		...commonErrors(),
+		...errorResponses(400, 403),
+	},
+});
 
 const listNotebooks = createRoute({
 	method: 'get',
@@ -733,15 +778,18 @@ const copyNotebook = createRoute({
 	path: '/projects/{pid}/notebooks/{nid}/copy',
 	operationId: 'notebooks.copy',
 	tags: ['Notebooks'],
-	summary: 'Copy notebook code to another project',
+	summary: 'Copy notebook code or create from a template',
 	description:
-		'Creates an independent local notebook from the saved entry file. Requires source read access and destination write access. Preserves security labels and omits workspace files, history and runtime settings.',
+		'Copy only the saved entry file into a local notebook with destination defaults. Requires source read and destination write access. Security labels are preserved.',
 	request: {
 		params: NotebookIdParam,
 		headers: IdempotencyKeyHeader,
 		body: jsonBody(
 			z.object({
 				destination_project_id: DestinationProjectId,
+				from_template: z.boolean().optional().openapi({
+					description: 'Require an active template and allow same-project copies.',
+				}),
 				title: z.string().trim().min(1),
 			}),
 		),
@@ -1351,6 +1399,54 @@ function syncUrl(c: Context<HonoEnv>, pid: string, nid: string) {
 	);
 }
 
+app.openapi(listTemplates, async (c) => {
+	const deps = c.get('deps');
+	const { projects, notebooks, catalog } = deps.services;
+	const user = c.get('user');
+	const query = c.req.valid('query');
+	const search = query.q?.trim().toLocaleLowerCase();
+	const snapshotEntry = await catalog.getCurrentSnapshotEntry();
+	const access = notebookListAccess(deps, user);
+	const visible = await projects.listProjects({ ...access, snapshotEntry, status: 'active' });
+	const candidates = visible.filter((project) =>
+		snapshotEntry.byProjectId.get(project.id)?.notebooks.some((entry) => entry.is_template),
+	);
+	const groups = await mapWithConcurrency(candidates, BUCKET_SCAN_CONCURRENCY, async (project) => {
+		const entries = await notebooks.listNotebooks(
+			project.id,
+			{
+				...access,
+				status: 'active',
+				templatesOnly: true,
+				q: search && !project.name.toLocaleLowerCase().includes(search) ? search : undefined,
+			},
+			snapshotEntry.snapshot,
+		);
+		return entries.map(({ id, title, description, updated_at }) => ({
+			id,
+			title,
+			description,
+			updated_at,
+			project_id: project.id,
+			project_name: project.name,
+		}));
+	});
+	const page = paginate(groups.flat(), query, {
+		key: (item) => item.updated_at,
+		tiebreak: (item) => `${item.project_id}/${item.id}`,
+	});
+	// Only read thumbnails for this page. A missing or unreadable image must not hide a template.
+	const items = await mapWithConcurrency(page.items, BUCKET_SCAN_CONCURRENCY, async (item) => {
+		const thumbnail = await notebooks.thumbnails
+			.metadata(item.project_id, item.id)
+			.catch(() => null);
+		return thumbnail?.source && thumbnail.revision
+			? { ...item, thumbnail_revision: thumbnail.revision }
+			: item;
+	});
+	return c.json({ success: true, data: { ...page, items } }, 200);
+});
+
 app.openapi(listNotebooks, async (c) => {
 	const deps = c.get('deps');
 	const { notebooks, projects } = deps.services;
@@ -1736,8 +1832,11 @@ app.openapi(updateNotebook, async (c) => {
 	const user = c.get('user');
 	const { pid, nid } = c.req.valid('param');
 	const project = await assertProjectRole(projects, pid, user, 'notebook.write', deps);
-	await loadAuthorizedNotebookMeta(deps, project, nid, user, 'notebook.write');
+	const notebook = await loadAuthorizedNotebookMeta(deps, project, nid, user, 'notebook.write');
 	const body = c.req.valid('json');
+	if (body.is_template !== undefined) {
+		await assertProjectActionOn(project, user, 'notebook.manage', deps, notebook.security_labels);
+	}
 	const base_image = checkBaseImage(deps.sandbox.images, body.base_image);
 	const app_base_image = checkBaseImage(deps.sandbox.images, body.app_base_image);
 	if (body.scheduling_metadata !== undefined) {
@@ -1863,10 +1962,19 @@ app.openapi(copyNotebook, async (c) => {
 	const { notebooks, projects } = deps.services;
 	const user = c.get('user');
 	const { pid, nid } = c.req.valid('param');
-	const { destination_project_id: destination, title } = c.req.valid('json');
-	if (pid === destination) throw new ValidationError('Choose a different destination project');
+	const { destination_project_id: destination, title, from_template } = c.req.valid('json');
+	if (!from_template && pid === destination)
+		throw new ValidationError('Choose a different destination project');
 	const source = await loadVisibleProject(projects, pid, user, deps);
 	const detail = await loadAuthorizedNotebook(deps, source, nid, user, 'project.read');
+	if (
+		from_template &&
+		(!detail.meta.is_template || detail.meta.status !== 'active' || source.status !== 'active')
+	) {
+		throw new ConflictError(
+			'This notebook is no longer available as a template. Choose another template.',
+		);
+	}
 	const target = await assertProjectRole(projects, destination, user, 'notebook.write', deps);
 	await authorizeNotebookMeta(deps, target, detail.meta, user, 'notebook.write');
 	assertDestinationLabels(source, target, detail.meta);

@@ -3666,6 +3666,8 @@ components:
         meta:
           type: object
           properties:
+            is_template:
+              type: boolean
             scheduling_metadata:
               type: object
               properties:
@@ -5299,6 +5301,8 @@ components:
                 items:
                   type: object
                   properties:
+                    is_template:
+                      type: boolean
                     id:
                       type: string
                     title:
@@ -6276,6 +6280,8 @@ components:
     NotebookMeta:
       type: object
       properties:
+        is_template:
+          type: boolean
         scheduling_metadata:
           type: object
           properties:
@@ -6395,6 +6401,8 @@ components:
     PreviewRuntimeMeta:
       type: object
       properties:
+        is_template:
+          type: boolean
         scheduling_metadata:
           type: object
           properties:
@@ -9415,6 +9423,8 @@ components:
         notebook:
           type: object
           properties:
+            is_template:
+              type: boolean
             scheduling_metadata:
               type: object
               properties:

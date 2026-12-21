@@ -77,17 +77,24 @@ Project membership and access policies determine which projects each user can se
 To grant access to a team, add its [IdP group](./auth.md#idp-groups) as a project member.
 To change access for users who are not members, set the project's [default access](./auth.md#default-access-for-non-members).
 
+## Share notebook templates
+
+Managers and admins can choose **Mark as template** from an active notebook’s menu.
+This adds a **Template** badge and leaves access unchanged. Choose **Unmark as template** to remove the notebook from the picker.
+
+In the destination project, choose **New Notebook → From template**. Search by title, description, or project name.
+Preview the saved code, name your notebook, and select **Create**.
+The same [copy rules](#copy-notebook-code-to-another-project) apply within and across projects.
+
 ## Copy notebook code to another project
 
-Open the notebook menu, choose **Copy to project…**, enter a name, and select a destination.
-You need viewer access to the source notebook and editor access in the destination project.
-For example, a team can give everyone viewer access to a project of starter notebooks and let people copy them into their own projects.
+Choose **Copy to project…** from the notebook menu, enter a name, and select a destination.
+To duplicate a notebook in the same project, choose **Duplicate**.
 
-The copy starts as an independent local notebook with the latest saved code from the entry file.
-It uses the destination defaults. Workspace files, Git connections, version history, jobs, and outputs stay in the original project.
-The copy retains notebook security labels, and the destination must preserve any source project restrictions.
-
-To copy a notebook within the same project, use **Duplicate**.
+Both **Copy to project…** and **From template** require viewer access to the source and editor access in the destination.
+They create an independent local notebook from the latest saved entry file using the destination defaults.
+Other files, Git connections, history, jobs, outputs, and later edits stay with the original.
+The copy retains notebook security labels and must preserve the source project’s restrictions.
 
 ## Move a notebook to another project
 
