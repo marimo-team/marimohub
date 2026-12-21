@@ -287,6 +287,7 @@ const listTemplates = createRoute({
 							title: z.string(),
 							description: z.string(),
 							updated_at: utcTimestamp(),
+							thumbnail_revision: z.string().optional(),
 						})
 						.openapi('NotebookTemplate'),
 					'NotebookTemplatePage',
@@ -1430,11 +1431,20 @@ app.openapi(listTemplates, async (c) => {
 			project_name: project.name,
 		}));
 	});
-	const data = paginate(groups.flat(), query, {
+	const page = paginate(groups.flat(), query, {
 		key: (item) => item.updated_at,
 		tiebreak: (item) => `${item.project_id}/${item.id}`,
 	});
-	return c.json({ success: true, data }, 200);
+	// Only read thumbnails for this page. A missing or unreadable image must not hide a template.
+	const items = await mapWithConcurrency(page.items, BUCKET_SCAN_CONCURRENCY, async (item) => {
+		const thumbnail = await notebooks.thumbnails
+			.metadata(item.project_id, item.id)
+			.catch(() => null);
+		return thumbnail?.source && thumbnail.revision
+			? { ...item, thumbnail_revision: thumbnail.revision }
+			: item;
+	});
+	return c.json({ success: true, data: { ...page, items } }, 200);
 });
 
 app.openapi(listNotebooks, async (c) => {

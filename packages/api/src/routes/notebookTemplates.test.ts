@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { NotebookId, UserId } from '@marimo-hub/core';
 import { ACTOR, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
+import { thumbnailPng } from '@marimo-hub/core/testing/thumbnail';
 import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
 
 async function listTemplates(api: ReturnType<typeof createTestApi>, query = '') {
@@ -103,6 +104,27 @@ describe('notebook templates', () => {
 		const filtered = await listTemplates(restricted, 'limit=1');
 		expect(filtered.items).toMatchObject([{ id: notebook.id }]);
 		expect(filtered.next_cursor).toBeNull();
+	});
+
+	it('only loads thumbnails for visible page items and tolerates an unreadable thumbnail', async () => {
+		const { reader, notebooks, source, input, notebook, mark } = await setup();
+		await mark(true);
+		const image = await notebooks.thumbnails.setCustom(source.id, notebook.id, thumbnailPng());
+		const other = await notebooks.createNotebook(source.id, { ...input, title: 'Budget' }, ACTOR);
+		await notebooks.updateNotebook(source.id, other.id, { is_template: true }, ACTOR);
+		const metadata = vi.spyOn(reader.deps.services.notebooks.thumbnails, 'metadata');
+		const page = await listTemplates(reader, 'limit=1');
+		expect(metadata).toHaveBeenCalledExactlyOnceWith(source.id, page.items[0].id);
+		const result = await listTemplates(reader, 'q=Forecast');
+		expect(result.items).toMatchObject([{ id: notebook.id, thumbnail_revision: image.revision }]);
+		metadata.mockRejectedValueOnce(new Error('Unavailable'));
+		const fallback = await listTemplates(reader, 'q=Forecast');
+		expect(fallback.items[0].id).toBe(notebook.id);
+		expect(fallback.items[0]).not.toHaveProperty('thumbnail_revision');
+		await notebooks.thumbnails.removeCustom(source.id, notebook.id);
+		expect((await listTemplates(reader, 'q=Forecast')).items[0]).not.toHaveProperty(
+			'thumbnail_revision',
+		);
 	});
 
 	it('honors project token scope and removes deleted templates from discovery', async () => {

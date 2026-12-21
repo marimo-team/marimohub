@@ -4294,6 +4294,7 @@ export interface components {
 			description: string;
 			/** Format: date-time */
 			updated_at: string;
+			thumbnail_revision?: string;
 		};
 		NotebookPage: {
 			items: components['schemas']['SnapshotNotebookEntry'][];

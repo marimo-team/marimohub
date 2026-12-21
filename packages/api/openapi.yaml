@@ -2845,6 +2845,8 @@ components:
         updated_at:
           type: string
           format: date-time
+        thumbnail_revision:
+          type: string
       required:
         - project_id
         - project_name

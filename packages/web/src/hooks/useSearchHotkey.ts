@@ -25,6 +25,8 @@ export function useSearchHotkey(
 				return;
 
 			const active = document.activeElement;
+			const dialog = active?.closest('[role="dialog"]');
+			if (dialog && !dialog.contains(ref.current)) return;
 			const tag = active?.tagName;
 			const isTyping =
 				tag === 'INPUT' ||

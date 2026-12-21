@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { deferred } from '@/test/deferred';
 import { jsonError, jsonOk, setupUser } from '@/test/render';
@@ -28,6 +28,8 @@ describe('notebook templates', () => {
 		expect(dialog.getByRole('button', { name: 'Create' })).toBeDisabled();
 		expect(await dialog.findByText('Starters')).toBeVisible();
 		const search = dialog.getByRole('searchbox', { name: 'Search templates' });
+		await user.keyboard('/');
+		expect(search).toHaveFocus();
 		await user.type(search, 'missing');
 		expect(await dialog.findByText('No matching templates.')).toBeVisible();
 		await user.clear(search);
@@ -48,6 +50,24 @@ describe('notebook templates', () => {
 			destination_project_id: PID,
 			from_template: true,
 		});
+	});
+
+	it('uses the source thumbnail and keeps a template selectable if its image fails', async () => {
+		const { dialog, click, select } = await openCreate();
+		vi.mocked(fetch).mockResolvedValueOnce(
+			jsonOk({ items: [{ ...template, thumbnail_revision: 'latest' }], next_cursor: null }),
+		);
+		await click('From template');
+		const image = await dialog.findByRole('presentation');
+		expect(image).toHaveAttribute(
+			'src',
+			'/api/v1/projects/proj-starters/notebooks/nb-report/thumbnail/image?r=latest',
+		);
+		fireEvent.error(image);
+		expect(image).not.toBeInTheDocument();
+		await select();
+		await dialog.findByText('print(42)');
+		expect(dialog.getByRole('button', { name: 'Create' })).toBeEnabled();
 	});
 
 	it('retries a failed list and handles an empty library without submitting', async () => {

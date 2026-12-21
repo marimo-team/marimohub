@@ -114,6 +114,7 @@ import { useListFilters } from '@/hooks/useListFilters';
 import { syncUrl } from '@/lib/links';
 import { sessionConnectionHint, sessionsByNotebook } from '@/lib/sessions';
 import { canEditProject, canManageProject, canUseApps } from '@/lib/roles';
+import { cn } from '@/lib/utils';
 import { notebookAppUrl } from '@/lib/notebookUrls';
 import type { DropdownMenuOption } from '@/components/ui';
 import type { NotebookEntry, NotebookTemplate, Session } from '@/types';
@@ -955,9 +956,10 @@ function useProjectContent() {
 							key={label}
 							variant="ghost"
 							aria-pressed={templateMode === mode}
-							className={
-								templateMode === mode ? 'flex-1 bg-card text-foreground shadow-sm' : 'flex-1'
-							}
+							className={cn(
+								'flex-1 max-sm:px-1 max-sm:text-xs',
+								templateMode === mode && 'bg-card text-foreground shadow-sm',
+							)}
 							isDisabled={creatingNotebook}
 							onPress={() => {
 								if (mode === templateMode) return;
@@ -966,7 +968,7 @@ function useProjectContent() {
 								setTemplateMode(mode);
 							}}
 						>
-							<Icon className="size-4" />
+							<Icon className="size-4 max-[380px]:hidden" />
 							{label}
 						</Button>
 					))}
