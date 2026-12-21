@@ -1146,6 +1146,9 @@ class ScopedIntegrationsStore {
 	): Promise<IntegrationVersionPage> {
 		const head = await this.getHead(scope, id);
 		const integrationPaths = scope.integration(id);
+		if (page.includeSkills && head.kind !== 'agent_context') {
+			throw new BadRequestError('Skill history requires an Agent context integration.');
+		}
 		const after = decodeVersionCursor(page.cursor);
 		// `current_version` only ever grows, so every cursor this store mints is at
 		// or below the head it is read against; one above it is forged (or belongs
@@ -1183,7 +1186,14 @@ class ScopedIntegrationsStore {
 			);
 			for (const record of records) {
 				if (record === null) continue;
+				const skills =
+					page.includeSkills && record.schema_version === CURRENT_INTEGRATION_CONFIG_VERSION
+						? agentContextConfig.shape.skills.safeParse(record.config.skills)
+						: undefined;
 				items.push({
+					...(skills?.success
+						? { skills: (skills.data ?? []).map(({ name, content }) => ({ name, content })) }
+						: {}),
 					version: record.version,
 					kind_schema_version: record.kind_schema_version,
 					created_by: record.created_by,

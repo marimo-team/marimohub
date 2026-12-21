@@ -1,10 +1,23 @@
 import type { KeyboardEvent, Ref } from 'react';
 import { useImperativeHandle, useState } from 'react';
-import { ArrowLeft, ChevronRight, Copy, Plus, Search, Trash2, TriangleAlert } from 'lucide-react';
+import {
+	ArrowLeft,
+	History,
+	Upload,
+	ChevronRight,
+	Copy,
+	Plus,
+	Search,
+	Trash2,
+	TriangleAlert,
+} from 'lucide-react';
 import { AssistantMessage } from '@/components/Chat/AssistantMessage';
 import { Button, IconButton, TextField } from '@/components/ui';
 import { filterBySearch } from '@/lib/search';
 import { cn } from '@/lib/utils';
+import { SkillHistoryDialog } from './SkillHistoryDialog';
+import type { HistoryContext } from './SkillHistoryDialog';
+import { ImportSkillsDialog } from './ImportSkillsDialog';
 import { inspectSkill, renameSkill } from './frontmatter';
 import {
 	MAX_SKILLS,
@@ -16,15 +29,33 @@ import {
 import type { Skill } from '@/lib/agentSkills';
 
 interface SkillsEditorProps {
+	history?: HistoryContext;
 	skills: readonly Skill[];
 	ref?: Ref<(index: number) => void>;
 	taken?: ReadonlyMap<string, string>;
 	onChange?: (skills: Skill[]) => void;
 }
 
-export default function SkillsEditor({ skills, taken, onChange, ref }: SkillsEditorProps) {
+export default function SkillsEditor({ skills, taken, onChange, ref, history }: SkillsEditorProps) {
+	const [importing, setImporting] = useState(false);
 	const [query, setQuery] = useState('');
 	const [selected, setSelected] = useState<number>();
+	const [showHistory, setShowHistory] = useState(false);
+	const historyAction = history && (
+		<>
+			<Button type="button" size="sm" variant="ghost" onPress={() => setShowHistory(true)}>
+				<History className="size-4" aria-hidden /> History
+			</Button>
+			{showHistory && (
+				<SkillHistoryDialog
+					history={history}
+					taken={taken}
+					initialName={selected === undefined ? undefined : skills[selected]?.name}
+					onClose={() => setShowHistory(false)}
+				/>
+			)}
+		</>
+	);
 	const [returned, setReturned] = useState(false);
 	const [preview, setPreview] = useState(false);
 	const [removeTrigger, setRemoveTrigger] = useState<HTMLElement>();
@@ -79,6 +110,7 @@ export default function SkillsEditor({ skills, taken, onChange, ref }: SkillsEdi
 					<Button type="button" size="sm" variant="ghost" onPress={back} autoFocus={!onChange}>
 						<ArrowLeft className="size-4" aria-hidden /> All skills
 					</Button>
+					{historyAction}
 					{onChange && (
 						<>
 							<Button
@@ -206,22 +238,45 @@ export default function SkillsEditor({ skills, taken, onChange, ref }: SkillsEdi
 	const matches = filterBySearch(rows, query, (row) => `${row.name} ${row.description ?? ''}`);
 	return (
 		<section aria-label="Skills" data-schema-field="skills" className="space-y-2">
-			<div className="flex items-center gap-2">
+			<div className="flex flex-wrap items-center gap-2">
 				<h3 className="text-sm font-medium">Skills</h3>
-				<span className="text-xs tabular-nums text-muted-foreground">
+				<span className="text-xs whitespace-nowrap tabular-nums text-muted-foreground">
 					{skills.length} / {MAX_SKILLS}
 				</span>
+				{historyAction}
 				{onChange && (
-					<Button
-						type="button"
-						size="sm"
-						className="ml-auto"
-						isDisabled={full}
-						autoFocus={returned && skills.length === 0}
-						onPress={() => add()}
-					>
-						<Plus className="size-4" aria-hidden /> New skill
-					</Button>
+					<>
+						<Button
+							className="ml-auto max-sm:px-1.5"
+							type="button"
+							size="sm"
+							onPress={() => setImporting(true)}
+						>
+							<Upload className="size-4" aria-hidden /> Import skills
+						</Button>
+						{importing && (
+							<ImportSkillsDialog
+								skills={skills}
+								taken={taken}
+								onClose={() => setImporting(false)}
+								onImport={(next) => {
+									onChange(next);
+									setQuery('');
+									setImporting(false);
+								}}
+							/>
+						)}
+						<Button
+							type="button"
+							size="sm"
+							isDisabled={full}
+							className="max-sm:px-1.5"
+							autoFocus={returned && skills.length === 0}
+							onPress={() => add()}
+						>
+							<Plus className="size-4" aria-hidden /> New skill
+						</Button>
+					</>
 				)}
 			</div>
 			{errors.skills && (

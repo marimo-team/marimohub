@@ -887,6 +887,32 @@ export function useIntegrationDetailQuery(scope: IntegrationsScope, integrationI
 	});
 }
 
+export function useSkillHistory(scope: IntegrationsScope, iid: string) {
+	return useInfiniteQuery({
+		queryKey: [...integrationsListKey(scope), 'skill-history', iid],
+		initialPageParam: undefined as string | undefined,
+		gcTime: 0,
+		refetchOnMount: 'always',
+		retry: false,
+		refetchOnWindowFocus: false,
+		queryFn: ({ pageParam, signal }) => {
+			const query = { include_skills: 'true' as const, cursor: pageParam };
+			return apiData(
+				scope === 'org'
+					? apiClient.GET('/api/v1/org/integrations/{iid}/versions', {
+							params: { path: { iid }, query },
+							signal,
+						})
+					: apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/versions', {
+							params: { path: { pid: scope.pid, iid }, query },
+							signal,
+						}),
+			);
+		},
+		getNextPageParam: nextCursor,
+	});
+}
+
 export function useInheritedSettingsQuery(pid: string, iid: string) {
 	return useQuery({
 		queryKey: projectKeys.inheritedSettings(pid, iid),
@@ -953,9 +979,13 @@ export function useCreateIntegration(scope: IntegrationsScope) {
 	);
 }
 
-export function useUpdateIntegration(scope: IntegrationsScope) {
+export function useUpdateIntegration(
+	scope: IntegrationsScope,
+	opts?: { suppressErrorToast?: boolean },
+) {
 	const invalidate = useInvalidate();
 	return useMutation({
+		meta: opts,
 		mutationFn: ({
 			id,
 			etag,

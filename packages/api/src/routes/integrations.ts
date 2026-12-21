@@ -155,10 +155,32 @@ const IntegrationDetailSchema = IntegrationEntrySchema.extend({
 	change_note: z.string().optional(),
 }).openapi('IntegrationDetail');
 
+const AgentSkillsSchema = z.array(z.object({ name: z.string(), content: z.string() })).optional();
+
+const VersionQuery = PaginationQuery.extend({
+	include_skills: z.literal('true').optional().openapi({
+		description:
+			'Include Agent context skill snapshots (managers only, up to four versions per page).',
+	}),
+});
+
+function versionPage(query: z.infer<typeof VersionQuery>) {
+	const includeSkills = query.include_skills === 'true';
+	return {
+		limit: Math.min(query.limit ?? DEFAULT_PAGE_SIZE, includeSkills ? 4 : MAX_PAGE_SIZE),
+		cursor: query.cursor,
+		includeSkills,
+	};
+}
+
 const IntegrationVersionSchema = z
 	.object({
 		version: z.number().int().positive(),
 		kind_schema_version: z.number().int().positive(),
+		skills: AgentSkillsSchema.openapi({
+			description:
+				'An empty array means no skills. Omitted if the snapshot is unavailable or was not requested.',
+		}),
 		created_by: z.string().min(1),
 		created_at: utcTimestamp(),
 		change_note: z.string().optional(),
@@ -323,7 +345,7 @@ const InheritedSettingsSchema = z.discriminatedUnion('kind', [
 	z.object({
 		kind: z.literal('agent_context'),
 		instructions: z.string().optional(),
-		skills: z.array(z.object({ name: z.string(), content: z.string() })).optional(),
+		skills: AgentSkillsSchema,
 	}),
 	z.object({
 		kind: z.literal('mcp_server'),
@@ -390,8 +412,8 @@ const listIntegrationVersions = createRoute({
 	path: '/projects/{pid}/integrations/{iid}/versions',
 	operationId: 'integrations.project.versions',
 	tags: ['Integrations'],
-	summary: "List an integration's config versions (metadata only)",
-	request: { params: IntegrationIdParam, query: PaginationQuery },
+	summary: "List an integration's config versions (metadata by default)",
+	request: { params: IntegrationIdParam, query: VersionQuery },
 	responses: {
 		200: jsonContent(
 			z.object({
@@ -556,7 +578,7 @@ const listOrgIntegrationVersions = createRoute({
 	operationId: 'integrations.org.versions',
 	tags: ['Integrations'],
 	summary: "List an org-wide integration's config versions (requires org-integration.manage)",
-	request: { params: OrgIntegrationIdParam, query: PaginationQuery },
+	request: { params: OrgIntegrationIdParam, query: VersionQuery },
 	responses: {
 		200: jsonContent(
 			z.object({
@@ -848,6 +870,23 @@ app.openapi(getInheritedSettings, async (c) => {
 	return c.json({ success: true, data }, 200);
 });
 
+async function checkDeploymentSkillNames(
+	deps: ApiDeps,
+	config: Record<string, unknown> | undefined,
+	load: () => Promise<IntegrationDetail>,
+) {
+	const deployed = deps.deploymentSkills;
+	if (!deployed || deployed.length === 0 || !config?.skills) return;
+	const skills = AgentSkillsSchema.safeParse(config.skills);
+	const conflict = skills.data?.find(({ name }) => deployed.some((skill) => skill.name === name));
+	// Custom integrations may also have a skills field. Only read the kind on a name match.
+	if (conflict && (await load()).kind === 'agent_context') {
+		throw new ValidationError(
+			`The deployment already provides skill “${conflict.name}”. Use a different skill name.`,
+		);
+	}
+}
+
 app.openapi(updateIntegration, async (c) => {
 	const deps = c.get('deps');
 	const user = c.get('user');
@@ -855,6 +894,7 @@ app.openapi(updateIntegration, async (c) => {
 	const integrations = requireIntegrations(deps);
 	await assertProjectRole(deps.services.projects, pid, user, 'integration.manage', deps);
 	const body = c.req.valid('json');
+	await checkDeploymentSkillNames(deps, body.config, () => integrations.get(pid, iid));
 	const detail = await integrations.update(pid, iid, body, user.id, ifMatchToken(c));
 	c.header('ETag', etagFor(detail.updated_at));
 	await appendAudit(
@@ -910,13 +950,14 @@ app.openapi(listIntegrationVersions, async (c) => {
 	const { pid, iid } = c.req.valid('param');
 	const query = c.req.valid('query');
 	const integrations = requireIntegrations(deps);
-	await assertProjectRole(deps.services.projects, pid, user, 'integration.read', deps);
-	// Paged in the store rather than by `paginate`: it reads only this page's
-	// records, never the whole (unbounded) history.
-	const page = await integrations.listVersions(pid, iid, {
-		limit: Math.min(query.limit ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE),
-		cursor: query.cursor,
-	});
+	await assertProjectRole(
+		deps.services.projects,
+		pid,
+		user,
+		query.include_skills ? 'integration.manage' : 'integration.read',
+		deps,
+	);
+	const page = await integrations.listVersions(pid, iid, versionPage(query));
 	return c.json({ success: true, data: page }, 200);
 });
 
@@ -1112,6 +1153,7 @@ app.openapi(updateOrgIntegration, async (c) => {
 		'Requires org-integration.manage',
 	);
 	const body = c.req.valid('json');
+	await checkDeploymentSkillNames(deps, body.config, () => integrations.get(iid));
 	const detail = await integrations.update(iid, body, user.id, ifMatchToken(c));
 	c.header('ETag', etagFor(detail.updated_at));
 	await appendAudit(
@@ -1173,10 +1215,7 @@ app.openapi(listOrgIntegrationVersions, async (c) => {
 		deps,
 		'Requires org-integration.manage',
 	);
-	const page = await integrations.listVersions(iid, {
-		limit: Math.min(query.limit ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE),
-		cursor: query.cursor,
-	});
+	const page = await integrations.listVersions(iid, versionPage(query));
 	return c.json({ success: true, data: page }, 200);
 });
 

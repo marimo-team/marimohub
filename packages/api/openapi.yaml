@@ -5482,6 +5482,20 @@ components:
         kind_schema_version:
           type: integer
           exclusiveMinimum: 0
+        skills:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              content:
+                type: string
+            required:
+              - name
+              - content
+          description: An empty array means no skills. Omitted if the snapshot is
+            unavailable or was not requested.
         created_by:
           type: string
           minLength: 1
@@ -26898,7 +26912,7 @@ paths:
       operationId: integrations.project.versions
       tags:
         - Integrations
-      summary: List an integration's config versions (metadata only)
+      summary: List an integration's config versions (metadata by default)
       parameters:
         - schema:
             type: string
@@ -26926,6 +26940,17 @@ paths:
             example: WyIyMDI1LTAzLTA1VDE0OjAwOjAwWiIsIm5iLTEiXQ
           required: false
           name: cursor
+          in: query
+        - schema:
+            type: string
+            enum:
+              - 'true'
+            description: Include Agent context skill snapshots (managers only, up to four
+              versions per page).
+          required: false
+          description: Include Agent context skill snapshots (managers only, up to four
+            versions per page).
+          name: include_skills
           in: query
       responses:
         '200':
@@ -30364,6 +30389,17 @@ paths:
             example: WyIyMDI1LTAzLTA1VDE0OjAwOjAwWiIsIm5iLTEiXQ
           required: false
           name: cursor
+          in: query
+        - schema:
+            type: string
+            enum:
+              - 'true'
+            description: Include Agent context skill snapshots (managers only, up to four
+              versions per page).
+          required: false
+          description: Include Agent context skill snapshots (managers only, up to four
+            versions per page).
+          name: include_skills
           in: query
       responses:
         '200':

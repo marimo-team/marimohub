@@ -314,6 +314,52 @@ it('keeps references across edits but never redirects them to an override or dis
 	await expectError(await request('GET', `${path}/${inherited.ref}`), 404);
 });
 
+it.each(['project', 'org'] as const)(
+	'keeps chat available when a %s restore conflicts with a deployment skill',
+	async (scope) => {
+		const { bucket, deps, request, pid, own, inherited, list, runTurn } = await fixture();
+		const root = UserId.parse('root');
+		const org = scope === 'org';
+		const write = org
+			? createTestApi({ bucket, userId: root, deps: { ...deps, policy: { superAdmins: [root] } } })
+					.request
+			: request;
+		const url = org
+			? `/org/integrations/${inherited.id}`
+			: `/projects/${pid}/integrations/${own.id}`;
+		const name = org ? shared.name : local.name;
+		const removed = await expectOk(
+			await write('PATCH', url, { config: { skills: [] } }),
+			`integrations.${scope}.update`,
+		);
+		deps.deploymentSkills.push({ ...deployed, name });
+		const history = await expectOk(
+			await write('GET', `${url}/versions?include_skills=true`),
+			`integrations.${scope}.versions`,
+		);
+		const body = {
+			config: { skills: history.items[1].skills },
+			change_note: `Restored skill ${name} from v1`,
+		};
+		const headers = { 'if-match': JSON.stringify(removed.updated_at) };
+		if (org) await expectError(await request('PATCH', url, body, headers), 403);
+		const error = await expectError(
+			await write('PATCH', url, body, headers),
+			422,
+			'VALIDATION_ERROR',
+		);
+		expect(error.message).toContain('deployment');
+		expect(error.message).not.toContain(deployed.directory);
+		expect(error.message).not.toContain(deployed.content);
+		expect(
+			(await list()).filter((skill) => skill.name === name).map((skill) => skill.scope),
+		).toEqual(['deployment']);
+		const detail = await expectOk(await write('GET', url), `integrations.${scope}.get`);
+		expect(detail.current_version).toBe(removed.current_version);
+		expect((await runTurn()).length).toBeGreaterThan(0);
+	},
+);
+
 it('rejects deployment name conflicts before returning a partial catalog or detail', async () => {
 	const { request, path, integrations, pid, own, list } = await fixture();
 	const skills = await list();

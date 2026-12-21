@@ -54,3 +54,14 @@ describe('SKILL.md frontmatter', () => {
 		expect(skillErrors([skill])).toEqual({});
 	});
 });
+
+it('keeps stricter import rules out of manual editing', () => {
+	const name = 'bad--name';
+	const skill = {
+		name,
+		content: `---\nname: ${name}\ndescription: ${'x'.repeat(1025)}\nallowed-tools: Read\n---\n# Example`,
+	};
+	expect(inspectSkill(skill).warning).toBeUndefined();
+	expect(skillErrors([skill])).toEqual({});
+	expect(renameSkill(skill, 'manual-').name).toBe('manual-');
+});
