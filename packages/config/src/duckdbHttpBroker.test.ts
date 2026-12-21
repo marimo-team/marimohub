@@ -874,10 +874,18 @@ describe('createDuckDBHttpSessionFactory', () => {
 		},
 	);
 
-	it.each(['static', 'ambient', 'anonymous'] as const)(
-		'runs an S3 query through the packaged worker with %s broker credentials',
-		async (method) => {
-			const bytes = new TextEncoder().encode('region,revenue\nnorth,12500.50\nsouth,9800.00\n');
+	it.each([
+		['static', "nested/L'été 東京.csv", ','],
+		['ambient', 'region=west/report.csv', ','],
+		['static', 'region=west/report.tsv', '\t'],
+		['anonymous', 'report.csv', ','],
+	] as const)(
+		'runs an S3 query through the packaged worker with %s broker credentials for %s',
+		async (method, key, delimiter) => {
+			const bytes = new TextEncoder().encode(
+				'region,revenue\nnorth,12500.50\nsouth,9800.00\n'.replaceAll(',', delimiter),
+			);
+
 			const transport = vi.fn<IcebergHttpBrokerTransport>(async (request) =>
 				rangedObjectResponse(request, bytes, '"fixture-1"'),
 			);
@@ -900,11 +908,9 @@ describe('createDuckDBHttpSessionFactory', () => {
 				now: () => NOW,
 				standaloneAmbientS3: { credentials },
 			});
-			await expect(
-				execute(
-					"SELECT region, revenue FROM read_csv_auto('s3://warehouse/analytics/report.csv') ORDER BY region",
-				),
-			).resolves.toEqual({
+			const delimiterOption = delimiter === '\t' ? ", delim = '\\t'" : '';
+			const sql = `SELECT * FROM read_csv_auto('s3://warehouse/analytics/${key.replaceAll("'", "''")}'${delimiterOption}, hive_partitioning = false) LIMIT 100;`;
+			await expect(execute(sql)).resolves.toEqual({
 				columns: ['region', 'revenue'],
 				rows: [
 					['north', 12500.5],
@@ -918,7 +924,7 @@ describe('createDuckDBHttpSessionFactory', () => {
 				method === 'ambient' ? transport.mock.calls.length : 0,
 			);
 			for (const [call] of transport.mock.calls) {
-				expect(new URL(call.url).pathname).toBe('/warehouse/analytics/report.csv');
+				expect(decodeURIComponent(new URL(call.url).pathname)).toBe(`/warehouse/analytics/${key}`);
 				if (method === 'anonymous') {
 					expect(call.headers).not.toHaveProperty('authorization');
 					expect(call.headers).not.toHaveProperty('x-amz-date');
@@ -928,6 +934,44 @@ describe('createDuckDBHttpSessionFactory', () => {
 				}
 			}
 			expect(JSON.stringify(transport.mock.calls)).not.toMatch(/(?:static|ambient)-secret/);
+		},
+		30_000,
+	);
+
+	it.each([
+		['public-data/releases-old/data.csv', 'denied', 'broker_read_locations'],
+		['other-data/releases/data.csv', 'denied', 'broker_read_locations'],
+		['public-data/releases/forbidden.csv', 403, 'S3 could not serve this file (HTTP 403)'],
+		['public-data/releases/missing.csv', 404, 'S3 could not serve this file (HTTP 404)'],
+		['public-data/releases/throttled.csv', 429, 'S3 returned HTTP 429'],
+		['public-data/releases/unavailable.csv', 503, 'S3 returned HTTP 503'],
+		['public-data/releases/offline.csv', 'offline', 'could not reach S3'],
+	] as const)(
+		'checks anonymous S3 worker reads for %s',
+		async (path, outcome, message) => {
+			const bytes = new TextEncoder().encode('value\n42\n');
+			const transport = vi.fn<IcebergHttpBrokerTransport>(async (request) => {
+				if (outcome === 'offline') throw new Error('private transport detail');
+				if (typeof outcome === 'number')
+					return { status: outcome, headers: {}, body: new Uint8Array() };
+				return rangedObjectResponse(request, bytes, '"anonymous-fixture"');
+			});
+			const config = s3.configSchema.parse({
+				endpoint_url: 'https://objects.example.test',
+				path_style: true,
+				auth: { method: 'anonymous' },
+				broker_read_locations: [{ bucket: 'public-data', prefix: 'releases' }],
+			});
+			const execute = await createS3Query(config, { transport, now: () => NOW });
+			const userError = outcome === 'denied' || outcome === 403 || outcome === 404;
+			await expect(
+				execute(`SELECT value FROM read_csv_auto('s3://${path}')`),
+			).rejects.toMatchObject({
+				name: userError ? 'DataQueryUserError' : 'Error',
+				message: expect.stringContaining(message),
+			});
+			if (outcome === 'denied') expect(transport).not.toHaveBeenCalled();
+			else expect(transport).toHaveBeenCalled();
 		},
 		30_000,
 	);

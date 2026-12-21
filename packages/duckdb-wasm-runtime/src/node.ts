@@ -167,9 +167,12 @@ class WorkerRuntime implements DuckDBWasmRuntime {
 	private nextId = 1;
 	private closed = false;
 	private httpReady = false;
-	private activeHttpSession: DuckDBHttpSession | undefined;
-	private activeHttpNonce: string | undefined;
-	private activeHttpFatalError: Error | undefined;
+	private activeHttp?: {
+		session: DuckDBHttpSession;
+		nonce: string;
+		s3: boolean;
+		error?: Error;
+	};
 
 	constructor(
 		private readonly httpSessionFactory?: DuckDBHttpSessionFactory,
@@ -302,15 +305,15 @@ class WorkerRuntime implements DuckDBWasmRuntime {
 		if (!pending) return;
 		this.pending.delete(response.id);
 		if (response.ok) pending.resolve(response.value);
-		else if (this.activeHttpFatalError) pending.reject(this.activeHttpFatalError);
+		else if (this.activeHttp?.error) pending.reject(this.activeHttp.error);
 		else if (response.kind === 'user-sql') pending.reject(new DataQueryUserError(response.error));
 		else pending.reject(new Error(response.error));
 	}
 
 	private async onHttpRequest(message: HttpBridgeRequestMessage): Promise<void> {
-		const session = this.activeHttpSession;
-		if (!session || message.executionNonce !== this.activeHttpNonce) {
-			const reason = session ? 'execution_mismatch' : 'no_active_session';
+		const active = this.activeHttp;
+		if (!active || message.executionNonce !== active.nonce) {
+			const reason = active ? 'execution_mismatch' : 'no_active_session';
 			this.metrics.increment('duckdb_http_broker.bridge_failure', 1, {
 				reason,
 			});
@@ -318,12 +321,33 @@ class WorkerRuntime implements DuckDBWasmRuntime {
 			this.fail(new Error('DuckDB HTTP bridge execution capability is invalid.'));
 			return;
 		}
+		// S3 errors can quote signed URLs. Only surface fixed messages if the worker
+		// fails, and discard them if DuckDB retries the read.
+		const { session, s3 } = active;
+		if (s3) active.error = undefined;
 		try {
-			resolveHttpBridge(message, await session.fetch(message.request));
+			const response = await session.fetch(message.request);
+			if (s3 && response.status >= 400) {
+				active.error =
+					response.status === 403 || response.status === 404
+						? new DataQueryUserError(
+								`S3 could not serve this file (HTTP ${response.status}). Check the key and the integration’s S3 permissions.`,
+							)
+						: new Error(`S3 returned HTTP ${response.status}.`);
+			}
+			resolveHttpBridge(message, response);
 		} catch (error) {
 			const code = error instanceof IcebergHttpBrokerError ? error.code : 'transport_failed';
-			if (error instanceof IcebergHttpBrokerError && isFatalDatabaseReadError(error)) {
-				this.activeHttpFatalError = new Error(error.message);
+			if (s3 && code === 'target_denied') {
+				active.error = new DataQueryUserError(
+					'This path is outside the SQL read locations (broker_read_locations). Browsing or downloading a file does not grant SQL access.',
+				);
+			} else if (s3 && code === 'transport_failed') {
+				active.error = new Error(
+					'The SQL broker could not reach S3. Check the endpoint and network access.',
+				);
+			} else if (error instanceof IcebergHttpBrokerError && isFatalDatabaseReadError(error)) {
+				active.error = new Error(error.message);
 			}
 			this.metrics.increment('duckdb_http_broker.bridge_failure', 1, { reason: code });
 			try {
@@ -347,15 +371,13 @@ class WorkerRuntime implements DuckDBWasmRuntime {
 		if (signal?.aborted) throw abortError();
 		if (!access) return abortable(work(), signal);
 		if (!this.httpSessionFactory) throw new Error(ICEBERG_HTTP_UNAVAILABLE);
-		if (this.activeHttpSession) throw new Error('DuckDB HTTP broker session is already active.');
+		if (this.activeHttp) throw new Error('DuckDB HTTP broker session is already active.');
 		if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1) {
 			throw new Error('DuckDB HTTP broker deadline is invalid.');
 		}
 		const session = this.httpSessionFactory(access, { expiresAtMs: Date.now() + deadlineMs });
 		const executionNonce = randomUUID();
-		this.activeHttpSession = session;
-		this.activeHttpNonce = executionNonce;
-		this.activeHttpFatalError = undefined;
+		this.activeHttp = { session, nonce: executionNonce, s3: access.kind === 's3-object-store' };
 		const onAbort = () => {
 			try {
 				this.detachHttpSession(session)?.close();
@@ -381,11 +403,9 @@ class WorkerRuntime implements DuckDBWasmRuntime {
 	}
 
 	private detachHttpSession(expected?: DuckDBHttpSession): DuckDBHttpSession | undefined {
-		if (expected && this.activeHttpSession !== expected) return;
-		const session = this.activeHttpSession;
-		this.activeHttpSession = undefined;
-		this.activeHttpNonce = undefined;
-		this.activeHttpFatalError = undefined;
+		const session = this.activeHttp?.session;
+		if (expected && session !== expected) return;
+		this.activeHttp = undefined;
 		return session;
 	}
 

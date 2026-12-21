@@ -1080,6 +1080,25 @@ their paths differ.
 Works with MinIO, Cloudflare R2, Ceph, and other S3-compatible stores: set the
 endpoint and, for most of them, path-style addressing.
 
+#### Query an S3 file
+
+S3 opens in **Objects**. With Run SQL enabled, managers and administrators can choose
+**Open in SQL** or **Copy SQL** from a current CSV, TSV or Parquet file’s details. Neither
+action runs the query. **Insert** adds it above an existing draft. **Cancel** keeps the draft intact.
+
+You can open **Query** without listing access. Replace the placeholders with one exact path
+and double any apostrophes. Wildcards are unsupported. File actions skip historical
+versions and keys with ambiguous URL characters.
+
+Use `read_json_auto` for JSON arrays and newline-delimited records (JSONL or NDJSON).
+
+```sql
+SELECT * FROM read_parquet('s3://<bucket>/<prefix>/file.parquet', hive_partitioning = false) LIMIT 100;
+SELECT * FROM read_csv_auto('s3://<bucket>/<prefix>/file.csv', hive_partitioning = false) LIMIT 100;
+SELECT * FROM read_csv_auto('s3://<bucket>/<prefix>/file.tsv', delim = '\t', hive_partitioning = false) LIMIT 100;
+SELECT * FROM read_json_auto('s3://<bucket>/<prefix>/events.jsonl') LIMIT 100;
+```
+
 Run SQL requires an explicit endpoint and at least one bucket prefix in
 `broker_read_locations`. The default bucket grants no SQL access.
 Choose one authentication method. There is no fallback.
@@ -1088,14 +1107,10 @@ Choose one authentication method. There is no fallback.
 - **Static** uses the configured keys over HTTPS. Enable `allow_insecure_transport` only for local development.
 - **Anonymous** sends unsigned requests for public data and allows HTTP.
 
-Run SQL reads exact Parquet, CSV, JSON, JSONL, and NDJSON paths. It allows only `GET` and
-`HEAD` and blocks globs. Viewing and downloading files work independently of SQL.
-
-Use `read_json_auto` for JSON arrays and newline-delimited records.
-
-```sql
-SELECT * FROM read_json_auto('s3://warehouse/events/day.jsonl')
-```
+The broker permits only `GET` and `HEAD`. Browsing and downloading files do not grant SQL
+access. For a denied path, review **Broker read locations** in the integration settings or ask
+an organization administrator for shared integrations. If S3 rejects an approved path, check
+the key and S3 permissions.
 
 <!--@include: ./partials/integrations/s3.md-->
 

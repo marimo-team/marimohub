@@ -20,6 +20,7 @@
 		"@codemirror/legacy-modes": "catalog:",
 		"@codemirror/lint": "catalog:",
 		"@codemirror/state": "catalog:",
+		"@codemirror/theme-one-dark": "catalog:",
 		"@codemirror/view": "catalog:",
 		"@fontsource/ibm-plex-mono": "catalog:",
 		"@fontsource/inter": "catalog:",

@@ -1524,6 +1524,33 @@ describe('Data browser routes', () => {
 		},
 	);
 
+	it('rechecks S3 read locations at Run even after the editor loaded successfully', async () => {
+		const pid = await createProject();
+		const created = await expectOk(
+			await request('POST', `/projects/${pid}/integrations`, { ...queryableS3, name: 'lake' }),
+			'integrations.project.create',
+			201,
+		);
+		const integration = `/projects/${pid}/integrations/${created.id}`;
+		const executions: DataQueryExecution[] = [];
+		const { query } = queryApi({ service: queryService(executions) });
+		await expectOk(await query('GET', `${integration}/browse/query/schema`));
+		await expectOk(
+			await request('PATCH', integration, {
+				config: { ...queryableS3.config, broker_read_locations: [] },
+			}),
+		);
+		const error = await expectError(
+			await query('POST', `${integration}/browse/query`, {
+				sql: "SELECT * FROM read_csv_auto('s3://lake/data/file.csv', hive_partitioning = false) LIMIT 100;",
+			}),
+			404,
+			'NOT_FOUND',
+		);
+		expect(error.message).toContain('broker_read_locations');
+		expect(executions).toHaveLength(0);
+	});
+
 	it('requires manager access and enabled SQL even for empty S3 completions', async () => {
 		const pid = await createProject();
 		const created = await expectOk(

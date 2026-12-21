@@ -1,5 +1,5 @@
 import { formatBytes } from '@/lib/formatBytes';
-import { canEditProject } from '@/lib/roles';
+import { canEditProject, canManageProject } from '@/lib/roles';
 /* oxlint-disable jsx-a11y/prefer-tag-over-role -- output cannot contain this status's paragraphs */
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -19,6 +19,7 @@ import {
 	useIntegrationKindsQuery,
 	useIntegrationsQuery,
 	useProjectQuery,
+	useUserQuery,
 } from '@/api/hooks';
 import { BRAND_ICONS } from '@/components/Project/brandIcons';
 import {
@@ -34,10 +35,16 @@ import { cn } from '@/lib/utils';
 import { ApiRequestError } from '@/api/client';
 import type { IntegrationEntry, IntegrationKind } from '@/types';
 import { NotebookSnippet, OpenInNotebookButton } from './NotebookActions';
+import { sqlWorkspaceKey } from './sqlWorkspaceUtils';
+import type { S3SqlFile } from './s3Sql';
 import { ObjectBrowser } from './ObjectBrowser';
 import { TabularPreviewGrid } from './TabularPreviewGrid';
 
 const SqlWorkspace = lazy(() => import('./SqlWorkspace'));
+const loadingPanel = <Skeleton className="h-full min-h-96 w-full" />;
+
+const surfaceLabels = { tables: 'Tables', objects: 'Objects', query: 'Query' };
+type BrowseSurface = keyof typeof surfaceLabels;
 
 /** Namespace parts join with U+001F in the `ns` query param, so dots round-trip. */
 const NS_JOIN = '\u001f';
@@ -180,14 +187,16 @@ function useDataBrowserPageState() {
 		: undefined;
 	const requestedSurface = searchParams.get('surface');
 	const querySurface = selectedCapability.data?.surfaces.query;
-	const canManageQueries = project.your_role === 'manager' || project.your_role === 'admin';
+	const isS3 = selected?.kind === 's3';
+	const canManageQueries = canManageProject(project.your_role);
 	const querySurfaceAvailable =
 		canManageQueries &&
 		(capabilities?.data_browser?.query ?? false) &&
 		(querySurface?.available ?? false);
 	const showQuerySurface = canManageQueries && querySurface !== undefined;
-	const selectedSurface =
-		requestedSurface === 'query' && querySurfaceAvailable
+	const canOpenQuery = querySurfaceAvailable || (isS3 && showQuerySurface);
+	const selectedSurface: BrowseSurface | undefined =
+		requestedSurface === 'query' && canOpenQuery
 			? 'query'
 			: requestedSurface === 'objects' && supportsObjectBrowse(selectedKind)
 				? 'objects'
@@ -198,24 +207,31 @@ function useDataBrowserPageState() {
 						: undefined;
 	const selectedTableCapability = tableBrowseCapability(selectedCapability.data);
 	const selectedObjectCapability = objectBrowseCapability(selectedCapability.data);
-	const selectSurface = (surface: 'tables' | 'objects' | 'query') => {
+	const selectSurface = (surface: BrowseSurface, chooseFile = false) => {
 		setSearchParams((current) => {
 			const next = new URLSearchParams(current);
 			next.set('surface', surface);
-			for (const name of surface === 'objects'
-				? ['ns', 'table']
-				: ['bucket', 'prefix', 'key', 'version']) {
-				next.delete(name);
+			if (surface === 'objects' || isS3) {
+				next.delete('ns');
+				next.delete('table');
+			} else {
+				for (const name of ['bucket', 'prefix', 'key', 'version']) next.delete(name);
 			}
-			if (surface === 'objects' || !selectedTableCapability) next.delete('q');
+			if (chooseFile) {
+				next.delete('key');
+				next.delete('version');
+			}
+			if (!isS3 && (surface === 'objects' || !selectedTableCapability)) next.delete('q');
 			return next;
 		});
 	};
 	return {
 		available,
 		capabilities,
+		canOpenQuery,
 		dataIntegrations,
 		iid,
+		isS3,
 		isExpanded,
 		kindsByName,
 		pid,
@@ -246,8 +262,10 @@ export default function DataBrowserPage() {
 	const {
 		available,
 		capabilities,
+		canOpenQuery,
 		dataIntegrations,
 		iid,
+		isS3,
 		isExpanded,
 		kindsByName,
 		pid,
@@ -272,93 +290,98 @@ export default function DataBrowserPage() {
 		showQuerySurface,
 		toggleExpanded,
 	} = useDataBrowserPageState();
+	const { data: user, error: userError } = useUserQuery();
+	const scope = sqlWorkspaceKey(user?.id ?? 'unknown', pid!, iid ?? '');
+	const [pending, setPending] = useState<{ scope: string; file: S3SqlFile }>();
+	// The URL restores Objects on return. Only an explicit click carries a file into SQL.
+	useEffect(() => {
+		setPending((current) =>
+			selectedSurface === 'query' && querySurfaceAvailable && current?.scope === scope
+				? current
+				: undefined,
+		);
+	}, [selectedSurface, querySurfaceAvailable, scope]);
+	const openSql =
+		isS3 && querySurfaceAvailable && user && !selectedCapability.isError
+			? (file: S3SqlFile) => {
+					setPending({ scope, file });
+					selectSurface('query');
+				}
+			: undefined;
+	const querySettings =
+		selected?.scope === 'org' ? (
+			'Ask an organization administrator to edit this shared integration and review Run SQL readiness.'
+		) : (
+			<>
+				<Link to={`/projects/${pid}/integrations`} className="underline underline-offset-2">
+					Open integration settings
+				</Link>{' '}
+				and review Run SQL readiness for {selected?.name}.
+			</>
+		);
+	const s3Query = isS3
+		? {
+				settings: querySettings,
+				dismissFile: () => setPending(undefined),
+				chooseFile: selectedObjectCapability?.available
+					? () => selectSurface('objects', true)
+					: undefined,
+				file: pending?.scope === scope ? pending.file : undefined,
+			}
+		: undefined;
 	const hasTableMetadata = selectedTableCapability?.available === true;
 	const showTableTree =
 		selectedSurface === 'tables' || (selectedSurface === 'query' && hasTableMetadata);
 
+	const queryNotice = showQuerySurface && !querySurfaceAvailable && (
+		<div
+			role="status"
+			id="query-surface-unavailable"
+			className="block rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-sm"
+		>
+			<p>
+				<span className="font-medium">Run SQL unavailable.</span>{' '}
+				<span className="text-muted-foreground">
+					{querySurface?.reason ?? 'This integration is not SQL-ready.'}
+				</span>
+			</p>
+			<p className="mt-1 text-xs text-muted-foreground">{querySettings}</p>
+		</div>
+	);
+	let queryFallback: ReactNode = queryNotice || null;
+	if (isS3 && querySurfaceAvailable && !user) {
+		queryFallback = userError ? (
+			<p className="text-destructive">{errorMessage(userError)}</p>
+		) : (
+			loadingPanel
+		);
+	}
 	return (
 		<Page
 			title="Data"
 			context={project.name}
 			width="full"
 			scroll="panels"
+			mobileActions="inline"
+			titleActions={
+				<BrowseSurfaceSwitcher
+					kind={selectedKind}
+					selected={selectedSurface}
+					showQuery={showQuerySurface}
+					canOpenQuery={canOpenQuery}
+					onSelect={selectSurface}
+				/>
+			}
 			actions={
 				available && (
 					<Button variant="default" onPress={() => void refresh()} isDisabled={refreshing}>
 						<RefreshCw className={cn('size-4', refreshing && 'animate-spin')} />
-						Refresh
+						<span className="max-sm:sr-only">Refresh</span>
 					</Button>
 				)
 			}
 		>
-			{selectedKind &&
-				[
-					supportsTableBrowse(selectedKind),
-					supportsObjectBrowse(selectedKind),
-					showQuerySurface,
-				].filter(Boolean).length > 1 && (
-					<div
-						className="flex w-fit rounded-md border border-input p-1"
-						aria-label="Browse surface"
-					>
-						{supportsTableBrowse(selectedKind) ? (
-							<Button
-								size="sm"
-								variant={selectedSurface === 'tables' ? 'primary' : 'ghost'}
-								onPress={() => selectSurface('tables')}
-							>
-								Tables
-							</Button>
-						) : null}
-						{supportsObjectBrowse(selectedKind) ? (
-							<Button
-								size="sm"
-								variant={selectedSurface === 'objects' ? 'primary' : 'ghost'}
-								onPress={() => selectSurface('objects')}
-							>
-								Objects
-							</Button>
-						) : null}
-						{showQuerySurface ? (
-							<Button
-								size="sm"
-								variant={selectedSurface === 'query' ? 'primary' : 'ghost'}
-								onPress={() => selectSurface('query')}
-								isDisabled={!querySurfaceAvailable}
-								aria-describedby={querySurfaceAvailable ? undefined : 'query-surface-unavailable'}
-							>
-								Query
-							</Button>
-						) : null}
-					</div>
-				)}
-			{showQuerySurface && !querySurfaceAvailable && (
-				<div
-					role="status"
-					id="query-surface-unavailable"
-					className="block rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-sm"
-				>
-					<p>
-						<span className="font-medium">Run SQL unavailable.</span>{' '}
-						<span className="text-muted-foreground">
-							{querySurface?.reason ?? 'This integration is not SQL-ready.'}
-						</span>
-					</p>
-					<p className="mt-1 text-xs text-muted-foreground">
-						{selected?.scope === 'org' ? (
-							'Ask an organization administrator to edit this shared integration and review its Run SQL readiness checklist.'
-						) : (
-							<>
-								<Link to={`/projects/${pid}/integrations`} className="underline underline-offset-2">
-									Open integration settings
-								</Link>{' '}
-								and edit {selected?.name ?? 'this integration'}. Expand Run SQL readiness for the
-								remaining checks and select a check to find its field.
-							</>
-						)}
-					</p>
-				</div>
-			)}
+			{!isS3 && queryNotice}
 			{!available ? (
 				<EmptyState
 					icon={<Database />}
@@ -372,8 +395,15 @@ export default function DataBrowserPage() {
 					description="No enabled integration in this project can be explored here."
 				/>
 			) : (
-				<div className="grid min-h-0 flex-1 grid-cols-[minmax(18rem,1fr)_minmax(0,2fr)] gap-4 text-sm max-lg:grid-cols-1 max-lg:overflow-y-auto">
-					<div className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-xl border bg-card p-3 max-lg:max-h-[50vh]">
+				<div
+					className={cn(
+						'grid min-h-0 flex-1 gap-4 text-sm max-lg:grid-cols-1 max-lg:overflow-y-auto',
+						isS3
+							? 'lg:grid-cols-[clamp(12rem,18vw,16rem)_minmax(0,1fr)] max-lg:grid-rows-[auto_1fr] max-md:gap-2'
+							: 'lg:grid-cols-[minmax(18rem,1fr)_minmax(0,2fr)]',
+					)}
+				>
+					<div className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-xl border bg-card p-3 max-lg:max-h-[50vh] max-md:p-1.5">
 						{showTableTree && (
 							<SearchField
 								aria-label="Filter tables"
@@ -403,24 +433,29 @@ export default function DataBrowserPage() {
 					</div>
 					<div
 						className={cn(
-							'min-h-0',
+							'min-h-0 min-w-0',
 							selectedSurface === 'tables' && 'overflow-y-auto rounded-xl border bg-card p-4',
 						)}
 					>
 						{selected && selectedSurface === 'query' ? (
-							<Suspense fallback={<Skeleton className="h-full min-h-96 w-full" />}>
-								<SqlWorkspace
-									projectId={pid!}
-									integrationId={selected.id}
-									integrationName={selected.name}
-									selection={selection}
-									aiAvailable={hasTableMetadata && capabilities?.data_browser?.ai_query === true}
-									dialect={querySurface?.dialect === 'postgresql' ? 'postgresql' : 'duckdb'}
-								/>
-							</Suspense>
+							(queryFallback ?? (
+								<Suspense fallback={loadingPanel}>
+									<SqlWorkspace
+										storageKey={scope}
+										projectId={pid!}
+										integrationId={selected.id}
+										integrationName={selected.name}
+										selection={isS3 ? null : selection}
+										s3={s3Query}
+										aiAvailable={hasTableMetadata && capabilities?.data_browser?.ai_query === true}
+										dialect={querySurface?.dialect === 'postgresql' ? 'postgresql' : 'duckdb'}
+									/>
+								</Suspense>
+							))
 						) : selected && selectedSurface === 'objects' ? (
 							selectedObjectCapability?.available ? (
 								<ObjectBrowser
+									onOpenSql={openSql}
 									projectId={pid!}
 									integration={selected}
 									writeAvailable={selectedObjectCapability.write ?? false}
@@ -432,7 +467,7 @@ export default function DataBrowserPage() {
 									uriScheme={selectedObjectCapability.uri_scheme}
 								/>
 							) : selectedCapability.isPending ? (
-								<Skeleton className="h-full min-h-96 w-full" />
+								loadingPanel
 							) : (
 								<EmptyState
 									icon={<Folder />}
@@ -487,6 +522,51 @@ export default function DataBrowserPage() {
 				</div>
 			)}
 		</Page>
+	);
+}
+
+function BrowseSurfaceSwitcher({
+	kind,
+	selected,
+	showQuery,
+	canOpenQuery,
+	onSelect,
+}: {
+	kind: IntegrationKind | undefined;
+	selected: BrowseSurface | undefined;
+	showQuery: boolean;
+	canOpenQuery: boolean;
+	onSelect: (surface: BrowseSurface) => void;
+}) {
+	const surfaces: BrowseSurface[] = [];
+	if (supportsTableBrowse(kind)) surfaces.push('tables');
+	if (supportsObjectBrowse(kind)) surfaces.push('objects');
+	if (showQuery) surfaces.push('query');
+	if (surfaces.length < 2) return null;
+
+	return (
+		<div
+			className="flex w-fit rounded-md border border-input p-1"
+			role="group"
+			aria-label="Browse surface"
+		>
+			{surfaces.map((surface) => {
+				const disabled = surface === 'query' && !canOpenQuery;
+				return (
+					<Button
+						key={surface}
+						size="sm"
+						aria-pressed={selected === surface}
+						variant={selected === surface ? 'primary' : 'ghost'}
+						onPress={() => onSelect(surface)}
+						isDisabled={disabled}
+						aria-describedby={disabled ? 'query-surface-unavailable' : undefined}
+					>
+						{surfaceLabels[surface]}
+					</Button>
+				);
+			})}
+		</div>
 	);
 }
 
