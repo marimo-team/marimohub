@@ -31,7 +31,7 @@ export async function loadChatAgentContext({
 	}
 }
 
-async function authorizeCatalog(input: ConversationOperationContext) {
+export async function authorizeSkillCatalog(input: ConversationOperationContext) {
 	const project = await authorizeConversation(input);
 	await assertProjectActionOn(project, input.principal, 'integration.read', input.deps);
 	return project;
@@ -50,12 +50,12 @@ async function chatSkillRevision(skill: IntegrationSkill | DeploymentSkill) {
 async function authorizedSkills(input: ConversationOperationContext) {
 	const { principal } = input;
 	let deps = input.deps;
-	let project = await authorizeCatalog(input);
+	let project = await authorizeSkillCatalog(input);
 	const context = await loadChatAgentContext(input);
 	if (context) {
 		// The original memo may still hold clearance revoked during integration reads.
 		deps = withRequestMemo(deps);
-		project = await authorizeCatalog({ ...input, deps });
+		project = await authorizeSkillCatalog({ ...input, deps });
 	}
 	const [manage, manageOrg, admin] = await Promise.all([
 		authorizationService(deps).authorize(principal, 'integration.manage', {
@@ -80,7 +80,10 @@ async function authorizedSkills(input: ConversationOperationContext) {
 			integration,
 			scope,
 			ref: chatSkillRef(skill),
-			access: { ...access[scope], chat_writable: false },
+			access: {
+				...access[scope],
+				chat_writable: manage.allowed && integration?.allowSkillUpdatesFromChat === true,
+			},
 		};
 	});
 }

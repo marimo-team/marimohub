@@ -4714,14 +4714,14 @@ export interface components {
 						/** @enum {string} */
 						kind: 'deployment';
 				  };
-			/** @description Integration version or deployment manifest digest. */
+			/** @description Version shared by all skills in the integration, or a deployment manifest digest. */
 			revision: string;
 			access: {
 				/** @description The caller can read the full skill instructions. */
 				can_read: boolean;
 				/** @description The caller can manage the source integration. */
 				can_manage: boolean;
-				/** @description Whether chat may edit this skill. */
+				/** @description Eligibility only. Requires integration.manage and an opted-in project integration. */
 				chat_writable: boolean;
 			};
 			runtime_requirements: 'sandbox_directory'[];

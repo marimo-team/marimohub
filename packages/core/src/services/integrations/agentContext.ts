@@ -53,7 +53,14 @@ export function resolveAgentContext(sources: readonly AgentContextSource[]) {
 			throw new ValidationError('Only agent_context can render agent context.');
 		const config = agentContextConfig.parse(item.config);
 		const { id, version, name, scope } = item;
-		const integration = { id, version, name, scope };
+		const integration = {
+			id,
+			version,
+			name,
+			scope,
+			allowSkillUpdatesFromChat:
+				scope === 'project' && config.allow_skill_updates_from_chat === true,
+		};
 		for (const skill of config.skills ?? []) {
 			addContextSkill(skills, {
 				...skill,

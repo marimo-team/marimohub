@@ -10,6 +10,7 @@
 | `skills` | object[] |  |  | Up to 16 skills shared with project chat and sandbox agents. |
 | `skills[].name` | string | Yes |  | Unique across active skills. The sandbox reserves marimo-pair. |
 | `skills[].content` | string | Yes |  | Complete SKILL.md. The model receives the optional description from YAML frontmatter. Maximum 65536 UTF-8 bytes. |
+| `allow_skill_updates_from_chat` | boolean |  |  | Opt project skills into chat updates. Off by default. Every change requires review. |
 | `opencode_json` | string |  |  | OpenCode JSON configuration; reference custom environment variables for tokens. Maximum 16384 UTF-8 bytes. |
 | `claude_settings_json` | string |  |  | Claude Code user settings JSON; do not include secrets. Maximum 16384 UTF-8 bytes. |
 

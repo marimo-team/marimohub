@@ -79,6 +79,7 @@ export * from './fsm';
 
 export * from './deepLinks';
 export * from './services/integrations/agentSkill';
+export * from './services/integrations/skillUpdate';
 
 export * from './tagPaths';
 

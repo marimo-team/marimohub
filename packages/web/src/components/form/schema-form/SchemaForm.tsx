@@ -47,6 +47,7 @@ let nextRowId = 0;
 const rowId = () => ++nextRowId;
 
 export interface SchemaFormProps {
+	customFields?: Record<string, ReactNode>;
 	schema: JsonSchemaNode;
 	hints: UiHints;
 	value: Record<string, unknown>;
@@ -62,6 +63,7 @@ const defaultSecretSources: SecretSources = { inline: true, references: [] };
 
 /** Controlled form for the integration JSON Schema dialect. */
 export function SchemaForm({
+	customFields,
 	schema,
 	hints,
 	value,
@@ -88,20 +90,23 @@ export function SchemaForm({
 			{groups.map((group) => (
 				// Groups partition the fields, so the first field key is unique.
 				<GroupSection key={group.fields[0].key} title={group.title} advanced={group.advanced}>
-					{group.fields.map(({ key, node }) => (
-						<SchemaField
-							key={key}
-							path={key}
-							node={node}
-							required={requiredFields.has(key)}
-							hints={hints}
-							value={value[key]}
-							onChange={(next) => setField(key, next)}
-							errors={errors}
-							editing={editing}
-							secretSources={secretSources}
-						/>
-					))}
+					{group.fields.map(
+						({ key, node }) =>
+							customFields?.[key] ?? (
+								<SchemaField
+									key={key}
+									path={key}
+									node={node}
+									required={requiredFields.has(key)}
+									hints={hints}
+									value={value[key]}
+									onChange={(next) => setField(key, next)}
+									errors={errors}
+									editing={editing}
+									secretSources={secretSources}
+								/>
+							),
+					)}
 				</GroupSection>
 			))}
 		</div>

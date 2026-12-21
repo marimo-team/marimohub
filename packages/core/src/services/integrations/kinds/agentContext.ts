@@ -46,6 +46,12 @@ export const agentContextConfig = z.strictObject({
 		.max(16)
 		.optional()
 		.describe('Up to 16 skills shared with project chat and sandbox agents.'),
+	allow_skill_updates_from_chat: z
+		.boolean()
+		.optional()
+		.describe(
+			'Opt project skills into chat updates. Off by default. Every change requires review.',
+		),
 	opencode_json: jsonSettings(
 		'OpenCode JSON configuration; reference custom environment variables for tokens',
 	).optional(),
@@ -81,15 +87,16 @@ export const agentContext = defineIntegration({
 		instructions: { order: 1, widget: 'textarea' },
 		skills: { order: 2 },
 		'skills.*.content': { widget: 'textarea' },
+		allow_skill_updates_from_chat: { order: 3 },
 		opencode_json: {
-			order: 3,
+			order: 4,
 			widget: 'textarea',
 			code_language: 'json',
 			code_schema: 'opencode',
 			file_accept: ['.json'],
 		},
 		claude_settings_json: {
-			order: 4,
+			order: 5,
 			widget: 'textarea',
 			code_language: 'json',
 			code_schema: 'claude-settings',
@@ -99,6 +106,7 @@ export const agentContext = defineIntegration({
 	validate: validateAgentSkills,
 	render({ config }) {
 		validateAgentSkills(config);
-		return { agentContext: config };
+		const { allow_skill_updates_from_chat: _policy, ...agentContext } = config;
+		return { agentContext };
 	},
 });

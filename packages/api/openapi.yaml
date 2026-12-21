@@ -3614,7 +3614,8 @@ components:
                 - kind
         revision:
           type: string
-          description: Integration version or deployment manifest digest.
+          description: Version shared by all skills in the integration, or a deployment
+            manifest digest.
         access:
           type: object
           properties:
@@ -3626,7 +3627,8 @@ components:
               description: The caller can manage the source integration.
             chat_writable:
               type: boolean
-              description: Whether chat may edit this skill.
+              description: Eligibility only. Requires integration.manage and an opted-in
+                project integration.
           required:
             - can_read
             - can_manage

@@ -114,7 +114,7 @@ provider uses its own credential.
 
 ## Shared instructions and skills
 
-Create an **Agent context** integration (`agent_context`) at org scope for all
+Create an [Agent context integration](./integrations.md#agent-context) at org scope for all
 projects, or at project scope for one project. Changes apply to new sandbox sessions
 and the next chat turn. See [Chat skills](./ai.md#chat-skills) to list active skills
 or ship skills with scripts and references.
@@ -122,18 +122,22 @@ or ship skills with scripts and references.
 | Field                  | Limit                                        | Content                                              |
 | ---------------------- | -------------------------------------------- | ---------------------------------------------------- |
 | `instructions`         | 32 KiB                                       | Markdown for project chat, Claude Code, and OpenCode |
-| `skills`               | 16 entries per integration, 64 KiB per entry | Names and complete `SKILL.md` files with frontmatter |
+| `skills`               | 16 entries per integration, 64 KiB per entry | Names and complete `SKILL.md` files                  |
 | `opencode_json`        | 16 KiB                                       | OpenCode configuration as a JSON object string       |
 | `claude_settings_json` | 16 KiB                                       | Claude Code settings as a JSON object string         |
 
-All fields are optional. Limits count UTF-8 bytes. Skill names must match
-`[a-z0-9-]{1,64}`. Duplicate names across active integrations and the reserved
-`marimo-pair` name are rejected.
+All fields are optional. Limits count UTF-8 bytes, including YAML frontmatter.
+Use 1–64 lowercase ASCII letters, digits, or hyphens for skill names. Keep names
+unique across active integrations and deployment skills. The sandbox reserves
+`marimo-pair`.
 
 A project integration replaces the entire org integration with the same name.
-Disabling that project integration suppresses both. The remaining integrations
-combine their skills. Org instructions come first, followed by project instructions
-under `## Project`.
+Disabling that project integration suppresses both. Renaming it restores the org
+entry. The hub rejects the rename if restoring those skills would introduce a
+duplicate name.
+
+Active integrations combine their skills. Org instructions come first, followed
+by project instructions under `## Project`.
 
 For agent JSON settings, org values take precedence over project values.
 MCP server entries and plugin lists replace same-key values as a whole.
