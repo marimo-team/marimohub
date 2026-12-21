@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import { toast } from 'sonner';
+import { projectKeys } from '@/api/queryKeys';
 import { setupUser } from '@/test/render';
 import { chooseNotebookAction, makeFetch, notebook, renderProject } from './Project.testWorld';
 
@@ -363,7 +364,9 @@ describe('Project — Notebook Actions: configuration', () => {
 			role: 'viewer',
 			copyDestinations: [{ id: 'proj-other', name: 'Analysis' }],
 		});
-		await renderProject();
+		const { client } = await renderProject();
+		const roster = projectKeys.filteredList({ status: 'active' });
+		client.setQueryData(roster, [{ id: 'proj-other', name: 'Analysis', notebook_count: 0 }]);
 		await chooseNotebookAction(user, 'Copy to project…');
 		expect(await screen.findByText(/Only the saved notebook code/)).toBeVisible();
 		const name = await screen.findByRole('textbox', { name: 'Notebook name' });
@@ -373,10 +376,25 @@ describe('Project — Notebook Actions: configuration', () => {
 		await user.click(screen.getByRole('radio', { name: 'Analysis' }));
 		await user.click(screen.getByRole('button', { name: 'Copy' }));
 		expect(await screen.findByText('Destination project')).toBeVisible();
+		expect(client.getQueryState(roster)?.isInvalidated).toBe(true);
 		expect(calls.find((call) => call.url.endsWith('/notebooks/nb-1/copy'))).toMatchObject({
 			method: 'POST',
 			body: { destination_project_id: 'proj-other', title: 'My forecast' },
 		});
+	});
+
+	it('distinguishes copy destinations with the same project name', async () => {
+		const user = setupUser();
+		makeFetch({
+			copyDestinations: [
+				{ id: 'proj-first', name: 'Analysis' },
+				{ id: 'proj-other', name: 'Analysis' },
+			],
+		});
+		await renderProject();
+		await chooseNotebookAction(user, 'Copy to project…');
+		expect(await screen.findByRole('radio', { name: /proj-first/ })).toBeVisible();
+		expect(screen.getByRole('radio', { name: /proj-other/ })).toBeVisible();
 	});
 
 	it('excludes the source project when there is nowhere else to copy', async () => {

@@ -25,6 +25,10 @@ export function CopyNotebookDialog({
 		{ throwOnError: false },
 	);
 	const destinations = projects.data?.filter((project) => project.id !== projectId) ?? [];
+	const nameCounts = new Map<string, number>();
+	for (const { name } of destinations) {
+		nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+	}
 	const copy = useCopyNotebook(projectId);
 	const form = useAppForm({
 		defaultValues: { title: notebook.title, destination: '' },
@@ -79,6 +83,7 @@ export function CopyNotebookDialog({
 									options={destinations.map((project) => ({
 										value: project.id,
 										label: project.name,
+										description: nameCounts.get(project.name) === 1 ? undefined : project.id,
 									}))}
 								/>
 							)}

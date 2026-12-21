@@ -3,7 +3,7 @@ import { NotebookId, UserId, paths } from '@marimo-hub/core';
 import { localResourceSecurity, makeSubjectContext, ACTOR } from '@marimo-hub/core/testing';
 import { createInitializedBucket, createTestApi, expectOk, expectError } from '../testing';
 
-async function setup() {
+async function setup(entryNotebook = 'src/main.py', code = 'print(1)') {
 	const bucket = await createInitializedBucket();
 	const userId = UserId.parse('reader');
 	const { projects, notebooks } = createTestApi({ bucket }).deps.services;
@@ -15,9 +15,9 @@ async function setup() {
 		{
 			title: 'Starter',
 			description: 'Original',
-			code: 'print(1)',
+			code,
 			tags: ['template'],
-			entry_notebook: 'src/main.py',
+			entry_notebook: entryNotebook,
 			base_image: 'special',
 			workspaceFiles: [{ path: 'private.csv', bytes: new Uint8Array([1]) }],
 		},
@@ -66,6 +66,21 @@ describe('POST notebook copy', () => {
 		expect(await notebooks.listNotebooks(destination.id)).toHaveLength(1);
 	});
 
+	it.each(['notes.md', 'docs/report.markdown', 'reports/q3.qmd'])(
+		'keeps the entry path and contents of %s',
+		async (entry) => {
+			const code = '# Report\n';
+			const { request, notebooks, destination, path, body } = await setup(entry, code);
+			const copy = await expectOk(await request('POST', path, body), 'notebooks.copy', 201);
+			const nid = NotebookId.parse(copy.id);
+			expect((await notebooks.getNotebook(destination.id, nid)).source).toMatchObject({
+				type: 'local',
+				entry_notebook: entry,
+			});
+			expect(await notebooks.getNotebookContent(destination.id, nid)).toBe(code);
+		},
+	);
+
 	it('offers editor destinations and enforces write access on submission', async () => {
 		const { projects, request, path, body, destination, userId } = await setup();
 		const other = await projects.createProject({ name: 'Other', description: '' }, ACTOR);
@@ -109,7 +124,7 @@ describe('POST notebook copy', () => {
 				repo,
 				branch: 'main',
 				root_path: '',
-				entry_notebook: 'app.py',
+				entry_notebook: 'docs/app.md',
 			},
 			ACTOR,
 		);
@@ -120,12 +135,15 @@ describe('POST notebook copy', () => {
 			branch: 'main',
 			root_path: '',
 			commit: 'a'.repeat(40),
-			files: [{ path: 'app.py', bytes: new TextEncoder().encode('print(42)') }],
+			files: [{ path: 'docs/app.md', bytes: new TextEncoder().encode('# Starter') }],
 		});
 		const copy = await expectOk(await request('POST', path, body), 'notebooks.copy', 201);
 		const nid = NotebookId.parse(copy.id);
-		expect((await notebooks.getNotebook(destination.id, nid)).source.type).toBe('local');
-		expect(await notebooks.getNotebookContent(destination.id, nid)).toBe('print(42)');
+		expect((await notebooks.getNotebook(destination.id, nid)).source).toMatchObject({
+			type: 'local',
+			entry_notebook: 'docs/app.md',
+		});
+		expect(await notebooks.getNotebookContent(destination.id, nid)).toBe('# Starter');
 	});
 
 	it('rechecks both projects for a scoped token even on replay', async () => {

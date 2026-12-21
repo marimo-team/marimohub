@@ -1640,7 +1640,7 @@ export function useCopyNotebook(projectId: string) {
 					body: { destination_project_id: destination, title },
 				}),
 			),
-		({ destination }) => [notebookKeys.list(destination)],
+		({ destination }) => [notebookKeys.list(destination), projectKeys.list()],
 		{ suppressErrorToast: true },
 	);
 }
