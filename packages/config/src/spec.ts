@@ -2953,6 +2953,13 @@ See the [secret-source guide](./integration-secrets.md).`,
 						default: 'false',
 					},
 					{
+						id: 'MARIMOHUB_S3_SQL_ALLOW_SERVER_AMBIENT_CREDENTIALS',
+						name: 'Server AWS credentials for standalone S3 SQL',
+						description:
+							'Allows standalone S3 SQL with ambient authentication to use the server AWS credential chain. Requires HTTPS AWS S3 service endpoints and ordinary buckets. Managers choose read prefixes and can grant themselves access to any bucket readable by that identity except the control-plane bucket. Independent of Iceberg SQL and object browsing.',
+						default: 'false',
+					},
+					{
 						id: 'MARIMOHUB_POSTGRES_DATA_ACCESS',
 						name: 'PostgreSQL data access',
 						description:

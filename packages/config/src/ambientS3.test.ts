@@ -14,8 +14,24 @@ const input = {
 };
 
 describe('ambient S3 SQL policy', () => {
+	it('creates a standalone provider only with the standalone opt-in', () => {
+		expect(ambientS3FromEnv({}, 's3')).toBeUndefined();
+		expect(
+			ambientS3FromEnv({ MARIMOHUB_DATA_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS: 'true' }, 's3'),
+		).toBeUndefined();
+		const env = {
+			MARIMOHUB_S3_SQL_ALLOW_SERVER_AMBIENT_CREDENTIALS: 'true',
+			MARIMOHUB_STORAGE_S3_BUCKET: 'hub',
+		};
+		expect(ambientS3FromEnv(env, 's3')).toEqual({
+			credentials: expect.any(Function),
+			blockedBucket: 'hub',
+		});
+		expect(ambientS3FromEnv(env, 'iceberg_rest')).toBeUndefined();
+	});
+
 	it('requires a separate SQL opt-in', () => {
-		expect(ambientS3FromEnv({})).toBeUndefined();
+		expect(ambientS3FromEnv({}, 'iceberg_rest')).toBeUndefined();
 		expect(
 			ambientS3QueryGate({ MARIMOHUB_OBJECT_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS: 'true' })(
 				input,
@@ -29,7 +45,7 @@ describe('ambient S3 SQL policy', () => {
 	it('allows opted-in ambient access except to the control-plane bucket', () => {
 		const env = { MARIMOHUB_DATA_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS: 'true' };
 		expect(ambientS3QueryGate(env)(input)).toBeUndefined();
-		expect(ambientS3FromEnv(env)?.credentials).toBeTypeOf('function');
+		expect(ambientS3FromEnv(env, 'iceberg_rest')?.credentials).toBeTypeOf('function');
 		expect(
 			ambientS3QueryGate({ ...env, MARIMOHUB_STORAGE_S3_BUCKET: 'warehouse' })(input),
 		).toMatchObject({ ready: false, reason: expect.stringContaining('Control-plane') });

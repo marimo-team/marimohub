@@ -296,8 +296,8 @@ delegation, and runtime options use the sandbox executor. See
 [the DuckDB-Wasm Iceberg HTTP broker](./duckdb_wasm_iceberg_broker.md) for the security boundary and
 test procedure.
 
-Parent-owned OAuth2 and guarded S3 object queries are enabled whenever Run SQL is. The query gate
-is evaluated before
+Run SQL supports parent-owned OAuth2 and guarded S3 object queries. Ambient S3 signing requires
+a separate deployment opt-in for each integration kind. The query gate runs before
 secret resolution and again after resolved configuration is loaded, so a concurrent integration
 update cannot bypass it.
 

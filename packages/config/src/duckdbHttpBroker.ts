@@ -44,6 +44,7 @@ const MAX_CREDENTIAL_JSON_STRING_LENGTH = 1024 * 1024;
 
 export interface DuckDBHttpBrokerOptions {
 	ambientS3?: AmbientS3Access;
+	standaloneAmbientS3?: AmbientS3Access;
 	allowPrivate?: boolean;
 	metrics?: Metrics;
 	now?: () => number;
@@ -103,7 +104,7 @@ export function createDuckDBHttpSessionFactory(
 				now,
 				oauthProvider,
 				options.metrics ?? noopMetrics,
-				options.ambientS3,
+				access.kind === 's3-object-store' ? options.standaloneAmbientS3 : options.ambientS3,
 			),
 			limits: {
 				maxRequests: DEFAULT_MAX_REQUESTS,
@@ -139,7 +140,7 @@ function routesFor(
 		return [databaseRouteFor(access, metrics)];
 	}
 	if (access.kind === 's3-object-store') {
-		return s3RoutesFor(access, now, access.allowInsecureTransport === true, ambientS3);
+		return s3RoutesFor(access, now, access.allowInsecureTransport === true, ambientS3, 's3');
 	}
 	if (access.kind === 'ducklake') {
 		return [
@@ -451,6 +452,7 @@ function s3RoutesFor(
 	now: () => number,
 	allowInsecureTransport: boolean,
 	ambientS3?: AmbientS3Access,
+	kind: 's3' | 'iceberg_rest' = 'iceberg_rest',
 ): IcebergHttpBrokerRoute[] {
 	const endpoint = parseEndpoint(storage.endpoint);
 	const credentials = storage.credentials;
@@ -462,6 +464,7 @@ function s3RoutesFor(
 	);
 	if (credentials.method === 'ambient') {
 		const blocker = ambientS3Blocker(
+			kind,
 			ambientS3 !== undefined,
 			ambientS3?.blockedBucket,
 			storage.locations,
@@ -505,6 +508,17 @@ function s3RoutesFor(
 		match: 'prefix' as const,
 		methods: ['GET', 'HEAD'] as const,
 		prepareHeaders: prepareStorageHeaders,
+		// AWS error XML can echo the access key and signed request headers.
+		observeResponse:
+			credentials.method === 'ambient'
+				? ({ status }) => {
+						if (status >= 400)
+							throw new IcebergHttpBrokerError(
+								'target_denied',
+								'S3 read failed. Check the object path and server AWS permissions.',
+							);
+					}
+				: undefined,
 		discardRequestHeaders: VENDED_S3_REQUEST_HEADERS,
 	}));
 }

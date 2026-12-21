@@ -56,7 +56,7 @@ The explicit S3 configuration for Iceberg REST requires:
 - explicit S3 storage
 - an origin-only S3 endpoint
 - path-style or virtual-hosted S3 addresses
-- static S3 credentials or anonymous S3 access
+- static S3 credentials, opted-in server ambient credentials, or anonymous S3 access
 - one or more `storage.broker_read_locations` entries
 - system TLS without custom headers or extra properties
 - the default PyIceberg runtime and REST client options
@@ -106,9 +106,21 @@ Other Iceberg configurations use the fixed PyIceberg sandbox preview.
 For explicit S3, each read location contains a bucket and prefix. The broker denies object URLs
 outside these prefixes.
 
-The S3 integration also supports guarded Run SQL. It requires an explicit origin-only endpoint,
-static or anonymous authentication, and one or more `broker_read_locations` entries. The default
-bucket helps notebook code, but it does not grant Run SQL access.
+The S3 integration also supports guarded Run SQL. It requires an explicit origin-only endpoint
+and one or more `broker_read_locations` entries. The default bucket grants no SQL access.
+Static and anonymous authentication bypass the server credential provider.
+
+Standalone S3 and Iceberg REST use separate opt-ins for ambient signing.
+`MARIMOHUB_S3_SQL_ALLOW_SERVER_AMBIENT_CREDENTIALS` controls standalone S3.
+`MARIMOHUB_DATA_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS` controls Iceberg REST.
+Both default to false. The integration query gate and the broker enforce the same AWS service
+endpoint and bucket restrictions, including the control-plane bucket exclusion. The insecure
+transport override never applies to ambient SQL. Managers choose prefixes, so limit the
+server role to data they may read.
+
+After route authorization the parent calls the AWS SDK default provider for each request,
+checks expiration, and signs with SigV4. The worker starts with an empty environment.
+Provider errors and S3 error documents stay out of the worker and query results.
 
 Direct S3 queries support exact Parquet, CSV, JSON, JSONL, and NDJSON paths. Use
 `read_json_auto` for arrays and newline-delimited records. The broker denies S3 globs

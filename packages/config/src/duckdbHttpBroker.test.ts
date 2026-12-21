@@ -889,11 +889,14 @@ describe('createDuckDBHttpSessionFactory', () => {
 				endpoint_url: 'https://s3.us-east-1.amazonaws.com',
 				region: 'us-east-1',
 				path_style: true,
-				auth: {
-					method: 'static',
-					access_key_id: 'AKIDEXAMPLE',
-					secret_access_key: 'secret-example',
-				},
+				auth:
+					method === 'ambient'
+						? { method }
+						: {
+								method: 'static',
+								access_key_id: 'AKIDEXAMPLE',
+								secret_access_key: 'secret-example',
+							},
 				broker_read_locations: [{ bucket: 'warehouse', prefix: 'analytics' }],
 			});
 			const integration = {
@@ -905,15 +908,13 @@ describe('createDuckDBHttpSessionFactory', () => {
 			const plan = s3.query?.plan({ config, integration });
 			if (plan?.httpAccess?.kind !== 's3-object-store')
 				throw new Error('Expected an S3 query plan.');
-			if (method === 'ambient') {
-				plan.httpAccess = { ...plan.httpAccess, credentials: { method: 'ambient' } };
-			}
+			expect(plan.httpAccess.credentials.method).toBe(method);
 			const executor = await createNodeDataQueryExecutorFactory({
 				memoryLimitMb: 128,
 				httpSessionFactory: createDuckDBHttpSessionFactory({
 					transport,
 					now: () => NOW,
-					ambientS3: {
+					standaloneAmbientS3: {
 						credentials: async () => ({
 							accessKeyId: 'AKIDEXAMPLE',
 							secretAccessKey: 'secret-example',

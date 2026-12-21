@@ -1072,10 +1072,31 @@ their paths differ.
 Works with MinIO, Cloudflare R2, Ceph, and other S3-compatible stores: set the
 endpoint and, for most of them, path-style addressing.
 
-Run SQL requires an explicit endpoint, static credentials or anonymous access, and a guarded read
-location. Each location grants one bucket prefix. The default bucket does not grant access.
-Static credentials require HTTPS by default. Enable `allow_insecure_transport` only for local
-development. Anonymous endpoints can use HTTP without this option.
+Run SQL requires an explicit endpoint and at least one guarded read location in
+`broker_read_locations`. Each location grants one bucket prefix. The default bucket does not
+grant access. Choose **Authentication** for the integration.
+
+- **Static** uses only the configured keys. HTTPS is required by default. Enable
+  `allow_insecure_transport` only for local development.
+- **Anonymous** sends unsigned requests for public data and allows HTTP.
+- **Ambient** (the default authentication method) requires a separate deployment opt-in for
+  standalone S3 SQL. Set `MARIMOHUB_S3_SQL_ALLOW_SERVER_AMBIENT_CREDENTIALS=true` and restart
+  the server. Use an HTTPS AWS S3 service endpoint such as `https://s3.us-east-1.amazonaws.com`,
+  set the matching region, and use ordinary bucket names. Bucket-qualified endpoints, access
+  point aliases, directory buckets, and custom endpoints are unavailable in this mode.
+
+> **Security note.** The opt-in is off by default. Project managers choose the read prefixes,
+> so they can read any bucket accessible to the server identity except the hub’s
+> `MARIMOHUB_STORAGE_S3_BUCKET`. Restrict the workload role to data those managers may read.
+
+The parent broker uses the Node AWS SDK default credential chain. Server environment keys
+or a configured AWS profile can take precedence over workload credentials. The broker asks
+the provider for credentials on each authorized request so temporary credentials can refresh.
+Readiness checks configuration only. If credentials are missing or expired, check the server
+role and credential sources. Authentication methods never fall back to one another.
+
+Object browsing, Iceberg SQL, and notebook credentials have independent settings. Standalone
+SQL does not use project WIF, notebook variables, or named integration profiles.
 
 > **Upgrade note:** Stored authenticated HTTP S3 configurations keep their current behavior.
 > The schema migration enables `allow_insecure_transport` for those configurations.

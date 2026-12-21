@@ -279,13 +279,6 @@ function s3QueryReadiness(config: S3Config): QueryReadinessCheck[] {
 			'virtual-hosted S3 addressing requires a DNS endpoint',
 		),
 		readinessCheck(
-			's3-credentials',
-			'Use static S3 credentials or anonymous access',
-			config.auth.method === 'static' || config.auth.method === 'anonymous',
-			'auth',
-			'Ambient credentials are not supported for standalone S3 SQL queries. Set Authentication to static and provide an access key and secret key, or use a notebook with ambient credentials. Use anonymous access only for public data.',
-		),
-		readinessCheck(
 			's3-read-locations',
 			'Add at least one guarded S3 read location',
 			locations.length > 0,
@@ -308,7 +301,7 @@ function s3QueryBlocker(config: S3Config): string | undefined {
 
 function s3HttpAccess(config: S3Config): DuckDBHttpAccess {
 	assertSecureS3Transport(config);
-	if (!config.endpoint_url || config.auth.method === 'ambient') {
+	if (!config.endpoint_url) {
 		throw new ValidationError('DuckDB-Wasm requires explicit S3 storage configuration.');
 	}
 	return {
@@ -319,9 +312,9 @@ function s3HttpAccess(config: S3Config): DuckDBHttpAccess {
 			region: config.region,
 			urlStyle: config.path_style ? 'path' : 'vhost',
 			credentials:
-				config.auth.method === 'anonymous'
-					? { method: 'anonymous' }
-					: staticS3Credentials(config.auth),
+				config.auth.method === 'static'
+					? staticS3Credentials(config.auth)
+					: { method: config.auth.method },
 			locations: config.broker_read_locations,
 		}),
 	};

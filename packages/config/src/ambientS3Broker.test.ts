@@ -278,3 +278,109 @@ describe('ambient S3 broker boundaries', () => {
 		expect(credentials).not.toHaveBeenCalled();
 	});
 });
+
+const standalone = { ...ACCESS.storage, kind: 's3-object-store' } as const;
+const lease = { expiresAtMs: NOW + 60_000 };
+
+describe('standalone ambient S3 SQL', () => {
+	it('does not borrow another integration kind’s opt-in or allow custom endpoints', () => {
+		const credentials = vi.fn(async () => KEYS);
+		const options = { now: () => NOW, standaloneAmbientS3: { credentials, blockedBucket: 'hub' } };
+		const factory = createDuckDBHttpSessionFactory(options);
+		expect(() => factory(ACCESS, lease)).toThrow(
+			'MARIMOHUB_DATA_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS',
+		);
+		expect(() =>
+			createDuckDBHttpSessionFactory({ now: () => NOW, ambientS3: { credentials } })(
+				standalone,
+				lease,
+			),
+		).toThrow('MARIMOHUB_S3_SQL_ALLOW_SERVER_AMBIENT_CREDENTIALS');
+		for (const endpoint of [
+			'https://warehouse.s3.amazonaws.com',
+			'https://custom.example.com',
+			'http://s3.amazonaws.com',
+		]) {
+			expect(() =>
+				factory({ ...standalone, endpoint, allowInsecureTransport: true }, lease),
+			).toThrow('HTTPS AWS S3 service endpoint');
+		}
+		expect(() =>
+			factory({ ...standalone, locations: [{ bucket: 'hub', prefix: 'tables' }] }, lease),
+		).toThrow('Control-plane');
+		expect(credentials).not.toHaveBeenCalled();
+	});
+
+	it('authorizes each session before resolving credentials and rotates the signing identity', async () => {
+		const credentials = vi
+			.fn()
+			.mockResolvedValueOnce({ ...KEYS, expiration: new Date(NOW + 1000) })
+			.mockResolvedValue({ ...KEYS, accessKeyId: 'NEXT', sessionToken: 'next-token' });
+		let clock = NOW;
+		const transport = vi.fn<IcebergHttpBrokerTransport>(async () => RESPONSE);
+		const factory = createDuckDBHttpSessionFactory({
+			now: () => clock,
+			transport,
+			standaloneAmbientS3: { credentials },
+		});
+		const first = factory(standalone, lease);
+		const second = factory(
+			{ ...standalone, locations: [{ bucket: 'warehouse', prefix: 'other' }] },
+			lease,
+		);
+		await expect(second.fetch({ url: URL, method: 'GET' })).rejects.toMatchObject({
+			code: 'target_denied',
+		});
+		await expect(
+			first.fetch({ url: URL.replace('/tables/', '/tables-other/'), method: 'GET' }),
+		).rejects.toMatchObject({ code: 'target_denied' });
+		await expect(first.fetch({ url: URL, method: 'PUT' as 'GET' })).rejects.toThrow();
+		expect(credentials).not.toHaveBeenCalled();
+		expect(transport).not.toHaveBeenCalled();
+		await first.fetch({ url: URL, method: 'HEAD' });
+		clock += 2000;
+		await first.fetch({ url: URL, method: 'GET' });
+		expect(transport.mock.calls.map(([req]) => req.headers)).toMatchObject([
+			{
+				authorization: expect.stringContaining('Credential=AMBIENT/'),
+				'x-amz-security-token': KEYS.sessionToken,
+			},
+			{
+				authorization: expect.stringContaining('Credential=NEXT/'),
+				'x-amz-security-token': 'next-token',
+			},
+		]);
+		first.close();
+		second.close();
+	});
+
+	it('redacts provider failures, expired credentials and S3 error documents', async () => {
+		const credentials = vi
+			.fn()
+			.mockRejectedValueOnce(new Error(KEYS.secretAccessKey))
+			.mockResolvedValueOnce({ ...KEYS, expiration: new Date(NOW) })
+			.mockResolvedValue(KEYS);
+		const transport = vi.fn<IcebergHttpBrokerTransport>(async () => ({
+			...RESPONSE,
+			status: 403,
+			body: new TextEncoder().encode(KEYS.sessionToken),
+		}));
+		const session = createDuckDBHttpSessionFactory({
+			now: () => NOW,
+			transport,
+			standaloneAmbientS3: { credentials },
+		})(standalone, lease);
+		const read = () => session.fetch({ url: URL, method: 'GET' });
+		for (let i = 0; i < 2; i++) {
+			await expect(read()).rejects.toMatchObject({
+				message:
+					'S3 credentials are unavailable or expired. Check the server AWS credential configuration.',
+			});
+		}
+		expect(transport).not.toHaveBeenCalled();
+		await expect(read()).rejects.toMatchObject({
+			message: 'S3 read failed. Check the object path and server AWS permissions.',
+		});
+		session.close();
+	});
+});
