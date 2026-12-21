@@ -1,24 +1,14 @@
 import { SupportingFiles } from './SupportingFiles';
 import type { KeyboardEvent, Ref } from 'react';
 import { useImperativeHandle, useState } from 'react';
-import {
-	ArrowLeft,
-	History,
-	Upload,
-	ChevronRight,
-	Copy,
-	Plus,
-	Search,
-	Trash2,
-	TriangleAlert,
-} from 'lucide-react';
+import { ArrowLeft, ChevronRight, Copy, Plus, Search, Trash2, TriangleAlert } from 'lucide-react';
 import { AssistantMessage } from '@/components/Chat/AssistantMessage';
 import { Button, IconButton, TextField } from '@/components/ui';
 import { filterBySearch } from '@/lib/search';
 import { cn } from '@/lib/utils';
-import { SkillHistoryDialog } from './SkillHistoryDialog';
+import { SkillHistoryButton } from './SkillHistoryDialog';
 import type { HistoryContext } from './SkillHistoryDialog';
-import { ImportSkillsDialog } from './ImportSkillsDialog';
+import { ImportSkillsButton } from './ImportSkillsDialog';
 import { inspectSkill, renameSkill } from './frontmatter';
 import {
 	MAX_SKILLS,
@@ -49,25 +39,8 @@ export default function SkillsEditor({
 	initialIndex,
 	initialImport = false,
 }: SkillsEditorProps) {
-	const [importing, setImporting] = useState(initialImport);
 	const [query, setQuery] = useState('');
 	const [selected, setSelected] = useState(initialIndex);
-	const [showHistory, setShowHistory] = useState(false);
-	const historyAction = history && (
-		<>
-			<Button type="button" size="sm" variant="ghost" onPress={() => setShowHistory(true)}>
-				<History className="size-4" aria-hidden /> History
-			</Button>
-			{showHistory && (
-				<SkillHistoryDialog
-					history={history}
-					taken={taken}
-					initialName={selected === undefined ? undefined : skills[selected]?.name}
-					onClose={() => setShowHistory(false)}
-				/>
-			)}
-		</>
-	);
 	const [returned, setReturned] = useState(false);
 	const [preview, setPreview] = useState(false);
 	const [removeTrigger, setRemoveTrigger] = useState<HTMLElement>();
@@ -75,6 +48,13 @@ export default function SkillsEditor({
 		setRemoveTrigger(undefined);
 		removeTrigger?.focus();
 	};
+	const historyAction = history && (
+		<SkillHistoryButton
+			history={history}
+			taken={taken}
+			initialName={selected === undefined ? undefined : skills[selected]?.name}
+		/>
+	);
 	const full = skills.length >= MAX_SKILLS;
 	const errors = skillErrors(skills, taken);
 	const open = (index: number) => {
@@ -224,26 +204,15 @@ export default function SkillsEditor({
 				{historyAction}
 				{onChange && (
 					<>
-						<Button
-							className="ml-auto max-sm:px-1.5"
-							type="button"
-							size="sm"
-							onPress={() => setImporting(true)}
-						>
-							<Upload className="size-4" aria-hidden /> Import skills
-						</Button>
-						{importing && (
-							<ImportSkillsDialog
-								skills={skills}
-								taken={taken}
-								onClose={() => setImporting(false)}
-								onImport={(next) => {
-									onChange(next);
-									setQuery('');
-									setImporting(false);
-								}}
-							/>
-						)}
+						<ImportSkillsButton
+							defaultOpen={initialImport && !returned}
+							skills={skills}
+							taken={taken}
+							onImport={(next) => {
+								onChange(next);
+								setQuery('');
+							}}
+						/>
 						<Button
 							type="button"
 							size="sm"

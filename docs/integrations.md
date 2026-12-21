@@ -1506,30 +1506,28 @@ your edits in the draft. Saving applies all edits to the integration together.
 
 ### Restore one skill
 
-Managers can open **History** from the skill list or an individual skill.
-For an inherited skill, ask a super admin to open **Org integrations**.
+Project managers can restore project skills. Super admins manage inherited
+skills in **Org integrations**.
 
-1. Save or discard any draft changes. Select the skill and a version to see
-   what changed, when, and who saved it. Choose **Load older versions** if
-   the skill or change is missing.
-2. Choose **Preview restore** to review `SKILL.md` and the supporting files.
-   **Restore skill** immediately saves a new integration version. Other skills,
-   instructions, and settings stay as they are.
-3. If someone edited the integration in the meantime, reopen it and review
-   the latest version before trying again.
+1. Save or discard draft edits, then open **History** from the skill list or
+   an individual skill.
+2. Select a version to see the diff, timestamp, and author when known.
+   Choose **Load older versions** to find earlier changes.
+3. Select **Preview restore** to review `SKILL.md` and its supporting files.
+   **Restore skill** saves a new integration version immediately. Other skills,
+   instructions, and settings stay unchanged.
 
-History follows exact names. To recreate a removed or renamed skill, select
-its old name and a version before removal. The renamed copy stays in place.
-If another integration or the deployment already provides that name, copy
-the file into a **New skill** with a unique name. The editor blocks replacement
-if the current name was reused or missing versions prevent checking.
+History follows exact names. To recreate a removed or renamed skill, choose
+its old name and a version before removal. Any renamed copy stays in place.
+If another skill uses that name or missing versions prevent checking for
+reuse, copy the content into a **New skill** with a unique name.
 
-If you lose access during a restore, the preview closes. Reopen **History**
-after a manager restores your access.
+If someone edits the integration first, reopen it to review the latest changes.
+Losing access closes the preview and hides the history.
 
 ### Import skills
 
-1. Select **Import skills**. Choose a single `SKILL.md`, a skill folder, a
+1. Select **Import skills** and choose a `SKILL.md` file, a skill folder, a
    `skills/` directory, a Claude Code plugin, or a collection of plugins.
 2. Review the source paths and select the skills to import. Unchanged skills
    are skipped. Use **Replace** only for a copy in this draft. If another

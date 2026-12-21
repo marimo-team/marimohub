@@ -1084,8 +1084,12 @@ it('sends the new revision of an unchanged selection alongside a sibling importe
 	await openSkills(user);
 	await user.click(await button('Import skills'));
 	await user.click(await button('team'));
-	await importGuide();
+	const content = await importGuide();
 	await user.click(await button('Import selected (1)'));
+	await user.click(await screen.findByRole('button', { name: /^guide/ }));
+	expect(await screen.findByLabelText('SKILL.md')).toHaveValue(content);
+	await user.click(await button('All skills'));
+	expect(screen.queryByLabelText('Skill file')).toBeNull();
 	await user.click(await button('Save skills'));
 	await user.click(await button('Use guide'));
 	expect(writes).toEqual([]);
