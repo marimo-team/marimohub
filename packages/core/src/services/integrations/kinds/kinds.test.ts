@@ -2613,11 +2613,6 @@ describe('kind renders (golden)', () => {
 		expect(s3.query?.readiness?.(allowed)).toContainEqual(
 			expect.objectContaining({ id: 's3-secure-transport', ready: true }),
 		);
-		expect(s3.query?.available(allowed)).toEqual({
-			ok: false,
-			reason:
-				'Ambient credentials are not supported for standalone S3 SQL queries. Set Authentication to static and provide an access key and secret key, or use a notebook with ambient credentials. Use anonymous access only for public data.',
-		});
 	});
 
 	it.each([
@@ -2670,7 +2665,6 @@ describe('kind renders (golden)', () => {
 			{ endpoint_url: 'https://objects.example.com/#section' },
 			's3-endpoint-origin',
 		],
-		['ambient credentials', { auth: { method: 'ambient' } }, 's3-credentials'],
 		[
 			'an IP virtual host',
 			{ endpoint_url: 'https://192.0.2.10', path_style: false },

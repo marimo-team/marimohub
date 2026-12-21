@@ -56,7 +56,7 @@ The explicit S3 configuration for Iceberg REST requires:
 - explicit S3 storage
 - an origin-only S3 endpoint
 - path-style or virtual-hosted S3 addresses
-- static S3 credentials or anonymous S3 access
+- static S3 credentials, opted-in server ambient credentials, or anonymous S3 access
 - one or more `storage.broker_read_locations` entries
 - system TLS without custom headers or extra properties
 - the default PyIceberg runtime and REST client options
@@ -103,17 +103,17 @@ Catalog and path-style storage prefixes must not overlap. A bucket named `iceber
 
 Other Iceberg configurations use the fixed PyIceberg sandbox preview.
 
-For explicit S3, each read location contains a bucket and prefix. The broker denies object URLs
-outside these prefixes.
+Standalone S3 requires an origin-only endpoint and at least one bucket prefix in
+`broker_read_locations`. The default bucket grants no SQL access.
 
-The S3 integration also supports guarded Run SQL. It requires an explicit origin-only endpoint,
-static or anonymous authentication, and one or more `broker_read_locations` entries. The default
-bucket helps notebook code, but it does not grant Run SQL access.
+Standalone S3 and Iceberg REST have [independent ambient opt-ins](../docs/integrations.md#server-aws-credentials-for-sql).
+The query gate and broker share the HTTPS endpoint and bucket checks in `ambientS3.ts`.
+After authorizing each ambient read, the parent resolves AWS credentials, checks expiration,
+and signs with SigV4. The worker starts with an empty environment. Provider errors and S3
+error bodies stay in the parent. Static and anonymous reads bypass the credential provider.
 
-Direct S3 queries support exact Parquet and CSV object paths. S3 globs require list requests at the
-bucket root, so the first release denies them. JSON queries remain unavailable until the runtime
-packages the signed `json` extension. The broker permits only `GET` and `HEAD`, and the worker runs
-the statement in a read-only transaction.
+Use exact Parquet, CSV, JSON, JSONL, or NDJSON paths. Globs require bucket listings,
+which the broker denies. Queries run in a read-only transaction with only `GET` and `HEAD`.
 
 ## Broker policy
 
@@ -187,14 +187,15 @@ never contain URLs, capability IDs, or credentials.
 
 ## Extensions
 
-The runtime packages signed DuckDB 1.4.3 Wasm extensions for `iceberg`, `httpfs`, `parquet`, and
-`avro`. The worker loads these files from the local package and checks their SHA-256 digests. It
-advertises guarded HTTP only after all four extensions load during initialization. A checked-in
-manifest binds their origin and hashes to the pinned DuckDB-Wasm and embedded DuckDB versions. A
-drift test checks the package pin, engine badge, and packaged bytes.
+The [manifest](../packages/duckdb-wasm-runtime/src/extensionManifest.ts) pins each signed
+Wasm asset to its DuckDB release, origin, and SHA-256 digest. Startup checks the guarded
+extensions before offering SQL. The worker verifies the local bytes again and explicitly loads
+`httpfs`, `parquet`, `json`, `avro`, and `iceberg` before advertising guarded HTTP.
+Automatic installation, automatic loading, and community extensions stay disabled.
 
-Automatic extension installation, automatic extension loading, and community extensions remain disabled.
-The extension-download origin accepts only the four pinned file names.
+The [JSON asset](https://extensions.duckdb.org/v1.4.3/wasm_eh/json.duckdb_extension.wasm)
+passed DuckDB v1.4.3’s two-level SHA-256 signature check in `extension_load.cpp`
+with the first official key in `extension_helper.cpp`.
 
 ## Tests
 

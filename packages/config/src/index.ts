@@ -59,6 +59,7 @@ import {
 import {
 	createNodeDataQueryExecutorFactory,
 	createNodeDuckDBWasmRuntimeFactory,
+	guardedExtensionsAvailable,
 } from '@marimo-hub/duckdb-wasm-runtime/node';
 import type {
 	DuckDBHttpSessionFactory,
@@ -323,19 +324,22 @@ function dataQueryFromEnv(
 		max: MAX_NODE_TIMER_SECONDS,
 	});
 	const policy = integrationProbePolicy(env);
-	const postgresFeatures = postgresDataAccessFeatures(env);
+	const postgresEnabled = policy !== 'off' && postgresDataAccessFeatures(env).enabled;
+	const duckdbEnabled = !httpSessionFactory || guardedExtensionsAvailable();
+	if (!duckdbEnabled && !postgresEnabled) return undefined;
+	const duckdb = createNodeDataQueryExecutorFactory({
+		memoryLimitMb: parsePositiveIntEnv(
+			env,
+			'MARIMOHUB_DATA_QUERY_MEMORY_LIMIT_MB',
+			DEFAULT_DATA_QUERY_MEMORY_LIMIT_MB,
+		),
+		httpSessionFactory,
+		metrics,
+	});
 	return new DataQueryService({
 		executorFactories: {
-			'duckdb-wasm': createNodeDataQueryExecutorFactory({
-				memoryLimitMb: parsePositiveIntEnv(
-					env,
-					'MARIMOHUB_DATA_QUERY_MEMORY_LIMIT_MB',
-					DEFAULT_DATA_QUERY_MEMORY_LIMIT_MB,
-				),
-				httpSessionFactory,
-				metrics,
-			}),
-			...(policy !== 'off' && postgresFeatures.enabled
+			'duckdb-wasm': duckdbEnabled ? duckdb : undefined,
+			...(postgresEnabled
 				? {
 						postgres: createPostgresDataQueryExecutorFactory({
 							resolveHost: createGuardedHostResolver({
@@ -873,7 +877,8 @@ function createFromResolvedEnv(
 		brokerPolicy !== undefined && brokerPolicy !== 'off'
 			? createDuckDBHttpSessionFactory({
 					allowPrivate: brokerPolicy === 'private',
-					ambientS3: ambientS3FromEnv(env),
+					ambientS3: ambientS3FromEnv(env, 'iceberg_rest'),
+					standaloneAmbientS3: ambientS3FromEnv(env, 's3'),
 					metrics,
 				})
 			: undefined;
