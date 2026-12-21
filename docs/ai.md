@@ -199,9 +199,9 @@ draft, clear the composer and choose **Restore draft**. Remove or reselect
 the affected skills. For other rejections before a turn starts, Chat restores
 the message or offers **Retry message** if the composer is occupied.
 
-If delivery is uncertain, Chat checks the saved conversation. When no new
-message appears, **Restore draft** puts the text, files and skills back in
-an empty composer without sending. Check the conversation before resending.
+If Chat can’t confirm delivery, **Restore draft** returns the text, files and
+skills to an empty composer without sending. Check the conversation before
+resending.
 
 If the instructions exceed the context limit, send a new message with fewer
 skills. Chat keeps rejected requests in the transcript and excludes them from
