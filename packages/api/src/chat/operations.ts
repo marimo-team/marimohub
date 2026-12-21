@@ -5,12 +5,7 @@ import {
 	ChatTurnStoppedError,
 	ConversationService,
 } from '@marimo-hub/core/chat';
-import type {
-	ChatUpload,
-	Conversation,
-	PermissionDecision,
-	TurnContext,
-} from '@marimo-hub/core/chat';
+import type { ChatUpload, Conversation, ConsentDecision, TurnContext } from '@marimo-hub/core/chat';
 import { withAbortSignal } from '@marimo-hub/core';
 import type { NotebookId } from '@marimo-hub/core';
 import { DomainError, UnavailableError } from '@marimo-hub/core/errors';
@@ -139,7 +134,7 @@ const DECISION_RETRY = { attempts: 10, delayMs: 200 };
  * card to land before calling the request closed.
  */
 export async function decidePermission(
-	input: ConversationOperationContext & { cid: string; rid: string; decision: PermissionDecision },
+	input: ConversationOperationContext & { cid: string; rid: string; decision: ConsentDecision },
 ) {
 	await authorizeConversation(input);
 	const service = conversations(input.deps);

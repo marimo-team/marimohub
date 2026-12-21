@@ -852,20 +852,50 @@ describe('ConversationService', () => {
 			return { created, turn, context, card, held };
 		}
 
+		const review = {
+			integration_id: 'intg-0000000000000000',
+			source_name: 'team',
+			skill_name: 'reports',
+			previous_content: 'monthly',
+			content: 'quarterly\n',
+			expected_revision: '1',
+			reason: 'Use fiscal quarters',
+			review_id: crypto.randomUUID(),
+		};
+
+		it('ignores an ordinary grant with the same request id even on another replica', async () => {
+			const bucket = new MemoryBucket();
+			const owner = new ConversationService(bucket);
+			const replica = new ConversationService(bucket);
+			const { created, context, card, held, turn } = await openCard(owner);
+			const args = [pid, alice, created.id, card.id] as const;
+			expect(await owner.decidePermission(...args, 'always')).toBe('accepted');
+			for (const [data, expected] of [
+				[{ ...card, kind: 'skill_update' }, 'cancelled'],
+				[{ ...card, skill_review: review }, 'cancelled'],
+				[{ ...card, kind: 'skill_update', skill_review: review }, undefined],
+			] as const) {
+				await context.saveParts([{ type: 'data-permission', id: card.id, data }]);
+				expect(await replica.decidePermission(...args, 'always')).toBe('rejected');
+				expect(await replica.permissionDecision(...args)).toBe(expected);
+				expect(await replica.permissionDecision(...args, review)).toBe(expected);
+				await expect(
+					context.checkpoint({
+						type: 'tool_started',
+						name: 'propose_skill_update',
+						id: card.id,
+						skillReview: review,
+					}),
+				).rejects.toThrow(ConflictError);
+			}
+			held.release.resolve([text('done')]);
+			await turn;
+		});
+
 		it('claims only the exact approved diff, once, and releases the claim on completion', async () => {
 			const bucket = new MemoryBucket();
 			const service = new ConversationService(bucket);
 			const { created, context, card, held, turn } = await openCard(service);
-			const review = {
-				integration_id: 'intg-0000000000000000',
-				source_name: 'team',
-				skill_name: 'reports',
-				previous_content: 'monthly',
-				content: 'quarterly\n',
-				expected_revision: '1',
-				reason: 'Use fiscal quarters',
-				review_id: crypto.randomUUID(),
-			};
 			await context.saveParts([
 				{
 					type: 'data-permission',
@@ -880,12 +910,19 @@ describe('ConversationService', () => {
 				skillReview: review,
 			} as const;
 			await expect(context.checkpoint(claim)).rejects.toThrow(ConflictError);
-			expect(
-				await service.decidePermission(pid, alice, created.id, card.id, {
-					action: 'approve',
-					review_id: review.review_id,
-				}),
-			).toBe('accepted');
+			const approval = { action: 'approve', review_id: review.review_id } as const;
+			expect(await service.decidePermission(pid, alice, created.id, card.id, approval)).toBe(
+				'accepted',
+			);
+			const key = paths.conversation(pid, alice, created.id);
+			const saved: unknown = JSON.parse(await (await bucket.get(key))!.text());
+			expect(saved).not.toHaveProperty('permission_decisions');
+			expect(saved).toMatchObject({ skill_decisions: [{ request_id: card.id, answer: approval }] });
+			const replica = new ConversationService(bucket);
+			expect(await replica.permissionDecision(pid, alice, created.id, card.id)).toBeUndefined();
+			expect(await replica.permissionDecision(pid, alice, created.id, card.id, review)).toEqual(
+				approval,
+			);
 			for (const field of Object.keys(review)) {
 				await expect(
 					context.checkpoint({ ...claim, skillReview: { ...review, [field]: 'substituted' } }),
@@ -900,13 +937,15 @@ describe('ConversationService', () => {
 				result: 'saved',
 			});
 			await expect(context.checkpoint(claim)).rejects.toThrow(ConflictError);
-			expect(await new ConversationService(bucket).requestStop(pid, alice, created.id)).toBe(true);
+			expect(await replica.requestStop(pid, alice, created.id)).toBe(true);
 			held.release.resolve([text('done')]);
 			await turn;
+			expect(await (await bucket.get(key))!.text()).not.toContain('skill_decisions');
 		});
 
 		it('accepts one decision per card and exposes it to the turn owner', async () => {
-			const service = new ConversationService(new MemoryBucket());
+			const bucket = new MemoryBucket();
+			const service = new ConversationService(bucket);
 			const { created, card, held, turn } = await openCard(service);
 			expect(await service.permissionDecision(pid, alice, created.id, card.id)).toBeUndefined();
 			expect(await service.decidePermission(pid, alice, created.id, card.id, 'always')).toBe(
@@ -918,6 +957,10 @@ describe('ConversationService', () => {
 			expect(await service.decidePermission(pid, alice, created.id, card.id, 'deny')).toBe(
 				'rejected',
 			);
+			const raw = await bucket.get(paths.conversation(pid, alice, created.id));
+			expect(JSON.parse(await raw!.text())).toMatchObject({
+				permission_decisions: [{ request_id: card.id, decision: 'always' }],
+			});
 			expect(await service.permissionDecision(pid, alice, created.id, card.id)).toBe('always');
 			held.release.resolve([text('done')]);
 			const saved = await turn;

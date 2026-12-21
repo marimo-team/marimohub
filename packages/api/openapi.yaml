@@ -20417,10 +20417,7 @@ paths:
       x-cli-hidden: true
       tags: *a6
       summary: Answer a tool consent request
-      description: For skill updates, send the current review_id and an action of
-        approve, reject or edit. An edit requires the complete replacement
-        content and returns a new review in the conversation. Generic decisions
-        cannot approve skill updates.
+      description: Skill updates require a separate skill review.
       parameters:
         - schema:
             type: string
@@ -20449,48 +20446,137 @@ paths:
               type: object
               properties:
                 decision:
-                  anyOf:
-                    - type: string
-                      enum:
-                        - allow
-                        - always
-                        - deny
-                    - type: object
-                      properties:
-                        action:
-                          type: string
-                          enum:
-                            - approve
-                            - reject
-                        review_id:
-                          type: string
-                          format: uuid
-                      required:
-                        - action
-                        - review_id
-                      additionalProperties: false
-                    - type: object
-                      properties:
-                        action:
-                          type: string
-                          enum:
-                            - edit
-                        review_id:
-                          type: string
-                          format: uuid
-                        content:
-                          type: string
-                          maxLength: 65536
-                          x-max-utf8-bytes: 65536
-                          description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
-                      required:
-                        - action
-                        - review_id
-                        - content
-                      additionalProperties: false
+                  type: string
+                  enum:
+                    - allow
+                    - always
+                    - deny
               required:
                 - decision
               additionalProperties: false
+      responses:
+        '200':
+          description: Permission decision outcome
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    properties:
+                      accepted:
+                        type: boolean
+                      reason:
+                        type: string
+                        enum:
+                          - closed
+                    required:
+                      - accepted
+                required:
+                  - success
+                  - data
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}/skill-review:
+    post:
+      operationId: conversations.permissions.reviewSkill
+      x-cli-hidden: true
+      tags: *a6
+      summary: Approve, reject, or edit a proposed skill update
+      description: Use the current review_id. An edit requires the complete
+        replacement content and creates a new diff for approval.
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+        - schema:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          required: true
+          name: cid
+          in: path
+        - schema:
+            type: string
+            format: uuid
+          required: true
+          name: rid
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - type: object
+                  properties:
+                    action:
+                      type: string
+                      enum:
+                        - approve
+                        - reject
+                    review_id:
+                      type: string
+                      format: uuid
+                  required:
+                    - action
+                    - review_id
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    action:
+                      type: string
+                      enum:
+                        - edit
+                    review_id:
+                      type: string
+                      format: uuid
+                    content:
+                      type: string
+                      maxLength: 65536
+                      x-max-utf8-bytes: 65536
+                      description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                  required:
+                    - action
+                    - review_id
+                    - content
+                  additionalProperties: false
       responses:
         '200':
           description: Permission decision outcome

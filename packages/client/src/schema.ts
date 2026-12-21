@@ -1552,9 +1552,29 @@ export interface paths {
 		put?: never;
 		/**
 		 * Answer a tool consent request
-		 * @description For skill updates, send the current review_id and an action of approve, reject or edit. An edit requires the complete replacement content and returns a new review in the conversation. Generic decisions cannot approve skill updates.
+		 * @description Skill updates require a separate skill review.
 		 */
 		post: operations['conversations.permissions.decide'];
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
+	'/api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}/skill-review': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		get?: never;
+		put?: never;
+		/**
+		 * Approve, reject, or edit a proposed skill update
+		 * @description Use the current review_id. An edit requires the complete replacement content and creates a new diff for approval.
+		 */
+		post: operations['conversations.permissions.reviewSkill'];
 		delete?: never;
 		options?: never;
 		head?: never;
@@ -17713,23 +17733,104 @@ export interface operations {
 		requestBody: {
 			content: {
 				'application/json': {
-					decision:
-						| ('allow' | 'always' | 'deny')
-						| {
-								/** @enum {string} */
-								action: 'approve' | 'reject';
-								/** Format: uuid */
-								review_id: string;
-						  }
-						| {
-								/** @enum {string} */
-								action: 'edit';
-								/** Format: uuid */
-								review_id: string;
-								/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
-								content: string;
-						  };
+					/** @enum {string} */
+					decision: 'allow' | 'always' | 'deny';
 				};
+			};
+		};
+		responses: {
+			/** @description Permission decision outcome */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data: {
+							accepted: boolean;
+							/** @enum {string} */
+							reason?: 'closed';
+						};
+					};
+				};
+			};
+			/** @description Bad request */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
+	'conversations.permissions.reviewSkill': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path: {
+				pid: string;
+				cid: string;
+				rid: string;
+			};
+			cookie?: never;
+		};
+		requestBody: {
+			content: {
+				'application/json':
+					| {
+							/** @enum {string} */
+							action: 'approve' | 'reject';
+							/** Format: uuid */
+							review_id: string;
+					  }
+					| {
+							/** @enum {string} */
+							action: 'edit';
+							/** Format: uuid */
+							review_id: string;
+							/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+							content: string;
+					  };
 			};
 		};
 		responses: {

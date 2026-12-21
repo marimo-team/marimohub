@@ -469,10 +469,10 @@ async function interactiveReview({ permissionTimeoutSeconds = 300, reload = fals
 		previous_content: target.content,
 		source_name: 'team',
 	});
-	const post = (decision: unknown) =>
-		request('POST', `${path}/permissions/${first.id}`, { decision });
-	const answer = async (decision: unknown) =>
-		expectOk(await post(decision), 'conversations.permissions.decide');
+	const permission = `${path}/permissions/${first.id}`;
+	const post = (body: unknown) => request('POST', `${permission}/skill-review`, body);
+	const answer = async (body: unknown) =>
+		expectOk(await post(body), 'conversations.permissions.reviewSkill');
 	return {
 		...setup,
 		model,
@@ -481,6 +481,7 @@ async function interactiveReview({ permissionTimeoutSeconds = 300, reload = fals
 		answer,
 		first,
 		post,
+		ordinary: (body: unknown) => request('POST', permission, body),
 		stop: () => request('POST', `${path}/stop`),
 		conversation: () => new ConversationService(bucket).get(pid, principal.id, context.cid),
 		async approve() {
@@ -492,12 +493,33 @@ async function interactiveReview({ permissionTimeoutSeconds = 300, reload = fals
 	};
 }
 
+it('keeps ordinary and mixed permission payloads out of a skill review', async () => {
+	const { ordinary, post, answer, first, stream, read, detail } = await interactiveReview();
+	const review_id = first.skill_review.review_id;
+	const approval = { action: 'approve', review_id };
+	for (const decision of ['allow', 'always', 'deny']) {
+		expect(await expectOk(await ordinary({ decision }))).toEqual({
+			accepted: false,
+			reason: 'closed',
+		});
+		expect((await post({ decision })).status).toBe(422);
+	}
+	for (const mixed of [{ decision: approval }, { decision: 'allow', ...approval }]) {
+		expect((await ordinary(mixed)).status).toBe(422);
+		expect((await post(mixed)).status).toBe(422);
+	}
+	expect(await answer({ action: 'reject', review_id })).toEqual({ accepted: true });
+	await (await stream).text();
+	expect(await read()).toEqual(detail);
+});
+
 it('requires a fresh full diff after edits and applies a remote approval once', async () => {
 	const { model, stream, card, answer, first, bucket, pid, context, read, auditUpdates } =
 		await interactiveReview();
 	const review_id = first.skill_review.review_id;
-	for (const decision of ['allow', 'always', { action: 'approve', review_id: crypto.randomUUID() }])
-		expect(await answer(decision)).toMatchObject({ accepted: false });
+	expect(await answer({ action: 'approve', review_id: crypto.randomUUID() })).toMatchObject({
+		accepted: false,
+	});
 	const content = `<script>alert(1)</script>\n${'é'.repeat(32000)}\n`;
 	expect(await answer({ action: 'edit', review_id, content })).toEqual({ accepted: true });
 	const edited = await card(review_id);
@@ -615,6 +637,11 @@ it('refuses approval payloads that change fields and malformed edits without con
 	const { stream, post, first, answer, detail, read } = await interactiveReview();
 	const review_id = first.skill_review.review_id;
 	for (const decision of [
+		{ action: 'approve' },
+		{ action: 'always', review_id },
+		{ action: 'approve', review_id: 'invalid' },
+		{ action: 'edit', review_id },
+		{ action: 'reject', review_id, content: 'substituted' },
 		{ action: 'approve', review_id, content: 'substituted' },
 		{ action: 'approve', review_id, integration_id: detail.id },
 		{ action: 'edit', review_id, content: 'é'.repeat(32769) },

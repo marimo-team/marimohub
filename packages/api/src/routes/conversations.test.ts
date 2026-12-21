@@ -226,6 +226,13 @@ describe('project conversations', () => {
 			}),
 			404,
 		);
+		await expectError(
+			await other.request('POST', `${path}/permissions/${crypto.randomUUID()}/skill-review`, {
+				action: 'approve',
+				review_id: crypto.randomUUID(),
+			}),
+			404,
+		);
 		await expectError(await other.request('DELETE', path), 404);
 		// The owner's turn is untouched by all of that.
 		expect(
@@ -539,6 +546,14 @@ describe('project conversations', () => {
 		const path = await startConversation(request, pid);
 		const first = request('POST', `${path}/stream`, { content: 'one' });
 		const rid = openCard(await waitForRecord(request, path, (c) => Boolean(openCard(c))))!.id;
+		expect(
+			await expectOk(
+				await request('POST', `${path}/permissions/${rid}/skill-review`, {
+					action: 'approve',
+					review_id: crypto.randomUUID(),
+				}),
+			),
+		).toEqual({ accepted: false, reason: 'closed' });
 		await expectOk(await request('POST', `${path}/permissions/${rid}`, { decision: 'always' }));
 		expect(permissionChunks(await readChunks(await first)).at(-1)?.status).toBe('remembered');
 		const grants = await expectOk(

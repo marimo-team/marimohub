@@ -1,6 +1,6 @@
-import type { PermissionDecision } from '@marimo-hub/core/chat';
+import type { ConsentDecision } from '@marimo-hub/core/chat';
 
-export type PermissionOutcome = PermissionDecision | 'expired' | 'cancelled';
+export type PermissionOutcome = ConsentDecision | 'expired' | 'cancelled';
 
 /** How long the deadline read may take before the request simply expires. */
 const FINAL_READ_MS = 2000;
@@ -93,7 +93,7 @@ export class PermissionBroker {
 		});
 	}
 
-	decide(key: string, decision: PermissionDecision): boolean {
+	decide(key: string, decision: ConsentDecision): boolean {
 		const finish = this.pending.get(key);
 		if (!finish) return false;
 		finish(decision);

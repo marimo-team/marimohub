@@ -41,7 +41,7 @@ import type {
 	ConversationPermission,
 	ConversationSelections,
 	ConversationSummary,
-	PermissionDecision,
+	ConsentDecision,
 	SkillReview,
 	StoredConversation,
 } from './schema';
@@ -96,6 +96,11 @@ export class ChatTurnStoppedError extends ConflictError {
 	}
 }
 
+const RELEASED_TURN = {
+	pending: undefined,
+	permission_decisions: undefined,
+	skill_decisions: undefined,
+};
 const DEFAULT_TITLE = 'New conversation';
 const FAILED_MESSAGE =
 	'The response stopped before it finished. Review tool activity and continue the saved task.';
@@ -180,8 +185,7 @@ export class ConversationService {
 		if (task && !this.live(conversation.pending)) {
 			// A pause checkpoint can precede the final write that releases the turn.
 			if (conversation.pending || task.status === 'running') {
-				conversation.pending = undefined;
-				conversation.permission_decisions = undefined;
+				Object.assign(conversation, RELEASED_TURN);
 				task.status = 'paused';
 				task.reason = 'interrupted';
 				interruptAssistant(conversation);
@@ -465,7 +469,7 @@ export class ConversationService {
 		});
 		return (
 			!!head.pending?.stop_requested &&
-			!head.permission_decisions?.some((entry) => entry.publication === 'publishing')
+			!head.skill_decisions?.some((entry) => entry.publication === 'publishing')
 		);
 	}
 
@@ -492,6 +496,7 @@ export class ConversationService {
 			);
 			return earlier ? 'closed' : 'missing';
 		}
+		if ((part.data.kind === 'skill_update') !== Boolean(part.data.skill_review)) return 'closed';
 		if (Date.parse(part.data.expires_at) <= this.now()) return 'expired';
 		if (['expired', 'cancelled', 'unavailable', 'denied'].includes(part.data.status))
 			return 'closed';
@@ -501,18 +506,31 @@ export class ConversationService {
 	private claimSkillPublication(head: StoredConversation, id: string, review: SkillReview) {
 		const open = this.openPermission(head, id);
 		if (typeof open === 'string') throw new ConflictError('Skill approval is no longer current');
-		const entry = this.recordedDecision(head, open.turnId, id, review);
+		const entry = this.recordedSkillDecision(head, open.turnId, id, review);
 		if (
 			open.permission.status !== 'open' ||
-			open.permission.kind !== 'skill_update' ||
 			canonicalJson(open.permission.skill_review) !== canonicalJson(review) ||
 			!entry ||
 			entry.publication ||
-			typeof entry.decision !== 'object' ||
-			entry.decision.action !== 'approve'
+			entry.answer.action !== 'approve'
 		)
 			throw new ConflictError('Skill approval is no longer current');
 		entry.publication = 'publishing';
+	}
+
+	private recordedSkillDecision(
+		head: StoredConversation,
+		turnId: string,
+		requestId: string,
+		review: SkillReview,
+	) {
+		// Each edit replaces the diff on the same transcript part.
+		return head.skill_decisions?.find(
+			(entry) =>
+				entry.turn_id === turnId &&
+				entry.request_id === requestId &&
+				entry.answer.review_id === review.review_id,
+		);
 	}
 
 	private recordedDecision(
@@ -521,14 +539,10 @@ export class ConversationService {
 		requestId: string,
 		review?: SkillReview,
 	) {
-		const entry = head.permission_decisions?.find(
+		if (review) return this.recordedSkillDecision(head, turnId, requestId, review)?.answer;
+		return head.permission_decisions?.find(
 			(entry) => entry.turn_id === turnId && entry.request_id === requestId,
-		);
-		const decision = entry?.decision;
-		// Edits replace the diff on the same transcript part. Ignore the prior answer.
-		if (typeof decision === 'object')
-			return decision.review_id === review?.review_id ? entry : undefined;
-		return review ? undefined : entry;
+		)?.decision;
 	}
 
 	/**
@@ -541,7 +555,7 @@ export class ConversationService {
 		owner: UserId,
 		id: string,
 		requestId: string,
-		decision: PermissionDecision,
+		decision: ConsentDecision,
 	): Promise<'accepted' | 'rejected' | 'missing'> {
 		let outcome: 'accepted' | 'rejected' | 'missing' = 'rejected';
 		await this.mutate(pid, owner, id, (head) => {
@@ -550,34 +564,38 @@ export class ConversationService {
 			if (open === 'missing') {
 				// A turn that is over cannot gain a card; only a live turn is worth a retry.
 				outcome = this.live(head.pending) ? 'missing' : 'rejected';
-				return;
+				return false;
 			}
-			if (typeof open === 'string') return;
+			if (typeof open === 'string') return false;
 			const review = open.permission.skill_review;
+			const existing = this.recordedDecision(head, open.turnId, requestId, review);
 			if (typeof decision === 'object') {
-				if (!review) return;
+				if (!review) return false;
 				// A replacement diff can stream before its write has displaced the previous one.
 				if (decision.review_id !== review.review_id) {
-					if (this.recordedDecision(head, open.turnId, requestId, review)) outcome = 'missing';
-					return;
+					if (typeof existing === 'object' && existing.action === 'edit') outcome = 'missing';
+					return false;
 				}
 				if (
 					decision.action === 'edit' &&
 					(decision.content === review.previous_content || decision.content === review.content)
 				)
-					return;
-			} else if (review || open.permission.kind === 'skill_update') return;
-			const existing = this.recordedDecision(head, open.turnId, requestId, review);
+					return false;
+			} else if (review) return false;
 			if (existing) {
-				outcome =
-					canonicalJson(existing.decision) === canonicalJson(decision) ? 'accepted' : 'rejected';
-				return;
+				outcome = canonicalJson(existing) === canonicalJson(decision) ? 'accepted' : 'rejected';
+				return false;
 			}
-			if (open.permission.status !== 'open') return;
-			head.permission_decisions = [
-				...(head.permission_decisions ?? []).filter((entry) => entry.request_id !== requestId),
-				{ turn_id: open.turnId, request_id: requestId, decision },
-			];
+			if (open.permission.status !== 'open') return false;
+			const key = { turn_id: open.turnId, request_id: requestId };
+			if (typeof decision === 'string') {
+				(head.permission_decisions ??= []).push({ ...key, decision });
+			} else {
+				head.skill_decisions = [
+					...(head.skill_decisions ?? []).filter((entry) => entry.request_id !== requestId),
+					{ ...key, answer: decision },
+				];
+			}
 			outcome = 'accepted';
 		});
 		return outcome;
@@ -590,7 +608,7 @@ export class ConversationService {
 		id: string,
 		requestId: string,
 		expectedReview?: SkillReview,
-	): Promise<PermissionDecision | 'expired' | 'cancelled' | undefined> {
+	): Promise<ConsentDecision | 'expired' | 'cancelled' | undefined> {
 		let head: StoredConversation;
 		try {
 			head = (await this.read(pid, owner, id)).conversation;
@@ -605,10 +623,12 @@ export class ConversationService {
 		if (open === 'closed') return 'cancelled';
 		if (open === 'expired') return 'expired';
 		const review = open.permission.skill_review;
-		if (expectedReview && expectedReview.review_id !== review?.review_id) return undefined;
-		if (expectedReview && canonicalJson(expectedReview) !== canonicalJson(review))
-			return 'cancelled';
-		return this.recordedDecision(head, open.turnId, requestId, review)?.decision;
+		if (expectedReview) {
+			if (!review) return 'cancelled';
+			if (expectedReview.review_id !== review.review_id) return undefined;
+			if (canonicalJson(expectedReview) !== canonicalJson(review)) return 'cancelled';
+		} else if (review) return undefined;
+		return this.recordedDecision(head, open.turnId, requestId, review);
 	}
 
 	async resume(
@@ -708,7 +728,7 @@ export class ConversationService {
 					: previous.title,
 			auto_title: undefined,
 			updated_at: timestamp,
-			permission_decisions: undefined,
+			...RELEASED_TURN,
 			last_error: undefined,
 			continuation: {
 				status: 'running',
@@ -861,9 +881,7 @@ export class ConversationService {
 							call,
 						];
 					} else {
-						const decision = latest.permission_decisions?.find(
-							(entry) => entry.request_id === event.id,
-						);
+						const decision = latest.skill_decisions?.find((entry) => entry.request_id === event.id);
 						if (decision?.publication) decision.publication = 'settled';
 						const observation = ConversationObservationSchema.parse({
 							id: `${turnId}:${event.id}`,
@@ -930,8 +948,7 @@ export class ConversationService {
 					const open = state.unresolved_calls.filter((call) => !carried.has(call.id));
 					return {
 						...latest,
-						pending: undefined,
-						permission_decisions: undefined,
+						...RELEASED_TURN,
 						updated_at: stamp(),
 						continuation:
 							open.length > 0
@@ -955,8 +972,7 @@ export class ConversationService {
 				await headWrites;
 				await this.mutate(pid, owner, id, (head) => {
 					if (head.pending?.id !== turnId) throw new PreconditionFailedError('Turn claim changed');
-					head.pending = undefined;
-					head.permission_decisions = undefined;
+					Object.assign(head, RELEASED_TURN);
 					head.updated_at = stamp();
 					interruptAssistant(head);
 					head.last_error = stopped ? undefined : FAILED_MESSAGE;
