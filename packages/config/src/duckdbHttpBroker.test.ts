@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { s3Selection } from '@marimo-hub/core/s3-sql';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { createIntegrationId, icebergRest, s3 } from '@marimo-hub/core';
@@ -937,6 +939,91 @@ describe('createDuckDBHttpSessionFactory', () => {
 		},
 		30_000,
 	);
+
+	function reader(...keys: string[]) {
+		const selection = s3Selection('warehouse', keys);
+		if ('error' in selection) throw new Error(selection.error);
+		return selection.file.reader;
+	}
+
+	function fixtureQuery(transport: IcebergHttpBrokerTransport) {
+		const config = s3.configSchema.parse({
+			endpoint_url: 'https://objects.example.test',
+			path_style: true,
+			auth: { method: 'anonymous' },
+			broker_read_locations: [{ bucket: 'warehouse', prefix: 'data' }],
+		});
+		return createS3Query(config, { transport, now: () => NOW });
+	}
+
+	it('inspects and combines exact Parquet paths with the packaged worker', async () => {
+		const bytes = new Uint8Array(
+			await readFile(new URL('./fixtures/ducklake-orders.parquet', import.meta.url)),
+		);
+		const execute = await fixtureQuery(async (request) =>
+			rangedObjectResponse(request, bytes, '"fixture"'),
+		);
+		const schema = await execute(`DESCRIBE SELECT * FROM ${reader('data/a.parquet')}`);
+		expect(schema.rows.map((row) => row[0])).toEqual(['id', 'customer', 'total']);
+		await expect(
+			execute(
+				`SELECT customer FROM ${reader('data/a.parquet', 'data/b.parquet')} ORDER BY customer`,
+			),
+		).resolves.toMatchObject({
+			rows: [['Ada'], ['Ada'], ['Lin'], ['Lin']],
+		});
+	}, 30_000);
+
+	it('describes and combines exact S3 files without partition or filename collisions', async () => {
+		const transport = vi.fn<IcebergHttpBrokerTransport>(async (request) => {
+			const text = request.url.endsWith('/a.csv')
+				? 'region,filename,amount\nnorth,first,8\n'
+				: 'region,filename,cost\nsouth,second,4\n';
+			return rangedObjectResponse(request, new TextEncoder().encode(text), '"fixture"');
+		});
+		const execute = await fixtureQuery(transport);
+		const first = 'data/region=west/a.csv';
+		const second = 'data/region=east/b.csv';
+		const schema = await execute(`DESCRIBE SELECT * FROM ${reader(first)}`);
+		expect(schema.columns.slice(0, 2)).toEqual(['column_name', 'column_type']);
+		expect(schema.rows.map((row) => row.slice(0, 2))).toEqual([
+			['region', 'VARCHAR'],
+			['filename', 'VARCHAR'],
+			['amount', 'BIGINT'],
+		]);
+		expect(transport.mock.calls.every(([r]) => r.url.endsWith('/a.csv'))).toBe(true);
+		await expect(
+			execute(`SELECT * FROM ${reader(first, second)} ORDER BY region`),
+		).resolves.toMatchObject({
+			columns: ['region', 'filename', 'amount', 'cost'],
+			rows: [
+				['north', 'first', '8', null],
+				['south', 'second', null, '4'],
+			],
+		});
+		await expect(execute(`SELECT * FROM ${reader(first, 'private/b.csv')}`)).rejects.toThrow(
+			/broker_read_locations/,
+		);
+		expect(transport.mock.calls.every(([r]) => !r.url.includes('private'))).toBe(true);
+	}, 30000);
+
+	it('rejects denied inspection and fails the whole list when the second object disappears', async () => {
+		const bytes = new TextEncoder().encode('name,value\nAda,1\n');
+		const transport = vi.fn<IcebergHttpBrokerTransport>(async (request) => {
+			if (request.url.endsWith('/missing.csv'))
+				return { status: 404, headers: {}, body: new Uint8Array() };
+			return rangedObjectResponse(request, bytes, '"fixture"');
+		});
+		const execute = await fixtureQuery(transport);
+		await expect(execute(`DESCRIBE SELECT * FROM ${reader('data-old/a.csv')}`)).rejects.toThrow(
+			/broker_read_locations/,
+		);
+		expect(transport).not.toHaveBeenCalled();
+		await expect(
+			execute(`SELECT * FROM ${reader('data/a.csv', 'data/missing.csv')}`),
+		).rejects.toThrow(/HTTP 404/);
+		expect(transport.mock.calls.some(([r]) => r.url.endsWith('/a.csv'))).toBe(true);
+	}, 30_000);
 
 	it.each([
 		['public-data/releases-old/data.csv', 'denied', 'broker_read_locations'],

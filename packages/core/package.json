@@ -26,6 +26,7 @@
 		"./data-preview-programs": "./src/services/integrations/data-preview/programs.ts",
 		"./data-query-contracts": "./src/services/integrations/data-query/contracts.ts",
 		"./data-query-sql": "./src/services/integrations/data-query/sql.ts",
+		"./s3-sql": "./src/services/integrations/data-query/s3Sql.ts",
 		"./deep-link-slug": "./src/deepLinkSlug.ts",
 		"./session-response": "./src/sessionResponse.ts",
 		"./policy-suite": "./src/policySuite.ts",

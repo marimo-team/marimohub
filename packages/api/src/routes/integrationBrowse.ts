@@ -1,3 +1,5 @@
+import { quoteSqlIdentifier } from '@marimo-hub/core/data-query-sql';
+import { inspectFile, fileQuerySource } from '../integrations/fileQuery';
 import {
 	requireDataBrowser,
 	resolveObjectAccess,
@@ -236,6 +238,7 @@ const QuerySchemaSchema = z
 const GenerateSqlBody = z
 	.object({
 		mode: z.enum(['generate', 'revise']),
+		inspection: z.string().min(1).max(40000).optional(),
 		instruction: z.string().trim().min(1).max(4_000),
 		sql: z
 			.string()
@@ -375,6 +378,38 @@ const runDataQuery = createRoute({
 	},
 });
 
+const inspectDataFile = createRoute({
+	method: 'post',
+	path: '/projects/{pid}/integrations/{iid}/browse/query/inspect',
+	operationId: 'integrations.project.browse.inspect-file',
+	tags: ['Integrations'],
+	summary: 'Read one current S3 file to inspect columns (manager or above)',
+	request: {
+		params: IntegrationIdParam,
+		body: jsonBody(
+			z
+				.object({ bucket: ObjectBucketValue, key: ObjectKeyValue, etag: z.string().optional() })
+				.strict(),
+		),
+	},
+	responses: {
+		200: jsonContent(
+			z.object({
+				success: z.literal(true),
+				data: z.object({
+					columns: z.array(z.object({ name: z.string(), type: z.string() })),
+					etag: z.string(),
+					expires_at: z.number(),
+					inspection: z.string().optional(),
+				}),
+			}),
+			'Inspected file columns and optional managed AI context',
+		),
+		...commonErrors(),
+		...errorResponses(403, 404, 409, 429),
+	},
+});
+
 const getDataQuerySchema = createRoute({
 	method: 'get',
 	path: '/projects/{pid}/integrations/{iid}/browse/query/schema',
@@ -411,7 +446,7 @@ const generateDataQuerySql = createRoute({
 			'Generated DuckDB SQL',
 		),
 		...commonErrors(),
-		...errorResponses(404, 429),
+		...errorResponses(404, 409, 429),
 	},
 });
 
@@ -933,10 +968,6 @@ async function collectQuerySchema(
 	};
 }
 
-function quoteSqlIdentifier(value: string): string {
-	return `"${value.replaceAll('"', '""')}"`;
-}
-
 const QUERY_SCHEMA_CACHE_TTL_MS = 300_000;
 const QUERY_SCHEMA_CACHE_MAX_ENTRIES = 128;
 
@@ -1351,6 +1382,12 @@ app.openapi(runDataQuery, async (c) => {
 	return c.json({ success: true, data }, 200);
 });
 
+app.openapi(inspectDataFile, async (c) => {
+	c.header('Cache-Control', 'no-store');
+	const data = await inspectFile(browseContext(c, c.req.valid('param')), c.req.valid('json'));
+	return c.json({ success: true, data }, 200);
+});
+
 app.openapi(getDataQuerySchema, async (c) => {
 	c.header('Cache-Control', 'private, max-age=300');
 	const context = browseContext(c, c.req.valid('param'));
@@ -1367,16 +1404,10 @@ app.openapi(getDataQuerySchema, async (c) => {
 	return c.json({ success: true, data }, 200);
 });
 
-app.openapi(generateDataQuerySql, async (c) => {
-	c.header('Cache-Control', 'no-store');
-	const context = browseContext(c, c.req.valid('param'));
-	const { deps, user, pid, iid, request } = context;
-	const body = c.req.valid('json');
-	const integrations = await authorizeDataQuery(context);
-	const generateSql = deps.ai?.generateSql;
-	if (deps.dataBrowser?.query !== true || !generateSql) {
-		throw new NotFoundError('Managed AI SQL is not enabled on this deployment');
-	}
+async function catalogQuerySource(
+	context: IntegrationBrowseContext,
+	integrations: ProjectIntegrationsService,
+) {
 	const source = await loadQuerySchema(context, integrations, 'aiQuery');
 	if (!source) throw new NotFoundError('Managed AI SQL requires table metadata');
 	const { snapshot, dialect, integrationKind } = source;
@@ -1388,13 +1419,36 @@ app.openapi(generateDataQuerySql, async (c) => {
 					.join(', ')})`,
 		)
 		.join('\n');
+	return { schema, dialect, integrationKind, tableCount: snapshot.tables.length };
+}
+
+app.openapi(generateDataQuerySql, async (c) => {
+	c.header('Cache-Control', 'no-store');
+	const context = browseContext(c, c.req.valid('param'));
+	const { deps, user, pid, iid, request } = context;
+	const body = c.req.valid('json');
+	const integrations = await authorizeDataQuery(context);
+	const generateSql = deps.ai?.generateSql;
+	if (deps.dataBrowser?.query !== true || !generateSql) {
+		throw new NotFoundError('Managed AI SQL is not enabled on this deployment');
+	}
+	const file = body.inspection
+		? await fileQuerySource(context, integrations, body.inspection, body.instruction)
+		: undefined;
+	const { schema, dialect, integrationKind, tableCount } =
+		file ?? (await catalogQuerySource(context, integrations));
+	let current = body.sql;
+	if (file) current = body.mode === 'revise' ? file.revision(body.sql ?? '') : undefined;
 	const generated = await generateSql({
-		...body,
+		mode: body.mode,
+		instruction: body.instruction,
+		...(current ? { sql: current } : {}),
+		...(file ? { fileSource: true } : {}),
 		schema,
 		dialect,
 		signal: c.req.raw.signal,
 	});
-	const sql = generated
+	let sql = generated
 		.trim()
 		.replace(/^```(?:sql)?\s*/i, '')
 		.replace(/\s*```$/, '')
@@ -1402,6 +1456,7 @@ app.openapi(generateDataQuerySql, async (c) => {
 	if (sql.length === 0 || utf8ByteLength(sql) > MAX_DATA_QUERY_SQL_BYTES) {
 		throw new ValidationError('Managed AI returned invalid SQL.');
 	}
+	if (file) sql = await file.restore(sql);
 	try {
 		assertValidDataQuerySql(sql, integrationKind);
 	} catch {
@@ -1414,7 +1469,7 @@ app.openapi(generateDataQuerySql, async (c) => {
 			project_id: pid,
 			integration_id: iid,
 			mode: body.mode,
-			schema_table_count: snapshot.tables.length,
+			schema_table_count: tableCount,
 		}),
 	);
 	return c.json({ success: true, data: { sql } }, 200);

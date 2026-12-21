@@ -1,3 +1,4 @@
+import { S3FilePicker } from './S3FilePicker';
 import { formatBytes } from '@/lib/formatBytes';
 import { canEditProject, canManageProject } from '@/lib/roles';
 /* oxlint-disable jsx-a11y/prefer-tag-over-role -- output cannot contain this status's paragraphs */
@@ -291,7 +292,16 @@ export default function DataBrowserPage() {
 		toggleExpanded,
 	} = useDataBrowserPageState();
 	const { data: user, error: userError } = useUserQuery();
-	const scope = sqlWorkspaceKey(user?.id ?? 'unknown', pid!, iid ?? '');
+	const storageKey = sqlWorkspaceKey(user?.id ?? 'unknown', pid!, iid ?? '');
+	const scope = isS3
+		? JSON.stringify([
+				storageKey,
+				selected?.current_version,
+				selected?.updated_at,
+				selectedObjectCapability?.available,
+				selectedCapability.isError,
+			])
+		: storageKey;
 	const [pending, setPending] = useState<{ scope: string; file: S3SqlFile }>();
 	// The URL restores Objects on return. Only an explicit click carries a file into SQL.
 	useEffect(() => {
@@ -302,10 +312,10 @@ export default function DataBrowserPage() {
 		);
 	}, [selectedSurface, querySurfaceAvailable, scope]);
 	const openSql =
-		isS3 && querySurfaceAvailable && user && !selectedCapability.isError
+		isS3 && querySurfaceAvailable && user && !userError && !selectedCapability.isError
 			? (file: S3SqlFile) => {
 					setPending({ scope, file });
-					selectSurface('query');
+					if (selectedSurface !== 'query') selectSurface('query');
 				}
 			: undefined;
 	const querySettings =
@@ -349,7 +359,7 @@ export default function DataBrowserPage() {
 		</div>
 	);
 	let queryFallback: ReactNode = queryNotice || null;
-	if (isS3 && querySurfaceAvailable && !user) {
+	if (isS3 && querySurfaceAvailable && (!user || userError)) {
 		queryFallback = userError ? (
 			<p className="text-destructive">{errorMessage(userError)}</p>
 		) : (
@@ -413,6 +423,18 @@ export default function DataBrowserPage() {
 							/>
 						)}
 						<div className="min-h-0 flex-1 overflow-y-auto">
+							{selectedSurface === 'query' &&
+								openSql &&
+								selected &&
+								selectedObjectCapability?.available && (
+									<S3FilePicker
+										key={scope}
+										projectId={pid!}
+										integrationId={selected.id}
+										searchAvailable={selectedObjectCapability.search === 'bounded-key-name'}
+										onSelect={openSql}
+									/>
+								)}
 							{dataIntegrations.map((entry) => (
 								<IntegrationSection
 									key={entry.id}
@@ -441,13 +463,16 @@ export default function DataBrowserPage() {
 							(queryFallback ?? (
 								<Suspense fallback={loadingPanel}>
 									<SqlWorkspace
-										storageKey={scope}
+										key={scope}
+										storageKey={storageKey}
 										projectId={pid!}
 										integrationId={selected.id}
 										integrationName={selected.name}
 										selection={isS3 ? null : selection}
 										s3={s3Query}
-										aiAvailable={hasTableMetadata && capabilities?.data_browser?.ai_query === true}
+										aiAvailable={
+											(hasTableMetadata || isS3) && capabilities?.data_browser?.ai_query === true
+										}
 										dialect={querySurface?.dialect === 'postgresql' ? 'postgresql' : 'duckdb'}
 									/>
 								</Suspense>

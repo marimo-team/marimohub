@@ -1389,6 +1389,13 @@
 				"required": true,
 				"properties": [
 					{
+						"name": "inspection",
+						"cli_name": "inspection",
+						"required": false,
+						"value_type": "string",
+						"repeatable": false
+					},
+					{
 						"name": "instruction",
 						"cli_name": "instruction",
 						"required": true,
@@ -1442,6 +1449,62 @@
 					"repeatable": false
 				}
 			],
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
+			"id": "integrations.project.browse.inspect-file",
+			"command": ["integrations", "project", "browse", "inspect-file"],
+			"method": "POST",
+			"path": "/api/v1/projects/{pid}/integrations/{iid}/browse/query/inspect",
+			"summary": "Read one current S3 file to inspect columns (manager or above)",
+			"parameters": [
+				{
+					"name": "iid",
+					"cli_name": "iid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"body": {
+				"required": true,
+				"properties": [
+					{
+						"name": "bucket",
+						"cli_name": "bucket",
+						"required": true,
+						"value_type": "string",
+						"repeatable": false
+					},
+					{
+						"name": "etag",
+						"cli_name": "etag",
+						"required": false,
+						"value_type": "string",
+						"repeatable": false
+					},
+					{
+						"name": "key",
+						"cli_name": "key",
+						"required": true,
+						"value_type": "string",
+						"repeatable": false
+					}
+				]
+			},
 			"destructive": false,
 			"paginated": false,
 			"response_kind": "json",
