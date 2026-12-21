@@ -1632,6 +1632,10 @@ components:
               - name
               - content
             additionalProperties: false
+        allow_skill_updates_from_chat:
+          description: Opt project skills into chat updates. Off by default. Every change
+            requires review.
+          type: boolean
         opencode_json:
           type: string
           maxLength: 16384
@@ -1675,6 +1679,10 @@ components:
               - name
               - content
             additionalProperties: false
+        allow_skill_updates_from_chat:
+          description: Opt project skills into chat updates. Off by default. Every change
+            requires review.
+          type: boolean
         opencode_json:
           type: string
           maxLength: 16384

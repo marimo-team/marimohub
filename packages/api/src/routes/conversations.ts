@@ -88,7 +88,11 @@ const SkillSummary = z
 		access: z.object({
 			can_read: z.boolean().describe('The caller can read the full skill instructions.'),
 			can_manage: z.boolean().describe('The caller can manage the source integration.'),
-			chat_writable: z.boolean().describe('Whether chat may edit this skill.'),
+			chat_writable: z
+				.boolean()
+				.describe(
+					'True for opted-in project skills when the caller has integration.manage. Grants no write access.',
+				),
 		}),
 		runtime_requirements: z.array(z.literal('sandbox_directory')),
 	})

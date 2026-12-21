@@ -18,6 +18,7 @@ export interface IntegrationSkill extends AgentSkill {
 		name: string;
 		scope: 'project' | 'org';
 		version: number;
+		allowSkillUpdatesFromChat: boolean;
 	};
 }
 

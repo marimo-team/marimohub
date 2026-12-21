@@ -1124,13 +1124,15 @@ describe('ProjectIntegrationsPanel — enable/disable', () => {
 	});
 });
 
+const agentRegistry = new IntegrationRegistry();
+agentRegistry.register(agentContext);
+const agentKind = {
+	...agentRegistry.describe('agent_context'),
+	secret_sources: { inline: true, references: [] },
+};
+
 describe('Agent context skills', () => {
-	const registry = new IntegrationRegistry();
-	registry.register(agentContext);
-	const kind = {
-		...registry.describe('agent_context'),
-		secret_sources: { inline: true, references: [] },
-	};
+	const chatOptIn = () => screen.getByRole('checkbox', { name: 'Allow skill updates from chat' });
 	const integration = entry({ name: 'team', kind: 'agent_context' });
 	const config = {
 		instructions: 'Shared instructions',
@@ -1151,7 +1153,7 @@ describe('Agent context skills', () => {
 		const { calls } = setup(
 			{},
 			{
-				kinds: [kind],
+				kinds: [agentKind],
 				entries: [integration],
 				details: { i_1: { ...integration, config } },
 				...options,
@@ -1165,6 +1167,33 @@ describe('Agent context skills', () => {
 		);
 		return { user, calls, search };
 	}
+
+	it('returns to a clean legacy draft when the chat checkbox is toggled twice', async () => {
+		const { user, calls } = await edit();
+		const checkbox = chatOptIn();
+		await user.click(checkbox);
+		await user.click(checkbox);
+		await user.click(button('Back'));
+		expect(screen.queryByText('Discard unsaved changes?')).toBeNull();
+		expect(button('Edit team')).toBeVisible();
+		expect(calls).toHaveLength(0);
+	});
+
+	it.each([false, true])('saves the chat opt-in only on submit (initially %s)', async (enabled) => {
+		const initial = enabled ? { ...config, allow_skill_updates_from_chat: true } : config;
+		const { user, calls } = await edit({ details: { i_1: { ...integration, config: initial } } });
+		const checkbox = chatOptIn();
+		expect(checkbox).toHaveProperty('checked', enabled);
+		expect(checkbox).toHaveAccessibleDescription(/requires review/);
+		await user.click(checkbox);
+		expect(calls).toHaveLength(0);
+		await user.click(button('Save changes'));
+		await waitFor(() => expect(calls).toHaveLength(1));
+		expect(calls[0]).toMatchObject({
+			method: 'PATCH',
+			body: { config: { ...config, allow_skill_updates_from_chat: !enabled } },
+		});
+	});
 
 	it('searches by description, previews and edits by keyboard without dropping settings or other drafts', async () => {
 		const { user, calls, search } = await edit();
@@ -1238,11 +1267,12 @@ describe('Agent context skills', () => {
 		);
 		const { calls } = setup(
 			{},
-			{ kinds: [kind], entries: [{ ...integration, scope: 'org' }], inheritedSettings },
+			{ kinds: [agentKind], entries: [{ ...integration, scope: 'org' }], inheritedSettings },
 		);
 		await user.click(await screen.findByRole('button', { name: 'Add integration' }));
 		await user.click(await screen.findByTestId('kind-card'));
 		await user.click(await screen.findByRole('button', { name: 'New skill' }, { timeout: 4000 }));
+		expect(chatOptIn()).not.toBeChecked();
 		await waitFor(() => expect(inheritedSettings).toHaveBeenCalled());
 		const field = screen.getByLabelText('Skill name');
 		await user.clear(field);
@@ -1395,6 +1425,7 @@ describe('Agent context skills', () => {
 			entries: [integration, { ...integration, id: 'org', name: 'shared', scope: 'org' }],
 			inheritedSettings,
 		});
+		await user.click(chatOptIn());
 		await user.type(search, 'legacy{Enter}');
 		await user.type(screen.getByLabelText('SKILL.md'), ' draft');
 		expect(button('Save changes')).toBeDisabled();
@@ -1403,7 +1434,10 @@ describe('Agent context skills', () => {
 		await user.click(button('Save changes'));
 		await waitFor(() => expect(calls).toHaveLength(1));
 		expect(calls[0].body).toMatchObject({
-			config: { skills: [{ content: 'No metadata draft' }, config.skills[1]] },
+			config: {
+				allow_skill_updates_from_chat: true,
+				skills: [{ content: 'No metadata draft' }, config.skills[1]],
+			},
 		});
 	});
 
@@ -1499,11 +1533,13 @@ describe('Agent context skills', () => {
 					{ status: 412 },
 				),
 		});
+		await user.click(chatOptIn());
 		await user.type(search, 'legacy{Enter}');
 		await user.type(screen.getByLabelText('SKILL.md'), ' draft');
 		await user.click(button('Save changes'));
 		expect(await screen.findByText(/integration changed while/)).toBeVisible();
 		expect(screen.getByLabelText('SKILL.md')).toHaveValue('No metadata draft');
+		expect(chatOptIn()).toBeChecked();
 		expect(button('Save changes')).toBeDisabled();
 	});
 
@@ -1512,7 +1548,7 @@ describe('Agent context skills', () => {
 		const { calls } = setup(
 			{},
 			{
-				kinds: [kind],
+				kinds: [agentKind],
 				entries: [{ ...integration, scope: 'org' }],
 				inheritedSettings: () => ok({ kind: 'agent_context', skills: config.skills }),
 			},
@@ -1522,6 +1558,7 @@ describe('Agent context skills', () => {
 		expect(screen.getByRole('heading', { name: 'Overview' })).toBeVisible();
 		await user.click(button('View source'));
 		expect(screen.getByLabelText('SKILL.md')).toHaveAttribute('readonly');
+		expect(screen.queryByText('Allow skill updates from chat')).toBeNull();
 		expect(
 			screen.queryByRole('button', { name: /Duplicate|New skill|Remove skill|Save changes/ }),
 		).toBeNull();
@@ -1655,6 +1692,15 @@ describe('OrgIntegrationsDialog', () => {
 		render(<OrgIntegrationsDialog isOpen onClose={vi.fn()} />, { wrapper });
 		return { calls };
 	}
+
+	it('omits the project-only chat opt-in from org Agent context', async () => {
+		const user = setupUser();
+		setupOrg({ kinds: [agentKind], entries: [], orgEntries: [] });
+		await user.click(await screen.findByRole('button', { name: /Add integration/ }));
+		await user.click(await screen.findByTestId('kind-card'));
+		expect(await screen.findByLabelText('Instructions')).toBeVisible();
+		expect(screen.queryByText('Allow skill updates from chat')).toBeNull();
+	});
 
 	it('lists org instances with management controls', async () => {
 		setupOrg({

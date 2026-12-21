@@ -3626,7 +3626,8 @@ components:
               description: The caller can manage the source integration.
             chat_writable:
               type: boolean
-              description: Whether chat may edit this skill.
+              description: True for opted-in project skills when the caller has
+                integration.manage. Grants no write access.
           required:
             - can_read
             - can_manage

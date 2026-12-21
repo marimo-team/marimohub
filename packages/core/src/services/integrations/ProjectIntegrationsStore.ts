@@ -1224,6 +1224,7 @@ class ScopedIntegrationsStore {
 				return codec.decrypt(envelope, { path: contextFor(at) });
 			},
 		});
+		if (head.kind === 'agent_context') delete resolved.allow_skill_updates_from_chat;
 		return this.create(
 			target,
 			{

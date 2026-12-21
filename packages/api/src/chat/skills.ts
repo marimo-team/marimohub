@@ -68,7 +68,10 @@ async function authorizedSkills(input: ConversationOperationContext) {
 			integration,
 			scope,
 			ref: integration ? `${scope}:${integration.id}:${skill.name}` : `deployment:${skill.name}`,
-			access: { ...access[scope], chat_writable: false },
+			access: {
+				...access[scope],
+				chat_writable: manage.allowed && integration?.allowSkillUpdatesFromChat === true,
+			},
 		};
 	});
 }

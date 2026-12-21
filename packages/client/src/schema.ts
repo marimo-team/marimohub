@@ -4721,7 +4721,7 @@ export interface components {
 				can_read: boolean;
 				/** @description The caller can manage the source integration. */
 				can_manage: boolean;
-				/** @description Whether chat may edit this skill. */
+				/** @description True for opted-in project skills when the caller has integration.manage. Grants no write access. */
 				chat_writable: boolean;
 			};
 			runtime_requirements: 'sandbox_directory'[];

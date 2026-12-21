@@ -171,7 +171,11 @@ When `access.can_read` is true, use the returned `ref` with
 The server rechecks your permissions and clearance after loading integrations.
 Project members can read project skills, project managers can also read inherited
 skills, and super admins can read deployment skills. Token grants can further
-restrict access. Chat cannot edit skills.
+restrict access.
+
+`access.chat_writable` is true only if you have `integration.manage` and the
+active project integration [allows skill updates from chat](./integrations.md#agent-context).
+It is always false for inherited org and deployment skills. Chat cannot write skills.
 
 ### Ship deployment skills with your images
 

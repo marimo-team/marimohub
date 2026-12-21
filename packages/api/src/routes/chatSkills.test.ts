@@ -25,7 +25,10 @@ const local = {
 	content: '---\ndescription: Analyze data\n---\nPrivate workflow',
 };
 
-async function fixture() {
+const localConfig = { skills: [local], opencode_json: '{"token":"secret-value"}' };
+
+async function fixture({ optIn = false } = {}) {
+	const policy = optIn ? { allow_skill_updates_from_chat: true } : {};
 	const bucket = await createInitializedBucket();
 	const options = { bucket, registry: defaultRegistry() };
 	const integrations = new ProjectIntegrationsStore(options);
@@ -54,7 +57,7 @@ async function fixture() {
 		{
 			kind: 'agent_context',
 			name: 'team',
-			config: { skills: [shared], instructions: 'Org only' },
+			config: { ...policy, skills: [shared], instructions: 'Org only' },
 		},
 		ACTOR,
 	);
@@ -63,13 +66,25 @@ async function fixture() {
 		{
 			kind: 'agent_context',
 			name: 'local',
-			config: { skills: [local], opencode_json: '{"token":"secret-value"}' },
+			config: { ...localConfig, ...policy },
 		},
 		ACTOR,
 	);
 	const path = `/projects/${pid}/chat-skills`;
 	const list = async (asUser = request) =>
 		(await expectOk(await asUser('GET', path), 'conversations.listSkills')).skills;
+	async function runTurn() {
+		const base = `/projects/${pid}/conversations`;
+		const { conversation } = await expectOk(
+			await request('POST', base, {}),
+			'conversations.create',
+		);
+		await expectOk(
+			await request('POST', `${base}/${conversation.id}/messages`, { content: 'Help' }),
+			'conversations.send',
+		);
+		return model.doStreamCalls;
+	}
 	function afterResolution(change: () => void | Promise<unknown>) {
 		const resolve = integrations.resolveAgentContext.bind(integrations);
 		vi.spyOn(integrations, 'resolveAgentContext').mockImplementationOnce(async (id) => {
@@ -82,7 +97,7 @@ async function fixture() {
 		bucket,
 		deps,
 		services,
-		model,
+		runTurn,
 		request,
 		pid,
 		path,
@@ -95,7 +110,7 @@ async function fixture() {
 }
 
 it('returns only skill metadata and matches the actual load_agent_skill tool', async () => {
-	const { request, pid, path, model, inherited, own, list } = await fixture();
+	const { request, path, runTurn, inherited, own, list } = await fixture();
 	const skills = await list();
 	expect(skills).toEqual([
 		{
@@ -134,22 +149,91 @@ it('returns only skill metadata and matches the actual load_agent_skill tool', a
 		'conversations.getSkill',
 	);
 	expect(skill).toEqual({ ...skills[1], content: shared.content });
-	const base = `/projects/${pid}/conversations`;
-	const { conversation } = await expectOk(await request('POST', base, {}), 'conversations.create');
-	await expectOk(
-		await request('POST', `${base}/${conversation.id}/messages`, { content: 'Help' }),
-		'conversations.send',
-	);
-	const tool = model.doStreamCalls[0].tools?.find(({ name }) => name === 'load_agent_skill');
+	const calls = await runTurn();
+	const tool = calls[0].tools?.find(({ name }) => name === 'load_agent_skill');
 	expect(tool).toMatchObject({
 		inputSchema: { properties: { name: { enum: skills.map((s) => s.name) } } },
 	});
-	expect(JSON.stringify(model.doStreamCalls[0].prompt)).not.toContain(inherited.id);
-	expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain(skill.content);
+	expect(JSON.stringify(calls[0].prompt)).not.toContain(inherited.id);
+	expect(JSON.stringify(calls[1].prompt)).toContain(skill.content);
+});
+
+it('keeps the same chat tools and leaves the opted-in integration unchanged during a turn', async () => {
+	async function run(optIn: boolean) {
+		const { list, runTurn } = await fixture({ optIn });
+		const before = await list();
+		const calls = await runTurn();
+		expect(await list()).toEqual(before);
+		expect(JSON.stringify(calls)).not.toMatch(
+			/allow_skill_updates_from_chat|allowSkillUpdatesFromChat|chat_writable/,
+		);
+		return calls[0].tools?.map(({ name }) => name);
+	}
+	expect(await run(true)).toEqual(await run(false));
+});
+
+it('refreshes list and detail eligibility per integration without changing skills or permissions', async () => {
+	const { request, pid, own, path, list } = await fixture();
+	const [original] = await list();
+	for (const enabled of [true, false]) {
+		await expectOk(
+			await request('PATCH', `/projects/${pid}/integrations/${own.id}`, {
+				config: { ...localConfig, allow_skill_updates_from_chat: enabled },
+			}),
+		);
+		const [current] = await list();
+		expect(current.access).toEqual({ ...original.access, chat_writable: enabled });
+		const { skill } = await expectOk(
+			await request('GET', `${path}/${original.ref}`),
+			'conversations.getSkill',
+		);
+		expect(skill).toEqual({ ...current, content: local.content });
+	}
+});
+
+it('starts a copied integration with chat updates off and leaves the source opted in', async () => {
+	const { request, pid, own, list } = await fixture({ optIn: true });
+	const target = await expectOk(
+		await request('POST', '/projects', { name: 'Destination', description: '' }),
+		'projects.create',
+		201,
+	);
+	const copy = await expectOk(
+		await request('POST', `/projects/${target.id}/integrations/copy`, {
+			source_project_id: pid,
+			source_integration_id: own.id,
+		}),
+		'integrations.project.copy',
+		201,
+	);
+	expect(copy.config.skills).toEqual([local]);
+	const { skills } = await expectOk(
+		await request('GET', `/projects/${target.id}/chat-skills`),
+		'conversations.listSkills',
+	);
+	expect(skills.find((skill) => skill.scope === 'project')).toMatchObject({
+		source: { id: copy.id },
+		access: { chat_writable: false },
+	});
+	expect((await list())[0].access.chat_writable).toBe(true);
+});
+
+it('rejects malformed opt-ins without publishing a new revision', async () => {
+	const { request, pid, own, list } = await fixture();
+	const before = await list();
+	for (const value of ['true', 'false', 1, null, [], {}]) {
+		await expectError(
+			await request('PATCH', `/projects/${pid}/integrations/${own.id}`, {
+				config: { skills: [local], allow_skill_updates_from_chat: value },
+			}),
+			422,
+		);
+	}
+	expect(await list()).toEqual(before);
 });
 
 it('checks chat access and source permissions again on detail reads', async () => {
-	const { bucket, deps, path, list } = await fixture();
+	const { bucket, deps, path, list, pid, own } = await fixture({ optIn: true });
 	const skills = await list();
 	const [project, org, image] = skills.map(({ ref }) => `${path}/${ref}`);
 	for (const defaultRole of ['viewer', 'editor'] as const) {
@@ -161,6 +245,12 @@ it('checks chat access and source permissions again on detail reads', async () =
 		const catalog = await list(member.request);
 		expect(catalog.map((s) => s.access.can_read)).toEqual([true, false, false]);
 		expect(catalog.every((s) => !s.access.can_manage && !s.access.chat_writable)).toBe(true);
+		await expectError(
+			await member.request('PATCH', `/projects/${pid}/integrations/${own.id}`, {
+				config: { skills: [local], allow_skill_updates_from_chat: false },
+			}),
+			403,
+		);
 		await expectOk(await member.request('GET', project));
 		await expectError(await member.request('GET', org), 403);
 		await expectError(await member.request('GET', image), 403);
@@ -174,7 +264,7 @@ it('checks chat access and source permissions again on detail reads', async () =
 	const adminList = await list(admin.request);
 	expect(adminList[2].description).toBe(deployed.description);
 	expect(adminList.map(({ access }) => access.can_manage)).toEqual([true, true, false]);
-	expect(adminList.every(({ access }) => !access.chat_writable)).toBe(true);
+	expect(adminList.map(({ access }) => access.chat_writable)).toEqual([true, false, false]);
 	const detail = await expectOk(await admin.request('GET', image), 'conversations.getSkill');
 	expect(detail.skill.content).toBe(deployed.content);
 	expect(JSON.stringify(detail)).not.toContain(deployed.directory);
@@ -193,7 +283,7 @@ it('checks chat access and source permissions again on detail reads', async () =
 });
 
 it('keeps references across edits but never redirects them to an override or disabled source', async () => {
-	const { integrations, pid, request, own, path, list } = await fixture();
+	const { integrations, pid, request, own, path, list } = await fixture({ optIn: true });
 	const [original, inherited] = await list();
 	await integrations.update(
 		pid,
@@ -207,9 +297,19 @@ it('keeps references across edits but never redirects them to an override or dis
 		{ kind: 'agent_context', name: 'team', config: { skills: [shared] } },
 		ACTOR,
 	);
-	expect((await list())[1].ref).not.toBe(inherited.ref);
+	const [, replacement] = await list();
+	expect(replacement.ref).not.toBe(inherited.ref);
+	expect(replacement.access.chat_writable).toBe(false);
+	await integrations.update(
+		pid,
+		override.id,
+		{ config: { skills: [shared], allow_skill_updates_from_chat: true } },
+		ACTOR,
+	);
+	expect((await list()).map((s) => s.access.chat_writable)).toEqual([false, true, false]);
 	await expectError(await request('GET', `${path}/${inherited.ref}`), 404);
 	await integrations.update(pid, override.id, { enabled: false }, ACTOR);
+	await expectError(await request('GET', `${path}/${replacement.ref}`), 404);
 	expect((await list()).map((s) => s.name)).toEqual([local.name, deployed.name]);
 	await expectError(await request('GET', `${path}/${inherited.ref}`), 404);
 });
@@ -229,23 +329,33 @@ it('rejects deployment name conflicts before returning a partial catalog or deta
 	}
 });
 
-it('withholds inherited content if a manager is demoted while resolving a detail', async () => {
-	const { bucket, deps, request, pid, path, afterResolution, list } = await fixture();
-	const userId = UserId.parse('manager');
-	const members = `/projects/${pid}/members`;
-	await expectOk(await request('POST', members, { user_id: userId, role: 'manager' }), 201);
-	const member = createTestApi({ bucket, deps, userId }).request;
-	const skills = await list(member);
-	expect(skills[1].access.can_read).toBe(true);
-	const detail = `${path}/${skills[1].ref}`;
-	afterResolution(async () =>
-		expectOk(await request('PUT', `${members}/${userId}`, { role: 'editor' })),
-	);
-	await expectError(await member('GET', detail), 403);
-	await expectOk(await member('GET', `${path}/${skills[0].ref}`));
-	await expectOk(await request('DELETE', `${members}/${userId}`));
-	await expectError(await member('GET', detail), 404);
-});
+it.each(['project', 'org'])(
+	'rechecks %s skill access when a manager is demoted during resolution',
+	async (scope) => {
+		const { bucket, deps, request, pid, path, afterResolution, list } = await fixture({
+			optIn: true,
+		});
+		const userId = UserId.parse('manager');
+		const members = `/projects/${pid}/members`;
+		await expectOk(await request('POST', members, { user_id: userId, role: 'manager' }), 201);
+		const member = createTestApi({ bucket, deps, userId }).request;
+		const [project, org] = await list(member);
+		expect(project.access.chat_writable).toBe(true);
+		expect(org.access.can_read).toBe(true);
+		const detail = `${path}/${scope === 'project' ? project.ref : org.ref}`;
+		afterResolution(async () =>
+			expectOk(await request('PUT', `${members}/${userId}`, { role: 'editor' })),
+		);
+		if (scope === 'project') {
+			const { skill } = await expectOk(await member('GET', detail), 'conversations.getSkill');
+			expect(skill.access).toEqual({ can_read: true, can_manage: false, chat_writable: false });
+		} else {
+			await expectError(await member('GET', detail), 403);
+		}
+		await expectOk(await request('DELETE', `${members}/${userId}`));
+		await expectError(await member('GET', detail), 404);
+	},
+);
 
 it.each([
 	['list', 'revoked'],
@@ -390,7 +500,7 @@ it('does not disclose backend diagnostics or serve partial results during an out
 });
 
 it('respects token grants even for a super admin and rechecks revocation on detail reads', async () => {
-	const { bucket, deps, services, path, pid, afterResolution } = await fixture();
+	const { bucket, deps, services, path, pid, afterResolution } = await fixture({ optIn: true });
 	const { tokens } = services;
 	const api = createTestApi({
 		bucket,
@@ -415,7 +525,7 @@ it('respects token grants even for a super admin and rechecks revocation on deta
 	);
 	const { skills } = await expectOk(await read(path, reader.token), 'conversations.listSkills');
 	expect(skills.map((s) => s.access.can_read)).toEqual([true, false, false]);
-	expect(skills.every((s) => !s.access.can_manage)).toBe(true);
+	expect(skills.every((s) => !s.access.can_manage && !s.access.chat_writable)).toBe(true);
 	await expectError(await read(`${path}/${skills[1].ref}`, reader.token), 403);
 	afterResolution(() => tokens.revoke(ACTOR, reader.record.id));
 	await expectError(await read(`${path}/${skills[0].ref}`, reader.token), 403);

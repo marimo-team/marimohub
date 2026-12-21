@@ -1501,6 +1501,11 @@ Return to **All skills** to edit another skill without losing your draft.
 **Save changes** applies all edits together, including instructions and JSON
 under **Advanced settings**.
 
+Project managers can select **Allow skill updates from chat** for each Agent
+context integration. The setting defaults to off, even for copies and overrides.
+It only changes [chat eligibility](./ai.md#chat-skills). Every proposed change
+requires review. Permissions and manual editing stay the same.
+
 Before saving, the editor checks skill names against other active integrations.
 If a name conflicts, rename the skill and save again. If someone else changed
 this integration, copy your edits before reopening the latest revision.

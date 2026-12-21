@@ -7,7 +7,7 @@ import {
 } from './IntegrationEditorGuard';
 import { FormErrorSummary } from '@/components/form/schema-form/FormErrorSummary';
 import { validateCodeFields } from '@/components/form/schema-form/codeValidation';
-import { lazy, Suspense, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useId, useMemo, useRef, useState } from 'react';
 import {
 	AMBIENT_ENV_CONFLICT_HELP,
 	INTEGRATION_TEST_HELP,
@@ -1023,6 +1023,8 @@ function EditorForm({
 }) {
 	const editing = entryId !== undefined;
 	const schema = kind.json_schema as JsonSchemaNode;
+	const optInId = useId();
+	const initialOptIn = initialConfig.allow_skill_updates_from_chat;
 	const isAgentContext = kind.kind === 'agent_context';
 	const hints: UiHints = { ...kind.ui_hints };
 	if (isAgentContext) {
@@ -1187,18 +1189,44 @@ function EditorForm({
 				editing={editing}
 				secretSources={kind.secret_sources}
 				customFields={
-					skills && {
-						skills: (
-							<Suspense key="skills" fallback={<Skeleton className="h-24" />}>
-								<SkillsEditor
-									skills={skills}
-									taken={taken}
-									ref={openSkill}
-									onChange={(next) => setConfig({ ...config, skills: next })}
-								/>
-							</Suspense>
-						),
-					}
+					isAgentContext
+						? {
+								allow_skill_updates_from_chat: scope !== 'org' && (
+									<div key="allow_skill_updates_from_chat" className="flex flex-col gap-1">
+										<label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+											<input
+												type="checkbox"
+												className="size-4 accent-primary"
+												aria-labelledby={optInId}
+												aria-describedby={`${optInId}-hint`}
+												checked={config.allow_skill_updates_from_chat === true}
+												onChange={({ target: { checked } }) => {
+													setConfig({
+														...config,
+														allow_skill_updates_from_chat:
+															checked === Boolean(initialOptIn) ? initialOptIn : checked,
+													});
+												}}
+											/>
+											<span id={optInId}>Allow skill updates from chat</span>
+										</label>
+										<p id={`${optInId}-hint`} className="pl-6 text-xs text-muted-foreground">
+											Every change from chat requires review. You can still edit skills here.
+										</p>
+									</div>
+								),
+								skills: skills && (
+									<Suspense key="skills" fallback={<Skeleton className="h-24" />}>
+										<SkillsEditor
+											skills={skills}
+											taken={taken}
+											ref={openSkill}
+											onChange={(next) => setConfig({ ...config, skills: next })}
+										/>
+									</Suspense>
+								),
+							}
+						: undefined
 				}
 			/>
 			{exportsAmbientEnv(schema, config) && (

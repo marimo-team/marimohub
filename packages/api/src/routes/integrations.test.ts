@@ -982,6 +982,7 @@ describe('Org integrations routes', () => {
 		const agent = await createOrgIntegration('agent_context', 'team', {
 			instructions: 'Use polars.',
 			skills,
+			allow_skill_updates_from_chat: true,
 			opencode_json: '{}',
 			claude_settings_json: '{}',
 		});

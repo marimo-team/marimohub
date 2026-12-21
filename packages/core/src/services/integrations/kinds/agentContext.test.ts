@@ -147,6 +147,7 @@ describe('agent context tiers', () => {
 				name: 'zzz-project',
 				config: {
 					instructions: 'Use the analytics catalog.',
+					allow_skill_updates_from_chat: true,
 					skills: [{ name: 'project', content: '# Project' }],
 					opencode_json: JSON.stringify({
 						plugin: ['project-plugin'],
@@ -297,6 +298,24 @@ it('leaves the previous version intact after an invalid update', async () => {
 	});
 });
 
+it('keeps the chat policy out of rendered agent settings', () => {
+	const settings = {
+		instructions: 'Shared instructions',
+		skills: [{ name: 'report', content: 'Report' }],
+		opencode_json: '{"model":"test"}',
+		claude_settings_json: '{"env":{}}',
+	};
+	const input = { ...context, instanceName: 'team', projectId: createProjectId() };
+	for (const enabled of [true, false]) {
+		expect(
+			agentContext.render({
+				...input,
+				config: { ...settings, allow_skill_updates_from_chat: enabled },
+			}),
+		).toEqual({ agentContext: settings });
+	}
+});
+
 it('resolves chat context without rendering unrelated integrations or exposing agent settings', async () => {
 	const { org, project, pid, registry } = stores();
 	await project.create(
@@ -333,7 +352,13 @@ it('resolves chat context without rendering unrelated integrations or exposing a
 			{
 				name: 'team',
 				description: 'Team workflow',
-				integration: { id: shared.id, name: 'org', scope: 'org', version: 1 },
+				integration: {
+					id: shared.id,
+					name: 'org',
+					scope: 'org',
+					version: 1,
+					allowSkillUpdatesFromChat: false,
+				},
 				content: '---\ndescription: Team workflow\n---\nSkill body',
 			},
 		],

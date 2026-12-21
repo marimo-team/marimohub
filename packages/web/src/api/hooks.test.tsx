@@ -815,7 +815,9 @@ it.each(['org' as const, { pid: PID }])(
 		const fetchMock = stubFetch(async (url, init) => {
 			if (init?.method === 'PATCH') return jsonOk({ id: 'int-1' });
 			if (url !== path) throw new Error(String(url));
-			return jsonOk({ skills: [{ name: 'analysis', revision: String(++reads) }] });
+			const revision = String(++reads);
+			const access = { chat_writable: scope !== 'org' && reads > 1 };
+			return jsonOk({ skills: [{ name: 'analysis', revision, access }] });
 		});
 		const { result } = renderHookWithClient(() => ({
 			catalog: useChatSkills(PID),
@@ -823,9 +825,13 @@ it.each(['org' as const, { pid: PID }])(
 		}));
 		await waitFor(() => expect(result.current.catalog.data?.skills[0].revision).toBe('1'));
 		await act(async () => {
-			await result.current.edit.mutateAsync({ id: 'int-1', name: 'updated' });
+			await result.current.edit.mutateAsync({
+				id: 'int-1',
+				config: { allow_skill_updates_from_chat: true },
+			});
 		});
 		await waitFor(() => expect(result.current.catalog.data?.skills[0].revision).toBe('2'));
+		expect(result.current.catalog.data?.skills[0].access.chat_writable).toBe(scope !== 'org');
 		expect(urlsOf(fetchMock)).toHaveLength(3);
 	},
 );
