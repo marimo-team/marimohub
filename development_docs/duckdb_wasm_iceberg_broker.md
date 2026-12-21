@@ -103,24 +103,14 @@ Catalog and path-style storage prefixes must not overlap. A bucket named `iceber
 
 Other Iceberg configurations use the fixed PyIceberg sandbox preview.
 
-For explicit S3, each read location contains a bucket and prefix. The broker denies object URLs
-outside these prefixes.
+Standalone S3 requires an origin-only endpoint and at least one bucket prefix in
+`broker_read_locations`. The default bucket grants no SQL access.
 
-The S3 integration also supports guarded Run SQL. It requires an explicit origin-only endpoint
-and one or more `broker_read_locations` entries. The default bucket grants no SQL access.
-Static and anonymous authentication bypass the server credential provider.
-
-Standalone S3 and Iceberg REST use separate opt-ins for ambient signing.
-`MARIMOHUB_S3_SQL_ALLOW_SERVER_AMBIENT_CREDENTIALS` controls standalone S3.
-`MARIMOHUB_DATA_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS` controls Iceberg REST.
-Both default to false. The integration query gate and the broker enforce the same AWS service
-endpoint and bucket restrictions, including the control-plane bucket exclusion. The insecure
-transport override never applies to ambient SQL. Managers choose prefixes, so limit the
-server role to data they may read.
-
-After route authorization the parent calls the AWS SDK default provider for each request,
-checks expiration, and signs with SigV4. The worker starts with an empty environment.
-Provider errors and S3 error documents stay out of the worker and query results.
+Standalone S3 and Iceberg REST have [independent ambient opt-ins](../docs/integrations.md#server-aws-credentials-for-sql).
+The query gate and broker share the HTTPS endpoint and bucket checks in `ambientS3.ts`.
+After authorizing each ambient read, the parent resolves AWS credentials, checks expiration,
+and signs with SigV4. The worker starts with an empty environment. Provider errors and S3
+error bodies stay in the parent. Static and anonymous reads bypass the credential provider.
 
 Use exact Parquet, CSV, JSON, JSONL, or NDJSON paths. Globs require bucket listings,
 which the broker denies. Queries run in a read-only transaction with only `GET` and `HEAD`.

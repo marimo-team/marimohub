@@ -99,13 +99,7 @@ export function createDuckDBHttpSessionFactory(
 		const broker = new IcebergHttpBroker(transport, now, undefined, options.metrics);
 		const id = broker.open({
 			expiresAtMs: sessionOptions.expiresAtMs,
-			routes: routesFor(
-				access,
-				now,
-				oauthProvider,
-				options.metrics ?? noopMetrics,
-				access.kind === 's3-object-store' ? options.standaloneAmbientS3 : options.ambientS3,
-			),
+			routes: routesFor(access, now, options, oauthProvider),
 			limits: {
 				maxRequests: DEFAULT_MAX_REQUESTS,
 				maxConcurrentRequests: DEFAULT_MAX_CONCURRENT_REQUESTS,
@@ -132,20 +126,20 @@ interface OAuthTokenProvider {
 function routesFor(
 	access: Readonly<DuckDBHttpAccess>,
 	now: () => number,
+	{ metrics = noopMetrics, ambientS3, standaloneAmbientS3 }: DuckDBHttpBrokerOptions,
 	oauthProvider?: OAuthTokenProvider,
-	metrics: Metrics = noopMetrics,
-	ambientS3?: AmbientS3Access,
 ) {
 	if (access.kind === 'http-database') {
 		return [databaseRouteFor(access, metrics)];
 	}
+	const insecure = access.allowInsecureTransport === true;
 	if (access.kind === 's3-object-store') {
-		return s3RoutesFor(access, now, access.allowInsecureTransport === true, ambientS3, 's3');
+		return s3RoutesFor(access, now, insecure, standaloneAmbientS3, 's3');
 	}
 	if (access.kind === 'ducklake') {
 		return [
 			databaseRouteFor(access.metadata, metrics),
-			...s3RoutesFor(access.storage, now, access.allowInsecureTransport === true, ambientS3),
+			...s3RoutesFor(access.storage, now, insecure, ambientS3),
 		];
 	}
 	if (access.kind !== 'iceberg-rest') {
@@ -167,7 +161,7 @@ function routesFor(
 	assertCredentialTransport(
 		catalogUrl,
 		access.catalog.authorization !== undefined || access.catalog.oauth2 !== undefined,
-		access.allowInsecureTransport === true,
+		insecure,
 		'Catalog',
 	);
 	const catalog: IcebergHttpBrokerRoute = {
@@ -232,10 +226,7 @@ function routesFor(
 		];
 		return catalogAndStorageRoutes(r2Catalog, storageRoutes);
 	}
-	return catalogAndStorageRoutes(
-		catalog,
-		s3RoutesFor(storage, now, access.allowInsecureTransport === true, ambientS3),
-	);
+	return catalogAndStorageRoutes(catalog, s3RoutesFor(storage, now, insecure, ambientS3));
 }
 
 function databaseRouteFor(
@@ -463,64 +454,54 @@ function s3RoutesFor(
 		'S3',
 	);
 	if (credentials.method === 'ambient') {
-		const blocker = ambientS3Blocker(
-			kind,
-			ambientS3 !== undefined,
-			ambientS3?.blockedBucket,
-			storage.locations,
-			storage.endpoint,
-		);
+		const blocker = ambientS3Blocker(kind, ambientS3, storage);
 		if (blocker) throw new IcebergHttpBrokerError('invalid_capability', blocker.reason);
 	}
-	const prepareStorageHeaders =
+	const prepareHeaders =
 		credentials.method === 'anonymous'
 			? undefined
 			: async (request: Readonly<IcebergHttpBrokerRequest>) => {
-					let signingCredentials;
-					try {
-						signingCredentials =
-							credentials.method === 'static' ? credentials : await ambientS3!.credentials();
-						if (
-							!signingCredentials.accessKeyId ||
-							!signingCredentials.secretAccessKey ||
-							('expiration' in signingCredentials &&
-								signingCredentials.expiration &&
-								(!Number.isFinite(signingCredentials.expiration.getTime()) ||
-									signingCredentials.expiration.getTime() <= now()))
-						) {
-							throw new Error('Invalid credentials');
-						}
-					} catch {
-						throw new IcebergHttpBrokerError(
-							'invalid_capability',
-							'S3 credentials are unavailable or expired. Check the server AWS credential configuration.',
-						);
-					}
-					return signS3Request(request, {
-						...signingCredentials,
-						region: storage.region,
-						now: now(),
-					});
+					const keys = await signingCredentials(credentials, ambientS3, now);
+					return signS3Request(request, { ...keys, region: storage.region, now: now() });
 				};
 	return storage.locations.map((location) => ({
 		kind: 'storage' as const,
 		url: storagePrefixUrl(endpoint, location.bucket, location.prefix, storage.urlStyle),
 		match: 'prefix' as const,
 		methods: ['GET', 'HEAD'] as const,
-		prepareHeaders: prepareStorageHeaders,
-		// AWS error XML can echo the access key and signed request headers.
-		observeResponse:
-			credentials.method === 'ambient'
-				? ({ status }) => {
-						if (status >= 400)
-							throw new IcebergHttpBrokerError(
-								'target_denied',
-								'S3 read failed. Check the object path and server AWS permissions.',
-							);
-					}
-				: undefined,
+		prepareHeaders,
+		observeResponse: credentials.method === 'ambient' ? checkAmbientResponse : undefined,
 		discardRequestHeaders: VENDED_S3_REQUEST_HEADERS,
 	}));
+}
+
+async function signingCredentials(
+	credentials: Exclude<DuckDBS3StorageAccess['credentials'], { method: 'anonymous' }>,
+	ambientS3: AmbientS3Access | undefined,
+	now: () => number,
+) {
+	try {
+		const keys = credentials.method === 'static' ? credentials : await ambientS3?.credentials();
+		if (keys?.accessKeyId && keys.secretAccessKey) {
+			const expiry = 'expiration' in keys ? keys.expiration?.getTime() : undefined;
+			if (expiry === undefined || (Number.isFinite(expiry) && expiry > now())) return keys;
+		}
+	} catch {
+		// Provider errors can contain credentials.
+	}
+	throw new IcebergHttpBrokerError(
+		'invalid_capability',
+		'S3 credentials are unavailable or expired. Check the server AWS credential configuration.',
+	);
+}
+
+// AWS error XML can echo the access key and signed request headers.
+function checkAmbientResponse({ status }: IcebergHttpBrokerObservedResponse) {
+	if (status >= 400)
+		throw new IcebergHttpBrokerError(
+			'target_denied',
+			'S3 read failed. Check the object path and server AWS permissions.',
+		);
 }
 
 function createVendedS3ResponseObserver(options: {

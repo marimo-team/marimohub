@@ -5,38 +5,53 @@ import type { IntegrationQueryGate } from '@marimo-hub/core';
 import { parseBool } from './env';
 import type { Env } from './env';
 
-const OPT_IN = {
-	iceberg_rest: 'MARIMOHUB_DATA_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS',
-	s3: 'MARIMOHUB_S3_SQL_ALLOW_SERVER_AMBIENT_CREDENTIALS',
+const AMBIENT_S3 = {
+	iceberg_rest: {
+		optIn: 'MARIMOHUB_DATA_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS',
+		auth: 'storage.credentials',
+		endpoint: 'storage.endpoint',
+		locations: 'storage.broker_read_locations',
+	},
+	s3: {
+		optIn: 'MARIMOHUB_S3_SQL_ALLOW_SERVER_AMBIENT_CREDENTIALS',
+		auth: 'auth',
+		endpoint: 'endpoint_url',
+		locations: 'broker_read_locations',
+	},
 } as const;
-type AmbientKind = keyof typeof OPT_IN;
+type AmbientKind = keyof typeof AMBIENT_S3;
 
-export interface AmbientS3Access {
+interface AmbientS3Policy {
+	blockedBucket?: string;
+}
+
+export interface AmbientS3Access extends AmbientS3Policy {
 	credentials: () => Promise<{
 		accessKeyId: string;
 		secretAccessKey: string;
 		sessionToken?: string;
 		expiration?: Date;
 	}>;
-	blockedBucket?: string;
 }
 
 export function ambientS3Blocker(
 	kind: AmbientKind,
-	enabled: boolean,
-	blockedBucket: string | undefined,
-	locations: readonly { bucket: string }[],
-	endpoint: string | undefined,
+	policy: AmbientS3Policy | undefined,
+	{
+		endpoint,
+		locations,
+	}: { endpoint: string | undefined; locations: readonly { bucket: string }[] },
 ): { field: string; reason: string } | undefined {
-	if (!enabled) {
+	const fields = AMBIENT_S3[kind];
+	if (!policy) {
 		return {
-			field: kind === 's3' ? 'auth' : 'storage.credentials',
-			reason: `Ambient credentials use the server’s AWS identity. Ask a deployment administrator to set ${OPT_IN[kind]}=true and restart the server. Alternatively, configure static credentials.`,
+			field: fields.auth,
+			reason: `Ambient credentials use the server’s AWS identity. Ask a deployment administrator to set ${fields.optIn}=true and restart the server. Alternatively, configure static credentials.`,
 		};
 	}
 	if (!isAmbientS3ServiceEndpoint(endpoint)) {
 		return {
-			field: kind === 's3' ? 'endpoint_url' : 'storage.endpoint',
+			field: fields.endpoint,
 			reason:
 				'Ambient SQL requires an HTTPS AWS S3 service endpoint, such as https://s3.us-east-1.amazonaws.com. Remove any bucket name from the endpoint. For custom storage endpoints, use static credentials.',
 		};
@@ -49,14 +64,14 @@ export function ambientS3Blocker(
 		)
 	) {
 		return {
-			field: kind === 's3' ? 'broker_read_locations' : 'storage.broker_read_locations',
+			field: fields.locations,
 			reason:
 				'Ambient SQL requires ordinary S3 bucket names in read locations. Access-point aliases and directory buckets are not supported.',
 		};
 	}
-	if (blockedBucket && locations.some(({ bucket }) => bucket === blockedBucket)) {
+	if (locations.some(({ bucket }) => bucket === policy.blockedBucket)) {
 		return {
-			field: kind === 's3' ? 'broker_read_locations' : 'storage.broker_read_locations',
+			field: fields.locations,
 			reason: 'Control-plane storage is not available through ambient credentials.',
 		};
 	}
@@ -85,18 +100,20 @@ function isAmbientS3ServiceEndpoint(value: string | undefined): boolean {
 	}
 }
 
+function policyFromEnv(env: Env, kind: AmbientKind): AmbientS3Policy | undefined {
+	if (!parseBool(env, AMBIENT_S3[kind].optIn)) return;
+	return { blockedBucket: env.MARIMOHUB_STORAGE_S3_BUCKET };
+}
+
 export function ambientS3FromEnv(env: Env, kind: AmbientKind): AmbientS3Access | undefined {
-	if (!parseBool(env, OPT_IN[kind])) return;
-	return {
-		credentials: defaultProvider(),
-		blockedBucket: env.MARIMOHUB_STORAGE_S3_BUCKET,
-	};
+	const policy = policyFromEnv(env, kind);
+	return policy && { ...policy, credentials: defaultProvider() };
 }
 
 export function ambientS3QueryGate(env: Env): IntegrationQueryGate {
-	const enabled = {
-		s3: parseBool(env, OPT_IN.s3),
-		iceberg_rest: parseBool(env, OPT_IN.iceberg_rest),
+	const policies = {
+		s3: policyFromEnv(env, 's3'),
+		iceberg_rest: policyFromEnv(env, 'iceberg_rest'),
 	};
 	return ({ kind, config }) => {
 		if (kind !== 'iceberg_rest' && kind !== 's3') return;
@@ -106,19 +123,16 @@ export function ambientS3QueryGate(env: Env): IntegrationQueryGate {
 		const auth = kind === 's3' ? storage.auth : storage.credentials;
 		if (asRecord(auth)?.method !== 'ambient') return;
 		const endpoint = kind === 's3' ? storage.endpoint_url : storage.endpoint;
-		const locations = storage.broker_read_locations ?? [];
-		const blocker = ambientS3Blocker(
-			kind,
-			enabled[kind],
-			env.MARIMOHUB_STORAGE_S3_BUCKET,
-			Array.isArray(locations)
+		const locations = storage.broker_read_locations;
+		const blocker = ambientS3Blocker(kind, policies[kind], {
+			endpoint: typeof endpoint === 'string' ? endpoint : undefined,
+			locations: Array.isArray(locations)
 				? locations.map((location) => {
 						const bucket = asRecord(location)?.bucket;
 						return { bucket: typeof bucket === 'string' ? bucket : '' };
 					})
-				: [{ bucket: '' }],
-			typeof endpoint === 'string' ? endpoint : undefined,
-		);
+				: [],
+		});
 		if (blocker)
 			return {
 				id: 'ambient-s3-access',

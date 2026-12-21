@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { AmbientS3Access } from './ambientS3';
 import type { DuckDBHttpAccess } from '@marimo-hub/core';
 import type { IcebergHttpBrokerTransport } from '@marimo-hub/duckdb-wasm-runtime/node';
 import { createDuckDBHttpSessionFactory } from './duckdbHttpBroker';
@@ -22,6 +23,8 @@ const KEYS = {
 	secretAccessKey: 'private-secret',
 	sessionToken: 'private-token',
 };
+const CREDENTIAL_ERROR =
+	'S3 credentials are unavailable or expired. Check the server AWS credential configuration.';
 const RESPONSE = { status: 200, headers: {}, body: new Uint8Array() };
 
 describe('ambient S3 broker boundaries', () => {
@@ -184,8 +187,7 @@ describe('ambient S3 broker boundaries', () => {
 			ambientS3: { credentials },
 		})(ACCESS, { expiresAtMs: NOW + 60_000 });
 		await expect(session.fetch({ url: URL, method: 'GET' })).rejects.toMatchObject({
-			message:
-				'S3 credentials are unavailable or expired. Check the server AWS credential configuration.',
+			message: CREDENTIAL_ERROR,
 		});
 		expect(transport).not.toHaveBeenCalled();
 		await expect(session.fetch({ url: URL, method: 'GET' })).resolves.toMatchObject({
@@ -280,7 +282,16 @@ describe('ambient S3 broker boundaries', () => {
 });
 
 const standalone = { ...ACCESS.storage, kind: 's3-object-store' } as const;
+const other = { ...standalone, locations: [{ bucket: 'warehouse', prefix: 'other' }] } as const;
 const lease = { expiresAtMs: NOW + 60_000 };
+
+function standaloneFactory(
+	credentials: AmbientS3Access['credentials'],
+	transport: IcebergHttpBrokerTransport,
+	now = () => NOW,
+) {
+	return createDuckDBHttpSessionFactory({ now, transport, standaloneAmbientS3: { credentials } });
+}
 
 describe('standalone ambient S3 SQL', () => {
 	it('does not borrow another integration kind’s opt-in or allow custom endpoints', () => {
@@ -319,16 +330,9 @@ describe('standalone ambient S3 SQL', () => {
 			status: 307,
 			headers: { location },
 		}));
-		const factory = createDuckDBHttpSessionFactory({
-			now: () => NOW,
-			transport,
-			standaloneAmbientS3: { credentials },
-		});
+		const factory = standaloneFactory(credentials, transport);
 		const first = factory(standalone, lease);
-		const second = factory(
-			{ ...standalone, locations: [{ bucket: 'warehouse', prefix: 'other' }] },
-			lease,
-		);
+		const second = factory(other, lease);
 		await expect(first.fetch({ url: URL, method: 'GET' })).rejects.toMatchObject({
 			code: 'target_denied',
 		});
@@ -344,16 +348,11 @@ describe('standalone ambient S3 SQL', () => {
 			.mockResolvedValueOnce(KEYS)
 			.mockRejectedValue(new Error(KEYS.sessionToken));
 		const transport = vi.fn<IcebergHttpBrokerTransport>(async () => RESPONSE);
-		const factory = createDuckDBHttpSessionFactory({
-			now: () => NOW,
-			transport,
-			standaloneAmbientS3: { credentials },
-		});
+		const factory = standaloneFactory(credentials, transport);
 		const ambient = factory(standalone, lease);
 		await ambient.fetch({ url: URL, method: 'HEAD' });
 		await expect(ambient.fetch({ url: URL, method: 'GET' })).rejects.toMatchObject({
-			message:
-				'S3 credentials are unavailable or expired. Check the server AWS credential configuration.',
+			message: CREDENTIAL_ERROR,
 		});
 		expect(transport).toHaveBeenCalledOnce();
 		ambient.close();
@@ -382,16 +381,9 @@ describe('standalone ambient S3 SQL', () => {
 			.mockResolvedValue({ ...KEYS, accessKeyId: 'NEXT', sessionToken: 'next-token' });
 		let clock = NOW;
 		const transport = vi.fn<IcebergHttpBrokerTransport>(async () => RESPONSE);
-		const factory = createDuckDBHttpSessionFactory({
-			now: () => clock,
-			transport,
-			standaloneAmbientS3: { credentials },
-		});
+		const factory = standaloneFactory(credentials, transport, () => clock);
 		const first = factory(standalone, lease);
-		const second = factory(
-			{ ...standalone, locations: [{ bucket: 'warehouse', prefix: 'other' }] },
-			lease,
-		);
+		const second = factory(other, lease);
 		await expect(second.fetch({ url: URL, method: 'GET' })).rejects.toMatchObject({
 			code: 'target_denied',
 		});
@@ -429,16 +421,11 @@ describe('standalone ambient S3 SQL', () => {
 			status: 403,
 			body: new TextEncoder().encode(KEYS.sessionToken),
 		}));
-		const session = createDuckDBHttpSessionFactory({
-			now: () => NOW,
-			transport,
-			standaloneAmbientS3: { credentials },
-		})(standalone, lease);
+		const session = standaloneFactory(credentials, transport)(standalone, lease);
 		const read = () => session.fetch({ url: URL, method: 'GET' });
 		for (let i = 0; i < 2; i++) {
 			await expect(read()).rejects.toMatchObject({
-				message:
-					'S3 credentials are unavailable or expired. Check the server AWS credential configuration.',
+				message: CREDENTIAL_ERROR,
 			});
 		}
 		expect(transport).not.toHaveBeenCalled();

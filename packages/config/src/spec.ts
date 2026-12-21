@@ -96,6 +96,9 @@ function containerNetworkVars(engine: 'Docker' | 'Podman'): ConfigVar[] {
 	];
 }
 
+const AMBIENT_S3_SCOPE =
+	'Requires an HTTPS AWS S3 service endpoint and ordinary buckets. Managers choose prefixes and can read any bucket the server identity can read except the control-plane bucket.';
+
 const OIDC_SESSION_TTL_RANGE = '300 to 2592000 seconds (30 days)';
 
 const AUTH_ALLOWED_EMAIL_DOMAINS: ConfigVar = {
@@ -2947,16 +2950,14 @@ See the [secret-source guide](./integration-secrets.md).`,
 					},
 					{
 						id: 'MARIMOHUB_DATA_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS',
-						name: 'Server ambient S3 SQL credentials',
-						description:
-							'Allows Iceberg REST SQL to use the server AWS credential chain. Project managers can read any bucket accessible to that identity except the control-plane bucket. Integration read prefixes apply, but managers choose them. Keep this off unless you intend to grant project managers access to that identity. Requires HTTPS AWS S3 service endpoints and ordinary bucket names. Does not enable standalone S3 SQL, project WIF, or named integration profiles.',
+						name: 'Server AWS credentials for Iceberg REST SQL',
+						description: `Allows Iceberg REST SQL to use the server AWS credential chain for S3. ${AMBIENT_S3_SCOPE}`,
 						default: 'false',
 					},
 					{
 						id: 'MARIMOHUB_S3_SQL_ALLOW_SERVER_AMBIENT_CREDENTIALS',
 						name: 'Server AWS credentials for standalone S3 SQL',
-						description:
-							'Allows standalone S3 SQL with ambient authentication to use the server AWS credential chain. Requires HTTPS AWS S3 service endpoints and ordinary buckets. Managers choose read prefixes and can grant themselves access to any bucket readable by that identity except the control-plane bucket. Independent of Iceberg SQL and object browsing.',
+						description: `Allows standalone S3 SQL to use the server AWS credential chain. ${AMBIENT_S3_SCOPE}`,
 						default: 'false',
 					},
 					{

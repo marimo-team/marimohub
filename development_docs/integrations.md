@@ -286,20 +286,14 @@ It keeps `iceberg-http` as a compatibility alias.
 The worker submits synchronous requests through fixed shared-memory buffers.
 The parent authorizes each target, injects credentials, checks DNS results, and pins the socket.
 
-The Iceberg integration supports explicit S3 prefixes, parent-owned OAuth2, Cloudflare R2, and
-bounded vended S3 routes. Generic vended routes must stay inside administrator-owned storage
-bounds.
+Iceberg supports explicit S3 prefixes, parent-owned OAuth2, and catalog-vended S3 routes.
+R2 uses a bearer token and a bound from the catalog URI. Other catalogs must stay within
+administrator-defined storage bounds. Unsupported preview configurations use the sandbox.
 
-R2 uses a bearer token and a bound from the catalog URI. The S3 integration supports exact Parquet,
-CSV, JSON, JSONL, and NDJSON object reads from configured prefixes. Unsupported authentication, storage, TLS,
-delegation, and runtime options use the sandbox executor. See
-[the DuckDB-Wasm Iceberg HTTP broker](./duckdb_wasm_iceberg_broker.md) for the security boundary and
-test procedure.
-
-Run SQL supports parent-owned OAuth2 and guarded S3 object queries. Ambient S3 signing requires
-a separate deployment opt-in for each integration kind. The query gate runs before
-secret resolution and again after resolved configuration is loaded, so a concurrent integration
-update cannot bypass it.
+Standalone S3 and Iceberg REST require separate opt-ins for ambient signing. The query gate
+runs before and after secret resolution to catch concurrent integration updates.
+See the [DuckDB-Wasm broker guide](./duckdb_wasm_iceberg_broker.md) for supported formats,
+access checks, and tests.
 
 The sandbox adapter renders only the selected integration. It uses
 `MARIMOHUB_DATA_PREVIEW_IMAGE` and injects applicable WIF credentials.
