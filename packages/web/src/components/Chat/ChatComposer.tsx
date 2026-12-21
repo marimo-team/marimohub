@@ -1,16 +1,27 @@
 import { useRef, useState } from 'react';
-import type { DraftFile } from '@/lib/chatFiles';
-import { AttachmentPreview } from './AttachmentPreview';
-import { attachmentLimitMessage, fileAccept, uploadDataUrl } from '@/lib/chatFiles';
 import type { RefObject } from 'react';
-import { Paperclip, ArrowUp, ListPlus, Notebook, Plus, Square } from 'lucide-react';
+import {
+	ArrowUp,
+	Blocks,
+	ChevronRight,
+	ListPlus,
+	Notebook,
+	Paperclip,
+	Plus,
+	Square,
+} from 'lucide-react';
 import { Button, DropdownMenu, IconButton } from '@/components/ui';
+import { attachmentLimitMessage, fileAccept, uploadDataUrl } from '@/lib/chatFiles';
+import type { DraftFile } from '@/lib/chatFiles';
 import { cn } from '@/lib/utils';
+import { AttachmentPreview } from './AttachmentPreview';
 
 export const MAX_MESSAGE_CHARACTERS = 8000;
 
 export function ChatComposer({
 	home,
+	addContextRef,
+	onOpenSkills,
 	attachments,
 	reading,
 	addFiles,
@@ -29,6 +40,8 @@ export function ChatComposer({
 	notebookDisabled,
 }: {
 	home: boolean;
+	addContextRef: RefObject<HTMLButtonElement | null>;
+	onOpenSkills: () => void;
 	attachments: DraftFile[];
 	reading: boolean;
 	addFiles: (files: File[]) => void;
@@ -152,19 +165,33 @@ export function ChatComposer({
 							<Paperclip className="size-4" />
 						</IconButton>
 						<DropdownMenu
+							triggerRef={addContextRef}
 							label="Add context"
 							placement="top start"
 							icon={<Plus className="size-5" aria-hidden />}
 							triggerClassName="size-8 shrink-0 rounded-full max-md:size-11"
-							isDisabled={notebookDisabled}
 							options={[
 								{
+									id: 'skills',
+									label: (
+										<>
+											Skills
+											<ChevronRight className="ml-auto size-4 text-muted-foreground" aria-hidden />
+										</>
+									),
+									icon: Blocks,
+								},
+								{
 									id: 'notebook',
+									isDisabled: notebookDisabled,
 									label: notebookOpen ? 'Hide notebook pane' : 'Open notebook beside chat',
 									icon: Notebook,
 								},
 							]}
-							onAction={onToggleNotebook}
+							onAction={(id) => {
+								if (id === 'skills') onOpenSkills();
+								if (id === 'notebook') onToggleNotebook();
+							}}
 						/>
 						{notebookTitle ? (
 							<Button

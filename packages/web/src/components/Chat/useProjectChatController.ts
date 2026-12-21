@@ -325,6 +325,7 @@ export function useProjectChatController(pid: string) {
 			})),
 		error,
 		composer,
+		transcript,
 		scroll,
 		historyOpen,
 		setHistoryOpen,

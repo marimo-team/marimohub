@@ -153,25 +153,31 @@ field for the model. Other OpenAI-compatible endpoints receive `max_tokens`.
 
 ### Chat skills
 
-Each turn combines [project and org instructions and skills](./surfaces.md#shared-instructions-and-skills)
+Choose **+ (Add context) → Skills** to browse by source or search names and
+visible descriptions across all sources. **Recently used** lists up to three
+distinct skills the assistant successfully loaded in this conversation.
+Open a result to see its source, scope and any instructions you can read.
+Browsing does not run skills or change shared settings.
+
+Each turn combines [project and org skills](./surfaces.md#shared-instructions-and-skills)
 with [deployment skills](#ship-deployment-skills-with-your-images). The model sees
-each skill name and optional YAML description and can load the full `SKILL.md`
-with `load_agent_skill`. **Keep secrets out of skill files.** The model can use
-a skill even when you cannot read its instructions directly. Deployment rules and
-tool permissions still apply. Claude Code and OpenCode settings apply only to sandbox agents.
+names and optional YAML descriptions. It can load the full `SKILL.md` with
+`load_agent_skill` even when you cannot read it directly. **Keep secrets out of
+skill files.** Deployment rules and tool permissions still apply. Claude Code and
+OpenCode settings apply only to sandbox agents.
 
-`GET /api/v1/projects/{pid}/chat-skills` lists the same skills with their sources,
-revisions, runtime requirements and access flags. The catalog omits bodies and
-sandbox paths. It returns `null` for missing or potentially sensitive descriptions
-and for every skill you cannot read. Duplicate names block the catalog and the
-turn until you rename or disable a conflicting source.
+`GET /api/v1/projects/{pid}/chat-skills` lists sources, revisions, runtime
+requirements and access flags. It omits instructions and sandbox paths.
+Missing, potentially sensitive and restricted descriptions return `null`.
+Duplicate names block both the catalog and chat turns until you rename or
+disable a conflicting source.
 
-When `access.can_read` is true, use the returned `ref` with
-`GET /api/v1/projects/{pid}/chat-skills/{ref}` to read the current instructions.
-The server rechecks your permissions and clearance after loading integrations.
-Project members can read project skills, project managers can also read inherited
-skills, and super admins can read deployment skills. Token grants can further
-restrict access. Chat cannot edit skills.
+When `access.can_read` is true, pass the returned `ref` to
+`GET /api/v1/projects/{pid}/chat-skills/{ref}` for current instructions.
+The server rechecks permissions and clearance after loading integrations.
+Project members can read project skills, project managers can also read
+inherited skills, and super admins can read deployment skills. Token grants
+can further restrict access. Chat cannot edit skills.
 
 ### Ship deployment skills with your images
 

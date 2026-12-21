@@ -83,14 +83,36 @@ function streamUrl(pid: string, cid: string): string {
 	);
 }
 
+function skillQuery(pid: string, ...parts: (string | boolean)[]) {
+	return {
+		queryKey: [...projectKeys.integrations(pid), 'chat-skills', ...parts] as const,
+		staleTime: 0,
+		gcTime: 0,
+	};
+}
+
 export function useChatSkills(pid: string, options: { enabled?: boolean } = {}) {
 	return useQuery({
-		queryKey: [...projectKeys.integrations(pid), 'chat-skills'],
+		...skillQuery(pid),
 		enabled: options.enabled ?? true,
 		queryFn: ({ signal }) =>
 			apiData(
 				apiClient.GET('/api/v1/projects/{pid}/chat-skills', {
 					params: { path: { pid } },
+					signal,
+				}),
+			),
+	});
+}
+
+export function useChatSkill(pid: string, { ref, revision, access }: ChatSkillSummary) {
+	return useQuery({
+		...skillQuery(pid, ref, revision, access.can_read),
+		enabled: access.can_read,
+		queryFn: ({ signal }) =>
+			apiData(
+				apiClient.GET('/api/v1/projects/{pid}/chat-skills/{ref}', {
+					params: { path: { pid, ref } },
 					signal,
 				}),
 			),

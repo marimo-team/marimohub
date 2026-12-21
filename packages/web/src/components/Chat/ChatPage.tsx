@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { PanelLeft, Plus, ShieldCheck } from 'lucide-react';
 import { Navigate, useParams } from 'react-router-dom';
 import { Button, ConfirmDialog } from '@/components/ui';
@@ -7,6 +8,7 @@ import { ChatMessages } from './ChatMessages';
 import { ChatEmptyState } from './ChatEmptyState';
 import { ContinuationControls } from './ContinuationControls';
 import { ChatComposer } from './ChatComposer';
+import { SkillPicker } from './SkillPicker';
 import { ConversationSidebar } from './ConversationSidebar';
 import { ChatProgress } from './ToolActivity';
 import { PermissionsDialog } from './PermissionsDialog';
@@ -18,12 +20,23 @@ import { useProjectChatController } from './useProjectChatController';
 function ProjectChat({ pid }: { pid: string }) {
 	const c = useProjectChatController(pid);
 	const rate = useRateMessage(pid);
+	const [skillsOpen, setSkillsOpen] = useState(false);
+	const addContext = useRef<HTMLButtonElement>(null);
+	const closeSkills = () => {
+		setSkillsOpen(false);
+		// Loading an empty conversation replaces the trigger React Aria would restore.
+		requestAnimationFrame(() => {
+			if (document.activeElement === document.body) addContext.current?.focus();
+		});
+	};
 	const cid = c.cid;
 	if (c.capabilities && !c.capabilities.chat.available)
 		return <Navigate to={`/projects/${encodeURIComponent(pid)}`} replace />;
 	const composerElement = (
 		<ChatComposer
 			home={c.home}
+			addContextRef={addContext}
+			onOpenSkills={() => setSkillsOpen(true)}
 			attachments={c.attachments}
 			reading={c.reading}
 			addFiles={(files) => void c.addFiles(files)}
@@ -50,6 +63,7 @@ function ProjectChat({ pid }: { pid: string }) {
 	return (
 		<section className="m-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card sm:m-3">
 			<PageTitle>Chat</PageTitle>
+			{skillsOpen && <SkillPicker pid={pid} transcript={c.transcript} onClose={closeSkills} />}
 			{c.permissionsOpen && (
 				<PermissionsDialog pid={pid} onClose={() => c.setPermissionsOpen(false)} />
 			)}
