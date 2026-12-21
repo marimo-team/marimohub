@@ -1,12 +1,12 @@
 import type { ChatTrace } from './tracing';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { dynamicTool, jsonSchema } from 'ai';
-import type { ToolSet, UIMessageChunk } from 'ai';
+import type { RuntimeTool } from './runtime';
+import type { UIMessageChunk } from 'ai';
 import { z } from 'zod';
 import { CHAT_LIMITS } from '@marimo-hub/core/chat';
 import type { ConversationPermission, TurnContext } from '@marimo-hub/core/chat';
-import { deadlineSignal, NotebookId } from '@marimo-hub/core';
+import { deadlineSignal, NotebookId, withAbortSignal } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, Project } from '@marimo-hub/core';
 import { ForbiddenError } from '@marimo-hub/core/errors';
 import type { ResolvedApiDeps } from '../context';
@@ -77,7 +77,7 @@ export interface ToolSession {
 	state: ToolSessionState;
 	discoverExternal(signal: AbortSignal, hasSkills: boolean): Promise<string[]>;
 	authorizeCall(signal: AbortSignal): Promise<ResolvedApiDeps>;
-	buildTools(input: BuildToolsInput): ToolSet;
+	buildTools(input: BuildToolsInput): Record<string, RuntimeTool>;
 	close(): Promise<void>;
 }
 
@@ -278,60 +278,77 @@ export async function openToolSession(
 							message: `${oversized.label} exceeds the ${oversized.limit} characters a user can review before approving. Split the change into smaller steps.`,
 						};
 					}
+					// Adapter call IDs can repeat across steps. A later result must never resolve an earlier write.
+					const checkpointId = crypto.randomUUID();
 					// Only a mutating call can leave the project in an unknown state; a
 					// read-only call that never returns is simply repeated next time.
 					if (!definition.readOnly)
-						await turn.checkpoint({ type: 'tool_started', id: toolCallId, name: definition.name });
+						await turn.checkpoint({
+							type: 'tool_started',
+							id: checkpointId,
+							name: definition.name,
+						});
 					const complete = (result: string, outcome: 'known' | 'uncertain') =>
 						turn.checkpoint({
 							type: 'tool_completed',
-							id: toolCallId,
+							id: checkpointId,
 							name: definition.name,
 							result: result.slice(0, 4000),
 							outcome,
 						});
-					const decision = await checkPermission(
-						{
-							deps,
-							principal,
-							project,
-							conversationId,
-							toolCallId,
-							canPrompt,
-							tool: definition,
-							signal,
-							record: (permission: ConversationPermission) => {
-								emit({ type: 'data-permission', id: permission.id, data: permission });
-								return Promise.resolve();
-							},
-						},
-						args,
-					);
-					if (!decision.allowed) {
-						state.calls--;
-						const output = { permission: decision.status, message: decision.message };
-						await complete(JSON.stringify(output), 'known');
-						return output;
-					}
-					const callDeps = await authorizeCall(signal);
+					let opening: Promise<ToolConnection> | undefined;
 					let connection: ToolConnection;
 					try {
-						connection = definition.connectRemote
-							? await definition.connectRemote(deadlineSignal(timeoutMs, signal), authorizeCall)
-							: await connect(callDeps);
+						const decision = await checkPermission(
+							{
+								deps,
+								principal,
+								project,
+								conversationId,
+								toolCallId,
+								canPrompt,
+								tool: definition,
+								signal,
+								record: (permission: ConversationPermission) => {
+									emit({ type: 'data-permission', id: permission.id, data: permission });
+									return Promise.resolve();
+								},
+							},
+							args,
+						);
+						if (!decision.allowed) {
+							state.calls--;
+							const output = { permission: decision.status, message: decision.message };
+							await complete(JSON.stringify(output), 'known');
+							return output;
+						}
+						const callDeps = await authorizeCall(signal);
+						opening = definition.connectRemote
+							? definition.connectRemote(deadlineSignal(timeoutMs, signal), authorizeCall)
+							: connect(callDeps);
+						connection = await withAbortSignal(opening, signal);
+						signal.throwIfAborted();
 					} catch (error) {
-						if (signal.aborted) throw error;
-						// Connection setup failed before tools/call.
+						if (signal.aborted) {
+							void opening?.then((late) => late.disconnect()).catch(() => {});
+							if (!definition.readOnly)
+								await complete('The call was cancelled before dispatch.', 'known');
+							throw error;
+						}
+						if (!opening) throw error;
 						await complete('The tool server could not be started.', 'known');
 						throw new Error('TOOL_FAILED: The tool could not start. Nothing changed.');
 					}
 					let reply: Awaited<ReturnType<Client['callTool']>>;
 					const finishTool = telemetry?.tool(definition.name, toolCallId, scoped);
 					try {
-						reply = await connection.client.callTool(
-							{ name: definition.external?.tool ?? definition.name, arguments: scoped },
-							undefined,
-							{ signal, timeout: timeoutMs },
+						reply = await withAbortSignal(
+							connection.client.callTool(
+								{ name: definition.external?.tool ?? definition.name, arguments: scoped },
+								undefined,
+								{ signal, timeout: timeoutMs },
+							),
+							signal,
 						);
 						connection.checkReply?.(reply);
 					} catch (error) {
@@ -347,7 +364,7 @@ export async function openToolSession(
 						);
 					} finally {
 						// The outcome is already settled; a failed teardown must not replace it.
-						await connection.disconnect().catch(() => {});
+						await withAbortSignal(connection.disconnect(), signal).catch(() => {});
 					}
 					const content = z.array(z.looseObject({ type: z.string() })).parse(reply.content ?? []);
 					const structured = z.record(z.string(), z.unknown()).safeParse(reply.structuredContent);
@@ -371,6 +388,7 @@ export async function openToolSession(
 					}
 					await complete(JSON.stringify(redactSecrets(output)), 'known');
 					if (
+						!signal.aborted &&
 						definition.name === 'create_notebook' &&
 						output.launched === true &&
 						onNotebookCreated
@@ -384,14 +402,16 @@ export async function openToolSession(
 				return Object.fromEntries(
 					definitions.map((definition) => [
 						definition.name,
-						dynamicTool({
+						{
+							source: definition.external ? 'external' : 'hub',
+							readOnly: definition.readOnly,
 							description: definition.description,
-							inputSchema: jsonSchema(definition.inputSchema as Parameters<typeof jsonSchema>[0]),
-							execute: (input, { toolCallId }) =>
+							inputSchema: definition.inputSchema,
+							execute: (input, toolCallId) =>
 								definition.readOnly
 									? run(definition, toolCallId, input)
 									: serialize(() => run(definition, toolCallId, input)),
-						}),
+						} satisfies RuntimeTool,
 					]),
 				);
 			},

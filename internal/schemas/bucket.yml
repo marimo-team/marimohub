@@ -6130,6 +6130,36 @@ components:
                 required:
                   - id
                   - name
+            selections:
+              type: object
+              properties:
+                skills:
+                  readOnly: true
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      name:
+                        type: string
+                      ref:
+                        type: string
+                      revision:
+                        type: string
+                    required:
+                      - name
+                repositories:
+                  readOnly: true
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      repository:
+                        type: string
+                      ref:
+                        type: string
+                    required:
+                      - repository
+                      - ref
           required:
             - status
             - task

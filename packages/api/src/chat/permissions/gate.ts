@@ -4,6 +4,7 @@ import {
 	ConversationService,
 } from '@marimo-hub/core/chat';
 import type { ConversationPermission, PermissionStatus } from '@marimo-hub/core/chat';
+import { withAbortSignal } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, Project } from '@marimo-hub/core';
 import type { ApiDeps } from '../../context';
 import { DEFAULT_CHAT_CONFIG } from '../../context';
@@ -50,7 +51,10 @@ export async function checkPermission(
 	ctx: GateContext,
 	input: Record<string, unknown>,
 ): Promise<GateDecision> {
-	const consentInput = ctx.tool.consentInput ? await ctx.tool.consentInput(input) : input;
+	ctx.signal?.throwIfAborted();
+	const consentInput = ctx.tool.consentInput
+		? await withAbortSignal(ctx.tool.consentInput(input), ctx.signal)
+		: input;
 	const request = permissionRequest(ctx.tool, consentInput);
 	if (!request) return { allowed: true };
 	const timeoutMs =
@@ -64,10 +68,14 @@ export async function checkPermission(
 		expires_at: new Date(Date.now() + timeoutMs).toISOString(),
 	});
 	const store = new ChatPermissionStore(ctx.deps.bucket);
-	if (
+	const remembered =
 		request.can_remember &&
-		(await store.find(ctx.project.id, ctx.principal.id, request.kind, request.scope.key))
-	) {
+		(await withAbortSignal(
+			store.find(ctx.project.id, ctx.principal.id, request.kind, request.scope.key),
+			ctx.signal,
+		));
+	ctx.signal?.throwIfAborted();
+	if (remembered) {
 		await ctx.record({ ...permission, status: 'remembered' });
 		return { allowed: true };
 	}
@@ -98,12 +106,15 @@ export async function checkPermission(
 			await assertChatPrincipalCurrent(ctx.deps, ctx.principal, ctx.signal);
 			const remember = decision === 'always' && request.can_remember;
 			if (remember)
-				await store.grant(ctx.project.id, ctx.principal.id, {
-					kind: request.kind,
-					scope_key: request.scope.key,
-					scope_label: request.scope.label,
-					action: request.action,
-				});
+				await withAbortSignal(
+					store.grant(ctx.project.id, ctx.principal.id, {
+						kind: request.kind,
+						scope_key: request.scope.key,
+						scope_label: request.scope.label,
+						action: request.action,
+					}),
+					ctx.signal,
+				);
 			permission = { ...permission, status: remember ? 'remembered' : 'allowed' };
 			await ctx.record(permission);
 			return { allowed: true };

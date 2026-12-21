@@ -1,4 +1,5 @@
 import { DuplicateAgentSkillError, resolveChatSkills, withAbortSignal } from '@marimo-hub/core';
+import type { IntegrationSkill, DeploymentSkill } from '@marimo-hub/core';
 import {
 	ForbiddenError,
 	NotFoundError,
@@ -10,6 +11,7 @@ import { withRequestMemo } from '../requestMemo';
 import { assertProjectActionOn, authorizationService, canDeploymentAction } from '../shared';
 import { authorizeConversation } from './access';
 import type { ConversationOperationContext } from './access';
+import type { SkillReference, SkillSelection } from './runtime';
 import { redactPreviewText } from './toolPreview';
 
 export async function loadChatAgentContext({
@@ -33,6 +35,16 @@ async function authorizeCatalog(input: ConversationOperationContext) {
 	const project = await authorizeConversation(input);
 	await assertProjectActionOn(project, input.principal, 'integration.read', input.deps);
 	return project;
+}
+
+function chatSkillRef(skill: IntegrationSkill | DeploymentSkill) {
+	return 'integration' in skill
+		? `${skill.integration.scope}:${skill.integration.id}:${skill.name}`
+		: `deployment:${skill.name}`;
+}
+
+async function chatSkillRevision(skill: IntegrationSkill | DeploymentSkill) {
+	return 'integration' in skill ? String(skill.integration.version) : sha256Hex(skill.content);
 }
 
 async function authorizedSkills(input: ConversationOperationContext) {
@@ -67,7 +79,7 @@ async function authorizedSkills(input: ConversationOperationContext) {
 			skill,
 			integration,
 			scope,
-			ref: integration ? `${scope}:${integration.id}:${skill.name}` : `deployment:${skill.name}`,
+			ref: chatSkillRef(skill),
 			access: { ...access[scope], chat_writable: false },
 		};
 	});
@@ -77,6 +89,38 @@ function summaryDescription(description?: string) {
 	// Partial redaction can leave values from quoted arguments or assignments behind.
 	if (!description || /[=$\\/]|--|(?:^|\s)-\w|\b\w+_\w+\s*:/.test(description)) return null;
 	return redactPreviewText(description) === description ? description : null;
+}
+
+export async function runtimeSkillReferences(
+	skills: ReturnType<typeof resolveChatSkills>,
+	selections: readonly SkillSelection[] = [],
+): Promise<SkillReference[]> {
+	const references = await Promise.all(
+		Array.from(skills.values(), async (skill) => {
+			const revision = await chatSkillRevision(skill);
+			return {
+				name: skill.name,
+				description: summaryDescription(skill.description) ?? undefined,
+				directory: 'directory' in skill ? skill.directory : undefined,
+				revision,
+				cacheKey: await sha256Hex(JSON.stringify([chatSkillRef(skill), revision])),
+			};
+		}),
+	);
+	if (selections.length === 0) return references;
+	const revisions = new Map(references.map(({ name, revision }) => [name, revision]));
+	for (const { name, ref, revision } of selections) {
+		const skill = skills.get(name);
+		// Integration versions are local to one source. Deployment revisions hash the body.
+		const needsRef = skill && 'integration' in skill && revision !== undefined;
+		if (
+			!skill ||
+			((needsRef || ref !== undefined) && ref !== chatSkillRef(skill)) ||
+			(revision !== undefined && revision !== revisions.get(name))
+		)
+			throw new ValidationError('A selected skill is unavailable or has changed. Select it again.');
+	}
+	return references;
 }
 
 async function summarize({
@@ -94,7 +138,7 @@ async function summarize({
 		source: integration
 			? { kind: 'agent_context' as const, id: integration.id, name: integration.name }
 			: { kind: 'deployment' as const },
-		revision: integration ? String(integration.version) : await sha256Hex(skill.content),
+		revision: await chatSkillRevision(skill),
 		access,
 		runtime_requirements: integration ? [] : ['sandbox_directory' as const],
 	};
