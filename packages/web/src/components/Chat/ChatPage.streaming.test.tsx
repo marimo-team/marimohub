@@ -315,8 +315,10 @@ describe('ChatPage', () => {
 			await user.type(textbox(), 'Newer draft');
 			await user.click(approve);
 			await waitFor(() =>
-				expect(writes.at(-1)?.body).toEqual({
-					decision: { action: 'approve', review_id: 'proposal' },
+				expect(writes.at(-1)).toEqual({
+					method: 'POST',
+					path: '/api/v1/projects/sales/conversations/conversation-1/permissions/permission/skill-review',
+					body: { action: 'approve', review_id: 'proposal' },
 				}),
 			);
 			await act(async () => hold.resolve());

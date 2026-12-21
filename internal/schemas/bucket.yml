@@ -6376,12 +6376,30 @@ components:
                 format: uuid
                 pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
               decision:
+                type: string
+                enum:
+                  - allow
+                  - always
+                  - deny
+            required:
+              - turn_id
+              - request_id
+              - decision
+        skill_decisions:
+          maxItems: 24
+          type: array
+          items:
+            type: object
+            properties:
+              turn_id:
+                type: string
+                pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+              request_id:
+                type: string
+                format: uuid
+                pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+              answer:
                 anyOf:
-                  - type: string
-                    enum:
-                      - allow
-                      - always
-                      - deny
                   - type: object
                     properties:
                       action:
@@ -6424,7 +6442,7 @@ components:
             required:
               - turn_id
               - request_id
-              - decision
+              - answer
         deleted_at:
           type: string
           format: date-time

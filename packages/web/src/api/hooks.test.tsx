@@ -33,7 +33,7 @@ import {
 	useUserSearchQuery,
 	useVersionQuery,
 } from './hooks';
-import { useChatSkills } from './conversations';
+import { useChatSkills, useDecidePermission } from './conversations';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, waitFor } from '@testing-library/react';
 import { toast } from 'sonner';
@@ -805,6 +805,27 @@ describe('admin diagnostic mutation toast suppression', () => {
 			suppressErrorToast: true,
 		});
 	});
+});
+
+it('sends only reviewed changes to the skill review endpoint', async () => {
+	const fetchMock = stubFetch(async () => jsonOk({ accepted: true }));
+	const { result } = renderHookWithClient(() => useDecidePermission(PID));
+	const path = `/api/v1/projects/${PID}/conversations/chat/permissions/request`;
+	const review_id = crypto.randomUUID();
+	const decisions = [
+		'allow',
+		{ action: 'edit', review_id, content: '  New guide\r\n' },
+		{ action: 'approve', review_id },
+		{ action: 'reject', review_id },
+	] as const;
+	for (const [index, decision] of decisions.entries()) {
+		await act(async () => {
+			await result.current.mutateAsync({ cid: 'chat', rid: 'request', decision });
+		});
+		const request = requestOf(fetchMock, index);
+		expect(requestUrl(request)).toBe(index === 0 ? path : `${path}/skill-review`);
+		expect(await request.json()).toEqual(index === 0 ? { decision } : decision);
+	}
 });
 
 it.each(['org' as const, { pid: PID }])(

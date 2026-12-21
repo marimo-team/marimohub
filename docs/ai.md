@@ -242,7 +242,7 @@ The catalog’s `runtime_warnings` flag assets that require a sandbox and
 imported scripts that cannot run. A `script_execution` requirement grants
 no permission.
 
-When `access.chat_writable` is true, ask Chat to update an existing project skill.
+Chat can propose changes to existing project skills with `access.chat_writable`.
 The `propose_skill_update` tool requires an [opted-in integration](./integrations.md#chat-updates)
 and permission to read and manage it. Org and deployment skills are read-only in Chat.
 
@@ -250,6 +250,12 @@ Check the source, reason, and full `SKILL.md` diff (up to 64 KiB per file).
 The change affects everyone in the project. Choose **Reject**, **Edit**, or
 **Approve update**. After editing, select **Review changes** to see the new diff.
 Approval applies once to the exact text shown. Editing keeps the original deadline.
+
+API clients answer a skill review with
+`POST /api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}/skill-review`.
+Send the current `review_id` and an `action` of `approve`, `reject`, or `edit`.
+For `edit`, include the full replacement `content` and review the new diff before
+approving its new `review_id`. Ordinary permission decisions cannot answer a skill review.
 
 Chat rechecks access, opt-in, and the integration revision before saving. If the
 skill changes or disappears, request a fresh proposal. Stopping before publication

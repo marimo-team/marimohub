@@ -58,8 +58,10 @@ export const ConversationPermissionSchema = z.object({
 });
 export type ConversationPermission = z.infer<typeof ConversationPermissionSchema>;
 
-export const PermissionDecisionSchema = z.union([
-	z.enum(['allow', 'always', 'deny']),
+export const PermissionDecisionSchema = z.enum(['allow', 'always', 'deny']);
+export type PermissionDecision = z.infer<typeof PermissionDecisionSchema>;
+
+export const SkillReviewDecisionSchema = z.union([
 	z.strictObject({ action: z.enum(['approve', 'reject']), review_id: z.uuid() }),
 	z.strictObject({
 		action: z.literal('edit'),
@@ -67,7 +69,7 @@ export const PermissionDecisionSchema = z.union([
 		content: skillUpdateInput.shape.content,
 	}),
 ]);
-export type PermissionDecision = z.infer<typeof PermissionDecisionSchema>;
+export type ConsentDecision = PermissionDecision | z.infer<typeof SkillReviewDecisionSchema>;
 
 // Parts mirror the AI SDK UI message parts so the client renders stored and
 // streamed messages through one code path. Tool input and output hold redacted
@@ -295,6 +297,8 @@ export const ConversationSelectionsSchema = z.object({
 });
 export type ConversationSelections = z.infer<typeof ConversationSelectionsSchema>;
 
+const DecisionKey = z.object({ turn_id: ConversationIdSchema, request_id: z.uuid() });
+
 export const StoredConversationSchema = ConversationSchema.extend({
 	pending: ConversationPendingSchema.extend({
 		loaded_skills: ConversationMessageMetadataSchema.shape.loaded_skills,
@@ -307,11 +311,13 @@ export const StoredConversationSchema = ConversationSchema.extend({
 	auto_title: z.boolean().optional(),
 	/** Consent decisions for the active turn only; cleared on claim and on finish. */
 	permission_decisions: z
+		.array(DecisionKey.extend({ decision: PermissionDecisionSchema }))
+		.max(CHAT_LIMITS.toolCallsPerTurn)
+		.optional(),
+	skill_decisions: z
 		.array(
-			z.object({
-				turn_id: ConversationIdSchema,
-				request_id: z.uuid(),
-				decision: PermissionDecisionSchema,
+			DecisionKey.extend({
+				answer: SkillReviewDecisionSchema,
 				publication: z.enum(['publishing', 'settled']).optional(),
 			}),
 		)

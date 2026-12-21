@@ -8,6 +8,7 @@ import {
 	ConversationIdSchema,
 	ConversationSchema,
 	ConversationSummarySchema,
+	SkillReviewDecisionSchema,
 } from '@marimo-hub/core/chat';
 import {
 	createConversation,
@@ -491,6 +492,18 @@ app.openapi(
 	async (c) => ok(c, await dismissContinuation({ ...context(c), ...c.req.valid('param') })),
 );
 
+const permissionParams = Params.extend({ rid: z.uuid() });
+const decisionResponses = {
+	200: jsonContent(
+		z.object({
+			success: z.literal(true),
+			data: z.object({ accepted: z.boolean(), reason: z.literal('closed').optional() }),
+		}),
+		'Permission decision outcome',
+	),
+	...errorResponses(400, 401, 403, 404, 422),
+};
+
 app.openapi(
 	createRoute({
 		method: 'post',
@@ -499,19 +512,29 @@ app.openapi(
 		'x-cli-hidden': true,
 		tags: TAGS,
 		summary: 'Answer a tool consent request',
+		description: 'Skill updates require a separate skill review.',
+		request: { params: permissionParams, body: jsonBody(PermissionDecisionBody) },
+		responses: decisionResponses,
+	}),
+	async (c) =>
+		ok(
+			c,
+			await decidePermission({ ...context(c), ...c.req.valid('param'), ...c.req.valid('json') }),
+		),
+);
+
+app.openapi(
+	createRoute({
+		method: 'post',
+		path: '/projects/{pid}/conversations/{cid}/permissions/{rid}/skill-review',
+		operationId: 'conversations.permissions.reviewSkill',
+		'x-cli-hidden': true,
+		tags: TAGS,
+		summary: 'Approve, reject, or edit a proposed skill update',
 		description:
-			'For skill updates, send the current review_id and an action of approve, reject or edit. An edit requires the complete replacement content and returns a new review in the conversation. Generic decisions cannot approve skill updates.',
-		request: { params: Params.extend({ rid: z.uuid() }), body: jsonBody(PermissionDecisionBody) },
-		responses: {
-			200: jsonContent(
-				z.object({
-					success: z.literal(true),
-					data: z.object({ accepted: z.boolean(), reason: z.literal('closed').optional() }),
-				}),
-				'Permission decision outcome',
-			),
-			...errorResponses(400, 401, 403, 404, 422),
-		},
+			'Use the current review_id. An edit requires the complete replacement content and creates a new diff for approval.',
+		request: { params: permissionParams, body: jsonBody(SkillReviewDecisionSchema) },
+		responses: decisionResponses,
 	}),
 	async (c) =>
 		ok(
@@ -519,7 +542,7 @@ app.openapi(
 			await decidePermission({
 				...context(c),
 				...c.req.valid('param'),
-				...c.req.valid('json'),
+				decision: c.req.valid('json'),
 			}),
 		),
 );

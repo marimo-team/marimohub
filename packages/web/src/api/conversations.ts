@@ -6,7 +6,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { Chat, useChat } from '@ai-sdk/react';
 import { APICallError, DefaultChatTransport } from 'ai';
 import type { UIMessage } from 'ai';
-import type { components, paths } from '@marimo-hub/client';
+import type { components, operations, paths } from '@marimo-hub/client';
 import { projectPath } from './request';
 import type { ChatDraft } from '@/lib/chatFiles';
 import { uploadDataUrl } from '@/lib/chatFiles';
@@ -29,7 +29,8 @@ export type ChatSkillSummary = components['schemas']['ChatSkillSummary'];
 export type ChatPermissionGrant =
 	paths['/api/v1/projects/{pid}/chat-permissions']['get']['responses'][200]['content']['application/json']['data']['grants'][number];
 export type PermissionDecision =
-	paths['/api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}']['post']['requestBody']['content']['application/json']['decision'];
+	| operations['conversations.permissions.decide']['requestBody']['content']['application/json']['decision']
+	| operations['conversations.permissions.reviewSkill']['requestBody']['content']['application/json'];
 
 /** Stored parts already use the AI SDK part shapes, so one message type serves both. */
 export type ChatUIMessage = UIMessage<
@@ -314,13 +315,16 @@ export function useDismissContinuation(pid: string) {
 export function useDecidePermission(pid: string) {
 	const client = useQueryClient();
 	return useMutation({
-		mutationFn: (input: { cid: string; rid: string; decision: PermissionDecision }) =>
-			apiData(
-				apiClient.POST('/api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}', {
-					params: { path: { pid, cid: input.cid, rid: input.rid } },
-					body: { decision: input.decision },
-				}),
-			),
+		mutationFn: (input: { cid: string; rid: string; decision: PermissionDecision }) => {
+			const { cid, rid, decision } = input;
+			const params = { path: { pid, cid, rid } };
+			const path = '/api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}';
+			return apiData(
+				typeof decision === 'string'
+					? apiClient.POST(path, { params, body: { decision } })
+					: apiClient.POST(`${path}/skill-review`, { params, body: decision }),
+			);
+		},
 		onSuccess: (_result, input) => {
 			refreshConversation(client, pid, input.cid);
 			if (input.decision === 'always')
