@@ -16,7 +16,7 @@ export async function waitForSqlEditor() {
 	await waitFor(() => expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled(), {
 		timeout: 5000,
 	});
-	return document.querySelector('.cm-content');
+	return document.querySelector<HTMLElement>('.cm-content');
 }
 
 const icebergKind: IntegrationKind = {
@@ -110,6 +110,9 @@ function makeFetch({
 	capability = { metadata: true, preview: false },
 	querySurface,
 	queryFailure,
+	inspectFile,
+	generateFailure,
+	generateFileSql,
 	querySchemaFailure,
 	objectsAvailable = true,
 	queryEnabled = querySurface !== undefined,
@@ -155,6 +158,9 @@ function makeFetch({
 	querySurface?: { available: boolean; reason?: string };
 	queryEnabled?: boolean;
 	queryFailure?: string;
+	inspectFile?: () => Promise<Response>;
+	generateFailure?: string;
+	generateFileSql?: () => Promise<Response>;
 	querySchemaFailure?: string;
 	objectsAvailable?: boolean;
 	aiQueryEnabled?: boolean;
@@ -190,6 +196,23 @@ function makeFetch({
 			if (notebookFailure) return failed(notebookFailure);
 			const body = asRecord(JSON.parse(String(init?.body)));
 			return ok({ id: 'nb_1', project_id: PID, title: body?.title });
+		}
+		if (method === 'POST' && url.endsWith('/browse/query/inspect')) {
+			if (inspectFile) return inspectFile();
+			return ok({
+				columns: [
+					{ name: 'Order "Total"', type: 'DOUBLE' },
+					{ name: 'select', type: 'BIGINT' },
+				],
+				etag: '"etag"',
+				expires_at: Date.now() + 300000,
+				inspection: aiQueryEnabled ? 'inspected' : undefined,
+			});
+		}
+		if (method === 'POST' && url.endsWith('/browse/query/generate')) {
+			if (generateFileSql) return generateFileSql();
+			if (generateFailure) return failed(generateFailure);
+			return ok({ sql: 'SELECT 7' });
 		}
 		if (method === 'POST' && url.endsWith('/browse/query') && queryFailure)
 			return failed(queryFailure);

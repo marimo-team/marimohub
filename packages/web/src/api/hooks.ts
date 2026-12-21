@@ -1328,7 +1328,12 @@ export function useRunDataQuery(projectId: string, integrationId: string) {
 
 export function useGenerateDataQuerySql(projectId: string, integrationId: string) {
 	return useApiMutation(
-		(body: { mode: 'generate' | 'revise'; instruction: string; sql?: string }) =>
+		(body: {
+			mode: 'generate' | 'revise';
+			instruction: string;
+			sql?: string;
+			inspection?: string;
+		}) =>
 			apiData(
 				apiClient.POST('/api/v1/projects/{pid}/integrations/{iid}/browse/query/generate', {
 					params: { path: browsePath(projectId, integrationId) },

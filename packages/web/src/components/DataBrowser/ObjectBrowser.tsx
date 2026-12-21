@@ -1,3 +1,4 @@
+import { S3SelectionAction } from './S3SelectionAction';
 import { useQueryClient } from '@tanstack/react-query';
 import { ObjectUploadButton } from './ObjectUploadButton';
 import { formatBytes } from '@/lib/formatBytes';
@@ -455,7 +456,15 @@ function renderObjectBrowser(state: ReturnType<typeof useObjectBrowserState>) {
 							)}
 						</nav>
 						{selectedKeys.size > 0 && (
-							<div className="flex items-center gap-2">
+							<div className="flex flex-wrap items-center gap-2">
+								{state.onOpenSql && uriScheme === 's3' && selectedKeys.size > 1 && (
+									<S3SelectionAction
+										bucket={bucket}
+										keys={[...selectedKeys]}
+										versionId={versionId}
+										onSelect={state.onOpenSql}
+									/>
+								)}
 								<span className="text-xs text-muted-foreground">{selectedKeys.size} selected</span>
 								<Button size="sm" onPress={copySelectedUris}>
 									<Copy className="size-3.5" aria-hidden />
@@ -882,7 +891,7 @@ function ObjectDetail({
 	);
 	const sqlFile =
 		onOpenSql && uriScheme === 's3' && !detail.error && !deleted
-			? s3SqlFile(bucket, objectKey, versionId)
+			? s3SqlFile(bucket, objectKey, versionId, detail.data?.etag)
 			: undefined;
 	const uri = objectUri(uriScheme, bucket, objectKey);
 	const displayLocation = uri ?? `${bucket}/${objectKey}`;

@@ -1,3 +1,7 @@
+import { deferred } from '@/test/deferred';
+import { EditorView } from '@codemirror/view';
+import { undo } from '@codemirror/commands';
+import { startCompletion, currentCompletions } from '@codemirror/autocomplete';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, screen, waitFor } from '@testing-library/react';
 import { projectKeys, userKeys } from '@/api/queryKeys';
@@ -42,10 +46,259 @@ function storeDraft(draft: string, history: string[] = [], key = storageKey) {
 	return stored;
 }
 
+async function pickOtherFile(user: ReturnType<typeof setupUser>) {
+	await user.click(await button('Browse S3 files'));
+	await user.click(await button('lake'));
+	await user.click(await button('other.csv'));
+	await user.click(await button('Query selected file'));
+	await button('Insert');
+}
+
 describe('S3 file queries', () => {
 	beforeAll(installRangeClientRects);
 	afterEach(() => localStorage.clear());
 
+	it('inspects on demand, inserts quoted identifiers with undo and completes locally', async () => {
+		const user = setupUser();
+		const fetch = setup(detail, { ...s3, aiQueryEnabled: true });
+		await user.click(await button('Open in SQL'));
+		const editor = await waitForSqlEditor();
+		const view = EditorView.findFromDOM(editor!)!;
+		expectNoPosts(fetch);
+		expect(screen.queryByLabelText('AI SQL instruction')).toBeNull();
+		await user.click(await button('Inspect columns'));
+		const insert = await button('Insert column Order "Total"');
+		expect(screen.getByText(/Managed AI receives/)).toBeInTheDocument();
+		const before = view.state.doc.toString();
+		act(() => view.dispatch({ selection: { anchor: 7, head: 8 } }));
+		await user.click(insert);
+		expect(view.state.doc.toString()).toBe(before.replace('*', '"Order ""Total"""'));
+		act(() => {
+			undo(view);
+		});
+		expect(view.state.doc.toString()).toBe(before);
+		act(() => {
+			view.dispatch({ selection: { anchor: 7 } });
+			view.focus();
+			startCompletion(view);
+		});
+		await waitFor(() =>
+			expect(currentCompletions(view.state)).toContainEqual(
+				expect.objectContaining({ label: 'select', apply: '"select"' }),
+			),
+		);
+		expect(fetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+	});
+
+	it('shows AI aliases and revises a formatted file query without running it', async () => {
+		const user = setupUser();
+		const fetch = setup(detail, { ...s3, aiQueryEnabled: true });
+		await user.click(await button('Open in SQL'));
+		const editor = await waitForSqlEditor();
+		await user.click(await button('Inspect columns'));
+		expect(await button('Insert column Order "Total"')).toHaveTextContent('column_1');
+		expect(screen.getByText(/Managed AI receives/)).toHaveTextContent('numbered aliases');
+		await user.click(await button('Format'));
+		expect(editor).toHaveTextContent('hive_partitioning = FALSE');
+		await user.type(await screen.findByLabelText('AI SQL instruction'), 'Sum column_1');
+		await user.click(await button('Apply SQL'));
+		await waitFor(() => expect(editor).toHaveTextContent('SELECT 7'));
+		const posts = fetch.mock.calls.filter(([, init]) => init?.method === 'POST');
+		expect(posts).toHaveLength(2);
+		expect(JSON.parse(String(posts[1][1]?.body))).toMatchObject({
+			mode: 'revise',
+			inspection: 'inspected',
+			sql: expect.stringMatching(
+				/read_csv_auto\(\s*'s3:\/\/lake\/data\/file.csv',\s*hive_partitioning = FALSE/,
+			),
+		});
+	});
+
+	it('keeps edits when inspection fails or is cancelled and ignores late columns', async () => {
+		const user = setupUser();
+		const late = deferred<Response>();
+		const inspectFile = vi
+			.fn()
+			.mockReturnValueOnce(late.promise)
+			.mockResolvedValueOnce(
+				Response.json(
+					{
+						success: false,
+						error: { code: 'SERVICE_UNAVAILABLE', message: 'Inspection timed out.' },
+					},
+					{ status: 503 },
+				),
+			);
+		setup(detail, { ...s3, inspectFile });
+		await user.click(await button('Open in SQL'));
+		await waitForSqlEditor();
+		const draft = localStorage.getItem(storageKey);
+		await user.click(await button('Inspect columns'));
+		await user.click(await button('Cancel inspection'));
+		await act(async () =>
+			late.resolve(
+				Response.json({
+					success: true,
+					data: { columns: [{ name: 'late', type: 'INT' }], expires_at: Date.now() + 30000 },
+				}),
+			),
+		);
+		expect(screen.queryByText('late')).toBeNull();
+		await user.click(await button('Inspect columns'));
+		await screen.findByText('Inspection timed out.');
+		expect(localStorage.getItem(storageKey)).toBe(draft);
+		expect(await button('Run')).toBeEnabled();
+	});
+
+	it('keeps the draft on provider failure and clears inspection on picker changes', async () => {
+		const user = setupUser();
+		const fetch = setup(detail, {
+			...s3,
+			aiQueryEnabled: true,
+			generateFailure: 'Provider down',
+			objectEntries: [object('other.csv')],
+		});
+		await user.click(await button('Open in SQL'));
+		await waitForSqlEditor();
+		const draft = localStorage.getItem(storageKey);
+		await user.click(await button('Inspect columns'));
+		await user.type(await screen.findByLabelText('AI SQL instruction'), 'Count rows');
+		await user.click(await button('Apply SQL'));
+		await screen.findByText('Provider down');
+		const generation = fetch.mock.calls.find(([url]) => String(url).endsWith('/generate'));
+		expect(JSON.parse(String(generation?.[1]?.body))).toMatchObject({
+			mode: 'revise',
+			inspection: 'inspected',
+		});
+		expect(localStorage.getItem(storageKey)).toBe(draft);
+		await button('Refresh columns');
+		await pickOtherFile(user);
+		expect(screen.queryByLabelText('AI SQL instruction')).toBeNull();
+		expect(screen.queryByText('DOUBLE')).toBeNull();
+		expect(localStorage.getItem(storageKey)).toBe(draft);
+	});
+
+	it('drops a late AI answer after switching files even when the draft is unchanged', async () => {
+		const user = setupUser();
+		const late = deferred<Response>();
+		const generateFileSql = vi.fn(() => late.promise);
+		setup(detail, {
+			...s3,
+			aiQueryEnabled: true,
+			generateFileSql,
+			objectEntries: [object('other.csv')],
+		});
+		await user.click(await button('Open in SQL'));
+		await waitForSqlEditor();
+		await user.click(await button('Inspect columns'));
+		await user.type(await screen.findByLabelText('AI SQL instruction'), 'Count rows');
+		await user.click(await button('Apply SQL'));
+		await waitFor(() => expect(generateFileSql).toHaveBeenCalledOnce());
+		const draft = localStorage.getItem(storageKey);
+		await pickOtherFile(user);
+		await act(async () =>
+			late.resolve(Response.json({ success: true, data: { sql: 'SELECT 999' } })),
+		);
+		expect(localStorage.getItem(storageKey)).toBe(draft);
+		await user.click(await button('Insert'));
+		expect(document.querySelector('.cm-content')).toHaveTextContent('other.csv');
+		expect(document.querySelector('.cm-content')).not.toHaveTextContent('SELECT 999');
+		expect(screen.queryByText('DOUBLE')).toBeNull();
+		expect(screen.queryByLabelText('AI SQL instruction')).toBeNull();
+	});
+
+	it('ignores a late AI denial after refreshing the same inspection', async () => {
+		const user = setupUser();
+		const late = deferred<Response>();
+		const generateFileSql = vi.fn(() => late.promise);
+		setup(detail, { ...s3, aiQueryEnabled: true, generateFileSql });
+		await user.click(await button('Open in SQL'));
+		await waitForSqlEditor();
+		await user.click(await button('Inspect columns'));
+		await user.type(await screen.findByLabelText('AI SQL instruction'), 'Count rows');
+		await user.click(await button('Apply SQL'));
+		await waitFor(() => expect(generateFileSql).toHaveBeenCalledOnce());
+
+		await user.click(await button('Refresh columns'));
+		const input = await screen.findByLabelText('AI SQL instruction');
+		expect(input).toHaveValue('');
+		await user.type(input, 'Sum column_1');
+		await act(async () =>
+			late.resolve(
+				Response.json(
+					{ success: false, error: { code: 'FORBIDDEN', message: 'Old request denied.' } },
+					{ status: 403 },
+				),
+			),
+		);
+
+		expect(screen.queryByText('Old request denied.')).toBeNull();
+		expect(screen.getByLabelText('AI SQL instruction')).toHaveValue('Sum column_1');
+		expect(await button('Apply SQL')).toBeEnabled();
+	});
+
+	it('removes old columns and AI after a denied refresh without losing manual SQL', async () => {
+		const user = setupUser();
+		const inspectFile = vi
+			.fn()
+			.mockResolvedValueOnce(
+				Response.json({
+					success: true,
+					data: {
+						columns: [{ name: 'account', type: 'INT' }],
+						etag: '"etag"',
+						inspection: 'first',
+						expires_at: Date.now() + 300000,
+					},
+				}),
+			)
+			.mockResolvedValueOnce(
+				Response.json(
+					{ success: false, error: { code: 'FORBIDDEN', message: 'Object access revoked.' } },
+					{ status: 403 },
+				),
+			);
+		setup(detail, { ...s3, aiQueryEnabled: true, inspectFile });
+		await user.click(await button('Open in SQL'));
+		const editor = await waitForSqlEditor();
+		await user.click(await button('Inspect columns'));
+		await button('Insert column account');
+		await screen.findByLabelText('AI SQL instruction');
+		const draft = localStorage.getItem(storageKey);
+		await user.click(await button('Refresh columns'));
+		await screen.findByText('Object access revoked.');
+		expect(screen.queryByRole('button', { name: 'Insert column account' })).toBeNull();
+		expect(screen.queryByLabelText('AI SQL instruction')).toBeNull();
+		expect(localStorage.getItem(storageKey)).toBe(draft);
+		const view = EditorView.findFromDOM(editor!)!;
+		act(() =>
+			view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'SELECT 5' } }),
+		);
+		expect(editor).toHaveTextContent('SELECT 5');
+		expect(await button('Run')).toBeEnabled();
+		expect(inspectFile).toHaveBeenCalledTimes(2);
+	});
+
+	it('keeps both paths and URI copying when one selected file is denied at Run', async () => {
+		const user = setupUser();
+		const fetch = setup(base, {
+			...s3,
+			objectEntries: [object('a.csv'), object('b.csv')],
+			queryFailure: 'Access denied to second file',
+		});
+		await user.click(await screen.findByText('a.csv'));
+		await user.keyboard('{Control>}');
+		await user.click(screen.getByText('b.csv'));
+		await user.keyboard('{/Control}');
+		expect(await button('Copy 2 selected URIs')).toBeEnabled();
+		await user.click(await button('Query selected files'));
+		expect(await waitForSqlEditor()).toHaveTextContent("['s3://lake/a.csv', 's3://lake/b.csv']");
+		expectNoPosts(fetch);
+		expect(screen.queryByText('Inspect columns')).toBeNull();
+		await user.click(await button('Run'));
+		await screen.findByText('Access denied to second file');
+		expect(screen.queryByRole('table')).toBeNull();
+	});
 	it.each([
 		['csv', 'read_csv_auto'],
 		['Parquet', 'read_parquet'],
