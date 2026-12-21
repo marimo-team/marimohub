@@ -17,11 +17,13 @@ import {
 } from '../../errors';
 import {
 	CHAT_LIMITS,
+	ConversationContinuationSchema,
 	ConversationIdSchema,
 	ConversationIndexSchema,
 	ConversationMessagePartSchema,
 	ConversationObservationSchema,
 	ConversationSchema,
+	ConversationSelectionsSchema,
 	StoredConversationSchema,
 	conversationRecordLength,
 	conversationTextLength,
@@ -36,6 +38,7 @@ import type {
 	ConversationMessage,
 	ConversationMessagePart,
 	ConversationPermission,
+	ConversationSelections,
 	ConversationSummary,
 	PermissionDecision,
 	StoredConversation,
@@ -62,6 +65,7 @@ export type TurnCheckpoint =
 /** What a turn runner receives while it owns the claimed turn. */
 export interface TurnContext {
 	assistantMessageId: string;
+	selections?: ConversationSelections;
 	/** The saved task to continue, when this turn resumes an interrupted one. */
 	continuation?: ConversationContinuation;
 	/** An interrupted task retained as context without automatically resuming it. */
@@ -93,6 +97,23 @@ export class ChatTurnStoppedError extends ConflictError {
 const DEFAULT_TITLE = 'New conversation';
 const FAILED_MESSAGE =
 	'The response stopped before it finished. Review tool activity and continue the saved task.';
+
+interface ResumeOptions {
+	selections?: ConversationSelections;
+	acknowledgeUncertain?: boolean;
+	readOnlyToolNames?: ReadonlySet<string>;
+}
+
+function interruptAssistant(head: StoredConversation) {
+	const last = head.messages.at(-1);
+	if (last?.role !== 'assistant') return;
+	if (last.parts.length === 0) head.messages.pop();
+	for (const part of last.parts) {
+		if (part.type === 'text' && part.state === 'streaming') part.state = 'done';
+		if (part.type === 'data-permission' && part.data.status === 'open')
+			part.data.status = 'cancelled';
+	}
+}
 
 function assistantMessage(conversation: Conversation, messageId: string) {
 	return conversation.messages.find((item) => item.id === messageId && item.role === 'assistant');
@@ -161,9 +182,7 @@ export class ConversationService {
 				conversation.permission_decisions = undefined;
 				task.status = 'paused';
 				task.reason = 'interrupted';
-				const last = conversation.messages.at(-1);
-				if (last?.role === 'assistant' && last.parts.length === 0)
-					conversation.messages = conversation.messages.slice(0, -1);
+				interruptAssistant(conversation);
 			}
 			if (task.unresolved_calls.length > 0) task.status = 'needs_review';
 		}
@@ -550,7 +569,7 @@ export class ConversationService {
 		owner: UserId,
 		id: string,
 		complete: CompleteTurn,
-		options: { acknowledgeUncertain?: boolean; readOnlyToolNames?: ReadonlySet<string> } = {},
+		options: ResumeOptions = {},
 	): Promise<Conversation> {
 		return this.send(pid, owner, id, 'Continue the interrupted task.', complete, {
 			...options,
@@ -570,12 +589,7 @@ export class ConversationService {
 		id: string,
 		content: string,
 		complete: CompleteTurn,
-		options: {
-			attachments?: ChatUpload[];
-			resume?: boolean;
-			acknowledgeUncertain?: boolean;
-			readOnlyToolNames?: ReadonlySet<string>;
-		} = {},
+		options: ResumeOptions & { attachments?: ChatUpload[]; resume?: boolean } = {},
 	): Promise<Conversation> {
 		const uploads = ChatUploadsSchema.parse(options.attachments ?? []);
 		const text = content.trim() || uploads.map((file) => file.name).join(', ');
@@ -612,6 +626,13 @@ export class ConversationService {
 			throw new ValidationError('Conversation is full; start a new conversation');
 
 		const savedTask = options.resume ? previous.continuation : review;
+		const savedSelections = options.resume ? savedTask?.selections : undefined;
+		const skills = options.selections?.skills ?? savedSelections?.skills;
+		const repositories = options.selections?.repositories ?? savedSelections?.repositories;
+		const turnSelections =
+			skills?.length || repositories?.length
+				? ConversationSelectionsSchema.parse({ skills, repositories })
+				: undefined;
 		// Acknowledged uncertain calls stay on the head until this turn ends, so a
 		// failure here still leaves them listed for review.
 		const carried = new Set(
@@ -644,6 +665,8 @@ export class ConversationService {
 			last_error: undefined,
 			continuation: {
 				status: 'running',
+				// A follow-up reviews the pending task without changing its resume context.
+				selections: review ? review.selections : turnSelections,
 				task: savedTask?.task ?? text,
 				observations: savedTask?.observations ?? [],
 				omitted_observations: savedTask?.omitted_observations,
@@ -778,7 +801,7 @@ export class ConversationService {
 				}
 				await saveTurn((latest) => {
 					const state = latest.continuation!;
-					let next: ConversationContinuation = { ...state };
+					let next = { ...state };
 					if (event.type === 'paused') next = { ...state, status: 'paused', reason: event.reason };
 					else if (event.type === 'tool_started') {
 						const call = ConversationObservationSchema.omit({ result: true }).parse({
@@ -834,8 +857,11 @@ export class ConversationService {
 		try {
 			const parts = await complete(claimed.messages.slice(0, -1), {
 				assistantMessageId: assistantId,
-				...(options.resume ? { continuation: claimed.continuation! } : {}),
-				...(review ? { review } : {}),
+				selections: turnSelections,
+				...(options.resume
+					? { continuation: ConversationContinuationSchema.parse(claimed.continuation) }
+					: {}),
+				...(review ? { review: ConversationContinuationSchema.parse(review) } : {}),
 				stopSignal: stop.signal,
 				saveParts,
 				checkpoint,
@@ -880,15 +906,7 @@ export class ConversationService {
 					head.pending = undefined;
 					head.permission_decisions = undefined;
 					head.updated_at = stamp();
-					const last = head.messages.at(-1);
-					if (last?.role === 'assistant' && last.parts.length === 0)
-						head.messages = head.messages.slice(0, -1);
-					else if (last?.role === 'assistant')
-						last.parts = last.parts.map((part) =>
-							part.type === 'text' && part.state === 'streaming'
-								? { ...part, state: 'done' }
-								: part,
-						);
+					interruptAssistant(head);
 					head.last_error = stopped ? undefined : FAILED_MESSAGE;
 					head.continuation = {
 						...head.continuation!,

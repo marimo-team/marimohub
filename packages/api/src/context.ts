@@ -1,6 +1,7 @@
 import { Millis } from '@marimo-hub/core/duration';
 import type { PersonalOAuthProfiles } from '@marimo-hub/core/ports/integrations';
 import type { ChatRating } from '@marimo-hub/core/chat';
+import type { ChatRuntime } from './chat/runtime';
 import type { ChatTraceBatch } from './chat/tracing';
 import { DEFAULT_MAX_QUEUED_RUNS_PER_JOB } from '@marimo-hub/core';
 import type { PromiseMemo } from '@marimo-hub/core/cache';
@@ -282,11 +283,9 @@ export interface AiProxyConfig {
 	rules?: string;
 	/** Session-token lifetime in seconds. */
 	tokenTtlSeconds?: Seconds;
-	/**
-	 * AI SDK model for project chat. The chat runner streams through it with the
-	 * hub's MCP tools; absent (for example the Workers example) disables chat.
-	 */
+	/** Default inference model when no custom project chat runtime is configured. */
 	languageModel?: LanguageModel;
+	chatRuntime?: ChatRuntime;
 	/** Provider options sent with every chat call (reasoning settings and the like). */
 	chatProviderOptions?: NonNullable<ToolLoopAgentSettings['providerOptions']>;
 	/** Project chat budgets; absent disables chat even when a language model exists. */

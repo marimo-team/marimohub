@@ -400,7 +400,7 @@ Objects and functions compare by identity. Each key must identify one value type
 
 `requestMemoMiddleware` creates one memo per request at `c.get('deps').readMemo`.
 Authorization guards share subject context through this memo and enforce its `expiresAt`.
-Long-running operations, such as chat turns and MCP streams, re-authorize in a fresh `withRequestMemo(deps)` scope.
+Long-running operations, such as [chat turns](./chat-runtime.md) and MCP streams, re-authorize in a fresh `withRequestMemo(deps)` scope.
 The fresh scope observes revocation before the cached context expires.
 Deployment-wide caches and rate limits use `deploymentState` to keep their deployment lifetime.
 

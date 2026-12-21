@@ -931,4 +931,124 @@ describe('ConversationService', () => {
 		).toThrow(ValidationError);
 		vi.restoreAllMocks();
 	});
+
+	it('retains private selections across replicas and partial reselection, then clears them on completion', async () => {
+		const bucket = new MemoryBucket();
+		const service = new ConversationService(bucket);
+		const { id } = await service.create(pid, alice);
+		const selections = {
+			skills: [{ name: 'analysis', revision: 'v1' }],
+			repositories: [{ repository: 'private/repo', ref: 'main' }],
+		};
+		const paused = await service.send(
+			pid,
+			alice,
+			id,
+			'Task',
+			async (_, turn) => {
+				await turn.checkpoint({ type: 'paused', reason: 'tool_limit' });
+				return [text('Paused')];
+			},
+			{ selections },
+		);
+		expect(paused.continuation).not.toHaveProperty('selections');
+		const replica = new ConversationService(bucket);
+		expect((await replica.get(pid, alice, id)).continuation).not.toHaveProperty('selections');
+		const skills = [{ name: 'analysis', revision: 'v2' }];
+		await expect(
+			replica.resume(
+				pid,
+				alice,
+				id,
+				async (_, turn) => {
+					expect(turn.selections).toEqual({ ...selections, skills });
+					expect(turn.continuation).not.toHaveProperty('selections');
+					throw new Error('interrupted');
+				},
+				{ selections: { skills } },
+			),
+		).rejects.toThrow('interrupted');
+		const done = await service.resume(pid, alice, id, async (_, turn) => {
+			expect(turn.selections).toEqual({ ...selections, skills });
+			return [text('Done')];
+		});
+		expect(done.continuation).toBeUndefined();
+		const raw = await bucket.get(paths.conversation(pid, alice, id));
+		expect(await raw!.text()).not.toContain('private/repo');
+	});
+
+	it.each([
+		{ name: 'no selections', followup: undefined },
+		{
+			name: 'other selections',
+			followup: {
+				skills: [{ name: 'other' }],
+				repositories: [{ repository: 'org/other', ref: 'topic' }],
+			},
+		},
+	])('keeps the review task separate from a follow-up with $name', async ({ followup }) => {
+		const bucket = new MemoryBucket();
+		const service = new ConversationService(bucket);
+		const { id } = await service.create(pid, alice);
+		const original = {
+			skills: [{ name: 'analysis', revision: 'v1' }],
+			repositories: [{ repository: 'org/original', ref: 'main' }],
+		};
+		await service.send(
+			pid,
+			alice,
+			id,
+			'Task',
+			async (_, turn) => {
+				await turn.checkpoint({ type: 'tool_started', name: 'create_notebook', id: 'one' });
+				return [text('Check')];
+			},
+			{ selections: original },
+		);
+		await service.send(
+			pid,
+			alice,
+			id,
+			'Inspect',
+			async (_, turn) => {
+				expect(turn.selections).toEqual(followup);
+				expect(turn.review?.task).toBe('Task');
+				expect(turn.review).not.toHaveProperty('selections');
+				return [text('Done')];
+			},
+			{ selections: followup },
+		);
+		const done = await new ConversationService(bucket).resume(
+			pid,
+			alice,
+			id,
+			async (_, turn) => {
+				expect(turn.continuation?.task).toBe('Task');
+				expect(turn.selections).toEqual(original);
+				return [text('Resumed')];
+			},
+			{ acknowledgeUncertain: true },
+		);
+		expect(done.continuation).toBeUndefined();
+	});
+
+	it.each(['failure', 'lease expiry'])('closes a persisted open card on %s', async (outcome) => {
+		let now = Date.now();
+		const service = new ConversationService(new MemoryBucket(), () => now, {
+			leaseDurationMs: 60_000,
+		});
+		const { id } = await service.create(pid, alice);
+		const card = permission('write');
+		await expect(
+			service.send(pid, alice, id, 'Task', async (_, turn) => {
+				await turn.saveParts([{ type: 'data-permission', id: card.id, data: card }]);
+				if (outcome === 'lease expiry') now += 61_000;
+				throw new Error('lost stream');
+			}),
+		).rejects.toThrow('lost stream');
+		const saved = await service.get(pid, alice, id);
+		expect(saved.messages.at(-1)?.parts).toMatchObject([
+			{ type: 'data-permission', data: { status: 'cancelled' } },
+		]);
+	});
 });

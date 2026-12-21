@@ -66,10 +66,7 @@ async function session(
 		emit: (chunk) => chunks.push(chunk),
 	});
 	const call = (name: string, input: Record<string, unknown>) =>
-		built[name].execute!(input, {
-			toolCallId: `call-${name}`,
-			messages: [],
-		} as never) as Promise<Record<string, unknown>>;
+		built[name].execute(input, `call-${name}`) as Promise<Record<string, unknown>>;
 	const grant = (scope: string) =>
 		new ChatPermissionStore(api.deps.bucket).grant(project.id, ACTOR, {
 			kind: 'tool',

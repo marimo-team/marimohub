@@ -5,7 +5,12 @@ import {
 	ChatTurnStoppedError,
 	ConversationService,
 } from '@marimo-hub/core/chat';
-import type { ChatUpload, Conversation, PermissionDecision } from '@marimo-hub/core/chat';
+import type {
+	ChatUpload,
+	Conversation,
+	PermissionDecision,
+	TurnContext,
+} from '@marimo-hub/core/chat';
 import { withAbortSignal } from '@marimo-hub/core';
 import type { NotebookId } from '@marimo-hub/core';
 import { DomainError, UnavailableError } from '@marimo-hub/core/errors';
@@ -23,6 +28,9 @@ import { loadChatAgentContext } from './skills';
 import { openToolSession } from './tools';
 import { startChatTrace } from './tracing';
 import type { ChatTrace } from './tracing';
+import { INFERENCE_CAPABILITIES, inferenceRuntime } from './inference';
+import { requireCapability } from './runtime';
+import type { ChatSelections } from './runtime';
 import { runTurn } from './turn';
 
 export { assertConversationPrincipal, chatAvailable } from './access';
@@ -177,6 +185,7 @@ export interface TurnInput extends ConversationOperationContext {
 	cid: string;
 	content?: string;
 	attachments?: ChatUpload[];
+	selections?: ChatSelections;
 	resume?: boolean;
 	acknowledgeUncertain?: boolean;
 	/** Whether the caller can show consent cards and wait for answers. */
@@ -202,7 +211,11 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 	const { deps, principal, pid, cid } = input;
 	const project = await authorizeConversation(input);
 	const ai = deps.ai!;
-	const model = ai.languageModel!;
+	const selections = input.selections ?? {};
+	const capabilities = ai.chatRuntime?.capabilities ?? INFERENCE_CAPABILITIES;
+	if (selections.repositories?.length) requireCapability(capabilities, 'repositories');
+	if (selections.skills?.length) requireCapability(capabilities, 'skills');
+	if (input.attachments?.length) requireCapability(capabilities, 'attachments');
 	const chat = ai.chat ?? DEFAULT_CHAT_CONFIG;
 	const taskTimeoutMs = chat.taskTimeoutSeconds * 1000;
 	const service = conversations(deps, Math.min(960_000, Math.max(60_000, taskTimeoutMs + 60_000)));
@@ -219,14 +232,12 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 	let outcome: Parameters<ChatTrace['finish']>[0] = 'error';
 	const session = await openToolSession(deps, principal, project, request);
 	try {
-		const complete = async (
-			messages: Conversation['messages'],
-			turn: Parameters<Parameters<ConversationService['send']>[4]>[1],
-		) => {
+		const complete = async (messages: Conversation['messages'], turn: TurnContext) => {
 			const deadline = Math.max(
 				0,
 				Math.min(taskTimeoutMs, chatPrincipalDeadline(principal) - Date.now()),
 			);
+			const deadlineMs = Date.now() + deadline;
 			input.onStarted?.();
 			const live = registerLiveTurn(pid, cid, controller);
 			const onClientAbort = () =>
@@ -269,9 +280,16 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 				let parts: Awaited<ReturnType<typeof runTurn>>;
 				try {
 					parts = await runTurn({
-						telemetry: trace,
 						deps,
-						model,
+						runtime:
+							ai.chatRuntime ??
+							inferenceRuntime({
+								model: ai.languageModel!,
+								providerOptions: ai.chatProviderOptions,
+								trace: { project_id: pid, conversation_id: cid },
+								telemetry: trace,
+							}),
+						deadlineMs,
 						context,
 						agentContext: await loadChatAgentContext({ deps, pid, signal }),
 						readAttachment: (id) => service.attachment(pid, principal.id, cid, id),
@@ -281,26 +299,21 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 						signal,
 						createdAt: new Date().toISOString(),
 						publish,
-						trace: { project_id: pid, conversation_id: cid },
-						buildTools: (emit) =>
-							session.buildTools({
-								telemetry: trace,
-								turn,
-								conversationId: cid,
-								canPrompt: input.canPrompt ?? false,
-								signal,
-								emit,
-								onNotebookCreated: async (notebookId) => {
-									const latest = await service.get(pid, principal.id, cid);
-									if (latest.working_notebook) return;
-									await service.setWorkingNotebook(pid, principal.id, cid, notebookId);
-									publish({
-										type: 'data-working-notebook',
-										data: { notebook_id: notebookId },
-										transient: true,
-									});
-								},
-							}),
+						toolContext: {
+							telemetry: trace,
+							conversationId: cid,
+							canPrompt: input.canPrompt ?? false,
+							onNotebookCreated: async (notebookId) => {
+								const latest = await service.get(pid, principal.id, cid);
+								if (latest.working_notebook) return;
+								await service.setWorkingNotebook(pid, principal.id, cid, notebookId);
+								publish({
+									type: 'data-working-notebook',
+									data: { notebook_id: notebookId },
+									transient: true,
+								});
+							},
+						},
 					});
 				} catch (error) {
 					if (!(error instanceof ChatTurnStoppedError))
@@ -317,8 +330,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 						throw controller.signal.reason;
 					throw new UnavailableError(STREAM_FAILURE);
 				}
-				// Access may have changed during a long turn; never publish an answer the
-				// caller could no longer have asked for. A fresh scope skips the turn-start context.
+				// A fresh memo observes revocations since the turn began.
 				await authorizeConversation({ ...input, deps: withRequestMemo(deps), signal });
 				return parts;
 			} catch (error) {
@@ -338,10 +350,12 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 		};
 		const conversation = input.resume
 			? await service.resume(pid, principal.id, cid, complete, {
+					selections,
 					acknowledgeUncertain: input.acknowledgeUncertain,
 					readOnlyToolNames: session.readOnlyToolNames,
 				})
 			: await service.send(pid, principal.id, cid, input.content ?? '', complete, {
+					selections,
 					attachments: input.attachments,
 					readOnlyToolNames: session.readOnlyToolNames,
 				});

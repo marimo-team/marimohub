@@ -242,7 +242,24 @@ const FeedbackTargetSchema = z.object({
 });
 export type FeedbackTarget = z.infer<typeof FeedbackTargetSchema>;
 
+export const ConversationSelectionsSchema = z.object({
+	skills: z
+		.array(
+			z.object({ name: z.string(), ref: z.string().optional(), revision: z.string().optional() }),
+		)
+		.readonly()
+		.optional(),
+	repositories: z
+		.array(z.object({ repository: z.string(), ref: z.string() }))
+		.readonly()
+		.optional(),
+});
+export type ConversationSelections = z.infer<typeof ConversationSelectionsSchema>;
+
 export const StoredConversationSchema = ConversationSchema.extend({
+	continuation: ConversationContinuationSchema.extend({
+		selections: ConversationSelectionsSchema.optional(),
+	}).optional(),
 	feedback_targets: z.array(FeedbackTargetSchema).optional(),
 	auto_title: z.boolean().optional(),
 	/** Consent decisions for the active turn only; cleared on claim and on finish. */

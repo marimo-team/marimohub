@@ -12,9 +12,8 @@ export interface ConversationOperationContext {
 	appBaseUrl?: string;
 }
 
-/** True when a configured model and chat budgets make project chat usable. */
 export function chatAvailable(deps: Pick<ApiDeps, 'ai'>): boolean {
-	return Boolean(deps.ai?.languageModel && deps.ai.chat);
+	return Boolean(deps.ai?.chat && (deps.ai.chatRuntime || deps.ai.languageModel));
 }
 
 export function requireChat(deps: Pick<ApiDeps, 'ai'>): void {

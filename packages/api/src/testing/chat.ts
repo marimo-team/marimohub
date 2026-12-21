@@ -12,18 +12,23 @@ const USAGE = {
 	outputTokens: { total: 1, text: 1, reasoning: 0 },
 };
 
-export function finish(unified: 'stop' | 'tool-calls' | 'length'): LanguageModelV3StreamPart {
+type FinishReason = 'stop' | 'tool-calls' | 'length' | 'error' | 'content-filter';
+
+export function finish(unified: FinishReason): LanguageModelV3StreamPart {
 	return { type: 'finish', finishReason: { unified, raw: unified }, usage: USAGE };
 }
 
-export function textStream(text: string): LanguageModelV3StreamResult {
+export function textStream(
+	text: string,
+	reason: FinishReason = 'stop',
+): LanguageModelV3StreamResult {
 	return {
 		stream: simulateReadableStream<LanguageModelV3StreamPart>({
 			chunks: [
 				{ type: 'text-start', id: 't' },
 				{ type: 'text-delta', id: 't', delta: text },
 				{ type: 'text-end', id: 't' },
-				finish('stop'),
+				finish(reason),
 			],
 		}),
 	};
