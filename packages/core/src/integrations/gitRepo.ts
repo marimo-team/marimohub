@@ -6,6 +6,14 @@
 import { hasControlCharacter } from '../internal/validation';
 import { parseHttpUrl } from '../url';
 
+export const MAX_REPOSITORY_DIRECTORY_DEPTH = 32;
+
+// A file read only traverses the parent directories.
+export function withinRepositoryDepth(path: string, type: 'directory' | 'file'): boolean {
+	const directoryDepth = path.split('/').length - (type === 'file' ? 1 : 0);
+	return directoryDepth <= MAX_REPOSITORY_DIRECTORY_DEPTH;
+}
+
 export const GIT_PROVIDERS = ['github', 'gitlab', 'azure-devops'] as const;
 export type GitProvider = (typeof GIT_PROVIDERS)[number];
 

@@ -142,6 +142,28 @@ Each model call defaults to 8,192 output tokens. Set `MARIMOHUB_AI_MAX_TOKENS` t
 change the budget (maximum 65,536). For direct OpenAI requests, the AI SDK selects the token-limit
 field for the model. Other OpenAI-compatible endpoints receive `max_tokens`.
 
+### GitHub repositories in chat
+
+Choose **+ (Add context) → GitHub repository**. [Connect GitHub](./syncing.md#configuration-and-account-connection),
+enter `owner/repository` or a GitHub URL, then select a branch or enter a full
+commit SHA. Choose up to eight files or folders, or **Pin entire repository**.
+Chat can read files up to 32 folders deep.
+
+Each private chat keeps up to four pins across reloads. The commit shown on
+a chip stays fixed when the branch moves. Remove the chip to stop using it,
+then select the branch again to follow a newer commit. Resumed tasks use only
+their original pins that are still attached.
+
+**Private source can reach the configured model.** Hub rechecks access on each
+read and keeps GitHub credentials on the server. It masks common secrets, but
+you should exclude sensitive files. Removing a pin leaves earlier answers intact,
+including quoted code.
+
+Chat treats source as untrusted. It can list folders and read up to 16 KiB of
+UTF-8 text per file, flagging truncated results. It skips symlinks, submodules,
+binary files and files over 256 KiB. Pins grant no permission to run commands,
+edit files, push or publish.
+
 ### MCP servers in chat
 
 Choose **+ (Add context) → MCP servers** to search by server or tool name.

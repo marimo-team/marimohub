@@ -80,6 +80,7 @@ export interface ToolSession {
 		signal: AbortSignal,
 		hasSkills: boolean,
 		conversationId: string,
+		hasRepositories?: boolean,
 	): Promise<string[]>;
 	authorizeCall(signal: AbortSignal): Promise<ResolvedApiDeps>;
 	buildTools(input: BuildToolsInput): Record<string, RuntimeTool>;
@@ -226,7 +227,7 @@ export async function openToolSession(
 			(deps.ai?.chat?.taskTimeoutSeconds ?? DEFAULT_CHAT_CONFIG.taskTimeoutSeconds) * 1000;
 		return {
 			definitions,
-			async discoverExternal(signal, hasSkills, conversationId) {
+			async discoverExternal(signal, hasSkills, conversationId, hasRepositories = false) {
 				const remote = await discoverChatServers(
 					deps,
 					project.id,
@@ -234,7 +235,7 @@ export async function openToolSession(
 					signal,
 					definitions,
 					hasSkills,
-					{ mode: 'turn', cid: conversationId },
+					{ mode: 'turn', cid: conversationId, hasRepositories },
 				);
 				definitions.push(...remote.definitions);
 				return remote.warnings;

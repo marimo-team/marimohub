@@ -13,7 +13,7 @@ import { ACTOR, localResourceSecurity, makeSubjectContext } from '@marimo-hub/co
 import type { AuthenticatedPrincipal } from '@marimo-hub/core';
 import { NotFoundError, UnavailableError } from '@marimo-hub/core/errors';
 import { withRequestMemo } from '../requestMemo';
-import { createInitializedBucket, createTestApi, expectOk } from '../testing';
+import { createInitializedBucket, createTestApi, expectOk, stubSourceControl } from '../testing';
 import {
 	chatAi,
 	chatModel,
@@ -1073,4 +1073,41 @@ it('retries removal of a rejected late reaction after a purge outage', async () 
 		[settings, firstReaction],
 		[settings, firstReaction],
 	]);
+});
+
+it('omits repository file bodies from content-enabled model traces', async () => {
+	const model = chatModel(
+		toolCallStream('read_repository_file', { index: 0, path: 'app.py' }),
+		textStream('Done'),
+	);
+	const { input, exportBatch } = await tracedTurnFixture(model, true);
+	const pin = { repository: 'https://github.com/team/private', ref: 'b'.repeat(40), paths: [] };
+	input.deps.sourceControl = {
+		...stubSourceControl(),
+		getUserRepositoryReader: async () => ({
+			browse: async () => ({
+				path: '',
+				commit: pin.ref,
+				entries: [],
+				next_page: null,
+				truncated: false,
+			}),
+			readFile: async () => ({
+				status: 'ok',
+				bytes: new TextEncoder().encode('confidential implementation'),
+			}),
+		}),
+	};
+	await new ConversationService(input.deps.bucket).setRepository(
+		input.pid,
+		ACTOR,
+		input.cid,
+		pin,
+		false,
+	);
+	await executeTurn(input);
+	expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('confidential implementation');
+	const trace = JSON.stringify(await exportBatch());
+	expect(trace).toContain('Repository data omitted');
+	expect(trace).not.toContain('confidential implementation');
 });

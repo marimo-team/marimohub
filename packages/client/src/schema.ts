@@ -1338,6 +1338,23 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	'/api/v1/projects/{pid}/chat-repository': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		get?: never;
+		put?: never;
+		/** Browse GitHub branches or a pinned directory with the connected account */
+		post: operations['conversations.browseRepository'];
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	'/api/v1/projects/{pid}/chat-mcp-servers': {
 		parameters: {
 			query?: never;
@@ -1456,7 +1473,7 @@ export interface paths {
 		delete: operations['conversations.delete'];
 		options?: never;
 		head?: never;
-		/** Choose a working notebook or change MCP server access for this conversation */
+		/** Update the working notebook, repository pins or MCP server access */
 		patch: operations['conversations.update'];
 		trace?: never;
 	};
@@ -15647,6 +15664,153 @@ export interface operations {
 			};
 		};
 	};
+	'conversations.browseRepository': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path: {
+				pid: string;
+			};
+			cookie?: never;
+		};
+		requestBody: {
+			content: {
+				'application/json': {
+					repository: string;
+					selection:
+						| {
+								/** @enum {string} */
+								operation: 'branches';
+								/** @default 1 */
+								page?: number;
+						  }
+						| {
+								/** @enum {string} */
+								operation: 'directory';
+								/** @default  */
+								path?: string;
+								/** @description Commit SHA from the branches listing. */
+								commit: string;
+								/** @default 1 */
+								page?: number;
+						  }
+						| {
+								/** @enum {string} */
+								operation: 'directory';
+								/** @default  */
+								path?: string;
+								branch: string;
+								/**
+								 * @default 1
+								 * @enum {number}
+								 */
+								page?: 1;
+						  };
+				};
+			};
+		};
+		responses: {
+			/** @description GitHub repository browser */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data:
+							| {
+									repository: string;
+									branches: {
+										value: string;
+										label: string;
+										commit: string;
+									}[];
+									next_page: number | null;
+							  }
+							| {
+									repository: string;
+									commit: string;
+									path: string;
+									entries: {
+										name: string;
+										/** @enum {string} */
+										type: 'directory' | 'file' | 'submodule' | 'symlink';
+									}[];
+									next_page: number | null;
+									truncated: boolean;
+							  };
+					};
+				};
+			};
+			/** @description Bad request */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Conflict */
+			409: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Service unavailable */
+			503: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
 	'conversations.listMcpServers': {
 		parameters: {
 			query?: {
@@ -16112,6 +16276,16 @@ export interface operations {
 		requestBody: {
 			content: {
 				'application/json': {
+					add_repository?: {
+						repository: string;
+						ref: string;
+						paths: {
+							/** @enum {string} */
+							type: 'file' | 'directory';
+							path: string;
+							page: number;
+						}[];
+					};
 					exclude_mcp_server?: string;
 					title?: string;
 				};
@@ -16265,6 +16439,15 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								repositories?: {
+									repository: string;
+									ref: string;
+									paths: {
+										/** @enum {string} */
+										type: 'file' | 'directory';
+										path: string;
+									}[];
+								}[];
 								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
@@ -16498,6 +16681,15 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								repositories?: {
+									repository: string;
+									ref: string;
+									paths: {
+										/** @enum {string} */
+										type: 'file' | 'directory';
+										path: string;
+									}[];
+								}[];
 								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
@@ -16651,6 +16843,29 @@ export interface operations {
 		requestBody: {
 			content: {
 				'application/json':
+					| {
+							add_repository: {
+								repository: string;
+								ref: string;
+								paths: {
+									/** @enum {string} */
+									type: 'file' | 'directory';
+									path: string;
+									page: number;
+								}[];
+							};
+					  }
+					| {
+							remove_repository: {
+								repository: string;
+								ref: string;
+								paths: {
+									/** @enum {string} */
+									type: 'file' | 'directory';
+									path: string;
+								}[];
+							};
+					  }
 					| {
 							mcp_server: {
 								id: string;
@@ -16811,6 +17026,15 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								repositories?: {
+									repository: string;
+									ref: string;
+									paths: {
+										/** @enum {string} */
+										type: 'file' | 'directory';
+										path: string;
+									}[];
+								}[];
 								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
@@ -17071,6 +17295,15 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								repositories?: {
+									repository: string;
+									ref: string;
+									paths: {
+										/** @enum {string} */
+										type: 'file' | 'directory';
+										path: string;
+									}[];
+								}[];
 								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
@@ -17310,6 +17543,15 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								repositories?: {
+									repository: string;
+									ref: string;
+									paths: {
+										/** @enum {string} */
+										type: 'file' | 'directory';
+										path: string;
+									}[];
+								}[];
 								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
@@ -17779,6 +18021,15 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								repositories?: {
+									repository: string;
+									ref: string;
+									paths: {
+										/** @enum {string} */
+										type: 'file' | 'directory';
+										path: string;
+									}[];
+								}[];
 								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};

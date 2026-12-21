@@ -1,14 +1,33 @@
 import { z } from '@hono/zod-openapi';
 import {
+	ChatRepositorySchema,
+	RepositoryPathSchema,
 	McpServerIdSchema,
 	ChatSkillPinsSchema,
 	ChatUploadsSchema,
 	CHAT_LIMITS,
 	PermissionDecisionSchema,
 } from '@marimo-hub/core/chat';
+import { withinRepositoryDepth } from '@marimo-hub/core/git-repo';
 import { NotebookId } from '@marimo-hub/core';
 
+export const AddRepositorySchema = ChatRepositorySchema.extend({
+	paths: z
+		.array(
+			RepositoryPathSchema.extend({
+				page: z.number().int().min(1).max(CHAT_LIMITS.repositoryDirectoryPages),
+			}),
+		)
+		.max(CHAT_LIMITS.repositoryPaths)
+		.refine(
+			(paths) => paths.every((item) => withinRepositoryDepth(item.path, item.type)),
+			'Repository path exceeds the browsing depth limit',
+		),
+});
+export type AddRepository = z.infer<typeof AddRepositorySchema>;
+
 export const CreateConversationBody = z.object({
+	add_repository: AddRepositorySchema.optional(),
 	exclude_mcp_server: McpServerIdSchema.optional(),
 	title: z.string().trim().min(1).max(120).optional(),
 });
@@ -35,6 +54,8 @@ export const StreamTurnBody = z.union([
 ]);
 
 export const UpdateConversationBody = z.union([
+	z.strictObject({ add_repository: AddRepositorySchema }),
+	z.strictObject({ remove_repository: ChatRepositorySchema }),
 	z.strictObject({
 		mcp_server: z.strictObject({ id: McpServerIdSchema, excluded: z.boolean() }),
 	}),

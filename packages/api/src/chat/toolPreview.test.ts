@@ -103,6 +103,23 @@ describe('toolPreview', () => {
 		).toBe('password=[Redacted] token=[Redacted] and bEaReR [Redacted]');
 	});
 
+	it('masks prefixed environment assignments and private keys, including an unfinished block', () => {
+		expect(
+			redactSecrets(
+				'GITHUB_CLIENT_SECRET=fixture_only DATABASE_PASSWORD=fixture_only TOKEN_COUNT=7',
+			),
+		).toBe('GITHUB_CLIENT_SECRET=[Redacted] DATABASE_PASSWORD=[Redacted] TOKEN_COUNT=7');
+		const source = [
+			'-----BEGIN PRIVATE KEY-----',
+			'fixture_only',
+			'-----END PRIVATE KEY-----',
+			'public text',
+			'-----BEGIN OPENSSH PRIVATE KEY-----',
+			'fixture_only',
+		].join('\n');
+		expect(redactSecrets(source)).toBe('[Redacted]\npublic text\n[Redacted]');
+	});
+
 	it('masks OAuth credentials in URLs and diagnostic assignments', () => {
 		expect(redactSecrets('https://hub.example/?access_token=a&limit=2')).toBe(
 			'https://hub.example/?access_token=[Redacted]&limit=2',

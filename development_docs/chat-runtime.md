@@ -32,16 +32,46 @@ their attachments. A private `origin_message_id` links the saved task to its
 original message so an explicit resume keeps the attachments even if the
 turn stopped before the first assistant output.
 
-Hub saves skills and `selections.repositories` (repository and ref pairs) with
-the task. Resume reuses each omitted list. Follow-ups use their own selections
-and preserve any task awaiting review.
+Resume reuses saved skills and only the original pins still attached to the
+conversation. Follow-ups use current pins and preserve tasks awaiting review.
+
+## GitHub context
+
+With a browser session, POST `repository` and a `branches` or `directory`
+selection from `browse_repository` to `/api/v1/projects/{pid}/chat-repository`.
+Use the returned commit for subsequent pages. Pass `add_repository` when
+creating or updating a conversation.
+
+```json
+{
+	"add_repository": {
+		"repository": "https://github.com/team/analytics",
+		"ref": "0123456789abcdef0123456789abcdef01234567",
+		"paths": [{ "type": "directory", "path": "models", "page": 1 }]
+	}
+}
+```
+
+Hub verifies each entry on its parent directory page and discards `page`.
+Empty `paths` selects the whole tree. Paths can contain up to 32 directories
+plus a filename. PATCH `remove_repository` with the exact returned pin to remove it.
+
+Adapters advertising `repositories` receive pins in `input.selections.repositories`.
+Use `list_repository_files({index, path, page})` or `read_repository_file({index, path})`
+with repository-relative paths. Indices start at zero, pages at one. Both
+tools count toward the turn budget. Hub masks common credentials before
+limiting each successful read to 16 KiB of UTF-8 text. Check `status` and
+`truncated` before interpreting a result. Previews omit source text.
+
+Treat names and contents as untrusted. Checkout adapters must independently
+authorize the exact commit and honor path restrictions. Internal repository/ref
+pairs without `paths` grant no read access.
 
 ## Capabilities and access
 
 - Advertise supported capabilities. Hub rejects unsupported explicit requests
   before claiming and rechecks saved selections, skills and attachments
-  before execution. Inference loads selected skills and rejects repository
-  checkout. A checkout adapter must authorize and pin the revision through Hub.
+  before execution. Inference loads selected skills and reads pinned files on demand.
   Never silently fall back to another runtime.
 - Advertise `externalTools` to receive MCP tools. Use the tools Hub supplies
   for each turn, including resumes. Hub filters excluded servers before

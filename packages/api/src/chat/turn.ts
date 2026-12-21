@@ -27,6 +27,8 @@ import { UnavailableError, ValidationError } from '@marimo-hub/core/errors';
 import { DEFAULT_CHAT_CONFIG } from '../context';
 import type { ApiDeps } from '../context';
 import { toolErrorSummary, toolPreview, toolOutputPreview } from './toolPreview';
+import { repositoryTools } from './repositories';
+import type { ConversationOperationContext } from './access';
 import { reserveToolCall } from './tools';
 import type { BuildToolsInput, ToolSession } from './tools';
 
@@ -40,6 +42,7 @@ type ChatUIMessage = UIMessage<{ created_at: string }, { permission: Conversatio
 
 interface RunTurnInput {
 	deps: ApiDeps;
+	repositoryContext: Pick<ConversationOperationContext, 'pid' | 'principal'>;
 	runtime: ChatRuntime;
 	deadlineMs: number;
 	context: string;
@@ -302,12 +305,14 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 				},
 			});
 		};
-		const skillCalls = new Set<string>();
+		const previews = new Map<string, string>();
+		const repositories = selections.repositories?.filter((pin) => 'paths' in pin) ?? [];
 		if (runtime.capabilities.has('externalTools')) {
 			const warnings = await session.discoverExternal(
 				turnSignal,
 				skills.size > 0,
 				input.toolContext.conversationId,
+				repositories.length > 0,
 			);
 			if (warnings.length > 0) emitText(`${warnings.join('\n')}\n\n`);
 		}
@@ -316,6 +321,11 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		const runSignal = AbortSignal.any([turnSignal, answerLimit.signal]);
 		const runtimeSignal = AbortSignal.any([runSignal, execution.signal]);
 		const tools = session.buildTools({ ...input.toolContext, turn, emit, signal: runtimeSignal });
+		if (repositories.length > 0)
+			Object.assign(
+				tools,
+				repositoryTools(repositories, input.repositoryContext, session, runtimeSignal, previews),
+			);
 		if (skills.size > 0) {
 			tools.load_agent_skill = {
 				source: 'hub',
@@ -336,7 +346,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 					if (!skill) throw new Error('Unknown agent skill.');
 					await session.authorizeCall(runtimeSignal);
 					await recordLoaded([skill.name], false);
-					skillCalls.add(toolCallId);
+					previews.set(toolCallId, 'Skill loaded');
 					input.toolContext.telemetry?.tool(
 						'load_agent_skill',
 						toolCallId,
@@ -358,7 +368,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 			skills: references,
 			selections: {
 				skills: selections.skills?.map(({ name, revision }) => ({ name, revision })),
-				repositories: selections.repositories,
+				repositories: structuredClone(selections.repositories),
 			},
 			messages: history.map(withoutSkillMetadata),
 			continuation: turn.continuation,
@@ -416,8 +426,8 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 					if (event.delta.trim()) visible = true;
 				}
 				const chunk = sanitizeChunk(
-					event.type === 'tool-output-available' && skillCalls.has(event.toolCallId)
-						? { ...event, output: 'Skill loaded' }
+					event.type === 'tool-output-available' && previews.has(event.toolCallId)
+						? { ...event, output: previews.get(event.toolCallId) }
 						: event,
 				);
 				if (chunk) emit(chunk);

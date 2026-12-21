@@ -14,7 +14,7 @@ function publisher(route: (url: URL) => Response) {
 		{ accountId: '1', token: async () => 'user-token' },
 		{ fetcher },
 	);
-	return github.workingBranches;
+	return github.repositoryReader;
 }
 
 it('reads later branch pages using the connected account and propagates denial', async () => {
@@ -231,4 +231,128 @@ it('returns a long directory path once across a full page of names', async () =>
 			truncated: false,
 		});
 	}
+});
+
+it('reads just the pinned regular file from a private repository after the branch moves', async () => {
+	let head = commit;
+	let revoked = false;
+	const routes: string[] = [];
+	const github = publisher((url) => {
+		const route = url.pathname.replace('/repos/owner/repo/', '');
+		routes.push(route);
+		if (revoked) return new Response('private error details', { status: 404 });
+		switch (route) {
+			case 'branches/main':
+				return Response.json({ commit: { sha: head } });
+			case `git/commits/${commit}`:
+				return Response.json({ tree: { sha: 'root' } });
+			case 'git/trees/root':
+				return Response.json({
+					truncated: false,
+					tree: [{ path: 'src', mode: '040000', type: 'tree', sha: 'src' }],
+				});
+			case 'git/trees/src':
+				return Response.json({
+					truncated: false,
+					tree: [
+						{ path: 'run', mode: '100755', type: 'blob', size: 3, sha: 'run' },
+						{ path: 'link', mode: '120000', type: 'blob', size: 3, sha: 'link' },
+						{ path: 'module', mode: '160000', type: 'commit', sha: 'module' },
+						{ path: 'big', mode: '100644', type: 'blob', size: 262145, sha: 'big' },
+					],
+				});
+			case 'git/blobs/run':
+				return Response.json({ encoding: 'base64', content: 'cnVu' });
+			default:
+				throw new Error(route);
+		}
+	});
+	const directory = await github.browse({
+		repository,
+		selection: { operation: 'directory', branch: 'main', page: 1, path: 'src' },
+	});
+	if (!('commit' in directory)) throw new Error('Expected a directory');
+	head = 'b'.repeat(40);
+	const read = (path: string) => github.readFile({ repository, commit: directory.commit, path });
+	await expect(read('src/run')).resolves.toEqual({ status: 'ok', bytes: Buffer.from('run') });
+	for (const [path, status] of [
+		['link', 'unsupported'],
+		['module', 'unsupported'],
+		['big', 'too_large'],
+		['absent', 'missing'],
+	])
+		await expect(read(`src/${path}`)).resolves.toEqual({ status });
+	expect(routes.filter((route) => route.includes('blobs/'))).toEqual(['git/blobs/run']);
+	expect(routes.filter((route) => route.includes('branches/'))).toEqual(['branches/main']);
+	revoked = true;
+	await expect(read('src/run')).rejects.toThrow(/^GitHub request failed with status 404$/);
+});
+
+it('rejects unpinned and unsafe reads, incomplete trees and oversized blob responses', async () => {
+	const route = vi.fn((url: URL) =>
+		url.pathname.endsWith(`/${commit}`)
+			? Response.json({ tree: { sha: 'root' } })
+			: Response.json({ tree: [], truncated: true }),
+	);
+	const github = publisher(route);
+	for (const [ref, path] of [
+		['main', 'run'],
+		[commit, '../run'],
+		[commit, '.Git/config'],
+		[commit, ''],
+	])
+		await expect(github.readFile({ repository, commit: ref, path })).rejects.toThrow();
+	expect(route).not.toHaveBeenCalled();
+	await expect(github.readFile({ repository, commit, path: 'run' })).rejects.toThrow(
+		'incomplete directory',
+	);
+	const oversized = repositoryWithFile('run', Buffer.alloc(500_000), 5);
+	await expect(oversized.readFile({ repository, commit, path: 'run' })).rejects.toThrow(
+		'size limit',
+	);
+});
+
+it('rejects inconsistent Git objects and invalid or partial base64 even with matching sizes', async () => {
+	let resolved = commit;
+	let blob: Record<string, unknown> = {};
+	const github = publisher((url) => {
+		if (url.pathname.includes('/commits/'))
+			return Response.json({ sha: resolved, tree: { sha: 'root' } });
+		if (url.pathname.includes('/trees/'))
+			return Response.json({
+				tree: [{ path: 'run', type: 'blob', mode: '100644', size: 3, sha: 'file' }],
+				truncated: false,
+			});
+		return Response.json({ sha: 'file', content: 'cnVu\n', encoding: 'base64', ...blob });
+	});
+	const read = () => github.readFile({ repository, commit, path: 'run' });
+	await expect(read()).resolves.toEqual({ status: 'ok', bytes: Buffer.from('run') });
+	for (blob of [{ content: 'cn!Vu' }, { truncated: true }, { sha: 'other' }])
+		await expect(read()).rejects.toThrow('Invalid GitHub blob');
+	blob = {};
+	resolved = 'b'.repeat(40);
+	await expect(read()).rejects.toThrow('Invalid GitHub commit');
+});
+
+it('reads a file inside the deepest directory without descending into a child folder', async () => {
+	const github = publisher((url) => {
+		if (url.pathname.includes('/commits/')) return Response.json({ tree: { sha: 'root' } });
+		if (url.pathname.includes('/trees/'))
+			return Response.json({
+				truncated: false,
+				tree: [
+					{ path: 'd', type: 'tree', mode: '040000', sha: 'root' },
+					{ path: 'app.py', type: 'blob', mode: '100644', sha: 'file', size: 3 },
+				],
+			});
+		return Response.json({ encoding: 'base64', content: 'cnVu' });
+	});
+	const path = Array(32).fill('d').join('/');
+	const list = (path: string) =>
+		github.browse({ repository, selection: { operation: 'directory', commit, path, page: 1 } });
+	const read = (path: string) => github.readFile({ repository, commit, path });
+	await expect(list(path)).resolves.toMatchObject({ path });
+	await expect(read(`${path}/app.py`)).resolves.toMatchObject({ status: 'ok' });
+	await expect(list(`${path}/d`)).rejects.toThrow('depth limit');
+	await expect(read(`${path}/d/app.py`)).rejects.toThrow('depth limit');
 });

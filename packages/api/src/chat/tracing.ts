@@ -50,8 +50,17 @@ function tracePart(part: MessagePart): Record<string, unknown>[] {
 	if (part.type === 'text') return [textPart(part.text)];
 	if (part.type === 'tool-call')
 		return [{ type: 'tool_call', id: part.toolCallId, name: part.toolName, arguments: part.input }];
-	if (part.type === 'tool-result')
-		return [{ type: 'tool_call_response', id: part.toolCallId, response: part.output }];
+	if (part.type === 'tool-result') {
+		const repository =
+			part.toolName === 'read_repository_file' || part.toolName === 'list_repository_files';
+		return [
+			{
+				type: 'tool_call_response',
+				id: part.toolCallId,
+				response: repository ? '[Repository data omitted]' : part.output,
+			},
+		];
+	}
 	return [];
 }
 

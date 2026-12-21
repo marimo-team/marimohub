@@ -3,6 +3,8 @@ import { ChatAttachmentSchema, CHAT_FILE_COUNT } from './attachments';
 import { MAX_INTEGRATIONS_PER_SCOPE } from '../../schema';
 import { IntegrationId, NotebookId } from '../../ids';
 
+import { gitHubRepository, GITHUB_ORIGIN } from '../../integrations/gitRepo';
+import { isSafeWorkspaceRootPath } from '../../integrations/remoteWorkspace';
 import { CHAT_LIMITS } from './limits';
 import { AGENT_SKILL_NAME } from '../integrations/agentSkill';
 export { CHAT_LIMITS } from './limits';
@@ -202,6 +204,24 @@ export const ConversationPendingSchema = z.object({
 	stop_requested: z.boolean().optional(),
 });
 
+export const RepositoryPathSchema = z.strictObject({
+	type: z.enum(['file', 'directory']),
+	path: z
+		.string()
+		.min(1)
+		.max(CHAT_LIMITS.repositoryPathCharacters)
+		.refine((path) => path === path.trim() && isSafeWorkspaceRootPath(path)),
+});
+export const ChatRepositorySchema = z.strictObject({
+	repository: z
+		.string()
+		.max(200)
+		.refine((value) => gitHubRepository(value, GITHUB_ORIGIN)?.url === value),
+	ref: z.string().regex(/^[a-f0-9]{40}$/),
+	paths: z.array(RepositoryPathSchema).max(CHAT_LIMITS.repositoryPaths),
+});
+export type ChatRepository = z.infer<typeof ChatRepositorySchema>;
+
 export const MAX_EXCLUDED_MCP_SERVERS = 2 * MAX_INTEGRATIONS_PER_SCOPE;
 export const McpServerIdSchema = z.string().regex(IntegrationId.regex);
 export const ConversationSchema = z.object({
@@ -220,6 +240,7 @@ export const ConversationSchema = z.object({
 	pending: ConversationPendingSchema.optional(),
 	last_error: z.string().max(400).optional(),
 	continuation: ConversationContinuationSchema.optional(),
+	repositories: z.array(ChatRepositorySchema).max(CHAT_LIMITS.repositories).optional(),
 	excluded_mcp_servers: z.array(McpServerIdSchema).max(MAX_EXCLUDED_MCP_SERVERS).optional(),
 	/** The notebook shown beside this conversation, when one is open. */
 	working_notebook: z.string().regex(NotebookId.regex).transform(NotebookId.parse).optional(),
@@ -227,6 +248,7 @@ export const ConversationSchema = z.object({
 export type Conversation = z.infer<typeof ConversationSchema>;
 
 export const ConversationSummarySchema = ConversationSchema.omit({
+	repositories: true,
 	excluded_mcp_servers: true,
 	messages: true,
 	continuation: true,
@@ -266,7 +288,9 @@ export const ConversationSelectionsSchema = z.object({
 		.readonly()
 		.optional(),
 	repositories: z
-		.array(z.object({ repository: z.string(), ref: z.string() }))
+		.array(
+			z.union([ChatRepositorySchema, z.strictObject({ repository: z.string(), ref: z.string() })]),
+		)
 		.readonly()
 		.optional(),
 });

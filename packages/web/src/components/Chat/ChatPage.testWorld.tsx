@@ -119,6 +119,8 @@ export function setup(
 	options: {
 		route?: string;
 		listFails?: boolean;
+		githubResponse?: () => Response;
+		repositoryResponse?: (body: unknown) => Response;
 		mcpResponse?: () => Response;
 		skillResponse?: (path: string) => Response | Promise<Response>;
 		detailResponse?: Promise<Response> | Response | ((cid: string) => Response | Promise<Response>);
@@ -145,6 +147,9 @@ export function setup(
 					? input
 					: new Request(new URL(String(input), window.location.origin), init);
 			const path = new URL(request.url).pathname;
+			if (path.endsWith('/me/github') && options.githubResponse) return options.githubResponse();
+			if (path.endsWith('/chat-repository') && options.repositoryResponse)
+				return options.repositoryResponse(await request.json());
 			if (request.method === 'GET' && path.endsWith('/stream'))
 				return options.reconnectResponse?.() ?? new Response(null, { status: 204 });
 			if (request.method !== 'GET') {

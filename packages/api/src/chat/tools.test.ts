@@ -24,6 +24,7 @@ import {
 	expectError,
 	expectOk,
 	makeTestWif,
+	stubSourceControl,
 } from '../testing';
 import { chatAi, chatModel, textStream } from '../testing/chat';
 import type { ChatRuntime } from './runtime';
@@ -153,13 +154,14 @@ function mockRemote(list: RpcHandler, call: RpcHandler, sessionId?: string) {
 const approvedUrl = 'https://approved.example/mcp';
 const queuedUrl = 'https://queued.example/mcp';
 
-async function catalogFixture(runtime?: ChatRuntime) {
+async function catalogFixture(runtime?: ChatRuntime, sourceControl?: ApiDeps['sourceControl']) {
 	const bucket = await createInitializedBucket();
 	const integrations = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry() });
 	const model = chatModel(textStream('Done'), textStream('Done'));
 	const deps = {
 		...chatAi(model, runtime ? { languageModel: undefined, chatRuntime: runtime } : {}),
 		integrations,
+		sourceControl,
 		policy: { chatMcpEndpoints: [approvedUrl, queuedUrl] },
 	};
 	const {
@@ -255,6 +257,56 @@ describe('chat tool session', () => {
 			'conversations.update',
 		);
 		expect((await list(cid)).servers).toEqual(adjacent.servers);
+	});
+
+	it('shows exactly the MCP tools inference can use at the catalog limit with and without a pin', async () => {
+		const pin = { repository: 'https://github.com/team/demo', ref: 'c'.repeat(40), paths: [] };
+		const { request, base, path, model, addServer, create } = await catalogFixture(undefined, {
+			...stubSourceControl(),
+			getUserRepositoryReader: async () => ({
+				browse: async () => ({
+					path: '',
+					commit: pin.ref,
+					entries: [],
+					truncated: false,
+					next_page: null,
+				}),
+				readFile: vi.fn(),
+			}),
+		});
+		const tools = Array.from({ length: 64 }, (_, i) => `t${i}`);
+		for (const name of ['a', 'b']) await addServer(name, tools);
+		mockRemote(
+			() => ({ tools: tools.map((name) => ({ name, inputSchema: { type: 'object' } })) }),
+			vi.fn(),
+		);
+		const cid = await create({ add_repository: pin });
+		const conversation = `${base}/conversations/${cid}`;
+		for (const pinned of [true, false]) {
+			if (!pinned)
+				await expectOk(
+					await request('PATCH', conversation, { remove_repository: pin }),
+					'conversations.update',
+				);
+			const { servers } = await expectOk(
+				await request('GET', `${path}?cid=${cid}`),
+				'conversations.listMcpServers',
+			);
+			const advertised = servers.flatMap((server) =>
+				server.tools.map((tool) => `mcp__${server.name}__${tool}`),
+			);
+			await expectOk(
+				await request('POST', `${conversation}/messages`, { content: 'Help' }),
+				'conversations.send',
+			);
+			const names = model.doStreamCalls.at(-1)!.tools!.map((t) => t.name);
+			expect(names).toHaveLength(128);
+			expect(names.includes('list_repository_files')).toBe(pinned);
+			expect(names.includes('read_repository_file')).toBe(pinned);
+			expect(advertised.toSorted()).toEqual(
+				names.filter((name) => name.startsWith('mcp__')).toSorted(),
+			);
+		}
 	});
 
 	it('requires current integration read access and hides management actions from readers', async () => {
