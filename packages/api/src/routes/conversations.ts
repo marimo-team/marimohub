@@ -369,7 +369,7 @@ app.openapi(
 			...params,
 			...(body.resume === true
 				? { resume: true, acknowledgeUncertain: body.acknowledge_uncertain }
-				: { content: body.content, attachments: body.attachments }),
+				: { content: body.content, attachments: body.attachments, selections: body.selections }),
 		});
 		// The turn reports its own failures to the client stream.
 		void deferOrAwait(

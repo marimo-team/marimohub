@@ -71,6 +71,8 @@ export type RuntimeEvent =
 export interface RuntimeHost {
 	signal: AbortSignal;
 	emit(event: RuntimeEvent): void;
+	readSelectedSkills(): Promise<{ name: string; content: string }[]>;
+	confirmSelectedSkills(): Promise<void>;
 	readAttachment(id: string): Promise<{ bytes: Uint8Array }>;
 	toolLimitReached(): boolean;
 }

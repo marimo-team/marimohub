@@ -411,3 +411,177 @@ it('ignores a late detail response after opening another skill and uses current 
 	expect(screen.getByText('Current instructions')).toBeVisible();
 	expect(screen.queryByRole('button', { name: 'Manage integration' })).toBeNull();
 });
+
+it('combines menu and slash pins, removes a chip and restores a failed draft', async () => {
+	const { user, writes } = setup({
+		route: saved,
+		skillResponse: (path) =>
+			path.endsWith('/chat-skills')
+				? jsonOk({ skills: skills.slice(0, 3) })
+				: jsonOk({ skill: { ...skills[0], content: 'Instructions' } }),
+		streamResponse: async () => jsonError('VALIDATION_ERROR', 'Skill changed', 422),
+	});
+	await screen.findByText('Persisted project findings');
+	await openSkills(user);
+	await user.click(await screen.findByRole('option', { name: /Integration 0/ }));
+	await user.click(screen.getByRole('option', { name: /skill-0/ }));
+	await user.click(await screen.findByRole('button', { name: 'Use skill' }));
+	await user.type(textbox(), 'Review /sk');
+	await screen.findByRole('option', { name: /skill-1/ });
+	await user.keyboard('{ArrowDown}{Enter}');
+	expect(textbox()).toHaveValue('Review ');
+	expect(writes).toHaveLength(0);
+	await user.type(textbox(), '/');
+	await user.click(await screen.findByRole('option', { name: /skill-1/ }));
+	await user.click(screen.getByRole('button', { name: 'Remove skill skill-1' }));
+	await user.click(screen.getByRole('button', { name: 'Send message' }));
+	await screen.findByText('Skill changed');
+	expect(textbox()).toHaveValue('Review');
+	expect(screen.getAllByRole('button', { name: /Remove skill/ })).toHaveLength(2);
+	expect(writes[0].body).toEqual({
+		content: 'Review',
+		selections: {
+			skills: [skills[0], skills[2]].map(({ name, ref, revision }) => ({ name, ref, revision })),
+		},
+	});
+});
+
+it('keeps slash text on failed lookup and allows Escape to send it literally', async () => {
+	const { user, writes } = setup({
+		route: saved,
+		skillResponse: () => jsonError('FORBIDDEN', 'private diagnostics', 403),
+	});
+	await screen.findByText('Persisted project findings');
+	await user.type(textbox(), 'Look at /audit');
+	await screen.findByText('Skills are unavailable.');
+	await user.keyboard('{Enter}');
+	expect(textbox()).toHaveValue('Look at /audit');
+	expect(writes).toEqual([]);
+	await user.keyboard('{Escape}{Enter}');
+	await waitFor(() => expect(writes[0]?.body).toEqual({ content: 'Look at /audit' }));
+});
+
+it('prioritizes the exact name, preserves surrounding text and ignores URL paths', async () => {
+	const skillResponse = vi.fn(() => jsonOk({ skills: [skills[10], skills[1]] }));
+	const { user } = setup({ skillResponse });
+	await screen.findByRole('textbox', { name: 'Message the project assistant' });
+	await user.type(textbox(), 'See https://example.org/skill-10');
+	expect(skillResponse).not.toHaveBeenCalled();
+	await user.clear(textbox());
+	await user.type(textbox(), 'Review  today');
+	(textbox() as HTMLTextAreaElement).setSelectionRange(7, 7);
+	await user.keyboard('/skill-1');
+	expect(textbox()).toHaveValue('Review /skill-1 today');
+	await screen.findByRole('option', { name: /skill-10/ });
+	await user.keyboard('{Tab}');
+	expect(screen.getByRole('button', { name: 'Remove skill skill-1' })).toBeVisible();
+	expect(textbox()).toHaveValue('Review  today');
+	await user.keyboard('sales ');
+	expect(textbox()).toHaveValue('Review sales  today');
+});
+
+it('marks only the changed pin after reload and clears the warning on explicit reselection', async () => {
+	const requested = skills.slice(0, 2).map(({ name, revision, ref }) => ({ name, revision, ref }));
+	const { user } = setup({
+		route: saved,
+		skillResponse: () => jsonOk({ skills: [{ ...skills[0], revision: '2' }] }),
+		detailResponse: jsonOk({
+			conversation: {
+				...record,
+				continuation: {
+					status: 'paused',
+					reason: 'interrupted',
+					task: 'Review',
+					observations: [],
+					unresolved_calls: [],
+				},
+				messages: [
+					{
+						id: 'ask',
+						role: 'user',
+						parts: [{ type: 'text', text: 'Review' }],
+						metadata: { created_at: record.created_at, requested_skills: requested },
+					},
+					{
+						id: 'issue',
+						role: 'assistant',
+						parts: [],
+						metadata: {
+							created_at: record.created_at,
+							skill_issue: { reason: 'unavailable', names: ['skill-0'] },
+						},
+					},
+				],
+			},
+		}),
+	});
+	expect(await screen.findByRole('alert')).toHaveTextContent('/skill-0');
+	expect(screen.queryByRole('button', { name: 'Continue task' })).toBeNull();
+	await user.click(screen.getByRole('button', { name: 'Use message as draft' }));
+	const stale = screen.getByRole('button', {
+		name: 'Remove skill skill-0 (changed or unavailable)',
+	});
+	expect(screen.getByRole('button', { name: 'Remove skill skill-1' })).toBeVisible();
+	await user.click(stale);
+	await user.type(textbox(), ' /skill-0');
+	await screen.findByRole('option', { name: /skill-0/ });
+	await user.keyboard('{Enter}');
+	expect(screen.getByRole('button', { name: 'Remove skill skill-0' })).toBeVisible();
+});
+
+it('shows a new claim error after the saved transcript returns to a previous skill issue', async () => {
+	const { user } = setup({
+		route: saved,
+		streamResponse: async () => jsonError('CONFLICT', 'Another response is running', 409),
+		detailResponse: () =>
+			jsonOk({
+				conversation: {
+					...record,
+					messages: [
+						...record.messages,
+						{
+							id: 'old-issue',
+							role: 'assistant',
+							parts: [],
+							metadata: {
+								created_at: record.created_at,
+								skill_issue: { reason: 'unavailable', names: ['old'] },
+							},
+						},
+					],
+				},
+			}),
+	});
+	await screen.findByText(/Changed or unavailable/);
+	await user.type(textbox(), 'Try another task{Enter}');
+	await screen.findByText('Another response is running');
+	await waitFor(() => expect(textbox()).toHaveValue('Try another task'));
+	expect(screen.getByText('Another response is running')).toBeVisible();
+});
+it('preserves the slash token at the skill limit without sending or looking up another skill', async () => {
+	const requested = skills.slice(0, 16).map(({ name, ref, revision }) => ({ name, ref, revision }));
+	const skillResponse = vi.fn(() => jsonOk({ skills }));
+	const { user, writes } = setup({
+		route: saved,
+		skillResponse,
+		detailResponse: jsonOk({
+			conversation: {
+				...record,
+				messages: [
+					{
+						id: 'ask',
+						role: 'user',
+						parts: [{ type: 'text', text: 'Review' }],
+						metadata: { created_at: record.created_at, requested_skills: requested },
+					},
+				],
+			},
+		}),
+	});
+	await user.click(await screen.findByRole('button', { name: 'Use message as draft' }));
+	await user.type(textbox(), ' /skill-16{Enter}');
+	expect(textbox()).toHaveValue('Review /skill-16');
+	expect(screen.getByText('Remove a skill before adding another.')).toBeVisible();
+	expect(skillResponse).not.toHaveBeenCalled();
+	expect(writes).toEqual([]);
+});

@@ -59,6 +59,14 @@ function recentSkills(transcript: ChatUIMessage[], skills: ChatSkillSummary[]) {
 	const byName = new Map(skills.map((skill) => [skill.name, skill]));
 	const recent = new Set<ChatSkillSummary>();
 	messages: for (const message of transcript.toReversed()) {
+		if (message.metadata?.loaded_skills) {
+			for (const pin of message.metadata.loaded_skills.toReversed()) {
+				const current = byName.get(pin.name);
+				if (current?.ref === pin.ref && current.revision === pin.revision) recent.add(current);
+				if (recent.size === 3) break messages;
+			}
+			continue;
+		}
 		for (const part of message.parts.toReversed()) {
 			if (
 				part.type !== 'dynamic-tool' ||

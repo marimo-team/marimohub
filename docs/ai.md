@@ -125,11 +125,11 @@ always prompt. Editing the integration requires fresh consent. Manage approvals 
 Hub and external tools share a limit of 24 calls per turn. If discovery fails,
 chat names the unavailable server and continues.
 
-Replies keep running if the browser disconnects: a reload re-attaches to the live
-stream on the same instance and otherwise shows the saved progress. Stop requests and
-consent decisions are written to the conversation record, so they reach the instance
-running the turn without session affinity. A stopped or interrupted reply leaves a
-saved task to continue or dismiss.
+Replies can keep running after a disconnect. Reload to reconnect or see saved
+progress. For an interrupted reply, **Continue task** uses saved results,
+attachments and skill selections. If a write may have completed, check the
+affected resource before choosing **Review and continue**. Stop requests
+and permission decisions work across server instances.
 
 If Python execution fails, the model receives up to the last 3,000 characters of
 redacted stderr, including any traceback there. The transcript shows a short error summary.
@@ -153,11 +153,24 @@ field for the model. Other OpenAI-compatible endpoints receive `max_tokens`.
 
 ### Chat skills
 
-Choose **+ (Add context) → Skills** to browse by source or search names and
-visible descriptions across all sources. **Recently used** lists up to three
-distinct skills the assistant successfully loaded in this conversation.
-Open a result to see its source, scope and any instructions you can read.
-Browsing does not run skills or change shared settings.
+To request a skill for one message, choose **+ (Add context) → Skills**, open
+a result and select **Use skill**. Or type `/` in the composer, use the arrow
+keys and press Enter. Escape keeps the text. Add up to 16 skills and click
+any chip to remove it.
+
+**Requested** shows your selections. **Loaded** includes skills the assistant
+discovered on its own. **Recently used** lists up to three loaded skills.
+Queued messages keep their files and selected skill revisions. If Hub rejects
+a submission before it starts, chat restores it or offers **Retry message**
+when you already have another draft.
+
+If delivery is uncertain, chat checks the saved conversation. When no new
+message appears, **Restore draft** puts the text, files and skills back in
+an empty composer without sending. Check the conversation before resending.
+
+Remove or reselect changed or missing skills. If the instructions exceed
+the context limit, send a new message with fewer skills. Chat keeps rejected
+requests in the transcript and excludes them from unrelated follow-ups.
 
 Each turn combines [project and org skills](./surfaces.md#shared-instructions-and-skills)
 with [deployment skills](#ship-deployment-skills-with-your-images). The model sees
@@ -171,6 +184,11 @@ requirements and access flags. It omits instructions and sandbox paths.
 Missing, potentially sensitive and restricted descriptions return `null`.
 Duplicate names block both the catalog and chat turns until you rename or
 disable a conflicting source.
+
+For conversation `/messages` or `/stream` requests, pass each skill’s
+`name`, `ref` and `revision` from the catalog in the `selections.skills` array.
+Explicit selection and skill metadata in transcripts and streams require
+`integration.read`. Automatic discovery works without this grant.
 
 When `access.can_read` is true, pass the returned `ref` to
 `GET /api/v1/projects/{pid}/chat-skills/{ref}` for current instructions.

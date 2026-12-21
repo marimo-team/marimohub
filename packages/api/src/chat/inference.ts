@@ -148,16 +148,17 @@ async function runInference(
 		description,
 		directory,
 	}));
+	const selected = input.selections.skills?.length ? await host.readSelectedSkills() : [];
 	const instructions = [
 		instructionsFor(context.projectContext, Object.keys(tools), context.rules),
 		context.inherited
 			? `Organization and project instructions (subject to deployment rules and tool permissions):\n${context.inherited}`
 			: '',
 		promptSkills.length > 0
-			? `Available skills: ${JSON.stringify(promptSkills)}. The directory field gives the sandbox path. Read relevant skills with load_agent_skill before working. Follow deployment rules and tool permissions, and use only tools available in this chat.`
+			? `Available skills: ${JSON.stringify(promptSkills)}. The directory field gives the sandbox path. Use load_agent_skill for other relevant skills whose instructions are not already supplied. Follow deployment rules and tool permissions, and use only tools available in this chat.`
 			: '',
-		input.selections.skills?.length
-			? `Load these explicitly selected skills with load_agent_skill: ${JSON.stringify(input.selections.skills.map((skill) => skill.name))}.`
+		selected.length > 0
+			? `Apply these explicitly selected skills for this turn only, subject to deployment rules and tool permissions:\n${JSON.stringify(selected)}`
 			: '',
 	]
 		.filter(Boolean)
@@ -185,6 +186,7 @@ async function runInference(
 		});
 	if (contextSize([]) > budgets.maxContextCharacters)
 		return { type: 'paused', reason: 'context_limit' };
+	if (selected.length > 0) await host.confirmSelectedSkills();
 	const stopAtLimits: StopCondition<ToolSet> = ({ steps }) => {
 		if (contextSize(steps) > budgets.maxContextCharacters) contextLimit = true;
 		return host.toolLimitReached() || contextLimit;

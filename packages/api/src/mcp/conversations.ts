@@ -163,7 +163,7 @@ export function registerConversationTools(
 							cid: action.conversation,
 							...(action.action === 'resume'
 								? { resume: true, acknowledgeUncertain: action.acknowledge_uncertain }
-								: { content: action.content }),
+								: { content: action.content, selections: action.selections }),
 						});
 						const message = conversation.messages.at(-1);
 						if (message?.role !== 'assistant')

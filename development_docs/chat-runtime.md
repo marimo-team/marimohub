@@ -8,32 +8,39 @@ keeps host callbacks, credentials, MCP connections and the principal there.
 
 ## Skills and selections
 
-On send and resume, Hub loads inherited instructions with `loadChatAgentContext`
-and combines integration and deployment skills with `resolveChatSkills`.
-The adapter receives rules, instructions, project context and skill metadata.
-Use `load_agent_skill` for bodies. A deployment directory grants no filesystem access.
+Hub resolves the current catalog and rechecks access on send and resume.
+HTTP and MCP sends require `name`, `ref` and `revision` for each entry in
+`selections.skills`. Internal callers can supply a name alone to follow the
+catalog. Integration versions are local to their source, so a revision
+requires a `ref`. Deployment revisions are content hashes. Hub rejects stale
+or missing pins before running the adapter.
 
-- Internal callers select skills by name in `selections.skills`. A name alone
-  follows the current catalog. A catalog `ref` fixes the source. To pin an
-  integration revision, supply both `ref` and `revision` because versions are
-  local to each integration. Deployment revisions are content hashes.
-  Hub rejects missing skills, incomplete pins and changed sources or revisions
-  before the adapter runs.
-- Use the opaque `cacheKey` to identify a skill across turns. It changes with
-  the catalog reference or revision. Always load through Hub to check access.
-  Hub keeps integration identifiers and configuration out of adapter metadata.
-  Inference prompts include only names, filtered descriptions and deployment
-  directories.
-- `selections.repositories` contains repository and ref pairs. Hub stores both
-  selection lists privately with the task. Resume reuses each omitted list,
-  including over HTTP and MCP. Supplying a list replaces it. A follow-up uses
-  its own selections and leaves a task awaiting review unchanged.
+1. Call `host.readSelectedSkills()` for the requested instructions. Count
+   them in the initial context budget. If they fit, call
+   `host.confirmSelectedSkills()` before inference. Otherwise pause with
+   `context_limit` without loading a subset.
+2. Discover other skills by name, filtered description and deployment directory.
+   Use `load_agent_skill` to fetch instructions. A directory grants no filesystem
+   access. The opaque `cacheKey` changes with the source or revision.
+3. Hub records `requested_skills` on user messages and `loaded_skills` or
+   `skill_issue` on assistant messages. Loads stay private until access is
+   rechecked after the checkpoint. Conversation reads, streams and replay
+   omit skill metadata without `integration.read`.
+
+Adapter history omits skill metadata. Follow-ups skip rejected requests and
+their attachments. A private `origin_message_id` links the saved task to its
+original message so an explicit resume keeps the attachments even if the
+turn stopped before the first assistant output.
+
+Hub saves skills and `selections.repositories` (repository and ref pairs) with
+the task. Resume reuses each omitted list. Follow-ups use their own selections
+and preserve any task awaiting review.
 
 ## Capabilities and access
 
 - Advertise supported capabilities. Hub rejects unsupported explicit requests
   before claiming and rechecks saved selections, skills and attachments
-  before execution. Inference prompts for selected skills and rejects repository
+  before execution. Inference loads selected skills and rejects repository
   checkout. A checkout adapter must authorize and pin the revision through Hub.
   Never silently fall back to another runtime.
 - Read attachment bytes through `host.readAttachment`, which rechecks access.
@@ -55,9 +62,10 @@ Use `load_agent_skill` for bodies. A deployment directory grants no filesystem a
    aborts outstanding work on adapter exit, settles calls and cancels open
    approvals before closing the transcript. Writes dispatched without a
    confirmed outcome require review.
-4. Streaming client disconnects leave the turn running. Reconnect checks
-   access and replays local events or reads the saved conversation on another
-   replica. Neither path reruns the turn.
+4. Only a pre-claim HTTP error envelope makes a submission safe to retry.
+   A stream error or disconnect can follow a completed write. Reconnect
+   checks access and replays local events or reads the saved conversation.
+   Continue interrupted tasks from saved observations.
 5. Return `complete` after visible text, `paused` with the limit reason, or
    `failed` for provider errors or content filtering. Keep diagnostics private.
    Exceptions, malformed streams and save failures interrupt the turn. Hub

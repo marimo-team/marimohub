@@ -1,7 +1,11 @@
+import type { ChatSkillPin } from '@marimo-hub/core/chat';
+import { CHAT_LIMITS } from '@marimo-hub/core/chat/limits';
 import { useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import {
 	ArrowUp,
+	TriangleAlert,
+	X,
 	Blocks,
 	ChevronRight,
 	ListPlus,
@@ -14,12 +18,16 @@ import { Button, DropdownMenu, IconButton } from '@/components/ui';
 import { attachmentLimitMessage, fileAccept, uploadDataUrl } from '@/lib/chatFiles';
 import type { DraftFile } from '@/lib/chatFiles';
 import { cn } from '@/lib/utils';
+import { useSkillAutocomplete } from './useSkillAutocomplete';
 import { AttachmentPreview } from './AttachmentPreview';
-
-export const MAX_MESSAGE_CHARACTERS = 8000;
 
 export function ChatComposer({
 	home,
+	pid,
+	skills,
+	unavailableSkills,
+	removeSkill,
+	onSelectSkill,
 	addContextRef,
 	onOpenSkills,
 	attachments,
@@ -40,6 +48,11 @@ export function ChatComposer({
 	notebookDisabled,
 }: {
 	home: boolean;
+	pid: string;
+	skills: ChatSkillPin[];
+	unavailableSkills?: ChatSkillPin[];
+	removeSkill: (ref: string) => void;
+	onSelectSkill: (skill: ChatSkillPin) => void;
 	addContextRef: RefObject<HTMLButtonElement | null>;
 	onOpenSkills: () => void;
 	attachments: DraftFile[];
@@ -61,6 +74,7 @@ export function ChatComposer({
 	/** Present while a turn runs in this tab; stops it. */
 	onStop?: () => void;
 }) {
+	const slash = useSkillAutocomplete(pid, draft, skills, composer, onDraftChange, onSelectSkill);
 	const picker = useRef<HTMLInputElement>(null);
 	const [dragging, setDragging] = useState(false);
 	const hasMessage = Boolean(draft.trim() || attachments.length > 0);
@@ -135,17 +149,50 @@ export function ChatComposer({
 					</div>
 				)}
 				{reading && <output className="text-xs text-muted-foreground">Reading attachments…</output>}
+				{skills.length > 0 && (
+					<div className="flex flex-wrap gap-1.5">
+						{skills.map((skill) => {
+							const stale = unavailableSkills?.some(
+								(pin) => pin.ref === skill.ref && pin.revision === skill.revision,
+							);
+							return (
+								<button
+									key={skill.ref}
+									type="button"
+									className={cn(
+										'inline-flex max-w-full items-center gap-1.5 rounded-lg border bg-muted/60 px-2 py-1 text-xs font-medium hover:bg-muted',
+										stale && 'border-destructive/50 text-destructive',
+									)}
+									aria-label={`Remove skill ${skill.name}${stale ? ' (changed or unavailable)' : ''}`}
+									title={`${skill.ref} · ${skill.revision}`}
+									onClick={() => removeSkill(skill.ref)}
+								>
+									{stale ? (
+										<TriangleAlert className="size-3.5 shrink-0" />
+									) : (
+										<Blocks className="size-3.5 shrink-0 text-muted-foreground" />
+									)}
+									<span className="truncate">{skill.name}</span>
+									<X className="size-3.5 shrink-0" />
+								</button>
+							);
+						})}
+					</div>
+				)}
+				{slash.list}
 				<textarea
+					{...slash.props}
 					ref={composer}
 					id="chat-message"
 					aria-label="Message the project assistant"
 					value={draft}
 					onChange={(event) => onDraftChange(event.target.value)}
 					rows={home ? 2 : 1}
-					maxLength={MAX_MESSAGE_CHARACTERS}
+					maxLength={CHAT_LIMITS.messageCharacters}
 					placeholder={queueing ? 'Queue the next message…' : 'What can I help you with?'}
 					className="max-h-36 min-h-7 w-full min-w-0 resize-none bg-transparent py-1 text-sm leading-6 outline-none placeholder:text-muted-foreground"
 					onKeyDown={(event) => {
+						if (slash.handleKey(event)) return;
 						if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
 							event.preventDefault();
 							onSubmit();
@@ -245,7 +292,7 @@ export function ChatComposer({
 				<span>
 					{queueing
 						? 'Enter to queue · stop ends the current response'
-						: 'Enter to send · Shift + Enter for a new line'}
+						: '/ for skills · Enter to send · Shift + Enter for a new line'}
 				</span>
 			</div>
 		</div>

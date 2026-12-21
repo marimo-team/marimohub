@@ -32,6 +32,7 @@ import {
 } from './schema';
 import type {
 	ChatRating,
+	ChatSkillPin,
 	FeedbackTarget,
 	Conversation,
 	ConversationContinuation,
@@ -52,6 +53,12 @@ export interface ConversationServiceOptions {
 }
 
 export type TurnCheckpoint =
+	| {
+			type: 'loaded_skills';
+			value: ChatSkillPin[];
+			confirm: (skills: ChatSkillPin[]) => Promise<void>;
+	  }
+	| { type: 'skill_issue'; value: NonNullable<ConversationMessage['metadata']['skill_issue']> }
 	| { type: 'tool_started'; id: string; name: string }
 	| {
 			type: 'tool_completed';
@@ -65,6 +72,7 @@ export type TurnCheckpoint =
 /** What a turn runner receives while it owns the claimed turn. */
 export interface TurnContext {
 	assistantMessageId: string;
+	resumeMessageId?: string;
 	selections?: ConversationSelections;
 	/** The saved task to continue, when this turn resumes an interrupted one. */
 	continuation?: ConversationContinuation;
@@ -107,7 +115,8 @@ interface ResumeOptions {
 function interruptAssistant(head: StoredConversation) {
 	const last = head.messages.at(-1);
 	if (last?.role !== 'assistant') return;
-	if (last.parts.length === 0) head.messages.pop();
+	if (last.parts.length === 0 && !last.metadata.skill_issue && !last.metadata.loaded_skills?.length)
+		head.messages.pop();
 	for (const part of last.parts) {
 		if (part.type === 'text' && part.state === 'streaming') part.state = 'done';
 		if (part.type === 'data-permission' && part.data.status === 'open')
@@ -652,6 +661,10 @@ export class ConversationService {
 				},
 			};
 		});
+		const requested = turnSelections?.skills?.flatMap(({ name, ref, revision }) =>
+			ref && revision ? [{ name, ref, revision }] : [],
+		);
+		const userMessageId = ulid();
 		const assistantId = ulid();
 		const claimed: StoredConversation = StoredConversationSchema.parse({
 			...previous,
@@ -666,6 +679,7 @@ export class ConversationService {
 			continuation: {
 				status: 'running',
 				// A follow-up reviews the pending task without changing its resume context.
+				origin_message_id: savedTask ? savedTask.origin_message_id : userMessageId,
 				selections: review ? review.selections : turnSelections,
 				task: savedTask?.task ?? text,
 				observations: savedTask?.observations ?? [],
@@ -675,10 +689,11 @@ export class ConversationService {
 			messages: [
 				...previous.messages,
 				{
-					id: ulid(),
+					id: userMessageId,
 					role: 'user',
 					metadata: {
 						created_at: timestamp,
+						...(requested?.length && { requested_skills: requested }),
 						...(files.length > 0 && { attachments: files.map((file) => file.metadata) }),
 					},
 					parts: content.trim() ? [{ type: 'text', text }] : [],
@@ -763,13 +778,16 @@ export class ConversationService {
 				await cas.put(key, JSON.stringify(next), { onlyIfEtagMatches: current.etag });
 				return next;
 			});
+		let confirmedSkills: ChatSkillPin[] = [];
 		const replaceAssistant = (
 			latest: StoredConversation,
-			update: (message: ConversationMessage) => ConversationMessage,
+			update?: (message: ConversationMessage) => ConversationMessage,
 		): ConversationMessage[] => {
 			const last = latest.messages.at(-1);
 			if (last?.id !== assistantId) throw new PreconditionFailedError('Turn claim changed');
-			return [...latest.messages.slice(0, -1), update(last)];
+			const message = update ? update(last) : last;
+			if (confirmedSkills.length > 0) message.metadata.loaded_skills = confirmedSkills;
+			return [...latest.messages.slice(0, -1), message];
 		};
 		const stamp = () => new Date(this.now()).toISOString();
 		const validateParts = (parts: readonly ConversationMessagePart[]) => {
@@ -794,12 +812,40 @@ export class ConversationService {
 		let started = 0;
 		const checkpoint = (event: TurnCheckpoint) =>
 			serialized(async () => {
+				if (event.type === 'loaded_skills') {
+					// Keep unconfirmed pins private across the storage await. Only a successful
+					// access recheck can publish them on the next assistant save.
+					const next = [
+						...new Map([...confirmedSkills, ...event.value].map((pin) => [pin.name, pin])).values(),
+					];
+					if (next.length !== confirmedSkills.length) {
+						await saveTurn((latest) => ({
+							...latest,
+							pending: { ...latest.pending!, loaded_skills: next },
+						}));
+					}
+					await event.confirm(next);
+					confirmedSkills = next;
+					return;
+				}
 				if (event.type === 'tool_started') {
 					if (started >= CHAT_LIMITS.toolCallsPerTurn)
 						throw new ResourceExhaustedError('Tool call limit reached');
 					started++;
 				}
 				await saveTurn((latest) => {
+					if (event.type === 'skill_issue') {
+						return {
+							...latest,
+							messages: replaceAssistant(latest, (message) => ({
+								...message,
+								metadata: {
+									...message.metadata,
+									skill_issue: event.value,
+								},
+							})),
+						};
+					}
 					const state = latest.continuation!;
 					let next = { ...state };
 					if (event.type === 'paused') next = { ...state, status: 'paused', reason: event.reason };
@@ -859,7 +905,10 @@ export class ConversationService {
 				assistantMessageId: assistantId,
 				selections: turnSelections,
 				...(options.resume
-					? { continuation: ConversationContinuationSchema.parse(claimed.continuation) }
+					? {
+							continuation: ConversationContinuationSchema.parse(claimed.continuation),
+							resumeMessageId: savedTask?.origin_message_id,
+						}
 					: {}),
 				...(review ? { review: ConversationContinuationSchema.parse(review) } : {}),
 				stopSignal: stop.signal,
@@ -906,6 +955,7 @@ export class ConversationService {
 					head.pending = undefined;
 					head.permission_decisions = undefined;
 					head.updated_at = stamp();
+					if (confirmedSkills.length > 0) head.messages = replaceAssistant(head);
 					interruptAssistant(head);
 					head.last_error = stopped ? undefined : FAILED_MESSAGE;
 					head.continuation = {

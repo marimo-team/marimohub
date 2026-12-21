@@ -4,13 +4,14 @@ import {
 	ChatFileNameSchema,
 	chatFileFormats,
 } from '@marimo-hub/core/chat/attachments';
+import type { ChatSkillPin } from '@marimo-hub/core/chat';
 import type { ChatUpload } from '@marimo-hub/core/chat/attachments';
 
 import { formatBytes } from './formatBytes';
 
 export type DraftFile = { key: string; size: number; upload: ChatUpload };
-export type ChatDraft = { text: string; attachments: DraftFile[] };
-export const emptyDraft: ChatDraft = { text: '', attachments: [] };
+export type ChatDraft = { skills: ChatSkillPin[]; text: string; attachments: DraftFile[] };
+export const emptyDraft: ChatDraft = { text: '', attachments: [], skills: [] };
 export const attachmentLimitMessage = `Attach up to ${CHAT_FILE_COUNT} files, ${formatBytes(CHAT_FILE_BYTES)} each.`;
 export const fileAccept = chatFileFormats
 	.flatMap((format) => format.extensions.map((ext) => `.${ext}`))

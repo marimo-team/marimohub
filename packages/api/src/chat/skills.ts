@@ -11,6 +11,7 @@ import { withRequestMemo } from '../requestMemo';
 import { assertProjectActionOn, authorizationService, canDeploymentAction } from '../shared';
 import { authorizeConversation } from './access';
 import type { ConversationOperationContext } from './access';
+import type { ConversationMessage, ChatSkillPin } from '@marimo-hub/core/chat';
 import type { SkillReference, SkillSelection } from './runtime';
 import { redactPreviewText } from './toolPreview';
 
@@ -31,10 +32,29 @@ export async function loadChatAgentContext({
 	}
 }
 
-async function authorizeCatalog(input: ConversationOperationContext) {
+export async function authorizeSkillCatalog(input: ConversationOperationContext) {
 	const project = await authorizeConversation(input);
 	await assertProjectActionOn(project, input.principal, 'integration.read', input.deps);
 	return project;
+}
+
+export async function canReadSkillCatalog(input: ConversationOperationContext) {
+	const deps = withRequestMemo(input.deps);
+	const project = await authorizeConversation({ ...input, deps });
+	return (
+		await authorizationService(deps).authorize(input.principal, 'integration.read', {
+			kind: 'project',
+			project,
+		})
+	).allowed;
+}
+
+export function withoutSkillMetadata({
+	metadata,
+	...message
+}: ConversationMessage): ConversationMessage {
+	const { created_at, rating, attachments } = metadata;
+	return { ...message, metadata: { created_at, rating, attachments } };
 }
 
 function chatSkillRef(skill: IntegrationSkill | DeploymentSkill) {
@@ -50,12 +70,12 @@ async function chatSkillRevision(skill: IntegrationSkill | DeploymentSkill) {
 async function authorizedSkills(input: ConversationOperationContext) {
 	const { principal } = input;
 	let deps = input.deps;
-	let project = await authorizeCatalog(input);
+	let project = await authorizeSkillCatalog(input);
 	const context = await loadChatAgentContext(input);
 	if (context) {
 		// The original memo may still hold clearance revoked during integration reads.
 		deps = withRequestMemo(deps);
-		project = await authorizeCatalog({ ...input, deps });
+		project = await authorizeSkillCatalog({ ...input, deps });
 	}
 	const [manage, manageOrg, admin] = await Promise.all([
 		authorizationService(deps).authorize(principal, 'integration.manage', {
@@ -94,33 +114,37 @@ function summaryDescription(description?: string) {
 export async function runtimeSkillReferences(
 	skills: ReturnType<typeof resolveChatSkills>,
 	selections: readonly SkillSelection[] = [],
-): Promise<SkillReference[]> {
-	const references = await Promise.all(
+) {
+	const pins = new Map<string, ChatSkillPin>();
+	const references: SkillReference[] = await Promise.all(
 		Array.from(skills.values(), async (skill) => {
 			const revision = await chatSkillRevision(skill);
+			const ref = chatSkillRef(skill);
+			pins.set(skill.name, { name: skill.name, ref, revision });
 			return {
 				name: skill.name,
 				description: summaryDescription(skill.description) ?? undefined,
 				directory: 'directory' in skill ? skill.directory : undefined,
 				revision,
-				cacheKey: await sha256Hex(JSON.stringify([chatSkillRef(skill), revision])),
+				cacheKey: await sha256Hex(JSON.stringify([ref, revision])),
 			};
 		}),
 	);
-	if (selections.length === 0) return references;
-	const revisions = new Map(references.map(({ name, revision }) => [name, revision]));
+	const unavailable: string[] = [];
+
 	for (const { name, ref, revision } of selections) {
-		const skill = skills.get(name);
+		const pin = pins.get(name);
 		// Integration versions are local to one source. Deployment revisions hash the body.
-		const needsRef = skill && 'integration' in skill && revision !== undefined;
+		const source = skills.get(name);
+		const needsRef = source && 'integration' in source && revision !== undefined;
 		if (
-			!skill ||
-			((needsRef || ref !== undefined) && ref !== chatSkillRef(skill)) ||
-			(revision !== undefined && revision !== revisions.get(name))
+			!pin ||
+			((needsRef || ref !== undefined) && ref !== pin.ref) ||
+			(revision !== undefined && revision !== pin.revision)
 		)
-			throw new ValidationError('A selected skill is unavailable or has changed. Select it again.');
+			unavailable.push(name);
 	}
-	return references;
+	return { references, pins, unavailable };
 }
 
 async function summarize({

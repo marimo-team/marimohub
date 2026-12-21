@@ -1,8 +1,8 @@
-import { emptyDraft } from '@/lib/chatFiles';
 import type { ChatDraft } from '@/lib/chatFiles';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
+	chatRejection,
 	conversationKeys,
 	isTurnPending,
 	refreshProject,
@@ -11,7 +11,8 @@ import {
 	useStopConversation,
 } from '@/api/conversations';
 
-type QueuedMessage = { id: string; cid: string; draft: ChatDraft };
+type Submission = { cid: string; draft: ChatDraft; previousUserMessageId?: string };
+type QueuedMessage = { id: string; cid: string; draft: ChatDraft; recovery?: 'retry' | 'restore' };
 
 /**
  * Joins the saved record and the live AI SDK session for one conversation. The
@@ -24,25 +25,37 @@ export function useProjectChatSession(
 	cid: string | null,
 	creating: boolean,
 	callbacks: {
-		onError: (error: Error, draft: ChatDraft) => void;
+		draftOccupied: boolean;
+		onRestore: (draft: ChatDraft) => void;
+		onError: (message: string, assistantId?: string) => void;
 		onWorkingNotebook?: (notebookId: string) => void;
 	},
 ) {
 	const client = useQueryClient();
-	const sending = useRef<{ cid: string; draft: ChatDraft } | null>(null);
+	const sending = useRef<Submission | null>(null);
 	const [localTurn, setLocalTurn] = useState<{ cid: string; baseline: number } | null>(null);
-	// Each entry remembers its conversation so a history navigation that changes
-	// `cid` without `select()` cannot deliver it to the wrong conversation. Entries
-	// for other conversations stay queued until their own is selected again; only an
-	// explicit `select()` or stop discards them.
+	// Browser history can change cid without select(). Never dispatch another chat's draft.
 	const [queue, setQueue] = useState<QueuedMessage[]>([]);
-	const queued = useMemo(() => queue.filter((item) => item.cid === cid), [queue, cid]);
+	const visible = useMemo(() => queue.filter((item) => item.cid === cid), [queue, cid]);
+	const queued = visible.filter((item) => !item.recovery);
+	const enqueue = useCallback(
+		(draft: ChatDraft, forCid: string | null = cid, recovery?: QueuedMessage['recovery']) => {
+			if (!forCid) return;
+			const item = { cid: forCid, draft, id: crypto.randomUUID(), recovery };
+			setQueue((current) => [...current, item]);
+		},
+		[cid],
+	);
+	const interrupted = useRef<(Submission & { assistantId?: string }) | null>(null);
 	const [live, setLive] = useState(false);
 	const detail = useConversation(pid, cid, {
 		pollWhileSending: creating,
 		suspendPolling: live,
 	});
 	const conversation = detail.data?.conversation;
+	const lastUserMessageId = conversation?.messages.findLast(
+		(message) => message.role === 'user',
+	)?.id;
 	const recordPending = isTurnPending(conversation);
 	// A finished stream can precede both the refreshed record and release of its claim.
 	const awaitingSnapshot =
@@ -59,12 +72,19 @@ export function useProjectChatSession(
 				setLocalTurn({ cid: finishedCid, baseline });
 				void refreshProject(client, pid, finishedCid);
 			},
-			onError: (error, fromCid) => {
+			onError: (error, fromCid, assistantId) => {
 				if (fromCid !== cid) return;
-				setLocalTurn(null);
+				const submission = sending.current?.cid === fromCid ? sending.current : null;
+				const rejection = chatRejection(error);
+				if (submission && rejection) {
+					if (callbacks.draftOccupied) enqueue(submission.draft, fromCid, 'retry');
+					else callbacks.onRestore(submission.draft);
+				} else if (submission) {
+					interrupted.current = { ...submission, assistantId };
+				}
 				callbacks.onError(
-					error,
-					sending.current?.cid === fromCid ? sending.current.draft : emptyDraft,
+					rejection ?? (error.message || 'Unable to send your message.'),
+					assistantId,
 				);
 			},
 			onWorkingNotebook: (notebookId, fromCid) => {
@@ -81,6 +101,20 @@ export function useProjectChatSession(
 	const conversationReady = !detail.isError && (!cid || (!detail.isPending && chat.ready));
 	const canSend = !busy && conversationReady;
 	const canQueue = chat.live && Boolean(cid) && conversationReady;
+	useEffect(() => {
+		const submission = interrupted.current;
+		if (!submission || !canSend) return;
+		interrupted.current = null;
+		if (submission.cid !== cid) return;
+		const reply = conversation?.messages.at(-1);
+		if (submission.assistantId) {
+			if (reply?.id === submission.assistantId && reply.metadata.skill_issue)
+				callbacks.onRestore(submission.draft);
+		} else if (lastUserMessageId === submission.previousUserMessageId) {
+			// A delayed claim could still arrive. Restoring must never send a second request.
+			enqueue(submission.draft, cid, 'restore');
+		}
+	}, [canSend, conversation, cid, lastUserMessageId, callbacks, enqueue]);
 	const { send: sendMessage } = chat;
 	const send = useCallback(
 		async (id: string, draft: ChatDraft) => {
@@ -88,18 +122,15 @@ export function useProjectChatSession(
 				cid: id,
 				baseline: client.getQueryState(conversationKeys.detail(pid, id))?.dataUpdatedAt ?? 0,
 			});
-			const submission = { cid: id, draft };
+			const submission = { cid: id, draft, previousUserMessageId: lastUserMessageId };
 			sending.current = submission;
 			try {
-				return await sendMessage(
-					draft.text,
-					draft.attachments.map((file) => file.upload),
-				);
+				return await sendMessage(draft);
 			} finally {
 				if (sending.current === submission) sending.current = null;
 			}
 		},
-		[client, pid, sendMessage],
+		[client, pid, sendMessage, lastUserMessageId],
 	);
 	const dispatch = useCallback(
 		(item: QueuedMessage) => {
@@ -109,10 +140,10 @@ export function useProjectChatSession(
 		[send],
 	);
 	// onFinish can precede SDK readiness and server finalization; queue dispatch waits for both.
+	const next = queued[0];
 	useEffect(() => {
-		const next = queued[0];
 		if (canSend && next) dispatch(next);
-	}, [canSend, queued, dispatch]);
+	}, [canSend, next, dispatch]);
 	return {
 		detail,
 		ready: chat.ready,
@@ -122,11 +153,10 @@ export function useProjectChatSession(
 		canSend,
 		canQueue,
 		queue: queued,
+		failed: visible.filter((item) => item.recovery),
+		retry: dispatch,
 		clearQueue: () => setQueue([]),
-		enqueue: (draft: ChatDraft, forCid: string | null = cid) => {
-			if (!forCid) return;
-			setQueue((current) => [...current, { id: crypto.randomUUID(), cid: forCid, draft }]);
-		},
+		enqueue,
 		removeQueued: (id: string) => setQueue((current) => current.filter((item) => item.id !== id)),
 		send,
 		resume(id: string, acknowledgeUncertain: boolean) {
@@ -139,7 +169,7 @@ export function useProjectChatSession(
 		},
 		async stop() {
 			if (!cid) return;
-			setQueue([]);
+			setQueue((current) => current.filter((item) => item.recovery));
 			try {
 				await stop.mutateAsync(cid);
 			} finally {

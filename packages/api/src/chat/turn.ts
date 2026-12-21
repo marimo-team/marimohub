@@ -10,7 +10,7 @@ import type {
 	RuntimeInput,
 	RuntimeResult,
 } from './runtime';
-import { runtimeSkillReferences } from './skills';
+import { runtimeSkillReferences, withoutSkillMetadata } from './skills';
 import { requireCapability } from './runtime';
 import {
 	CHAT_LIMITS,
@@ -23,7 +23,7 @@ import type {
 	ConversationPermission,
 	TurnContext,
 } from '@marimo-hub/core/chat';
-import { UnavailableError } from '@marimo-hub/core/errors';
+import { UnavailableError, ValidationError } from '@marimo-hub/core/errors';
 import { DEFAULT_CHAT_CONFIG } from '../context';
 import type { ApiDeps } from '../context';
 import { toolErrorSummary, toolPreview, toolOutputPreview } from './toolPreview';
@@ -44,6 +44,7 @@ interface RunTurnInput {
 	deadlineMs: number;
 	context: string;
 	agentContext?: ResolvedAgentContext;
+	authorizeSkillLoad(explicit: boolean, signal: AbortSignal): Promise<boolean>;
 	readAttachment: RuntimeHost['readAttachment'];
 	messages: Conversation['messages'];
 	turn: TurnContext;
@@ -259,12 +260,49 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		if (selections.repositories?.length) requireCapability(runtime.capabilities, 'repositories');
 		const skills = resolveChatSkills(agentContext?.skills, deps.deploymentSkills);
 		if (skills.size > 0) requireCapability(runtime.capabilities, 'skills');
-		if (input.messages.some((message) => message.metadata.attachments?.length))
+		// An early interruption can leave a pinned request without a reply.
+		// Only the originating task may recover it and its attachments.
+		const history = input.messages.filter((message, index, messages) => {
+			if (message.metadata.skill_issue) return false;
+			if (
+				message.role !== 'user' ||
+				index === messages.length - 1 ||
+				message.id === turn.resumeMessageId
+			)
+				return true;
+			const reply = messages[index + 1];
+			if (reply.role === 'assistant') return !reply.metadata.skill_issue;
+			return !message.metadata.requested_skills?.length;
+		});
+		if (history.some((message) => message.metadata.attachments?.length))
 			requireCapability(runtime.capabilities, 'attachments');
-		const references = await withAbortSignal(
+		const { references, pins, unavailable } = await withAbortSignal(
 			runtimeSkillReferences(skills, selections.skills),
 			turnSignal,
 		);
+		if (unavailable.length > 0) {
+			await turn.checkpoint({
+				type: 'skill_issue',
+				value: { reason: 'unavailable', names: unavailable },
+			});
+			throw new ValidationError('A selected skill is unavailable or has changed. Select it again.');
+		}
+		const selectedNames = selections.skills?.map((skill) => skill.name) ?? [];
+		let confirmedSelection = false;
+		const recordLoaded = async (names: string[], explicit: boolean) => {
+			await turn.checkpoint({
+				type: 'loaded_skills',
+				value: names.map((name) => pins.get(name)!),
+				confirm: async (snapshot) => {
+					const visible = await input.authorizeSkillLoad(explicit, runtimeSignal);
+					runtimeSignal.throwIfAborted();
+					if (explicit) confirmedSelection = true;
+					if (visible)
+						emit({ type: 'message-metadata', messageMetadata: { loaded_skills: snapshot } });
+				},
+			});
+		};
+		const skillCalls = new Set<string>();
 		if (runtime.capabilities.has('externalTools')) {
 			const warnings = await session.discoverExternal(turnSignal, skills.size > 0);
 			if (warnings.length > 0) emitText(`${warnings.join('\n')}\n\n`);
@@ -293,6 +331,8 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 						isRecord(value) && typeof value.name === 'string' ? skills.get(value.name) : undefined;
 					if (!skill) throw new Error('Unknown agent skill.');
 					await session.authorizeCall(runtimeSignal);
+					await recordLoaded([skill.name], false);
+					skillCalls.add(toolCallId);
 					input.toolContext.telemetry?.tool(
 						'load_agent_skill',
 						toolCallId,
@@ -316,7 +356,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 				skills: selections.skills?.map(({ name, revision }) => ({ name, revision })),
 				repositories: selections.repositories,
 			},
-			messages: input.messages,
+			messages: history.map(withoutSkillMetadata),
 			continuation: turn.continuation,
 			review: turn.review,
 			tools,
@@ -332,6 +372,18 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		const host: RuntimeHost = {
 			signal: runtimeSignal,
 			toolLimitReached: () => session.state.toolLimit,
+			readSelectedSkills: async () => {
+				if (selectedNames.length === 0) return [];
+				await input.authorizeSkillLoad(true, runtimeSignal);
+				return selectedNames.map((name) => ({
+					name,
+					content: skills.get(name)!.content,
+				}));
+			},
+			confirmSelectedSkills: async () => {
+				runtimeSignal.throwIfAborted();
+				if (selectedNames.length > 0) await recordLoaded(selectedNames, true);
+			},
 			readAttachment: async (id) => {
 				runtimeSignal.throwIfAborted();
 				const file = await withAbortSignal(input.readAttachment(id), runtimeSignal);
@@ -359,7 +411,11 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 					}
 					if (event.delta.trim()) visible = true;
 				}
-				const chunk = sanitizeChunk(event);
+				const chunk = sanitizeChunk(
+					event.type === 'tool-output-available' && skillCalls.has(event.toolCallId)
+						? { ...event, output: 'Skill loaded' }
+						: event,
+				);
 				if (chunk) emit(chunk);
 			},
 		};
@@ -395,6 +451,8 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		if (result.type === 'failed' || (result.type === 'complete' && activeText.size > 0))
 			throw new UnavailableError(INVALID_RESPONSE);
 		if (result.type === 'paused') {
+			if (result.reason === 'context_limit' && selectedNames.length > 0 && !confirmedSelection)
+				await turn.checkpoint({ type: 'skill_issue', value: { reason: 'context_limit' } });
 			await turn.checkpoint({ type: 'paused', reason: result.reason });
 			emitText(
 				result.truncated && (visible || answerLimit.signal.aborted)

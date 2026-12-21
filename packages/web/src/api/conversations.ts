@@ -1,13 +1,14 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import { Chat, useChat } from '@ai-sdk/react';
-import { DefaultChatTransport } from 'ai';
+import { APICallError, DefaultChatTransport } from 'ai';
 import type { UIMessage } from 'ai';
 import type { components, paths } from '@marimo-hub/client';
-import type { ChatUpload } from '@marimo-hub/core/chat/attachments';
 import { projectPath } from './request';
+import type { ChatDraft } from '@/lib/chatFiles';
 import { uploadDataUrl } from '@/lib/chatFiles';
 import { withBasePath } from '@/lib/basePath';
 import { CHAT_UI_THROTTLE_MS, CONVERSATION_POLL_MS } from '@/lib/timing';
@@ -333,34 +334,31 @@ export function useRevokeChatPermission(pid: string) {
 }
 
 type TurnBody =
-	| { content: string; attachments?: ChatUpload[] }
-	| { resume: true; acknowledge_uncertain?: boolean };
+	paths['/api/v1/projects/{pid}/conversations/{cid}/stream']['post']['requestBody']['content']['application/json'];
 
-/** Reads the API error envelope that the transport surfaces as the error message. */
-export function chatErrorMessage(error: unknown, fallback: string): string {
-	if (!(error instanceof Error)) return fallback;
+// The stream route returns a Hub error envelope only before claiming a turn.
+// An SSE error or a network failure can follow a completed write.
+export function chatRejection(error: Error): string | undefined {
+	if (!APICallError.isInstance(error) || !error.responseBody) return;
 	try {
-		const parsed: unknown = JSON.parse(error.message);
+		const parsed: unknown = JSON.parse(error.responseBody);
 		if (
-			typeof parsed === 'object' &&
-			parsed !== null &&
-			'error' in parsed &&
-			typeof parsed.error === 'object' &&
-			parsed.error !== null &&
-			'message' in parsed.error &&
+			isRecord(parsed) &&
+			parsed.success === false &&
+			isRecord(parsed.error) &&
+			typeof parsed.error.code === 'string' &&
 			typeof parsed.error.message === 'string'
 		)
 			return parsed.error.message;
 	} catch {
-		// Not an envelope; fall through to the raw message.
+		// A gateway error does not establish whether the turn ran.
 	}
-	return error.message || fallback;
 }
 
 export interface ConversationChatCallbacks {
 	onFinish?: (cid: string) => void;
 	/** `cid` names the session the error came from; a superseded session may still report. */
-	onError?: (error: Error, cid: string) => void;
+	onError?: (error: Error, cid: string, assistantId?: string) => void;
 	onWorkingNotebook?: (notebookId: string, cid: string) => void;
 }
 
@@ -400,7 +398,8 @@ function createSession(
 			onFinish: () => callbacks.current.onFinish?.(cid),
 			onError: (error) => {
 				session.failed = true;
-				callbacks.current.onError?.(error, cid);
+				const last = session.chat.messages.at(-1);
+				callbacks.current.onError?.(error, cid, last?.role === 'assistant' ? last.id : undefined);
 			},
 			onData: (part) => {
 				if (part.type === 'data-working-notebook')
@@ -484,7 +483,8 @@ export function useConversationChat(
 	}, [active, conversation, live, resuming, hold, pid]);
 	const { sendMessage } = helpers;
 	const send = useCallback(
-		async (content: string, attachments: ChatUpload[] = []) => {
+		async ({ text: content, attachments: filesToSend, skills }: ChatDraft) => {
+			const attachments = filesToSend.map((file) => file.upload);
 			if (active) active.failed = false;
 			const files = attachments.map((file) => ({
 				type: 'file' as const,
@@ -493,9 +493,19 @@ export function useConversationChat(
 				url: uploadDataUrl(file),
 			}));
 			await sendMessage(
-				{ text: content, files },
 				{
-					body: { content, ...(attachments.length > 0 && { attachments }) } satisfies TurnBody,
+					text: content,
+					files,
+					...(skills.length > 0 && {
+						metadata: { created_at: new Date().toISOString(), requested_skills: skills },
+					}),
+				},
+				{
+					body: {
+						content,
+						...(skills.length > 0 && { selections: { skills } }),
+						...(attachments.length > 0 && { attachments }),
+					} satisfies TurnBody,
 				},
 			);
 			return !(active?.failed ?? false);
