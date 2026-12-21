@@ -5,7 +5,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { Chat, useChat } from '@ai-sdk/react';
 import { DefaultChatTransport } from 'ai';
 import type { UIMessage } from 'ai';
-import type { paths } from '@marimo-hub/client';
+import type { components, paths } from '@marimo-hub/client';
 import type { ChatUpload } from '@marimo-hub/core/chat/attachments';
 import { projectPath } from './request';
 import { uploadDataUrl } from '@/lib/chatFiles';
@@ -23,6 +23,7 @@ export type ConversationPermission = Extract<ConversationPart, { type: 'data-per
 export type ConversationContinuation = NonNullable<Conversation['continuation']>;
 export type ConversationSummary =
 	paths['/api/v1/projects/{pid}/conversations']['get']['responses'][200]['content']['application/json']['data']['conversations'][number];
+export type ChatSkillSummary = components['schemas']['ChatSkillSummary'];
 export type ChatPermissionGrant =
 	paths['/api/v1/projects/{pid}/chat-permissions']['get']['responses'][200]['content']['application/json']['data']['grants'][number];
 export type PermissionDecision = 'allow' | 'always' | 'deny';
@@ -80,6 +81,20 @@ function streamUrl(pid: string, cid: string): string {
 	return withBasePath(
 		`/api/v1/projects/${encodeURIComponent(pid)}/conversations/${encodeURIComponent(cid)}/stream`,
 	);
+}
+
+export function useChatSkills(pid: string, options: { enabled?: boolean } = {}) {
+	return useQuery({
+		queryKey: [...projectKeys.integrations(pid), 'chat-skills'],
+		enabled: options.enabled ?? true,
+		queryFn: ({ signal }) =>
+			apiData(
+				apiClient.GET('/api/v1/projects/{pid}/chat-skills', {
+					params: { path: { pid } },
+					signal,
+				}),
+			),
+	});
 }
 
 export function useConversations(pid: string, options: { enabled?: boolean } = {}) {

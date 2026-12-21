@@ -1,8 +1,8 @@
 import { isRecord } from '@marimo-hub/core/validation';
 import type { ChatTrace } from './tracing';
 import { tokenCount } from './tracing';
-import { addAgentSkill, withAbortSignal } from '@marimo-hub/core';
-import type { ProjectIntegrationsService } from '@marimo-hub/core';
+import { resolveChatSkills, withAbortSignal } from '@marimo-hub/core';
+import type { ResolvedAgentContext } from '@marimo-hub/core';
 import {
 	dynamicTool,
 	jsonSchema,
@@ -65,7 +65,7 @@ export interface RunTurnInput {
 	deps: ApiDeps;
 	model: LanguageModel;
 	context: string;
-	agentContext?: Awaited<ReturnType<ProjectIntegrationsService['resolveAgentContext']>>;
+	agentContext?: ResolvedAgentContext;
 	readAttachment?(id: string): Promise<{ bytes: Uint8Array }>;
 	messages: Conversation['messages'];
 	turn: TurnContext;
@@ -390,9 +390,12 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		emit({ type: 'start', messageId: turn.assistantMessageId });
 		emit({ type: 'message-metadata', messageMetadata: { created_at: input.createdAt } });
 		const inherited = input.agentContext;
-		const skills = [...(inherited?.skills ?? []), ...(deps.deploymentSkills ?? [])];
-		const byName = new Map<string, (typeof skills)[number]>();
-		for (const skill of skills) addAgentSkill(byName, skill);
+		const byName = resolveChatSkills(inherited?.skills, deps.deploymentSkills);
+		const skills = Array.from(byName.values(), (skill) => ({
+			name: skill.name,
+			description: skill.description,
+			directory: 'directory' in skill ? skill.directory : undefined,
+		}));
 		const skillNames = [...byName.keys()];
 		const warnings = await session.discoverExternal(turnSignal, skillNames.length > 0);
 		if (warnings.length > 0) emitText(`${warnings.join('\n')}\n\n`);
@@ -403,7 +406,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 				? `Organization and project instructions (subject to deployment rules and tool permissions):\n${inherited.instructions}`
 				: '',
 			skillNames.length > 0
-				? `Available skills: ${JSON.stringify(skills.map(({ content: _content, ...metadata }) => metadata))}. The directory field gives the sandbox path. Read relevant skills with load_agent_skill before working. Follow deployment rules and tool permissions, and use only tools available in this chat.`
+				? `Available skills: ${JSON.stringify(skills)}. The directory field gives the sandbox path. Read relevant skills with load_agent_skill before working. Follow deployment rules and tool permissions, and use only tools available in this chat.`
 				: '',
 		]
 			.filter(Boolean)

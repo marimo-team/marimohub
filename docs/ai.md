@@ -125,13 +125,6 @@ always prompt. Editing the integration requires fresh consent. Manage approvals 
 Hub and external tools share a limit of 24 calls per turn. If discovery fails,
 chat names the unavailable server and continues.
 
-Each turn inherits the current instructions and skills from active org and project
-[Agent context integrations](./surfaces.md#shared-instructions-and-skills).
-Chat lists skills by name and YAML frontmatter description. It reads the selected
-`SKILL.md` with `load_agent_skill`. The description is optional.
-This context remains subject to deployment rules and tool permissions.
-Claude Code and OpenCode settings apply only to sandbox agents.
-
 Replies keep running if the browser disconnects: a reload re-attaches to the live
 stream on the same instance and otherwise shows the saved progress. Stop requests and
 consent decisions are written to the conversation record, so they reach the instance
@@ -158,16 +151,38 @@ Each model call defaults to 8,192 output tokens. Set `MARIMOHUB_AI_MAX_TOKENS` t
 change the budget (maximum 65,536). For direct OpenAI requests, the AI SDK selects the token-limit
 field for the model. Other OpenAI-compatible endpoints receive `max_tokens`.
 
+### Chat skills
+
+Each turn combines [project and org instructions and skills](./surfaces.md#shared-instructions-and-skills)
+with [deployment skills](#ship-deployment-skills-with-your-images). The model sees
+each skill name and optional YAML description and can load the full `SKILL.md`
+with `load_agent_skill`. **Keep secrets out of skill files.** The model can use
+a skill even when you cannot read its instructions directly. Deployment rules and
+tool permissions still apply. Claude Code and OpenCode settings apply only to sandbox agents.
+
+`GET /api/v1/projects/{pid}/chat-skills` lists the same skills with their sources,
+revisions, runtime requirements and access flags. The catalog omits bodies and
+sandbox paths. It returns `null` for missing or potentially sensitive descriptions
+and for every skill you cannot read. Duplicate names block the catalog and the
+turn until you rename or disable a conflicting source.
+
+When `access.can_read` is true, use the returned `ref` with
+`GET /api/v1/projects/{pid}/chat-skills/{ref}` to read the current instructions.
+The server rechecks your permissions and clearance after loading integrations.
+Project members can read project skills, project managers can also read inherited
+skills, and super admins can read deployment skills. Token grants can further
+restrict access. Chat cannot edit skills.
+
 ### Ship deployment skills with your images
 
 Ship the same skill tree at the same absolute path in the hub and sandbox images.
 Set `MARIMOHUB_SKILLS_DIR` to that path on the Node hub. At startup it indexes
 each `SKILL.md` for all project chats. The 16-skill limit applies per integration.
 
-For `anomaly-detection/seasonal-spikes/SKILL.md`, chat lists `seasonal-spikes`
-and its sandbox directory. Use unique names across deployment skills and active
-integrations (1–64 lowercase letters, digits, or hyphens). Each manifest can be
-up to 64 KiB. Keep scripts and references in the skill folder.
+For `anomaly-detection/seasonal-spikes/SKILL.md`, the model receives the name
+`seasonal-spikes` and its sandbox directory. Use 1–64 lowercase letters, digits
+or hyphens for the name. Each manifest can be up to 64 KiB. Keep scripts and
+references in the skill folder.
 
 From the repository root, set `SKILL_TREE` to your skills folder and export
 `HUB_IMAGE` and `SANDBOX_IMAGE` with your base image references.

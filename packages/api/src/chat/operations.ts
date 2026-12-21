@@ -19,6 +19,7 @@ import { authorizeConversation, chatPrincipalDeadline } from './access';
 import type { ConversationOperationContext } from './access';
 import { registerLiveTurn, stopLiveTurn, subscribeLiveTurn } from './liveTurns';
 import { permissionBroker, permissionKey } from './permissions/broker';
+import { loadChatAgentContext } from './skills';
 import { openToolSession } from './tools';
 import { startChatTrace } from './tracing';
 import type { ChatTrace } from './tracing';
@@ -272,9 +273,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 						deps,
 						model,
 						context,
-						agentContext: deps.integrations
-							? await withAbortSignal(deps.integrations.resolveAgentContext(pid), signal)
-							: undefined,
+						agentContext: await loadChatAgentContext({ deps, pid, signal }),
 						readAttachment: (id) => service.attachment(pid, principal.id, cid, id),
 						messages,
 						turn,

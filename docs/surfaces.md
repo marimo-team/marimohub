@@ -114,11 +114,10 @@ provider uses its own credential.
 
 ## Shared instructions and skills
 
-For skills shipped as folders with scripts and references, see [Ship deployment skills with your images](./ai.md#ship-deployment-skills-with-your-images).
-
 Create an **Agent context** integration (`agent_context`) at org scope for all
 projects, or at project scope for one project. Changes apply to new sandbox sessions
-and the next [project chat](./ai.md#project-chat) turn.
+and the next chat turn. See [Chat skills](./ai.md#chat-skills) to list active skills
+or ship skills with scripts and references.
 
 | Field                  | Limit                                        | Content                                              |
 | ---------------------- | -------------------------------------------- | ---------------------------------------------------- |
@@ -131,9 +130,10 @@ All fields are optional. Limits count UTF-8 bytes. Skill names must match
 `[a-z0-9-]{1,64}`. Duplicate names across active integrations and the reserved
 `marimo-pair` name are rejected.
 
-Org instructions come first, followed by project instructions under `## Project`.
-Skills combine across active integrations. A same-name project integration replaces
-the entire org integration. Disabling it opts out of that org integration.
+A project integration replaces the entire org integration with the same name.
+Disabling that project integration suppresses both. The remaining integrations
+combine their skills. Org instructions come first, followed by project instructions
+under `## Project`.
 
 For agent JSON settings, org values take precedence over project values.
 MCP server entries and plugin lists replace same-key values as a whole.

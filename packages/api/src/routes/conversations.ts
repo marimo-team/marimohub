@@ -32,6 +32,7 @@ import {
 	StreamTurnBody,
 	UpdateConversationBody,
 } from '../chat/schemas';
+import { getChatSkill, listChatSkills } from '../chat/skills';
 import { rateMessage } from '../chat/feedback';
 import type { HonoEnv } from '../context';
 import {
@@ -67,6 +68,76 @@ function context(c: Context<HonoEnv>) {
 		appBaseUrl: resolvePublicBaseUrl(c, deps.sandbox.appBaseUrl),
 	};
 }
+
+const SkillSummary = z
+	.object({
+		ref: z
+			.string()
+			.describe('Stable for a skill name and source. Use this value for detail reads.'),
+		name: z.string(),
+		description: z
+			.string()
+			.nullable()
+			.describe('Null when missing, potentially sensitive, or access.can_read is false.'),
+		scope: z.enum(['project', 'org', 'deployment']),
+		source: z.discriminatedUnion('kind', [
+			z.object({ kind: z.literal('agent_context'), id: z.string(), name: z.string() }),
+			z.object({ kind: z.literal('deployment') }),
+		]),
+		revision: z.string().describe('Integration version or deployment manifest digest.'),
+		access: z.object({
+			can_read: z.boolean().describe('The caller can read the full skill instructions.'),
+			can_manage: z.boolean().describe('The caller can manage the source integration.'),
+			chat_writable: z.boolean().describe('Whether chat may edit this skill.'),
+		}),
+		runtime_requirements: z.array(z.literal('sandbox_directory')),
+	})
+	.openapi('ChatSkillSummary');
+
+const skillResponses = <T extends z.ZodType>(data: T, description: string) => ({
+	200: jsonContent(z.object({ success: z.literal(true), data }), description),
+	...errorResponses(401, 403, 404, 422, 503),
+});
+
+app.openapi(
+	createRoute({
+		method: 'get',
+		path: '/projects/{pid}/chat-skills',
+		operationId: 'conversations.listSkills',
+		'x-cli-hidden': true,
+		tags: TAGS,
+		summary: 'List effective project chat skills without instructions',
+		request: { params: ProjectIdParam },
+		responses: skillResponses(
+			z.object({ skills: z.array(SkillSummary) }),
+			'Available skills and caller access',
+		),
+	}),
+	async (c) => {
+		c.header('Cache-Control', 'private, no-store');
+		return ok(c, await listChatSkills({ ...context(c), ...c.req.valid('param') }));
+	},
+);
+
+app.openapi(
+	createRoute({
+		method: 'get',
+		path: '/projects/{pid}/chat-skills/{ref}',
+		operationId: 'conversations.getSkill',
+		'x-cli-hidden': true,
+		tags: TAGS,
+		summary: 'Read the current instructions for one authorized chat skill',
+		request: { params: ProjectIdParam.extend({ ref: z.string().min(1).max(128) }) },
+		responses: skillResponses(
+			z.object({ skill: SkillSummary.extend({ content: z.string() }) }),
+			'Chat skill with instructions',
+		),
+	}),
+	async (c) => {
+		c.header('Cache-Control', 'private, no-store');
+		return ok(c, await getChatSkill({ ...context(c), ...c.req.valid('param') }));
+	},
+);
 
 app.openapi(
 	createRoute({

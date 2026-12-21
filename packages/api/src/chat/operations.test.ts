@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { MockLanguageModelV3 } from 'ai/test';
 import { ACTOR, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
 import type { AuthenticatedPrincipal } from '@marimo-hub/core';
-import { NotFoundError } from '@marimo-hub/core/errors';
+import { NotFoundError, UnavailableError } from '@marimo-hub/core/errors';
 import { withRequestMemo } from '../requestMemo';
 import { createInitializedBucket, createTestApi, expectOk } from '../testing';
 import {
@@ -432,20 +432,23 @@ it.each(['org', 'deployment'])(
 	},
 );
 
-it('does not disclose a context backend failure or call the model with partial context', async () => {
-	const { integrations, model, input } = await contextFixture();
-	const resolve = vi
-		.spyOn(integrations, 'resolveAgentContext')
-		.mockRejectedValueOnce(new Error('private backend diagnostic'));
-	await expect(executeTurn(input)).rejects.not.toThrow('private backend diagnostic');
-	expect(model.doStreamCalls).toHaveLength(0);
-	const failed = await getConversation(input);
-	expect(JSON.stringify(failed)).not.toContain('private backend diagnostic');
-	expect(failed.conversation.pending).toBeUndefined();
-	resolve.mockRestore();
-	await executeTurn(input);
-	expect(model.doStreamCalls).toHaveLength(1);
-});
+it.each([Error, UnavailableError])(
+	'does not disclose a context %p or call the model with partial context',
+	async (Failure) => {
+		const { integrations, model, input } = await contextFixture();
+		const resolve = vi
+			.spyOn(integrations, 'resolveAgentContext')
+			.mockRejectedValueOnce(new Failure('private backend diagnostic'));
+		await expect(executeTurn(input)).rejects.not.toThrow('private backend diagnostic');
+		expect(model.doStreamCalls).toHaveLength(0);
+		const failed = await getConversation(input);
+		expect(JSON.stringify(failed)).not.toContain('private backend diagnostic');
+		expect(failed.conversation.pending).toBeUndefined();
+		resolve.mockRestore();
+		await executeTurn(input);
+		expect(model.doStreamCalls).toHaveLength(1);
+	},
+);
 
 it('removes inherited instructions and the skill tool after an org integration is disabled', async () => {
 	const { org, model, input } = await contextFixture(

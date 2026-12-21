@@ -751,9 +751,11 @@ export interface components {
 		agent_context: {
 			/** @description Shared Markdown instructions for coding agents. Maximum 32768 UTF-8 bytes. */
 			instructions?: string;
+			/** @description Up to 16 skills shared with project chat and sandbox agents. */
 			skills?: {
+				/** @description Unique across active skills. The sandbox reserves marimo-pair. */
 				name: string;
-				/** @description Complete SKILL.md, including YAML frontmatter. Maximum 65536 UTF-8 bytes. */
+				/** @description Complete SKILL.md. The model receives the optional description from YAML frontmatter. Maximum 65536 UTF-8 bytes. */
 				content: string;
 			}[];
 			/** @description OpenCode JSON configuration; reference custom environment variables for tokens. Maximum 16384 UTF-8 bytes. */
@@ -764,9 +766,11 @@ export interface components {
 		agent_context_stored: {
 			/** @description Shared Markdown instructions for coding agents. Maximum 32768 UTF-8 bytes. */
 			instructions?: string;
+			/** @description Up to 16 skills shared with project chat and sandbox agents. */
 			skills?: {
+				/** @description Unique across active skills. The sandbox reserves marimo-pair. */
 				name: string;
-				/** @description Complete SKILL.md, including YAML frontmatter. Maximum 65536 UTF-8 bytes. */
+				/** @description Complete SKILL.md. The model receives the optional description from YAML frontmatter. Maximum 65536 UTF-8 bytes. */
 				content: string;
 			}[];
 			/** @description OpenCode JSON configuration; reference custom environment variables for tokens. Maximum 16384 UTF-8 bytes. */

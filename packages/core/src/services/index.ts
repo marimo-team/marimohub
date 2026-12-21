@@ -177,6 +177,7 @@ export type {
 	IntegrationTestOptions,
 	OrgIntegrationsService,
 	ProjectIntegrationsService,
+	ResolvedAgentContext,
 } from './integrations/contracts';
 export {
 	assertValidDataQuerySql,

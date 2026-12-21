@@ -1321,6 +1321,40 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	'/api/v1/projects/{pid}/chat-skills': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		/** List effective project chat skills without instructions */
+		get: operations['conversations.listSkills'];
+		put?: never;
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
+	'/api/v1/projects/{pid}/chat-skills/{ref}': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		/** Read the current instructions for one authorized chat skill */
+		get: operations['conversations.getSkill'];
+		put?: never;
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	'/api/v1/projects/{pid}/conversations/{cid}/messages/{mid}/rating': {
 		parameters: {
 			query?: never;
@@ -4643,6 +4677,37 @@ export interface components {
 					| 'disabled'
 					| 'unknown';
 			}[];
+		};
+		ChatSkillSummary: {
+			/** @description Stable for a skill name and source. Use this value for detail reads. */
+			ref: string;
+			name: string;
+			/** @description Null when missing, potentially sensitive, or access.can_read is false. */
+			description: string | null;
+			/** @enum {string} */
+			scope: 'project' | 'org' | 'deployment';
+			source:
+				| {
+						/** @enum {string} */
+						kind: 'agent_context';
+						id: string;
+						name: string;
+				  }
+				| {
+						/** @enum {string} */
+						kind: 'deployment';
+				  };
+			/** @description Integration version or deployment manifest digest. */
+			revision: string;
+			access: {
+				/** @description The caller can read the full skill instructions. */
+				can_read: boolean;
+				/** @description The caller can manage the source integration. */
+				can_manage: boolean;
+				/** @description Whether chat may edit this skill. */
+				chat_writable: boolean;
+			};
+			runtime_requirements: 'sandbox_directory'[];
 		};
 		NotebookPreview: {
 			id: string;
@@ -15364,6 +15429,159 @@ export interface operations {
 			};
 			/** @description Internal server error */
 			500: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Service unavailable */
+			503: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
+	'conversations.listSkills': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path: {
+				pid: string;
+			};
+			cookie?: never;
+		};
+		requestBody?: never;
+		responses: {
+			/** @description Available skills and caller access */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data: {
+							skills: components['schemas']['ChatSkillSummary'][];
+						};
+					};
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Service unavailable */
+			503: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
+	'conversations.getSkill': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path: {
+				pid: string;
+				ref: string;
+			};
+			cookie?: never;
+		};
+		requestBody?: never;
+		responses: {
+			/** @description Chat skill with instructions */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data: {
+							skill: components['schemas']['ChatSkillSummary'] & {
+								content: string;
+							};
+						};
+					};
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
 				headers: {
 					[name: string]: unknown;
 				};

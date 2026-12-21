@@ -33,15 +33,19 @@ export const agentContextConfig = z.strictObject({
 	skills: z
 		.array(
 			z.strictObject({
-				name: z.string().regex(AGENT_SKILL_NAME),
+				name: z
+					.string()
+					.regex(AGENT_SKILL_NAME)
+					.describe('Unique across active skills. The sandbox reserves marimo-pair.'),
 				content: boundedText(
 					MAX_AGENT_SKILL_BYTES,
-					'Complete SKILL.md, including YAML frontmatter',
+					'Complete SKILL.md. The model receives the optional description from YAML frontmatter',
 				),
 			}),
 		)
 		.max(16)
-		.optional(),
+		.optional()
+		.describe('Up to 16 skills shared with project chat and sandbox agents.'),
 	opencode_json: jsonSettings(
 		'OpenCode JSON configuration; reference custom environment variables for tokens',
 	).optional(),
@@ -52,17 +56,17 @@ export const agentContextConfig = z.strictObject({
 
 export type AgentContextConfig = z.infer<typeof agentContextConfig>;
 
-export function collectAgentSkills(
-	config: AgentContextConfig,
-	skills = new Map<string, AgentSkill>(),
-): void {
-	for (const skill of config.skills ?? []) {
-		if (skill.name === 'marimo-pair')
-			throw new ValidationError(
-				'The marimo-pair skill is supplied by the sandbox image and cannot be replaced.',
-			);
-		addAgentSkill(skills, skill);
-	}
+export function addContextSkill<T extends AgentSkill>(skills: Map<string, T>, skill: T) {
+	if (skill.name === 'marimo-pair')
+		throw new ValidationError(
+			'The marimo-pair skill is supplied by the sandbox image and cannot be replaced.',
+		);
+	addAgentSkill(skills, skill);
+}
+
+function validateAgentSkills(config: AgentContextConfig) {
+	const skills = new Map<string, AgentSkill>();
+	for (const skill of config.skills ?? []) addContextSkill(skills, skill);
 }
 
 export const agentContext = defineIntegration({
@@ -92,9 +96,9 @@ export const agentContext = defineIntegration({
 			file_accept: ['.json'],
 		},
 	},
-	validate: collectAgentSkills,
+	validate: validateAgentSkills,
 	render({ config }) {
-		collectAgentSkills(config);
+		validateAgentSkills(config);
 		return { agentContext: config };
 	},
 });
