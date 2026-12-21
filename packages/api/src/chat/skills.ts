@@ -22,7 +22,12 @@ import {
 import { sha256Hex } from '@marimo-hub/core/sha256';
 import { withRequestMemo } from '../requestMemo';
 import { authorizationService, canDeploymentAction } from '../shared';
-import { chatIntegrationManagement, authorizeChatCatalog, authorizeConversation } from './access';
+import {
+	chatIntegrationManagement,
+	authorizeChatCatalog,
+	authorizeConversation,
+	chatPrincipalDeadline,
+} from './access';
 import type { ConversationOperationContext } from './access';
 import type { SkillReference, SkillSelection } from './runtime';
 import { redactPreviewText } from './toolPreview';
@@ -44,23 +49,48 @@ export async function loadChatAgentContext({
 	}
 }
 
-export async function canReadSkillCatalog(input: ConversationOperationContext) {
+export async function skillHistoryAccess(
+	input: ConversationOperationContext,
+	checkReviews = false,
+) {
 	const deps = withRequestMemo(input.deps);
 	const project = await authorizeConversation({ ...input, deps });
-	return (
-		await authorizationService(deps).authorize(input.principal, 'integration.read', {
-			kind: 'project',
-			project,
-		})
-	).allowed;
+	const auth = authorizationService(deps);
+	const resource = { kind: 'project', project } as const;
+	const catalog = (await auth.authorize(input.principal, 'integration.read', resource)).allowed;
+	const reviews =
+		checkReviews &&
+		catalog &&
+		(await auth.authorize(input.principal, 'integration.manage', resource)).allowed;
+	chatPrincipalDeadline(input.principal);
+	input.signal?.throwIfAborted();
+	return { catalog, reviews };
 }
 
-export function withoutSkillMetadata({
-	metadata,
-	...message
-}: ConversationMessage): ConversationMessage {
-	const { created_at, rating, attachments } = metadata;
-	return { ...message, metadata: { created_at, rating, attachments } };
+export function withoutSkillReview<T extends Record<string, unknown>>(permission: T) {
+	const { skill_review: _review, ...data } = permission;
+	return { ...data, action: 'Update project skill' };
+}
+
+export function filterSkillHistory(
+	message: ConversationMessage,
+	access: { catalog: boolean; reviews: boolean },
+): ConversationMessage {
+	const { created_at, rating, attachments } = message.metadata;
+	return {
+		...message,
+		metadata: access.catalog ? message.metadata : { created_at, rating, attachments },
+		parts: access.reviews
+			? message.parts
+			: message.parts.map((part) => {
+					// The tool input preview also contains the proposed reason.
+					if (part.type === 'dynamic-tool' && part.toolName === 'propose_skill_update')
+						return { ...part, input: undefined };
+					if (part.type === 'data-permission' && part.data.skill_review)
+						return { ...part, data: withoutSkillReview(part.data) };
+					return part;
+				}),
+	};
 }
 
 function chatSkillRef(skill: IntegrationSkill | DeploymentSkill) {

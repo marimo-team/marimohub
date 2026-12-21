@@ -934,9 +934,11 @@ describe('ConversationService', () => {
 			} as const;
 			await expect(context.checkpoint(claim)).rejects.toThrow(ConflictError);
 			const approval = { action: 'approve', review_id: review.review_id } as const;
-			expect(await service.decidePermission(pid, alice, created.id, card.id, approval)).toBe(
-				'accepted',
-			);
+			const args = [pid, alice, created.id, card.id, approval] as const;
+			expect(await service.decidePermission(...args)).toBe('rejected');
+			const authorize = vi.fn().mockResolvedValue(undefined);
+			expect(await service.decidePermission(...args, authorize)).toBe('accepted');
+			expect(authorize).toHaveBeenCalledOnce();
 			const key = paths.conversation(pid, alice, created.id);
 			const saved: unknown = JSON.parse(await (await bucket.get(key))!.text());
 			expect(saved).not.toHaveProperty('permission_decisions');

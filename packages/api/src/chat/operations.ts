@@ -26,11 +26,13 @@ import { registerLiveTurn, stopLiveTurn, subscribeLiveTurn } from './liveTurns';
 import { permissionBroker, permissionKey } from './permissions/broker';
 import { skillUpdateDefinition } from './permissions/skillReview';
 import {
-	canReadSkillCatalog,
-	withoutSkillMetadata,
+	skillHistoryAccess,
+	filterSkillHistory,
+	withoutSkillReview,
 	loadChatAgentContext,
 	skillToolCount,
 } from './skills';
+import { authorizeSkillUpdate, proposeSkillUpdateTool } from './skillUpdate';
 import { discoverChatServers } from './externalServers';
 import { openToolSession } from './tools';
 import { startChatTrace } from './tracing';
@@ -57,15 +59,21 @@ export async function listConversations(input: ConversationOperationContext) {
 }
 
 async function conversationResult(input: ConversationOperationContext, conversation: Conversation) {
+	const hasReviews = conversation.messages.some(({ parts }) =>
+		parts.some(
+			(part) =>
+				(part.type === 'data-permission' && part.data.skill_review) ||
+				(part.type === 'dynamic-tool' && part.toolName === proposeSkillUpdateTool.name),
+		),
+	);
 	const hasSkills = conversation.messages.some(
 		({ metadata }) => metadata.requested_skills || metadata.loaded_skills || metadata.skill_issue,
 	);
-	if (hasSkills && !(await canReadSkillCatalog(input))) {
-		return {
-			conversation: { ...conversation, messages: conversation.messages.map(withoutSkillMetadata) },
-		};
-	}
-	return { conversation };
+	if (!hasSkills && !hasReviews) return { conversation };
+	const access = await skillHistoryAccess(input, hasReviews);
+	if (access.catalog && (!hasReviews || access.reviews)) return { conversation };
+	const messages = conversation.messages.map((message) => filterSkillHistory(message, access));
+	return { conversation: { ...conversation, messages } };
 }
 
 export async function getConversation(input: ConversationOperationContext & { cid: string }) {
@@ -245,6 +253,7 @@ export async function decidePermission(
 			input.cid,
 			input.rid,
 			input.decision,
+			() => authorizeSkillUpdate(input),
 		);
 		if (outcome !== 'missing') break;
 		input.signal?.throwIfAborted();
@@ -390,7 +399,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 						context,
 						agentContext,
 						authorizeSkillLoad: async (explicit, signal) => {
-							if (!explicit) return canReadSkillCatalog({ ...input, signal });
+							if (!explicit) return (await skillHistoryAccess({ ...input, signal })).catalog;
 							await authorizeChatCatalog({ ...input, deps: withRequestMemo(deps), signal });
 							return true;
 						},
@@ -505,7 +514,7 @@ export function streamTurn(input: Omit<TurnInput, 'publish' | 'onStarted' | 'det
 		onError: streamErrorText,
 	});
 	done.promise.catch(() => {});
-	return { stream, started: started.promise, done: done.promise };
+	return { stream: filterSkillStream(input, stream), started: started.promise, done: done.promise };
 }
 
 /** Re-attach to the turn running here for this conversation, or null when none runs here. */
@@ -513,7 +522,13 @@ export async function reconnectTurn(input: ConversationOperationContext & { cid:
 	await authorizeConversation(input);
 	await conversations(input.deps).get(input.pid, input.principal.id, input.cid);
 	const stream = subscribeLiveTurn(input.pid, input.cid);
-	if (!stream) return null;
+	return stream && filterSkillStream(input, stream);
+}
+
+function filterSkillStream(
+	input: ConversationOperationContext,
+	stream: ReadableStream<UIMessageChunk>,
+) {
 	return stream.pipeThrough(
 		new TransformStream<UIMessageChunk, UIMessageChunk>({
 			async transform(chunk, controller) {
@@ -521,9 +536,22 @@ export async function reconnectTurn(input: ConversationOperationContext & { cid:
 					chunk.type === 'message-metadata' &&
 					isRecord(chunk.messageMetadata) &&
 					'loaded_skills' in chunk.messageMetadata &&
-					!(await canReadSkillCatalog(input))
+					!(await skillHistoryAccess(input)).catalog
 				)
 					return;
+				if (
+					chunk.type === 'data-permission' &&
+					isRecord(chunk.data) &&
+					chunk.data.skill_review &&
+					!(await skillHistoryAccess(input, true)).reviews
+				)
+					return controller.enqueue({ ...chunk, data: withoutSkillReview(chunk.data) });
+				if (
+					(chunk.type === 'tool-input-available' || chunk.type === 'tool-input-error') &&
+					chunk.toolName === proposeSkillUpdateTool.name &&
+					!(await skillHistoryAccess(input, true)).reviews
+				)
+					return controller.enqueue({ ...chunk, input: '[Redacted or omitted]' });
 				controller.enqueue(chunk);
 			},
 		}),
