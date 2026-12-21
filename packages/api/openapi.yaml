@@ -14375,13 +14375,6 @@ paths:
                           revision:
                             type: string
                             pattern: ^[a-f0-9]{64}$
-                          files:
-                            type: array
-                            items:
-                              type: string
-                              minLength: 1
-                              maxLength: 896
-                            maxItems: 1000
                           directories:
                             type: array
                             items:
@@ -14393,11 +14386,32 @@ paths:
                             type: string
                             minLength: 1
                             maxLength: 896
+                          files:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                path:
+                                  type: string
+                                  minLength: 1
+                                  maxLength: 896
+                                size:
+                                  type: integer
+                                  minimum: 0
+                                  maximum: 26214400
+                                validator:
+                                  type: string
+                                  minLength: 1
+                              required:
+                                - path
+                                - size
+                                - validator
+                            maxItems: 1000
                         required:
                           - revision
-                          - files
                           - directories
                           - entry
+                          - files
                     required:
                       - code
                 required:

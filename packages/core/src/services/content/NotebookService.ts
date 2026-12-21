@@ -1331,7 +1331,7 @@ export class NotebookService {
 			{
 				assertMutable: () => this.assertSourceUpdateAllowed(projectId, notebookId),
 			},
-			(detail, deps, heartbeat, workspaceSizes) =>
+			(detail, deps, heartbeat, changes) =>
 				this.updateNotebookFrom(
 					detail,
 					projectId,
@@ -1340,7 +1340,7 @@ export class NotebookService {
 					actor,
 					expectedVersion,
 					heartbeat,
-					{ workspaceSizes },
+					changes,
 				),
 		);
 	}
@@ -1406,7 +1406,7 @@ export class NotebookService {
 				: undefined;
 		if (token) {
 			if (
-				(changeFiles || restoreVersionId) &&
+				(changeFiles || workspaceSizes || restoreVersionId) &&
 				source.current_version_id !== token.source.current_version_id
 			)
 				throw new ConflictError('Notebook changed while editing versioned files');

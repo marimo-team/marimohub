@@ -13280,9 +13280,13 @@ export interface operations {
 							title?: string;
 							workspace?: {
 								revision: string;
-								files: string[];
 								directories: string[];
 								entry: string;
+								files: {
+									path: string;
+									size: number;
+									validator: string;
+								}[];
 							};
 						};
 					};

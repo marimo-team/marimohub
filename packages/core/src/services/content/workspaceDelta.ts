@@ -1,3 +1,5 @@
+import { containsRoot, underRoot } from './supportingFiles';
+import type { SupportingFiles } from './supportingFiles';
 import { BadRequestError, ConflictError, ResourceExhaustedError } from '../../errors';
 import {
 	isFolderImportExcludedPath,
@@ -19,16 +21,27 @@ export type WorkspaceDelta = Omit<WorkspaceSyncManifest, 'files'> & {
 	files: SyncedWorkspaceFile[];
 };
 
+export function addBrowserFileSize(total: number, size: number) {
+	if (size > WORKSPACE_LIMITS.maxFileBytes || total + size > WORKSPACE_LIMITS.maxTotalBytes)
+		throw new ResourceExhaustedError('Workspace exceeds browser file limits');
+	return total + size;
+}
+
 export function planWorkspaceDelta(
 	current: BrowserWorkspaceManifest,
 	delta: WorkspaceDelta,
-	hiddenSnapshot: string | undefined,
+	{
+		hiddenSnapshot,
+		versionedPaths,
+	}: { hiddenSnapshot?: string; versionedPaths?: readonly string[] },
 	storedFiles: Iterable<string>,
 	markers: ReadonlyMap<string, readonly string[]>,
 ) {
-	const visible = new Set(current.files);
-	const files = new Set([current.entry, ...visible, ...storedFiles]);
+	const visible = new Map(current.files.map(({ path, size }) => [path, size]));
+	const files = new Set([current.entry, ...visible.keys(), ...storedFiles]);
 	const directories = new Set(markers.keys());
+	const versioned = new Map<string, Uint8Array | null>();
+	const remove: string[] = [];
 	const deleted = new Set(delta.deleted);
 	const removedDirectories = new Set(delta.removedDirectories);
 	const touched = new Set<string>();
@@ -43,11 +56,15 @@ export function planWorkspaceDelta(
 		check(path);
 		if (path === 'pyproject.toml' || !visible.has(path))
 			throw new ConflictError(`Cannot delete workspace file: ${path}`);
+		if (underRoot(path, versionedPaths)) versioned.set(path, null);
+		else remove.push(path);
 		files.delete(path);
+		visible.delete(path);
 	}
-	const remove = [...deleted];
 	for (const path of delta.removedDirectories) {
 		check(path);
+		// Versioned directories are implicit in their files and have no bucket markers.
+		if (underRoot(path, versionedPaths)) continue;
 		const keys = markers.get(path);
 		if (!keys) throw new ConflictError(`Unknown workspace directory: ${path}`);
 		directories.delete(path);
@@ -65,10 +82,16 @@ export function planWorkspaceDelta(
 	for (const { path, bytes } of delta.files) {
 		check(path);
 		if (deleted.has(path)) throw new BadRequestError('Conflicting file changes');
+		if (containsRoot(path, versionedPaths))
+			throw new ConflictError('A versioned folder reserves this path');
 		files.add(path);
 		if (path === 'pyproject.toml') deps = assertTextSource(path, bytes);
+		else if (underRoot(path, versionedPaths)) versioned.set(path, bytes);
 		else writes.push({ path, bytes, createOnly: !visible.has(path) });
+		visible.set(path, bytes.length);
 	}
+	let total = 0;
+	for (const size of visible.values()) total = addBrowserFileSize(total, size);
 	if (directories.size > WORKSPACE_LIMITS.maxFiles || files.size > WORKSPACE_LIMITS.maxFiles)
 		throw new ResourceExhaustedError('Too many entries for browser editing');
 	assertNoFileDirectoryConflicts(files);
@@ -79,7 +102,7 @@ export function planWorkspaceDelta(
 	}
 
 	for (const path of delta.directories) {
-		if (!markers.has(path))
+		if (!markers.has(path) && !underRoot(path, versionedPaths))
 			writes.push({
 				path: workspaceDirectoryMarkerPath(path),
 				bytes: new Uint8Array(),
@@ -99,5 +122,11 @@ export function planWorkspaceDelta(
 			blockers.has(path) || [...parentDirectories(path)].some((parent) => destinations.has(parent));
 		(blocks ? before : after).push(path);
 	}
-	return { deps, writes, before, after };
+	function changeFiles(files: SupportingFiles) {
+		for (const [path, bytes] of versioned) {
+			if (bytes === null) files.delete(path);
+			else files.set(path, bytes);
+		}
+	}
+	return { deps, writes, before, after, changeFiles: versioned.size > 0 ? changeFiles : undefined };
 }

@@ -39,13 +39,13 @@ export function createBrowserRuntime(options: {
 	let closed = false;
 	let blocked: string | undefined;
 	let busy = false;
-	let saving = false;
+	let saving: number | undefined;
 	let revision = 0;
 	let persisted = 0;
 	const emit = () => {
 		if (closed) return;
 		// The worker can fail to verify the live filesystem after the Hub has committed.
-		const dirty = revision > persisted || (ready && blocked !== undefined);
+		const dirty = saving !== undefined || revision > persisted || (ready && blocked !== undefined);
 		if (blocked) {
 			options.onState({ phase: ready ? 'error' : 'unavailable', dirty, error: blocked });
 		} else {
@@ -81,6 +81,10 @@ export function createBrowserRuntime(options: {
 						clearTimeout(timeout);
 						ready = true;
 						break;
+					case 'acknowledged':
+						if (state.revision !== saving || state.revision !== persisted) return;
+						saving = undefined;
+						break;
 					case 'dirty':
 						if (!ready) return;
 						revision = Math.max(revision, state.revision);
@@ -94,7 +98,7 @@ export function createBrowserRuntime(options: {
 				if (closed || !ready || saving || !snapshot.code.trim() || snapshot.revision <= persisted)
 					return { error: 'Unexpected browser save' };
 				revision = Math.max(revision, snapshot.revision);
-				saving = true;
+				saving = snapshot.revision;
 				emit();
 				try {
 					if (snapshot.changes) await options.save(snapshot.code, snapshot.changes);
@@ -102,9 +106,6 @@ export function createBrowserRuntime(options: {
 					if (!blocked) persisted = snapshot.revision;
 				} catch (error) {
 					fail((error instanceof Error && error.message) || 'Save failed');
-				} finally {
-					saving = false;
-					emit();
 				}
 				return blocked ? { error: blocked } : { ok: true, revision: snapshot.revision };
 			},

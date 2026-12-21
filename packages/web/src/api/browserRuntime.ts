@@ -1,5 +1,9 @@
 import { WORKSPACE_LIMITS } from '@marimo-hub/core/remote-workspace';
-import { BrowserWorkspaceManifest, WorkspaceRevision } from '@marimo-hub/core/browser-workspace';
+import {
+	BrowserWorkspaceManifest,
+	WorkspaceRevision,
+	workspaceFileDigest,
+} from '@marimo-hub/core/browser-workspace';
 import type { WorkspaceSyncManifest } from '@marimo-hub/core/browser-workspace';
 import { z } from 'zod';
 import type { WorkspaceChanges } from '@marimo-hub/notebook-bridge/browser-host';
@@ -38,7 +42,7 @@ export async function loadBrowserSource(pid: string, nid: string, signal?: Abort
 	const files = await mapWithConcurrency(
 		workspace.files,
 		8,
-		async (path) => {
+		async ({ path, size, validator }) => {
 			const file = await fetch(
 				`${notebookPath(pid, nid)}/workspace/files?${new URLSearchParams({ path })}`,
 				{ signal },
@@ -49,6 +53,11 @@ export async function loadBrowserSource(pid: string, nid: string, signal?: Abort
 			total += bytes.length;
 			if (bytes.length > WORKSPACE_LIMITS.maxFileBytes || total > WORKSPACE_LIMITS.maxTotalBytes)
 				throw new Error('Workspace exceeds browser file limits');
+			const actual = validator.startsWith('sha256:')
+				? await workspaceFileDigest(bytes)
+				: file.headers.get('etag')?.replace(/^W\//, '');
+			if (bytes.length !== size || validator !== actual)
+				throw new Error(`Workspace changed while loading ${path}. Reopen the notebook.`);
 			return { path, bytes };
 		},
 		{ signal },

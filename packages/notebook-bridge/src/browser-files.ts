@@ -7,6 +7,15 @@ import type { BrowserWorkspace, WorkspaceChanges } from './browser-protocol';
 
 interface EmscriptenFS {
 	mkdirTree(path: string): void;
+	open(path: string, flags: string): unknown;
+	read(
+		stream: unknown,
+		buffer: Uint8Array,
+		offset: number,
+		length: number,
+		position: number,
+	): number;
+	close(stream: unknown): void;
 	readdir(path: string): string[];
 	lstat(path: string): { mode: number; size: number; mtime: Date; ino: number };
 	isDir(mode: number): boolean;
@@ -44,6 +53,20 @@ export interface WorkspaceSession {
 	capture(serialize?: () => void): WorkspaceChanges;
 	acknowledge(): boolean;
 	download(layout?: BrowserWorkspace['files'][number]): BrowserWorkspace;
+}
+
+export function watchWorkspace(
+	workspace: WorkspaceSession,
+	notify: (change: { error?: string }) => void,
+) {
+	const timer = setInterval(() => {
+		try {
+			if (workspace.changed()) notify({});
+		} catch (cause) {
+			clearInterval(timer);
+			notify({ error: cause instanceof Error ? cause.message : 'Cannot read workspace' });
+		}
+	}, 2000);
 }
 
 const root = '/marimo';
@@ -137,31 +160,41 @@ export function hydrateWorkspace(
 	let previous = scan('capture');
 	let pending: ReturnType<typeof scan> | undefined;
 	let needsCapture = false;
-	// Python can restore mtimes. Spread byte checks over polls, charging large files
-	// against future polls instead of rereading the whole tree every second.
-	const bytesPerPoll = 1024 * 1024;
-	let budget = 0;
-	let unchecked = previous.files.entries();
+	// Python can restore mtimes. Check up to 1 MiB per tick without copying a whole large file.
+	const buffer = new Uint8Array(1024 * 1024);
+	let entries = [...previous.files];
+	let index = 0;
+	let offset = 0;
+	function checkContents(limit: number) {
+		let budget = limit;
+		while (index < entries.length && budget > 0) {
+			const [path, bytes] = entries[index];
+			if (offset === bytes.length) {
+				index++;
+				offset = 0;
+				continue;
+			}
+			const size = Math.min(buffer.length, budget, bytes.length - offset);
+			const stream = fs.open(`${root}/${path}`, 'r');
+			try {
+				if (fs.read(stream, buffer, 0, size, offset) !== size)
+					throw new Error(`Incomplete workspace read: ${path}`);
+			} finally {
+				fs.close(stream);
+			}
+			if (!equalBytes(bytes.subarray(offset, offset + size), buffer.subarray(0, size))) return true;
+			offset += size;
+			budget -= size;
+		}
+		if (index === entries.length) index = 0;
+		return false;
+	}
 	return {
 		changed() {
-			if (needsCapture || scan('metadata').stamp !== (pending ?? previous).stamp) return true;
 			if (pending) return false;
-			budget = Math.min(bytesPerPoll, budget + bytesPerPoll);
-			while (budget > 0) {
-				const next = unchecked.next();
-				if (next.done) {
-					unchecked = previous.files.entries();
-					break;
-				}
-				const [path, bytes] = next.value;
-				if (bytes.length === 0) continue;
-				budget -= bytes.length;
-				if (!equalBytes(bytes, fs.readFile(`${root}/${path}`))) {
-					needsCapture = true;
-					return true;
-				}
-			}
-			return false;
+			if (scan('metadata').stamp !== previous.stamp || needsCapture) return true;
+			needsCapture = checkContents(buffer.length);
+			return needsCapture;
 		},
 		capture(serialize) {
 			if (serialize) {
@@ -178,17 +211,12 @@ export function hydrateWorkspace(
 			previous = pending;
 			pending = undefined;
 			markers = previous.directories;
-			unchecked = previous.files.entries();
-			budget = 0;
-			if (scan('metadata').stamp !== previous.stamp) return true;
+			entries = [...previous.files];
+			index = 0;
+			offset = 0;
 			// A same-tick overwrite can preserve all metadata while the save is in flight.
-			for (const [path, bytes] of previous.files) {
-				if (!equalBytes(bytes, fs.readFile(`${root}/${path}`))) {
-					needsCapture = true;
-					return true;
-				}
-			}
-			return false;
+			needsCapture = scan('metadata').stamp !== previous.stamp || checkContents(Infinity);
+			return needsCapture;
 		},
 		download(layout) {
 			const { files, directories } = scan('download', layout);

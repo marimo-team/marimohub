@@ -1,3 +1,4 @@
+import { KeyedSerialQueue } from '@marimo-hub/core/concurrency';
 import { BrowserSource } from '@marimo-hub/core/browser-workspace';
 import {
 	BROWSER_REQUEST_TIMEOUT_MS,
@@ -10,23 +11,24 @@ import type { BrowserCommand, BrowserResult, BrowserWorkspace } from './browser-
 import { watchBrowserDocument } from './browser-document';
 import { exactOrigin } from './protocol';
 
-interface SaveRequest {
-	filename: string;
-	layout?: { type: string } | null;
-}
+type BrowserDocument = Awaited<ReturnType<typeof watchBrowserDocument>>;
+type SaveRequest = ReturnType<BrowserDocument['snapshot']> & { filename: string };
 interface SaveWorker {
 	loadNotebook(request: { code: string; filename: string }): Promise<void>;
 	readLayout(): Promise<BrowserWorkspace['files'][number]>;
 	saveAppConfig(config: Record<string, unknown>): Promise<void>;
-	readFile(request: unknown): Promise<unknown>;
 	readNotebook(): Promise<string>;
 	saveNotebook(request: SaveRequest): Promise<unknown>;
 }
 interface MarimoBridge {
 	rpc: {
+		addMessageListener(
+			name: 'workspaceChanged',
+			callback: (event: { error?: string }) => void,
+		): void;
+		send: { watchWorkspace(): void };
 		proxy: {
 			request: {
-				workspaceChanged(): Promise<boolean>;
 				captureWorkspace(request: SaveRequest): Promise<WorkspaceChanges>;
 				acknowledgeWorkspace(): Promise<boolean>;
 				downloadWorkspace(layout?: BrowserWorkspace['files'][number]): Promise<BrowserWorkspace>;
@@ -36,33 +38,35 @@ interface MarimoBridge {
 	initialized: { promise: Promise<void> };
 	saveRpc: SaveWorker;
 }
-type RuntimeWindow = Window & {
-	_marimo_private_PyodideBridge?: MarimoBridge;
-};
 
-async function startMarimo(source: string, workspace: BrowserWorkspace) {
+async function startMarimo(
+	source: string,
+	workspace: BrowserWorkspace,
+	save: (request: SaveRequest) => Promise<void>,
+) {
 	// marimo falls back to shared browser storage when the launch source trims to empty.
 	const element = document.querySelector('marimo-code')!;
 	const code = source.trim() ? source : decodeURIComponent(element.textContent);
 	if (!code.trim()) throw new Error('Missing blank notebook template');
 	element.textContent = encodeURIComponent(code);
-	Object.defineProperty(window, '__MARIMO_EXPORT_CONTEXT__', {
-		value: Object.freeze({ trusted: true, notebookCode: code, workspace }),
-	});
 	const entry = document.querySelector<HTMLScriptElement>('script[data-marimo-entry]')!.dataset
 		.marimoEntry!;
-	await import(/* @vite-ignore */ entry);
-	const runtime = window as RuntimeWindow;
-	const start = Date.now();
-	while (!runtime._marimo_private_PyodideBridge) {
-		if (Date.now() - start > 90_000) throw new Error('marimo bridge unavailable');
-		await new Promise((resolve) => {
-			setTimeout(resolve, 50);
-		});
-	}
-	const bridge = runtime._marimo_private_PyodideBridge;
-	await bridge.initialized.promise;
 	const filename = `/marimo/${workspace.entry}`;
+	const bridge = await new Promise<MarimoBridge>((resolve, reject) => {
+		Object.defineProperty(window, '__MARIMO_EXPORT_CONTEXT__', {
+			value: Object.freeze({
+				trusted: true,
+				notebookCode: code,
+				save,
+				start(bridge: MarimoBridge) {
+					resolve(bridge);
+					return { code, workspace, filename };
+				},
+			}),
+		});
+		void import(/* @vite-ignore */ entry).catch(reject);
+	});
+	await bridge.initialized.promise;
 	await bridge.saveRpc.loadNotebook({ code, filename });
 	return { bridge, filename };
 }
@@ -93,27 +97,35 @@ function downloadWorkspace(contents: string, snapshot: BrowserWorkspace) {
 async function runEditor(port: MessagePort, code: string, workspace: BrowserWorkspace) {
 	let blocked = false;
 	let revision = 0;
-	let pending: { command: BrowserCommand; finish: (result: BrowserResult) => void } | undefined;
+	const saveButton = () => document.querySelector<HTMLButtonElement>('[data-testid="save-button"]');
+	let pending: ((result: BrowserResult) => void) | undefined;
+	let recover: ((command: Exclude<BrowserCommand, 'save'>) => Promise<void>) | undefined;
 	const { rpc } = connectBrowserEditor(port, {
 		async flush(command) {
-			const button = document.querySelector<HTMLButtonElement>('[data-testid="save-button"]');
+			if (command !== 'save') {
+				if (!recover) return { error: 'Editor is not ready' };
+				try {
+					await recover(command);
+					return { ok: true };
+				} catch (error) {
+					return failure(error);
+				}
+			}
+			const button = saveButton();
 			if (pending || !button || button.disabled)
 				return { error: 'Editor is busy. Retry when ready.' };
 			return new Promise<BrowserResult>((resolve) => {
 				const timer = setTimeout(() => {
-					pending = undefined;
-					if (command !== 'save') {
-						resolve({ error: 'Download timed out. Retry the download.' });
+					if (!pending) {
+						resolve({ error: 'Save still pending. Wait for execution to finish before leaving.' });
 						return;
 					}
+					pending = undefined;
 					resolve(report(new Error('Editor save command timed out.')));
 				}, BROWSER_REQUEST_TIMEOUT_MS - 5000);
-				pending = {
-					command,
-					finish(result) {
-						clearTimeout(timer);
-						resolve(result);
-					},
+				pending = (result) => {
+					clearTimeout(timer);
+					resolve(result);
 				};
 				button.click();
 			});
@@ -129,45 +141,52 @@ async function runEditor(port: MessagePort, code: string, workspace: BrowserWork
 		void rpc.status.asEvent({ phase: 'dirty', revision: ++revision });
 	};
 	try {
-		const { bridge, filename } = await startMarimo(code, workspace);
+		let persist: (request: SaveRequest) => Promise<void> = async () => {
+			throw new Error('Editor is not ready');
+		};
+		const { bridge, filename } = await startMarimo(code, workspace, (request) => persist(request));
 		const files = bridge.rpc.proxy.request;
 		const storage = bridge.saveRpc;
-		const currentConfig = await watchBrowserDocument(dirty);
-		let workerConfig = currentConfig();
-		let queue = Promise.resolve();
-		let saving = 0;
-		// marimo captures sendSave before startup completes. Its save-worker reference stays dynamic.
-		bridge.saveRpc = {
-			loadNotebook: (request) => storage.loadNotebook(request),
-			readLayout: () => storage.readLayout(),
-			saveAppConfig: (config) => storage.saveAppConfig(config),
-			readFile: (request) => storage.readFile(request),
-			readNotebook: () => storage.readNotebook(),
-			saveNotebook(request) {
-				const requested = pending;
-				pending = undefined;
-				const local = requested !== undefined && requested.command !== 'save';
-				if (!local) {
-					saving++;
-					dirty();
+		const editor = await watchBrowserDocument(dirty);
+		// Keep Python recovery independent of a save waiting on the execution worker.
+		const queue = new KeyedSerialQueue<'serialize' | 'publish'>();
+		let workerConfig = editor.config();
+		const serialize = (request: SaveRequest, config: typeof workerConfig, archive = false) =>
+			queue.run('serialize', async () => {
+				if (config !== workerConfig) {
+					await storage.saveAppConfig(config);
+					workerConfig = config;
 				}
-				const savedRevision = revision;
-				const config = currentConfig();
-				const save = async () => {
-					if (config !== workerConfig) {
-						await storage.saveAppConfig(config);
-						workerConfig = config;
-					}
-					const notebook = { ...request, filename };
-					await storage.saveNotebook(notebook);
-					const contents = await storage.readNotebook();
-					if (!contents.trim()) throw new Error('Notebook source is empty');
-					if (requested?.command === 'archive') {
-						const layout = notebook.layout ? await storage.readLayout() : undefined;
-						return downloadWorkspace(contents, await files.downloadWorkspace(layout));
-					}
-					if (local)
-						return download(new Blob([contents], { type: 'text/x-python' }), 'notebook.py');
+				await storage.saveNotebook(request);
+				const contents = await storage.readNotebook();
+				if (!contents.trim()) throw new Error('Notebook source is empty');
+				const layout = archive && request.layout ? await storage.readLayout() : undefined;
+				return { contents, layout };
+			});
+		let saving = 0;
+		recover = async (command) => {
+			const notebook = { ...editor.snapshot(), filename };
+			const { contents, layout } = await serialize(
+				notebook,
+				editor.config(),
+				command === 'archive',
+			);
+			if (command === 'download')
+				return download(new Blob([contents], { type: 'text/x-python' }), 'notebook.py');
+			downloadWorkspace(contents, await files.downloadWorkspace(layout));
+		};
+		persist = async (request) => {
+			const finish = pending;
+			pending = undefined;
+			const notebook = { ...request, filename };
+			const config = editor.config();
+			saving++;
+			dirty();
+			const savedRevision = revision;
+			try {
+				await queue.run('publish', async () => {
+					if (blocked) throw new Error('Saving is blocked. Download your changes.');
+					const { contents } = await serialize(notebook, config);
 					if (!BrowserSource.safeParse(contents).success)
 						throw new Error('Notebook source exceeds the browser save limit');
 					const changes = WorkspaceChanges.parse(await files.captureWorkspace(notebook));
@@ -181,40 +200,29 @@ async function runEditor(port: MessagePort, code: string, workspace: BrowserWork
 					if (result.revision !== savedRevision)
 						throw new Error('Hub acknowledged a different revision');
 					if (await files.acknowledgeWorkspace()) dirty();
-				};
-				queue = queue.then(save, save).finally(() => {
-					if (!local) saving--;
+					await rpc.status.asEvent({ phase: 'acknowledged', revision: savedRevision });
 				});
-				void queue.then(
-					() => requested?.finish(local ? { ok: true } : { ok: true, revision: savedRevision }),
-					(error: unknown) => {
-						const result = local ? failure(error) : report(error);
-						requested?.finish(result);
-					},
-				);
-				return queue;
-			},
-		};
-		await rpc.status.asEvent({ phase: 'ready' });
-		// Python and the file browser can change files without editing a cell.
-		const watchFiles = async () => {
-			if (blocked) return;
-			try {
-				if (!pending && !saving && (await files.workspaceChanged()) && !saving && !pending) {
-					dirty();
-					document.querySelector<HTMLButtonElement>('[data-testid="save-button"]')?.click();
-				}
+				finish?.({ ok: true, revision: savedRevision });
 			} catch (error) {
-				// Long-running Python can outlast marimo's RPC deadline. Only retry the read-only poll.
-				if (!(error instanceof Error && error.message === 'RPC request timed out.')) {
-					dirty();
-					report(error);
-					return;
-				}
+				const result = report(error);
+				finish?.(result);
+				throw error;
+			} finally {
+				saving--;
 			}
-			setTimeout(() => void watchFiles(), 1000);
 		};
-		void watchFiles();
+		bridge.rpc.addMessageListener('workspaceChanged', ({ error }) => {
+			if (blocked) return;
+			if (error) {
+				dirty();
+				report(new Error(error));
+			} else if (!pending && !saving) {
+				dirty();
+				saveButton()?.click();
+			}
+		});
+		await rpc.status.asEvent({ phase: 'ready' });
+		bridge.rpc.send.watchWorkspace();
 	} catch (error) {
 		report(error);
 	}

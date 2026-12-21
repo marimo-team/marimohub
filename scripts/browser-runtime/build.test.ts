@@ -1,18 +1,38 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error Node build script is intentionally executable without a TS loader.
 import * as build from './build.mjs';
 
-const { editorBindings, prepareAppSettings, prepareRuntimeHtml, prepareSaveWorker } = build;
+const { prepareAssets, releaseAssets, prepareAppSettings, prepareRuntimeHtml, prepareSaveWorker } =
+	build;
 
 describe('browser runtime assets', () => {
 	it('rejects a partial export even when its version and module entry look correct', () => {
 		const incomplete =
-			'<script type="module" crossorigin src="./entry.js"></script><script>{"version": "0.25.2"}</script></body>';
+			'<script type="module" crossorigin src="./assets/index-s-M1OXjs.js"></script><script>{"version": "0.25.2"}</script></body>';
 		expect(() => prepareRuntimeHtml(incomplete)).toThrow();
 	});
 
+	it('checks the released bytes before patching any module even when all filenames match', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'wasm-assets-'));
+		const assets = join(dir, 'assets');
+		try {
+			await mkdir(assets);
+			for (const name of releaseAssets) await writeFile(join(assets, name), 'different build');
+			await expect(prepareAssets(dir)).rejects.toThrow('Unexpected marimo 0.25.2 assets');
+			for (const name of releaseAssets)
+				expect(await readFile(join(assets, name), 'utf8')).toBe('different build');
+			await expect(readFile(join(dir, 'marimo-state.js'))).rejects.toMatchObject({
+				code: 'ENOENT',
+			});
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
 	it('rejects unexpected upstream bundles instead of silently losing metadata', () => {
-		expect(() => editorBindings([])).toThrow('editor bindings');
 		expect(() => prepareAppSettings('different upstream code')).toThrow();
 		expect(() => prepareSaveWorker('different upstream code')).toThrow();
 		expect(() => build.prepareSessionWorker('different upstream code')).toThrow();
@@ -21,10 +41,14 @@ describe('browser runtime assets', () => {
 	});
 
 	it('embeds a runnable blank app for launches without source', () => {
-		const html = prepareRuntimeHtml(`<script type="module" crossorigin src="./entry.js"></script>
+		const input = `<script type="module" crossorigin src="./assets/index-s-M1OXjs.js"></script>
 			<script data-marimo="true">Object.defineProperty(window, "__MARIMO_EXPORT_CONTEXT__", {})</script>
 			<marimo-code>prior source</marimo-code>
-			<script>{"version": "0.25.2", "auto_instantiate": false, "autosave": "off"}</script></body>`);
+			<script>{"version": "0.25.2", "auto_instantiate": false, "autosave": "off"}</script></body>`;
+		expect(() =>
+			prepareRuntimeHtml(input.replace('./assets/index-s-M1OXjs.js', 'https://example.com/app.js')),
+		).toThrow();
+		const html = prepareRuntimeHtml(input);
 		const template = html.match(/<marimo-code hidden>(.*?)<\/marimo-code>/)?.[1];
 		expect(decodeURIComponent(template ?? '')).toContain('app = marimo.App()');
 		expect(html).not.toContain('prior source');
@@ -36,10 +60,17 @@ describe('browser runtime assets', () => {
 		expect(() => prepareAppSettings(`${settings}b.handleSubmit(w);b.handleSubmit(w)`)).toThrow();
 	});
 
-	it('rejects a bridge without the expected deferred session save', () => {
-		expect(() =>
-			build.prepareSessionBridge('startSession({queryParameters:a,code:t||n||``,filename:r,'),
-		).toThrow('re-audit');
+	it('delegates startup and saves without running marimo’s browser cache writes', () => {
+		const start = 'maxRequestTime:2e4;startSession({queryParameters:a,code:t||n||``,filename:r,';
+		const save = 'sendSave=async e=>{await this.saveRpc.saveNotebook(e);cache(e)};sendCopy=copy;';
+		const bridge = build.prepareSessionBridge(start + save);
+		expect(bridge).toContain('maxRequestTime:Infinity');
+		expect(bridge).toContain('__MARIMO_EXPORT_CONTEXT__.start(this)');
+		expect(bridge).toContain('__MARIMO_EXPORT_CONTEXT__.save(e)');
+		expect(bridge).not.toContain('cache(e)');
+		expect(bridge).toContain('sendCopy=copy;');
+		expect(() => build.prepareSessionBridge(start)).toThrow('re-audit');
+		expect(() => build.prepareSessionBridge(start + save + save)).toThrow('re-audit');
 	});
 
 	it('uses the workspace entry for serialization, settings and layout files', () => {

@@ -8,7 +8,7 @@ import { WORKSPACE_LIMITS } from '@marimo-hub/core/remote-workspace';
 import { z } from 'zod';
 import { createPortRpc } from './port-rpc';
 
-export const BROWSER_PROTOCOL = 'marimo-hub-wasm-v2';
+export const BROWSER_PROTOCOL = 'marimo-hub-wasm-v3';
 export const BROWSER_REQUEST_TIMEOUT_MS = 30_000;
 const files = z
 	.array(z.object({ path: BrowserWorkspacePath, bytes: z.instanceof(Uint8Array) }))
@@ -37,6 +37,7 @@ const error = z.string().min(1).max(4096);
 const status = z.discriminatedUnion('phase', [
 	z.object({ phase: z.literal('ready') }),
 	z.object({ phase: z.literal('dirty'), revision }),
+	z.object({ phase: z.literal('acknowledged'), revision }),
 	z.object({ phase: z.literal('error'), error }),
 ]);
 const snapshot = z.object({ code: BrowserSource, revision, changes: WorkspaceChanges.optional() });

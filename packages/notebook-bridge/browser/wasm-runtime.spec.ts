@@ -35,6 +35,18 @@ async function replaceSource(request: APIRequestContext, url: string, source: st
 	expect(response.ok()).toBe(true);
 }
 
+async function disableAutosave(page: Page) {
+	await page.route('**/?parentOrigin=*', async (route) => {
+		const response = await route.fetch();
+		const html = await response.text();
+		expect(html).toContain('"autosave": "after_delay"');
+		await route.fulfill({
+			response,
+			body: html.replace('"autosave": "after_delay"', '"autosave": "off"'),
+		});
+	});
+}
+
 async function downloadWorkspace(page: Page) {
 	const download = page.waitForEvent('download');
 	await page.getByRole('button', { name: 'Download workspace' }).click();
@@ -88,6 +100,9 @@ browserTest(
 		expect(saved.data.code).toContain('result = 128');
 		expect(saved.data.code).toContain('# dependencies = ["marimo"]');
 		expect(saved.data.code).toContain('width="medium"');
+		expect(
+			await frame.locator('body').evaluate(() => localStorage.getItem('marimo:file')),
+		).toBeNull();
 		await page.reload();
 		await expect(frame.getByText('Result: 128', { exact: true })).toBeVisible({ timeout: 90_000 });
 		const sessionsResponse = await request.get(`${projectUrl}/sessions`);
@@ -256,17 +271,26 @@ browserTest('can leave when the static runtime never starts', async ({ page, not
 });
 
 browserTest(
-	'recovers when the editor never dispatches a requested save',
+	'refuses a stale editor module that cannot recover live edits',
 	async ({ page, notebook }) => {
-		await page.route('**/?parentOrigin=*', async (route) => {
+		await page.route('**/marimo-state.js', async (route) => {
 			const response = await route.fetch();
-			const html = await response.text();
-			expect(html).toContain('"autosave": "after_delay"');
-			await route.fulfill({
-				response,
-				body: html.replace('"autosave": "after_delay"', '"autosave": "off"'),
-			});
+			const body = (await response.text()).replace('as getCellConfigs', 'as staleConfigs');
+			await route.fulfill({ response, body });
 		});
+		await page.goto(notebook.editor);
+		await expect(page.getByRole('alert')).toContainText('assets are out of sync', {
+			timeout: 90_000,
+		});
+		await expect(page.locator('iframe')).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Save and stop' })).toBeDisabled();
+	},
+);
+
+browserTest(
+	'recovery reads live edits even when the editor cannot dispatch a save',
+	async ({ page, request, notebook }) => {
+		await disableAutosave(page);
 		await page.goto(notebook.editor);
 		const frame = page.frameLocator('iframe[title="Browser notebook"]');
 		await expect(frame.getByText('Result: 28', { exact: true })).toBeVisible({ timeout: 90_000 });
@@ -281,10 +305,16 @@ browserTest(
 		await page.getByRole('button', { name: 'Save', exact: true }).click();
 		await page.clock.fastForward(30_001);
 		await expect(page.getByRole('alert')).toContainText('timed out');
+		await frame.locator('[data-testid="save-button"]').evaluate((button) => button.remove());
 		const downloading = page.waitForEvent('download', { timeout: 10_000 });
 		await page.getByRole('button', { name: 'Download Python' }).click();
 		const recovered = await downloading;
 		expect(await readFile(await recovered.path(), 'utf8')).toContain('result = 1024');
+		const archive = await downloadWorkspace(page);
+		expect(new TextDecoder().decode(archive['notebook.py'])).toContain('result = 1024');
+		const stored = await (await request.get(`${notebook.api}/content`)).json();
+		expect(stored.data.code).toContain('result = 28');
+		await expect(page.getByRole('status')).toHaveText('Not saved');
 	},
 );
 
@@ -403,6 +433,8 @@ browserTest(
     Path("obsolete.txt").unlink(missing_ok=True)
     Path("data/input.bin").write_bytes(b"\\x00\\xff" + Path("data/input.bin").read_bytes())
     Path("output.txt").write_text(str(helper.value))
+    import os
+    os.chdir("data")
     result = helper.value + 1`,
 		);
 		await replaceSource(request, notebook.api, source);
@@ -478,35 +510,63 @@ for (const failure of ['conflict', 'lost response']) {
 }
 
 browserTest(
-	'continues saving after a busy kernel times out a filesystem poll',
-	async ({ page, notebook }) => {
+	'autosaves edits made while Python holds the worker past the RPC timeout',
+	async ({ page, request, notebook }) => {
+		const source = code.replace(
+			'    result = 28',
+			`    import asyncio
+    import js
+    import time
+    def _busy():
+        js.console.log("worker-busy")
+        end = time.monotonic() + 28
+        while time.monotonic() < end:
+            pass
+    asyncio.get_running_loop().call_later(1, _busy)
+    result = 28`,
+		);
+		await replaceSource(request, notebook.api, source);
+		const busy = page.waitForEvent('console', {
+			predicate: (message) => message.text() === 'worker-busy',
+			timeout: 90_000,
+		});
+		await page.goto(notebook.editor);
+		const frame = page.frameLocator('iframe[title="Browser notebook"]');
+		await busy;
+		await frame.getByRole('textbox').last().fill('result = 512');
+		await expect(page.getByRole('status')).toHaveText('Unsaved changes');
+		await expect(page.getByRole('status')).toHaveText('Saved to Hub', { timeout: 40_000 });
+		const saved = await (await request.get(`${notebook.api}/content`)).json();
+		expect(saved.data.code).toContain('result = 512');
+	},
+);
+
+browserTest(
+	'detects a same-size overwrite with restored timestamps after a busy cell',
+	async ({ page, request, notebook }) => {
+		const path = `${notebook.api}/workspace/files?path=data.txt`;
+		expect((await request.put(path, { data: Buffer.from('before') })).ok()).toBe(true);
+		const source = code.replace(
+			'    result = 28',
+			`    import os
+    import time
+    from pathlib import Path
+    data = Path("data.txt")
+    stamp = data.stat()
+    end = time.monotonic() + 2.2
+    while time.monotonic() < end:
+        pass
+    data.write_text("after!")
+    os.utime(data, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    result = 28`,
+		);
+		await replaceSource(request, notebook.api, source);
 		await page.goto(notebook.editor);
 		const frame = page.frameLocator('iframe[title="Browser notebook"]');
 		await expect(frame.getByText('Result: 28', { exact: true })).toBeVisible({ timeout: 90_000 });
-		const body = frame.locator('body');
-		await body.evaluate((element) => {
-			const bridge = (
-				window as Window & {
-					_marimo_private_PyodideBridge?: {
-						rpc: { proxy: { request: { workspaceChanged(): Promise<boolean> } } };
-					};
-				}
-			)._marimo_private_PyodideBridge;
-			if (!bridge) throw new Error('Missing Pyodide bridge');
-			const request = bridge.rpc.proxy.request;
-			const original = request.workspaceChanged;
-			let polls = 0;
-			request.workspaceChanged = async () => {
-				if (++polls === 1) {
-					element.dataset.poll = 'busy';
-					throw new Error('RPC request timed out.');
-				}
-				const changed = await original();
-				element.dataset.poll = 'resumed';
-				return changed;
-			};
-		});
-		await expect(body).toHaveAttribute('data-poll', 'resumed', { timeout: 6_000 });
+		await expect
+			.poll(async () => (await request.get(path)).text(), { timeout: 15_000 })
+			.toBe('after!');
 		await page.getByRole('button', { name: 'Save and stop' }).click();
 		await expect(page.getByRole('status')).toHaveText('Stopped', { timeout: 30_000 });
 	},
@@ -551,6 +611,7 @@ for (const [action, type, entry, layoutPath] of [
 					await route.fulfill({ response, json });
 				});
 			}
+			if (action === 'Download workspace') await disableAutosave(page);
 			if (action === 'Save and stop') {
 				const data = Buffer.from(JSON.stringify({ type, data: {} }));
 				expect((await request.put(layoutUrl, { data })).ok()).toBe(true);

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { WORKSPACE_LIMITS } from '@marimo-hub/core/remote-workspace';
-import { hydrateWorkspace } from './browser-files';
+import { hydrateWorkspace, watchWorkspace } from './browser-files';
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 function fixture() {
@@ -19,6 +19,17 @@ function fixture() {
 			if (!file) throw new Error('unreadable');
 			return file.slice();
 		},
+		open(path: string) {
+			const data = files.get(path);
+			if (!data) throw new Error('unreadable');
+			return data;
+		},
+		read(stream: Uint8Array, target: Uint8Array, offset: number, length: number, position: number) {
+			const slice = stream.subarray(position, position + length);
+			target.set(slice, offset);
+			return slice.length;
+		},
+		close: vi.fn(),
 		readdir(path: string) {
 			const result = ['.', '..'];
 			for (const file of [...files.keys(), ...directories, ...links]) {
@@ -104,24 +115,74 @@ describe('execution workspace', () => {
 		expect(workspace.acknowledge()).toBe(false);
 		expect(workspace.changed()).toBe(false);
 	});
-	it('rotates byte checks past large files and restarts after a save', () => {
+	it('bounds each background read and checks the full file on explicit save', () => {
 		const { workspace, files, fs } = fixture();
 		const path = '/marimo/a.bin';
-		files.set(path, new Uint8Array(2 * 1024 * 1024));
+		const chunk = 1024 * 1024;
+		const file = new Uint8Array(2 * chunk);
+		files.set(path, file);
 		workspace.capture();
 		expect(workspace.acknowledge()).toBe(false);
-		const reads = vi.spyOn(fs, 'readFile');
+		fs.close.mockClear();
+		const reads = vi.spyOn(fs, 'read');
+		const fullReads = vi.spyOn(fs, 'readFile');
+		file[chunk] = 1;
 		expect(workspace.changed()).toBe(false);
-		expect(reads).toHaveBeenCalledExactlyOnceWith(path);
-		files.set('/marimo/notebook.py', bytes('edited'));
-		expect(workspace.changed()).toBe(false);
-		expect(reads).toHaveBeenCalledOnce();
 		expect(workspace.changed()).toBe(true);
-		workspace.capture();
+		expect(reads.mock.calls.map((args) => args.slice(3))).toEqual([
+			[chunk, 0],
+			[chunk, chunk],
+		]);
+		expect(fullReads).not.toHaveBeenCalled();
+		expect(fs.close).toHaveBeenCalledTimes(2);
+		expect(workspace.capture().files[0].bytes[chunk]).toBe(1);
 		expect(workspace.acknowledge()).toBe(false);
-		files.get(path)![0] = 1;
-		expect(workspace.changed()).toBe(true);
+		file[chunk] = 2;
+		expect(workspace.changed()).toBe(false);
+		expect(workspace.capture().files[0].bytes[chunk]).toBe(2);
 	});
+
+	it('closes streams after a failed read and surfaces a short read', () => {
+		const { workspace, fs } = fixture();
+		vi.spyOn(fs, 'read')
+			.mockImplementationOnce(() => {
+				throw new Error('read failed');
+			})
+			.mockReturnValueOnce(0);
+		expect(() => workspace.changed()).toThrow('read failed');
+		expect(fs.close).toHaveBeenCalledOnce();
+		expect(() => workspace.changed()).toThrow('Incomplete');
+		expect(fs.close).toHaveBeenCalledTimes(2);
+	});
+
+	it('only signals changes, pausing during publication and stopping after an error', () => {
+		vi.useFakeTimers();
+		try {
+			const { workspace, files, links } = fixture();
+			const notify = vi.fn();
+			watchWorkspace(workspace, notify);
+			vi.advanceTimersByTime(4000);
+			expect(notify).not.toHaveBeenCalled();
+			files.set('/marimo/new', bytes('file'));
+			vi.advanceTimersByTime(2000);
+			expect(notify).toHaveBeenCalledExactlyOnceWith({});
+			workspace.capture();
+			files.delete('/marimo/new');
+			vi.advanceTimersByTime(6000);
+			expect(notify).toHaveBeenCalledOnce();
+			expect(workspace.acknowledge()).toBe(true);
+			vi.advanceTimersByTime(2000);
+			expect(notify).toHaveBeenCalledTimes(2);
+			links.add('/marimo/link');
+			vi.advanceTimersByTime(6000);
+			expect(notify).toHaveBeenCalledTimes(3);
+			expect(notify).toHaveBeenLastCalledWith({ error: expect.stringContaining('Unsupported') });
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('recovers a file larger than the upload limit without allowing it to sync', () => {
 		const { workspace, files } = fixture();
 		const large = new Uint8Array(WORKSPACE_LIMITS.maxFileBytes + 1);

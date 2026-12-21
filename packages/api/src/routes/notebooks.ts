@@ -1,5 +1,6 @@
 import {
 	BrowserWorkspaceManifest,
+	workspaceFileETag,
 	WorkspaceRevision,
 	WorkspaceSyncManifest,
 } from '@marimo-hub/core/browser-workspace';
@@ -1451,6 +1452,7 @@ app.get('/projects/:pid/notebooks/:nid/workspace/files', async (c) => {
 	return new Response(head ? null : streamDownload(file.body, c.req.raw.signal), {
 		headers: {
 			'cache-control': 'private, no-store',
+			...(file.etag && { etag: workspaceFileETag(file.etag) }),
 			'content-disposition': objectContentDisposition(file.item.name, false),
 			'content-length': String(file.size),
 			'content-type': safeObjectContentType(file.item.mimeType ?? '', false),

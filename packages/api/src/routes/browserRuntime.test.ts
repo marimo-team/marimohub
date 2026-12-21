@@ -84,7 +84,7 @@ describe('browser source', () => {
 		expect(await expectOk(response)).toMatchObject({
 			code: 'original',
 			title: 'Example',
-			workspace: { entry: 'notebook.py', files: ['pyproject.toml'], directories: [] },
+			workspace: { entry: 'notebook.py', files: [{ path: 'pyproject.toml' }], directories: [] },
 		});
 		const etag = response.headers.get('etag')!;
 		await expectOk(
@@ -270,10 +270,85 @@ async function workspaceFixture() {
 }
 
 describe('browser workspace sync', () => {
+	it('publishes browser edits to versioned folders with the source and restores both together', async () => {
+		const { save, read, request, path, deps, pid, nid } = await workspaceFixture();
+		const { notebooks } = deps.services;
+		const encode = (text: string) => new TextEncoder().encode(text);
+		const view = 'studio/views/report.html';
+		const removed = 'studio/old.html';
+		const added = 'studio/new.html';
+		await notebooks.commitSession(
+			pid,
+			nid,
+			{
+				code: 'original',
+				supportingRoots: ['studio'],
+				supportingFiles: new Map([
+					[view, encode('A')],
+					[removed, encode('old')],
+				]),
+			},
+			ACTOR,
+		);
+		const version = (await notebooks.getNotebookSource(pid, nid)).current_version_id!;
+		const launch = await request('GET', `${path}/content?editor=browser`);
+		const { workspace } = await expectOk(launch, 'notebooks.content');
+		const etag = launch.headers.get('etag')!;
+		expect(workspace!.files).toContainEqual({
+			path: view,
+			size: 1,
+			validator: expect.stringMatching(/^sha256:/),
+		});
+		await expectError(
+			await save(
+				{ revision: workspace!.revision, files: ['studio'], deleted: [view, removed] },
+				[encode('replace the folder')],
+				etag,
+			),
+			409,
+		);
+		expect(await read(view)).toEqual(encode('A'));
+		const delta = {
+			revision: workspace!.revision,
+			files: [view, added, 'ordinary.txt'],
+			deleted: [removed],
+		};
+		const saved = await save(delta, [encode('B'), encode('new'), encode('keep')], etag);
+		const { revision } = await expectOk(saved, 'notebooks.workspace.sync');
+		const next = await expectOk(
+			await request('GET', `${path}/content?editor=browser`),
+			'notebooks.content',
+		);
+		expect(next.workspace!.revision).toBe(revision);
+		expect(next.code).toBe('changed');
+		expect(await read(view)).toEqual(encode('B'));
+		expect(await read(added)).toEqual(encode('new'));
+		await expect(read(removed)).rejects.toThrow('not found');
+		await notebooks.restoreVersion(pid, nid, version, ACTOR);
+		expect(await read('notebook.py')).toEqual(encode('original'));
+		expect(await read(view)).toEqual(encode('A'));
+		expect(await read(removed)).toEqual(encode('old'));
+		await expect(read(added)).rejects.toThrow('not found');
+		expect(await read('ordinary.txt')).toEqual(encode('keep'));
+	});
+	it('binds manifest validators to the downloaded object, including published dependencies', async () => {
+		const { request, path, manifest, write } = await workspaceFixture();
+		const download = (name: string) =>
+			request('GET', `${path}/workspace/files?${new URLSearchParams({ path: name })}`);
+		expect(manifest.files).toHaveLength(2);
+		for (const file of manifest.files) {
+			const response = await download(file.path);
+			expect(response.headers.get('etag')).toBe(file.validator);
+			expect((await response.arrayBuffer()).byteLength).toBe(file.size);
+		}
+		await write('data/input.bin', 'edited');
+		const old = manifest.files.find((file) => file.path === 'data/input.bin')!;
+		expect((await download(old.path)).headers.get('etag')).not.toBe(old.validator);
+	});
 	it('publishes dependencies and code together, binary files, deletes and empty directories', async () => {
 		const { save, read, manifest, request, path, etag } = await workspaceFixture();
 		expect(manifest.directories).toEqual(['empty']);
-		expect(manifest.files).toContain('data/input.bin');
+		expect(manifest.files.map((file) => file.path)).toContain('data/input.bin');
 		const binary = new Uint8Array([0, 255, 13, 10]);
 		const deps = new TextEncoder().encode('[project]\nname = "example"');
 		const saved = await save(
@@ -297,7 +372,7 @@ describe('browser workspace sync', () => {
 		if (!workspace) throw new Error('Missing workspace');
 		expect(workspace.directories).toEqual(['other']);
 		expect(workspace.revision).toBe(revision);
-		expect(workspace.files).not.toContain('data/input.bin');
+		expect(workspace.files.map((file) => file.path)).not.toContain('data/input.bin');
 		expect(code).toBe('changed');
 	});
 	it('rejects a file-only conflict even when the notebook ETag is unchanged', async () => {
@@ -372,6 +447,35 @@ describe('browser workspace sync', () => {
 			await expect(read('new')).rejects.toThrow('not found');
 		},
 	);
+	it('enforces the browser byte limit before publishing even with a larger deployment quota', async () => {
+		const { save, bucket, read, write, request, path } = await workspaceFixture();
+		await write('pyproject.toml', '#x');
+		// Six bytes of data and two of dependencies fill the remaining eight bytes.
+		for (let i = 0; i < 4; i++) await write(`large-${i}`, 'x');
+		const list = bucket.list.bind(bucket);
+		vi.spyOn(bucket, 'list').mockImplementation(async (options) => {
+			const page = await list(options);
+			for (const object of page.objects) {
+				if (object.key.includes('/large-')) object.size = WORKSPACE_LIMITS.maxFileBytes - 2;
+			}
+			return page;
+		});
+		const launch = await request('GET', `${path}/content?editor=browser`);
+		const { workspace } = await expectOk(launch, 'notebooks.content');
+		const etag = launch.headers.get('etag')!;
+		const services = createServices(bucket, undefined, {
+			workspaceLimits: { ...WORKSPACE_LIMITS, maxTotalBytes: 2 * WORKSPACE_LIMITS.maxTotalBytes },
+		});
+		const larger = createTestApi({ bucket, deps: { services, sandbox } });
+		const delta = { revision: workspace!.revision, files: ['new', 'pyproject.toml'] };
+		const resize = (bytes: number) =>
+			save(delta, [new Uint8Array(bytes), new Uint8Array()], etag, larger.app);
+		await expectError(await resize(3), 429);
+		expect(new TextDecoder().decode(await read('pyproject.toml'))).toBe('#x');
+		expect(new TextDecoder().decode(await read('notebook.py'))).toBe('original');
+		await expect(read('new')).rejects.toThrow('not found');
+		await expectOk(await resize(2));
+	});
 	it('accepts a rename within a full quota and refuses a delayed replay', async () => {
 		const { save, bucket, etag, read } = await workspaceFixture();
 		const services = createServices(bucket, undefined, {

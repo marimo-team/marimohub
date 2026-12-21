@@ -6,14 +6,24 @@ afterEach(() => vi.unstubAllGlobals());
 const initial = 'a'.repeat(64);
 const next = 'b'.repeat(64);
 
-function response(etag?: string, files: string[] = [], workspaceRevision = initial) {
+function response(
+	etag?: string,
+	files: string[] = [],
+	workspaceRevision = initial,
+	validator = '"original"',
+) {
 	return Response.json(
 		{
 			success: true,
 			data: {
 				code: 'initial',
 				title: 'Demo',
-				workspace: { entry: 'notebook.py', directories: [], files, revision: workspaceRevision },
+				workspace: {
+					entry: 'notebook.py',
+					directories: [],
+					files: files.map((path) => ({ path, size: 9, validator })),
+					revision: workspaceRevision,
+				},
 			},
 		},
 		{ headers: etag ? { etag } : {} },
@@ -84,11 +94,45 @@ describe('browser workspace requests', () => {
 		});
 		expect(body.getAll('files')).toHaveLength(1);
 	});
+	it('refuses transient file contents even when both snapshots agree', async () => {
+		const fetch = vi
+			.fn<typeof globalThis.fetch>()
+			.mockResolvedValueOnce(response('"one"', ['helper.py']))
+			.mockResolvedValueOnce(new Response('print(24)', { headers: { etag: '"other"' } }))
+			.mockResolvedValueOnce(response('"one"', ['helper.py']));
+		vi.stubGlobal('fetch', fetch);
+		await expect(loadBrowserSource('p', 'n')).rejects.toThrow('changed while loading');
+	});
+	it.each([
+		['print(42)', undefined],
+		['print(4)', '"original"'],
+	])('rejects missing validators or truncated bodies (%s, %s)', async (body, etag) => {
+		const fetch = vi
+			.fn<typeof globalThis.fetch>()
+			.mockResolvedValueOnce(response('"one"', ['helper.py']))
+			.mockResolvedValueOnce(new Response(body, { headers: etag ? { etag } : {} }));
+		vi.stubGlobal('fetch', fetch);
+		await expect(loadBrowserSource('p', 'n')).rejects.toThrow('helper.py');
+	});
+	it('checks downloaded bytes directly on storage without object tags', async () => {
+		const validator = 'sha256:c2d6e9060cbe8dee44279258cc8677d7a20ec16eeeccfedd09b840283efd3685';
+		const manifest = () => response('"one"', ['helper.py'], initial, validator);
+		const fetch = vi
+			.fn<typeof globalThis.fetch>()
+			.mockResolvedValueOnce(manifest())
+			.mockResolvedValueOnce(new Response('print(42)'))
+			.mockResolvedValueOnce(manifest())
+			.mockResolvedValueOnce(manifest())
+			.mockResolvedValueOnce(new Response('print(24)'));
+		vi.stubGlobal('fetch', fetch);
+		await expect(loadBrowserSource('p', 'n')).resolves.toMatchObject({ code: 'initial' });
+		await expect(loadBrowserSource('p', 'n')).rejects.toThrow('changed while loading');
+	});
 	it('rechecks the launch snapshot after reading files outside the lease', async () => {
 		const fetch = vi
 			.fn<typeof globalThis.fetch>()
 			.mockResolvedValueOnce(response('"one"', ['helper.py']))
-			.mockResolvedValueOnce(new Response('print(42)'))
+			.mockResolvedValueOnce(new Response('print(42)', { headers: { etag: 'W/"original"' } }))
 			.mockResolvedValueOnce(response('"one"', ['helper.py'], next));
 		vi.stubGlobal('fetch', fetch);
 		await expect(loadBrowserSource('p', 'n')).rejects.toThrow('changed while loading');
@@ -106,7 +150,7 @@ describe('browser workspace requests', () => {
 		const fetch = vi
 			.fn<typeof globalThis.fetch>()
 			.mockResolvedValueOnce(response('"one"', ['helper.py']))
-			.mockResolvedValueOnce(new Response('print(42)'))
+			.mockResolvedValueOnce(new Response('print(42)', { headers: { etag: 'W/"original"' } }))
 			.mockResolvedValueOnce(response('"two"', ['helper.py']));
 		vi.stubGlobal('fetch', fetch);
 		await expect(loadBrowserSource('p', 'n')).rejects.toThrow('changed while loading');
@@ -130,21 +174,7 @@ describe('browser workspace requests', () => {
 		expect(fetch).toHaveBeenCalledOnce();
 	});
 	it('refuses to launch a partial workspace if any file is missing', async () => {
-		const launch = Response.json(
-			{
-				success: true,
-				data: {
-					code: 'initial',
-					workspace: {
-						entry: 'app.py',
-						directories: [],
-						files: ['data/é & a.bin'],
-						revision: initial,
-					},
-				},
-			},
-			{ headers: { ETag: '"one"' } },
-		);
+		const launch = response('"one"', ['data/é & a.bin']);
 		const fetch = vi
 			.fn<typeof globalThis.fetch>()
 			.mockResolvedValueOnce(launch)
