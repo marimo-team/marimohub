@@ -57,13 +57,14 @@ export function SupportingFiles({
 						</details>
 					);
 				})}
-				{previous
-					?.filter((file) => changes?.get(file.path) === 'Removed')
-					.map((file) => (
-						<p key={file.path} className="px-2 py-1.5 text-destructive">
-							<span className="font-mono wrap-anywhere">{file.path}</span> Removed
+				{previous?.map(({ path }) => {
+					if (changes?.get(path) !== 'Removed') return null;
+					return (
+						<p key={path} className="px-2 py-1.5 text-destructive">
+							<span className="font-mono wrap-anywhere">{path}</span> Removed
 						</p>
-					))}
+					);
+				})}
 			</div>
 			{requirements.includes('sandbox_assets') && (
 				<p className="text-muted-foreground">{ASSET_WARNING}</p>
