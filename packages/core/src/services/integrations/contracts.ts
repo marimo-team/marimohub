@@ -1,4 +1,4 @@
-import type { AgentSkill } from './agentSkill';
+import type { IntegrationSkill } from './agentSkill';
 import type { traceDestination } from './kinds/chatTraces';
 import type { z } from 'zod';
 import type { mcpServerConfig } from './kinds/mcpServer';
@@ -67,7 +67,7 @@ export interface IntegrationListOptions {
 
 export interface ResolvedAgentContext {
 	instructions: string;
-	skills: AgentSkill[];
+	skills: IntegrationSkill[];
 }
 
 export interface ChatMcpServer {

@@ -1612,6 +1612,7 @@ components:
           description: Shared Markdown instructions for coding agents. Maximum 32768 UTF-8
             bytes.
         skills:
+          description: Up to 16 skills shared with project chat and sandbox agents.
           maxItems: 16
           type: array
           items:
@@ -1620,12 +1621,13 @@ components:
               name:
                 type: string
                 pattern: ^[a-z0-9-]{1,64}$
+                description: Unique across active skills. The sandbox reserves marimo-pair.
               content:
                 type: string
                 maxLength: 65536
                 x-max-utf8-bytes: 65536
-                description: Complete SKILL.md, including YAML frontmatter. Maximum 65536 UTF-8
-                  bytes.
+                description: Complete SKILL.md. The model receives the optional description from
+                  YAML frontmatter. Maximum 65536 UTF-8 bytes.
             required:
               - name
               - content
@@ -1653,6 +1655,7 @@ components:
           description: Shared Markdown instructions for coding agents. Maximum 32768 UTF-8
             bytes.
         skills:
+          description: Up to 16 skills shared with project chat and sandbox agents.
           maxItems: 16
           type: array
           items:
@@ -1661,12 +1664,13 @@ components:
               name:
                 type: string
                 pattern: ^[a-z0-9-]{1,64}$
+                description: Unique across active skills. The sandbox reserves marimo-pair.
               content:
                 type: string
                 maxLength: 65536
                 x-max-utf8-bytes: 65536
-                description: Complete SKILL.md, including YAML frontmatter. Maximum 65536 UTF-8
-                  bytes.
+                description: Complete SKILL.md. The model receives the optional description from
+                  YAML frontmatter. Maximum 65536 UTF-8 bytes.
             required:
               - name
               - content

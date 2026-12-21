@@ -33,6 +33,7 @@ import {
 	useUserSearchQuery,
 	useVersionQuery,
 } from './hooks';
+import { useChatSkills } from './conversations';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, waitFor } from '@testing-library/react';
 import { toast } from 'sonner';
@@ -805,6 +806,29 @@ describe('admin diagnostic mutation toast suppression', () => {
 		});
 	});
 });
+
+it.each(['org' as const, { pid: PID }])(
+	'refreshes chat skill summaries after a %j integration edit',
+	async (scope) => {
+		const path = `/api/v1/projects/${PID}/chat-skills`;
+		let reads = 0;
+		const fetchMock = stubFetch(async (url, init) => {
+			if (init?.method === 'PATCH') return jsonOk({ id: 'int-1' });
+			if (url !== path) throw new Error(String(url));
+			return jsonOk({ skills: [{ name: 'analysis', revision: String(++reads) }] });
+		});
+		const { result } = renderHookWithClient(() => ({
+			catalog: useChatSkills(PID),
+			edit: useUpdateIntegration(scope),
+		}));
+		await waitFor(() => expect(result.current.catalog.data?.skills[0].revision).toBe('1'));
+		await act(async () => {
+			await result.current.edit.mutateAsync({ id: 'int-1', name: 'updated' });
+		});
+		await waitFor(() => expect(result.current.catalog.data?.skills[0].revision).toBe('2'));
+		expect(urlsOf(fetchMock)).toHaveLength(3);
+	},
+);
 
 describe('useUpdateIntegration conflict recovery', () => {
 	const scope = { pid: PID };

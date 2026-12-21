@@ -257,7 +257,7 @@ it('resolves chat context without rendering unrelated integrations or exposing a
 	const render = vi.spyOn(registry.get('startup_script'), 'render').mockImplementation(() => {
 		throw new Error('Must not render');
 	});
-	await org.create(
+	const shared = await org.create(
 		{
 			kind: 'agent_context',
 			name: 'org',
@@ -283,6 +283,7 @@ it('resolves chat context without rendering unrelated integrations or exposing a
 			{
 				name: 'team',
 				description: 'Team workflow',
+				integration: { id: shared.id, name: 'org', scope: 'org', version: 1 },
 				content: '---\ndescription: Team workflow\n---\nSkill body',
 			},
 		],
@@ -346,7 +347,7 @@ it.each([
 		{ kind: 'agent_context', name: 'team', config: { skills: [{ name: 'skill', content }] } },
 		actor,
 	);
-	expect(await project.resolveAgentContext(pid)).toEqual({
+	expect(await project.resolveAgentContext(pid)).toMatchObject({
 		instructions: '',
 		skills: [{ name: 'skill', content, description }],
 	});

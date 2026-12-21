@@ -2965,10 +2965,12 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 			active.filter(({ head }) => head.kind === 'agent_context'),
 			BUCKET_SCAN_CONCURRENCY,
 			async ({ scope, head }): Promise<AgentContextSource> => ({
+				id: head.id,
+				version: head.current_version,
 				name: head.name,
 				kind: head.kind,
 				scope: scope.projectId ? 'project' : 'org',
-				config: (await this.store.get(scope, head.id)).config,
+				config: (await this.store.detailForHead(scope, head)).config,
 			}),
 		);
 		const { instructions, skills } = resolveAgentContext(sources);
