@@ -51,13 +51,13 @@ export function ContextPicker({
 	const group = groups.find((g) => g.id === groupId);
 	const term = query.trim().toLowerCase();
 	const results = term
-		? groups
-				.flatMap((g) => g.items)
-				.filter(
+		? groups.flatMap(({ items }) =>
+				items.filter(
 					(item) =>
 						item.name.toLowerCase().includes(term) ||
 						item.description?.toLowerCase().includes(term),
-				)
+				),
+			)
 		: group?.items;
 	const input = useRef<HTMLInputElement>(null);
 	const list = useRef<HTMLDivElement>(null);

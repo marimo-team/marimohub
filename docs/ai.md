@@ -153,8 +153,8 @@ field for the model. Other OpenAI-compatible endpoints receive `max_tokens`.
 
 ### Chat skills
 
-Choose **+ (Add context) → Skills** to browse by source or search names and
-visible descriptions across all sources. **Recently used** lists up to three
+Choose **+ (Add context) → Skills** to browse by source. Search all skills
+by name or visible description. **Recently used** lists up to three
 distinct skills the assistant successfully loaded in this conversation.
 Open a result to see its source, scope and any instructions you can read.
 Browsing does not run skills or change shared settings.
