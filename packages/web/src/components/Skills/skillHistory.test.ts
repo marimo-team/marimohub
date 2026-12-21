@@ -41,3 +41,29 @@ describe('skill history', () => {
 		expect(restoreSkill([renamed], guide)).toEqual([renamed, guide]);
 	});
 });
+
+it('shows file-only edits and restores the selected bundle while preserving unrelated metadata', () => {
+	const files = [{ path: 'references/help.md', base64: btoa('first') }];
+	const bundled = { ...guide, files };
+	const current = { ...guide, tag: 'keep' };
+	const { changes } = skillChanges(
+		[version(2, [current]), version(1, [bundled])],
+		guide.name,
+		false,
+	);
+	expect(changes[0].kind).toBe('Edited');
+	expect(restoreSkill([current, renamed], bundled)).toEqual([{ ...current, files }, renamed]);
+	expect(restoreSkill([bundled], guide)).toEqual([guide]);
+});
+
+it('does not count file order as an edit', () => {
+	const files = [
+		{ path: 'assets/data', base64: 'YQ==' },
+		{ path: 'references/info', base64: 'Yg==' },
+	];
+	const a = { ...guide, files };
+	const b = { ...guide, files: [...files].reverse() };
+	expect(
+		skillChanges([version(2, [b]), version(1, [a])], guide.name, false).changes.map((c) => c.kind),
+	).toEqual(['Added']);
+});

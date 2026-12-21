@@ -4724,7 +4724,13 @@ export interface components {
 				/** @description Eligibility only. Requires integration.manage and an opted-in project integration. */
 				chat_writable: boolean;
 			};
-			runtime_requirements: 'sandbox_directory'[];
+			runtime_warnings?: string[];
+			runtime_requirements: (
+				| 'sandbox_directory'
+				| 'references'
+				| 'sandbox_assets'
+				| 'script_execution'
+			)[];
 		};
 		NotebookPreview: {
 			id: string;
@@ -5541,6 +5547,10 @@ export interface components {
 			skills?: {
 				name: string;
 				content: string;
+				files?: {
+					path: string;
+					base64: string;
+				}[];
 			}[];
 			created_by: string;
 			/** Format: date-time */
@@ -23688,6 +23698,10 @@ export interface operations {
 									skills?: {
 										name: string;
 										content: string;
+										files?: {
+											path: string;
+											base64: string;
+										}[];
 									}[];
 							  }
 							| {

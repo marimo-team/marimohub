@@ -1,5 +1,5 @@
-import { isMap, isScalar, parseDocument, visit } from 'yaml';
-import type { Document } from 'yaml';
+import { importWarning } from '@marimo-hub/core/skill-bundle';
+import { isMap, isScalar, parseDocument } from 'yaml';
 import type { Skill } from '@/lib/agentSkills';
 
 interface Frontmatter {
@@ -8,35 +8,6 @@ interface Frontmatter {
 	description?: string;
 	warning?: string;
 	nameRange?: [number, number];
-}
-
-const restrictedFields = [
-	'hooks',
-	'allowed-tools',
-	'mcpServers',
-	'settings',
-	'credentials',
-	'scripts',
-	'<<',
-];
-
-function importWarning(doc: Document, { body, description }: Frontmatter) {
-	// An alias used as a mapping key can hide a hook from doc.has().
-	let alias = false;
-	visit(doc, {
-		Alias() {
-			alias = true;
-			return visit.BREAK;
-		},
-	});
-	if (alias) return 'Remove YAML aliases before importing.';
-	const restricted = restrictedFields.find((key) => doc.has(key));
-	if (restricted) return `Remove “${restricted}” from the YAML frontmatter before importing.`;
-	if (description && /^.{1025}/su.test(description))
-		return 'Shorten the description to 1,024 characters or fewer.';
-	// Claude Code runs these placeholders before the model sees the Markdown.
-	if (/(?:^|\s)!`[^`]+`|```[ \t]*!/.test(body))
-		return 'Remove dynamic context commands before importing.';
 }
 
 export function inspectSkill({ content, name }: { content: string; name?: string }): Frontmatter {
@@ -82,5 +53,5 @@ export function renameSkill(skill: Skill, name: string): Skill {
 	const content = range
 		? skill.content.slice(0, range[0]) + JSON.stringify(name) + skill.content.slice(range[1])
 		: skill.content;
-	return { name, content };
+	return { ...skill, name, content };
 }

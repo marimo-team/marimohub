@@ -40,7 +40,6 @@ describe('skill discovery', () => {
 			'plugins/b/extra/report/SKILL.md',
 			'plugins/a/hooks/settings.json',
 			'plugins/a/.mcp.json',
-			'plugins/a/skills/other/scripts/run.py',
 			'plugins/a/skills/other/reference.md',
 			'plugins/a/.env',
 		].map((p) => file(p));
@@ -52,9 +51,11 @@ describe('skill discovery', () => {
 			file('plugins/b/.claude-plugin/plugin.json', JSON.stringify({ skills: './custom' })),
 			file('plugins/c/.claude-plugin/plugin.json', JSON.stringify({ skills: '.' })),
 			...paths.map((p) => file(p)),
+			file('plugins/a/skills/other/scripts/run.py', 'print(1)'),
 			...unrelated,
 		]);
 		expect(result.sources.map((s) => s.path)).toEqual(paths);
+		expect(result.sources[1].files).toEqual([{ path: 'scripts/run.py', base64: btoa('print(1)') }]);
 		expect(result.warnings).toEqual([]);
 		for (const other of unrelated) expect(other.arrayBuffer).not.toHaveBeenCalled();
 	});
@@ -332,4 +333,58 @@ describe('import-only restrictions', () => {
 			planImport(sources, { 'skills/long/SKILL.md': { selected: true, rename: 'other' } }, []).next,
 		).toBeUndefined();
 	});
+});
+
+it('previews scoped supporting files, keeps them on rename and flags file-only changes', async () => {
+	const { sources } = await discoverSkills([
+		file('report/SKILL.md'),
+		file('report/references/help.md', 'help'),
+		file('report/assets/photo', 'png'),
+		file('other/assets/unrelated'),
+	]);
+	const files = [
+		{ path: 'assets/photo', base64: btoa('png') },
+		{ path: 'references/help.md', base64: btoa('help') },
+	];
+	expect(sources[0].files).toEqual(files);
+	expect(
+		planImport(sources, { 'report/SKILL.md': { selected: true, rename: 'summary' } }, []).next,
+	).toEqual([{ name: 'summary', content: markdown('"summary"'), files }]);
+	expect(planImport(sources, {}, [{ name: 'report', content: markdown() }]).rows[0].status).toBe(
+		'Conflict',
+	);
+});
+
+it('rejects unsafe or oversized bundles before reading supporting bytes', async () => {
+	for (const bad of [file('report/assets/.env'), file('report/assets/huge', 'x'.repeat(262145))]) {
+		const { sources } = await discoverSkills([file('report/SKILL.md'), bad]);
+		expect(sources[0].error).toBeTruthy();
+		expect(bad.arrayBuffer).not.toHaveBeenCalled();
+	}
+});
+
+it('isolates unreadable, conflicting and over-limit files from valid siblings', async () => {
+	const broken = file('skills/broken/assets/broken.dat');
+	vi.mocked(broken.arrayBuffer).mockRejectedValue(new Error('read failed'));
+	const { sources } = await discoverSkills([
+		...['broken', 'binary', 'collision', 'large', 'good'].map((name) =>
+			file(`skills/${name}/SKILL.md`, markdown(name)),
+		),
+		broken,
+		file('skills/binary/references/binary.md', '\0'),
+		file('skills/collision/assets/Data', 'a'),
+		file('skills/collision/assets/data', 'b'),
+		file('skills/large/references/long.txt', 'é'.repeat(32769)),
+		file('skills/good/assets/empty', ''),
+	]);
+	expect(sources.map((source) => source.error)).toEqual([
+		expect.stringMatching(/binary.md.*NUL/),
+		expect.stringContaining('broken.dat'),
+		expect.stringMatching(/conflicting/),
+		undefined,
+		expect.stringMatching(/long.txt.*64 KiB/),
+	]);
+	expect(planImport(sources, {}, []).next).toEqual([
+		{ name: 'good', content: markdown('good'), files: [{ path: 'assets/empty', base64: '' }] },
+	]);
 });

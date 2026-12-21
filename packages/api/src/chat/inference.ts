@@ -143,10 +143,11 @@ async function runInference(
 			}),
 		]),
 	);
-	const promptSkills = skills.map(({ name, description, directory }) => ({
+	const promptSkills = skills.map(({ name, description, directory, requirements }) => ({
 		name,
 		description,
 		directory,
+		requirements,
 	}));
 	const instructions = [
 		instructionsFor(context.projectContext, Object.keys(tools), context.rules),

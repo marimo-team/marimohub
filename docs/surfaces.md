@@ -121,14 +121,14 @@ folders or Claude Code plugins, or [restore one skill](./integrations.md#restore
 from its history. For skills that need scripts or references, see
 [Chat skills](./ai.md#chat-skills).
 
-| Field                  | Limit                                        | Content                                              |
-| ---------------------- | -------------------------------------------- | ---------------------------------------------------- |
-| `instructions`         | 32 KiB                                       | Markdown for project chat, Claude Code, and OpenCode |
-| `skills`               | 16 entries per integration, 64 KiB per entry | Names and complete `SKILL.md` files                  |
-| `opencode_json`        | 16 KiB                                       | OpenCode configuration as a JSON object string       |
-| `claude_settings_json` | 16 KiB                                       | Claude Code settings as a JSON object string         |
+| Field                  | Limit                            | Content                                                              |
+| ---------------------- | -------------------------------- | -------------------------------------------------------------------- |
+| `instructions`         | 32 KiB                           | Markdown for project chat, Claude Code, and OpenCode                 |
+| `skills`               | 16 skills, 64 KiB per `SKILL.md` | Instructions and [supporting files](./integrations.md#import-skills) |
+| `opencode_json`        | 16 KiB                           | OpenCode configuration as a JSON object string                       |
+| `claude_settings_json` | 16 KiB                           | Claude Code settings as a JSON object string                         |
 
-All fields are optional. Limits count UTF-8 bytes, including YAML frontmatter.
+All fields are optional. Text limits count UTF-8 bytes, including YAML frontmatter.
 Use 1–64 lowercase ASCII letters, digits, or hyphens for skill names. Keep names
 unique across active integrations and deployment skills. The sandbox reserves
 `marimo-pair`.
@@ -137,6 +137,11 @@ A project integration replaces the entire org integration with the same name.
 Disabling that project integration suppresses both. Renaming it restores the org
 entry. The hub rejects the rename if restoring those skills would introduce a
 duplicate name.
+
+Sandbox agents receive read-only copies of `references/` and `assets/` beside
+`SKILL.md`. Local edits never sync back. Imported scripts stay in version
+history. Running them requires runtime policy and separate approval, so the
+hub leaves them out of the sandbox.
 
 Active integrations combine their skills. Org instructions come first, followed
 by project instructions under `## Project`.

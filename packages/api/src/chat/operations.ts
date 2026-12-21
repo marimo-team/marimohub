@@ -280,6 +280,8 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 				let parts: Awaited<ReturnType<typeof runTurn>>;
 				try {
 					parts = await runTurn({
+						principal,
+						pid,
 						deps,
 						runtime:
 							ai.chatRuntime ??

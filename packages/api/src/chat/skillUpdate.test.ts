@@ -21,6 +21,7 @@ import { withRequestMemo } from '../requestMemo';
 import { createInitializedBucket, createTestApi, expectOk } from '../testing';
 import { chatAi, chatModel } from '../testing/chat';
 import { createConversation, deleteConversation } from './operations';
+import { loadSkillReference } from './skills';
 import { commitApprovedSkillUpdate, proposeSkillUpdateTool } from './skillUpdate';
 import type { SkillUpdateContext, SkillUpdateProposal } from './skillUpdate';
 
@@ -418,4 +419,53 @@ it('rejects a new collision with a deployment skill even when the integration is
 	);
 	await expect(commit(changed, proposal)).rejects.toThrow('Duplicate agent skill');
 	expect(await read()).toEqual(detail);
+});
+
+it('preserves bundled files through approved Markdown edits and rejects active replacements', async () => {
+	const { integrations, context, pid, detail, propose, read, args } = await fixture();
+	const files = [
+		{ path: 'scripts/check.py', base64: btoa('print(1)') },
+		{ path: 'assets/empty', base64: '' },
+	];
+	const bundled = { ...target, files };
+	await integrations.update(
+		pid,
+		detail.id,
+		{ config: { ...config, skills: [sibling, bundled] } },
+		ACTOR,
+	);
+	await expect(propose({ expected_revision: '2', files: [] })).rejects.toThrow(ValidationError);
+	const unsafe = await propose({ expected_revision: '2', content: '---\nhooks: {}\n---\nRun' });
+	await expect(commit(context, unsafe)).rejects.toThrow(ValidationError);
+	const accepted = await propose({ expected_revision: '2' });
+	expect(JSON.stringify(accepted)).not.toContain('check.py');
+	await commit(context, accepted);
+	expect((await read()).config).toEqual({
+		...config,
+		skills: [sibling, { ...bundled, content: args.content }],
+	});
+});
+
+it('withholds inherited reference bytes after a role change during resolution', async () => {
+	const { org, context, integrations, pid, downgrade } = await fixture();
+	const path = 'references/private.txt';
+	const files = [{ path, base64: btoa('manager-only') }];
+	await org.create(
+		{
+			kind: 'agent_context',
+			name: 'shared',
+			config: { skills: [{ name: 'org-guide', content: 'Guide', files }] },
+		},
+		ACTOR,
+	);
+	const resolved = await integrations.resolveAgentContext(pid);
+	const inherited = resolved.skills.find((skill) => skill.name === 'org-guide')!;
+	await expect(loadSkillReference(context, inherited, path)).resolves.toBe('manager-only');
+	const resolve = integrations.resolveAgentContext.bind(integrations);
+	vi.spyOn(integrations, 'resolveAgentContext').mockImplementationOnce(async (id) => {
+		const result = await resolve(id);
+		await downgrade();
+		return result;
+	});
+	await expect(loadSkillReference(context, inherited, path)).rejects.toThrow(NotFoundError);
 });

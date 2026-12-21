@@ -1,3 +1,4 @@
+import { SupportingFiles } from './SupportingFiles';
 import { useRef, useState } from 'react';
 import { FileText, FolderOpen, TriangleAlert } from 'lucide-react';
 import { Button, DialogModal, TextField } from '@/components/ui';
@@ -47,7 +48,12 @@ export function ImportSkillsDialog({ skills, taken, onClose, onImport }: Props) 
 		input.value = '';
 		setBusy(false);
 	};
-	const { rows, count, next, overflow } = planImport(result?.sources ?? [], choices, skills, taken);
+	const { rows, count, next, overflow, oversized } = planImport(
+		result?.sources ?? [],
+		choices,
+		skills,
+		taken,
+	);
 	const update = (path: string, change: ImportChoice) =>
 		setChoices({ ...choices, [path]: { ...choices[path], ...change } });
 	const select = (all: boolean) =>
@@ -114,8 +120,8 @@ export function ImportSkillsDialog({ skills, taken, onClose, onImport }: Props) 
 				)}
 				<p className="flex gap-2 rounded-md bg-muted p-3 text-xs leading-5">
 					<TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-600" />
-					Only SKILL.md is imported. Review it for secrets and dependencies on scripts, plugins or
-					other supporting files.
+					Review SKILL.md and files in references/, assets/ and scripts/ for secrets before sharing.
+					Other files are skipped.
 				</p>
 				{busy && <output>Reading skills…</output>}
 				{error && (
@@ -152,7 +158,11 @@ export function ImportSkillsDialog({ skills, taken, onClose, onImport }: Props) 
 				)}
 			</div>
 			<div className="flex flex-wrap items-center justify-end gap-2 border-t px-5 py-3">
-				{overflow > 0 ? (
+				{oversized ? (
+					<p role="alert" className="mr-auto text-xs text-destructive">
+						Supporting files exceed 2 MiB per integration.
+					</p>
+				) : overflow > 0 ? (
 					<p role="alert" className="mr-auto text-xs text-destructive">
 						Deselect {overflow} new {overflow === 1 ? 'skill' : 'skills'} to fit the {MAX_SKILLS}
 						-skill limit.
@@ -221,6 +231,10 @@ function ImportRow({
 				</div>
 				{source.description && <p className="text-xs">{source.description}</p>}
 				<p className="font-mono text-xs text-muted-foreground">{path}</p>
+				<SupportingFiles
+					files={source.files}
+					previous={canReplace ? (row.previous?.files ?? []) : undefined}
+				/>
 				{message && (
 					<p
 						className={cn(

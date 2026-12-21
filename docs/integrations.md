@@ -1505,9 +1505,9 @@ For an inherited skill, ask a super admin to open **Org integrations**.
 1. Save or discard any draft changes. Select the skill and a version to see
    what changed, when, and who saved it. Choose **Load older versions** if
    the skill or change is missing.
-2. Choose **Preview restore** and review the complete `SKILL.md`, including
-   frontmatter. **Restore skill** saves a new integration version immediately.
-   Other skills, instructions, and settings stay as they are.
+2. Choose **Preview restore** to review `SKILL.md` and the supporting files.
+   **Restore skill** immediately saves a new integration version. Other skills,
+   instructions, and settings stay as they are.
 3. If someone edited the integration in the meantime, reopen it and review
    the latest version before trying again.
 
@@ -1539,10 +1539,18 @@ directory, the importer looks for `SKILL.md` at the plugin root.
 
 Imported skills need a YAML `name` and a `description` of 1–1,024 characters.
 Use single hyphens only between letters or digits, including when renaming.
-Manual edits can still be saved with frontmatter warnings.
+A folder import includes files under `references/`, `assets/`, and `scripts/`.
+Expand files to review text for secrets before sharing. Editing Markdown keeps
+supporting files. Replacing or restoring a skill replaces the whole bundle.
 
-Only `SKILL.md` is copied. Review it for secrets and dependencies on supporting
-files. The importer rejects YAML aliases and merge keys, embedded hooks,
+- Each skill allows 32 supporting files, 256 KiB per file and 512 KiB total.
+  References must be UTF-8 text up to 64 KiB. The integration limit is 2 MiB.
+- Relative paths allow 240 characters and up to six components below the
+  supporting directory. Each component allows 1–64 ASCII letters, digits,
+  underscores, dots, or hyphens. Start with a letter, digit, or underscore.
+  Trailing dots, hidden files, and nested agent instructions are rejected.
+
+The importer rejects YAML aliases and merge keys, embedded hooks,
 `allowed-tools` grants, and inline or fenced Claude Code dynamic context commands.
 Ordinary Markdown code examples are preserved.
 

@@ -106,3 +106,16 @@ it('selects only safe skills in a mixed folder and permits repairing invalid nam
 		{ name: 'bad-name', content: expect.stringContaining('name: "bad-name"') },
 	]);
 });
+
+it('previews script text as inert content and warns before import', async () => {
+	const { user, onChange } = await open();
+	choose(
+		skillFile('report', 'report/SKILL.md'),
+		skillFile('example', 'report/scripts/example.py', 'print(42)'),
+	);
+	await user.click(await screen.findByText('scripts/example.py'));
+	expect(screen.getByText(/print\(42\)/)).toBeVisible();
+	expect(screen.getByText(/stored for review only/)).toBeVisible();
+	await user.click(button('Import selected (1)'));
+	expect(onChange.mock.calls[0][0][0].files[0].path).toBe('scripts/example.py');
+});

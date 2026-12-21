@@ -3,6 +3,7 @@ import type {
 	ConversationContinuation,
 	ConversationSelections,
 } from '@marimo-hub/core/chat';
+import type { SkillRequirement } from '@marimo-hub/core/skill-bundle';
 import { ValidationError } from '@marimo-hub/core/errors';
 
 export type ChatSelections = ConversationSelections;
@@ -14,6 +15,7 @@ export interface SkillReference {
 	cacheKey: string;
 	description?: string;
 	directory?: string;
+	requirements?: readonly SkillRequirement[];
 }
 
 export type ChatCapability = 'skills' | 'attachments' | 'repositories' | 'externalTools';

@@ -740,3 +740,43 @@ it('rechecks the original pin after a follow-up and restores its repository on r
 		selections: { skills, repositories },
 	});
 });
+
+it('offers pinned reference reads to custom runtimes without exposing scripts or assets', async () => {
+	const path = 'references/terms.txt';
+	const loaded: unknown[] = [];
+	const run: ChatRuntime['run'] = async ({ skills, tools }, host) => {
+		expect(JSON.stringify(skills)).not.toContain('terms.txt');
+		expect(skills[0].requirements).toEqual(['references', 'sandbox_assets', 'script_execution']);
+		const read = (path: string) => tools.load_agent_skill.execute({ name: 'shared', path }, 'load');
+		loaded.push(await read(path));
+		for (const invalid of [
+			'references/../terms.txt',
+			'assets/a',
+			'scripts/s',
+			'references/unknown',
+		]) {
+			await expect(read(invalid)).rejects.toThrow(/unavailable/);
+		}
+		await integrations.update(
+			input.pid,
+			integration.id,
+			{ config: { skills: [{ name: 'shared', content: 'new' }] } },
+			ACTOR,
+		);
+		await expect(read(path)).rejects.toThrow(/unavailable/);
+		return answer(host, 'Done');
+	};
+	const { input, integrations, integration } = await integrationFixture({
+		capabilities: new Set(['skills']),
+		run,
+	});
+	const files = [path, 'assets/a', 'scripts/s'].map((path) => ({ path, base64: btoa('terms') }));
+	await integrations.update(
+		input.pid,
+		integration.id,
+		{ config: { skills: [{ name: 'shared', content: 'demo', files }] } },
+		ACTOR,
+	);
+	await executeTurn(input);
+	expect(loaded).toEqual(['terms']);
+});

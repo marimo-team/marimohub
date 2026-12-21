@@ -1212,6 +1212,34 @@ describe('Agent context skills', () => {
 		return { version, skills, created_by: 'alex', created_at: '2026-10-01T00:00:00Z' };
 	}
 
+	it('shows a file-only edit and previews removals when restoring the full bundle', async () => {
+		const file = { path: 'references/notes.md', base64: btoa('before') };
+		const before = { ...original, files: [file] };
+		const after = {
+			...original,
+			files: [
+				{ ...file, base64: btoa('after') },
+				{ path: 'assets/logo', base64: 'AA==' },
+			],
+		};
+		const { user, calls } = await edit({
+			details: {
+				i_1: { ...integration, current_version: 2, config: { ...latest, skills: [after] } },
+			},
+			versions: () =>
+				ok({ items: [snapshot(2, [after]), snapshot(1, [before])], next_cursor: null }),
+		});
+		await user.click(button('History'));
+		expect(await screen.findByText('SKILL.md is unchanged.')).toBeVisible();
+		expect(screen.getByText('Changed')).toBeVisible();
+		await user.click(button(/v1 · Added/));
+		await user.click(button('Preview restore'));
+		expect(screen.getByText('Removed')).toHaveTextContent('assets/logo');
+		await user.click(button('Restore skill'));
+		await waitFor(() => expect(calls).toHaveLength(1));
+		expect(calls[0].body).toMatchObject({ config: { ...latest, skills: [before] } });
+	});
+
 	const firstHistoryPage = () =>
 		ok({ items: [snapshot(3, config.skills), snapshot(2, [original])], next_cursor: 'more' });
 
@@ -1426,7 +1454,7 @@ describe('Agent context skills', () => {
 		const { calls } = setup(
 			{},
 			{
-				kinds: [kind],
+				kinds: [agentKind],
 				entries: [integration],
 				...historyOptions(true),
 				versions,

@@ -1,3 +1,4 @@
+import { MAX_SUPPORT_PATH } from '@marimo-hub/core/skill-bundle';
 import { isRecord } from '@marimo-hub/core/validation';
 import { resolveChatSkills, withAbortSignal } from '@marimo-hub/core';
 import type { ResolvedAgentContext } from '@marimo-hub/core';
@@ -10,7 +11,8 @@ import type {
 	RuntimeInput,
 	RuntimeResult,
 } from './runtime';
-import { runtimeSkillReferences } from './skills';
+import type { ConversationOperationContext } from './access';
+import { loadSkillReference, runtimeSkillReferences } from './skills';
 import { requireCapability } from './runtime';
 import {
 	CHAT_LIMITS,
@@ -38,7 +40,7 @@ const LIMIT_MESSAGE =
 const TRUNCATED_MARKER = '[Model response truncated. Task paused; continue to resume.]';
 type ChatUIMessage = UIMessage<{ created_at: string }, { permission: ConversationPermission }>;
 
-interface RunTurnInput {
+interface RunTurnInput extends Pick<ConversationOperationContext, 'principal' | 'pid'> {
 	deps: ApiDeps;
 	runtime: ChatRuntime;
 	deadlineMs: number;
@@ -278,10 +280,14 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 			tools.load_agent_skill = {
 				source: 'hub',
 				readOnly: true,
-				description: 'Load the complete instructions for a configured skill by name.',
+				description:
+					'Load the complete instructions by name. Supply a relative references/ path to read one text reference. Assets require a sandbox. Imported scripts cannot run here.',
 				inputSchema: {
 					type: 'object',
-					properties: { name: { type: 'string', enum: [...skills.keys()] } },
+					properties: {
+						name: { type: 'string', enum: [...skills.keys()] },
+						path: { type: 'string', maxLength: MAX_SUPPORT_PATH },
+					},
 					required: ['name'],
 					additionalProperties: false,
 				},
@@ -289,16 +295,30 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 					runtimeSignal.throwIfAborted();
 					const exhausted = reserveToolCall(session.state);
 					if (exhausted) return exhausted;
-					const skill =
-						isRecord(value) && typeof value.name === 'string' ? skills.get(value.name) : undefined;
+					const args = isRecord(value) ? value : {};
+					const skill = typeof args.name === 'string' ? skills.get(args.name) : undefined;
 					if (!skill) throw new Error('Unknown agent skill.');
-					await session.authorizeCall(runtimeSignal);
+					const callDeps = await session.authorizeCall(runtimeSignal);
+					const content =
+						'path' in args
+							? await loadSkillReference(
+									{
+										deps: callDeps,
+										pid: input.pid,
+										principal: input.principal,
+										signal: runtimeSignal,
+									},
+									skill,
+									args.path,
+								)
+							: skill.content;
+					runtimeSignal.throwIfAborted();
 					input.toolContext.telemetry?.tool(
 						'load_agent_skill',
 						toolCallId,
 						value,
-					)('complete', skill.content);
-					return skill.content;
+					)('complete', content);
+					return content;
 				},
 			};
 		}

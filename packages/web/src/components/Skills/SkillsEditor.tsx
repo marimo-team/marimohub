@@ -1,3 +1,4 @@
+import { SupportingFiles } from './SupportingFiles';
 import type { KeyboardEvent, Ref } from 'react';
 import { useImperativeHandle, useState } from 'react';
 import {
@@ -227,6 +228,7 @@ export default function SkillsEditor({ skills, taken, onChange, ref, history }: 
 						</span>
 					</div>
 				</div>
+				<SupportingFiles files={skill.files} />
 			</section>
 		);
 	}

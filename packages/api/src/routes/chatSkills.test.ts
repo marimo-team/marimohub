@@ -4,6 +4,7 @@ import {
 	defaultRegistry,
 	OrgIntegrationsStore,
 	ProjectId,
+	paths,
 	ProjectIntegrationsStore,
 	UserId,
 } from '@marimo-hub/core';
@@ -612,4 +613,38 @@ it('rejects reserved names and recovers after disabling a colliding integration'
 	await integrations.update(pid, own.id, { enabled: false }, ACTOR);
 	const skills = await list();
 	expect(skills.map((s) => s.name)).toEqual([shared.name, deployed.name]);
+});
+
+it('publishes requirements without file data and deletes bundled version history with its owner', async () => {
+	const { pid, own, bucket, request, list } = await fixture();
+	const url = `/projects/${pid}/integrations/${own.id}`;
+	const files = ['references/notes.md', 'assets/image', 'scripts/check.py'].map((path) => ({
+		path,
+		base64: btoa('private supporting data'),
+	}));
+	const skill = { ...local, files };
+	const save = (skills: unknown[]) => request('PATCH', url, { config: { skills } });
+	await expectError(
+		await save([{ ...skill, files: [{ ...files[0], path: 'assets/../private' }] }]),
+		422,
+	);
+	expect((await save([skill])).status).toBe(200);
+	const [summary] = await list();
+	expect(summary).toMatchObject({
+		revision: '2',
+		runtime_requirements: ['references', 'sandbox_assets', 'script_execution'],
+	});
+	expect(summary.runtime_warnings).toHaveLength(2);
+	expect(JSON.stringify(summary)).not.toContain(files[0].base64);
+	expect(JSON.stringify(summary)).not.toContain(files[0].path);
+	expect((await save([local])).status).toBe(200);
+	const history = await expectOk(
+		await request('GET', `${url}/versions?include_skills=true`),
+		'integrations.project.versions',
+	);
+	expect(history.items.map((item) => item.skills)).toEqual([[local], [skill], [local]]);
+	expect((await request('DELETE', url)).ok).toBe(true);
+	expect(
+		(await bucket.list({ prefix: paths.project(pid).integration(own.id).base })).objects,
+	).toHaveLength(0);
 });

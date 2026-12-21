@@ -1,3 +1,4 @@
+import type { SkillBundle } from '../services/integrations/skillBundle';
 import type { PersonalOAuthProfiles } from '../services/integrations/personalOAuth';
 import type { TempS3Creds } from './credentialBroker';
 import type { IntegrationId, RunId, SessionId, UserId } from '../ids';
@@ -261,7 +262,7 @@ export interface IntegrationDetail extends IntegrationEntry {
 }
 
 export interface IntegrationVersionMeta {
-	skills?: { name: string; content: string }[];
+	skills?: SkillBundle[];
 	version: number;
 	kind_schema_version: number;
 	created_by: UserId;

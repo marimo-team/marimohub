@@ -1,4 +1,5 @@
-import { MAX_SKILLS, skillErrors } from '@/lib/agentSkills';
+import { exceedsSupportLimit } from '@marimo-hub/core/skill-bundle';
+import { MAX_SKILLS, skillErrors, sameSkill, replaceSkill } from '@/lib/agentSkills';
 import type { Skill } from '@/lib/agentSkills';
 import type { SkillSource } from './discoverSkills';
 import { renameSkill } from './frontmatter';
@@ -19,7 +20,11 @@ export function planImport(
 	const candidates = sources.map((source) => {
 		const choice = choices[source.path] ?? {};
 		const name = choice.rename ?? source.name;
-		const original = { name: source.name, content: source.content };
+		const original = {
+			name: source.name,
+			content: source.content,
+			...(source.files && { files: source.files }),
+		};
 		const skill = name === source.name ? original : renameSkill(original, name);
 		const errors = skillErrors([skill], taken);
 		let error = source.error ?? errors['skills[0].content'] ?? errors['skills[0].name'];
@@ -27,7 +32,7 @@ export function planImport(
 		if (name !== source.name && skill.content === source.content)
 			error ??= 'Cannot safely rename this YAML name.';
 		const index = skills.findIndex((item) => item.name === name);
-		const unchanged = skills[index]?.content === skill.content;
+		const unchanged = sameSkill(skills[index], skill);
 		const canReplace =
 			!error && index !== -1 && !unchanged && skills.filter((s) => s.name === name).length === 1;
 		// Renaming another row must not change this row's default selection.
@@ -58,16 +63,18 @@ export function planImport(
 		if (!message && !unchanged) {
 			if (duplicate) message = 'Multiple sources use this name. Select one or rename.';
 			else if (index >= 0 && !canReplace) message = 'Resolve duplicate names in the draft first.';
-			else if (canReplace && !choice.replace) message = 'Already in this draft. Rename or replace.';
+			else if (canReplace && !choice.replace)
+				message = 'Rename this skill or replace the draft and all its files.';
 		}
 		if (selected) {
 			count++;
 			if (message || !selectable) blocked = true;
 			else if (index < 0) next.push(skill);
-			else if (canReplace && choice.replace) next[index] = skill;
+			else next[index] = replaceSkill(next[index], skill);
 		}
 		return {
 			source: candidate.source,
+			previous: skills[index],
 			choice,
 			skill,
 			status,
@@ -78,5 +85,12 @@ export function planImport(
 		};
 	});
 	const overflow = Math.max(0, next.length - MAX_SKILLS);
-	return { rows, count, overflow, next: count && !blocked && !overflow ? next : undefined };
+	const oversized = exceedsSupportLimit(next);
+	return {
+		rows,
+		count,
+		overflow,
+		oversized,
+		next: count && !blocked && !overflow && !oversized ? next : undefined,
+	};
 }

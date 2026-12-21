@@ -1074,3 +1074,31 @@ it('retries removal of a rejected late reaction after a purge outage', async () 
 		[settings, firstReaction],
 	]);
 });
+
+it('loads only requested reference text during inference', async () => {
+	const path = 'references/guide.md';
+	const model = chatModel(
+		toolCallStream('load_agent_skill', { name: 'guide', path }),
+		textStream('Done'),
+	);
+	const { input, integrations } = await contextFixture(model);
+	const files = [
+		{ path, base64: btoa('private reference body') },
+		{ path: 'references/other', base64: btoa('other reference body') },
+	];
+	await integrations.create(
+		input.pid,
+		{
+			name: 'team',
+			kind: 'agent_context',
+			config: { skills: [{ name: 'guide', content: 'skill body', files }] },
+		},
+		ACTOR,
+	);
+	await executeTurn(input);
+	expect(JSON.stringify(model.doStreamCalls[0].prompt)).not.toContain('private reference body');
+	const second = JSON.stringify(model.doStreamCalls[1].prompt);
+	expect(second).toContain('private reference body');
+	expect(second).not.toContain('other reference body');
+	expect(second).not.toContain('skill body');
+});

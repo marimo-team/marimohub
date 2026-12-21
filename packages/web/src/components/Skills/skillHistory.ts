@@ -1,4 +1,5 @@
 import type { IntegrationVersion } from '@marimo-hub/client';
+import { sameSkill, replaceSkill } from '@/lib/agentSkills';
 import type { Skill } from '@/lib/agentSkills';
 
 export interface SkillChange {
@@ -30,7 +31,7 @@ export function skillChanges(records: IntegrationVersion[], name: string, hasMor
 			continue;
 		}
 		const before = previous?.skills?.find((s) => s.name === name);
-		if (before?.content === after?.content) continue;
+		if (sameSkill(before, after)) continue;
 		changes.push({
 			record,
 			before,
@@ -46,5 +47,5 @@ export function skillChanges(records: IntegrationVersion[], name: string, hasMor
 
 export function restoreSkill(skills: readonly Skill[], source: Skill) {
 	if (!skills.some((s) => s.name === source.name)) return [...skills, source];
-	return skills.map((s) => (s.name === source.name ? { ...s, content: source.content } : s));
+	return skills.map((skill) => (skill.name === source.name ? replaceSkill(skill, source) : skill));
 }

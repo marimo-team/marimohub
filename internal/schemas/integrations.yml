@@ -1618,6 +1618,27 @@ components:
           items:
             type: object
             properties:
+              files:
+                minItems: 1
+                maxItems: 32
+                type: array
+                items:
+                  type: object
+                  properties:
+                    path:
+                      type: string
+                      maxLength: 240
+                      description: Relative path under references/, assets/ or scripts/.
+                    base64:
+                      type: string
+                      maxLength: 349528
+                      description: Standard padded base64. Up to 256 KiB decoded.
+                  required:
+                    - path
+                    - base64
+                  additionalProperties: false
+                description: Up to 32 files and 512 KiB per skill, 2 MiB per integration.
+                  References must be UTF-8 text up to 64 KiB.
               name:
                 type: string
                 pattern: ^[a-z0-9-]{1,64}$
@@ -1665,6 +1686,27 @@ components:
           items:
             type: object
             properties:
+              files:
+                minItems: 1
+                maxItems: 32
+                type: array
+                items:
+                  type: object
+                  properties:
+                    path:
+                      type: string
+                      maxLength: 240
+                      description: Relative path under references/, assets/ or scripts/.
+                    base64:
+                      type: string
+                      maxLength: 349528
+                      description: Standard padded base64. Up to 256 KiB decoded.
+                  required:
+                    - path
+                    - base64
+                  additionalProperties: false
+                description: Up to 32 files and 512 KiB per skill, 2 MiB per integration.
+                  References must be UTF-8 text up to 64 KiB.
               name:
                 type: string
                 pattern: ^[a-z0-9-]{1,64}$

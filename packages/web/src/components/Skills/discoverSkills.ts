@@ -1,3 +1,4 @@
+import { readSupportingFiles } from './readSupportingFiles';
 import { isRecord } from '@marimo-hub/core/validation';
 import type { Skill } from '@/lib/agentSkills';
 import { MAX_SKILL_BYTES } from '@/lib/agentSkills';
@@ -47,6 +48,7 @@ function skillDirectories(content: string) {
 export async function discoverSkills(files: FileList | readonly File[]): Promise<Discovery> {
 	if (files.length > MAX_FILES)
 		throw new Error('Choose a smaller folder with at most 10,000 files.');
+	const selection = new Map<string, File>();
 	const manifests = new Map<string, File>();
 	const markdown = new Map<string, File>();
 	const directories = new Map<string, string[]>();
@@ -63,8 +65,8 @@ export async function discoverSkills(files: FileList | readonly File[]): Promise
 		for (let i = 1; i < parts.length - 1; i++) {
 			if (parts[i] === 'skills') hasSkillsDirectory.add(parts.slice(0, i).join('/'));
 		}
-		if (manifests.has(path) || markdown.has(path))
-			throw new Error('Duplicate file path in selection.');
+		if (selection.has(path)) throw new Error('Duplicate file path in selection.');
+		selection.set(path, file);
 		if (path.endsWith(MANIFEST)) manifests.set(path, file);
 		else if (parts.at(-1) === 'SKILL.md') {
 			markdown.set(path, file);
@@ -80,11 +82,14 @@ export async function discoverSkills(files: FileList | readonly File[]): Promise
 	if (manifests.size > MAX_MANIFESTS) throw new Error('Choose at most 64 plugins with manifests.');
 
 	let bytes = 0;
-	async function read(file: File) {
-		if (file.size > MAX_SKILL_BYTES) return;
-		bytes += file.size;
+	function reserve(size: number) {
+		bytes += size;
 		if (bytes > MAX_TOTAL_BYTES)
 			throw new Error('Skill files and manifests exceed 4 MiB. Choose a smaller folder.');
+	}
+	async function read(file: File) {
+		if (file.size > MAX_SKILL_BYTES) return;
+		reserve(file.size);
 		try {
 			return new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
 		} catch {
@@ -151,12 +156,16 @@ export async function discoverSkills(files: FileList | readonly File[]): Promise
 			continue;
 		}
 		const info = inspectSkill({ content });
+		const support = await readSupportingFiles(path, selection, reserve);
 		sources.push({
+			...support,
 			path,
 			name: info.name ?? name,
 			description: info.description,
 			content,
-			error: content.includes('\0') ? 'SKILL.md contains binary data.' : info.warning,
+			error: content.includes('\0')
+				? 'SKILL.md contains binary data.'
+				: (info.warning ?? support.error),
 		});
 	}
 	return { sources, warnings };

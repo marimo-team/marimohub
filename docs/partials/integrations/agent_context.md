@@ -8,6 +8,9 @@
 | --- | --- | --- | --- | --- |
 | `instructions` | string |  |  | Shared Markdown instructions for coding agents. Maximum 32768 UTF-8 bytes. |
 | `skills` | object[] |  |  | Up to 16 skills shared with project chat and sandbox agents. |
+| `skills[].files` | object[] |  |  | Up to 32 files and 512 KiB per skill, 2 MiB per integration. References must be UTF-8 text up to 64 KiB. |
+| `skills[].files[].path` | string | Yes |  | Relative path under references/, assets/ or scripts/. |
+| `skills[].files[].base64` | string | Yes |  | Standard padded base64. Up to 256 KiB decoded. |
 | `skills[].name` | string | Yes |  | Unique across active skills. The sandbox reserves marimo-pair. |
 | `skills[].content` | string | Yes |  | Complete SKILL.md. The model receives the optional description from YAML frontmatter. Maximum 65536 UTF-8 bytes. |
 | `allow_skill_updates_from_chat` | boolean |  |  | Opt project skills into chat updates. Off by default. Every change requires review. |

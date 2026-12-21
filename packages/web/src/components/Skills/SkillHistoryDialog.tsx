@@ -1,10 +1,11 @@
+import { SupportingFiles } from './SupportingFiles';
 import { lazy, Suspense, useState } from 'react';
 import { toast } from 'sonner';
 import { ApiRequestError } from '@/api/client';
 import { useSkillHistory, useUpdateIntegration } from '@/api/hooks';
 import type { IntegrationsScope } from '@/api/hooks';
 import { Button, DialogModal, Skeleton } from '@/components/ui';
-import { skillErrors } from '@/lib/agentSkills';
+import { skillErrors, sameSkill } from '@/lib/agentSkills';
 import type { Skill } from '@/lib/agentSkills';
 import { cn } from '@/lib/utils';
 import type { SkillChange } from './skillHistory';
@@ -138,6 +139,8 @@ export function SkillHistoryDialog({ history, initialName, taken, onClose }: Pro
 						>
 							{source.content || '(Empty file)'}
 						</pre>
+						<SupportingFiles files={source.files} previous={current?.files ?? []} />
+						{current?.files && !source.files && <p>This version removes all supporting files.</p>}
 						{blocked && (
 							<p role="alert" className="text-destructive">
 								{blocked}
@@ -256,7 +259,7 @@ export function SkillHistoryDialog({ history, initialName, taken, onClose }: Pro
 											{change.record.version}
 										</h3>
 										{source &&
-											(source.content === current?.content ? (
+											(sameSkill(source, current) ? (
 												<span className="text-xs text-muted-foreground">Matches current skill</span>
 											) : (
 												<Button
@@ -270,6 +273,10 @@ export function SkillHistoryDialog({ history, initialName, taken, onClose }: Pro
 												</Button>
 											))}
 									</div>
+									<SupportingFiles
+										files={source?.files}
+										previous={change.kind === 'Edited' ? (change.before?.files ?? []) : undefined}
+									/>
 									{change.record.change_note && (
 										<p className="text-xs wrap-anywhere text-muted-foreground">
 											Version note · {change.record.change_note}
@@ -278,7 +285,9 @@ export function SkillHistoryDialog({ history, initialName, taken, onClose }: Pro
 									{!source && (
 										<p>Removed or renamed. Select an earlier version to recreate this name.</p>
 									)}
-									{change.kind === 'Snapshot' || !(source?.content || change.before?.content) ? (
+									{change.kind === 'Edited' && source?.content === change.before?.content ? (
+										<p className="text-xs text-muted-foreground">SKILL.md is unchanged.</p>
+									) : change.kind === 'Snapshot' || !(source?.content || change.before?.content) ? (
 										<pre className="max-h-72 overflow-auto whitespace-pre-wrap wrap-anywhere">
 											{source?.content || '(Empty file)'}
 										</pre>

@@ -3633,12 +3633,19 @@ components:
             - can_read
             - can_manage
             - chat_writable
+        runtime_warnings:
+          type: array
+          items:
+            type: string
         runtime_requirements:
           type: array
           items:
             type: string
             enum:
               - sandbox_directory
+              - references
+              - sandbox_assets
+              - script_execution
       required:
         - ref
         - name
@@ -5491,6 +5498,18 @@ components:
                 type: string
               content:
                 type: string
+              files:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    path:
+                      type: string
+                    base64:
+                      type: string
+                  required:
+                    - path
+                    - base64
             required:
               - name
               - content
@@ -26830,6 +26849,18 @@ paths:
                                   type: string
                                 content:
                                   type: string
+                                files:
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      path:
+                                        type: string
+                                      base64:
+                                        type: string
+                                    required:
+                                      - path
+                                      - base64
                               required:
                                 - name
                                 - content

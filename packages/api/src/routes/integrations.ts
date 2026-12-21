@@ -155,7 +155,15 @@ const IntegrationDetailSchema = IntegrationEntrySchema.extend({
 	change_note: z.string().optional(),
 }).openapi('IntegrationDetail');
 
-const AgentSkillsSchema = z.array(z.object({ name: z.string(), content: z.string() })).optional();
+const AgentSkillsSchema = z
+	.array(
+		z.object({
+			name: z.string(),
+			content: z.string(),
+			files: z.array(z.object({ path: z.string(), base64: z.string() })).optional(),
+		}),
+	)
+	.optional();
 
 const VersionQuery = PaginationQuery.extend({
 	include_skills: z.literal('true').optional().openapi({

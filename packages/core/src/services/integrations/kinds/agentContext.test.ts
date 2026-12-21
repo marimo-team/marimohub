@@ -473,3 +473,44 @@ it('honors same-name shadowing by another integration kind', async () => {
 	);
 	expect(await project.resolveAgentContext(pid)).toEqual({ instructions: '', skills: [] });
 });
+
+it('materializes only references and assets from the active revision in both agent homes', async () => {
+	const { project, pid } = stores();
+	const files = ['assets/logo.png', 'references/tips.md', 'scripts/start.sh'].map((path) => ({
+		path,
+		base64: btoa('data'),
+	}));
+	const skill = { name: 'demo', content: 'demo', files };
+	const entry = await project.create(
+		pid,
+		{ name: 'test', kind: 'agent_context', config: { skills: [skill] } },
+		actor,
+	);
+	const rendered = await project.resolveForSession(pid, context);
+	const home = rendered?.files.filter((file) => file.relativeTo === 'home');
+	expect(home).toHaveLength(6);
+	for (const dir of ['.agents', '.claude'])
+		for (const file of files.slice(0, 2)) {
+			expect(home).toContainEqual({
+				relativeTo: 'home',
+				path: `${dir}/skills/demo/${file.path}`,
+				content: file.base64,
+			});
+		}
+	await project.update(
+		pid,
+		entry.id,
+		{ config: { skills: [{ name: 'demo', content: 'demo' }] } },
+		actor,
+	);
+	expect(
+		(await project.resolveForSession(pid, context))?.files.filter(
+			(file) => file.relativeTo === 'home',
+		),
+	).toHaveLength(2);
+	const history = await project.listVersions(pid, entry.id, { limit: 4, includeSkills: true });
+	expect(history.items.map((item) => item.skills)).toEqual([
+		[{ name: 'demo', content: 'demo' }],
+		[skill],
+	]);
+});
