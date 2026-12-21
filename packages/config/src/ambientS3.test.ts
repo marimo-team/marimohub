@@ -30,6 +30,12 @@ describe('ambient S3 SQL policy', () => {
 		expect(ambientS3FromEnv(env, 'iceberg_rest')).toBeUndefined();
 	});
 
+	it('rejects an invalid standalone switch in both readiness and provider configuration', () => {
+		const env = { MARIMOHUB_S3_SQL_ALLOW_SERVER_AMBIENT_CREDENTIALS: 'yes' };
+		expect(() => ambientS3QueryGate(env)).toThrow('expected true or false');
+		expect(() => ambientS3FromEnv(env, 's3')).toThrow('expected true or false');
+	});
+
 	it('requires a separate SQL opt-in', () => {
 		expect(ambientS3FromEnv({}, 'iceberg_rest')).toBeUndefined();
 		expect(

@@ -311,6 +311,70 @@ describe('standalone ambient S3 SQL', () => {
 		expect(credentials).not.toHaveBeenCalled();
 	});
 
+	it('never signs a redirect into another integration’s allowed prefix', async () => {
+		const credentials = vi.fn(async () => KEYS);
+		const location = URL.replace('/tables/', '/other/');
+		const transport = vi.fn<IcebergHttpBrokerTransport>(async () => ({
+			...RESPONSE,
+			status: 307,
+			headers: { location },
+		}));
+		const factory = createDuckDBHttpSessionFactory({
+			now: () => NOW,
+			transport,
+			standaloneAmbientS3: { credentials },
+		});
+		const first = factory(standalone, lease);
+		const second = factory(
+			{ ...standalone, locations: [{ bucket: 'warehouse', prefix: 'other' }] },
+			lease,
+		);
+		await expect(first.fetch({ url: URL, method: 'GET' })).rejects.toMatchObject({
+			code: 'target_denied',
+		});
+		expect(credentials).toHaveBeenCalledOnce();
+		expect(transport).toHaveBeenCalledOnce();
+		first.close();
+		second.close();
+	});
+
+	it('keeps static and anonymous sessions independent of a failed ambient refresh', async () => {
+		const credentials = vi
+			.fn()
+			.mockResolvedValueOnce(KEYS)
+			.mockRejectedValue(new Error(KEYS.sessionToken));
+		const transport = vi.fn<IcebergHttpBrokerTransport>(async () => RESPONSE);
+		const factory = createDuckDBHttpSessionFactory({
+			now: () => NOW,
+			transport,
+			standaloneAmbientS3: { credentials },
+		});
+		const ambient = factory(standalone, lease);
+		await ambient.fetch({ url: URL, method: 'HEAD' });
+		await expect(ambient.fetch({ url: URL, method: 'GET' })).rejects.toMatchObject({
+			message:
+				'S3 credentials are unavailable or expired. Check the server AWS credential configuration.',
+		});
+		expect(transport).toHaveBeenCalledOnce();
+		ambient.close();
+		for (const auth of [
+			{ method: 'static', accessKeyId: 'STATIC', secretAccessKey: 'static-secret' },
+			{ method: 'anonymous' },
+		] as const) {
+			const session = factory({ ...standalone, credentials: auth }, lease);
+			await session.fetch({
+				url: URL,
+				method: 'GET',
+				headers: { authorization: 'dummy', 'x-amz-security-token': 'dummy' },
+			});
+			session.close();
+		}
+		expect(credentials).toHaveBeenCalledTimes(2);
+		expect(transport.mock.calls[1][0].headers?.authorization).toContain('Credential=STATIC/');
+		expect(transport.mock.calls[1][0].headers).not.toHaveProperty('x-amz-security-token');
+		expect(transport.mock.calls[2][0].headers).toEqual({});
+	});
+
 	it('authorizes each session before resolving credentials and rotates the signing identity', async () => {
 		const credentials = vi
 			.fn()
