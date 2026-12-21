@@ -6,6 +6,7 @@ export interface DuckDBExtensionAsset {
 export const DUCKDB_WASM_PACKAGE_VERSION = '1.32.0';
 export const DUCKDB_ENGINE_VERSION = '1.4.3';
 export const DUCKLAKE_SPEC_VERSION = '0.3';
+export const GUARDED_HTTP_EXTENSIONS = ['httpfs', 'parquet', 'json', 'avro', 'iceberg'] as const;
 export const DUCKDB_EXTENSION_ORIGIN = `https://extensions.duckdb.org/v${DUCKDB_ENGINE_VERSION}/wasm_eh/`;
 
 export const DUCKDB_EXTENSION_MANIFEST: Readonly<Record<string, DuckDBExtensionAsset>> =
@@ -25,6 +26,10 @@ export const DUCKDB_EXTENSION_MANIFEST: Readonly<Record<string, DuckDBExtensionA
 		iceberg: {
 			file: 'iceberg.duckdb_extension.wasm',
 			sha256: 'a58f8df016d86c4c57c7abaded4be344364ec63b768d088502e60cc3776f770f',
+		},
+		json: {
+			file: 'json.duckdb_extension.wasm',
+			sha256: 'b997276c8e15cc3ebdeda340d73d15dc1c4f4755ad281280451cb0a2f79302e9',
 		},
 		parquet: {
 			file: 'parquet.duckdb_extension.wasm',

@@ -29,6 +29,61 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('makeIntegrations', () => {
 	it.each([false, true])(
+		'keeps standalone S3 SQL separate from Iceberg and browsing (enabled=%s)',
+		(enabled) => {
+			const { integrations } = makeIntegrations(
+				{
+					MARIMOHUB_DATA_BROWSER: 'full',
+					MARIMOHUB_DATA_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS: 'true',
+					MARIMOHUB_OBJECT_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS: 'true',
+					MARIMOHUB_S3_SQL_ALLOW_SERVER_AMBIENT_CREDENTIALS: String(enabled),
+					MARIMOHUB_STORAGE_S3_BUCKET: 'hub',
+				},
+				new MemoryBucket(),
+			);
+			const failures = (overrides: Record<string, unknown> = {}) =>
+				integrations!
+					.queryReadiness({
+						kind: 's3',
+						config: {
+							endpoint_url: 'https://s3.us-east-1.amazonaws.com',
+							broker_read_locations: [{ bucket: 'warehouse', prefix: 'reports/' }],
+							...overrides,
+						},
+					})
+					.filter((check) => !check.ready);
+			expect(failures()).toEqual(
+				enabled
+					? []
+					: [
+							expect.objectContaining({
+								id: 'ambient-s3-access',
+								field: 'auth',
+								reason: expect.stringContaining(
+									'MARIMOHUB_S3_SQL_ALLOW_SERVER_AMBIENT_CREDENTIALS',
+								),
+							}),
+						],
+			);
+			expect(failures({ auth: { method: 'anonymous' } })).toEqual([]);
+			expect(
+				failures({ auth: { method: 'static', access_key_id: 'key', secret_access_key: 'secret' } }),
+			).toEqual([]);
+			if (enabled) {
+				expect(failures({ endpoint_url: 'https://custom.example.com' })).toMatchObject([
+					{ field: 'endpoint_url' },
+				]);
+				expect(
+					failures({ broker_read_locations: [{ bucket: 'hub', prefix: 'private/' }] }),
+				).toMatchObject([{ field: 'broker_read_locations' }]);
+				expect(failures({ broker_read_locations: [] })).toContainEqual(
+					expect.objectContaining({ id: 's3-read-locations' }),
+				);
+			}
+		},
+	);
+
+	it.each([false, true])(
 		'reports ambient Iceberg SQL readiness with operator opt-in=%s',
 		(enabled) => {
 			const { integrations } = makeIntegrations(

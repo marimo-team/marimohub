@@ -44,6 +44,7 @@ export {
 	type IcebergHttpBrokerTransport,
 	type IcebergHttpBrokerTransportRequest,
 } from './icebergHttpBroker';
+export { guardedExtensionsAvailable } from './syncXmlHttpRequest';
 export { HTTP_BRIDGE_BODY_BYTES } from './httpBridge';
 export { DUCKLAKE_SPEC_VERSION } from './extensionManifest';
 
@@ -176,6 +177,8 @@ class WorkerRuntime implements DuckDBWasmRuntime {
 		private readonly metrics: Metrics = noopMetrics,
 	) {
 		this.worker = new Worker(resolveWorkerUrl(), {
+			// Worker threads otherwise inherit server credentials from process.env.
+			env: {},
 			resourceLimits: DUCKDB_WORKER_RESOURCE_LIMITS,
 		});
 		this.worker.on('message', (message: unknown) => this.onMessage(message));

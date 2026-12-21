@@ -10,6 +10,7 @@ import type { TablePreview } from '@marimo-hub/core/ports/integrations';
 // subpaths are importable here — never the root index.
 import { DataQueryUserError } from '@marimo-hub/core/data-query-contracts';
 import { singleDataQueryStatement } from '@marimo-hub/core/data-query-sql';
+import { GUARDED_HTTP_EXTENSIONS } from './extensionManifest.ts';
 import { createFailClosedNodeRuntime } from './networkPolicy.ts';
 
 const MAX_RESULT_BYTES = 2 * 1024 * 1024;
@@ -42,7 +43,7 @@ export class BlockingDuckDBEngine {
 				connection.query('SET autoinstall_known_extensions=false');
 				connection.query('SET autoload_known_extensions=false');
 				if (httpEnabled) {
-					for (const extension of ['httpfs', 'parquet', 'avro', 'iceberg']) {
+					for (const extension of GUARDED_HTTP_EXTENSIONS) {
 						connection.query(`LOAD ${extension}`);
 					}
 				} else {

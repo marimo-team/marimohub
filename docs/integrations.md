@@ -234,26 +234,9 @@ The brokered runtime supports explicit S3 storage. It requires all these values:
 - one or more guarded S3 read locations
 - system TLS and default runtime options
 
-Switch **Storage** from the default `catalog` scheme to `s3` before you configure the brokered
-profile. The `storage.broker_read_locations` field only appears on that `s3` branch; set it to
-the bucket prefixes that DuckDB can read. Set **Access delegation** to `none`.
-For Iceberg REST SQL with server ambient credentials, set `storage.credentials.method: ambient`
-and `MARIMOHUB_DATA_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS=true`. Restart the server.
-
-Use an HTTPS AWS S3 service endpoint, such as `https://s3.us-east-1.amazonaws.com`, without a bucket name.
-Regional, dual-stack, and FIPS service endpoints are supported. Custom endpoints require static credentials.
-Read locations must use ordinary bucket names, not access-point aliases or directory buckets.
-
-The broker uses the server's AWS credential chain and refreshes temporary credentials.
-The hub's `MARIMOHUB_STORAGE_S3_BUCKET` is always blocked.
-
-> **Security note.** With server ambient credentials on, every project manager can create an
-> integration that reads any bucket the server's AWS identity can read, except the hub bucket.
-> That manager also chooses the read prefixes, so they are not a deployment control. Keep the
-> [setting](./configuration.md#integrations) off unless project managers may use that identity.
-
-This option does not enable standalone S3 SQL, project WIF, or named integration profiles.
-Object browsing has a separate opt-in. Ambient row previews retain the Python sandbox's identity.
+For Iceberg REST, set **Storage** to `s3` and **Access delegation** to `none`. Add allowed
+bucket prefixes under `storage.broker_read_locations`. [Server AWS credentials](#server-aws-credentials-for-sql)
+require an explicit opt-in for SQL. Ambient row previews use the Python sandbox’s identity.
 
 The worker receives no real catalog or S3 credentials.
 The parent broker authorizes each request, injects credentials, checks DNS results, and pins the target socket.
@@ -323,8 +306,8 @@ browsing is selected:
 MARIMOHUB_DATA_BROWSER=full
 ```
 
-OAuth2 Iceberg catalogs and S3 object queries are enabled with full data browsing. To take a
-capability away from one integration, disable that integration.
+Full browsing supports OAuth2 Iceberg catalogs and [S3 object queries](#s3).
+Disable an integration to revoke its access.
 
 Only project managers and administrators can run SQL. Each request receives a
 fresh DuckDB-Wasm worker, runs one statement in a read-only transaction, and is
@@ -333,6 +316,31 @@ installation, automatic extension loading, and configuration changes are disable
 Brokered Iceberg and S3 plans can load only pinned local extensions and approved URLs.
 Row, response-byte, concurrency, per-user, memory, and time limits apply.
 Successful queries create an audit event that records sizes and row counts, never SQL text.
+
+#### Server AWS credentials for SQL
+
+Both settings default to `false`. Enable only the integration types you need and restart the server.
+
+| Integration                  | Authentication                        | Deployment setting                                             |
+| ---------------------------- | ------------------------------------- | -------------------------------------------------------------- |
+| Standalone S3                | `auth.method: ambient` (default)      | `MARIMOHUB_S3_SQL_ALLOW_SERVER_AMBIENT_CREDENTIALS=true`       |
+| Iceberg REST with S3 storage | `storage.credentials.method: ambient` | `MARIMOHUB_DATA_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS=true` |
+
+> **Limit the server role.** Project managers choose read prefixes. They can read any bucket
+> the server identity can access except `MARIMOHUB_STORAGE_S3_BUCKET`.
+
+Use an HTTPS AWS S3 service endpoint such as `https://s3.us-east-1.amazonaws.com` and the
+matching region. The region defaults to `us-east-1`. Regional, dual-stack, and FIPS endpoints work.
+For bucket names containing dots, enable `path_style` for standalone S3 or leave
+`storage.force_virtual_addressing` off for Iceberg REST.
+Custom or bucket-qualified endpoints, access point aliases, and directory buckets are unsupported.
+
+The parent broker uses the Node AWS SDK default credential chain and refreshes temporary keys.
+Server environment keys or an AWS profile can take precedence over workload credentials.
+Readiness checks configuration only. If a read fails, check the server’s credentials and permissions.
+
+Object browsing and notebooks have separate settings. Ambient SQL uses neither project WIF
+nor named integration profiles.
 
 ### Remote DuckDB database files
 
@@ -1072,18 +1080,22 @@ their paths differ.
 Works with MinIO, Cloudflare R2, Ceph, and other S3-compatible stores: set the
 endpoint and, for most of them, path-style addressing.
 
-Run SQL requires an explicit endpoint, static credentials or anonymous access, and a guarded read
-location. Each location grants one bucket prefix. The default bucket does not grant access.
-Static credentials require HTTPS by default. Enable `allow_insecure_transport` only for local
-development. Anonymous endpoints can use HTTP without this option.
+Run SQL requires an explicit endpoint and at least one bucket prefix in
+`broker_read_locations`. The default bucket grants no SQL access.
+Choose one authentication method. There is no fallback.
 
-> **Upgrade note:** Stored authenticated HTTP S3 configurations keep their current behavior.
-> The schema migration enables `allow_insecure_transport` for those configurations.
-> New configurations must enable this option explicitly.
+- **Ambient** (default) requires the [standalone S3 opt-in](#server-aws-credentials-for-sql).
+- **Static** uses the configured keys over HTTPS. Enable `allow_insecure_transport` only for local development.
+- **Anonymous** sends unsigned requests for public data and allows HTTP.
 
-Use exact Parquet or CSV object paths. Globs are unavailable because they require a broader S3 list
-request. JSON is unavailable until the DuckDB-Wasm package includes the signed `json` extension.
-The broker permits only `GET` and `HEAD`, so queries cannot write objects.
+Run SQL reads exact Parquet, CSV, JSON, JSONL, and NDJSON paths. It allows only `GET` and
+`HEAD` and blocks globs. Viewing and downloading files work independently of SQL.
+
+Use `read_json_auto` for JSON arrays and newline-delimited records.
+
+```sql
+SELECT * FROM read_json_auto('s3://warehouse/events/day.jsonl')
+```
 
 <!--@include: ./partials/integrations/s3.md-->
 
