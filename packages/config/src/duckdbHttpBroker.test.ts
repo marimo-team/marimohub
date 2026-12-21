@@ -2,10 +2,7 @@ import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { createIntegrationId, icebergRest, s3 } from '@marimo-hub/core';
 import type { DuckDBHttpAccess } from '@marimo-hub/core';
-import {
-	createNodeDataQueryExecutorFactory,
-	createNodeDuckDBWasmRuntimeFactory,
-} from '@marimo-hub/duckdb-wasm-runtime/node';
+import { createNodeDuckDBWasmRuntimeFactory } from '@marimo-hub/duckdb-wasm-runtime/node';
 import type {
 	IcebergHttpBrokerResponse,
 	IcebergHttpBrokerTransport,
@@ -24,6 +21,7 @@ import {
 	VENDED_ICEBERG_OBJECTS_BASE64,
 } from './duckdbHttpBroker.fixture';
 import { rangedObjectResponse } from './rangedObject.testUtils';
+import { createS3Query } from './s3Query.testUtils';
 
 const NOW = Date.parse('2026-08-13T12:00:00Z');
 const OAUTH_TRANSPORT_ERROR =
@@ -130,54 +128,6 @@ const OAUTH_ACCESS = {
 		},
 	},
 } as const satisfies DuckDBHttpAccess;
-
-async function runS3Query(
-	config: ReturnType<typeof s3.configSchema.parse>,
-	transport: IcebergHttpBrokerTransport,
-	sql: string,
-	ambient = false,
-) {
-	const integration = {
-		id: createIntegrationId(),
-		name: 'lake',
-		kind: 's3',
-		version: 1,
-	} as const;
-	const plan = s3.query?.plan({ config, integration });
-	if (plan?.httpAccess?.kind !== 's3-object-store') throw new Error('Expected an S3 query plan.');
-	if (ambient) {
-		plan.httpAccess = { ...plan.httpAccess, credentials: { method: 'ambient' } };
-	}
-	const executor = await createNodeDataQueryExecutorFactory({
-		memoryLimitMb: 128,
-		httpSessionFactory: createDuckDBHttpSessionFactory({
-			transport,
-			now: () => NOW,
-			ambientS3: ambient
-				? {
-						credentials: async () => ({
-							accessKeyId: 'AKIDEXAMPLE',
-							secretAccessKey: 'secret-example',
-						}),
-					}
-				: undefined,
-		}),
-	}).create(new AbortController().signal);
-
-	try {
-		return await executor.execute(
-			{
-				sql,
-				connection: { files: [], vars: {}, integration, plan },
-				accessMode: 'read-only',
-				limits: { maxRows: 10, maxBytes: 1_048_576, deadlineMs: 20_000 },
-			},
-			new AbortController().signal,
-		);
-	} finally {
-		executor.terminate();
-	}
-}
 
 describe('createDuckDBHttpSessionFactory', () => {
 	it('opens bearer, OAuth2, and S3 object-query sessions', () => {
@@ -928,6 +878,7 @@ describe('createDuckDBHttpSessionFactory', () => {
 		['static', "nested/L'été 東京.csv", ','],
 		['ambient', 'region=west/report.csv', ','],
 		['static', 'region=west/report.tsv', '\t'],
+		['anonymous', 'report.csv', ','],
 	] as const)(
 		'runs an S3 query through the packaged worker with %s broker credentials for %s',
 		async (method, key, delimiter) => {
@@ -935,23 +886,31 @@ describe('createDuckDBHttpSessionFactory', () => {
 				'region,revenue\nnorth,12500.50\nsouth,9800.00\n'.replaceAll(',', delimiter),
 			);
 
-			const transport = vi.fn<IcebergHttpBrokerTransport>(async (request) => {
-				return rangedObjectResponse(request, bytes, '"fixture-1"');
-			});
+			const transport = vi.fn<IcebergHttpBrokerTransport>(async (request) =>
+				rangedObjectResponse(request, bytes, '"fixture-1"'),
+			);
 			const config = s3.configSchema.parse({
 				endpoint_url: 'https://s3.us-east-1.amazonaws.com',
 				region: 'us-east-1',
 				path_style: true,
-				auth: {
-					method: 'static',
-					access_key_id: 'AKIDEXAMPLE',
-					secret_access_key: 'secret-example',
-				},
+				auth:
+					method === 'static'
+						? { method, access_key_id: 'STATIC', secret_access_key: 'static-secret' }
+						: { method },
 				broker_read_locations: [{ bucket: 'warehouse', prefix: 'analytics' }],
+			});
+			const credentials = vi.fn(async () => ({
+				accessKeyId: 'AMBIENT',
+				secretAccessKey: 'ambient-secret',
+			}));
+			const execute = await createS3Query(config, {
+				transport,
+				now: () => NOW,
+				standaloneAmbientS3: { credentials },
 			});
 			const delimiterOption = delimiter === '\t' ? ", delim = '\\t'" : '';
 			const sql = `SELECT * FROM read_csv_auto('s3://warehouse/analytics/${key.replaceAll("'", "''")}'${delimiterOption}, hive_partitioning = false) LIMIT 100;`;
-			await expect(runS3Query(config, transport, sql, method === 'ambient')).resolves.toEqual({
+			await expect(execute(sql)).resolves.toEqual({
 				columns: ['region', 'revenue'],
 				rows: [
 					['north', 12500.5],
@@ -959,22 +918,31 @@ describe('createDuckDBHttpSessionFactory', () => {
 				],
 				truncated: false,
 			});
+
 			expect(transport).toHaveBeenCalled();
+			expect(credentials).toHaveBeenCalledTimes(
+				method === 'ambient' ? transport.mock.calls.length : 0,
+			);
 			for (const [call] of transport.mock.calls) {
 				expect(decodeURIComponent(new URL(call.url).pathname)).toBe(`/warehouse/analytics/${key}`);
-				expect(call.headers?.authorization).toContain('Credential=AKIDEXAMPLE/');
+				if (method === 'anonymous') {
+					expect(call.headers).not.toHaveProperty('authorization');
+					expect(call.headers).not.toHaveProperty('x-amz-date');
+					expect(call.headers).not.toHaveProperty('x-amz-content-sha256');
+				} else {
+					expect(call.headers?.authorization).toContain(`Credential=${method.toUpperCase()}/`);
+				}
 			}
-			expect(JSON.stringify(transport.mock.calls)).not.toContain('secret-example');
+			expect(JSON.stringify(transport.mock.calls)).not.toMatch(/(?:static|ambient)-secret/);
 		},
 		30_000,
 	);
 
 	it.each([
-		['public-data/releases/data.csv', 'allowed', undefined],
 		['public-data/releases-old/data.csv', 'denied', 'broker_read_locations'],
 		['other-data/releases/data.csv', 'denied', 'broker_read_locations'],
-		['public-data/releases/forbidden.csv', 403, 'S3 could not serve'],
-		['public-data/releases/missing.csv', 404, 'S3 could not serve'],
+		['public-data/releases/forbidden.csv', 403, 'S3 could not serve this file (HTTP 403)'],
+		['public-data/releases/missing.csv', 404, 'S3 could not serve this file (HTTP 404)'],
 		['public-data/releases/throttled.csv', 429, 'S3 returned HTTP 429'],
 		['public-data/releases/unavailable.csv', 503, 'S3 returned HTTP 503'],
 		['public-data/releases/offline.csv', 'offline', 'could not reach S3'],
@@ -994,33 +962,16 @@ describe('createDuckDBHttpSessionFactory', () => {
 				auth: { method: 'anonymous' },
 				broker_read_locations: [{ bucket: 'public-data', prefix: 'releases' }],
 			});
-			const result = runS3Query(
-				config,
-				transport,
-				`SELECT value FROM read_csv_auto('s3://${path}')`,
-			);
-			if (message) {
-				const userError = outcome === 'denied' || outcome === 403 || outcome === 404;
-				await expect(result).rejects.toMatchObject({
-					name: userError ? 'DataQueryUserError' : 'Error',
-					message: expect.stringContaining(message),
-				});
-				if (outcome === 'denied') expect(transport).not.toHaveBeenCalled();
-				else expect(transport).toHaveBeenCalled();
-				return;
-			}
-			await expect(result).resolves.toEqual({
-				columns: ['value'],
-				rows: [['42']],
-				truncated: false,
+			const execute = await createS3Query(config, { transport, now: () => NOW });
+			const userError = outcome === 'denied' || outcome === 403 || outcome === 404;
+			await expect(
+				execute(`SELECT value FROM read_csv_auto('s3://${path}')`),
+			).rejects.toMatchObject({
+				name: userError ? 'DataQueryUserError' : 'Error',
+				message: expect.stringContaining(message),
 			});
-			expect(transport).toHaveBeenCalled();
-			for (const [call] of transport.mock.calls) {
-				expect(new URL(call.url).pathname).toBe('/public-data/releases/data.csv');
-				expect(call.headers).not.toHaveProperty('authorization');
-				expect(call.headers).not.toHaveProperty('x-amz-date');
-				expect(call.headers).not.toHaveProperty('x-amz-content-sha256');
-			}
+			if (outcome === 'denied') expect(transport).not.toHaveBeenCalled();
+			else expect(transport).toHaveBeenCalled();
 		},
 		30_000,
 	);

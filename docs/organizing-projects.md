@@ -77,6 +77,18 @@ Project membership and access policies determine which projects each user can se
 To grant access to a team, add its [IdP group](./auth.md#idp-groups) as a project member.
 To change access for users who are not members, set the project's [default access](./auth.md#default-access-for-non-members).
 
+## Copy notebook code to another project
+
+Open the notebook menu, choose **Copy to project…**, enter a name, and select a destination.
+You need viewer access to the source notebook and editor access in the destination project.
+For example, a team can give everyone viewer access to a project of starter notebooks and let people copy them into their own projects.
+
+The copy starts as an independent local notebook with the latest saved code from the entry file.
+It uses the destination defaults. Workspace files, Git connections, version history, jobs, and outputs stay in the original project.
+The copy retains notebook security labels, and the destination must preserve any source project restrictions.
+
+To copy a notebook within the same project, use **Duplicate**.
+
 ## Move a notebook to another project
 
 From the project page, open a notebook's menu and select **Move to project…**.

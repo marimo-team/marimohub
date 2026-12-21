@@ -3,7 +3,7 @@ import type { MessagePort } from 'node:worker_threads';
 import { resolveHttpBridge } from './httpBridge';
 import type { HttpBridgeRequestMessage } from './httpBridge';
 import { DUCKDB_EXTENSION_MANIFEST, DUCKDB_EXTENSION_ORIGIN } from './extensionManifest';
-import { createSyncXmlHttpRequest } from './syncXmlHttpRequest';
+import { createSyncXmlHttpRequest, guardedExtensionsAvailable } from './syncXmlHttpRequest';
 
 function setup() {
 	const requests: HttpBridgeRequestMessage[] = [];
@@ -120,6 +120,30 @@ describe('synchronous DuckDB XMLHttpRequest', () => {
 		);
 
 		expect(() => request.send(null)).toThrow('extension is not allowlisted');
+		expect(postMessage).not.toHaveBeenCalled();
+	});
+
+	it('only advertises guarded queries with a complete extension package', () => {
+		expect(guardedExtensionsAvailable()).toBe(true);
+		expect(
+			guardedExtensionsAvailable(() => {
+				throw new Error('missing asset');
+			}),
+		).toBe(false);
+		expect(guardedExtensionsAvailable(() => new Uint8Array())).toBe(false);
+	});
+
+	it('fails locally when the JSON asset is missing', () => {
+		const postMessage = vi.fn();
+		const XMLHttpRequest = createSyncXmlHttpRequest({
+			port: { postMessage } as unknown as MessagePort,
+			loadExtension: () => {
+				throw new Error('missing asset');
+			},
+		});
+		const request = new XMLHttpRequest();
+		request.open('GET', `${DUCKDB_EXTENSION_ORIGIN}${DUCKDB_EXTENSION_MANIFEST.json.file}`, false);
+		expect(() => request.send(null)).toThrow('missing asset');
 		expect(postMessage).not.toHaveBeenCalled();
 	});
 

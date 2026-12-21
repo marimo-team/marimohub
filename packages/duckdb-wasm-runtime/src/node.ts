@@ -44,6 +44,7 @@ export {
 	type IcebergHttpBrokerTransport,
 	type IcebergHttpBrokerTransportRequest,
 } from './icebergHttpBroker';
+export { guardedExtensionsAvailable } from './syncXmlHttpRequest';
 export { HTTP_BRIDGE_BODY_BYTES } from './httpBridge';
 export { DUCKLAKE_SPEC_VERSION } from './extensionManifest';
 
@@ -179,6 +180,8 @@ class WorkerRuntime implements DuckDBWasmRuntime {
 		private readonly metrics: Metrics = noopMetrics,
 	) {
 		this.worker = new Worker(resolveWorkerUrl(), {
+			// Worker threads otherwise inherit server credentials from process.env.
+			env: {},
 			resourceLimits: DUCKDB_WORKER_RESOURCE_LIMITS,
 		});
 		this.worker.on('message', (message: unknown) => this.onMessage(message));
@@ -328,7 +331,7 @@ class WorkerRuntime implements DuckDBWasmRuntime {
 				active.error =
 					response.status === 403 || response.status === 404
 						? new DataQueryUserError(
-								'S3 could not serve this file. Check the key and the integration’s S3 permissions.',
+								`S3 could not serve this file (HTTP ${response.status}). Check the key and the integration’s S3 permissions.`,
 							)
 						: new Error(`S3 returned HTTP ${response.status}.`);
 			}

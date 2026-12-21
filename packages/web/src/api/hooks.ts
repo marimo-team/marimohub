@@ -1623,6 +1623,28 @@ export function useDuplicateNotebook(projectId: string) {
 	);
 }
 
+export function useCopyNotebook(projectId: string) {
+	return useApiMutation(
+		({
+			notebookId,
+			destination,
+			title,
+		}: {
+			notebookId: string;
+			destination: string;
+			title: string;
+		}) =>
+			apiData(
+				apiClient.POST('/api/v1/projects/{pid}/notebooks/{nid}/copy', {
+					params: { path: { pid: projectId, nid: notebookId } },
+					body: { destination_project_id: destination, title },
+				}),
+			),
+		({ destination }) => [notebookKeys.list(destination), projectKeys.list()],
+		{ suppressErrorToast: true },
+	);
+}
+
 export function useCreateSyncedNotebook(projectId: string) {
 	const attempt = useRef<{ signature: string; key: string } | undefined>(undefined);
 	return useApiMutation(
