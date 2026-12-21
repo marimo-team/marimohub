@@ -124,6 +124,52 @@ describe('notebook templates', () => {
 		expect(await list(reader)).toEqual([]);
 	});
 
+	it('rejects a mixed edit and unauthorized template change atomically', async () => {
+		const { projects, reader, source, userId, path, notebook, notebooks } = await setup();
+		await projects.updateMemberRole(source.id, userId, 'editor', ACTOR);
+		await expectError(
+			await reader.request('PATCH', path, { title: 'Changed', is_template: true }),
+			403,
+		);
+		const { meta } = await notebooks.getNotebook(source.id, notebook.id);
+		expect(meta.title).toBe(notebook.title);
+		expect(meta.is_template).toBeFalsy();
+	});
+
+	it('rejects a deleted source and lost destination write access without creating a copy', async () => {
+		const { projects, reader, request, mark, userId, path, notebooks } = await setup();
+		const target = await projects.createProject({ name: 'Target', description: '' }, ACTOR);
+		await projects.addMember(target.id, { user_id: userId }, 'editor', ACTOR);
+		await mark(true);
+		const body = { title: 'Copy', destination_project_id: target.id, from_template: true };
+		await projects.updateMemberRole(target.id, userId, 'viewer', ACTOR);
+		await expectError(await reader.request('POST', `${path}/copy`, body), 403);
+		await projects.updateMemberRole(target.id, userId, 'editor', ACTOR);
+		await expectOk(await request('DELETE', path), 'notebooks.delete');
+		await expectError(await reader.request('POST', `${path}/copy`, body), 404);
+		expect(await notebooks.listNotebooks(target.id)).toEqual([]);
+	});
+
+	it('replays the original result after an edit and rejects key reuse with a different title', async () => {
+		const { request, reader, destination, mark, path, notebooks } = await setup();
+		await mark(true);
+		const body = { title: 'Draft', destination_project_id: destination.id, from_template: true };
+		const headers = { 'Idempotency-Key': 'retry-template' };
+		const copy = async () =>
+			expectOk(await reader.request('POST', `${path}/copy`, body, headers), 'notebooks.copy', 201);
+		const original = await copy();
+		await expectOk(await request('PATCH', path, { code: 'print(2)' }), 'notebooks.update');
+		expect(await copy()).toEqual(original);
+		await expectError(
+			await reader.request('POST', `${path}/copy`, { ...body, title: 'Other' }, headers),
+			422,
+		);
+		expect(await notebooks.listNotebooks(destination.id)).toHaveLength(1);
+		expect(await notebooks.getNotebookContent(destination.id, NotebookId.parse(original.id))).toBe(
+			'print(1)',
+		);
+	});
+
 	it('copies current code only, allows the same project and refuses a stale selection', async () => {
 		const { reader, request, notebooks, projects, path, source, destination, userId, mark } =
 			await setup();

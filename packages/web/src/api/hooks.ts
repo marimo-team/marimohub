@@ -50,6 +50,7 @@ import type {
 	JobUpdateBody,
 	NotebookDetail,
 	NotebookEntry,
+	NotebookTemplate,
 	ResolvedUser,
 	ProjectFederation,
 	ProjectDefaultRole,
@@ -1623,9 +1624,11 @@ export function useDuplicateNotebook(projectId: string) {
 	);
 }
 
-export function useNotebookTemplates(search: string) {
+export function useNotebookTemplates(search: string, enabled: boolean) {
 	return useInfiniteQuery({
 		queryKey: [...notebookKeys.templates(), search],
+		enabled,
+		staleTime: 0,
 		initialPageParam: null as string | null,
 		queryFn: ({ pageParam, signal }) =>
 			apiData(
@@ -1640,16 +1643,18 @@ export function useNotebookTemplates(search: string) {
 	});
 }
 
-export function useTemplatePreview(projectId: string, notebookId: string) {
+export function useTemplatePreview(template: NotebookTemplate | null) {
 	return useQuery({
-		queryKey: [...notebookKeys.templates(), 'preview', projectId, notebookId],
-		queryFn: ({ signal }) =>
-			apiData(
-				apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/content', {
-					params: { path: { pid: projectId, nid: notebookId } },
-					signal,
-				}),
-			),
+		queryKey: [...notebookKeys.templates(), 'preview', template?.project_id, template?.id],
+		queryFn: !template
+			? skipToken
+			: ({ signal }) =>
+					apiData(
+						apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/content', {
+							params: { path: { pid: template.project_id, nid: template.id } },
+							signal,
+						}),
+					),
 		throwOnError: false,
 		gcTime: 0,
 	});
@@ -1662,15 +1667,18 @@ export function useCopyNotebook(projectId: string) {
 			destination,
 			title,
 			fromTemplate,
+			idempotencyKey,
 		}: {
 			notebookId: string;
 			destination: string;
 			title: string;
 			fromTemplate?: boolean;
+			idempotencyKey?: string;
 		}) =>
 			apiData(
 				apiClient.POST('/api/v1/projects/{pid}/notebooks/{nid}/copy', {
 					params: { path: { pid: projectId, nid: notebookId } },
+					headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
 					body: { destination_project_id: destination, title, from_template: fromTemplate },
 				}),
 			),

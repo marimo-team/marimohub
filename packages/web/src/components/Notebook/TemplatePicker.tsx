@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ChevronRight, LayoutTemplate } from 'lucide-react';
-import { useNotebookTemplates, useTemplatePreview } from '@/api/hooks';
+import type { useTemplatePreview } from '@/api/hooks';
+import { useNotebookTemplates } from '@/api/hooks';
 import { Button, SearchField } from '@/components/ui';
 import { Callout } from '@/components/ui/Callout';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
@@ -18,10 +19,19 @@ function TemplateSummary({ template }: { template: NotebookTemplate }) {
 	);
 }
 
-function TemplatePreview({ template }: { template: NotebookTemplate }) {
-	const preview = useTemplatePreview(template.project_id, template.id);
+type Preview = ReturnType<typeof useTemplatePreview>;
+
+function TemplatePreview({ preview }: { preview: Preview }) {
 	if (preview.isPending) return <output>Loading preview…</output>;
-	if (preview.isError) return <Callout variant="error">{preview.error.message}</Callout>;
+	if (preview.isError)
+		return (
+			<Callout variant="error">
+				{preview.error.message}{' '}
+				<Button size="sm" onPress={() => void preview.refetch()}>
+					Retry preview
+				</Button>
+			</Callout>
+		);
 	return (
 		<pre
 			aria-label="Saved code preview"
@@ -35,18 +45,20 @@ function TemplatePreview({ template }: { template: NotebookTemplate }) {
 
 export function TemplatePicker({
 	selected,
+	preview,
 	onSelect,
 	error,
 	isPending,
 }: {
 	selected: NotebookTemplate | null;
+	preview: Preview;
 	onSelect: (template: NotebookTemplate | null) => void;
 	error: Error | null;
 	isPending: boolean;
 }) {
 	const [search, setSearch] = useState('');
 	const query = useDebouncedValue(search.trim());
-	const templates = useNotebookTemplates(query);
+	const templates = useNotebookTemplates(query, !selected);
 	const items = templates.data?.pages.flatMap((page) => page.items) ?? [];
 	if (selected)
 		return (
@@ -57,7 +69,7 @@ export function TemplatePicker({
 						Change template
 					</Button>
 				</div>
-				<TemplatePreview template={selected} />
+				<TemplatePreview preview={preview} />
 				<p className="text-xs text-muted-foreground">
 					Creates an independent notebook with the latest saved code and this project’s defaults.
 					Workspace files and history stay with the template.
@@ -76,9 +88,9 @@ export function TemplatePicker({
 					if (event.key === 'Enter') event.preventDefault();
 				}}
 			/>
-			{templates.isPending || query !== search.trim() ? (
+			{templates.isPending || templates.isRefetching || query !== search.trim() ? (
 				<output className="text-sm text-muted-foreground">Loading templates…</output>
-			) : templates.isError ? (
+			) : templates.isError && !templates.isFetchNextPageError ? (
 				<Callout variant="error">
 					Could not load templates.{' '}
 					<Button size="sm" onPress={() => void templates.refetch()}>
@@ -105,15 +117,24 @@ export function TemplatePicker({
 							<ChevronRight className="size-4 shrink-0 text-muted-foreground" />
 						</Button>
 					))}
-					{templates.hasNextPage && (
-						<Button
-							variant="ghost"
-							className="w-full"
-							onPress={() => void templates.fetchNextPage()}
-							isDisabled={templates.isFetchingNextPage}
-						>
-							{templates.isFetchingNextPage ? 'Loading…' : 'Load more templates'}
-						</Button>
+					{templates.isFetchNextPageError ? (
+						<Callout variant="error">
+							Could not load more templates.{' '}
+							<Button size="sm" onPress={() => void templates.fetchNextPage()}>
+								Retry
+							</Button>
+						</Callout>
+					) : (
+						templates.hasNextPage && (
+							<Button
+								variant="ghost"
+								className="w-full"
+								onPress={() => void templates.fetchNextPage()}
+								isDisabled={templates.isFetchingNextPage}
+							>
+								{templates.isFetchingNextPage ? 'Loading…' : 'Load more templates'}
+							</Button>
+						)
 					)}
 				</div>
 			)}

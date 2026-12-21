@@ -73,6 +73,7 @@ import {
 	projectSessionsQueryOptions,
 	useCreateNotebook,
 	useCopyNotebook,
+	useTemplatePreview,
 	useUpdateNotebook,
 	useDuplicateNotebook,
 	useDeleteNotebook,
@@ -181,6 +182,7 @@ function useProjectContent() {
 	});
 	const thumbnails = useProjectThumbnails(pid!, gallery);
 	const [templateMode, setTemplateMode] = useState(false);
+	const [inactiveName, setInactiveName] = useState('');
 	const [template, setTemplate] = useState<NotebookTemplate | null>(null);
 	const [uploadedCode, setUploadedCode] = useState<string | null>(null);
 	const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
@@ -215,6 +217,7 @@ function useProjectContent() {
 	] = useProjectContentQueries(pid!, filters);
 	const notebooksFetching = filtersPending || isFetching;
 	const createNotebook = useCreateNotebook(pid!);
+	const preview = useTemplatePreview(templateMode ? template : null);
 	const createFromTemplate = useCopyNotebook(template?.project_id ?? pid!);
 	const markTemplate = useUpdateNotebook(pid!);
 	const creatingNotebook = createNotebook.isPending || createFromTemplate.isPending;
@@ -311,12 +314,19 @@ function useProjectContent() {
 			const name = value.name.trim();
 			try {
 				if (templateMode) {
-					if (!template) return;
+					if (!template || !preview.isSuccess) return;
+					const previous = createFromTemplate.variables;
 					await createFromTemplate.mutateAsync({
 						notebookId: template.id,
 						destination: pid!,
 						title: name,
 						fromTemplate: true,
+						idempotencyKey:
+							previous?.title === name &&
+							previous.destination === pid &&
+							previous.notebookId === template.id
+								? previous.idempotencyKey
+								: crypto.randomUUID(),
 					});
 				} else {
 					await createNotebook.mutateAsync({
@@ -361,6 +371,7 @@ function useProjectContent() {
 
 	const closeCreateModal = () => {
 		setTemplateMode(false);
+		setInactiveName('');
 		setTemplate(null);
 		createFromTemplate.reset();
 		setUploadedCode(null);
@@ -920,7 +931,7 @@ function useProjectContent() {
 			<FormDialog
 				form={createNotebookForm}
 				isPending={creatingNotebook}
-				submitDisabled={templateMode && !template}
+				submitDisabled={templateMode && (!template || !preview.isSuccess)}
 				isOpen={uploadModal.isOpen}
 				onClose={closeCreateModal}
 				title="Create New Notebook"
@@ -941,7 +952,12 @@ function useProjectContent() {
 								templateMode === mode ? 'flex-1 bg-card text-foreground shadow-sm' : 'flex-1'
 							}
 							isDisabled={creatingNotebook}
-							onPress={() => setTemplateMode(mode)}
+							onPress={() => {
+								if (mode === templateMode) return;
+								setInactiveName(createNotebookForm.getFieldValue('name'));
+								createNotebookForm.setFieldValue('name', inactiveName);
+								setTemplateMode(mode);
+							}}
 						>
 							<Icon className="size-4" />
 							{label}
@@ -951,6 +967,7 @@ function useProjectContent() {
 				{templateMode && (
 					<TemplatePicker
 						selected={template}
+						preview={preview}
 						onSelect={(next) => {
 							createFromTemplate.reset();
 							const name = createNotebookForm.getFieldValue('name');
