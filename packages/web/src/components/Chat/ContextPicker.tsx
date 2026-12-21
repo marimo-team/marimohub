@@ -73,15 +73,15 @@ export function ContextPicker({
 		});
 	} else if (term) {
 		const matches = (name: string) => name.toLowerCase().includes(term);
+		const matchingGroups: ContextGroup[] = [];
 		const items: ContextItem[] = [];
-		const sources: ContextGroup[] = [];
 		for (const source of groups) {
-			if (renderGroup && matches(source.name)) sources.push(source);
+			if (renderGroup && matches(source.name)) matchingGroups.push(source);
 			for (const item of source.items) {
 				if (matches(item.name) || (item.description && matches(item.description))) items.push(item);
 			}
 		}
-		if (renderGroup) sections.push({ label: groupLabel, entries: sources });
+		if (renderGroup) sections.push({ label: groupLabel, entries: matchingGroups });
 		sections.push({ label: renderGroup ? 'Tools' : `Results · ${items.length}`, entries: items });
 	} else {
 		sections.push(
