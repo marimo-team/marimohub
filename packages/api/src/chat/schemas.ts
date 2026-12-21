@@ -1,5 +1,6 @@
 import { z } from '@hono/zod-openapi';
 import {
+	McpServerIdSchema,
 	ChatSkillPinsSchema,
 	ChatUploadsSchema,
 	CHAT_LIMITS,
@@ -8,6 +9,7 @@ import {
 import { NotebookId } from '@marimo-hub/core';
 
 export const CreateConversationBody = z.object({
+	exclude_mcp_server: McpServerIdSchema.optional(),
 	title: z.string().trim().min(1).max(120).optional(),
 });
 
@@ -32,13 +34,18 @@ export const StreamTurnBody = z.union([
 	z.strictObject({ resume: z.literal(true), acknowledge_uncertain: z.boolean().optional() }),
 ]);
 
-export const UpdateConversationBody = z.strictObject({
-	working_notebook: z
-		.string()
-		.regex(NotebookId.regex)
-		.transform(NotebookId.parse)
-		.nullable()
-		.openapi({ description: 'Notebook shown beside the conversation; null closes the pane.' }),
-});
+export const UpdateConversationBody = z.union([
+	z.strictObject({
+		mcp_server: z.strictObject({ id: McpServerIdSchema, excluded: z.boolean() }),
+	}),
+	z.strictObject({
+		working_notebook: z
+			.string()
+			.regex(NotebookId.regex)
+			.transform(NotebookId.parse)
+			.nullable()
+			.openapi({ description: 'Notebook shown beside the conversation; null closes the pane.' }),
+	}),
+]);
 
 export const PermissionDecisionBody = z.strictObject({ decision: PermissionDecisionSchema });

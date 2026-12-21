@@ -121,13 +121,14 @@ export function setup(
 		listFails?: boolean;
 		integrationResponse?: (request: Request) => Response | Promise<Response>;
 		projectRole?: () => string;
+		mcpResponse?: () => Response;
 		skillResponse?: (path: string) => Response | Promise<Response>;
 		detailResponse?: Promise<Response> | Response | ((cid: string) => Response | Promise<Response>);
 		conversations?: { id: string; title: string }[];
 		createResponse?: Promise<Response>;
 		streamResponse?: Promise<Response> | (() => Response | Promise<Response>);
 		reconnectResponse?: () => Response;
-		patchResponse?: () => Response;
+		patchResponse?: () => Response | Promise<Response>;
 		workingNotebook?: string;
 	} = {},
 ) {
@@ -198,6 +199,7 @@ export function setup(
 						jobs: { available: true },
 					}),
 				);
+			if (path.endsWith('/chat-mcp-servers') && options.mcpResponse) return options.mcpResponse();
 			if (path.includes('/chat-skills') && options.skillResponse)
 				return options.skillResponse(path);
 			if (path.endsWith('/chat-permissions')) return jsonOk({ grants: [] });

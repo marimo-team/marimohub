@@ -40,6 +40,7 @@ export interface ToolDefinition extends GatedTool {
 	connectRemote?(
 		signal: AbortSignal,
 		authorizeCall: ToolSession['authorizeCall'],
+		conversationId: string,
 	): Promise<ToolConnection>;
 	description: string;
 	inputSchema: Record<string, unknown>;
@@ -85,7 +86,11 @@ export interface ToolSession {
 	definitions: readonly ToolDefinition[];
 	readOnlyToolNames: ReadonlySet<string>;
 	state: ToolSessionState;
-	discoverExternal(signal: AbortSignal, skillToolCount: number): Promise<string[]>;
+	discoverExternal(
+		signal: AbortSignal,
+		skillToolCount: number,
+		conversationId: string,
+	): Promise<string[]>;
 	authorizeCall(signal: AbortSignal): Promise<ResolvedApiDeps>;
 	buildTools(input: BuildToolsInput): Record<string, RuntimeTool>;
 	close(): Promise<void>;
@@ -231,7 +236,7 @@ export async function openToolSession(
 			(deps.ai?.chat?.taskTimeoutSeconds ?? DEFAULT_CHAT_CONFIG.taskTimeoutSeconds) * 1000;
 		return {
 			definitions,
-			async discoverExternal(signal, skillToolCount) {
+			async discoverExternal(signal, skillToolCount, conversationId) {
 				const remote = await discoverChatServers(
 					deps,
 					project.id,
@@ -239,6 +244,7 @@ export async function openToolSession(
 					signal,
 					definitions,
 					skillToolCount,
+					{ mode: 'turn', cid: conversationId },
 				);
 				definitions.push(...remote.definitions);
 				return remote.warnings;
@@ -345,7 +351,15 @@ export async function openToolSession(
 						}
 						const callDeps = await authorizeCall(signal);
 						opening = definition.connectRemote
-							? definition.connectRemote(deadlineSignal(timeoutMs, signal), authorizeCall)
+							? definition.connectRemote(
+									deadlineSignal(timeoutMs, signal),
+									async (signal) => {
+										const current = await authorizeCall(signal);
+										await decision.revalidate?.(signal);
+										return current;
+									},
+									conversationId,
+								)
 							: connect(callDeps);
 						connection = await withAbortSignal(opening, signal);
 						signal.throwIfAborted();

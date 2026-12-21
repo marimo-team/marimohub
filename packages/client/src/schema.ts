@@ -1338,6 +1338,23 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	'/api/v1/projects/{pid}/chat-mcp-servers': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		/** Browse allowed MCP tools for a project or private conversation */
+		get: operations['conversations.listMcpServers'];
+		put?: never;
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	'/api/v1/projects/{pid}/chat-skills': {
 		parameters: {
 			query?: never;
@@ -1439,7 +1456,7 @@ export interface paths {
 		delete: operations['conversations.delete'];
 		options?: never;
 		head?: never;
-		/** Choose the notebook shown beside a conversation */
+		/** Choose a working notebook or change MCP server access for this conversation */
 		patch: operations['conversations.update'];
 		trace?: never;
 	};
@@ -4697,6 +4714,16 @@ export interface components {
 					| 'disabled'
 					| 'unknown';
 			}[];
+		};
+		ChatMcpServerSummary: {
+			id: string;
+			name: string;
+			/** @enum {string} */
+			scope: 'project' | 'org';
+			can_manage: boolean;
+			excluded: boolean;
+			tools: string[];
+			issue: string | null;
 		};
 		ChatSkillSummary: {
 			/** @description Stable for a skill name and source. Use this value for detail reads. */
@@ -15638,6 +15665,84 @@ export interface operations {
 			};
 		};
 	};
+	'conversations.listMcpServers': {
+		parameters: {
+			query?: {
+				cid?: string;
+			};
+			header?: never;
+			path: {
+				pid: string;
+			};
+			cookie?: never;
+		};
+		requestBody?: never;
+		responses: {
+			/** @description Chat MCP servers and available tool names */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data: {
+							can_create: boolean;
+							servers: components['schemas']['ChatMcpServerSummary'][];
+						};
+					};
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Service unavailable */
+			503: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
 	'conversations.listSkills': {
 		parameters: {
 			query?: never;
@@ -16025,6 +16130,7 @@ export interface operations {
 		requestBody: {
 			content: {
 				'application/json': {
+					exclude_mcp_server?: string;
 					title?: string;
 				};
 			};
@@ -16193,6 +16299,7 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
 						};
@@ -16441,6 +16548,7 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
 						};
@@ -16592,10 +16700,17 @@ export interface operations {
 		};
 		requestBody: {
 			content: {
-				'application/json': {
-					/** @description Notebook shown beside the conversation; null closes the pane. */
-					working_notebook: string | null;
-				};
+				'application/json':
+					| {
+							mcp_server: {
+								id: string;
+								excluded: boolean;
+							};
+					  }
+					| {
+							/** @description Notebook shown beside the conversation; null closes the pane. */
+							working_notebook: string | null;
+					  };
 			};
 		};
 		responses: {
@@ -16762,6 +16877,7 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
 						};
@@ -17037,6 +17153,7 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
 						};
@@ -17291,6 +17408,7 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
 						};
@@ -17775,6 +17893,7 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
 						};

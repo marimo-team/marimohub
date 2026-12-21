@@ -7,6 +7,7 @@ import {
 	TriangleAlert,
 	X,
 	Blocks,
+	Server,
 	ChevronRight,
 	ListPlus,
 	Notebook,
@@ -21,6 +22,20 @@ import { cn } from '@/lib/utils';
 import { useSkillAutocomplete } from './useSkillAutocomplete';
 import { AttachmentPreview } from './AttachmentPreview';
 
+const pickerOptions = [
+	{ id: 'skills', title: 'Skills', icon: Blocks },
+	{ id: 'mcp', title: 'MCP servers', icon: Server },
+].map(({ id, title, icon }) => ({
+	id,
+	icon,
+	label: (
+		<>
+			{title}
+			<ChevronRight className="ml-auto size-4 text-muted-foreground" aria-hidden />
+		</>
+	),
+}));
+
 export function ChatComposer({
 	home,
 	pid,
@@ -29,7 +44,7 @@ export function ChatComposer({
 	removeSkill,
 	onSelectSkill,
 	addContextRef,
-	onOpenSkills,
+	onOpenPicker,
 	attachments,
 	reading,
 	addFiles,
@@ -54,7 +69,7 @@ export function ChatComposer({
 	removeSkill: (ref: string) => void;
 	onSelectSkill: (skill: ChatSkillPin) => void;
 	addContextRef: RefObject<HTMLButtonElement | null>;
-	onOpenSkills: () => void;
+	onOpenPicker: (picker: 'skills' | 'mcp') => void;
 	attachments: DraftFile[];
 	reading: boolean;
 	addFiles: (files: File[]) => void;
@@ -218,16 +233,7 @@ export function ChatComposer({
 							icon={<Plus className="size-5" aria-hidden />}
 							triggerClassName="size-8 shrink-0 rounded-full max-md:size-11"
 							options={[
-								{
-									id: 'skills',
-									label: (
-										<>
-											Skills
-											<ChevronRight className="ml-auto size-4 text-muted-foreground" aria-hidden />
-										</>
-									),
-									icon: Blocks,
-								},
+								...pickerOptions,
 								{
 									id: 'notebook',
 									isDisabled: notebookDisabled,
@@ -236,7 +242,7 @@ export function ChatComposer({
 								},
 							]}
 							onAction={(id) => {
-								if (id === 'skills') onOpenSkills();
+								if (id === 'mcp' || id === 'skills') onOpenPicker(id);
 								if (id === 'notebook') onToggleNotebook();
 							}}
 						/>

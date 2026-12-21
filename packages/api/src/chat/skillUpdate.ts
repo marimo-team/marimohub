@@ -10,9 +10,9 @@ import {
 import { appendAudit } from '../log';
 import { withRequestMemo } from '../requestMemo';
 import { assertProjectActionOn } from '../shared';
-import { chatPrincipalDeadline } from './access';
+import { authorizeChatCatalog, chatPrincipalDeadline } from './access';
 import type { ConversationOperationContext } from './access';
-import { authorizeSkillCatalog, loadChatAgentContext } from './skills';
+import { loadChatAgentContext } from './skills';
 
 export type SkillUpdateContext = ConversationOperationContext & { cid: string };
 
@@ -33,7 +33,7 @@ const pending = new WeakSet<SkillUpdateProposal>();
 
 async function authorizeSkillUpdate(context: SkillUpdateContext) {
 	const deps = withRequestMemo(context.deps);
-	const project = await authorizeSkillCatalog({ ...context, deps });
+	const project = await authorizeChatCatalog({ ...context, deps });
 	await assertProjectActionOn(project, context.principal, 'integration.manage', deps);
 	context.signal?.throwIfAborted();
 }

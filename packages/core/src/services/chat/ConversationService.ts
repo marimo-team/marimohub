@@ -2,6 +2,7 @@ import { ChatUploadsSchema, decodeChatFile } from './attachments';
 import type { ChatUpload } from './attachments';
 import { ulid } from 'ulidx';
 import { z } from 'zod';
+import type { ProjectIntegrationsService } from '../integrations/contracts';
 import type { Bucket } from '../../ports/bucket';
 import type { NotebookId, ProjectId, UserId } from '../../ids';
 import { paths } from '../../paths';
@@ -19,6 +20,8 @@ import {
 import {
 	CHAT_LIMITS,
 	ConversationContinuationSchema,
+	McpServerIdSchema,
+	MAX_EXCLUDED_MCP_SERVERS,
 	ConversationIdSchema,
 	ConversationIndexSchema,
 	ConversationMessagePartSchema,
@@ -206,11 +209,11 @@ export class ConversationService {
 		pid: ProjectId,
 		owner: UserId,
 		id: string,
-		change: (head: StoredConversation) => void | false,
+		change: (head: StoredConversation) => void | false | Promise<void | false>,
 	): Promise<StoredConversation> {
 		return withCasRetry(this.bucket, async (cas) => {
 			const { key, body, conversation } = await this.read(pid, owner, id);
-			if (change(conversation) === false) return conversation;
+			if ((await change(conversation)) === false) return conversation;
 			const next = StoredConversationSchema.parse(conversation);
 			await cas.put(key, JSON.stringify(next), { onlyIfEtagMatches: body.etag });
 			return next;
@@ -277,7 +280,12 @@ export class ConversationService {
 		return ConversationSchema.parse((await this.read(pid, owner, id)).conversation);
 	}
 
-	async create(pid: ProjectId, owner: UserId, title?: string): Promise<Conversation> {
+	async create(
+		pid: ProjectId,
+		owner: UserId,
+		title?: string,
+		excludedServer?: string,
+	): Promise<Conversation> {
 		const trimmed = (title ?? DEFAULT_TITLE).trim();
 		if (trimmed.length === 0 || trimmed.length > 120)
 			throw new ValidationError('Title must contain 1–120 characters');
@@ -286,6 +294,7 @@ export class ConversationService {
 			schema_version: 1,
 			id: ulid(),
 			title: trimmed,
+			...(excludedServer && { excluded_mcp_servers: [McpServerIdSchema.parse(excludedServer)] }),
 			created_at: timestamp,
 			updated_at: timestamp,
 			messages: [],
@@ -439,6 +448,33 @@ export class ConversationService {
 				target.rejectedIds = target.rejectedIds.filter((item) => item !== id);
 			else return false;
 		});
+	}
+
+	async setMcpServerExcluded(
+		pid: ProjectId,
+		owner: UserId,
+		id: string,
+		serverId: string,
+		excluded: boolean,
+		integrations?: Pick<ProjectIntegrationsService, 'list'>,
+	): Promise<Conversation> {
+		return ConversationSchema.parse(
+			await this.mutate(pid, owner, id, async (head) => {
+				const ids = new Set(head.excluded_mcp_servers);
+				if (excluded === ids.has(serverId)) return false;
+				if (excluded) ids.add(serverId);
+				else ids.delete(serverId);
+				if (ids.size > MAX_EXCLUDED_MCP_SERVERS) {
+					// The active catalog omits disabled and shadowed servers whose exclusions must survive.
+					if (!integrations) throw new ValidationError('Too many excluded MCP servers');
+					const existing = new Set<string>((await integrations.list(pid)).map((entry) => entry.id));
+					if (!existing.has(serverId)) throw new NotFoundError('MCP server not found');
+					for (const id of ids) if (!existing.has(id)) ids.delete(id);
+				}
+				head.excluded_mcp_servers = ids.size > 0 ? [...ids] : undefined;
+				head.updated_at = new Date(this.now()).toISOString();
+			}),
+		);
 	}
 
 	async setWorkingNotebook(

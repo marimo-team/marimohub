@@ -17,6 +17,7 @@ import {
 	applySkillUpdate,
 	loadSkillReference,
 	runtimeSkillReferences,
+	skillToolCount,
 	withoutSkillMetadata,
 } from './skills';
 import { requireCapability } from './runtime';
@@ -330,9 +331,11 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		};
 		const skillCalls = new Set<string>();
 		if (runtime.capabilities.has('externalTools')) {
-			const skillToolCount =
-				Number(skills.size > 0) + Number(input.toolContext.skillUpdate !== undefined);
-			const warnings = await session.discoverExternal(turnSignal, skillToolCount);
+			const warnings = await session.discoverExternal(
+				turnSignal,
+				skillToolCount(skills, input.toolContext.skillUpdate !== undefined),
+				input.toolContext.conversationId,
+			);
 			if (warnings.length > 0) emitText(`${warnings.join('\n')}\n\n`);
 		}
 		const answerLimit = new AbortController();

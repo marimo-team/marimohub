@@ -1,9 +1,5 @@
-import {
-	IntegrationEditor,
-	INTEGRATION_NAME_RE,
-	SkillsEditor,
-	blocksIntegrationEditor,
-} from './IntegrationEditor';
+import { blocksIntegrationEditor, INTEGRATION_NAME_RE } from './integrationEditorUtils';
+import { IntegrationEditor, SkillsEditor } from './IntegrationEditor';
 import { hasInheritedSettings } from '@marimo-hub/core/ports/integrations';
 import {
 	IntegrationEditorGuard,
@@ -917,5 +913,61 @@ function CopyView({
 				</form>
 			)}
 		</div>
+	);
+}
+
+interface FocusedEditorProps {
+	scope: IntegrationsScope;
+	kind: string;
+	entryId?: string;
+	onClose: () => void;
+}
+
+export function FocusedIntegrationEditor(props: FocusedEditorProps) {
+	return (
+		<IntegrationEditorGuard>
+			<FocusedEditorDialog {...props} />
+		</IntegrationEditorGuard>
+	);
+}
+
+function FocusedEditorDialog({ scope, kind, entryId, onClose }: FocusedEditorProps) {
+	const guard = useIntegrationGuard();
+	const kinds = useIntegrationKindsQuery(true);
+	const entries = useIntegrationsQuery(scope, !!entryId);
+	const descriptor = kinds.data?.find((k) => k.kind === kind);
+	const entry = entries.data?.find(
+		(e) => e.id === entryId && e.kind === kind && (scope === 'org' || e.scope !== 'org'),
+	);
+	const close = () => {
+		guard.reset();
+		onClose();
+	};
+	const pending = kinds.isPending || (entryId && entries.isPending);
+	const unavailable =
+		blocksIntegrationEditor(kinds) ||
+		!descriptor ||
+		(entryId && (blocksIntegrationEditor(entries) || !entry));
+	return (
+		<DialogModal
+			isOpen
+			title={
+				entryId
+					? `Edit ${entry?.name ?? 'integration'}`
+					: `Add ${descriptor?.title ?? 'integration'}`
+			}
+			width="xl"
+			onClose={() => guard.requestLeave(close)}
+		>
+			{pending ? (
+				<Skeleton className="h-24" />
+			) : unavailable ? (
+				<p role="alert">This integration is unavailable.</p>
+			) : (
+				<div className="text-sm">
+					<IntegrationEditor scope={scope} kind={descriptor} entry={entry} onDone={close} />
+				</div>
+			)}
+		</DialogModal>
 	);
 }

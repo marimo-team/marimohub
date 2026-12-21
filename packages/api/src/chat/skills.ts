@@ -21,8 +21,8 @@ import {
 } from '@marimo-hub/core/errors';
 import { sha256Hex } from '@marimo-hub/core/sha256';
 import { withRequestMemo } from '../requestMemo';
-import { assertProjectActionOn, authorizationService, canDeploymentAction } from '../shared';
-import { authorizeConversation } from './access';
+import { authorizationService, canDeploymentAction } from '../shared';
+import { chatIntegrationManagement, authorizeChatCatalog, authorizeConversation } from './access';
 import type { ConversationOperationContext } from './access';
 import type { SkillReference, SkillSelection } from './runtime';
 import { redactPreviewText } from './toolPreview';
@@ -42,12 +42,6 @@ export async function loadChatAgentContext({
 		if (error instanceof ValidationError) throw new ValidationError('Invalid chat agent context');
 		throw new UnavailableError('Chat agent context is unavailable', { cause: error });
 	}
-}
-
-export async function authorizeSkillCatalog(input: ConversationOperationContext) {
-	const project = await authorizeConversation(input);
-	await assertProjectActionOn(project, input.principal, 'integration.read', input.deps);
-	return project;
 }
 
 export async function canReadSkillCatalog(input: ConversationOperationContext) {
@@ -82,25 +76,20 @@ async function chatSkillRevision(skill: IntegrationSkill | DeploymentSkill) {
 async function authorizedSkills(input: ConversationOperationContext) {
 	const { principal } = input;
 	let deps = input.deps;
-	let project = await authorizeSkillCatalog(input);
+	let project = await authorizeChatCatalog(input);
 	const context = await loadChatAgentContext(input);
 	if (context) {
 		// The original memo may still hold clearance revoked during integration reads.
 		deps = withRequestMemo(deps);
-		project = await authorizeSkillCatalog({ ...input, deps });
+		project = await authorizeChatCatalog({ ...input, deps });
 	}
-	const [manage, manageOrg, admin] = await Promise.all([
-		authorizationService(deps).authorize(principal, 'integration.manage', {
-			kind: 'project',
-			project,
-		}),
-		deps.orgIntegrations !== undefined &&
-			canDeploymentAction(principal, 'org-integration.manage', deps),
+	const [manage, admin] = await Promise.all([
+		chatIntegrationManagement(deps, principal, project),
 		canDeploymentAction(principal, 'admin.access', deps),
 	]);
 	const access = {
-		project: { can_read: true, can_manage: manage.allowed },
-		org: { can_read: manage.allowed || manageOrg, can_manage: manageOrg },
+		project: { can_read: true, can_manage: manage.project },
+		org: { can_read: manage.project || manage.org, can_manage: manage.org },
 		deployment: { can_read: admin, can_manage: false },
 	};
 	const skills = resolveChatSkills(context?.skills, deps.deploymentSkills);
@@ -114,7 +103,7 @@ async function authorizedSkills(input: ConversationOperationContext) {
 			ref: chatSkillRef(skill),
 			access: {
 				...access[scope],
-				chat_writable: manage.allowed && integration?.allowSkillUpdatesFromChat === true,
+				chat_writable: manage.project && integration?.allowSkillUpdatesFromChat === true,
 			},
 		};
 	});
@@ -162,6 +151,11 @@ export function applySkillUpdate(
 				: {}),
 		});
 	}
+}
+
+export function skillToolCount(skills: ReturnType<typeof resolveChatSkills>, canUpdate: boolean) {
+	// Bundle references use the same loader as SKILL.md.
+	return Number(skills.size > 0) + Number(canUpdate);
 }
 
 export async function runtimeSkillReferences(

@@ -1,3 +1,5 @@
+import { UnavailableError } from '@marimo-hub/core/errors';
+import { ConversationService } from '@marimo-hub/core/chat';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -12,6 +14,40 @@ import { createChatMcpClient, describeMcpTool } from './mcpClient';
 const MAX_SERVERS = 16;
 const MAX_PROVIDER_TOOLS = 128;
 
+async function exclusions(
+	deps: ResolvedApiDeps,
+	pid: ProjectId,
+	principal: AuthenticatedPrincipal,
+	cid: string | undefined,
+	signal?: AbortSignal,
+) {
+	if (!cid) return new Set<string>();
+	const chat = await withAbortSignal(
+		new ConversationService(deps.bucket).get(pid, principal.id, cid),
+		signal,
+	);
+	return new Set(chat.excluded_mcp_servers);
+}
+
+async function openIncludedServer(
+	deps: ResolvedApiDeps,
+	server: ChatMcpServer,
+	pid: ProjectId,
+	principal: AuthenticatedPrincipal,
+	cid: string | undefined,
+	signal: AbortSignal,
+) {
+	const assertIncluded = async () => {
+		if ((await exclusions(deps, pid, principal, cid, signal)).has(server.id))
+			throw new Error('Server excluded');
+	};
+	// A queued server can be excluded before its worker starts or while secrets resolve.
+	await assertIncluded();
+	const config = await withAbortSignal(server.open(deps.policy?.chatMcpEndpoints ?? []), signal);
+	await assertIncluded();
+	return { config, assertIncluded };
+}
+
 export async function discoverChatServers(
 	deps: ResolvedApiDeps,
 	pid: ProjectId,
@@ -19,11 +55,23 @@ export async function discoverChatServers(
 	signal: AbortSignal,
 	existing: readonly ToolDefinition[],
 	skillToolCount: number,
+	options: { mode: 'turn'; cid: string } | { mode: 'browse'; cid?: string; supported: boolean },
 ) {
+	const catalog: {
+		id: string;
+		name: string;
+		scope: 'project' | 'org';
+		excluded: boolean;
+		tools: string[];
+		issue: string | null;
+	}[] = [];
 	const definitions: ToolDefinition[] = [];
 	const warnings: string[] = [];
 	signal.throwIfAborted();
-	if (!deps.policy?.chatMcpEndpoints?.length) return { definitions, warnings };
+	const enabled = !!deps.policy?.chatMcpEndpoints?.length;
+	const browse = options.mode === 'browse';
+	const supported = !browse || options.supported;
+	if (!enabled && !browse) return { definitions, warnings, catalog };
 	let servers: ChatMcpServer[];
 	try {
 		servers =
@@ -31,24 +79,44 @@ export async function discoverChatServers(
 			[];
 	} catch {
 		signal.throwIfAborted();
+		if (browse) throw new UnavailableError('MCP servers are unavailable');
 		return {
+			catalog,
 			definitions,
 			warnings: ['External MCP server settings could not be loaded for this turn.'],
 		};
 	}
-	const catalogs = await mapWithConcurrency(servers.slice(0, MAX_SERVERS), 4, async (server) => {
+	const excluded = await exclusions(deps, pid, principal, options.cid, signal);
+	const active = servers.filter((server) => !excluded.has(server.id));
+	const selected = enabled && supported ? active.slice(0, MAX_SERVERS) : [];
+	const discovered = await mapWithConcurrency(selected, 4, async (server) => {
 		const deadline = deadlineSignal(5000, signal);
 		try {
-			const tools = await discoverServer(deps, server, pid, principal, deadline);
+			const tools = await discoverServer(deps, server, pid, principal, options.cid, deadline);
 			return { server, tools };
 		} catch {
 			signal.throwIfAborted();
 			return { server, tools: undefined };
 		}
 	});
+	// A slow peer can outlive another server's configuration or the chat's selection.
+	const catalogs = await mapWithConcurrency(discovered, 4, async (result) => {
+		if (!result.tools) return result;
+		try {
+			await withAbortSignal(result.server.assertCurrent(), signal);
+			return result;
+		} catch {
+			signal.throwIfAborted();
+			return { server: result.server, tools: undefined };
+		}
+	});
+	const latest =
+		selected.length > 0 ? await exclusions(deps, pid, principal, options.cid, signal) : excluded;
+	const availability = new Map<string, { tools: string[]; issue: string | null }>();
 	const names = new Set(existing.map(({ name }) => name));
 	let catalogSize = 0;
 	for (const { server, tools } of catalogs) {
+		if (latest.has(server.id)) continue;
 		const available = Math.max(0, MAX_PROVIDER_TOOLS - names.size - skillToolCount);
 		const admitted = tools?.slice(0, available) ?? [];
 		const size = JSON.stringify(admitted).length;
@@ -58,20 +126,46 @@ export async function discoverChatServers(
 			admitted.some(({ name }) => names.has(name)) ||
 			new Set(admitted.map(({ name }) => name)).size !== admitted.length
 		) {
+			if (browse)
+				availability.set(server.id, {
+					tools: [],
+					issue: 'Tools unavailable. Check the server configuration or try again.',
+				});
 			warnings.push(`Tools from MCP server ${server.name} are unavailable for this turn.`);
 			continue;
 		}
-		if (admitted.length < tools.length)
+		const omitted = tools.length - admitted.length;
+		if (omitted > 0)
 			warnings.push(
-				`Omitted ${tools.length - admitted.length} tools from MCP server ${server.name} because the chat tool catalog is full.`,
+				`Omitted ${omitted} tools from MCP server ${server.name} because the chat tool catalog is full.`,
 			);
+		if (browse) {
+			let issue = null;
+			if (omitted > 0) issue = 'Some tools were omitted because the chat tool limit was reached.';
+			else if (admitted.length === 0) issue = 'No allowed tools are available.';
+			availability.set(server.id, { tools: admitted.map((tool) => tool.external!.tool), issue });
+		}
 		definitions.push(...admitted);
 		for (const tool of admitted) names.add(tool.name);
 		catalogSize += size;
 	}
-	if (servers.length > MAX_SERVERS)
+	if (active.length > MAX_SERVERS)
 		warnings.push(`Project chat supports up to ${MAX_SERVERS} external MCP servers per turn.`);
-	return { definitions, warnings };
+	if (browse) {
+		for (const { id, name, scope } of servers) {
+			const listed = availability.get(id);
+			const off = latest.has(id);
+			let issue = listed?.issue ?? null;
+			if (!off && !listed) {
+				if (!supported) issue = 'This chat runtime does not support MCP tools.';
+				else if (!enabled) issue = 'MCP endpoints are unavailable.';
+				else if (excluded.has(id)) issue = 'Refresh to discover tools.';
+				else issue = 'Server limit reached.';
+			}
+			catalog.push({ id, name, scope, excluded: off, tools: listed?.tools ?? [], issue });
+		}
+	}
+	return { definitions, warnings, catalog };
 }
 
 async function discoverServer(
@@ -79,9 +173,10 @@ async function discoverServer(
 	server: ChatMcpServer,
 	pid: ProjectId,
 	principal: AuthenticatedPrincipal,
+	cid: string | undefined,
 	signal: AbortSignal,
 ) {
-	const config = await withAbortSignal(server.open(deps.policy?.chatMcpEndpoints ?? []), signal);
+	const { config } = await openIncludedServer(deps, server, pid, principal, cid, signal);
 	if (!config.allowed_tools?.length) return [];
 	if (config.send_user_identity && !deps.wif) throw new Error('Identity unavailable');
 	const listing = await connect(deps, config, signal);
@@ -124,16 +219,29 @@ async function remoteDefinition(
 			key: `${server.id}:${server.revision}`,
 			tool: tool.name,
 		},
-		async connectRemote(callSignal, authorizeCall) {
-			const current = await withAbortSignal(
-				server.open(deps.policy?.chatMcpEndpoints ?? []),
+		async consentCurrent(cid, signal) {
+			try {
+				await withAbortSignal(server.assertCurrent(), signal);
+				return !(await exclusions(deps, pid, principal, cid, signal)).has(server.id);
+			} catch {
+				signal?.throwIfAborted();
+				return false;
+			}
+		},
+		async connectRemote(callSignal, authorizeCall, conversationId) {
+			const { config: current, assertIncluded } = await openIncludedServer(
+				deps,
+				server,
+				pid,
+				principal,
+				conversationId,
 				callSignal,
 			);
 			if (!current.allowed_tools?.some(({ name }) => name === tool.name))
 				throw new Error('Tool unavailable');
 			const reauthorize = () =>
 				withAbortSignal(
-					Promise.all([server.assertCurrent(), authorizeCall(callSignal)]),
+					Promise.all([server.assertCurrent(), authorizeCall(callSignal), assertIncluded()]),
 					callSignal,
 				);
 			let assertion: string | undefined;

@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { ChatAttachmentSchema, CHAT_FILE_COUNT } from './attachments';
 import { skillUpdateInput } from '../integrations/skillUpdate';
 import { AGENT_SKILL_NAME, MAX_AGENT_SKILL_BYTES } from '../integrations/agentSkill';
-import { NotebookId } from '../../ids';
+import { MAX_INTEGRATIONS_PER_SCOPE } from '../../schema';
+import { IntegrationId, NotebookId } from '../../ids';
 
 import { CHAT_LIMITS } from './limits';
 export { CHAT_LIMITS } from './limits';
@@ -224,6 +225,8 @@ export const ConversationPendingSchema = z.object({
 	stop_requested: z.boolean().optional(),
 });
 
+export const MAX_EXCLUDED_MCP_SERVERS = 2 * MAX_INTEGRATIONS_PER_SCOPE;
+export const McpServerIdSchema = z.string().regex(IntegrationId.regex);
 export const ConversationSchema = z.object({
 	schema_version: z.literal(1),
 	id: ConversationIdSchema,
@@ -240,12 +243,14 @@ export const ConversationSchema = z.object({
 	pending: ConversationPendingSchema.optional(),
 	last_error: z.string().max(400).optional(),
 	continuation: ConversationContinuationSchema.optional(),
+	excluded_mcp_servers: z.array(McpServerIdSchema).max(MAX_EXCLUDED_MCP_SERVERS).optional(),
 	/** The notebook shown beside this conversation, when one is open. */
 	working_notebook: z.string().regex(NotebookId.regex).transform(NotebookId.parse).optional(),
 });
 export type Conversation = z.infer<typeof ConversationSchema>;
 
 export const ConversationSummarySchema = ConversationSchema.omit({
+	excluded_mcp_servers: true,
 	messages: true,
 	continuation: true,
 }).extend({

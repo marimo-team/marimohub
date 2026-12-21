@@ -6307,6 +6307,12 @@ components:
             - task
             - observations
             - unresolved_calls
+        excluded_mcp_servers:
+          maxItems: 1000
+          type: array
+          items:
+            type: string
+            pattern: ^intg-[0-9a-z]{16}$
         working_notebook:
           type: string
           pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$

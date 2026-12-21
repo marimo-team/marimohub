@@ -1,3 +1,4 @@
+import { blocksIntegrationEditor, INTEGRATION_NAME_RE } from './integrationEditorUtils';
 import { asRecord } from '@marimo-hub/core/validation';
 import { useIntegrationDirty } from './IntegrationEditorGuard';
 import { FormErrorSummary } from '@/components/form/schema-form/FormErrorSummary';
@@ -44,25 +45,9 @@ import type { JsonSchemaNode, UiHints } from '@/components/form/schema-form';
 
 export const SkillsEditor = lazy(() => import('@/components/Skills/SkillsEditor'));
 
-// Mirrors the server's `assertValidIntegrationName` for instant feedback.
-export const INTEGRATION_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
-
 function exportsAmbientEnv(schema: JsonSchemaNode, config: Record<string, unknown>): boolean {
 	const property = schema.properties?.ambient_env;
 	return property !== undefined && (config.ambient_env ?? property.default) === true;
-}
-
-export function blocksIntegrationEditor(query: {
-	isError: boolean;
-	isRefetchError: boolean;
-	error: unknown;
-}) {
-	if (!query.isRefetchError) return query.isError;
-	const { error } = query;
-	return !(
-		error instanceof TypeError ||
-		(error instanceof ApiRequestError && (error.status === undefined || error.status >= 500))
-	);
 }
 
 export type SkillAction =
@@ -222,7 +207,7 @@ function EditorForm({
 	const status = saveError instanceof ApiRequestError ? saveError.status : undefined;
 	const conflict = status === 412;
 	const saveDisabled =
-		isPending || conflict || checking || (!!skillMode && (!dirty || (!editing && !hasSkills)));
+		conflict || checking || (!!skillMode && (!dirty || (!editing && !hasSkills)));
 	const checkAccess = async () => {
 		if (!skillMode) return;
 		const allowed = await skillMode.checkAccess();
@@ -383,7 +368,7 @@ function EditorForm({
 			className="flex flex-col gap-4"
 			onSubmit={(e) => {
 				e.preventDefault();
-				if (saveDisabled) return;
+				if (isPending || saveDisabled) return;
 				setSaving(true);
 				void submit().finally(() => setSaving(false));
 			}}
@@ -511,7 +496,7 @@ function EditorForm({
 						{testIntegration.isPending ? 'Testing…' : 'Test connection'}
 					</Button>
 				)}
-				<Button type="submit" variant="primary" isDisabled={saveDisabled}>
+				<Button type="submit" variant="primary" isPending={isPending} isDisabled={saveDisabled}>
 					{isPending
 						? 'Saving…'
 						: skillMode

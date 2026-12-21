@@ -1463,7 +1463,10 @@ If traces are missing, check the endpoint allowlist, credentials, routing fields
 ## MCP server
 
 Add the exact HTTPS URL of the Streamable HTTP endpoint to `MARIMOHUB_CHAT_MCP_ENDPOINTS`.
-Create an **MCP server** integration at organization or project scope. If the server requires a bearer token, set `bearer_token`.
+Create an **MCP server** integration at organization or project scope. Project managers
+can also use **+ → MCP servers → Add server** in chat. Set `bearer_token` if required.
+List each permitted tool in `allowed_tools`. An empty or omitted list exposes no tools.
+Chat never installs local commands or plugins.
 
 An integration named `wandb` maps the server's `list_artifacts` tool to `mcp__wandb__list_artifacts`.
 
@@ -1474,12 +1477,14 @@ An integration named `wandb` maps the server's `list_artifacts` tool to `mcp__wa
 }
 ```
 
-Chat discovers up to 16 active servers per turn and accepts up to 64 tool names per server.
-An omitted or empty allowlist exposes no tools. Chat admits up to 128 tools in total,
-including hub and skill tools, and reports how many it omitted. If adding a
-server would cause a name collision or take the combined external tool definitions over
-48,000 UTF-16 code units of serialized JSON, chat skips that server and displays a warning.
-See [project chat](./ai.md#project-chat) for consent rules.
+After applying [conversation exclusions](./ai.md#mcp-servers-in-chat), chat discovers
+up to 16 enabled servers per turn and accepts up to 64 tool names per server.
+The 128-tool limit includes Hub tools, the attachment loader and any available
+skill tools. The skill loader also reads bundle references. Proposing an update
+uses a separate tool.
+Chat reports how many tools it omitted. It skips a server with a warning if tool
+names collide or the combined external tool definitions exceed 48,000 UTF-16
+code units of serialized JSON.
 
 Enable **Send user identity** to include a 60-second RS256 token in
 `X-MarimoHub-User-Assertion` on approved calls. Discovery uses only the shared credential.
