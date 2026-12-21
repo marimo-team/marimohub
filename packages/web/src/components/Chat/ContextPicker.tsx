@@ -69,11 +69,15 @@ export function ContextPicker({
 		});
 	} else if (term) {
 		const matches = (name: string) => name.toLowerCase().includes(term);
-		const items = groups
-			.flatMap((g) => g.items)
-			.filter((item) => matches(item.name) || (item.description && matches(item.description)));
-		if (renderGroup)
-			sections.push({ label: groupLabel, entries: groups.filter((g) => matches(g.name)) });
+		const matchingGroups: ContextGroup[] = [];
+		const items: ContextItem[] = [];
+		for (const source of groups) {
+			if (renderGroup && matches(source.name)) matchingGroups.push(source);
+			for (const item of source.items) {
+				if (matches(item.name) || (item.description && matches(item.description))) items.push(item);
+			}
+		}
+		if (renderGroup) sections.push({ label: groupLabel, entries: matchingGroups });
 		sections.push({ label: renderGroup ? 'Tools' : `Results · ${items.length}`, entries: items });
 	} else {
 		sections.push(
