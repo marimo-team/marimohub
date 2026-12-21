@@ -95,11 +95,7 @@ describe('ChatPage', () => {
 						: options.streamResponse(),
 			});
 			await startTurn(user);
-			for (const pin of pins) {
-				await user.type(textbox(), `/${pin.name}`);
-				await screen.findByRole('option', { name: new RegExp(pin.name) });
-				await user.keyboard('{Enter}');
-			}
+			for (const pin of pins) await selectSkill(user, pin.name);
 			await user.type(textbox(), 'Review this{Enter}Newer draft');
 			const queued = screen.getByRole('region', { name: 'Queued messages' });
 			expect(within(queued).getByText('/audit /quality')).toBeVisible();
@@ -122,11 +118,43 @@ describe('ChatPage', () => {
 		const skillResponse = () =>
 			jsonOk({ skills: [{ ...pin, access: { can_read: false }, source: { kind: 'deployment' } }] });
 
-		async function sendPinned(user: ReturnType<typeof setupUser>) {
+		const salesFile = { name: 'sales.csv', mediaType: 'text/csv', data: btoa('a,b') };
+		async function attachSales(user: ReturnType<typeof setupUser>) {
+			await user.upload(
+				screen.getByLabelText('Choose attachments'),
+				new File(['a,b'], salesFile.name, { type: salesFile.mediaType }),
+			);
+			await screen.findByRole('button', { name: 'Remove sales.csv' });
+		}
+		async function selectSkill(user: ReturnType<typeof setupUser>, name: string) {
+			await user.type(textbox(), `/${name}`);
+			await screen.findByRole('option', { name: new RegExp(name) });
+			await user.keyboard('{Enter}');
+		}
+		async function sendPinned(user: ReturnType<typeof setupUser>, name = pin.name) {
 			await screen.findByText('Persisted project findings');
-			await user.type(textbox(), '/setup');
-			await screen.findByRole('option', { name: /setup/ });
-			await user.keyboard(`{Enter}${task}{Enter}`);
+			await selectSkill(user, name);
+			await user.keyboard(`${task}{Enter}`);
+		}
+
+		const unavailableChunks = [
+			{ type: 'start', messageId: 'issue' },
+			{ type: 'message-metadata', messageMetadata: { created_at: record.created_at } },
+			{ type: 'error', errorText: 'A selected skill is unavailable.' },
+		];
+		function rejectedSelection(selected: typeof pin, id = 'issue') {
+			return [
+				{ ...request, metadata: { ...request.metadata, requested_skills: [selected] } },
+				{
+					id,
+					role: 'assistant',
+					parts: [],
+					metadata: {
+						created_at: record.created_at,
+						skill_issue: { reason: 'unavailable', names: [selected.name] },
+					},
+				},
+			];
 		}
 
 		it.each(['', 'Newer draft'])(
@@ -145,11 +173,7 @@ describe('ChatPage', () => {
 					},
 				});
 				await startTurn(user);
-				await user.upload(
-					screen.getByLabelText('Choose attachments'),
-					new File(['a,b'], 'sales.csv', { type: 'text/csv' }),
-				);
-				await screen.findByRole('button', { name: 'Remove sales.csv' });
+				await attachSales(user);
 				await sendPinned(user);
 				if (newer) await user.type(textbox(), newer);
 				await act(async () => hold.resolve());
@@ -173,7 +197,7 @@ describe('ChatPage', () => {
 					expect(streamWrites(writes)[2]?.body).toEqual({
 						content: task,
 						selections: { skills: [pin] },
-						attachments: [{ name: 'sales.csv', mediaType: 'text/csv', data: btoa('a,b') }],
+						attachments: [salesFile],
 					}),
 				);
 			},
@@ -202,42 +226,174 @@ describe('ChatPage', () => {
 			expect(streamWrites(writes)).toHaveLength(1);
 		});
 
-		it('restores the draft only after the saved reply confirms a skill rejection', async () => {
-			const refreshed = deferred<Response>();
-			let sent = false;
-			const { user } = setup({
-				route: saved,
-				skillResponse,
-				detailResponse: () => (sent ? refreshed.promise : jsonOk({ conversation: record })),
-				streamResponse: () => {
-					sent = true;
-					return uiStream([
-						{ type: 'start', messageId: 'issue' },
-						{ type: 'message-metadata', messageMetadata: { created_at: record.created_at } },
-						{ type: 'error', errorText: 'A selected skill is unavailable.' },
-					]);
-				},
-			});
-			await sendPinned(user);
-			await screen.findByText('A selected skill is unavailable.');
-			expect(textbox()).toHaveValue('');
-			const reply = {
-				id: 'issue',
-				role: 'assistant',
-				parts: [],
-				metadata: {
-					created_at: record.created_at,
-					skill_issue: { reason: 'unavailable', names: [pin.name] },
+		it('preserves a queued sibling skill and its file when approval invalidates the pin', async () => {
+			const hold = deferred<void>();
+			const sibling = { name: 'audit', ref: 'project:source:audit', revision: '2' };
+			const tool = { toolCallId: 'write', dynamic: true };
+			const permission = {
+				type: 'data-permission',
+				id: 'permission',
+				data: {
+					id: 'permission',
+					tool_call_id: tool.toolCallId,
+					kind: 'skill_update',
+					status: 'open',
+					action: 'Update skill review',
+					details: [],
+					can_remember: false,
+					expires_at: '2099-01-01T00:00:00Z',
+					scope: { key: 'propose_skill_update', label: 'this project' },
+					skill_review: {
+						review_id: 'proposal',
+						source_name: 'Team',
+						integration_id: 'source',
+						skill_name: 'review',
+						expected_revision: '2',
+						previous_content: 'Old',
+						content: 'New',
+						reason: 'Clarify',
+					},
 				},
 			};
-			const conversation = { ...record, messages: [...record.messages, request, reply] };
-			await act(async () => refreshed.resolve(jsonOk({ conversation })));
-			await waitFor(() => expect(textbox()).toHaveValue(task));
-			expect(
-				await screen.findByRole('button', { name: 'Remove skill setup (changed or unavailable)' }),
-			).toBeVisible();
+			const approved = {
+				...permission,
+				data: { ...permission.data, status: 'allowed', saved_revision: '3' },
+			};
+			let current = record;
+			let attempts = 0;
+			const { user, writes } = setup({
+				route: saved,
+				detailResponse: () => jsonOk({ conversation: current }),
+				skillResponse: () =>
+					jsonOk({
+						skills: [
+							{
+								...sibling,
+								revision: current === record ? '2' : '3',
+								source: { kind: 'agent_context', id: 'source', name: 'Team' },
+								access: { can_read: true },
+							},
+						],
+					}),
+				streamResponse: () => {
+					if (++attempts === 1)
+						return uiStream(
+							[
+								{ type: 'start', messageId: 'reply-1' },
+								{
+									type: 'tool-input-available',
+									...tool,
+									toolName: 'propose_skill_update',
+									input: '{}',
+								},
+								permission,
+							],
+							{
+								hold: hold.promise,
+								rest: [
+									approved,
+									{ type: 'tool-output-available', ...tool, output: 'Saved' },
+									{ type: 'finish' },
+								],
+								onDone: () => {
+									current = completed;
+								},
+							},
+						);
+					if (attempts > 2) return uiStream(secondChunks);
+					current = {
+						...completed,
+						messages: [...completed.messages, ...rejectedSelection(sibling)],
+					};
+					return uiStream(unavailableChunks);
+				},
+			});
+			await startTurn(user);
+			const approve = await screen.findByRole('button', { name: 'Approve update' });
+			await attachSales(user);
+			await sendPinned(user, sibling.name);
+			await user.type(textbox(), 'Newer draft');
+			await user.click(approve);
+			await waitFor(() =>
+				expect(writes.at(-1)?.body).toEqual({
+					decision: { action: 'approve', review_id: 'proposal' },
+				}),
+			);
+			await act(async () => hold.resolve());
+			const restore = await screen.findByRole('button', { name: 'Restore draft' });
+			expect(restore).toBeDisabled();
+			expect(textbox()).toHaveValue('Newer draft');
 			expect(screen.queryByRole('button', { name: 'Retry message' })).not.toBeInTheDocument();
+			await user.clear(textbox());
+			await user.click(restore);
+			expect(textbox()).toHaveValue(task);
+			expect(screen.getByRole('button', { name: 'Remove sales.csv' })).toBeVisible();
+			const stale = screen.getByRole('button', {
+				name: 'Remove skill audit (changed or unavailable)',
+			});
+			expect(streamWrites(writes)).toHaveLength(2);
+			await user.click(stale);
+			await user.type(textbox(), ' ');
+			await selectSkill(user, sibling.name);
+			await user.keyboard('{Enter}');
+			const body = {
+				content: task,
+				attachments: [salesFile],
+			};
+			await waitFor(() =>
+				expect(streamWrites(writes).map((w) => w.body)).toEqual([
+					{ content: 'First question' },
+					{ ...body, selections: { skills: [sibling] } },
+					{ ...body, selections: { skills: [{ ...sibling, revision: '3' }] } },
+				]),
+			);
 		});
+
+		it.each(['empty', 'file only', 'different reply'])(
+			'recovers only a matching skill rejection after refresh (%s)',
+			async (scenario) => {
+				const refreshed = deferred<Response>();
+				let sent = false;
+				const { user } = setup({
+					route: saved,
+					skillResponse,
+					detailResponse: () => (sent ? refreshed.promise : jsonOk({ conversation: record })),
+					streamResponse: () => {
+						sent = true;
+						return uiStream(unavailableChunks);
+					},
+				});
+				await sendPinned(user);
+				await screen.findByText('A selected skill is unavailable.');
+				expect(textbox()).toHaveValue('');
+				if (scenario === 'file only') await attachSales(user);
+				const id = scenario === 'different reply' ? 'other' : 'issue';
+				const conversation = {
+					...record,
+					messages: [...record.messages, ...rejectedSelection(pin, id)],
+				};
+				await act(async () => refreshed.resolve(jsonOk({ conversation })));
+				await screen.findByText(/Changed or unavailable skills/);
+				if (scenario === 'different reply') {
+					expect(textbox()).toHaveValue('');
+					expect(screen.queryByRole('button', { name: 'Restore draft' })).not.toBeInTheDocument();
+					return;
+				}
+				if (scenario === 'file only') {
+					const restore = await screen.findByRole('button', { name: 'Restore draft' });
+					expect(restore).toBeDisabled();
+					await user.click(screen.getByRole('button', { name: 'Remove sales.csv' }));
+					await user.click(restore);
+				}
+				await waitFor(() => expect(textbox()).toHaveValue(task));
+				expect(
+					await screen.findByRole('button', {
+						name: 'Remove skill setup (changed or unavailable)',
+					}),
+				).toBeVisible();
+				expect(screen.queryByRole('button', { name: 'Retry message' })).not.toBeInTheDocument();
+			},
+		);
 
 		it.each(['interrupted', 'disconnected', 'uncertain', 'gateway'])(
 			'uses saved task recovery after a pinned write (%s)',

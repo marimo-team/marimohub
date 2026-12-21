@@ -48,7 +48,7 @@ function ProjectChat({ pid }: { pid: string }) {
 				<p className="mb-2 text-xs font-medium text-muted-foreground">
 					{failed
 						? items.some((item) => item.recovery === 'restore')
-							? 'Delivery unconfirmed'
+							? 'Messages to recover'
 							: 'Couldn’t send'
 						: 'Queued · sends after this response'}
 				</p>

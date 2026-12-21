@@ -21,7 +21,8 @@ import { withRequestMemo } from '../requestMemo';
 import { createInitializedBucket, createTestApi, expectOk } from '../testing';
 import { ChatPermissionStore, ConversationService } from '@marimo-hub/core/chat';
 import { chatAi, chatModel, toolCallStream, textStream } from '../testing/chat';
-import { createConversation, deleteConversation } from './operations';
+import { createConversation, deleteConversation, executeTurn } from './operations';
+import type { ChatRuntime } from './runtime';
 import { loadSkillReference } from './skills';
 import { commitApprovedSkillUpdate, proposeSkillUpdateTool } from './skillUpdate';
 import type { SkillUpdateContext, SkillUpdateProposal } from './skillUpdate';
@@ -707,7 +708,7 @@ it.each(['stale', 'opted out', 'downgraded'])(
 it.each(['approve', 'reject'] as const)(
 	'keeps selected instructions and pins consistent after %s',
 	async (action) => {
-		const { first, card, answer, stream, model, conversation, pins, followUp, read } =
+		const { first, card, answer, stream, model, conversation, pins, followUp, read, context } =
 			await interactiveReview({ select: true });
 		const content = 'Reviewed instructions';
 		const review_id = first.skill_review.review_id;
@@ -743,6 +744,32 @@ it.each(['approve', 'reject'] as const)(
 		expect(prompt).not.toMatch(
 			/Reviewed instructions|Private original|Other guide|Private reference/,
 		);
+		const run = vi.fn<ChatRuntime['run']>(async (_, host) => {
+			host.emit({ type: 'text-start', id: 'reply' });
+			host.emit({ type: 'text-delta', id: 'reply', delta: 'Another answer' });
+			host.emit({ type: 'text-end', id: 'reply' });
+			return { type: 'complete' };
+		});
+		await executeTurn({
+			...context,
+			content: 'Unrelated question',
+			deps: {
+				...context.deps,
+				ai: { ...context.deps.ai!, chatRuntime: { capabilities: new Set(['skills']), run } },
+			},
+		});
+		const [input] = run.mock.calls[0];
+		expect(JSON.stringify(input)).not.toMatch(
+			/skill_review|Private original|Reviewed instructions|Private reference/,
+		);
+		const permission = input.messages[1].parts.find((part) => part.type === 'data-permission');
+		expect(permission?.data).not.toHaveProperty('skill_review');
+		expect(permission?.data.status).toBe(approved ? 'allowed' : 'denied');
+		expect(permission?.data.saved_revision).toBe(approved ? '2' : undefined);
+		const stored = (await conversation()).messages[1].parts.find(
+			(part) => part.type === 'data-permission',
+		);
+		expect(stored?.data.skill_review).toMatchObject({ previous_content: target.content, content });
 	},
 );
 

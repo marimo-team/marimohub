@@ -27,7 +27,8 @@ or missing pins before running the adapter.
    rechecked after the checkpoint. Conversation reads, streams and replay
    omit skill metadata without `integration.read`.
 
-Adapter history omits skill metadata. Follow-ups skip rejected requests and
+Adapter history keeps permission outcomes but omits skill metadata and the
+reviewed files. The private transcript retains the full diff. Follow-ups skip rejected requests and
 their attachments. A private `origin_message_id` links the saved task to its
 original message so an explicit resume keeps the attachments even if the
 turn stopped before the first assistant output.

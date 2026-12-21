@@ -170,9 +170,15 @@ If delivery is uncertain, chat checks the saved conversation. When no new
 message appears, **Restore draft** puts the text, files and skills back in
 an empty composer without sending. Check the conversation before resending.
 
-Remove or reselect changed or missing skills. If the instructions exceed
-the context limit, send a new message with fewer skills. Chat keeps rejected
-requests in the transcript and excludes them from unrelated follow-ups.
+Saving a skill changes the revision of every skill in its integration.
+If Chat rejects a queued message because a skill changed or disappeared,
+it restores the message with its files and skills. If you’ve started another
+draft, clear the composer and choose **Restore draft**. Remove or reselect
+the affected skills before sending.
+
+If the instructions exceed the context limit, send a new message with fewer
+skills. Chat keeps rejected requests in the transcript and excludes them from
+unrelated follow-ups.
 
 Each turn combines [project and org skills](./surfaces.md#shared-instructions-and-skills)
 with [deployment skills](#ship-deployment-skills-with-your-images). The model sees

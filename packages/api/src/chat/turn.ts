@@ -27,6 +27,7 @@ import {
 } from '@marimo-hub/core/chat';
 import type {
 	Conversation,
+	ConversationMessage,
 	ConversationMessagePart,
 	ConversationPermission,
 	TurnContext,
@@ -61,6 +62,17 @@ interface RunTurnInput extends Pick<ConversationOperationContext, 'principal' | 
 	signal: AbortSignal;
 	createdAt: string;
 	publish(chunk: UIMessageChunk): void;
+}
+
+function runtimeMessage(message: ConversationMessage): ConversationMessage {
+	return {
+		...withoutSkillMetadata(message),
+		parts: message.parts.map((part) => {
+			if (part.type !== 'data-permission' || !part.data.skill_review) return part;
+			const { skill_review: _review, ...data } = part.data;
+			return { ...part, data };
+		}),
+	};
 }
 
 // Project only known fields so provider metadata never enters replay or storage.
@@ -413,7 +425,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 				skills: runtimeSelections,
 				repositories: selections.repositories,
 			},
-			messages: history.map(withoutSkillMetadata),
+			messages: history.map(runtimeMessage),
 			continuation: turn.continuation,
 			review: turn.review,
 			tools,

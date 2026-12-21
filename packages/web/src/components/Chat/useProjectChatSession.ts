@@ -12,7 +12,8 @@ import {
 } from '@/api/conversations';
 
 type Submission = { cid: string; draft: ChatDraft; previousUserMessageId?: string };
-type QueuedMessage = { id: string; cid: string; draft: ChatDraft; recovery?: 'retry' | 'restore' };
+type Recovery = 'retry' | 'restore';
+type QueuedMessage = { id: string; cid: string; draft: ChatDraft; recovery?: Recovery };
 
 /**
  * Joins the saved record and the live AI SDK session for one conversation. The
@@ -39,12 +40,19 @@ export function useProjectChatSession(
 	const visible = useMemo(() => queue.filter((item) => item.cid === cid), [queue, cid]);
 	const queued = visible.filter((item) => !item.recovery);
 	const enqueue = useCallback(
-		(draft: ChatDraft, forCid: string | null = cid, recovery?: QueuedMessage['recovery']) => {
+		(draft: ChatDraft, forCid: string | null = cid, recovery?: Recovery) => {
 			if (!forCid) return;
 			const item = { cid: forCid, draft, id: crypto.randomUUID(), recovery };
 			setQueue((current) => [...current, item]);
 		},
 		[cid],
+	);
+	const recover = useCallback(
+		({ draft, cid }: Submission, recovery: Recovery) => {
+			if (callbacks.draftOccupied) enqueue(draft, cid, recovery);
+			else callbacks.onRestore(draft);
+		},
+		[callbacks, enqueue],
 	);
 	const interrupted = useRef<(Submission & { assistantId?: string }) | null>(null);
 	const [live, setLive] = useState(false);
@@ -77,8 +85,7 @@ export function useProjectChatSession(
 				const submission = sending.current?.cid === fromCid ? sending.current : null;
 				const rejection = chatRejection(error);
 				if (submission && rejection) {
-					if (callbacks.draftOccupied) enqueue(submission.draft, fromCid, 'retry');
-					else callbacks.onRestore(submission.draft);
+					recover(submission, 'retry');
 				} else if (submission) {
 					interrupted.current = { ...submission, assistantId };
 				}
@@ -109,12 +116,12 @@ export function useProjectChatSession(
 		const reply = conversation?.messages.at(-1);
 		if (submission.assistantId) {
 			if (reply?.id === submission.assistantId && reply.metadata.skill_issue)
-				callbacks.onRestore(submission.draft);
+				recover(submission, 'restore');
 		} else if (lastUserMessageId === submission.previousUserMessageId) {
 			// A delayed claim could still arrive. Restoring must never send a second request.
 			enqueue(submission.draft, cid, 'restore');
 		}
-	}, [canSend, conversation, cid, lastUserMessageId, callbacks, enqueue]);
+	}, [canSend, conversation, cid, lastUserMessageId, recover, enqueue]);
 	const { send: sendMessage } = chat;
 	const send = useCallback(
 		async (id: string, draft: ChatDraft) => {
