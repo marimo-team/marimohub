@@ -124,7 +124,9 @@ describe('notebook templates', () => {
 		const { user, dialog, click, previewTemplate } = await openCreate();
 		await previewTemplate();
 		vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
-		onTestFinished(() => vi.unstubAllGlobals());
+		onTestFinished(() => {
+			vi.unstubAllGlobals();
+		});
 		async function failCopy(message: string) {
 			vi.mocked(fetch).mockResolvedValueOnce(jsonError('INTERNAL_ERROR', message, 500));
 			await click('Create');
