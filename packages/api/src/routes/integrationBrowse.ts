@@ -11,6 +11,8 @@ import {
 	listIntegrationTables,
 	getIntegrationTableSchema,
 	previewIntegrationTable,
+	authorizeDataQuery,
+	requireQueryCapability,
 	queryIntegrationData,
 	DataQueryBody,
 	listIntegrationObjectBuckets,
@@ -751,12 +753,14 @@ const QUERY_SCHEMA_MAX_COLUMNS = 2_048;
 const QUERY_SCHEMA_MAX_BYTES = 256 * 1024;
 const QUERY_SCHEMA_TIMEOUT_MS = 15_000;
 
+type QuerySchemaFocus = { focus_namespace?: string; focus_table?: string };
+
 async function collectQuerySchema(
 	integrations: ProjectIntegrationsService,
 	projectId: ProjectId,
 	integrationId: IntegrationId,
 	queryUser: string,
-	focus: { focus_namespace?: string; focus_table?: string },
+	focus: QuerySchemaFocus,
 	chargeWork: () => boolean,
 ) {
 	const deadline = Date.now() + QUERY_SCHEMA_TIMEOUT_MS;
@@ -943,6 +947,37 @@ const querySchemaCache = new StaleWhileRevalidateCache<
 	ttl: () => ({ freshForMs: QUERY_SCHEMA_CACHE_TTL_MS, staleForMs: 0 }),
 	maxSize: QUERY_SCHEMA_CACHE_MAX_ENTRIES,
 });
+
+async function loadQuerySchema(
+	{ deps, user, pid, iid }: IntegrationBrowseContext,
+	integrations: ProjectIntegrationsService,
+	budget: 'browse' | 'aiQuery',
+	focus: QuerySchemaFocus = {},
+) {
+	assertIntegrationBudget(deps, budget, user.id);
+	const { capability, dialect } = await requireQueryCapability(integrations, pid, iid);
+	const { tables } = capability.surfaces;
+	if (!tables) return null;
+	if (!tables.available) {
+		throw new NotFoundError(tables.reason ?? 'SQL schema is unavailable');
+	}
+	const schemaKey = JSON.stringify([
+		user.id,
+		user.email,
+		pid,
+		iid,
+		capability.current_version,
+		capability.updated_at,
+		focus.focus_namespace ?? null,
+		focus.focus_table ?? null,
+	]);
+	const snapshot = await querySchemaCache.get(schemaKey, () =>
+		collectQuerySchema(integrations, pid, iid, user.email, focus, () =>
+			consumeIntegrationBudget(deps, 'querySchemaWork', user.id),
+		),
+	);
+	return { snapshot, dialect, integrationKind: capability.integration_kind };
+}
 
 export function clearIntegrationBrowseStateForTests(): void {
 	clearBrowseStateForTests();
@@ -1318,70 +1353,33 @@ app.openapi(runDataQuery, async (c) => {
 
 app.openapi(getDataQuerySchema, async (c) => {
 	c.header('Cache-Control', 'private, max-age=300');
-	const deps = c.get('deps');
-	const user = c.get('user');
-	const { pid, iid } = c.req.valid('param');
-	const focus = c.req.valid('query');
-	const { integrations } = requireDataBrowser(deps);
-	await assertProjectRole(deps.services.projects, pid, user, 'integration.manage', deps);
-	if (deps.dataBrowser?.query !== true) {
+	const context = browseContext(c, c.req.valid('param'));
+	const integrations = await authorizeDataQuery(context);
+	if (context.deps.dataBrowser?.query !== true) {
 		throw new NotFoundError('Run SQL is not enabled on this deployment');
 	}
-	assertIntegrationBudget(deps, 'browse', user.id);
-	const capability = await integrations.browseCapability(pid, iid);
-	if (!capability.surfaces.query?.available || !capability.metadata) {
-		throw new NotFoundError(capability.surfaces.query?.reason ?? 'Run SQL is unavailable');
-	}
-	const schemaKey = JSON.stringify([
-		user.id,
-		user.email,
-		pid,
-		iid,
-		capability.current_version,
-		capability.updated_at,
-		focus.focus_namespace ?? null,
-		focus.focus_table ?? null,
-	]);
-	const data = await querySchemaCache.get(schemaKey, () =>
-		collectQuerySchema(integrations, pid, iid, user.email, focus, () =>
-			consumeIntegrationBudget(deps, 'querySchemaWork', user.id),
-		),
-	);
+	const schema = await loadQuerySchema(context, integrations, 'browse', c.req.valid('query'));
+	const data = schema?.snapshot ?? {
+		tables: [],
+		truncated: { tables: false, columns: false, bytes: false },
+		counts: { tables: 0, discovered_tables: 0, columns: 0, discovery_complete: true },
+	};
 	return c.json({ success: true, data }, 200);
 });
 
 app.openapi(generateDataQuerySql, async (c) => {
 	c.header('Cache-Control', 'no-store');
-	const deps = c.get('deps');
-	const user = c.get('user');
-	const { pid, iid } = c.req.valid('param');
+	const context = browseContext(c, c.req.valid('param'));
+	const { deps, user, pid, iid, request } = context;
 	const body = c.req.valid('json');
-	const { integrations } = requireDataBrowser(deps);
-	await assertProjectRole(deps.services.projects, pid, user, 'integration.manage', deps);
+	const integrations = await authorizeDataQuery(context);
 	const generateSql = deps.ai?.generateSql;
 	if (deps.dataBrowser?.query !== true || !generateSql) {
 		throw new NotFoundError('Managed AI SQL is not enabled on this deployment');
 	}
-	assertIntegrationBudget(deps, 'aiQuery', user.id);
-	const capability = await integrations.browseCapability(pid, iid);
-	if (!capability.surfaces.query?.available || !capability.metadata) {
-		throw new NotFoundError(capability.surfaces.query?.reason ?? 'Run SQL is unavailable');
-	}
-	const schemaKey = JSON.stringify([
-		user.id,
-		user.email,
-		pid,
-		iid,
-		capability.current_version,
-		capability.updated_at,
-		null,
-		null,
-	]);
-	const snapshot = await querySchemaCache.get(schemaKey, () =>
-		collectQuerySchema(integrations, pid, iid, user.email, {}, () =>
-			consumeIntegrationBudget(deps, 'querySchemaWork', user.id),
-		),
-	);
+	const source = await loadQuerySchema(context, integrations, 'aiQuery');
+	if (!source) throw new NotFoundError('Managed AI SQL requires table metadata');
+	const { snapshot, dialect, integrationKind } = source;
 	const schema = snapshot.tables
 		.map(
 			(table) =>
@@ -1393,7 +1391,7 @@ app.openapi(generateDataQuerySql, async (c) => {
 	const generated = await generateSql({
 		...body,
 		schema,
-		dialect: capability.surfaces.query.dialect,
+		dialect,
 		signal: c.req.raw.signal,
 	});
 	const sql = generated
@@ -1405,23 +1403,19 @@ app.openapi(generateDataQuerySql, async (c) => {
 		throw new ValidationError('Managed AI returned invalid SQL.');
 	}
 	try {
-		assertValidDataQuerySql(sql, capability.integration_kind);
+		assertValidDataQuerySql(sql, integrationKind);
 	} catch {
 		throw new ValidationError('Managed AI returned invalid SQL.');
 	}
-	await appendAudit(
-		deps,
-		{ requestId: c.get('requestId'), method: c.req.method, path: c.req.path, userId: user.id },
-		'integration.query.generate',
-		() =>
-			deps.services.events.append({
-				event: 'integration.query.generate',
-				actor: user.id,
-				project_id: pid,
-				integration_id: iid,
-				mode: body.mode,
-				schema_table_count: snapshot.tables.length,
-			}),
+	await appendAudit(deps, { ...request, userId: user.id }, 'integration.query.generate', () =>
+		deps.services.events.append({
+			event: 'integration.query.generate',
+			actor: user.id,
+			project_id: pid,
+			integration_id: iid,
+			mode: body.mode,
+			schema_table_count: snapshot.tables.length,
+		}),
 	);
 	return c.json({ success: true, data: { sql } }, 200);
 });

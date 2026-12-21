@@ -7,11 +7,13 @@ import {
 	setup,
 	sparkEntry,
 } from './DataBrowserPage.testWorld';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
-import { setupUser } from '@/test/render';
+import { installRangeClientRects, setupUser } from '@/test/render';
 
 describe('DataBrowserPage catalog', () => {
+	beforeAll(installRangeClientRects);
+
 	it('shows PySpark connection info and opens its session snippet in a notebook', async () => {
 		const user = setupUser();
 		const fetchImpl = setup(`/projects/${PID}/data/${sparkEntry.id}`, {
@@ -189,17 +191,50 @@ describe('DataBrowserPage catalog', () => {
 		expect(table.querySelector('mark')).toBeNull();
 	});
 
-	it('keeps the tree filter available and populated on the Query surface', async () => {
+	const queryableS3 = {
+		kind: objectKind,
+		entry: { ...lakeEntry, kind: 's3' },
+		querySurface: { available: true },
+		aiQueryEnabled: true,
+	};
+
+	it('keeps editors on S3 objects when a deep link requests manager-only SQL', async () => {
+		const fetchImpl = setup(`/projects/${PID}/data/${IID}?surface=query`, {
+			...queryableS3,
+			role: 'editor',
+		});
+		expect(await screen.findByText('events.jsonl')).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: 'Query' })).not.toBeInTheDocument();
+		expect(fetchImpl.mock.calls.some(([url]) => String(url).includes('/browse/query'))).toBe(false);
+	});
+
+	it('opens the S3 SQL editor without table or AI controls', async () => {
+		const user = setupUser();
+		setup(`/projects/${PID}/data/${IID}`, {
+			...queryableS3,
+			role: 'manager',
+		});
+		await user.click(await screen.findByRole('button', { name: 'Query' }));
+
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled());
+		expect(screen.queryByLabelText('AI SQL instruction')).not.toBeInTheDocument();
+		expect(screen.queryByLabelText('Filter tables')).not.toBeInTheDocument();
+		expect(screen.queryByText(/cannot be browsed as a table catalog/)).not.toBeInTheDocument();
+	});
+
+	it('keeps the tree filter and AI controls available for SQL with a catalog', async () => {
 		const user = setupUser();
 		setup(`/projects/${PID}/data/${IID}?q=ord`, {
 			role: 'manager',
 			querySurface: { available: true },
+			aiQueryEnabled: true,
 		});
 
 		await screen.findByTestId('browse-namespace');
 		await user.click(screen.getByRole('button', { name: 'Query' }));
 
 		expect(await screen.findByLabelText('Filter tables')).toHaveValue('ord');
+		expect(await screen.findByLabelText('AI SQL instruction')).toBeInTheDocument();
 	});
 
 	it('filters loaded tables and says so when nothing matches', async () => {

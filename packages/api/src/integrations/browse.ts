@@ -633,21 +633,35 @@ export const DataQueryBody = z
 	})
 	.strict();
 
+export async function authorizeDataQuery({ deps, user, pid }: IntegrationBrowseContext) {
+	const { integrations } = requireDataBrowser(deps);
+	await assertProjectRole(deps.services.projects, pid, user, 'integration.manage', deps);
+	return integrations;
+}
+
+export async function requireQueryCapability(
+	integrations: ProjectIntegrationsService,
+	pid: ProjectId,
+	iid: IntegrationId,
+) {
+	const capability = await integrations.browseCapability(pid, iid);
+	if (capability.surfaces.query?.available !== true) {
+		throw new NotFoundError(capability.surfaces.query?.reason ?? 'Run SQL is unavailable');
+	}
+	return { capability, dialect: capability.surfaces.query.dialect };
+}
+
 export async function queryIntegrationData(
 	context: IntegrationBrowseContext,
 	input: z.infer<typeof DataQueryBody>,
 ) {
 	const { deps, user, pid, iid, signal, request } = context;
 	const { sql } = input;
-	const { integrations } = requireDataBrowser(deps);
-	await assertProjectRole(deps.services.projects, pid, user, 'integration.manage', deps);
+	const integrations = await authorizeDataQuery(context);
 	if (deps.dataBrowser?.query !== true) {
 		throw new NotFoundError('Run SQL is not enabled on this deployment');
 	}
-	const capability = await integrations.browseCapability(pid, iid);
-	if (capability.surfaces.query?.available !== true) {
-		throw new NotFoundError(capability.surfaces.query?.reason ?? 'Run SQL is unavailable');
-	}
+	await requireQueryCapability(integrations, pid, iid);
 	assertIntegrationBudget(deps, 'dataQuery', user.id);
 	const data = await integrations.runDataQuery(
 		pid,
