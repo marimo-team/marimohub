@@ -12,6 +12,7 @@ import {
 import type { CreateSandboxOptions, ProxyExposure, SandboxProvider } from '@marimo-hub/core';
 import { ACTOR, makeFakeSandbox, claimWarm } from '@marimo-hub/core/testing';
 import { MemoryBucket } from '@marimo-hub/core/testing/memory-bucket';
+import * as duckdbRuntime from '@marimo-hub/duckdb-wasm-runtime/node';
 import { createFromEnv, createFromEnvAsync } from './index';
 import { devEnv, libraryEnv, memoryEnv } from './testdata/serverEnv';
 import { libraryProfileCases } from './testdata/computeProfileCapabilities';
@@ -319,7 +320,19 @@ describe('createFromEnv auth backend selection', () => {
 		).toThrow(/MARIMOHUB_DATA_BROWSER requires integrations to be enabled/);
 	});
 
-	it('wires Run SQL whenever full data-browser mode is enabled', async () => {
+	it('advertises SQL only with another executor when guarded extensions are unavailable', () => {
+		using extensions = vi.spyOn(duckdbRuntime, 'guardedExtensionsAvailable').mockReturnValue(false);
+		const env = { ...devEnv, MARIMOHUB_DATA_BROWSER: 'full' };
+		const browser = createFromEnv(env).dataBrowser;
+		expect(browser?.query).toBe(false);
+		expect(browser?.objectBrowser).toBeDefined();
+		expect(createFromEnv({ ...env, MARIMOHUB_POSTGRES_DATA_ACCESS: 'on' }).dataBrowser?.query).toBe(
+			true,
+		);
+		expect(extensions).toHaveBeenCalledTimes(2);
+	});
+
+	it('wires Run SQL in full data-browser mode with guarded extensions', async () => {
 		const env = {
 			...baseEnv,
 			MARIMOHUB_AUTH_BACKEND: 'dev',

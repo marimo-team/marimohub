@@ -93,33 +93,38 @@ describe('ambient S3 broker boundaries', () => {
 	});
 
 	it.each([
-		'https://s3.amazonaws.com',
-		'https://s3.us-east-1.amazonaws.com',
-		'https://s3.dualstack.eu-west-1.amazonaws.com',
-		'https://s3-fips.us-gov-west-1.amazonaws.com',
-		'https://s3-fips.dualstack.us-east-1.amazonaws.com',
-		'https://s3.cn-north-1.amazonaws.com.cn',
-	])('signs reads for the configured bucket on a service endpoint: %s', async (endpoint) => {
-		for (const urlStyle of ['path', 'vhost'] as const) {
-			const credentials = vi.fn(async () => KEYS);
-			const transport = vi.fn<IcebergHttpBrokerTransport>(async () => RESPONSE);
-			const session = createDuckDBHttpSessionFactory({
-				transport,
-				now: () => NOW,
-				ambientS3: { credentials, blockedBucket: 'hub' },
-			})(
-				{ ...ACCESS, storage: { ...ACCESS.storage, endpoint, urlStyle } },
-				{ expiresAtMs: NOW + 60_000 },
-			);
-			const url =
-				urlStyle === 'path'
-					? `${endpoint}/warehouse/tables/file.parquet`
-					: `${endpoint.replace('https://', 'https://warehouse.')}/tables/file.parquet`;
-			await expect(session.fetch({ url, method: 'GET' })).resolves.toMatchObject({ status: 200 });
-			expect(transport.mock.calls[0][0].headers?.authorization).toContain('Credential=AMBIENT/');
-			session.close();
-		}
-	});
+		['https://s3.amazonaws.com', 'us-east-1'],
+		['https://s3.us-east-1.amazonaws.com', 'us-east-1'],
+		['https://s3.dualstack.eu-west-1.amazonaws.com', 'eu-west-1'],
+		['https://s3-fips.us-gov-west-1.amazonaws.com', 'us-gov-west-1'],
+		['https://s3-fips.dualstack.us-east-1.amazonaws.com', 'us-east-1'],
+		['https://s3.cn-north-1.amazonaws.com.cn', 'cn-north-1'],
+	])(
+		'signs reads for the configured bucket on a service endpoint: %s',
+		async (endpoint, region) => {
+			for (const urlStyle of ['path', 'vhost'] as const) {
+				const credentials = vi.fn(async () => KEYS);
+				const transport = vi.fn<IcebergHttpBrokerTransport>(async () => RESPONSE);
+				const session = createDuckDBHttpSessionFactory({
+					transport,
+					now: () => NOW,
+					ambientS3: { credentials, blockedBucket: 'hub' },
+				})(
+					{ ...ACCESS, storage: { ...ACCESS.storage, endpoint, region, urlStyle } },
+					{ expiresAtMs: NOW + 60_000 },
+				);
+				const url =
+					urlStyle === 'path'
+						? `${endpoint}/warehouse/tables/file.parquet`
+						: `${endpoint.replace('https://', 'https://warehouse.')}/tables/file.parquet`;
+				await expect(session.fetch({ url, method: 'GET' })).resolves.toMatchObject({ status: 200 });
+				expect(transport.mock.calls[0][0].headers?.authorization).toContain(
+					`Credential=AMBIENT/20260813/${region}/s3/aws4_request`,
+				);
+				session.close();
+			}
+		},
+	);
 
 	it.each([
 		'https://attacker.example.test/warehouse/tables/file.parquet',
@@ -319,6 +324,21 @@ describe('standalone ambient S3 SQL', () => {
 		expect(() =>
 			factory({ ...standalone, locations: [{ bucket: 'hub', prefix: 'tables' }] }, lease),
 		).toThrow('Control-plane');
+		expect(credentials).not.toHaveBeenCalled();
+	});
+
+	it('checks the signing region and dotted bucket addressing before resolving credentials', () => {
+		const credentials = vi.fn(async () => KEYS);
+		const factory = standaloneFactory(credentials, vi.fn());
+		const access = {
+			...standalone,
+			endpoint: 'https://s3.eu-west-1.amazonaws.com',
+			locations: [{ bucket: 'data.example', prefix: 'tables' }],
+		};
+		expect(() => factory(access, lease)).toThrow('eu-west-1');
+		const regional = { ...access, region: 'eu-west-1' };
+		expect(() => factory({ ...regional, urlStyle: 'vhost' }, lease)).toThrow('path_style');
+		factory(regional, lease).close();
 		expect(credentials).not.toHaveBeenCalled();
 	});
 

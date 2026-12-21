@@ -330,7 +330,9 @@ Both settings default to `false`. Enable only the integration types you need and
 > the server identity can access except `MARIMOHUB_STORAGE_S3_BUCKET`.
 
 Use an HTTPS AWS S3 service endpoint such as `https://s3.us-east-1.amazonaws.com` and the
-matching region. Regional, dual-stack, and FIPS endpoints work. Use ordinary bucket names.
+matching region. The region defaults to `us-east-1`. Regional, dual-stack, and FIPS endpoints work.
+For bucket names containing dots, enable `path_style` for standalone S3 or leave
+`storage.force_virtual_addressing` off for Iceberg REST.
 Custom or bucket-qualified endpoints, access point aliases, and directory buckets are unsupported.
 
 The parent broker uses the Node AWS SDK default credential chain and refreshes temporary keys.

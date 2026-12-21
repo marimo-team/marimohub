@@ -78,6 +78,43 @@ describe('ambient S3 SQL policy', () => {
 		},
 	);
 
+	it('checks the effective signing region and addressing style for standalone S3', () => {
+		const gate = ambientS3QueryGate({ MARIMOHUB_S3_SQL_ALLOW_SERVER_AMBIENT_CREDENTIALS: 'true' });
+		const config = {
+			auth: { method: 'ambient' },
+			endpoint_url: 'https://s3.eu-west-1.amazonaws.com',
+			broker_read_locations: [{ bucket: 'data.example', prefix: 'events' }],
+		};
+		const check = (overrides: Record<string, unknown>) =>
+			gate({ kind: 's3', config: { ...config, ...overrides } });
+		for (const region of [undefined, 'eu-west-2']) {
+			expect(check({ region })).toMatchObject({
+				field: 'region',
+				reason: expect.stringContaining('eu-west-1'),
+			});
+		}
+		expect(check({ region: 'eu-west-1' })).toMatchObject({ field: 'path_style' });
+		expect(check({ region: 'eu-west-1', path_style: true })).toBeUndefined();
+	});
+
+	it('points Iceberg users to the equivalent storage fields', () => {
+		const gate = ambientS3QueryGate({
+			MARIMOHUB_DATA_BROWSER_ALLOW_SERVER_AMBIENT_CREDENTIALS: 'true',
+		});
+		const storage = {
+			...input.config.storage,
+			endpoint: 'https://s3.dualstack.eu-west-1.amazonaws.com',
+			broker_read_locations: [{ bucket: 'data.example', prefix: 'events' }],
+		};
+		const check = (overrides: Record<string, unknown>) =>
+			gate({ kind: 'iceberg_rest', config: { storage: { ...storage, ...overrides } } });
+		expect(check({})).toMatchObject({ field: 'storage.region' });
+		expect(check({ region: 'eu-west-1', force_virtual_addressing: true })).toMatchObject({
+			field: 'storage.force_virtual_addressing',
+		});
+		expect(check({ region: 'eu-west-1' })).toBeUndefined();
+	});
+
 	it('does not gate static, anonymous, or catalog-vended credentials', () => {
 		for (const storage of [
 			{ ...input.config.storage, credentials: { method: 'static' } },

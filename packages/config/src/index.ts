@@ -324,7 +324,9 @@ function dataQueryFromEnv(
 		max: MAX_NODE_TIMER_SECONDS,
 	});
 	const policy = integrationProbePolicy(env);
-	const postgresFeatures = postgresDataAccessFeatures(env);
+	const postgresEnabled = policy !== 'off' && postgresDataAccessFeatures(env).enabled;
+	const duckdbEnabled = !httpSessionFactory || guardedExtensionsAvailable();
+	if (!duckdbEnabled && !postgresEnabled) return undefined;
 	const duckdb = createNodeDataQueryExecutorFactory({
 		memoryLimitMb: parsePositiveIntEnv(
 			env,
@@ -336,8 +338,8 @@ function dataQueryFromEnv(
 	});
 	return new DataQueryService({
 		executorFactories: {
-			'duckdb-wasm': httpSessionFactory && !guardedExtensionsAvailable() ? undefined : duckdb,
-			...(policy !== 'off' && postgresFeatures.enabled
+			'duckdb-wasm': duckdbEnabled ? duckdb : undefined,
+			...(postgresEnabled
 				? {
 						postgres: createPostgresDataQueryExecutorFactory({
 							resolveHost: createGuardedHostResolver({
