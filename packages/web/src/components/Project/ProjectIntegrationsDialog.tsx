@@ -998,6 +998,7 @@ function EditorView({
 			initialName={detail?.name ?? ''}
 			initialConfig={detail?.config ?? asRecord(buildDefaults(kind.json_schema)) ?? {}}
 			entryId={detail?.id}
+			version={detail?.current_version}
 			etag={opened?.etag ?? (detail && JSON.stringify(detail.updated_at))}
 			onDone={onDone}
 		/>
@@ -1010,6 +1011,7 @@ function EditorForm({
 	initialName,
 	initialConfig,
 	entryId,
+	version,
 	etag,
 	onDone,
 }: {
@@ -1018,6 +1020,7 @@ function EditorForm({
 	initialName: string;
 	initialConfig: Record<string, unknown>;
 	entryId?: string;
+	version?: number;
 	etag?: string;
 	onDone: () => void;
 }) {
@@ -1047,7 +1050,9 @@ function EditorForm({
 	const form = useRef<HTMLFormElement>(null);
 	const openSkill = useRef<(index: number) => void>(null);
 	const [baseline] = useState(() => JSON.stringify({ name: initialName, config: initialConfig }));
-	useIntegrationDirty(JSON.stringify({ name, config }) !== baseline);
+	const dirty = JSON.stringify({ name, config }) !== baseline;
+	useIntegrationDirty(dirty);
+	const savedSkills = initialConfig.skills ?? [];
 	const createIntegration = useCreateIntegration(scope);
 	const updateIntegration = useUpdateIntegration(scope);
 	const testIntegration = useTestIntegration(scope);
@@ -1092,6 +1097,12 @@ function EditorForm({
 			: asRecord(pruneForSubmit(schema, config));
 	};
 
+	const checkOwners = async () => {
+		const fresh = await owners.refetch({ throwOnError: true });
+		if (!fresh.isSuccess) throw new Error('Could not check skill names');
+		return fresh.data;
+	};
+
 	const submit = async () => {
 		if (saveDisabled) return;
 		const body = prepareConfig({ requireName: true });
@@ -1099,10 +1110,8 @@ function EditorForm({
 		try {
 			if (skills && hasSkills) {
 				setCheckingSave(true);
-				const fresh = await owners
-					.refetch({ throwOnError: true })
-					.finally(() => setCheckingSave(false));
-				if (!fresh.isSuccess || skills.some((skill) => fresh.data.has(skill.name))) return;
+				const peers = await checkOwners().finally(() => setCheckingSave(false));
+				if (skills.some((skill) => peers.has(skill.name))) return;
 			}
 			if (entryId !== undefined) {
 				await updateIntegration.mutateAsync({
@@ -1221,6 +1230,21 @@ function EditorForm({
 											skills={skills}
 											taken={taken}
 											ref={openSkill}
+											history={
+												entryId && version && etag && isSkillList(savedSkills)
+													? {
+															scope,
+															id: entryId,
+															version,
+															etag,
+															config: initialConfig,
+															skills: savedSkills,
+															dirty,
+															onDone,
+															checkOwners,
+														}
+													: undefined
+											}
 											onChange={(next) => setConfig({ ...config, skills: next })}
 										/>
 									</Suspense>

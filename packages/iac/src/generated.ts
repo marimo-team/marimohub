@@ -753,6 +753,13 @@ export interface components {
 			instructions?: string;
 			/** @description Up to 16 skills shared with project chat and sandbox agents. */
 			skills?: {
+				/** @description Up to 32 files and 512 KiB per skill, 2 MiB per integration. References must be UTF-8 text up to 64 KiB. */
+				files?: {
+					/** @description Relative path under references/, assets/ or scripts/. */
+					path: string;
+					/** @description Standard padded base64. Up to 256 KiB decoded. */
+					base64: string;
+				}[];
 				/** @description Unique across active skills. The sandbox reserves marimo-pair. */
 				name: string;
 				/** @description Complete SKILL.md. The model receives the optional description from YAML frontmatter. Maximum 65536 UTF-8 bytes. */
@@ -770,6 +777,13 @@ export interface components {
 			instructions?: string;
 			/** @description Up to 16 skills shared with project chat and sandbox agents. */
 			skills?: {
+				/** @description Up to 32 files and 512 KiB per skill, 2 MiB per integration. References must be UTF-8 text up to 64 KiB. */
+				files?: {
+					/** @description Relative path under references/, assets/ or scripts/. */
+					path: string;
+					/** @description Standard padded base64. Up to 256 KiB decoded. */
+					base64: string;
+				}[];
 				/** @description Unique across active skills. The sandbox reserves marimo-pair. */
 				name: string;
 				/** @description Complete SKILL.md. The model receives the optional description from YAML frontmatter. Maximum 65536 UTF-8 bytes. */

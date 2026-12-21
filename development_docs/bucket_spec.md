@@ -990,6 +990,18 @@ create-if-absent writes. A concurrent writer that loses a version number uses
 the next number. Every head update uses ETag CAS through `mutateObject`.
 `ProjectIntegrationsStore` is the only writer for a project head.
 
+**Agent context bundles.** The project or org integration store saves each
+skill inline in `versions/{n}.json`. A `config.skills[]` entry has a `name`,
+`content` (the complete `SKILL.md`) and optional `files` entries of the form
+`{ path, base64 }`. Paths are relative to the skill and never become bucket
+keys. The version pin covers every file. Restore copies the historical bundle
+into a new version. Rollback and deletion remove files with their owning version.
+
+[Bundle limits](../docs/integrations.md#import-skills) apply to decoded bytes.
+Metadata-only history pages discard each config as soon as it is read.
+Each integration store caches up to 4,096 versions or 16 MiB of serialized
+JSON by default, whichever comes first.
+
 Each scope has an `integrations/_admissions.json` CAS record. A create stages a
 hidden head, reserves one of the 500 slots against live heads and outstanding
 reservations, claims the name, and publishes using the staged head's ETag. Later creates fence

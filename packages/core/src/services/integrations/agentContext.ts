@@ -1,3 +1,4 @@
+import { safeSupportPath } from './skillBundle';
 import { agentSkillDescription } from './agentSkill';
 import type { IntegrationSkill } from './agentSkill';
 import { ValidationError } from '../../errors';
@@ -12,8 +13,13 @@ export { AGENT_CONTEXT_DIR_ENV } from '../runtime/sandboxEnvironment';
 
 export function assertAgentHomePath(path: string): void {
 	if (path === '.claude/CLAUDE.md' || path === '.claude/settings.json') return;
-	const match = /^\.(?:agents|claude)\/skills\/([a-z0-9-]{1,64})\/SKILL\.md$/.exec(path);
-	if (match && match[1] !== 'marimo-pair') return;
+	const match = /^\.(?:agents|claude)\/skills\/([a-z0-9-]{1,64})\/(.+)$/.exec(path);
+	if (
+		match &&
+		match[1] !== 'marimo-pair' &&
+		(match[2] === 'SKILL.md' || (safeSupportPath(match[2]) && !match[2].startsWith('scripts/')))
+	)
+		return;
 	throw new ValidationError('Agent context file is outside the allowed home paths.');
 }
 
@@ -97,12 +103,21 @@ export function composeAgentContext(rendered: RenderedIntegration[]): SessionRen
 	const { instructions: content, skills, opencode, claude } = resolveAgentContext(sources);
 	const files: SessionRender['files'] = [];
 	for (const skill of skills) {
-		for (const dir of ['.agents', '.claude'])
+		for (const dir of ['.agents', '.claude']) {
 			files.push({
 				path: `${dir}/skills/${skill.name}/SKILL.md`,
 				content: skill.content,
 				relativeTo: 'home',
 			});
+			for (const file of skill.files ?? []) {
+				if (file.path.startsWith('scripts/')) continue;
+				files.push({
+					path: `${dir}/skills/${skill.name}/${file.path}`,
+					content: file.base64,
+					relativeTo: 'home',
+				});
+			}
+		}
 	}
 	if (content) files.push({ path: '.claude/CLAUDE.md', content, relativeTo: 'home' });
 	if (claude)

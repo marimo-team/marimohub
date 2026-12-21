@@ -7,7 +7,12 @@ import type { RuntimeTool } from './runtime';
 import type { UIMessageChunk } from 'ai';
 import { z } from 'zod';
 import { CHAT_LIMITS } from '@marimo-hub/core/chat';
-import type { ConversationPermission, SkillReview, TurnContext } from '@marimo-hub/core/chat';
+import type {
+	ChatSkillPin,
+	ConversationPermission,
+	SkillReview,
+	TurnContext,
+} from '@marimo-hub/core/chat';
 import { deadlineSignal, NotebookId, withAbortSignal } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, Project } from '@marimo-hub/core';
 import { ForbiddenError } from '@marimo-hub/core/errors';
@@ -66,6 +71,7 @@ export interface BuildToolsInput {
 	turn: TurnContext;
 	conversationId: string;
 	canPrompt: boolean;
+	skillPins?: ReadonlyMap<string, ChatSkillPin>;
 	onSkillUpdated?(review: SkillReview, revision: string): Promise<void>;
 	skillUpdate?: Pick<RuntimeTool, 'description' | 'inputSchema'>;
 	signal: AbortSignal;
@@ -242,6 +248,7 @@ export async function openToolSession(
 			authorizeCall,
 			close,
 			buildTools({
+				skillPins,
 				onSkillUpdated,
 				skillUpdate,
 				telemetry,
@@ -428,7 +435,7 @@ export async function openToolSession(
 						} satisfies RuntimeTool,
 					]),
 				);
-				if (canPrompt && skillUpdate) {
+				if (canPrompt && skillUpdate && skillPins) {
 					tools[proposeSkillUpdateTool.name] = {
 						...skillUpdate,
 						source: 'hub',
@@ -444,6 +451,7 @@ export async function openToolSession(
 									toolCallId,
 									input,
 									publishPermission,
+									skillPins,
 									onSkillUpdated,
 								);
 							}),

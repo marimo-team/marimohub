@@ -1,3 +1,4 @@
+import { SKILL_REQUIREMENTS } from '@marimo-hub/core/skill-bundle';
 import { createRoute, z } from '@hono/zod-openapi';
 import { createUIMessageStreamResponse } from 'ai';
 import { deferOrAwait } from '@marimo-hub/core';
@@ -98,7 +99,8 @@ const SkillSummary = z
 					'Chat can propose an update to this project skill. Each change requires one-time review.',
 				),
 		}),
-		runtime_requirements: z.array(z.literal('sandbox_directory')),
+		runtime_warnings: z.array(z.string()).optional(),
+		runtime_requirements: z.array(z.enum(['sandbox_directory', ...SKILL_REQUIREMENTS])),
 	})
 	.openapi('ChatSkillSummary');
 

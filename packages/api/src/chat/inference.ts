@@ -148,10 +148,11 @@ async function runInference(
 		selected.map(({ name }) => skills.find((skill) => skill.name === name)?.cacheKey);
 	let loadedKeys = selectedKeys();
 	const buildInstructions = () => {
-		const promptSkills = skills.map(({ name, description, directory }) => ({
+		const promptSkills = skills.map(({ name, description, directory, requirements }) => ({
 			name,
 			description,
 			directory,
+			requirements,
 		}));
 		return [
 			instructionsFor(context.projectContext, Object.keys(tools), context.rules),

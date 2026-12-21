@@ -306,6 +306,8 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 					if (turn.selections?.skills?.length)
 						await authorizeSkillCatalog({ ...input, deps: withRequestMemo(deps), signal });
 					parts = await runTurn({
+						principal,
+						pid,
 						deps,
 						runtime:
 							ai.chatRuntime ??

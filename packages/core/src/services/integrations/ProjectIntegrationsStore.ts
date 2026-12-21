@@ -318,6 +318,7 @@ async function curatedCredentialError<T>(run: () => Promise<T>, message: string)
 
 export interface IntegrationsStoreOptions {
 	versionCacheMaxEntries?: number;
+	versionCacheMaxBytes?: number;
 	packageRegistryCredentials?: PackageRegistryCredentialProvider;
 	/** Required with the credential provider; token acquisition shares this probe across tests and startup. */
 	packageRegistryProbe?: IntegrationProbe;
@@ -375,7 +376,11 @@ const sharedDatabaseTestBudget: SlidingWindowBudget<'test'> = createSlidingWindo
  * consumers use the tier facades below, which pin the scope.
  */
 class ScopedIntegrationsStore {
-	private readonly versions: BoundedLruMap<string, IntegrationVersionRecord>;
+	private readonly versions: BoundedLruMap<
+		string,
+		{ record: IntegrationVersionRecord; bytes: number }
+	>;
+	private readonly versionCacheMaxBytes: number;
 	private readonly packageRegistryCredentials?: PackageRegistryCredentialProvider;
 	private readonly packageRegistryProbe?: IntegrationProbe;
 	private readonly bucket: Bucket;
@@ -396,7 +401,11 @@ class ScopedIntegrationsStore {
 	private readonly databaseTestBudget: SlidingWindowBudget<'test'>;
 
 	constructor(options: IntegrationsStoreOptions) {
-		this.versions = new BoundedLruMap(options.versionCacheMaxEntries ?? 4096);
+		this.versionCacheMaxBytes = options.versionCacheMaxBytes ?? 16 * 1024 * 1024;
+		this.versions = new BoundedLruMap(options.versionCacheMaxEntries ?? 4096, {
+			maxWeight: this.versionCacheMaxBytes,
+			weigh: (entry) => entry.bytes,
+		});
 		this.packageRegistryCredentials = options.packageRegistryCredentials;
 		this.packageRegistryProbe = options.packageRegistryProbe;
 		this.bucket = options.bucket;
@@ -1160,6 +1169,9 @@ class ScopedIntegrationsStore {
 	): Promise<IntegrationVersionPage> {
 		const head = await this.getHead(scope, id);
 		const integrationPaths = scope.integration(id);
+		if (page.includeSkills && head.kind !== 'agent_context') {
+			throw new BadRequestError('Skill history requires an Agent context integration.');
+		}
 		const after = decodeVersionCursor(page.cursor);
 		// `current_version` only ever grows, so every cursor this store mints is at
 		// or below the head it is read against; one above it is forged (or belongs
@@ -1192,19 +1204,21 @@ class ScopedIntegrationsStore {
 					if (!body) return null;
 					const record = await readStored(IntegrationVersionRecordSchema, body, key);
 					this.assertVersionIdentity(head, version, record, key);
-					return record;
+					const skills =
+						page.includeSkills && record.schema_version === CURRENT_INTEGRATION_CONFIG_VERSION
+							? agentContextConfig.shape.skills.safeParse(record.config.skills)
+							: undefined;
+					return {
+						...(skills?.success ? { skills: skills.data ?? [] } : {}),
+						version: record.version,
+						kind_schema_version: record.kind_schema_version,
+						created_by: record.created_by,
+						created_at: record.created_at,
+						...(record.change_note ? { change_note: record.change_note } : {}),
+					};
 				},
 			);
-			for (const record of records) {
-				if (record === null) continue;
-				items.push({
-					version: record.version,
-					kind_schema_version: record.kind_schema_version,
-					created_by: record.created_by,
-					created_at: record.created_at,
-					...(record.change_note ? { change_note: record.change_note } : {}),
-				});
-			}
+			for (const record of records) if (record !== null) items.push(record);
 		}
 		return {
 			items,
@@ -2232,12 +2246,14 @@ class ScopedIntegrationsStore {
 		version: number,
 	): Promise<IntegrationVersionRecord> {
 		const key = scope.integration(head.id).version(version);
-		let record = this.versions.get(key);
-		if (!record) {
-			const body = await this.bucket.get(key);
-			if (!body) throw new NotFoundError(`Integration ${head.id} version ${version} not found`);
-			record = await readStored(IntegrationVersionRecordSchema, body, key);
+		const cached = this.versions.get(key);
+		if (cached) {
+			this.assertVersionIdentity(head, version, cached.record, key);
+			return structuredClone(cached.record);
 		}
+		const body = await this.bucket.get(key);
+		if (!body) throw new NotFoundError(`Integration ${head.id} version ${version} not found`);
+		const record = await readStored(IntegrationVersionRecordSchema, body, key);
 		// The record ENVELOPE version (distinct from the kind's schemaVersion):
 		// interpreting a newer envelope with these semantics could mis-handle
 		// fields it added. Older envelopes route through an upgrade seam here once
@@ -2249,7 +2265,8 @@ class ScopedIntegrationsStore {
 			);
 		}
 		this.assertVersionIdentity(head, version, record, key);
-		this.versions.set(key, record);
+		if (body.size > this.versionCacheMaxBytes) return record;
+		this.versions.set(key, { record, bytes: body.size });
 		return structuredClone(record);
 	}
 

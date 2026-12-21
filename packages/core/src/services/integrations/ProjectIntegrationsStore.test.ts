@@ -1,3 +1,4 @@
+import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 import { loseNextPutResponse } from '../../testing/loseNextPutResponse';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -1968,6 +1969,39 @@ describe('ProjectIntegrationsStore', () => {
 			await bucket.put(integrationPaths.head, JSON.stringify({ ...head, current_version: total }));
 			return { id: created.id, integrationPaths };
 		}
+
+		it('projects history metadata before fetching the next batch of versions', async () => {
+			const { id } = await withHistory(BUCKET_SCAN_CONCURRENCY * 3);
+			const store = makeStore(bucket);
+			const parse = IntegrationVersionRecordSchema.safeParse;
+			let pending = 0;
+			let peak = 0;
+			const spy = vi
+				.spyOn(IntegrationVersionRecordSchema, 'safeParse')
+				.mockImplementation((value) => {
+					const result = parse(value);
+					if (result.success) {
+						const record = result.data;
+						peak = Math.max(peak, ++pending);
+						const created = record.created_at;
+						Object.defineProperty(record, 'created_at', {
+							get() {
+								pending--;
+								return created;
+							},
+						});
+					}
+					return result;
+				});
+			try {
+				const history = await store.listVersions(pid, id);
+				expect(history.items).toHaveLength(BUCKET_SCAN_CONCURRENCY * 3);
+				expect(pending).toBe(0);
+				expect(peak).toBeLessThanOrEqual(BUCKET_SCAN_CONCURRENCY);
+			} finally {
+				spy.mockRestore();
+			}
+		});
 
 		function countingStore() {
 			const gets: string[] = [];
@@ -4080,6 +4114,37 @@ describe('session integration input caches', () => {
 		await expect(render()).rejects.toThrow(UnavailableError);
 		expect((await render())?.vars.ECHO_CACHED_TOKEN).toBe('rotated-secret');
 		expect(resolve).toHaveBeenCalledTimes(3);
+	});
+
+	it('bounds cached version bytes and skips oversized bundles without evicting other entries', async () => {
+		const bucket = new MemoryBucket();
+		const registry = defaultRegistry();
+		const pid = createProjectId();
+		const writer = new ProjectIntegrationsStore({ bucket, registry });
+		async function bundle(name: string, size: number) {
+			const files = [{ path: 'assets/data', base64: btoa('a'.repeat(size)) }];
+			const created = await writer.create(
+				pid,
+				{ kind: 'agent_context', name, config: { skills: [{ name, content: 'demo', files }] } },
+				ACTOR,
+			);
+			return created.id;
+		}
+		const first = await bundle('first', 8192);
+		const second = await bundle('second', 8192);
+		const oversized = await bundle('oversized', 16384);
+		const reader = new ProjectIntegrationsStore({
+			bucket,
+			registry,
+			versionCacheMaxBytes: 16 * 1024,
+		});
+		const get = vi.spyOn(bucket, 'get');
+		for (const id of [first, oversized, oversized, first, second, first]) await reader.get(pid, id);
+		const reads = (id: typeof first) =>
+			get.mock.calls.filter(([key]) => key === paths.project(pid).integration(id).version(1))
+				.length;
+		expect(reads(first)).toBe(2);
+		expect(reads(oversized)).toBe(2);
 	});
 
 	it('evicts least recently used versions at the configured bound', async () => {

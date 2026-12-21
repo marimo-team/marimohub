@@ -28,6 +28,7 @@ import {
 	StoredConversationSchema,
 	conversationRecordLength,
 	conversationTextLength,
+	integrationSkillRef,
 	messageText,
 	summarizeConversation,
 } from './schema';
@@ -68,6 +69,7 @@ export type TurnCheckpoint =
 			name: string;
 			result: string;
 			outcome?: 'known' | 'uncertain';
+			savedSkill?: Pick<SkillReview, 'integration_id' | 'expected_revision'> & { revision: string };
 	  }
 	| { type: 'paused'; reason: 'tool_limit' | 'context_limit' };
 
@@ -910,6 +912,24 @@ export class ConversationService {
 						const decision = latest.permission_decisions?.find(
 							(entry) => entry.request_id === event.id,
 						);
+						const saved = event.savedSkill;
+						// A follow-up may be reviewing a different interrupted task. Its pins stay untouched.
+						if (
+							saved &&
+							decision?.publication === 'publishing' &&
+							!review &&
+							state.selections?.skills
+						) {
+							next.selections = {
+								...state.selections,
+								skills: state.selections.skills.map((pin) =>
+									pin.ref === integrationSkillRef('project', saved.integration_id, pin.name) &&
+									pin.revision === saved.expected_revision
+										? { ...pin, revision: saved.revision }
+										: pin,
+								),
+							};
+						}
 						if (decision?.publication) decision.publication = 'settled';
 						const observation = ConversationObservationSchema.parse({
 							id: `${turnId}:${event.id}`,

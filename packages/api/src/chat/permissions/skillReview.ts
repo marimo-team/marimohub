@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import type { IntegrationSkill, Project, AuthenticatedPrincipal } from '@marimo-hub/core';
-import { ConversationService, SkillReviewSchema } from '@marimo-hub/core/chat';
-import type { ConversationPermission, SkillReview, TurnContext } from '@marimo-hub/core/chat';
+import { ConversationService, integrationSkillRef, SkillReviewSchema } from '@marimo-hub/core/chat';
+import type {
+	ChatSkillPin,
+	ConversationPermission,
+	SkillReview,
+	TurnContext,
+} from '@marimo-hub/core/chat';
 import {
 	ConflictError,
 	ForbiddenError,
@@ -76,6 +81,7 @@ export async function reviewSkillUpdate(
 	toolCallId: string,
 	input: unknown,
 	publish: (card: ConversationPermission) => void,
+	pins: ReadonlyMap<string, ChatSkillPin>,
 	onSaved?: (review: SkillReview, revision: string) => Promise<void>,
 ) {
 	const { deps, pid, cid, principal, signal } = context;
@@ -94,14 +100,19 @@ export async function reviewSkillUpdate(
 		details: [],
 		can_remember: false,
 	};
-	const complete = (result: unknown, outcome: 'known' | 'uncertain') =>
-		turn.checkpoint({ type: 'tool_completed', id, name, outcome, result: JSON.stringify(result) });
+
 	let card = base;
 	let started = false;
 	let uncertain = false;
 	try {
 		let proposal = await proposeSkillUpdateTool.prepare(context, input);
 		const { integration_id, skill_name, expected_revision, reason } = proposal;
+		const pin = pins.get(skill_name);
+		if (
+			pin?.ref !== integrationSkillRef('project', integration_id, skill_name) ||
+			pin.revision !== expected_revision
+		)
+			throw new PreconditionFailedError('Chat skill changed');
 		const target = { integration_id, skill_name, expected_revision, reason };
 		for (;;) {
 			signal?.throwIfAborted();
@@ -162,7 +173,14 @@ export async function reviewSkillUpdate(
 			});
 			card = { ...card, status: 'allowed', saved_revision: result.revision };
 			publish(card);
-			await complete(result, 'known');
+			await turn.checkpoint({
+				type: 'tool_completed',
+				id,
+				name,
+				outcome: 'known',
+				result: JSON.stringify(result),
+				savedSkill: { integration_id, expected_revision, revision: result.revision },
+			});
 			await onSaved?.(review, result.revision);
 			return result;
 		}
@@ -174,7 +192,14 @@ export async function reviewSkillUpdate(
 			error instanceof NotFoundError;
 		const skill_error = uncertain ? 'failed' : conflict ? 'conflict' : 'blocked';
 		const result = failureResults[skill_error];
-		if (started) await complete(result, uncertain ? 'uncertain' : 'known');
+		if (started)
+			await turn.checkpoint({
+				type: 'tool_completed',
+				id,
+				name,
+				outcome: uncertain ? 'uncertain' : 'known',
+				result: JSON.stringify(result),
+			});
 		signal?.throwIfAborted();
 		publish({ ...card, status: 'unavailable', skill_error });
 		return result;

@@ -199,8 +199,15 @@ Project members can read project skills, project managers can also read inherite
 skills, and super admins can read deployment skills. Token grants can further
 restrict access.
 
-Skills in the same integration share a `revision`. Saving a new configuration
-changes it for every skill, even those you didn’t edit.
+List reference paths in `SKILL.md`. The model can request one text file with
+`load_agent_skill` by passing the skill name and a `path` such as
+`references/metrics.md`. The hub checks your read access and the turn’s
+revision on every request. Saving an integration changes the revision for
+all its skills.
+
+The catalog’s `runtime_warnings` flag assets that require a sandbox and
+imported scripts that cannot run. A `script_execution` requirement grants
+no permission.
 
 When `access.chat_writable` is true, ask Chat to update an existing project skill.
 The `propose_skill_update` tool requires an [opted-in integration](./integrations.md#chat-updates)

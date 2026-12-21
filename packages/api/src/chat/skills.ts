@@ -1,3 +1,10 @@
+import {
+	referenceText,
+	bundleRequirements,
+	ASSET_WARNING,
+	SCRIPT_WARNING,
+} from '@marimo-hub/core/skill-bundle';
+import { integrationSkillRef } from '@marimo-hub/core/chat';
 import type { ChatSkillPin, ConversationMessage, SkillReview } from '@marimo-hub/core/chat';
 import {
 	agentSkillDescription,
@@ -64,7 +71,7 @@ export function withoutSkillMetadata({
 
 function chatSkillRef(skill: IntegrationSkill | DeploymentSkill) {
 	return 'integration' in skill
-		? `${skill.integration.scope}:${skill.integration.id}:${skill.name}`
+		? integrationSkillRef(skill.integration.scope, skill.integration.id, skill.name)
 		: `deployment:${skill.name}`;
 }
 
@@ -113,6 +120,22 @@ async function authorizedSkills(input: ConversationOperationContext) {
 	});
 }
 
+export async function loadSkillReference(
+	input: ConversationOperationContext,
+	skill: IntegrationSkill | DeploymentSkill,
+	path: unknown,
+) {
+	if ('integration' in skill && typeof path === 'string' && path.startsWith('references/')) {
+		const ref = chatSkillRef(skill);
+		const entry = (await authorizedSkills(input)).find((item) => item.ref === ref);
+		if (entry?.access.can_read && entry.integration?.version === skill.integration.version) {
+			const file = skill.files?.find((item) => item.path === path);
+			if (file) return referenceText(file.base64);
+		}
+	}
+	throw new NotFoundError('Skill reference unavailable');
+}
+
 function summaryDescription(description?: string) {
 	// Partial redaction can leave values from quoted arguments or assignments behind.
 	if (!description || /[=$\\/]|--|(?:^|\s)-\w|\b\w+_\w+\s*:/.test(description)) return null;
@@ -151,9 +174,11 @@ export async function runtimeSkillReferences(
 			const revision = await chatSkillRevision(skill);
 			const ref = chatSkillRef(skill);
 			pins.set(skill.name, { name: skill.name, ref, revision });
+			const requirements = bundleRequirements('integration' in skill ? skill.files : undefined);
 			return {
 				name: skill.name,
 				description: summaryDescription(skill.description) ?? undefined,
+				...(requirements.length > 0 ? { requirements } : {}),
 				directory: 'directory' in skill ? skill.directory : undefined,
 				revision,
 				cacheKey: await sha256Hex(JSON.stringify([ref, revision])),
@@ -184,6 +209,10 @@ async function summarize({
 	ref,
 	access,
 }: Awaited<ReturnType<typeof authorizedSkills>>[number]) {
+	const requirements = bundleRequirements('integration' in skill ? skill.files : undefined);
+	const warnings = [];
+	if (requirements.includes('sandbox_assets')) warnings.push(ASSET_WARNING);
+	if (requirements.includes('script_execution')) warnings.push(SCRIPT_WARNING);
 	return {
 		ref,
 		name: skill.name,
@@ -194,7 +223,8 @@ async function summarize({
 			: { kind: 'deployment' as const },
 		revision: await chatSkillRevision(skill),
 		access,
-		runtime_requirements: integration ? [] : ['sandbox_directory' as const],
+		...(warnings.length > 0 ? { runtime_warnings: warnings } : {}),
+		runtime_requirements: integration ? requirements : ['sandbox_directory' as const],
 	};
 }
 

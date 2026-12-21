@@ -22,6 +22,7 @@ import { createInitializedBucket, createTestApi, expectOk } from '../testing';
 import { ChatPermissionStore, ConversationService } from '@marimo-hub/core/chat';
 import { chatAi, chatModel, toolCallStream, textStream } from '../testing/chat';
 import { createConversation, deleteConversation } from './operations';
+import { loadSkillReference } from './skills';
 import { commitApprovedSkillUpdate, proposeSkillUpdateTool } from './skillUpdate';
 import type { SkillUpdateContext, SkillUpdateProposal } from './skillUpdate';
 
@@ -40,7 +41,13 @@ const config = {
 	skills: [sibling, target],
 };
 
-async function fixture() {
+const filesForReview = [
+	{ path: 'references/policy.txt', base64: btoa('Private reference') },
+	{ path: 'assets/logo', base64: btoa('Private asset') },
+	{ path: 'scripts/check.py', base64: btoa('Private script') },
+];
+
+async function fixture(files?: typeof filesForReview) {
 	const bucket = await createInitializedBucket();
 	const options = { bucket, registry: defaultRegistry() };
 	const integrations = new ProjectIntegrationsStore(options);
@@ -65,7 +72,11 @@ async function fixture() {
 	const { pid } = context;
 	const detail = await integrations.create(
 		pid,
-		{ kind: 'agent_context', name: 'team', config },
+		{
+			kind: 'agent_context',
+			name: 'team',
+			config: files ? { ...config, skills: [sibling, { ...target, files }] } : config,
+		},
 		ACTOR,
 	);
 	const args = {
@@ -425,21 +436,26 @@ async function interactiveReview({
 	permissionTimeoutSeconds = 300,
 	reload = false,
 	select = false,
+	pause = false,
+	rules = '',
 } = {}) {
-	const setup = await fixture();
+	const setup = await fixture(select ? filesForReview : undefined);
 	const { bucket, context, integrations, pid, args } = setup;
 	const content = `${'x'.repeat(65530)} END\r\n`;
 	const model = chatModel(
 		toolCallStream('propose_skill_update', { ...args, content }),
 		...(reload ? [toolCallStream('load_agent_skill', { name: target.name })] : []),
-		textStream('Done'),
+		...(select
+			? [toolCallStream('load_agent_skill', { name: target.name, path: filesForReview[0].path })]
+			: []),
+		textStream('Done', pause ? 'length' : 'stop'),
 		...(select ? [textStream('Follow-up')] : []),
 	);
 	const { ai } = chatAi(model);
 	const { request } = createTestApi({
 		bucket,
 		userId: principal.id,
-		deps: { ai: { ...ai!, chat: { ...ai!.chat!, permissionTimeoutSeconds } }, integrations },
+		deps: { ai: { ...ai!, rules, chat: { ...ai!.chat!, permissionTimeoutSeconds } }, integrations },
 	});
 	const path = `/projects/${pid}/conversations/${context.cid}`;
 	await new ChatPermissionStore(bucket).grant(pid, principal.id, {
@@ -489,6 +505,7 @@ async function interactiveReview({
 	return {
 		...setup,
 		pins,
+		resume: () => request('POST', `${path}/resume`, {}),
 		followUp: () => request('POST', `${path}/messages`, { content: 'Continue' }),
 		model,
 		stream,
@@ -707,21 +724,127 @@ it.each(['approve', 'reject'] as const)(
 		expect(system(1)).toContain(approved ? content : target.content);
 		expect(system(1)).not.toContain(approved ? target.content : content);
 		expect(system(1)).toContain(sibling.content);
+		expect(system(1)).toContain('script_execution');
+		expect(JSON.stringify(model.doStreamCalls[1].prompt)).not.toContain('Private reference');
+		expect(JSON.stringify(model.doStreamCalls[2].prompt)).toContain('Private reference');
 		expect((await read()).config.skills).toEqual([
 			sibling,
-			approved ? { ...target, content } : target,
+			{ ...target, content: approved ? content : target.content, files: filesForReview },
 		]);
 		const { messages } = await conversation();
+		expect(JSON.stringify(messages)).not.toContain('Private reference');
 		expect(messages[0].metadata.requested_skills).toEqual(pins);
 		expect(messages[1].metadata.loaded_skills).toEqual(
 			approved ? pins.map((pin) => ({ ...pin, revision: '2' })) : pins,
 		);
 		expect((await followUp()).status).toBe(200);
-		const prompt = JSON.stringify(model.doStreamCalls[2].prompt);
+		const prompt = JSON.stringify(model.doStreamCalls[3].prompt);
 		expect(prompt).toContain('Update review');
-		expect(prompt).not.toMatch(/Reviewed instructions|Private original|Other guide/);
+		expect(prompt).not.toMatch(
+			/Reviewed instructions|Private original|Other guide|Private reference/,
+		);
 	},
 );
+
+it.each(['approve', 'reject', 'external change'] as const)(
+	'resumes a paused selection after %s without rewriting its original request',
+	async (outcome) => {
+		const {
+			first,
+			card,
+			answer,
+			stream,
+			model,
+			conversation,
+			pins,
+			resume,
+			integrations,
+			pid,
+			detail,
+		} = await interactiveReview({ select: true, pause: true });
+		const approved = outcome !== 'reject';
+		const content = 'Exact reviewed text';
+		const review_id = first.skill_review.review_id;
+		await answer({ action: 'edit', review_id, content });
+		const edited = await card(review_id);
+		await answer({
+			action: approved ? 'approve' : 'reject',
+			review_id: edited.skill_review.review_id,
+		});
+		await (await stream).text();
+		expect((await conversation()).continuation?.reason).toBe('context_limit');
+		if (outcome === 'external change') {
+			await integrations.update(
+				pid,
+				detail.id,
+				{ config: { ...config, instructions: 'Other edit' } },
+				ACTOR,
+			);
+			expect((await resume()).status).toBe(422);
+			expect(model.doStreamCalls).toHaveLength(3);
+			expect((await conversation()).messages.at(-1)?.metadata.skill_issue).toEqual({
+				reason: 'unavailable',
+				names: pins.map((pin) => pin.name),
+			});
+			return;
+		}
+		const { conversation: resumed } = await expectOk(await resume(), 'conversations.resume');
+		const expected = approved ? pins.map((pin) => ({ ...pin, revision: '2' })) : pins;
+		expect(resumed.messages[0].metadata.requested_skills).toEqual(pins);
+		expect(resumed.messages[2].metadata.requested_skills).toEqual(expected);
+		expect(resumed.messages[3].metadata.loaded_skills).toEqual(expected);
+		expect(resumed.continuation).toBeUndefined();
+		const prompt = JSON.stringify(model.doStreamCalls[3].prompt);
+		expect(prompt).toContain(approved ? content : target.content);
+		expect(prompt).not.toContain(approved ? target.content : content);
+		expect(prompt).not.toContain('Private reference');
+	},
+);
+
+it('pauses before sending a reviewed replacement that exceeds the remaining prompt budget', async () => {
+	const { first, card, answer, stream, model, conversation, pins } = await interactiveReview({
+		select: true,
+		rules: 'x'.repeat(400_000),
+	});
+	const review_id = first.skill_review.review_id;
+	const content = `line${'\n'.repeat(65_000)}`;
+	await answer({ action: 'edit', review_id, content });
+	const edited = await card(review_id);
+	await answer({ action: 'approve', review_id: edited.skill_review.review_id });
+	expect(await (await stream).text()).toContain('"saved_revision":"2"');
+	expect(model.doStreamCalls).toHaveLength(1);
+	const saved = await conversation();
+	expect(saved.continuation?.reason).toBe('context_limit');
+	expect(saved.messages[1].metadata.loaded_skills).toEqual(pins);
+	expect(saved.messages[1].metadata.skill_issue).toBeUndefined();
+});
+
+it('refuses a proposal based on a newer bundle than the turn loaded', async () => {
+	const { bucket, context, integrations, pid, detail, args, read } = await fixture(filesForReview);
+	const resolve = integrations.resolveAgentContext.bind(integrations);
+	vi.spyOn(integrations, 'resolveAgentContext').mockImplementationOnce(async (id) => {
+		const original = await resolve(id);
+		await integrations.update(pid, detail.id, { config }, ACTOR);
+		return original;
+	});
+	const model = chatModel(
+		toolCallStream('propose_skill_update', { ...args, expected_revision: '2' }),
+		textStream('Done'),
+	);
+	const { ai } = chatAi(model);
+	const { request } = createTestApi({
+		bucket,
+		userId: principal.id,
+		deps: { ai: { ...ai!, chat: { ...ai!.chat!, permissionTimeoutSeconds: 0.2 } }, integrations },
+	});
+	const response = await request('POST', `/projects/${pid}/conversations/${context.cid}/stream`, {
+		content: 'Update',
+	});
+	const chunks = await response.text();
+	expect(chunks).not.toContain('"status":"open"');
+	expect(chunks).toContain('"skill_error":"conflict"');
+	expect((await read()).current_version).toBe(2);
+});
 
 it('loads the approved edit and refreshes sibling revisions in the same turn', async () => {
 	const { first, card, answer, stream, model } = await interactiveReview({ reload: true });
@@ -816,3 +939,52 @@ it.each(['confirmed rollback', 'lost response', 'lost response and readback'])(
 		else expect(chunks).toContain('"skill_error":"failed"');
 	},
 );
+
+it('preserves bundled files through approved Markdown edits and rejects active replacements', async () => {
+	const { integrations, context, pid, detail, propose, read, args } = await fixture();
+	const files = [
+		{ path: 'scripts/check.py', base64: btoa('print(1)') },
+		{ path: 'assets/empty', base64: '' },
+	];
+	const bundled = { ...target, files };
+	await integrations.update(
+		pid,
+		detail.id,
+		{ config: { ...config, skills: [sibling, bundled] } },
+		ACTOR,
+	);
+	await expect(propose({ expected_revision: '2', files: [] })).rejects.toThrow(ValidationError);
+	const unsafe = await propose({ expected_revision: '2', content: '---\nhooks: {}\n---\nRun' });
+	await expect(commit(context, unsafe)).rejects.toThrow(ValidationError);
+	const accepted = await propose({ expected_revision: '2' });
+	expect(JSON.stringify(accepted)).not.toContain('check.py');
+	await commit(context, accepted);
+	expect((await read()).config).toEqual({
+		...config,
+		skills: [sibling, { ...bundled, content: args.content }],
+	});
+});
+
+it('withholds inherited reference bytes after a role change during resolution', async () => {
+	const { org, context, integrations, pid, downgrade } = await fixture();
+	const path = 'references/private.txt';
+	const files = [{ path, base64: btoa('manager-only') }];
+	await org.create(
+		{
+			kind: 'agent_context',
+			name: 'shared',
+			config: { skills: [{ name: 'org-guide', content: 'Guide', files }] },
+		},
+		ACTOR,
+	);
+	const resolved = await integrations.resolveAgentContext(pid);
+	const inherited = resolved.skills.find((skill) => skill.name === 'org-guide')!;
+	await expect(loadSkillReference(context, inherited, path)).resolves.toBe('manager-only');
+	const resolve = integrations.resolveAgentContext.bind(integrations);
+	vi.spyOn(integrations, 'resolveAgentContext').mockImplementationOnce(async (id) => {
+		const result = await resolve(id);
+		await downgrade();
+		return result;
+	});
+	await expect(loadSkillReference(context, inherited, path)).rejects.toThrow(NotFoundError);
+});

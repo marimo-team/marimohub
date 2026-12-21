@@ -1020,3 +1020,165 @@ it.each(['stale', 'overflow'])(
 		).toHaveLength(1);
 	},
 );
+
+it('offers pinned reference reads to custom runtimes without exposing scripts or assets', async () => {
+	const path = 'references/terms.txt';
+	const loaded: unknown[] = [];
+	const run: ChatRuntime['run'] = async ({ skills, tools }, host) => {
+		expect(JSON.stringify(skills)).not.toContain('terms.txt');
+		expect(skills[0].requirements).toEqual(['references', 'sandbox_assets', 'script_execution']);
+		const read = (path: string) => tools.load_agent_skill.execute({ name: 'shared', path }, 'load');
+		loaded.push(await read(path));
+		for (const invalid of [
+			'references/../terms.txt',
+			'assets/a',
+			'scripts/s',
+			'references/unknown',
+		]) {
+			await expect(read(invalid)).rejects.toThrow(/unavailable/);
+		}
+		await integrations.update(
+			input.pid,
+			integration.id,
+			{ config: { skills: [{ name: 'shared', content: 'new' }] } },
+			ACTOR,
+		);
+		await expect(read(path)).rejects.toThrow(/unavailable/);
+		return answer(host, 'Done');
+	};
+	const { input, integrations, integration } = await integrationFixture({
+		capabilities: new Set(['skills']),
+		run,
+	});
+	const files = [path, 'assets/a', 'scripts/s'].map((path) => ({ path, base64: btoa('terms') }));
+	await integrations.update(
+		input.pid,
+		integration.id,
+		{ config: { skills: [{ name: 'shared', content: 'demo', files }] } },
+		ACTOR,
+	);
+	await executeTurn(input);
+	expect(loaded).toEqual(['terms']);
+});
+
+it.each(['revision', 'access'])(
+	'withholds a reference and its load event when %s changes during the checkpoint',
+	async (change) => {
+		const path = 'references/terms.txt';
+		const read = vi.fn();
+		const { input, integrations, integration } = await integrationFixture({
+			capabilities: new Set(['skills']),
+			async run({ tools }, host) {
+				read(
+					await tools.load_agent_skill.execute({ name: 'shared', path }, 'read').catch(() => null),
+				);
+				return answer(host, 'Done');
+			},
+		});
+		const files = [{ path, base64: btoa('private terms') }];
+		const config = { skills: [{ name: 'shared', content: 'Guide', files }] };
+		await integrations.update(input.pid, integration.id, { config }, ACTOR);
+		const {
+			bucket,
+			services: { tokens },
+		} = input.deps;
+		const token = await tokens.create({ name: 'reader' }, ACTOR);
+		const principal = (await tokens.verify(token.token))!;
+		const put = bucket.put.bind(bucket);
+		let changed = false;
+		using _write = vi.spyOn(bucket, 'put').mockImplementation(async (key, body, options) => {
+			const result = await put(key, body, options);
+			if (
+				!changed &&
+				key.endsWith(`${input.cid}.json`) &&
+				typeof body === 'string' &&
+				body.includes('"loaded_skills"')
+			) {
+				changed = true;
+				if (change === 'revision')
+					await integrations.update(
+						input.pid,
+						integration.id,
+						{ config: { ...config, instructions: 'Changed' } },
+						ACTOR,
+					);
+				else await tokens.revoke(ACTOR, token.record.id);
+			}
+			return result;
+		});
+		const chunks: unknown[] = [];
+		const turn = executeTurn({ ...input, principal, publish: (chunk) => chunks.push(chunk) });
+		if (change === 'access') await expect(turn).rejects.toThrow();
+		else await turn;
+		expect(changed).toBe(true);
+		expect(read).toHaveBeenCalledWith(null);
+		expect(JSON.stringify(chunks)).not.toMatch(/private terms|loaded_skills/);
+		expect(
+			(await getConversation(input)).conversation.messages.at(-1)?.metadata.loaded_skills,
+		).toBeUndefined();
+	},
+);
+
+it('refreshes adapter selections, cache keys and reference reads together after approval', async () => {
+	const run: ChatRuntime['run'] = async ({ tools, skills, selections }, host) => {
+		const key = skills[0].cacheKey;
+		const args = {
+			integration_id: integration.id,
+			skill_name: 'shared',
+			expected_revision: '2',
+			content: 'Reviewed',
+			reason: 'Edit',
+		};
+		await host.readSelectedSkills();
+		await host.confirmSelectedSkills();
+		const result = await tools.propose_skill_update.execute(args, 'save');
+		expect(result).toMatchObject({ revision: '3' });
+		expect(skills[0].cacheKey).not.toBe(key);
+		expect(skills[0].revision).toBe('3');
+		expect(selections.skills).toEqual([{ name: 'shared', revision: '3' }]);
+		expect(await host.readSelectedSkills()).toEqual([{ name: 'shared', content: 'Reviewed' }]);
+		await host.confirmSelectedSkills();
+		expect(await tools.load_agent_skill.execute({ name: 'shared', path }, 'read')).toBe('terms');
+		expect(
+			await tools.propose_skill_update.execute({ ...args, content: 'Stale' }, 'stale'),
+		).toMatchObject({ code: 'CONFLICT' });
+		return answer(host, 'Done');
+	};
+	const { input, integrations, integration } = await integrationFixture({
+		capabilities: new Set(['skills']),
+		run,
+	});
+	const path = 'references/terms.txt';
+	const files = [{ path, base64: btoa('terms') }];
+	await integrations.update(
+		input.pid,
+		integration.id,
+		{
+			config: {
+				allow_skill_updates_from_chat: true,
+				skills: [{ name: 'shared', content: 'Original', files }],
+			},
+		},
+		ACTOR,
+	);
+	const skills = await skillPins(input);
+	const turn = executeTurn({ ...input, selections: { skills }, canPrompt: true });
+	const card = await vi.waitFor(
+		async () => {
+			const { conversation } = await getConversation(input);
+			const part = conversation.messages.at(-1)?.parts.find((p) => p.type === 'data-permission');
+			if (!part?.data.skill_review) throw new Error('No review');
+			return part.data;
+		},
+		{ timeout: 3000 },
+	);
+	await decidePermission({
+		...input,
+		rid: card.id,
+		decision: { action: 'approve', review_id: card.skill_review!.review_id },
+	});
+	const { conversation } = await turn;
+	expect(conversation.messages[1].metadata.loaded_skills).toEqual([
+		{ ...skills[0], revision: '3' },
+	]);
+});

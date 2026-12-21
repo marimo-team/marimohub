@@ -9,7 +9,7 @@
 
 /** Encode bytes as padded standard base64. */
 export function toBase64(bytes: Uint8Array): string {
-	if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
+	if ('toBase64' in bytes && typeof bytes.toBase64 === 'function') return bytes.toBase64();
 	let bin = '';
 	// Chunked to stay below the engine's argument-count limit on large payloads.
 	for (let i = 0; i < bytes.length; i += 8192)

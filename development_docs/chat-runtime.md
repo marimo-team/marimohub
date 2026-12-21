@@ -36,6 +36,13 @@ Hub saves skills and `selections.repositories` (repository and ref pairs) with
 the task. Resume reuses each omitted list. Follow-ups use their own selections
 and preserve any task awaiting review.
 
+A saved skill edit advances the active task’s pins for that integration,
+including siblings. The original message keeps the requested revisions.
+After a tool call, check selected skills’ `cacheKey` values for changes.
+If any changed, read the selected instructions again and check the updated
+prompt budget before confirming the load. Reference reads check the current
+revision and read access on every call.
+
 ## Capabilities and access
 
 - Advertise supported capabilities. Hub rejects unsupported explicit requests

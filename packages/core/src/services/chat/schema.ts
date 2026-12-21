@@ -106,6 +106,10 @@ export type ConversationMessagePart = z.infer<typeof ConversationMessagePartSche
 export const ChatRatingSchema = z.enum(['up', 'down']);
 export type ChatRating = z.infer<typeof ChatRatingSchema>;
 
+export function integrationSkillRef(scope: 'project' | 'org', id: string, name: string) {
+	return `${scope}:${id}:${name}`;
+}
+
 export const ChatSkillPinSchema = z.strictObject({
 	name: z.string().regex(AGENT_SKILL_NAME),
 	ref: z.string().min(1).max(200),

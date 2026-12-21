@@ -1,3 +1,4 @@
+import { MAX_SUPPORT_PATH } from '@marimo-hub/core/skill-bundle';
 import { isRecord } from '@marimo-hub/core/validation';
 import { resolveChatSkills, withAbortSignal } from '@marimo-hub/core';
 import type { ResolvedAgentContext } from '@marimo-hub/core';
@@ -10,8 +11,14 @@ import type {
 	RuntimeInput,
 	RuntimeResult,
 } from './runtime';
+import type { ConversationOperationContext } from './access';
 import { skillUpdateDescription } from './permissions/skillReview';
-import { applySkillUpdate, runtimeSkillReferences, withoutSkillMetadata } from './skills';
+import {
+	applySkillUpdate,
+	loadSkillReference,
+	runtimeSkillReferences,
+	withoutSkillMetadata,
+} from './skills';
 import { requireCapability } from './runtime';
 import {
 	CHAT_LIMITS,
@@ -39,7 +46,7 @@ const LIMIT_MESSAGE =
 const TRUNCATED_MARKER = '[Model response truncated. Task paused; continue to resume.]';
 type ChatUIMessage = UIMessage<{ created_at: string }, { permission: ConversationPermission }>;
 
-interface RunTurnInput {
+interface RunTurnInput extends Pick<ConversationOperationContext, 'principal' | 'pid'> {
 	deps: ApiDeps;
 	runtime: ChatRuntime;
 	deadlineMs: number;
@@ -259,7 +266,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		const { runtime, agentContext } = input;
 		const selections = turn.selections ?? {};
 		if (selections.repositories?.length) requireCapability(runtime.capabilities, 'repositories');
-		const skills = resolveChatSkills(agentContext?.skills, deps.deploymentSkills);
+		let skills = resolveChatSkills(agentContext?.skills, deps.deploymentSkills);
 		if (skills.size > 0) requireCapability(runtime.capabilities, 'skills');
 		// An early interruption can leave a pinned request without a reply.
 		// Only the originating task may recover it and its attachments.
@@ -291,12 +298,17 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		}
 		const selectedNames = selections.skills?.map((skill) => skill.name) ?? [];
 		let confirmedSelection = false;
-		const recordLoaded = async (names: string[], explicit: boolean) => {
+		const recordLoaded = async (
+			names: string[],
+			explicit: boolean,
+			beforeConfirm?: () => Promise<void>,
+		) => {
 			await turn.checkpoint({
 				type: 'loaded_skills',
 				value: names.map((name) => catalog.pins.get(name)!),
 				confirm: async (snapshot) => {
 					const visible = await input.authorizeSkillLoad(explicit, runtimeSignal);
+					await beforeConfirm?.();
 					runtimeSignal.throwIfAborted();
 					if (explicit) confirmedSelection = true;
 					if (visible)
@@ -315,16 +327,25 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		const execution = new AbortController();
 		const runSignal = AbortSignal.any([turnSignal, answerLimit.signal]);
 		const runtimeSignal = AbortSignal.any([runSignal, execution.signal]);
+		const runtimeSelections = selections.skills?.map(({ name, revision }) => ({ name, revision }));
 		const tools = session.buildTools({
 			...input.toolContext,
 			turn,
 			emit,
 			signal: runtimeSignal,
+			skillPins: catalog.pins,
 			async onSkillUpdated(review, revision) {
-				applySkillUpdate(skills, review, revision);
-				const refreshed = await runtimeSkillReferences(skills);
+				const updated = new Map(skills);
+				applySkillUpdate(updated, review, revision);
+				const refreshed = await runtimeSkillReferences(updated);
+				// Publish bodies, cache keys and pins together, even with concurrent read-only calls.
+				skills = updated;
 				references.splice(0, references.length, ...refreshed.references);
-				catalog.pins = refreshed.pins;
+				for (const [name, pin] of refreshed.pins) catalog.pins.set(name, pin);
+				for (const selection of runtimeSelections ?? []) {
+					if (selection.revision !== undefined)
+						selection.revision = catalog.pins.get(selection.name)!.revision;
+				}
 				const inherited = [...skills.values()].filter((skill) => 'integration' in skill);
 				const description = skillUpdateDescription(inherited);
 				if (description) tools.propose_skill_update.description = description;
@@ -334,10 +355,14 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 			tools.load_agent_skill = {
 				source: 'hub',
 				readOnly: true,
-				description: 'Load the complete instructions for a configured skill by name.',
+				description:
+					'Load the complete instructions by name. Supply a relative references/ path to read one text reference. Assets require a sandbox. Imported scripts cannot run here.',
 				inputSchema: {
 					type: 'object',
-					properties: { name: { type: 'string', enum: [...skills.keys()] } },
+					properties: {
+						name: { type: 'string', enum: [...skills.keys()] },
+						path: { type: 'string', maxLength: MAX_SUPPORT_PATH },
+					},
 					required: ['name'],
 					additionalProperties: false,
 				},
@@ -345,18 +370,32 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 					runtimeSignal.throwIfAborted();
 					const exhausted = reserveToolCall(session.state);
 					if (exhausted) return exhausted;
-					const skill =
-						isRecord(value) && typeof value.name === 'string' ? skills.get(value.name) : undefined;
+					const callDeps = await session.authorizeCall(runtimeSignal);
+					const args = isRecord(value) ? value : {};
+					const skill = typeof args.name === 'string' ? skills.get(args.name) : undefined;
 					if (!skill) throw new Error('Unknown agent skill.');
-					await session.authorizeCall(runtimeSignal);
-					await recordLoaded([skill.name], false);
+					let content = skill.content;
+					await recordLoaded([skill.name], false, async () => {
+						if ('path' in args) {
+							content = await loadSkillReference(
+								{
+									deps: callDeps,
+									pid: input.pid,
+									principal: input.principal,
+									signal: runtimeSignal,
+								},
+								skill,
+								args.path,
+							);
+						}
+					});
 					skillCalls.add(toolCallId);
 					input.toolContext.telemetry?.tool(
 						'load_agent_skill',
 						toolCallId,
 						value,
-					)('complete', skill.content);
-					return skill.content;
+					)('complete', content);
+					return content;
 				},
 			};
 		}
@@ -371,7 +410,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 			},
 			skills: references,
 			selections: {
-				skills: selections.skills?.map(({ name, revision }) => ({ name, revision })),
+				skills: runtimeSelections,
 				repositories: selections.repositories,
 			},
 			messages: history.map(withoutSkillMetadata),
