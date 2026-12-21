@@ -156,6 +156,12 @@ const NEW_NOTEBOOK_CODE = (name: string) => {
 	return `import marimo\n\napp = marimo.App(width="medium", sql_output="native")\n\n\nwith app.setup:\n    import marimo as mo\n\n\n@app.cell(hide_code=True)\ndef _():\n    mo.md(${heading})\n    return\n\n\nif __name__ == "__main__":\n    app.run()\n`;
 };
 
+function templateCopyKey() {
+	// randomUUID is unavailable when the hub is served over HTTP on a LAN.
+	const bytes = crypto.getRandomValues(new Uint8Array(16));
+	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 function useProjectContent() {
 	const { pid } = useParams<{ pid: string }>();
 	const navigate = useNavigate();
@@ -327,7 +333,7 @@ function useProjectContent() {
 							previous.destination === pid &&
 							previous.notebookId === readyTemplate.id
 								? previous.idempotencyKey
-								: crypto.randomUUID(),
+								: templateCopyKey(),
 					});
 				} else {
 					await createNotebook.mutateAsync({
