@@ -962,9 +962,9 @@ export function useSkillOwners(
 		},
 		select: ({ owners, inheritedNames }) => {
 			const taken = new Map<string, string>();
-			for (const owner of owners) {
-				if (chat || !owner.inherited || owner.integration !== name)
-					taken.set(owner.skill, owner.integration);
+			for (const { skill, integration, inherited } of owners) {
+				if (!chat && inherited && integration === name) continue;
+				taken.set(skill, integration);
 			}
 			for (const skill of chat?.deploymentNames ?? []) taken.set(skill, DEPLOYMENT_SKILL_OWNER);
 			return { taken, shadowsInherited: !!chat && !entryId && inheritedNames.includes(name) };
