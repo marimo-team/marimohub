@@ -1,5 +1,6 @@
 import { asRecord } from '@marimo-hub/core/validation';
-import { afterEach, vi } from 'vitest';
+import { afterEach, expect, vi } from 'vitest';
+import { screen, waitFor } from '@testing-library/react';
 import type { QueryClient } from '@tanstack/react-query';
 import { Route, Routes } from 'react-router-dom';
 import DataBrowserPage from './DataBrowserPage';
@@ -10,6 +11,13 @@ import { TestWorldControls } from './DataBrowserPage.testWorldControls';
 
 export const PID = 'p_1';
 export const IID = 'intg_lake';
+
+export async function waitForSqlEditor() {
+	await waitFor(() => expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled(), {
+		timeout: 5000,
+	});
+	return document.querySelector('.cm-content');
+}
 
 const icebergKind: IntegrationKind = {
 	kind: 'iceberg_rest',

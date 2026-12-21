@@ -515,7 +515,7 @@ function renderObjectBrowser(state: ReturnType<typeof useObjectBrowserState>) {
 										onChange={setFilter}
 										className="w-44 max-sm:w-full"
 									/>
-									<fieldset className="flex flex-wrap items-center gap-2">
+									<fieldset className="flex min-w-0 flex-wrap items-center gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-2">
 										<legend className="sr-only">Object filters</legend>
 										<ObjectFilterSelect
 											label="Type"
@@ -547,7 +547,7 @@ function renderObjectBrowser(state: ReturnType<typeof useObjectBrowserState>) {
 											autoComplete="off"
 											value={modifiedAfter}
 											onChange={(event) => setModifiedAfter(event.target.value)}
-											className="h-9 rounded-md border border-input bg-background px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+											className="h-9 min-w-0 rounded-md border border-input bg-background px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 										/>
 										<ObjectFilterSelect
 											label="Sort loaded results"

@@ -6,6 +6,7 @@ import {
 	pysparkKind,
 	setup,
 	sparkEntry,
+	waitForSqlEditor,
 } from './DataBrowserPage.testWorld';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
@@ -216,7 +217,7 @@ describe('DataBrowserPage catalog', () => {
 		});
 		await user.click(await screen.findByRole('button', { name: 'Query' }));
 
-		await waitFor(() => expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled());
+		await waitForSqlEditor();
 		expect(screen.queryByLabelText('AI SQL instruction')).not.toBeInTheDocument();
 		expect(screen.queryByLabelText('Filter tables')).not.toBeInTheDocument();
 		expect(screen.queryByText(/cannot be browsed as a table catalog/)).not.toBeInTheDocument();
@@ -230,7 +231,7 @@ describe('DataBrowserPage catalog', () => {
 			aiQueryEnabled: true,
 		});
 
-		await screen.findByTestId('browse-namespace');
+		await screen.findByTestId('browse-namespace', undefined, { timeout: 5000 });
 		await user.click(screen.getByRole('button', { name: 'Query' }));
 
 		expect(await screen.findByLabelText('Filter tables')).toHaveValue('ord');

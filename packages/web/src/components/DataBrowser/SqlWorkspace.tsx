@@ -112,16 +112,19 @@ function createEditorReadinessStore(): EditorReadinessStore {
 const MAX_HISTORY = 20;
 
 async function importSqlEditorRuntime() {
-	const [core, commands, lint, state, view, langSql, marimoSql, dialects] = await Promise.all([
-		import('codemirror'),
-		import('@codemirror/commands'),
-		import('@codemirror/lint'),
-		import('@codemirror/state'),
-		import('@codemirror/view'),
-		import('@codemirror/lang-sql'),
-		import('@marimo-team/codemirror-sql'),
-		import('@marimo-team/codemirror-sql/dialects'),
-	]);
+	const [core, commands, lint, state, view, langSql, marimoSql, dialects, language, dark] =
+		await Promise.all([
+			import('codemirror'),
+			import('@codemirror/commands'),
+			import('@codemirror/lint'),
+			import('@codemirror/state'),
+			import('@codemirror/view'),
+			import('@codemirror/lang-sql'),
+			import('@marimo-team/codemirror-sql'),
+			import('@marimo-team/codemirror-sql/dialects'),
+			import('@codemirror/language'),
+			import('@codemirror/theme-one-dark'),
+		]);
 	return {
 		...core,
 		...commands,
@@ -131,6 +134,7 @@ async function importSqlEditorRuntime() {
 		...langSql,
 		...marimoSql,
 		...dialects,
+		darkHighlighting: language.syntaxHighlighting(dark.oneDarkHighlightStyle),
 	};
 }
 
@@ -768,7 +772,7 @@ function schemaExtensions(
 }
 
 function editorTheme(runtime: SqlEditorRuntime, theme: 'light' | 'dark') {
-	return runtime.EditorView.theme(
+	const styles = runtime.EditorView.theme(
 		{
 			'&': { backgroundColor: 'hsl(var(--card))', color: 'hsl(var(--foreground))' },
 			'.cm-content': { minHeight: '14rem', padding: '0.75rem' },
@@ -782,6 +786,7 @@ function editorTheme(runtime: SqlEditorRuntime, theme: 'light' | 'dark') {
 		},
 		{ dark: theme === 'dark' },
 	);
+	return theme === 'dark' ? [styles, runtime.darkHighlighting] : styles;
 }
 
 function completionSchema(tables: QueryTable[], integrationName: string): Record<string, string[]> {

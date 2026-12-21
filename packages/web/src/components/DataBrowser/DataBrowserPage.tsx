@@ -369,11 +369,13 @@ export default function DataBrowserPage() {
 				].filter(Boolean).length > 1 && (
 					<div
 						className="flex w-fit rounded-md border border-input p-1"
+						role="group"
 						aria-label="Browse surface"
 					>
 						{supportsTableBrowse(selectedKind) ? (
 							<Button
 								size="sm"
+								aria-pressed={selectedSurface === 'tables'}
 								variant={selectedSurface === 'tables' ? 'primary' : 'ghost'}
 								onPress={() => selectSurface('tables')}
 							>
@@ -383,6 +385,7 @@ export default function DataBrowserPage() {
 						{supportsObjectBrowse(selectedKind) ? (
 							<Button
 								size="sm"
+								aria-pressed={selectedSurface === 'objects'}
 								variant={selectedSurface === 'objects' ? 'primary' : 'ghost'}
 								onPress={() => selectSurface('objects')}
 							>
@@ -392,6 +395,7 @@ export default function DataBrowserPage() {
 						{showQuerySurface ? (
 							<Button
 								size="sm"
+								aria-pressed={selectedSurface === 'query'}
 								variant={selectedSurface === 'query' ? 'primary' : 'ghost'}
 								onPress={() => selectSurface('query')}
 								isDisabled={!canOpenQuery}

@@ -3,7 +3,14 @@ import { act, screen, waitFor } from '@testing-library/react';
 import { projectKeys, userKeys } from '@/api/queryKeys';
 import { createTestQueryClient, installRangeClientRects, setupUser } from '@/test/render';
 import { sqlWorkspaceKey } from './sqlWorkspaceUtils';
-import { IID, PID, lakeEntry, objectKind, setup } from './DataBrowserPage.testWorld';
+import {
+	IID,
+	PID,
+	lakeEntry,
+	objectKind,
+	setup,
+	waitForSqlEditor,
+} from './DataBrowserPage.testWorld';
 
 const base = `/projects/${PID}/data/${IID}`;
 const detail = `${base}?bucket=lake&prefix=data%2F&key=data%2Ffile.csv`;
@@ -35,11 +42,6 @@ function storeDraft(draft: string, history: string[] = [], key = storageKey) {
 	return stored;
 }
 
-async function editor() {
-	await waitFor(() => expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled());
-	return document.querySelector('.cm-content');
-}
-
 describe('S3 file queries', () => {
 	beforeAll(installRangeClientRects);
 	afterEach(() => localStorage.clear());
@@ -60,7 +62,7 @@ describe('S3 file queries', () => {
 			expect(localStorage.getItem(storageKey)).toBeNull();
 			expectNoSqlRequests(fetch);
 			await user.click(await button('Open in SQL'));
-			expect(await editor()).toHaveTextContent(sql);
+			expect(await waitForSqlEditor()).toHaveTextContent(sql);
 			expectNoPosts(fetch);
 			await user.click(await button('Objects'));
 			expect(await screen.findByText(`s3://lake/${key}`)).toBeInTheDocument();
@@ -76,12 +78,12 @@ describe('S3 file queries', () => {
 		await user.click(await button('Copy SQL'));
 		const sql = await navigator.clipboard.readText();
 		await user.click(await button('Open in SQL'));
-		expect(await editor()).toHaveTextContent(stored.draft);
+		expect(await waitForSqlEditor()).toHaveTextContent(stored.draft);
 		await user.click(await button('Cancel'));
 		expect(localStorage.getItem(storageKey)).toBe(JSON.stringify(stored));
 		await user.click(screen.getByTestId('history-back'));
 		await user.click(await button('Open in SQL'));
-		await editor();
+		await waitForSqlEditor();
 		await user.click(await button('Insert'));
 		const updated = JSON.stringify({ ...stored, draft: `${sql}\n\n${stored.draft}` });
 		expect(localStorage.getItem(storageKey)).toBe(updated);
@@ -92,7 +94,7 @@ describe('S3 file queries', () => {
 		await user.click(screen.getByTestId('history-back'));
 		await button('Open in SQL');
 		await user.click(screen.getByTestId('history-forward'));
-		await editor();
+		await waitForSqlEditor();
 		expect(screen.queryByRole('button', { name: 'Insert' })).not.toBeInTheDocument();
 		expect(localStorage.getItem(storageKey)).toBe(updated);
 	});
@@ -288,7 +290,7 @@ describe('S3 file queries', () => {
 		const user = setupUser();
 		storeDraft('SELECT 7;');
 		setup(`${detail}&surface=query`, s3);
-		expect(await editor()).toHaveTextContent('SELECT 7;');
+		expect(await waitForSqlEditor()).toHaveTextContent('SELECT 7;');
 		expect(screen.queryByRole('button', { name: 'Insert' })).not.toBeInTheDocument();
 		await user.click(await button('Choose file in Objects'));
 		await screen.findByText('events.jsonl');
@@ -297,9 +299,10 @@ describe('S3 file queries', () => {
 
 	it('offers a manual exact path starter without listing', async () => {
 		const fetch = setup(`${base}?surface=query`, { ...s3, objectsAvailable: false });
-		expect(await editor()).toHaveTextContent(
+		expect(await waitForSqlEditor()).toHaveTextContent(
 			"read_parquet('s3://<bucket>/<prefix>/file.parquet', hive_partitioning = false)",
 		);
+		expect(await button('Query')).toHaveAttribute('aria-pressed', 'true');
 		expect(screen.getByText(/without wildcards/)).toBeInTheDocument();
 		expect(
 			screen.queryByRole('button', { name: 'Choose file in Objects' }),
@@ -315,9 +318,11 @@ describe('S3 file queries', () => {
 		const user = setupUser();
 		setup(detail, { ...s3, queryFailure: 'SQL cannot read this location.' });
 		await user.click(await button('Open in SQL'));
-		await editor();
+		await waitForSqlEditor();
 		await user.click(await button('Run'));
-		expect(await screen.findByText('SQL cannot read this location.')).toBeInTheDocument();
+		expect(await screen.findByRole('alert')).toHaveTextContent('SQL cannot read this location.');
+		expect(screen.queryByText('Run a query to see results.')).not.toBeInTheDocument();
+		expect(screen.queryByText('Query an S3 file')).not.toBeInTheDocument();
 		expect(screen.getByRole('link', { name: 'Open integration settings' })).toHaveAttribute(
 			'href',
 			`/projects/${PID}/integrations`,
