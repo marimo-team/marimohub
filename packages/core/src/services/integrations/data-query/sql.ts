@@ -1,3 +1,9 @@
+export const MAX_DATA_QUERY_SQL_BYTES = 32 * 1024;
+
+export function quoteSqlIdentifier(value: string): string {
+	return `"${value.replaceAll('"', '""')}"`;
+}
+
 // Sticky so the tag is matched in place at `lastIndex` — slicing the remainder
 // at every '$' would make a '$'-heavy input quadratic.
 const dollarQuoteTag = /\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/y;

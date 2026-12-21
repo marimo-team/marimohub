@@ -958,3 +958,4 @@ export {
 	verifyAppJobCredential,
 } from './runtime/appJobCredential';
 export type { AppJobCredentialClaims } from './runtime/appJobCredential';
+export { signSqlInspection, verifySqlInspection } from './integrations/data-query/inspection';

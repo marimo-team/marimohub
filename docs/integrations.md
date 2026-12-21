@@ -1082,13 +1082,33 @@ endpoint and, for most of them, path-style addressing.
 
 #### Query an S3 file
 
-S3 opens in **Objects**. With Run SQL enabled, managers and administrators can choose
-**Open in SQL** or **Copy SQL** from a current CSV, TSV or Parquet file’s details. Neither
-action runs the query. **Insert** adds it above an existing draft. **Cancel** keeps the draft intact.
+S3 opens in **Objects**. With Run SQL enabled, managers and administrators can
+choose **Open in SQL** or **Copy SQL** on a current CSV, TSV or Parquet file.
+In **Query**, choose **Browse S3 files** or type an exact path without listing
+access. Double apostrophes in paths. Wildcards and historical versions are unsupported.
 
-You can open **Query** without listing access. Replace the placeholders with one exact path
-and double any apostrophes. Wildcards are unsupported. File actions skip historical
-versions and keys with ambiguous URL characters.
+**Insert** adds SQL above your draft. **Cancel** preserves it. Only **Run** executes the draft.
+
+- **Inspect columns** reads one file through the audited broker and infers CSV
+  and TSV types. Click a column or use completions to insert its quoted name.
+  Inspection requires metadata access and an ETag. Results expire in five minutes.
+  **Refresh columns** rereads the file.
+- **Managed AI** receives your instruction, column types and Parquet column names.
+  CSV and TSV headers may contain data, so use the displayed aliases (`column_1`,
+  `column_2`, …) in your instruction. For revisions the hub sends the current
+  or selected simple `SELECT` with those aliases and `selected_file` in place
+  of the reader. The hub restores names and paths locally. Keep sensitive data
+  out of instructions. Clear the editor to start fresh.
+- **Query selected files** combines up to 32 files of one format in one bucket.
+  Columns match by name. Missing values become `NULL`. Filename and partition
+  columns are never added.
+- **List CSV**, **List TSV** and **List Parquet** include subfolders. Review matches
+  and exclusions. Narrow the folder above 16 pages, 512 entries or 32 matches.
+  **Run** reads current objects at the listed paths. List again for new files.
+
+Inspection allows 256 columns and 16 KiB of metadata. SQL is limited to 32 KiB.
+Incompatible types, missing files, denied paths or exceeding 512 requests or
+64 MiB can fail the whole query.
 
 Use `read_json_auto` for JSON arrays and newline-delimited records (JSONL or NDJSON).
 

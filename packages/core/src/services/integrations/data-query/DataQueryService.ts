@@ -14,9 +14,8 @@ import { DataQueryUserError } from './contracts';
 import { redactConnectionSecrets } from './redaction';
 import { validateTableData } from '../data-preview/previewResult';
 import { DrainableService } from '../DrainableService';
-import { singleDataQueryStatement } from './sql';
-
-export const MAX_DATA_QUERY_SQL_BYTES = 32 * 1024;
+import { MAX_DATA_QUERY_SQL_BYTES, singleDataQueryStatement } from './sql';
+export { MAX_DATA_QUERY_SQL_BYTES } from './sql';
 
 export interface DataQueryServiceOptions {
 	executorFactories?: Readonly<Partial<Record<DataQueryEngine, DataQueryExecutorFactory>>>;

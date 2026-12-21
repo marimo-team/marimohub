@@ -292,6 +292,7 @@ export interface AiProxyConfig {
 	/** Project chat budgets; absent disables chat even when a language model exists. */
 	chat?: ChatConfig;
 	generateSql?: (input: {
+		fileSource?: boolean;
 		mode: 'generate' | 'revise';
 		instruction: string;
 		sql?: string;

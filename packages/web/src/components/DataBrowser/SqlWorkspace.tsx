@@ -1,4 +1,7 @@
-import { S3_STARTER_SQL } from './s3Sql';
+import { S3Inspector } from './S3Inspector';
+import type { Inspection } from './S3Inspector';
+import type { CompletionContext } from '@codemirror/autocomplete';
+import { quoteColumn, S3_STARTER_SQL } from './s3Sql';
 import type { S3SqlFile } from './s3Sql';
 import { asRecord } from '@marimo-hub/core/validation';
 import { formatCell, withOccurrenceKeys } from './tableValues';
@@ -36,6 +39,7 @@ import {
 } from 'lucide-react';
 import { Button, EmptyState, Skeleton, Tooltip } from '@/components/ui';
 import { useDataQuerySchemaQuery, useGenerateDataQuerySql, useRunDataQuery } from '@/api/hooks';
+import { ApiRequestError } from '@/api/client';
 import { useTheme } from '@/context/ThemeContext';
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
 import { triggerDownload } from '@/lib/download';
@@ -77,6 +81,7 @@ export interface QueryExecution {
 }
 
 interface SqlEditorHandle {
+	insert(identifier: string): void;
 	getSql(): string;
 	getRunTarget(): SqlTarget;
 	getAllSql(): string[];
@@ -112,21 +117,34 @@ function createEditorReadinessStore(): EditorReadinessStore {
 const MAX_HISTORY = 20;
 
 async function importSqlEditorRuntime() {
-	const [core, commands, lint, state, view, langSql, marimoSql, dialects, language, dark] =
-		await Promise.all([
-			import('codemirror'),
-			import('@codemirror/commands'),
-			import('@codemirror/lint'),
-			import('@codemirror/state'),
-			import('@codemirror/view'),
-			import('@codemirror/lang-sql'),
-			import('@marimo-team/codemirror-sql'),
-			import('@marimo-team/codemirror-sql/dialects'),
-			import('@codemirror/language'),
-			import('@codemirror/theme-one-dark'),
-		]);
+	const [
+		core,
+		commands,
+		lint,
+		state,
+		view,
+		langSql,
+		marimoSql,
+		dialects,
+		language,
+		dark,
+		autocomplete,
+	] = await Promise.all([
+		import('codemirror'),
+		import('@codemirror/commands'),
+		import('@codemirror/lint'),
+		import('@codemirror/state'),
+		import('@codemirror/view'),
+		import('@codemirror/lang-sql'),
+		import('@marimo-team/codemirror-sql'),
+		import('@marimo-team/codemirror-sql/dialects'),
+		import('@codemirror/language'),
+		import('@codemirror/theme-one-dark'),
+		import('@codemirror/autocomplete'),
+	]);
 	return {
 		...core,
+		closeCompletion: autocomplete.closeCompletion,
 		...commands,
 		...lint,
 		...state,
@@ -193,7 +211,15 @@ function SqlWorkspaceSession({
 	const [executions, setExecutions] = useState<QueryExecution[]>([]);
 	const [activeResultIndex, setActiveResultIndex] = useState(0);
 	const [historyItems, setHistoryItems] = useState<string[]>(stored.history);
+	const [activeFile, setActiveFile] = useState<S3SqlFile>();
+	const [inspection, setInspection] = useState<Inspection>();
 	const [instruction, setInstruction] = useState('');
+	const aiToken = useRef<string>(undefined);
+	const updateInspection = useCallback((data?: Inspection) => {
+		aiToken.current = data?.inspection;
+		setInspection(data);
+		setInstruction('');
+	}, []);
 	const [showHistory, setShowHistory] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const editorReadiness = useMemo(() => createEditorReadinessStore(), []);
@@ -206,6 +232,12 @@ function SqlWorkspaceSession({
 	const [fullscreen, setFullscreen] = useState(false);
 
 	useEffect(() => () => abortRef.current?.abort(), []);
+	useEffect(() => {
+		if (s3?.file || (activeFile && schemaQuery.isError)) {
+			updateInspection();
+			if (schemaQuery.isError) setActiveFile(undefined);
+		}
+	}, [activeFile, s3?.file, schemaQuery.isError, updateInspection]);
 
 	useEffect(() => {
 		if (!fullscreen) return;
@@ -262,15 +294,19 @@ function SqlWorkspaceSession({
 				};
 				await executeStatement(0);
 			} catch (cause) {
-				if (!controller.signal.aborted) setError(errorMessage(cause));
+				if (!controller.signal.aborted) {
+					if (s3) updateInspection();
+					setError(errorMessage(cause));
+				}
 			}
 			if (abortRef.current === controller) abortRef.current = null;
 		},
-		[historyItems, query, storageKey],
+		[historyItems, query, storageKey, s3, updateInspection],
 	);
 
 	const generateSql = async () => {
-		if (!editorReady || !instruction.trim()) return;
+		const token = inspection?.inspection;
+		if (!editorReady || generate.isPending || !instruction.trim() || (s3 && !token)) return;
 		setError(null);
 		try {
 			const target = editorRef.current?.getRunTarget();
@@ -279,7 +315,9 @@ function SqlWorkspaceSession({
 				mode: current.trim() ? 'revise' : 'generate',
 				instruction,
 				...(current.trim() ? { sql: current } : {}),
+				...(token ? { inspection: token } : {}),
 			});
+			if (token !== aiToken.current) return;
 			if (!target || !editorRef.current?.replaceTarget(target, data.sql)) {
 				setError('The SQL changed while AI was generating. Review the changes and try again.');
 				return;
@@ -287,6 +325,13 @@ function SqlWorkspaceSession({
 			editorRef.current?.focus();
 			setInstruction('');
 		} catch (cause) {
+			if (token !== aiToken.current) return;
+			if (
+				s3 &&
+				cause instanceof ApiRequestError &&
+				[401, 403, 404, 409].includes(cause.status ?? 0)
+			)
+				updateInspection();
 			setError(errorMessage(cause));
 		}
 	};
@@ -328,30 +373,58 @@ function SqlWorkspaceSession({
 				onToggleFullscreen={() => setFullscreen((value) => !value)}
 				compact={Boolean(s3)}
 			/>
-			{aiAvailable ? (
-				<div className="flex gap-2 border-b bg-muted/20 p-3">
-					<Sparkles className="mt-2 size-4 shrink-0 text-primary" />
-					<textarea
-						aria-label="AI SQL instruction"
-						value={instruction}
-						onChange={(event) => setInstruction(event.target.value)}
-						onKeyDown={(event) => {
-							if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-								event.preventDefault();
-								void generateSql();
-							}
-						}}
-						placeholder="Ask AI to generate a query, or revise the current selection…"
-						className="min-h-9 flex-1 resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
+			{activeFile &&
+				!s3?.file &&
+				(activeFile.keys.length > 1 ? (
+					<p className="border-b p-3 text-xs">
+						{activeFile.keys.length} files · Columns merge by name. Incompatible schemas, missing
+						files or read limits can fail the query. Paths read current objects.
+					</p>
+				) : (
+					<S3Inspector
+						projectId={projectId}
+						integrationId={integrationId}
+						file={activeFile}
+						aiAvailable={aiAvailable}
+						result={inspection}
+						onResult={updateInspection}
+						onInsert={(identifier) => editorRef.current?.insert(identifier)}
 					/>
-					<Button
-						size="sm"
-						onPress={() => void generateSql()}
-						isDisabled={!editorReady || generate.isPending || !instruction.trim()}
-					>
-						<Sparkles className="size-3.5" /> {generate.isPending ? 'Generating…' : 'Apply SQL'}
-					</Button>
-				</div>
+				))}
+			{aiAvailable && (!s3 || inspection?.inspection) ? (
+				<>
+					{s3 && (
+						<p className="px-3 pt-2 text-xs text-muted-foreground">
+							Managed AI receives your instruction, column types and the current simple SELECT for
+							revisions. It sees selected_file instead of the path, numbered aliases for CSV and TSV
+							headers, and actual Parquet column names. No sample rows are sent. Keep secrets and
+							paths out of instructions. Review SQL before running.
+						</p>
+					)}
+					<div className="flex gap-2 border-b bg-muted/20 p-3">
+						<Sparkles className="mt-2 size-4 shrink-0 text-primary" />
+						<textarea
+							aria-label="AI SQL instruction"
+							value={instruction}
+							onChange={(event) => setInstruction(event.target.value)}
+							onKeyDown={(event) => {
+								if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+									event.preventDefault();
+									void generateSql();
+								}
+							}}
+							placeholder="Ask AI to generate a query, or revise the current selection…"
+							className="min-h-9 flex-1 resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
+						/>
+						<Button
+							size="sm"
+							onPress={() => void generateSql()}
+							isDisabled={!editorReady || generate.isPending || !instruction.trim()}
+						>
+							<Sparkles className="size-3.5" /> {generate.isPending ? 'Generating…' : 'Apply SQL'}
+						</Button>
+					</div>
+				</>
 			) : null}
 			{showHistory && historyItems.length > 0 ? (
 				<div className="max-h-36 overflow-y-auto border-b bg-muted/20 p-2">
@@ -359,7 +432,13 @@ function SqlWorkspaceSession({
 						<button
 							type="button"
 							key={item}
-							onClick={() => editorRef.current?.replaceSql(item)}
+							onClick={() => {
+								editorRef.current?.replaceSql(item);
+								if (s3) {
+									setActiveFile(undefined);
+									updateInspection();
+								}
+							}}
 							disabled={!editorReady}
 							className="block w-full truncate rounded px-2 py-1 text-left font-mono text-xs hover:bg-muted"
 						>
@@ -371,6 +450,10 @@ function SqlWorkspaceSession({
 			{s3?.file && (
 				<S3FileInsertion
 					file={s3.file}
+					onAccept={() => {
+						setActiveFile(s3.file);
+						s3.dismissFile();
+					}}
 					hasDraft={Boolean(stored.draft.trim())}
 					dismissFile={s3.dismissFile}
 					editorRef={editorRef}
@@ -382,6 +465,7 @@ function SqlWorkspaceSession({
 				wrapLines={Boolean(s3)}
 				initialSql={stored.draft || (s3 ? S3_STARTER_SQL : defaultSql(dialect))}
 				tables={schema.tables}
+				fileColumns={inspection?.columns}
 				integrationName={integrationName}
 				dialect={dialect}
 				onRun={() => void run(false)}
@@ -439,8 +523,8 @@ function SqlWorkspaceSession({
 						<div className="min-w-52 flex-1">
 							<p className="font-medium">Query an S3 file</p>
 							<p className="mt-1 text-sm text-muted-foreground">
-								Use one exact CSV, TSV or Parquet path without wildcards. The bucket and prefix must
-								be approved in Broker read locations.
+								Use exact CSV, TSV or Parquet paths without wildcards. The bucket and prefix must be
+								approved in Broker read locations.
 							</p>
 							<p className="mt-2 text-xs text-muted-foreground">{s3.settings}</p>
 						</div>
@@ -547,29 +631,33 @@ function SqlToolbar({
 
 function S3FileInsertion({
 	file,
+	onAccept,
 	hasDraft,
 	dismissFile,
 	editorRef,
 	editorReady,
 }: EditorControls & {
 	file: S3SqlFile;
+	onAccept: () => void;
 	hasDraft: boolean;
 	dismissFile: () => void;
 }) {
 	useEffect(() => {
-		if (editorReady && !hasDraft) {
+		if (editorReady && !hasDraft && editorRef.current?.getSql() === S3_STARTER_SQL) {
 			editorRef.current?.replaceSql(file.sql);
-			dismissFile();
+			onAccept();
 		}
-	}, [editorReady, editorRef, file, hasDraft, dismissFile]);
+	}, [editorReady, editorRef, file, hasDraft, onAccept]);
 
-	if (!hasDraft) return null;
+	if (!editorReady) return null;
 	return (
 		<div className="flex flex-wrap items-center gap-2 border-b border-primary/20 bg-primary/5 px-4 py-3 text-sm">
 			<div className="min-w-52 flex-1 max-sm:basis-full">
 				<p className="font-medium">Insert a query above your draft?</p>
 				<p className="mt-1 break-all font-mono text-xs text-muted-foreground" translate="no">
-					s3://{file.bucket}/{file.key}
+					{file.keys.length === 1
+						? `s3://${file.bucket}/${file.key}`
+						: `${file.keys.length} files from ${file.bucket} · Check schema compatibility before running.`}
 				</p>
 			</div>
 			<Button
@@ -580,7 +668,7 @@ function S3FileInsertion({
 					const editor = editorRef.current;
 					if (!editor) return;
 					editor.replaceSql(`${file.sql}\n\n${editor.getSql()}`, 0);
-					dismissFile();
+					onAccept();
 					editor.focus();
 				}}
 			>
@@ -597,6 +685,7 @@ const SqlEditor = forwardRef(function SqlEditor(
 	{
 		initialSql,
 		wrapLines,
+		fileColumns,
 		tables,
 		integrationName,
 		dialect,
@@ -606,6 +695,7 @@ const SqlEditor = forwardRef(function SqlEditor(
 	}: {
 		initialSql: string;
 		wrapLines: boolean;
+		fileColumns?: Inspection['columns'];
 		tables: QueryTable[];
 		integrationName: string;
 		dialect: QueryDialect;
@@ -633,6 +723,7 @@ const SqlEditor = forwardRef(function SqlEditor(
 		[tables, integrationName],
 	);
 	const latestSchemaRef = useRef(schema);
+	const latestColumnsRef = useRef(fileColumns);
 	const latestThemeRef = useRef(theme);
 	useEffect(() => {
 		onRunRef.current = onRun;
@@ -640,12 +731,19 @@ const SqlEditor = forwardRef(function SqlEditor(
 	}, [onChange, onRun]);
 	useEffect(() => {
 		latestSchemaRef.current = schema;
-	}, [schema]);
+		latestColumnsRef.current = fileColumns;
+	}, [schema, fileColumns]);
 	useEffect(() => {
 		latestThemeRef.current = theme;
 	}, [theme]);
 
 	useImperativeHandle(ref, () => ({
+		insert: (identifier) => {
+			const view = viewRef.current;
+			if (!view) return;
+			view.dispatch(view.state.replaceSelection(identifier), { scrollIntoView: true });
+			view.focus();
+		},
 		getSql: () => viewRef.current?.state.doc.toString() ?? '',
 		getRunTarget: () =>
 			viewRef.current
@@ -735,7 +833,14 @@ const SqlEditor = forwardRef(function SqlEditor(
 							if (update.docChanged) onChangeRef.current(update.state.doc.toString());
 						}),
 						schemaCompartment.of(
-							schemaExtensions(runtime, latestSchemaRef.current, dialect, parser, contextAnalyzer),
+							schemaExtensions(
+								runtime,
+								latestSchemaRef.current,
+								dialect,
+								latestColumnsRef.current,
+								parser,
+								contextAnalyzer,
+							),
 						),
 						themeCompartment.of(editorTheme(runtime, latestThemeRef.current)),
 					],
@@ -758,18 +863,20 @@ const SqlEditor = forwardRef(function SqlEditor(
 		const view = viewRef.current;
 		const compartment = schemaCompartmentRef.current;
 		if (!runtime || !view || !compartment) return;
+		if (wrapLines) runtime.closeCompletion(view);
 		view.dispatch({
 			effects: compartment.reconfigure(
 				schemaExtensions(
 					runtime,
 					schema,
 					dialect,
+					fileColumns,
 					analyzersRef.current?.parser,
 					analyzersRef.current?.contextAnalyzer,
 				),
 			),
 		});
-	}, [dialect, schema]);
+	}, [dialect, schema, fileColumns, wrapLines]);
 
 	useEffect(() => {
 		const runtime = runtimeRef.current;
@@ -798,6 +905,7 @@ function schemaExtensions(
 	runtime: SqlEditorRuntime,
 	schema: Record<string, string[]>,
 	dialect: QueryDialect,
+	fileColumns: Inspection['columns'] | undefined,
 	parser = new runtime.NodeSqlParser({
 		getParserOptions: () => ({ database: sqlDialectSettings(dialect).parserDatabase }),
 	}),
@@ -806,6 +914,25 @@ function schemaExtensions(
 	const sqlDialect = dialect === 'postgresql' ? runtime.PostgreSQL : runtime.DuckDBDialect;
 	return [
 		runtime.sql({ dialect: sqlDialect, schema, upperCaseKeywords: true }),
+		...(fileColumns
+			? [
+					sqlDialect.language.data.of({
+						autocomplete: (context: CompletionContext) => {
+							const word = context.matchBefore(/[\w]*/);
+							if (!word || (!context.explicit && word.from === word.to)) return null;
+							return {
+								from: word.from,
+								options: fileColumns.map(({ name, type }) => ({
+									label: name,
+									detail: type,
+									type: 'property',
+									apply: quoteColumn(name),
+								})),
+							};
+						},
+					}),
+				]
+			: []),
 		...runtime.sqlCompletion({ dialect: sqlDialect, schema, parser, contextAnalyzer }),
 		...runtime.sqlExtension({
 			schema,
