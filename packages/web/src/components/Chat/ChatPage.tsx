@@ -17,6 +17,78 @@ import { ContextInspector, MissingInspector } from './ContextInspector';
 import { PaneDivider } from './PaneDivider';
 import { useProjectChatController } from './useProjectChatController';
 
+function DraftMessages({
+	chat,
+	failed = false,
+}: {
+	chat: Pick<
+		ReturnType<typeof useProjectChatController>,
+		'queue' | 'failed' | 'draftOccupied' | 'restore' | 'retry' | 'canSend' | 'removeQueued'
+	>;
+	failed?: boolean;
+}) {
+	const items = failed ? chat.failed : chat.queue;
+	if (items.length === 0) return null;
+	return (
+		<section
+			aria-label={failed ? 'Failed messages' : 'Queued messages'}
+			className="mx-auto mb-2 max-w-3xl rounded-lg border bg-muted/40 p-3 text-sm"
+		>
+			<p className="mb-2 text-xs font-medium text-muted-foreground">
+				{failed
+					? items.some((item) => item.recovery === 'restore')
+						? 'Delivery unconfirmed'
+						: 'Couldn’t send'
+					: 'Queued · sends after this response'}
+			</p>
+			<ul className="space-y-2">
+				{items.map((item, index) => (
+					<li key={item.id} className="flex flex-wrap items-start gap-2">
+						<span className="min-w-0 basis-full whitespace-pre-wrap break-words sm:flex-1">
+							{item.draft.text}
+							{item.draft.skills.length > 0 && (
+								<small className="block text-muted-foreground">
+									{item.draft.skills.map((s) => `/${s.name}`).join(' ')}
+								</small>
+							)}
+							{item.draft.attachments.length > 0 && (
+								<small className="block text-muted-foreground">
+									{item.draft.attachments.map((file) => file.upload.name).join(', ')}
+								</small>
+							)}
+							{item.recovery === 'restore' && (
+								<small className="block text-muted-foreground">
+									{chat.draftOccupied
+										? 'Clear your current draft to restore this message.'
+										: 'Check the conversation before sending again.'}
+								</small>
+							)}
+						</span>
+						{item.recovery === 'restore' && (
+							<Button size="sm" isDisabled={chat.draftOccupied} onPress={() => chat.restore(item)}>
+								Restore draft
+							</Button>
+						)}
+						{item.recovery === 'retry' && (
+							<Button size="sm" isDisabled={!chat.canSend} onPress={() => chat.retry(item)}>
+								Retry message
+							</Button>
+						)}
+						<Button
+							variant="ghost"
+							size="sm"
+							aria-label={`Remove ${failed ? 'failed' : 'queued'} message ${index + 1}`}
+							onPress={() => chat.removeQueued(item.id)}
+						>
+							Remove
+						</Button>
+					</li>
+				))}
+			</ul>
+		</section>
+	);
+}
+
 function ProjectChat({ pid }: { pid: string }) {
 	const c = useProjectChatController(pid);
 	const rate = useRateMessage(pid);
@@ -33,74 +105,13 @@ function ProjectChat({ pid }: { pid: string }) {
 	if (c.capabilities && !c.capabilities.chat.available)
 		return <Navigate to={`/projects/${encodeURIComponent(pid)}`} replace />;
 	const issue = c.skillIssue;
-	const invalid =
-		issue?.reason === 'unavailable'
-			? c.messages
-					.at(-2)
-					?.metadata?.requested_skills?.filter((pin) => issue.names.includes(pin.name))
-			: undefined;
-	const drafts = (items: typeof c.queue, failed: boolean) =>
-		items.length > 0 ? (
-			<section
-				aria-label={failed ? 'Failed messages' : 'Queued messages'}
-				className="mx-auto mb-2 max-w-3xl rounded-lg border bg-muted/40 p-3 text-sm"
-			>
-				<p className="mb-2 text-xs font-medium text-muted-foreground">
-					{failed
-						? items.some((item) => item.recovery === 'restore')
-							? 'Delivery unconfirmed'
-							: 'Couldn’t send'
-						: 'Queued · sends after this response'}
-				</p>
-				<ul className="space-y-2">
-					{items.map((item, index) => (
-						<li key={item.id} className="flex flex-wrap items-start gap-2">
-							<span className="min-w-0 basis-full whitespace-pre-wrap break-words sm:flex-1">
-								{item.draft.text}
-								{item.draft.skills.length > 0 && (
-									<small className="block text-muted-foreground">
-										{item.draft.skills.map((s) => `/${s.name}`).join(' ')}
-									</small>
-								)}
-								{item.draft.attachments.length > 0 && (
-									<small className="block text-muted-foreground">
-										{item.draft.attachments.map((file) => file.upload.name).join(', ')}
-									</small>
-								)}
-								{item.recovery === 'restore' && (
-									<small className="block text-muted-foreground">
-										{c.draftOccupied
-											? 'Clear your current draft to restore this message.'
-											: 'Check the conversation before sending again.'}
-									</small>
-								)}
-							</span>
-							{item.recovery === 'restore' && (
-								<Button size="sm" isDisabled={c.draftOccupied} onPress={() => c.restore(item)}>
-									Restore draft
-								</Button>
-							)}
-							{item.recovery === 'retry' && (
-								<Button size="sm" isDisabled={!c.canSend} onPress={() => c.retry(item)}>
-									Retry message
-								</Button>
-							)}
-							<Button
-								variant="ghost"
-								size="sm"
-								aria-label={`Remove ${failed ? 'failed' : 'queued'} message ${index + 1}`}
-								onPress={() => c.removeQueued(item.id)}
-							>
-								Remove
-							</Button>
-						</li>
-					))}
-				</ul>
-			</section>
-		) : null;
+	const unavailable = issue?.reason === 'unavailable' ? new Set(issue.names) : undefined;
+	const invalid = unavailable
+		? c.messages.at(-2)?.metadata?.requested_skills?.filter((pin) => unavailable.has(pin.name))
+		: undefined;
 	const composerElement = (
 		<>
-			{drafts(c.failed, true)}
+			<DraftMessages chat={c} failed />
 			<ChatComposer
 				home={c.home}
 				addContextRef={addContext}
@@ -270,7 +281,7 @@ function ProjectChat({ pid }: { pid: string }) {
 									{c.busy ? (
 										<ChatProgress calls={c.latestTools} writing={c.live && c.latestWriting} />
 									) : null}
-									{drafts(c.queue, false)}
+									<DraftMessages chat={c} />
 								</div>
 							)}
 						</section>

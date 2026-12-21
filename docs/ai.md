@@ -164,9 +164,9 @@ Queued messages keep their files and selected skill revisions. If Hub rejects
 a submission before it starts, chat restores it or offers **Retry message**
 when you already have another draft.
 
-If delivery is uncertain, chat checks the saved conversation. When no new
-message appears, **Restore draft** puts the text, files and skills back in
-an empty composer without sending. Check the conversation before resending.
+If chat can’t confirm delivery, **Restore draft** returns the text, files and
+skills to an empty composer without sending. Check the conversation before
+resending.
 
 Remove or reselect changed or missing skills. If the instructions exceed
 the context limit, send a new message with fewer skills. Chat keeps rejected
