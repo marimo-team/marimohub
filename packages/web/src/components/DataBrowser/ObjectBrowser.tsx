@@ -17,6 +17,7 @@ import {
 	HardDrive,
 	Link2,
 	Search,
+	SquareTerminal,
 	X,
 } from 'lucide-react';
 import { withBasePath } from '@/lib/basePath';
@@ -49,6 +50,8 @@ import type {
 	IntegrationObjectEntry,
 	IntegrationObjectPreview,
 } from '@/types';
+import { s3SqlFile } from './s3Sql';
+import type { S3SqlFile } from './s3Sql';
 import { OpenInNotebookButton } from './NotebookActions';
 import { TabularPreviewGrid } from './TabularPreviewGrid';
 
@@ -57,6 +60,7 @@ type ObjectRootKind = ObjectCapability['root_kind'];
 type ObjectUriScheme = ObjectCapability['uri_scheme'];
 
 interface ObjectBrowserProps {
+	onOpenSql?: (file: S3SqlFile) => void;
 	writeAvailable?: boolean;
 	projectId: string;
 	integration: IntegrationEntry;
@@ -77,6 +81,7 @@ const crumbTextClass = 'flex h-7 min-w-0 items-center px-1.5';
 const crumbButtonClass = 'h-7 px-1.5 max-md:min-h-7';
 
 function useObjectBrowserState({
+	onOpenSql,
 	writeAvailable,
 	projectId,
 	integration,
@@ -270,6 +275,7 @@ function useObjectBrowserState({
 		listing,
 		loaded,
 		modifiedAfter,
+		onOpenSql,
 		parentPrefix,
 		prefix,
 		previewAvailable,
@@ -507,7 +513,7 @@ function renderObjectBrowser(state: ReturnType<typeof useObjectBrowserState>) {
 										placeholder="Filter loaded…"
 										value={filter}
 										onChange={setFilter}
-										className="w-44"
+										className="w-44 max-sm:w-full"
 									/>
 									<fieldset className="flex flex-wrap items-center gap-2">
 										<legend className="sr-only">Object filters</legend>
@@ -781,6 +787,7 @@ function renderObjectBrowser(state: ReturnType<typeof useObjectBrowserState>) {
 						downloadAvailable={downloadAvailable}
 						versionsAvailable={versionsAvailable}
 						uriScheme={uriScheme}
+						onOpenSql={state.onOpenSql}
 						onVersion={(value) => update({ version: value })}
 					/>
 				</ObjectDetailSheet>
@@ -825,6 +832,7 @@ function ObjectDetailSheet({
 }
 
 function ObjectDetail({
+	onOpenSql,
 	projectId,
 	integration,
 	bucket,
@@ -845,6 +853,7 @@ function ObjectDetail({
 	downloadAvailable: boolean;
 	versionsAvailable: boolean;
 	uriScheme: ObjectUriScheme;
+	onOpenSql?: ObjectBrowserProps['onOpenSql'];
 	onVersion: (version?: string) => void;
 }) {
 	const detail = useObjectDetailQuery(projectId, integration.id, bucket, objectKey, versionId);
@@ -868,6 +877,13 @@ function ObjectDetail({
 			</div>
 		);
 	}
+	const deleted = versions.data?.pages.some((page) =>
+		page.items.some((item) => item.is_latest && item.kind === 'delete-marker'),
+	);
+	const sqlFile =
+		onOpenSql && uriScheme === 's3' && !detail.error && !deleted
+			? s3SqlFile(bucket, objectKey, versionId)
+			: undefined;
 	const uri = objectUri(uriScheme, bucket, objectKey);
 	const displayLocation = uri ?? `${bucket}/${objectKey}`;
 	const downloadUrl = objectContentUrl({
@@ -884,14 +900,26 @@ function ObjectDetail({
 				<p className="break-all font-mono text-xs text-muted-foreground" translate="no">
 					{displayLocation}
 				</p>
-				<div className="flex flex-wrap items-center gap-1.5">
+				<div
+					className={cn(
+						'flex flex-wrap items-center gap-1.5',
+						sqlFile && 'max-[480px]:grid max-[480px]:grid-cols-2',
+					)}
+				>
 					{uri && <CopyPill label="Copy URI" value={uri} />}
+					{sqlFile && <CopyPill label="Copy SQL" value={sqlFile.sql} />}
 					<CopyPill label="Copy key" value={objectKey} />
 					{detail.data.snippet && <CopyPill label="Copy snippet" value={detail.data.snippet} />}
 				</div>
-				<div className="flex flex-wrap items-center gap-2">
+				<div
+					className={cn(
+						'flex flex-wrap items-center gap-2',
+						sqlFile && 'max-[480px]:grid max-[480px]:grid-cols-2',
+					)}
+				>
 					{detail.data.snippet && (
 						<OpenInNotebookButton
+							className="max-[480px]:col-span-full"
 							projectId={projectId}
 							notebook={{
 								title: `explore_${safeNotebookTitle(objectKey)}`,
@@ -901,10 +929,16 @@ function ObjectDetail({
 							}}
 						/>
 					)}
+					{sqlFile && onOpenSql && (
+						<Button onPress={() => onOpenSql(sqlFile)}>
+							<SquareTerminal className="size-4" aria-hidden />
+							Open in SQL
+						</Button>
+					)}
 					{downloadAvailable && (
 						<a
 							href={downloadUrl}
-							className="inline-flex h-9 touch-manipulation items-center justify-center gap-2 rounded-md border border-input bg-card px-3.5 text-[13px] font-medium shadow-xs transition-colors hover:border-primary/50 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+							className="inline-flex h-8 touch-manipulation items-center justify-center gap-2 rounded-md border border-input bg-card px-3.5 text-[13px] font-medium shadow-xs transition-colors hover:border-primary/50 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
 						>
 							<Download className="size-4" aria-hidden />
 							Download
@@ -1115,8 +1149,9 @@ function CopyPill({ label, value }: { label: string; value: string }) {
 	return (
 		<Tooltip content={<span className="break-all font-mono text-[11px]">{value}</span>}>
 			<AriaButton
+				aria-label={label}
 				onPress={() => void copy(value)}
-				className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-input bg-card px-2.5 text-xs font-medium text-muted-foreground shadow-xs transition-colors hover:border-primary/50 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-9"
+				className="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-input bg-card px-2.5 text-xs font-medium text-muted-foreground shadow-xs transition-colors hover:border-primary/50 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-9"
 			>
 				{copied ? (
 					<Check className="size-3.5 text-primary" aria-hidden />
@@ -1124,6 +1159,9 @@ function CopyPill({ label, value }: { label: string; value: string }) {
 					<Copy className="size-3.5" aria-hidden />
 				)}
 				{label}
+				<span className="sr-only" aria-live="polite">
+					{copied ? 'Copied' : ''}
+				</span>
 			</AriaButton>
 		</Tooltip>
 	);

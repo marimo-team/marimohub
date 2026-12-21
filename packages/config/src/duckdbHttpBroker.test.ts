@@ -131,6 +131,54 @@ const OAUTH_ACCESS = {
 	},
 } as const satisfies DuckDBHttpAccess;
 
+async function runS3Query(
+	config: ReturnType<typeof s3.configSchema.parse>,
+	transport: IcebergHttpBrokerTransport,
+	sql: string,
+	ambient = false,
+) {
+	const integration = {
+		id: createIntegrationId(),
+		name: 'lake',
+		kind: 's3',
+		version: 1,
+	} as const;
+	const plan = s3.query?.plan({ config, integration });
+	if (plan?.httpAccess?.kind !== 's3-object-store') throw new Error('Expected an S3 query plan.');
+	if (ambient) {
+		plan.httpAccess = { ...plan.httpAccess, credentials: { method: 'ambient' } };
+	}
+	const executor = await createNodeDataQueryExecutorFactory({
+		memoryLimitMb: 128,
+		httpSessionFactory: createDuckDBHttpSessionFactory({
+			transport,
+			now: () => NOW,
+			ambientS3: ambient
+				? {
+						credentials: async () => ({
+							accessKeyId: 'AKIDEXAMPLE',
+							secretAccessKey: 'secret-example',
+						}),
+					}
+				: undefined,
+		}),
+	}).create(new AbortController().signal);
+
+	try {
+		return await executor.execute(
+			{
+				sql,
+				connection: { files: [], vars: {}, integration, plan },
+				accessMode: 'read-only',
+				limits: { maxRows: 10, maxBytes: 1_048_576, deadlineMs: 20_000 },
+			},
+			new AbortController().signal,
+		);
+	} finally {
+		executor.terminate();
+	}
+}
+
 describe('createDuckDBHttpSessionFactory', () => {
 	it('opens bearer, OAuth2, and S3 object-query sessions', () => {
 		const factory = createDuckDBHttpSessionFactory({
@@ -876,13 +924,18 @@ describe('createDuckDBHttpSessionFactory', () => {
 		},
 	);
 
-	it.each(['static', 'ambient'] as const)(
-		'runs an S3 query through the packaged worker with %s broker credentials',
-		async (method) => {
-			const bytes = new TextEncoder().encode('region,revenue\nnorth,12500.50\nsouth,9800.00\n');
-			const calls: IcebergHttpBrokerTransportRequest[] = [];
+	it.each([
+		['static', "nested/L'été 東京.csv", ','],
+		['ambient', 'region=west/report.csv', ','],
+		['static', 'region=west/report.tsv', '\t'],
+	] as const)(
+		'runs an S3 query through the packaged worker with %s broker credentials for %s',
+		async (method, key, delimiter) => {
+			const bytes = new TextEncoder().encode(
+				'region,revenue\nnorth,12500.50\nsouth,9800.00\n'.replaceAll(',', delimiter),
+			);
+
 			const transport = vi.fn<IcebergHttpBrokerTransport>(async (request) => {
-				calls.push(request);
 				return rangedObjectResponse(request, bytes, '"fixture-1"');
 			});
 			const config = s3.configSchema.parse({
@@ -896,119 +949,81 @@ describe('createDuckDBHttpSessionFactory', () => {
 				},
 				broker_read_locations: [{ bucket: 'warehouse', prefix: 'analytics' }],
 			});
-			const integration = {
-				id: createIntegrationId(),
-				name: 'warehouse',
-				kind: 's3',
-				version: 1,
-			} as const;
-			const plan = s3.query?.plan({ config, integration });
-			if (plan?.httpAccess?.kind !== 's3-object-store')
-				throw new Error('Expected an S3 query plan.');
-			if (method === 'ambient') {
-				plan.httpAccess = { ...plan.httpAccess, credentials: { method: 'ambient' } };
-			}
-			const executor = await createNodeDataQueryExecutorFactory({
-				memoryLimitMb: 128,
-				httpSessionFactory: createDuckDBHttpSessionFactory({
-					transport,
-					now: () => NOW,
-					ambientS3: {
-						credentials: async () => ({
-							accessKeyId: 'AKIDEXAMPLE',
-							secretAccessKey: 'secret-example',
-						}),
-					},
-				}),
-			}).create(new AbortController().signal);
-
-			try {
-				await expect(
-					executor.execute(
-						{
-							sql: "SELECT region, revenue FROM read_csv_auto('s3://warehouse/analytics/report.csv') ORDER BY region",
-							connection: { files: [], vars: {}, integration, plan },
-							accessMode: 'read-only',
-							limits: { maxRows: 10, maxBytes: 1_048_576, deadlineMs: 20_000 },
-						},
-						new AbortController().signal,
-					),
-				).resolves.toEqual({
-					columns: ['region', 'revenue'],
-					rows: [
-						['north', 12500.5],
-						['south', 9800],
-					],
-					truncated: false,
-				});
-			} finally {
-				executor.terminate();
-			}
-
-			expect(calls.length).toBeGreaterThan(0);
-			for (const call of calls) {
-				expect(new URL(call.url).pathname).toBe('/warehouse/analytics/report.csv');
+			const delimiterOption = delimiter === '\t' ? ", delim = '\\t'" : '';
+			const sql = `SELECT * FROM read_csv_auto('s3://warehouse/analytics/${key.replaceAll("'", "''")}'${delimiterOption}, hive_partitioning = false) LIMIT 100;`;
+			await expect(runS3Query(config, transport, sql, method === 'ambient')).resolves.toEqual({
+				columns: ['region', 'revenue'],
+				rows: [
+					['north', 12500.5],
+					['south', 9800],
+				],
+				truncated: false,
+			});
+			expect(transport).toHaveBeenCalled();
+			for (const [call] of transport.mock.calls) {
+				expect(decodeURIComponent(new URL(call.url).pathname)).toBe(`/warehouse/analytics/${key}`);
 				expect(call.headers?.authorization).toContain('Credential=AKIDEXAMPLE/');
 			}
-			expect(JSON.stringify(calls)).not.toContain('secret-example');
+			expect(JSON.stringify(transport.mock.calls)).not.toContain('secret-example');
 		},
 		30_000,
 	);
 
-	it('runs an anonymous S3 query through the packaged worker without authorization headers', async () => {
-		const bytes = new TextEncoder().encode('value\n42\n');
-		const calls: IcebergHttpBrokerTransportRequest[] = [];
-		const transport = vi.fn<IcebergHttpBrokerTransport>(async (request) => {
-			calls.push(request);
-			return rangedObjectResponse(request, bytes, '"anonymous-fixture"');
-		});
-		const config = s3.configSchema.parse({
-			endpoint_url: 'https://objects.example.test',
-			path_style: true,
-			auth: { method: 'anonymous' },
-			broker_read_locations: [{ bucket: 'public-data', prefix: 'releases' }],
-		});
-		const integration = {
-			id: createIntegrationId(),
-			name: 'public_data',
-			kind: 's3',
-			version: 1,
-		} as const;
-		const plan = s3.query?.plan({ config, integration });
-		if (!plan) throw new Error('Expected an anonymous S3 query plan.');
-		const executor = await createNodeDataQueryExecutorFactory({
-			memoryLimitMb: 128,
-			httpSessionFactory: createDuckDBHttpSessionFactory({ transport, now: () => NOW }),
-		}).create(new AbortController().signal);
-
-		try {
-			await expect(
-				executor.execute(
-					{
-						sql: "SELECT value FROM read_csv_auto('s3://public-data/releases/data.csv')",
-						connection: { files: [], vars: {}, integration, plan },
-						accessMode: 'read-only',
-						limits: { maxRows: 10, maxBytes: 1_048_576, deadlineMs: 20_000 },
-					},
-					new AbortController().signal,
-				),
-			).resolves.toEqual({
+	it.each([
+		['public-data/releases/data.csv', 'allowed', undefined],
+		['public-data/releases-old/data.csv', 'denied', 'broker_read_locations'],
+		['other-data/releases/data.csv', 'denied', 'broker_read_locations'],
+		['public-data/releases/forbidden.csv', 403, 'S3 could not serve'],
+		['public-data/releases/missing.csv', 404, 'S3 could not serve'],
+		['public-data/releases/throttled.csv', 429, 'S3 returned HTTP 429'],
+		['public-data/releases/unavailable.csv', 503, 'S3 returned HTTP 503'],
+		['public-data/releases/offline.csv', 'offline', 'could not reach S3'],
+	] as const)(
+		'checks anonymous S3 worker reads for %s',
+		async (path, outcome, message) => {
+			const bytes = new TextEncoder().encode('value\n42\n');
+			const transport = vi.fn<IcebergHttpBrokerTransport>(async (request) => {
+				if (outcome === 'offline') throw new Error('private transport detail');
+				if (typeof outcome === 'number')
+					return { status: outcome, headers: {}, body: new Uint8Array() };
+				return rangedObjectResponse(request, bytes, '"anonymous-fixture"');
+			});
+			const config = s3.configSchema.parse({
+				endpoint_url: 'https://objects.example.test',
+				path_style: true,
+				auth: { method: 'anonymous' },
+				broker_read_locations: [{ bucket: 'public-data', prefix: 'releases' }],
+			});
+			const result = runS3Query(
+				config,
+				transport,
+				`SELECT value FROM read_csv_auto('s3://${path}')`,
+			);
+			if (message) {
+				const userError = outcome === 'denied' || outcome === 403 || outcome === 404;
+				await expect(result).rejects.toMatchObject({
+					name: userError ? 'DataQueryUserError' : 'Error',
+					message: expect.stringContaining(message),
+				});
+				if (outcome === 'denied') expect(transport).not.toHaveBeenCalled();
+				else expect(transport).toHaveBeenCalled();
+				return;
+			}
+			await expect(result).resolves.toEqual({
 				columns: ['value'],
 				rows: [['42']],
 				truncated: false,
 			});
-		} finally {
-			executor.terminate();
-		}
-
-		expect(calls.length).toBeGreaterThan(0);
-		for (const call of calls) {
-			expect(new URL(call.url).pathname).toBe('/public-data/releases/data.csv');
-			expect(call.headers).not.toHaveProperty('authorization');
-			expect(call.headers).not.toHaveProperty('x-amz-date');
-			expect(call.headers).not.toHaveProperty('x-amz-content-sha256');
-		}
-	}, 30_000);
+			expect(transport).toHaveBeenCalled();
+			for (const [call] of transport.mock.calls) {
+				expect(new URL(call.url).pathname).toBe('/public-data/releases/data.csv');
+				expect(call.headers).not.toHaveProperty('authorization');
+				expect(call.headers).not.toHaveProperty('x-amz-date');
+				expect(call.headers).not.toHaveProperty('x-amz-content-sha256');
+			}
+		},
+		30_000,
+	);
 
 	it('authorizes virtual-hosted buckets without broadening their prefix routes', async () => {
 		const calls: IcebergHttpBrokerTransportRequest[] = [];

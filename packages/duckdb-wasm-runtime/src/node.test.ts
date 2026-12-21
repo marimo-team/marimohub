@@ -15,7 +15,8 @@ import {
 	IcebergHttpBrokerError,
 	nodeDuckDBWasmCapabilities,
 } from './node';
-import type { DuckDBHttpSessionFactory, IcebergHttpBrokerRequest } from './node';
+import type { DuckDBHttpSession, DuckDBHttpSessionFactory, IcebergHttpBrokerRequest } from './node';
+import type { HttpBridgeRequestMessage } from './httpBridge';
 import { createHttpBridgeBuffers, waitForHttpBridge } from './httpBridge';
 
 type OnTestFinished = TestContext['onTestFinished'];
@@ -32,6 +33,19 @@ async function initialized(
 	const runtime = track(await createNodeDuckDBWasmRuntimeFactory(mode)(), onTestFinished);
 	await runtime.initialize({ memoryLimitMb: 64 });
 	return runtime;
+}
+
+function mockHttpSession(runtime: DuckDBWasmRuntime, session: DuckDBHttpSession) {
+	const internals = runtime as unknown as {
+		activeHttp: { session: DuckDBHttpSession; nonce: string; s3: boolean };
+		worker: {
+			emit(event: 'message', message: unknown): boolean;
+			terminate(): Promise<number>;
+		};
+		onHttpRequest(message: HttpBridgeRequestMessage): Promise<void>;
+	};
+	internals.activeHttp = { session, nonce: 'current-execution-nonce', s3: false };
+	return internals;
 }
 
 function dataQuery(
@@ -345,19 +359,9 @@ describe.concurrent('DuckDB-Wasm worker lifecycle', { timeout: 15_000 }, () => {
 			onTestFinished,
 		);
 		await runtime.initialize({ memoryLimitMb: 64 });
-		const internals = runtime as unknown as {
-			activeHttpSession?: {
-				fetch: ReturnType<typeof vi.fn>;
-				close: ReturnType<typeof vi.fn>;
-			};
-			worker: {
-				emit(event: 'message', message: unknown): boolean;
-				terminate(): Promise<number>;
-			};
-		};
-		const terminate = vi.spyOn(internals.worker, 'terminate');
 		const closeSession = vi.fn();
-		internals.activeHttpSession = { fetch: vi.fn(), close: closeSession };
+		const internals = mockHttpSession(runtime, { fetch: vi.fn(), close: closeSession });
+		const terminate = vi.spyOn(internals.worker, 'terminate');
 
 		internals.worker.emit('message', {
 			type: 'http-request',
@@ -386,13 +390,7 @@ describe.concurrent('DuckDB-Wasm worker lifecycle', { timeout: 15_000 }, () => {
 		const runtime = await initialized('worker', onTestFinished);
 		const closeSession = vi.fn();
 		const fetch = vi.fn();
-		const internals = runtime as unknown as {
-			activeHttpSession?: { fetch: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> };
-			activeHttpNonce?: string;
-			worker: { emit(event: 'message', message: unknown): boolean };
-		};
-		internals.activeHttpSession = { fetch, close: closeSession };
-		internals.activeHttpNonce = 'current-execution-nonce';
+		const internals = mockHttpSession(runtime, { fetch, close: closeSession });
 		const { control, response } = createHttpBridgeBuffers();
 
 		internals.worker.emit('message', {
@@ -422,25 +420,12 @@ describe.concurrent('DuckDB-Wasm worker lifecycle', { timeout: 15_000 }, () => {
 				),
 			)
 			.mockRejectedValueOnce(new Error('upstream response contained secret-token'));
-		const internals = runtime as unknown as {
-			activeHttpSession?: { fetch: typeof fetch; close(): void };
-			activeHttpNonce?: string;
-			onHttpRequest(message: {
-				type: 'http-request';
-				executionNonce: string;
-				request: IcebergHttpBrokerRequest;
-				control: SharedArrayBuffer;
-				response: SharedArrayBuffer;
-			}): Promise<void>;
-		};
-		internals.activeHttpSession = { fetch, close: vi.fn() };
-		internals.activeHttpNonce = 'current-execution-nonce';
-
+		const internals = mockHttpSession(runtime, { fetch, close: vi.fn() });
 		const fetchError = async (): Promise<Error> => {
 			const buffers = createHttpBridgeBuffers();
 			await internals.onHttpRequest({
 				type: 'http-request',
-				executionNonce: 'current-execution-nonce',
+				executionNonce: internals.activeHttp.nonce,
 				request: { url: 'https://objects.example.test/warehouse/data.parquet', method: 'GET' },
 				...buffers,
 			});

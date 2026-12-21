@@ -125,11 +125,15 @@ function ObjectUploadForm({
 					void upload(files);
 				}}
 			/>
-			<Button isDisabled={busy} onPress={() => input.current?.click()}>
-				{busy ? 'Uploading…' : 'Upload'}
-			</Button>
-			{busy && <Button onPress={() => active.current?.abort()}>Cancel upload</Button>}
-			<p className="text-xs text-muted-foreground">Files with the same name are replaced.</p>
+			<div className="flex flex-wrap items-center gap-2">
+				<Button isDisabled={busy} onPress={() => input.current?.click()}>
+					{busy ? 'Uploading…' : 'Upload'}
+				</Button>
+				{busy && <Button onPress={() => active.current?.abort()}>Cancel upload</Button>}
+				<p className="min-w-32 flex-1 text-xs text-muted-foreground">
+					Files with the same name are replaced.
+				</p>
+			</div>
 			{progress && <UploadProgressList uploads={{ active: progress }} />}
 			{restartFiles.map((file) => (
 				<Button

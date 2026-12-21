@@ -9,9 +9,9 @@ import {
 	setupUser,
 } from '@/test/render';
 import SqlWorkspace from './SqlWorkspace';
+import { sqlWorkspaceKey } from './sqlWorkspaceUtils';
 
 const hookMocks = vi.hoisted(() => ({
-	useUserQuery: vi.fn(),
 	useDataQuerySchemaQuery: vi.fn(),
 	useRunDataQuery: vi.fn(),
 	useGenerateDataQuerySql: vi.fn(),
@@ -21,7 +21,6 @@ const hookMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/api/hooks', () => ({
-	useUserQuery: hookMocks.useUserQuery,
 	useDataQuerySchemaQuery: hookMocks.useDataQuerySchemaQuery,
 	useRunDataQuery: hookMocks.useRunDataQuery,
 	useGenerateDataQuerySql: hookMocks.useGenerateDataQuerySql,
@@ -65,6 +64,7 @@ function workspaceElement(aiAvailable = false, integrationId = 'integration-1') 
 	return (
 		<ThemeProvider>
 			<SqlWorkspace
+				storageKey={sqlWorkspaceKey('user-1', 'project-1', integrationId)}
 				projectId="project-1"
 				integrationId={integrationId}
 				integrationName="lake"
@@ -92,7 +92,6 @@ function storeDraft(draft: string) {
 beforeEach(() => {
 	installMatchMedia();
 	localStorage.clear();
-	hookMocks.useUserQuery.mockReturnValue({ data: { id: 'user-1' } });
 	hookMocks.useDataQuerySchemaQuery.mockReturnValue({
 		isPending: false,
 		isError: false,

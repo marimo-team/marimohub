@@ -20,6 +20,10 @@ export function sqlDialectSettings(dialect: QueryDialect) {
 		: ({ parserDatabase: 'DuckDB', formatterLanguage: 'duckdb', name: 'DuckDB' } as const);
 }
 
+export function sqlWorkspaceKey(userId: string, projectId: string, integrationId: string): string {
+	return `marimohub:sql:${userId}:${projectId}:${integrationId}`;
+}
+
 export function defaultSql(dialect: QueryDialect): string {
 	const { name } = sqlDialectSettings(dialect);
 	return `-- Select a table or write a ${name} query\nSELECT 1 AS ready;`;

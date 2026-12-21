@@ -1072,18 +1072,30 @@ their paths differ.
 Works with MinIO, Cloudflare R2, Ceph, and other S3-compatible stores: set the
 endpoint and, for most of them, path-style addressing.
 
-Run SQL requires an explicit endpoint, static credentials or anonymous access, and a guarded read
-location. Each location grants one bucket prefix. The default bucket does not grant access.
-Static credentials require HTTPS by default. Enable `allow_insecure_transport` only for local
-development. Anonymous endpoints can use HTTP without this option.
+#### Query an S3 file
 
-> **Upgrade note:** Stored authenticated HTTP S3 configurations keep their current behavior.
-> The schema migration enables `allow_insecure_transport` for those configurations.
-> New configurations must enable this option explicitly.
+S3 opens in **Objects**. With Run SQL enabled, managers and administrators can choose
+**Open in SQL** or **Copy SQL** from a current CSV, TSV or Parquet file’s details. Neither
+action runs the query. **Insert** adds it above an existing draft. **Cancel** keeps the draft intact.
 
-Use exact Parquet or CSV object paths. Globs are unavailable because they require a broader S3 list
-request. JSON is unavailable until the DuckDB-Wasm package includes the signed `json` extension.
-The broker permits only `GET` and `HEAD`, so queries cannot write objects.
+You can open **Query** without listing access. Replace the placeholders with one exact path
+and double any apostrophes. Wildcards and JSON are unsupported. File actions skip historical
+versions and keys with ambiguous URL characters.
+
+```sql
+SELECT * FROM read_parquet('s3://<bucket>/<prefix>/file.parquet', hive_partitioning = false) LIMIT 100;
+SELECT * FROM read_csv_auto('s3://<bucket>/<prefix>/file.csv', hive_partitioning = false) LIMIT 100;
+SELECT * FROM read_csv_auto('s3://<bucket>/<prefix>/file.tsv', delim = '\t', hive_partitioning = false) LIMIT 100;
+```
+
+Run SQL requires an explicit endpoint and static credentials or anonymous access. Static
+credentials require HTTPS unless you enable `allow_insecure_transport` for local development.
+Anonymous endpoints can use HTTP.
+
+The broker permits only `GET` and `HEAD` within the bucket prefixes in `broker_read_locations`.
+The default bucket and download permissions grant no SQL access. For a denied path, review
+**Broker read locations** in the integration settings or ask an organization administrator
+for shared integrations. If S3 rejects an approved path, check the key and S3 permissions.
 
 <!--@include: ./partials/integrations/s3.md-->
 

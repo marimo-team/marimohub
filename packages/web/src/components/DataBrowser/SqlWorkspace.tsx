@@ -1,3 +1,5 @@
+import { S3_STARTER_SQL } from './s3Sql';
+import type { S3SqlFile } from './s3Sql';
 import { asRecord } from '@marimo-hub/core/validation';
 import { formatCell, withOccurrenceKeys } from './tableValues';
 import {
@@ -11,13 +13,15 @@ import {
 	useState,
 	useSyncExternalStore,
 } from 'react';
-import type { Ref } from 'react';
+import type { ReactNode, Ref } from 'react';
 import type { EditorView } from '@codemirror/view';
 import type { Compartment } from '@codemirror/state';
 import type { NodeSqlParser, QueryContextAnalyzer } from '@marimo-team/codemirror-sql';
 import { format as formatSql } from 'sql-formatter';
 import {
+	AlertCircle,
 	Bot,
+	FolderOpen,
 	Clipboard,
 	Download,
 	Eraser,
@@ -31,12 +35,7 @@ import {
 	WandSparkles,
 } from 'lucide-react';
 import { Button, EmptyState, Skeleton, Tooltip } from '@/components/ui';
-import {
-	useDataQuerySchemaQuery,
-	useGenerateDataQuerySql,
-	useRunDataQuery,
-	useUserQuery,
-} from '@/api/hooks';
+import { useDataQuerySchemaQuery, useGenerateDataQuerySql, useRunDataQuery } from '@/api/hooks';
 import { useTheme } from '@/context/ThemeContext';
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
 import { triggerDownload } from '@/lib/download';
@@ -81,7 +80,7 @@ interface SqlEditorHandle {
 	getSql(): string;
 	getRunTarget(): SqlTarget;
 	getAllSql(): string[];
-	replaceSql(sql: string): void;
+	replaceSql(sql: string, cursor?: number): void;
 	replaceTarget(target: SqlTarget, sql: string): boolean;
 	format(): void;
 	focus(): void;
@@ -149,7 +148,16 @@ function loadSqlEditorRuntime(): Promise<SqlEditorRuntime> {
 	return sqlEditorRuntimePromise;
 }
 
+interface S3QueryOptions {
+	settings: ReactNode;
+	dismissFile: () => void;
+	chooseFile?: () => void;
+	file?: S3SqlFile;
+}
+
 interface SqlWorkspaceProps {
+	storageKey: string;
+	s3?: S3QueryOptions;
 	projectId: string;
 	integrationId: string;
 	integrationName: string;
@@ -159,12 +167,11 @@ interface SqlWorkspaceProps {
 }
 
 export default function SqlWorkspace(props: SqlWorkspaceProps) {
-	const { data: user } = useUserQuery();
-	const storageKey = `marimohub:sql:${user?.id ?? 'unknown'}:${props.projectId}:${props.integrationId}`;
-	return <SqlWorkspaceSession key={storageKey} {...props} storageKey={storageKey} />;
+	return <SqlWorkspaceSession key={props.storageKey} {...props} />;
 }
 
 function SqlWorkspaceSession({
+	s3,
 	projectId,
 	integrationId,
 	integrationName,
@@ -172,13 +179,15 @@ function SqlWorkspaceSession({
 	aiAvailable,
 	dialect = 'duckdb',
 	storageKey,
-}: SqlWorkspaceProps & { storageKey: string }) {
+}: SqlWorkspaceProps) {
 	const schemaQuery = useDataQuerySchemaQuery(projectId, integrationId, selection);
 	const query = useRunDataQuery(projectId, integrationId);
 	const generate = useGenerateDataQuerySql(projectId, integrationId);
 	const editorRef = useRef<SqlEditorHandle>(null);
 	const abortRef = useRef<AbortController>(null);
 	const stored = useMemo(() => readStoredWorkspace(storageKey), [storageKey]);
+	const incoming = s3?.file;
+	const hasDraft = Boolean(stored.draft.trim());
 	const [executions, setExecutions] = useState<QueryExecution[]>([]);
 	const [activeResultIndex, setActiveResultIndex] = useState(0);
 	const [historyItems, setHistoryItems] = useState<string[]>(stored.history);
@@ -213,6 +222,13 @@ function SqlWorkspaceSession({
 			writeStoredWorkspace(storageKey, { draft: sqlText, history: historyItems }),
 		[historyItems, storageKey],
 	);
+
+	useEffect(() => {
+		if (editorReady && incoming && !hasDraft) {
+			editorRef.current?.replaceSql(incoming.sql);
+			s3.dismissFile();
+		}
+	}, [editorReady, incoming, hasDraft, s3]);
 
 	const run = useCallback(
 		async (all = false) => {
@@ -302,7 +318,8 @@ function SqlWorkspaceSession({
 	return (
 		<div
 			className={cn(
-				'flex min-h-[34rem] flex-col overflow-hidden border bg-card',
+				'flex flex-col border bg-card',
+				s3 ? 'h-full overflow-auto' : 'min-h-[34rem] overflow-hidden',
 				fullscreen ? 'fixed inset-0 z-50 rounded-none' : 'rounded-xl',
 			)}
 		>
@@ -354,12 +371,13 @@ function SqlWorkspaceSession({
 				>
 					<Eraser className="size-3.5" /> Clear
 				</Button>
-				<span className="ml-auto text-xs text-muted-foreground">
-					⌘/Ctrl+Enter runs the selection or current statement
+				<span className="ml-auto text-xs text-muted-foreground max-md:hidden">
+					{s3 ? '⌘/Ctrl + Enter' : '⌘/Ctrl+Enter runs the selection or current statement'}
 				</span>
 				<Button
 					size="sm"
 					variant="ghost"
+					className="max-md:ml-auto"
 					aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
 					onPress={() => setFullscreen((value) => !value)}
 				>
@@ -406,9 +424,37 @@ function SqlWorkspaceSession({
 					))}
 				</div>
 			) : null}
+			{incoming && hasDraft && (
+				<div className="flex flex-wrap items-center gap-2 border-b border-primary/20 bg-primary/5 px-4 py-3 text-sm">
+					<div className="min-w-52 flex-1 max-sm:basis-full">
+						<p className="font-medium">Insert a query above your draft?</p>
+						<p className="mt-1 break-all font-mono text-xs text-muted-foreground" translate="no">
+							s3://{incoming.bucket}/{incoming.key}
+						</p>
+					</div>
+					<Button
+						size="sm"
+						variant="primary"
+						isDisabled={!editorReady}
+						onPress={() => {
+							const editor = editorRef.current;
+							if (!editor) return;
+							editor.replaceSql(`${incoming.sql}\n\n${editor.getSql()}`, 0);
+							s3.dismissFile();
+							editor.focus();
+						}}
+					>
+						Insert
+					</Button>
+					<Button size="sm" onPress={s3.dismissFile}>
+						Cancel
+					</Button>
+				</div>
+			)}
 			<SqlEditor
 				ref={editorRef}
-				initialSql={stored.draft || defaultSql(dialect)}
+				wrapLines={Boolean(s3)}
+				initialSql={stored.draft || (s3 ? S3_STARTER_SQL : defaultSql(dialect))}
 				tables={schema.tables}
 				integrationName={integrationName}
 				dialect={dialect}
@@ -439,8 +485,19 @@ function SqlWorkspaceSession({
 					</Tooltip>
 				</p>
 			) : null}
-			<div className="min-h-56 flex-1 overflow-auto border-t p-3">
-				{error ? <p className="mb-3 text-sm text-destructive">{error}</p> : null}
+			<div className={cn('flex-1 overflow-auto border-t p-3', s3 ? 'min-h-44' : 'min-h-56')}>
+				{error && (
+					<div
+						role="alert"
+						className="mb-3 flex items-start gap-2 rounded-lg border border-destructive/25 bg-destructive/5 p-3 text-sm"
+					>
+						<AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden />
+						<div className="min-w-0 break-words">
+							<p>{error}</p>
+							{s3 && <p className="mt-1 text-xs text-muted-foreground">{s3.settings}</p>}
+						</div>
+					</div>
+				)}
 				{query.isPending ? (
 					<output aria-label="Running query" className="block">
 						<Skeleton className="h-32 w-full" />
@@ -451,6 +508,23 @@ function SqlWorkspaceSession({
 						activeIndex={activeResultIndex}
 						onSelect={setActiveResultIndex}
 					/>
+				) : error ? null : s3 ? (
+					<div className="flex flex-wrap items-start gap-3 p-1">
+						<div className="min-w-52 flex-1">
+							<p className="font-medium">Query an S3 file</p>
+							<p className="mt-1 text-sm text-muted-foreground">
+								Use one exact CSV, TSV or Parquet path without wildcards. The bucket and prefix must
+								be approved in Broker read locations.
+							</p>
+							<p className="mt-2 text-xs text-muted-foreground">{s3.settings}</p>
+						</div>
+						{s3.chooseFile && (
+							<Button size="sm" onPress={s3.chooseFile}>
+								<FolderOpen className="size-4" aria-hidden />
+								Choose file in Objects
+							</Button>
+						)}
+					</div>
 				) : (
 					<p className="text-sm text-muted-foreground">Run a query to see results.</p>
 				)}
@@ -462,6 +536,7 @@ function SqlWorkspaceSession({
 const SqlEditor = forwardRef(function SqlEditor(
 	{
 		initialSql,
+		wrapLines,
 		tables,
 		integrationName,
 		dialect,
@@ -470,6 +545,7 @@ const SqlEditor = forwardRef(function SqlEditor(
 		readiness,
 	}: {
 		initialSql: string;
+		wrapLines: boolean;
 		tables: QueryTable[];
 		integrationName: string;
 		dialect: QueryDialect;
@@ -517,13 +593,13 @@ const SqlEditor = forwardRef(function SqlEditor(
 				: { from: 0, to: 0, sql: '', document: '' },
 		getAllSql: () =>
 			viewRef.current ? allSqlStatements(viewRef.current.state.doc.toString()) : [],
-		replaceSql: (next) => {
+		replaceSql: (next, cursor) => {
 			const view = viewRef.current;
 			const runtime = runtimeRef.current;
 			if (!view || !runtime) return;
 			view.dispatch({
 				changes: { from: 0, to: view.state.doc.length, insert: next },
-				selection: runtime.EditorSelection.cursor(next.length),
+				selection: runtime.EditorSelection.cursor(cursor ?? next.length),
 			});
 		},
 		replaceTarget: (target, next) => {
@@ -580,6 +656,7 @@ const SqlEditor = forwardRef(function SqlEditor(
 					doc: initialSql,
 					extensions: [
 						runtime.basicSetup,
+						wrapLines ? runtime.EditorView.lineWrapping : [],
 						runtime.lintGutter(),
 						// basicSetup binds Mod-Enter to insertBlankLine; this keeps Run first.
 						runtime.Prec.high(
@@ -614,7 +691,7 @@ const SqlEditor = forwardRef(function SqlEditor(
 			loadedView?.destroy();
 			if (viewRef.current === loadedView) viewRef.current = null;
 		};
-	}, [dialect, initialSql, loadAttempt, readiness]);
+	}, [dialect, initialSql, loadAttempt, readiness, wrapLines]);
 
 	useEffect(() => {
 		const runtime = runtimeRef.current;

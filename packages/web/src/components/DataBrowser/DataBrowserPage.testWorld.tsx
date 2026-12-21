@@ -101,6 +101,9 @@ function makeFetch({
 	tables = ['orders'],
 	capability = { metadata: true, preview: false },
 	querySurface,
+	queryFailure,
+	querySchemaFailure,
+	objectsAvailable = true,
 	queryEnabled = querySurface !== undefined,
 	aiQueryEnabled = false,
 	role = 'editor',
@@ -143,8 +146,11 @@ function makeFetch({
 	capability?: { metadata: boolean; preview: boolean; reason?: string; personalSignIn?: boolean };
 	querySurface?: { available: boolean; reason?: string };
 	queryEnabled?: boolean;
+	queryFailure?: string;
+	querySchemaFailure?: string;
+	objectsAvailable?: boolean;
 	aiQueryEnabled?: boolean;
-	role?: 'editor' | 'manager';
+	role?: 'editor' | 'manager' | 'admin';
 	namespacesDown?: boolean;
 	catalogResponse?: (url: URL) => Response | undefined;
 	kind?: IntegrationKind;
@@ -177,6 +183,8 @@ function makeFetch({
 			const body = asRecord(JSON.parse(String(init?.body)));
 			return ok({ id: 'nb_1', project_id: PID, title: body?.title });
 		}
+		if (method === 'POST' && url.endsWith('/browse/query') && queryFailure)
+			return failed(queryFailure);
 		if (method === 'POST' && url.endsWith('/browse/objects/preview')) {
 			if (objectFailures.preview) return failed(objectFailures.preview);
 			return ok(objectPreview);
@@ -280,6 +288,7 @@ function makeFetch({
 			return ok({ id: 'user_1', email: 'u@example.test', name: 'U', role: 'member' });
 		}
 		if (url.includes(`/api/v1/projects/${PID}/integrations/${IID}/browse/query/schema`)) {
+			if (querySchemaFailure) return failed(querySchemaFailure);
 			const tables = kind.browse_surfaces.includes('tables')
 				? [
 						{
@@ -325,7 +334,7 @@ function makeFetch({
 							provider: objectProvider,
 							root_kind: objectRootKind,
 							uri_scheme: objectUriScheme,
-							available: true,
+							available: objectsAvailable,
 							preview: true,
 							download: true,
 							search: objectSearch,
