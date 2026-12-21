@@ -1,3 +1,9 @@
+import {
+	BrowserWorkspaceManifest,
+	workspaceFileETag,
+	WorkspaceRevision,
+	WorkspaceSyncManifest,
+} from '@marimo-hub/core/browser-workspace';
 import { sha256Hex } from '@marimo-hub/core/sha256';
 import { utcTimestamp } from '@marimo-hub/core/string-formats';
 import { UploadPartBody, UploadResponseSchema } from '../uploads';
@@ -15,6 +21,7 @@ import {
 	DomainError,
 	joinUrlPath,
 	ImportId,
+	MAX_WORKSPACE_FILE_BYTES,
 	NotebookId,
 	NotFoundError,
 	ProjectId,
@@ -52,6 +59,7 @@ import {
 	fail,
 	ifMatchToken,
 	IfMatchHeader,
+	RequiredIfMatchHeader,
 	IdempotencyKeyHeader,
 	jsonBody,
 	jsonContent,
@@ -574,6 +582,43 @@ const getNotebook = createRoute({
 	},
 });
 
+const syncWorkspace = createRoute({
+	method: 'put',
+	path: '/projects/{pid}/notebooks/{nid}/workspace/sync',
+	operationId: 'notebooks.workspace.sync',
+	'x-cli-hidden': true,
+	tags: ['Notebooks'],
+	summary: 'Save notebook source and changed workspace files under one mutation lease',
+	request: {
+		params: NotebookIdParam,
+		headers: RequiredIfMatchHeader,
+		body: {
+			required: true,
+			content: {
+				'multipart/form-data': {
+					schema: z.object({
+						manifest: z
+							.string()
+							.describe(
+								'JSON with code, workspace revision, files (ordered paths), deleted, directories and removedDirectories.',
+							),
+						files: z.array(z.string().openapi({ format: 'binary' })).optional(),
+					}),
+				},
+			},
+		},
+	},
+	responses: {
+		200: jsonContent(
+			z.object({ success: z.literal(true), data: z.object({ revision: WorkspaceRevision }) }),
+			'Workspace saved',
+			EtagResponseHeader,
+		),
+		...commonErrors(),
+		...errorResponses(400, 403, 404, 409, 412, 413, 429),
+	},
+});
+
 const getNotebookContent = createRoute({
 	method: 'get',
 	path: '/projects/{pid}/notebooks/{nid}/content',
@@ -595,7 +640,11 @@ const getNotebookContent = createRoute({
 		200: jsonContent(
 			z.object({
 				success: z.literal(true),
-				data: z.object({ code: z.string(), title: z.string().optional() }),
+				data: z.object({
+					code: z.string(),
+					title: z.string().optional(),
+					workspace: BrowserWorkspaceManifest.optional(),
+				}),
 			}),
 			'Notebook source code',
 			EtagResponseHeader.partial(),
@@ -987,6 +1036,7 @@ const app = createApp();
 // Register raw content contracts without attaching the OpenAPI request parser.
 app.openAPIRegistry.registerPath(readWorkspaceFile);
 app.openAPIRegistry.registerPath(writeWorkspaceFile);
+app.openAPIRegistry.registerPath(syncWorkspace);
 
 function toWorkspaceItem(item: WorkspaceFileItem) {
 	return {
@@ -1082,10 +1132,15 @@ async function workspaceMutation(
 }
 
 /** The raw file routes bypass the OpenAPI request parser, so validate by hand. */
-function parseWorkspaceRawRequest(c: Context<HonoEnv>) {
+function workspaceIds(c: Context<HonoEnv>) {
 	const pid = c.req.param('pid');
 	const nid = c.req.param('nid');
 	if (!ProjectId.is(pid) || !NotebookId.is(nid)) throw new NotFoundError('Notebook not found');
+	return { pid, nid };
+}
+
+function parseWorkspaceRawRequest(c: Context<HonoEnv>) {
+	const { pid, nid } = workspaceIds(c);
 	const path = c.req.query('path');
 	if (!path) throw new BadRequestError('path is required');
 	return { pid, nid, path };
@@ -1338,6 +1393,51 @@ app.openapi(
 	},
 );
 
+async function parseWorkspaceSync(request: Request) {
+	const form = await request.formData().catch(() => {
+		throw new BadRequestError('Expected workspace form data');
+	});
+	const manifests = form.getAll('manifest');
+	if (manifests.length !== 1 || typeof manifests[0] !== 'string')
+		throw new BadRequestError('Expected a single workspace manifest');
+	let manifest: WorkspaceSyncManifest;
+	try {
+		manifest = WorkspaceSyncManifest.parse(JSON.parse(manifests[0]));
+	} catch {
+		throw new BadRequestError('Invalid workspace manifest');
+	}
+	const uploads = form.getAll('files');
+	if (uploads.length !== manifest.files.length)
+		throw new BadRequestError('Invalid workspace change list');
+	const files = await Promise.all(
+		manifest.files.map(async (path, index) => {
+			const file = uploads[index];
+			if (typeof file === 'string' || file.size > MAX_WORKSPACE_FILE_BYTES)
+				throw new BadRequestError('Invalid workspace file');
+			return { path, bytes: new Uint8Array(await file.arrayBuffer()) };
+		}),
+	);
+	return { ...manifest, files };
+}
+
+app.put('/projects/:pid/notebooks/:nid/workspace/sync', async (c) => {
+	const { pid, nid } = workspaceIds(c);
+	const deps = c.get('deps');
+	if (!deps.sandbox.browserRuntimeUrl) throw new NotFoundError('Browser runtime is not enabled');
+	await workspaceState(c, pid, nid, true);
+	const expected = ifMatchToken(c);
+	if (!expected) throw new BadRequestError('A specific If-Match value is required');
+	const { meta, revision } = await deps.services.notebooks.syncWorkspace(
+		pid,
+		nid,
+		await parseWorkspaceSync(c.req.raw),
+		c.get('user').id,
+		expected,
+	);
+	c.header('ETag', etagFor(meta.updated_at));
+	return c.json({ success: true, data: { revision } });
+});
+
 app.get('/projects/:pid/notebooks/:nid/workspace/files', async (c) => {
 	const deps = c.get('deps');
 	const user = c.get('user');
@@ -1352,6 +1452,7 @@ app.get('/projects/:pid/notebooks/:nid/workspace/files', async (c) => {
 	return new Response(head ? null : streamDownload(file.body, c.req.raw.signal), {
 		headers: {
 			'cache-control': 'private, no-store',
+			...(file.etag && { etag: workspaceFileETag(file.etag) }),
 			'content-disposition': objectContentDisposition(file.item.name, false),
 			'content-length': String(file.size),
 			'content-type': safeObjectContentType(file.item.mimeType ?? '', false),
@@ -1748,28 +1849,33 @@ app.openapi(getNotebookContent, async (c) => {
 	if (!deps.sandbox.browserRuntimeUrl) throw new NotFoundError('Browser runtime is not enabled');
 	const project = await assertProjectRole(projects, pid, user, 'notebook.write', deps);
 	// PATCH advances metadata before publishing source. Read both under its lease.
-	const { code, meta } = await notebooks.workspace.withMutation(pid, nid, {}, async (lease) => {
-		const { source, meta } = await loadAuthorizedNotebook(
-			deps,
-			project,
-			nid,
-			user,
-			'notebook.write',
-		);
-		if (source.type !== 'local')
-			throw new ConflictError('Browser editing requires a local notebook');
-		if (meta.base_image || meta.runtime?.python_version || meta.runtime?.marimo_version)
-			throw new ConflictError(
-				'Browser editing uses its bundled Python and marimo versions, without a container image',
-			);
-		await assertNoEditSession(deps.services.sessions, pid, nid);
-		const code = await notebooks.getNotebookContent(pid, nid, source);
-		await lease.heartbeat();
-		return { code, meta };
-	});
+	const { code, meta, workspace } = await notebooks.workspace.withMutation(
+		pid,
+		nid,
+		{},
+		async (lease) => {
+			const detail = await loadAuthorizedNotebook(deps, project, nid, user, 'notebook.write');
+			const { source, meta } = detail;
+			if (source.type !== 'local')
+				throw new ConflictError('Browser editing requires a local notebook');
+			if (meta.base_image || meta.runtime?.python_version || meta.runtime?.marimo_version)
+				throw new ConflictError(
+					'Browser editing uses its bundled Python and marimo versions, without a container image',
+				);
+			await assertNoEditSession(deps.services.sessions, pid, nid);
+			if (source.entry_notebook && !source.entry_notebook.endsWith('.py'))
+				throw new ConflictError('Browser editing requires a Python notebook');
+			const [code, workspace] = await Promise.all([
+				notebooks.getNotebookContent(pid, nid, source),
+				notebooks.workspace.manifest(pid, nid, detail),
+			]);
+			await lease.heartbeat();
+			return { code, meta, workspace };
+		},
+	);
 	c.header('ETag', etagFor(meta.updated_at));
 	c.header('Cache-Control', 'private, no-store');
-	return c.json({ success: true, data: { code, title: meta.title } }, 200);
+	return c.json({ success: true, data: { code, title: meta.title, workspace } }, 200);
 });
 
 /**

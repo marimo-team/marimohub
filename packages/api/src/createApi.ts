@@ -390,6 +390,11 @@ export function createApi(rawDeps: ApiDeps) {
 			return uploadPartBodyLimit(c, next);
 		if (c.req.method === 'POST' && /\/projects\/[^/]+\/notebook-imports$/.test(c.req.path))
 			return importBodyLimit(c, next);
+		if (
+			c.req.method === 'PUT' &&
+			/\/projects\/[^/]+\/notebooks\/[^/]+\/workspace\/sync$/.test(c.req.path)
+		)
+			return importBodyLimit(c, next);
 		const isWorkspaceFilePut =
 			c.req.method === 'PUT' &&
 			/\/projects\/[^/]+\/notebooks\/[^/]+\/workspace\/files$/.test(c.req.path);

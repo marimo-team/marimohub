@@ -1,7 +1,8 @@
+import { BrowserSource } from '@marimo-hub/core/browser-workspace';
 import { browserRuntimeUrl } from './browser-url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createBrowserRuntime } from './browser-host';
-import { BROWSER_PROTOCOL, BrowserSource, connectBrowserEditor } from './browser-protocol';
+import { BROWSER_PROTOCOL, connectBrowserEditor } from './browser-protocol';
 import type { BrowserEditor, BrowserResult } from './browser-protocol';
 
 // birpc captures timer functions at import time.
@@ -34,12 +35,17 @@ async function fixture(save = vi.fn(async (_code: string) => {}), ready = true) 
 		iframe: frame as unknown as HTMLIFrameElement,
 		url: 'https://{id}.runtime.example/',
 		code: 'original',
+		workspace: { entry: 'notebook.py', files: [], directories: [] },
 		save,
 		onState,
 	});
 	frame.dispatchEvent(new Event('load'));
 	const [launch, origin, [port]] = peer.postMessage.mock.calls[0];
-	expect(launch).toEqual({ protocol: BROWSER_PROTOCOL, code: 'original' });
+	expect(launch).toEqual({
+		protocol: BROWSER_PROTOCOL,
+		code: 'original',
+		workspace: { entry: 'notebook.py', files: [], directories: [] },
+	});
 	expect(origin).toBe(new URL(frame.src).origin);
 	const flush = vi.fn<BrowserEditor['flush']>().mockResolvedValue({ ok: true });
 	const editor = connectBrowserEditor(port, { flush });
@@ -51,7 +57,12 @@ async function fixture(save = vi.fn(async (_code: string) => {}), ready = true) 
 			expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', dirty: false }),
 		);
 	}
-	return { runtime, frame, peer, port, rpc, flush, onState, save };
+	async function publish(revision: number, code: string) {
+		const result = await rpc.save({ revision, code });
+		if ('ok' in result) await rpc.status.asEvent({ phase: 'acknowledged', revision });
+		return result;
+	}
+	return { runtime, frame, peer, port, rpc, flush, onState, save, publish };
 }
 
 describe('browser runtime host', () => {
@@ -147,15 +158,34 @@ describe('browser runtime host', () => {
 		await vi.advanceTimersByTimeAsync(30_000);
 		await result;
 		await f.runtime.download();
-		f.flush.mockImplementationOnce(() => f.rpc.save({ revision: 1, code: 'ok' }));
+		f.flush.mockImplementationOnce(() => f.publish(1, 'ok'));
 		await f.runtime.save();
+	});
+	it('keeps autosaves dirty through worker acknowledgement, including intervening writes', async () => {
+		const f = await fixture();
+		f.onState.mockClear();
+		await f.rpc.save({ revision: 1, code: 'saved' });
+		expect(f.onState).toHaveBeenLastCalledWith({ phase: 'saving', dirty: true });
+		await f.rpc.status.asEvent({ phase: 'dirty', revision: 2 });
+		await f.rpc.status.asEvent({ phase: 'acknowledged', revision: 1 });
+		await vi.waitFor(() =>
+			expect(f.onState).toHaveBeenLastCalledWith({ phase: 'ready', dirty: true }),
+		);
+		expect(f.onState).not.toHaveBeenCalledWith(expect.objectContaining({ dirty: false }));
+		await f.rpc.save({ revision: 2, code: 'edited' });
+		await f.rpc.status.asEvent({ phase: 'acknowledged', revision: 1 });
+		expect(await f.rpc.save({ revision: 3, code: 'overlapping' })).toHaveProperty('error');
+		await f.rpc.status.asEvent({ phase: 'acknowledged', revision: 2 });
+		await vi.waitFor(() =>
+			expect(f.onState).toHaveBeenLastCalledWith({ phase: 'ready', dirty: false }),
+		);
 	});
 	it('requires both a Hub save and an editor acknowledgement', async () => {
 		const f = await fixture();
 		await expect(f.runtime.save()).rejects.toThrow('latest edits');
 		const gate = deferred<BrowserResult>();
 		f.flush.mockImplementationOnce(async () => {
-			await f.rpc.save({ revision: 1, code: 'saved' });
+			await f.publish(1, 'saved');
 			return gate.promise;
 		});
 		const done = vi.fn();
@@ -170,7 +200,7 @@ describe('browser runtime host', () => {
 	it('prevents closing over edits that arrived during a save and rejects overlapping writes', async () => {
 		const gate = deferred<void>();
 		const f = await fixture(vi.fn(async () => gate.promise));
-		f.flush.mockImplementationOnce(() => f.rpc.save({ revision: 1, code: 'first' }));
+		f.flush.mockImplementationOnce(() => f.publish(1, 'first'));
 		const result = expect(f.runtime.save()).rejects.toThrow('latest edits');
 		await vi.waitFor(() => expect(f.save).toHaveBeenCalledOnce());
 		await f.rpc.status.asEvent({ phase: 'dirty', revision: 2 });
@@ -179,7 +209,7 @@ describe('browser runtime host', () => {
 		gate.resolve();
 		await result;
 		expect(f.onState).toHaveBeenLastCalledWith({ phase: 'ready', dirty: true });
-		f.flush.mockImplementationOnce(() => f.rpc.save({ revision: 2, code: 'second' }));
+		f.flush.mockImplementationOnce(() => f.publish(2, 'second'));
 		await f.runtime.save();
 		expect(f.onState).toHaveBeenLastCalledWith({ phase: 'ready', dirty: false });
 	});
@@ -202,6 +232,29 @@ describe('browser runtime host', () => {
 			dirty: true,
 			error: 'Worker failed',
 		});
+	});
+	it('guards unsaved files if the worker fails after the Hub accepted a write', async () => {
+		const f = await fixture();
+		const changes = {
+			files: [{ path: 'binary', bytes: new Uint8Array([0, 255]) }],
+			deleted: [],
+			directories: [],
+			removedDirectories: [],
+		};
+		expect(await f.rpc.save({ revision: 1, code: 'edited', changes })).toMatchObject({ ok: true });
+		expect(f.save).toHaveBeenCalledExactlyOnceWith('edited', changes);
+		await f.rpc.status.asEvent({ phase: 'error', error: 'Workspace scan failed' });
+		await vi.waitFor(() =>
+			expect(f.onState).toHaveBeenLastCalledWith({
+				phase: 'error',
+				dirty: true,
+				error: 'Workspace scan failed',
+			}),
+		);
+		await expect(f.runtime.save()).rejects.toThrow('Workspace scan failed');
+		await f.runtime.downloadWorkspace();
+		expect(f.flush).toHaveBeenCalledExactlyOnceWith('archive');
+		expect(f.save).toHaveBeenCalledOnce();
 	});
 	it('blocks further publication after conflict but allows recovery downloads', async () => {
 		const f = await fixture(

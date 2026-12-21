@@ -1,3 +1,4 @@
+import { decodeUtf8PreservingBom } from '../text';
 import { BadRequestError, ResourceExhaustedError } from '../errors';
 import type { NotebookPaths } from '../paths';
 import type { Source } from '../schema';
@@ -7,6 +8,19 @@ import {
 	WORKSPACE_BUFFER_LIMIT,
 } from './remoteWorkspace';
 
+export function* parentDirectories(path: string) {
+	for (let slash = path.indexOf('/'); slash !== -1; slash = path.indexOf('/', slash + 1))
+		yield path.slice(0, slash);
+}
+
+export function assertTextSource(path: string, bytes: Uint8Array): string {
+	try {
+		return decodeUtf8PreservingBom(bytes, { fatal: true });
+	} catch {
+		throw new BadRequestError(`${path} must contain valid UTF-8 text`);
+	}
+}
+
 export function assertSourceBufferLimit(codeBytes: number, depsBytes: number) {
 	if (Math.max(codeBytes, depsBytes) > WORKSPACE_BUFFER_LIMIT)
 		throw new ResourceExhaustedError('Source files may not exceed 64 MiB');
@@ -14,9 +28,8 @@ export function assertSourceBufferLimit(codeBytes: number, depsBytes: number) {
 
 export function assertNoFileDirectoryConflicts(paths: ReadonlySet<string>) {
 	for (const path of paths) {
-		for (let index = path.indexOf('/'); index !== -1; index = path.indexOf('/', index + 1)) {
-			if (paths.has(path.slice(0, index)))
-				throw new BadRequestError(`File conflicts with directory: ${path}`);
+		for (const parent of parentDirectories(path)) {
+			if (paths.has(parent)) throw new BadRequestError(`File conflicts with directory: ${path}`);
 		}
 	}
 }

@@ -8,7 +8,7 @@ import type {
 } from '@marimo-hub/notebook-bridge/browser-host';
 import { capabilitiesQueryOptions } from '@/api/hooks';
 import { useInvalidate } from '@/api/mutation';
-import { loadBrowserSource, saveBrowserSource } from '@/api/browserRuntime';
+import { loadBrowserSource, saveBrowserSource, saveBrowserWorkspace } from '@/api/browserRuntime';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Button } from '@/components/ui/Button';
 import { PageTitle } from '@/components/ui/PageTitle';
@@ -52,18 +52,29 @@ function BrowserEditor({ pid, nid }: { pid: string; nid: string }) {
 
 	useEffect(() => {
 		if (!active || !frame.current) return;
-		let revision = loaded.revision;
+		let { revision, workspaceRevision } = loaded;
 		try {
 			const handle = createBrowserRuntime({
 				iframe: frame.current,
 				url: loaded.url,
 				code: loaded.code,
+				workspace: loaded.workspace,
 				onState(next) {
 					dirty.current = next.dirty;
 					setState(next);
 				},
-				save: async (code) => {
-					revision = await saveBrowserSource(pid, nid, code, revision);
+				save: async (code, changes) => {
+					if (changes) {
+						({ revision, workspaceRevision } = await saveBrowserWorkspace(
+							pid,
+							nid,
+							code,
+							revision,
+							workspaceRevision,
+							changes,
+						));
+						invalidate(['workspace-search']);
+					} else revision = await saveBrowserSource(pid, nid, code, revision);
 					invalidate(
 						notebookKeys.detail(pid, nid),
 						notebookKeys.versions(pid, nid),
@@ -87,7 +98,7 @@ function BrowserEditor({ pid, nid }: { pid: string; nid: string }) {
 	useBeforeUnload((event) => {
 		if (dirty.current) event.preventDefault();
 	});
-	const act = async (action: 'save' | 'download' | 'stop' | 'exit') => {
+	const act = async (action: 'save' | 'download' | 'archive' | 'stop' | 'exit') => {
 		const handle = runtime.current;
 		const leaving = action === 'exit';
 		if (leaving && (!handle || blocked || state.phase === 'loading')) {
@@ -99,6 +110,7 @@ function BrowserEditor({ pid, nid }: { pid: string; nid: string }) {
 		setActionError(undefined);
 		try {
 			if (action === 'download') await handle.download();
+			else if (action === 'archive') await handle.downloadWorkspace();
 			else await handle.save();
 			if (action === 'stop' || leaving) {
 				setStopped(true);
@@ -133,6 +145,9 @@ function BrowserEditor({ pid, nid }: { pid: string; nid: string }) {
 				<Button isDisabled={disabled} onPress={() => void act('download')}>
 					Download Python
 				</Button>
+				<Button isDisabled={disabled} onPress={() => void act('archive')}>
+					Download workspace
+				</Button>
 				<Button isDisabled={!canSave || state.phase === 'saving'} onPress={() => void act('save')}>
 					Save
 				</Button>
@@ -144,7 +159,7 @@ function BrowserEditor({ pid, nid }: { pid: string; nid: string }) {
 				<p role="alert" className="border-b p-3 text-sm text-destructive">
 					{error}
 					{state.dirty && active
-						? ' Keep this tab open and download your code before reopening.'
+						? ' Keep this tab open and download your workspace before reopening.'
 						: ''}
 				</p>
 			)}
@@ -164,7 +179,7 @@ function BrowserEditor({ pid, nid }: { pid: string; nid: string }) {
 					title="Leave without saving?"
 					description={
 						active
-							? 'Your latest changes may be lost. Cancel and download your Python file to keep a copy.'
+							? 'Your latest changes may be lost. Cancel and download your workspace to keep a copy.'
 							: 'The editor is unavailable. Your latest changes may not have reached the Hub.'
 					}
 					confirmLabel="Leave without saving"

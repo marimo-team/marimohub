@@ -154,6 +154,7 @@ import { loadNotebookCatalogPatch } from './catalogProjection';
 import { readFsSnapshot } from './filesystemSnapshots';
 import { createListFilter } from './listFilters';
 import type { ListFilters } from './listFilters';
+import type { WorkspaceDelta } from './workspaceDelta';
 import { NotebookWorkspaceService } from './NotebookWorkspaceService';
 import { DeepLinkService } from './DeepLinkService';
 import { SessionService } from '../runtime/SessionService';
@@ -1316,6 +1317,34 @@ export class NotebookService {
 		}
 	}
 
+	async syncWorkspace(
+		projectId: ProjectId,
+		notebookId: NotebookId,
+		delta: WorkspaceDelta,
+		actor: UserId,
+		expectedVersion: string,
+	) {
+		return this.workspace.sync(
+			projectId,
+			notebookId,
+			delta,
+			{
+				assertMutable: () => this.assertSourceUpdateAllowed(projectId, notebookId),
+			},
+			(detail, deps, heartbeat, changes) =>
+				this.updateNotebookFrom(
+					detail,
+					projectId,
+					notebookId,
+					{ code: delta.code, deps, message: 'Browser editor save' },
+					actor,
+					expectedVersion,
+					heartbeat,
+					changes,
+				),
+		);
+	}
+
 	async updateNotebook(
 		projectId: ProjectId,
 		notebookId: NotebookId,
@@ -1360,9 +1389,11 @@ export class NotebookService {
 		assertWritable?: () => Promise<void>,
 		{
 			restoreVersionId,
+			workspaceSizes,
 			changeFiles,
 		}: {
 			restoreVersionId?: VersionId;
+			workspaceSizes?: ReadonlyMap<string, number>;
 			changeFiles?: (files: SupportingFiles) => void;
 		} = {},
 	): Promise<NotebookMeta> {
@@ -1375,7 +1406,7 @@ export class NotebookService {
 				: undefined;
 		if (token) {
 			if (
-				(changeFiles || restoreVersionId) &&
+				(changeFiles || workspaceSizes || restoreVersionId) &&
 				source.current_version_id !== token.source.current_version_id
 			)
 				throw new ConflictError('Notebook changed while editing versioned files');
@@ -1436,16 +1467,20 @@ export class NotebookService {
 				// Equal workspace files can survive a partially failed version publication.
 				changed = !versionMeta || !stored.complete || stored.code !== code || stored.deps !== deps;
 			}
-			if (changed) {
+			if (changed || workspaceSizes) {
 				await this.workspace.assertSourceCapacity(
 					prefix!,
 					localEntryNotebook(source),
 					byteLength(code),
 					byteLength(deps),
-					{ previousBytes: byteLength(currentCode) + byteLength(currentDeps), tree },
+					{
+						previousBytes: byteLength(currentCode) + byteLength(currentDeps),
+						tree,
+						workspaceSizes,
+					},
 				);
-				replacement = { code, deps };
 			}
+			if (changed) replacement = { code, deps };
 		}
 		const readmeHash =
 			input.readme !== undefined && (readmeChanged || existing.readme_sha256)

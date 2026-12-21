@@ -1,6 +1,13 @@
+import { BrowserSource } from '@marimo-hub/core/browser-workspace';
 import { browserRuntimeUrl } from './browser-url';
-import { BROWSER_PROTOCOL, BrowserSource, connectBrowserHost } from './browser-protocol';
-import type { BrowserCommand, BrowserResult } from './browser-protocol';
+import { BROWSER_PROTOCOL, connectBrowserHost } from './browser-protocol';
+export type { BrowserWorkspace, WorkspaceChanges } from './browser-protocol';
+import type {
+	BrowserCommand,
+	BrowserResult,
+	BrowserWorkspace,
+	WorkspaceChanges,
+} from './browser-protocol';
 
 export interface BrowserRuntimeState {
 	phase: 'loading' | 'ready' | 'saving' | 'error' | 'unavailable';
@@ -10,6 +17,7 @@ export interface BrowserRuntimeState {
 export interface BrowserRuntimeHandle {
 	save(): Promise<void>;
 	download(): Promise<void>;
+	downloadWorkspace(): Promise<void>;
 	dispose(): void;
 }
 
@@ -17,7 +25,8 @@ export function createBrowserRuntime(options: {
 	iframe: HTMLIFrameElement;
 	url: string;
 	code: string;
-	save: (code: string) => Promise<void>;
+	workspace: BrowserWorkspace;
+	save: (code: string, changes?: WorkspaceChanges) => Promise<void>;
 	onState: (state: BrowserRuntimeState) => void;
 }): BrowserRuntimeHandle {
 	const { iframe, code } = options;
@@ -30,12 +39,13 @@ export function createBrowserRuntime(options: {
 	let closed = false;
 	let blocked: string | undefined;
 	let busy = false;
-	let saving = false;
+	let saving: number | undefined;
 	let revision = 0;
 	let persisted = 0;
 	const emit = () => {
 		if (closed) return;
-		const dirty = revision > persisted;
+		// The worker can fail to verify the live filesystem after the Hub has committed.
+		const dirty = saving !== undefined || revision > persisted || (ready && blocked !== undefined);
 		if (blocked) {
 			options.onState({ phase: ready ? 'error' : 'unavailable', dirty, error: blocked });
 		} else {
@@ -71,6 +81,10 @@ export function createBrowserRuntime(options: {
 						clearTimeout(timeout);
 						ready = true;
 						break;
+					case 'acknowledged':
+						if (state.revision !== saving || state.revision !== persisted) return;
+						saving = undefined;
+						break;
 					case 'dirty':
 						if (!ready) return;
 						revision = Math.max(revision, state.revision);
@@ -84,21 +98,23 @@ export function createBrowserRuntime(options: {
 				if (closed || !ready || saving || !snapshot.code.trim() || snapshot.revision <= persisted)
 					return { error: 'Unexpected browser save' };
 				revision = Math.max(revision, snapshot.revision);
-				saving = true;
+				saving = snapshot.revision;
 				emit();
 				try {
-					await options.save(snapshot.code);
+					if (snapshot.changes) await options.save(snapshot.code, snapshot.changes);
+					else await options.save(snapshot.code);
 					if (!blocked) persisted = snapshot.revision;
 				} catch (error) {
 					fail((error instanceof Error && error.message) || 'Save failed');
-				} finally {
-					saving = false;
-					emit();
 				}
 				return blocked ? { error: blocked } : { ok: true, revision: snapshot.revision };
 			},
 		});
-		iframe.contentWindow?.postMessage({ protocol: BROWSER_PROTOCOL, code }, url.origin, [port2]);
+		iframe.contentWindow?.postMessage(
+			{ protocol: BROWSER_PROTOCOL, code, workspace: options.workspace },
+			url.origin,
+			[port2],
+		);
 	};
 
 	const request = async (command: BrowserCommand) => {
@@ -112,7 +128,7 @@ export function createBrowserRuntime(options: {
 			result = await channel.rpc.flush(command);
 		} catch (error) {
 			if (channel.rpc.$closed) throw error;
-			if (command === 'download') throw new Error('Download timed out. Retry the download.');
+			if (command !== 'save') throw new Error('Download timed out. Retry the download.');
 			fail('Runtime request timed out. Keep this tab open and download your code.');
 			throw new Error(blocked);
 		} finally {
@@ -133,6 +149,7 @@ export function createBrowserRuntime(options: {
 	return {
 		save: () => request('save'),
 		download: () => request('download'),
+		downloadWorkspace: () => request('archive'),
 		dispose() {
 			closed = true;
 			clearTimeout(timeout);

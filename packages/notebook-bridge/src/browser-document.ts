@@ -1,6 +1,19 @@
 export async function watchBrowserDocument(onChange: () => void) {
-	const { store, notebook, orderedCells, layout, appConfig, lastSaved, equal } =
-		await import('./marimo-state.js');
+	const {
+		store,
+		notebook,
+		orderedCells,
+		getCellConfigs,
+		getSerializedLayout,
+		layout,
+		appConfig,
+		lastSaved,
+		equal,
+	} = await import('./marimo-state.js');
+	if (typeof getCellConfigs !== 'function' || typeof getSerializedLayout !== 'function')
+		throw new Error(
+			'Browser editor assets are out of sync. Redeploy the complete browser runtime.',
+		);
 	// Worker initialization can precede marimo installing the initial cells.
 	if (!store.get(lastSaved)) {
 		await new Promise<void>((resolve) => {
@@ -13,7 +26,7 @@ export async function watchBrowserDocument(onChange: () => void) {
 	}
 
 	// Output, execution state and selection share the notebook atom with source.
-	const snapshot = () => {
+	const readState = () => {
 		const { selectedLayout, layoutData } = store.get(layout);
 		return {
 			cells: orderedCells(store.get(notebook)).map(({ code, name, config }) => ({
@@ -26,9 +39,9 @@ export async function watchBrowserDocument(onChange: () => void) {
 			config: store.get(appConfig),
 		};
 	};
-	let previous = snapshot();
+	let previous = readState();
 	const changed = () => {
-		const next = snapshot();
+		const next = readState();
 		if (equal(previous, next)) return;
 		previous = next;
 		onChange();
@@ -36,5 +49,20 @@ export async function watchBrowserDocument(onChange: () => void) {
 	store.sub(notebook, changed);
 	store.sub(layout, changed);
 	store.sub(appConfig, changed);
-	return () => previous.config;
+	return {
+		config: () => previous.config,
+		snapshot() {
+			const state = store.get(notebook);
+			const cells = orderedCells(state);
+			if (cells.length === 0) throw new Error('Notebook is not ready for recovery');
+			return {
+				cellIds: cells.map((cell) => cell.id),
+				codes: cells.map((cell) => cell.code),
+				names: cells.map((cell) => cell.name),
+				configs: getCellConfigs(state),
+				layout: getSerializedLayout(),
+				persist: true,
+			};
+		},
+	};
 }

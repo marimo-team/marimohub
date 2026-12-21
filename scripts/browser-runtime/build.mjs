@@ -1,10 +1,13 @@
-import { mkdtemp, readFile, writeFile, readdir, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { cp, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { build as bundle } from 'vite-plus';
 
+const version = '0.25.2';
+const entry = 'index-s-M1OXjs.js';
 const blankNotebook =
 	'import marimo\napp = marimo.App()\n\n@app.cell\ndef _():\n    return\n\nif __name__ == "__main__":\n    app.run()\n';
 
@@ -18,9 +21,11 @@ function replaceOnce(source, pattern, replacement) {
 }
 
 export function prepareRuntimeHtml(html) {
-	const entry = html.match(/<script type="module" crossorigin src="([^"]+)"><\/script>/)?.[1];
-	if (!entry || !html.includes('"version": "0.25.2"'))
-		throw new Error('Expected marimo 0.25.2 export');
+	if (
+		!html.includes(`"version": "${version}"`) ||
+		!html.includes(`<script type="module" crossorigin src="./assets/${entry}"></script>`)
+	)
+		throw new Error(`Expected marimo ${version} export`);
 	let result = html;
 	const replace = (pattern, replacement) => {
 		result = replaceOnce(result, pattern, replacement);
@@ -38,28 +43,49 @@ export function prepareRuntimeHtml(html) {
 	replace('"autosave": "off"', '"autosave": "after_delay"');
 	replace(
 		'</body>',
-		`<script type="module" data-marimo-entry="${entry}">import {installBrowserRuntime} from './browser-runtime.js';installBrowserRuntime();</script></body>`,
+		`<script type="module" data-marimo-entry="./assets/${entry}">import {installBrowserRuntime} from './browser-runtime.js';installBrowserRuntime();</script></body>`,
 	);
 	return result;
 }
 
-// The names are private exports of the pinned marimo build. Fail on a new bundle
-// instead of silently subscribing to the wrong atom.
-export function editorBindings(assets) {
-	const bindings = {
-		'useEvent-Dfcbgjhg.js': 'r as store, o as equal',
-		'cells-BRkCaSsh.js': 'b as notebook, ca as orderedCells',
-		'cell-editor-ADVfycpN.js': 'd as lastSaved',
-		'readonly-python-code-DCSMIsTX.js': 'o as layout',
-		'config-VPSq73n8.js': 'a as appConfig',
-	};
-	return Object.entries(bindings)
-		.map(([file, names]) => {
-			if (!assets.includes(file))
-				throw new Error(`Missing ${file}; re-audit the marimo editor bindings`);
-			return `export { ${names} } from './assets/${file}';`;
-		})
+const bindings = {
+	'useEvent-Dfcbgjhg.js': 'r as store, o as equal',
+	'cells-BRkCaSsh.js': 'b as notebook, ca as orderedCells, d as getCellConfigs',
+	'layout-DmcNEu3P.js': 'r as getSerializedLayout',
+	'cell-editor-ADVfycpN.js': 'd as lastSaved',
+	'readonly-python-code-DCSMIsTX.js': 'o as layout',
+	'config-VPSq73n8.js': 'a as appConfig',
+};
+const patches = {
+	'app-config-button-BKEG4x9u.js': prepareAppSettings,
+	'state-_Qai_QyX.js': prepareSessionBridge,
+	'worker-DTQ7oH2A.js': prepareSessionWorker,
+	'save-worker-BbUSwZRG.js': prepareSaveWorker,
+};
+// Pin the unmodified modules we import or patch, including private export aliases.
+const releaseDigest = '99c3ab14cfe56da745ce80628d369d7fbe4850c185fb2c7a8c7ffdc74b7c2f1c';
+export const releaseAssets = [entry, ...Object.keys(bindings), ...Object.keys(patches)].sort();
+
+export async function prepareAssets(directory) {
+	const digest = createHash('sha256');
+	const originals = new Map();
+	for (const name of releaseAssets) {
+		const source = await readFile(join(directory, 'assets', name));
+		digest.update(`${name}\0`).update(createHash('sha256').update(source).digest());
+		if (Object.hasOwn(patches, name)) originals.set(name, source.toString('utf8'));
+	}
+	if (digest.digest('hex') !== releaseDigest) {
+		throw new Error(
+			`Unexpected marimo ${version} assets. Re-audit the browser adapter before updating the pin.`,
+		);
+	}
+	for (const [name, patch] of Object.entries(patches)) {
+		await writeFile(join(directory, 'assets', name), patch(originals.get(name)));
+	}
+	const state = Object.entries(bindings)
+		.map(([file, names]) => `export { ${names} } from './assets/${file}';`)
 		.join('\n');
+	await writeFile(join(directory, 'marimo-state.js'), state);
 }
 
 export function prepareAppSettings(source) {
@@ -73,12 +99,75 @@ export function prepareAppSettings(source) {
 	return replaceOnce(notify, 'b.handleSubmit(w)', 'b.handleSubmit(e=>{n(e);w(e)})');
 }
 
-export function prepareSaveWorker(worker) {
-	const needle =
-		'nl=u({readFile:async e=>(await tl,se(self.pyodide.FS.readFile(e))),readNotebook:async()=>(await tl,U.readNotebook(self.pyodide)),saveNotebook:';
+export function prepareSessionBridge(source) {
+	// Python can hold the worker indefinitely. The Hub times out commands and HTTP writes separately.
+	const bridge = replaceOnce(
+		replaceOnce(source, 'maxRequestTime:2e4', 'maxRequestTime:Infinity'),
+		'startSession({queryParameters:a,code:t||n||``,filename:r,',
+		'startSession({queryParameters:a,...window.__MARIMO_EXPORT_CONTEXT__.start(this),',
+	);
+	// One save owns both workers. The stock path also copies the source to shared browser storage.
+	return replaceOnce(
+		bridge,
+		/sendSave=async e=>\{.*?\};(?=sendCopy=)/,
+		'sendSave=async e=>{this.pendingSessionSave=window.__MARIMO_EXPORT_CONTEXT__.save(e);await this.pendingSessionSave;return null};',
+	);
+}
+
+export function prepareSessionWorker(source) {
+	// A fixed loopback host shares IDBFS across notebooks. The Hub supplies the entire initial tree.
+	let worker = replaceOnce(
+		source,
+		'await self.controller.mountFilesystem?.({code:e.code,filename:e.filename});',
+		'self.pyodide.FS.mkdirTree("/marimo");self.pyodide.FS.chdir("/marimo");hubWorkspace=hydrateWorkspace(self.pyodide.FS,e.workspace,e.code);',
+	);
+	worker = replaceOnce(
+		worker,
+		'saveNotebook:async e=>{await $,await(await sl.promise).save(JSON.stringify(e))}',
+		`acknowledgeWorkspace:()=>hubWorkspace.acknowledge(),
+		downloadWorkspace:layout=>hubWorkspace.download(layout),
+		captureWorkspace:async request=>{
+			const session=await sl.promise;
+			return hubWorkspace.capture(()=>session.save(JSON.stringify(request)));
+		}`,
+	);
+	// Workspace entry names are user-controlled, including quotes.
+	worker = replaceOnce(worker, 'filename="${c}",', 'filename=${JSON.stringify(c)},');
+	worker = replaceOnce(worker, 'with open("${c}", "r")', 'with open(${JSON.stringify(c)}, "r")');
+	worker = replaceOnce(
+		worker,
+		'Q.send(`ready`,{})',
+		'Q.addMessageListener("watchWorkspace",()=>watchWorkspace(hubWorkspace,event=>Q.send.workspaceChanged(event))),Q.send(`ready`,{})',
+	);
+	return `import { hydrateWorkspace, watchWorkspace } from "../browser-files.js";\nlet hubWorkspace;\n${worker}`;
+}
+
+export function prepareSaveWorker(source) {
+	const worker = replaceOnce(
+		source,
+		'await n.mountFilesystem?.({code:``,filename:null})',
+		'self.pyodide.FS.mkdirTree("/marimo"),self.pyodide.FS.chdir("/marimo")',
+	);
 	// Seed marimo's serializer so it preserves the original PEP 723 header and app options.
-	const methods = `
-		loadNotebook:async e=>{await tl;self.pyodide.FS.writeFile(U.NOTEBOOK_FILENAME,e.code);},
+	return replaceOnce(
+		worker,
+		'readNotebook:async()=>(await tl,U.readNotebook(self.pyodide)),',
+		`readNotebook:async()=>(await tl,se(self.pyodide.FS.readFile(U.NOTEBOOK_FILENAME))),
+		loadNotebook:async e=>{
+			await tl;
+			U.NOTEBOOK_FILENAME=e.filename;
+			self.pyodide.FS.mkdirTree(e.filename.slice(0,e.filename.lastIndexOf("/")));
+			self.pyodide.FS.writeFile(e.filename,e.code);
+		},
+		readLayout:async ()=>{
+			await tl;
+			const path=self.pyodide.runPython(\`
+				from marimo._pyodide.bootstrap import AppFileManager
+				lambda filename: AppFileManager(filename).app.config.layout_file
+			\`)(U.NOTEBOOK_FILENAME);
+			const file=U.NOTEBOOK_FILENAME.slice(0,U.NOTEBOOK_FILENAME.lastIndexOf("/")+1)+path;
+			return {path:file.slice(U.HOME_DIR.length+1),bytes:self.pyodide.FS.readFile(file)};
+		},
 		saveAppConfig:async config=>{
 			await tl;
 			self.pyodide.runPython(\`
@@ -86,21 +175,25 @@ export function prepareSaveWorker(worker) {
 				from marimo._pyodide.bootstrap import AppFileManager
 				lambda filename, data: AppFileManager(filename).save_app_config(json.loads(data))
 			\`)(U.NOTEBOOK_FILENAME, JSON.stringify(config));
-		},`;
-	return replaceOnce(worker, needle, needle.replace('readFile:', `${methods}readFile:`));
+		},`,
+	);
 }
+
 async function build() {
 	const root = fileURLToPath(new URL('../../', import.meta.url));
-	const output = resolve(root, process.argv[2] ?? 'dist/browser-runtime');
+	const destination = resolve(root, process.argv[2] ?? 'dist/browser-runtime');
 	const temporary = await mkdtemp(join(tmpdir(), 'hub-wasm-'));
 	try {
+		const output = join(temporary, 'runtime');
 		const notebook = join(temporary, 'notebook.py');
 		await writeFile(notebook, blankNotebook);
 		const result = spawnSync(
 			'uvx',
 			[
+				'--no-build-package',
+				'marimo',
 				'--from',
-				'marimo==0.25.2',
+				`marimo==${version}`,
 				'marimo',
 				'export',
 				'html-wasm',
@@ -116,15 +209,7 @@ async function build() {
 		if (result.status !== 0) throw new Error('marimo WASM export failed');
 		const htmlPath = join(output, 'index.html');
 		await writeFile(htmlPath, prepareRuntimeHtml(await readFile(htmlPath, 'utf8')));
-		const assets = await readdir(join(output, 'assets'));
-		await writeFile(join(output, 'marimo-state.js'), editorBindings(assets));
-		const settings = join(output, 'assets', 'app-config-button-BKEG4x9u.js');
-		await writeFile(settings, prepareAppSettings(await readFile(settings, 'utf8')));
-		const workers = assets.filter((file) => /^save-worker-.*\.js$/.test(file));
-		if (workers.length !== 1)
-			throw new Error('Expected one save worker; use a fresh output directory');
-		const path = join(output, 'assets', workers[0]);
-		await writeFile(path, prepareSaveWorker(await readFile(path, 'utf8')));
+		await prepareAssets(output);
 		await bundle({
 			configFile: false,
 			build: {
@@ -133,13 +218,19 @@ async function build() {
 				outDir: output,
 				emptyOutDir: false,
 				lib: {
-					entry: join(root, 'packages/notebook-bridge/src/browser-runtime.ts'),
+					entry: {
+						'browser-runtime': join(root, 'packages/notebook-bridge/src/browser-runtime.ts'),
+						'browser-files': join(root, 'packages/notebook-bridge/src/browser-files.ts'),
+					},
 					formats: ['es'],
-					fileName: () => 'browser-runtime.js',
+					fileName: (_, name) => `${name}.js`,
 				},
 			},
 		});
-		console.log(`Browser runtime built at ${output}`);
+		// Copy the entry point last so a failed export or bundle never replaces a working page.
+		await cp(output, destination, { recursive: true, filter: (path) => path !== htmlPath });
+		await cp(htmlPath, join(destination, 'index.html'));
+		console.log(`Browser runtime built at ${destination}`);
 	} finally {
 		await rm(temporary, { recursive: true, force: true });
 	}
