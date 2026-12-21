@@ -1,14 +1,18 @@
+import { flushSync } from 'react-dom';
 import type { RefObject } from 'react';
 
 export function FormErrorSummary({
 	errors,
 	form,
+	revealField,
 }: {
 	errors: Record<string, string>;
+	revealField?: (path: string) => void;
 	form: RefObject<HTMLFormElement | null>;
 }) {
 	if (Object.keys(errors).length === 0) return null;
 	const focusField = (path: string) => {
+		if (revealField) flushSync(() => revealField(path));
 		const fields = form.current?.querySelectorAll<HTMLElement>('[data-schema-field]');
 		const field = [...(fields ?? [])]
 			.filter((element) => {

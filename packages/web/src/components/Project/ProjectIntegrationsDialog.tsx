@@ -7,7 +7,7 @@ import {
 } from './IntegrationEditorGuard';
 import { FormErrorSummary } from '@/components/form/schema-form/FormErrorSummary';
 import { validateCodeFields } from '@/components/form/schema-form/codeValidation';
-import { useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useMemo, useRef, useState } from 'react';
 import {
 	AMBIENT_ENV_CONFLICT_HELP,
 	INTEGRATION_TEST_HELP,
@@ -56,6 +56,7 @@ import {
 	useCopyIntegration,
 	useIntegrationDetailQuery,
 	useInheritedSettingsQuery,
+	useSkillOwners,
 	useIntegrationKindsQuery,
 	useIntegrationsQuery,
 	useProjectPickerQuery,
@@ -64,6 +65,7 @@ import {
 	useTestIntegration,
 	useUpdateIntegration,
 } from '@/api/hooks';
+import { isSkillList, skillErrors } from '@/lib/agentSkills';
 import { ApiRequestError } from '@/api/client';
 import type { IntegrationsScope } from '@/api/hooks';
 import { BRAND_ICONS } from './brandIcons';
@@ -73,6 +75,8 @@ import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { canManageProject } from '@/lib/roles';
 import { filterBySearch } from '@/lib/search';
 import type { IntegrationEntry, IntegrationKind, ProjectDetail } from '@/types';
+
+const SkillsEditor = lazy(() => import('@/components/Skills/SkillsEditor'));
 
 // Mirrors the server's `assertValidIntegrationName` for instant feedback.
 const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -324,7 +328,7 @@ function IntegrationsContent({
 		);
 	}
 
-	const editor = (
+	const editor = canManage && view.mode !== 'list' && (
 		<div className="flex flex-col gap-4 text-sm">
 			{header}
 			{view.mode === 'catalog' ? (
@@ -354,7 +358,7 @@ function IntegrationsContent({
 	return (
 		<div className="flex flex-col gap-4 text-sm">
 			{!modalEditor && editor}
-			{(modalEditor || view.mode === 'list') && (
+			{(modalEditor || !editor) && (
 				<ListView
 					scope={scope}
 					entries={entries}
@@ -364,7 +368,7 @@ function IntegrationsContent({
 					onEdit={(entry) => setView({ mode: 'edit', entry })}
 				/>
 			)}
-			{modalEditor && view.mode !== 'list' && (
+			{modalEditor && editor && (
 				<DialogModal
 					isOpen
 					onClose={() => guard.requestLeave(closeEditor)}
@@ -408,17 +412,9 @@ function InheritedSettings({ pid, iid }: { pid: string; iid: string }) {
 					<pre className="whitespace-pre-wrap break-words">
 						{settings.instructions || 'No instructions configured.'}
 					</pre>
-					<h3 className="font-medium">Skills</h3>
-					{settings.skills?.length ? (
-						settings.skills.map((skill) => (
-							<details key={skill.name}>
-								<summary className="cursor-pointer">{skill.name}</summary>
-								<pre className="whitespace-pre-wrap break-words">{skill.content}</pre>
-							</details>
-						))
-					) : (
-						<p>No skills configured.</p>
-					)}
+					<Suspense fallback={<Skeleton className="h-24" />}>
+						<SkillsEditor skills={settings.skills ?? []} />
+					</Suspense>
 				</>
 			)}
 		</div>
@@ -1002,7 +998,7 @@ function EditorView({
 			initialName={detail?.name ?? ''}
 			initialConfig={detail?.config ?? asRecord(buildDefaults(kind.json_schema)) ?? {}}
 			entryId={detail?.id}
-			etag={opened?.etag}
+			etag={opened?.etag ?? (detail && JSON.stringify(detail.updated_at))}
 			onDone={onDone}
 		/>
 	);
@@ -1027,11 +1023,27 @@ function EditorForm({
 }) {
 	const editing = entryId !== undefined;
 	const schema = kind.json_schema as JsonSchemaNode;
-	const hints = kind.ui_hints as UiHints;
+	const isAgentContext = kind.kind === 'agent_context';
+	const hints: UiHints = { ...kind.ui_hints };
+	if (isAgentContext) {
+		for (const key of ['opencode_json', 'claude_settings_json']) {
+			hints[key] = { ...hints[key], advanced: true, group: 'Advanced settings' };
+		}
+	}
 	const [name, setName] = useState(initialName);
 	const [config, setConfig] = useState(initialConfig);
+	const skillList = config.skills ?? [];
+	const skills =
+		isAgentContext && schema.properties?.skills && isSkillList(skillList) ? skillList : undefined;
+	const owners = useSkillOwners(scope, entryId, name.trim(), !!skills);
+	const hasSkills = (skills?.length ?? 0) > 0;
+	const checking =
+		hasSkills && (owners.isFetching || !owners.isFetchedAfterMount || owners.isError);
+	const taken = owners.isFetchedAfterMount && owners.isSuccess ? owners.data : undefined;
+	const [checkingSave, setCheckingSave] = useState(false);
 	const [validationMode, setValidationMode] = useState<'save' | 'test' | null>(null);
 	const form = useRef<HTMLFormElement>(null);
+	const openSkill = useRef<(index: number) => void>(null);
 	const [baseline] = useState(() => JSON.stringify({ name: initialName, config: initialConfig }));
 	useIntegrationDirty(JSON.stringify({ name, config }) !== baseline);
 	const createIntegration = useCreateIntegration(scope);
@@ -1047,19 +1059,29 @@ function EditorForm({
 		{ kind: kind.kind, config: debouncedReadinessConfig },
 		kind.kind === 'iceberg_rest',
 	);
-	const isPending = createIntegration.isPending || updateIntegration.isPending;
+	const isPending = checkingSave || createIntegration.isPending || updateIntegration.isPending;
 
-	const validateDraft = (requireName: boolean) => {
+	const conflict =
+		updateIntegration.error instanceof ApiRequestError && updateIntegration.error.status === 412;
+	const saveDisabled = isPending || conflict || checking;
+	const validateDraft = (requireName: boolean, peers?: ReadonlyMap<string, string>) => {
 		const nextErrors = {
-			...validateValue(schema, config, '', true, kind.secret_sources),
+			...validateValue(
+				schema,
+				skills ? { ...config, skills: undefined } : config,
+				'',
+				true,
+				kind.secret_sources,
+			),
 			...validateCodeFields(schema, config, hints),
+			...(skills && skillErrors(skills, peers)),
 		};
 		if (requireName && !NAME_RE.test(name.trim())) {
 			nextErrors.__name = 'Lowercase letters, digits, and hyphens; starting with a letter.';
 		}
 		return nextErrors;
 	};
-	const errors = validationMode ? validateDraft(validationMode === 'save') : {};
+	const errors = validationMode ? validateDraft(validationMode === 'save', taken) : {};
 
 	const prepareConfig = ({ requireName = false } = {}) => {
 		setValidationMode(requireName ? 'save' : 'test');
@@ -1069,9 +1091,17 @@ function EditorForm({
 	};
 
 	const submit = async () => {
+		if (saveDisabled) return;
 		const body = prepareConfig({ requireName: true });
 		if (!body) return;
 		try {
+			if (skills && hasSkills) {
+				setCheckingSave(true);
+				const fresh = await owners
+					.refetch({ throwOnError: true })
+					.finally(() => setCheckingSave(false));
+				if (!fresh.isSuccess || skills.some((skill) => fresh.data.has(skill.name))) return;
+			}
 			if (entryId !== undefined) {
 				await updateIntegration.mutateAsync({
 					id: entryId,
@@ -1117,13 +1147,21 @@ function EditorForm({
 	return (
 		<form
 			ref={form}
+			inert={isAgentContext && isPending}
 			className="flex flex-col gap-4"
 			onSubmit={(e) => {
 				e.preventDefault();
 				void submit();
 			}}
 		>
-			<FormErrorSummary errors={errors} form={form} />
+			<FormErrorSummary
+				errors={errors}
+				form={form}
+				revealField={(path) => {
+					const match = /^skills\[(\d+)\]/.exec(path);
+					if (match) openSkill.current?.(Number(match[1]));
+				}}
+			/>
 			<div data-schema-field="__name">
 				<TextField
 					label="Name"
@@ -1148,11 +1186,42 @@ function EditorForm({
 				errors={errors}
 				editing={editing}
 				secretSources={kind.secret_sources}
+				customFields={
+					skills && {
+						skills: (
+							<Suspense key="skills" fallback={<Skeleton className="h-24" />}>
+								<SkillsEditor
+									skills={skills}
+									taken={taken}
+									ref={openSkill}
+									onChange={(next) => setConfig({ ...config, skills: next })}
+								/>
+							</Suspense>
+						),
+					}
+				}
 			/>
 			{exportsAmbientEnv(schema, config) && (
 				<p className="text-sm text-muted-foreground">
 					If other connections export the same variables: {AMBIENT_ENV_CONFLICT_HELP}{' '}
 					{INTEGRATION_TEST_HELP}
+				</p>
+			)}
+			{checking &&
+				(owners.isError ? (
+					<div role="alert" className="flex items-center gap-2 text-sm text-destructive">
+						Could not check for conflicting skill names.
+						<Button type="button" size="sm" onPress={() => void owners.refetch()}>
+							Retry
+						</Button>
+					</div>
+				) : (
+					<output className="text-sm text-muted-foreground">Checking skill names…</output>
+				))}
+			{conflict && (
+				<p role="alert" className="text-sm text-destructive">
+					This integration changed while you were editing. Copy your unsaved changes, then reopen
+					the integration to review the latest version.
 				</p>
 			)}
 			<div className="flex justify-end gap-2 border-t pt-4">
@@ -1167,7 +1236,7 @@ function EditorForm({
 						{testIntegration.isPending ? 'Testing…' : 'Test connection'}
 					</Button>
 				)}
-				<Button type="submit" variant="primary" isDisabled={isPending}>
+				<Button type="submit" variant="primary" isDisabled={saveDisabled}>
 					{isPending ? 'Saving…' : editing ? 'Save changes' : 'Add integration'}
 				</Button>
 			</div>

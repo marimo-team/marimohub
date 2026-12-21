@@ -189,6 +189,56 @@ describe('agent context tiers', () => {
 		await project.create(pid, { kind: 'agent_context', name: 'project', config }, actor);
 		await expect(project.resolveForSession(pid, context)).rejects.toThrow(/Duplicate agent skill/);
 	});
+
+	const shared = {
+		kind: 'agent_context',
+		name: 'team',
+		config: { skills: [{ name: 'report', content: 'Org instructions' }] },
+	};
+	it('checks other active skills even when renaming a disabled override', async () => {
+		const { org, project, pid } = stores();
+		await org.create(shared, actor);
+		const local = await project.create(pid, { ...shared, config: {} }, actor);
+		await project.update(pid, local.id, { enabled: false }, actor);
+		const other = await project.create(pid, { ...shared, name: 'other' }, actor);
+		await expect(project.update(pid, local.id, { name: 'local' }, actor)).rejects.toThrow(
+			/skill name conflict/,
+		);
+		await project.update(pid, other.id, { enabled: false }, actor);
+		await project.update(pid, local.id, { name: 'local' }, actor);
+		expect((await project.resolveAgentContext(pid)).skills).toMatchObject([{ name: 'report' }]);
+	});
+
+	it('applies the new override and enabled flag to the proposed active set', async () => {
+		const { org, project, pid } = stores();
+		await org.create(shared, actor);
+		await org.create({ ...shared, name: 'new' }, actor);
+		const local = await project.create(pid, { ...shared, config: {} }, actor);
+		await expect(project.update(pid, local.id, { name: 'other' }, actor)).rejects.toThrow(
+			/skill name conflict/,
+		);
+		await project.update(
+			pid,
+			local.id,
+			{ name: 'new', enabled: false, config: shared.config },
+			actor,
+		);
+		expect((await project.resolveAgentContext(pid)).skills).toMatchObject([{ name: 'report' }]);
+	});
+
+	it('uses the proposed skill content and ignores disabled org entries', async () => {
+		const { org, project, pid } = stores();
+		const parent = await org.create(shared, actor);
+		const local = await project.create(pid, { ...shared, config: {} }, actor);
+		const update = { name: 'local', config: shared.config };
+		await expect(project.update(pid, local.id, update, actor)).rejects.toThrow(
+			/skill name conflict/,
+		);
+		await org.update(parent.id, { enabled: false }, actor);
+		await project.update(pid, local.id, update, actor);
+		expect((await project.resolveAgentContext(pid)).skills).toMatchObject([{ name: 'report' }]);
+	});
+
 	it('preserves whole-integration shadowing, including disabled project opt-outs', async () => {
 		const { org, project, pid } = stores();
 		await org.create(

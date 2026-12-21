@@ -1026,6 +1026,44 @@ describe('Org integrations routes', () => {
 		await expectError(await asUser('GET', url(agent.id)), 404);
 	});
 
+	it('rejects a rename that would expose conflicting org skills without revealing hidden settings', async () => {
+		const { id: pid } = await createProject();
+		const path = `/projects/${pid}/integrations`;
+		const org = await createOrgIntegration('agent_context', 'team', {
+			instructions: 'Hidden instructions',
+			skills: [{ name: 'report', content: 'Hidden body' }],
+		});
+		const local = await expectOk(
+			await asUser('POST', path, {
+				name: 'team',
+				kind: 'agent_context',
+				config: { skills: [{ name: 'report', content: 'Local' }] },
+			}),
+			'integrations.project.create',
+			201,
+		);
+		const target = `${path}/${local.id}`;
+		const headers = { 'if-match': `"${local.updated_at}"` };
+		await expectError(await asUser('GET', inheritedSettingsUrl(pid, org.id)), 404);
+		await expectError(
+			await asUser('PATCH', target, { name: 'local' }, { 'if-match': '"stale"' }),
+			412,
+		);
+		const error = await expectError(await asUser('PATCH', target, { name: 'local' }, headers), 422);
+		expect(error.message).toBe('Renaming this integration would cause a skill name conflict.');
+		await expectError(await asUser('GET', inheritedSettingsUrl(pid, org.id)), 404);
+		expect(await expectOk(await asUser('GET', target))).toEqual(local);
+		await expectOk(
+			await asUser(
+				'PATCH',
+				target,
+				{ name: 'local', config: { skills: [{ name: 'local-report', content: 'Local' }] } },
+				headers,
+			),
+		);
+		await expectOk(await asUser('GET', inheritedSettingsUrl(pid, org.id)));
+	});
+
 	it('checks the manager role on the requested project before reading inherited settings', async () => {
 		const first = await createProject('First');
 		const second = await createProject('Second');

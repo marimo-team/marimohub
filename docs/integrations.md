@@ -1491,8 +1491,22 @@ Use `user_id` and `project_id` to authorize the call.
 
 ## Agent context
 
-Share instructions, skills, and agent configuration across a deployment or project.
-See [Shared instructions and skills](./surfaces.md#shared-instructions-and-skills) for composition rules and file locations.
+Open **Integrations** and edit an **Agent context** entry. Under **Skills**, search
+by name or YAML `description` and press Enter to open the first match. Choose
+**New skill** to start a `SKILL.md` file, or **Duplicate** to adapt an existing one.
+
+Edit **Skill name** to rename a skill. **Preview** renders the Markdown body.
+You can save a skill even if the editor warns about missing or invalid frontmatter.
+Return to **All skills** to edit another skill without losing your draft.
+**Save changes** applies all edits together, including instructions and JSON
+under **Advanced settings**.
+
+Before saving, the editor checks skill names against other active integrations.
+If a name conflicts, rename the skill and save again. If someone else changed
+this integration, copy your edits before reopening the latest revision.
+
+See [Shared instructions and skills](./surfaces.md#shared-instructions-and-skills)
+for limits, naming rules, and file locations.
 
 <!--@include: ./partials/integrations/agent_context.md-->
 
@@ -1554,7 +1568,7 @@ The project integration list marks inherited entries with an **org** badge. Proj
 can select **View** only for inherited **Agent context** and **MCP server** entries that
 are enabled and have no project override. Other inherited integrations show only a summary.
 
-- **Agent context** shows instructions and skill contents.
+- **Agent context** shows instructions and a searchable list of skills. You can preview each skill or read its source.
 - **MCP server** shows allowed tools and whether calls send the user's identity.
 
 Viewers and editors see the list summary. The manager view omits raw agent settings,
