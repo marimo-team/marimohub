@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState } from 'react';
+import { History } from 'lucide-react';
 import { toast } from 'sonner';
 import { ApiRequestError } from '@/api/client';
 import { useSkillHistory, useUpdateIntegration } from '@/api/hooks';
@@ -38,7 +39,19 @@ function accessLost(error: unknown) {
 	);
 }
 
-export function SkillHistoryDialog({ history, initialName, taken, onClose }: Props) {
+export function SkillHistoryButton(props: Omit<Props, 'onClose'>) {
+	const [open, setOpen] = useState(false);
+	return (
+		<>
+			<Button type="button" size="sm" variant="ghost" onPress={() => setOpen(true)}>
+				<History className="size-4" aria-hidden /> History
+			</Button>
+			{open && <SkillHistoryDialog {...props} onClose={() => setOpen(false)} />}
+		</>
+	);
+}
+
+function SkillHistoryDialog({ history, initialName, taken, onClose }: Props) {
 	const { scope, id, version, etag, config, skills, dirty, checkOwners, onDone } = history;
 	const query = useSkillHistory(scope, id);
 	const update = useUpdateIntegration(scope, { suppressErrorToast: true });

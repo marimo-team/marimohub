@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { FileText, FolderOpen, TriangleAlert } from 'lucide-react';
+import { FileText, FolderOpen, TriangleAlert, Upload } from 'lucide-react';
 import { Button, DialogModal, TextField } from '@/components/ui';
 import { MAX_SKILLS } from '@/lib/agentSkills';
 import type { Skill } from '@/lib/agentSkills';
@@ -21,6 +21,23 @@ interface Props {
 	taken?: ReadonlyMap<string, string>;
 	onClose: () => void;
 	onImport: (skills: Skill[]) => void;
+}
+
+export function ImportSkillsButton(props: Omit<Props, 'onClose'>) {
+	const [open, setOpen] = useState(false);
+	return (
+		<>
+			<Button
+				className="ml-auto max-sm:px-1.5"
+				type="button"
+				size="sm"
+				onPress={() => setOpen(true)}
+			>
+				<Upload className="size-4" aria-hidden /> Import skills
+			</Button>
+			{open && <ImportSkillsDialog {...props} onClose={() => setOpen(false)} />}
+		</>
+	);
 }
 
 export function ImportSkillsDialog({ skills, taken, onClose, onImport }: Props) {
@@ -174,7 +191,9 @@ export function ImportSkillsDialog({ skills, taken, onClose, onImport }: Props) 
 					variant="primary"
 					isDisabled={!next}
 					onPress={() => {
-						if (next) onImport(next);
+						if (!next) return;
+						onImport(next);
+						onClose();
 					}}
 				>
 					Import selected ({count})
