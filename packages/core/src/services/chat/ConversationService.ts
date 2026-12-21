@@ -199,11 +199,11 @@ export class ConversationService {
 		pid: ProjectId,
 		owner: UserId,
 		id: string,
-		change: (head: StoredConversation) => void | false,
+		change: (head: StoredConversation) => void | false | Promise<void | false>,
 	): Promise<StoredConversation> {
 		return withCasRetry(this.bucket, async (cas) => {
 			const { key, body, conversation } = await this.read(pid, owner, id);
-			if (change(conversation) === false) return conversation;
+			if ((await change(conversation)) === false) return conversation;
 			const next = StoredConversationSchema.parse(conversation);
 			await cas.put(key, JSON.stringify(next), { onlyIfEtagMatches: body.etag });
 			return next;
@@ -556,10 +556,17 @@ export class ConversationService {
 		id: string,
 		requestId: string,
 		decision: ConsentDecision,
+		authorizeSkillReview?: () => Promise<void>,
 	): Promise<'accepted' | 'rejected' | 'missing'> {
+		const isSkillReview = typeof decision === 'object';
 		let outcome: 'accepted' | 'rejected' | 'missing' = 'rejected';
-		await this.mutate(pid, owner, id, (head) => {
+		await this.mutate(pid, owner, id, async (head) => {
 			outcome = 'rejected';
+			// A different credential may answer the turn. Recheck it on every CAS attempt.
+			if (isSkillReview) {
+				if (!authorizeSkillReview) return false;
+				await authorizeSkillReview();
+			}
 			const open = this.openPermission(head, requestId);
 			if (open === 'missing') {
 				// A turn that is over cannot gain a card; only a live turn is worth a retry.
@@ -569,7 +576,7 @@ export class ConversationService {
 			if (typeof open === 'string') return false;
 			const review = open.permission.skill_review;
 			const existing = this.recordedDecision(head, open.turnId, requestId, review);
-			if (typeof decision === 'object') {
+			if (isSkillReview) {
 				if (!review) return false;
 				// A replacement diff can stream before its write has displaced the previous one.
 				if (decision.review_id !== review.review_id) {
@@ -588,7 +595,7 @@ export class ConversationService {
 			}
 			if (open.permission.status !== 'open') return false;
 			const key = { turn_id: open.turnId, request_id: requestId };
-			if (typeof decision === 'string') {
+			if (!isSkillReview) {
 				(head.permission_decisions ??= []).push({ ...key, decision });
 			} else {
 				head.skill_decisions = [

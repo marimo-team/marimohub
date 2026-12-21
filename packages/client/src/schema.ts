@@ -1572,7 +1572,7 @@ export interface paths {
 		put?: never;
 		/**
 		 * Approve, reject, or edit a proposed skill update
-		 * @description Use the current review_id. An edit requires the complete replacement content and creates a new diff for approval.
+		 * @description The answering credential must have integration.read and integration.manage on the project. Send the current review_id. An edit requires the full replacement content and creates a new diff for approval.
 		 */
 		post: operations['conversations.permissions.reviewSkill'];
 		delete?: never;

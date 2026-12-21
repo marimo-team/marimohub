@@ -31,10 +31,11 @@ export type SkillUpdateProposal = Readonly<
 // Object identity binds approval to the exact proposal retained by the waiting turn.
 const pending = new WeakSet<SkillUpdateProposal>();
 
-async function authorizeSkillUpdate(context: SkillUpdateContext) {
+export async function authorizeSkillUpdate(context: ConversationOperationContext) {
 	const deps = withRequestMemo(context.deps);
 	const project = await authorizeSkillCatalog({ ...context, deps });
 	await assertProjectActionOn(project, context.principal, 'integration.manage', deps);
+	chatPrincipalDeadline(context.principal);
 	context.signal?.throwIfAborted();
 }
 

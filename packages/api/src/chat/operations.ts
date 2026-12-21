@@ -21,6 +21,7 @@ import { registerLiveTurn, stopLiveTurn, subscribeLiveTurn } from './liveTurns';
 import { permissionBroker, permissionKey } from './permissions/broker';
 import { skillUpdateDefinition } from './permissions/skillReview';
 import { loadChatAgentContext } from './skills';
+import { authorizeSkillUpdate } from './skillUpdate';
 import { openToolSession } from './tools';
 import { startChatTrace } from './tracing';
 import type { ChatTrace } from './tracing';
@@ -146,6 +147,7 @@ export async function decidePermission(
 			input.cid,
 			input.rid,
 			input.decision,
+			() => authorizeSkillUpdate(input),
 		);
 		if (outcome !== 'missing') break;
 		input.signal?.throwIfAborted();

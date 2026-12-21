@@ -187,11 +187,13 @@ The change affects everyone in the project. Choose **Reject**, **Edit**, or
 **Approve update**. After editing, select **Review changes** to see the new diff.
 Approval applies once to the exact text shown. Editing keeps the original deadline.
 
-API clients answer a skill review with
+To answer a skill review, use
 `POST /api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}/skill-review`.
+The credential answering the review needs both `integration.read` and
+`integration.manage` on the project, even if another session started the turn.
 Send the current `review_id` and an `action` of `approve`, `reject`, or `edit`.
-For `edit`, include the full replacement `content` and review the new diff before
-approving its new `review_id`. Ordinary permission decisions cannot answer a skill review.
+For `edit`, include the full replacement `content`. Review the new diff and use
+its new `review_id` to approve it. Ordinary permission decisions cannot approve skills.
 
 Chat rechecks access, opt-in, and the integration revision before saving. If the
 skill changes or disappears, request a fresh proposal. Stopping before publication

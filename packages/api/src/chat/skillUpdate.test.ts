@@ -1,4 +1,5 @@
 import {
+	composeAuthenticators,
 	defaultRegistry,
 	IdentityService,
 	IntegrationVersionRecordSchema,
@@ -8,7 +9,7 @@ import {
 	ProjectIntegrationsStore,
 	UserId,
 } from '@marimo-hub/core';
-import type { AuthenticatedPrincipal } from '@marimo-hub/core';
+import type { AuthenticatedPrincipal, AuthorizationAction } from '@marimo-hub/core';
 import { ACTOR } from '@marimo-hub/core/testing';
 import {
 	ForbiddenError,
@@ -18,11 +19,15 @@ import {
 } from '@marimo-hub/core/errors';
 import { expect, it, vi } from 'vitest';
 import { withRequestMemo } from '../requestMemo';
-import { createInitializedBucket, createTestApi, expectOk } from '../testing';
+import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
 import { ChatPermissionStore, ConversationService } from '@marimo-hub/core/chat';
 import { chatAi, chatModel, toolCallStream, textStream } from '../testing/chat';
 import { createConversation, deleteConversation } from './operations';
-import { commitApprovedSkillUpdate, proposeSkillUpdateTool } from './skillUpdate';
+import {
+	authorizeSkillUpdate,
+	commitApprovedSkillUpdate,
+	proposeSkillUpdateTool,
+} from './skillUpdate';
 import type { SkillUpdateContext, SkillUpdateProposal } from './skillUpdate';
 
 const principal: AuthenticatedPrincipal = {
@@ -431,10 +436,16 @@ async function interactiveReview({ permissionTimeoutSeconds = 300, reload = fals
 		textStream('Done'),
 	);
 	const { ai } = chatAi(model);
+	const { tokens } = context.deps.services;
 	const { request } = createTestApi({
 		bucket,
-		userId: principal.id,
-		deps: { ai: { ...ai!, chat: { ...ai!.chat!, permissionTimeoutSeconds } }, integrations },
+		deps: {
+			ai: { ...ai!, chat: { ...ai!.chat!, permissionTimeoutSeconds } },
+			integrations,
+			authenticator: composeAuthenticators(tokens, {
+				authenticate: async () => ({ ...principal, credential: { kind: 'sso' } }),
+			}),
+		},
 	});
 	const path = `/projects/${pid}/conversations/${context.cid}`;
 	await new ChatPermissionStore(bucket).grant(pid, principal.id, {
@@ -470,9 +481,20 @@ async function interactiveReview({ permissionTimeoutSeconds = 300, reload = fals
 		source_name: 'team',
 	});
 	const permission = `${path}/permissions/${first.id}`;
-	const post = (body: unknown) => request('POST', `${permission}/skill-review`, body);
-	const answer = async (body: unknown) =>
-		expectOk(await post(body), 'conversations.permissions.reviewSkill');
+	const post = (body: unknown, token?: string) =>
+		request(
+			'POST',
+			`${permission}/skill-review`,
+			body,
+			token ? { authorization: `Bearer ${token}` } : undefined,
+		);
+	const issueToken = (...actions: AuthorizationAction[]) =>
+		tokens.create(
+			{ name: 'answer', grant: { actions: ['project.read', ...actions], projects: [pid] } },
+			principal.id,
+		);
+	const answer = async (body: unknown, token?: string) =>
+		expectOk(await post(body, token), 'conversations.permissions.reviewSkill');
 	return {
 		...setup,
 		model,
@@ -481,6 +503,7 @@ async function interactiveReview({ permissionTimeoutSeconds = 300, reload = fals
 		answer,
 		first,
 		post,
+		issueToken,
 		ordinary: (body: unknown) => request('POST', permission, body),
 		stop: () => request('POST', `${path}/stop`),
 		conversation: () => new ConversationService(bucket).get(pid, principal.id, context.cid),
@@ -492,6 +515,91 @@ async function interactiveReview({ permissionTimeoutSeconds = 300, reload = fals
 		},
 	};
 }
+
+it.each([
+	['project only', []],
+	['read only', ['integration.read']],
+	['manage only', ['integration.manage']],
+] as const)(
+	'checks the answering token (%s) without consuming the browser review',
+	async (_, actions) => {
+		const { first, post, issueToken, approve, read, detail, auditUpdates, card } =
+			await interactiveReview();
+		const { token } = await issueToken(...actions);
+		const review_id = first.skill_review.review_id;
+		for (const decision of [
+			{ action: 'approve', review_id },
+			{ action: 'edit', review_id, content: 'Unapproved replacement' },
+			{ action: 'reject', review_id },
+		])
+			await expectError(await post(decision, token), 403);
+		expect(await card()).toEqual(first);
+		expect(await read()).toEqual(detail);
+		expect(await approve()).toContain('"saved_revision":"2"');
+		expect((await read()).config.skills).toEqual([
+			sibling,
+			{ ...target, content: first.skill_review.content },
+		]);
+		expect(await auditUpdates()).toHaveLength(1);
+	},
+);
+
+it('checks each credential again after an authorized token edits the proposal', async () => {
+	const { context, first, post, issueToken, card, answer, stream, read } =
+		await interactiveReview();
+	const { token, record } = await issueToken('integration.read', 'integration.manage');
+	const content = 'Include the currency code.';
+	const review_id = first.skill_review.review_id;
+	expect(await answer({ action: 'edit', review_id, content }, token)).toEqual({ accepted: true });
+	const edited = await card(review_id);
+	const approval = { action: 'approve', review_id: edited.skill_review.review_id };
+	await context.deps.services.tokens.revoke(principal.id, record.id);
+	await expectError(await post(approval, token), 401);
+	const limited = await issueToken('integration.read');
+	await expectError(await post(approval, limited.token), 403);
+	expect(await answer(approval)).toEqual({ accepted: true });
+	expect(await (await stream).text()).toContain('"saved_revision":"2"');
+	expect((await read()).config.skills).toEqual([sibling, { ...target, content }]);
+});
+
+it.each(['before answering', 'on decision retry'])(
+	'refuses a skill answer after losing management rights %s',
+	async (when) => {
+		const review = await interactiveReview();
+		const { bucket, context, pid, downgrade, first, post } = review;
+		if (when === 'before answering') await downgrade();
+		else {
+			const key = paths.conversation(pid, principal.id, context.cid);
+			const put = bucket.put.bind(bucket);
+			let raced = false;
+			vi.spyOn(bucket, 'put').mockImplementation(async (path, body, options) => {
+				if (
+					!raced &&
+					path === key &&
+					options?.onlyIfEtagMatches &&
+					typeof body === 'string' &&
+					body.includes('"skill_decisions"')
+				) {
+					raced = true;
+					await downgrade();
+					throw new PreconditionFailedError('CAS lost');
+				}
+				return put(path, body, options);
+			});
+		}
+		const review_id = first.skill_review.review_id;
+		await expectError(await post({ action: 'approve', review_id }), 403);
+		await expectError(
+			await post({ action: 'edit', review_id, content: 'No longer authorized' }),
+			403,
+		);
+		expect(await review.card()).toEqual(first);
+		await expectOk(await review.stop());
+		await (await review.stream).text();
+		expect(await review.read()).toEqual(review.detail);
+		expect(await review.auditUpdates()).toEqual([]);
+	},
+);
 
 it('keeps ordinary and mixed permission payloads out of a skill review', async () => {
 	const { ordinary, post, answer, first, stream, read, detail } = await interactiveReview();
@@ -527,12 +635,11 @@ it('requires a fresh full diff after edits and applies a remote approval once', 
 	expect(await answer({ action: 'approve', review_id })).toMatchObject({ accepted: false });
 	expect((await read()).current_version).toBe(1);
 	const replica = new ConversationService(bucket);
+	const approval = { action: 'approve', review_id: edited.skill_review.review_id } as const;
+	const authorize = () => authorizeSkillUpdate(context);
 	for (let i = 0; i < 2; i++)
 		expect(
-			await replica.decidePermission(pid, principal.id, context.cid, first.id, {
-				action: 'approve',
-				review_id: edited.skill_review.review_id,
-			}),
+			await replica.decidePermission(pid, principal.id, context.cid, first.id, approval, authorize),
 		).toBe('accepted');
 	expect(await (await stream).text()).toContain('"saved_revision":"2"');
 	expect((await read()).config.skills).toEqual([sibling, { ...target, content }]);
@@ -727,14 +834,12 @@ it.each([
 	['removed', { config: { ...config, skills: [sibling] } }, 'conflict'],
 	['disabled', { enabled: false }, 'conflict'],
 	['opted out', { config: { ...config, allow_skill_updates_from_chat: false } }, 'blocked'],
-	['downgraded', null, 'blocked'],
 ] as const)(
 	'reports a known outcome when the target is %s during review',
 	async (_, change, outcome) => {
-		const { approve, conversation, pid, integrations, detail, downgrade, read, auditUpdates } =
+		const { approve, conversation, pid, integrations, detail, read, auditUpdates } =
 			await interactiveReview();
-		if (change) await integrations.update(pid, detail.id, change, ACTOR);
-		else await downgrade();
+		await integrations.update(pid, detail.id, change, ACTOR);
 		const before = await read();
 		expect(await approve()).toContain(`"skill_error":"${outcome}"`);
 		expect((await conversation()).continuation?.status).not.toBe('needs_review');
