@@ -1497,6 +1497,29 @@ to write a skill or **Duplicate** to adapt one. **Preview** renders the Markdown
 body. **All skills** keeps your edits in the draft. Saving applies all changes
 together, including instructions and JSON under **Advanced settings**.
 
+### Restore one skill
+
+Managers can open **History** from the skill list or an individual skill.
+For an inherited skill, ask a super admin to open **Org integrations**.
+
+1. Save or discard any draft changes. Select the skill and a version to see
+   what changed, when, and who saved it. Choose **Load older versions** if
+   the skill or change is missing.
+2. Choose **Preview restore** and review the complete `SKILL.md`, including
+   frontmatter. **Restore skill** saves a new integration version immediately.
+   Other skills, instructions, and settings stay as they are.
+3. If someone edited the integration in the meantime, reopen it and review
+   the latest version before trying again.
+
+History follows exact names. To recreate a removed or renamed skill, select
+its old name and a version before removal. The renamed copy stays in place.
+If another integration or the deployment already provides that name, copy
+the file into a **New skill** with a unique name. The editor blocks replacement
+if the current name was reused or missing versions prevent checking.
+
+If you lose access during a restore, the preview closes. Reopen **History**
+after a manager restores your access.
+
 ### Import skills
 
 1. Select **Import skills**. Choose a single `SKILL.md`, a skill folder, a
@@ -1544,8 +1567,9 @@ Members can view the list and protected configuration. Project managers and
 - **Add** selects a kind and opens its schema-based form.
 - **Test connection** runs against the current draft for supported kinds. It
   includes edited references and unchanged inline values.
-- **Edit** appends an immutable configuration version. List versions at
-  `GET …/integrations/{iid}/versions`.
+- **Edit** appends an immutable configuration version. `GET …/integrations/{iid}/versions`
+  lists metadata. For Agent context, managers can add `?include_skills=true`
+  to read up to four skill snapshots per page.
 - **Enable or disable** controls whether new sessions receive the integration.
   Disable a broken integration to restore session access.
 - **Delete** removes the integration and its complete version history.
