@@ -207,6 +207,36 @@ describe('S3 file queries', () => {
 		expect(screen.queryByLabelText('AI SQL instruction')).toBeNull();
 	});
 
+	it('ignores a late AI denial after refreshing the same inspection', async () => {
+		const user = setupUser();
+		const late = deferred<Response>();
+		const generateFileSql = vi.fn(() => late.promise);
+		setup(detail, { ...s3, aiQueryEnabled: true, generateFileSql });
+		await user.click(await button('Open in SQL'));
+		await waitForSqlEditor();
+		await user.click(await button('Inspect columns'));
+		await user.type(await screen.findByLabelText('AI SQL instruction'), 'Count rows');
+		await user.click(await button('Apply SQL'));
+		await waitFor(() => expect(generateFileSql).toHaveBeenCalledOnce());
+
+		await user.click(await button('Refresh columns'));
+		const input = await screen.findByLabelText('AI SQL instruction');
+		expect(input).toHaveValue('');
+		await user.type(input, 'Sum column_1');
+		await act(async () =>
+			late.resolve(
+				Response.json(
+					{ success: false, error: { code: 'FORBIDDEN', message: 'Old request denied.' } },
+					{ status: 403 },
+				),
+			),
+		);
+
+		expect(screen.queryByText('Old request denied.')).toBeNull();
+		expect(screen.getByLabelText('AI SQL instruction')).toHaveValue('Sum column_1');
+		expect(await button('Apply SQL')).toBeEnabled();
+	});
+
 	it('removes old columns and AI after a denied refresh without losing manual SQL', async () => {
 		const user = setupUser();
 		const inspectFile = vi

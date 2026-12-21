@@ -204,7 +204,6 @@ function SqlWorkspaceSession({
 }: SqlWorkspaceProps) {
 	const schemaQuery = useDataQuerySchemaQuery(projectId, integrationId, selection);
 	const query = useRunDataQuery(projectId, integrationId);
-	const generate = useGenerateDataQuerySql(projectId, integrationId);
 	const editorRef = useRef<SqlEditorHandle>(null);
 	const abortRef = useRef<AbortController>(null);
 	const stored = useMemo(() => readStoredWorkspace(storageKey), [storageKey]);
@@ -213,13 +212,6 @@ function SqlWorkspaceSession({
 	const [historyItems, setHistoryItems] = useState<string[]>(stored.history);
 	const [activeFile, setActiveFile] = useState<S3SqlFile>();
 	const [inspection, setInspection] = useState<Inspection>();
-	const [instruction, setInstruction] = useState('');
-	const aiToken = useRef<string>(undefined);
-	const updateInspection = useCallback((data?: Inspection) => {
-		aiToken.current = data?.inspection;
-		setInspection(data);
-		setInstruction('');
-	}, []);
 	const [showHistory, setShowHistory] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const editorReadiness = useMemo(() => createEditorReadinessStore(), []);
@@ -232,13 +224,6 @@ function SqlWorkspaceSession({
 	const [fullscreen, setFullscreen] = useState(false);
 
 	useEffect(() => () => abortRef.current?.abort(), []);
-	useEffect(() => {
-		if (s3?.file || (activeFile && schemaQuery.isError)) {
-			updateInspection();
-			if (schemaQuery.isError) setActiveFile(undefined);
-		}
-	}, [activeFile, s3?.file, schemaQuery.isError, updateInspection]);
-
 	useEffect(() => {
 		if (!fullscreen) return;
 		const onKeyDown = (event: KeyboardEvent) => {
@@ -295,46 +280,17 @@ function SqlWorkspaceSession({
 				await executeStatement(0);
 			} catch (cause) {
 				if (!controller.signal.aborted) {
-					if (s3) updateInspection();
+					if (s3) setInspection(undefined);
 					setError(errorMessage(cause));
 				}
 			}
 			if (abortRef.current === controller) abortRef.current = null;
 		},
-		[historyItems, query, storageKey, s3, updateInspection],
+		[historyItems, query, storageKey, s3],
 	);
 
-	const generateSql = async () => {
-		const token = inspection?.inspection;
-		if (!editorReady || generate.isPending || !instruction.trim() || (s3 && !token)) return;
-		setError(null);
-		try {
-			const target = editorRef.current?.getRunTarget();
-			const current = target?.sql ?? '';
-			const data = await generate.mutateAsync({
-				mode: current.trim() ? 'revise' : 'generate',
-				instruction,
-				...(current.trim() ? { sql: current } : {}),
-				...(token ? { inspection: token } : {}),
-			});
-			if (token !== aiToken.current) return;
-			if (!target || !editorRef.current?.replaceTarget(target, data.sql)) {
-				setError('The SQL changed while AI was generating. Review the changes and try again.');
-				return;
-			}
-			editorRef.current?.focus();
-			setInstruction('');
-		} catch (cause) {
-			if (token !== aiToken.current) return;
-			if (
-				s3 &&
-				cause instanceof ApiRequestError &&
-				[401, 403, 404, 409].includes(cause.status ?? 0)
-			)
-				updateInspection();
-			setError(errorMessage(cause));
-		}
-	};
+	if (inspection && (s3?.file || schemaQuery.isError)) setInspection(undefined);
+	if (activeFile && schemaQuery.isError) setActiveFile(undefined);
 
 	// Retain the last loaded schema so table clicks (new query key) and refresh
 	// failures never unmount the editor and discard the user's draft.
@@ -387,45 +343,21 @@ function SqlWorkspaceSession({
 						file={activeFile}
 						aiAvailable={aiAvailable}
 						result={inspection}
-						onResult={updateInspection}
+						onResult={setInspection}
 						onInsert={(identifier) => editorRef.current?.insert(identifier)}
 					/>
 				))}
-			{aiAvailable && (!s3 || inspection?.inspection) ? (
-				<>
-					{s3 && (
-						<p className="px-3 pt-2 text-xs text-muted-foreground">
-							Managed AI receives your instruction, column types and the current simple SELECT for
-							revisions. It sees selected_file instead of the path, numbered aliases for CSV and TSV
-							headers, and actual Parquet column names. No sample rows are sent. Keep secrets and
-							paths out of instructions. Review SQL before running.
-						</p>
-					)}
-					<div className="flex gap-2 border-b bg-muted/20 p-3">
-						<Sparkles className="mt-2 size-4 shrink-0 text-primary" />
-						<textarea
-							aria-label="AI SQL instruction"
-							value={instruction}
-							onChange={(event) => setInstruction(event.target.value)}
-							onKeyDown={(event) => {
-								if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-									event.preventDefault();
-									void generateSql();
-								}
-							}}
-							placeholder="Ask AI to generate a query, or revise the current selection…"
-							className="min-h-9 flex-1 resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
-						/>
-						<Button
-							size="sm"
-							onPress={() => void generateSql()}
-							isDisabled={!editorReady || generate.isPending || !instruction.trim()}
-						>
-							<Sparkles className="size-3.5" /> {generate.isPending ? 'Generating…' : 'Apply SQL'}
-						</Button>
-					</div>
-				</>
-			) : null}
+			{aiAvailable && (!s3 || inspection?.inspection) && (
+				<SqlAssistant
+					projectId={projectId}
+					integrationId={integrationId}
+					editorRef={editorRef}
+					editorReady={editorReady}
+					inspection={inspection?.inspection}
+					onError={setError}
+					onInvalidInspection={() => setInspection(undefined)}
+				/>
+			)}
 			{showHistory && historyItems.length > 0 ? (
 				<div className="max-h-36 overflow-y-auto border-b bg-muted/20 p-2">
 					{historyItems.map((item) => (
@@ -436,7 +368,7 @@ function SqlWorkspaceSession({
 								editorRef.current?.replaceSql(item);
 								if (s3) {
 									setActiveFile(undefined);
-									updateInspection();
+									setInspection(undefined);
 								}
 							}}
 							disabled={!editorReady}
@@ -546,6 +478,94 @@ function SqlWorkspaceSession({
 interface EditorControls {
 	editorRef: RefObject<SqlEditorHandle | null>;
 	editorReady: boolean;
+}
+
+function SqlAssistant({
+	projectId,
+	integrationId,
+	editorRef,
+	editorReady,
+	inspection,
+	onError,
+	onInvalidInspection,
+}: EditorControls & {
+	projectId: string;
+	integrationId: string;
+	inspection?: string;
+	onError: (message: string | null) => void;
+	onInvalidInspection: () => void;
+}) {
+	const [instruction, setInstruction] = useState('');
+	const generate = useGenerateDataQuerySql(projectId, integrationId);
+
+	function generateSql() {
+		const target = editorRef.current?.getRunTarget();
+		if (!target || !editorReady || generate.isPending || !instruction.trim()) return;
+		onError(null);
+		// Per-call callbacks detach when the inspection or workspace is dismissed.
+		generate.mutate(
+			{
+				...(target.sql.trim() ? { mode: 'revise', sql: target.sql } : { mode: 'generate' }),
+				instruction,
+				inspection,
+			},
+			{
+				onSuccess({ sql }) {
+					if (!editorRef.current?.replaceTarget(target, sql)) {
+						onError('The SQL changed while AI was generating. Review the changes and try again.');
+						return;
+					}
+					editorRef.current.focus();
+					setInstruction('');
+				},
+				onError(cause) {
+					if (
+						inspection &&
+						cause instanceof ApiRequestError &&
+						[401, 403, 404, 409].includes(cause.status ?? 0)
+					)
+						onInvalidInspection();
+					onError(errorMessage(cause));
+				},
+			},
+		);
+	}
+
+	return (
+		<>
+			{inspection && (
+				<p className="px-3 pt-2 text-xs text-muted-foreground">
+					Managed AI receives your instruction, column types and the current simple SELECT for
+					revisions. It sees selected_file instead of the path, numbered aliases for CSV and TSV
+					headers, and actual Parquet column names. No sample rows are sent. Keep secrets and paths
+					out of instructions. Review SQL before running.
+				</p>
+			)}
+			<div className="flex gap-2 border-b bg-muted/20 p-3">
+				<Sparkles className="mt-2 size-4 shrink-0 text-primary" />
+				<textarea
+					aria-label="AI SQL instruction"
+					value={instruction}
+					onChange={(event) => setInstruction(event.target.value)}
+					onKeyDown={(event) => {
+						if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+							event.preventDefault();
+							generateSql();
+						}
+					}}
+					placeholder="Ask AI to generate a query, or revise the current selection…"
+					className="min-h-9 flex-1 resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
+				/>
+				<Button
+					size="sm"
+					onPress={generateSql}
+					isDisabled={!editorReady || generate.isPending || !instruction.trim()}
+				>
+					<Sparkles className="size-3.5" /> {generate.isPending ? 'Generating…' : 'Apply SQL'}
+				</Button>
+			</div>
+		</>
+	);
 }
 
 function SqlToolbar({

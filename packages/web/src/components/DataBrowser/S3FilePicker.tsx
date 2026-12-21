@@ -3,6 +3,7 @@ import { useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { useObjectBucketsQuery, useObjectSearchQuery, useObjectsQuery } from '@/api/hooks';
 import { Button, TextField } from '@/components/ui';
+import type { IntegrationObjectEntry } from '@/types';
 import { errorMessage } from '@/lib/errors';
 import { S3FolderReview } from './S3FolderReview';
 import { S3SelectionAction } from './S3SelectionAction';
@@ -62,14 +63,17 @@ function PickerBody({ projectId, integrationId, searchAvailable, onSelect }: Pic
 	const results = useObjectSearchQuery(projectId, integrationId, bucket, prefix, search);
 	const page = !bucket ? buckets : search ? results : listing;
 	const roots = buckets.data?.pages.flatMap((p) => p.items) ?? [];
-	const entries =
-		(search ? results.data : listing.data)?.pages
-			.flatMap((p) => p.items)
-			.filter((entry) =>
-				entry.kind === 'prefix'
-					? entry.key.endsWith('/') && isS3SqlPath(bucket, entry.key.slice(0, -1))
-					: s3SqlFormat(entry.key) && isS3SqlPath(bucket, entry.key),
-			) ?? [];
+	const entries: IntegrationObjectEntry[] = [];
+	for (const { items } of (search ? results.data : listing.data)?.pages ?? []) {
+		for (const entry of items) {
+			const { kind, key } = entry;
+			const eligible =
+				kind === 'prefix'
+					? key.endsWith('/') && isS3SqlPath(bucket, key.slice(0, -1))
+					: s3SqlFormat(key) && isS3SqlPath(bucket, key);
+			if (eligible) entries.push(entry);
+		}
+	}
 	const keys = [...selected.keys()];
 	function navigate(next: string) {
 		setPrefix(next);

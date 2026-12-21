@@ -103,7 +103,7 @@ beforeEach(() => {
 	hookMocks.useRunDataQuery.mockImplementation(useRunDataQueryMock);
 	hookMocks.useGenerateDataQuerySql.mockReturnValue({
 		isPending: false,
-		mutateAsync: hookMocks.generateSql,
+		mutate: hookMocks.generateSql,
 	});
 	hookMocks.loadEditorRuntime.mockResolvedValue(undefined);
 	return installRangeClientRects();
