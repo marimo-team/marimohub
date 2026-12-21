@@ -13,7 +13,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from 'react';
-import type { ReactNode, Ref } from 'react';
+import type { ReactNode, Ref, RefObject } from 'react';
 import type { EditorView } from '@codemirror/view';
 import type { Compartment } from '@codemirror/state';
 import type { NodeSqlParser, QueryContextAnalyzer } from '@marimo-team/codemirror-sql';
@@ -190,8 +190,6 @@ function SqlWorkspaceSession({
 	const editorRef = useRef<SqlEditorHandle>(null);
 	const abortRef = useRef<AbortController>(null);
 	const stored = useMemo(() => readStoredWorkspace(storageKey), [storageKey]);
-	const incoming = s3?.file;
-	const hasDraft = Boolean(stored.draft.trim());
 	const [executions, setExecutions] = useState<QueryExecution[]>([]);
 	const [activeResultIndex, setActiveResultIndex] = useState(0);
 	const [historyItems, setHistoryItems] = useState<string[]>(stored.history);
@@ -206,7 +204,6 @@ function SqlWorkspaceSession({
 	);
 	const [lastLoadedSchema, setLastLoadedSchema] = useState<typeof schemaQuery.data>(undefined);
 	const [fullscreen, setFullscreen] = useState(false);
-	const { copy, copied } = useCopyToClipboard();
 
 	useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -226,13 +223,6 @@ function SqlWorkspaceSession({
 			writeStoredWorkspace(storageKey, { draft: sqlText, history: historyItems }),
 		[historyItems, storageKey],
 	);
-
-	useEffect(() => {
-		if (editorReady && incoming && !hasDraft) {
-			editorRef.current?.replaceSql(incoming.sql);
-			s3.dismissFile();
-		}
-	}, [editorReady, incoming, hasDraft, s3]);
 
 	const run = useCallback(
 		async (all = false) => {
@@ -327,67 +317,17 @@ function SqlWorkspaceSession({
 				fullscreen ? 'fixed inset-0 z-50 rounded-none' : 'rounded-xl',
 			)}
 		>
-			<div className="flex flex-wrap items-center gap-2 border-b px-3 py-2">
-				<Button
-					size="sm"
-					variant="primary"
-					onPress={() => void run(false)}
-					isDisabled={!editorReady || query.isPending}
-				>
-					<Play className="size-3.5" /> Run
-				</Button>
-				<Button
-					size="sm"
-					onPress={() => void run(true)}
-					isDisabled={!editorReady || query.isPending}
-				>
-					Run all
-				</Button>
-				{query.isPending ? (
-					<Button size="sm" variant="danger" onPress={() => abortRef.current?.abort()}>
-						<Square className="size-3.5" /> Cancel
-					</Button>
-				) : null}
-				<Button
-					size="sm"
-					variant="ghost"
-					onPress={() => editorRef.current?.format()}
-					isDisabled={!editorReady}
-				>
-					<WandSparkles className="size-3.5" /> Format
-				</Button>
-				<Button
-					size="sm"
-					variant="ghost"
-					onPress={() => void copy(editorRef.current?.getSql() ?? '')}
-					isDisabled={!editorReady}
-				>
-					<Clipboard className="size-3.5" /> {copied ? 'Copied' : 'Copy SQL'}
-				</Button>
-				<Button size="sm" variant="ghost" onPress={() => setShowHistory((value) => !value)}>
-					<HistoryIcon className="size-3.5" /> History
-				</Button>
-				<Button
-					size="sm"
-					variant="ghost"
-					onPress={() => editorRef.current?.replaceSql('')}
-					isDisabled={!editorReady}
-				>
-					<Eraser className="size-3.5" /> Clear
-				</Button>
-				<span className="ml-auto text-xs text-muted-foreground max-md:hidden">
-					{s3 ? '⌘/Ctrl + Enter' : '⌘/Ctrl+Enter runs the selection or current statement'}
-				</span>
-				<Button
-					size="sm"
-					variant="ghost"
-					className="max-md:ml-auto"
-					aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-					onPress={() => setFullscreen((value) => !value)}
-				>
-					{fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
-				</Button>
-			</div>
+			<SqlToolbar
+				editorRef={editorRef}
+				editorReady={editorReady}
+				running={query.isPending}
+				run={run}
+				onCancel={() => abortRef.current?.abort()}
+				onToggleHistory={() => setShowHistory((value) => !value)}
+				fullscreen={fullscreen}
+				onToggleFullscreen={() => setFullscreen((value) => !value)}
+				compact={Boolean(s3)}
+			/>
 			{aiAvailable ? (
 				<div className="flex gap-2 border-b bg-muted/20 p-3">
 					<Sparkles className="mt-2 size-4 shrink-0 text-primary" />
@@ -428,32 +368,14 @@ function SqlWorkspaceSession({
 					))}
 				</div>
 			) : null}
-			{incoming && hasDraft && (
-				<div className="flex flex-wrap items-center gap-2 border-b border-primary/20 bg-primary/5 px-4 py-3 text-sm">
-					<div className="min-w-52 flex-1 max-sm:basis-full">
-						<p className="font-medium">Insert a query above your draft?</p>
-						<p className="mt-1 break-all font-mono text-xs text-muted-foreground" translate="no">
-							s3://{incoming.bucket}/{incoming.key}
-						</p>
-					</div>
-					<Button
-						size="sm"
-						variant="primary"
-						isDisabled={!editorReady}
-						onPress={() => {
-							const editor = editorRef.current;
-							if (!editor) return;
-							editor.replaceSql(`${incoming.sql}\n\n${editor.getSql()}`, 0);
-							s3.dismissFile();
-							editor.focus();
-						}}
-					>
-						Insert
-					</Button>
-					<Button size="sm" onPress={s3.dismissFile}>
-						Cancel
-					</Button>
-				</div>
+			{s3?.file && (
+				<S3FileInsertion
+					file={s3.file}
+					hasDraft={Boolean(stored.draft.trim())}
+					dismissFile={s3.dismissFile}
+					editorRef={editorRef}
+					editorReady={editorReady}
+				/>
 			)}
 			<SqlEditor
 				ref={editorRef}
@@ -533,6 +455,140 @@ function SqlWorkspaceSession({
 					<p className="text-sm text-muted-foreground">Run a query to see results.</p>
 				)}
 			</div>
+		</div>
+	);
+}
+
+interface EditorControls {
+	editorRef: RefObject<SqlEditorHandle | null>;
+	editorReady: boolean;
+}
+
+function SqlToolbar({
+	editorRef,
+	editorReady,
+	running,
+	run,
+	onCancel,
+	onToggleHistory,
+	fullscreen,
+	onToggleFullscreen,
+	compact,
+}: EditorControls & {
+	running: boolean;
+	run: (all: boolean) => Promise<void>;
+	onCancel: () => void;
+	onToggleHistory: () => void;
+	fullscreen: boolean;
+	onToggleFullscreen: () => void;
+	compact: boolean;
+}) {
+	const { copy, copied } = useCopyToClipboard();
+	return (
+		<div className="flex flex-wrap items-center gap-2 border-b px-3 py-2">
+			<Button
+				size="sm"
+				variant="primary"
+				onPress={() => void run(false)}
+				isDisabled={!editorReady || running}
+			>
+				<Play className="size-3.5" /> Run
+			</Button>
+			<Button size="sm" onPress={() => void run(true)} isDisabled={!editorReady || running}>
+				Run all
+			</Button>
+			{running ? (
+				<Button size="sm" variant="danger" onPress={onCancel}>
+					<Square className="size-3.5" /> Cancel
+				</Button>
+			) : null}
+			<Button
+				size="sm"
+				variant="ghost"
+				onPress={() => editorRef.current?.format()}
+				isDisabled={!editorReady}
+			>
+				<WandSparkles className="size-3.5" /> Format
+			</Button>
+			<Button
+				size="sm"
+				variant="ghost"
+				onPress={() => void copy(editorRef.current?.getSql() ?? '')}
+				isDisabled={!editorReady}
+			>
+				<Clipboard className="size-3.5" /> {copied ? 'Copied' : 'Copy SQL'}
+			</Button>
+			<Button size="sm" variant="ghost" onPress={onToggleHistory}>
+				<HistoryIcon className="size-3.5" /> History
+			</Button>
+			<Button
+				size="sm"
+				variant="ghost"
+				onPress={() => editorRef.current?.replaceSql('')}
+				isDisabled={!editorReady}
+			>
+				<Eraser className="size-3.5" /> Clear
+			</Button>
+			<span className="ml-auto text-xs text-muted-foreground max-md:hidden">
+				{compact ? '⌘/Ctrl + Enter' : '⌘/Ctrl+Enter runs the selection or current statement'}
+			</span>
+			<Button
+				size="sm"
+				variant="ghost"
+				className="max-md:ml-auto"
+				aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+				onPress={onToggleFullscreen}
+			>
+				{fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+			</Button>
+		</div>
+	);
+}
+
+function S3FileInsertion({
+	file,
+	hasDraft,
+	dismissFile,
+	editorRef,
+	editorReady,
+}: EditorControls & {
+	file: S3SqlFile;
+	hasDraft: boolean;
+	dismissFile: () => void;
+}) {
+	useEffect(() => {
+		if (editorReady && !hasDraft) {
+			editorRef.current?.replaceSql(file.sql);
+			dismissFile();
+		}
+	}, [editorReady, editorRef, file, hasDraft, dismissFile]);
+
+	if (!hasDraft) return null;
+	return (
+		<div className="flex flex-wrap items-center gap-2 border-b border-primary/20 bg-primary/5 px-4 py-3 text-sm">
+			<div className="min-w-52 flex-1 max-sm:basis-full">
+				<p className="font-medium">Insert a query above your draft?</p>
+				<p className="mt-1 break-all font-mono text-xs text-muted-foreground" translate="no">
+					s3://{file.bucket}/{file.key}
+				</p>
+			</div>
+			<Button
+				size="sm"
+				variant="primary"
+				isDisabled={!editorReady}
+				onPress={() => {
+					const editor = editorRef.current;
+					if (!editor) return;
+					editor.replaceSql(`${file.sql}\n\n${editor.getSql()}`, 0);
+					dismissFile();
+					editor.focus();
+				}}
+			>
+				Insert
+			</Button>
+			<Button size="sm" onPress={dismissFile}>
+				Cancel
+			</Button>
 		</div>
 	);
 }

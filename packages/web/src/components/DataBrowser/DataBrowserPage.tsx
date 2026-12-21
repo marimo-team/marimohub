@@ -41,6 +41,10 @@ import { ObjectBrowser } from './ObjectBrowser';
 import { TabularPreviewGrid } from './TabularPreviewGrid';
 
 const SqlWorkspace = lazy(() => import('./SqlWorkspace'));
+const loadingPanel = <Skeleton className="h-full min-h-96 w-full" />;
+
+const surfaceLabels = { tables: 'Tables', objects: 'Objects', query: 'Query' };
+type BrowseSurface = keyof typeof surfaceLabels;
 
 /** Namespace parts join with U+001F in the `ns` query param, so dots round-trip. */
 const NS_JOIN = '\u001f';
@@ -191,7 +195,7 @@ function useDataBrowserPageState() {
 		(querySurface?.available ?? false);
 	const showQuerySurface = canManageQueries && querySurface !== undefined;
 	const canOpenQuery = querySurfaceAvailable || (isS3 && showQuerySurface);
-	const selectedSurface =
+	const selectedSurface: BrowseSurface | undefined =
 		requestedSurface === 'query' && canOpenQuery
 			? 'query'
 			: requestedSurface === 'objects' && supportsObjectBrowse(selectedKind)
@@ -203,7 +207,7 @@ function useDataBrowserPageState() {
 						: undefined;
 	const selectedTableCapability = tableBrowseCapability(selectedCapability.data);
 	const selectedObjectCapability = objectBrowseCapability(selectedCapability.data);
-	const selectSurface = (surface: 'tables' | 'objects' | 'query', chooseFile = false) => {
+	const selectSurface = (surface: BrowseSurface, chooseFile = false) => {
 		setSearchParams((current) => {
 			const next = new URLSearchParams(current);
 			next.set('surface', surface);
@@ -329,7 +333,6 @@ export default function DataBrowserPage() {
 	const showTableTree =
 		selectedSurface === 'tables' || (selectedSurface === 'query' && hasTableMetadata);
 
-	const loadingPanel = <Skeleton className="h-full min-h-96 w-full" />;
 	const queryNotice = showQuerySurface && !querySurfaceAvailable && (
 		<div
 			role="status"
@@ -361,51 +364,13 @@ export default function DataBrowserPage() {
 			scroll="panels"
 			mobileActions="inline"
 			titleActions={
-				selectedKind &&
-				[
-					supportsTableBrowse(selectedKind),
-					supportsObjectBrowse(selectedKind),
-					showQuerySurface,
-				].filter(Boolean).length > 1 && (
-					<div
-						className="flex w-fit rounded-md border border-input p-1"
-						role="group"
-						aria-label="Browse surface"
-					>
-						{supportsTableBrowse(selectedKind) ? (
-							<Button
-								size="sm"
-								aria-pressed={selectedSurface === 'tables'}
-								variant={selectedSurface === 'tables' ? 'primary' : 'ghost'}
-								onPress={() => selectSurface('tables')}
-							>
-								Tables
-							</Button>
-						) : null}
-						{supportsObjectBrowse(selectedKind) ? (
-							<Button
-								size="sm"
-								aria-pressed={selectedSurface === 'objects'}
-								variant={selectedSurface === 'objects' ? 'primary' : 'ghost'}
-								onPress={() => selectSurface('objects')}
-							>
-								Objects
-							</Button>
-						) : null}
-						{showQuerySurface ? (
-							<Button
-								size="sm"
-								aria-pressed={selectedSurface === 'query'}
-								variant={selectedSurface === 'query' ? 'primary' : 'ghost'}
-								onPress={() => selectSurface('query')}
-								isDisabled={!canOpenQuery}
-								aria-describedby={canOpenQuery ? undefined : 'query-surface-unavailable'}
-							>
-								Query
-							</Button>
-						) : null}
-					</div>
-				)
+				<BrowseSurfaceSwitcher
+					kind={selectedKind}
+					selected={selectedSurface}
+					showQuery={showQuerySurface}
+					canOpenQuery={canOpenQuery}
+					onSelect={selectSurface}
+				/>
 			}
 			actions={
 				available && (
@@ -557,6 +522,51 @@ export default function DataBrowserPage() {
 				</div>
 			)}
 		</Page>
+	);
+}
+
+function BrowseSurfaceSwitcher({
+	kind,
+	selected,
+	showQuery,
+	canOpenQuery,
+	onSelect,
+}: {
+	kind: IntegrationKind | undefined;
+	selected: BrowseSurface | undefined;
+	showQuery: boolean;
+	canOpenQuery: boolean;
+	onSelect: (surface: BrowseSurface) => void;
+}) {
+	const surfaces: BrowseSurface[] = [];
+	if (supportsTableBrowse(kind)) surfaces.push('tables');
+	if (supportsObjectBrowse(kind)) surfaces.push('objects');
+	if (showQuery) surfaces.push('query');
+	if (surfaces.length < 2) return null;
+
+	return (
+		<div
+			className="flex w-fit rounded-md border border-input p-1"
+			role="group"
+			aria-label="Browse surface"
+		>
+			{surfaces.map((surface) => {
+				const disabled = surface === 'query' && !canOpenQuery;
+				return (
+					<Button
+						key={surface}
+						size="sm"
+						aria-pressed={selected === surface}
+						variant={selected === surface ? 'primary' : 'ghost'}
+						onPress={() => onSelect(surface)}
+						isDisabled={disabled}
+						aria-describedby={disabled ? 'query-surface-unavailable' : undefined}
+					>
+						{surfaceLabels[surface]}
+					</Button>
+				);
+			})}
+		</div>
 	);
 }
 
