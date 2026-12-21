@@ -1,4 +1,5 @@
 import { asRecord } from '@marimo-hub/core/validation';
+import { INTEGRATION_NAME_RE, blocksIntegrationEditor } from './integrationEditorUtils';
 import { useIntegrationDirty } from './IntegrationEditorGuard';
 import { FormErrorSummary } from '@/components/form/schema-form/FormErrorSummary';
 import { validateCodeFields } from '@/components/form/schema-form/codeValidation';
@@ -19,7 +20,14 @@ import {
 	useUpdateIntegration,
 } from '@/api/hooks';
 import type { IntegrationsScope } from '@/api/hooks';
-import { isSkillList, skillErrors, MAX_SKILLS, newSkill, nextSkillName } from '@/lib/agentSkills';
+import {
+	isSkillList,
+	compareSkills,
+	skillErrors,
+	MAX_SKILLS,
+	newSkill,
+	nextSkillName,
+} from '@/lib/agentSkills';
 import type { SavedSkills, Skill } from '@/lib/agentSkills';
 import { ApiRequestError } from '@/api/client';
 import { SqlReadinessChecklist } from './SqlReadinessChecklist';
@@ -36,25 +44,9 @@ import type { JsonSchemaNode, UiHints } from '@/components/form/schema-form';
 
 export const SkillsEditor = lazy(() => import('@/components/Skills/SkillsEditor'));
 
-// Mirrors the server's `assertValidIntegrationName` for instant feedback.
-export const INTEGRATION_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
-
 function exportsAmbientEnv(schema: JsonSchemaNode, config: Record<string, unknown>): boolean {
 	const property = schema.properties?.ambient_env;
 	return property !== undefined && (config.ambient_env ?? property.default) === true;
-}
-
-export function blocksIntegrationEditor(query: {
-	isError: boolean;
-	isRefetchError: boolean;
-	error: unknown;
-}) {
-	if (!query.isRefetchError) return query.isError;
-	const { error } = query;
-	return !(
-		error instanceof TypeError ||
-		(error instanceof ApiRequestError && (error.status === undefined || error.status >= 500))
-	);
 }
 
 export type SkillAction =
@@ -140,6 +132,17 @@ export function IntegrationEditor({
 	);
 }
 
+function saveErrorMessage(conflict: boolean, accessError: boolean, skillError: Error | null) {
+	if (conflict)
+		return 'This integration changed while you were editing. Copy your unsaved changes, then reopen the integration to review the latest version.';
+	if (accessError)
+		return 'Could not confirm permission to manage project skills. Your changes have not been saved.';
+	if (!skillError) return;
+	return skillError instanceof ApiRequestError && skillError.status === 422
+		? skillError.message
+		: 'Could not save project skills. Check the integration and try again.';
+}
+
 function EditorForm({
 	scope,
 	kind,
@@ -196,7 +199,6 @@ function EditorForm({
 	const mutationOptions = skillMode ? { suppressErrorToast: true } : undefined;
 	const createIntegration = useCreateIntegration(scope, mutationOptions);
 	const updateIntegration = useUpdateIntegration(scope, mutationOptions);
-	const testIntegration = useTestIntegration(scope);
 	const readinessConfig = useMemo(
 		() => asRecord(redactSecretsForRequest(schema, pruneForSubmit(schema, config), config)) ?? {},
 		[schema, config],
@@ -209,8 +211,8 @@ function EditorForm({
 	);
 
 	const saveError = updateIntegration.error ?? createIntegration.error;
-	const status = saveError instanceof ApiRequestError ? saveError.status : undefined;
-	const conflict = status === 412;
+	const conflict = saveError instanceof ApiRequestError && saveError.status === 412;
+	const message = saveErrorMessage(conflict, accessError, skillMode ? saveError : null);
 	const saveDisabled =
 		isPending || conflict || checking || (!!skillMode && (!dirty || (!editing && !hasSkills)));
 	const checkAccess = async () => {
@@ -256,19 +258,11 @@ function EditorForm({
 
 	const finishSave = (saved: { id: string; current_version: number }, next: readonly Skill[]) => {
 		if (!skillMode) return onDone();
-		const unchanged: string[] = [];
-		const changed: string[] = [];
-		for (const skill of next) {
-			if (savedSkills?.some((old) => old.name === skill.name && old.content === skill.content))
-				unchanged.push(skill.name);
-			else changed.push(skill.name);
-		}
 		onDone({
 			integrationId: saved.id,
 			revision: String(saved.current_version),
 			baseline: version === undefined ? undefined : String(version),
-			unchanged,
-			changed,
+			...compareSkills(savedSkills ?? [], next),
 		});
 	};
 
@@ -304,30 +298,6 @@ function EditorForm({
 				(error.status === 403 || error.status === 401)
 			)
 				setAccessError(true);
-		}
-	};
-
-	const handleTest = async () => {
-		const body = prepareConfig();
-		if (!body) return;
-		try {
-			const result = await testIntegration.mutateAsync({
-				source: 'draft',
-				kind: kind.kind,
-				config: body,
-				...(entryId ? { id: entryId } : {}),
-			});
-			if (result.ok) {
-				toast.success(
-					`Connection OK${result.latency_ms !== undefined ? ` (${result.latency_ms} ms)` : ''}${
-						result.details ? ` — ${result.details}` : ''
-					}`,
-				);
-			} else {
-				toast.error(`Connection failed${result.details ? ` — ${result.details}` : ''}`);
-			}
-		} catch {
-			return;
 		}
 	};
 
@@ -415,11 +385,7 @@ function EditorForm({
 					errors={errors}
 					editing={editing}
 					secretSources={kind.secret_sources}
-					customFields={
-						skills && {
-							skills: skillEditor,
-						}
-					}
+					customFields={skills && { skills: skillEditor }}
 				/>
 			)}
 			{exportsAmbientEnv(schema, config) && (
@@ -439,22 +405,9 @@ function EditorForm({
 				) : (
 					<output className="text-sm text-muted-foreground">Checking skill names…</output>
 				))}
-			{conflict && (
+			{message && (
 				<p role="alert" className="text-sm text-destructive">
-					This integration changed while you were editing. Copy your unsaved changes, then reopen
-					the integration to review the latest version.
-				</p>
-			)}
-			{skillMode && saveError && !accessError && !conflict && (
-				<p role="alert" className="text-sm text-destructive">
-					{status === 422
-						? saveError.message
-						: 'Could not save project skills. Check the integration and try again.'}
-				</p>
-			)}
-			{accessError && (
-				<p role="alert" className="text-sm text-destructive">
-					Could not confirm permission to manage project skills. Your changes have not been saved.
+					{message}
 				</p>
 			)}
 			<div className="flex justify-end gap-2 border-t pt-4">
@@ -464,15 +417,12 @@ function EditorForm({
 					</Button>
 				)}
 				{kind.supports_test && (
-					<Button
-						type="button"
-						variant="ghost"
-						isDisabled={testIntegration.isPending}
-						onPress={() => void handleTest()}
-					>
-						<FlaskConical className="size-4" aria-hidden />
-						{testIntegration.isPending ? 'Testing…' : 'Test connection'}
-					</Button>
+					<TestConnectionButton
+						scope={scope}
+						kind={kind.kind}
+						entryId={entryId}
+						prepareConfig={prepareConfig}
+					/>
 				)}
 				<Button type="submit" variant="primary" isDisabled={saveDisabled}>
 					{isPending
@@ -485,5 +435,54 @@ function EditorForm({
 				</Button>
 			</div>
 		</form>
+	);
+}
+
+function TestConnectionButton({
+	scope,
+	kind,
+	entryId,
+	prepareConfig,
+}: {
+	scope: IntegrationsScope;
+	kind: string;
+	entryId?: string;
+	prepareConfig: () => Record<string, unknown> | undefined;
+}) {
+	const testIntegration = useTestIntegration(scope);
+	const handleTest = async () => {
+		const body = prepareConfig();
+		if (!body) return;
+		try {
+			const result = await testIntegration.mutateAsync({
+				source: 'draft',
+				kind,
+				config: body,
+				...(entryId ? { id: entryId } : {}),
+			});
+			if (result.ok) {
+				toast.success(
+					`Connection OK${result.latency_ms !== undefined ? ` (${result.latency_ms} ms)` : ''}${
+						result.details ? ` — ${result.details}` : ''
+					}`,
+				);
+			} else {
+				toast.error(`Connection failed${result.details ? ` — ${result.details}` : ''}`);
+			}
+		} catch {
+			return;
+		}
+	};
+
+	return (
+		<Button
+			type="button"
+			variant="ghost"
+			isDisabled={testIntegration.isPending}
+			onPress={() => void handleTest()}
+		>
+			<FlaskConical className="size-4" aria-hidden />
+			{testIntegration.isPending ? 'Testing…' : 'Test connection'}
+		</Button>
 	);
 }

@@ -167,9 +167,8 @@ skills are read-only here.
 and in new sandboxes. The picker reopens with your draft and files intact.
 Select **Use** to add a new or edited skill without sending.
 
-Chat refreshes unchanged selections that matched the version you opened.
-Before sending, remove or reselect any flagged skills that changed, were
-removed or were already out of date.
+Chat refreshes unchanged selections from the version you opened. It flags
+edited, removed or outdated skills for you to remove or reselect before sending.
 
 **Requested** shows your selections. **Loaded** includes skills the assistant
 discovered on its own. **Recently used** lists up to three loaded skills.

@@ -8,9 +8,20 @@ export interface Skill {
 export interface SavedSkills {
 	integrationId: string;
 	revision: string;
-	changed: string[];
+	changed: ReadonlySet<string>;
 	baseline?: string;
-	unchanged: string[];
+	unchanged: ReadonlySet<string>;
+}
+
+export function compareSkills(previous: readonly Skill[], next: readonly Skill[]) {
+	const original = new Map(previous.map(({ name, content }) => [name, content]));
+	const unchanged = new Set<string>();
+	const changed = new Set<string>();
+	for (const { name, content } of next) {
+		if (original.get(name) === content) unchanged.add(name);
+		else changed.add(name);
+	}
+	return { changed, unchanged };
 }
 
 export function isSkillList(value: unknown): value is Skill[] {

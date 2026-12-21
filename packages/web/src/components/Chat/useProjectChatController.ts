@@ -54,7 +54,9 @@ export function useProjectChatController(pid: string) {
 	const decide = useDecidePermission(pid);
 	const update = useUpdateConversation(pid);
 	const dismiss = useDismissContinuation(pid);
-	const [messageDraft, setMessage] = useState<ChatDraft & { review?: ChatSkillPin[] }>(emptyDraft);
+	const [messageDraft, setMessage] = useState<ChatDraft & { review?: ReadonlySet<ChatSkillPin> }>(
+		emptyDraft,
+	);
 	const { text: draft, attachments, skills } = messageDraft;
 	const setDraft = (text: string) => setMessage((current) => ({ ...current, text }));
 
@@ -160,7 +162,7 @@ export function useProjectChatController(pid: string) {
 	const conversations = list.data?.conversations ?? [];
 	const home = !cid || (chat.ready && messages.length === 0 && !busy);
 	// Reselecting a skill replaces its pin, clearing review for that selection only.
-	const review = skills.filter((pin) => messageDraft.review?.includes(pin));
+	const review = skills.filter((pin) => messageDraft.review?.has(pin));
 	const canSubmit = review.length === 0 && !reading && (canSend || canQueue);
 	const addFiles = async (files: File[]) => {
 		if (files.length === 0 || fileRead.current) return;
@@ -330,14 +332,14 @@ export function useProjectChatController(pid: string) {
 		review,
 		skillsSaved: (saved: SavedSkills, refs: ReadonlySet<string>) => {
 			setMessage((current) => {
-				const review: ChatSkillPin[] = [];
+				const review = new Set<ChatSkillPin>();
 				const skills = current.skills.map((pin) => {
-					if (!current.review?.includes(pin)) {
+					if (!current.review?.has(pin)) {
 						if (!refs.has(pin.ref)) return pin;
-						if (pin.revision === saved.baseline && saved.unchanged.includes(pin.name))
+						if (pin.revision === saved.baseline && saved.unchanged.has(pin.name))
 							return { ...pin, revision: saved.revision };
 					}
-					review.push(pin);
+					review.add(pin);
 					return pin;
 				});
 				return { ...current, skills, review };
