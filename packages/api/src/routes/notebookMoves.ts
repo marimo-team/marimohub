@@ -1,8 +1,6 @@
 import { createRoute, z } from '@hono/zod-openapi';
 import {
-	ProjectId,
 	ValidationError,
-	isMonotonicRestrictionIncrease,
 	providerForRepo,
 	toPublicNotebookMeta,
 	asFilesystemSnapshots,
@@ -10,6 +8,8 @@ import {
 import type { AuthorizationSubject, NotebookMeta, Project } from '@marimo-hub/core';
 import {
 	assertProjectActionOn,
+	assertDestinationLabels,
+	DestinationProjectId,
 	assertProjectRole,
 	commonErrors,
 	createApp,
@@ -41,11 +41,7 @@ const moveNotebook = createRoute({
 		headers: RequiredIfMatchHeader,
 		body: jsonBody(
 			z.object({
-				destination_project_id: z
-					.string()
-					.regex(ProjectId.regex)
-					.refine(ProjectId.is)
-					.openapi({ example: 'proj-7h2k9qm4xz7rp3w8' }),
+				destination_project_id: DestinationProjectId,
 			}),
 		),
 	},
@@ -125,16 +121,7 @@ app.openapi(moveNotebook, async (c) => {
 					await assertProjectActionOn(project, user, action, deps, notebook.security_labels);
 				}
 			}
-			const previous = sourceProject.security_labels;
-			if (
-				previous &&
-				![destinationProject.security_labels, notebook.security_labels].some(
-					(labels) => labels && isMonotonicRestrictionIncrease(previous, labels),
-				)
-			)
-				throw new ValidationError(
-					'The destination must preserve the source project security labels',
-				);
+			assertDestinationLabels(sourceProject, destinationProject, notebook);
 			if (source.type !== 'git') return;
 			for (const revision of repositories) {
 				const provider = providerForRepo(

@@ -1118,6 +1118,26 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	'/api/v1/projects/{pid}/notebooks/{nid}/copy': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		get?: never;
+		put?: never;
+		/**
+		 * Copy notebook code to another project
+		 * @description Creates an independent local notebook from the saved entry file. Requires source read access and destination write access. Preserves security labels and omits workspace files, history and runtime settings.
+		 */
+		post: operations['notebooks.copy'];
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	'/api/v1/projects/{pid}/notebooks/{nid}/duplicate': {
 		parameters: {
 			query?: never;
@@ -6565,6 +6585,8 @@ export interface operations {
 			query?: {
 				limit?: number;
 				cursor?: string;
+				/** @description Only include projects where the caller can create notebooks. */
+				editable_only?: 'true' | 'false';
 				/** @description Only include projects the caller can manage notebooks in. */
 				managed_only?: 'true' | 'false';
 				/** @description Path-tag namespace. Matches whole path segments: `research` matches `research` and `research/vision`, but not `researchx`. Segments are separated by `/`. Each segment must start with a lowercase letter or digit, followed by lowercase letters, digits, `.`, `_`, or `-`. An empty value applies no filter. */
@@ -13651,6 +13673,118 @@ export interface operations {
 		requestBody?: never;
 		responses: {
 			/** @description Version restored as a new save; returns the updated notebook */
+			201: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data: components['schemas']['NotebookMeta'];
+					};
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Conflict */
+			409: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Request body too large */
+			413: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Internal server error */
+			500: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Service unavailable */
+			503: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
+	'notebooks.copy': {
+		parameters: {
+			query?: never;
+			header?: {
+				/** @description Stable client-generated key reused for retries of the same operation. */
+				'idempotency-key'?: string;
+			};
+			path: {
+				pid: string;
+				nid: string;
+			};
+			cookie?: never;
+		};
+		requestBody: {
+			content: {
+				'application/json': {
+					/** @example proj-7h2k9qm4xz7rp3w8 */
+					destination_project_id: string;
+					title: string;
+				};
+			};
+		};
+		responses: {
+			/** @description Notebook created */
 			201: {
 				headers: {
 					[name: string]: unknown;

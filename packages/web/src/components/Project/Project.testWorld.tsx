@@ -60,6 +60,7 @@ export const stoppableSession = (): Session => ({
 export function makeFetch(
 	options: {
 		notebooks?: NotebookEntry[];
+		copyDestinations?: { id: string; name: string }[];
 		sessions?: Session[];
 		capabilities?: unknown;
 		role?: ProjectDetail['your_role'];
@@ -89,6 +90,20 @@ export function makeFetch(
 		if (method === 'POST' && url.endsWith(`/projects/${PID}/notebooks`))
 			return jsonOk({ id: 'nb-new', title: body?.title });
 		if (method === 'DELETE' && url.endsWith(`/projects/${PID}/notebooks/nb-1`)) return jsonOk(null);
+		if (
+			method === 'GET' &&
+			parsedUrl.pathname.endsWith('/projects') &&
+			parsedUrl.searchParams.get('editable_only') === 'true' &&
+			parsedUrl.searchParams.get('status') === 'active'
+		)
+			return jsonOk({ items: options.copyDestinations ?? [], next_cursor: null });
+		if (method === 'POST' && url.endsWith(`/projects/${PID}/notebooks/nb-1/copy`))
+			return jsonOk({
+				...notebook(),
+				id: 'nb-copy',
+				title: body?.title,
+				project_id: body?.destination_project_id,
+			});
 		if (method === 'POST' && url.endsWith(`/projects/${PID}/notebooks/nb-1/duplicate`))
 			return jsonOk({ ...notebook(), id: 'nb-copy', title: 'Forecast (copy)' });
 		if (method === 'POST' && url.endsWith(`/projects/${PID}/notebooks/nb-1/sync-token/rotate`))
@@ -202,6 +217,7 @@ export function makeFetch(
 export async function renderProject(route = `/projects/${PID}`) {
 	const result = renderWithClient(
 		<Routes>
+			<Route path="/projects/proj-other" element={<div>Destination project</div>} />
 			<Route path="/projects/:pid" element={<Project />} />
 			<Route path="/projects/:pid/notebooks/:nid/snapshot" element={<div>snapshot page</div>} />
 			<Route path="/projects" element={<div>home</div>} />

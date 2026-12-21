@@ -57,6 +57,10 @@ const ListFilterQuery = {
 };
 
 export const ProjectListQuery = PaginationQuery.extend({
+	editable_only: z
+		.enum(['true', 'false'])
+		.optional()
+		.openapi({ description: 'Only include projects where the caller can create notebooks.' }),
 	managed_only: z
 		.enum(['true', 'false'])
 		.optional()

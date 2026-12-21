@@ -55,6 +55,7 @@ describe('Project — Notebook Actions: configuration', () => {
 			'Edit tags',
 			'Edit thumbnail',
 			'Duplicate',
+			'Copy to project…',
 			'Move to project…',
 			'Run as app',
 			'Browse files',
@@ -354,6 +355,37 @@ describe('Project — Notebook Actions: configuration', () => {
 		await renderProject();
 
 		expect(screen.queryByText('small')).not.toBeInTheDocument();
+	});
+
+	it('lets a viewer name a code-only copy in an editable project', async () => {
+		const user = setupUser();
+		const calls = makeFetch({
+			role: 'viewer',
+			copyDestinations: [{ id: 'proj-other', name: 'Analysis' }],
+		});
+		await renderProject();
+		await chooseNotebookAction(user, 'Copy to project…');
+		expect(await screen.findByText(/Only the saved notebook code/)).toBeVisible();
+		const name = await screen.findByRole('textbox', { name: 'Notebook name' });
+		expect(name).toHaveValue('Forecast');
+		await user.clear(name);
+		await user.type(name, 'My forecast');
+		await user.click(screen.getByRole('radio', { name: 'Analysis' }));
+		await user.click(screen.getByRole('button', { name: 'Copy' }));
+		expect(await screen.findByText('Destination project')).toBeVisible();
+		expect(calls.find((call) => call.url.endsWith('/notebooks/nb-1/copy'))).toMatchObject({
+			method: 'POST',
+			body: { destination_project_id: 'proj-other', title: 'My forecast' },
+		});
+	});
+
+	it('excludes the source project when there is nowhere else to copy', async () => {
+		const user = setupUser();
+		makeFetch({ copyDestinations: [{ id: 'proj-x', name: 'Sales' }] });
+		await renderProject();
+		await chooseNotebookAction(user, 'Copy to project…');
+		expect(await screen.findByText(/You need editor access/)).toBeVisible();
+		expect(screen.getByRole('button', { name: 'Copy' })).toBeDisabled();
 	});
 
 	it('offers "Move to project…" only to managers', async () => {

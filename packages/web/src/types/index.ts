@@ -52,7 +52,7 @@ export type ProjectSummary = SnapshotProjectEntry;
 type ProjectListQuery = NonNullable<paths['/api/v1/projects']['get']['parameters']['query']>;
 export type ProjectListFilters = Pick<
 	ProjectListQuery,
-	'q' | 'status' | 'tag' | 'tag_namespace' | 'managed_only'
+	'q' | 'status' | 'tag' | 'tag_namespace' | 'managed_only' | 'editable_only'
 >;
 /** The full project meta returned by `GET /api/v1/projects/:id` (includes `federation`). */
 export type ProjectDetail = ClientProject;
