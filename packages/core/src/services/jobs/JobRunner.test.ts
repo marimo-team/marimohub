@@ -341,6 +341,49 @@ describe('JobRunner', () => {
 		log.mockRestore();
 	});
 
+	it('runs dashboard A after duplicating B and deleting the latest view', async () => {
+		const { notebooks, bucket } = env;
+		const view = 'studio/dashboard/view.json';
+		const encode = (s: string) => new TextEncoder().encode(s);
+		const nb = paths.project(pid).notebook(nid);
+		await bucket.put(nb.workspaceFile(view), 'A');
+		await notebooks.commitSession(
+			pid,
+			nid,
+			{
+				code: 'import marimo',
+				supportingRoots: ['studio'],
+				supportingFiles: new Map([[view, encode('A')]]),
+			},
+			ACTOR,
+		);
+		const versionA = (await notebooks.getNotebookSource(pid, nid)).current_version_id!;
+		const queued = await enqueue({ sourceVersionId: versionA });
+		await notebooks.commitSession(
+			pid,
+			nid,
+			{ code: 'import marimo', supportingFiles: new Map([[view, encode('B')]]) },
+			ACTOR,
+		);
+		const copy = await notebooks.duplicateNotebook(pid, nid, ACTOR);
+		await notebooks.commitSession(
+			pid,
+			nid,
+			{ code: 'import marimo', supportingFiles: new Map() },
+			ACTOR,
+		);
+		await bucket.put(nb.workspaceFile(view), 'stale');
+		const sandbox = makeJobSandbox({ html: '<html/>' });
+		expect((await runner(sandbox).execute(queued)).status).toBe('succeeded');
+		expect(
+			sandbox.calls.writeFile.filter((f) => f.path === `${WORKDIR}/${view}`).map((f) => f.content),
+		).toEqual([encode('A')]);
+		expect((await notebooks.workspace.read(pid, copy.id, view)).bytes).toEqual(encode('B'));
+		await expect(notebooks.workspace.read(pid, nid, view)).rejects.toThrow();
+		const latest = makeJobSandbox({ html: '<html/>' });
+		expect((await runner(latest).execute(await enqueue())).status).toBe('succeeded');
+		expect(latest.calls.writeFile.some((f) => f.path === `${WORKDIR}/${view}`)).toBe(false);
+	});
 	it('loads the source version pinned when the run was queued', async () => {
 		const [initial] = await env.notebooks.listVersions(pid, nid);
 		const sourceVersionId = initial.version_id;

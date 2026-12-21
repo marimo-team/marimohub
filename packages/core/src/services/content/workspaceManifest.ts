@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { proposalSha256 } from './proposalUtils';
+import { sha256Hex } from '../../internal/sha256';
 
 export const WorkspaceManifestSchema = z.array(
 	z.object({
@@ -9,12 +9,14 @@ export const WorkspaceManifestSchema = z.array(
 	}),
 );
 
+export type WorkspaceManifestEntry = z.infer<typeof WorkspaceManifestSchema>[number];
+
 export async function workspaceManifest(files: ReadonlyMap<string, Uint8Array>) {
 	return Promise.all(
 		[...files].map(async ([path, bytes]) => ({
 			path,
 			size_bytes: bytes.byteLength,
-			sha256: await proposalSha256(bytes),
+			sha256: await sha256Hex(bytes),
 		})),
 	);
 }

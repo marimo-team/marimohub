@@ -655,7 +655,16 @@ export const PublicationArtifactSchema = z.object({
 		.optional(),
 });
 
+export const MAX_VERSIONED_FOLDERS = 16;
+const VersionedPathsSchema = z.array(z.string().min(1)).min(1).max(MAX_VERSIONED_FOLDERS);
+
 export const LocalPublicationVersionSchema = z.object({
+	supporting: z
+		.object({
+			roots: VersionedPathsSchema,
+			sha256: z.string().regex(/^[a-f0-9]{64}$/),
+		})
+		.optional(),
 	version_id: VersionIdSchema,
 	content_updated_at: utcTimestamp().optional(),
 	// The initial source or first seed of an empty notebook, before its first capture.

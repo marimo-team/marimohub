@@ -19,6 +19,7 @@ import type {
 } from '../../ports/sandbox';
 import { paths } from '../../paths';
 import type { VersionPaths } from '../../paths';
+import { currentPublication } from '../content/localPublication';
 import { readStored, VersionSchema } from '../../schema';
 import type { GitSourceRevision, JobDefinition, JobRun, Project, RunError } from '../../schema';
 import { utf8Tail } from '../../text';
@@ -566,7 +567,8 @@ export class JobRunner {
 		const workspacePrefix =
 			syncedPaths?.workspacePrefix ??
 			nb.workspaceAt(notebook.meta.workspace_generation).workspacePrefix;
-		const launchSource = resolveNotebookLaunchSource({
+		const launchSource = await resolveNotebookLaunchSource({
+			bucket,
 			entryNotebook,
 			workspacePrefix,
 			localVersion,
@@ -634,6 +636,7 @@ export class JobRunner {
 			workspaceLoadMode: 'copy-only' as const,
 			workspacePrefix,
 			workspaceOverlay: launchSource.workspaceOverlay,
+			versionedPaths: currentPublication(notebook.source)?.supporting?.roots,
 			workspaceRemovePaths: launchSource.workspaceRemovePaths,
 			...pullSourceGitOptions(notebook.source, syncedPaths, pinned?.root_path),
 			workspaceArchive: syncedPaths?.workspaceArchive,

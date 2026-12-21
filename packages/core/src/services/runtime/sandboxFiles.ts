@@ -1,3 +1,15 @@
+import {
+	containsRoot,
+	validateRoots,
+	sameBytes,
+	verifySupportingBytes,
+	checkSupportingSizes,
+	excludedSupportingPath,
+	underRoot,
+} from '../content/supportingFiles';
+import { studioViewRoot } from '../integrations/kinds/marimoStudio';
+import { currentPublication } from '../content/localPublication';
+import type { WorkspaceManifestEntry } from '../content/workspaceManifest';
 import { runWorkspaceCapturePipeline, WORKSPACE_BATCH_BYTES } from './workspaceCapturePipeline';
 import { openWorkspaceCaptureIndex } from './workspaceCaptureIndex';
 import { captureStream } from './workspaceStreamCapture';
@@ -37,7 +49,7 @@ import { MAX_ARTIFACT_BYTES, MAX_WORKSPACE_BYTES } from '../../constants';
 import { shellQuote } from './shell';
 
 import { isRegenerableArtifactPath } from '../../integrations/workspaceIgnore';
-import { iterateBucketPages } from '../catalog/storage';
+import { workspacePages } from '../catalog/storage';
 import type { LocalPublicationToken } from '../content/localPublication';
 import type { CommitSessionInput, SessionArtifacts } from '../content/NotebookService';
 import { decodeUtf8PreservingBom } from '../../text';
@@ -209,19 +221,28 @@ export interface WorkspaceRestoreStats {
 }
 
 /** Trusted workspace-relative paths and their immutable source keys. */
-export type WorkspaceOverlay = readonly { path: string; key: string }[];
+export type WorkspaceOverlay = readonly {
+	path: string;
+	key: string;
+	file?: WorkspaceManifestEntry;
+}[];
 
 export async function loadWorkspaceOverlay(
 	bucket: Bucket,
 	workingDir: string,
 	overlay: WorkspaceOverlay = [],
 ) {
-	return settleAllOrThrow(
-		overlay.map(async ({ path, key }) => {
+	return mapWithConcurrency(
+		overlay,
+		RESTORE_FETCH_CONCURRENCY,
+		async ({ path, key, file }) => {
 			const object = await bucket.get(key);
 			if (!object) throw new NotFoundError(`Workspace source ${key} not found`);
-			return { path: `${workingDir}/${path}`, content: await object.bytes() };
-		}),
+			const content = await object.bytes();
+			if (file) await verifySupportingBytes(file, content);
+			return { path: `${workingDir}/${path}`, content };
+		},
+		{ drainOnError: true },
 	);
 }
 
@@ -261,27 +282,6 @@ function reserveWorkspaceFile(
 		throw new Error(message);
 }
 
-// Neither a partial inventory nor an object outside this prefix can authorize
-// a signed read, an incremental skip or a mirror deletion.
-async function* workspacePages(bucket: Bucket, prefix: string) {
-	const cursors = new Set<string>();
-	const keys = new Set<string>();
-	for await (const page of iterateBucketPages(bucket, { prefix })) {
-		if (
-			page.delimitedPrefixes?.length ||
-			page.truncated !== (page.cursor !== undefined) ||
-			(page.truncated && (!page.cursor || cursors.has(page.cursor)))
-		)
-			throw new Error('Invalid workspace listing');
-		if (page.cursor) cursors.add(page.cursor);
-		for (const { key } of page.objects) {
-			if (!key.startsWith(prefix) || keys.has(key)) throw new Error('Invalid workspace listing');
-			keys.add(key);
-		}
-		yield page;
-	}
-}
-
 /**
  * Copy workspace objects as raw bytes in batches. Overlays replace matching files in the first batch.
  * File writes create parent directories. Directory markers restore empty directories.
@@ -299,8 +299,7 @@ export async function restoreWorkspace(
 	const overlay = options.overlay ?? [];
 	const overlayPaths = new Set(overlay.map(({ path }) => path));
 	const defaults = new Map<string, Uint8Array>();
-	const excluded = (path: string) =>
-		options.excludeRelativeRoots?.some((root) => path === root || path.startsWith(`${root}/`));
+	const excluded = (path: string) => underRoot(path, options.excludeRelativeRoots);
 	for (const { path, content } of options.defaultFiles ?? []) {
 		if (!isSafeWorkspacePath(path) || isWorkspaceInternalPath(path) || isGitHooksPath(path))
 			throw new Error(`restoreWorkspace: unsafe default path: ${path}`);
@@ -310,12 +309,12 @@ export async function restoreWorkspace(
 
 	// Immutable source files take priority over ordinary files in the workspace budget.
 	const budget = { files: 0, bytes: 0 };
-	for (const { key } of overlay) {
-		const object = await bucket.head(key);
-		if (!object) throw new NotFoundError(`Workspace source ${key} not found`);
+	for (const { key, file } of overlay) {
+		const bytes = file?.size_bytes ?? (await bucket.head(key))?.size;
+		if (bytes === undefined) throw new NotFoundError(`Workspace source ${key} not found`);
 		reserveWorkspaceFile(
 			budget,
-			object.size,
+			bytes,
 			limits,
 			'restoreWorkspace: source overlay exceeds workspace limits',
 		);
@@ -514,7 +513,6 @@ export async function restoreWorkspace(
 	return { objectCount, bytes };
 }
 
-/** Files under a directory holding a regular `CACHEDIR.TAG`, by presence, not contents. */
 function taggedCaches(listed: readonly FileInfo[]) {
 	const files = listed.filter(
 		({ relativePath }) =>
@@ -608,6 +606,126 @@ async function readWorkspaceBatch(
 	});
 }
 
+async function readStudioProject(
+	sandbox: SandboxInstance,
+	workingDir: string,
+	files: readonly FileInfo[],
+	path: string,
+) {
+	const file = files.find((file) => file.relativePath === path);
+	if (!file || file.type === 'directory') return;
+	if (
+		file.type !== 'file' ||
+		!Number.isSafeInteger(file.size) ||
+		file.size < 0 ||
+		file.size > MAX_ARTIFACT_BYTES
+	)
+		throw new Error(`Unsafe Studio project file: ${path}`);
+	const [bytes] = await readWorkspaceBatch(sandbox, workingDir, [file]);
+	return new TextDecoder().decode(bytes);
+}
+
+// Studio stages writes and renames beside their targets, including whole view directories.
+const STUDIO_TEMPORARY_PATH = /(?:^|\/)\.marimo-studio-(?:stage|aside|write)-[0-9a-f]{32}(?:\/|$)/;
+
+export async function captureSupportingFiles(
+	sandbox: SandboxInstance,
+	workingDir: string,
+	token: LocalPublicationToken,
+	limits: WorkspaceLimits,
+	progress?: () => Promise<void> | void,
+	studio?: Pick<SessionArtifacts, 'code' | 'deps'>,
+) {
+	const entry = token.source.entry_notebook ?? DEFAULT_LOCAL_ENTRY_NOTEBOOK;
+	let discovered: string | undefined;
+	const previousRoots = currentPublication(token.source)?.supporting?.roots ?? [];
+	if (previousRoots.length === 0 && studio?.code === undefined) return;
+	let roots = previousRoots;
+	const cacheRoots = new Set<string>();
+	const captured = new Map<string, Uint8Array>();
+	// Other sandbox processes can still edit a file while marimo is paused, including same-size rewrites.
+	for (const verify of [false, true]) {
+		const listed = await sharedWorkspaceListing(sandbox, workingDir)();
+		if (!listed.success) throw new Error(`Versioned file listing failed: ${listed.error.code}`);
+		const { files, isTaggedCache, taggedRoots } = taggedCaches(listed.files);
+		const studioRoot =
+			studio?.code === undefined
+				? undefined
+				: await studioViewRoot(entry, studio.code, studio.deps, (path) =>
+						readStudioProject(sandbox, workingDir, files, path),
+					);
+		if (verify && studioRoot !== discovered)
+			throw new Error('Studio configuration changed during capture');
+		discovered = studioRoot;
+		const eligible = (path: string) =>
+			!isTaggedCache(path) && !excludedSupportingPath(path) && !STUDIO_TEMPORARY_PATH.test(path);
+		// A project-wide integration must not claim a directory just because its name matches.
+		if (studioRoot && !underRoot(studioRoot, previousRoots)) {
+			const prefix = `${studioRoot}/`;
+			const hasView = files.some(
+				({ relativePath: path, type }) =>
+					type === 'file' &&
+					path.startsWith(prefix) &&
+					/^[^/]+\/view\.toml$/.test(path.slice(prefix.length)) &&
+					eligible(path),
+			);
+			if (verify && hasView !== roots.includes(studioRoot))
+				throw new Error('Studio views changed during capture');
+			if (hasView && !verify)
+				roots = validateRoots(
+					[...previousRoots.filter((root) => !root.startsWith(prefix)), studioRoot],
+					entry,
+				);
+		}
+		if (roots.length === 0) continue;
+		for (const file of listed.files) {
+			const path = file.relativePath;
+			const ancestor = containsRoot(path, roots);
+			if (!ancestor && !underRoot(path, roots)) continue;
+			if (
+				!isSafeWorkspacePath(path) ||
+				isWorkspaceInternalPath(path) ||
+				(file.type !== 'directory' && (ancestor || file.type !== 'file'))
+			)
+				throw new Error(`Unsafe entry in versioned folder: ${path}`);
+		}
+		if (roots.some(isTaggedCache) || previousRoots.some(isTaggedCache))
+			throw new Error('CACHEDIR.TAG would hide versioned files');
+		for (const path of taggedRoots) {
+			if (underRoot(path, previousRoots)) cacheRoots.add(path);
+		}
+		const selected = files.filter(
+			({ type, relativePath: path }) => type === 'file' && underRoot(path, roots) && eligible(path),
+		);
+		checkSupportingSizes(selected, limits);
+		if (verify && captured.size !== selected.length)
+			throw new Error('Versioned file listing changed during capture');
+		await runWorkspaceCapturePipeline({
+			sandbox,
+			workingDir,
+			files: selected,
+			readConcurrency: 2,
+			progress,
+			read: (batch, signal) => readWorkspaceBatch(sandbox, workingDir, batch, signal),
+			put: async (file, bytes) => {
+				if (!verify) {
+					captured.set(file.relativePath, bytes);
+					return;
+				}
+				const original = captured.get(file.relativePath);
+				if (!original || !sameBytes(original, bytes))
+					throw new Error(`Versioned file changed during capture: ${file.relativePath}`);
+			},
+		});
+	}
+	if (roots.length === 0) return;
+	return {
+		supportingFiles: captured,
+		supportingRoots: roots,
+		supportingCacheRoots: [...cacheRoots],
+	};
+}
+
 export class WorkspaceCaptureError extends Error {
 	override readonly name = 'WorkspaceCaptureError';
 	constructor(
@@ -682,6 +800,8 @@ export async function captureWorkspace(
 		inheritedSessionBytes?: number;
 	}>,
 	progress?: () => Promise<void> | void,
+	versionedPaths?: readonly string[],
+	overlaySizes?: ReadonlyMap<string, number>,
 ): Promise<void> {
 	const limits = validateWorkspaceLimits(configuredLimits);
 	if (!supportsBoundedReads(sandbox)) {
@@ -702,7 +822,13 @@ export async function captureWorkspace(
 		for await (const page of workspacePages(bucket, nb.workspacePrefix)) {
 			for (const { key } of page.objects) {
 				const rel = key.slice(nb.workspacePrefix.length);
-				if (rel && rel !== excludedHtml && !isMirrorProtected(rel, entryNotebook))
+				if (
+					rel &&
+					!underRoot(rel, versionedPaths) &&
+					!containsRoot(rel, versionedPaths) &&
+					rel !== excludedHtml &&
+					!isMirrorProtected(rel, entryNotebook)
+				)
 					deletable.push(key);
 			}
 		}
@@ -752,6 +878,31 @@ export async function captureWorkspace(
 				: 'captureWorkspace: the workspace root contains CACHEDIR.TAG; skipping every runtime file and removing their stored copies',
 		);
 	}
+	if (!required && versionedPaths && !overlaySizes)
+		throw new Error('Missing published workspace sizes');
+	const existing = new Map<string, BucketObject>();
+	// Incomplete best-effort captures retain the old mirror. Reserve it until cleanup succeeds.
+	const reserved = new Map(overlaySizes);
+	for await (const page of workspacePages(bucket, nb.workspacePrefix)) {
+		for (const object of page.objects) {
+			const rel = object.key.slice(nb.workspacePrefix.length);
+			if (underRoot(rel, versionedPaths) || containsRoot(rel, versionedPaths)) continue;
+			existing.set(object.key, object);
+			if (
+				overlaySizes &&
+				!isRootSourceFile(rel, entryNotebook) &&
+				workspaceDirectoryFromMarkerPath(rel) === null
+			)
+				reserved.set(rel, Math.max(reserved.get(rel) ?? 0, object.size));
+		}
+	}
+	let totalFiles = reserved.size;
+	let totalBytes = 0;
+	for (const size of reserved.values()) totalBytes += size;
+	const growth = ({ relativePath, size }: FileInfo) => {
+		const prior = reserved.get(relativePath);
+		return { count: prior === undefined ? 1 : 0, bytes: Math.max(0, size - (prior ?? 0)) };
+	};
 	const present = new Set<string>();
 	let skippedGit = false;
 
@@ -761,19 +912,30 @@ export async function captureWorkspace(
 	const candidates: { file: FileInfo; tier: number }[] = [];
 	const gitGroups = new Map<
 		string,
-		{ files: FileInfo[]; directoryMarkers: string[]; bytes: number; fitsPerFileCap: boolean }
+		{
+			files: FileInfo[];
+			directoryMarkers: string[];
+			count: number;
+			bytes: number;
+			fitsPerFileCap: boolean;
+		}
 	>();
 	const gitGroupFor = (group: string) => {
 		let entry = gitGroups.get(group);
 		if (!entry) {
-			entry = { files: [], directoryMarkers: [], bytes: 0, fitsPerFileCap: true };
+			entry = { files: [], directoryMarkers: [], count: 0, bytes: 0, fitsPerFileCap: true };
 			gitGroups.set(group, entry);
 		}
 		return entry;
 	};
 	for (const file of files) {
 		const rel = file.relativePath;
-		if (rel === excludedHtml || isCaptureExcluded(rel, entryNotebook) || isTaggedCache(rel))
+		if (
+			underRoot(rel, versionedPaths) ||
+			rel === excludedHtml ||
+			isCaptureExcluded(rel, entryNotebook) ||
+			isTaggedCache(rel)
+		)
 			continue;
 		const group = gitGroupOf(rel);
 		if (file.type === 'directory') {
@@ -789,7 +951,9 @@ export async function captureWorkspace(
 		if (group !== null) {
 			const entry = gitGroupFor(group);
 			entry.files.push(file);
-			entry.bytes += file.size;
+			const delta = growth(file);
+			entry.bytes += delta.bytes;
+			entry.count += delta.count;
 			if (file.size > limits.maxFileBytes) entry.fitsPerFileCap = false;
 			continue;
 		}
@@ -798,10 +962,10 @@ export async function captureWorkspace(
 	// Stable sort keeps listing order within a tier.
 	candidates.sort((left, right) => left.tier - right.tier);
 
-	let totalBytes = 0;
 	for (const { file } of candidates) {
 		const { relativePath: rel, size } = file;
-		if (selected.length >= limits.maxFiles) {
+		const delta = growth(file);
+		if (totalFiles + delta.count > limits.maxFiles) {
 			console.warn(
 				`captureWorkspace: file count cap (${limits.maxFiles}) reached; skipping ${rel}`,
 			);
@@ -813,14 +977,15 @@ export async function captureWorkspace(
 			);
 			continue;
 		}
-		if (totalBytes + size > limits.maxTotalBytes) {
+		if (totalBytes + delta.bytes > limits.maxTotalBytes) {
 			console.warn(
 				`captureWorkspace: total-byte cap (${limits.maxTotalBytes}) would be exceeded; skipping ${rel} (${size} bytes)`,
 			);
 			continue;
 		}
 		selected.push(file);
-		totalBytes += size;
+		totalFiles += delta.count;
+		totalBytes += delta.bytes;
 	}
 
 	// Root repository first, then nested ones in listing order.
@@ -830,11 +995,12 @@ export async function captureWorkspace(
 	for (const [group, entry] of orderedGitGroups) {
 		if (
 			entry.fitsPerFileCap &&
-			selected.length + entry.files.length <= limits.maxFiles &&
+			totalFiles + entry.count <= limits.maxFiles &&
 			totalBytes + entry.bytes <= limits.maxTotalBytes
 		) {
 			selected.push(...entry.files);
 			directoryMarkers.push(...entry.directoryMarkers);
+			totalFiles += entry.count;
 			totalBytes += entry.bytes;
 		} else {
 			// A stale but complete repository beats a deleted one, so the stored
@@ -874,16 +1040,13 @@ export async function captureWorkspace(
 			}
 			const sizes = [encoder.encode(artifacts.code).length, deps];
 			if (sessionBytes !== undefined) sizes.push(sessionBytes);
+			for (const bytes of artifacts.supportingFiles?.values() ?? []) sizes.push(bytes.length);
 			for (const size of sizes) reserveWorkspaceFile(budget, size, limits, exceeded);
 		}
 	}
 	// Protected stored files survive cleanup even when absent from the paused sandbox.
-	const existing = new Map<string, BucketObject>();
-	for await (const page of workspacePages(bucket, nb.workspacePrefix)) {
-		for (const object of page.objects) {
-			const { key, size } = object;
-			existing.set(key, object);
-			if (!budget) continue;
+	if (budget) {
+		for (const { key, size } of existing.values()) {
 			const rel = key.slice(nb.workspacePrefix.length);
 			if (
 				(rel === excludedHtml || isRegenerableArtifactPath(rel)) &&
@@ -964,7 +1127,7 @@ export async function captureWorkspace(
 					const result = await readBoundedBytes(
 						sandbox,
 						`${workingDir}/${rel}`,
-						Math.min(readLimit, limits.maxTotalBytes - capturedBytes),
+						Math.min(readLimit, overlaySizes ? size : limits.maxTotalBytes - capturedBytes),
 					);
 					if (
 						!result?.success ||

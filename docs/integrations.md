@@ -1327,9 +1327,9 @@ The default package, `marimo-studio[deno]==0.4.2`, requires **marimo 0.25.2**.
 Build the [sandbox image](./sandbox-image.md#build-the-maintained-image) with `--build-arg MARIMO_VERSION=0.25.2` or choose a [compatible Studio version](https://marimo-team.github.io/marimo-studio/reference/compatibility).
 A mismatch prevents startup.
 
-::: warning Save your views
-The `source` policy discards changes to local `studio/` files when the editor stops, except for folder imports.
-See [how to save and serve Studio views](./apps.md#use-marimo-studio).
+::: warning Studio view files are shared
+Local editors automatically [save Studio views](./persistence.md#studio-views) with notebook versions. Readers can access every saved file in the view folder, including hidden files. Use a dedicated directory for a custom `view_root`.
+See [how to serve Studio views](./apps.md#use-marimo-studio).
 :::
 
 <figure class="doc-screenshot">

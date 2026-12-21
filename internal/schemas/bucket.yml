@@ -3810,6 +3810,22 @@ components:
                       items:
                         type: object
                         properties:
+                          supporting:
+                            type: object
+                            properties:
+                              roots:
+                                minItems: 1
+                                maxItems: 16
+                                type: array
+                                items:
+                                  type: string
+                                  minLength: 1
+                              sha256:
+                                type: string
+                                pattern: ^[a-f0-9]{64}$
+                            required:
+                              - roots
+                              - sha256
                           version_id:
                             type: string
                           content_updated_at:
@@ -6524,6 +6540,22 @@ components:
                   items:
                     type: object
                     properties:
+                      supporting:
+                        type: object
+                        properties:
+                          roots:
+                            minItems: 1
+                            maxItems: 16
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                          sha256:
+                            type: string
+                            pattern: ^[a-f0-9]{64}$
+                        required:
+                          - roots
+                          - sha256
                       version_id:
                         type: string
                       content_updated_at:

@@ -21,6 +21,27 @@ export async function* iterateBucketPages(
 	} while (cursor);
 }
 
+// Neither a partial inventory nor an object outside this prefix can authorize
+// a signed read, an incremental skip or a mirror deletion.
+export async function* workspacePages(bucket: Bucket, prefix: string) {
+	const cursors = new Set<string>();
+	const keys = new Set<string>();
+	for await (const page of iterateBucketPages(bucket, { prefix })) {
+		if (
+			page.delimitedPrefixes?.length ||
+			page.truncated !== (page.cursor !== undefined) ||
+			(page.truncated && (!page.cursor || cursors.has(page.cursor)))
+		)
+			throw new Error('Invalid workspace listing');
+		if (page.cursor) cursors.add(page.cursor);
+		for (const { key } of page.objects) {
+			if (!key.startsWith(prefix) || keys.has(key)) throw new Error('Invalid workspace listing');
+			keys.add(key);
+		}
+		yield page;
+	}
+}
+
 /** Retain only matches across pages. Use for reads that leave the listed keyspace intact. */
 export async function scanBucketRecords<T>(
 	bucket: Bucket,

@@ -87,6 +87,7 @@ import {
 	captureWorkspace,
 	withWorkspaceCaptureLease,
 	loadWorkspaceOverlay,
+	captureSupportingFiles,
 	readSessionArtifacts,
 	sessionArtifactPaths,
 	restoreWorkspace,
@@ -416,6 +417,7 @@ export interface ProvisionOptions {
 	/** Overrides workspace files. Object restores include these files in the first batch. */
 	workspaceOverlay?: WorkspaceOverlay;
 	workspaceRemovePaths?: readonly string[];
+	versionedPaths?: readonly string[];
 	/** Pull-source Git metadata restored into `<workdir>/.git`. */
 	gitPrefix?: string;
 	/**
@@ -1620,7 +1622,9 @@ export class SandboxProvisioner {
 			workspacePrefix,
 			waitUntilReady,
 			prefetchBudget: this.prefetchBudget,
-			...(options.gitPrefix ? { excludeRelativeRoots: ['.git'] } : {}),
+			...(options.gitPrefix
+				? { excludeRelativeRoots: ['.git'] }
+				: { excludeRelativeRoots: options.versionedPaths }),
 		});
 		if (!options.gitPrefix) return load;
 		const gitPrefix = options.gitPrefix;
@@ -2122,6 +2126,8 @@ export class SandboxProvisioner {
 			publicationToken?: LocalPublicationToken;
 			/** For final captures, read extra files from the paused workdir outside the checkpoint. */
 			requiredWorkspaceDir?: string;
+			supportingWorkspaceDir?: string;
+			studio?: boolean;
 			workspaceProgress?: () => Promise<void> | void;
 			/** A serialized editor page captured from the live server before the checkpoint. */
 			editorPage?: string;
@@ -2207,6 +2213,7 @@ export class SandboxProvisioner {
 				htmlSnapshots,
 			);
 		const cache = this.artifactCache;
+		let versionedPaths = currentPublication(source)?.supporting?.roots;
 		let publicationDispatched = false;
 		const checkpoint = (async () => {
 			const token =
@@ -2221,7 +2228,16 @@ export class SandboxProvisioner {
 					verified = undefined;
 				}
 			}
-			return { token, artifacts, verified };
+			const supporting = await captureSupportingFiles(
+				sandbox,
+				opts?.supportingWorkspaceDir ?? mountPath,
+				token,
+				notebooks.workspace.limits,
+				opts?.workspaceProgress,
+				opts?.studio ? artifacts : undefined,
+			);
+			versionedPaths = supporting?.supportingRoots;
+			return { token, artifacts: { ...artifacts, ...supporting }, verified };
 		})();
 		// The optional workspace projection cannot mask a critical publication result.
 		const { commit, workspace } = await allSettled<{
@@ -2281,7 +2297,9 @@ export class SandboxProvisioner {
 			},
 			async workspace() {
 				if (opts?.includeWorkspace === false) return;
+				if (opts?.studio || versionedPaths) await checkpoint;
 				const required = opts?.requiredWorkspaceDir !== undefined;
+				const published = !required && versionedPaths ? await this.$.commit : undefined;
 				const workspaceCheckpoint = async () => {
 					const { token, artifacts } = await checkpoint;
 					const previous = currentPublication(token.source)?.session_snapshot;
@@ -2315,6 +2333,8 @@ export class SandboxProvisioner {
 								required,
 								required ? workspaceCheckpoint : undefined,
 								progress,
+								versionedPaths,
+								published?.status === 'durable' ? published.publication.overlaySizes : undefined,
 							),
 					),
 				);
@@ -2323,6 +2343,7 @@ export class SandboxProvisioner {
 		const exceedsLimit =
 			commit.status === 'rejected' && asRecord(commit.reason)?.reason === 'size_limit';
 		return {
+			versionedPaths,
 			critical:
 				commit.status === 'fulfilled'
 					? commit.value
