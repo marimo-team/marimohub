@@ -29,10 +29,13 @@ import {
 import type { SessionService, WorkspaceFileItem, WorkspaceMutationOptions } from '@marimo-hub/core';
 import {
 	authorizationService,
+	authorizeNotebookMeta,
 	BaseImageField,
 	AppBaseImageField,
 	ComputeProfileField,
 	assertProjectActionOn,
+	assertDestinationLabels,
+	DestinationProjectId,
 	SchedulingMetadataField,
 	assertSessionAuthenticated,
 	SecurityLabelsBodySchema,
@@ -719,6 +722,34 @@ const restoreVersion = createRoute({
 		201: jsonContent(
 			z.object({ success: z.literal(true), data: NotebookMetaResponseSchema }),
 			'Version restored as a new save; returns the updated notebook',
+		),
+		...commonErrors(),
+		...errorResponses(403, 404, 409),
+	},
+});
+
+const copyNotebook = createRoute({
+	method: 'post',
+	path: '/projects/{pid}/notebooks/{nid}/copy',
+	operationId: 'notebooks.copy',
+	tags: ['Notebooks'],
+	summary: 'Copy notebook code to another project',
+	description:
+		'Creates an independent local notebook from the saved entry file. Requires source read access and destination write access. Preserves security labels and omits workspace files, history and runtime settings.',
+	request: {
+		params: NotebookIdParam,
+		headers: IdempotencyKeyHeader,
+		body: jsonBody(
+			z.object({
+				destination_project_id: DestinationProjectId,
+				title: z.string().trim().min(1),
+			}),
+		),
+	},
+	responses: {
+		201: jsonContent(
+			z.object({ success: z.literal(true), data: NotebookMetaResponseSchema }),
+			'Notebook created',
 		),
 		...commonErrors(),
 		...errorResponses(403, 404, 409),
@@ -1825,6 +1856,28 @@ app.openapi(restoreVersion, async (c) => {
 	await loadAuthorizedNotebookMeta(deps, project, nid, user, 'notebook.write');
 	const meta = await notebooks.restoreVersion(pid, nid, vid, user.id);
 	return c.json({ success: true, data: toPublicNotebookMeta(meta) }, 201);
+});
+
+app.openapi(copyNotebook, async (c) => {
+	const deps = c.get('deps');
+	const { notebooks, projects } = deps.services;
+	const user = c.get('user');
+	const { pid, nid } = c.req.valid('param');
+	const { destination_project_id: destination, title } = c.req.valid('json');
+	if (pid === destination) throw new ValidationError('Choose a different destination project');
+	const source = await loadVisibleProject(projects, pid, user, deps);
+	const detail = await loadAuthorizedNotebook(deps, source, nid, user, 'project.read');
+	const target = await assertProjectRole(projects, destination, user, 'notebook.write', deps);
+	await authorizeNotebookMeta(deps, target, detail.meta, user, 'notebook.write');
+	assertDestinationLabels(source, target, detail.meta);
+	const data = await idempotentCreate(
+		c,
+		'POST /projects/{pid}/notebooks/{nid}/copy',
+		NotebookMetaResponseSchema.parse,
+		async () =>
+			toPublicNotebookMeta(await notebooks.copyNotebookCode(detail, destination, title, user.id)),
+	);
+	return c.json({ success: true, data }, 201);
 });
 
 app.openapi(duplicateNotebook, async (c) => {

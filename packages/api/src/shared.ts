@@ -17,6 +17,8 @@ import {
 	mapWithConcurrency,
 	SECURITY_LABEL_TOKEN,
 	ForbiddenError,
+	isMonotonicRestrictionIncrease,
+	ValidationError,
 	ImportId,
 	NotebookId,
 	NotFoundError,
@@ -332,6 +334,21 @@ export async function authorizeNotebookMeta(
 			}
 		}
 	}
+}
+
+export function assertDestinationLabels(
+	sourceProject: Project,
+	destinationProject: Project,
+	notebook: NotebookMeta,
+) {
+	const previous = sourceProject.security_labels;
+	if (
+		previous &&
+		![destinationProject.security_labels, notebook.security_labels].some(
+			(labels) => labels && isMonotonicRestrictionIncrease(previous, labels),
+		)
+	)
+		throw new ValidationError('The destination must preserve the source project security labels');
 }
 
 export async function assertSessionPreviewActive(
@@ -1087,6 +1104,12 @@ export function parseIfMatch(raw: string | undefined): string | undefined {
 // `.regex(...)` keeps the OpenAPI `pattern` on the param; `.refine(XId.is)`
 // narrows the parsed value to the branded id, so `c.req.valid('param')` hands
 // route handlers a ProjectId/NotebookId/SessionId without an `as` cast.
+export const DestinationProjectId = z
+	.string()
+	.regex(ProjectId.regex)
+	.refine(ProjectId.is)
+	.openapi({ example: 'proj-7h2k9qm4xz7rp3w8' });
+
 export const ProjectIdParam = z.object({
 	pid: z
 		.string()

@@ -289,7 +289,7 @@ export class ProjectService {
 			subject: AuthorizationSubject;
 			policy?: AuthorizationPolicy;
 			resourceSecurity?: ResourceSecurityPolicy;
-			action?: 'project.read' | 'app.read' | 'notebook.manage';
+			action?: 'project.read' | 'app.read' | 'notebook.manage' | 'notebook.write';
 			loadedProjects?: Map<ProjectId, Promise<Project>>;
 		},
 	): Promise<PublicProjectEntry[]> {

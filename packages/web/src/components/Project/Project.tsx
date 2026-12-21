@@ -1,5 +1,6 @@
 import { SessionKeptRunningError } from '@/api/sessionStop';
 import { NOTEBOOK_STATUS_FILTERS } from '@/api/routePrefetch';
+import { CopyNotebookDialog } from '@/components/Notebook/CopyNotebookDialog';
 import { MoveNotebookDialog } from '@/components/Notebook/MoveNotebookDialog';
 import { TagFieldValue } from '@/lib/tagFieldValue';
 import { TagsField } from '@/components/form/fields/TagsField';
@@ -181,6 +182,7 @@ function useProjectContent() {
 	const deleteModal = useDialogTarget<NotebookEntry>();
 	const tagsModal = useDialogTarget<NotebookEntry>();
 	const renameModal = useDialogTarget<NotebookEntry>();
+	const copyModal = useDialogTarget<NotebookEntry>();
 	const moveModal = useDialogTarget<NotebookEntry>();
 	const baseImageModal = useDialogTarget<NotebookEntry>();
 	const computeProfileModal = useDialogTarget<NotebookEntry>();
@@ -492,6 +494,7 @@ function useProjectContent() {
 		} else if (key === 'thumbnail') thumbnailModal.open(nb);
 		else if (key === 'tags') tagsModal.open(nb);
 		else if (key === 'rename') renameModal.open(nb);
+		else if (key === 'copy') copyModal.open(nb);
 		else if (key === 'move') moveModal.open(nb);
 		else if (key === 'resume-move' && nb.moving)
 			handleResumeMove(nb, nb.moving.destination_project_id);
@@ -536,6 +539,7 @@ function useProjectContent() {
 				{ id: 'tags', can: canEdit, label: 'Edit tags', icon: Tags },
 				{ id: 'thumbnail', can: canEdit, label: 'Edit thumbnail', icon: FileText },
 				{ id: 'duplicate', can: canEdit, label: 'Duplicate', icon: Copy },
+				{ id: 'copy', can: !nb.moving, label: 'Copy to project…', icon: FolderInput },
 				{
 					id: 'resume-move',
 					can: canManage && !!nb.moving,
@@ -932,6 +936,14 @@ function useProjectContent() {
 					)}
 				</div>
 			</FormDialog>
+
+			{copyModal.target && (
+				<CopyNotebookDialog
+					onClose={copyModal.close}
+					projectId={pid!}
+					notebook={copyModal.target}
+				/>
+			)}
 
 			{moveModal.target && (
 				<MoveNotebookDialog

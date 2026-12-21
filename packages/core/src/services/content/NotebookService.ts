@@ -820,6 +820,22 @@ export class NotebookService {
 		return this.createNotebookWithLabels(projectId, input, actor, { requestedId });
 	}
 
+	async copyNotebookCode(
+		detail: NotebookDetail,
+		destination: ProjectId,
+		title: string,
+		actor: UserId,
+	): Promise<NotebookMeta> {
+		const { meta, source } = detail;
+		const code = await this.getNotebookContent(meta.project_id, meta.id, source);
+		return this.createNotebookWithLabels(
+			destination,
+			{ title, description: '', code, entry_notebook: source.entry_notebook },
+			actor,
+			{ securityLabels: meta.security_labels },
+		);
+	}
+
 	private async createNotebookWithLabels(
 		projectId: ProjectId,
 		input: CreateNotebookInput,
