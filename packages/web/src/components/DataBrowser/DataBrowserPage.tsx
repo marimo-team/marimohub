@@ -8,7 +8,6 @@ import { lazy, Suspense, useEffect, useEffectEvent, useMemo, useState } from 're
 import type { ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { ChevronDown, ChevronRight, Database, Folder, RefreshCw, Table2 } from 'lucide-react';
 import { Button, Chip, EmptyState, Page, Skeleton, TextField } from '@/components/ui';
 import {
@@ -16,7 +15,6 @@ import {
 	useBrowseCapabilityQuery,
 	useBrowseNamespacesQuery,
 	useBrowseTableSchemaQuery,
-	useBrowseTablePreview,
 	useBrowseTablesQuery,
 	useCapabilitiesQuery,
 	useIntegrationKindsQuery,
@@ -32,11 +30,13 @@ import {
 	supportsTableBrowse,
 	tableBrowseCapability,
 } from '@/lib/integrationBrowse';
+import type { TableSelection } from '@/lib/integrationBrowse';
 import { integrationNotebookInfo, supportsIntegrationDataPage } from '@/lib/integrationNotebook';
 import { formatRelative } from '@/lib/time';
 import { errorMessage } from '@/lib/errors';
 import { cn } from '@/lib/utils';
 import { ApiRequestError } from '@/api/client';
+import { browseKeys } from '@/api/queryKeys';
 import { useTableSearchRevalidation } from '@/api/tableSearch';
 import type { IntegrationEntry, IntegrationKind } from '@/types';
 import { tableSnippetExport } from './notebookSeed';
@@ -45,7 +45,7 @@ import { sqlWorkspaceKey } from './sqlWorkspaceUtils';
 import type { S3SqlFile } from './s3Sql';
 import { ConnectionOverview } from './ConnectionOverview';
 import { ObjectBrowser } from './ObjectBrowser';
-import { TabularPreviewGrid } from './TabularPreviewGrid';
+import { TableDetailTabs } from './TableDetailTabs';
 
 const SqlWorkspace = lazy(() => import('./SqlWorkspace'));
 const loadingPanel = <Skeleton className="h-full min-h-96 w-full" />;
@@ -68,11 +68,6 @@ function splitNs(value: string | null): string[] {
 }
 
 const countFormatter = new Intl.NumberFormat();
-
-interface Selection {
-	namespace: string[];
-	table: string;
-}
 
 function expandedWithAncestry(
 	prev: Set<string>,
@@ -125,7 +120,7 @@ function useDataBrowserPageState() {
 		(!requestedSurface || requestedSurface === 'tables' || requestedSurface === 'query');
 	const nsParam = tableLink ? searchParams.get('ns') : null;
 	const query = searchParams.get('q') ?? '';
-	const selection: Selection | null = useMemo(() => {
+	const selection: TableSelection | null = useMemo(() => {
 		const table = searchParams.get('table');
 		const ns = splitNs(nsParam);
 		return table && ns.length > 0 ? { namespace: ns, table } : null;
@@ -201,11 +196,19 @@ function useDataBrowserPageState() {
 				kinds.refetch(),
 			]);
 			if (!projectResult.data || projectResult.error || list.error || kindsResult.error) return;
-			// Old observers can still be mounted while React applies a role change.
 			const role = projectResult.data.your_role;
-			if (role !== project.your_role) return;
 			const entry = list.data?.find((item) => item.id === iid);
-			if (connectionAccess(entry, role).check) await refreshBrowseQueries(queryClient);
+			const allowed = connectionAccess(entry, role).check;
+			if (role !== project.your_role) {
+				// The table can stay mounted across a role change. Avoid refreshing
+				// other observers that still belong to the previous role.
+				if (!pid || !iid) return;
+				const matches = { queryKey: browseKeys.tableNotebookPrefix(pid, iid) };
+				if (allowed) await queryClient.resetQueries(matches);
+				else queryClient.removeQueries(matches);
+				return;
+			}
+			if (allowed) await refreshBrowseQueries(queryClient);
 		} finally {
 			setRefreshing(false);
 		}
@@ -664,8 +667,9 @@ function ConnectionDetail({ state, openSql }: { state: DataBrowserState; openSql
 	if (selection && selectedTableCapability?.available) {
 		return (
 			<TableDetail
-				// Reset the column filter when switching tables.
 				key={[
+					state.accessRefreshedAt,
+					pid,
 					selected.id,
 					selected.current_version,
 					selected.updated_at,
@@ -676,7 +680,13 @@ function ConnectionDetail({ state, openSql }: { state: DataBrowserState; openSql
 				integration={selected}
 				selection={selection}
 				notebookAvailable={notebookAvailable}
-				previewAvailable={selectedTableCapability.preview}
+				previewAvailable={
+					selectedTableCapability.preview && state.capabilities?.data_browser?.preview === true
+				}
+				codeSearch={
+					!!state.capabilities?.search?.available &&
+					state.capabilities.search.kinds.includes('code')
+				}
 				notebookRequirements={
 					selectedCapability.data?.surfaces.notebook_requirements ?? selectedKind.requirements
 				}
@@ -860,7 +870,7 @@ function NotebookIntegrationDetail({
 
 interface TreeHandlers {
 	query: string;
-	selection: Selection | null;
+	selection: TableSelection | null;
 	isExpanded: (namespace: string[]) => boolean;
 	toggleExpanded: (namespace: string[]) => void;
 	onSelectTable: (namespace: string[], table: string) => void;
@@ -1230,13 +1240,15 @@ function TableDetail({
 	notebookAvailable,
 	notebookRequirements,
 	previewAvailable,
+	codeSearch,
 }: {
 	projectId: string;
 	integration: IntegrationEntry;
-	selection: Selection;
+	selection: TableSelection;
 	notebookAvailable: boolean;
 	notebookRequirements: string[];
 	previewAvailable: boolean;
+	codeSearch: boolean;
 }) {
 	const schema = useBrowseTableSchemaQuery(
 		projectId,
@@ -1263,6 +1275,7 @@ function TableDetail({
 
 	const databricks = integration.kind === 'databricks';
 	const previewReason = previewAvailable && schema.data.preview_unavailable_reason;
+	const canSample = previewAvailable && !previewReason;
 	const snapshot = schema.data.current_snapshot;
 	const columns = schema.data.columns.filter(
 		(column) =>
@@ -1373,17 +1386,16 @@ function TableDetail({
 			)}
 
 			{previewReason && <p className="text-sm text-muted-foreground">{previewReason}</p>}
-			{previewAvailable && !previewReason ? (
-				<TableDetailTabs
-					databricks={databricks}
-					projectId={projectId}
-					integrationId={integration.id}
-					selection={selection}
-					schemaContent={schemaContent}
-				/>
-			) : (
-				schemaContent
-			)}
+			<TableDetailTabs
+				key={canSample ? 'full' : 'metadata'}
+				databricks={databricks}
+				projectId={projectId}
+				integrationId={integration.id}
+				selection={selection}
+				schemaContent={schemaContent}
+				previewAvailable={canSample}
+				codeSearch={codeSearch}
+			/>
 
 			{schema.data.partitioning && schema.data.partitioning.length > 0 && (
 				<div className="flex flex-wrap items-center gap-1.5">
@@ -1398,96 +1410,5 @@ function TableDetail({
 				<NotebookSnippet snippet={schema.data.snippet} title="Load in a Notebook" />
 			)}
 		</div>
-	);
-}
-
-function TableDetailTabs({
-	databricks,
-	projectId,
-	integrationId,
-	selection,
-	schemaContent,
-}: {
-	projectId: string;
-	integrationId: string;
-	selection: Selection;
-	schemaContent: ReactNode;
-	databricks: boolean;
-}) {
-	const [tab, setTab] = useState<'schema' | 'preview'>('schema');
-	const preview = useBrowseTablePreview(projectId, integrationId);
-	const loadLabel = databricks
-		? 'Accept costs and load preview'
-		: preview.data
-			? 'Reload preview'
-			: 'Load preview';
-	return (
-		<Tabs
-			selectedKey={tab}
-			onSelectionChange={(key) => {
-				if (key === 'schema' || key === 'preview') setTab(key);
-			}}
-			className="flex flex-col gap-4"
-		>
-			<TabList aria-label="Table details" className="flex border-b border-input">
-				{(['schema', 'preview'] as const).map((value) => (
-					<Tab
-						key={value}
-						id={value}
-						className={({ isSelected, isFocusVisible }) =>
-							cn(
-								'-mb-px cursor-default border-b-2 px-3 py-2 text-xs font-medium capitalize outline-none',
-								isSelected
-									? 'border-primary text-foreground'
-									: 'border-transparent text-muted-foreground hover:text-foreground',
-								isFocusVisible && 'ring-2 ring-ring ring-offset-2',
-							)
-						}
-					>
-						{value === 'schema' ? 'Schema' : 'Preview'}
-					</Tab>
-				))}
-			</TabList>
-			<TabPanel id="schema" className="outline-none">
-				{schemaContent}
-			</TabPanel>
-			<TabPanel id="preview" className="flex flex-col gap-3 outline-none">
-				<p className="text-xs text-muted-foreground">Sample of up to 20 rows.</p>
-				{databricks && (
-					<p className="text-sm">
-						This query can start a stopped Databricks warehouse. Startup can take time and incur
-						charges even if the query times out.
-					</p>
-				)}
-				<div>
-					<Button
-						variant="primary"
-						onPress={() =>
-							preview.mutate({
-								...(databricks ? { allow_warehouse_cost: true } : {}),
-								namespace: selection.namespace,
-								table: selection.table,
-								limit: 20,
-							})
-						}
-						isDisabled={preview.isPending}
-					>
-						{preview.isPending ? 'Loading…' : loadLabel}
-					</Button>
-				</div>
-				{preview.error && (
-					<p className="text-sm text-destructive">
-						{preview.error instanceof Error ? preview.error.message : 'Request failed'}
-					</p>
-				)}
-				{preview.data && (
-					<TabularPreviewGrid
-						columns={preview.data.columns}
-						rows={preview.data.rows}
-						emptyMessage="This table returned no rows."
-					/>
-				)}
-			</TabPanel>
-		</Tabs>
 	);
 }

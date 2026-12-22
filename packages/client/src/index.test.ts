@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { apiClient, apiData, ApiRequestError, createApiClient } from './index';
 import type { components } from './schema';
@@ -43,6 +44,31 @@ describe('ApiRequestError', () => {
 		expect(err.code).toBe('NOT_FOUND');
 		expect(err.message).toBe('gone');
 	});
+});
+
+it('keeps caller cancellation connected after the original Request is collected', () => {
+	execFileSync(
+		process.execPath,
+		[
+			'--expose-gc',
+			'--input-type=module',
+			'-e',
+			`
+		import assert from 'node:assert/strict';
+		import { apiClient } from './index.ts';
+		const controller = new AbortController();
+		globalThis.fetch = async (_, { signal }) => {
+			await new Promise(resolve => setImmediate(resolve));
+			globalThis.gc();
+			controller.abort();
+			assert.equal(signal.reason, controller.signal.reason);
+			return new Response(null, { status: 204 });
+		};
+		await apiClient.GET('/api/v1/me', { signal: controller.signal });
+	`,
+		],
+		{ cwd: import.meta.dirname },
+	);
 });
 
 describe.each([

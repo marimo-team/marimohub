@@ -1,4 +1,8 @@
+import { SearchResponse } from '../search/schema';
 import {
+	findNotebooksUsingTable,
+	profileIntegrationTable,
+	TableProfileBody,
 	searchIntegrationTables,
 	TableSearchQuery,
 	TableSearchResult,
@@ -31,9 +35,8 @@ import {
 	CATALOG_PAGE_LIMIT,
 	OBJECT_PAGE_LIMIT,
 	PreviewRowLimit,
-	WarehouseCostConsent,
+	TablePreviewBody,
 	NAMESPACE_JOINER,
-	NamespaceParts,
 	NamespaceValue,
 	ObjectBucketValue,
 	ObjectPrefixValue,
@@ -214,13 +217,6 @@ const BrowsePreviewSchema = z
 	})
 	.openapi('IntegrationTablePreview');
 
-const BrowsePreviewBody = z.object({
-	namespace: NamespaceParts,
-	table: z.string().min(1),
-	limit: PreviewRowLimit,
-	allow_warehouse_cost: WarehouseCostConsent,
-});
-
 const DataQueryResultSchema = z
 	.object({
 		columns: z.array(z.string()),
@@ -380,6 +376,11 @@ const browseTableSchema = createRoute({
 	},
 });
 
+const tableDetailErrors = {
+	...commonErrors(),
+	...errorResponses(404, 409, 429),
+};
+
 const browseTablePreview = createRoute({
 	method: 'post',
 	path: '/projects/{pid}/integrations/{iid}/browse/preview',
@@ -389,14 +390,81 @@ const browseTablePreview = createRoute({
 	description:
 		'Runs a bounded read-only scan. HTTP-native integrations execute through the guarded ' +
 		'browse probe; other integrations use a fresh, isolated preview sandbox.',
-	request: { params: IntegrationIdParam, body: jsonBody(BrowsePreviewBody) },
+	request: { params: IntegrationIdParam, body: jsonBody(TablePreviewBody) },
 	responses: {
 		200: jsonContent(
 			z.object({ success: z.literal(true), data: BrowsePreviewSchema }),
 			'Column names and a bounded row sample',
 		),
-		...commonErrors(),
-		...errorResponses(403, 404, 429),
+		...tableDetailErrors,
+	},
+});
+
+const count = z.number().int().nonnegative();
+const TableProfile = z
+	.object({
+		method: z.literal('preview_sample'),
+		rows_sampled: count,
+		sample_limit: count,
+		truncated: z.boolean(),
+		sampling: z.string(),
+		columns: z.array(
+			z.object({
+				name: z.string(),
+				null_count: count,
+				non_null_count: count,
+				distinct_count: count,
+				unsupported_count: count,
+			}),
+		),
+	})
+	.openapi('IntegrationTableProfile');
+
+const browseTableProfile = createRoute({
+	method: 'post',
+	path: '/projects/{pid}/integrations/{iid}/browse/profile',
+	operationId: 'integrations.project.browse.profile',
+	tags: ['Integrations'],
+	summary: 'Profile a bounded preview sample in full mode (editor or above)',
+	description:
+		'Counts apply only to the sampled rows. Distinct counts exclude nulls and unsupported values such as nested objects and arrays.',
+	request: { params: IntegrationIdParam, body: jsonBody(TableProfileBody) },
+	responses: {
+		200: jsonContent(
+			z.object({ success: z.literal(true), data: TableProfile }),
+			'Sample statistics for up to 50 columns',
+		),
+		...tableDetailErrors,
+	},
+});
+
+const browseTableNotebooks = createRoute({
+	method: 'get',
+	path: '/projects/{pid}/integrations/{iid}/browse/notebooks',
+	operationId: 'integrations.project.browse.notebooks',
+	tags: ['Integrations'],
+	summary: 'Find possible table references in indexed notebook code (editor or above)',
+	description:
+		'Searches accessible notebooks in this project by table name without reading rows. Matches may refer to other connections or namespaces.',
+	request: {
+		params: IntegrationIdParam,
+		query: z.object({
+			namespace: NamespaceQueryValue,
+			table: TableSearchQuery,
+			limit: browseLimit(TABLE_SEARCH_LIMIT),
+		}),
+	},
+	responses: {
+		200: jsonContent(
+			z.object({
+				success: z.literal(true),
+				data: SearchResponse.extend({ integration_binding: z.literal('unverified') }).openapi(
+					'IntegrationTableNotebooks',
+				),
+			}),
+			'Possible references and search coverage',
+		),
+		...tableDetailErrors,
 	},
 });
 
@@ -1396,6 +1464,25 @@ app.openapi(browseTablePreview, async (c) => {
 	c.header('Cache-Control', 'no-store');
 	const input = c.req.valid('json');
 	const data = await previewIntegrationTable(browseContext(c, c.req.valid('param')), input);
+	return c.json({ success: true, data }, 200);
+});
+
+app.openapi(browseTableProfile, async (c) => {
+	c.header('Cache-Control', 'no-store');
+	const data = await profileIntegrationTable(
+		browseContext(c, c.req.valid('param')),
+		c.req.valid('json'),
+	);
+	return c.json({ success: true, data }, 200);
+});
+
+app.openapi(browseTableNotebooks, async (c) => {
+	c.header('Cache-Control', 'no-store');
+	const input = c.req.valid('query');
+	const data = await findNotebooksUsingTable(browseContext(c, c.req.valid('param')), {
+		...input,
+		namespace: splitNamespace(input.namespace),
+	});
 	return c.json({ success: true, data }, 200);
 });
 

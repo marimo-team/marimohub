@@ -122,13 +122,13 @@ export class DuckDBWasmDataPreview {
 		return this.checking;
 	}
 
-	preview(program: DuckDBPreviewProgram): Promise<TablePreview> {
+	preview(program: DuckDBPreviewProgram, signal?: AbortSignal): Promise<TablePreview> {
 		if (!this.supports(program)) {
 			return Promise.reject(
 				new UnavailableError('DuckDB-Wasm cannot execute this preview program.'),
 			);
 		}
-		return this.track(this.activeWork, this.executePreview(program));
+		return this.track(this.activeWork, this.executePreview(program, signal));
 	}
 
 	close(): Promise<void> {
@@ -149,12 +149,17 @@ export class DuckDBWasmDataPreview {
 		this.scheduleIdle(slot);
 	}
 
-	private async executePreview(program: DuckDBPreviewProgram): Promise<TablePreview> {
+	private async executePreview(
+		program: DuckDBPreviewProgram,
+		signal?: AbortSignal,
+	): Promise<TablePreview> {
+		signal?.throwIfAborted();
 		const queuedAt = Date.now();
 		let slot: RuntimeSlot;
 		try {
-			slot = await this.acquireSlot(program.httpAccess !== undefined);
+			slot = await this.acquireSlot(program.httpAccess !== undefined, signal);
 		} catch (error) {
+			signal?.throwIfAborted();
 			if (error instanceof ResourceExhaustedError) throw error;
 			throw new UnavailableError('DuckDB-Wasm could not start a preview runtime.');
 		}
@@ -167,7 +172,9 @@ export class DuckDBWasmDataPreview {
 		this.metrics.gauge('data_preview.duckdb.active', this.activeCount(), tags);
 		const startedAt = Date.now();
 		try {
+			signal?.throwIfAborted();
 			const result = await withDeadline(runtime.execute(program, controller.signal), {
+				signal,
 				timeoutMs: this.options.executionTimeoutMs,
 				timeoutError: () => {
 					controller.abort();
@@ -183,6 +190,7 @@ export class DuckDBWasmDataPreview {
 			} else {
 				try {
 					await withDeadline(runtime.ping(), {
+						signal,
 						timeoutMs: this.options.executionTimeoutMs,
 						timeoutError: () => new DuckDBHealthCheckError(),
 					});
@@ -191,6 +199,7 @@ export class DuckDBWasmDataPreview {
 					void this.disposeSlot(slot, 'health_check');
 				}
 			}
+			signal?.throwIfAborted();
 			this.metrics.increment('data_preview.duckdb.execution', 1, { ...tags, outcome: 'success' });
 			this.metrics.gauge('data_preview.duckdb.rows', result.rows.length, tags);
 			if (reusable) this.releaseSlot(slot);
@@ -201,6 +210,7 @@ export class DuckDBWasmDataPreview {
 				error instanceof DuckDBExecutionTimeoutError ? 'timeout' : 'execution_error';
 			this.metrics.increment('data_preview.duckdb.execution', 1, { ...tags, outcome: reason });
 			await this.disposeSlot(slot, reason);
+			signal?.throwIfAborted();
 			throw new UnavailableError(
 				reason === 'timeout'
 					? 'DuckDB-Wasm preview timed out.'
@@ -214,7 +224,7 @@ export class DuckDBWasmDataPreview {
 		}
 	}
 
-	private async acquireSlot(dedicated: boolean): Promise<RuntimeSlot> {
+	private async acquireSlot(dedicated: boolean, signal?: AbortSignal): Promise<RuntimeSlot> {
 		if (!this.available()) {
 			throw new UnavailableError('DuckDB-Wasm cannot execute this preview program.');
 		}
@@ -230,7 +240,8 @@ export class DuckDBWasmDataPreview {
 			return slot;
 		}
 		if (replacement) await this.disposeSlot(replacement, 'brokered_execution');
-		const slot = await this.startSlot(true);
+		signal?.throwIfAborted();
+		const slot = await this.startSlot(true, signal);
 		if (this.closed) {
 			await this.disposeSlot(slot, 'shutdown');
 			throw new UnavailableError('DuckDB-Wasm is closed.');
@@ -238,13 +249,13 @@ export class DuckDBWasmDataPreview {
 		return slot;
 	}
 
-	private startSlot(busy: boolean): Promise<RuntimeSlot> {
+	private startSlot(busy: boolean, signal?: AbortSignal): Promise<RuntimeSlot> {
 		if (this.capacityReservations.size >= this.maxPoolSize) {
 			throw new ResourceExhaustedError('The DuckDB-Wasm preview pool is currently full.');
 		}
 		const capacityToken = Symbol('duckdb-runtime-capacity');
 		this.capacityReservations.add(capacityToken);
-		return this.track(this.initializations, this.initializeSlot(capacityToken, busy));
+		return this.track(this.initializations, this.initializeSlot(capacityToken, busy, signal));
 	}
 
 	private track<T>(pending: Set<Promise<unknown>>, work: Promise<T>): Promise<T> {
@@ -256,7 +267,11 @@ export class DuckDBWasmDataPreview {
 		return work;
 	}
 
-	private async initializeSlot(capacityToken: symbol, busy: boolean): Promise<RuntimeSlot> {
+	private async initializeSlot(
+		capacityToken: symbol,
+		busy: boolean,
+		signal?: AbortSignal,
+	): Promise<RuntimeSlot> {
 		const startedAt = Date.now();
 		let runtime: DuckDBWasmRuntime | undefined;
 		let abandoned = false;
@@ -273,7 +288,7 @@ export class DuckDBWasmDataPreview {
 		};
 		this.initializationDisposers.add(dispose);
 		const ensureNotAbandoned = async (): Promise<void> => {
-			if (!abandoned && !this.closed) return;
+			if (!abandoned && !this.closed && !signal?.aborted) return;
 			await dispose();
 			throw new UnavailableError('DuckDB-Wasm initialization was abandoned.');
 		};
@@ -291,10 +306,7 @@ export class DuckDBWasmDataPreview {
 					throw new UnavailableError('DuckDB-Wasm runtime capabilities changed within the pool.');
 				}
 				this.capabilities = capabilities;
-				const slot = { runtime, capacityToken, busy, executions: 0 };
-				this.slots.add(slot);
-				this.recordPoolSize(runtime.mode);
-				return slot;
+				return { runtime, capacityToken, busy, executions: 0 };
 			} finally {
 				startupSettled = true;
 				if (abandoned && !runtime) this.capacityReservations.delete(capacityToken);
@@ -302,9 +314,12 @@ export class DuckDBWasmDataPreview {
 		})();
 		try {
 			const slot = await withDeadline(startup, {
+				signal,
 				timeoutMs: this.options.startupTimeoutMs,
 				timeoutError: () => new UnavailableError('DuckDB-Wasm initialization timed out.'),
 			});
+			this.slots.add(slot);
+			this.recordPoolSize(slot.runtime.mode);
 			this.metrics.increment('data_preview.duckdb.initialize', 1, {
 				runtime: slot.runtime.mode,
 				outcome: 'success',

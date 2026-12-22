@@ -1,5 +1,7 @@
 import {
 	createdNotebook,
+	databricks,
+	ordersUrl,
 	notebookPost,
 	lakeEntry,
 	objectKind,
@@ -422,18 +424,6 @@ describe('DataBrowserPage catalog', () => {
 	function previewPosts(fetchImpl: ReturnType<typeof setup>) {
 		return fetchImpl.mock.calls.filter(([url]) => String(url).endsWith('/browse/preview'));
 	}
-
-	const ordersUrl = `/projects/${PID}/data/${IID}?ns=main%1Fsales&table=orders`;
-	const databricks = {
-		kind: {
-			...objectKind,
-			kind: 'databricks',
-			title: 'Databricks SQL',
-			browse_surfaces: ['tables' as const],
-		},
-		entry: { ...lakeEntry, kind: 'databricks' },
-		capability: { metadata: true, preview: true },
-	};
 
 	async function openWarehousePreview() {
 		const user = setupUser();

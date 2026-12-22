@@ -1,8 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AuthorizationService } from '@marimo-hub/core';
 import { ACTOR, uid } from '@marimo-hub/core/testing';
-import { MemorySearchIndex } from '@marimo-hub/core/testing/search';
-import { NotebookSource, SearchService, SearchIndexer } from '@marimo-hub/core/search';
+import { setupNotebookSearch } from '../testing/notebookSearch';
 import { createInitializedBucket, createTestApi, expectOk, expectError } from '../testing';
 import { connectMcpClient } from '../testing/mcp';
 import { SEARCH_QUERIES_PER_MINUTE } from '../search/operations';
@@ -21,16 +19,9 @@ async function fixture() {
 		{ title: 'Revenue', description: 'Annual revenue', code: 'net_revenue = 42' },
 		ACTOR,
 	);
-	const index = new MemorySearchIndex();
-	const authz = new AuthorizationService(api.deps.policy);
-	const source = new NotebookSource(bucket, services.catalog, services.notebooks, authz);
-	const indexer = new SearchIndexer(bucket, index, [source], services.catalog, services.projects);
-	api.deps.search = {
-		service: new SearchService(index, [source], services.catalog, services.projects, authz),
-		indexer,
-	};
-	await indexer.step(project.id, source, new AbortController().signal);
-	const configured = createTestApi({ bucket, deps: { search: api.deps.search } });
+	const { index, source, search } = setupNotebookSearch(api.deps);
+	await search.indexer.step(project.id, source, new AbortController().signal);
+	const configured = createTestApi({ bucket, deps: { search } });
 	const client = await connectMcpClient(configured.deps, {
 		id: ACTOR,
 		email: `${ACTOR}@example.com`,

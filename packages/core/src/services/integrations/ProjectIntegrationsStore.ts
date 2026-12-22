@@ -1640,6 +1640,7 @@ class ScopedIntegrationsStore {
 		credentialVars?: PreviewCredentialVars,
 	): Promise<TablePreview> {
 		const { head, def, version, browse, config, probe } = await this.openBrowse(scope, id);
+		request.signal?.throwIfAborted();
 		if (browse.previewRows) return browse.previewRows(config, probe, namespace, table, request);
 		if (!def.preview || !this.dataPreview) {
 			throw new ValidationError(
@@ -1678,7 +1679,7 @@ class ScopedIntegrationsStore {
 				'This integration does not support row preview on this deployment.',
 			);
 		}
-		return this.dataPreview.preview(principal.userId, programs);
+		return this.dataPreview.preview(principal.userId, programs, request.signal);
 	}
 
 	async runDataQuery(

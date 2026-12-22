@@ -1,11 +1,11 @@
 import {
 	searchIntegrationTables,
+	findNotebooksUsingTable,
+	TableProfileBody,
 	profileIntegrationTable,
 	TableSearchQuery,
 	TABLE_SEARCH_LIMIT,
 } from '../integrations/discovery';
-import { searchWorkspace } from '../search/operations';
-import { boundedData } from '../integrations/bounds';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { IntegrationId, NotFoundError, withAbortSignal } from '@marimo-hub/core';
@@ -22,7 +22,7 @@ import {
 	ObjectPrefixValue,
 	ObjectVersionIdValue,
 	PreviewRowLimit,
-	WarehouseCostConsent,
+	TablePreviewBody,
 	WAREHOUSE_WARNING,
 	getIntegrationCapabilities,
 	getIntegrationObjectMetadata,
@@ -206,38 +206,22 @@ export function registerIntegrationTools(
 	if (deps.search) {
 		registerBrowse(
 			'find_notebooks_using_table',
-			'Find indexed notebook code that may reference a table. Matches are candidates, not verified integration bindings; index coverage may be incomplete.',
+			'Find possible references by table name in indexed project code. Coverage may be incomplete and matches may refer to other connections.',
 			IntegrationSelector.extend({ ...Table, limit: SearchLimit }),
-			async (context, input) => {
-				await getIntegrationTableSchema(context, input);
-				const data = await searchWorkspace(
-					deps,
-					getPrincipal(),
-					{ project_id: context.pid, q: input.table, kinds: ['code'], limit: input.limit },
-					context.signal,
-				);
-				return boundedData({ ...data, integration_binding: 'unverified' as const });
-			},
+			findNotebooksUsingTable,
 		);
 	}
 	if (deps.dataBrowser.preview) {
-		const previewTable = IntegrationSelector.extend({
-			...Table,
-			allow_warehouse_cost: WarehouseCostConsent,
-		});
 		registerBrowse(
 			'profile_table',
-			`Summarize nulls and distinct primitive values in a bounded preview sample, not a whole-table estimate. ${WAREHOUSE_WARNING}`,
-			previewTable.extend({
-				sample_rows: PreviewRowLimit,
-				columns: z.array(z.string()).min(1).max(50).optional(),
-			}),
+			`Count nulls and distinct primitive values in a preview sample. Counts apply only to sampled rows. ${WAREHOUSE_WARNING}`,
+			IntegrationSelector.extend({ ...TableProfileBody.shape, namespace: Namespace }),
 			profileIntegrationTable,
 		);
 		registerBrowse(
 			'preview_table',
 			`Read a bounded row sample without creating a notebook. May start temporary preview compute. ${WAREHOUSE_WARNING}`,
-			previewTable.extend({ limit: PreviewRowLimit }),
+			IntegrationSelector.extend({ ...TablePreviewBody.shape, namespace: Namespace }),
 			previewIntegrationTable,
 		);
 	}

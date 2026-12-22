@@ -3,6 +3,11 @@ import type { IntegrationBrowseCapability, IntegrationKind } from '@/types';
 // The API and Data links use U+001F so dots within identifiers round-trip.
 export const NAMESPACE_JOINER = '\u001f';
 
+export interface TableSelection {
+	namespace: string[];
+	table: string;
+}
+
 export function supportsTableBrowse(kind: Partial<IntegrationKind> | undefined): boolean {
 	return kind?.browse_surfaces?.includes('tables') ?? false;
 }

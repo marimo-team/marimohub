@@ -1,4 +1,5 @@
-import { skipToken, useQuery } from '@tanstack/react-query';
+import { toastError } from '@/lib/errors';
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import { apiClient, apiData, ApiRequestError } from './client';
 import { browseKeys, projectKeys } from './queryKeys';
@@ -9,7 +10,7 @@ export function useTableSearchRevalidation(pid: string, iid: string) {
 	return useQuery({ queryKey: accessKey(pid, iid), queryFn: skipToken, gcTime: 0 });
 }
 
-function revalidate(client: QueryClient, pid: string, iid: string) {
+function revalidateTableAccess(client: QueryClient, pid: string, iid: string) {
 	// Revalidation must outlive the search field, which disappears when access is withdrawn.
 	return client.fetchQuery({
 		queryKey: accessKey(pid, iid),
@@ -37,28 +38,42 @@ function revalidate(client: QueryClient, pid: string, iid: string) {
 	});
 }
 
+export type TableRequest = ReturnType<typeof useTableRequest>;
+
+export function useTableRequest(pid: string, iid: string, surface: 'details' | 'search') {
+	const client = useQueryClient();
+	return async <T>(signal: AbortSignal, request: Promise<T>) => {
+		try {
+			return await request;
+		} catch (error) {
+			if (
+				!signal.aborted &&
+				error instanceof ApiRequestError &&
+				[401, 403, 404, 409, 410, 422].includes(error.status ?? 0)
+			) {
+				// Rechecking access unmounts the tab that would have displayed this error.
+				if (surface === 'details') toastError(error);
+				await revalidateTableAccess(client, pid, iid);
+			}
+			throw error;
+		}
+	};
+}
+
 export function useTableSearch(pid: string, iid: string, q: string, namespace?: string) {
+	const request = useTableRequest(pid, iid, 'search');
 	return useQuery({
 		queryKey: ['table-search', pid, iid, q, namespace],
-		queryFn: async ({ client, signal }) => {
-			try {
-				return await apiData(
+		queryFn: ({ signal }) =>
+			request(
+				signal,
+				apiData(
 					apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse/tables/search', {
 						params: { path: { pid, iid }, query: { q, namespace } },
 						signal,
 					}),
-				);
-			} catch (error) {
-				if (
-					!signal.aborted &&
-					error instanceof ApiRequestError &&
-					[403, 404, 409, 410, 422].includes(error.status ?? 0)
-				) {
-					await revalidate(client, pid, iid);
-				}
-				throw error;
-			}
-		},
+				),
+			),
 		// A traversal spends a separate budget and must be explicitly requested.
 		retry: false,
 		refetchOnWindowFocus: false,

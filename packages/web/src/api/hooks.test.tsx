@@ -1129,6 +1129,43 @@ describe('browse request cancellation', () => {
 		expect(requestSignal?.aborted).toBe(true);
 	});
 
+	it('previews a selected sheet without adding warehouse consent', async () => {
+		const data = { columns: ['total'], rows: [[42]] };
+		const fetchMock = stubFetch(async () => jsonOk(data));
+		const { result } = renderHookWithClient(() => useBrowseTablePreview(PID, 'int-1'));
+		const input = { namespace: ['Workbook'], table: 'Quarterly sales', limit: 5 };
+		await act(async () => {
+			await expect(result.current.mutateAsync(input)).resolves.toEqual(data);
+		});
+		expect(fetchMock).toHaveBeenCalledOnce();
+		expect(await requestOf(fetchMock).json()).toEqual(input);
+	});
+
+	it.each([403, 404, 422])(
+		'leaves preview error %s to the caller without resetting the catalog',
+		async (status) => {
+			const fetchMock = stubFetch(async () => jsonError('DENIED', 'Range unavailable', status));
+			const { client, result } = renderHookWithClient(() => useBrowseTablePreview(PID, 'int-1'), {
+				toaster: false,
+			});
+			const capability = browseKeys.capability(PID, 'int-1');
+			const schema = browseKeys.schema(PID, catalogEntry, ['Workbook'], 'Summary');
+			client.setQueryData(capability, { metadata: true });
+			client.setQueryData(schema, { columns: [] });
+			const errorToast = vi.spyOn(toast, 'error');
+			const onError = vi.fn();
+			act(() =>
+				result.current.mutate({ namespace: ['Workbook'], table: 'Summary', limit: 5 }, { onError }),
+			);
+			await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+			expect(onError.mock.calls[0][0]).toMatchObject({ status, message: 'Range unavailable' });
+			expect(client.getQueryData(capability)).toEqual({ metadata: true });
+			expect(client.getQueryData(schema)).toEqual({ columns: [] });
+			expect(errorToast).not.toHaveBeenCalled();
+			expect(fetchMock).toHaveBeenCalledOnce();
+		},
+	);
+
 	it('does not dispatch a preview if its owner unmounts before the mutation starts', async () => {
 		const fetchMock = stubFetch(async () => jsonOk({ columns: [], rows: [] }));
 		const { result, unmount } = renderHookWithClient(() => useBrowseTablePreview(PID, 'int-1'));

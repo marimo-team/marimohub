@@ -3829,6 +3829,7 @@ describe('data browsing', () => {
 			},
 			ACTOR,
 		);
+		const { signal } = new AbortController();
 		const credentials = vi.fn(async () => ({ AWS_ACCESS_KEY_ID: 'temporary-key' }));
 
 		expect(
@@ -3839,7 +3840,7 @@ describe('data browsing', () => {
 				createSessionId(),
 				['sales'],
 				'orders',
-				{ limit: 20 },
+				{ limit: 20, signal },
 				credentials,
 			),
 		).toEqual({ columns: ['id'], rows: [[1]] });
@@ -3848,6 +3849,7 @@ describe('data browsing', () => {
 			expect.objectContaining({
 				credentialVars: credentials,
 			}),
+			signal,
 		);
 	});
 
@@ -3863,6 +3865,7 @@ describe('data browsing', () => {
 			},
 			ACTOR,
 		);
+		const { signal } = new AbortController();
 		const credentials = vi.fn(async () => {
 			throw new Error('WIF exchange failed');
 		});
@@ -3875,12 +3878,12 @@ describe('data browsing', () => {
 				createSessionId(),
 				['sales'],
 				'orders',
-				{ limit: 20 },
+				{ limit: 20, signal },
 				credentials,
 			),
 		).resolves.toEqual({ columns: ['id'], rows: [[1]] });
 		expect(credentials).not.toHaveBeenCalled();
-		expect(execute).toHaveBeenCalledOnce();
+		expect(execute).toHaveBeenCalledExactlyOnceWith(expect.anything(), signal);
 	});
 
 	it('refuses generated programs that do not match an available runtime', async () => {

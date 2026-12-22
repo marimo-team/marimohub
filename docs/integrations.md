@@ -77,7 +77,7 @@ Counts span all pages of the current scan. Use `?project_id=<id>` to narrow it.
 ## Browse data
 
 `MARIMOHUB_DATA_BROWSER=metadata` is the default: the Data page and browse API
-are enabled for metadata. Set it to `full` to also enable row previews, object
+are enabled for metadata. Set it to `full` to enable table profiles,
 previews, and object downloads, or to `off` to disable browsing. Browsing
 requires integrations and an integration probe that is not `off`. The default
 yields silently when integrations or the probe are off; an explicit `metadata`
@@ -99,7 +99,8 @@ overridden by the project show only a summary.
 - **Browse** catalog namespaces, tables, columns, partition fields, and snapshot
   statistics. Choose **Browse objects** for S3 and GCS buckets or Azure Blob
   containers.
-- **Preview** a selected table or object on request in full mode.
+- Check [possible notebook references](#table-details) in metadata or full mode.
+- In full mode, preview a table or object, or load a sample profile for a table.
 - **SQL** lets managers and administrators [query eligible connections](#run-sql).
   For Remote DuckDB (`duckdb_http`) and DuckLake, choose **Open SQL editor**
   without selecting a table.
@@ -191,6 +192,32 @@ Ambient BigQuery credentials remain available in notebook sessions.
 Use **Retry** after a temporary listing failure. The tree keeps loaded entries
 and expanded branches. After a role or grant changes, use **Refresh** to reload
 the catalog. Data clears listings and table details when access is denied.
+
+### Table details
+
+**Used in notebooks** shows up to 10 **possible references** by table name
+in accessible project notebooks. It requires notebook code search and works
+in metadata mode without reading rows. The index can miss references or
+match a different connection or namespace. **Refresh** clears snippets and
+rechecks access under your current role. It never reloads a preview or profile.
+
+In full mode, select **Profile** and choose **Load profile**. Each request reads
+up to 20 rows in provider order. Counts apply only to that sample and cover
+the first 50 columns. Distinct counts exclude nulls, arrays, and objects.
+A dash means every non-null value in the column was unsupported.
+
+Both operations require `integration.use` and share the path prefix
+`/api/v1/projects/{pid}/integrations/{iid}/browse`. If the connection changes
+during a request, refresh the catalog before retrying (`409 Conflict`).
+
+- `GET /notebooks` takes `table`, `namespace` (parts joined with `%1F`), and
+  optional `limit` (default 20, maximum 50). Matches have `integration_binding`
+  set to `unverified`. Check `coverage` for index status and `partial` for omitted
+  matches. The 16 KiB limit drops lower-ranked matches first.
+- `POST /profile` takes a JSON body with `table`, a `namespace` array, and
+  optional `sample_rows` (default 20, maximum 100) and `columns` (up to 50 names).
+  The response includes `rows_sampled`, `truncated`, and per-column counts.
+  [Databricks](#databricks-sql) requires approval for each request.
 
 ### Object-store browsing
 
@@ -298,8 +325,8 @@ limits in [Configuration](./configuration.md).
 
 ### Row previews
 
-Opening **Preview** runs no query. Loading rows creates an audit event on success.
-The hub does not cache preview results.
+Opening **Preview** or **Profile** runs no query. Each successful sample
+read creates an `integration.preview` audit event. The hub does not cache samples.
 
 Trino, ClickHouse, and [Databricks SQL warehouses](#databricks-sql) run bounded
 queries through their HTTP APIs. For integrations that supply a preview program,
@@ -381,8 +408,9 @@ the sandbox image's runtime dependencies. Missing or incompatible image dependen
 fail that preview request.
 
 Each preview receives the selected integration configuration and applicable WIF
-credentials. Concurrency limits and deadlines bound resource use. The hub
-destroys the sandbox after the request, including after a failure.
+credentials. The hub limits concurrency and removes the sandbox on completion,
+failure, or cancellation. If startup finishes after cancellation or timeout,
+the hub retries cleanup.
 
 ### Run SQL
 
@@ -1154,10 +1182,11 @@ the configured catalog and schema, or lists one catalog if no default is set.
 A default schema requires a catalog. An empty listing passes. The test does
 not check SQL permissions.
 
-In full mode, `/sql/1.0/warehouses/<id>` enables previews of managed and
-external base tables that Unity Catalog can identify. **Accept costs and load
-preview** requests up to 20 rows. If you’re offline, reconnect and click again.
-Each request can start a stopped warehouse and incur charges, even on timeout.
+In full mode, `/sql/1.0/warehouses/<id>` enables previews and profiles for
+managed and external base tables that Unity Catalog can identify. Each request
+can start a stopped warehouse and incur charges, even on timeout. Accept costs
+on each click or set `allow_warehouse_cost: true` on each approved API request.
+If you’re offline, reconnect and click again.
 
 The API caps results at 100 rows and 16 KiB. The hub requests statement
 cancellation after 15 seconds. This does not stop the warehouse or cap bytes
