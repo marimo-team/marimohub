@@ -96,6 +96,37 @@ describe('Integrations routes', () => {
 		);
 	}
 
+	it('keeps chat usable when a single-skill restore conflicts with another integration', async () => {
+		const pid = ProjectId.parse(await createProject());
+		const skills = [{ name: 'report', content: 'Original' }];
+		const team = await createTeam(pid, skills);
+		const base = `/projects/${pid}/integrations`;
+		const path = `${base}/${team.id}`;
+		const current = await request('PATCH', path, { config: { instructions: 'Private' } });
+		await expectOk(current);
+		const replacement = { name: 'report', content: 'Replacement' };
+		await expectOk(
+			await request('POST', base, {
+				kind: 'agent_context',
+				name: 'peer',
+				config: { skills: [replacement] },
+			}),
+			201,
+		);
+
+		const restored = await request(
+			'PATCH',
+			path,
+			{ config: { instructions: 'Private', skills }, change_note: 'Restored skill from v1' },
+			{ 'if-match': current.headers.get('etag')! },
+		);
+		const { integrations } = integrationsDeps(bucket);
+		await expect(integrations.resolveAgentContext(pid)).resolves.toMatchObject({
+			skills: [replacement],
+		});
+		await expectError(restored, 422, 'VALIDATION_ERROR');
+	});
+
 	it('pages through deleted skill names without returning bundles', async () => {
 		const pid = await createProject();
 		const skills = [{ name: 'report', content: 'Original' }];

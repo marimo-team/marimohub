@@ -369,6 +369,41 @@ it('keeps the notebook chosen by the user while chat is opening a newly launched
 	}
 });
 
+it('includes the newest unresolved write in inference after two interrupted turns', async () => {
+	const { input, model } = await contextFixture();
+	const { deps, pid, cid } = input;
+	const service = new ConversationService(deps.bucket);
+	await service.send(pid, ACTOR, cid, 'Create reports', async (_messages, turn) => {
+		for (let i = 0; i < CHAT_LIMITS.toolCallsPerTurn; i++) {
+			const call = { id: String(i), name: 'create_notebook' };
+			await turn.checkpoint({ ...call, type: 'tool_started' });
+			await turn.checkpoint({
+				...call,
+				type: 'tool_completed',
+				result: 'Lost reply',
+				outcome: 'uncertain',
+			});
+		}
+		return [{ type: 'text', text: 'Check the notebooks.' }];
+	});
+	await expect(
+		service.resume(
+			pid,
+			ACTOR,
+			cid,
+			async (_messages, turn) => {
+				await turn.checkpoint({ type: 'tool_started', name: 'run_job', id: 'job' });
+				throw new Error('Interrupted');
+			},
+			{ acknowledgeUncertain: true },
+		),
+	).rejects.toThrow('Interrupted');
+	const latest = (await service.get(pid, ACTOR, cid)).continuation!.unresolved_calls.at(-1)!;
+	expect(latest.name).toBe('run_job');
+	await executeTurn({ ...input, resume: true, acknowledgeUncertain: true });
+	expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain(latest.id);
+});
+
 it('does not leave a live stream when authorization expires while staging attachments', async () => {
 	const { input, model } = await contextFixture();
 	const expires = Date.now() + 60_000;

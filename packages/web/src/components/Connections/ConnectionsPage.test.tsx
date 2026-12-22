@@ -463,6 +463,27 @@ it.each([422, 500])(
 	},
 );
 
+it('rejects contradictory inheritance when a local override is renamed between inventory pages', async () => {
+	const first = { ...org, projects: [project('a')] };
+	const { user } = setup({
+		pages: [[first], [local]],
+		editors: ['a'],
+	});
+	await screen.findByText(/^(Could not load connections\.|Inherited)$/, {
+		selector: ':not(option)',
+	});
+	expect(
+		screen.queryAllByRole('link', { name: 'Open Data' }).map((link) => link.getAttribute('href')),
+	).not.toContain('/projects/a/data/default');
+	expect(screen.queryByText('Inherited', { selector: 'span' })).toBeNull();
+	first.projects = [project('a', true)];
+	await user.click(screen.getByRole('button', { name: 'Retry' }));
+	expect(await screen.findByRole('link', { name: 'Open Data' })).toHaveAttribute(
+		'href',
+		'/projects/a/data/local',
+	);
+});
+
 it.each(['cycle', 'revocation', 'failure'])(
 	'discards earlier summaries after a pagination %s and retries from page one',
 	async (fault) => {

@@ -858,6 +858,41 @@ describe('ProjectIntegrationsStore', () => {
 		).toEqual({ url });
 	});
 
+	it('keeps a staged edit out of revision comparisons when a later edit publishes first', async () => {
+		const store = makeStore(bucket);
+		const other = makeStore(bucket);
+		const { id, updated_at } = await store.create(
+			pid,
+			{ kind: 'echo', name: 'prod', config: { token: 'first' } },
+			ACTOR,
+		);
+		const staged = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const saving = store.update(
+			pid,
+			id,
+			{ config: { greeting: 'unpublished', token: 'second' } },
+			ACTOR,
+			updated_at,
+			{
+				beforePublish: async () => {
+					staged.resolve();
+					await release.promise;
+					throw new ForbiddenError();
+				},
+			},
+		);
+		await staged.promise;
+		try {
+			const winner = await other.update(pid, id, { config: { token: 'third' } }, ACTOR);
+			expect(winner.current_version).toBe(3);
+			await expect(other.compareVersion(pid, id, 2)).rejects.toThrow(NotFoundError);
+		} finally {
+			release.resolve();
+			await expect(saving).rejects.toThrow(ForbiddenError);
+		}
+	});
+
 	it('fences a concurrent save after restore appends but before publishing', async () => {
 		const store = makeStore(bucket);
 		const { id } = await store.create(

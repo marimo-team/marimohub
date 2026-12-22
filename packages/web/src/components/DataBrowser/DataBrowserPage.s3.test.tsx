@@ -178,6 +178,28 @@ describe('S3 file queries', () => {
 		expect(localStorage.getItem(storageKey)).toBe(draft);
 	});
 
+	it('keeps the next SQL instruction typed while an earlier request is running', async () => {
+		const user = setupUser();
+		const late = deferred<Response>();
+		const generateFileSql = vi.fn(() => late.promise);
+		setup(detail, { ...s3, aiQueryEnabled: true, generateFileSql });
+		await user.click(await button('Open in SQL'));
+		const editor = await waitForSqlEditor();
+		await user.click(await button('Inspect columns'));
+		const instruction = await screen.findByLabelText('AI SQL instruction');
+		await user.type(instruction, 'Count rows');
+		await user.click(await button('Apply SQL'));
+		await waitFor(() => expect(generateFileSql).toHaveBeenCalledOnce());
+		await user.clear(instruction);
+		await user.type(instruction, 'Group by month');
+		expect(instruction).toHaveValue('Group by month');
+
+		late.resolve(Response.json({ success: true, data: { sql: 'SELECT 7' } }));
+		await button('Apply SQL');
+		expect(editor).toHaveTextContent('SELECT 7');
+		expect(instruction).toHaveValue('Group by month');
+	});
+
 	it('drops a late AI answer after switching files even when the draft is unchanged', async () => {
 		const user = setupUser();
 		const late = deferred<Response>();

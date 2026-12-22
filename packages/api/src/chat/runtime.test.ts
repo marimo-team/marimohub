@@ -696,6 +696,38 @@ it('preserves an uncertain mutation when a read reuses the adapter call ID', asy
 	await expect(executeTurn({ ...input, resume: true })).rejects.toThrow(/acknowledge/);
 });
 
+it('keeps both tool results in the transcript when a later step reuses a skill call ID', async () => {
+	const input = await fixture(
+		{
+			capabilities: new Set(['skills']),
+			async run({ tools }, host) {
+				for (const [toolName, args] of [
+					['load_agent_skill', { name: 'audit' }],
+					['list_catalog', { q: 'sales' }],
+				] as const) {
+					const toolCallId = 'call-1';
+					host.emit({ type: 'start-step' });
+					host.emit({ type: 'tool-input-available', toolName, toolCallId, input: args });
+					const output = await tools[toolName].execute(args, toolCallId);
+					if (toolName === 'list_catalog') expect(output).toHaveProperty('projects');
+					host.emit({ type: 'tool-output-available', toolCallId, output });
+					host.emit({ type: 'finish-step' });
+				}
+				return answer(host, 'Done');
+			},
+		},
+		undefined,
+		[{ name: 'audit', directory: '/audit', content: 'Inspect totals.' }],
+	);
+	await executeTurn(input);
+	const { conversation } = await getConversation(input);
+	const tools = conversation.messages.at(-1)!.parts.filter((part) => part.type === 'dynamic-tool');
+	expect(tools).toMatchObject([
+		{ toolName: 'load_agent_skill', output: expect.stringContaining('Skill loaded') },
+		{ toolName: 'list_catalog', output: expect.stringContaining('projects') },
+	]);
+});
+
 it('does not drop a stale pin on selection-free resume', async () => {
 	const model = chatModel(textStream('Unpinned'));
 	const input = await fixture(undefined, model);

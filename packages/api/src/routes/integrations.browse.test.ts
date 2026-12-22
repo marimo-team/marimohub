@@ -696,6 +696,17 @@ describe('Data browser routes', () => {
 		expect(result.items).toContainEqual(expect.objectContaining({ table: 'orders' }));
 	});
 
+	it('retires other Databricks page sizes when a catalog refresh is denied', async () => {
+		const { manager, base, probe } = await databricksApi();
+		const url = `${base}/namespaces?limit=10`;
+		await expectOk(await manager('GET', url));
+		probe.fetch.mockResolvedValue({ ok: false, status: 403, json: async () => ({}) });
+
+		const denied = await manager('GET', `${base}/namespaces?limit=20&fresh=true`);
+		expect(denied.ok).toBe(false);
+		expect((await manager('GET', url)).status).toBe(denied.status);
+	});
+
 	it('keeps Databricks cluster paths metadata-only with a notebook snippet in full mode', async () => {
 		const { manager, base, probe, deps } = await databricksApi('/sql/protocolv1/o/123/cluster');
 		deps.dataBrowser.preview = true;
