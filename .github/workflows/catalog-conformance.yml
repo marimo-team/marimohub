@@ -40,7 +40,7 @@ jobs:
           docker run -d --name clickhouse -p 18123:8123 \
             -e CLICKHOUSE_SKIP_USER_SETUP=1 clickhouse/clickhouse-server:26.2 &
           clickhouse_pid=$!
-          docker compose -f scripts/dev-services/compose.yaml up -d
+          docker compose -f scripts/dev-services/compose.yaml up -d iceberg-seed
           set +e
           docker compose -f scripts/dev-services/compose.yaml wait iceberg-seed
           iceberg_seed_wait_status=$?
