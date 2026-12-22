@@ -103,29 +103,133 @@ it('posts independent protobuf batches with project-specific authentication and 
 	expect(traceIds.size).toBe(1);
 });
 
-it.each([401, 429, 503, 307, 200])(
-	'rejects export failure or partial success (%i)',
+async function exportWithReply(response: Response) {
+	using transport = vi.spyOn(globalThis, 'fetch').mockResolvedValue(response);
+	try {
+		await exportChatTrace(collector, batch);
+	} finally {
+		expect(transport).toHaveBeenCalledExactlyOnceWith(
+			collector.url,
+			expect.objectContaining({ redirect: 'error', signal: expect.any(AbortSignal) }),
+		);
+	}
+}
+
+const jsonHeaders = { 'content-type': 'application/json' };
+const protobufHeaders = { 'content-type': 'application/x-protobuf' };
+const httpFailure = /^OTLP export failed$/;
+const partialFailure = /^OTLP receiver reported partial success$/;
+const invalidReply = /^Invalid OTLP response$/;
+
+it.each([201, 202, 206, 307, 401, 422, 429, 503])(
+	'requires HTTP 200 for a JSON acknowledgement (got %i)',
 	async (status) => {
-		using transport = vi
-			.spyOn(globalThis, 'fetch')
-			.mockResolvedValue(new Response(new Uint8Array([10, 2, 8, 1]), { status }));
-		await expect(exportChatTrace(collector, batch)).rejects.toThrow();
-		expect(transport).toHaveBeenCalledWith(
-			'https://collector.example',
-			expect.objectContaining({
-				redirect: 'error',
-				signal: expect.any(AbortSignal),
-			}),
+		await expect(exportWithReply(Response.json({}, { status }))).rejects.toThrow(httpFailure);
+	},
+);
+
+it.each([202, 206])('rejects HTTP %i even without a response body', async (status) => {
+	await expect(exportWithReply(new Response(null, { status }))).rejects.toThrow(httpFailure);
+});
+
+it('requires HTTP 200 for a populated protobuf acknowledgement', async () => {
+	const response = new Response(new Uint8Array([10, 0]), { status: 201, headers: protobufHeaders });
+	await expect(exportWithReply(response)).rejects.toThrow(httpFailure);
+});
+
+it.each([undefined, protobufHeaders])(
+	'handles protobuf partial success with headers %j',
+	async (headers) => {
+		// partial_success { rejected_spans: 0, error_message: "hint" }
+		const warning = new Uint8Array([10, 8, 8, 0, 18, 4, 104, 105, 110, 116]);
+		await expect(exportWithReply(new Response(warning, { headers }))).resolves.toBeUndefined();
+		const rejected = new Uint8Array([10, 2, 8, 1]);
+		await expect(exportWithReply(new Response(rejected, { headers }))).rejects.toThrow(
+			partialFailure,
 		);
 	},
 );
 
-it('accepts a collector warning when every span was accepted', async () => {
-	// partial_success { rejected_spans: 0, error_message: "hint" }
-	const reply = new Uint8Array([10, 8, 8, 0, 18, 4, 104, 105, 110, 116]);
-	using transport = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(reply));
-	await expect(exportChatTrace(collector, batch)).resolves.toBeUndefined();
-	expect(transport).toHaveBeenCalledOnce();
+it.each([
+	['no body', () => new Response(null, { status: 204 })],
+	['empty 201 stream', () => new Response(new Uint8Array(), { status: 201 })],
+	['empty stream', () => new Response(new Uint8Array())],
+	['Weave JSON', () => Response.json({})],
+	['JSON at the byte limit', () => new Response('{}'.padEnd(64 * 1024), { headers: jsonHeaders })],
+] as const)('accepts a successful reply with %s', async (_name, response) => {
+	await expect(exportWithReply(response())).resolves.toBeUndefined();
+});
+
+it.each([
+	['application/x-protobuf', new Uint8Array([10, 2, 8])],
+	['application/json', new Uint8Array([10, 0])],
+	['application/problem+json', '{}'],
+	['text/html', new Uint8Array([10, 0])],
+] as const)('fails closed on an invalid or unsupported %s reply', async (contentType, reply) => {
+	const response = new Response(reply, { headers: { 'content-type': contentType } });
+	await expect(exportWithReply(response)).rejects.toThrow(invalidReply);
+});
+
+it.each([
+	{},
+	{ partialSuccess: null },
+	{ partialSuccess: {} },
+	{ partialSuccess: { rejectedSpans: null, errorMessage: null } },
+	{ partialSuccess: { errorMessage: 'hint' } },
+	{ partialSuccess: { rejectedSpans: 0 } },
+	{ partialSuccess: { rejectedSpans: '0', errorMessage: 'hint', extra: 'ok' } },
+	{ partialSuccess: {}, code: 0, message: 'OK' },
+	{ partialSuccess: {}, errors: [] },
+])('accepts an OTLP JSON acknowledgement %j', async (body) => {
+	const response = Response.json(body, {
+		headers: { 'content-type': 'Application/JSON; charset=utf-8' },
+	});
+	await expect(exportWithReply(response)).resolves.toBeUndefined();
+});
+
+it.each([1, '2', '9223372036854775807'])(
+	'rejects OTLP JSON reporting %j rejected spans',
+	async (rejectedSpans) => {
+		const response = Response.json({
+			partialSuccess: { rejectedSpans, errorMessage: 'private diagnostic', extra: 'ok' },
+		});
+		await expect(exportWithReply(response)).rejects.toThrow(partialFailure);
+	},
+);
+
+it.each([
+	'private diagnostic',
+	'   ',
+	'null',
+	'[]',
+	'{"error":"private diagnostic"}',
+	'{"extra":"ok"}',
+	'{"code":13,"message":"private diagnostic"}',
+	'{"partial_success":{"rejected_spans":1}}',
+	'{"partialSuccess":false}',
+	'{"partialSuccess":null,"partial_success":{"rejected_spans":1}}',
+	'{"partialSuccess":{"rejected_spans":1}}',
+	'{"partialSuccess":{"rejectedSpans":"bad","extra":"ok"}}',
+	'{"partialSuccess":{"errorMessage":42}}',
+])('rejects malformed OTLP JSON without exposing the reply (%s)', async (body) => {
+	await expect(exportWithReply(new Response(body, { headers: jsonHeaders }))).rejects.toThrow(
+		invalidReply,
+	);
+});
+
+it.each([-1, 0.5, '0x0', false, ''])(
+	'rejects malformed rejectedSpans %j',
+	async (rejectedSpans) => {
+		const response = Response.json({ partialSuccess: { rejectedSpans } });
+		await expect(exportWithReply(response)).rejects.toThrow(invalidReply);
+	},
+);
+
+it('rejects invalid UTF-8 even inside a JSON warning', async () => {
+	const body = Buffer.from('{"partialSuccess":{"errorMessage":"\u00ff"}}', 'latin1');
+	await expect(exportWithReply(new Response(body, { headers: jsonHeaders }))).rejects.toThrow(
+		invalidReply,
+	);
 });
 
 it.each(['stalled', 'oversized'] as const)(
@@ -138,11 +242,14 @@ it.each(['stalled', 'oversized'] as const)(
 		const body = new ReadableStream<Uint8Array>({
 			pull(controller) {
 				reading.resolve();
-				if (mode === 'oversized') controller.enqueue(new Uint8Array(64 * 1024 + 1));
+				if (mode === 'oversized')
+					controller.enqueue(new TextEncoder().encode('{}'.padEnd(64 * 1024 + 1)));
 			},
 			cancel: cancelled,
 		});
-		using transport = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body));
+		using transport = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValue(new Response(body, { headers: jsonHeaders }));
 		const failed = expect(exportChatTrace(collector, batch)).rejects.toThrow(
 			mode === 'oversized' ? /byte limit/ : /deadline/,
 		);

@@ -11,6 +11,40 @@ import {
 import type { ReadableSpan } from '@opentelemetry/sdk-trace-base';
 import { ProtobufTraceSerializer } from '@opentelemetry/otlp-transformer';
 import type { ApiDeps } from '@marimo-hub/api';
+import { z } from 'zod';
+
+const partialSuccess = z.object({
+	rejectedSpans: z.union([z.int().nonnegative(), z.string().regex(/^(0|[1-9]\d*)$/)]).nullish(),
+	errorMessage: z.string().nullish(),
+	// Don't silently discard a rejection as an unknown extension.
+	rejected_spans: z.never().optional(),
+});
+
+const jsonTraceResponse = z
+	.looseObject({ partialSuccess: partialSuccess.nullish(), partial_success: z.never().optional() })
+	.refine((reply) => Object.keys(reply).length === 0 || Object.hasOwn(reply, 'partialSuccess'));
+
+function rejectedSpans(reply: Uint8Array, contentType: string | null) {
+	const mediaType = contentType?.split(';', 1)[0].trim().toLowerCase();
+	try {
+		// Self-hosted Weave can acknowledge a protobuf request with JSON.
+		if (mediaType === 'application/json') {
+			const json = new TextDecoder('utf-8', { fatal: true }).decode(reply);
+			return Number(jsonTraceResponse.parse(JSON.parse(json)).partialSuccess?.rejectedSpans ?? 0);
+		}
+		if (
+			!mediaType ||
+			mediaType === 'application/x-protobuf' ||
+			mediaType === 'application/protobuf' ||
+			mediaType === 'application/octet-stream'
+		) {
+			return ProtobufTraceSerializer.deserializeResponse(reply)?.partialSuccess?.rejectedSpans ?? 0;
+		}
+	} catch {
+		// Parser errors can include private collector diagnostics.
+	}
+	throw new Error('Invalid OTLP response');
+}
 
 class TurnSpans extends NoopSpanProcessor {
 	readonly spans: ReadableSpan[] = [];
@@ -71,16 +105,18 @@ export const exportChatTrace: NonNullable<ApiDeps['exportChatTrace']> = async (
 			headers: { ...destination.headers, 'content-type': 'application/x-protobuf' },
 			body: new Uint8Array(bytes),
 		});
-		if (!response.ok) {
+		// Accepted and Partial Content don't confirm delivery, even with an empty body.
+		if (!response.ok || response.status === 202 || response.status === 206) {
 			void response.body?.cancel().catch(() => {});
 			throw new Error('OTLP export failed');
 		}
-		if (response.body) {
-			const reply = await readResponseBytes(response, 64 * 1024, signal);
-			const partial = ProtobufTraceSerializer.deserializeResponse(reply)?.partialSuccess;
-			// Collectors can send an advisory message even when they accepted every span.
-			if (partial?.rejectedSpans) throw new Error('OTLP receiver reported partial success');
-		}
+		if (!response.body) return;
+		const reply = await readResponseBytes(response, 64 * 1024, signal);
+		if (reply.length === 0) return;
+		if (response.status !== 200) throw new Error('OTLP export failed');
+		// Collectors can send an advisory message even when they accepted every span.
+		if (rejectedSpans(reply, response.headers.get('content-type')) !== 0)
+			throw new Error('OTLP receiver reported partial success');
 	} finally {
 		await provider.shutdown();
 	}
