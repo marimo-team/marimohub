@@ -87,6 +87,7 @@ describe('ChatPage', () => {
 		await screen.findByRole('button', { name: 'Preview cities.csv' });
 		await user.click(screen.getByRole('button', { name: 'Send message' }));
 		await screen.findByText('Live project answer');
+		expect(writes[0]?.body).toEqual({});
 		expect(writes[1]?.body).toEqual({
 			content: '',
 			attachments: [{ name: 'cities.csv', mediaType: 'text/csv', data: btoa('city,pop') }],

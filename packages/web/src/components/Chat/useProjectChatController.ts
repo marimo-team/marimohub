@@ -226,9 +226,7 @@ export function useProjectChatController(pid: string) {
 			return;
 		}
 		try {
-			const created = await create.mutateAsync(
-				message.text || attachments.map((file) => file.upload.name).join(', '),
-			);
+			const created = await create.mutateAsync(message.text || {});
 			if (!mounted.current || activeCid.current !== cid) return;
 			// The new conversation's session mounts on the next render; the queue
 			// delivers the message once it is ready.

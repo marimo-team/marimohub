@@ -1,9 +1,11 @@
+import type { SkillDraft } from '@marimo-hub/core/chat/skill-draft';
 import { useRef, useState } from 'react';
 import { PanelLeft, Plus, ShieldCheck } from 'lucide-react';
 import { Navigate, useParams } from 'react-router-dom';
 import { Button, ConfirmDialog } from '@/components/ui';
 import { PageTitle } from '@/components/ui/PageTitle';
 import { useRateMessage } from '@/api/conversations';
+import { canManageProject } from '@/lib/roles';
 import { ChatMessages } from './ChatMessages';
 import { ChatEmptyState } from './ChatEmptyState';
 import { ContinuationControls } from './ContinuationControls';
@@ -94,7 +96,7 @@ function DraftMessages({
 function ProjectChat({ pid }: { pid: string }) {
 	const c = useProjectChatController(pid);
 	const rate = useRateMessage(pid);
-	const [picker, setPicker] = useState<'mcp' | 'skills' | 'github'>();
+	const [picker, setPicker] = useState<'mcp' | 'skills' | 'github' | SkillDraft>();
 	const addContext = useRef<HTMLButtonElement>(null);
 	const closePicker = () => {
 		setPicker(undefined);
@@ -171,10 +173,11 @@ function ProjectChat({ pid }: { pid: string }) {
 					onChange={c.setMcpExcluded}
 				/>
 			)}
-			{picker === 'skills' && (
+			{(picker === 'skills' || typeof picker === 'object') && (
 				<SkillPicker
 					pid={pid}
 					transcript={c.transcript}
+					draft={typeof picker === 'object' ? picker : undefined}
 					onClose={closePicker}
 					onSelect={c.addSkill}
 					onSaved={c.skillsSaved}
@@ -281,6 +284,13 @@ function ProjectChat({ pid }: { pid: string }) {
 								>
 									<ChatMessages
 										messages={c.messages}
+										onSaveSkill={
+											!c.busy &&
+											c.capabilities?.integrations.available &&
+											canManageProject(c.project.your_role)
+												? setPicker
+												: undefined
+										}
 										onRate={
 											cid && c.capabilities?.chat.feedback !== false
 												? (mid, rating) => rate.mutate({ cid, mid, rating })

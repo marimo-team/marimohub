@@ -200,19 +200,35 @@ Choose **+ (Add context) → Skills**, open a result and select **Use skill**.
 Or type `/`, use the arrow keys and press Enter. Escape keeps the text.
 Select up to 16 skills per message. Click a chip to remove it.
 
-Project managers can choose **New skill**, [**Import skills**](./integrations.md#import-skills)
-or **Manage skills** in the picker. Choose an active project **Agent context**
-integration or create one with a name unused by any project or org integration.
-To edit a project skill, open it and select **Edit**. Org and deployment
-skills are read-only here.
+#### Save a workflow as a skill
 
-**Save skills** updates the project for the next chat turn and new sandboxes.
-The picker reopens with your draft and files intact. Choose **Use** to add
-a new or edited skill without sending.
+Project managers can choose **Save as skill** on an answer to draft from its
+final text, or ask “Draft a skill from the steps we used to compare forecasts.”
+Choose **Review draft** to open a suggestion, or **Decline** to set it aside.
+You can reopen a declined draft. Saving adds one skill and leaves existing
+skills, bundled files and shared integration settings unchanged.
+
+1. Check similar skills and choose an active project **Agent context** integration
+   or create one. Use a unique skill name. A matching name never replaces a skill.
+2. Check the name, description and Markdown. Automatic checks can miss private
+   details or omit useful steps. Remove credentials, personal data and references
+   to specific files or chats. Rewrite missing steps in general terms.
+   Detected credential assignments block saving.
+3. Confirm your review and choose **Save skills** to share with everyone in the
+   project. Chat checks manager access again. **Cancel** leaves the project unchanged.
+4. Choose **Use** to add the saved skill to your next message without sending it.
+
+#### Manage skills
+
+Managers can also choose **New skill**, [**Import skills**](./integrations.md#import-skills)
+or **Manage skills** in the picker. To edit a project skill, open it and select
+**Edit**. Changes apply to the next chat turn and new sandboxes.
 
 Saving changes the revision of every skill in the integration. Chat refreshes
 unchanged selections from the version you opened. Changes to supporting files
 count as edits. Remove or reselect flagged skills before sending.
+
+#### Selected and loaded skills
 
 **Requested** shows your selections. **Loaded** includes skills the assistant
 discovered on its own. **Recently used** lists up to three loaded skills.
@@ -230,6 +246,8 @@ resending.
 If the instructions exceed the context limit, send a new message with fewer
 skills. Chat keeps rejected requests in the transcript and excludes them from
 unrelated follow-ups.
+
+#### Skill access and discovery
 
 Each turn combines [project and org skills](./surfaces.md#shared-instructions-and-skills)
 with [deployment skills](#ship-deployment-skills-with-your-images). The model sees
@@ -266,7 +284,9 @@ The catalog’s `runtime_warnings` flag assets that require a sandbox and
 imported scripts that cannot run. A `script_execution` requirement grants
 no permission.
 
-Chat can propose changes to existing project skills with `access.chat_writable`.
+#### Review an assistant edit
+
+When `access.chat_writable` is true, ask Chat to update an existing project skill.
 The `propose_skill_update` tool requires an [opted-in integration](./integrations.md#chat-updates)
 and permission to read and manage it. Org and deployment skills are read-only in Chat.
 

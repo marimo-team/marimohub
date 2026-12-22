@@ -38,24 +38,31 @@ export function skillUpdateDescription(skills: readonly IntegrationSkill[]) {
 	].join(' ');
 }
 
-export async function skillUpdateDefinition(
+export async function skillToolDefinitions(
 	deps: ResolvedApiDeps,
 	principal: AuthenticatedPrincipal,
 	project: Project,
 	skills: readonly IntegrationSkill[] = [],
 ) {
-	const description = skillUpdateDescription(skills);
-	if (!description) return;
+	if (!deps.integrations) return {};
 	for (const action of ['integration.read', 'integration.manage'] as const) {
 		const access = await authorizationService(deps).authorize(principal, action, {
 			kind: 'project',
 			project,
 		});
-		if (!access.allowed) return;
+		if (!access.allowed) return {};
 	}
+	const description = skillUpdateDescription(skills);
 	return {
-		description,
-		inputSchema: z.toJSONSchema(proposeSkillUpdateTool.inputSchema, { target: 'openapi-3.0' }),
+		canDraftSkill: true,
+		skillUpdate: description
+			? {
+					description,
+					inputSchema: z.toJSONSchema(proposeSkillUpdateTool.inputSchema, {
+						target: 'openapi-3.0',
+					}),
+				}
+			: undefined,
 	};
 }
 

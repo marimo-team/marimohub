@@ -253,6 +253,16 @@ describe('ConversationService', () => {
 		},
 	);
 
+	it('does not copy attachment names into automatic titles or summaries', async () => {
+		const service = new ConversationService(new MemoryBucket());
+		const { id } = await service.create(pid, alice);
+		const file = { name: 'Ada-private-payroll.csv', mediaType: 'text/csv' as const, data: 'YQ==' };
+		const saved = await service.send(pid, alice, id, '', answer('Done'), { attachments: [file] });
+		expect(saved.messages[0].metadata.attachments?.[0].name).toBe(file.name);
+		expect(saved.title).not.toContain('payroll');
+		expect(JSON.stringify(await service.list(pid, alice))).not.toContain('payroll');
+	});
+
 	it('titles a conversation from its first message and summarizes it in listings', async () => {
 		const service = new ConversationService(new MemoryBucket());
 		const created = await service.create(pid, alice);

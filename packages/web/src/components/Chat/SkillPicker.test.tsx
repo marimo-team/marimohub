@@ -616,6 +616,7 @@ const button = (name: string) => screen.findByRole('button', { name });
 
 function managementSetup(
 	options: {
+		messages?: unknown[];
 		role?: string;
 		save?: () => Response | Promise<Response>;
 		afterSave?: () => Response;
@@ -645,6 +646,9 @@ function managementSetup(
 	const world = setup({
 		route: saved,
 		projectRole: () => role,
+		detailResponse: options.messages
+			? () => jsonOk({ conversation: { ...record, messages: options.messages } })
+			: undefined,
 		skillResponse: (path) =>
 			path.endsWith('/chat-skills')
 				? requests.length > 0
@@ -1146,3 +1150,268 @@ it.each(['changed', 'removed', 'older pin'] as const)(
 		expect(await button('Send message')).toBeEnabled();
 	},
 );
+
+const workflow = {
+	id: 'reply',
+	role: 'assistant',
+	metadata: { created_at: record.created_at },
+	parts: [
+		{ type: 'text', text: 'Private intermediate notes' },
+		{
+			type: 'dynamic-tool',
+			toolName: 'read_file',
+			toolCallId: 'read',
+			state: 'output-available',
+			input: 'private.csv',
+			output: 'customer records',
+		},
+		{
+			type: 'text',
+			text: '# Compare sales forecasts\n1. Normalize monthly totals.\n2. Email ada@example.org\n3. Use api_key=private-key-value\n4. Read attached sales.csv\n5. Report the variance.',
+		},
+	],
+};
+
+async function openWorkflow(user: ReturnType<typeof setupUser>) {
+	await user.click(await button('Save as skill'));
+	await user.click(await button('team'));
+	return screen.findByLabelText('Skill name');
+}
+
+it('reviews just the answer, flags omissions, and saves a distinct edited skill for immediate use', async () => {
+	const { user, requests, writes } = managementSetup({
+		messages: [workflow],
+		catalog: [skills[4]],
+	});
+	const name = await openWorkflow(user);
+	await screen.findByText(/Similar skills: \/skill-4/);
+	expect(name).toHaveValue('compare-sales-forecasts');
+	const editor = screen.getByLabelText('SKILL.md');
+	expect(editor).toHaveValue(
+		'---\nname: "compare-sales-forecasts"\ndescription: "Compare sales forecasts"\n---\n\n1. Normalize monthly totals.\n2. Report the variance.',
+	);
+	await screen.findByText(/personal data, possible credentials, chat-specific references/);
+	const review = screen.getByRole('checkbox', { name: /I reviewed/ });
+	expect(await button('Save skills')).toBeDisabled();
+	await user.click(review);
+	fireEvent.change(name, { target: { value: 'guide' } });
+	expect(review).not.toBeChecked();
+	await user.click(review);
+	expect(requests).toEqual([]);
+	await user.click(await button('Save skills'));
+	await user.click(await button('Use guide'));
+	expect(requests).toHaveLength(1);
+	expect(await requests[0].json()).toMatchObject({
+		config: {
+			...config,
+			skills: [
+				...config.skills,
+				{ name: 'guide', content: expect.stringContaining('name: "guide"') },
+			],
+		},
+	});
+	expect(writes).toEqual([]);
+});
+
+it.each([true, false])(
+	'appends a suggestion without changing bundled skills or shared settings (opt-in %s)',
+	async (enabled) => {
+		const detail = {
+			...config,
+			allow_skill_updates_from_chat: enabled,
+			skills: [bundledSkill],
+			opencode_json: '{"model":"shared"}',
+			claude_settings_json: '{"env":{"REGION":"east"}}',
+		};
+		const { user, requests } = managementSetup({ messages: [workflow], detail });
+		await openWorkflow(user);
+		expect(screen.queryByRole('button', { name: 'All skills' })).toBeNull();
+		expect(screen.queryByRole('checkbox', { name: /Allow skill updates/ })).toBeNull();
+		await user.click(screen.getByRole('checkbox', { name: /I reviewed/ }));
+		await user.click(await button('Save skills'));
+		await waitFor(() => expect(requests).toHaveLength(1));
+		expect(await requests[0].json()).toHaveProperty('config', {
+			...detail,
+			skills: [bundledSkill, expect.objectContaining({ name: 'compare-sales-forecasts' })],
+		});
+	},
+);
+
+it('allows declining and reopening a chat draft, then cancelling without updating a namesake', async () => {
+	const proposal = {
+		name: 'skill-0',
+		description: 'Review results',
+		steps: ['Check the total.'],
+		omitted: [],
+	};
+	const { user, requests, writes } = managementSetup({
+		messages: [
+			{
+				...workflow,
+				parts: [
+					{
+						type: 'dynamic-tool',
+						toolName: 'draft_skill',
+						toolCallId: 'draft',
+						state: 'output-available',
+						input: '{}',
+						output: JSON.stringify(proposal),
+					},
+				],
+			},
+		],
+	});
+	await user.click(await button('Decline'));
+	await screen.findByText(/Draft declined/);
+	await user.click(await button('Reopen draft'));
+	await user.click(await button('team'));
+	expect(await screen.findByLabelText('Skill name')).toHaveValue('skill-0');
+	await screen.findByText('Another skill already uses this name.');
+	expect(screen.queryByRole('button', { name: 'All skills' })).toBeNull();
+	await user.click(await button('Cancel'));
+	await user.click(await button('Discard changes'));
+	await button('Review draft');
+	expect(requests).toEqual([]);
+	expect(writes).toEqual([]);
+});
+
+it('keeps the reviewed draft local when manager access is lost', async () => {
+	const { user, requests, revoke } = managementSetup({ messages: [workflow] });
+	await openWorkflow(user);
+	await user.click(screen.getByRole('checkbox', { name: /I reviewed/ }));
+	revoke();
+	await user.click(await button('Save skills'));
+	await screen.findByText(/Could not confirm permission/);
+	expect(requests).toEqual([]);
+});
+
+it('requires usable instructions after filtering and renewed review after editing a new destination', async () => {
+	const { user, requests, writes } = managementSetup({
+		entries: [],
+		messages: [
+			{
+				...workflow,
+				parts: [{ type: 'text', text: 'Email ada@example.org about attached private.csv' }],
+			},
+		],
+	});
+	await user.click(await button('Save as skill'));
+	const destination = await screen.findByLabelText('Integration name');
+	fireEvent.change(destination, { target: { value: 'team' } });
+	const editor = await screen.findByLabelText('SKILL.md');
+	const review = screen.getByRole('checkbox', { name: /I reviewed/ });
+	await user.click(review);
+	expect(await button('Save skills')).toBeDisabled();
+	await screen.findByText(/Add reusable steps/);
+	const content = '---\nname: guide\ndescription: Check reports\n---\n\n1. Compare totals.';
+	fireEvent.change(screen.getByLabelText('Skill name'), { target: { value: 'guide' } });
+	fireEvent.change(editor, { target: { value: `${content}\n2. Use api_key=private-sample` } });
+	await user.click(review);
+	expect(await button('Save skills')).toBeDisabled();
+	fireEvent.change(editor, { target: { value: content } });
+	expect(review).not.toBeChecked();
+	await user.click(review);
+	fireEvent.change(destination, { target: { value: 'guides' } });
+	expect(review).not.toBeChecked();
+	await user.click(review);
+	await user.click(destination);
+	await user.keyboard('{Enter}');
+	expect(requests).toEqual([]);
+	await user.click(await button('Save skills'));
+	await button('Use guide');
+	expect(requests).toHaveLength(1);
+	expect(requests[0].method).toBe('POST');
+	const body = await requests[0].json();
+	expect(body).toMatchObject({ name: 'guides', config: { skills: [{ name: 'guide', content }] } });
+	expect(body).not.toHaveProperty('config.allow_skill_updates_from_chat', true);
+	expect(writes).toEqual([]);
+});
+
+it('rejects a stale save without retrying or discarding the edited draft', async () => {
+	const { user, requests, writes } = managementSetup({
+		messages: [workflow],
+		save: () => jsonError('PRECONDITION_FAILED', 'Private diagnostics', 412),
+	});
+	const name = await openWorkflow(user);
+	fireEvent.change(name, { target: { value: 'monthly-sales' } });
+	await user.click(screen.getByRole('checkbox', { name: /I reviewed/ }));
+	await user.click(await button('Save skills'));
+	await screen.findByText(/This integration changed while/);
+	expect(name).toHaveValue('monthly-sales');
+	expect(await button('Save skills')).toBeDisabled();
+	expect(screen.queryByText(/Private diagnostics/)).toBeNull();
+	expect(requests).toHaveLength(1);
+	expect(writes).toEqual([]);
+});
+
+it('keeps every duplicate-name summary link on the appended skill and preserves the original bundle', async () => {
+	const original = {
+		...config.skills[0],
+		files: [{ path: 'references/guide.md', base64: btoa('Original reference') }],
+	};
+	const { user, requests } = managementSetup({
+		messages: [workflow],
+		detail: { ...config, skills: [original] },
+	});
+	const name = await openWorkflow(user);
+	fireEvent.change(name, { target: { value: original.name } });
+	const generated = screen.getByLabelText<HTMLTextAreaElement>('SKILL.md').value;
+	const review = screen.getByRole('checkbox', { name: /I reviewed/ });
+	await user.click(review);
+	await user.click(await button('Save skills'));
+	const links = await screen.findAllByRole('button', {
+		name: /Another skill already uses this name/,
+	});
+	expect(links).toHaveLength(2);
+	for (const link of links) {
+		await user.click(link);
+		expect(screen.getByLabelText('SKILL.md')).toHaveValue(generated);
+	}
+	expect(requests).toEqual([]);
+	fireEvent.change(screen.getByLabelText('Skill name'), { target: { value: 'guide' } });
+	await user.click(review);
+	await user.click(await button('Save skills'));
+	await button('Use guide');
+	expect(requests).toHaveLength(1);
+	expect(await requests[0].json()).toMatchObject({
+		config: {
+			skills: [
+				original,
+				{ name: 'guide', content: expect.stringContaining('Normalize monthly totals.') },
+			],
+		},
+	});
+});
+
+it('allows reviewed token analysis but blocks an assigned token after editing', async () => {
+	const { user, requests } = managementSetup({
+		messages: [
+			{
+				...workflow,
+				parts: [
+					{
+						type: 'text',
+						text: '# Token analysis\n1. Count tokens per sentence\n2. Plot token frequency',
+					},
+				],
+			},
+		],
+	});
+	const name = await openWorkflow(user);
+	const editor = screen.getByLabelText('SKILL.md');
+	expect(name).toHaveValue('token-analysis');
+	const content =
+		'---\nname: "token-analysis"\ndescription: "Token analysis"\n---\n\n1. Count tokens per sentence\n2. Plot token frequency';
+	expect(editor).toHaveValue(content);
+	const review = screen.getByRole('checkbox', { name: /I reviewed/ });
+	fireEvent.change(editor, { target: { value: `${content}\nToken:\nLemonPoppy!` } });
+	await user.click(review);
+	expect(await button('Save skills')).toBeDisabled();
+	fireEvent.change(editor, { target: { value: content } });
+	await user.click(review);
+	await user.click(await button('Save skills'));
+	await waitFor(() => expect(requests).toHaveLength(1));
+	expect(await requests[0].json()).toMatchObject({
+		config: { skills: [...config.skills, { name: 'token-analysis', content }] },
+	});
+});

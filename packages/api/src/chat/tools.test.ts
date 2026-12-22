@@ -302,6 +302,7 @@ describe('chat tool session', () => {
 				await tools.read_repository_file.execute({ index: -1, path: 'bad' }, String(i));
 			results.push(await tools.load_agent_skill.execute({ name: 'guide', path }, 'reference'));
 			results.push(await tools.propose_skill_update.execute({}, 'update'));
+			results.push(await tools.draft_skill.execute({}, 'draft'));
 			results.push(await tools.read_repository_file.execute({ index: 0, path: 'app.py' }, 'file'));
 			results.push(
 				await tools.list_repository_files.execute({ index: 0, path: '', page: 1 }, 'list'),
@@ -316,7 +317,7 @@ describe('chat tool session', () => {
 		});
 		expect(await stream.text()).not.toContain('Private rules');
 		const limit = { code: 'TOOL_LIMIT' };
-		expect(results).toMatchObject(['Private rules', limit, limit, limit]);
+		expect(results).toMatchObject(['Private rules', limit, limit, limit, limit]);
 	});
 
 	it('shows exactly the MCP tools inference can use at the catalog limit with and without a pin', async () => {
@@ -343,10 +344,9 @@ describe('chat tool session', () => {
 			const advertised = servers.flatMap((server) =>
 				server.tools.map((tool) => `mcp__${server.name}__${tool}`),
 			);
-			await expectOk(
-				await request('POST', `${conversation}/messages`, { content: 'Help' }),
-				'conversations.send',
-			);
+			const stream = await request('POST', `${conversation}/stream`, { content: 'Help' });
+			expect(stream.status).toBe(200);
+			await stream.text();
 			const names = model.doStreamCalls.at(-1)!.tools!.map((t) => t.name);
 			expect(names).toHaveLength(128);
 			expect(names.includes('list_repository_files')).toBe(pinned);
@@ -457,11 +457,21 @@ describe('chat tool session', () => {
 		'matches new and saved MCP catalogs to the 128-tool streaming limit with %s',
 		async (mode) => {
 			const bundled = mode !== 'no skills';
+			const canDraft = mode !== 'reader token';
 			const pinned = mode === 'pinned review';
 			const writable = mode === 'review enabled' || pinned;
 			const reference = { name: 'forecast', path: 'references/metrics.md' };
 			const model = chatModel(
 				...(bundled ? [toolCallStream('load_agent_skill', reference)] : []),
+				...(pinned
+					? [
+							toolCallStream('draft_skill', {
+								name: 'analyze-variance',
+								description: 'Summarize deviations',
+								steps: ['Compare totals.'],
+							}),
+						]
+					: []),
 				textStream('Done'),
 				textStream('Follow-up'),
 			);
@@ -528,7 +538,8 @@ describe('chat tool session', () => {
 			const conversation = `${base}/conversations/${cid}`;
 			const stream = await request('POST', `${conversation}/stream`, { content: 'Help' });
 			expect(stream.status).toBe(200);
-			await stream.text();
+			const chunks = await stream.text();
+			if (pinned) expect(chunks).toContain('analyze-variance');
 			if (bundled)
 				expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('Revenue after refunds');
 			for (const call of model.doStreamCalls) {
@@ -536,6 +547,7 @@ describe('chat tool session', () => {
 				expect(tools).toHaveLength(128);
 				expect(tools).toContain('load_chat_attachment');
 				expect(tools.includes('load_agent_skill')).toBe(bundled);
+				expect(tools.includes('draft_skill')).toBe(canDraft);
 				expect(tools.includes('propose_skill_update')).toBe(writable);
 				const external = tools.filter((name) => name.startsWith('mcp__'));
 				expect(tools.includes('read_repository_file')).toBe(pinned);
@@ -551,9 +563,10 @@ describe('chat tool session', () => {
 			);
 			const tools = model.doStreamCalls.at(-1)!.tools!.map((tool) => tool.name);
 			expect(tools).toHaveLength(128);
+			expect(tools).not.toContain('draft_skill');
 			expect(tools).not.toContain('propose_skill_update');
 			expect(tools.filter((name) => name.startsWith('mcp__'))).toHaveLength(
-				saved.length + Number(writable),
+				saved.length + Number(writable) + Number(canDraft),
 			);
 		},
 	);

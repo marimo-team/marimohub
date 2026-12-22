@@ -1584,11 +1584,12 @@ for limits, naming rules, and file locations.
 
 ### Chat updates
 
-To let the assistant [propose skill updates in Chat](./ai.md#chat-skills),
-select **Allow skill updates from chat** on the project’s **Agent context**
-integration and save. The setting defaults to off, including on copies and
-overrides. Each proposal requires separate approval. Project managers can
-edit skills manually in Chat with this setting off.
+Enable **Allow skill updates from chat** on a project **Agent context**
+integration to let Chat propose edits to existing skills. A manager must
+[approve each diff](./ai.md#review-an-assistant-edit) separately.
+The setting defaults to off, including on copies and overrides. Managers can
+[save a workflow as a new skill](./ai.md#save-a-workflow-as-a-skill) or edit
+skills manually with it off.
 
 <!--@include: ./partials/integrations/agent_context.md-->
 

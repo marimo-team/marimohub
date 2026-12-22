@@ -40,6 +40,7 @@ function Management({
 	onClose,
 	onSaved,
 }: Props) {
+	const draft = intent.action === 'new' ? intent.draft : undefined;
 	const guard = useIntegrationGuard();
 	const integrations = useIntegrationsQuery({ pid });
 	const [saving, setSaving] = useState(false);
@@ -63,9 +64,15 @@ function Management({
 		<DialogModal title={title} isOpen isDismissable={!saving} width="form" onClose={cancel}>
 			<div className="space-y-4 text-sm">
 				<p className="text-muted-foreground">
-					These skills are shared with everyone in this project. Changes apply to Chat and agents in
-					new sandboxes.
+					Saving shares these skills with everyone in this project. They apply to the next chat turn
+					and new sandboxes.
 				</p>
+				{draft && draft.similar.length > 0 && (
+					<p className="rounded-md bg-muted px-3 py-2 text-xs wrap-anywhere">
+						Similar skills: {draft.similar.map((name) => `/${name}`).join(', ')}. Use a unique name
+						for a new skill.
+					</p>
+				)}
 				{target ? (
 					<>
 						{target !== 'new' && <p className="font-medium">Agent context · {target.name}</p>}

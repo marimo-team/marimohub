@@ -1,5 +1,8 @@
+import { prepareDraft } from '@marimo-hub/core/chat/skill-draft';
+import type { SkillDraft } from '@marimo-hub/core/chat/skill-draft';
 import { useId, useState } from 'react';
 import {
+	BookmarkPlus,
 	Check,
 	ChevronRight,
 	Copy,
@@ -9,11 +12,13 @@ import {
 	ThumbsDown,
 } from 'lucide-react';
 import type { ChatSkillPin, ChatRating, ChatUIMessage } from '@/api/conversations';
+import { Button } from '@/components/ui';
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
 import { formatAbsolute } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import { AttachmentPreview } from './AttachmentPreview';
 import { AssistantMessage } from './AssistantMessage';
+import { skillDraftSource } from './skillDraft';
 import { ToolActivity } from './ToolActivity';
 import { messageBlocks } from './toolActivityModel';
 import type { MessageBlock } from './toolActivityModel';
@@ -117,6 +122,7 @@ function AssistantReply({ message, ...activity }: ActivityProps & { message: Cha
 }
 
 type MessageActions = {
+	onSaveSkill?: (draft: SkillDraft) => void;
 	onReuse?: (text: string, skills?: ChatSkillPin[]) => void;
 	canReuse?: boolean;
 	onRate?: (mid: string, rating: ChatRating | null) => void;
@@ -124,6 +130,8 @@ type MessageActions = {
 };
 
 function Message({
+	attachmentNames,
+	onSaveSkill,
 	onRate,
 	ratingDisabled,
 	message,
@@ -133,10 +141,13 @@ function Message({
 }: ActivityProps &
 	MessageActions & {
 		message: ChatUIMessage;
+		attachmentNames: string[];
 	}) {
 	const { copied, copy } = useCopyToClipboard();
 	const text = messageText(message);
 	const user = message.role === 'user';
+	const [declined, setDeclined] = useState(false);
+	const { proposal, workflow } = onSaveSkill ? skillDraftSource(message, attachmentNames) : {};
 	const createdAt = message.metadata?.created_at;
 	const requested = message.metadata?.requested_skills;
 	const pins = user ? requested : message.metadata?.loaded_skills;
@@ -193,6 +204,27 @@ function Message({
 			) : (
 				<AssistantReply message={message} {...activity} />
 			)}
+			{proposal && onSaveSkill && !issue && (
+				<div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border p-3 text-sm">
+					<span className="mr-auto font-medium break-all">
+						{declined ? 'Draft declined' : 'Skill draft'} · {proposal.name}
+					</span>
+					{!declined && (
+						<Button size="sm" variant="ghost" onPress={() => setDeclined(true)}>
+							Decline
+						</Button>
+					)}
+					<Button
+						size="sm"
+						onPress={() => {
+							setDeclined(false);
+							onSaveSkill(proposal);
+						}}
+					>
+						{declined ? 'Reopen draft' : 'Review draft'}
+					</Button>
+				</div>
+			)}
 			{!issue && (text || (!user && onRate)) ? (
 				<div
 					className={cn(
@@ -242,6 +274,17 @@ function Message({
 							)}
 						</button>
 					)}
+					{onSaveSkill && workflow && (
+						<button
+							type="button"
+							aria-label="Save as skill"
+							title="Save as skill"
+							className={actionClass}
+							onClick={() => onSaveSkill(prepareDraft(workflow, attachmentNames))}
+						>
+							<BookmarkPlus className="size-3.5" aria-hidden />
+						</button>
+					)}
 					{user && onReuse ? (
 						<button
 							type="button"
@@ -269,10 +312,14 @@ export function ChatMessages({
 	MessageActions & {
 		messages: readonly ChatUIMessage[];
 	}) {
+	const attachmentNames = messages.flatMap(({ parts }) =>
+		parts.flatMap((part) => (part.type === 'file' && part.filename ? [part.filename] : [])),
+	);
 	return messages.map((message) => (
 		<Message
 			key={message.id}
 			message={message}
+			attachmentNames={attachmentNames}
 			onReuse={onReuse}
 			canReuse={canReuse}
 			{...activity}

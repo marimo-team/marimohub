@@ -1,3 +1,5 @@
+import { inspectSkill } from '@/components/Skills/frontmatter';
+import { draftWarnings } from '@marimo-hub/core/chat/skill-draft';
 import { asRecord } from '@marimo-hub/core/validation';
 import { INTEGRATION_NAME_RE, blocksIntegrationEditor } from './integrationEditorUtils';
 import { useIntegrationDirty } from './IntegrationEditorGuard';
@@ -28,7 +30,7 @@ import {
 	newSkill,
 	nextSkillName,
 } from '@/lib/agentSkills';
-import type { SavedSkills } from '@/lib/agentSkills';
+import type { SavedSkills, Skill } from '@/lib/agentSkills';
 import type { HistoryContext } from '@/components/Skills/SkillHistoryDialog';
 import { ApiRequestError } from '@/api/client';
 import { SqlReadinessChecklist } from './SqlReadinessChecklist';
@@ -51,7 +53,8 @@ function exportsAmbientEnv(schema: JsonSchemaNode, config: Record<string, unknow
 }
 
 export type SkillAction =
-	| { action: 'manage' | 'new' | 'import' }
+	| { action: 'manage' | 'import' }
+	| { action: 'new'; draft?: { skill: Skill; omitted: string[]; similar: string[] } }
 	| { action: 'edit'; integrationId: string; skillName: string; revision: string };
 
 interface EditorProps {
@@ -164,7 +167,6 @@ function EditorForm({
 }) {
 	const editing = entryId !== undefined;
 	const schema = kind.json_schema as JsonSchemaNode;
-	const initialOptIn = initialConfig.allow_skill_updates_from_chat;
 	const isAgentContext = kind.kind === 'agent_context';
 	const hints: UiHints = { ...kind.ui_hints };
 	if (isAgentContext) {
@@ -173,11 +175,16 @@ function EditorForm({
 		}
 	}
 	const [name, setName] = useState(initialName);
+	const draft = skillMode?.action === 'new' ? skillMode.draft : undefined;
+	const [reviewed, setReviewed] = useState(false);
 	const original = initialConfig.skills ?? [];
 	const savedSkills = isSkillList(original) ? original : undefined;
 	const [config, setConfig] = useState(() => {
 		if (skillMode?.action !== 'new' || !savedSkills) return initialConfig;
-		return { ...initialConfig, skills: [...savedSkills, newSkill(nextSkillName(savedSkills))] };
+		return {
+			...initialConfig,
+			skills: [...savedSkills, draft?.skill ?? newSkill(nextSkillName(savedSkills))],
+		};
 	});
 	const [accessError, setAccessError] = useState(false);
 	const skillList = config.skills ?? [];
@@ -204,8 +211,16 @@ function EditorForm({
 	const saveError = updateIntegration.error ?? createIntegration.error;
 	const conflict = saveError instanceof ApiRequestError && saveError.status === 412;
 	const message = saveErrorMessage(conflict, accessError, skillMode ? saveError : null);
+	const candidate = draft && skills?.at(-1);
+	const instructions = candidate && inspectSkill(candidate);
+	const warnings = candidate ? draftWarnings(`${candidate.name}\n${candidate.content}`) : [];
+	const hasCredentials = warnings.includes('possible credentials');
 	const saveDisabled =
-		conflict || checking || (!!skillMode && (!dirty || (!editing && !hasSkills)));
+		(draft &&
+			(!reviewed || !instructions?.body.trim() || !!instructions.warning || hasCredentials)) ||
+		conflict ||
+		checking ||
+		(!!skillMode && (!dirty || (!editing && !hasSkills)));
 	const checkAccess = async () => {
 		if (!skillMode) return;
 		const allowed = await skillMode.checkAccess();
@@ -260,6 +275,10 @@ function EditorForm({
 	const submit = async () => {
 		const body = prepareConfig({ requireName: true });
 		if (!body) return;
+		if (draft) {
+			if (!candidate || !savedSkills || skills?.length !== savedSkills.length + 1) return;
+			body.skills = [...savedSkills, candidate];
+		}
 		try {
 			if (skills && hasSkills) {
 				const peers = await checkOwners();
@@ -292,6 +311,12 @@ function EditorForm({
 		}
 	};
 
+	const save = () => {
+		if (isPending || saveDisabled) return;
+		setSaving(true);
+		void submit().finally(() => setSaving(false));
+	};
+
 	let initialIndex;
 	if (savedSkills) {
 		if (skillMode?.action === 'new') initialIndex = savedSkills.length;
@@ -304,6 +329,7 @@ function EditorForm({
 		<Suspense key="skills" fallback={<Skeleton className="h-24" />}>
 			<SkillsEditor
 				skills={skills}
+				createOnly={!!draft}
 				initialImport={skillMode?.action === 'import'}
 				initialIndex={initialIndex}
 				taken={taken}
@@ -323,7 +349,10 @@ function EditorForm({
 							}
 						: undefined
 				}
-				onChange={(next) => setConfig({ ...config, skills: next })}
+				onChange={(next) => {
+					setReviewed(false);
+					setConfig({ ...config, skills: next });
+				}}
 			/>
 		</Suspense>
 	);
@@ -334,9 +363,7 @@ function EditorForm({
 			className="flex flex-col gap-4"
 			onSubmit={(e) => {
 				e.preventDefault();
-				if (isPending || saveDisabled) return;
-				setSaving(true);
-				void submit().finally(() => setSaving(false));
+				if (!draft) save();
 			}}
 		>
 			<FormErrorSummary
@@ -353,52 +380,28 @@ function EditorForm({
 						label={skillMode ? 'Integration name' : 'Name'}
 						placeholder={skillMode ? 'project-skills' : 'prod'}
 						value={name}
-						onChange={setName}
+						onChange={(value) => {
+							setName(value);
+							setReviewed(false);
+						}}
 						error={errors.__name}
 					/>
 				</div>
 			)}
-			{kind.kind === 'iceberg_rest' && (
-				<IcebergReadiness scope={scope} schema={schema} config={config} />
-			)}
 			{skillMode ? (
 				skillEditor
 			) : (
-				<SchemaForm
-					schema={schema}
+				<IntegrationFields
+					scope={scope}
+					kind={kind}
+					initialOptIn={initialConfig.allow_skill_updates_from_chat}
+					skillEditor={skillEditor}
+					config={config}
+					setConfig={setConfig}
 					hints={hints}
-					value={config}
-					onChange={setConfig}
 					errors={errors}
 					editing={editing}
-					secretSources={kind.secret_sources}
-					customFields={
-						isAgentContext
-							? {
-									allow_skill_updates_from_chat: scope !== 'org' && (
-										<SkillUpdateOptIn
-											key="allow_skill_updates_from_chat"
-											checked={config.allow_skill_updates_from_chat === true}
-											onChange={(checked) =>
-												setConfig({
-													...config,
-													allow_skill_updates_from_chat:
-														checked === Boolean(initialOptIn) ? initialOptIn : checked,
-												})
-											}
-										/>
-									),
-									skills: skillEditor,
-								}
-							: undefined
-					}
 				/>
-			)}
-			{exportsAmbientEnv(schema, config) && (
-				<p className="text-sm text-muted-foreground">
-					If other connections export the same variables: {AMBIENT_ENV_CONFLICT_HELP}{' '}
-					{INTEGRATION_TEST_HELP}
-				</p>
 			)}
 			{checking &&
 				(owners.isError ? (
@@ -416,31 +419,191 @@ function EditorForm({
 					{message}
 				</p>
 			)}
-			<div className="flex justify-end gap-2 border-t pt-4">
-				{skillMode && (
-					<Button type="button" onPress={skillMode.onCancel}>
-						Cancel
-					</Button>
-				)}
-				{kind.supports_test && (
-					<TestConnectionButton
-						scope={scope}
-						kind={kind.kind}
-						entryId={entryId}
-						prepareConfig={prepareConfig}
-					/>
-				)}
-				<Button type="submit" variant="primary" isPending={isPending} isDisabled={saveDisabled}>
-					{isPending
-						? 'Saving…'
-						: skillMode
-							? 'Save skills'
-							: editing
-								? 'Save changes'
-								: 'Add integration'}
-				</Button>
-			</div>
+			{draft && (
+				<SkillDraftReview
+					omitted={draft.omitted}
+					hasBody={!!instructions?.body.trim()}
+					warnings={warnings}
+					reviewed={reviewed}
+					onReview={setReviewed}
+				/>
+			)}
+			<IntegrationActions
+				onCancel={skillMode?.onCancel}
+				scope={scope}
+				kind={kind}
+				entryId={entryId}
+				prepareConfig={prepareConfig}
+				saveDraft={draft ? save : undefined}
+				isPending={isPending}
+				saveDisabled={saveDisabled}
+			/>
 		</form>
+	);
+}
+
+function IntegrationActions({
+	onCancel,
+	scope,
+	kind,
+	entryId,
+	prepareConfig,
+	saveDraft,
+	isPending,
+	saveDisabled,
+}: {
+	onCancel?: () => void;
+	scope: IntegrationsScope;
+	kind: IntegrationKind;
+	entryId?: string;
+	prepareConfig: () => Record<string, unknown> | undefined;
+	saveDraft?: () => void;
+	isPending: boolean;
+	saveDisabled: boolean;
+}) {
+	return (
+		<div className="flex justify-end gap-2 border-t pt-4">
+			{onCancel && (
+				<Button type="button" onPress={onCancel}>
+					Cancel
+				</Button>
+			)}
+			{kind.supports_test && (
+				<TestConnectionButton
+					scope={scope}
+					kind={kind.kind}
+					entryId={entryId}
+					prepareConfig={prepareConfig}
+				/>
+			)}
+			<Button
+				type={saveDraft ? 'button' : 'submit'}
+				onPress={saveDraft}
+				variant="primary"
+				isPending={isPending}
+				isDisabled={saveDisabled}
+			>
+				{isPending
+					? 'Saving…'
+					: onCancel
+						? 'Save skills'
+						: entryId !== undefined
+							? 'Save changes'
+							: 'Add integration'}
+			</Button>
+		</div>
+	);
+}
+
+function IntegrationFields({
+	scope,
+	kind,
+	initialOptIn,
+	skillEditor,
+	config,
+	setConfig,
+	hints,
+	errors,
+	editing,
+}: {
+	scope: IntegrationsScope;
+	kind: IntegrationKind;
+	initialOptIn: unknown;
+	skillEditor: React.ReactNode;
+	config: Record<string, unknown>;
+	setConfig: (value: Record<string, unknown>) => void;
+	hints: UiHints;
+	errors: Record<string, string>;
+	editing: boolean;
+}) {
+	const schema = kind.json_schema as JsonSchemaNode;
+	return (
+		<>
+			{kind.kind === 'iceberg_rest' && (
+				<IcebergReadiness scope={scope} schema={schema} config={config} />
+			)}
+			<SchemaForm
+				schema={schema}
+				hints={hints}
+				value={config}
+				onChange={setConfig}
+				errors={errors}
+				editing={editing}
+				secretSources={kind.secret_sources}
+				customFields={
+					kind.kind === 'agent_context'
+						? {
+								allow_skill_updates_from_chat: scope !== 'org' && (
+									<SkillUpdateOptIn
+										key="allow_skill_updates_from_chat"
+										checked={config.allow_skill_updates_from_chat === true}
+										onChange={(checked) =>
+											setConfig({
+												...config,
+												allow_skill_updates_from_chat:
+													checked === Boolean(initialOptIn) ? initialOptIn : checked,
+											})
+										}
+									/>
+								),
+								skills: skillEditor,
+							}
+						: undefined
+				}
+			/>
+			{exportsAmbientEnv(schema, config) && (
+				<p className="text-sm text-muted-foreground">
+					If other connections export the same variables: {AMBIENT_ENV_CONFLICT_HELP}{' '}
+					{INTEGRATION_TEST_HELP}
+				</p>
+			)}
+		</>
+	);
+}
+
+function SkillDraftReview({
+	omitted,
+	hasBody,
+	warnings,
+	reviewed,
+	onReview,
+}: {
+	omitted: string[];
+	hasBody: boolean;
+	warnings: string[];
+	reviewed: boolean;
+	onReview: (value: boolean) => void;
+}) {
+	const reviewId = useId();
+	return (
+		<div className="space-y-2 text-sm">
+			{!hasBody && (
+				<p role="alert" className="text-destructive">
+					Add reusable steps to the Markdown body before saving.
+				</p>
+			)}
+			{omitted.length > 0 && (
+				<p className="text-amber-700 dark:text-amber-400">
+					Omitted from the draft: {omitted.join(', ')}. Check for missing steps.
+				</p>
+			)}
+			{warnings.length > 0 && (
+				<p role="alert" className="text-amber-700 dark:text-amber-400">
+					Check for {warnings.join(', ')}.
+					{warnings.includes('possible credentials') && ' Remove credentials to enable saving.'}
+				</p>
+			)}
+			<label className="flex items-start gap-2">
+				<input
+					className="mt-1"
+					aria-labelledby={reviewId}
+					type="checkbox"
+					checked={reviewed}
+					onChange={(event) => onReview(event.target.checked)}
+				/>
+				<span id={reviewId}>I reviewed the instructions and removed private details.</span>
+			</label>
+		</div>
 	);
 }
 

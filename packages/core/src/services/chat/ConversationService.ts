@@ -840,7 +840,7 @@ export class ConversationService {
 			...previous,
 			title:
 				previous.messages.length === 0 && (previous.auto_title ?? previous.title === DEFAULT_TITLE)
-					? text.slice(0, 120)
+					? content.trim().slice(0, 120) || 'Chat with attachments'
 					: previous.title,
 			auto_title: undefined,
 			updated_at: timestamp,

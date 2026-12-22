@@ -1654,8 +1654,9 @@ components:
               - content
             additionalProperties: false
         allow_skill_updates_from_chat:
-          description: Opt project skills into chat updates. Off by default. Every change
-            requires review.
+          description: Let Chat propose edits to existing project skills. Off by default.
+            Each edit needs one-time approval. Managers can draft new skills
+            with this off.
           type: boolean
         opencode_json:
           type: string
@@ -1722,8 +1723,9 @@ components:
               - content
             additionalProperties: false
         allow_skill_updates_from_chat:
-          description: Opt project skills into chat updates. Off by default. Every change
-            requires review.
+          description: Let Chat propose edits to existing project skills. Off by default.
+            Each edit needs one-time approval. Managers can draft new skills
+            with this off.
           type: boolean
         opencode_json:
           type: string

@@ -24,6 +24,7 @@ interface SkillsEditorProps {
 	history?: HistoryContext;
 	initialIndex?: number;
 	initialImport?: boolean;
+	createOnly?: boolean;
 	skills: readonly Skill[];
 	ref?: Ref<(index: number) => void>;
 	taken?: ReadonlyMap<string, string>;
@@ -38,9 +39,11 @@ export default function SkillsEditor({
 	history,
 	initialIndex,
 	initialImport = false,
+	createOnly,
 }: SkillsEditorProps) {
 	const [query, setQuery] = useState('');
-	const [selected, setSelected] = useState(initialIndex);
+	const [selection, setSelected] = useState(initialIndex);
+	const selected = createOnly ? initialIndex : selection;
 	const [returned, setReturned] = useState(false);
 	const [preview, setPreview] = useState(false);
 	const [removeTrigger, setRemoveTrigger] = useState<HTMLElement>();
@@ -90,30 +93,32 @@ export default function SkillsEditor({
 				className="space-y-3 rounded-lg border p-3"
 				key={selected}
 			>
-				<div className="flex flex-wrap items-center gap-1">
-					<Button type="button" size="sm" variant="ghost" onPress={back} autoFocus={!onChange}>
-						<ArrowLeft className="size-4" aria-hidden /> All skills
-					</Button>
-					{historyAction}
-					{onChange && (
-						<div className="ml-auto flex items-center gap-1">
-							<Button type="button" size="sm" isDisabled={full} onPress={() => add(skill)}>
-								<Copy className="size-3.5" aria-hidden /> Duplicate
-							</Button>
-							<IconButton
-								type="button"
-								tone="danger"
-								label="Remove skill"
-								tooltip="Remove skill"
-								onPress={({ target }) => {
-									if (target instanceof HTMLElement) setRemoveTrigger(target);
-								}}
-							>
-								<Trash2 className="size-4" aria-hidden />
-							</IconButton>
-						</div>
-					)}
-				</div>
+				{!createOnly && (
+					<div className="flex flex-wrap items-center gap-1">
+						<Button type="button" size="sm" variant="ghost" onPress={back} autoFocus={!onChange}>
+							<ArrowLeft className="size-4" aria-hidden /> All skills
+						</Button>
+						{historyAction}
+						{onChange && (
+							<div className="ml-auto flex items-center gap-1">
+								<Button type="button" size="sm" isDisabled={full} onPress={() => add(skill)}>
+									<Copy className="size-3.5" aria-hidden /> Duplicate
+								</Button>
+								<IconButton
+									type="button"
+									tone="danger"
+									label="Remove skill"
+									tooltip="Remove skill"
+									onPress={({ target }) => {
+										if (target instanceof HTMLElement) setRemoveTrigger(target);
+									}}
+								>
+									<Trash2 className="size-4" aria-hidden />
+								</IconButton>
+							</div>
+						)}
+					</div>
+				)}
 				{removeTrigger && onChange && (
 					<ConfirmSkillRemoval
 						name={skill.name}

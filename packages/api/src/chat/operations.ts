@@ -30,7 +30,7 @@ import {
 import type { ConversationOperationContext } from './access';
 import { registerLiveTurn, stopLiveTurn, subscribeLiveTurn } from './liveTurns';
 import { permissionBroker, permissionKey } from './permissions/broker';
-import { skillUpdateDefinition } from './permissions/skillReview';
+import { skillToolDefinitions } from './permissions/skillReview';
 import {
 	skillHistoryAccess,
 	filterSkillHistory,
@@ -135,14 +135,14 @@ export async function listChatMcpServers(input: ConversationOperationContext & {
 		);
 		const skills = resolveChatSkills(context?.skills, deps.deploymentSkills);
 		// The picker previews a streaming turn, which can request approval.
-		const update = await skillUpdateDefinition(deps, principal, project, context?.skills);
+		const skillTools = await skillToolDefinitions(deps, principal, project, context?.skills);
 		const { catalog } = await discoverChatServers(
 			deps,
 			pid,
 			principal,
 			signal,
 			session.definitions,
-			skillToolCount(skills, update !== undefined),
+			skillToolCount(skills, skillTools),
 			{ mode: 'browse', cid, supported },
 		);
 		const fresh = withRequestMemo(deps);
@@ -449,9 +449,9 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 							telemetry: trace,
 							conversationId: cid,
 							canPrompt: input.canPrompt ?? false,
-							skillUpdate: input.canPrompt
-								? await skillUpdateDefinition(deps, principal, project, agentContext?.skills)
-								: undefined,
+							...(input.canPrompt
+								? await skillToolDefinitions(deps, principal, project, agentContext?.skills)
+								: {}),
 							onNotebookCreated: async (notebookId) => {
 								const latest = await service.get(pid, principal.id, cid);
 								if (latest.working_notebook) return;

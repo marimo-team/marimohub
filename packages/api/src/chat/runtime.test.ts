@@ -1,5 +1,5 @@
 import { sha256Hex } from '@marimo-hub/core/sha256';
-import { defaultRegistry, ProjectId, ProjectIntegrationsStore } from '@marimo-hub/core';
+import { defaultRegistry, ProjectId, ProjectIntegrationsStore, UserId } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, DeploymentSkill } from '@marimo-hub/core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { CHAT_LIMITS, ChatPermissionStore, messageText } from '@marimo-hub/core/chat';
@@ -1181,4 +1181,165 @@ it('refreshes adapter selections, cache keys and reference reads together after 
 	expect(conversation.messages[1].metadata.loaded_skills).toEqual([
 		{ ...skills[0], revision: '3' },
 	]);
+});
+
+async function draftFixture(args: Record<string, unknown>, filename?: string) {
+	const model = chatModel(toolCallStream('draft_skill', args), textStream('Review the draft.'));
+	const input = await fixture(undefined, model);
+	const integrations = new ProjectIntegrationsStore({
+		bucket: input.deps.bucket,
+		registry: defaultRegistry(),
+	});
+	input.deps.integrations = integrations;
+	const { request } = createTestApi({ deps: input.deps });
+	const stream = async () => {
+		const response = await request(
+			'POST',
+			`/projects/${input.pid}/conversations/${input.cid}/stream`,
+			{
+				content: 'Draft a reusable skill',
+				attachments: filename
+					? [{ name: filename, mediaType: 'text/csv', data: 'YQ==' }]
+					: undefined,
+			},
+		);
+		expect(response.status).toBe(200);
+		const chunks = await response.text();
+		const { conversation } = await getConversation(input);
+		const part = conversation.messages.at(-1)?.parts.find((p) => p.type === 'dynamic-tool');
+		expect(part?.toolName).toBe('draft_skill');
+		expect(part?.input).toBe('{}');
+		return { chunks, conversation, output: JSON.parse(part?.output ?? 'null') };
+	};
+	return { input, model, integrations, stream };
+}
+
+it('drafts a workflow in inference without persisting raw arguments, granting updates or writing integrations', async () => {
+	const args = {
+		name: 'compare-sales',
+		description: 'Compare quarterly results',
+		steps: [
+			'Group totals by quarter.',
+			'Send to ada@example.org',
+			'Use password=private-value',
+			'Read attached private.csv',
+		],
+	};
+	const { model, integrations, stream } = await draftFixture(args);
+	const create = vi.spyOn(integrations, 'create');
+	const update = vi.spyOn(integrations, 'update');
+	const { chunks, conversation, output } = await stream();
+	expect(chunks).not.toMatch(/private-value|ada@example|private.csv/);
+	expect(output).toEqual({
+		...args,
+		steps: [args.steps[0]],
+		omitted: ['personal data', 'possible credentials', 'chat-specific references'],
+	});
+	expect(JSON.stringify(conversation)).not.toMatch(/private-value|ada@example|private.csv/);
+	expect(model.doStreamCalls[0].tools?.some((tool) => tool.name === 'propose_skill_update')).toBe(
+		false,
+	);
+	expect(create).not.toHaveBeenCalled();
+	expect(update).not.toHaveBeenCalled();
+});
+
+it('keeps the attachment stem out of draft titles, summaries and steps', async () => {
+	const { stream } = await draftFixture(
+		{
+			name: 'raven-payroll',
+			description: 'Compare Raven payroll',
+			steps: ['Read Raven payroll.', 'Compare totals.'],
+		},
+		'Raven_Payroll.csv',
+	);
+	const { chunks, output } = await stream();
+	expect(chunks).not.toMatch(/raven/i);
+	expect(output).toMatchObject({
+		name: 'compare-totals',
+		description: 'Compare totals.',
+		steps: ['Compare totals.'],
+	});
+});
+
+it('omits split credentials and attachment records from draft tool output and replay', async () => {
+	const { stream } = await draftFixture({
+		name: 'normalize-totals',
+		description: 'Normalize totals',
+		steps: [
+			'Password:',
+			'  LemonPoppy!',
+			'  MorePrivate!',
+			'First Name,Last Name,Region',
+			'Alice Smith,New York,East',
+			'Normalize totals.',
+		],
+	});
+	const { chunks, conversation, output } = await stream();
+	expect(output).toMatchObject({
+		steps: ['Normalize totals.'],
+		omitted: ['possible credentials', 'code or sample data'],
+	});
+	const sensitive = /lemonpoppy|moreprivate|smith|new york|last name/i;
+	expect(chunks).not.toMatch(sensitive);
+	expect(JSON.stringify(conversation)).not.toMatch(sensitive);
+});
+
+it('returns a reviewable draft for consecutive prose steps with commas', async () => {
+	const steps = [
+		'First, normalize the totals.',
+		'Next, compare each region.',
+		'Finally, summarize deviations.',
+	];
+	const { stream } = await draftFixture({
+		name: 'normalize-totals',
+		description: 'Normalize totals',
+		steps,
+	});
+	const { output } = await stream();
+	expect(output).toMatchObject({ steps, omitted: [] });
+});
+
+it.each([
+	['invalid schema', { description: 'Contact private@example.org', steps: [] }],
+	[
+		'only sensitive steps',
+		{ name: 'guide', description: 'Guide', steps: ['Read private@example.org'] },
+	],
+	[
+		'oversized preview',
+		{
+			name: 'guide',
+			description: 'Guide',
+			steps: Array.from({ length: 6 }, () => '"'.repeat(180)),
+		},
+	],
+] as const)('keeps rejected draft details out of the stream and replay for %s', async (_, args) => {
+	const { input, stream } = await draftFixture(args);
+	const { chunks, conversation, output } = await stream();
+	expect(chunks).not.toContain('private@example.org');
+	expect(JSON.stringify(conversation)).not.toContain('private@example.org');
+	expect(output).toMatchObject({ code: 'INVALID_DRAFT' });
+	expect(await listChatSkills(input)).toEqual({ skills: [] });
+});
+
+it('keeps the draft tool out of noninteractive turns and chats without management access', async () => {
+	const observed: boolean[] = [];
+	const { input } = await integrationFixture({
+		capabilities: new Set(['skills']),
+		async run({ tools }, host) {
+			observed.push('draft_skill' in tools);
+			return answer(host, 'Done');
+		},
+	});
+	await executeTurn(input);
+	const principal = { ...input.principal, id: UserId.parse('editor') };
+	await input.deps.services.projects.addMember(
+		input.pid,
+		{ user_id: principal.id },
+		'editor',
+		ACTOR,
+	);
+	const { conversation } = await createConversation({ ...input, principal });
+	await executeTurn({ ...input, principal, cid: conversation.id, canPrompt: true });
+	expect(observed).toEqual([false, false]);
 });

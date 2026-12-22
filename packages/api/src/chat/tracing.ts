@@ -1,3 +1,4 @@
+import { draftSkillTool } from '@marimo-hub/core/chat/skill-draft';
 import type { LanguageModelCallStartEvent, LanguageModelCallEndEvent } from 'ai';
 import { redactSecrets } from './toolPreview';
 import { messageText } from '@marimo-hub/core/chat';
@@ -62,7 +63,11 @@ function tracePart(part: MessagePart): Record<string, unknown>[] {
 				id: part.toolCallId,
 				name: part.toolName,
 				arguments:
-					part.toolName === 'propose_skill_update' ? '[Skill proposal omitted]' : part.input,
+					part.toolName === draftSkillTool
+						? {}
+						: part.toolName === 'propose_skill_update'
+							? '[Skill proposal omitted]'
+							: part.input,
 			},
 		];
 	if (part.type === 'tool-result') {

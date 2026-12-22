@@ -30,6 +30,7 @@ import {
 } from './access';
 import type { ConversationOperationContext } from './access';
 import type { SkillReference, SkillSelection } from './runtime';
+import type { BuildToolsInput } from './tools';
 import { redactPreviewText } from './toolPreview';
 
 export async function loadChatAgentContext({
@@ -183,9 +184,12 @@ export function applySkillUpdate(
 	}
 }
 
-export function skillToolCount(skills: ReturnType<typeof resolveChatSkills>, canUpdate: boolean) {
+export function skillToolCount(
+	skills: ReturnType<typeof resolveChatSkills>,
+	{ canDraftSkill, skillUpdate }: Pick<BuildToolsInput, 'canDraftSkill' | 'skillUpdate'>,
+) {
 	// Bundle references use the same loader as SKILL.md.
-	return Number(skills.size > 0) + Number(canUpdate);
+	return Number(skills.size > 0) + Number(!!canDraftSkill) + Number(skillUpdate !== undefined);
 }
 
 export async function runtimeSkillReferences(
