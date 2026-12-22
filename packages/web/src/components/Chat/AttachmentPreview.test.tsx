@@ -5,6 +5,21 @@ import { AttachmentPreview } from './AttachmentPreview';
 
 afterEach(() => vi.unstubAllGlobals());
 
+it('preserves distinct 64-bit order IDs in a JSON attachment preview', async () => {
+	const orders = '[{"id":9007199254740992},{"id":9007199254740993}]';
+	const user = setupUser();
+	renderWithClient(
+		<AttachmentPreview
+			name="orders.json"
+			mediaType="application/json"
+			url={`data:application/json;base64,${btoa(orders)}`}
+		/>,
+	);
+	await user.click(screen.getByRole('button', { name: 'Preview orders.json' }));
+	const preview = await screen.findByText(/9007199254740992/);
+	expect(preview).toHaveTextContent('9007199254740993');
+});
+
 it('retries a failed CSV preview on reopen and preserves quoted commas', async () => {
 	const fetch = vi
 		.fn()

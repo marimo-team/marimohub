@@ -94,6 +94,30 @@ describe('consent policies', () => {
 		expect(stop.details).toEqual([{ label: 'Session', value: 'sess-9' }]);
 	});
 
+	it('warns that forcing a session stop discards unsaved edits', () => {
+		const tool = { name: 'stop_session', annotations: { destructiveHint: true } };
+		const request = permissionRequest(tool, {
+			session_id: 'sess-9',
+			request_key: 'retry',
+			previous_attempt_id: crypto.randomUUID(),
+			force: true,
+		})!;
+		const visible = [
+			request.action,
+			...request.details.flatMap(({ label, value }) => [label, value]),
+		].join(' ');
+		expect(visible).toMatch(/unsaved/i);
+	});
+
+	it('shows explicit notebook field clears alongside a title change', () => {
+		const request = permissionRequest(
+			{ name: 'update_notebook', annotations: { destructiveHint: true } },
+			{ notebook: 'Report', title: 'Archive', code: '', readme: '', description: '' },
+		)!;
+		const shown = request.details.filter(({ value }) => value.trim()).map(({ label }) => label);
+		expect(shown).toEqual(expect.arrayContaining(['Title', 'Code', 'Readme', 'Description']));
+	});
+
 	it('shows the fields each hub tool actually accepts, rendering structured values', () => {
 		const update = permissionRequest(
 			{ name: 'update_notebook' },

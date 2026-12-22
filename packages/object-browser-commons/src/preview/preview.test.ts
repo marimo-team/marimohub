@@ -137,6 +137,37 @@ describe('preview format boundaries', () => {
 		await expect(test.preview('bad.txt')).rejects.toMatchObject({ code: 'unsupported' });
 	});
 
+	it('keeps distinct 64-bit record IDs intact in JSON Lines previews', async () => {
+		const bytes = new TextEncoder().encode('{"id":9007199254740992}\n{"id":9007199254740993}\n');
+		const test = harness([{ ContentLength: bytes.length }, { Body: body(bytes) }]);
+		const preview = await test.preview('events.jsonl');
+		if (preview.kind !== 'tabular') throw new Error('Expected tabular preview.');
+		expect(preview.rows.map(([id]) => String(id))).toEqual([
+			'9007199254740992',
+			'9007199254740993',
+		]);
+	});
+
+	it('preserves nested arrays and objects when rendering a JSON cell', async () => {
+		const order = { items: [{ sku: 'A1', count: 2 }] };
+		const bytes = new TextEncoder().encode(JSON.stringify([{ order }]));
+		const test = harness([{ ContentLength: bytes.length }, { Body: body(bytes) }]);
+		const preview = await test.preview('orders.json');
+		if (preview.kind !== 'tabular') throw new Error('Expected tabular preview.');
+		expect(JSON.parse(String(preview.rows[0][0]))).toEqual(order);
+	});
+
+	it('marks JSON previews as truncated when the column cap omits a field', async () => {
+		const record = Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`field_${i}`, i]));
+		const bytes = new TextEncoder().encode(JSON.stringify([record]));
+		const test = harness([{ ContentLength: bytes.length }, { Body: body(bytes) }]);
+		const preview = await test.preview('wide.json');
+		if (preview.kind !== 'tabular') throw new Error('Expected tabular preview.');
+		expect(preview.columns).toHaveLength(200);
+		expect(preview.rows[0]).toHaveLength(200);
+		expect(preview.truncated).toBe(true);
+	});
+
 	it('uses one value column for mixed JSON arrays and truncates top-level objects by row limit', async () => {
 		const mixed = new TextEncoder().encode('[1,{"x":2},null]');
 		const mixedTest = harness([
@@ -183,6 +214,15 @@ describe('preview format boundaries', () => {
 			});
 		},
 	);
+
+	it('keeps CSV headers unique when the generated suffix is already a column name', async () => {
+		const bytes = new TextEncoder().encode('price,price_2,price\n10,20,30\n');
+		const test = harness([{ ContentLength: bytes.length }, { Body: body(bytes) }]);
+		const preview = await test.preview('prices.csv');
+		if (preview.kind !== 'tabular') throw new Error('Expected tabular preview.');
+		expect(preview.rows).toEqual([['10', '20', '30']]);
+		expect(new Set(preview.columns.map(({ name }) => name)).size).toBe(3);
+	});
 
 	it('treats duplicate prototype-related CSV headers as ordinary columns', async () => {
 		const bytes = new TextEncoder().encode('__proto__,__proto__,constructor\nfirst,second,third\n');

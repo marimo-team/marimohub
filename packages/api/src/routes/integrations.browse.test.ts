@@ -1556,6 +1556,32 @@ describe('Data browser routes', () => {
 		);
 	});
 
+	it('discards an object preview when the connection switches buckets during the read', async () => {
+		deps.dataBrowser.preview = true;
+		const pid = await createProject();
+		const created = await createObjectStore(pid);
+		const connection = `/projects/${pid}/integrations/${created.id}`;
+		const preview = objectBrowser.previewObject.bind(objectBrowser);
+		vi.spyOn(objectBrowser, 'previewObject').mockImplementationOnce(async (...args) => {
+			const data = await preview(...args);
+			await expectOk(
+				await request('PATCH', connection, {
+					config: {
+						bucket: 'replacement',
+						auth: { method: 'static', access_key_id: 'access', secret_access_key: 'secret' },
+					},
+				}),
+			);
+			return data;
+		});
+		const response = await request('POST', `${connection}/browse/objects/preview`, {
+			bucket: 'lake',
+			key: 'events.jsonl',
+			limit: 5,
+		});
+		await expectError(response, 409, 'CONFLICT');
+	});
+
 	it('enforces object search and preview budgets independently', async () => {
 		deps.dataBrowser.preview = true;
 		const pid = await createProject();
@@ -1879,6 +1905,28 @@ describe('Data browser routes', () => {
 		const eventsText = await eventsResponse.text();
 		expect(eventsText).toContain('integration.query');
 		expect(eventsText).not.toContain('audit-secret-must-not-leak');
+	});
+
+	it('withholds pending SQL rows after the manager is demoted to editor', async () => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid);
+		const manager = uid('query-manager');
+		const members = `/projects/${pid}/members`;
+		await expectOk(await request('POST', members, { user_id: manager, role: 'manager' }), 201);
+		const executions: DataQueryExecution[] = [];
+		const service = queryService(executions, async () => {
+			await expectOk(await request('PUT', `${members}/${manager}`, { role: 'editor' }));
+			return { columns: ['amount'], rows: [[42]], truncated: false };
+		});
+		const { query } = queryApi({ userId: manager, service });
+		const run = () =>
+			query('POST', `/projects/${pid}/integrations/${created.id}/browse/query`, {
+				sql: 'SELECT 42 AS amount',
+			});
+		const first = await run();
+		await expectError(await run(), 403, 'FORBIDDEN');
+		expect(executions).toHaveLength(1);
+		await expectError(first, 403, 'FORBIDDEN');
 	});
 
 	it('keeps Run SQL unavailable unless its independent gate and executor are both present', async () => {
