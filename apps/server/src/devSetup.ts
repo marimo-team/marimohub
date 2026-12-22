@@ -12,7 +12,14 @@ import {
 	UserId,
 	ValidationError,
 } from '@marimo-hub/core';
-import type { CreateIntegrationInput, CreateNotebookInput } from '@marimo-hub/core';
+import type { CreateIntegrationInput } from '@marimo-hub/core';
+import {
+	DEV_INTEGRATION,
+	DEV_PROJECT_INTEGRATIONS,
+	DEV_SERVICE_INTEGRATIONS,
+} from './devIntegrations';
+import { devNotebooks } from './devTemplates';
+import { scriptedAi } from './devChat';
 
 const DEV_CONTEXT = fileURLToPath(new URL('../../../.context/', import.meta.url));
 const DEV_NOTEBOOK_SEED_CLAIM = '_system/dev/local-notebook-seed.json';
@@ -55,100 +62,9 @@ function devSecretsKek(durableStorage: boolean, kekPath: string): string {
 	}
 }
 
-const DEV_INTEGRATION = {
-	kind: 'custom_env',
-	name: 'local-development',
-	config: { vars: { LOCAL_DEV_EXAMPLE: 'true' } },
-	change_note: 'Seeded by pnpm dev',
-} satisfies CreateIntegrationInput;
-
-// Fixed endpoints from scripts/dev-services/compose.yaml (`pnpm dev:services`).
-const DEV_S3_ENDPOINT = 'http://127.0.0.1:19000';
-const DEV_ICEBERG_URI = 'http://127.0.0.1:18181';
-const DEV_SERVICE_CREDENTIALS = { access_key_id: 'minioadmin', secret_access_key: 'minioadmin' };
-const DEV_SERVICE_PROBE_TIMEOUT_MS = 1_500;
-
-const DEV_SERVICE_INTEGRATIONS: readonly { healthUrl: string; input: CreateIntegrationInput }[] = [
-	{
-		healthUrl: `${DEV_S3_ENDPOINT}/minio/health/live`,
-		input: {
-			kind: 's3',
-			name: 'local-minio',
-			config: {
-				bucket: 'dev-data',
-				region: 'us-east-1',
-				endpoint_url: DEV_S3_ENDPOINT,
-				allow_insecure_transport: true,
-				path_style: true,
-				ambient_env: false,
-				auth: { method: 'static', ...DEV_SERVICE_CREDENTIALS },
-			},
-			change_note: 'Seeded by pnpm dev (MinIO from pnpm dev:services)',
-		},
-	},
-	{
-		healthUrl: `${DEV_ICEBERG_URI}/v1/config`,
-		input: {
-			kind: 'iceberg_rest',
-			name: 'local-iceberg',
-			config: {
-				uri: DEV_ICEBERG_URI,
-				allow_insecure_transport: true,
-				auth: { method: 'none' },
-				access_delegation: 'none',
-				// The fixture vends no client S3 config, so readers need the endpoint,
-				// credentials, and broker authorization prefix spelled out.
-				storage: {
-					scheme: 's3',
-					region: 'us-east-1',
-					endpoint: DEV_S3_ENDPOINT,
-					credentials: { method: 'static', ...DEV_SERVICE_CREDENTIALS },
-					broker_read_locations: [{ bucket: 'warehouse', prefix: 'demo' }],
-				},
-			},
-			change_note: 'Seeded by pnpm dev (Iceberg REST from pnpm dev:services)',
-		},
-	},
-];
-
 function integrationConflict(name: string): string {
 	return `An integration named "${name}" already exists at the org level.`;
 }
-
-const DEV_NOTEBOOK = {
-	title: 'Welcome to marimohub',
-	description: 'A small notebook for trying the local development stack.',
-	code: `import marimo
-
-__generated_with = "0.16.0"
-app = marimo.App(width="medium")
-
-
-@app.cell
-def _():
-    import marimo as mo
-    return (mo,)
-
-
-@app.cell
-def _(mo):
-    slider = mo.ui.slider(1, 10, value=5, label="Pick a number")
-    slider
-    return (slider,)
-
-
-@app.cell
-def _(mo, slider):
-    mo.md(f"Your number squared is **{slider.value ** 2}**.")
-    return
-
-
-if __name__ == "__main__":
-    app.run()
-`,
-	tags: ['example'],
-	readme: '# Welcome to marimohub\n\nEdit and run this notebook with the local compute backend.\n',
-} satisfies CreateNotebookInput;
 
 async function hasIntegration(
 	integrations: NonNullable<ApiDeps['orgIntegrations']>,
@@ -176,17 +92,6 @@ async function seedIntegration(
 		)
 			return;
 		throw error;
-	}
-}
-
-async function serviceReachable(healthUrl: string): Promise<boolean> {
-	try {
-		const response = await fetch(healthUrl, {
-			signal: AbortSignal.timeout(DEV_SERVICE_PROBE_TIMEOUT_MS),
-		});
-		return response.ok;
-	} catch {
-		return false;
 	}
 }
 
@@ -254,7 +159,40 @@ async function renewSeedClaim(
 	return result.written ? renewed : null;
 }
 
-async function seedWelcomeNotebook(deps: Pick<ApiDeps, 'bucket' | 'services'>): Promise<void> {
+async function seedProject(
+	{ services, integrations }: Pick<ApiDeps, 'services' | 'integrations'>,
+	renew: () => Promise<void>,
+): Promise<void> {
+	const projects = await services.projects.listProjects();
+	const project = projects.find(({ name }) => name === 'My Project') ?? projects[0];
+	if (!project) return;
+	const notebooks = services.notebooks;
+	const existing = await notebooks.listNotebooks(project.id);
+	for (const { cover, ...input } of devNotebooks) {
+		const found = existing.find(({ title }) => title === input.title);
+		if (found && (!cover || !found.is_template)) continue;
+		await renew();
+		const notebook = found ?? (await notebooks.createNotebook(project.id, input, DEV_USER.id));
+		if (!cover) continue;
+		if (!found) {
+			await notebooks.updateNotebook(project.id, notebook.id, { is_template: true }, DEV_USER.id);
+		}
+		if (!(await notebooks.thumbnails.get(project.id, notebook.id))) {
+			await notebooks.thumbnails.setCustom(project.id, notebook.id, readFileSync(cover));
+		}
+	}
+	if (!integrations) return;
+	const entries = await integrations.list(project.id);
+	for (const input of DEV_PROJECT_INTEGRATIONS) {
+		if (entries.some(({ name }) => name === input.name)) continue;
+		await renew();
+		await integrations.create(project.id, input, DEV_USER.id);
+	}
+}
+
+async function seedProjectOnce(
+	deps: Pick<ApiDeps, 'bucket' | 'services' | 'integrations'>,
+): Promise<void> {
 	let holder = `${process.pid}:${Date.now()}:${randomUUID()}`;
 	const claim = {
 		bucket: deps.bucket,
@@ -286,14 +224,7 @@ async function seedWelcomeNotebook(deps: Pick<ApiDeps, 'bucket' | 'services'>): 
 	const renewalTimer = setInterval(() => void renew().catch(() => {}), DEV_NOTEBOOK_SEED_RENEW_MS);
 
 	try {
-		const projects = await deps.services.projects.listProjects();
-		const project = projects.find(({ name }) => name === 'My Project') ?? projects[0];
-		if (!project) return;
-		const notebooks = await deps.services.notebooks.listNotebooks(project.id);
-		if (!notebooks.some(({ title }) => title === DEV_NOTEBOOK.title)) {
-			await renew();
-			await deps.services.notebooks.createNotebook(project.id, DEV_NOTEBOOK, DEV_USER.id);
-		}
+		await seedProject(deps, renew);
 		await renewal;
 		if (renewalError) throw renewalError;
 	} finally {
@@ -310,6 +241,14 @@ export function localDevEnv(
 	const durableStorage = env.MARIMOHUB_DEV_PERSIST === 'true';
 	return {
 		...env,
+		MARIMOHUB_SKILLS_DIR:
+			env.MARIMOHUB_SKILLS_DIR ??
+			fileURLToPath(new URL('../../../scripts/dev-services/skills/', import.meta.url)),
+		MARIMOHUB_BROWSER_RUNTIME_URL:
+			env.MARIMOHUB_BROWSER_RUNTIME_URL ?? 'https://{id}.wasm.marimo.app/',
+		MARIMOHUB_POSTGRES_DATA_ACCESS: env.MARIMOHUB_POSTGRES_DATA_ACCESS ?? 'on',
+		MARIMOHUB_POSTGRES_ALLOW_INSECURE_TRANSPORT:
+			env.MARIMOHUB_POSTGRES_ALLOW_INSECURE_TRANSPORT ?? 'on',
 		MARIMOHUB_STORAGE_BACKEND: durableStorage ? 'fs' : 'memory',
 		MARIMOHUB_ALLOW_EPHEMERAL_STORAGE: durableStorage ? 'false' : 'true',
 		MARIMOHUB_STORAGE_FS_ROOT: durableStorage ? join(contextDir, 'dev-storage') : undefined,
@@ -323,8 +262,6 @@ export function localDevEnv(
 		MARIMOHUB_INTEGRATIONS: 'on',
 		MARIMOHUB_INTEGRATIONS_PROBE: 'private',
 		MARIMOHUB_DATA_BROWSER: 'full',
-		// Inert with the local compute backend (no per-sandbox image overrides),
-		// but keeps the config honest for anyone pointing dev at a real backend.
 		MARIMOHUB_DATA_PREVIEW_IMAGE:
 			env.MARIMOHUB_DATA_PREVIEW_IMAGE ?? 'ghcr.io/marimo-team/marimo-sandbox:latest',
 		MARIMOHUB_SECRETS_KEK:
@@ -335,20 +272,30 @@ export function localDevEnv(
 }
 
 export async function seedLocalDev(
-	deps: Pick<ApiDeps, 'bucket' | 'orgIntegrations' | 'services'>,
+	deps: Pick<ApiDeps, 'bucket' | 'orgIntegrations' | 'services' | 'ai' | 'integrations'>,
 	env: Record<string, string | undefined> = process.env,
 ): Promise<void> {
 	const integrations = deps.orgIntegrations;
 	if (!integrations) throw new Error('Local development integrations are not enabled.');
 
 	await ensureInitialized(deps.bucket, DEV_USER.id);
-	await seedWelcomeNotebook(deps);
+	if (!deps.ai && !env.MARIMOHUB_AI_BACKEND) deps.ai = scriptedAi();
+	await seedProjectOnce(deps);
 	await seedIntegration(integrations, DEV_INTEGRATION);
 
 	if (env.MARIMOHUB_DEV_SERVICES?.trim().toLowerCase() === 'off') return;
-	for (const service of DEV_SERVICE_INTEGRATIONS) {
-		if (await serviceReachable(service.healthUrl)) {
-			await seedIntegration(integrations, service.input);
-		}
-	}
+	await Promise.all(
+		DEV_SERVICE_INTEGRATIONS.map(async (input) => {
+			const { kind, config } = input;
+			const signal = AbortSignal.timeout(1_500);
+			const result = await integrations
+				.test(
+					{ source: 'draft', kind, config },
+					{ user_id: DEV_USER.id, user_email: DEV_USER.email, allow_server_ambient: {}, signal },
+					{ signal },
+				)
+				.catch(() => null);
+			if (result?.ok) await seedIntegration(integrations, input);
+		}),
+	);
 }

@@ -24,11 +24,10 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-`pnpm dev` runs the local memory, local compute, and dev auth stack with the
-full data browser and DuckDB-Wasm previews enabled. With Docker installed,
-`pnpm dev:services` also starts a local MinIO (S3) and Iceberg REST catalog that
-`pnpm dev` picks up as seeded integrations. See
-[docs/testing-locally.md](./docs/testing-locally.md) for the full local path.
+`pnpm dev` includes sample templates, the hosted browser editor, and scripted
+project chat with skills. For live data previews and SQL, run `pnpm dev:services`
+with Docker before `pnpm dev` to start PostgreSQL, MinIO, and Iceberg REST.
+See [Testing locally](./docs/testing-locally.md) for examples and overrides.
 
 ## Verify changes
 

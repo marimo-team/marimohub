@@ -3,11 +3,14 @@ import { existsSync, mkdtempDisposableSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { expectOk } from '@marimo-hub/api/testing';
 import { createApi } from '@marimo-hub/api';
 import { ensureInitialized, UserId, ValidationError } from '@marimo-hub/core';
 import type { OrgIntegrationsService } from '@marimo-hub/core';
 import { createFromEnv } from '@marimo-hub/config';
+import { readDeploymentSkills } from './deploymentSkills';
 import { localDevEnv, seedLocalDev } from './devSetup';
+import { devNotebooks } from './devTemplates';
 
 function deferred() {
 	let resolve!: () => void;
@@ -49,19 +52,24 @@ describe('local development setup', () => {
 			MARIMOHUB_INTEGRATIONS: 'on',
 			MARIMOHUB_INTEGRATIONS_PROBE: 'private',
 			MARIMOHUB_DATA_BROWSER: 'full',
+			MARIMOHUB_BROWSER_RUNTIME_URL: 'https://{id}.wasm.marimo.app/',
+			MARIMOHUB_POSTGRES_DATA_ACCESS: 'on',
+			MARIMOHUB_POSTGRES_ALLOW_INSECURE_TRANSPORT: 'on',
 			MARIMOHUB_DATA_PREVIEW_IMAGE: 'ghcr.io/marimo-team/marimo-sandbox:latest',
 		});
 		expect(env.MARIMOHUB_SECRETS_KEK).toBeTruthy();
 	});
 
-	it('keeps caller overrides for experiments and the secrets KEK', () => {
+	it('keeps caller overrides for experiments, browser compute and the secrets KEK', () => {
 		const env = localDevEnv({
 			MARIMOHUB_EXPERIMENTS: '',
+			MARIMOHUB_BROWSER_RUNTIME_URL: 'http://127.0.0.1:8771/',
 			MARIMOHUB_SECRETS_KEK: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
 		});
 
 		expect(env).toMatchObject({
 			MARIMOHUB_EXPERIMENTS: '',
+			MARIMOHUB_BROWSER_RUNTIME_URL: 'http://127.0.0.1:8771/',
 			MARIMOHUB_SECRETS_KEK: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
 		});
 	});
@@ -117,6 +125,77 @@ describe('local development setup', () => {
 		expect(env.MARIMOHUB_STORAGE_FS_ROOT).toMatch(/\.context\/dev-storage$/);
 	});
 
+	it('respects an explicit opt-out of browser compute and scripted chat', async () => {
+		const env = localDevEnv({
+			...noServices,
+			MARIMOHUB_AI_BACKEND: 'none',
+			MARIMOHUB_BROWSER_RUNTIME_URL: '',
+		});
+		const deps = createFromEnv(env);
+		await seedLocalDev(deps, env);
+		expect(deps.ai).toBeUndefined();
+		expect(env.MARIMOHUB_BROWSER_RUNTIME_URL).toBe('');
+	});
+
+	it('seeds illustrated templates and skills once without Docker', async () => {
+		const env = localDevEnv(noServices);
+		const deps = createFromEnv(env);
+		await seedLocalDev(deps, env);
+		deps.deploymentSkills = await readDeploymentSkills(env.MARIMOHUB_SKILLS_DIR!);
+		const api = createApi(deps);
+		const listTemplates = async () =>
+			(await expectOk(await api.request('/api/v1/notebook-templates'), 'notebooks.templates'))
+				.items;
+		const templates = await listTemplates();
+		expect(templates).toHaveLength(3);
+		for (const item of templates) expect(item.thumbnail_revision).toBeTruthy();
+		await seedLocalDev(deps, env);
+		expect(await listTemplates()).toEqual(templates);
+		const [project] = await deps.services.projects.listProjects();
+		expect(await deps.services.notebooks.listNotebooks(project.id)).toHaveLength(4);
+		const { skills } = await expectOk(
+			await api.request(`/api/v1/projects/${project.id}/chat-skills`),
+			'conversations.listSkills',
+		);
+		expect(skills.map((skill) => skill.name).sort()).toEqual([
+			'event-mix',
+			'explore-data',
+			'monthly-sales',
+			'project-tour',
+			'review-notebook',
+		]);
+		expect((await deps.integrations?.list(project.id))?.map(({ name }) => name)).toEqual(
+			expect.arrayContaining(['analytics-playbook', 'report-typography']),
+		);
+	});
+
+	it('runs scripted project chat through the project catalog without Docker', async () => {
+		const deps = createDevDeps();
+		expect(deps.ai).toBeUndefined();
+		await seedLocalDev(deps, noServices);
+		const api = createApi(deps);
+		const [project] = await deps.services.projects.listProjects();
+		const path = `/api/v1/projects/${project.id}/conversations`;
+		const post = (url: string, body: object) =>
+			api.request(url, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(body),
+			});
+		const created = await post(path, {});
+		const data = await expectOk(created, 'conversations.create');
+		const turn = await post(`${path}/${data.conversation.id}/messages`, {
+			content: 'Explore this project',
+		});
+		const answer = (await expectOk(turn, 'conversations.send')).conversation.messages.at(-1)!;
+		expect(answer.parts).toContainEqual(
+			expect.objectContaining({
+				type: 'text',
+				text: expect.stringContaining('Regional sales dashboard'),
+			}),
+		);
+	});
+
 	it('seeds a welcome notebook and one org-wide integration once', async () => {
 		const deps = createDevDeps();
 
@@ -125,9 +204,9 @@ describe('local development setup', () => {
 
 		const projects = await deps.services.projects.listProjects();
 		expect(projects).toHaveLength(1);
-		expect(await deps.services.notebooks.listNotebooks(projects[0].id)).toEqual([
+		expect(await deps.services.notebooks.listNotebooks(projects[0].id)).toContainEqual(
 			expect.objectContaining({ title: 'Welcome to marimohub', tags: ['example'] }),
-		]);
+		);
 
 		expect(await deps.orgIntegrations?.list()).toEqual([
 			expect.objectContaining({
@@ -139,26 +218,23 @@ describe('local development setup', () => {
 		]);
 	});
 
-	it('seeds S3 and Iceberg integrations when the local services respond', async () => {
+	it('seeds each reachable data service once', async () => {
 		const deps = createDevDeps();
-		vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
-		try {
-			await seedLocalDev(deps, {});
-			await seedLocalDev(deps, {});
-		} finally {
-			vi.unstubAllGlobals();
-		}
+		vi.spyOn(deps.orgIntegrations!, 'test').mockResolvedValue({ ok: true });
+		await seedLocalDev(deps, {});
+		await seedLocalDev(deps, {});
 
 		const listed = await deps.orgIntegrations?.list();
 		expect(listed).toEqual(
 			expect.arrayContaining([
-				expect.objectContaining({ kind: 's3', name: 'local-minio', scope: 'org' }),
-				expect.objectContaining({ kind: 'iceberg_rest', name: 'local-iceberg', scope: 'org' }),
+				expect.objectContaining({ kind: 'postgres', name: 'sales-warehouse', scope: 'org' }),
+				expect.objectContaining({ kind: 's3', name: 'sample-files', scope: 'org' }),
+				expect.objectContaining({ kind: 'iceberg_rest', name: 'product-events', scope: 'org' }),
 			]),
 		);
-		expect(listed).toHaveLength(3);
-		const minio = listed?.find((entry) => entry.name === 'local-minio');
-		const iceberg = listed?.find((entry) => entry.name === 'local-iceberg');
+		expect(listed).toHaveLength(4);
+		const minio = listed?.find((entry) => entry.name === 'sample-files');
+		const iceberg = listed?.find((entry) => entry.name === 'product-events');
 		if (!minio) throw new Error('Expected the local MinIO integration.');
 		if (!iceberg) throw new Error('Expected the local Iceberg integration.');
 		expect(await deps.orgIntegrations?.get(minio.id)).toMatchObject({
@@ -176,12 +252,10 @@ describe('local development setup', () => {
 
 	it('skips service integrations when the local services are down', async () => {
 		const deps = createDevDeps();
-		vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed')));
-		try {
-			await seedLocalDev(deps, {});
-		} finally {
-			vi.unstubAllGlobals();
-		}
+		vi.spyOn(deps.orgIntegrations!, 'test')
+			.mockResolvedValue({ ok: false })
+			.mockRejectedValueOnce(new Error('service unavailable'));
+		await seedLocalDev(deps, {});
 
 		expect(await deps.orgIntegrations?.list()).toEqual([
 			expect.objectContaining({ kind: 'custom_env', name: 'local-development' }),
@@ -198,16 +272,18 @@ describe('local development setup', () => {
 		expect((await deps.bucket.list()).objects).toEqual([]);
 	});
 
-	it('creates one welcome notebook across concurrent startups', async () => {
+	it('seeds each notebook once across concurrent startups', async () => {
 		const deps = createDevDeps();
 		await ensureInitialized(deps.bucket, UserId.parse('user'));
 		const createNotebook = vi.spyOn(deps.services.notebooks, 'createNotebook');
 
 		await Promise.all([seedLocalDev(deps, noServices), seedLocalDev(deps, noServices)]);
 
-		expect(createNotebook).toHaveBeenCalledOnce();
+		expect(createNotebook).toHaveBeenCalledTimes(devNotebooks.length);
 		const [project] = await deps.services.projects.listProjects();
-		expect(await deps.services.notebooks.listNotebooks(project.id)).toHaveLength(1);
+		expect(await deps.services.notebooks.listNotebooks(project.id)).toHaveLength(
+			devNotebooks.length,
+		);
 	});
 
 	it('renews the seed claim while notebook creation is in progress', async () => {
@@ -239,9 +315,11 @@ describe('local development setup', () => {
 			await vi.advanceTimersByTimeAsync(25);
 			await second;
 
-			expect(createNotebook).toHaveBeenCalledOnce();
+			expect(createNotebook).toHaveBeenCalledTimes(devNotebooks.length);
 			const [project] = await deps.services.projects.listProjects();
-			expect(await deps.services.notebooks.listNotebooks(project.id)).toHaveLength(1);
+			expect(await deps.services.notebooks.listNotebooks(project.id)).toHaveLength(
+				devNotebooks.length,
+			);
 		} finally {
 			createCanFinish.resolve();
 			vi.useRealTimers();
@@ -280,9 +358,11 @@ describe('local development setup', () => {
 		await expect(first).rejects.toThrow('first seed failed');
 		await expect(second).resolves.toBeUndefined();
 
-		expect(createNotebook).toHaveBeenCalledTimes(2);
+		expect(createNotebook).toHaveBeenCalledTimes(devNotebooks.length + 1);
 		const [project] = await deps.services.projects.listProjects();
-		expect(await deps.services.notebooks.listNotebooks(project.id)).toHaveLength(1);
+		expect(await deps.services.notebooks.listNotebooks(project.id)).toHaveLength(
+			devNotebooks.length,
+		);
 	});
 
 	it('reclaims an expired seed claim even when its PID is live', async () => {
@@ -295,7 +375,9 @@ describe('local development setup', () => {
 		await seedLocalDev(deps, noServices);
 
 		const [project] = await deps.services.projects.listProjects();
-		expect(await deps.services.notebooks.listNotebooks(project.id)).toHaveLength(1);
+		expect(await deps.services.notebooks.listNotebooks(project.id)).toHaveLength(
+			devNotebooks.length,
+		);
 	});
 
 	it('ignores an atomic name conflict from another startup', async () => {
