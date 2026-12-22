@@ -1,34 +1,53 @@
 import {
+	ConflictError,
 	ResourceExhaustedError,
 	UnavailableError,
 	ValidationError,
 	withDeadline,
 } from '@marimo-hub/core';
+import { z } from 'zod';
 import * as browse from './browse';
 import type { IntegrationBrowseContext } from './browse';
 import { boundedData, DATA_MAX_BYTES, dataBytes } from './bounds';
+
+export const TableSearchQuery = z.string().min(1).max(256);
+export const TABLE_SEARCH_LIMIT = { default: 20, max: 50 } as const;
+export const TableSearchResult = z.object({
+	items: z.array(
+		z.object({ integration_id: z.string(), namespace: browse.NamespaceParts, table: z.string() }),
+	),
+	coverage: z.object({
+		complete: z.boolean(),
+		reason: z.enum(['limit', 'bytes', 'budget', 'cycle', 'timeout']).nullable(),
+	}),
+	scanned_entries: z.number().int().nonnegative(),
+	browse_calls: z.number().int().nonnegative(),
+});
+
+type TableSearchResult = z.infer<typeof TableSearchResult>;
+
 export async function searchIntegrationTables(
 	target: IntegrationBrowseContext,
 	input: { q: string; namespace?: string[]; limit: number },
 ) {
 	browse.requireDataBrowser(target.deps);
-	const items: { integration_id: string; namespace: string[]; table: string }[] = [];
+	const items: TableSearchResult['items'] = [];
+	const query = input.q.toLowerCase();
 	let calls = 0;
 	let scanned = 0;
-	let reason: 'limit' | 'bytes' | 'budget' | 'cycle' | 'timeout' | null = null;
+	let reason: TableSearchResult['coverage']['reason'] = null;
 	const output = () => ({
 		items,
 		coverage: { complete: reason === null, reason },
 		scanned_entries: scanned,
 		browse_calls: calls,
 	});
+	let stateToken: string | undefined;
 	const timeout = new UnavailableError('Table search timed out');
 	try {
 		await withDeadline(
 			async (signal) => {
-				// Authorize once; page loads then charge the separate `tableSearch`
-				// budget so a cold search cannot exhaust the user's `browse` budget.
-				const stateToken = await browse.authorizeCatalogBrowse({ ...target, signal });
+				stateToken = await browse.authorizeCatalogBrowse({ ...target, signal });
 				const active = {
 					...target,
 					signal,
@@ -91,7 +110,7 @@ export async function searchIntegrationTables(
 							const key = JSON.stringify([namespace, table]);
 							if (tables.has(key)) continue;
 							tables.add(key);
-							if (!table.toLowerCase().includes(input.q.toLowerCase())) continue;
+							if (!table.toLowerCase().includes(query)) continue;
 							if (items.length === input.limit) {
 								reason = 'limit';
 								break;
@@ -119,6 +138,18 @@ export async function searchIntegrationTables(
 		if (error instanceof ResourceExhaustedError) reason = 'budget';
 		else if (error === timeout) reason = 'timeout';
 		else throw error;
+	}
+	// Recheck outside the traversal deadline so a timeout cannot release revoked data.
+	if (stateToken !== undefined) {
+		const current = await withDeadline(
+			(signal) => browse.authorizeCatalogBrowse({ ...target, signal }),
+			{
+				timeoutMs: 1000,
+				signal: target.signal,
+				timeoutError: () => new UnavailableError('Could not confirm table search access.'),
+			},
+		);
+		if (current !== stateToken) throw new ConflictError('The connection changed. Search again.');
 	}
 	return boundedData(output());
 }

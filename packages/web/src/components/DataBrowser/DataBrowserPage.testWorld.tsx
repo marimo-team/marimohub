@@ -128,6 +128,7 @@ function makeFetch({
 	capability = { metadata: true, preview: false },
 	querySurface,
 	queryFailure,
+	queryResponse,
 	inspectFile,
 	generateFailure,
 	generateFileSql,
@@ -138,6 +139,8 @@ function makeFetch({
 	role = 'editor',
 	namespacesDown = false,
 	catalogResponse,
+	tableSearchResponse,
+	integrationsGate,
 	kindsResponse,
 	connectionResponse,
 	notebookRequirements,
@@ -180,6 +183,7 @@ function makeFetch({
 	querySurface?: { available: boolean; reason?: string };
 	queryEnabled?: boolean;
 	queryFailure?: string;
+	queryResponse?: (signal?: AbortSignal | null) => Promise<Response>;
 	inspectFile?: () => Promise<Response>;
 	generateFailure?: string;
 	generateFileSql?: () => Promise<Response>;
@@ -188,9 +192,11 @@ function makeFetch({
 	aiQueryEnabled?: boolean;
 	role?: 'viewer' | 'editor' | 'manager' | 'admin' | (() => 'viewer' | 'editor' | 'manager');
 	namespacesDown?: boolean;
+	integrationsGate?: () => Promise<void> | undefined;
 	kindsResponse?: () => Response | undefined;
 	connectionResponse?: () => Response | undefined;
 	catalogResponse?: (url: URL) => Response | undefined;
+	tableSearchResponse?: (url: URL, signal?: AbortSignal | null) => Response | Promise<Response>;
 	notebookRequirements?: (url: URL) => string[] | undefined | Promise<string[]>;
 	kind?: IntegrationKind;
 	entry?: IntegrationEntry;
@@ -240,8 +246,10 @@ function makeFetch({
 			if (generateFailure) return failed(generateFailure);
 			return ok({ sql: 'SELECT 7' });
 		}
-		if (method === 'POST' && url.endsWith('/browse/query') && queryFailure)
-			return failed(queryFailure);
+		if (method === 'POST' && url.endsWith('/browse/query')) {
+			if (queryResponse) return queryResponse(init?.signal);
+			if (queryFailure) return failed(queryFailure);
+		}
 		if (method === 'POST' && url.endsWith('/browse/objects/preview')) {
 			if (objectFailures.preview) return failed(objectFailures.preview);
 			return ok(objectPreview);
@@ -312,7 +320,7 @@ function makeFetch({
 				? ok({ items: objectEntriesSecond, next_cursor: null })
 				: ok({ items: objectEntries, next_cursor: objectNextCursor });
 		}
-		if (url.includes(`/api/v1/projects/${PID}/integrations/${IID}/browse/namespaces`)) {
+		if (target.pathname.endsWith('/browse/namespaces')) {
 			const override = catalogResponse?.(target);
 			if (override) return override;
 			if (namespacesDown) {
@@ -333,7 +341,10 @@ function makeFetch({
 				? ok({ items: [['sales']], next_cursor: null })
 				: ok({ items: [], next_cursor: null });
 		}
-		if (url.includes(`/api/v1/projects/${PID}/integrations/${IID}/browse/tables`)) {
+		if (target.pathname.endsWith('/browse/tables/search')) {
+			return tableSearchResponse?.(target, init?.signal) ?? failed('Unexpected search');
+		}
+		if (target.pathname.endsWith('/browse/tables')) {
 			const override = catalogResponse?.(target);
 			if (override) return override;
 			if (!pagedTables) return ok({ items: tables, next_cursor: null });
@@ -345,6 +356,8 @@ function makeFetch({
 			return ok({ id: 'user_1', email: 'u@example.test', name: 'U', role: 'member' });
 		}
 		if (url.includes(`/api/v1/projects/${PID}/integrations/${IID}/browse/query/schema`)) {
+			const override = catalogResponse?.(target);
+			if (override) return override;
 			if (querySchemaFailure) return failed(querySchemaFailure);
 			const tables = kind.browse_surfaces.includes('tables')
 				? [
@@ -367,6 +380,8 @@ function makeFetch({
 			});
 		}
 		if (url.includes(`/api/v1/projects/${PID}/integrations/${IID}/browse/schema`)) {
+			const override = catalogResponse?.(target);
+			if (override) return override;
 			return ok({
 				columns: [
 					{ name: 'id', type: 'long', nullable: false },
@@ -420,6 +435,7 @@ function makeFetch({
 			});
 		}
 		if (url.includes(`/api/v1/projects/${PID}/integrations`)) {
+			if (integrationsGate) await integrationsGate();
 			return ok({ items: entries, next_cursor: null });
 		}
 		if (url.includes(`/api/v1/projects/${PID}`)) {

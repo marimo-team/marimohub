@@ -64,6 +64,7 @@ function workspaceElement(aiAvailable = false, integrationId = 'integration-1') 
 	return (
 		<ThemeProvider>
 			<SqlWorkspace
+				revision="1"
 				storageKey={sqlWorkspaceKey('user-1', 'project-1', integrationId)}
 				projectId="project-1"
 				integrationId={integrationId}

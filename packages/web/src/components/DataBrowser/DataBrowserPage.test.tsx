@@ -308,7 +308,7 @@ describe('DataBrowserPage catalog', () => {
 		// The namespace stays visible (its tables are not loaded yet), so the
 		// filtered table remains reachable by expanding it.
 		const namespace = await screen.findByTestId('browse-namespace');
-		expect(screen.getByLabelText('Filter tables')).toHaveValue('orders');
+		expect(screen.getByLabelText('Filter loaded tables')).toHaveValue('orders');
 		await user.click(namespace);
 		expect(await screen.findByTestId('browse-table')).toHaveTextContent('orders');
 	});
@@ -362,7 +362,7 @@ describe('DataBrowserPage catalog', () => {
 
 		await waitForSqlEditor();
 		expect(screen.queryByLabelText('AI SQL instruction')).not.toBeInTheDocument();
-		expect(screen.queryByLabelText('Filter tables')).not.toBeInTheDocument();
+		expect(screen.queryByLabelText('Filter loaded tables')).not.toBeInTheDocument();
 		expect(screen.queryByText(/cannot be browsed as a table catalog/)).not.toBeInTheDocument();
 	});
 
@@ -377,7 +377,7 @@ describe('DataBrowserPage catalog', () => {
 		await screen.findByTestId('browse-namespace', undefined, { timeout: 5000 });
 		await user.click(screen.getByRole('button', { name: 'Query' }));
 
-		expect(await screen.findByLabelText('Filter tables')).toHaveValue('ord');
+		expect(await screen.findByLabelText('Filter loaded tables')).toHaveValue('ord');
 		expect(await screen.findByLabelText('AI SQL instruction')).toBeInTheDocument();
 	});
 
@@ -386,7 +386,7 @@ describe('DataBrowserPage catalog', () => {
 		setup(`/projects/${PID}/data/${IID}?q=zzz`);
 
 		await user.click(await screen.findByTestId('browse-namespace'));
-		expect(await screen.findByText('No tables here match "zzz".')).toBeInTheDocument();
+		expect(await screen.findByText('No loaded tables here match "zzz".')).toBeInTheDocument();
 		expect(screen.queryByTestId('browse-table')).not.toBeInTheDocument();
 	});
 

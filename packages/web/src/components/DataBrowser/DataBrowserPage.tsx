@@ -1,15 +1,16 @@
 import { connectionAccess, connectionOperations, operationHint } from './connectionAccess';
+import { TableSearch } from './TableSearch';
 import { S3FilePicker } from './S3FilePicker';
 import { formatBytes } from '@/lib/formatBytes';
 import { canReadProjectSource, canManageProject } from '@/lib/roles';
 /* oxlint-disable jsx-a11y/prefer-tag-over-role -- output cannot contain this status's paragraphs */
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useEffectEvent, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { ChevronDown, ChevronRight, Database, Folder, RefreshCw, Table2 } from 'lucide-react';
-import { Button, Chip, EmptyState, Page, SearchField, Skeleton, TextField } from '@/components/ui';
+import { Button, Chip, EmptyState, Page, Skeleton, TextField } from '@/components/ui';
 import {
 	refreshBrowseQueries,
 	useBrowseCapabilityQuery,
@@ -25,6 +26,7 @@ import {
 } from '@/api/hooks';
 import { BRAND_ICONS } from '@/components/Project/brandIcons';
 import {
+	NAMESPACE_JOINER as NS_JOIN,
 	objectBrowseCapability,
 	supportsObjectBrowse,
 	supportsTableBrowse,
@@ -35,6 +37,7 @@ import { formatRelative } from '@/lib/time';
 import { errorMessage } from '@/lib/errors';
 import { cn } from '@/lib/utils';
 import { ApiRequestError } from '@/api/client';
+import { useTableSearchRevalidation } from '@/api/tableSearch';
 import type { IntegrationEntry, IntegrationKind } from '@/types';
 import { NotebookSnippet, OpenInNotebookButton } from './NotebookActions';
 import { sqlWorkspaceKey } from './sqlWorkspaceUtils';
@@ -54,8 +57,6 @@ const surfaceLabels = {
 };
 type BrowseSurface = keyof typeof surfaceLabels;
 
-/** Namespace parts join with U+001F in the `ns` query param, so dots round-trip. */
-const NS_JOIN = '\u001f';
 const MAX_NAMESPACE_DEPTH = 64;
 
 function splitNs(value: string | null): string[] {
@@ -74,14 +75,14 @@ interface Selection {
 
 function expandedWithAncestry(
 	prev: Set<string>,
-	iid: string | undefined,
+	treePrefix: string,
 	ns: string | null,
 ): Set<string> {
 	const parts = splitNs(ns);
 	if (parts.length === 0) return prev;
 	const next = new Set(prev);
 	for (let i = 1; i <= parts.length; i++) {
-		next.add(`${iid}:${parts.slice(0, i).join(NS_JOIN)}`);
+		next.add(treePrefix + parts.slice(0, i).join(NS_JOIN));
 	}
 	return next;
 }
@@ -129,18 +130,30 @@ function useDataBrowserPageState() {
 		return table && ns.length > 0 ? { namespace: ns, table } : null;
 	}, [nsParam, searchParams]);
 
-	// Restore deep links on back/forward without collapsing other branches or expanding
-	// identically named namespaces in another connection.
+	const revision = JSON.stringify([selected?.current_version, selected?.updated_at]);
+	const treePrefix = `${pid}:${iid}:${revision}:`;
 	const [expanded, setExpanded] = useState<Set<string>>(() =>
-		expandedWithAncestry(new Set(), iid, nsParam),
+		expandedWithAncestry(new Set(), treePrefix, nsParam),
 	);
+	const expandPath = (ns: string | null) => {
+		setExpanded((prev) => expandedWithAncestry(prev, treePrefix, ns));
+	};
+	// Restore URL navigation, but don't replay an unchanged link against a replacement catalog.
+	const restoreLink = useEffectEvent(expandPath);
 	useEffect(() => {
-		setExpanded((prev) => expandedWithAncestry(prev, iid, nsParam));
-	}, [iid, nsParam]);
+		restoreLink(nsParam);
+	}, [pid, iid, nsParam]);
 
-	const isExpanded = (namespace: string[]) => expanded.has(`${iid}:${namespace.join(NS_JOIN)}`);
+	const expandedNamespaces = useMemo(() => {
+		const namespaces: string[] = [];
+		for (const key of expanded) {
+			if (key.startsWith(treePrefix)) namespaces.push(key.slice(treePrefix.length));
+		}
+		return namespaces;
+	}, [expanded, treePrefix]);
+	const isExpanded = (namespace: string[]) => expanded.has(treePrefix + namespace.join(NS_JOIN));
 	const toggleExpanded = (namespace: string[]) => {
-		const key = `${iid}:${namespace.join(NS_JOIN)}`;
+		const key = treePrefix + namespace.join(NS_JOIN);
 		setExpanded((prev) => {
 			const next = new Set(prev);
 			if (next.has(key)) next.delete(key);
@@ -161,11 +174,14 @@ function useDataBrowserPageState() {
 		);
 	};
 
-	const selectTable = (namespace: string[], table: string) => {
+	const selectTable = (namespace: string[], table: string, fromSearch = false) => {
+		const ns = namespace.join(NS_JOIN);
+		if (fromSearch && ns === nsParam) expandPath(ns);
 		setSearchParams((prev) => {
 			const next = new URLSearchParams(prev);
-			if (!tableLink) next.set('surface', 'tables');
-			next.set('ns', namespace.join(NS_JOIN));
+			if (!tableLink || (fromSearch && requestedSurface !== 'query')) next.set('surface', 'tables');
+			if (fromSearch) next.delete('q');
+			next.set('ns', ns);
 			next.set('table', table);
 			return next;
 		});
@@ -195,8 +211,10 @@ function useDataBrowserPageState() {
 	};
 
 	const { summary, check } = connectionAccess(selected, project.your_role);
-	const selectedCapability = useBrowseCapabilityQuery(pid!, iid ?? '', check);
-	const live = check ? (selectedCapability.data ?? undefined) : undefined;
+	const accessRefresh = useTableSearchRevalidation(pid!, iid ?? '');
+	const canCheck = check && !accessRefresh.isFetching;
+	const selectedCapability = useBrowseCapabilityQuery(pid!, iid ?? '', canCheck);
+	const live = canCheck ? (selectedCapability.data ?? undefined) : undefined;
 	const waitingForCheck = check && !live;
 	const operations =
 		selected && !summary && !waitingForCheck ? connectionOperations(selected, live) : undefined;
@@ -277,6 +295,8 @@ function useDataBrowserPageState() {
 	};
 	return {
 		available,
+		// A fast recheck can finish before React unmounts the editor with the old schema.
+		accessRefreshedAt: accessRefresh.dataUpdatedAt,
 		capabilities,
 		canOpenQuery,
 		hasTableMetadata: selectedTableCapability?.available === true,
@@ -290,6 +310,7 @@ function useDataBrowserPageState() {
 		dataIntegrations,
 		iid,
 		isS3,
+		expandedNamespaces,
 		isExpanded,
 		kindsByName,
 		pid: pid!,
@@ -299,6 +320,7 @@ function useDataBrowserPageState() {
 		querySurfaceAvailable,
 		refresh,
 		refreshing,
+		revision,
 		selected,
 		selectedCapability,
 		selectedKind,
@@ -352,8 +374,7 @@ export default function DataBrowserPage() {
 	const scope = isS3
 		? JSON.stringify([
 				storageKey,
-				selected?.current_version,
-				selected?.updated_at,
+				state.revision,
 				selectedObjectCapability?.available,
 				selectedCapability.isError,
 			])
@@ -512,8 +533,9 @@ export default function DataBrowserPage() {
 							(queryFallback ?? (
 								<Suspense fallback={loadingPanel}>
 									<SqlWorkspace
-										key={scope}
+										key={JSON.stringify([scope, state.accessRefreshedAt])}
 										storageKey={storageKey}
+										revision={state.revision}
 										projectId={pid}
 										integrationId={selected.id}
 										integrationName={selected.name}
@@ -549,12 +571,16 @@ function ConnectionList({
 	const showTableTree = state.hasTableMetadata && selectedSurface !== 'objects';
 	return (
 		<div className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-xl border bg-card p-3 max-lg:max-h-[50vh] max-md:p-1.5">
-			{showTableTree && (
-				<SearchField
-					aria-label="Filter tables"
-					placeholder="Filter tables..."
-					value={query}
+			{showTableTree && selected && (
+				<TableSearch
+					key={JSON.stringify([scope, state.revision, state.project.your_role, state.refreshing])}
+					pid={pid}
+					iid={selected.id}
+					name={selected.name}
+					query={query}
+					expanded={state.expandedNamespaces}
 					onChange={state.setQuery}
+					onSelect={(namespace, table) => state.selectTable(namespace, table, true)}
 				/>
 			)}
 			<div className="min-h-0 flex-1 overflow-y-auto">
@@ -979,9 +1005,7 @@ function NamespaceLevel({
 			/>
 		);
 	}
-	// Namespaces are never filtered out: tables load only when their namespace
-	// is expanded, so hiding a collapsed namespace would make its matching
-	// tables unreachable. The filter applies to table rows.
+	// Keep collapsed namespaces reachable while filtering their loaded tables.
 	const items = namespaces.data.pages.flatMap((page) => page.items);
 	return (
 		<div>
@@ -1128,7 +1152,7 @@ function TableRows({
 				/>
 			)}
 			{loaded.length > 0 && items.length === 0 && (
-				<LoadState depth={depth} hint={`No tables here match "${query}".`} />
+				<LoadState depth={depth} hint={`No loaded tables here match "${query}".`} />
 			)}
 			{items.map((table) => {
 				const isSelected =
