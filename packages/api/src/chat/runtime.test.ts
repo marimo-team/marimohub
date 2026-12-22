@@ -6,6 +6,7 @@ import {
 	contextVersion,
 	CHAT_LIMITS,
 	ChatPermissionStore,
+	ConversationService,
 	messageText,
 } from '@marimo-hub/core/chat';
 import { ACTOR } from '@marimo-hub/core/testing';
@@ -29,6 +30,7 @@ import {
 	listConversations,
 	reconnectTurn,
 	stopConversation,
+	streamTurn,
 } from './operations';
 import { listChatSkills } from './skills';
 import type { ChatRuntime, RuntimeHost } from './runtime';
@@ -383,6 +385,65 @@ it('rejects unsupported repository selections before claiming and stale skills b
 		executeTurn({ ...input, selections: { skills: [{ name: 'analysis', revision: 'old' }] } }),
 	).rejects.toThrow(/selected skill/);
 	expect(model.doStreamCalls).toHaveLength(0);
+});
+
+async function heldReply(text: string) {
+	const ready = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const input = await fixture({
+		capabilities: new Set(),
+		async run(_, host) {
+			ready.resolve();
+			await release.promise;
+			return answer(host, text);
+		},
+	});
+	return { input, ready: ready.promise, release: release.resolve };
+}
+
+it('reports a failed final conversation write to both original and reconnected viewers', async () => {
+	const { input, ready, release } = await heldReply('Done');
+	const { bucket } = input.deps;
+	const put = bucket.put.bind(bucket);
+	using write = vi.spyOn(bucket, 'put').mockImplementation(async (key, body, options) => {
+		if (
+			key.endsWith(`${input.cid}.json`) &&
+			typeof body === 'string' &&
+			!body.includes('"continuation"')
+		)
+			throw new Error('Final save unavailable');
+		return put(key, body, options);
+	});
+	const turn = streamTurn(input);
+	await ready;
+	const replay = await reconnectTurn(input);
+	release();
+	await expect(turn.done).rejects.toThrow('Final save unavailable');
+	expect(write).toHaveBeenCalled();
+	expect((await getConversation(input)).conversation.continuation?.reason).toBe('interrupted');
+	const original = await Array.fromAsync(turn.stream);
+	expect(original.at(-1)).toMatchObject({ type: 'error' });
+	expect(await Array.fromAsync(replay!)).toContainEqual(original.at(-1));
+});
+
+it('does not reconnect to a stale local stream after another replica finishes the task', async () => {
+	const { input, ready, release } = await heldReply('Stale');
+	const stale = executeTurn(input);
+	await ready;
+	const { conversation } = await getConversation(input);
+	const afterExpiry = Date.parse(conversation.pending!.expires_at) + 1;
+	const replica = new ConversationService(input.deps.bucket, () => afterExpiry);
+	await replica.resume(input.pid, ACTOR, input.cid, async () => [
+		{ type: 'text', text: 'Recovered' },
+	]);
+	const replay = await reconnectTurn(input);
+	release();
+	await expect(stale).rejects.toThrow();
+	expect(messageText((await getConversation(input)).conversation.messages.at(-1)!)).toBe(
+		'Recovered',
+	);
+	const chunks = replay && (await Array.fromAsync(replay));
+	expect(chunks).toBeNull();
 });
 
 it('omits the empty reply from history and counts when a stream fails before its first word', async () => {

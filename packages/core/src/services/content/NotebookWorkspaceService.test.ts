@@ -211,6 +211,24 @@ describe('NotebookWorkspaceService', () => {
 		expect((await bucket.list({ prefix: nb.workspacePrefix })).objects).toEqual([]);
 	});
 
+	it('can stat the listed parent of a published entry without a workspace mirror', async () => {
+		const nb = paths.project(PROJECT_ID).notebook(NOTEBOOK_ID);
+		const id = VersionId.create();
+		owner.detail = fakeNotebookDetail({
+			schema_version: 1,
+			type: 'local',
+			entry_notebook: 'src/main.py',
+			current_version_id: id,
+			publication: { generation: crypto.randomUUID(), versions: [{ version_id: id }] },
+		});
+		await bucket.put(nb.version(id).code, 'print(1)');
+		await bucket.put(nb.version(id).deps, '');
+		const { items } = await service.list(PROJECT_ID, NOTEBOOK_ID);
+		const directory = { kind: 'directory', path: 'src' };
+		expect(items).toContainEqual(expect.objectContaining(directory));
+		await expect(service.stat(PROJECT_ID, NOTEBOOK_ID, 'src')).resolves.toMatchObject(directory);
+	});
+
 	it('counts published sizes once across pages with a stale mirror and a missing mirror', async () => {
 		const nb = paths.project(PROJECT_ID).notebook(NOTEBOOK_ID);
 		const id = VersionId.create();

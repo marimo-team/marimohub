@@ -36,7 +36,7 @@ describe('ChatPage', () => {
 				textMessage('reply-1', 'assistant', 'First answer'),
 			],
 		};
-		function heldTurn() {
+		function heldTurn(nextReply = () => uiStream(secondChunks)) {
 			const hold = deferred<void>();
 			let finished = false;
 			let streams = 0;
@@ -44,7 +44,7 @@ describe('ChatPage', () => {
 				route: saved,
 				streamResponse: () => {
 					streams += 1;
-					if (streams > 1) return uiStream(secondChunks);
+					if (streams > 1) return nextReply();
 					return uiStream(
 						[
 							{ type: 'start', messageId: 'reply-1' },
@@ -759,6 +759,32 @@ describe('ChatPage', () => {
 				expect(screen.queryByRole('button', { name: 'Stop response' })).not.toBeInTheDocument();
 			} finally {
 				await act(async () => hold.resolve());
+			}
+		});
+
+		it('keeps streaming the next reply when Stop reports the previous turn already finished', async () => {
+			const stop = deferred<Response>();
+			const second = deferred<void>();
+			const { hold, options } = heldTurn(() =>
+				uiStream(secondChunks.slice(0, 3), {
+					hold: second.promise,
+					rest: secondChunks.slice(3),
+				}),
+			);
+			const { user, writes } = setup({ ...options, stopResponse: stop.promise });
+			try {
+				await startTurn(user);
+				await user.click(screen.getByRole('button', { name: 'Stop response' }));
+				await waitFor(() => expect(writes.at(-1)?.path).toBe(stopPath));
+				await act(async () => hold.resolve());
+				await user.type(textbox(), 'Second question{Enter}');
+				await screen.findByText('Second answer');
+				expect(screen.getByRole('button', { name: 'Stop response' })).toBeVisible();
+				await act(async () => stop.resolve(jsonOk({ stopped: false })));
+				expect(screen.getByRole('button', { name: 'Stop response' })).toBeVisible();
+				expect(screen.getByText('Second answer')).toBeVisible();
+			} finally {
+				second.resolve();
 			}
 		});
 

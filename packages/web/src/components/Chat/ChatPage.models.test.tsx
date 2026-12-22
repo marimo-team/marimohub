@@ -223,6 +223,28 @@ it('keeps a newer model-only choice when a send fails before the turn is claimed
 	expect(textbox()).toHaveValue('');
 });
 
+it('blocks an open delete confirmation while focus rechecks the account', async () => {
+	const identity = deferred<Response>();
+	const me = vi.fn<() => Response | Promise<Response>>(() => jsonOk({ id: 'alice' }));
+	const { user, writes } = setup({ route: saved, userResponse: me });
+	await screen.findByText('Persisted project findings');
+	const composer = textbox();
+	await user.click(screen.getByRole('button', { name: 'History' }));
+	await user.click(
+		await screen.findByRole('button', { name: 'Delete conversation Saved investigation' }),
+	);
+	const confirm = await screen.findByRole('button', { name: 'Delete' });
+	me.mockReturnValueOnce(identity.promise);
+	try {
+		await refocusChat();
+		await waitFor(() => expect(composer.closest('[inert]')).not.toBeNull());
+		if (confirm.isConnected && !confirm.closest('[inert]')) await user.click(confirm);
+		expect(writes).toEqual([]);
+	} finally {
+		identity.resolve(jsonOk({ id: 'alice' }));
+	}
+});
+
 it('drops private state when focus reveals an account change', async () => {
 	const identity = deferred<void>();
 	let owner = 'alice';

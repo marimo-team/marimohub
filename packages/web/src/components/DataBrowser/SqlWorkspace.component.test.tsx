@@ -235,6 +235,27 @@ describe('SqlWorkspace', () => {
 		expect(hookMocks.executeQuery.mock.calls[0]?.[0].sql).toBe('SELECT 1 AS value');
 	});
 
+	it('ignores Mod-Enter while Run is disabled so it cannot interrupt Run all', async () => {
+		storeDraft('SELECT 1 AS value; SELECT 2 AS value;');
+		const first = deferred<typeof RESULT>();
+		hookMocks.executeQuery.mockReturnValueOnce(first.promise).mockResolvedValue(RESULT);
+		const user = setupUser();
+		const { container } = renderWorkspace();
+		await user.click(await readyEditorAction('Run all'));
+		await screen.findByRole('button', { name: 'Cancel' });
+		expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled();
+		const { signal } = hookMocks.executeQuery.mock.calls[0][0];
+
+		fireEvent.keyDown(container.querySelector('.cm-content')!, { key: 'Enter', ctrlKey: true });
+		first.resolve(RESULT);
+		await screen.findByRole('columnheader', { name: 'value' });
+		expect(signal.aborted).toBe(false);
+		expect(hookMocks.executeQuery.mock.calls.map(([input]) => input.sql)).toEqual([
+			'SELECT 1 AS value;',
+			'SELECT 2 AS value;',
+		]);
+	});
+
 	it('keeps the editor mounted while completions refresh', async () => {
 		storeDraft('SELECT 1 AS value;');
 		hookMocks.useDataQuerySchemaQuery.mockReturnValue({

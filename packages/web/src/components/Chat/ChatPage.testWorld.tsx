@@ -140,6 +140,7 @@ export function setup(
 		conversations?: { id: string; title: string }[];
 		createResponse?: Promise<Response> | (() => Response | Promise<Response>);
 		streamResponse?: Promise<Response> | (() => Response | Promise<Response>);
+		stopResponse?: Promise<Response>;
 		reconnectResponse?: () => Response;
 		patchResponse?: () => Response | Promise<Response>;
 		workingNotebook?: string;
@@ -186,7 +187,7 @@ export function setup(
 					};
 					return jsonOk({ conversation: current });
 				}
-				if (path.endsWith('/stop')) return jsonOk({ stopped: true });
+				if (path.endsWith('/stop')) return options.stopResponse ?? jsonOk({ stopped: true });
 				if (path.endsWith('/dismiss')) return jsonOk({ conversation: current });
 				if (path.includes('/permissions/')) return jsonOk({ accepted: true });
 				if (path.endsWith('/conversations')) {
